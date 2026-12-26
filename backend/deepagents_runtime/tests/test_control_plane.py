@@ -19,7 +19,6 @@ from typing import Any
 
 import pytest
 from ultra_deepagents import control_plane
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.control_plane import (
     Conflict,
@@ -32,6 +31,7 @@ from ultra_deepagents.control_plane import (
     is_temporary,
     with_retries,
 )
+from ultra_deepagents.settings import RuntimeSettings
 
 TOKEN = "worker-secret"
 

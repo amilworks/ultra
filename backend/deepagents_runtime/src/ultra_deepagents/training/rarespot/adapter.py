@@ -43,9 +43,7 @@ class RareSpotAdapter(ModelAdapter):
                 "Place the checkpoint at data/models/yolo/RareSpotWeights.pt."
             )
         digest = sha256_file(weights)
-        config = replace(
-            RareSpotConfig.from_env(), weights_path=weights, conf=RECIPE.conf, iou=RECIPE.iou
-        )
+        config = replace(RareSpotConfig.from_env(), weights_path=weights)
         paths = [Path(params["frame_source_dir"]) / f"{stem}.JPG" for stem in rows]
         with tempfile.TemporaryDirectory(dir=ctx.workdir) as directory:
             predictions, _ = predict_sources(

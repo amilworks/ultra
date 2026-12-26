@@ -20,8 +20,8 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import StructuredTool
 from ultra_deepagents.agent import build_research_agent
 from ultra_deepagents.agent.surface import RunSurface
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
+from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.vision.tools import build_vision_tools
 
 TABLE_TOOL = "extract_paper_table_evidence"

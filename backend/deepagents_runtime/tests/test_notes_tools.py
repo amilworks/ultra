@@ -29,7 +29,6 @@ from ultra_deepagents.agent.run_context import (
     build_runtime_prompt_suffix,
 )
 from ultra_deepagents.agent.surface import RunSurface
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.notes.access import note_access_from_selection_context
 from ultra_deepagents.notes.tools import (
@@ -39,6 +38,7 @@ from ultra_deepagents.notes.tools import (
 )
 from ultra_deepagents.run.tool_events import subagent_text_event, tool_event_of
 from ultra_deepagents.schemas import RunJobEnvelope
+from ultra_deepagents.settings import RuntimeSettings
 
 _SEARCH = "/v2/runs/run-1/note-search"
 _READ = "/v2/runs/run-1/note-read"

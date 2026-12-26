@@ -14,7 +14,6 @@ import io
 import json
 import threading
 import time
-from dataclasses import replace
 from pathlib import Path
 
 import fitz
@@ -31,10 +30,10 @@ from ultra_deepagents.agent.subagents import (
     VISION_REASONER,
     build_subagents,
 )
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.papers import table_extraction
 from ultra_deepagents.papers import tools as paper_tools
+from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.tool_support import RunPaths
 from ultra_deepagents.vision import client as vision_client
 from ultra_deepagents.vision.images import load_picture
@@ -923,7 +922,8 @@ def test_the_table_tool_is_offered_only_with_an_attested_deployment(tmp_path, mi
         "screen_images",
     ]
     # The settings that name a model revision and a runtime attest nothing.
-    assert names(replace(attested, **{missing: ""}), run) == ["inspect_images", "screen_images"]
+    unattested = attested.model_copy(update={missing: ""})
+    assert names(unattested, run) == ["inspect_images", "screen_images"]
     assert names(attested, None) == ["inspect_images", "screen_images"]  # no run has no papers
 
 
@@ -1537,25 +1537,28 @@ def test_injection_footer_is_in_actual_mocked_model_payload_but_has_no_authority
 
 
 def test_repeated_hanging_calls_hit_finite_process_worker_cap() -> None:
-    releases = [threading.Event() for _ in range(vision_client._MAX_INFLIGHT_VLM_WORKERS)]
+    limit = 8
+    slots = threading.BoundedSemaphore(limit)
+    releases = [threading.Event() for _ in range(limit)]
     try:
         for release in releases:
             with pytest.raises(vision_client._VlmDeadlineError):
                 vision_client._invoke_with_deadline(
                     lambda release=release: release.wait(10),
                     timeout=0.01,
+                    slots=slots,
                 )
         before = sum(
             thread.name == "vlm-invoke" and thread.is_alive() for thread in threading.enumerate()
         )
         started = threading.Event()
         with pytest.raises(vision_client._VlmCapacityError):
-            vision_client._invoke_with_deadline(lambda: started.set(), timeout=0.1)
+            vision_client._invoke_with_deadline(lambda: started.set(), timeout=0.1, slots=slots)
         after = sum(
             thread.name == "vlm-invoke" and thread.is_alive() for thread in threading.enumerate()
         )
         assert not started.is_set()
-        assert before == after == vision_client._MAX_INFLIGHT_VLM_WORKERS
+        assert before == after == limit
     finally:
         for release in releases:
             release.set()
@@ -1568,7 +1571,8 @@ def test_repeated_hanging_calls_hit_finite_process_worker_cap() -> None:
             and time.monotonic() < deadline
         ):
             time.sleep(0.01)
-    assert vision_client._invoke_with_deadline(lambda: "recovered", timeout=1.0) == "recovered"
+    answer = vision_client._invoke_with_deadline(lambda: "recovered", timeout=1.0, slots=slots)
+    assert answer == "recovered"
 
 
 def test_a_long_refusal_is_cut_for_the_model_and_in_the_log(monkeypatch, tmp_path, caplog):
@@ -1613,8 +1617,8 @@ def test_vision_wall_clock_cap_returns_error_and_frees_semaphore(monkeypatch, tm
 
     fake = _FakeModel(_resp)
     monkeypatch.setattr(vision_client, "build_vision_chat_model", lambda settings: fake)
-    # cap = 0.5*1.5 = 0.75s; concurrency 1 means a LEAKED permit would block call 2 forever.
-    s = _settings(qwen_vlm_request_timeout_seconds=0.5, qwen_vlm_max_concurrency=1)
+    # cap = 1*1.5 = 1.5s; concurrency 1 means a LEAKED permit would block call 2 forever.
+    s = _settings(qwen_vlm_request_timeout_seconds=1, qwen_vlm_max_concurrency=1)
     tool = vision_pkg.build_vision_tools(s, workspace_dir=str(tmp_path))[0]
 
     t0 = time.monotonic()
@@ -1649,7 +1653,7 @@ def test_a_passing_fault_is_repeated_by_the_models_own_client(monkeypatch, tmp_p
 
 
 def test_the_model_is_told_when_all_calls_are_stalled(monkeypatch, tmp_path):
-    def saturated(call, *, timeout):
+    def saturated(call, *, timeout, slots):
         raise vision_client._VlmCapacityError
 
     monkeypatch.setattr(vision_client, "_invoke_with_deadline", saturated)

@@ -8,9 +8,9 @@ from typing import Any
 import pytest
 from tool_harness import FakeControlPlane, call_tool
 from ultra_deepagents.agent import build_research_agent
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.episodic.tools import build_episodic_tools
+from ultra_deepagents.settings import RuntimeSettings
 
 _PATH = "/v2/runs/run-now/episodic-search"
 

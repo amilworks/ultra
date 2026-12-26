@@ -32,8 +32,8 @@ from typing import Any
 
 from nats.js.api import ConsumerConfig
 
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.control_plane import Conflict, ControlPlaneError, Unavailable
+from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.training.adapters import (
     MaterializeContext,
     ModelAdapter,

@@ -21,8 +21,8 @@ from typing import IO, Any, TypeVar
 
 import httpx
 
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
+from ultra_deepagents.settings import RuntimeSettings
 
 _CONNECT_TIMEOUT_SECONDS = 10.0
 _MAX_REASON_CHARS = 500

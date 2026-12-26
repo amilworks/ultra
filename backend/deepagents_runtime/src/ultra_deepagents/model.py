@@ -6,7 +6,7 @@ from typing import Any
 from langchain_core.messages import AIMessage
 from langchain_openai import ChatOpenAI
 
-from ultra_deepagents.config import RuntimeSettings
+from ultra_deepagents.settings import RuntimeSettings
 
 # Degeneration escalation switch. The repetition-collapse and DSML-leak
 # pathologies live in the served template's thinking path (thinking-off is

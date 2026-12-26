@@ -21,11 +21,10 @@ from pathlib import Path
 from typing import Any
 
 from ultra_deepagents.code_execution.paths import SANDBOX_ROOT
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.rarespot.artifacts import sha256_file
-from ultra_deepagents.rarespot.config import serves_promoted_versions
 from ultra_deepagents.rarespot.weights import MOUNTED_WEIGHTS, SERVING_ENV, ServingVersion
 from ultra_deepagents.run_folders import RunFolder
+from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.training.manifests import RARESPOT_MANIFEST
 from ultra_deepagents.training.resolver import ServingWeightsResolver
 
@@ -47,7 +46,10 @@ class RunWeights:
 
     @classmethod
     def for_run(cls, settings: RuntimeSettings, run_id: str) -> RunWeights | None:
-        return cls(ServingWeightsResolver(settings), run_id) if serves_promoted_versions() else None
+        """None when every run has the weights of the image."""
+        if not settings.rarespot_serves_promoted:
+            return None
+        return cls(ServingWeightsResolver(settings), run_id)
 
     def docker_args(self) -> list[str]:
         """What ``docker run`` needs for them. The first call waits for the control plane."""

@@ -13,10 +13,10 @@ from pathlib import Path
 
 from langchain_core.tools import BaseTool, StructuredTool
 
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.papers.table_evidence import canonical_json_bytes
 from ultra_deepagents.papers.table_extraction import PaperTableExtractionSpec, extract_table
+from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.tool_support import RunPaths, ToolFailure, tool_result
 from ultra_deepagents.vision.client import VisionClient
 from ultra_deepagents.vision.images import load_picture

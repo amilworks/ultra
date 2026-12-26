@@ -29,7 +29,6 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from nats.js.api import AckPolicy
 from openai import APIConnectionError
 from PIL import Image
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.control_plane import Conflict, ControlPlaneError, Refused, Unavailable
 from ultra_deepagents.model import thinking_fallback_armed
 from ultra_deepagents.nats_worker import (
@@ -46,6 +45,7 @@ from ultra_deepagents.run_control import ControlPlaneRunLease
 from ultra_deepagents.run_events import EventPublishError
 from ultra_deepagents.runner import run_job
 from ultra_deepagents.schemas import RunJobEnvelope
+from ultra_deepagents.settings import RuntimeSettings
 from worker_stand_ins import NATS, ControlPlane, Message, until
 
 _REAL_RUN_EVENTS_SNAPSHOT = NATSDeepAgentsWorker._run_events_snapshot
@@ -3086,7 +3086,7 @@ def _assert_worker_skipped_event(
             "control_status": control_status,
             "reason": "control_plane_not_runnable",
             "stage": stage,
-            "worker_id": "ultra-deepagents-worker",
+            "worker_id": RuntimeSettings().worker_id,
         },
     }
 
@@ -3753,14 +3753,10 @@ def test_worker_periodically_reaps_abandoned_checkpoints():
             return checkpointer
 
     async def scenario() -> list[int]:
-        worker = CheckpointGCWorker(
-            RuntimeSettings(
-                openai_base_url="http://example.test/v1",
-                openai_model="deepseek_v4",
-                checkpoint_retention_seconds=72 * 3600,
-                checkpoint_gc_interval_seconds=0.01,
-            )
-        )
+        settings = RuntimeSettings(checkpoint_retention_seconds=72 * 3600)
+        # More often than a deployment may ask for.
+        often = settings.model_copy(update={"checkpoint_gc_interval_seconds": 0.01})
+        worker = CheckpointGCWorker(often)
         task = asyncio.create_task(worker._checkpoint_gc_loop())
         await asyncio.wait_for(checkpointer.reaped_twice.wait(), timeout=1.0)
         task.cancel()
@@ -4163,28 +4159,6 @@ def test_worker_rejects_nonretryable_required_lease_failure_without_compute(
     assert message.acked == 0
     assert message.naked == 1
     assert _published_events(js) == []
-
-
-def test_worker_requires_control_url_when_run_leases_are_required(tmp_path: Path):
-    required_settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        control_base_url="",
-        control_run_lease_required=True,
-        workspace_root=str(tmp_path / "required-workspaces"),
-    )
-
-    with pytest.raises(ValueError, match="control_base_url"):
-        NATSDeepAgentsWorker(required_settings)
-
-    local_settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        control_base_url="",
-        control_run_lease_required=False,
-        workspace_root=str(tmp_path / "local-workspaces"),
-    )
-    assert NATSDeepAgentsWorker(local_settings).settings.control_base_url == ""
 
 
 @pytest.mark.parametrize(

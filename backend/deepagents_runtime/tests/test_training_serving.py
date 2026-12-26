@@ -17,9 +17,9 @@ from PIL import Image
 from ultra_deepagents.agent.backends import build_sandbox_backend
 from ultra_deepagents.code_execution import docker
 from ultra_deepagents.code_execution.docker import DockerSandboxBackend, DockerSandboxConfig
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.rarespot import inference, weights
 from ultra_deepagents.rarespot.weights import SERVING_ENV, ServingVersion
+from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.training.serving import RunWeights
 
 RUNTIME_ROOT = Path(__file__).resolve().parents[1]
@@ -92,18 +92,16 @@ def test_a_run_asks_only_when_promoted_versions_are_switched_on(monkeypatch, tmp
     monkeypatch.setattr(
         "ultra_deepagents.agent.backends.resolve_docker_image_id", lambda _image: ""
     )
-    settings = RuntimeSettings(openai_base_url="http://model.test/v1", openai_model="m")
 
-    def docker_command() -> list[str]:
+    def docker_command(**given) -> list[str]:
+        settings = RuntimeSettings(**given)
         backend = build_sandbox_backend(settings, workspace_dir=tmp_path / "work", run_id="run_1")
         return backend.build_docker_command("true")
 
-    monkeypatch.delenv("ULTRA_RARESPOT_SERVING_RESOLVER", raising=False)
     assert not any(SERVING_ENV in arg for arg in docker_command())
     assert asked == []
 
-    monkeypatch.setenv("ULTRA_RARESPOT_SERVING_RESOLVER", "true")
-    assert _given(docker_command()).version_id == VERSION
+    assert _given(docker_command(rarespot_serves_promoted=True)).version_id == VERSION
     assert asked == [(MODEL, "run_1")]
 
 

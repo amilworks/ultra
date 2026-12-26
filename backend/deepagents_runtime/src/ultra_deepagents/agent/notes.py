@@ -15,12 +15,12 @@ from ultra_deepagents.agent.run_context import build_notes_prompt_suffix
 from ultra_deepagents.agent.sections import NOTES_SECTIONS, compose
 from ultra_deepagents.agent.surface import RunSurface
 from ultra_deepagents.agent.trace import trace_configuration
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.multimodal import TextOnlyMultimodalMiddleware
 from ultra_deepagents.notes.access import note_access_from_selection_context
 from ultra_deepagents.notes.tools import build_notes_tools
 from ultra_deepagents.prompt_trace import PromptTrace
+from ultra_deepagents.settings import RuntimeSettings
 
 _PRODUCT_NOTES_GOAL_TARGET_RE = re.compile(
     r"\b(?:ultra\s+notes?|my\s+(?:notes?|notebook|lab\s+(?:notes?|log|notebook))|"

@@ -11,7 +11,6 @@ import httpx
 import pytest
 from fake_agent import agent_arguments
 from tool_harness import FakeControlPlane, call_tool
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.context_tools import (
     _public_stage_result,
@@ -19,6 +18,7 @@ from ultra_deepagents.context_tools import (
     stage_uploaded_files,
 )
 from ultra_deepagents.resources.tools import build_resource_tools
+from ultra_deepagents.settings import RuntimeSettings
 
 _SEARCH = "/v2/runs/run-now/resource-search"
 _RESOLVE = "/v2/runs/run-now/resource-resolve"

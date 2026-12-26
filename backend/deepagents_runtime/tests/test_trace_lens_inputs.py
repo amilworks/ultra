@@ -16,9 +16,9 @@ from fake_agent import (
 )
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from ultra_deepagents.agent import build_research_agent
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.run import input_trace
 from ultra_deepagents.run.turn import take_turn
+from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.trace_lens_inputs import (
     TRACE_LENS_MAX_PENDING_CALLS,
     TRACE_LENS_MAX_SERIALIZED_BYTES,

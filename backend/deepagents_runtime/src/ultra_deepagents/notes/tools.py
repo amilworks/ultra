@@ -20,7 +20,6 @@ from typing import Any, Literal
 from langchain.tools import ToolRuntime
 from langchain_core.tools import BaseTool, StructuredTool
 
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.control_plane import ControlPlane, ControlPlaneError, Identity, TimedOut
 from ultra_deepagents.notes.access import (
@@ -29,6 +28,7 @@ from ultra_deepagents.notes.access import (
     safe_identifier,
     valid_revision,
 )
+from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.tool_support import ToolFailure, tool_result
 
 NOTE_TOOL_NAMES = frozenset({"search_notes", "read_note", "propose_note_append"})

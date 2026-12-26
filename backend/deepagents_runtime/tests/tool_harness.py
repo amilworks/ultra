@@ -11,9 +11,9 @@ import pytest
 from langchain.tools import ToolRuntime
 from langchain_core.tools import BaseTool
 from langchain_openai import ChatOpenAI
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.model import build_vision_chat_model
+from ultra_deepagents.settings import RuntimeSettings
 
 
 class FakeControlPlane:

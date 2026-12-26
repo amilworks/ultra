@@ -10,11 +10,11 @@ from fake_agent import FakeAgent, agent_arguments, text_delta
 from ultra_deepagents import context_tools
 from ultra_deepagents.agent.run_context import build_run_context_brief
 from ultra_deepagents.agent.surface import RunSurface
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.run.papers import arxiv_references, load_arxiv_papers, load_uploads
 from ultra_deepagents.runner import run_job
 from ultra_deepagents.schemas import RunJobEnvelope
+from ultra_deepagents.settings import RuntimeSettings
 
 
 def _context(tmp_path: Path) -> AgentRunContext:

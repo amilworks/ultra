@@ -10,8 +10,8 @@ import os
 import time
 from pathlib import Path
 
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.run.completion import missing_render_proof
+from ultra_deepagents.settings import RuntimeSettings
 
 _BASE_SETTINGS = dict(
     openai_base_url="http://example.test/v1",

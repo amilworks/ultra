@@ -8,7 +8,7 @@ import logging
 import httpx
 import pytest
 from tool_harness import FakeControlPlane
-from ultra_deepagents.config import RuntimeSettings
+from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.training.resolver import ServingWeightsResolver
 
 MODEL = "yolov5_rarespot"

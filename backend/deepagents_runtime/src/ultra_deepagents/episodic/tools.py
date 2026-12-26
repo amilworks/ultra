@@ -10,9 +10,9 @@ from typing import Any
 from langchain.tools import ToolRuntime
 from langchain_core.tools import BaseTool, StructuredTool
 
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.control_plane import ControlPlane
+from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.tool_support import tool_result
 
 _MAX_HITS = 8

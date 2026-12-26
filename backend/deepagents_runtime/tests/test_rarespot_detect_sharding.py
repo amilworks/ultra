@@ -8,7 +8,6 @@ import subprocess
 from pathlib import Path
 
 from PIL import Image
-
 from ultra_deepagents.rarespot import inference
 from ultra_deepagents.rarespot.config import RareSpotConfig
 
@@ -29,7 +28,6 @@ def _config(tmp: Path) -> RareSpotConfig:
     return RareSpotConfig(
         weights_path=tmp / "weights.pt",
         yolov5_path=tmp / "yolov5",
-        artifact_root=tmp,
     )
 
 

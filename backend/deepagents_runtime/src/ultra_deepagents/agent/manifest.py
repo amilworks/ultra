@@ -8,9 +8,9 @@ from typing import Any
 
 from langchain.tools import tool
 
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.deepagents_compat import DEEPAGENTS_WRITE_FILE_DESCRIPTION
 from ultra_deepagents.map_task import GENERAL_PURPOSE_SUBAGENT
+from ultra_deepagents.settings import RuntimeSettings
 
 # Curated, decision-relevant subset of the sandbox image's preinstalled scientific
 # stack (deploy/docker/deepagents-sandbox.Dockerfile). Surfaced to the coordinator so

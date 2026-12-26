@@ -19,7 +19,6 @@ import ultra_deepagents.papers.tools as paper_tools
 from PIL import Image, ImageDraw
 from tool_harness import call_tool
 from ultra_deepagents.agent import build_research_agent
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.papers.tools import (
     PAPER_PAGE_TEXT_SCHEMA,
@@ -36,6 +35,7 @@ from ultra_deepagents.papers.tools import (
     render_paper_page_from_cache,
     search_paper_cache,
 )
+from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.tool_support import RunPaths
 
 

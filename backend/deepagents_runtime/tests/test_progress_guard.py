@@ -29,7 +29,6 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, SystemMessage
 from ultra_deepagents.agent.middleware import UltraAttemptLedgerMiddleware
 from ultra_deepagents.code_execution.cleanup import remove_run_folders
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.progress_guard import (
     AttemptLedger,
     ProgressStallDetector,
@@ -38,6 +37,7 @@ from ultra_deepagents.progress_guard import (
 )
 from ultra_deepagents.runner import run_job
 from ultra_deepagents.schemas import RunJobEnvelope
+from ultra_deepagents.settings import RuntimeSettings
 
 
 def _exec_pair(

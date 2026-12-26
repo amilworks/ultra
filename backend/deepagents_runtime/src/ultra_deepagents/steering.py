@@ -33,7 +33,6 @@ from urllib.parse import quote
 
 from langchain.agents.middleware.types import AgentMiddleware
 
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.control_plane import (
     ControlPlane,
     ControlPlaneError,
@@ -41,6 +40,7 @@ from ultra_deepagents.control_plane import (
     is_temporary,
     with_retries,
 )
+from ultra_deepagents.settings import RuntimeSettings
 
 logger = logging.getLogger(__name__)
 

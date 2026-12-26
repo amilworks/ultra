@@ -229,13 +229,10 @@ def test_docker_sandbox_rejects_matplotlibrc_symlink_without_overwriting_target(
     assert outside.read_text(encoding="utf-8") == "keep me"
 
 
-def test_docker_sandbox_can_disable_no_new_privileges_for_snap_docker(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    monkeypatch.setenv("ULTRA_DEEPAGENTS_SANDBOX_NO_NEW_PRIVILEGES", "false")
+def test_docker_sandbox_can_disable_no_new_privileges_for_snap_docker(tmp_path: Path):
     backend = DockerSandboxBackend(
         workspace_dir=tmp_path / "workspace",
-        config=DockerSandboxConfig(image="ultra-agent-sandbox:test"),
+        config=DockerSandboxConfig(image="ultra-agent-sandbox:test", no_new_privileges=False),
     )
 
     command = backend.build_docker_command("python analysis.py")
@@ -384,12 +381,8 @@ def test_resolve_execute_timeout_contract():
 def test_sandbox_concurrency_cap_returns_busy_when_saturated(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    monkeypatch.setenv("ULTRA_DEEPAGENTS_SANDBOX_MAX_CONCURRENCY", "1")
-    monkeypatch.setenv("ULTRA_DEEPAGENTS_SANDBOX_QUEUE_TIMEOUT_SECONDS", "0.05")
-    docker._reset_sandbox_semaphore_for_tests()
-    semaphore = docker._get_sandbox_semaphore()
-    assert semaphore is not None
-    assert semaphore.acquire(timeout=1)  # occupy the only slot
+    slots = docker.command_slots(1)
+    assert slots.acquire(timeout=1)  # occupy the only slot
 
     def _must_not_run(*_args, **_kwargs):
         raise AssertionError("subprocess.run must not be called when the sandbox is saturated")
@@ -397,13 +390,14 @@ def test_sandbox_concurrency_cap_returns_busy_when_saturated(
     monkeypatch.setattr(docker.subprocess, "run", _must_not_run)
     backend = DockerSandboxBackend(
         workspace_dir=tmp_path / "workspace",
-        config=DockerSandboxConfig(image="ultra-agent-sandbox:test"),
+        config=DockerSandboxConfig(
+            image="ultra-agent-sandbox:test", max_concurrency=1, queue_timeout_seconds=0.05
+        ),
     )
     try:
         result = backend.execute("python train.py")
     finally:
-        semaphore.release()
-        docker._reset_sandbox_semaphore_for_tests()
+        slots.release()
 
     assert result.exit_code == docker._SANDBOX_BUSY_EXIT_CODE
     assert "capacity" in result.output.lower()
@@ -412,24 +406,20 @@ def test_sandbox_concurrency_cap_returns_busy_when_saturated(
 def test_sandbox_concurrency_cap_releases_slot_between_runs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    monkeypatch.setenv("ULTRA_DEEPAGENTS_SANDBOX_MAX_CONCURRENCY", "1")
-    monkeypatch.setenv("ULTRA_DEEPAGENTS_SANDBOX_QUEUE_TIMEOUT_SECONDS", "1")
-    docker._reset_sandbox_semaphore_for_tests()
-
     def fake_run(command, **_options):
         return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
 
     monkeypatch.setattr(docker, "_run_command_with_progress", fake_run)
     backend = DockerSandboxBackend(
         workspace_dir=tmp_path / "workspace",
-        config=DockerSandboxConfig(image="ultra-agent-sandbox:test"),
+        config=DockerSandboxConfig(
+            image="ultra-agent-sandbox:test", max_concurrency=1, queue_timeout_seconds=1
+        ),
     )
-    try:
-        # A cap of 1 must still allow back-to-back runs: the slot is released after each.
-        first = backend.execute("python a.py")
-        second = backend.execute("python b.py")
-    finally:
-        docker._reset_sandbox_semaphore_for_tests()
+
+    # A cap of 1 must still allow back-to-back runs: the slot is released after each.
+    first = backend.execute("python a.py")
+    second = backend.execute("python b.py")
 
     assert first.exit_code == 0
     assert second.exit_code == 0
@@ -462,10 +452,11 @@ def test_docker_sandbox_streams_throttled_execute_progress(
         return FakeProcess()
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
-    monkeypatch.setenv("ULTRA_DEEPAGENTS_SANDBOX_PROGRESS_INTERVAL_SECONDS", "999")
     backend = DockerSandboxBackend(
         workspace_dir=tmp_path / "workspace",
-        config=DockerSandboxConfig(image="ultra-agent-sandbox:test", timeout_seconds=60),
+        config=DockerSandboxConfig(
+            image="ultra-agent-sandbox:test", timeout_seconds=60, progress_interval_seconds=999
+        ),
         progress_callback=progress_events.append,
     )
 
@@ -748,7 +739,7 @@ def test_armed_admin_default_bounds_a_hung_execute(monkeypatch, tmp_path: Path, 
     16+ minutes until killed by hand). The hint is now SHRINK-ONLY: it bounds
     the call when below the ceiling (floored), and can never extend past the
     ceiling — admin precedence over extension is still the security boundary."""
-    from ultra_deepagents.config import RuntimeSettings
+    from ultra_deepagents.settings import RuntimeSettings
 
     # the default admin ceiling is armed (was 0 = unbounded -> a latent infinite hang)
     assert RuntimeSettings(openai_base_url="x", openai_model="m").sandbox_timeout_seconds == 21600
@@ -827,7 +818,7 @@ def test_a_canceled_command_does_not_start_when_its_turn_comes(
     started: list[list[str]] = []
     slot = threading.BoundedSemaphore(1)
     threads = concurrent.futures.ThreadPoolExecutor()
-    monkeypatch.setattr(docker, "_get_sandbox_semaphore", lambda: slot)
+    monkeypatch.setattr(docker, "command_slots", lambda _limit: slot)
     monkeypatch.setattr(docker, "_command_threads", threads)
     monkeypatch.setattr(
         docker, "_run_command_with_progress", lambda command, **_options: started.append(command)

@@ -8,7 +8,6 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.control_plane import Conflict, Unavailable
 from ultra_deepagents.run_control import (
     ControlPlaneRunLease,
@@ -21,6 +20,7 @@ from ultra_deepagents.run_control import (
     release_control_plane_run_lease,
     renew_control_plane_run_lease,
 )
+from ultra_deepagents.settings import RuntimeSettings
 from worker_stand_ins import ControlPlane
 
 RUN = "/v2/runs/run-1"

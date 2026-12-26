@@ -11,8 +11,11 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from unittest import mock
 
+import pytest
 from ultra_deepagents.rarespot import inference
+from ultra_deepagents.rarespot.config import RareSpotConfig
 from ultra_deepagents.rarespot.recipe import RECIPE
 
 RUNTIME_ROOT = Path(__file__).resolve().parents[1]
@@ -72,6 +75,42 @@ def test_detect_command_uses_the_recipe_unless_told_otherwise(monkeypatch, tmp_p
     config = _run_detect_command(monkeypatch, tmp_path, "--conf", "0", "--iou", "0.3")["config"]
     assert (config.conf, config.iou) == (0.0, 0.3)
     assert config.tile_size == RECIPE.tile_size
+
+
+def _config_from_env(**variables: str) -> RareSpotConfig:
+    with mock.patch.dict(os.environ, variables, clear=True):
+        return RareSpotConfig.from_env()
+
+
+def test_training_uses_the_recipe_unless_a_deployment_changes_it() -> None:
+    assert _config_from_env(PRAIRIE_FIXED_IMGSZ=" ") == RareSpotConfig(
+        weights_path=REPO_ROOT / "data/models/yolo/RareSpotWeights.pt",
+        yolov5_path=REPO_ROOT / "third_party/yolov5",
+    )
+    assert _config_from_env(
+        YOLOV5_RARESPOT_WEIGHTS="/models/weights.pt",
+        YOLOV5_RUNTIME_PATH="/opt/yolov5",
+        PRAIRIE_FIXED_IMGSZ="1280",
+        ULTRA_RARESPOT_TILE_OVERLAP="0.5",
+        ULTRA_RARESPOT_STABILITY="off",
+        ULTRA_RARESPOT_STABILITY_MATCH_IOU="0.4",
+    ) == RareSpotConfig(
+        weights_path=Path("/models/weights.pt"),
+        yolov5_path=Path("/opt/yolov5"),
+        tile_size=1280,
+        tile_overlap=0.5,
+        stability=False,
+        stability_match_iou=0.4,
+    )
+
+
+@pytest.mark.parametrize(
+    "variable",
+    ["PRAIRIE_FIXED_IMGSZ", "ULTRA_RARESPOT_TILE_OVERLAP", "ULTRA_RARESPOT_STABILITY"],
+)
+def test_a_value_that_cannot_be_read_names_its_variable(variable: str) -> None:
+    with pytest.raises(ValueError, match=f"^{variable} has to be "):
+        _config_from_env(**{variable: "half"})
 
 
 def test_detector_imports_with_only_the_files_the_sandbox_image_copies(tmp_path) -> None:

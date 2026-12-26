@@ -7,7 +7,6 @@ that a tool shows to the agent names them.
 from __future__ import annotations
 
 import logging
-import os
 import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -16,8 +15,8 @@ from typing import Any
 import openai
 from langchain_core.messages import AIMessage, HumanMessage
 
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.model import build_vision_chat_model
+from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.tool_support import ToolFailure
 
 logger = logging.getLogger(__name__)
@@ -26,21 +25,9 @@ _FAST_MAX_TOKENS = 768  # triage budget: a quick label needs no long CoT
 _MAX_REASON_CHARS = 300
 
 
-def _resolve_max_inflight_vlm_workers() -> int:
-    raw = os.getenv("ULTRA_QWEN_VLM_MAX_INFLIGHT_WORKERS", "").strip()
-    try:
-        value = int(raw)
-    except ValueError:
-        value = 0
-    # Bound the orphaned daemon threads a persistently hung vision endpoint can
-    # leave behind, while staying well above the fleet's healthy concurrency
-    # (worker_max_concurrency x per-run VLM fan-out) so real concurrent calls
-    # queue for a slot instead of being failed with a misleading "stalled" error.
-    return value if value > 0 else 64
-
-
-_MAX_INFLIGHT_VLM_WORKERS = _resolve_max_inflight_vlm_workers()
-_VLM_WORKER_SLOTS = threading.BoundedSemaphore(_MAX_INFLIGHT_VLM_WORKERS)
+# A call that hangs keeps its slot, because Python cannot stop the thread that it is in. All runs of
+# this process share the slots for one limit, so there are never more such threads than that.
+_slots: dict[int, threading.BoundedSemaphore] = {}
 
 
 class _VlmDeadlineError(Exception):
@@ -56,7 +43,7 @@ class _VlmCapacityError(Exception):
     """The process-wide finite worker budget is occupied by calls that may be hung."""
 
 
-def _invoke_with_deadline(call: Any, *, timeout: float) -> Any:
+def _invoke_with_deadline(call: Any, *, timeout: float, slots: threading.BoundedSemaphore) -> Any:
     """Run a blocking call with a hard deadline and a finite process-wide orphan cap.
 
     Python cannot cancel a running thread. A timed-out worker therefore retains one
@@ -68,7 +55,7 @@ def _invoke_with_deadline(call: Any, *, timeout: float) -> Any:
     # vision calls queue instead of failing fast. Only a genuinely saturated pool —
     # every slot held by a hung call for a full deadline — raises. This is the
     # orphan-thread cap, not a concurrency throttle.
-    if not _VLM_WORKER_SLOTS.acquire(timeout=max(1.0, float(timeout))):
+    if not slots.acquire(timeout=max(1.0, float(timeout))):
         raise _VlmCapacityError("vision worker capacity is saturated by stalled model calls")
     box: dict[str, Any] = {}
 
@@ -78,13 +65,13 @@ def _invoke_with_deadline(call: Any, *, timeout: float) -> Any:
         except BaseException as exc:  # noqa: BLE001 - relay every error to the caller thread
             box["error"] = exc
         finally:
-            _VLM_WORKER_SLOTS.release()
+            slots.release()
 
     worker = threading.Thread(target=_run, name="vlm-invoke", daemon=True)
     try:
         worker.start()
     except BaseException:
-        _VLM_WORKER_SLOTS.release()
+        slots.release()
         raise
     worker.join(timeout)
     if worker.is_alive():
@@ -117,6 +104,8 @@ class VisionClient:
         # An analysis of a hundred images fans out into many calls. No more of them are sent at a
         # time than the server works on at once (its max-num-seqs).
         self._permits = threading.Semaphore(settings.qwen_vlm_max_concurrency)
+        limit = settings.qwen_vlm_max_inflight_workers
+        self._slots = _slots.setdefault(limit, threading.BoundedSemaphore(limit))
         # The model answers well within the request timeout, 1.5x is headroom. That timeout runs
         # between two bytes, so only this deadline guarantees that a call returns.
         self._deadline = settings.qwen_vlm_request_timeout_seconds * 1.5
@@ -167,7 +156,7 @@ class VisionClient:
         with self._permits:
             try:
                 answer: AIMessage = _invoke_with_deadline(
-                    lambda: model.invoke([message]), timeout=self._deadline
+                    lambda: model.invoke([message]), timeout=self._deadline, slots=self._slots
                 )
             except Exception as error:
                 failure = _failure(error)

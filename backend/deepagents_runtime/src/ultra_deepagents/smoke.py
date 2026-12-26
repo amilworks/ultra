@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import time
 
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.model import build_chat_model
+from ultra_deepagents.settings import RuntimeSettings
 
 
 def main() -> None:

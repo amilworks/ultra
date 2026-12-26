@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ultra_deepagents.config import RuntimeSettings
+from ultra_deepagents.settings import RuntimeSettings
 
 ROLE = "You are Ultra Research Agent, a careful scientific collaborator for expert users."
 

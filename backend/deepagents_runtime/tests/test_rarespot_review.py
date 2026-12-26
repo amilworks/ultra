@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 from PIL import Image, ImageDraw
-from ultra_deepagents.config import RuntimeSettings
+from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.training.adapters import MaterializeContext, TrainContext
 from ultra_deepagents.training.envelope import TrainingJobEnvelope
 from ultra_deepagents.training.rarespot import finetune as finetune_module

@@ -22,7 +22,6 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
 
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.control_plane import ControlPlane, ControlPlaneError, Identity
 from ultra_deepagents.derivatives.errors import (
     PROGRAM_OUTPUT_LIMIT,
@@ -44,6 +43,7 @@ from ultra_deepagents.derivatives.files import (
 from ultra_deepagents.derivatives.locks import DerivativeTarget, publication_lock, work_lock
 from ultra_deepagents.imaging.constants import MAX_COMPOSITE_CHANNELS
 from ultra_deepagents.imaging.engine_api import SCRUB_MAX_DIMENSION
+from ultra_deepagents.settings import RuntimeSettings
 
 VIDEO_MANIFEST_SCHEMA = "ultra.image-video-export-manifest.v1"
 VIDEO_RECIPE_SCHEMA = "ultra.image-video-export-recipe.v1"
@@ -432,7 +432,7 @@ def _manifest_ready(job: dict[str, Any]) -> bool:
 def _frame_reader(job: dict[str, Any]) -> Callable[[int], bytes]:
     """How this job gets one PNG frame from the control plane, by its index in the source."""
     settings = RuntimeSettings.from_env()
-    if not settings.control_base_url or not settings.control_worker_token:
+    if not settings.control_worker_token:
         raise TransientDerivativeError("video_frame_service_not_configured")
     owner = Identity(
         user_id=job["owner_user_id"], org_id=job["owner_org_id"], role=job["owner_role"]

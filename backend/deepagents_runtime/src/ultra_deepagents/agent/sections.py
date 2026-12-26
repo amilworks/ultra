@@ -21,7 +21,7 @@ from ultra_deepagents.agent.subagents import (
     SubagentSpec,
 )
 from ultra_deepagents.agent.surface import RunSurface
-from ultra_deepagents.config import RuntimeSettings
+from ultra_deepagents.settings import RuntimeSettings
 
 Condition = Callable[[RunSurface], bool]
 

@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 from fake_agent import TitleModel
-from ultra_deepagents.config import RuntimeSettings
+from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.title_generation import (
     _build_title_model,
     fallback_conversation_title,

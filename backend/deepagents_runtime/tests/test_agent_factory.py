@@ -35,7 +35,6 @@ from ultra_deepagents.agent.subagents import (
 )
 from ultra_deepagents.agent.surface import RunSurface
 from ultra_deepagents.code_execution.docker import DockerSandboxBackend
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.context_tools import (
     artifact_manifest_text,
@@ -48,6 +47,7 @@ from ultra_deepagents.multimodal import (
     BoundedImageMultimodalMiddleware,
     TextOnlyMultimodalMiddleware,
 )
+from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.steering import SteeringInboxMiddleware
 
 NO_TOOLS = RunSurface.of(())

@@ -27,7 +27,6 @@ from ultra_deepagents.agent.sections import RESEARCH_SECTIONS, compose
 from ultra_deepagents.agent.subagents import VISION_REASONER, SubagentSpec, build_subagents
 from ultra_deepagents.agent.surface import RunSurface, build_tools, select_subagents
 from ultra_deepagents.agent.trace import trace_configuration
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.deepagents_compat import (
     DEEPAGENTS_WRITE_FILE_DESCRIPTION,
@@ -38,6 +37,7 @@ from ultra_deepagents.model import build_chat_model
 from ultra_deepagents.multimodal import TextOnlyMultimodalMiddleware
 from ultra_deepagents.progress_guard import attempt_ledger_path
 from ultra_deepagents.prompt_trace import PromptTrace
+from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.steering import SteeringInboxMiddleware
 from ultra_deepagents.subagent_resilience import SubagentFailureIsolationMiddleware
 from ultra_deepagents.todo_reminders import UltraTodoReminderMiddleware

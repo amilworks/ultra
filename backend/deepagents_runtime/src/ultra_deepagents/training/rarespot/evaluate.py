@@ -273,7 +273,6 @@ def _run_operating_point_pass(
         config = RareSpotConfig.from_paths(
             weights_path=weights_uri,
             yolov5_path=yolov5_path,
-            artifact_root=out_dir,
             tile_size=RECIPE.tile_size,
             conf=RECIPE.conf,
             iou=RECIPE.iou,
@@ -343,7 +342,6 @@ def smoke_test_local(weights_uri: str, gold_sample: Any) -> None:
     config = RareSpotConfig.from_paths(
         weights_path=weights_uri,
         yolov5_path=yolov5_path,
-        artifact_root=out_dir,
         tile_size=RECIPE.tile_size,
         conf=RECIPE.conf,
         iou=RECIPE.iou,

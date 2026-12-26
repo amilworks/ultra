@@ -100,88 +100,38 @@ def _reset_docker_image_id_cache_for_tests() -> None:
         _docker_image_id_cache.clear()
 
 
-# Process-wide admission control for sandbox containers. A single worker runs up to
-# worker_max_concurrency (default 64) runs at once, and each run can launch a code-exec
-# container; with N worker replicas pointed at ONE Docker daemon the in-flight container
-# count is N x that. Without a shared ceiling, a burst of (by default unbounded-memory)
-# sandboxes can OOM the host. This semaphore bounds simultaneous `docker run`s per worker
-# PROCESS, so it is the guard to set before running multiple workers against one daemon.
-# 0 (the default) disables it, leaving single-worker behaviour unchanged. Mirrors the
-# git-clone semaphore in git_staging.py.
-_sandbox_slot_lock = threading.Lock()
-_sandbox_semaphore: threading.BoundedSemaphore | None = None
-_sandbox_semaphore_ready = False
+# A worker has many runs at once, and each of them can start containers. All of them share the slots
+# for one limit, or together they could use up the memory of the machine.
+_slots: dict[int, threading.BoundedSemaphore] = {}
 
 
-def _sandbox_max_concurrency_from_env() -> int:
-    try:
-        return max(0, int(os.getenv("ULTRA_DEEPAGENTS_SANDBOX_MAX_CONCURRENCY", "0")))
-    except ValueError:
-        return 0
-
-
-def _sandbox_queue_timeout_seconds() -> float:
-    """How long execute() waits for a free slot before returning a retryable busy
-    result. Bounded so a saturated cap can never block a command forever; <=0 waits
-    indefinitely."""
-    try:
-        return max(0.0, float(os.getenv("ULTRA_DEEPAGENTS_SANDBOX_QUEUE_TIMEOUT_SECONDS", "120")))
-    except ValueError:
-        return 120.0
-
-
-def _get_sandbox_semaphore() -> threading.BoundedSemaphore | None:
-    """Lazily build the process-wide sandbox semaphore from the env (None = disabled).
-
-    Built once and cached so every per-run DockerSandboxBackend shares one ceiling.
-    """
-    global _sandbox_semaphore, _sandbox_semaphore_ready
-    if not _sandbox_semaphore_ready:
-        with _sandbox_slot_lock:
-            if not _sandbox_semaphore_ready:
-                limit = _sandbox_max_concurrency_from_env()
-                _sandbox_semaphore = threading.BoundedSemaphore(limit) if limit > 0 else None
-                _sandbox_semaphore_ready = True
-    return _sandbox_semaphore
-
-
-def _reset_sandbox_semaphore_for_tests() -> None:
-    """Test-only: drop the cached semaphore so the next call re-reads the env."""
-    global _sandbox_semaphore, _sandbox_semaphore_ready
-    with _sandbox_slot_lock:
-        _sandbox_semaphore = None
-        _sandbox_semaphore_ready = False
+def command_slots(limit: int) -> threading.BoundedSemaphore | None:
+    """The slots of this process for commands, or None without a limit."""
+    if limit <= 0:
+        return None
+    return _slots.setdefault(limit, threading.BoundedSemaphore(limit))
 
 
 @dataclass(frozen=True)
 class DockerSandboxConfig:
+    """The limits of a sandbox, which ``settings.py`` explains, and whose it is. 0 is no limit."""
+
     image: str
     network: str = "none"
     cpus: float = 0.0
     memory: str = ""
     pids_limit: int = 0
-    # None preserves the generic sandbox's environment-controlled compatibility
-    # behavior. Security-sensitive typed primitives clone the backend with True,
-    # so a process-level opt-out cannot weaken their container after registration.
-    no_new_privileges: bool | None = None
-    # Size of /dev/shm inside the container. Docker's default is a tiny 64MB, which
-    # makes torch DataLoader(num_workers>0), OpenCV, joblib/loky, and any
-    # multiprocessing shared-memory array crash with an opaque "Bus error (core
-    # dumped)" the moment it fills. Scientific parallelism needs real shared memory,
-    # so set this generously (e.g. "8g"). Empty keeps the Docker default.
     shm_size: str = ""
-    # GPU passthrough for in-sandbox code (e.g. "all" or "device=0"). Empty = no GPU
-    # in the sandbox (the default). Opt-in per deployment: only set on a node whose
-    # Docker daemon has the NVIDIA container runtime, or `docker run` fails outright.
     gpus: str = ""
+    no_new_privileges: bool = True
     timeout_seconds: int = 0
     output_limit_bytes: int = 0
-    # Identity stamped onto every container as Docker labels so the reaper
-    # (code_execution/cleanup.reap_orphaned_sandbox_containers) can find and remove
-    # leftover/orphaned sandbox containers WITHOUT ever touching a non-Ultra container
-    # on a shared daemon. worker_id/run_id are diagnostic-only (let an operator trace a
-    # leaked container back to its run); the reaper's kill set is gated by the
-    # ultra.sandbox=1 label plus the per-container ultra.sandbox.cap (= its time limit).
+    progress_interval_seconds: float = 0.0
+    progress_max_line_chars: int = 0
+    max_concurrency: int = 0
+    queue_timeout_seconds: float = 0.0
+    # Labels of the container, for whoever traces one back. The reaper (cleanup.py) does not go by
+    # them: it takes containers with the label ultra.sandbox=1 that are older than their time limit.
     worker_id: str = ""
     run_id: str = ""
 
@@ -354,15 +304,7 @@ class DockerSandboxBackend(BaseSandbox):
         ]
         if name is not None:
             docker_command.extend(["--name", name])
-        # no-new-privileges blocks setuid escalation, but snap-packaged docker (e.g. stitch)
-        # denies exec under it ("operation not permitted"). Allow a per-node opt-out via env
-        # while keeping --cap-drop ALL / --network none / --read-only / tmpfs intact.
-        no_new_privileges = self.config.no_new_privileges
-        if no_new_privileges is None:
-            no_new_privileges = os.getenv(
-                "ULTRA_DEEPAGENTS_SANDBOX_NO_NEW_PRIVILEGES", "true"
-            ).strip().lower() not in ("0", "false", "no")
-        if no_new_privileges:
+        if self.config.no_new_privileges:
             docker_command.extend(["--security-opt", "no-new-privileges"])
         if self.outputs_dir is not None:
             docker_command.extend(
@@ -455,25 +397,16 @@ class DockerSandboxBackend(BaseSandbox):
         timeout_seconds = resolve_execute_timeout(timeout, self.config.timeout_seconds)
         timeout_hint_applied = timeout_seconds != max(0, int(self.config.timeout_seconds))
 
-        # Aggregate, process-wide admission control: when an operator sets a cap
-        # (ULTRA_DEEPAGENTS_SANDBOX_MAX_CONCURRENCY > 0) bound how many sandbox
-        # containers this worker can have in flight at once. Acquire BEFORE launching,
-        # release in finally, and fail fast with a retryable busy result rather than
-        # blocking a worker thread forever when the cap is saturated.
-        semaphore = _get_sandbox_semaphore()
-        acquired = False
-        if semaphore is not None:
-            queue_timeout = _sandbox_queue_timeout_seconds()
-            acquired = semaphore.acquire(timeout=queue_timeout if queue_timeout > 0 else None)
-            if not acquired:
-                return ExecuteResponse(
-                    output=(
-                        "Sandbox is at capacity: the per-worker concurrency cap "
-                        "(ULTRA_DEEPAGENTS_SANDBOX_MAX_CONCURRENCY) is full. No code was "
-                        "run; retry shortly."
-                    ),
-                    exit_code=_SANDBOX_BUSY_EXIT_CODE,
-                )
+        slots = command_slots(self.config.max_concurrency)
+        if slots and not slots.acquire(timeout=self.config.queue_timeout_seconds or None):
+            return ExecuteResponse(
+                output=(
+                    "Sandbox is at capacity: the per-worker concurrency cap "
+                    "(ULTRA_DEEPAGENTS_SANDBOX_MAX_CONCURRENCY) is full. No code was "
+                    "run; retry shortly."
+                ),
+                exit_code=_SANDBOX_BUSY_EXIT_CODE,
+            )
         name = f"ultra-sandbox-{uuid.uuid4().hex}"
         try:
             if canceled.is_set():
@@ -485,6 +418,8 @@ class DockerSandboxBackend(BaseSandbox):
                     canceled=canceled,
                     source_command=command,
                     progress_callback=self._emit_execute_progress,
+                    progress_interval=self.config.progress_interval_seconds,
+                    max_line_chars=self.config.progress_max_line_chars,
                 )
             except FileNotFoundError:
                 return ExecuteResponse(output="Docker executable not found.", exit_code=127)
@@ -542,8 +477,8 @@ class DockerSandboxBackend(BaseSandbox):
                 truncated=truncated,
             )
         finally:
-            if acquired:
-                semaphore.release()
+            if slots:
+                slots.release()
 
     def _emit_execute_progress(self, event: ExecuteProgressEvent) -> None:
         payload = event.to_payload()
@@ -613,6 +548,8 @@ def _run_command_with_progress(
     canceled: threading.Event,
     source_command: str,
     progress_callback: Callable[[ExecuteProgressEvent], None],
+    progress_interval: float,
+    max_line_chars: int,
 ) -> subprocess.CompletedProcess[str]:
     """Run the docker client. TimeoutExpired: the time is up, or ``canceled`` was set.
 
@@ -651,7 +588,6 @@ def _run_command_with_progress(
     last_emit_at = 0.0
     pending_line: tuple[str, str] | None = None
     pending_line_count = 0
-    progress_interval = _sandbox_progress_interval_seconds()
 
     def emit_progress(
         stream: str,
@@ -666,7 +602,7 @@ def _run_command_with_progress(
             ExecuteProgressEvent(
                 command=source_command,
                 stream=stream,
-                text=_progress_line_text(line),
+                text=_progress_line_text(line, max_line_chars),
                 elapsed_seconds=max(0.0, last_emit_at - started),
                 output_size_chars=output_size_chars,
                 progress_index=progress_index,
@@ -761,30 +697,9 @@ def _join_readers(readers: list[threading.Thread]) -> None:
         reader.join(timeout=1)
 
 
-def _sandbox_progress_interval_seconds() -> float:
-    try:
-        return max(
-            0.0,
-            float(os.getenv("ULTRA_DEEPAGENTS_SANDBOX_PROGRESS_INTERVAL_SECONDS", "5")),
-        )
-    except ValueError:
-        return 5.0
-
-
-def _sandbox_progress_max_line_chars() -> int:
-    try:
-        return max(
-            80,
-            int(os.getenv("ULTRA_DEEPAGENTS_SANDBOX_PROGRESS_MAX_LINE_CHARS", "1200")),
-        )
-    except ValueError:
-        return 1200
-
-
-def _progress_line_text(line: str) -> str:
+def _progress_line_text(line: str, limit: int) -> str:
     text = line.rstrip("\r\n")
-    limit = _sandbox_progress_max_line_chars()
-    if len(text) <= limit:
+    if limit <= 0 or len(text) <= limit:
         return text
     return text[: max(0, limit - 24)] + "... [line truncated]"
 

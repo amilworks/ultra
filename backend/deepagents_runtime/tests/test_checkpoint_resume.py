@@ -360,9 +360,9 @@ def test_run_job_resumes_with_none_payload_and_seeded_sequencer_when_checkpoint_
     run's already-persisted events so resumed events are not deduped away."""
     import asyncio
 
-    from ultra_deepagents.config import RuntimeSettings
     from ultra_deepagents.runner import run_job
     from ultra_deepagents.schemas import RunJobEnvelope
+    from ultra_deepagents.settings import RuntimeSettings
 
     agent = FakeAgent([answer("resumed answer")], pending=("tools",))
     built_with: dict = {}
@@ -434,9 +434,9 @@ def test_run_job_resumes_with_none_payload_and_seeded_sequencer_when_checkpoint_
 def test_run_job_starts_fresh_when_no_checkpoint_pending(tmp_path):
     import asyncio
 
-    from ultra_deepagents.config import RuntimeSettings
     from ultra_deepagents.runner import run_job
     from ultra_deepagents.schemas import RunJobEnvelope
+    from ultra_deepagents.settings import RuntimeSettings
 
     agent = FakeAgent([answer("fresh")])
     published: list[dict] = []
@@ -483,10 +483,10 @@ def test_run_job_starts_fresh_when_no_checkpoint_pending(tmp_path):
 def test_run_job_completed_checkpoint_waits_without_publishing_or_recomputing(tmp_path):
     import asyncio
 
-    from ultra_deepagents.config import RuntimeSettings
     from ultra_deepagents.run.errors import CheckpointReconciliationPendingError
     from ultra_deepagents.runner import run_job
     from ultra_deepagents.schemas import RunJobEnvelope
+    from ultra_deepagents.settings import RuntimeSettings
 
     agent = FakeAgent()
     published: list[dict] = []

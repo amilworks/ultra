@@ -267,7 +267,6 @@ def test_the_answer_decides_whether_a_video_is_tried_again(
     ("setting", "value", "code"),
     [
         ("ULTRA_CONTROL_WORKER_TOKEN", " ", "video_frame_service_not_configured"),
-        ("ULTRA_CONTROL_BASE_URL", "", "video_frame_service_not_configured"),
         ("ULTRA_CONTROL_BASE_URL", "http://control.test", "video_frame_service_unavailable"),
     ],
 )

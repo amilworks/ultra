@@ -14,9 +14,9 @@ from dataclasses import dataclass, replace
 from typing import Any
 from urllib.parse import quote
 
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.control_plane import ControlPlane, ControlPlaneError, Identity
 from ultra_deepagents.schemas import RunJobEnvelope
+from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.worker.lease import ACQUIRE_TIMEOUT_SECONDS
 
 logger = logging.getLogger(__name__)

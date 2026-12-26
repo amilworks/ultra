@@ -1,6 +1,6 @@
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.model import build_chat_model
+from ultra_deepagents.settings import RuntimeSettings
 
 
 def test_build_chat_model_uses_openai_compatible_base_url():
@@ -166,8 +166,8 @@ def test_build_chat_model_publishes_context_window_for_adaptive_summarization():
     would drop the subagent ToolStrategy auto-retry handoff)."""
     from deepagents.middleware.summarization import compute_summarization_defaults
     from langchain.agents.factory import _supports_provider_strategy
-    from ultra_deepagents.config import RuntimeSettings
     from ultra_deepagents.model import build_chat_model
+    from ultra_deepagents.settings import RuntimeSettings
 
     base = dict(openai_base_url="http://127.0.0.1:9/v1", openai_model="deepseek_v4")
 

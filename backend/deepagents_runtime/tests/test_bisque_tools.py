@@ -14,8 +14,8 @@ from ultra_deepagents.agent import build_research_agent
 from ultra_deepagents.agent.run_context import build_run_context_brief
 from ultra_deepagents.agent.surface import RunSurface
 from ultra_deepagents.bisque.tools import _metadata_filter_list, build_bisque_tools
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
+from ultra_deepagents.settings import RuntimeSettings
 
 _SETTINGS = RuntimeSettings(
     openai_base_url="http://localhost:8001/v1",

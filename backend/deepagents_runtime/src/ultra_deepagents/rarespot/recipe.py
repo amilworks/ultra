@@ -3,8 +3,8 @@ training and evaluation must share.
 
 Users run the detector with these values and a promotion is measured with them,
 so a value that stood in two places could change for one and not the other.
-This module imports only the standard library: the runtime settings and the
-code sandbox both load it early.
+This module imports only the standard library, because the code sandbox and
+the GPU host load it too.
 """
 
 from __future__ import annotations

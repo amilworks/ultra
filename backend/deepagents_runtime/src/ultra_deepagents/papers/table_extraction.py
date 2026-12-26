@@ -15,7 +15,6 @@ from typing import TYPE_CHECKING, Any, Literal
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
 
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.papers.table_evidence import (
     PAPER_TABLE_EVIDENCE_SCHEMA,
@@ -27,6 +26,7 @@ from ultra_deepagents.papers.table_evidence import (
     seal_paper_table_evidence,
 )
 from ultra_deepagents.papers.tools import render_paper_page_from_cache
+from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.tool_support import RunPaths, ToolFailure
 
 if TYPE_CHECKING:

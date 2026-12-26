@@ -25,19 +25,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
-
-def _max_concurrent_clones_from_env() -> int:
-    try:
-        return max(1, int(os.getenv("ULTRA_DEEPAGENTS_GIT_STAGING_MAX_CONCURRENT_CLONES", "4")))
-    except ValueError:
-        return 4
-
-
-# Process-wide cap on simultaneous clones. The per-clone byte cap multiplies by
-# worker concurrency (up to 64 runs); without a shared limit a clone flood could
-# fill a shared disk that co-hosts the control plane. One semaphore per worker
-# process bounds the aggregate in-flight footprint.
-_CLONE_SEMAPHORE = threading.BoundedSemaphore(_max_concurrent_clones_from_env())
+# A clone may use up to max_bytes of a disk that others share, also with the control plane. So all
+# runs of this process share the slots for one limit.
+_slots: dict[int, threading.BoundedSemaphore] = {}
 
 # A commit is a 7-40 char hex SHA; a ref is a conservative branch/tag charset.
 _SHA_RE = re.compile(r"\A[0-9a-fA-F]{7,40}\Z")
@@ -93,6 +83,7 @@ class GitStagingConfig:
     max_bytes: int = 2 * 1024**3
     timeout_seconds: int = 600
     depth: int = 1
+    max_concurrent_clones: int = 4
 
 
 def _normalize_host(host: str | None) -> str:
@@ -196,7 +187,9 @@ def clone_repo_to_dir(
     # clone flood or a giant tip from ENOSPC-ing a shared partition. The slot wait
     # is always finite (even if git ops are configured unbounded) so a saturated
     # semaphore can never deadlock the worker.
-    if not _CLONE_SEMAPHORE.acquire(timeout=timeout or 600):
+    limit = config.max_concurrent_clones
+    slots = _slots.setdefault(limit, threading.BoundedSemaphore(limit))
+    if not slots.acquire(timeout=timeout or 600):
         raise GitStageError("staging_busy", "Too many concurrent repo clones; try again shortly.")
     try:
         _check_free_disk(dest.parent, config.max_bytes)
@@ -205,10 +198,7 @@ def clone_repo_to_dir(
             depth=depth, timeout=timeout, allowed_protocols=allowed_protocols,
         )
     finally:
-        try:
-            _CLONE_SEMAPHORE.release()
-        except ValueError:
-            pass
+        slots.release()
 
 
 def _check_free_disk(parent: Path, max_bytes: int) -> None:

@@ -17,10 +17,10 @@ from typing import Any
 
 import pytest
 from langgraph.graph.message import add_messages
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.run.request import request_text, starting_messages
 from ultra_deepagents.runner import _steer_barrier_continuation
 from ultra_deepagents.schemas import RunJobEnvelope
+from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.steering import (
     STEER_CONTENT_PREFIX,
     SteeringInbox,

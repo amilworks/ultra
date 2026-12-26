@@ -23,12 +23,12 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, HumanMessage
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from ultra_deepagents.agent import build_research_agent
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.progress_guard import AttemptLedger, ProgressStallDetector
 from ultra_deepagents.run.events import PublishEvent, RunEmitter, RunEventSequencer
 from ultra_deepagents.run.setup import Run
 from ultra_deepagents.schemas import RunJobEnvelope
+from ultra_deepagents.settings import RuntimeSettings
 
 Event = dict[str, Any]
 

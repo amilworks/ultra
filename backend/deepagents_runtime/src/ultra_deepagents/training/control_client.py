@@ -9,7 +9,6 @@ import logging
 from typing import Any
 from urllib.parse import quote
 
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.control_plane import (
     Conflict,
     ControlPlane,
@@ -18,6 +17,7 @@ from ultra_deepagents.control_plane import (
     is_temporary,
     with_retries,
 )
+from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.training.envelope import TrainingJobEnvelope
 from ultra_deepagents.worker.lease import ACQUIRE_TIMEOUT_SECONDS
 

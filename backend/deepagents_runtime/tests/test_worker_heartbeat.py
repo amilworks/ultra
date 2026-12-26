@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
-from ultra_deepagents.config import RuntimeSettings
+from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.worker.heartbeat import Heartbeat
 from worker_stand_ins import ControlPlane
 

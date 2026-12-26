@@ -15,8 +15,8 @@ from typing import Any
 
 import nats
 import pytest
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.control_plane import Conflict, ControlPlane, Refused, Unavailable
+from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.training.adapters import (
     ADAPTERS,
     MaterializeContext,

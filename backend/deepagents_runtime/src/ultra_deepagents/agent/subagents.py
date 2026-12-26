@@ -12,13 +12,13 @@ from langchain.agents.middleware.types import AgentMiddleware
 from langchain_core.tools import BaseTool
 
 from ultra_deepagents.agent.prompts import LONG_COMPUTE_RUNTIME_GUIDANCE
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.deepagents_compat import build_deepagents_07_middleware
 from ultra_deepagents.model import build_vision_chat_model
 from ultra_deepagents.multimodal import (
     BoundedImageMultimodalMiddleware,
     TextOnlyMultimodalMiddleware,
 )
+from ultra_deepagents.settings import RuntimeSettings
 
 SCOPED_DELEGATION_CONFIDENCE_LEVELS = ["high", "medium", "low", "unresolved"]
 

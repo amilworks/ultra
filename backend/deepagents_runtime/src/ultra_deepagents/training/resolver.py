@@ -12,8 +12,8 @@ import logging
 from typing import Any
 from urllib.parse import quote, urlencode
 
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.control_plane import ControlPlane, ControlPlaneError, Identity
+from ultra_deepagents.settings import RuntimeSettings
 
 logger = logging.getLogger(__name__)
 

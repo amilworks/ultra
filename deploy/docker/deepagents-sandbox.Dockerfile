@@ -135,15 +135,14 @@ RUN python -m pip install --no-cache-dir --constraint /opt/constraints.txt \
 
 # Bake the RareSpot prairie-dog detection assets so the prairie-dog-detection Skill
 # runs entirely in the --network none sandbox (which mounts only /workspace+/outputs).
-# A minimal ultra_deepagents tree (empty __init__, standalone config.py, the rarespot
-# package) preserves the ultra_deepagents.rarespot import path WITHOUT dragging
-# nats/langgraph; yolov5 is the vendored runtime (IPython import made optional). The
-# 88MB weights are lab data (data/ is untracked except a .gitkeep), so they bake in
-# only when present in the build context: production/lab builds have them, a clean
-# clone builds a weights-less sandbox and the Skill fails fast at runtime instead of
-# the image failing to build. The CLI imports the package and the detect subprocess
-# sets YOLOv5_AUTOINSTALL=false (no offline pip).
-COPY backend/deepagents_runtime/src/ultra_deepagents/config.py /opt/rarespot/ultra_deepagents/config.py
+# A minimal ultra_deepagents tree (empty __init__, the rarespot package) preserves the
+# ultra_deepagents.rarespot import path WITHOUT dragging nats/langgraph; yolov5 is the
+# vendored runtime (IPython import made optional). The 88MB weights are lab data (data/
+# is untracked except a .gitkeep), so they bake in only when present in the build
+# context: production/lab builds have them, a clean clone builds a weights-less sandbox
+# and the Skill fails fast at runtime instead of the image failing to build. The CLI
+# imports the package and the detect subprocess sets YOLOv5_AUTOINSTALL=false (no
+# offline pip).
 COPY backend/deepagents_runtime/src/ultra_deepagents/rarespot /opt/rarespot/ultra_deepagents/rarespot
 COPY backend/deepagents_runtime/skills/prairie-dog-detection/rarespot_detect.py /opt/rarespot/rarespot_detect.py
 COPY third_party/yolov5 /opt/rarespot/yolov5

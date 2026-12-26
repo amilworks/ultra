@@ -16,8 +16,8 @@ from ultra_deepagents.code_execution.docker import (
     DockerSandboxConfig,
     resolve_docker_image_id,
 )
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
+from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.training.serving import RunWeights
 
 MEMORY_PATHS = [
@@ -139,8 +139,13 @@ def build_sandbox_backend(
             pids_limit=settings.sandbox_pids_limit,
             shm_size=settings.sandbox_shm_size,
             gpus=settings.sandbox_gpus,
+            no_new_privileges=settings.sandbox_no_new_privileges,
             timeout_seconds=settings.sandbox_timeout_seconds,
             output_limit_bytes=settings.sandbox_output_limit_bytes,
+            progress_interval_seconds=settings.sandbox_progress_interval_seconds,
+            progress_max_line_chars=settings.sandbox_progress_max_line_chars,
+            max_concurrency=settings.sandbox_max_concurrency,
+            queue_timeout_seconds=settings.sandbox_queue_timeout_seconds,
             worker_id=settings.worker_id,
             run_id=run_id,
         ),

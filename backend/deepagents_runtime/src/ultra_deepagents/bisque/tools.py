@@ -16,9 +16,9 @@ from typing import Any
 from langchain.tools import ToolRuntime
 from langchain_core.tools import BaseTool, StructuredTool
 
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.control_plane import ControlPlane, ControlPlaneError
+from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.tool_support import RunPaths, ToolFailure, string_list, tool_result
 
 _UPLOAD = "bisque.upload"

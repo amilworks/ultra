@@ -10,8 +10,8 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.control_plane import ControlPlane, ControlPlaneError, Identity
+from ultra_deepagents.settings import RuntimeSettings
 
 logger = logging.getLogger(__name__)
 

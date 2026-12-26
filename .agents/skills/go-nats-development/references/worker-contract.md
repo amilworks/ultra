@@ -10,7 +10,7 @@ test name or copy historical envelope fields without reading their consumers.
   `internal/domain`, `internal/config/config.go`, and store append queries.
 - Python: `src/ultra_deepagents/worker/` (shared by all queue workers),
   `nats_worker.py`, `run_control.py`, `run_events.py`, `run/events.py`, `runner.py`,
-  `schemas.py`, and `config.py`.
+  `schemas.py`, and `settings.py`.
 - Go paths are relative to `backend/controlplane`; Python paths to
   `backend/deepagents_runtime`.
 

@@ -5,7 +5,6 @@ contradictory prompts — these tests pin the separation."""
 from __future__ import annotations
 
 import asyncio
-from dataclasses import replace
 from types import SimpleNamespace
 
 from deepagents.backends import StateBackend
@@ -14,8 +13,8 @@ from langchain_core.messages import ToolMessage
 from ultra_deepagents.agent.prompts import OCR_DELEGATION_GUIDANCE
 from ultra_deepagents.agent.subagents import OCR_READER, VISION_REASONER, build_subagents
 from ultra_deepagents.agent.surface import select_subagents
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.schemas import RunJobEnvelope
+from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.subagent_resilience import SubagentFailureIsolationMiddleware
 
 
@@ -25,16 +24,14 @@ class _NamedTool:
 
 
 def _vision_settings(**overrides) -> RuntimeSettings:
-    return replace(
-        RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="test-model",
-            qwen_vlm_enabled=True,
-            qwen_vlm_base_url="http://vlm.example.test/v1",
-            qwen_vlm_api_key="test-key",
-        ),
-        **overrides,
-    )
+    settings = {
+        "openai_base_url": "http://example.test/v1",
+        "openai_model": "test-model",
+        "qwen_vlm_enabled": True,
+        "qwen_vlm_base_url": "http://vlm.example.test/v1",
+        "qwen_vlm_api_key": "test-key",
+    }
+    return RuntimeSettings(**settings | overrides)
 
 
 def _context(goal: str):

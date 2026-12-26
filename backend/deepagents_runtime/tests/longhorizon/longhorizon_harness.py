@@ -55,9 +55,9 @@ from langchain_core.runnables import Runnable
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from ultra_deepagents.agent import build_research_agent
 from ultra_deepagents.checkpointing import DurableCheckpointer, InMemoryCheckpointStateStore
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.runner import run_job
 from ultra_deepagents.schemas import RunJobEnvelope
+from ultra_deepagents.settings import RuntimeSettings
 
 # Stable substrings of the runner's corrective prompts (asserted in runner.py's
 # own text; policies key on them to react the way a real model would).

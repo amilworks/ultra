@@ -15,8 +15,8 @@ from ultra_deepagents.code_execution.git_staging import (
     validate_git_repo_url,
     validate_ref,
 )
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
+from ultra_deepagents.settings import RuntimeSettings
 
 ALLOWED = ("github.com",)
 # The default cap asks for 4 GiB of free disk.
@@ -177,12 +177,12 @@ def test_clone_repo_to_dir_caps_concurrent_clones(tmp_path: Path, monkeypatch):
     # Saturate a single-slot semaphore so the next clone is refused, not blocked.
     busy = threading.BoundedSemaphore(1)
     busy.acquire()
-    monkeypatch.setattr(gs, "_CLONE_SEMAPHORE", busy)
+    monkeypatch.setitem(gs._slots, 1, busy)
     with pytest.raises(GitStageError) as excinfo:
         clone_repo_to_dir(
             "https://github.com/o/r.git",
             tmp_path / "ws" / "repo",
-            config=GitStagingConfig(timeout_seconds=1),
+            config=GitStagingConfig(timeout_seconds=1, max_concurrent_clones=1),
         )
     assert excinfo.value.code == "staging_busy"
 

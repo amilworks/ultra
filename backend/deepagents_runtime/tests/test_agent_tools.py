@@ -23,7 +23,6 @@ from langchain_core.utils.function_calling import convert_to_openai_tool
 from PIL import Image
 from tool_harness import FakeControlPlane, call_tool, fake_vision_endpoint
 from ultra_deepagents.bisque.tools import build_bisque_tools
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.episodic.tools import build_episodic_tools
 from ultra_deepagents.notes.tools import NOTE_TOOL_NAMES, build_notes_tools
@@ -33,6 +32,7 @@ from ultra_deepagents.papers.table_evidence import (
 )
 from ultra_deepagents.papers.tools import build_paper_tools
 from ultra_deepagents.resources.tools import build_resource_tools
+from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.vision import build_vision_tools
 
 _SCHEMAS = Path(__file__).parent / "data" / "agent_tool_schemas.json"

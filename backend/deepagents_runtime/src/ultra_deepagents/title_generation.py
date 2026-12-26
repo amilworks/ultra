@@ -8,8 +8,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.model import build_chat_model
+from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.words import whole_words
 
 logger = logging.getLogger(__name__)

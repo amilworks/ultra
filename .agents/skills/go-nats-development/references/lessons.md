@@ -160,8 +160,8 @@ bad event starve a MaxAckPending=1 partition.
 
 **Guard:** `reconcileRunEventConsumer` compares 10 fields, UpdateConsumer,
 fallback delete+recreate. Partition count read via the SAME env chain on both
-sides (`ULTRA_NATS_EVENT_PARTITIONS` first — Go config.go:109-112, Python
-config.py:411-412).
+sides (`ULTRA_NATS_EVENT_PARTITIONS` first — Go `internal/config/config.go`,
+Python `settings.py`).
 **Rule:** consumer tuning changes are reconcile-safe IF you also update
 `runEventConsumerConfigMatches`; partition-count changes require a coordinated
 producer+consumer deploy — a mismatch silently strands events on unconsumed

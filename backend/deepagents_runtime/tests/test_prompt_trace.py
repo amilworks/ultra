@@ -14,9 +14,9 @@ import pytest
 from fake_agent import ScriptedModel
 from langchain_core.messages import AIMessage
 from ultra_deepagents.agent import build_research_agent
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.runner import run_job
 from ultra_deepagents.schemas import RunJobEnvelope
+from ultra_deepagents.settings import RuntimeSettings
 
 Event = dict[str, Any]
 

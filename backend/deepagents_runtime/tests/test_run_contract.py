@@ -10,10 +10,10 @@ from pathlib import Path
 
 import pytest
 from ultra_deepagents import run_contract
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.imaging import worker as image_worker
 from ultra_deepagents.run_contract import ENDING_EVENTS, FINISHED_STATUSES, EventKind, RunStatus
 from ultra_deepagents.schemas import RunJobEnvelope
+from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.training.envelope import TrainingJobEnvelope
 from ultra_deepagents.training.worker import TrainingWorkerSettings
 

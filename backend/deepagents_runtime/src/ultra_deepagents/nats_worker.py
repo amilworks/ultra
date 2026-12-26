@@ -22,7 +22,6 @@ from ultra_deepagents.code_execution.cleanup import (
     reap_orphaned_sandbox_containers,
     remove_run_folders,
 )
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context_tools import clear_steer_file_authorizations
 from ultra_deepagents.control_plane import Conflict, ControlPlaneError, Unavailable, is_temporary
 from ultra_deepagents.run.errors import CheckpointReconciliationPendingError
@@ -43,6 +42,7 @@ from ultra_deepagents.run_events import EventPublishError, RunEvents, event_mess
 from ultra_deepagents.run_folders import private_run_folder
 from ultra_deepagents.runner import run_job
 from ultra_deepagents.schemas import RunJobEnvelope
+from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.worker.heartbeat import Heartbeat
 from ultra_deepagents.worker.lease import LeaseKeepalive, renewal_interval
 from ultra_deepagents.worker.loop import Ack, Delivery, Drop, Outcome, Retry, WorkerLoop, finish
@@ -196,8 +196,6 @@ class NATSDeepAgentsWorker:
         ] = fetch_control_plane_user_profile,
     ) -> None:
         self.settings = settings or RuntimeSettings.from_env()
-        if self.settings.control_run_lease_required and not self.settings.control_base_url:
-            raise ValueError("control_run_lease_required needs a configured control_base_url")
         self._run_job = run_job_func
         self._run_status = run_status_func
         self._run_lease = run_lease_func

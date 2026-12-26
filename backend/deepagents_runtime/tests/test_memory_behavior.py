@@ -20,8 +20,8 @@ from ultra_deepagents.agent.backends import (
     resolve_org_policies_root,
     resolve_user_memory_root,
 )
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
+from ultra_deepagents.settings import RuntimeSettings
 
 
 class _PromptCapturingModel(FakeMessagesListChatModel):

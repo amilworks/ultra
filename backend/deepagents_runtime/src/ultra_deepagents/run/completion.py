@@ -6,11 +6,11 @@ import re
 from pathlib import Path
 from typing import Any
 
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.run.request import needs_answer, request_text
 from ultra_deepagents.run.turn import TurnResult
 from ultra_deepagents.run_outputs import has_render_proof
 from ultra_deepagents.schemas import RunJobEnvelope
+from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.words import request_classification_text
 
 _FIGURE_REQUEST_RE = re.compile(

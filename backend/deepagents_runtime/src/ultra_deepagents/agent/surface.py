@@ -27,12 +27,12 @@ from ultra_deepagents.agent.subagents import (
 )
 from ultra_deepagents.bisque.tools import build_bisque_tools
 from ultra_deepagents.code_execution.git_staging import GitStagingConfig
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.context_tools import build_context_tools, build_git_tools
 from ultra_deepagents.episodic.tools import build_episodic_tools
 from ultra_deepagents.papers.tools import build_paper_tools
 from ultra_deepagents.resources.tools import build_resource_tools
+from ultra_deepagents.settings import RuntimeSettings
 
 
 def build_tools(context: AgentRunContext, settings: RuntimeSettings) -> dict[str, list[Any]]:
@@ -112,4 +112,5 @@ def git_staging_config(settings: RuntimeSettings) -> GitStagingConfig:
         max_bytes=settings.git_staging_max_bytes,
         timeout_seconds=settings.git_staging_timeout_seconds,
         depth=settings.git_staging_depth,
+        max_concurrent_clones=settings.git_staging_max_concurrent_clones,
     )

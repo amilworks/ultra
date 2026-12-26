@@ -20,7 +20,6 @@ from typing import Any
 
 from nats.js.api import ConsumerConfig
 
-from ultra_deepagents.config import nats_stream_from_env, nats_url_from_env
 from ultra_deepagents.derivatives.errors import (
     DeterministicDerivativeError,
     StaleDerivativeJobError,
@@ -31,6 +30,7 @@ from ultra_deepagents.imaging.derivative_manifest import pyramid_target
 from ultra_deepagents.imaging.job import run_derive_pyramid_job
 from ultra_deepagents.imaging.video_export import run_video_export_job, write_video_failure_marker
 from ultra_deepagents.scene3d.job import run_scene3d_derive_job
+from ultra_deepagents.settings import QueueSettings
 from ultra_deepagents.worker.loop import Ack, Delivery, Drop, Outcome, Retry, WorkerLoop
 
 logger = logging.getLogger(__name__)
@@ -330,9 +330,10 @@ async def run_worker_loop(
         ack_wait=ACK_WAIT_SECONDS,
         max_deliver=max_deliver + EXTRA_DELIVERIES,
     )
+    queue = QueueSettings.from_env()
     await WorkerLoop(
-        nats_url or nats_url_from_env(),
-        nats_stream_from_env(),
+        nats_url or queue.nats_url,
+        queue.nats_stream,
         consumer,
         functools.partial(
             _handle,

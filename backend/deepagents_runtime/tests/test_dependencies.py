@@ -14,6 +14,7 @@ import pytest
 
 RUNTIME = Path(__file__).parents[1]
 PROJECT = tomllib.loads((RUNTIME / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+CORE, EXTRAS = PROJECT["dependencies"], PROJECT["optional-dependencies"]
 
 START = """
 import importlib, pkgutil, sys
@@ -37,17 +38,22 @@ def distributions(requirements: list[str]) -> set[str]:
 
 
 @pytest.mark.parametrize(
-    ("extra", "modules"),
+    ("own", "modules"),
     [
-        (None, ["training.worker", "training.rarespot", "worker"]),
-        ("ngff", ["ngff_service", "ngff"]),
-        ("imaging", ["image_service", "image_convert_worker", "imaging", "derivatives"]),
+        (CORE, ["training.worker", "training.rarespot", "worker"]),
+        (CORE + EXTRAS["ngff"], ["ngff_service", "ngff"]),
+        (
+            CORE + EXTRAS["imaging"],
+            ["image_service", "image_convert_worker", "imaging", "derivatives"],
+        ),
+        # The compute service copies the source, and has packages and a Python of its own.
+        (["numpy", "pillow"], ["training.rarespot.finetune", "training.rarespot.evaluate"]),
     ],
+    ids=["training", "ngff", "imaging", "compute service"],
 )
-def test_a_process_needs_no_package_of_another_one(extra: str | None, modules: list[str]) -> None:
-    extras = PROJECT["optional-dependencies"]
-    own = distributions(PROJECT["dependencies"] + extras.get(extra, []))
-    others = distributions(extras["agent"] + extras["imaging"] + extras["ngff"]) - own
+def test_a_process_needs_no_package_of_another_one(own: list[str], modules: list[str]) -> None:
+    others = distributions(CORE + EXTRAS["agent"] + EXTRAS["imaging"] + EXTRAS["ngff"])
+    others -= distributions(own)
     missing = {
         package
         for package, sources in importlib.metadata.packages_distributions().items()

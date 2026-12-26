@@ -6714,7 +6714,7 @@ func (deps ServerDeps) handleServeUpload(w http.ResponseWriter, r *http.Request)
 	}
 	if uploadRequestNeedsBrowserPNG(record.OriginalName, record.ContentType, r) {
 		if err := serveUploadAsPNG(w, path, uploadPreviewTransformFromRequest(r), r); err != nil {
-			writeError(w, http.StatusUnsupportedMediaType, err)
+			writeImageError(w, r, err)
 		}
 		return
 	}
@@ -6788,9 +6788,9 @@ func (deps ServerDeps) serveAuthorizedNiftiScalarVolume(
 		resourceID:   authorization.record.FileID,
 		sourceSHA256: authorization.record.SHA256,
 	}
-	release, err := admitScalarVolume(geometry.volumeBytes())
+	release, err := scalarVolumeInFlightBudget.admit(geometry.volumeBytes())
 	if err != nil {
-		writeImageServiceError(w, r, err)
+		writeImageError(w, r, err)
 		return
 	}
 	defer release()
@@ -6867,11 +6867,12 @@ func (deps ServerDeps) handleGetUploadHistogram(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusUnsupportedMediaType, errors.New("upload histogram is only available for image resources"))
 		return
 	}
-	img, err := decodeUploadImage(path)
+	img, release, err := decodeUploadImage(path, 0)
 	if err != nil {
-		writeError(w, http.StatusUnsupportedMediaType, err)
+		writeImageError(w, r, err)
 		return
 	}
+	defer release()
 	binCount := parseUploadHistogramBins(r)
 	channelIndices, channelsRequested := parseUploadHistogramChannels(r.URL.Query().Get("channels"), uploadHistogramDefaultChannels(img))
 	timeIndex := parseUploadHistogramTimeIndex(r)
@@ -7173,7 +7174,7 @@ func (deps ServerDeps) writeNiftiUploadViewer(w http.ResponseWriter, root string
 		"scalar_volume": "/v2/uploads/" + fileIDSegment + "/scalar-volume",
 	}
 	surfaces, defaultSurface, warnings := []string{"2d", "mpr", "volume", "metadata"}, "volume", volume.Warnings
-	if !scalarVolumeFits(int64(len(volume.Data))) {
+	if !scalarVolumeInFlightBudget.fits(int64(len(volume.Data))) {
 		delete(serviceURLs, "scalar_volume")
 		surfaces, defaultSurface = []string{"2d", "mpr", "metadata"}, "2d"
 		warnings = append(warnings, "This volume is too large for the 3D view. Its slices are shown.")
@@ -11515,7 +11516,7 @@ func validatePreviewSource(path string) error {
 		return err
 	}
 	defer file.Close()
-	if _, _, err := image.DecodeConfig(file); err != nil {
+	if _, _, err := openUploadImage(file, 0); err != nil {
 		return fmt.Errorf("image preview source could not be decoded: %w", err)
 	}
 	return nil
@@ -11683,7 +11684,7 @@ func uploadImageDescriptorForPath(path string, contentType string) uploadImageDe
 	defer func() {
 		_ = file.Close()
 	}()
-	config, _, err := image.DecodeConfig(file)
+	config, _, err := openUploadImage(file, 0)
 	if err != nil {
 		return uploadImageDescriptorFallback(contentType, "image dimensions could not be decoded")
 	}
@@ -12454,14 +12455,8 @@ func (reader *redirectedTIFFReader) ReadAt(p []byte, off int64) (int, error) {
 	return n, err
 }
 
-func decodeTIFFImageAtIFD(path string, ifdIndex int) (image.Image, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		_ = file.Close()
-	}()
+// openTIFFPage gives the TIFF decoder, which only reads the first page of a file, another one.
+func openTIFFPage(file *os.File, page int) (io.Reader, error) {
 	stat, err := file.Stat()
 	if err != nil {
 		return nil, err
@@ -12470,20 +12465,19 @@ func decodeTIFFImageAtIFD(path string, ifdIndex int) (image.Image, error) {
 	if err != nil {
 		return nil, err
 	}
-	offsets, err := readClassicTIFFIFDOffsets(file, order, firstOffset, ifdIndex+1)
+	offsets, err := readClassicTIFFIFDOffsets(file, order, firstOffset, page+1)
 	if err != nil {
 		return nil, err
 	}
-	if ifdIndex < 0 || ifdIndex >= len(offsets) {
-		return nil, fmt.Errorf("TIFF IFD %d is unavailable", ifdIndex)
+	if page >= len(offsets) {
+		return nil, fmt.Errorf("TIFF IFD %d is unavailable", page)
 	}
-	reader := &redirectedTIFFReader{
+	return &redirectedTIFFReader{
 		base:           file,
 		reader:         io.NewSectionReader(file, 0, stat.Size()),
 		order:          order,
-		firstIFDOffset: offsets[ifdIndex],
-	}
-	return tiff.Decode(reader)
+		firstIFDOffset: offsets[page],
+	}, nil
 }
 
 func selectOMEPlane(meta *omeTIFFMetadata, transform uploadPreviewTransform, request ...*http.Request) omePlaneKey {
@@ -12706,48 +12700,77 @@ type uploadPreviewTransform struct {
 }
 
 func serveUploadAsPNG(w http.ResponseWriter, path string, transform uploadPreviewTransform, request ...*http.Request) error {
-	img, err := decodeUploadPreviewImage(path, transform, request...)
+	img, release, err := decodeUploadPreviewImage(path, transform, request...)
 	if err != nil {
-		return fmt.Errorf("image preview could not be decoded: %w", err)
+		return err
 	}
+	defer release()
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Cache-Control", "private, max-age=3600")
 	return png.Encode(w, browserPreviewImage(img, transform))
 }
 
-func decodeUploadPreviewImage(path string, transform uploadPreviewTransform, request ...*http.Request) (image.Image, error) {
+func decodeUploadPreviewImage(path string, transform uploadPreviewTransform, request ...*http.Request) (image.Image, func(), error) {
+	page := 0
 	if omeMeta, err := omeTIFFMetadataForPath(path); err == nil && omeMeta != nil {
-		selection := selectOMEPlane(omeMeta, transform, request...)
-		ifdIndex := omeIFDForSelection(omeMeta, selection)
-		return decodeTIFFImageAtIFD(path, ifdIndex)
+		page = omeIFDForSelection(omeMeta, selectOMEPlane(omeMeta, transform, request...))
 	}
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		_ = file.Close()
-	}()
-	img, _, err := image.Decode(file)
-	if err != nil {
-		return nil, err
-	}
-	return img, nil
+	return decodeUploadImage(path, page)
 }
 
-func decodeUploadImage(path string) (image.Image, error) {
+// decodeUploadImage decodes a picture, or one page of a TIFF file, if its pixels fit beside those that are in use. The
+// caller releases them when it is done.
+func decodeUploadImage(path string, page int) (image.Image, func(), error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer func() {
 		_ = file.Close()
 	}()
-	img, _, err := image.Decode(file)
+	config, decode, err := openUploadImage(file, page)
 	if err != nil {
-		return nil, fmt.Errorf("image histogram could not be decoded: %w", err)
+		return nil, nil, fmt.Errorf("image could not be decoded: %w", err)
 	}
-	return img, nil
+	pixels, counted := checkedNonNegativeProduct(int64(config.Width), int64(config.Height))
+	size, sized := checkedNonNegativeProduct(pixels, decodedBytesPerPixel)
+	if !counted || !sized {
+		return nil, nil, errImageTooLarge
+	}
+	release, err := previewInFlightBudget.admit(max(1, size))
+	if err != nil {
+		return nil, nil, err
+	}
+	img, err := decode()
+	if err != nil {
+		release()
+		return nil, nil, fmt.Errorf("image could not be decoded: %w", err)
+	}
+	return img, release, nil
+}
+
+// openUploadImage reads the header of a picture, or of one page of a TIFF file. Its pixels are read by decode.
+func openUploadImage(file *os.File, page int) (config image.Config, decode func() (image.Image, error), err error) {
+	if _, _, headerErr := readClassicTIFFHeader(file); headerErr == nil {
+		// The directory of a TIFF file is often at its end. Its own decoder reads there, while the image package
+		// would first read all that comes before it into memory.
+		var source io.Reader = file
+		if page > 0 {
+			if source, err = openTIFFPage(file, page); err != nil {
+				return image.Config{}, nil, err
+			}
+		}
+		config, err = tiff.DecodeConfig(source)
+		return config, func() (image.Image, error) { return tiff.Decode(source) }, err
+	}
+	config, _, err = image.DecodeConfig(file)
+	return config, func() (image.Image, error) {
+		if _, err := file.Seek(0, io.SeekStart); err != nil {
+			return nil, err
+		}
+		img, _, err := image.Decode(file)
+		return img, err
+	}, err
 }
 
 type niftiScalarVolume struct {

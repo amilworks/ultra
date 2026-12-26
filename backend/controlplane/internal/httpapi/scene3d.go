@@ -105,19 +105,9 @@ const (
 
 var errScene3dChunkAdmission = errors.New("scene chunk in-flight byte budget is exhausted")
 
-func newScene3dChunkInFlightBudgetFromEnv() *byteAdmissionBudget {
-	maxBytes := defaultScene3dChunkInFlightBytes
-	if raw := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_SCENE3D_INFLIGHT_BYTES")); raw != "" {
-		if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil && parsed >= 0 {
-			maxBytes = parsed
-		}
-	}
-	return newByteAdmissionBudget(maxBytes)
-}
-
 // scene3dChunkInFlightBudget bounds concurrent chunk delivery so ten simultaneous
 // scene opens (each streaming megabyte-class chunks) cannot exhaust the edge node.
-var scene3dChunkInFlightBudget = newScene3dChunkInFlightBudgetFromEnv()
+var scene3dChunkInFlightBudget = byteAdmissionBudgetFromEnv("ULTRA_CONTROL_SCENE3D_INFLIGHT_BYTES", defaultScene3dChunkInFlightBytes)
 
 var scene3dDerivationThrottle = newDerivationThrottle(derivationThrottleWindow)
 

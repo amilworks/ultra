@@ -133,7 +133,7 @@ func (deps ServerDeps) proxyUploadHdf5(
 		query.Set(key, values[0])
 	}
 	if err := deps.imageService().proxy(w, r, cache, endpoint, query, limits); err != nil {
-		writeImageServiceError(w, r, err)
+		writeImageError(w, r, err)
 	}
 }
 

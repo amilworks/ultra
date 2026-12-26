@@ -3120,7 +3120,7 @@ func TestNiftiThumbnailGzipAdmissionIncludesDeepDecompressionWork(t *testing.T) 
 	if err != nil {
 		t.Fatalf("preflight deep NIfTI gzip: %v", err)
 	}
-	baseReservation := plan.planeBytes + thumbnailDecodeBytesPerPixel
+	baseReservation := plan.planeBytes + decodedBytesPerPixel
 	if plan.decompressionWork <= 0 || plan.reservation <= baseReservation {
 		t.Fatalf("gzip admission plan = %+v, want decompression work charged", plan)
 	}
@@ -3235,7 +3235,7 @@ func TestThumbnailAdmissionRejectsConcurrentDecodedBytes(t *testing.T) {
 	if err := os.WriteFile(rasterPath, testPNGBytes(t, 4, 4), 0o600); err != nil {
 		t.Fatalf("write raster: %v", err)
 	}
-	rasterReservation := int64(4*4) * thumbnailDecodeBytesPerPixel
+	rasterReservation := int64(4*4) * decodedBytesPerPixel
 	rasterBudget := newByteAdmissionBudget(rasterReservation)
 	if !rasterBudget.tryAcquire(rasterReservation) {
 		t.Fatal("reserve simulated concurrent raster thumbnail")

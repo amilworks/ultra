@@ -3,6 +3,7 @@ package httpapi
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -18,6 +19,8 @@ import (
 
 const (
 	defaultScalarVolumeInFlightBytes int64 = 256 << 20
+	defaultPreviewInFlightBytes      int64 = 512 << 20 // a photo of 67 megapixels
+	decodedBytesPerPixel             int64 = 8         // four samples of 16 bits, or a photo and its adjusted copy
 	maxImageTileEdge                       = 1024
 	maxCompositeImageChannels              = 8
 )
@@ -411,37 +414,69 @@ func (budget *byteAdmissionBudget) release(size int64) {
 	}
 }
 
-func newScalarVolumeInFlightBudgetFromEnv() *byteAdmissionBudget {
-	maxBytes := defaultScalarVolumeInFlightBytes
-	if raw := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_SCALAR_VOLUME_INFLIGHT_BYTES")); raw != "" {
-		if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil && parsed >= 0 {
-			maxBytes = parsed
-		}
+// admit reserves bytes until release is called. Waiting does not help what never fits, so that is another error.
+func (budget *byteAdmissionBudget) admit(size int64) (release func(), err error) {
+	if !budget.fits(size) {
+		return nil, errImageTooLarge
 	}
-	return newByteAdmissionBudget(maxBytes)
+	if !budget.tryAcquire(size) {
+		return nil, errImagesBusy
+	}
+	return func() { budget.release(size) }, nil
 }
 
-var scalarVolumeInFlightBudget = newScalarVolumeInFlightBudgetFromEnv()
+// fits reports whether there is room for so many bytes when nothing else is in use.
+func (budget *byteAdmissionBudget) fits(size int64) bool { return size <= budget.maxBytes }
 
 var (
-	errScalarVolumesBusy    = errors.New("other volumes are on their way, try again in a moment")
-	errScalarVolumeTooLarge = errors.New("this volume is too large to be shown in 3D")
+	errImagesBusy    = errors.New("the server is busy with other images, try again in a moment")
+	errImageTooLarge = errors.New("this image is too large to be shown in one piece")
 )
 
-// scalarVolumeFits reports whether a volume can be sent when no other is on its way.
-func scalarVolumeFits(size int64) bool { return size <= scalarVolumeInFlightBudget.maxBytes }
-
-// admitScalarVolume reserves the bytes of a volume until release is called. Waiting does not help a volume that never
-// fits, so that is another error.
-func admitScalarVolume(size int64) (release func(), err error) {
-	if !scalarVolumeFits(size) {
-		return nil, errScalarVolumeTooLarge
-	}
-	if !scalarVolumeInFlightBudget.tryAcquire(size) {
-		return nil, errScalarVolumesBusy
-	}
-	return func() { scalarVolumeInFlightBudget.release(size) }, nil
+// writeImageError answers for an image that could not be read or drawn. The viewer decides by the status whether it
+// asks again.
+func writeImageError(w http.ResponseWriter, r *http.Request, err error) {
+	writeError(w, imageErrorStatus(w, r, err), err)
 }
+
+// imageErrorStatus finds the status for an error of a service or of Go's own readers. It says when to ask again, if
+// that helps.
+func imageErrorStatus(w http.ResponseWriter, r *http.Request, err error) int {
+	status := http.StatusUnsupportedMediaType
+	var service *imageServiceError
+	switch {
+	case errors.Is(err, errImagesBusy):
+		status = http.StatusServiceUnavailable
+		w.Header().Set("Retry-After", "1")
+	case errors.Is(err, errImageTooLarge):
+		status = http.StatusRequestEntityTooLarge
+	case errors.As(err, &service):
+		status = http.StatusBadGateway
+		if service.status >= http.StatusBadRequest {
+			status = service.status
+		}
+		if service.retryAfter != "" {
+			w.Header().Set("Retry-After", service.retryAfter)
+		}
+	}
+	if status < http.StatusInternalServerError { // guardResponseWriter logs the others
+		slog.WarnContext(r.Context(), "an image request was refused", "status", status, "error", err)
+	}
+	return status
+}
+
+// byteAdmissionBudgetFromEnv reads the size of a budget in bytes. 0 turns off what the budget is for.
+func byteAdmissionBudgetFromEnv(name string, fallback int64) *byteAdmissionBudget {
+	if parsed, err := strconv.ParseInt(strings.TrimSpace(os.Getenv(name)), 10, 64); err == nil && parsed >= 0 {
+		return newByteAdmissionBudget(parsed)
+	}
+	return newByteAdmissionBudget(fallback)
+}
+
+var (
+	scalarVolumeInFlightBudget = byteAdmissionBudgetFromEnv("ULTRA_CONTROL_SCALAR_VOLUME_INFLIGHT_BYTES", defaultScalarVolumeInFlightBytes)
+	previewInFlightBudget      = byteAdmissionBudgetFromEnv("ULTRA_CONTROL_PREVIEW_INFLIGHT_BYTES", defaultPreviewInFlightBytes)
+)
 
 // imageServiceConfigured reports whether an image-service base URL is set. When
 // it is not, the tile/atlas endpoints report "not configured" exactly as before,

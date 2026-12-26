@@ -54,23 +54,12 @@ const (
 	niftiThumbnailMaxPlaneBytes   = int64(24 << 20)
 	niftiThumbnailMaxAxis         = 16_384
 	niftiThumbnailMaxGzipWork     = int64(256 << 20)
-	thumbnailDecodeBytesPerPixel  = int64(8)
 	defaultThumbnailInFlightBytes = int64(256 << 20)
 )
 
 var errThumbnailAdmission = errors.New("thumbnail in-flight byte budget is exhausted")
 
-func newThumbnailInFlightBudgetFromEnv() *byteAdmissionBudget {
-	maxBytes := defaultThumbnailInFlightBytes
-	if raw := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_THUMBNAIL_INFLIGHT_BYTES")); raw != "" {
-		if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil && parsed >= 0 {
-			maxBytes = parsed
-		}
-	}
-	return newByteAdmissionBudget(maxBytes)
-}
-
-var thumbnailInFlightBudget = newThumbnailInFlightBudgetFromEnv()
+var thumbnailInFlightBudget = byteAdmissionBudgetFromEnv("ULTRA_CONTROL_THUMBNAIL_INFLIGHT_BYTES", defaultThumbnailInFlightBytes)
 
 // This file routes the viewer-facing image endpoints (/viewer, /slice,
 // /scalar-volume) through the libbioimage image service when it is configured.
@@ -508,7 +497,7 @@ func preferredReaderDisplayChannels(value any, channelCount int) []int {
 func writeImageSourceAuthorityError(w http.ResponseWriter, r *http.Request, err error) {
 	status := http.StatusUnprocessableEntity
 	if !errors.Is(err, errMalformedImageViewerAxes) {
-		status = imageServiceErrorStatus(w, r, err)
+		status = imageErrorStatus(w, r, err)
 	}
 	writeError(w, status, &publicError{text: "authoritative source image metadata is unavailable", cause: err})
 }
@@ -1068,7 +1057,7 @@ func (deps ServerDeps) handleGetUploadScalarVolumeService(w http.ResponseWriter,
 	}
 	query.Set("sampling", sampling)
 	if err := deps.imageService().proxy(w, r, nil, "/scalar-volume", query, volumeLimits); err != nil {
-		writeImageServiceError(w, r, err)
+		writeImageError(w, r, err)
 	}
 }
 
@@ -1739,7 +1728,7 @@ func renderBoundedRasterThumbnailPNG(path string, budget *byteAdmissionBudget) (
 	if !ok {
 		return nil, errors.New("raster thumbnail pixel count overflows")
 	}
-	reservation, ok := checkedNonNegativeProduct(pixels, thumbnailDecodeBytesPerPixel)
+	reservation, ok := checkedNonNegativeProduct(pixels, decodedBytesPerPixel)
 	if !ok || !budget.tryAcquire(reservation) {
 		return nil, errThumbnailAdmission
 	}
@@ -1859,7 +1848,7 @@ func niftiThumbnailPreflight(path string) (niftiThumbnailPlan, error) {
 			return niftiThumbnailPlan{}, errors.New("NIfTI thumbnail plane is truncated")
 		}
 	}
-	decodedEstimate, ok := checkedNonNegativeProduct(planePixels, thumbnailDecodeBytesPerPixel)
+	decodedEstimate, ok := checkedNonNegativeProduct(planePixels, decodedBytesPerPixel)
 	if !ok {
 		return niftiThumbnailPlan{}, errors.New("NIfTI thumbnail decode estimate overflows")
 	}

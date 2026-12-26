@@ -169,7 +169,7 @@ func TestImageServiceAnswersKeepTheirLimits(t *testing.T) {
 		"no kind":                   {jsonLimits, map[string]string{"Content-Type": ""}, "{}", "image service sent another kind of answer"},
 		"a volume as a picture":     {volumeLimits, map[string]string{"Content-Type": "image/png"}, "voxels", "image service sent another kind of answer"},
 		"a volume without a length": {volumeLimits, map[string]string{"Content-Type": "application/octet-stream"}, "voxels", "image service did not say how large the volume is"},
-		"a volume above the budget": {volumeLimits, map[string]string{"Content-Type": "application/octet-stream", "Content-Length": "1099511627776"}, "", errScalarVolumeTooLarge.Error()},
+		"a volume above the budget": {volumeLimits, map[string]string{"Content-Type": "application/octet-stream", "Content-Length": "1099511627776"}, "", errImageTooLarge.Error()},
 		"announced too large":       {small, map[string]string{"Content-Length": "9"}, "123456789", "image service sent too much"},
 		"grows too large":           {small, nil, "123456789", "image service sent too much"},
 		"breaks off":                {small, map[string]string{"Content-Length": "8"}, "1234", "image service stopped answering"},

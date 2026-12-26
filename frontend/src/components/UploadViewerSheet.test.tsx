@@ -14,20 +14,26 @@ import {
   UploadViewerWorkspace,
 } from "./UploadViewerSheet";
 
+/** What the previous viewer throws when it is next on the page. */
+let shellError: Error | null = null;
+
 vi.mock("./viewer/ImageViewerShell", () => ({
-  ImageViewerShell: ({ selectedDisplayState }: { selectedDisplayState: UploadViewerInfo["display_defaults"] }) => (
-    <div
-      data-testid="image-viewer-shell"
-      data-enhancement={selectedDisplayState?.enhancement}
-      data-fusion={selectedDisplayState?.fusion_method}
-      data-signal-floor={selectedDisplayState?.volume_signal_floor}
-      data-density={selectedDisplayState?.volume_density}
-      data-lighting={selectedDisplayState?.volume_lighting ? "true" : "false"}
-      data-lighting-strength={selectedDisplayState?.volume_lighting_strength}
-      data-view-preset={selectedDisplayState?.volume_view_preset}
-      data-camera-mode={selectedDisplayState?.volume_camera_mode}
-    />
-  ),
+  ImageViewerShell: ({ selectedDisplayState }: { selectedDisplayState: UploadViewerInfo["display_defaults"] }) => {
+    if (shellError) throw shellError;
+    return (
+      <div
+        data-testid="image-viewer-shell"
+        data-enhancement={selectedDisplayState?.enhancement}
+        data-fusion={selectedDisplayState?.fusion_method}
+        data-signal-floor={selectedDisplayState?.volume_signal_floor}
+        data-density={selectedDisplayState?.volume_density}
+        data-lighting={selectedDisplayState?.volume_lighting ? "true" : "false"}
+        data-lighting-strength={selectedDisplayState?.volume_lighting_strength}
+        data-view-preset={selectedDisplayState?.volume_view_preset}
+        data-camera-mode={selectedDisplayState?.volume_camera_mode}
+      />
+    );
+  },
 }));
 
 /** What Lens throws when it is next on the page. */
@@ -528,6 +534,7 @@ describe("UploadViewerWorkspace with Lens", () => {
   afterEach(() => {
     setPreferences({ usesPrevious: false });
     lensError = null;
+    shellError = null;
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -638,6 +645,23 @@ describe("UploadViewerWorkspace with Lens", () => {
     await screen.findByRole("alert");
     lensError = null;
     fireEvent.mouseDown(screen.getByRole("tab", { name: "cells.tif" }));
+    expect(await lens()).toHaveTextContent("file_cells");
+  });
+
+  it("is there when the previous viewer breaks, which takes nothing else with it", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    setPreferences({ usesPrevious: true });
+    shellError = new Error("undefined is not a function");
+    workspace([scan, cells], async (id) => infoAbout(id === "file_cells" ? cells : scan));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The viewer stopped working");
+    expect(screen.getByRole("heading", { name: "scan.tif" })).toBeInTheDocument();
+    shellError = null;
+    press("Try again");
+    expect(await previousViewer()).toBeInTheDocument();
+    shellError = new Error("undefined is not a function");
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "cells.tif" }));
+    await screen.findByRole("alert");
+    press("Use the new viewer");
     expect(await lens()).toHaveTextContent("file_cells");
   });
 

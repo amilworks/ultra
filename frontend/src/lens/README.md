@@ -428,6 +428,7 @@ These replace the stage, with `Problem`:
 | The viewer's own files cannot be loaded | The viewer couldn’t be loaded | Try again |
 | The graphics stopped several times, or the browser has taken them away while a picture was shown | The picture stopped working | Try again · Use the previous viewer |
 | The viewer itself breaks | The picture stopped working. The rest of the app stays | Try again · Use the previous viewer |
+| Another viewer breaks | The viewer stopped working. The rest of the app stays | Try again |
 
 Files of this viewer that an update has taken away come only with a new page. If its code is
 missing, "Try again" loads the page. If it is a file of the engine, the connection may have been the
@@ -591,7 +592,8 @@ a stage without a size is not sent.
 
 **Parts.** `components/viewer/ViewerFrame`, `ViewerPanel`, `ViewerZoomToolbar` and
 `ViewerMetadata` are shared with the other viewers. A control that is missing there and
-useful to others is added there or in `components/ui`, not here.
+useful to others is added there or in `components/ui`, not here. `ViewerBoundary` stands around
+whichever viewer is open: if that breaks, the row of files, the title and the app stay.
 
 ## 10. Tests
 

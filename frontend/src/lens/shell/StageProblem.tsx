@@ -2,7 +2,10 @@
 import { Button } from "@/components/ui/button";
 import { Problem } from "@/components/ui/problem";
 import { keepFocusNear } from "@/hooks/use-return-focus";
-import type { StageProblem as Kind } from "../session/controller";
+import type { StageProblem as LensProblem } from "../session/controller";
+
+/** Or another viewer has stopped in the middle of its work. */
+type Kind = LensProblem | "broken";
 
 const TITLES: Record<Kind, string> = {
   unavailable: "This file couldn’t be opened",
@@ -10,6 +13,7 @@ const TITLES: Record<Kind, string> = {
   "not-found": "This file is not here, or not shared with you",
   download: "The viewer couldn’t be loaded",
   unstable: "The picture stopped working",
+  broken: "The viewer stopped working",
 };
 
 export function StageProblem({

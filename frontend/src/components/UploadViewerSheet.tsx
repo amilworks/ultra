@@ -2,7 +2,6 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type
 import { Download, ExternalLink } from "lucide-react";
 import { flushSync } from "react-dom";
 
-import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { ScreenHeader, ScreenToolbar } from "@/components/layout/ScreenHeader";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -18,7 +17,6 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { keepFocusNear } from "@/hooks/use-return-focus";
-import { isChunkLoadError } from "@/lib/client-diagnostics";
 import { retryDynamicImport } from "@/lib/lazy-retry";
 import { promptPart } from "@/lib/promptPart";
 import { cn } from "@/lib/utils";
@@ -28,7 +26,6 @@ import { ApiError, type ApiClient } from "../lib/api";
 import { prepareModules } from "../lens/engine/modules";
 import { preferences, setPreferences } from "../lens/preferences";
 import { presentMemory } from "../lens/session/memory";
-import { StageProblem } from "../lens/shell/StageProblem";
 import { useStore } from "../lens/store";
 import type { Hdf5DatasetSummary, UploadViewerInfo, UploadedFileRecord } from "../types";
 
@@ -39,6 +36,7 @@ import {
   type ViewerIndices,
   type ViewerSurface,
 } from "./viewer/shared";
+import { ViewerBoundary } from "./viewer/ViewerBoundary";
 import { describeViewerFile } from "./viewer/viewerContext";
 
 const LensViewer = promptPart(async () => {
@@ -700,6 +698,7 @@ export function UploadViewerWorkspace({
     setViewerSurfaceModeById((previous) => ({ ...previous, [selectedFileId]: mode }));
   };
 
+  const onUsePrevious = canUsePrevious ? leaveLens : null;
   const renderViewer = (): ReactNode => {
     if (!selectedFile || !selectedFileId) {
       return (
@@ -773,41 +772,23 @@ export function UploadViewerWorkspace({
       );
     }
     if (showsLens) {
-      const onUsePrevious = canUsePrevious ? leaveLens : null;
       return (
-        <ErrorBoundary
-          resetKeys={[selectedFileId]}
-          fallback={({ error, reset }) => {
-            const isMissing = isChunkLoadError(error);
-            return (
-              <div className="viewer-panes">
-                <StageProblem
-                  problem={isMissing ? "download" : "unstable"}
-                  // A browser does not ask again for code that it could not load.
-                  onRetry={isMissing ? () => window.location.reload() : reset}
-                  onUsePrevious={onUsePrevious}
-                />
-              </div>
-            );
-          }}
-        >
-          <LensViewer
-            fileId={usesLens ? selectedFileId : null}
-            name={selectedFile.original_name}
-            isFolder={isFolder}
-            context={fileContext}
-            apiClient={apiClient}
-            memory={presentMemory()}
-            onOpened={(fileId, samples) =>
-              setSamplesById((previous) => ({ ...previous, [fileId]: samples }))
-            }
-            onRefused={(fileId, isDamaged) =>
-              setRefusedByLens((previous) => new Map(previous).set(fileId, { isDamaged }))
-            }
-            onNoGpu={() => setHasGpu(false)}
-            onUsePrevious={onUsePrevious}
-          />
-        </ErrorBoundary>
+        <LensViewer
+          fileId={usesLens ? selectedFileId : null}
+          name={selectedFile.original_name}
+          isFolder={isFolder}
+          context={fileContext}
+          apiClient={apiClient}
+          memory={presentMemory()}
+          onOpened={(fileId, samples) =>
+            setSamplesById((previous) => ({ ...previous, [fileId]: samples }))
+          }
+          onRefused={(fileId, isDamaged) =>
+            setRefusedByLens((previous) => new Map(previous).set(fileId, { isDamaged }))
+          }
+          onNoGpu={() => setHasGpu(false)}
+          onUsePrevious={onUsePrevious}
+        />
       );
     }
     if (selectedViewerInfo && !canUsePrevious) {
@@ -936,6 +917,16 @@ export function UploadViewerWorkspace({
     selectedBisqueLink?.clientViewUrl && (showBisqueFrame || selectedViewerInfo)
   );
   const canReturnToLens = canUseLens && !usesLens && !showBisqueFrame;
+  // The file is not the only thing that changes: with a viewer that breaks, another one is tried.
+  const viewer = (
+    <ViewerBoundary
+      resetKeys={[selectedFileId, showsLens, showBisqueFrame]}
+      problem={showsLens ? "unstable" : "broken"}
+      onUsePrevious={showsLens ? onUsePrevious : null}
+    >
+      {renderViewer()}
+    </ViewerBoundary>
+  );
   // The previous viewer shows what it can, and nobody could tell that something is missing.
   const showsDamage = refusal?.isDamaged === true && !showBisqueFrame;
 
@@ -998,11 +989,11 @@ export function UploadViewerWorkspace({
             ))}
           </TabsList>
           <TabsContent value={selectedFileId} className="viewer-file-panel">
-            {renderViewer()}
+            {viewer}
           </TabsContent>
         </Tabs>
       ) : (
-        renderViewer()
+        viewer
       )}
     </section>
   );

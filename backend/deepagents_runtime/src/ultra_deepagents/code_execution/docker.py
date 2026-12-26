@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
+import contextvars
 import math
 import os
 import queue
@@ -10,7 +12,9 @@ import stat
 import subprocess
 import threading
 import time
+import uuid
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -18,6 +22,7 @@ from typing import TYPE_CHECKING
 from deepagents.backends.protocol import ExecuteResponse, FileDownloadResponse, FileUploadResponse
 from deepagents.backends.sandbox import BaseSandbox
 
+from ultra_deepagents.code_execution.cleanup import stop_sandbox_container
 from ultra_deepagents.code_execution.paths import resolve_workspace_file
 from ultra_deepagents.code_execution.progress import (
     ExecuteProgressEvent,
@@ -36,6 +41,9 @@ savefig.dpi: 300
 # EX_TEMPFAIL: the sandbox is saturated but the request itself is fine — the caller
 # (the model, or a retry) may try again shortly. Distinct from a real failure exit.
 _SANDBOX_BUSY_EXIT_CODE = 75
+# A command can take hours. In asyncio's own pool it would hold one of the threads that every
+# other blocking call of the worker needs.
+_command_threads = ThreadPoolExecutor(thread_name_prefix="sandbox-command")
 _DOCKER_IMAGE_ID_PATTERN = re.compile(r"^sha256:[0-9a-fA-F]{64}$")
 _docker_image_id_cache: dict[str, str] = {}
 _docker_image_id_cache_lock = threading.Lock()
@@ -113,8 +121,8 @@ def _sandbox_max_concurrency_from_env() -> int:
 
 def _sandbox_queue_timeout_seconds() -> float:
     """How long execute() waits for a free slot before returning a retryable busy
-    result. Bounded so a saturated cap can never block a worker thread forever; <=0
-    waits indefinitely (only safe when execute runs on a dedicated, not shared, pool)."""
+    result. Bounded so a saturated cap can never block a command forever; <=0 waits
+    indefinitely."""
     try:
         return max(0.0, float(os.getenv("ULTRA_DEEPAGENTS_SANDBOX_QUEUE_TIMEOUT_SECONDS", "120")))
     except ValueError:
@@ -172,7 +180,7 @@ class DockerSandboxConfig:
     # leftover/orphaned sandbox containers WITHOUT ever touching a non-Ultra container
     # on a shared daemon. worker_id/run_id are diagnostic-only (let an operator trace a
     # leaked container back to its run); the reaper's kill set is gated by the
-    # ultra.sandbox=1 label plus the per-container ultra.sandbox.cap (= timeout_seconds).
+    # ultra.sandbox=1 label plus the per-container ultra.sandbox.cap (= its time limit).
     worker_id: str = ""
     run_id: str = ""
 
@@ -294,7 +302,12 @@ class DockerSandboxBackend(BaseSandbox):
         # bind-mounted container sees it.
         self._ensure_workspace_subdirectory(".tmp")
 
-    def build_docker_command(self, command: str) -> list[str]:
+    def build_docker_command(
+        self, command: str, *, name: str | None = None, timeout_seconds: int | None = None
+    ) -> list[str]:
+        """``docker run`` for one command. ``timeout_seconds``: None = the operator's ceiling."""
+        if timeout_seconds is None:
+            timeout_seconds = self.config.timeout_seconds
         workspace_mount = f"{self.workspace_dir.resolve()}:/workspace:rw"
         docker_command = [
             "docker",
@@ -303,14 +316,14 @@ class DockerSandboxBackend(BaseSandbox):
             # --rm is the primary cleanup (daemon-side AutoRemove fires on exit even if
             # our docker CLI is killed). These labels make the container self-identifying
             # so the reaper can back-stop the residual leak classes (running orphans whose
-            # launching execute() timed out; rare stopped residue after a daemon restart)
-            # while NEVER touching a non-Ultra container on a shared daemon. ultra.sandbox.cap
-            # records THIS container's wall-clock cap so the reaper's age>cap+grace orphan test
-            # uses the container's own cap even if the admin default changed since launch.
+            # worker died; rare stopped residue after a daemon restart) while NEVER
+            # touching a non-Ultra container on a shared daemon. ultra.sandbox.cap records
+            # the time limit of THIS command, so the reaper's age>cap+grace orphan test
+            # does not wait for the operator's ceiling when the command asked for less.
             "--label",
             "ultra.sandbox=1",
             "--label",
-            f"ultra.sandbox.cap={self.config.timeout_seconds}",
+            f"ultra.sandbox.cap={timeout_seconds}",
             "--network",
             self.config.network,
             "--cap-drop",
@@ -338,6 +351,8 @@ class DockerSandboxBackend(BaseSandbox):
             "--env",
             "TMPDIR=/workspace/.tmp",
         ]
+        if name is not None:
+            docker_command.extend(["--name", name])
         # no-new-privileges blocks setuid escalation, but snap-packaged docker (e.g. stitch)
         # denies exec under it ("operation not permitted"). Allow a per-node opt-out via env
         # while keeping --cap-drop ALL / --network none / --read-only / tmpfs intact.
@@ -379,6 +394,26 @@ class DockerSandboxBackend(BaseSandbox):
         return docker_command
 
     def execute(self, command: str, *, timeout: int | None = None) -> ExecuteResponse:
+        return self._execute(command, timeout, threading.Event())
+
+    async def aexecute(self, command: str, *, timeout: int | None = None) -> ExecuteResponse:
+        """As ``execute``, and a command that nobody waits for any more is stopped."""
+        canceled = threading.Event()
+        try:
+            return await asyncio.get_running_loop().run_in_executor(
+                _command_threads,
+                contextvars.copy_context().run,
+                self._execute,
+                command,
+                timeout,
+                canceled,
+            )
+        finally:
+            canceled.set()
+
+    def _execute(
+        self, command: str, timeout: int | None, canceled: threading.Event
+    ) -> ExecuteResponse:
         # A simple leading `timeout N cmd` is TRANSLATED into the tool's own
         # timeout parameter instead of rejected. Rejecting it mid-incident once
         # knocked a hung run off its only self-rescue: the model wrapped its
@@ -414,8 +449,8 @@ class DockerSandboxBackend(BaseSandbox):
         # traced failure mode: a model-authored infinite loop inside a call
         # that DECLARED timeout=120 held a sandbox at 100% CPU until killed by
         # hand, because only the multi-hour admin ceiling applied
-        # (run_10bb3712, 2026-08-01). On expiry subprocess.run kills the
-        # docker process (exit 124, recoverable by the model).
+        # (run_10bb3712, 2026-08-01). On expiry the container is stopped
+        # (exit 124, recoverable by the model).
         timeout_seconds = resolve_execute_timeout(timeout, self.config.timeout_seconds)
         timeout_hint_applied = timeout_seconds != max(0, int(self.config.timeout_seconds))
 
@@ -438,26 +473,41 @@ class DockerSandboxBackend(BaseSandbox):
                     ),
                     exit_code=_SANDBOX_BUSY_EXIT_CODE,
                 )
+        name = f"ultra-sandbox-{uuid.uuid4().hex}"
         try:
+            if canceled.is_set():
+                return ExecuteResponse(output="Canceled before it started.", exit_code=130)
             try:
                 completed = _run_command_with_progress(
-                    self.build_docker_command(command),
+                    self.build_docker_command(command, name=name, timeout_seconds=timeout_seconds),
                     timeout=timeout_seconds if timeout_seconds > 0 else None,
+                    canceled=canceled,
                     source_command=command,
                     progress_callback=self._emit_execute_progress,
                 )
             except FileNotFoundError:
                 return ExecuteResponse(output="Docker executable not found.", exit_code=127)
             except subprocess.TimeoutExpired as exc:
+                # The client is gone by now, so nothing can start the container after this.
+                stopped = stop_sandbox_container(name)
                 output = _combine_output(exc.stdout, exc.stderr)
-                source_note = (
-                    " (the timeout this call requested)" if timeout_hint_applied else ""
+                source_note = " (the timeout this call requested)" if timeout_hint_applied else ""
+                outcome = (
+                    "It was stopped."
+                    if stopped
+                    else "Docker did not confirm that it was stopped, so it may still be "
+                    "running and writing to /workspace: use new file names if you run it again."
+                )
+                longer = (
+                    "raise or omit the timeout parameter"
+                    if timeout_hint_applied
+                    else "split it into commands that each save their results, because "
+                    "no command may take longer than this"
                 )
                 guidance = (
-                    "The process was killed. If the work legitimately needs longer, "
-                    "raise or omit the timeout parameter; if this duration should "
-                    "have been enough, check for an unterminated loop or a process "
-                    "waiting on input before retrying."
+                    f"{outcome} If the work legitimately needs longer, {longer}; "
+                    "if this duration should have been enough, check for an "
+                    "unterminated loop or a process waiting on input before retrying."
                 )
                 truncated_output, truncated = _truncate_output(
                     f"{translation_note}"
@@ -554,9 +604,14 @@ def _run_command_with_progress(
     command: list[str],
     *,
     timeout: int | float | None,
+    canceled: threading.Event,
     source_command: str,
     progress_callback: Callable[[ExecuteProgressEvent], None],
 ) -> subprocess.CompletedProcess[str]:
+    """Run the docker client. TimeoutExpired: the time is up, or ``canceled`` was set.
+
+    The client is dead then, but its container may go on.
+    """
     process = subprocess.Popen(
         command,
         stdout=subprocess.PIPE,
@@ -626,10 +681,10 @@ def _run_command_with_progress(
         pending_line = None
         pending_line_count = 0
 
-    timed_out = False
+    has_to_end = False
     while active_readers > 0:
-        if deadline is not None and time.monotonic() >= deadline:
-            timed_out = True
+        if canceled.is_set() or (deadline is not None and time.monotonic() >= deadline):
+            has_to_end = True
             break
         queue_timeout = 0.1
         if deadline is not None:
@@ -656,7 +711,7 @@ def _run_command_with_progress(
             pending_line = (stream, line)
             pending_line_count += 1
 
-    if timed_out:
+    if has_to_end:
         try:
             process.kill()
         except OSError:

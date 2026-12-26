@@ -1,8 +1,10 @@
+import asyncio
 import base64
 import concurrent.futures
 import io
 import os
 import subprocess
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,9 +14,31 @@ from ultra_deepagents.code_execution import cleanup, docker
 from ultra_deepagents.code_execution.cleanup import (
     cleanup_expired_code_workspaces,
     reap_orphaned_sandbox_containers,
+    stop_sandbox_container,
 )
 from ultra_deepagents.code_execution.docker import DockerSandboxBackend, DockerSandboxConfig
 from ultra_deepagents.code_execution.paths import resolve_workspace_file
+from ultra_deepagents.code_execution.progress import set_execute_progress_sink
+from worker_stand_ins import Docker, until
+
+
+@pytest.fixture
+def containers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Docker:
+    stand_in = Docker(tmp_path)
+    monkeypatch.setenv("PATH", f"{stand_in.path}{os.pathsep}{os.environ['PATH']}")
+    return stand_in
+
+
+def _sandbox(tmp_path: Path, timeout_seconds: int = 21600) -> DockerSandboxBackend:
+    return DockerSandboxBackend(
+        workspace_dir=tmp_path / "workspace",
+        config=DockerSandboxConfig(image="sandbox:test", timeout_seconds=timeout_seconds),
+    )
+
+
+def _container_name(containers: Docker) -> str:
+    [arguments] = containers.calls("run")
+    return arguments.split("--name ")[1].split()[0]
 
 
 def _rfc3339(epoch: float) -> str:
@@ -262,8 +286,7 @@ def test_docker_sandbox_honors_tool_timeout_when_admin_timeout_is_disabled(
         command: list[str],
         *,
         timeout: int | None,
-        source_command: str,
-        progress_callback,
+        **_options,
     ) -> subprocess.CompletedProcess[str]:
         captured["timeout"] = timeout
         return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
@@ -294,8 +317,7 @@ def test_docker_sandbox_tool_timeout_shrinks_admin_ceiling(
         command: list[str],
         *,
         timeout: int | None,
-        source_command: str,
-        progress_callback,
+        **_options,
     ) -> subprocess.CompletedProcess[str]:
         captured["timeout"] = timeout
         return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
@@ -322,8 +344,7 @@ def test_docker_sandbox_admin_timeout_still_caps_large_tool_timeout(
         command: list[str],
         *,
         timeout: int | None,
-        source_command: str,
-        progress_callback,
+        **_options,
     ) -> subprocess.CompletedProcess[str]:
         captured["timeout"] = timeout
         return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
@@ -393,7 +414,7 @@ def test_sandbox_concurrency_cap_releases_slot_between_runs(
     monkeypatch.setenv("ULTRA_DEEPAGENTS_SANDBOX_QUEUE_TIMEOUT_SECONDS", "1")
     docker._reset_sandbox_semaphore_for_tests()
 
-    def fake_run(command, *, timeout, source_command, progress_callback):
+    def fake_run(command, **_options):
         return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
 
     monkeypatch.setattr(docker, "_run_command_with_progress", fake_run)
@@ -600,7 +621,7 @@ def test_cleanup_expired_code_workspaces_disabled_when_retention_not_positive(tm
     assert run_dir.exists()
 
 
-def test_armed_admin_default_bounds_a_hung_execute(monkeypatch, tmp_path: Path):
+def test_armed_admin_default_bounds_a_hung_execute(monkeypatch, tmp_path: Path, containers: Docker):
     """The execute() hang fix, generation two. Generation one armed the admin
     ceiling so a call that never returns is bounded (exit 124) instead of
     awaiting forever, and IGNORED the model's per-call timeout entirely.
@@ -631,7 +652,120 @@ def test_armed_admin_default_bounds_a_hung_execute(monkeypatch, tmp_path: Path):
     assert seen["timeout"] == docker._MIN_REQUESTED_TIMEOUT_SECONDS
     assert resp.exit_code == 124     # the hung call is surfaced as a recoverable error
     assert "the timeout this call requested" in resp.output
+    assert "raise or omit the timeout parameter" in resp.output
     assert "check for an unterminated loop" in resp.output
+
+
+def test_a_command_is_stopped_when_its_time_is_up(tmp_path: Path, containers: Docker):
+    result = _sandbox(tmp_path, timeout_seconds=1).execute("sleep 3600")
+
+    assert result.exit_code == 124
+    assert "Command timed out after 1 seconds. It was stopped." in result.output
+    # This limit is the operator's: the timeout parameter cannot extend it.
+    assert "raise or omit the timeout parameter" not in result.output
+    assert result.output.endswith("the command runs\n")
+    assert containers.calls("rm") == [f"rm -f {_container_name(containers)}"]
+    assert not containers.running
+
+
+def test_the_model_learns_that_a_command_may_still_run(tmp_path: Path, containers: Docker):
+    containers.refuse_removal()
+    # On a busy computer the second can be over before the stand-in has started its container.
+    (containers.path / "running").touch()
+
+    result = _sandbox(tmp_path, timeout_seconds=1).execute("sleep 3600")
+
+    assert result.exit_code == 124
+    assert "it may still be running and writing to /workspace" in result.output
+    assert "It was stopped" not in result.output
+
+
+@pytest.mark.parametrize("runs", [True, False])
+def test_a_container_that_docker_does_not_remove_has_ended_or_not(containers: Docker, runs: bool):
+    containers.refuse_removal()
+    if runs:
+        (containers.path / "running").touch()
+
+    assert stop_sandbox_container("ultra-sandbox-1") is not runs
+
+
+def test_a_command_is_stopped_when_nobody_waits_for_it_any_more(tmp_path: Path, containers: Docker):
+    async def scenario() -> None:
+        command = asyncio.create_task(_sandbox(tmp_path).aexecute("sleep 3600"))
+        await until(lambda: containers.running)
+        command.cancel()
+        await asyncio.wait([command])
+        assert command.cancelled()
+        await until(lambda: not containers.running)
+
+    asyncio.run(scenario())
+
+    assert containers.calls("rm") == [f"rm -f {_container_name(containers)}"]
+
+
+def test_a_canceled_command_does_not_start_when_its_turn_comes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    started: list[list[str]] = []
+    slot = threading.BoundedSemaphore(1)
+    threads = concurrent.futures.ThreadPoolExecutor()
+    monkeypatch.setattr(docker, "_get_sandbox_semaphore", lambda: slot)
+    monkeypatch.setattr(docker, "_command_threads", threads)
+    monkeypatch.setattr(
+        docker, "_run_command_with_progress", lambda command, **_options: started.append(command)
+    )
+
+    async def scenario() -> None:
+        slot.acquire()
+        command = asyncio.create_task(_sandbox(tmp_path).aexecute("sleep 3600"))
+        await asyncio.sleep(0.05)
+        command.cancel()
+        await asyncio.wait([command])
+        slot.release()
+
+    asyncio.run(scenario())
+    threads.shutdown()
+
+    assert started == []
+
+
+def test_commands_leave_the_threads_of_other_calls_alone(tmp_path: Path, containers: Docker):
+    async def scenario() -> None:
+        asyncio.get_running_loop().set_default_executor(concurrent.futures.ThreadPoolExecutor(1))
+        command = asyncio.create_task(_sandbox(tmp_path).aexecute("sleep 3600"))
+        try:
+            await until(lambda: containers.running)
+            await asyncio.wait_for(asyncio.to_thread(time.time), timeout=1)
+        finally:
+            command.cancel()
+            (containers.path / "running").unlink(missing_ok=True)
+
+    asyncio.run(scenario())
+
+
+def test_a_command_reports_its_lines_to_the_run_that_started_it(tmp_path: Path, containers: Docker):
+    lines: list[str] = []
+
+    async def scenario() -> None:
+        set_execute_progress_sink(lambda event: lines.append(event.text))
+        command = asyncio.create_task(_sandbox(tmp_path).aexecute("sleep 3600"))
+        await until(lambda: lines)
+        command.cancel()
+        await until(lambda: not containers.running)
+
+    asyncio.run(scenario())
+
+    assert lines == ["the command runs"]
+
+
+def test_a_container_carries_the_limit_of_its_command(tmp_path: Path, containers: Docker):
+    sandbox = _sandbox(tmp_path, timeout_seconds=21600)
+
+    sandbox.execute("true")
+    sandbox.execute("true", timeout=120)
+
+    limits = [call.split("ultra.sandbox.cap=")[1].split()[0] for call in containers.calls("run")]
+    assert limits == ["21600", "120"]
 
 
 def test_docker_sandbox_command_stamps_reaper_labels(tmp_path: Path):
@@ -767,8 +901,7 @@ def test_execute_translates_leading_shell_timeout_into_tool_bound(
         command: list[str],
         *,
         timeout: int | None,
-        source_command: str,
-        progress_callback,
+        **_options,
     ) -> subprocess.CompletedProcess[str]:
         captured["timeout"] = timeout
         captured["command"] = command
@@ -799,8 +932,7 @@ def test_execute_translation_merges_with_explicit_hint_taking_the_minimum(
         command: list[str],
         *,
         timeout: int | None,
-        source_command: str,
-        progress_callback,
+        **_options,
     ) -> subprocess.CompletedProcess[str]:
         captured["timeout"] = timeout
         return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")

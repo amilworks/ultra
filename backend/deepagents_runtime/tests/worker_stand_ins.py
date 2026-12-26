@@ -229,24 +229,32 @@ class _ControlPlaneHandler(BaseHTTPRequestHandler):
 _DOCKER = """\
 #!/bin/sh
 echo "$@" >> "{folder}/calls"
-case "$1" in
-  run) : > "{folder}/running"
-       while [ -e "{folder}/running" ]; do sleep 0.05; done
-       exit 137 ;;
-  ps) case "$*" in *ultra.sandbox.run=*) [ -e "{folder}/running" ] && echo container-1 ;; esac ;;
-  rm) rm -f "{folder}/running" ;;
+case "$*" in
+  "run "*" -lc true") exit 0 ;;
+  "run "*) : > "{folder}/running"
+           echo "the command runs"
+           while [ -e "{folder}/running" ]; do sleep 0.05; done
+           exit 137 ;;
+  "ps "*ultra.sandbox.run=*|"ps "*name=*) [ ! -e "{folder}/running" ] || echo container-1 ;;
+  "rm "*) [ ! -e "{folder}/refuses" ] && rm -f "{folder}/running" ;;
 esac
 """
 
 
 class Docker:
-    """A ``docker`` command whose one container runs until it is removed. Put ``path`` in PATH."""
+    """A ``docker`` command whose one container runs until it is removed. Put ``path`` in PATH.
+
+    Its client can be killed without it, as with the real one. The command ``true`` ends at once.
+    """
 
     def __init__(self, folder: Path) -> None:
         self.path = folder
         command = folder / "docker"
         command.write_text(_DOCKER.format(folder=folder))
         command.chmod(0o755)
+
+    def refuse_removal(self) -> None:
+        (self.path / "refuses").touch()
 
     def calls(self, name: str) -> list[str]:
         """What was asked of ``docker <name>``."""

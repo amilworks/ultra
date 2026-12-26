@@ -182,7 +182,6 @@ def test_the_chat_worker_gives_back_its_run_when_it_is_stopped(tmp_path: Path) -
     # Sent again only when this worker no longer takes jobs, and only once.
     assert out == "nak 3.0\n"
     assert control.sent("DELETE", "/v2/runs/run-1/lease") == [{"lease_token": "lease-1"}]
-    assert docker.calls("rm") == ["rm -f container-1"]
     assert not docker.running
 
 

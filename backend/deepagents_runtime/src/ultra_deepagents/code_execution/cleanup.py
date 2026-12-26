@@ -59,7 +59,6 @@ def reap_orphaned_sandbox_containers(
     default_cap_seconds: int,
     grace_seconds: int = 600,
     max_per_sweep: int = 200,
-    docker_executable: str = "docker",
     now_seconds: float | None = None,
 ) -> list[str]:
     """Best-effort backstop that removes leftover/orphaned Ultra sandbox containers.
@@ -77,11 +76,11 @@ def reap_orphaned_sandbox_containers(
       cheap path that directly answers the "hundreds of stopped containers" concern.
     - RUNNING orphans: force-removed only when the container's age exceeds its OWN recorded
       wall-clock cap (the ``ultra.sandbox.cap`` label) plus ``grace_seconds``. Such a
-      container is provably abandoned: the ``execute()`` that launched it already timed out
-      at the cap and killed its docker CLI, detaching the container. A legitimate in-flight
-      job is bounded by that same cap, so it is never simultaneously running AND older than
-      cap+grace — it is never reaped. This age test is worker-independent, so it also catches
-      orphans left by a crashed/restarted worker (whose pid-bearing id no longer matches).
+      container is provably abandoned: its worker stops it at the cap, unless the worker has
+      died or the daemon did not answer. A legitimate in-flight job is bounded by that same
+      cap, so it is never simultaneously running AND older than cap+grace — it is never
+      reaped. This age test is worker-independent, so it also catches orphans left by a
+      crashed/restarted worker (whose pid-bearing id no longer matches).
       Containers whose effective cap is <= 0 (cap disabled) are left alone — there is then no
       defensible orphan threshold.
 
@@ -92,7 +91,7 @@ def reap_orphaned_sandbox_containers(
     """
     if max_per_sweep <= 0:
         return []
-    if shutil.which(docker_executable) is None:
+    if shutil.which("docker") is None:
         return []
     now = time.time() if now_seconds is None else now_seconds
     removed: list[str] = []
@@ -102,22 +101,19 @@ def reap_orphaned_sandbox_containers(
     for status in _STOPPED_STATUSES:
         status_filters += ["--filter", f"status={status}"]
     for cid in _docker_ids(
-        docker_executable,
-        ["ps", "-a", "--filter", f"label={SANDBOX_LABEL}", *status_filters, "-q"],
+        ["ps", "-a", "--filter", f"label={SANDBOX_LABEL}", *status_filters, "-q"]
     ):
         if len(removed) >= max_per_sweep:
             return removed
-        if _docker_rm(docker_executable, cid, force=False):
+        if _docker_rm(cid, force=False):
             removed.append(cid)
 
     # Step B: running orphans (age > the container's own cap + grace).
     grace = max(0, grace_seconds)
-    for cid in _docker_ids(
-        docker_executable, ["ps", "--filter", f"label={SANDBOX_LABEL}", "-q"]
-    ):
+    for cid in _docker_ids(["ps", "--filter", f"label={SANDBOX_LABEL}", "-q"]):
         if len(removed) >= max_per_sweep:
             return removed
-        info = _inspect_started_and_cap(docker_executable, cid)
+        info = _inspect_started_and_cap(cid)
         if info is None:
             continue
         started_at, cap_label = info
@@ -127,34 +123,41 @@ def reap_orphaned_sandbox_containers(
         age = _age_seconds(started_at, now)
         if age is None or age <= cap + grace:
             continue
-        if _docker_rm(docker_executable, cid, force=True):
+        if _docker_rm(cid, force=True):
             removed.append(cid)
     return removed
 
 
-def kill_sandbox_containers_for_run(
-    run_id: str,
-    *,
-    docker_executable: str = "docker",
-) -> list[str]:
+def stop_sandbox_container(name: str) -> bool:
+    """Kill one container and remove it. True when it certainly does not run any more.
+
+    ``rm -f`` also takes away a container that was made but not started yet, which
+    ``docker kill`` refuses.
+    """
+    if _docker_rm(name, force=True):
+        return True
+    # Docker also refuses when the container has just ended and is being removed.
+    return _run_docker(["ps", "--filter", f"name={name}", "-q"]) == ""
+
+
+def kill_sandbox_containers_for_run(run_id: str) -> list[str]:
     """Force-remove any sandbox containers still running for ``run_id`` on THIS host.
 
     Called when a run's task ends on this worker (completed, cancelled, or redelivered).
-    A cancelled/superseded run's ``docker run --rm`` cannot be stopped by the async task
-    cancel — ``execute()`` blocks in a worker thread that Python cannot interrupt — so
-    without this the container keeps grinding to the 6h ``ultra.sandbox.cap`` and, on a
-    redelivered run, duplicates the whole computation on a second worker. On a clean
-    completion the container has already exited (``--rm``), so this is a no-op.
+    A cancelled command stops its own container, but in a thread that a worker about to
+    end does not wait for; and a worker that died has left its containers running. Without
+    this they keep grinding to their cap and, on a redelivered run, duplicate the
+    computation on a second worker. On a clean completion the container has already exited
+    (``--rm``), so this is a no-op.
 
     Scoped by BOTH the coarse ``ultra.sandbox=1`` tenant boundary AND the per-run
     ``ultra.sandbox.run`` label, and local to this docker daemon — so it can never touch
     a sibling tenant or another worker's copy of the same run.
     """
     run_id = (run_id or "").strip()
-    if not run_id or shutil.which(docker_executable) is None:
+    if not run_id or shutil.which("docker") is None:
         return []
     ids = _docker_ids(
-        docker_executable,
         [
             "ps",
             "-q",
@@ -162,31 +165,25 @@ def kill_sandbox_containers_for_run(
             f"label={SANDBOX_LABEL}",
             "--filter",
             f"label=ultra.sandbox.run={run_id}",
-        ],
+        ]
     )
     removed: list[str] = []
     for cid in ids:
-        if _docker_rm(docker_executable, cid, force=True):
+        if _docker_rm(cid, force=True):
             removed.append(cid)
     return removed
 
 
-def _docker_ids(docker_executable: str, args: list[str]) -> list[str]:
-    out = _run_docker(docker_executable, args)
+def _docker_ids(args: list[str]) -> list[str]:
+    out = _run_docker(args)
     if out is None:
         return []
     return [line.strip() for line in out.splitlines() if line.strip()]
 
 
-def _inspect_started_and_cap(docker_executable: str, cid: str) -> tuple[str, str] | None:
+def _inspect_started_and_cap(cid: str) -> tuple[str, str] | None:
     out = _run_docker(
-        docker_executable,
-        [
-            "inspect",
-            "-f",
-            '{{.State.StartedAt}}\t{{index .Config.Labels "ultra.sandbox.cap"}}',
-            cid,
-        ],
+        ["inspect", "-f", '{{.State.StartedAt}}\t{{index .Config.Labels "ultra.sandbox.cap"}}', cid]
     )
     if out is None:
         return None
@@ -197,12 +194,11 @@ def _inspect_started_and_cap(docker_executable: str, cid: str) -> tuple[str, str
     return started.strip(), cap.strip()
 
 
-def _docker_rm(docker_executable: str, cid: str, *, force: bool) -> bool:
-    args = ["rm", "-f", cid] if force else ["rm", cid]
-    return _run_docker(docker_executable, args) is not None
+def _docker_rm(cid: str, *, force: bool) -> bool:
+    return _run_docker(["rm", "-f", cid] if force else ["rm", cid]) is not None
 
 
-def _run_docker(docker_executable: str, args: list[str]) -> str | None:
+def _run_docker(args: list[str]) -> str | None:
     """Run a docker subcommand best-effort; return stdout on success, else None.
 
     A short explicit timeout + check=False means a wedged daemon cannot hang the sweep,
@@ -210,7 +206,7 @@ def _run_docker(docker_executable: str, args: list[str]) -> str | None:
     """
     try:
         proc = subprocess.run(  # noqa: S603 - fixed argv, never shell-interpolated
-            [docker_executable, *args],
+            ["docker", *args],
             capture_output=True,
             text=True,
             timeout=_DOCKER_CALL_TIMEOUT_SECONDS,

@@ -180,3 +180,7 @@ type adminStore interface {
 	UpsertWorkerHeartbeat(context.Context, domain.UpsertWorkerHeartbeatInput) (domain.WorkerHeartbeatRecord, error)
 	ListWorkerHeartbeats(ctx context.Context, limit int) ([]domain.WorkerHeartbeatRecord, error)
 }
+
+type runEventSource interface {
+	SubscribeRunEvents(ctx context.Context, runID string) (<-chan domain.RunEventRecord, func())
+}

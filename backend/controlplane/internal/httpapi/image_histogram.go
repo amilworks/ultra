@@ -3,10 +3,15 @@ package httpapi
 import (
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
 	"math"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
+
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/nifti"
 )
 
 type uploadHistogramResponse struct {
@@ -281,4 +286,273 @@ func volumeSemanticsFor(threshold thresholdProvenance, value any) *volumeSemanti
 		}
 	}
 	return &volumeSemantics{sent.dataSemantics, threshold}
+}
+
+// writeNativeUploadHistogram counts what Go itself decodes: one volume of a NIfTI file or the picture of a photo or TIFF.
+func (deps ServerDeps) writeNativeUploadHistogram(w http.ResponseWriter, r *http.Request, root string, source imageSource) {
+	record, path := source.record, source.path
+	if source.format == formatNifti {
+		volume, err := openNiftiVolume(path, parseUploadHistogramTimeIndex(r), parseUploadScalarChannelIndex(r), niftiDecompressedSidecarIdentity{
+			root: root, resourceID: record.FileID, sourceSHA256: record.SHA256,
+		})
+		if err != nil {
+			writeImageError(w, r, err)
+			return
+		}
+		defer func() { _ = volume.Close() }()
+		codes, err := deps.niftiRange(path, volume)
+		if err != nil {
+			writeImageError(w, r, err)
+			return
+		}
+		result, err := histogramForNiftiVolume(volume, codes, parseUploadHistogramBins(r))
+		if err != nil {
+			writeImageError(w, r, err)
+			return
+		}
+		result.FileID = record.FileID
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
+	img, release, err := decodeUploadImage(path, 0)
+	if err != nil {
+		writeImageError(w, r, err)
+		return
+	}
+	defer release()
+	binCount := parseUploadHistogramBins(r)
+	channelIndices, channelsRequested := parseUploadHistogramChannels(r.URL.Query().Get("channels"), uploadHistogramDefaultChannels(img))
+	timeIndex := parseUploadHistogramTimeIndex(r)
+	result, err := histogramForUploadImage(img, binCount, channelIndices, channelsRequested, timeIndex)
+	if err != nil {
+		writeImageError(w, r, err)
+		return
+	}
+	result.FileID = record.FileID
+	writeJSON(w, http.StatusOK, result)
+}
+
+const (
+	uploadHistogramDefaultBins = 256
+	uploadHistogramMinBins     = 8
+	uploadHistogramMaxBins     = 4096
+	uploadHistogramMaxSamples  = 5_000_000
+)
+
+func histogramForUploadImage(img image.Image, binCount int, channelIndices []int, channelsRequested bool, timeIndex int) (uploadHistogramResponse, error) {
+	if img == nil {
+		return uploadHistogramResponse{}, errors.New("image histogram source is empty")
+	}
+	if binCount < uploadHistogramMinBins {
+		binCount = uploadHistogramMinBins
+	}
+	if binCount > uploadHistogramMaxBins {
+		binCount = uploadHistogramMaxBins
+	}
+	bounds := img.Bounds()
+	if bounds.Empty() {
+		return uploadHistogramResponse{}, errors.New("image histogram source has no pixels")
+	}
+	scalar := uploadHistogramScalarImage(img)
+	if scalar {
+		channelIndices = []int{0}
+		channelsRequested = false
+	} else if len(channelIndices) == 0 {
+		channelIndices = uploadHistogramDefaultChannels(img)
+	}
+	dtype := uploadHistogramDType(img)
+	stride := uploadHistogramStride(bounds)
+	minValue := 0.0
+	maxValue := 0.0
+	sampleCount := 0
+	for y := bounds.Min.Y; y < bounds.Max.Y; y += stride {
+		for x := bounds.Min.X; x < bounds.Max.X; x += stride {
+			value := uploadHistogramSampleValue(img, x, y, dtype, channelIndices, channelsRequested)
+			if sampleCount == 0 || value < minValue {
+				minValue = value
+			}
+			if sampleCount == 0 || value > maxValue {
+				maxValue = value
+			}
+			sampleCount++
+		}
+	}
+	if sampleCount == 0 {
+		return uploadHistogramResponse{}, errors.New("image histogram source has no sampled pixels")
+	}
+	counts := make([]int, binCount)
+	valueRange := maxValue - minValue
+	for y := bounds.Min.Y; y < bounds.Max.Y; y += stride {
+		for x := bounds.Min.X; x < bounds.Max.X; x += stride {
+			binIndex := 0
+			if valueRange > 0 {
+				value := uploadHistogramSampleValue(img, x, y, dtype, channelIndices, channelsRequested)
+				binIndex = int(math.Floor(((value - minValue) / valueRange) * float64(binCount)))
+				if binIndex < 0 {
+					binIndex = 0
+				} else if binIndex >= binCount {
+					binIndex = binCount - 1
+				}
+			}
+			counts[binIndex]++
+		}
+	}
+	return uploadHistogramResponse{
+		Bins:        binCount,
+		DType:       dtype,
+		Channels:    append([]int(nil), channelIndices...),
+		Source:      "decoded-image",
+		SampleCount: sampleCount,
+		Histogram: uploadHistogramPayload{
+			Bins:           counts,
+			Edges:          uploadHistogramEdges(minValue, maxValue, binCount),
+			Min:            minValue,
+			Max:            maxValue,
+			ChannelIndices: append([]int(nil), channelIndices...),
+			TimeIndex:      timeIndex,
+		},
+	}, nil
+}
+
+// histogramForNiftiVolume counts the codes of a volume, of a large one evenly spread samples.
+func histogramForNiftiVolume(volume *nifti.Volume, codes nifti.Range, binCount int) (uploadHistogramResponse, error) {
+	counts, sampleCount := make([]int, binCount), 0
+	stride := int64(uploadScalarVolumeHistogramStride(int(volume.VolumeBytes() / int64(volume.BytesPerVoxel))))
+	next := int64(0)
+	err := volume.Codes(func(first int64, values []float64) {
+		for ; next < first+int64(len(values)); next += stride {
+			value := values[next-first]
+			if !numberIsFinite(value) {
+				continue
+			}
+			bin := 0
+			if codes.Max > codes.Min {
+				bin = clampInt(int((value-codes.Min)/(codes.Max-codes.Min)*float64(binCount)), 0, binCount-1)
+			}
+			counts[bin]++
+			sampleCount++
+		}
+	})
+	if err != nil {
+		return uploadHistogramResponse{}, err
+	}
+	if sampleCount == 0 {
+		return uploadHistogramResponse{}, errors.New("scalar volume histogram source has no sampled voxels")
+	}
+	channels := []int{volume.Channel}
+	return uploadHistogramResponse{
+		Bins:        binCount,
+		DType:       volume.DType,
+		Channels:    channels,
+		Source:      "scalar-volume",
+		SampleCount: sampleCount,
+		Histogram: uploadHistogramPayload{
+			Bins:           counts,
+			Edges:          uploadHistogramEdges(codes.Min, codes.Max, binCount),
+			Min:            codes.Min,
+			Max:            codes.Max,
+			ChannelIndices: channels,
+			TimeIndex:      volume.Time,
+		},
+	}, nil
+}
+
+func uploadScalarVolumeHistogramStride(voxelCount int) int {
+	if voxelCount <= uploadHistogramMaxSamples {
+		return 1
+	}
+	stride := int(math.Ceil(float64(voxelCount) / float64(uploadHistogramMaxSamples)))
+	if stride < 1 {
+		return 1
+	}
+	return stride
+}
+
+func uploadHistogramStride(bounds image.Rectangle) int {
+	pixelCount := int64(bounds.Dx()) * int64(bounds.Dy())
+	if pixelCount <= uploadHistogramMaxSamples {
+		return 1
+	}
+	stride := int(math.Ceil(math.Sqrt(float64(pixelCount) / float64(uploadHistogramMaxSamples))))
+	if stride < 1 {
+		return 1
+	}
+	return stride
+}
+
+func uploadHistogramEdges(minValue float64, maxValue float64, binCount int) []float64 {
+	edges := make([]float64, binCount+1)
+	rangeMax := maxValue
+	if rangeMax <= minValue {
+		rangeMax = minValue + 1
+	}
+	for index := range edges {
+		edges[index] = minValue + (rangeMax-minValue)*float64(index)/float64(binCount)
+	}
+	return edges
+}
+
+func uploadHistogramSampleValue(img image.Image, x int, y int, dtype string, channelIndices []int, channelsRequested bool) float64 {
+	model := img.ColorModel()
+	switch model {
+	case color.Gray16Model:
+		return float64(color.Gray16Model.Convert(img.At(x, y)).(color.Gray16).Y)
+	case color.Alpha16Model:
+		return float64(color.Alpha16Model.Convert(img.At(x, y)).(color.Alpha16).A)
+	case color.GrayModel:
+		return float64(color.GrayModel.Convert(img.At(x, y)).(color.Gray).Y)
+	case color.AlphaModel:
+		return float64(color.AlphaModel.Convert(img.At(x, y)).(color.Alpha).A)
+	}
+	r, g, b, _ := img.At(x, y).RGBA()
+	scale := 1.0
+	if dtype != "uint16" {
+		scale = 1.0 / 257.0
+	}
+	components := [3]float64{float64(r) * scale, float64(g) * scale, float64(b) * scale}
+	if channelsRequested && len(channelIndices) > 0 {
+		total := 0.0
+		used := 0
+		for _, channel := range channelIndices {
+			if channel >= 0 && channel < len(components) {
+				total += components[channel]
+				used++
+			}
+		}
+		if used > 0 {
+			return total / float64(used)
+		}
+	}
+	return components[0]*0.299 + components[1]*0.587 + components[2]*0.114
+}
+
+func uploadHistogramDefaultChannels(img image.Image) []int {
+	if uploadHistogramScalarImage(img) {
+		return []int{0}
+	}
+	return []int{0, 1, 2}
+}
+
+func uploadHistogramScalarImage(img image.Image) bool {
+	if img == nil || img.ColorModel() == nil {
+		return false
+	}
+	switch img.ColorModel() {
+	case color.GrayModel, color.Gray16Model, color.AlphaModel, color.Alpha16Model:
+		return true
+	default:
+		return false
+	}
+}
+
+func uploadHistogramDType(img image.Image) string {
+	if img == nil || img.ColorModel() == nil {
+		return "uint8"
+	}
+	switch img.ColorModel() {
+	case color.Gray16Model, color.Alpha16Model, color.RGBA64Model, color.NRGBA64Model:
+		return "uint16"
+	default:
+		return "uint8"
+	}
 }

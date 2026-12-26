@@ -3,8 +3,13 @@ package httpapi
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"strings"
+	"time"
 
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/go-chi/chi/v5"
 	"golang.org/x/sync/singleflight"
 )
@@ -246,4 +251,154 @@ func NewRouter(deps ServerDeps) http.Handler {
 		admins.Post("/training/model-versions/{version_id}/rollback", deps.handleRollbackTrainingModelVersionReal)
 	})
 	return r
+}
+
+type ServerDeps struct {
+	Version           string
+	Runs              *runcontrol.Service
+	Store             Store
+	Bus               runEventSource
+	ArtifactRoot      string
+	UploadRoot        string
+	ImageServiceURL   string
+	NgffServiceURL    string
+	DevAdminEnabled   bool
+	Runtime           RuntimeSummary
+	QueueDiagnostics  eventbus.QueueDiagnosticsProvider
+	ImageJobs         eventbus.ImageJobPublisher
+	TrainingJobs      eventbus.TrainingJobPublisher
+	Bisque            *BisqueService
+	BisqueCredentials *BisqueCredentialStore
+	WorkOS            *WorkOSAuth
+	// resources applies the rules for people's files. Set by NewRouter.
+	resources *resources.Service
+	// WorkerToken is what a worker shows on the routes that are for workers. Empty
+	// opens those to users, for development without one.
+	WorkerToken string
+	// StreamsEnd is closed when the server stops. Open event streams then end, and
+	// their clients connect again and go on from their cursor.
+	StreamsEnd <-chan struct{}
+	// PublicURL is the browser-facing origin of the app (scheme://host, no
+	// trailing slash), used to make agent-facing links absolute. Empty keeps
+	// them relative, which the SPA resolves against its own origin. Only an
+	// EXPLICITLY configured origin belongs here — never one inferred from a
+	// redirect URI — because a wrong absolute origin turns an in-app link into
+	// a foreign one, while a relative link is correct on every host.
+	PublicURL string
+	// ModelPrices maps a (normalized) model id to its per-million-token price so
+	// the admin metrics cost panel can turn the token ledger into currency. Set
+	// by NewRouter from ULTRA_CONTROL_MODEL_PRICES; empty reports tokens only.
+	ModelPrices map[string]ModelPrice
+	// DatabaseDiagnostics reports read-only Postgres pool and pg_stat_statements
+	// health for the admin overview. Nil is expected for the in-memory store.
+	DatabaseDiagnostics DatabaseDiagnosticsProvider
+	// adminSnapshots collapses concurrent admin snapshot computations into
+	// one; set by NewRouter.
+	adminSnapshots *singleflight.Group
+	// imageCache serves repeatable image reads (tile/atlas/thumbnail) from a bounded
+	// LRU so pan/zoom + 3D re-loads skip the engine. Set by NewRouter from
+	// ULTRA_CONTROL_IMAGE_CACHE_BYTES; nil disables (plain streaming proxy).
+	imageCache *imageResponseCache
+	// pyramidInfoCache keeps source/derived viewer axes in a separate bounded
+	// cache. Compatibility checks must not pollute the tile cache's budget or
+	// observability counters, and the shared stat-stamped cache keys invalidate
+	// metadata automatically when either artifact changes.
+	pyramidInfoCache *imageResponseCache
+	// sliceCache is a separate, smaller LRU for /slice responses so a z-scrub burst
+	// of one-shot slices can't evict the viewer's tile/atlas working set.
+	sliceCache *imageResponseCache
+	// captioner lazily generates + disk-caches academic-style captions for run-output
+	// figures via a grounded VLM. nil/disabled = a graceful no-op (no captions).
+	captioner *imageCaptioner
+	// noteModelFeatures are server-authoritative rollout gates for model Notes
+	// and mandatory browser revision CAS.
+	noteModelFeatures noteModelFeatureConfig
+}
+
+func handleHealth(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{
+		"status": "ok",
+		"ts":     time.Now().UTC().Format(time.RFC3339Nano),
+	})
+}
+
+func publicBisqueNavLinks(rootURL string) (string, map[string]string) {
+	rootURL = strings.TrimSpace(rootURL)
+	if rootURL == "" {
+		return "", nil
+	}
+
+	base := ""
+	if parsed, err := url.Parse(rootURL); err == nil && parsed.Scheme != "" && parsed.Host != "" {
+		path := strings.TrimRight(parsed.Path, "/")
+		clientServiceIndex := strings.Index(strings.ToLower(path), "/client_service")
+		switch {
+		case clientServiceIndex >= 0:
+			parsed.Path = path[:clientServiceIndex+len("/client_service")]
+		case path == "" || path == "/":
+			parsed.Path = "/client_service"
+		default:
+			parsed.Path = path + "/client_service"
+		}
+		parsed.RawQuery = ""
+		parsed.Fragment = ""
+		base = strings.TrimRight(parsed.String(), "/")
+	} else {
+		withoutQuery := strings.TrimRight(strings.Split(rootURL, "?")[0], "/")
+		clientServiceIndex := strings.Index(strings.ToLower(withoutQuery), "/client_service")
+		if clientServiceIndex >= 0 {
+			base = withoutQuery[:clientServiceIndex+len("/client_service")]
+		} else {
+			base = withoutQuery + "/client_service"
+		}
+	}
+	if base == "" {
+		return "", nil
+	}
+	return strings.TrimRight(rootURL, "/"), map[string]string{
+		"home":     base + "/",
+		"datasets": base + "/browser?resource=/data_service/dataset",
+		"images":   base + "/browser?resource=/data_service/image",
+		"tables":   base + "/browser?resource=/data_service/table",
+	}
+}
+
+func handlePublicConfig(deps ServerDeps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		payload := map[string]any{
+			"app_name":      "BisQue Ultra",
+			"app_version":   deps.Version,
+			"admin_enabled": deps.DevAdminEnabled,
+			"features": map[string]bool{
+				"v2_runs":               true,
+				"model_notes_read":      deps.noteModelFeatures.readEnabled,
+				"model_notes_proposals": deps.noteModelFeatures.proposalsAvailable(),
+			},
+		}
+		if rootURL, links := publicBisqueNavLinks(deps.bisqueRootURL()); rootURL != "" && links != nil {
+			payload["bisque_root"] = rootURL
+			payload["bisque_browser_url"] = links["home"]
+			payload["bisque_urls"] = links
+		}
+		writeJSON(w, http.StatusOK, payload)
+	}
+}
+
+func (deps ServerDeps) handleNotConfigured(message string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		_ = deps
+		writeJSON(w, http.StatusNotImplemented, map[string]any{
+			"error":   message,
+			"status":  "not_configured",
+			"service": "ultra-control-v2",
+		})
+	}
+}
+
+func (deps ServerDeps) ready(w http.ResponseWriter) bool {
+	if deps.Runs == nil || deps.Store == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "run control service is not configured"})
+		return false
+	}
+	return true
 }

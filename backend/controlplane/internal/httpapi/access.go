@@ -5,7 +5,11 @@ import (
 	"crypto/subtle"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
+	"unicode"
+
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 )
 
 // access says who may call a route.
@@ -142,4 +146,96 @@ func namedPrincipal(r *http.Request) requestPrincipal {
 		OrgID:  firstNonEmpty(strings.TrimSpace(r.Header.Get("X-Ultra-Org-Id")), "local-org"),
 		Role:   firstNonEmpty(strings.TrimSpace(r.Header.Get("X-Ultra-Role")), "researcher"),
 	}
+}
+
+type requestPrincipal struct {
+	UserID string
+	OrgID  string
+	Role   string
+}
+
+func (p requestPrincipal) record() principalRecord {
+	return principalRecord{
+		UserID: p.UserID,
+		OrgID:  p.OrgID,
+		Role:   p.Role,
+	}
+}
+
+func (deps ServerDeps) devCookiePrincipalUserID(r *http.Request) (string, bool) {
+	cookie, err := r.Cookie("ultra_dev_auth")
+	if err != nil {
+		return "", false
+	}
+	value := strings.TrimSpace(cookie.Value)
+	if decoded, decodeErr := url.QueryUnescape(value); decodeErr == nil {
+		value = decoded
+	}
+	if value == "" || value == "signed_out" {
+		return "", false
+	}
+	if username, ok := strings.CutPrefix(value, "bisque:"); ok {
+		return devPrincipalUserID(username, "bisque"), true
+	}
+	if sessionID, ok := strings.CutPrefix(value, "bisque_session:"); ok {
+		sessionID = strings.TrimSpace(sessionID)
+		if deps.BisqueCredentials == nil || sessionID == "" {
+			return "", false
+		}
+		credentials, found, err := deps.BisqueCredentials.GetWithContext(r.Context(), sessionID)
+		if err != nil || !found {
+			return "", false
+		}
+		return devPrincipalUserID(credentials.Username, "bisque"), true
+	}
+	return "", false
+}
+
+func devPrincipalUserID(username string, mode string) string {
+	if mode == "bisque" {
+		return "bisque:" + devPrincipalIDSegment(username, "local-user")
+	}
+	return "local-user"
+}
+
+func devPrincipalIDSegment(value string, fallback string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if value == "" {
+		value = strings.ToLower(strings.TrimSpace(fallback))
+	}
+	var b strings.Builder
+	lastDash := false
+	for _, r := range value {
+		switch {
+		case unicode.IsLetter(r), unicode.IsDigit(r), r == '_', r == '.', r == '@':
+			b.WriteRune(r)
+			lastDash = false
+		case r == '-' || unicode.IsSpace(r):
+			if !lastDash && b.Len() > 0 {
+				b.WriteRune('-')
+				lastDash = true
+			}
+		}
+	}
+	segment := strings.Trim(b.String(), "-")
+	if segment == "" {
+		return "local-user"
+	}
+	return segment
+}
+
+func metadataWithPrincipal(metadata domain.JSONMap, principal requestPrincipal) domain.JSONMap {
+	merged := domain.JSONMap{}
+	for key, value := range metadata {
+		merged[key] = value
+	}
+	merged["principal"] = domain.JSONMap{
+		"user_id": principal.UserID,
+		"org_id":  principal.OrgID,
+		"role":    principal.Role,
+	}
+	merged["principal_user_id"] = principal.UserID
+	merged["org_id"] = principal.OrgID
+	merged["principal_role"] = principal.Role
+	return merged
 }

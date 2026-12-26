@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
 
 // Bundle uploads: directory-shaped special formats (OME-Zarr) arrive as a SET of upload
@@ -609,3 +611,106 @@ func resourceTreeIdentityDescriptor(manifestSHA256 string) domain.JSONMap {
 		"scope":                 treeIdentityScope,
 	}
 }
+
+// handleFinalizeUploadBundle commits the directory-format bundle(s) of an upload session
+// (OME-Zarr folder uploads) as catalog resources — ONE resource per bundle, pointing at its
+// reconstructed tree under {root}/bundles/{id}/{name}. Members were already written there by
+// the per-file complete handler. Idempotent: a repeat answers with the same resources.
+func (deps ServerDeps) handleFinalizeUploadBundle(w http.ResponseWriter, r *http.Request) {
+	root, err := deps.resolvedUploadRoot()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	session, err := deps.uploadSessionForRequest(r)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	principal := principalFromRequest(r)
+	bundles := sessionBundles(session)
+	if len(bundles) == 0 {
+		writeError(w, http.StatusBadRequest, errors.New("upload session has no directory-format bundles"))
+		return
+	}
+	// Acquire every bundle lock in deterministic order. Member completion holds
+	// exactly one of these locks, so this cannot deadlock and makes the following
+	// all-bundle preflight atomic with respect to final member installation.
+	bundleTops := make([]string, 0, len(bundles))
+	for top := range bundles {
+		bundleTops = append(bundleTops, top)
+	}
+	sort.Strings(bundleTops)
+	unlockBundles := make([]func(), 0, len(bundleTops))
+	for _, top := range bundleTops {
+		unlockBundles = append(unlockBundles, uploadBundleLocks.Lock(session.SessionID+"\x00"+bundles[top].ID))
+	}
+	defer func() {
+		for index := len(unlockBundles) - 1; index >= 0; index-- {
+			unlockBundles[index]()
+		}
+	}()
+	members, err := deps.Store.ListUploadSessionFiles(r.Context(), session.SessionID)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	type preparedBundle struct {
+		info     bundleInfo
+		dir      string
+		identity bundleTreeIdentity
+	}
+	prepared := make([]preparedBundle, 0, len(bundleTops))
+	for _, top := range bundleTops {
+		bundle := bundles[top]
+		dir := bundleDirPath(root, bundle)
+		identity, identityErr := finalizedBundleTreeIdentity(dir, top, bundle, members)
+		if identityErr != nil {
+			writeError(w, http.StatusConflict, fmt.Errorf("directory-format bundle %q is not finalizable: %w", bundle.Name, identityErr))
+			return
+		}
+		prepared = append(prepared, preparedBundle{info: bundle, dir: dir, identity: identity})
+	}
+
+	results := make([]uploadedFileRecord, 0, len(prepared))
+	newlyCataloged := 0
+	for _, bundle := range prepared {
+		adopted, err := deps.resources.Adopt(r.Context(), resources.Upload{
+			Owner:       resources.Owner(principal),
+			Name:        bundle.info.Name,
+			ContentType: "application/octet-stream",
+			ProjectID:   session.ProjectID,
+			SourceType:  "upload",
+			SourceURI:   uploadSessionSourceURI(session.SessionID, bundle.info.ID),
+			Event:       "resource.uploaded",
+			EventData:   domain.JSONMap{"upload_session_id": session.SessionID},
+		}, resources.StagedFile{
+			ID: bundle.info.ID, Path: bundle.dir, SizeBytes: bundle.identity.SizeBytes, SHA256: bundle.identity.ManifestSHA256,
+		})
+		if errors.Is(err, store.ErrConflict) || errors.Is(err, resources.ErrDeleted) {
+			writeError(w, http.StatusConflict, fmt.Errorf(
+				"directory-format bundle %q is already cataloged with a different immutable identity", bundle.info.Name,
+			))
+			return
+		}
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		results = append(results, uploadedFileRecordFromCatalog(adopted.Resource))
+		if !adopted.Existing {
+			newlyCataloged++
+		}
+	}
+	if newlyCataloged > 0 {
+		deps.recordUploadSessionEvent(r.Context(), session, principal, "upload_session.bundle_finalized", domain.JSONMap{
+			"bundle_count":         newlyCataloged,
+			"tree_identity_schema": resourceTreeIdentitySchema,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"bundles": results})
+}
+
+// uploadBundleLocks serialize member installation with the final closure/identity
+// snapshot for one directory-format resource.
+var uploadBundleLocks keyedMutex

@@ -17,17 +17,6 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthResponse"
-  /v1/config/public:
-    get:
-      operationId: getPublicConfig
-      security: []
-      responses:
-        "200":
-          description: Public config
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/PublicConfigResponse"
   /v2/health:
     get:
       operationId: getV2Health

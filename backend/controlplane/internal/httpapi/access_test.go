@@ -22,7 +22,6 @@ import (
 var whoMayCall = map[access][]string{
 	0: { // everybody, signed in or not
 		"GET /v1/health",
-		"GET /v1/config/public",
 		"GET /v2/health",
 		"GET /v2/config/public",
 		"GET /v2/auth/session",

@@ -125,7 +125,7 @@ export const COPIES = [
       assert.equal(copy.type, "image/png");
       await expectPicture("copied", copy.body);
       const [download] = await Promise.all([page.waitForEvent("download"), choose("Save picture")]);
-      assert.equal(download.suggestedFilename(), "cells.ome-xy-4-time-3.png");
+      assert.equal(download.suggestedFilename(), "cells-xy-4-time-3.png");
       await expectPicture("saved", await fs.readFile(await download.path()));
     },
   },

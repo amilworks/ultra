@@ -268,7 +268,7 @@ describe("what opens something else", () => {
 
 describe("copying", () => {
   it("begins within the click, and writes the place with the value that is there", async () => {
-    const { engine, said } = show(SCAN);
+    const { engine } = show(SCAN);
     open();
     choose("Copy position and value");
     expect(write).toHaveBeenCalledOnce();
@@ -278,7 +278,7 @@ describe("copying", () => {
     const [[item]] = write.mock.calls[0];
     const text = await (await item.parts["text/plain"]).text();
     expect(text).toBe("x 199, y 191, z 20 (from 0) · R 99.5  A 95.5  S 100.0 mm · 37 HU");
-    expect(said).toEqual(["Copied"]);
+    expect(showActionToast).toHaveBeenCalledExactlyOnceWith("Position copied");
   });
 
   it("says which value could not be read, and keeps the others", async () => {
@@ -322,11 +322,11 @@ describe("copying", () => {
 
   it("writes no position if another file was opened before its value was there", async () => {
     write.mockImplementation(async ([item]) => void (await item.parts["text/plain"]));
-    const { session, said } = show(SCAN);
+    const { session } = show(SCAN);
     open();
     choose("Copy position and value");
     await act(async () => session.close());
-    expect(said).toEqual([]);
+    expect(showActionToast).not.toHaveBeenCalled();
     expect(showErrorToast).not.toHaveBeenCalled();
   });
 
@@ -344,11 +344,11 @@ describe("copying", () => {
     ["Copy picture", "Couldn’t copy the picture. Try again."],
   ])("says so when it has not worked: %s", async (name, words) => {
     write.mockRejectedValue(new DOMException("no", "NotAllowedError"));
-    const { said } = show(SCAN);
+    show(SCAN);
     open();
     choose(name);
     await waitFor(() => expect(showErrorToast).toHaveBeenCalledExactlyOnceWith(words));
-    expect(said).toEqual([]);
+    expect(showActionToast).not.toHaveBeenCalled();
   });
 });
 
@@ -367,6 +367,15 @@ it.each(["Copy picture", "Save picture"])(
     expect(showErrorToast).not.toHaveBeenCalled();
   },
 );
+
+it("says that a picture was copied, because nobody sees a clipboard", async () => {
+  show(SCAN);
+  open();
+  choose("Copy picture");
+  await waitFor(() =>
+    expect(showActionToast).toHaveBeenCalledExactlyOnceWith("Picture copied"),
+  );
+});
 
 describe("a picture that did not get complete in time", () => {
   const isSaid = (words: string) =>
@@ -408,7 +417,7 @@ describe("saving", () => {
     choose("Save picture");
     expect(pictureOf).toHaveBeenCalledExactlyOnceWith(session, tile().parentElement, "1");
     await waitFor(() =>
-      expect(downloadBlob).toHaveBeenCalledExactlyOnceWith(PNG, "scan.nii-axial-21.png"),
+      expect(downloadBlob).toHaveBeenCalledExactlyOnceWith(PNG, "scan-axial-21.png"),
     );
     expect(showActionToast).not.toHaveBeenCalled();
   });

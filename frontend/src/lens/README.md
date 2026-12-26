@@ -319,10 +319,12 @@ pressed a place. The button is not there while Metadata covers the picture.
 
 - "Copy position and value" writes one line with all digits, and with the samples counted
   from 0: `x 512, y 300, z 42, t 11 (from 0) · 128.0, 75.0, 42.0 µm · GFP (c 1) 412`.
+- Nobody sees a clipboard, so a toast says what is in it: "Position copied", "Picture copied".
 - A picture is copied and saved as it is on the stage, with its scale, letters, names,
   words and the measured line, as soon as it is at rest, and after 5 seconds at the latest.
-  If it was not complete by then, a message says so. The name of a saved one says which slice
-  and time it is: `cells-xy-13-time-4.png`. In a file that holds several pictures it says
+  If it was not complete by then, the toast says so. The name of a saved one says which slice
+  and time it is: `cells-xy-13-time-4.png`, also for a file with two extensions such as
+  `cells.ome.tif`. In a file that holds several pictures it says
   first which of them it is: `slides-picture-2.png`.
 
 | Key | Does |

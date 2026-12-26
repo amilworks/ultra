@@ -11,8 +11,12 @@ import {
 describe("captureView helpers", () => {
   it("derives a safe export filename stem from a resource name", () => {
     expect(exportFileStem("EnrNE_Day2_Run1_0210.JPG")).toBe("EnrNE_Day2_Run1_0210");
-    expect(exportFileStem("cell stack.ome.tiff")).toBe("cell-stack.ome");
-    expect(exportFileStem("brain.nii.gz")).toBe("brain.nii");
+    expect(exportFileStem("cell stack.ome.tiff")).toBe("cell-stack");
+    expect(exportFileStem("cells.OME.zarr")).toBe("cells");
+    expect(exportFileStem("brain.nii.gz")).toBe("brain");
+    expect(exportFileStem("brain.nii")).toBe("brain");
+    expect(exportFileStem("run 3.24 h.tif")).toBe("run-3.24-h");
+    expect(exportFileStem("home.tif")).toBe("home");
     expect(exportFileStem("weird name (1)!.png")).toBe("weird-name-1");
     expect(exportFileStem("")).toBe("image");
     expect(exportFileStem(undefined)).toBe("image");

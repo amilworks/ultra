@@ -43,7 +43,7 @@ import type { LensSession } from "../session/session";
 import { useStore } from "../store";
 import { useLens } from "./context";
 import type { Fullscreen } from "./fullscreen";
-import { pictureOf, type StagePicture } from "./picture";
+import { pictureOf } from "./picture";
 
 /** What is the same wherever the menu opens. */
 export interface Offered {
@@ -79,6 +79,8 @@ interface OffersProps extends Offered {
 /** So long a copy waits for the values. After that it might take the place of something else. */
 const COPY_MS = 10_000;
 
+const UNFINISHED = "before the picture was complete. Parts of it may be blurred.";
+
 /** Whether three channels can be the three parts of a colour. In a stack with more than 8 bits
  * they are stains. */
 const canBeColor = ({ opened, isRgb, isLabels, hasDepth }: LensFile): boolean =>
@@ -91,42 +93,39 @@ export function Offers(props: OffersProps) {
   const { session, stage, read, name, downloadUrl, isFolder } = props;
   const { fullscreen, onKeys, onUsePrevious } = props;
   const { Item, CheckboxItem, Separator } = props.lines;
-  const { controller, say, picture: image } = useLens();
+  const { controller, picture: image } = useLens();
   const { file } = session;
   const isMeasuring = useStore(session.state, (state) => state.isMeasuring);
   const hasSlices = useStore(session.state, (state) => state.view !== "volume");
 
-  /** Returns whether it has worked. */
-  const copy = async (copying: Promise<boolean>, what: string): Promise<boolean> => {
-    const isCopied = await copying;
-    if (isCopied) say("Copied");
-    else if (!session.isClosed) showErrorToast(`Couldn’t copy the ${what}. Try again.`);
-    return isCopied;
+  const fail = (what: string) => {
+    // Who has gone on to another file does not wait for it any longer.
+    if (!session.isClosed) showErrorToast(`Couldn’t ${what}. Try again.`);
   };
-  const copyPlace = (read: Reader) => {
+  const copyPlace = async (read: Reader) => {
     // It begins before the menu closes, so that what is being read ahead goes on loading.
     const end = new AbortController();
     const reading = inTime(read(end.signal), COPY_MS).finally(() => end.abort());
     const line = reading.then((values) => copiedText(file, values));
-    void copy(copyTextToClipboard(line), "position");
-  };
-  const warn = (what: string, { isUnfinished }: StagePicture) => {
-    if (!isUnfinished) return;
-    showActionToast(`${what} before the picture was complete. Parts of it may be blurred.`);
+    // Nobody sees a clipboard, and the menu has closed.
+    if (await copyTextToClipboard(line)) showActionToast("Position copied");
+    else fail("copy the position");
   };
   const copyPicture = async () => {
     const picture = pictureOf(session, stage, image);
-    const copying = copyBlobToClipboard(picture.then(({ blob }) => blob));
-    if (await copy(copying, "picture")) warn("Copied", await picture);
+    if (!(await copyBlobToClipboard(picture.then(({ blob }) => blob)))) {
+      return fail("copy the picture");
+    }
+    const { isUnfinished } = await picture;
+    showActionToast(isUnfinished ? `Copied ${UNFINISHED}` : "Picture copied");
   };
   const save = async () => {
     try {
-      const picture = await pictureOf(session, stage, image);
-      downloadBlob(picture.blob, `${exportFileStem(name)}-${picture.name}.png`);
-      warn("Saved", picture);
+      const { blob, name: part, isUnfinished } = await pictureOf(session, stage, image);
+      downloadBlob(blob, `${exportFileStem(name)}-${part}.png`);
+      if (isUnfinished) showActionToast(`Saved ${UNFINISHED}`);
     } catch {
-      // Who has gone on to another file before the picture was complete does not wait for it.
-      if (!session.isClosed) showErrorToast("Couldn’t save the picture. Try again.");
+      fail("save the picture");
     }
   };
   const FullscreenIcon = fullscreen.isOn ? Minimize2 : Maximize2;
@@ -147,7 +146,7 @@ export function Offers(props: OffersProps) {
       ) : null}
       <Separator />
       {read ? (
-        <Item onSelect={() => copyPlace(read)}>
+        <Item onSelect={() => void copyPlace(read)}>
           <Crosshair aria-hidden="true" />
           Copy position and value
         </Item>

@@ -266,9 +266,10 @@ export const copyTextToClipboard = async (text: Promise<string>): Promise<boolea
   }
 };
 
-// Make a safe, readable PNG filename stem from a resource name.
+// Make a safe, readable PNG filename stem from a resource name. Two extensions belong together in
+// "cells.ome.tif" and "scan.nii.gz".
 export const exportFileStem = (name: string | undefined | null): string => {
-  const base = (name ?? "image").replace(/\.[^./\\]+$/, "");
+  const base = (name ?? "image").replace(/(\.ome|\.nii)?\.[^./\\]+$/i, "");
   const cleaned = base.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
   return cleaned.length > 0 ? cleaned : "image";
 };

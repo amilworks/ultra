@@ -68,3 +68,31 @@ func TestV2AdminOverviewCountsUsageByTheHour(t *testing.T) {
 		}
 	}
 }
+
+func TestV2AdminRunsFindsOlderRunsOfAUser(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	mem := store.NewMemoryStore()
+	router := NewRouter(ServerDeps{Runs: runcontrol.NewService(mem, eventbus.NewMemoryBus()), Store: mem})
+	for _, user := range []string{"ada", "ben", "ben"} {
+		thread, err := mem.CreateThread(ctx, domain.CreateThreadInput{UserID: user})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := mem.CreateRun(ctx, domain.CreateRunInput{ThreadID: thread.ThreadID, UserID: user, Goal: "Goal of " + user}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, query := range []string{"user_id=ada", "q=OF+Ada", "user_id=ada&q=goal&status=queued"} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v2/admin/runs?limit=1&"+query, nil))
+		var page adminRunListResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+			t.Fatalf("admin runs %d: %v", rec.Code, err)
+		}
+		if page.Count != 1 || page.Runs[0].UserID != "ada" {
+			t.Errorf("runs for %s = %+v, want the one of ada", query, page)
+		}
+	}
+}

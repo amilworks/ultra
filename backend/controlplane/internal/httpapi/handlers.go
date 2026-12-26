@@ -7801,22 +7801,20 @@ func (deps ServerDeps) handleAdminRuns(w http.ResponseWriter, r *http.Request) {
 	if !deps.ready(w) {
 		return
 	}
-	status := strings.TrimSpace(r.URL.Query().Get("status"))
-	runs, err := deps.Store.ListRuns(r.Context(), "", status, parseLimit(r, 200), parseOffset(r))
+	params := r.URL.Query()
+	runs, err := deps.Store.ListRuns(r.Context(), domain.RunListInput{
+		UserID: strings.TrimSpace(params.Get("user_id")),
+		Status: strings.TrimSpace(params.Get("status")),
+		Query:  strings.TrimSpace(params.Get("q")),
+		Limit:  parseLimit(r, 200),
+		Offset: parseOffset(r),
+	})
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	userID := strings.TrimSpace(r.URL.Query().Get("user_id"))
-	query := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
 	records := make([]adminRunRecord, 0, len(runs))
 	for _, run := range runs {
-		if userID != "" && run.UserID != userID {
-			continue
-		}
-		if query != "" && !strings.Contains(strings.ToLower(run.Goal), query) && !strings.Contains(strings.ToLower(run.RunID), query) {
-			continue
-		}
 		diagnostic, err := deps.adminRunDiagnostic(r.Context(), run, domain.Now())
 		if err != nil {
 			writeStoreError(w, err)
@@ -8127,7 +8125,7 @@ func (deps ServerDeps) computeAdminSnapshot(ctx context.Context) (adminSnapshot,
 		return adminSnapshot{}, err
 	}
 	threads := threadPage.Threads
-	runs, err := deps.Store.ListRuns(ctx, "", "", 10000, 0)
+	runs, err := deps.Store.ListRuns(ctx, domain.RunListInput{Limit: 10000})
 	if err != nil {
 		return adminSnapshot{}, err
 	}

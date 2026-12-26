@@ -1074,30 +1074,30 @@ func (s *MemoryStore) GetRunForUser(ctx context.Context, runID string, userID st
 	return run, nil
 }
 
-func (s *MemoryStore) ListRuns(ctx context.Context, threadID string, status string, limit int, offset int) ([]domain.RunRecord, error) {
+func (s *MemoryStore) ListRuns(ctx context.Context, input domain.RunListInput) ([]domain.RunRecord, error) {
 	_ = ctx
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	unscoped := strings.TrimSpace(threadID) == ""
-	privateThreadIDs := map[string]struct{}{}
-	if unscoped {
-		privateThreadIDs = notePrivacyThreadIDsFromMemoryRuns(s.runs)
-	}
+	privateThreadIDs := notePrivacyThreadIDsFromMemoryRuns(s.runs)
+	query := strings.ToLower(input.Query)
 	runs := make([]domain.RunRecord, 0, len(s.runs))
 	for _, run := range s.runs {
-		if threadID != "" && run.ThreadID != threadID {
+		if input.UserID != "" && run.UserID != input.UserID {
 			continue
 		}
-		if status != "" && string(run.Status) != status {
+		if input.Status != "" && string(run.Status) != input.Status {
 			continue
 		}
-		if _, private := privateThreadIDs[run.ThreadID]; unscoped && private {
+		if !strings.Contains(strings.ToLower(run.Goal), query) && !strings.Contains(strings.ToLower(run.RunID), query) {
+			continue
+		}
+		if _, private := privateThreadIDs[run.ThreadID]; private {
 			run.ResponseText = ""
 		}
 		runs = append(runs, run)
 	}
 	sortNewestFirst(runs, func(run domain.RunRecord) (time.Time, string) { return run.UpdatedAt, run.RunID })
-	return pageOf(runs, limit, offset, threadPageSize), nil
+	return pageOf(runs, input.Limit, input.Offset, threadPageSize), nil
 }
 
 // SearchRunHistoryForUser mirrors the Postgres episodic search for tests/dev:

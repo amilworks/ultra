@@ -106,7 +106,7 @@ type contractStore interface {
 	ListRunEventsAfterForUser(context.Context, string, string, int64, int) ([]domain.RunEventRecord, error)
 	ListRunEventsForUser(context.Context, string, string, int) ([]domain.RunEventRecord, error)
 	ListRunSteerMessages(context.Context, string) ([]domain.RunSteerMessageRecord, error)
-	ListRuns(context.Context, string, string, int, int) ([]domain.RunRecord, error)
+	ListRuns(context.Context, domain.RunListInput) ([]domain.RunRecord, error)
 	ListThreadMessages(context.Context, string) ([]domain.ThreadMessage, error)
 	ListThreadMessagesForUser(context.Context, string, string) ([]domain.ThreadMessage, error)
 	ListThreadsForUser(context.Context, string, int, int, string) (domain.ThreadListPage, error)

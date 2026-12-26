@@ -63,10 +63,13 @@ SELECT * FROM control_runs WHERE run_id = $1 AND user_id = $2;
 
 -- name: ListRuns :many
 SELECT * FROM control_runs
-WHERE ($1::text = '' OR thread_id = $1)
-  AND ($2::text = '' OR status = $2)
+WHERE (sqlc.arg(user_id)::text = '' OR user_id = sqlc.arg(user_id))
+  AND (sqlc.arg(status)::text = '' OR status = sqlc.arg(status))
+  AND (sqlc.arg(query)::text = ''
+    OR strpos(lower(goal), lower(sqlc.arg(query))) > 0
+    OR strpos(lower(run_id), lower(sqlc.arg(query))) > 0)
 ORDER BY updated_at DESC, run_id ASC
-LIMIT $3 OFFSET $4;
+LIMIT sqlc.arg(page_limit) OFFSET sqlc.arg(page_offset);
 
 -- name: UpdateRunStatus :one
 UPDATE control_runs

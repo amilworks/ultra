@@ -4289,6 +4289,7 @@ paths:
           schema: { type: string }
         - name: q
           in: query
+          description: A part of the goal or of the run id, in upper or lower case
           schema: { type: string }
       responses:
         "200":

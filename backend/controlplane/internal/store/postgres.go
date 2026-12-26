@@ -1540,12 +1540,13 @@ func (s *PostgresStore) GetRunForUser(ctx context.Context, runID string, userID 
 	return runFromRow(row), nil
 }
 
-func (s *PostgresStore) ListRuns(ctx context.Context, threadID string, status string, limit int, offset int) ([]domain.RunRecord, error) {
+func (s *PostgresStore) ListRuns(ctx context.Context, input domain.RunListInput) ([]domain.RunRecord, error) {
 	rows, err := s.queries.ListRuns(ctx, sqlc.ListRunsParams{
-		Column1: threadID,
-		Column2: status,
-		Limit:   limit32(limit, threadPageSize),
-		Offset:  int32(max(offset, 0)),
+		UserID:     input.UserID,
+		Status:     input.Status,
+		Query:      input.Query,
+		PageLimit:  limit32(input.Limit, threadPageSize),
+		PageOffset: offset32(input.Offset),
 	})
 	if err != nil {
 		return nil, err
@@ -1554,15 +1555,13 @@ func (s *PostgresStore) ListRuns(ctx context.Context, threadID string, status st
 	for _, row := range rows {
 		runs = append(runs, runFromRow(row))
 	}
-	if strings.TrimSpace(threadID) == "" {
-		privateThreadIDs, err := s.notePrivacyThreadIDs(ctx, runs)
-		if err != nil {
-			return nil, err
-		}
-		for index := range runs {
-			if _, private := privateThreadIDs[runs[index].ThreadID]; private {
-				runs[index].ResponseText = ""
-			}
+	privateThreadIDs, err := s.notePrivacyThreadIDs(ctx, runs)
+	if err != nil {
+		return nil, err
+	}
+	for index := range runs {
+		if _, private := privateThreadIDs[runs[index].ThreadID]; private {
+			runs[index].ResponseText = ""
 		}
 	}
 	return runs, nil

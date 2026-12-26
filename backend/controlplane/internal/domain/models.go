@@ -1228,6 +1228,15 @@ type CreateRunInput struct {
 	Internal     bool
 }
 
+// RunListInput selects runs, the latest change first. An empty field selects them all.
+type RunListInput struct {
+	UserID string
+	Status string
+	Query  string // a part of the goal or of the run id, in upper or lower case
+	Limit  int
+	Offset int
+}
+
 type CompleteRunInput struct {
 	RunID        string
 	ResponseText string

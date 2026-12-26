@@ -805,8 +805,8 @@ describe("AdminConsole", () => {
     expect(screen.getByRole("combobox", { name: "Run status" })).toHaveFocus();
   });
 
-  it("says where the list of runs ends, and that search ends there too", () => {
-    const words = /most recently updated\. Search looks only in these\./;
+  it("says where the list of runs ends, and that search goes on", () => {
+    const words = /most recently updated\. Search finds the older ones too\./;
     const runs = Array.from({ length: 250 }, (_, index) => ({ ...staleRun, run_id: `run_${index}` }));
     const { rerender } = render(<AdminConsole {...baseProps()} runs={runs} />);
     openOperations();

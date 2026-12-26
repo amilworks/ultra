@@ -135,7 +135,7 @@ const ISSUE_NAMES: Record<string, string> = {
 
 /** Healthy consumers that are waiting for work fold away after this many. */
 const CONSUMERS_SHOWN = 6;
-/** How many runs Admin asks the server for. The server searches in no more than these either. */
+/** How many runs Admin asks the server for. */
 const RUNS_ASKED_FOR = 250;
 /** The events worth reading in place are the latest ones. */
 const EVENTS_SHOWN = 12;
@@ -644,7 +644,7 @@ function RunsCard(props: AdminOperationsProps) {
       )}
       {runs.length >= RUNS_ASKED_FOR && !runQuery.trim() ? (
         <p className="mt-3 pl-3 text-small text-muted-foreground">
-          {`The ${formatCount(runs.length)} most recently updated. Search looks only in these.`}
+          {`The ${formatCount(runs.length)} most recently updated. Search finds the older ones too.`}
         </p>
       ) : null}
     </AdminCard>

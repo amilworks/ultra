@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ type adminTestStore interface {
 	RecordRunTokenUsage(context.Context, domain.RecordRunTokenUsageInput) (domain.RunTokenUsageRecord, bool, error)
 	UpsertResource(context.Context, domain.UpsertResourceInput) (domain.ResourceRecord, error)
 
+	ListRuns(context.Context, domain.RunListInput) ([]domain.RunRecord, error)
 	AdminUserMessageStats(ctx context.Context, since24h, since7d, since30d time.Time) ([]domain.AdminUserMessageStats, error)
 	AdminUserEventStats(ctx context.Context, since24h, since7d, since30d time.Time) ([]domain.AdminUserEventStats, error)
 	AdminResourceStats(context.Context) (domain.AdminResourceStats, error)
@@ -236,5 +238,55 @@ func testAdminStats(t *testing.T, store adminTestStore, setUserCreated, setRunCr
 			{Day: june(17), Model: "small", InputTokens: 10, OutputTokens: 5, TotalTokens: 15},
 			{Day: june(24), Model: "large", InputTokens: 115, OutputTokens: 5, TotalTokens: 120},
 		},
+	})
+}
+
+func TestListRunsLooksForTheUserAndTheTextInAllRuns(t *testing.T) {
+	test := func(t *testing.T, store adminTestStore) {
+		ctx := context.Background()
+		start := func(user, goal string) domain.RunRecord {
+			thread, err := store.CreateThread(ctx, domain.CreateThreadInput{UserID: user})
+			if err != nil {
+				t.Fatal(err)
+			}
+			run, err := store.CreateRun(ctx, domain.CreateRunInput{ThreadID: thread.ThreadID, UserID: user, Goal: goal})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return run
+		}
+		oldest := start("ada", "Count 100% of the Cells")
+		start("ben", "Count some")
+		start("ben", "Count others")
+
+		for _, input := range []domain.RunListInput{
+			{UserID: "ada", Limit: 1},
+			{Query: "100% OF the cells", Limit: 1},
+			{Query: strings.ToUpper(oldest.RunID), Limit: 1},
+			{UserID: "ada", Status: string(oldest.Status), Query: "count", Limit: 1},
+		} {
+			runs, err := store.ListRuns(ctx, input)
+			if err != nil || len(runs) != 1 || runs[0].RunID != oldest.RunID {
+				t.Errorf("ListRuns(%+v) = %+v, %v, want only %s", input, runs, err, oldest.RunID)
+			}
+		}
+		for _, input := range []domain.RunListInput{
+			{UserID: "ada", Query: "some"},
+			{UserID: "ada", Status: string(domain.RunStatusFailed)},
+			{Query: "100_ of"},
+			{UserID: "ben", Offset: 2},
+		} {
+			if runs, err := store.ListRuns(ctx, input); err != nil || len(runs) != 0 {
+				t.Errorf("ListRuns(%+v) = %+v, %v, want none", input, runs, err)
+			}
+		}
+	}
+	t.Run("memory", func(t *testing.T) { test(t, NewMemoryStore()) })
+	t.Run("postgres", func(t *testing.T) {
+		ctx, db := freshPostgresDatabase(t)
+		if err := ApplyPostgresSchema(ctx, db); err != nil {
+			t.Fatal(err)
+		}
+		test(t, NewPostgresStore(db))
 	})
 }

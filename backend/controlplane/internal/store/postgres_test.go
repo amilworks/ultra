@@ -408,7 +408,7 @@ func TestPostgresNoteDerivedRunStaysInSourceButNotCrossConversationHistory(t *te
 	if err != nil || stored.ResponseText != "Answer copied from "+noteSentinel {
 		t.Fatalf("source Postgres Note run response = %q err=%v, want preserved", stored.ResponseText, err)
 	}
-	allRuns, err := history.ListRuns(ctx, "", "", 500, 0)
+	allRuns, err := history.ListRuns(ctx, domain.RunListInput{Limit: 500})
 	if err != nil {
 		t.Fatalf("ListRuns unscoped: %v", err)
 	}

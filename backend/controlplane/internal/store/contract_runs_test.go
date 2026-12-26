@@ -71,9 +71,9 @@ var runContract = []contractCase{
 			ids = append(ids, c.finishedRun(thread, "42 cells").RunID)
 		}
 		c.sameMoment("runs", ids)
-		ofThread, err := c.store.ListRuns(c.Context(), thread.ThreadID, "", 0, 0)
+		listed, err := c.store.ListRuns(c.Context(), domain.RunListInput{UserID: thread.UserID})
 		c.must(err)
-		c.listsByID(idsOf(ofThread, runID), ids)
+		c.listsByID(idsOf(listed, runID), ids)
 		found, err := c.store.SearchRunHistoryForUser(c.Context(), thread.UserID, domain.RunHistorySearchOptions{})
 		c.must(err)
 		c.listsByID(idsOf(found, hitRunID), ids)
@@ -84,7 +84,7 @@ var runContract = []contractCase{
 		for range threadPageSize + 1 {
 			c.newRun(thread)
 		}
-		runs, err := c.store.ListRuns(c.Context(), thread.ThreadID, "", 0, 0)
+		runs, err := c.store.ListRuns(c.Context(), domain.RunListInput{UserID: thread.UserID})
 		c.must(err)
 		if len(runs) != threadPageSize {
 			c.Fatalf("listed %d runs, want %d", len(runs), threadPageSize)
@@ -301,7 +301,7 @@ var runContract = []contractCase{
 
 		want := map[string]string{withNote.RunID: "", followUp.RunID: "", ordinary.RunID: ordinary.ResponseText}
 		quoted := map[string]string{}
-		everybodys, err := c.store.ListRuns(c.Context(), "", "", 0, 0)
+		everybodys, err := c.store.ListRuns(c.Context(), domain.RunListInput{})
 		c.must(err)
 		for _, run := range everybodys {
 			if _, mine := want[run.RunID]; mine {
@@ -310,11 +310,6 @@ var runContract = []contractCase{
 		}
 		if !maps.Equal(quoted, want) {
 			c.Fatalf("a list over all conversations quotes %v, want %v", quoted, want)
-		}
-		inside, err := c.store.ListRuns(c.Context(), private.ThreadID, "", 0, 0)
-		c.must(err)
-		if len(inside) != 2 || inside[0].ResponseText != followUp.ResponseText || inside[1].ResponseText != withNote.ResponseText {
-			c.Fatalf("runs in their conversation = %+v", inside)
 		}
 	}},
 }

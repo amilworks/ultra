@@ -33,7 +33,7 @@ type Store interface {
 	FindRunByIdempotencyKey(context.Context, string, string, string) (domain.RunRecord, bool, error)
 	GetRun(context.Context, string) (domain.RunRecord, error)
 	GetRunForUser(context.Context, string, string) (domain.RunRecord, error)
-	ListRuns(context.Context, string, string, int, int) ([]domain.RunRecord, error)
+	ListRuns(context.Context, domain.RunListInput) ([]domain.RunRecord, error)
 	UpdateRunStatus(context.Context, string, domain.RunStatus, string, string) (domain.RunRecord, error)
 	CompleteRun(context.Context, domain.CompleteRunInput) (domain.RunRecord, error)
 	RecordRunTokenUsage(context.Context, domain.RecordRunTokenUsageInput) (domain.RunTokenUsageRecord, bool, error)
@@ -1110,7 +1110,7 @@ func (s *Service) listRecoverableRuns(ctx context.Context, limit int) ([]domain.
 	}
 	runs := make([]domain.RunRecord, 0, len(statuses)*limit)
 	for _, status := range statuses {
-		batch, err := s.store.ListRuns(ctx, "", string(status), limit, 0)
+		batch, err := s.store.ListRuns(ctx, domain.RunListInput{Status: string(status), Limit: limit})
 		if err != nil {
 			return nil, err
 		}

@@ -177,20 +177,22 @@ pub fn label_of(code: f64) -> u32 {
 }
 
 /// The colours of labels: black for label 0, then those that the other labels take in turn.
-pub const LABEL_COLORS: [[u8; 3]; 256] = tables::LABELS;
+pub const LABEL_COLORS: [[u8; 3]; 512] = tables::LABELS;
 
 /// The colour of a label. Label 0 is empty and has none.
 ///
-/// Labels 255 apart share a colour, so identity must be read from the label, never
+/// Labels 511 apart share a colour, so identity must be read from the label, never
 /// from its colour.
 #[must_use]
 pub fn label_color(label: u32) -> Option<Rgb> {
-    let place = label.checked_sub(1)? % 255 + 1;
+    let place = label.checked_sub(1)? % 511 + 1;
     LABEL_COLORS.get(place as usize).copied().map(Rgb)
 }
 
 #[cfg(test)]
 mod tests {
+    use glam::DVec3;
+
     use super::*;
 
     #[test]
@@ -259,19 +261,19 @@ mod tests {
     }
 
     #[test]
-    fn labels_can_be_seen_and_told_from_their_neighbours() {
+    fn labels_can_be_seen_and_told_from_each_other() {
         // Contract C23.
         assert_eq!(label_color(0), None);
         assert_eq!(label_color(1), Some(Rgb([255, 75, 60])));
-        assert_eq!(label_color(256), label_color(1));
-        assert_eq!(label_color(u32::MAX), label_color(255));
+        assert_eq!(label_color(512), label_color(1));
+        assert_eq!(label_color(u32::MAX), label_color(31));
         let linear = |Rgb(color): Rgb| {
             color.map(|c| {
                 let c = f64::from(c) / 255.0;
                 if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
             })
         };
-        for label in 1..=255 {
+        for label in 1..=511 {
             let [r, g, b] = linear(label_color(label).unwrap());
             let contrast = (0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05) / 0.05;
             assert!(contrast >= 4.49, "label {label}: {contrast}");
@@ -280,6 +282,24 @@ mod tests {
                     (label_color(label).unwrap(), label_color(label + near).unwrap());
                 let difference: u32 = a.iter().zip(b).map(|(a, b)| u32::from(a.abs_diff(b))).sum();
                 assert!(difference >= 60, "labels {label} and {}", label + near);
+            }
+        }
+        // CIE L*a*b*, in which a distance of 2.3 can just be seen.
+        let lab = |label: u32| {
+            let [r, g, b] = linear(label_color(label).unwrap());
+            let part = |[x, y, z]: [f64; 3], white: f64| {
+                let t = (x * r + y * g + z * b) / white;
+                if t > 216.0 / 24_389.0 { t.cbrt() } else { (24_389.0 / 27.0 * t + 16.0) / 116.0 }
+            };
+            let x = part([0.412_456, 0.357_576, 0.180_437], 0.950_47);
+            let y = part([0.212_673, 0.715_152, 0.072_175], 1.0);
+            let z = part([0.019_334, 0.119_192, 0.950_304], 1.088_83);
+            DVec3::new(116.0 * y - 16.0, 500.0 * (x - y), 200.0 * (y - z))
+        };
+        let places: Vec<DVec3> = (1..=511).map(lab).collect();
+        for (i, one) in places.iter().enumerate() {
+            for (j, other) in places.iter().enumerate().take(i) {
+                assert!(one.distance(*other) > 4.7, "labels {} and {}", i + 1, j + 1);
             }
         }
     }

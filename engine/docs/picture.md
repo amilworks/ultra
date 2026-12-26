@@ -80,10 +80,11 @@ code.
 **Labels.** A label image is always read at the nearest sample, and never from a level that holds
 averages, because the average of labels 2 and 4 is not label 3. Only its first visible channel is
 shown. Label 0 is black, and a missing one is like a missing channel. Label `l` has
-the colour number `(l - 1) mod 255 + 1` of a table of 255
-(`lens_core::color::label_color`). They were chosen so that each can be seen on black and
-told from those near it in the table. A negative label counts as the number that has the same
-32 bits. Of a label with 64 bits, the upper and the lower half are combined by exclusive or: one
+the colour number `(l - 1) mod 511 + 1` of a table of 511
+(`lens_core::color::label_color`). They were chosen so that each can be seen on black, that no two
+of them look alike, and that those of numbers up to 8 apart are easily told from each other. There
+are no more, because then some would look alike. A negative label counts as the number that has the
+same 32 bits. Of a label with 64 bits, the upper and the lower half are combined by exclusive or: one
 below 2^32 stays as it is, and what would become 0 counts as label 1. Whether a label is missing is
 decided before that, by the number in the file. Window, gamma, colour maps, mixing and slabs do not
 apply.

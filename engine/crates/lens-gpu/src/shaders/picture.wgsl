@@ -209,8 +209,8 @@ fn color_of(channel: u32, n: f32) -> vec3f {
 
 // The same function as `lens_core::color::label_color`: the table begins with the black of label 0.
 fn color_of_label(label: u32) -> vec3f {
-  let place = select((label - 1u) % 255u + 1u, 0u, label == 0u);
-  return textureLoad(tables, vec3u(place, 0u, 0u), 0).rgb;
+  let place = select((label - 1u) % 511u + 1u, 0u, label == 0u);
+  return textureLoad(tables, vec3u(place % 256u, place / 256u, 0u), 0).rgb;
 }
 
 // Adds the colour of a channel to those before it. The sum is limited when it is complete.

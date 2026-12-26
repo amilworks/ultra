@@ -55,7 +55,7 @@ not here, or if a test named here does not exist.
 | C19, C20 | A mask is what lies above a threshold, compared as whole numbers | **decided.** A window without width is that threshold | `an_empty_window_knows_which_side_is_bright` |
 | C21, C24 | Which file is a mask, and Otsu's threshold | **elsewhere.** The previous viewer keeps its mask calibration | |
 | C22 | A label one sample thick is not stepped over | **kept.** Rays walk from box to box | `every_case_matches_the_reference` |
-| C23 | A label has the colour the HDF5 views give it, and 0 is black | **decided.** 0 is black. The others have colours of a new table, because the old formula gave neighbours almost the same one and some were hardly to be seen. Identity is the number, never the colour | `labels_can_be_seen_and_told_from_their_neighbours`, `wide_labels_stay_apart_and_never_become_nothing` |
+| C23 | A label has the colour the HDF5 views give it, and 0 is black | **decided.** 0 is black. The others have colours of a new table, because the old formula gave neighbours almost the same one and some were hardly to be seen. No two of its 511 look alike. Identity is the number, never the colour | `labels_can_be_seen_and_told_from_each_other`, `wide_labels_stay_apart_and_never_become_nothing` |
 
 ## Channels and colour
 

@@ -109,7 +109,7 @@ impl Inputs {
     }
 }
 
-/// The colours in one row of a table.
+/// The colours in one row of a table, or in two for labels, of which only one channel is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Colors {
     Of(ColorMap),
@@ -117,10 +117,10 @@ enum Colors {
 }
 
 impl Colors {
-    fn table(self) -> [[u8; 3]; 256] {
+    fn table(self) -> Vec<[u8; 3]> {
         match self {
-            Self::Of(map) => map.table(),
-            Self::OfLabels => LABEL_COLORS,
+            Self::Of(map) => map.table().to_vec(),
+            Self::OfLabels => LABEL_COLORS.to_vec(),
         }
     }
 }

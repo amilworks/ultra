@@ -1,9 +1,69 @@
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def start_with_stand_ins(tmp_path: Path, settings: str) -> tuple[list[str], dict[str, str]]:
+    """Run the launcher in a copy of the repository's layout, with programs that do nothing.
+
+    Returns the addresses it asked, and the environment it wrote for each process."""
+    script = tmp_path / "ultra" / "scripts" / "restart_control_stack.sh"
+    script.parent.mkdir(parents=True)
+    shutil.copy(ROOT / "scripts" / "restart_control_stack.sh", script)
+    (tmp_path / "ultra" / ".env").write_text(settings, encoding="utf-8")
+    programs = tmp_path / "bin"
+    programs.mkdir()
+    requests = tmp_path / "requests"
+    for name, body in {
+        "curl": f'echo "$2" >>"{requests}"; echo "{{}}"',
+        **dict.fromkeys(("go", "pnpm", "screen"), "exit 0"),
+    }.items():
+        (programs / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        (programs / name).chmod(0o755)
+
+    subprocess.run(
+        ["bash", str(script), "start"],
+        env={
+            "HOME": str(tmp_path),
+            "PATH": f"{programs}{os.pathsep}{os.environ['PATH']}",
+            "ULTRA_STACK_START_NATS": "0",
+            "ULTRA_STACK_USE_POSTGRES": "0",
+        },
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+    state = tmp_path / "ultra" / ".tmp" / "control-stack"
+    return requests.read_text(encoding="utf-8").splitlines(), {
+        name: (state / f"run-ultra-main-{name}.env").read_text(encoding="utf-8")
+        for name in ("control", "worker", "frontend")
+    }
+
+
+@pytest.mark.parametrize(
+    ("settings", "listens_on", "reached_at"),
+    [
+        ((ROOT / ".env.example").read_text(encoding="utf-8"), "127.0.0.1:8000", "127.0.0.1:8000"),
+        ("ULTRA_CONTROL_HTTP_ADDR=0.0.0.0:9123", "0.0.0.0:9123", "127.0.0.1:9123"),
+        ("ULTRA_CONTROL_HTTP_ADDR=:9123", ":9123", "127.0.0.1:9123"),
+        ("", "127.0.0.1:8000", "127.0.0.1:8000"),
+    ],
+    ids=[".env.example", "every address", "port only", "no .env"],
+)
+def test_every_part_uses_the_control_planes_address(tmp_path, settings, listens_on, reached_at):
+    requests, environments = start_with_stand_ins(tmp_path, settings)
+
+    assert f"export ULTRA_CONTROL_HTTP_ADDR={listens_on}\n" in environments["control"]
+    assert f"http://{reached_at}/v1/health" in requests
+    assert f"export ULTRA_CONTROL_BASE_URL=http://{reached_at}\n" in environments["worker"]
+    assert f"export VITE_PROXY_API_TARGET=http://{reached_at}\n" in environments["frontend"]
 
 
 def test_control_stack_launcher_runs_durable_go_nats_postgres_path():
@@ -78,13 +138,9 @@ def test_control_stack_launcher_has_finite_local_sandbox_defaults():
     text = script.read_text(encoding="utf-8")
 
     assert 'ULTRA_DEEPAGENTS_SANDBOX_CPUS="${ULTRA_DEEPAGENTS_SANDBOX_CPUS:-2}"' in text
+    assert 'ULTRA_DEEPAGENTS_SANDBOX_MEMORY="${ULTRA_DEEPAGENTS_SANDBOX_MEMORY:-4g}"' in text
     assert (
-        'ULTRA_DEEPAGENTS_SANDBOX_MEMORY="${ULTRA_DEEPAGENTS_SANDBOX_MEMORY:-4g}"'
-        in text
-    )
-    assert (
-        'ULTRA_DEEPAGENTS_SANDBOX_PIDS_LIMIT="${ULTRA_DEEPAGENTS_SANDBOX_PIDS_LIMIT:-512}"'
-        in text
+        'ULTRA_DEEPAGENTS_SANDBOX_PIDS_LIMIT="${ULTRA_DEEPAGENTS_SANDBOX_PIDS_LIMIT:-512}"' in text
     )
     assert (
         'ULTRA_DEEPAGENTS_SANDBOX_OUTPUT_LIMIT_BYTES="${ULTRA_DEEPAGENTS_SANDBOX_OUTPUT_LIMIT_BYTES:-52428800}"'

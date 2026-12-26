@@ -130,13 +130,13 @@ def _event(method: str, data: Any, namespace: Sequence[str]) -> Event:
     }
 
 
-def text_delta(text: str, *, namespace: Sequence[str] = ()) -> Event:
+def text_delta(text: str, *, namespace: Sequence[str] = (), **metadata: Any) -> Event:
     chunk = {
         "event": "content-block-delta",
         "index": 0,
         "delta": {"type": "text-delta", "text": text},
     }
-    return _event("messages", (chunk, {"langgraph_node": "model"}), namespace)
+    return _event("messages", (chunk, {"langgraph_node": "model", **metadata}), namespace)
 
 
 def model_finished(

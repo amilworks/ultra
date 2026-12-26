@@ -93,6 +93,24 @@ def test_permanent_compaction_regime_retains_constraints(tmp_path) -> None:
     )
 
 
+def test_summaries_stay_out_of_the_answer_and_are_counted(tmp_path) -> None:
+    world = LongHorizonWorld(tmp=tmp_path, behavior=_chunky_output)
+    policy = staged_pipeline_policy(world, rounds=4, final_answer="All 4 stages were nominal.")
+
+    response = world.run_sync(
+        policy,
+        goal="Run the staged diagnostic sequence and state the outcome plainly.",
+        config=CompressedConfig(context_window_tokens=3000),
+    )
+
+    assert summary_calls(world)
+    assert response == "All 4 stages were nominal."
+    assert [event["payload"]["text"] for event in world.log.of_kind("message.delta")] == [response]
+    # The control plane counts an event once per id.
+    usage_ids = {event["payload"]["usage_event_id"] for event in world.log.of_kind("run.token_usage")}
+    assert len(usage_ids) == len(world.model_calls)
+
+
 def test_worker_crash_and_redelivery_resume_without_duplicate_work(tmp_path) -> None:
     world = LongHorizonWorld(tmp=tmp_path)
     # A generous window keeps this scenario purely about the attempt boundary;

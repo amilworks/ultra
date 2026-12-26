@@ -763,6 +763,41 @@ def test_model_output_idle_watchdog_tracks_continuing_raw_reasoning():
     assert any(event.get("event_kind") == "trace.reasoning.delta" for event in published)
 
 
+def test_summary_of_the_context_is_activity_but_no_answer():
+    published: list[dict[str, Any]] = []
+
+    async def publish_event(event: dict[str, Any]) -> None:
+        published.append(event)
+
+    async def long_summary_then_answer(_call: AgentCall):
+        yield text_delta("What the helper did.", namespace=["tools:1"], lc_source="summarization")
+        yield tool_started("execute", "tool-call-1", {"command": "python calculation.py"})
+        yield tool_finished("tool-call-1", "42")
+        for _ in range(15):
+            yield text_delta("What happened so far. ", lc_source="summarization")
+            await asyncio.sleep(0.02)
+        yield text_delta("The computed answer is 42.")
+
+    async def scenario() -> Any:
+        return await _stream_agent_attempt(
+            FakeAgent(long_summary_then_answer),
+            messages=[{"role": "user", "content": "Compute the answer."}],
+            context=_context(),
+            sequencer=RunEventSequencer("run_context_summary_test"),
+            publish_event=publish_event,
+            model_output_idle_timeout_seconds=0.1,
+        )
+
+    result = asyncio.run(scenario())
+
+    assert result.streamed_response_text == "The computed answer is 42."
+    assert [event["event_kind"] for event in published] == [
+        "tool_call.started",
+        "tool_call.completed",
+        "message.delta",
+    ]
+
+
 def test_thinking_fallback_contextvar_survives_child_tasks_and_resets():
     """The runner arms the fallback in the recovery handler and the retry
     attempt's child tasks / to_thread hops must observe it (contextvar

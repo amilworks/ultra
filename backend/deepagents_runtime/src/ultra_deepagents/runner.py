@@ -1662,7 +1662,7 @@ async def _stream_agent_attempt(
                         # is absent for v3/vLLM). The worker-owned provider identity is
                         # the release evidence for the instantiated primary endpoint.
                         provider_name = primary_provider_id
-                    usage_event_id = _usage_event_id(context, metadata)
+                    usage_event_id = _usage_event_id(context, event)
                     usage_event = _annotate_usage_event_scope(
                         normalize_token_usage(
                             context,
@@ -1791,6 +1791,8 @@ async def _stream_agent_attempt(
                 if not text:
                     continue
                 explicit_model_output_activity_at = last_stream_activity_at
+                if _is_context_summary(event):
+                    continue
                 text = visible_protocol_guard.feed(text)
                 if not text:
                     continue
@@ -3774,7 +3776,7 @@ def _subagent_message_event_from_stream_event(
     if not source:
         return None
     text = _stream_text_delta(event)
-    if not text:
+    if not text or _is_context_summary(event):
         return None
     _, metadata = event["params"]["data"]
     return normalize_subagent_message_delta(
@@ -4075,11 +4077,16 @@ def _normalize_usage_counts(meta: Any) -> dict[str, int] | None:
     }
 
 
-def _usage_event_id(context: AgentRunContext, metadata: dict[str, Any]) -> str:
-    # LangGraph's checkpoint namespace is unique per model call within a run, so
+def _usage_event_id(context: AgentRunContext, event: dict[str, Any]) -> str:
+    # LangGraph's checkpoint namespace is unique per model step within a run, so
     # it is a stable dedup key across NATS redelivery and checkpoint resume (the
-    # control plane and UI both dedup on usage_event_id).
-    return f"{context.run_id}:model:{_stable_id_component(metadata['langgraph_checkpoint_ns'])}"
+    # control plane and UI both dedup on usage_event_id). A step that has to
+    # shorten its context first makes two calls.
+    _, metadata = event["params"]["data"]
+    step = metadata["langgraph_checkpoint_ns"]
+    if _is_context_summary(event):
+        step = f"{step}:summary"
+    return f"{context.run_id}:model:{_stable_id_component(step)}"
 
 
 def _stable_id_component(value: Any) -> str:
@@ -4142,6 +4149,12 @@ def _stream_text_delta(event: dict[str, Any]) -> str:
         return _chunk_text(chunk["delta"]) if chunk["event"] == "content-block-delta" else ""
     # A message that a node added without streaming it arrives whole.
     return _chunk_text(chunk) if isinstance(chunk, AIMessage) else ""
+
+
+def _is_context_summary(event: dict[str, Any]) -> bool:
+    """True for the model call that shortens a long context: its text is for the model alone."""
+    _, metadata = event["params"]["data"]
+    return bool(metadata.get("lc_source") == "summarization")
 
 
 def _response_text_from_final_state(state: dict[str, Any] | None) -> str:

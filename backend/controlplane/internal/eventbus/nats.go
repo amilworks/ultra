@@ -465,19 +465,20 @@ type runEventDelivery struct {
 // so redeliveries cover crashes.
 //
 // When ctx is done no new events are taken, but the handler can finish the
-// ones in hand: its context does not end with ctx, and Close waits for it.
+// ones in hand: its context lives on for as long as Close waits for it.
 func (b *NATSBus) SubscribeAllRunEvents(ctx context.Context, handler func(context.Context, domain.AppendRunEventInput) error) error {
 	consumer := b.cfg.EventConsumer
 	if consumer == "" {
 		consumer = "ultra-control-event-ingest"
 	}
+	handlerCtx := outlive(ctx, natsDrainTimeout)
 	subs := make([]*nats.Subscription, 0, runEventPartitionCount(b.cfg)+1)
 	subscribe := func(consumerName string, filterSubject string) error {
 		if err := b.reconcileRunEventConsumer(ctx, consumerName, filterSubject); err != nil {
 			return err
 		}
 		sub, err := b.conn.QueueSubscribe(runEventSubscribeSubject(b.cfg, consumerName), consumerName, func(msg *nats.Msg) {
-			b.ingestRunEvent(ctx, msg, handler)
+			b.ingestRunEvent(ctx, handlerCtx, msg, handler)
 		})
 		if err != nil {
 			return err
@@ -509,21 +510,30 @@ func (b *NATSBus) SubscribeAllRunEvents(ctx context.Context, handler func(contex
 	return nil
 }
 
+// outlive returns a context that ends some time after ctx does.
+func outlive(ctx context.Context, by time.Duration) context.Context {
+	longer, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	context.AfterFunc(ctx, func() { time.AfterFunc(by, cancel) })
+	return longer
+}
+
 // ingestRunEvent hands one message to handler until its event is stored or
-// given up, and acks it.
-func (b *NATSBus) ingestRunEvent(ctx context.Context, msg *nats.Msg, handler func(context.Context, domain.AppendRunEventInput) error) {
+// given up, and acks it. It tries again only until ctx is done.
+func (b *NATSBus) ingestRunEvent(ctx context.Context, handlerCtx context.Context, msg *nats.Msg, handler func(context.Context, domain.AppendRunEventInput) error) {
 	var delivery runEventDelivery
 	if err := json.Unmarshal(msg.Data, &delivery.input); err != nil {
 		// Poison message: acking drops it instead of redelivering forever.
+		// The decoder's error can quote the content, so it is not logged.
+		slog.Error("dropped a run event that cannot be decoded", "subject", msg.Subject, "bytes", len(msg.Data))
 		_ = msg.Ack()
 		return
 	}
 	for {
-		handlerCtx := context.WithoutCancel(ctx)
+		attemptCtx := handlerCtx
 		if delivery.bypassGate {
-			handlerCtx = domain.WithRunEventGateBypass(handlerCtx)
+			attemptCtx = domain.WithRunEventGateBypass(handlerCtx)
 		}
-		action, handlerErr := runEventInputDisposition(handlerCtx, delivery.input, handler)
+		action, handlerErr := runEventInputDisposition(attemptCtx, delivery.input, handler)
 		if action == runEventMessageAck {
 			_ = msg.Ack()
 			return

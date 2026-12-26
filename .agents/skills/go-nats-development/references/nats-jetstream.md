@@ -101,8 +101,8 @@ Wiring: `natsBus.SubscribeAllRunEvents(ctx, runService.IngestRunEvent)` (app.go:
 
 1. **Callback** `ingestRunEvent`: one subscription per partition (+1 legacy), and
    the NATS client calls each from its own goroutine, one message at a time. Decode
-   JSON once. Malformed → `msg.Ack()` (drop poison — a NAK here would redeliver
-   forever).
+   JSON once. Malformed → log subject and size, never the content, and `msg.Ack()`
+   (drop poison — a NAK here would redeliver forever).
 2. **Retry loop** in the same callback: on handler error, classify via
    `classifyRunEventIngestError` (app.go) and apply a retry budget.
    Retries use `msg.InProgress()` + 5s spacing — **never `msg.Nak()`**. `+WPI`
@@ -121,10 +121,10 @@ Wiring: `natsBus.SubscribeAllRunEvents(ctx, runService.IngestRunEvent)` (app.go:
    Term (+TERM) acks and stops redelivery, freeing the MaxAckPending=1 slot so one
    poison event can't starve the partition — but it is PERMANENT loss; only after
    budget exhaustion on non-transient classes.
-   - **Shutdown**: ctx done → the subscriptions drain. The handler's own ctx does
-     not end with it, so the event in hand is stored and acked; `Close` waits for it.
-     If the handler fails now, return WITHOUT consuming budget; the unacked message
-     redelivers after AckWait and event-id dedup makes it safe.
+   - **Shutdown**: ctx done → the subscriptions drain. The handler's own ctx ends
+     only a drain timeout later, so the event in hand is stored and acked; `Close`
+     waits for it. If the handler fails now, return WITHOUT consuming budget; the
+     unacked message redelivers after AckWait and event-id dedup makes it safe.
    Retry logging: first failure, then every 12th attempt (~1/min).
 3. **Service** `IngestRunEvent` (service.go:929-937): predecessor gate → fast path.
    No batching — one event per store round trip; the consumer is serial per

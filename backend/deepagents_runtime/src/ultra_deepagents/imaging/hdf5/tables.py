@@ -6,6 +6,8 @@ import math
 import operator
 from typing import Any
 
+import numpy as np
+
 from ultra_deepagents.imaging.errors import ImageRequestError
 from ultra_deepagents.imaging.hdf5.attrs import (
     _compound_row_to_dict,
@@ -39,8 +41,6 @@ from ultra_deepagents.imaging.hdf5.volume import (
 def dataset_histogram(
     path: str, dataset_path: str, *, component: int = 0, bins: int = 24, file_id: str = ""
 ) -> dict[str, Any]:
-    import numpy as np
-
     bins = max(8, min(int(bins or 24), HISTOGRAM_MAX_BINS))
     h5 = _open(path)
     try:
@@ -139,8 +139,6 @@ def _continuous_bins(sample, bins: int, np):
 def table_preview(
     path: str, dataset_path: str, *, offset: int = 0, limit: int = 12, file_id: str = ""
 ) -> dict[str, Any]:
-    import numpy as np
-
     offset = max(0, int(offset))
     limit = max(1, min(int(limit), TABLE_MAX_ROWS))
     h5 = _open(path)
@@ -218,11 +216,11 @@ def _compound_table(dset, dt, offset, limit, np):
         row = _compound_row_to_dict(dt, r)
         row["row_index"] = lo + i
         rows.append(row)
-    charts = _compound_charts(dset, dt, numeric_fields, total_rows, np)
+    charts = _compound_charts(dset, numeric_fields, total_rows)
     return columns, rows, total_rows, len(names), charts
 
 
-def _compound_charts(dset, dt, numeric_fields, total_rows, np):
+def _compound_charts(dset: Any, numeric_fields: list[str], total_rows: int) -> list[dict[str, Any]]:
     charts: list[dict[str, Any]] = []
     if not numeric_fields or total_rows == 0:
         return charts

@@ -280,8 +280,7 @@ class NgffImage:
     def __post_init__(self) -> None:
         owner_id = id(self)
         self._plane_cache_owner_ref = weakref.ref(
-            self,
-            lambda _reference, owner_id=owner_id: _drop_process_plane_cache_owner(owner_id),
+            self, lambda _reference: _drop_process_plane_cache_owner(owner_id)
         )
 
     # --- canonical-size convenience ---
@@ -1209,6 +1208,7 @@ def open_ngff(path: str, *, multiscale: int | str | None = None) -> NgffImage:
             "semantics are not guessed by the OME-NGFF viewer"
         )
 
+    group: Any
     try:
         group = zarr.open_group(path, mode="r")
     except Exception:  # noqa: BLE001 - fall back to generic open

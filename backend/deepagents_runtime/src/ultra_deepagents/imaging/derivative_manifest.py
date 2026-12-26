@@ -15,7 +15,12 @@ from pathlib import Path
 from typing import Any
 
 from ultra_deepagents.derivatives.errors import DeterministicDerivativeError
-from ultra_deepagents.derivatives.files import encode_record, parse_strict_json, read_regular
+from ultra_deepagents.derivatives.files import (
+    encode_record,
+    is_count,
+    parse_strict_json,
+    read_regular,
+)
 from ultra_deepagents.derivatives.locks import DerivativeTarget
 from ultra_deepagents.imaging.convert import PyramidSpec
 
@@ -31,9 +36,9 @@ _PYRAMID_NAME = re.compile(r".+__pyramid(\.sha256-[0-9a-f]{64})?\.tif")
 
 
 def _strict_int(value: Any, *, field: str, minimum: int = 0) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+    if not is_count(value, minimum):
         raise ValueError(f"invalid derivative manifest {field}")
-    return int(value)
+    return value
 
 
 def _strict_string(value: Any, *, field: str, allow_empty: bool = False) -> str:

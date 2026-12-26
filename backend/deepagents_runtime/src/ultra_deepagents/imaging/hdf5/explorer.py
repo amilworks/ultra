@@ -6,6 +6,8 @@ import math
 import os
 from typing import Any
 
+import numpy as np
+
 from ultra_deepagents.imaging.atlas import atlas_layout
 from ultra_deepagents.imaging.errors import ImageRequestError
 from ultra_deepagents.imaging.hdf5.attrs import (
@@ -66,11 +68,9 @@ def _walk_tree(h5: Any) -> tuple[list[dict[str, Any]], dict[str, int], bool, int
     ``default_path`` is the largest renderable dataset (by element count), which the
     frontend uses as the initial selection.
     """
-    import numpy as np
-
     state = {"nodes": 0, "truncated": False, "groups": 0, "datasets": 0}
     dataset_kinds: dict[str, int] = {}
-    best_default = {"path": None, "score": -1.0}
+    best_default: dict[str, Any] = {"path": None, "score": -1.0}
     seen: set[int] = set()
     root_address = _object_address(h5)
     if root_address is not None:
@@ -175,7 +175,7 @@ def _walk_tree(h5: Any) -> tuple[list[dict[str, Any]], dict[str, int], bool, int
     return (
         tree,
         dataset_kinds,
-        state["truncated"],
+        bool(state["truncated"]),
         state["groups"],
         state["datasets"],
         best_default["path"],
@@ -340,8 +340,6 @@ def _unsupported_hdf5(reason: str) -> dict[str, Any]:
 
 
 def dataset_summary(path: str, dataset_path: str, *, file_id: str = "") -> dict[str, Any]:
-    import numpy as np
-
     h5 = _open(path)
     try:
         dset = _resolve_dataset(h5, dataset_path)

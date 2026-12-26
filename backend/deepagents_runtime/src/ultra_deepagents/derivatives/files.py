@@ -13,7 +13,7 @@ import secrets
 import stat
 from contextlib import suppress
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, TypeGuard
 
 _BLOCK_BYTES = 1 << 20
 
@@ -117,6 +117,12 @@ def parse_strict_json(data: bytes) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValueError("JSON record must be an object")
     return value
+
+
+def is_count(value: object, minimum: int = 0) -> TypeGuard[int]:
+    """Whether a value of a record is a whole number of at least ``minimum``. To Python, True is
+    one as well."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= minimum
 
 
 def encode_record(value: dict[str, Any]) -> bytes:

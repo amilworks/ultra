@@ -20,18 +20,19 @@ import subprocess
 from dataclasses import dataclass
 
 from ultra_deepagents.derivatives.errors import log_program_failure
+from ultra_deepagents.derivatives.files import is_count
 
 __all__ = [
-    "PyramidSpec",
-    "ConvertResult",
-    "convert_command",
-    "derive_pyramid",
     "DEFAULT_IMGCNV",
+    "ConversionDependencyError",
     "ConversionError",
     "ConversionInputError",
-    "ConversionDependencyError",
-    "ConversionResourceError",
     "ConversionProcessError",
+    "ConversionResourceError",
+    "ConvertResult",
+    "PyramidSpec",
+    "convert_command",
+    "derive_pyramid",
 ]
 
 DEFAULT_IMGCNV = "imgcnv"
@@ -84,9 +85,8 @@ class PyramidSpec:
     fmt: str = "bigtiff"
 
     def __post_init__(self) -> None:
-        size = self.tile_size
-        if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
-            raise ValueError(f"tile_size must be a positive int, got {size!r}")
+        if not is_count(self.tile_size, 1):
+            raise ValueError(f"tile_size must be a positive int, got {self.tile_size!r}")
         for name, value, known in (
             ("compression", self.compression, _COMPRESSIONS),
             ("layout", self.layout, _LAYOUTS),

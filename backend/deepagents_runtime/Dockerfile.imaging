@@ -8,10 +8,9 @@
 #   docker build -f Dockerfile.imaging -t ultra-image-service .
 #
 # NOTE: the engine build is finalized and validated on NATIVE linux/amd64 in CI.
-# The local emulated amd64 build on Apple Silicon is diagnosed in
-# planning/2026-06-11-libbioimage-engine-understanding.md (the qmake Makefile.linux
-# PROJ recipe is broken for the pinned PROJ; geospatial is out of scope and left
-# disabled here). Two engine artifacts are required: imgcnv + libimgcnv.so.
+# The qmake Makefile.linux PROJ recipe is broken for the pinned PROJ; geospatial
+# is out of scope and left disabled here. Two engine artifacts are required:
+# imgcnv + libimgcnv.so.
 # BioImageConvert's qmake path emits x86/SSE flags, so this image is intentionally
 # built as linux/amd64 even when Docker Desktop's host default is arm64.
 ARG ULTRA_IMAGE_PLATFORM=linux/amd64

@@ -83,6 +83,13 @@ from ultra_deepagents.reasoning_stream import (
     ReasoningEventStreamer,
     ReasoningQualityGuard,
 )
+from ultra_deepagents.run.messages import (
+    is_assistant_message,
+    is_tool_message,
+    is_user_message,
+    message_text,
+    text_of,
+)
 from ultra_deepagents.schemas import RunJobEnvelope
 from ultra_deepagents.steering import (
     STEER_CONTENT_PREFIX,
@@ -3099,7 +3106,7 @@ def _run_request_text(job: RunJobEnvelope) -> str:
             continue
         role = str(message.get("role") or message.get("type") or "").lower()
         if role in {"user", "human"} and not _is_steering_seed_message(message):
-            parts.append(_chunk_text(message.get("content")))
+            parts.append(text_of(message.get("content")))
             break
     for message in job.messages or []:
         if not isinstance(message, dict) or not _is_steering_seed_message(message):
@@ -3109,7 +3116,7 @@ def _run_request_text(job: RunJobEnvelope) -> str:
         # artifact demands on every requeue (review finding).
         if str(message.get("run_id") or "").strip() != job.run_id:
             continue
-        parts.append(_chunk_text(message.get("content")))
+        parts.append(text_of(message.get("content")))
     return "\n".join(part for part in parts if part)
 
 
@@ -3125,10 +3132,8 @@ def _effective_job_messages(
     for message in messages:
         if (
             isinstance(message, dict)
-            and _is_assistant_message(message)
-            and any(
-                marker in _chunk_text(message.get("content")) for marker in _DEEPSEEK_DSML_MARKERS
-            )
+            and is_assistant_message(message)
+            and any(marker in text_of(message.get("content")) for marker in _DEEPSEEK_DSML_MARKERS)
         ):
             # Old workers could persist malformed DeepSeek control syntax as a
             # successful assistant response. Never feed that syntax back into
@@ -3545,7 +3550,7 @@ def _notes_tool_event_payload(
         if isinstance(tool_output, Mapping):
             source = tool_output
         else:
-            output_text = _chunk_text(tool_output)
+            output_text = text_of(tool_output)
             source = _json_object_from_text(output_text) if output_text else None
 
     if source is not None:
@@ -3920,7 +3925,7 @@ def _compact_payload_value(
 
 
 def _payload_preview_text(value: Any, *, max_chars: int = 2000) -> str:
-    text = _chunk_text(value) or str(value)
+    text = text_of(value) or str(value)
     return text if len(text) <= max_chars else f"{text[:max_chars]}... [truncated]"
 
 
@@ -3932,7 +3937,7 @@ def _execute_exit_code_from_output(value: Any) -> int | None:
     )
     if isinstance(direct, int) and not isinstance(direct, bool):
         return direct
-    text = _chunk_text(value) or (value if isinstance(value, str) else "")
+    text = text_of(value) or (value if isinstance(value, str) else "")
     if not text:
         return None
     match = re.search(
@@ -3972,7 +3977,7 @@ def _finish_reason_from_final_state(state: dict[str, Any]) -> str:
     if not isinstance(messages, list | tuple):
         return ""
     for message in reversed(messages):
-        if not _is_assistant_message(message):
+        if not is_assistant_message(message):
             continue
         response_metadata = (
             message.get("response_metadata")
@@ -4079,9 +4084,9 @@ def _stream_text_delta(event: dict[str, Any]) -> str:
         return ""
     chunk, _metadata = event["params"]["data"]
     if isinstance(chunk, dict):
-        return _chunk_text(chunk["delta"]) if chunk["event"] == "content-block-delta" else ""
+        return text_of(chunk["delta"]) if chunk["event"] == "content-block-delta" else ""
     # A message that a node added without streaming it arrives whole.
-    return _chunk_text(chunk) if isinstance(chunk, AIMessage) else ""
+    return text_of(chunk) if isinstance(chunk, AIMessage) else ""
 
 
 def _is_context_summary(event: dict[str, Any]) -> bool:
@@ -4110,12 +4115,12 @@ def _response_text_from_final_state(state: dict[str, Any] | None) -> str:
     candidate_messages = messages[last_user_index + 1 :] if last_user_index >= 0 else messages
     segments: list[str] = []
     for message in reversed(candidate_messages):
-        if _is_assistant_message(message):
-            text = _message_content_text(message)
+        if is_assistant_message(message):
+            text = message_text(message)
             if text.strip():
                 segments.append(text)
             continue
-        if _is_tool_message(message) and _tool_message_name(message) in _BOOKKEEPING_TOOL_NAMES:
+        if is_tool_message(message) and _tool_message_name(message) in _BOOKKEEPING_TOOL_NAMES:
             continue
         if segments:
             break
@@ -4124,71 +4129,12 @@ def _response_text_from_final_state(state: dict[str, Any] | None) -> str:
 
 def _last_user_message_index(messages: list[Any] | tuple[Any, ...]) -> int:
     for index in range(len(messages) - 1, -1, -1):
-        if _is_user_message(messages[index]):
+        if is_user_message(messages[index]):
             return index
     return -1
-
-
-def _is_user_message(message: Any) -> bool:
-    if isinstance(message, dict):
-        role = str(message.get("role") or message.get("type") or "").lower()
-        return role in {"user", "human"}
-    role = str(getattr(message, "role", "") or getattr(message, "type", "") or "").lower()
-    if role in {"user", "human"}:
-        return True
-    return message.__class__.__name__ == "HumanMessage"
-
-
-def _is_assistant_message(message: Any) -> bool:
-    if isinstance(message, dict):
-        role = str(message.get("role") or message.get("type") or "").lower()
-        return role in {"assistant", "ai"}
-    role = str(getattr(message, "role", "") or getattr(message, "type", "") or "").lower()
-    if role in {"assistant", "ai"}:
-        return True
-    return message.__class__.__name__ == "AIMessage"
-
-
-def _is_tool_message(message: Any) -> bool:
-    if isinstance(message, dict):
-        role = str(message.get("role") or message.get("type") or "").lower()
-        return role == "tool"
-    role = str(getattr(message, "role", "") or getattr(message, "type", "") or "").lower()
-    if role == "tool":
-        return True
-    return message.__class__.__name__ == "ToolMessage"
 
 
 def _tool_message_name(message: Any) -> str:
     if isinstance(message, dict):
         return str(message.get("name") or "")
     return str(getattr(message, "name", "") or "")
-
-
-def _message_content_text(message: Any) -> str:
-    if isinstance(message, dict):
-        return _chunk_text(message.get("content"))
-    return _chunk_text(getattr(message, "content", None))
-
-
-def _chunk_text(chunk: Any) -> str:
-    content = getattr(chunk, "content", chunk)
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list | tuple):
-        return "".join(_content_block_text(item) for item in content)
-    if isinstance(content, dict):
-        return _content_block_text(content)
-    return ""
-
-
-def _content_block_text(block: Any) -> str:
-    if isinstance(block, str):
-        return block
-    if not isinstance(block, dict):
-        return ""
-    if isinstance(block.get("text"), str):
-        return block["text"]
-    if isinstance(block.get("content"), str):
-        return block["content"]
-    return ""

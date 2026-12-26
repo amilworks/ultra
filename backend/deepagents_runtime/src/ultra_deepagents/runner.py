@@ -611,6 +611,7 @@ async def run_job(
             await asyncio.to_thread(
                 cleanup_expired_code_workspaces,
                 root_dir=workspace_root,
+                other_roots=(artifact_dir.parent,),
                 retention_seconds=settings.workspace_retention_seconds,
             )
         except Exception:

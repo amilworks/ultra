@@ -19,6 +19,7 @@ from ultra_deepagents.code_execution.cleanup import (
 from ultra_deepagents.code_execution.docker import DockerSandboxBackend, DockerSandboxConfig
 from ultra_deepagents.code_execution.paths import resolve_workspace_file
 from ultra_deepagents.code_execution.progress import set_execute_progress_sink
+from ultra_deepagents.run_folders import PRIVATE_FOLDER
 from worker_stand_ins import Docker, until
 
 
@@ -610,6 +611,32 @@ def test_cleanup_expired_code_workspaces_removes_old_run_dirs(tmp_path: Path):
     assert old_run in removed
     assert not old_run.exists()
     assert fresh_run.exists()
+
+
+def test_clean_up_removes_what_a_killed_worker_had_not_finished(tmp_path: Path):
+    kept, expired = [], []
+    for root in (tmp_path / "workspaces", tmp_path / "artifacts"):
+        for name, age, folders in (("old", 200, expired), ("new", 10, kept)):
+            folder = root / PRIVATE_FOLDER / name
+            folder.mkdir(parents=True)
+            (folder / "half.bin").write_bytes(b"half")
+            os.utime(folder, (1_000 - age, 1_000 - age))
+            folders.append(folder)
+        os.utime(root / PRIVATE_FOLDER, (1.0, 1.0))
+    outputs = tmp_path / "artifacts" / "old-run"
+    outputs.mkdir()
+    os.utime(outputs, (1.0, 1.0))
+
+    removed = cleanup_expired_code_workspaces(
+        root_dir=tmp_path / "workspaces",
+        other_roots=(tmp_path / "artifacts", tmp_path / "missing"),
+        retention_seconds=100,
+        now_seconds=1_000,
+    )
+
+    assert removed == expired
+    assert not any(folder.exists() for folder in expired)
+    assert all(folder.exists() for folder in (*kept, outputs))
 
 
 def test_cleanup_expired_code_workspaces_disabled_when_retention_not_positive(tmp_path: Path):

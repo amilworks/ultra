@@ -3,8 +3,11 @@ from __future__ import annotations
 import shutil
 import subprocess
 import time
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
+
+from ultra_deepagents.run_folders import PRIVATE_FOLDER
 
 # Coarse ownership label stamped on every sandbox container (code_execution/docker.py).
 # It is the multi-tenant safety boundary: the reaper ONLY ever enumerates and removes
@@ -19,6 +22,7 @@ _STOPPED_STATUSES = ("exited", "created", "dead")
 def cleanup_expired_code_workspaces(
     *,
     root_dir: str | Path,
+    other_roots: Iterable[str | Path] = (),
     retention_seconds: int,
     now_seconds: float | None = None,
 ) -> list[Path]:
@@ -28,29 +32,31 @@ def cleanup_expired_code_workspaces(
     workspace (``<workspace_root>/<run_id>``) holding scratch files — matplotlib
     output, staged uploads, and staged repos. Durable deliverables live separately
     under the artifact root, so reclaiming an expired run dir never deletes user
-    outputs. Best-effort and mtime-based: an active run keeps a recent mtime and
-    sits far inside any sane retention window. ``retention_seconds <= 0`` disables
-    the sweep.
+    outputs. The same rule holds for what is in the private folders of ``root_dir``
+    and ``other_roots``: the worker's own files about a run, and what a worker that
+    was killed had not finished. Best-effort and mtime-based: an active run keeps a
+    recent mtime and sits far inside any sane retention window.
+    ``retention_seconds <= 0`` disables the sweep.
     """
     if retention_seconds <= 0:
         return []
-    root = Path(root_dir)
-    if not root.exists():
-        return []
-
     now = time.time() if now_seconds is None else now_seconds
     expires_before = now - retention_seconds
     removed: list[Path] = []
-    for run_dir in sorted(root.iterdir()):
-        try:
-            if not run_dir.is_dir():
-                continue
-            if run_dir.stat().st_mtime >= expires_before:
-                continue
-            shutil.rmtree(run_dir)
-            removed.append(run_dir)
-        except OSError:
+    root = Path(root_dir)
+    for parent in (root, *(Path(each) / PRIVATE_FOLDER for each in (root, *other_roots))):
+        if not parent.exists():
             continue
+        for folder in sorted(parent.iterdir()):
+            try:
+                if not folder.is_dir() or folder.name == PRIVATE_FOLDER:
+                    continue
+                if folder.stat().st_mtime >= expires_before:
+                    continue
+                shutil.rmtree(folder)
+                removed.append(folder)
+            except OSError:
+                continue
     return removed
 
 

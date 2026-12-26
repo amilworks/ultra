@@ -35,8 +35,12 @@ def open_directory_chain_no_follow(
     *,
     create: bool = False,
     mode: int = 0o700,
+    durable: bool = True,
 ) -> Iterator[int]:
-    """Open a descendant directory without following any managed component."""
+    """Open a descendant directory without following any managed component.
+
+    A directory that ``create`` adds survives a power failure, unless ``durable`` is false.
+    """
 
     # The configured root itself is the explicit trust anchor. Resolve it once
     # so deployments that intentionally mount it through a symlink still work;
@@ -56,7 +60,8 @@ def open_directory_chain_no_follow(
                 # parent immediately before opening and trusting its child.
                 # Repeat the barrier when the entry already exists: a previous
                 # attempt may have completed mkdir but failed this fsync.
-                os.fsync(descriptor)
+                if durable:
+                    os.fsync(descriptor)
             child = os.open(component, _DIRECTORY_FLAGS, dir_fd=descriptor)
             os.close(descriptor)
             descriptor = child

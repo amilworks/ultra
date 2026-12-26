@@ -7,7 +7,6 @@ import functools
 import json
 import logging
 import os
-import stat
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, BinaryIO, Concatenate, ParamSpec
@@ -16,7 +15,7 @@ from langgraph.errors import GraphBubbleUp
 
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.control_plane import ControlPlaneError, TimedOut, Unavailable
-from ultra_deepagents.safe_storage import open_directory_chain_no_follow
+from ultra_deepagents.run_folders import RunFolder
 
 logger = logging.getLogger(__name__)
 
@@ -154,17 +153,8 @@ class RunPaths:
         """Open a file that ``find`` returned, but not a link that has taken its place since."""
         root = self._root_of(file)
         if root is not None:
-            *folders, name = file.relative_to(root).parts
-            # O_NONBLOCK: opening a pipe would wait for somebody to write to it.
-            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
-            try:
-                with open_directory_chain_no_follow(root, folders) as folder:
-                    descriptor = os.open(name, flags, dir_fd=folder)
-            except OSError:
-                raise _no_such_file(file.name) from None
-            if stat.S_ISREG(os.fstat(descriptor).st_mode):
-                return os.fdopen(descriptor, "rb")
-            os.close(descriptor)
+            with contextlib.suppress(OSError):
+                return RunFolder(root).open(str(file.relative_to(root)))
         raise _no_such_file(file.name)
 
     def write_output(self, name: str, data: bytes, *, once: bool = False) -> Path:
@@ -174,29 +164,13 @@ class RunPaths:
         """
         if self._outputs is None:
             raise ToolFailure("no_output_folder", "This run has no /outputs folder.")
-        path = self._outputs / name
-        *folders, leaf = name.split("/")
-        self._outputs.mkdir(parents=True, exist_ok=True)
-        with open_directory_chain_no_follow(
-            self._outputs, folders, create=True, mode=0o777
-        ) as folder:
-            if not once:
-                with contextlib.suppress(FileNotFoundError):
-                    os.unlink(leaf, dir_fd=folder)
-            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC
-            try:
-                descriptor = os.open(leaf, flags, 0o666, dir_fd=folder)
-            except FileExistsError:
-                with self.open(path) as stream:
-                    if stream.read(len(data) + 1) == data:
-                        return path
-                raise ToolFailure("file_exists", f"There is another /outputs/{name}.") from None
-        with os.fdopen(descriptor, "wb") as stream:
-            stream.write(data)
-            if once:
-                stream.flush()
-                os.fsync(descriptor)
-        return path
+        folder = RunFolder(self._outputs)
+        if not once:
+            return folder.write(name, data)
+        try:
+            return folder.write_once(name, data)
+        except FileExistsError:
+            raise ToolFailure("file_exists", f"There is another /outputs/{name}.") from None
 
     def _candidates(self, path: str) -> list[Path]:
         """Where the file may be. What is saved in /workspace/outputs is collected into

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -467,6 +468,19 @@ func imageErrorStatus(w http.ResponseWriter, r *http.Request, err error) int {
 		slog.WarnContext(r.Context(), "an image request was refused", "status", status, "error", err)
 	}
 	return status
+}
+
+func checkedNonNegativeProduct(a, b int64) (int64, bool) {
+	if a < 0 || b < 0 {
+		return 0, false
+	}
+	if a == 0 || b == 0 {
+		return 0, true
+	}
+	if a > math.MaxInt64/b {
+		return 0, false
+	}
+	return a * b, true
 }
 
 // byteAdmissionBudgetFromEnv reads the size of a budget in bytes. 0 turns off what the budget is for.

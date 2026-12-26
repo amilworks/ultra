@@ -26,6 +26,7 @@ import (
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/imagingtest"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
@@ -3009,7 +3010,7 @@ func TestResourceThumbnailLargeRasterFallsThroughOnlyToReadyDerivative(t *testin
 
 func TestResourceCiftiThumbnailEndpoint(t *testing.T) {
 	t.Parallel()
-	_, fixture := writeCifti2Fixture(t, "route.dtseries.nii", 220, 300, func(row, col int) float32 {
+	_, fixture := imagingtest.WriteCifti(t, "route.dtseries.nii", 220, 300, func(row, col int) float32 {
 		return float32(math.Sin(float64(col)/9) + float64(row%11))
 	})
 	mem := store.NewMemoryStore()

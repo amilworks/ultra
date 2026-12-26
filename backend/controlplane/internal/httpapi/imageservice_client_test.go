@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/imagingtest"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
@@ -85,7 +86,7 @@ func TestAFileThatCannotBeReadIsNamedInTheLogOnly(t *testing.T) {
 	logged := captureLog(t)
 	control := newImagingTest(t, "", "")
 	volume := testNifti1Int16Bytes(t, 2, 2, 2, make([]int16, 8))
-	_, matrix := writeCifti2Fixture(t, "matrix.dtseries.nii", 4, 30, func(row, col int) float32 { return float32(row) })
+	_, matrix := imagingtest.WriteCifti(t, "matrix.dtseries.nii", 4, 30, func(row, col int) float32 { return float32(row) })
 	for name, file := range map[string]struct {
 		content []byte
 		routes  []string

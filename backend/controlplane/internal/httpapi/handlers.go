@@ -36,6 +36,7 @@ import (
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/cifti"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/nifti"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/tiffmeta"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
@@ -9993,7 +9994,7 @@ func (deps ServerDeps) resourceThumbnailCapability(root string, record resourceR
 	ready, interaction := true, "static"
 	switch source.format {
 	case formatCifti:
-		_, err := ciftiThumbnailPreflight(path)
+		_, err := cifti.CheckThumbnail(path)
 		ready = err == nil
 	case formatNifti:
 		_, err := niftiThumbnailPreflight(path)

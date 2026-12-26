@@ -11,12 +11,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/imagingtest"
 )
 
 func TestImageFormatOf(t *testing.T) {
 	t.Parallel()
 
-	matrix, _ := writeCifti2Fixture(t, "rest.dtseries.nii", 4, 30, func(row, col int) float32 { return float32(row) })
+	matrix, _ := imagingtest.WriteCifti(t, "rest.dtseries.nii", 4, 30, func(row, col int) float32 { return float32(row) })
 	volume := filepath.Join(t.TempDir(), "brain.nii")
 	if err := os.WriteFile(volume, testNifti1Int16Bytes(t, 2, 2, 2, make([]int16, 8)), 0o600); err != nil {
 		t.Fatal(err)
@@ -106,7 +108,7 @@ func (stub *readerStub) take() []string {
 func TestImagesAreReadByTheReadersInTheTable(t *testing.T) {
 	t.Parallel()
 
-	_, matrix := writeCifti2Fixture(t, "rest.dtseries.nii", 4, 30, func(row, col int) float32 { return float32(row) })
+	_, matrix := imagingtest.WriteCifti(t, "rest.dtseries.nii", 4, 30, func(row, col int) float32 { return float32(row) })
 	files := [imageFormatCount]struct {
 		name    string
 		content []byte

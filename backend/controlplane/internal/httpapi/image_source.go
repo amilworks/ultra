@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/cifti"
 )
 
 // imageFormat groups the files that the same programs can read.
@@ -142,7 +144,7 @@ func imageFormatOf(record resourceRecord, path string) imageFormat {
 	switch {
 	case special != nil && special.Serve == "ngff":
 		return formatOMEZarr
-	case isNiftiUpload(name, contentType) && niftiCiftiPeek(path, name):
+	case isNiftiUpload(name, contentType) && cifti.Detect(path, name):
 		return formatCifti
 	case isNiftiUpload(name, contentType):
 		return formatNifti

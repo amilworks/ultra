@@ -37,6 +37,7 @@ import (
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/imagingtest"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
@@ -3464,7 +3465,7 @@ func TestResourceThumbnailMetadataIsConservative(t *testing.T) {
 		t.Fatalf("PNG preview URL = %q", pngRecord.PreviewURL)
 	}
 
-	_, ciftiBytes := writeCifti2Fixture(t, "metadata.dtseries.nii", 8, 300, func(row, col int) float32 {
+	_, ciftiBytes := imagingtest.WriteCifti(t, "metadata.dtseries.nii", 8, 300, func(row, col int) float32 {
 		return float32(row + col)
 	})
 	ciftiRecord := (ServerDeps{}).resourceRecordFromCatalog(root, write("file_cifti", "metadata.dtseries.nii", ciftiBytes))
@@ -3480,8 +3481,8 @@ func TestResourceThumbnailMetadataIsConservative(t *testing.T) {
 	if !genericCifti.HasThumbnail || genericCifti.ThumbnailInteraction != "static" {
 		t.Fatalf("generic-name CIFTI thumbnail metadata = %+v, want static", genericCifti)
 	}
-	_, scalarCiftiBytes := writeCifti2FixtureWithOptions(t, "metadata.dscalar.nii", 8, 3, ciftiFixtureOptions{
-		physicalRowRole: "brain_models", physicalColRole: "scalars", dim7: 1,
+	_, scalarCiftiBytes := imagingtest.WriteCiftiWithOptions(t, "metadata.dscalar.nii", 8, 3, imagingtest.CiftiOptions{
+		RowRole: "brain_models", ColRole: "scalars", Dim7: 1,
 	}, func(row, col int) float32 { return float32(row + col) })
 	scalarCifti := (ServerDeps{}).resourceRecordFromCatalog(root, write("file_dscalar", "metadata.dscalar.nii", scalarCiftiBytes))
 	if scalarCifti.HasThumbnail || scalarCifti.ThumbnailURL != "" {

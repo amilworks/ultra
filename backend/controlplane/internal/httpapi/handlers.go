@@ -6372,7 +6372,7 @@ func (deps ServerDeps) handleServeUpload(w http.ResponseWriter, r *http.Request)
 		deps.ngffService().proxyPicture(w, r, deps.imageCache, "/slice", q, "", path)
 		return
 	}
-	if source.format == formatNifti || source.format == formatCifti {
+	if source.format == formatNifti {
 		if err := serveNiftiSliceAsPNG(w, path, r, niftiDecompressedSidecarIdentity{
 			root: authorization.root, resourceID: record.FileID, sourceSHA256: record.SHA256,
 		}); err != nil {
@@ -6488,7 +6488,7 @@ func (deps ServerDeps) serveAuthorizedNiftiScalarVolume(
 // writeNativeUploadHistogram counts what Go itself decodes: one volume of a NIfTI file or the picture of a photo or TIFF.
 func writeNativeUploadHistogram(w http.ResponseWriter, r *http.Request, root string, source imageSource) {
 	record, path := source.record, source.path
-	if source.format == formatNifti || source.format == formatCifti {
+	if source.format == formatNifti {
 		binCount := parseUploadHistogramBins(r)
 		channelIndex := parseUploadScalarChannelIndex(r)
 		volume, err := loadNiftiScalarVolumeAt(path, parseUploadHistogramTimeIndex(r), channelIndex, niftiDecompressedSidecarIdentity{
@@ -6525,12 +6525,16 @@ func writeNativeUploadHistogram(w http.ResponseWriter, r *http.Request, root str
 	writeJSON(w, http.StatusOK, result)
 }
 
-// writeNativeUploadViewer describes what Go itself can show of an image: the first page of a TIFF, or a photo.
-func (deps ServerDeps) writeNativeUploadViewer(w http.ResponseWriter, record resourceRecord, path string) {
+// writeNativeUploadViewer describes what Go itself can show of an image: the first page of a TIFF, or a photo. When Go
+// cannot read the file, it writes nothing and returns false.
+func (deps ServerDeps) writeNativeUploadViewer(w http.ResponseWriter, record resourceRecord, path string) bool {
 	imageInfo := uploadImageDescriptorForPath(path, record.ContentType)
+	if imageInfo.Width == 1 && imageInfo.Height == 1 { // the placeholder for an unreadable header
+		return false
+	}
 	if imageInfo.OME != nil {
 		deps.writeOMETiffUploadViewer(w, record, imageInfo)
-		return
+		return true
 	}
 	width, height, warnings := imageInfo.Width, imageInfo.Height, imageInfo.Warnings
 	fileIDSegment := url.PathEscape(record.FileID)
@@ -6610,6 +6614,7 @@ func (deps ServerDeps) writeNativeUploadViewer(w http.ResponseWriter, record res
 			},
 		},
 	})
+	return true
 }
 
 func (deps ServerDeps) writeOMETiffUploadViewer(w http.ResponseWriter, record resourceRecord, imageInfo uploadImageDescriptor) {
@@ -13356,8 +13361,8 @@ func uploadContent(originalName string, contentType string) (kind string, known 
 	}
 }
 
-// mayHoldImage reports whether it is worth trying to convert a file that no reader could open. Drawings (SVG) are
-// images without pixels.
+// mayHoldImage reports whether it is worth asking the image service about a file. Drawings (SVG) are images without
+// pixels.
 func mayHoldImage(originalName string, contentType string) bool {
 	kind, known := uploadContent(originalName, contentType)
 	return !known || kind == "image" && !strings.HasPrefix(contentType, "image/svg")

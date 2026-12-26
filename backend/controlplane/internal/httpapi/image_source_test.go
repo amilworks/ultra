@@ -182,6 +182,10 @@ func TestImagesAreReadByTheReadersInTheTable(t *testing.T) {
 					}
 					wantStatus := http.StatusOK
 					switch {
+					case want == "" && operation == int(opViewer) && readers != "N":
+						if !strings.Contains(answer.Body.String(), `"kind":"unsupported"`) {
+							t.Errorf("%s, want the card that says so: %s", where, answer.Body)
+						}
 					case want == "" && readers == "":
 						wantStatus = http.StatusUnsupportedMediaType
 					case want == "" && (readers == "N" || operation == int(opThumbnail)):
@@ -201,6 +205,69 @@ func TestImagesAreReadByTheReadersInTheTable(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// OME-Zarr is a folder that only the ngff-service opens. Nobody does what that service does not offer.
+func TestTheImageServiceIsNotAskedAboutOMEZarr(t *testing.T) {
+	t.Parallel()
+
+	info := derivativeViewerInfoForTest(1, 2, 3, 6, 8, 512)
+	image, ngff := newReaderStub(t, info), newReaderStub(t, info)
+	for ngffURL, offered := range map[string]int{ngff.url: http.StatusOK, "": http.StatusServiceUnavailable} {
+		control := newImagingTest(t, image.url, ngffURL)
+		fileID := uploadNamedFileForProxyTest(t, control.router, "scan.ome.zarr", []byte("content"))
+		for route, want := range map[string]int{
+			"viewer": offered, "slice": offered, "tiles/z/0/0/0": offered, "preview": offered, "display": offered,
+			"atlas": http.StatusUnsupportedMediaType, "scalar-volume": http.StatusUnsupportedMediaType,
+			"histogram": http.StatusUnsupportedMediaType, "histogram?scope=volume": http.StatusUnsupportedMediaType,
+			"hdf5/dataset?dataset_path=/a": http.StatusUnsupportedMediaType,
+		} {
+			answer := getAsOwner(t, control.router, "/v2/uploads/"+fileID+"/"+route, nil)
+			if answer.Code != want {
+				t.Errorf("%s with ngff-service %q: status = %d, want %d: %s", route, ngffURL, answer.Code, want, answer.Body)
+			}
+		}
+	}
+	if asked := image.take(); len(asked) > 0 {
+		t.Errorf("the image service was asked %v", asked)
+	}
+}
+
+// The viewer waits for the pixels of whatever it is told to show. So it must be told when there are none.
+func TestTheViewerIsNotSentToAnImageThatNobodyReads(t *testing.T) {
+	t.Parallel()
+
+	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "restarting", http.StatusServiceUnavailable)
+	}))
+	defer failing.Close()
+	files := map[string][]byte{
+		"photo.png": testPNGBytes(t, 8, 1), "page.tif": testGray16TIFFBytes(t, 8, 6, make([]uint16, 48)),
+		"broken.png": []byte("content"), "broken.tif": []byte("content"), "slide.svs": []byte("content"),
+		"clip.mp4": []byte("content"), "scan.unknown": []byte("content"),
+	}
+	for name, content := range files {
+		goReads := name == "photo.png" || name == "page.tif"
+		for service, imageServiceURL := range map[string]string{"none": "", "failing": failing.URL} {
+			control := newImagingTest(t, imageServiceURL, "")
+			fileID := uploadNamedFileForProxyTest(t, control.router, name, content)
+			control.jobs.jobs = nil // some formats are converted as soon as they arrive
+			answer := getAsOwner(t, control.router, "/v2/uploads/"+fileID+"/viewer", nil)
+			wantStatus, wantText := http.StatusOK, `"kind":"image"`
+			switch {
+			case !goReads && service == "none":
+				wantText = `"kind":"unsupported"`
+			case !goReads:
+				wantStatus, wantText = http.StatusServiceUnavailable, "image service"
+			}
+			if answer.Code != wantStatus || !strings.Contains(answer.Body.String(), wantText) {
+				t.Errorf("%s, image service %s: status = %d, want %d and %s: %s", name, service, answer.Code, wantStatus, wantText, answer.Body)
+			}
+			if len(control.jobs.jobs) > 0 {
+				t.Errorf("%s, image service %s: a conversion was queued", name, service)
+			}
+		}
 	}
 }
 

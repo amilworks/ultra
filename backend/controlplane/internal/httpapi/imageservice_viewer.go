@@ -512,8 +512,12 @@ func (deps ServerDeps) handleGetUploadViewerService(w http.ResponseWriter, r *ht
 		return
 	}
 	source, err := deps.imageSource(record, path, opViewer)
-	if err != nil {
+	if errors.Is(err, errNgffServiceNotConfigured) {
 		deps.writeImageSourceError(w, r, err)
+		return
+	}
+	if err != nil { // nobody here can show the file, but it can be downloaded
+		deps.writeUnsupportedFormatViewer(w, record)
 		return
 	}
 	// CIFTI is stored as NIfTI-2, but holds a matrix of brain places, not a volume. See cifti.go.
@@ -556,7 +560,9 @@ func (deps ServerDeps) handleGetUploadViewerService(w http.ResponseWriter, r *ht
 		return
 	}
 	if source.reader == readerGo {
-		deps.writeNativeUploadViewer(w, record, path)
+		if !deps.writeNativeUploadViewer(w, record, path) {
+			deps.writeUnsupportedFormatViewer(w, record)
+		}
 		return
 	}
 	if source.format == formatMicroscope {
@@ -571,32 +577,23 @@ func (deps ServerDeps) handleGetUploadViewerService(w http.ResponseWriter, r *ht
 	}
 	core, err := deps.imageService().viewerInfo(r.Context(), path, deps.imageCache)
 	if err != nil {
-		// The engine recognized the file but cannot decode it (415/422): a permanent,
-		// format-level failure (e.g. a Leica .lif — registered but non-functional in
-		// this libbioimage build). The legacy native Go viewer supports only a small
-		// raster subset, so probe whether it can produce a real plane; if not, surface
-		// an explicit "unsupported" descriptor so the viewer shows a clear message +
-		// download instead of a broken 1x1 canvas with an endless spinner.
-		if imageServiceUndecodable(err) {
-			// Without authoritative source axes, an existing derivative cannot prove
-			// that it preserved C/T/Z shape. The legacy native Go viewer reads only a
-			// small raster subset; if it can produce a real plane, use it.
-			if info := uploadImageDescriptorForPath(path, record.ContentType); info.Width >= 2 && info.Height >= 2 {
-				deps.writeNativeUploadViewer(w, record, path)
-				return
-			}
-			// Kick off a bioio transcode->pyramid conversion so a later open renders it
-			// (bypassing the extension allowlist — the engine already recognized but
-			// couldn't decode this image, e.g. a series-suffixed ".lif_15" name), and
-			// meanwhile show a calm "preview unavailable" card.
-			if mayHoldImage(record.OriginalName, record.ContentType) {
-				deps.enqueuePyramidDerivation(r.Context(), root, record, path, "transcode")
-			}
-			deps.writeUnsupportedFormatViewer(w, record)
+		// Without authoritative source axes, an existing derivative cannot prove
+		// that it preserved C/T/Z shape.
+		if source.standIn == readerGo && deps.writeNativeUploadViewer(w, record, path) {
 			return
 		}
-		// Transport error / sidecar outage: graceful fallback to the legacy native viewer.
-		deps.writeNativeUploadViewer(w, record, path)
+		if !imageServiceUndecodable(err) {
+			writeImageError(w, r, err)
+			return
+		}
+		// The engine recognized the file but cannot decode it (415/422), e.g. a Leica
+		// .lif in this libbioimage build. Kick off a bioio transcode->pyramid conversion
+		// so a later open renders it (bypassing the extension allowlist), and meanwhile
+		// show a calm "preview unavailable" card. The browser plays videos itself.
+		if source.format != formatVideo {
+			deps.enqueuePyramidDerivation(r.Context(), root, record, path, "transcode")
+		}
+		deps.writeUnsupportedFormatViewer(w, record)
 		return
 	}
 	derivedPath, derivedInfo, derivedCompatible := deps.compatibleDerivedPyramid(

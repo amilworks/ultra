@@ -59,16 +59,16 @@ const (
 var imageReaders = [imageFormatCount][imageOperationCount]string{
 	//                 view  slice tile  atlas vol.  histogram   thumb pre-  video HDF5
 	//                                               plane whole nail  view
-	formatPhoto:      {"SG", "SG", "S ", "S ", "S ", "G ", "S ", "GS", "G ", "S ", "S "},
-	formatTIFF:       {"SG", "S ", "S ", "S ", "S ", "SG", "S ", "S ", "G ", "S ", "S "},
-	formatMicroscope: {"SG", "S ", "S ", "S ", "S ", "S ", "S ", "S ", "G ", "S ", "S "},
-	formatNifti:      {"G ", "G ", "S ", "S ", "G ", "G ", "  ", "G ", "G ", "G ", "S "},
-	formatCifti:      {"G ", "G ", "S ", "S ", "G ", "G ", "  ", "G ", "G ", "G ", "S "},
-	formatOMEZarr:    {"N ", "N ", "NS", "S ", "S ", "S ", "S ", "N ", "NG", "N ", "S "},
-	formatScene:      {"G ", "S ", "S ", "S ", "S ", "S ", "S ", "  ", "G ", "S ", "S "},
-	formatVideo:      {"SG", "S ", "S ", "S ", "S ", "S ", "S ", "S ", "G ", "S ", "S "},
-	formatOther:      {"SG", "S ", "S ", "S ", "S ", "S ", "S ", "S ", "G ", "S ", "S "},
-	formatNone:       {"SG", "S ", "S ", "S ", "S ", "S ", "S ", "  ", "G ", "S ", "S "},
+	formatPhoto:      {"SG", "SG", "S ", "S ", "S ", "G ", "S ", "GS", "G ", "S ", "  "},
+	formatTIFF:       {"SG", "S ", "S ", "S ", "S ", "SG", "S ", "S ", "G ", "S ", "  "},
+	formatMicroscope: {"S ", "S ", "S ", "S ", "S ", "S ", "S ", "S ", "G ", "S ", "  "},
+	formatNifti:      {"G ", "G ", "S ", "S ", "G ", "G ", "  ", "G ", "G ", "G ", "  "},
+	formatCifti:      {"G ", "  ", "  ", "  ", "  ", "  ", "  ", "G ", "  ", "  ", "  "},
+	formatOMEZarr:    {"N ", "N ", "N ", "  ", "  ", "  ", "  ", "N ", "N ", "N ", "  "},
+	formatScene:      {"G ", "  ", "  ", "  ", "  ", "  ", "  ", "  ", "G ", "  ", "  "},
+	formatVideo:      {"S ", "S ", "S ", "S ", "S ", "S ", "S ", "S ", "G ", "S ", "  "},
+	formatOther:      {"S ", "S ", "S ", "S ", "S ", "S ", "S ", "S ", "G ", "S ", "S "},
+	formatNone:       {"  ", "  ", "  ", "  ", "  ", "  ", "  ", "  ", "G ", "  ", "  "},
 }
 
 var (

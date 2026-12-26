@@ -71,9 +71,9 @@ var ErrRunEventPredecessorPending = errors.New("run event predecessor pending")
 // (empty or oversized text). Handlers map it to 400.
 var ErrInvalidSteer = errors.New("invalid steering message")
 
-// ErrConversationTooLong reports a run whose job is too large for the queue: the
-// job carries the whole conversation. Its text is meant for the person.
-var ErrConversationTooLong = errors.New("this conversation is too long to send to the agent; start a new chat")
+// ErrJobTooLarge reports a run whose job does not fit into the queue even without the
+// messages of the chat. Its text is meant for the person.
+var ErrJobTooLarge = errors.New("this request is too large to send to the agent; attach a long text as a file, or start a new chat")
 
 // ErrRunEventFanoutUnavailable wraps a failure to publish an already-stored
 // event to the local fanout bus. The event is durably in the store, so the
@@ -395,6 +395,13 @@ func jobForRun(run domain.RunRecord, messages []domain.ThreadMessage, dispatchID
 	}
 }
 
+// RunJob is the job of a run with the messages of the chat, for the worker that got it
+// without them.
+func (s *Service) RunJob(ctx context.Context, run domain.RunRecord) (eventbus.Job, error) {
+	messages, err := s.conversation(ctx, run)
+	return jobForRun(run, messages, "", nil), err
+}
+
 func (s *Service) recoverConflictingIdempotentRun(ctx context.Context, req CreateRunRequest, idempotencyKey string) (domain.RunRecord, error) {
 	existing, found, err := s.store.FindRunByIdempotencyKey(ctx, req.ThreadID, req.UserID, idempotencyKey)
 	if err != nil {
@@ -457,9 +464,9 @@ func (s *Service) recoverQueuedRunDispatch(ctx context.Context, run domain.RunRe
 // the run stays queued, and RecoverExpiredRunLeases sends it later. The message
 // may also have arrived without an answer; then a worker already starts the run.
 func (s *Service) sendNewRun(ctx context.Context, run domain.RunRecord, job eventbus.Job, accepted domain.RunEventRecord) (domain.RunRecord, error) {
-	err := s.publishRunJob(ctx, job)
-	if errors.Is(err, ErrConversationTooLong) {
-		return s.failTooLongRun(ctx, run)
+	err := s.publishRunJob(ctx, run, job)
+	if errors.Is(err, ErrJobTooLarge) {
+		return s.failTooLargeRun(ctx, run)
 	}
 	if err != nil {
 		slog.WarnContext(ctx, "run not sent, it stays queued", "run_id", run.RunID, "error", err)
@@ -839,7 +846,7 @@ func (s *Service) RequeueRun(ctx context.Context, req RequeueRunRequest) (domain
 	if err := s.store.OpenRunSteerBarrier(ctx, run.RunID); err != nil {
 		return run, fmt.Errorf("reopen steer barrier for requeue: %w", err)
 	}
-	if err := s.publishRunJob(ctx, job); err != nil {
+	if err := s.publishRunJob(ctx, run, job); err != nil {
 		return run, fmt.Errorf("publish requeued run job: %w", err)
 	}
 	evictedLease, leaseEvicted, err := s.store.ClearRunLease(ctx, run.RunID)
@@ -870,12 +877,12 @@ func (s *Service) RequeueRun(ctx context.Context, req RequeueRunRequest) (domain
 	return run, nil
 }
 
-// requeueLostRun sends a run whose worker is gone again. A conversation that is too
-// long stays too long, so such a run fails now instead of on every later pass.
+// requeueLostRun sends a run whose worker is gone again. A job that is too large stays
+// too large, so such a run fails now instead of on every later pass.
 func (s *Service) requeueLostRun(ctx context.Context, req RequeueRunRequest) (domain.RunRecord, error) {
 	run, err := s.RequeueRun(ctx, req)
-	if errors.Is(err, ErrConversationTooLong) {
-		return s.failTooLongRun(ctx, run)
+	if errors.Is(err, ErrJobTooLarge) {
+		return s.failTooLargeRun(ctx, run)
 	}
 	return run, err
 }
@@ -1147,17 +1154,25 @@ func isRecoverableRunStatus(status domain.RunStatus) bool {
 	}
 }
 
-func (s *Service) publishRunJob(ctx context.Context, job eventbus.Job) error {
+// publishRunJob sends the job of a run to the workers. A chat that is too long for one
+// message stays here, and the worker that takes the run asks for it (RunJob). The messages of
+// an internal run have to travel, because the thread does not hold them.
+func (s *Service) publishRunJob(ctx context.Context, run domain.RunRecord, job eventbus.Job) error {
 	err := s.bus.PublishJob(ctx, job)
+	if errors.Is(err, eventbus.ErrMessageTooLarge) && !isInternalRunRecord(run) {
+		slog.Info("run job sent without its messages", "run_id", job.RunID, "messages", len(job.Messages), "reason", err)
+		job.Messages, job.MessagesOmitted = nil, true
+		err = s.bus.PublishJob(ctx, job)
+	}
 	if errors.Is(err, eventbus.ErrMessageTooLarge) {
-		slog.Warn("run job refused", "run_id", job.RunID, "messages", len(job.Messages), "error", err)
-		return ErrConversationTooLong
+		slog.Warn("run job refused", "run_id", job.RunID, "error", err)
+		return ErrJobTooLarge
 	}
 	return err
 }
 
-// failTooLongRun ends a run that no queue takes, now or later.
-func (s *Service) failTooLongRun(ctx context.Context, run domain.RunRecord) (domain.RunRecord, error) {
+// failTooLargeRun ends a run that no queue takes, now or later.
+func (s *Service) failTooLargeRun(ctx context.Context, run domain.RunRecord) (domain.RunRecord, error) {
 	event, err := s.appendControlEvent(ctx, domain.AppendRunEventInput{
 		EventID:   failedDispatchRunEventID(run.RunID),
 		RunID:     run.RunID,
@@ -1167,24 +1182,24 @@ func (s *Service) failTooLongRun(ctx context.Context, run domain.RunRecord) (dom
 		Level:     "error",
 		Message:   "Run failed before worker dispatch.",
 		Payload: domain.JSONMap{
-			"error": ErrConversationTooLong.Error(),
+			"error": ErrJobTooLarge.Error(),
 			"stage": "job_enqueue",
 		},
 	})
 	if err != nil {
-		return run, fmt.Errorf("%w; additionally failed to store failure event: %v", ErrConversationTooLong, err)
+		return run, fmt.Errorf("%w; additionally failed to store failure event: %v", ErrJobTooLarge, err)
 	}
 	if err := s.applyRunEventSideEffects(ctx, appendInputFromEventRecord(event)); err != nil {
-		return run, fmt.Errorf("%w; additionally failed to mark run failed: %v", ErrConversationTooLong, err)
+		return run, fmt.Errorf("%w; additionally failed to mark run failed: %v", ErrJobTooLarge, err)
 	}
 	failedRun, err := s.store.GetRun(ctx, run.RunID)
 	if err != nil {
-		return run, fmt.Errorf("%w; additionally failed to load failed run: %v", ErrConversationTooLong, err)
+		return run, fmt.Errorf("%w; additionally failed to load failed run: %v", ErrJobTooLarge, err)
 	}
 	if publishErr := s.bus.PublishRunEvent(ctx, event); publishErr != nil {
-		return failedRun, fmt.Errorf("%w; additionally failed to fan out failure event: %v", ErrConversationTooLong, publishErr)
+		return failedRun, fmt.Errorf("%w; additionally failed to fan out failure event: %v", ErrJobTooLarge, publishErr)
 	}
-	return failedRun, ErrConversationTooLong
+	return failedRun, ErrJobTooLarge
 }
 
 func (s *Service) AcquireRunLease(ctx context.Context, req AcquireRunLeaseRequest) (domain.RunLeaseRecord, error) {

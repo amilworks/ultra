@@ -3,8 +3,10 @@ package runcontrol
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
@@ -158,6 +160,76 @@ func contents(messages []domain.ThreadMessage) []string {
 		texts = append(texts, message.Content)
 	}
 	return texts
+}
+
+// queueWithLimit takes a job up to this size, as NATS does.
+type queueWithLimit struct {
+	*eventbus.MemoryBus
+	bytes int
+}
+
+func (q queueWithLimit) PublishJob(ctx context.Context, job eventbus.Job) error {
+	if encoded, err := json.Marshal(job); err != nil || len(encoded) > q.bytes {
+		return errors.Join(err, eventbus.ErrMessageTooLarge)
+	}
+	return q.MemoryBus.PublishJob(ctx, job)
+}
+
+func TestAChatThatIsTooLongForTheQueueStaysOutOfTheJob(t *testing.T) {
+	onEachStore(t, func(t *testing.T, db Store) {
+		ctx := t.Context()
+		bus := queueWithLimit{eventbus.NewMemoryBus(), 20_000}
+		service := NewService(db, bus)
+		owner := domain.NewID("owner")
+		start := func(messages ...domain.ThreadMessage) (domain.RunRecord, error) {
+			thread, err := service.CreateThread(ctx, CreateThreadRequest{UserID: owner, Title: "Cells"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return service.CreateRun(ctx, CreateRunRequest{
+				ThreadID: thread.ThreadID, UserID: owner, Goal: "And now?", FileIDs: []string{"file-1"}, Messages: messages,
+			})
+		}
+		question := domain.ThreadMessage{Role: "user", Content: "And now?"}
+		long := domain.ThreadMessage{Role: "user", Content: strings.Repeat("a", bus.bytes)}
+
+		if _, err := start(question); err != nil {
+			t.Fatal(err)
+		}
+		if job := <-bus.Jobs(); job.MessagesOmitted || len(job.Messages) != 1 {
+			t.Errorf("job of a short chat = %+v, want the message in it", job)
+		}
+
+		run, err := start(long, domain.ThreadMessage{Role: "assistant", Content: "That is long."}, question)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := service.RequeueRun(ctx, RequeueRunRequest{RunID: run.RunID}); err != nil {
+			t.Fatal(err)
+		}
+		whole, err := service.RunJob(ctx, run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(whole.Messages) != 3 || whole.Messages[0].Content != long.Content || whole.Messages[2].Content != question.Content {
+			t.Errorf("the worker can ask for %d messages, want the whole chat", len(whole.Messages))
+		}
+		for _, name := range []string{"first", "repeated"} {
+			job := <-bus.Jobs()
+			if !job.MessagesOmitted || len(job.Messages) != 0 {
+				t.Errorf("%s job of a long chat has %d messages, omitted = %v", name, len(job.Messages), job.MessagesOmitted)
+			}
+			if job.RunID != run.RunID || job.Goal != "And now?" || !slices.Equal(job.FileIDs, []string{"file-1"}) {
+				t.Errorf("%s job of a long chat = %+v, want everything but the messages", name, job)
+			}
+		}
+
+		// The thread does not hold the messages of an internal run, so nobody could ask for them.
+		long.Role = "tool"
+		if run, err := start(long); !errors.Is(err, ErrJobTooLarge) || run.Status != domain.RunStatusFailed {
+			t.Errorf("internal run = %s, %v, want ErrJobTooLarge", run.Status, err)
+		}
+	})
 }
 
 func onEachStore(t *testing.T, test func(*testing.T, Store)) {

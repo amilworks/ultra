@@ -1183,7 +1183,7 @@ func (queueWithSizeLimit) PublishJob(context.Context, eventbus.Job) error {
 	return fmt.Errorf("%w: 9 bytes, the server accepts 8", eventbus.ErrMessageTooLarge)
 }
 
-func TestV2CreateRunAnswersWhenTheConversationIsTooLong(t *testing.T) {
+func TestV2CreateRunAnswersWhenTheJobIsTooLarge(t *testing.T) {
 	t.Parallel()
 
 	mem := store.NewMemoryStore()
@@ -1206,7 +1206,7 @@ func TestV2CreateRunAnswersWhenTheConversationIsTooLong(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &answer); err != nil {
 		t.Fatalf("decode answer: %v", err)
 	}
-	if rec.Code != http.StatusRequestEntityTooLarge || answer.Error != runcontrol.ErrConversationTooLong.Error() {
+	if rec.Code != http.StatusRequestEntityTooLarge || answer.Error != runcontrol.ErrJobTooLarge.Error() {
 		t.Fatalf("create run = %d %q, want 413 and the reason alone", rec.Code, answer.Error)
 	}
 }

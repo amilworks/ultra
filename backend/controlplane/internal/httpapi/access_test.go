@@ -166,6 +166,7 @@ var whoMayCall = map[access][]string{
 	},
 	worker: {
 		"GET /v2/internal/uploads/{file_id}/render-frame",
+		"GET /v2/runs/{run_id}/job",
 		"POST /v2/runs/{run_id}/note-search",
 		"POST /v2/runs/{run_id}/note-read",
 		"POST /v2/runs/{run_id}/note-append-proposals",

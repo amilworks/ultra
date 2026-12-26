@@ -169,6 +169,7 @@ func NewRouter(deps ServerDeps) http.Handler {
 		users.Delete("/resource-collections/{collection_id}/resources/{file_id}", deps.handleRemoveResourceFromCollection)
 
 		usersAndWorkers.Get("/runs/{run_id}", deps.handleGetRun)
+		workers.Get("/runs/{run_id}/job", deps.handleGetRunJob)
 		usersAndWorkers.Get("/runs/{run_id}/user-profile", deps.handleGetRunUserProfile)
 		usersAndWorkers.Post("/runs/{run_id}/episodic-search", deps.handleEpisodicSearch)
 		usersAndWorkers.Post("/runs/{run_id}/resource-search", deps.handleRunResourceSearch)

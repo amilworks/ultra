@@ -1,4 +1,4 @@
-"""What the chat worker asks the control plane about a run: status, owner, stored events and lease.
+"""What the chat worker asks the control plane about a run: status, owner, messages, events, lease.
 
 Most requests have the short ``control_status_timeout_seconds``, because the job goes on without the
 answer, or the question is asked again soon.
@@ -10,18 +10,20 @@ import asyncio
 import contextvars
 import logging
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 from urllib.parse import quote
 
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.control_plane import ControlPlane, ControlPlaneError, Identity
+from ultra_deepagents.schemas import RunJobEnvelope
 from ultra_deepagents.worker.lease import ACQUIRE_TIMEOUT_SECONDS
 
 logger = logging.getLogger(__name__)
 
 CONTROL_PLANE_RUN_NOT_FOUND_STATUS = "not_found"
 _EVENTS_PER_PAGE = 500
+_MESSAGES_TIMEOUT_SECONDS = 30.0
 
 # Whose job is in hand. Without a worker token the control plane shows a run only to its user.
 # Tasks and threads that a job starts inherit the value.
@@ -73,6 +75,28 @@ async def fetch_control_plane_user_profile(
     if isinstance(profile, dict) and any(str(value or "").strip() for value in profile.values()):
         return profile
     return None
+
+
+async def fetch_control_plane_run_messages(
+    lease: ControlPlaneRunLease, settings: RuntimeSettings
+) -> list[dict[str, Any]]:
+    """The chat of a run whose job came without it. Only the worker that has the run gets it.
+
+    No messages are a ``ValueError``: the agent would take the goal for all that was said.
+    """
+    job = await asyncio.to_thread(
+        _request,
+        settings,
+        "GET",
+        lease.run_id,
+        "/job",
+        timeout=_MESSAGES_TIMEOUT_SECONDS,
+        lease=lease,
+    )
+    messages = RunJobEnvelope.from_dict(job).messages if isinstance(job, dict) else []
+    if not messages:
+        raise ValueError("the control plane has no messages for this run")
+    return messages
 
 
 async def fetch_control_plane_run_events_snapshot(
@@ -223,12 +247,17 @@ def _request(
     rest: str = "",
     body: Any = None,
     timeout: float | None = None,
+    lease: ControlPlaneRunLease | None = None,
 ) -> Any:
-    control = ControlPlane(
-        settings.control_base_url,
-        settings.control_worker_token,
-        Identity(user_id=job_user_id.get()),
-    )
+    identity = Identity(user_id=job_user_id.get())
+    if lease is not None:
+        identity = replace(
+            identity,
+            run_id=lease.run_id,
+            worker_id=lease.worker_id,
+            lease_token=lease.lease_token,
+        )
+    control = ControlPlane(settings.control_base_url, settings.control_worker_token, identity)
     return control.request(
         method,
         f"/v2/runs/{quote(run_id, safe='')}{rest}",

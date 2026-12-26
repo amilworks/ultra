@@ -1165,8 +1165,7 @@ func TestServiceRecoverExpiredRunLeasesDoesNotStormRedispatchedRun(t *testing.T)
 	_ = run
 }
 
-// A job that the queue refuses, for example because the conversation is too long for one message,
-// must not keep the runs behind it from being sent again.
+// A job that the queue refuses must not keep the runs behind it from being sent again.
 func TestServiceRecoverExpiredRunLeasesContinuesPastARunThatFails(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -3503,6 +3502,7 @@ func TestServiceCreateRunIdempotentRetryReconcilesStoredDispatchFailureEvent(t *
 	if run.Status == domain.RunStatusFailed {
 		t.Fatalf("run unexpectedly failed after injected status failure: %+v", run)
 	}
+	attempts := len(bus.jobs)
 	events, err := mem.ListRunEvents(ctx, run.RunID, 10)
 	if err != nil {
 		t.Fatalf("ListRunEvents: %v", err)
@@ -3534,8 +3534,8 @@ func TestServiceCreateRunIdempotentRetryReconcilesStoredDispatchFailureEvent(t *
 	if failedEvents != 1 {
 		t.Fatalf("dispatch failure event count = %d, want 1; events=%+v", failedEvents, events)
 	}
-	if len(bus.jobs) != 1 {
-		t.Fatalf("job publish attempts = %d, want original attempt only", len(bus.jobs))
+	if attempts == 0 || len(bus.jobs) != attempts {
+		t.Fatalf("job publish attempts = %d then %d, want those of the first request only", attempts, len(bus.jobs))
 	}
 }
 
@@ -4741,7 +4741,7 @@ func drainJobs(bus *eventbus.MemoryBus) {
 	}
 }
 
-func TestServiceCreateRunTellsThePersonWhenTheConversationIsTooLong(t *testing.T) {
+func TestServiceCreateRunTellsThePersonWhenTheJobIsTooLarge(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	mem := store.NewMemoryStore()
@@ -4755,15 +4755,15 @@ func TestServiceCreateRunTellsThePersonWhenTheConversationIsTooLong(t *testing.T
 		ThreadID: thread.ThreadID, UserID: "user-1", Goal: "Go on.",
 		Messages: []domain.ThreadMessage{{Role: "user", Content: "Go on."}},
 	})
-	if !errors.Is(err, ErrConversationTooLong) {
-		t.Fatalf("CreateRun error = %v, want ErrConversationTooLong", err)
+	if !errors.Is(err, ErrJobTooLarge) {
+		t.Fatalf("CreateRun error = %v, want ErrJobTooLarge", err)
 	}
-	if run.Status != domain.RunStatusFailed || run.Error != ErrConversationTooLong.Error() {
+	if run.Status != domain.RunStatusFailed || run.Error != ErrJobTooLarge.Error() {
 		t.Fatalf("run = %s %q, want failed with the reason alone", run.Status, run.Error)
 	}
 }
 
-func TestServiceRequeueOfATooLongConversation(t *testing.T) {
+func TestServiceRequeueOfAJobThatIsTooLarge(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	mem := store.NewMemoryStore()
@@ -4783,8 +4783,8 @@ func TestServiceRequeueOfATooLongConversation(t *testing.T) {
 	bus.jobErr = eventbus.ErrMessageTooLarge
 
 	// A worker may still have the run, so a requeue by hand leaves it as it is.
-	if _, err := service.RequeueRun(ctx, RequeueRunRequest{RunID: run.RunID}); !errors.Is(err, ErrConversationTooLong) {
-		t.Fatalf("RequeueRun error = %v, want ErrConversationTooLong", err)
+	if _, err := service.RequeueRun(ctx, RequeueRunRequest{RunID: run.RunID}); !errors.Is(err, ErrJobTooLarge) {
+		t.Fatalf("RequeueRun error = %v, want ErrJobTooLarge", err)
 	}
 	if run, err = mem.GetRun(ctx, run.RunID); err != nil || run.Status != domain.RunStatusQueued {
 		t.Fatalf("run after the requeue = %s, %v, want queued", run.Status, err)
@@ -4792,10 +4792,10 @@ func TestServiceRequeueOfATooLongConversation(t *testing.T) {
 
 	// The recovery knows that no worker has it, and ends it instead of trying forever.
 	later := RecoverExpiredRunLeasesRequest{Now: domain.Now().Add(24 * time.Hour), Limit: 10}
-	if _, err := service.RecoverExpiredRunLeases(ctx, later); !errors.Is(err, ErrConversationTooLong) {
-		t.Fatalf("RecoverExpiredRunLeases error = %v, want ErrConversationTooLong", err)
+	if _, err := service.RecoverExpiredRunLeases(ctx, later); !errors.Is(err, ErrJobTooLarge) {
+		t.Fatalf("RecoverExpiredRunLeases error = %v, want ErrJobTooLarge", err)
 	}
-	if run, err = mem.GetRun(ctx, run.RunID); err != nil || run.Status != domain.RunStatusFailed || run.Error != ErrConversationTooLong.Error() {
+	if run, err = mem.GetRun(ctx, run.RunID); err != nil || run.Status != domain.RunStatusFailed || run.Error != ErrJobTooLarge.Error() {
 		t.Fatalf("run after the recovery = %s %q, %v, want failed with the reason", run.Status, run.Error, err)
 	}
 	attempts := len(bus.jobs)

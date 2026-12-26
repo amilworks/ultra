@@ -15,6 +15,8 @@ class RunJobEnvelope:
     remote_mutation_intents: tuple[str, ...] = field(default_factory=tuple)
     goal: str = ""
     messages: list[dict[str, Any]] = field(default_factory=list)
+    # The chat was too long for the queue. The control plane has it.
+    messages_omitted: bool = False
     file_ids: list[str] = field(default_factory=list)
     resource_uris: list[str] = field(default_factory=list)
     dataset_uris: list[str] = field(default_factory=list)
@@ -46,6 +48,7 @@ class RunJobEnvelope:
             ),
             goal=_string(payload.get("goal")),
             messages=_message_list(payload.get("messages")),
+            messages_omitted=payload.get("messages_omitted") is True,
             file_ids=_string_list(payload.get("file_ids")),
             resource_uris=_string_list(payload.get("resource_uris")),
             dataset_uris=_string_list(payload.get("dataset_uris")),

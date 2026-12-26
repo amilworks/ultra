@@ -3764,6 +3764,78 @@ def test_worker_retains_freshest_runtime_checkpoint_when_flush_fails():
     assert calls == [("flush", "run-flush-failed")]
 
 
+def _deliver_a_long_chat(
+    tmp_path: Path, control_url: str
+) -> tuple[FakeNATSMessage, list[RunJobEnvelope], list[dict[str, Any]]]:
+    """Deliver a job without its messages. Returns it, the jobs an agent got, and the events."""
+    started: list[RunJobEnvelope] = []
+
+    async def run_job(job: RunJobEnvelope, *_args: Any, **_kwargs: Any) -> str:
+        started.append(job)
+        return "ok"
+
+    settings = RuntimeSettings(
+        openai_base_url="http://example.test/v1",
+        openai_model="deepseek_v4",
+        control_base_url=control_url,
+        workspace_root=str(tmp_path / "workspaces"),
+        worker_id="worker-1",
+        worker_ack_progress_interval_seconds=30.0,
+    )
+    worker = NATSDeepAgentsWorker(settings, run_job_func=run_job)
+    message = FakeNATSMessage(
+        b'{"run_id":"run-1","thread_id":"thread-1","user_id":"user-1","goal":"Go on.",'
+        b'"messages_omitted":true}'
+    )
+    js = CapturingJetStream()
+    asyncio.run(_deliver(worker, message, js))
+    return message, started, _published_events(js)
+
+
+def test_worker_with_the_lease_gets_the_chat_that_was_too_long_for_the_queue(
+    monkeypatch, tmp_path: Path
+):
+    monkeypatch.setattr(nats_worker_module, "_authority_retry_delay", lambda _attempt: 0.002)
+    chat = [{"role": "user", "content": "A long story."}, {"role": "user", "content": "Go on."}]
+
+    with ControlPlane() as control:
+        not_now = (503, {"error": "the store is not ready"})
+        control.plan("GET", "/v2/runs/run-1/job", not_now, (200, {"messages": chat}))
+        message, started, _events = _deliver_a_long_chat(tmp_path, control.url)
+
+    assert message.answers == ["ack"]
+    assert [(job.goal, job.messages) for job in started] == [("Go on.", chat)]
+    asked = [r for r in control.requests if r.path == "/v2/runs/run-1/job"]
+    assert [r.headers["X-Ultra-Run-Lease-Token"] for r in asked] == ["lease-1", "lease-1"]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        (503, {"error": "the store is not ready"}),
+        (401, {"error": "active run lease required"}),
+        (200, {"run_id": "run-1", "messages": []}),
+    ],
+)
+def test_worker_with_the_lease_does_not_start_without_the_chat(monkeypatch, tmp_path: Path, answer):
+    monkeypatch.setattr(nats_worker_module, "_AUTHORITY_WAIT_SECONDS", 0)
+
+    with ControlPlane() as control:
+        control.plan("GET", "/v2/runs/run-1/job", answer)
+        message, started, events = _deliver_a_long_chat(tmp_path, control.url)
+
+    assert started == []
+    assert events == []
+    assert message.acked == 0
+    assert [delay > 0 for delay in message.nak_delays] == [True]
+
+
+def test_worker_without_a_control_plane_does_not_start_a_run_without_its_chat(tmp_path: Path):
+    message, started, events = _deliver_a_long_chat(tmp_path, "")
+
+    assert (started, events, message.acked, message.naked) == ([], [], 0, 1)
+
+
 def test_worker_claims_and_releases_control_plane_run_lease_around_compute(tmp_path: Path):
     calls: list[tuple[str, str]] = []
     run_job_kwargs: dict[str, Any] = {}

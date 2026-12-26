@@ -10,7 +10,7 @@ import logging
 import random
 import time
 from collections.abc import Awaitable, Callable, Coroutine
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -30,6 +30,7 @@ from ultra_deepagents.run_control import (
     ControlPlaneRunLease,
     acquire_control_plane_run_lease,
     fetch_control_plane_run_events_snapshot,
+    fetch_control_plane_run_messages,
     fetch_control_plane_run_status,
     fetch_control_plane_user_profile,
     job_user_id,
@@ -402,6 +403,8 @@ class NATSDeepAgentsWorker:
 
     async def _run_agent(self, attempt: _Attempt) -> str:
         job, events, lease = attempt.job, attempt.events, attempt.lease
+        if job.messages_omitted:
+            job = await self._with_messages(job, lease)
         options: dict[str, Any] = {}
         checkpointer = await self._ensure_checkpointer()
         if checkpointer is not None:
@@ -642,6 +645,19 @@ class NATSDeepAgentsWorker:
                 extra={"run_id": run_id},
                 exc_info=True,
             )
+
+    async def _with_messages(
+        self, job: RunJobEnvelope, lease: ControlPlaneRunLease | None
+    ) -> RunJobEnvelope:
+        """The job with the chat that was too long for the queue. No agent may start without it."""
+        if lease is None:
+            raise RunAuthorityUnavailableError("no control plane to ask for the messages of a run")
+        messages = await _until_answered(
+            job.run_id,
+            "messages",
+            lambda: fetch_control_plane_run_messages(lease, self.settings),
+        )
+        return replace(job, messages=messages, messages_omitted=False)
 
     async def _run_events_snapshot(self, run_id: str) -> tuple[int, dict[str, Any] | None]:
         return await _until_answered(

@@ -14,6 +14,7 @@ from ultra_deepagents.run_control import (
     ControlPlaneRunLease,
     acquire_control_plane_run_lease,
     fetch_control_plane_run_events_snapshot,
+    fetch_control_plane_run_messages,
     fetch_control_plane_run_status,
     fetch_control_plane_user_profile,
     job_user_id,
@@ -105,6 +106,32 @@ def test_a_run_goes_on_without_a_profile(
     profile = asyncio.run(fetch_control_plane_user_profile("run-1", _settings(control.url)))
 
     assert (profile or {}).get("occupation") == expected
+
+
+def test_the_messages_of_a_run_are_for_the_worker_that_has_it(control: ControlPlane) -> None:
+    messages = [{"role": "user", "content": "A long story."}]
+    control.plan("GET", f"{RUN}/job", (200, {"run_id": "run-1", "messages": messages}))
+    lease = ControlPlaneRunLease("run-1", "worker-1", "lease-1")
+
+    fetched = asyncio.run(fetch_control_plane_run_messages(lease, _settings(control.url)))
+
+    assert fetched == messages
+    [request] = control.requests
+    assert request.headers["X-Ultra-Worker-Token"] == "token-1"
+    assert request.headers["X-Ultra-Run-Id"] == "run-1"
+    assert request.headers["X-Ultra-Worker-Id"] == "worker-1"
+    assert request.headers["X-Ultra-Run-Lease-Token"] == "lease-1"
+
+
+@pytest.mark.parametrize("job", [{}, {"messages": []}, {"messages": "a story"}, [], None])
+def test_a_chat_without_messages_is_not_taken_for_an_answer(
+    control: ControlPlane, job: Any
+) -> None:
+    control.plan("GET", f"{RUN}/job", (200, job))
+    lease = ControlPlaneRunLease("run-1", "worker-1", "lease-1")
+
+    with pytest.raises(ValueError):
+        asyncio.run(fetch_control_plane_run_messages(lease, _settings(control.url)))
 
 
 def _usage(sequence: int, usage_id: str, **tokens: Any) -> dict[str, Any]:

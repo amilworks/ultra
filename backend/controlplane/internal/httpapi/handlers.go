@@ -7992,8 +7992,8 @@ func writeStoreError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, err)
 		return
 	}
-	if errors.Is(err, runcontrol.ErrConversationTooLong) {
-		writeError(w, http.StatusRequestEntityTooLarge, runcontrol.ErrConversationTooLong)
+	if errors.Is(err, runcontrol.ErrJobTooLarge) {
+		writeError(w, http.StatusRequestEntityTooLarge, runcontrol.ErrJobTooLarge)
 		return
 	}
 	writeError(w, http.StatusInternalServerError, err)

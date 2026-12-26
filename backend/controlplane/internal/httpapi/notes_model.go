@@ -73,10 +73,6 @@ func (deps ServerDeps) authorizeNoteWorkerRequest(w http.ResponseWriter, r *http
 	if !ok {
 		return noteWorkerAuthority{}, false
 	}
-	if chi.URLParam(r, "run_id") != run.RunID {
-		writeError(w, http.StatusUnauthorized, errors.New("active run lease required"))
-		return noteWorkerAuthority{}, false
-	}
 	if _, ok := runPrincipal(run); !ok {
 		writeError(w, http.StatusUnauthorized, errors.New("trusted run principal required"))
 		return noteWorkerAuthority{}, false

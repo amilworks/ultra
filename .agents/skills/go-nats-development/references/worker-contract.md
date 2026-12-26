@@ -51,6 +51,12 @@ The first job holds the chat as the request sent it, a repeated one takes it fro
 thread. The thread also keeps what the person has removed from the chat since; the run
 names those messages (`removed_messages`), and `conversation` leaves them out.
 
+A chat that is too long for one message stays out of the job, which then says
+`messages_omitted`. The worker asks for the messages with `GET /v2/runs/{run_id}/job`
+once it has the lease. Until it has them the agent does not start: with an empty chat
+it would take the goal for all that was said. A worker from before this field does
+exactly that, so update the workers before the control plane.
+
 Dispatch IDs distinguish deliberate requeues from a duplicate publish:
 
 - Jobs: `job:<run_id>[:<dispatch_id>]`.

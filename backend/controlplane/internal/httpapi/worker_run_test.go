@@ -1,12 +1,15 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
 
@@ -59,6 +62,51 @@ func TestAWorkerActsOnlyForTheRunItHasLeased(t *testing.T) {
 		got, ok := ServerDeps{Store: mem}.leasedRun(answer, request)
 		if ok != (test.want == http.StatusOK) || answer.Code != test.want || ok && got.RunID != test.run {
 			t.Errorf("%s: %v with status %d, want %d", name, ok, answer.Code, test.want)
+		}
+	}
+}
+
+func TestAWorkerGetsTheChatOnlyOfTheRunItHolds(t *testing.T) {
+	t.Parallel()
+	ctx, mem, bus := t.Context(), store.NewMemoryStore(), eventbus.NewMemoryBus()
+	runs := runcontrol.NewService(mem, bus)
+	router := NewRouter(ServerDeps{Store: mem, Runs: runs, Bus: bus, WorkerToken: "worker-secret"})
+	start := func(question string) (domain.RunRecord, domain.RunLeaseRecord) {
+		thread, err := runs.CreateThread(ctx, runcontrol.CreateThreadRequest{UserID: "ada", Title: question})
+		if err != nil {
+			t.Fatal(err)
+		}
+		run, err := runs.CreateRun(ctx, runcontrol.CreateRunRequest{
+			ThreadID: thread.ThreadID, UserID: "ada", Goal: question, Messages: []domain.ThreadMessage{{Role: "user", Content: question}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return run, startTestWorkerRunLease(t, mem, run.RunID, "worker-1")
+	}
+	mine, lease := start("What is in this picture?")
+	other, _ := start("What did the doctor say?")
+
+	for name, test := range map[string]struct {
+		runID string
+		lease domain.RunLeaseRecord
+		want  int
+	}{
+		"its own run": {mine.RunID, lease, http.StatusOK},
+		"another run": {other.RunID, lease, http.StatusUnauthorized},
+		"no lease":    {mine.RunID, domain.RunLeaseRecord{}, http.StatusUnauthorized},
+	} {
+		request := httptest.NewRequest(http.MethodGet, "/v2/runs/"+test.runID+"/job", nil)
+		setTestWorkerRunHeaders(request, test.lease.RunID, test.lease.WorkerID, test.lease.LeaseToken, "")
+		answer := httptest.NewRecorder()
+		router.ServeHTTP(answer, request)
+		var job eventbus.Job
+		if err := json.Unmarshal(answer.Body.Bytes(), &job); err != nil {
+			t.Fatal(err)
+		}
+		got := len(job.Messages) == 1 && job.RunID == mine.RunID && job.Messages[0].Content == "What is in this picture?"
+		if answer.Code != test.want || got != (test.want == http.StatusOK) {
+			t.Errorf("%s: %d %s, want %d", name, answer.Code, answer.Body, test.want)
 		}
 	}
 }

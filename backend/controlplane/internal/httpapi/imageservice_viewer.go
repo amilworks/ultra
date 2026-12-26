@@ -2596,7 +2596,7 @@ func sanitizeImageServiceDataSemantics(
 		"t",
 		"sampling_algorithm",
 	} {
-		if fmt.Sprint(threshold[key]) != fmt.Sprint(validatedThreshold[key]) {
+		if !sameJSONValue(threshold[key], validatedThreshold[key]) {
 			return nil
 		}
 	}
@@ -2755,8 +2755,8 @@ func jsonNonNegativeIntSlice(value any) ([]int, bool) {
 	return out, true
 }
 
-// jsonInt/jsonFloat coerce decoded JSON numbers to Go numerics. Integer fields
-// reject fractions, infinities, and values outside the platform int range.
+// jsonInt coerces a decoded JSON number to an int. It rejects fractions,
+// infinities, and values outside the platform int range.
 func jsonInt(v any) (int, bool) {
 	switch n := v.(type) {
 	case float64:
@@ -2781,14 +2781,14 @@ func jsonInt(v any) (int, bool) {
 	return 0, false
 }
 
-func jsonFloat(v any) float64 {
-	switch n := v.(type) {
-	case float64:
-		return n
-	case int:
-		return float64(n)
+// sameJSONValue compares texts and numbers. A number is a float64 where it was just decoded and an int where it was
+// checked.
+func sameJSONValue(a, b any) bool {
+	if number, ok := jsonFiniteFloat(a); ok {
+		other, ok := jsonFiniteFloat(b)
+		return ok && number == other
 	}
-	return 0
+	return a == b
 }
 
 // injectControlPlaneViewerFields stamps the control-plane-owned fields the image

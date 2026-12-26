@@ -2553,6 +2553,73 @@ func TestAHistogramWithoutEvidenceIsAFailureOfTheService(t *testing.T) {
 	}
 }
 
+func TestAVolumeHistogramSaysWhatTheVolumeHolds(t *testing.T) {
+	t.Parallel()
+
+	const samples = 1 << 20
+	evidence := func(value float64, count int) map[string]any {
+		return map[string]any{
+			"method": "otsu-256-v1", "value": value, "domain": "raw", "foreground": "above",
+			"sample_scope": "volume", "sample_count": count, "channel": 0, "t": 0,
+			"sampling_algorithm": "scalar-profile-otsu-256-v1", "z_samples": []int{0, 1, 2, 3},
+		}
+	}
+	for name, test := range map[string]struct {
+		threshold map[string]any
+		kept      bool
+	}{
+		"same threshold":  {evidence(0.5, samples), true},
+		"other threshold": {evidence(0.25, samples), false},
+		"other samples":   {evidence(0.5, samples-1), false},
+	} {
+		service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/viewerinfo" {
+				writeJSON(w, http.StatusOK, map[string]any{"axis_sizes": map[string]any{"T": 1, "C": 1, "Z": 4}})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"bins": 8, "channel": 0, "t": 0, "scope": "volume", "dtype": "uint8", "sample_count": samples,
+				"sampling": map[string]any{
+					"algorithm": "scalar-profile-otsu-256-v1", "scope": "volume", "strategy": "exact",
+					"sample_count": samples, "z_samples": []int{0, 1, 2, 3},
+				},
+				"threshold": evidence(0.5, samples),
+				"channels": []any{map[string]any{
+					"index": 0, "counts": []int{samples - 1000, 0, 0, 0, 0, 0, 0, 1000}, "edges": []int{0, 1, 2, 3, 4, 5, 6, 7, 8}, "min": 0, "max": 8,
+				}},
+				"data_semantics": map[string]any{
+					"kind": "binary_mask", "basis": "bounded_scalar_profile", "strength": "exact",
+					"supported_modes": []string{"intensity", "mask"}, "recommended_view": "mask", "threshold": test.threshold,
+				},
+			})
+		}))
+		defer service.Close()
+		control := newImagingTest(t, service.URL, "")
+		fileID := uploadNamedFileForProxyTest(t, control.router, "cells.czi", []byte("czi"))
+
+		answer := getAsOwner(t, control.router, "/v2/uploads/"+fileID+"/histogram?bins=8&channel=0&scope=volume", nil)
+		var histogram struct {
+			DataSemantics *struct {
+				Kind      string `json:"kind"`
+				Threshold struct {
+					SampleCount int `json:"sample_count"`
+				} `json:"threshold"`
+			} `json:"data_semantics"`
+		}
+		if err := json.Unmarshal(answer.Body.Bytes(), &histogram); err != nil || answer.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d, body = %s", name, answer.Code, answer.Body)
+		}
+		semantics := histogram.DataSemantics
+		if !test.kept {
+			if semantics != nil {
+				t.Errorf("%s: data_semantics = %+v, want none", name, semantics)
+			}
+		} else if semantics == nil || semantics.Kind != "binary_mask" || semantics.Threshold.SampleCount != samples {
+			t.Errorf("%s: data_semantics = %+v", name, semantics)
+		}
+	}
+}
+
 func TestV2UploadHistogramUsesOriginalSourceImageService(t *testing.T) {
 	t.Parallel()
 

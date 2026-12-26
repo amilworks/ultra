@@ -12,7 +12,7 @@ The Makefile, package scripts, and CI remain the executable authority.
 | Changed surface | Focused check | Broader proof when the behavior warrants it |
 | --- | --- | --- |
 | Codex instructions or project skills | `make codex-verify` (includes the validator's tests) | Inspect skill routing and references |
-| Root Python/tests | `uv run --extra dev python -m pytest <paths>`, or in the runtime environment as PR CI does: `uv run --project backend/deepagents_runtime --locked --extra dev python -m pytest <paths>` | `make test`; `make quality` for affected Python quality |
+| Root Python/tests | `uv run --project backend/deepagents_runtime --frozen --extra dev python -m pytest <paths>` | `make test`; `make quality` for affected Python quality |
 | Python runtime | In `backend/deepagents_runtime`: `uv run --frozen --python 3.11 --extra dev python -m pytest <paths>` | `make deepagents-test` |
 | Worker transport, leases, recovery | `make deepagents-worker-test` and relevant Go packages | Real PostgreSQL/NATS tests plus `make autonomy-gate` |
 | Go | In `backend/controlplane`: `go test ./internal/<package>`; formatting check on changed Go files | `make control-test`, `go vet ./...`; real integration for storage/transport semantics |
@@ -34,7 +34,7 @@ or implementation structure in another file.
 - `make control-test` runs Go tests, but tests requiring PostgreSQL/NATS skip without their test URLs. `make control-integration` uses a curated regex: inspect `backend/controlplane/Makefile` and run affected integration tests explicitly if absent from that selection. A green summary is not proof that a skipped test ran.
 - Integration tests must use an isolated test database and transport namespace. Check service ownership before starting or restarting shared local infrastructure.
 - `make autonomy-gate` combines runtime, frontend, Go integration, and soak checks. Use it for changes crossing those boundaries, not every localized edit.
-- Root Ruff/MyPy tools come from the root development environment. For focused Ruff, use `uv run --extra dev ruff ...` at the root. The runtime's dev environment does not supply the root quality toolchain.
+- Ruff, mypy and pytest come from the runtime's `dev` extra; the settings for Ruff and mypy are in the root `pyproject.toml`. For focused Ruff, use `uv run --project backend/deepagents_runtime --frozen --extra dev ruff ...` at the root.
 - `make quality` is a local gate; current PR CI does not run all of it. Go CI does not substitute for `go vet` or a formatting check.
 - `make deepagents-smoke` calls a configured model endpoint. Live autonomy/delegation/rigor/episodic targets make real runs; use them only for the corresponding authorized qualification.
 - The read-only browser smoke covers layout and navigation. It does not prove the full send/stream/reload mutation journey. Qualify that claim with an isolated mutation-capable fixture or an authorized live journey.

@@ -26,8 +26,15 @@ dependencies = [
 
 [project.optional-dependencies]
 # dev pulls in the remaining imaging deps (fastapi/lxml/uvicorn and readers) so
-# the imaging test suite collects+runs under a clean `uv run --extra dev`.
-dev = ["pytest>=8.0.0", "ultra-deepagents-runtime[imaging]"]
+# the imaging test suite collects+runs under a clean `uv run --extra dev`. It is also
+# the environment of every Python check in the repository: Ruff and mypy are pinned
+# exactly, because another version finds other things.
+dev = [
+    "pytest>=8.0.0",
+    "mypy==1.19.1",
+    "ruff==0.14.13",
+    "ultra-deepagents-runtime[imaging]",
+]
 imaging = [
     "numpy>=1.26.0,<3",
     "lxml>=5.0.0,<6",

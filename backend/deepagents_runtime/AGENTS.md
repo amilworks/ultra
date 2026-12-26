@@ -52,4 +52,4 @@ For a focused test from this directory, use:
 
 `uv run --frozen --python 3.11 --extra dev python -m pytest <exact paths or node ids>`
 
-Confirm current node IDs before invoking them. Run root Ruff/MyPy targets from the repository root; this subproject’s dev extra is not the quality-tool authority.
+Confirm current node IDs before invoking them. Ruff and mypy come from this project’s `dev` extra, but their settings are in the root `pyproject.toml`: run them from the repository root, for example with `make lint` and `make type-check`.

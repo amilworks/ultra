@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+
 from services.compute_service import executors as registry
 from services.compute_service.app import create_app
 from services.compute_service.executors.base import ExecutorManifest, JobCancelled, JobContext

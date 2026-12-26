@@ -1,101 +1,22 @@
-[project]
-name = "bisque-ultra"
-version = "0.1.0"
-description = "Scientific imaging API and web frontend"
-authors = [{name = "Your Name", email = "your.email@example.com"}]
-requires-python = ">=3.10"
-dependencies = [
-    "python-dotenv>=1.0.0",
-    "pydantic>=2.5.0",
-    "numpy>=1.24.0",
-    "pydantic-settings>=2.1.0",
-    "openai>=1.0.0",
-    "anthropic[bedrock]>=0.72.0",
-    "agno==2.5.11",
-    "httpx>=0.26.0",
-    "boto3>=1.40.0",
-    "fastapi>=0.110.0",
-    "prometheus-client>=0.20.0",
-    "python-multipart>=0.0.9",
-    "uvicorn>=0.27.0",
-    "psycopg[binary]>=3.2.0",
-    "sqlalchemy>=2.0.48",
-    "pgvector>=0.4.2",
-    "bqapi-ucsb",
-    "transformers",
-    "torchvision",
-    "torch",
-    "hydra-core>=1.3.2",
-    "iopath>=0.1.10",
-    "SimpleITK>=2.4.0",
-    "pillow",
-    "ultralytics",
-    "nibabel>=5.2.0",
-    "tifffile>=2024.8.30",
-    "pandas>=2.2.0",
-    "h5py>=3.11.0",
-    "jupyter_client>=8.6.0",
-    "ipykernel>=6.29.0",
-    "langgraph>=1.1.3,<2",
-    "langgraph-checkpoint-postgres>=3.0.5,<4",
-    "langgraph-checkpoint-sqlite>=3.0.3,<4",
-    "rdkit>=2025.9.6",
-]
-
-[project.optional-dependencies]
-dev = [
-    "pytest>=7.4.0",
-    "pytest-cov>=4.1.0",
-    "ruff>=0.1.9",
-    "mypy>=1.8.0",
-]
-scientific-imaging = [
-    "bioio",
-    "bioio-czi",
-    "bioio-dv",
-    "bioio-imageio",
-    "bioio-lif",
-    "bioio-nd2",
-    "bioio-ome-tiff",
-    "bioio-ome-zarr",
-    "bioio-sldy",
-    "bioio-tifffile",
-    "bioio-tiff-glob",
-    "bioio-bioformats",
-]
-
-[build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
-
-[tool.hatch.build.targets.wheel]
-packages = ["src"]
+# Settings for the Python tools. They run from the repository root and come from
+# the `dev` extra of backend/deepagents_runtime (see `make quality` and `make test`).
 
 [tool.ruff]
 line-length = 100
-target-version = "py310"
-src = ["src", "tests"]
+target-version = "py311"
 show-fixes = true
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "N", "W", "UP"]
 ignore = ["E501"]
 
-[tool.ruff.lint.per-file-ignores]
-"src/api/main.py" = ["B008"]
-"src/api/v3.py" = ["B008"]
-
 [tool.ruff.format]
 docstring-code-format = true
 
 [tool.mypy]
-python_version = "3.10"
+python_version = "3.11"
 warn_return_any = true
 warn_unused_configs = true
-disallow_untyped_defs = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-python_files = "test_*.py"
-python_classes = "Test*"
-python_functions = "test_*"

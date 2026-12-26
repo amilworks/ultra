@@ -6,6 +6,8 @@ CODEX_PYTHON ?= python3
 ENV_FILE := $(if $(wildcard .env),.env,.env.example)
 COMPOSE_ENV_FILE := $(if $(wildcard .env.docker),.env.docker,.env.docker.example)
 DEEPAGENTS_WORKER_LOCK_OUTPUT ?= requirements.worker.lock
+# Python tools run from the repository root, with the runtime's locked `dev` extra.
+RUNTIME_RUN := uv run --project backend/deepagents_runtime --frozen --python 3.11 --extra dev
 PYTHON_QUALITY_SCOPE := backend/deepagents_runtime/src backend/deepagents_runtime/tests tests
 PYTHON_TYPECHECK_SCOPE := backend/deepagents_runtime/src
 PYTHON_STRICT_SCOPE := backend/deepagents_runtime/src
@@ -43,11 +45,11 @@ ps: ## Show status of the Docker stack
 scale-workers: ## Run N agent workers as a NATS queue group, e.g. make scale-workers N=3 (default 2 = prod-like)
 	docker compose --env-file $(COMPOSE_ENV_FILE) up --build -d --scale worker=$(or $(N),2)
 
-install: ## Install production dependencies
-	uv sync
+install: ## Install the Python runtime's production dependencies
+	uv sync --project backend/deepagents_runtime --frozen --python 3.11
 
-dev: ## Install all dependencies including dev tools
-	uv sync --all-extras
+dev: ## Install the Python runtime with its test and quality tools
+	uv sync --project backend/deepagents_runtime --frozen --python 3.11 --extra dev
 
 dev-stack: ## (native/no-Docker) Start the host Go stack + workers + frontend — prefer 'make up'
 	./scripts/restart_control_stack.sh restart
@@ -90,8 +92,8 @@ deploy-control-stack: ## Deploy Go control plane + Deep Agents worker stack (set
 release-artifact: ## Build immutable Go control + frontend release tarball
 	./scripts/build_ultra_release_artifact.sh
 
-test: ## Run tests with pytest
-	uv run --extra dev python -m pytest
+test: ## Run the tests of deployment files, scripts and services
+	$(RUNTIME_RUN) python -m pytest
 
 test-chat-stack: ## Run production-like Go control and Deep Agents chat checks
 	$(MAKE) control-test
@@ -130,23 +132,20 @@ postgres-reset: ## Drop local Postgres data volume directory
 control-migrate: ## Apply the Go control-plane Postgres schema
 	cd backend/controlplane && go run ./cmd/ultra-control migrate
 
-test-cov: ## Run tests with coverage report
-	uv run --extra dev python -m pytest --cov=backend/deepagents_runtime/src --cov-report=html --cov-report=term
-
 lint: ## Run linting checks
-	uv run --extra dev ruff check $(PYTHON_QUALITY_SCOPE)
+	$(RUNTIME_RUN) ruff check $(PYTHON_QUALITY_SCOPE)
 
 lint-strict: ## Run stricter backend lint checks on ratcheted backend scope
-	uv run --extra dev ruff check $(PYTHON_STRICT_SCOPE) $(PYTHON_STRICT_RULES)
+	$(RUNTIME_RUN) ruff check $(PYTHON_STRICT_SCOPE) $(PYTHON_STRICT_RULES)
 
 format: ## Format backend code with Ruff
-	uv run --extra dev ruff format $(PYTHON_QUALITY_SCOPE)
+	$(RUNTIME_RUN) ruff format $(PYTHON_QUALITY_SCOPE)
 
 format-check: ## Check backend formatting without making changes
-	uv run --extra dev ruff format --check $(PYTHON_QUALITY_SCOPE)
+	$(RUNTIME_RUN) ruff format --check $(PYTHON_QUALITY_SCOPE)
 
 type-check: ## Run type checking with mypy
-	uv run --extra dev mypy $(PYTHON_TYPECHECK_SCOPE)
+	$(RUNTIME_RUN) mypy $(PYTHON_TYPECHECK_SCOPE)
 
 quality: lint format-check type-check lint-strict ## Run all quality checks
 
@@ -173,10 +172,10 @@ clean: ## Clean up generated files
 	find . -type f -name "*.pyc" -delete
 	find . -type f -name "*.pyo" -delete
 	find . -type d -name "*.egg-info" -exec rm -rf {} + 2>/dev/null || true
-	rm -rf .pytest_cache htmlcov .coverage
+	rm -rf .pytest_cache
 
-shell: ## Open a shell in the virtual environment
-	uv run bash
+shell: ## Open a shell in the Python runtime's environment
+	$(RUNTIME_RUN) bash
 
 codeexec-image: ## Build Python sandbox image for execute_python_job (bakes RareSpot weights)
 	@test -f data/models/yolo/RareSpotWeights.pt || { \

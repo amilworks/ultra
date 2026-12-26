@@ -194,10 +194,10 @@ The `/v1` suffix matters here too. BisQue Ultra uses an OpenAI client under the 
 
 ## Step 3: Install Dependencies
 
-Install the backend:
+Install the Python runtime with its test and quality tools:
 
 ```bash
-uv sync
+make dev
 ```
 
 Install the frontend:
@@ -345,10 +345,12 @@ The stack starts without it. The sandbox image takes the file in when it is buil
 These are the local checks that mirror the active GitHub verification workflows:
 
 ```bash
-uv sync --frozen --extra dev
+make dev
 pnpm --dir frontend install --frozen-lockfile
 make quality
-uv run pytest -q
+make test
+make deepagents-test
+make control-test
 pnpm --dir frontend lint
 pnpm --dir frontend typecheck
 pnpm --dir frontend test:unit
@@ -384,7 +386,7 @@ If you already know which model you want, this is the whole story:
 
 ```bash
 cp .env.example .env
-uv sync
+make dev
 pnpm --dir frontend install
 make restart-control-stack
 make verify-integration

@@ -508,7 +508,7 @@ export function TrainingOperations({
             open={historyOpen}
             onOpenChange={setHistoryOpen}
           >
-            <VersionHistory status={status} versions={versions} retrainRequests={retrainRequests} />
+            <VersionHistory status={status} retrainRequests={retrainRequests} />
           </Fold>
         </div>
         <Fold title="How this works">

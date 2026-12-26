@@ -466,9 +466,10 @@ export type TrainingCanaryEcho = {
   drift_note?: string | null;
 };
 
+// Something that happened to the model, in the words of the training page. The server sends the newest 20.
 export type TrainingRecentEvent = {
   ts: string;
-  kind: string;
+  kind: string; // such as "added" or "benchmark_failed"; "<job type>.failed" for a job
   version_id?: string;
   gold_hash_short?: string;
   report_uri?: string;

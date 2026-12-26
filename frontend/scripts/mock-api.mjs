@@ -2915,15 +2915,16 @@ const server = http.createServer(async (request, response) => {
       recent_events: [
         {
           ts: nowIso,
-          kind: "sync",
-          summary: "62 reviewed images synced from BisQue",
+          kind: "benchmark_failed",
+          version_id: "version_candidate",
+          gold_hash_short: "a3f2c9",
+          summary: "version_candidate failed the checks on the test images",
         },
         {
           ts: nowIso,
-          kind: "benchmark",
+          kind: "added",
           version_id: "version_candidate",
-          gold_hash_short: "a3f2c9",
-          summary: "Candidate version_candidate failed the gate (2 of 9 evaluated checks)",
+          summary: "version_candidate added",
         },
       ],
     });

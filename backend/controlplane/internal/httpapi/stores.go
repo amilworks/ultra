@@ -128,6 +128,7 @@ type trainingStore interface {
 	GetTrainingModelVersion(ctx context.Context, versionID string) (domain.TrainingModelVersionRecord, error)
 	CreateTrainingModelVersion(ctx context.Context, input domain.CreateTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error)
 	AppendTrainingModelVersionEvent(ctx context.Context, input domain.AppendTrainingModelVersionEventInput) (domain.TrainingModelVersionEventRecord, error)
+	ListTrainingModelEvents(ctx context.Context, modelKey string, limit int) ([]domain.TrainingModelEvent, error)
 	PromoteTrainingModelVersion(ctx context.Context, input domain.PromoteTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error)
 	RollbackTrainingModelVersion(ctx context.Context, input domain.RollbackTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error)
 	RejectTrainingModelVersion(ctx context.Context, input domain.RejectTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error)

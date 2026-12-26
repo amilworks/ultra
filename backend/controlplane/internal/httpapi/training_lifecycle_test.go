@@ -1032,6 +1032,85 @@ func TestTrainingStatusEchoesGoldAndRunningBenchmark(t *testing.T) {
 	}
 }
 
+func TestTrainingStatusTellsWhatHappenedToTheModel(t *testing.T) {
+	endTrialsAtOnce(t)
+	router, mem, _ := newTrainingTestRouter(t)
+	goldSetID, goldHash := freezeGoldViaAPI(t, router, "yolov5_rarespot", "populated")
+	post := func(path string, body map[string]any) {
+		t.Helper()
+		if rec, _ := doJSON(t, router, http.MethodPost, "/v2/training/"+path, body); rec.Code >= http.StatusBadRequest {
+			t.Fatalf("%s = %d body=%s", path, rec.Code, rec.Body)
+		}
+	}
+	compare := func(version string, map50 float64) {
+		t.Helper()
+		postBenchmarkResult(t, router, "yolov5_rarespot", version, goldSetID, goldHash, passingDetectionMetrics(map50))
+	}
+	compare("yolov5_rarespot-v0", 0.83)
+	post("models/yolov5_rarespot/versions", map[string]any{"version_id": "yolov5_rarespot-v1", "weights_uri": "store:/x.pt", "provenance": map[string]any{"src": "test"}})
+	compare("yolov5_rarespot-v1", 0.60)
+	compare("yolov5_rarespot-v1", 0.84)
+	post("model-versions/yolov5_rarespot-v1/promote", nil)
+	post("model-versions/yolov5_rarespot-v1/promote", nil)
+	post("model-versions/yolov5_rarespot-v1/rollback", nil)
+	job, err := mem.CreateTrainingJob(t.Context(), domain.CreateTrainingJobInput{ModelKey: "yolov5_rarespot", JobType: "training.sync"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec, _ := doJSON(t, asTrainingWorker(t, router, job.JobID), http.MethodPatch, "/v2/training/jobs/"+job.JobID+"/status", map[string]any{"status": "failed"}); rec.Code != http.StatusOK {
+		t.Fatalf("job status = %d body=%s", rec.Code, rec.Body)
+	}
+
+	_, status := doJSON(t, router, http.MethodGet, "/v2/training/models/yolov5_rarespot/status", nil)
+	events, _ := status["recent_events"].([]any)
+	var told []string
+	for _, event := range events {
+		told = append(told, fmt.Sprint(event.(map[string]any)["summary"]))
+	}
+	if want := []string{
+		"Ultra couldn’t finish checking the images",
+		"Rolled back to yolov5_rarespot-v0",
+		"yolov5_rarespot-v1 became the current version",
+		"yolov5_rarespot-v1 started its live trial",
+		"yolov5_rarespot-v1 passed the checks on the test images",
+		"yolov5_rarespot-v1 failed the checks on the test images",
+		"yolov5_rarespot-v1 added",
+		"yolov5_rarespot-v0 passed the checks on the test images",
+		"yolov5_rarespot-v0 added",
+	}; !slices.Equal(told, want) {
+		t.Fatalf("recent events = %q, want %q", told, want)
+	}
+	passed := events[4].(map[string]any)
+	delete(passed, "ts")
+	delete(passed, "summary")
+	if want := map[string]any{"kind": "benchmark_passed", "version_id": "yolov5_rarespot-v1", "gold_hash_short": goldHash[:6]}; !reflect.DeepEqual(passed, want) {
+		t.Fatalf("a verdict = %v, want %v and no file of the server", passed, want)
+	}
+}
+
+func TestATrainingEventHasWordsAndLinksOnlyToAPage(t *testing.T) {
+	t.Parallel()
+	kinds := []string{"promote_with_pending_held_out", "rejected"}
+	for _, phase := range domain.TrainingJobPhases {
+		kinds = append(kinds, phase+".failed")
+	}
+	for _, kind := range kinds {
+		if event := newTrainingRecentEvent(domain.TrainingModelEvent{Kind: kind, VersionID: "v3"}); event.Summary == "" {
+			t.Errorf("%s has no words", kind)
+		}
+	}
+	for uri, want := range map[string]string{
+		"https://reports.example.org/1": "https://reports.example.org/1",
+		"http://reports.example.org/1":  "http://reports.example.org/1",
+		"file:///srv/training/1.json":   "",
+		"/srv/training/1.json":          "",
+	} {
+		if event := newTrainingRecentEvent(domain.TrainingModelEvent{Kind: "benchmark_passed", ReportURI: uri}); event.ReportURI != want {
+			t.Errorf("the report %s is sent as %q, want %q", uri, event.ReportURI, want)
+		}
+	}
+}
+
 func TestTrainingStatusNamesThePyTorchOfTheSandboxImage(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join("..", "..", "..", "..", "deploy", "docker", "deepagents-sandbox.Dockerfile")

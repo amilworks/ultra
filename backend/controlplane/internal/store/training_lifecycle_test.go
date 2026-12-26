@@ -25,6 +25,7 @@ type lifecycleContractStore interface {
 	RollbackTrainingModelVersion(context.Context, domain.RollbackTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error)
 	RejectTrainingModelVersion(context.Context, domain.RejectTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error)
 	ListTrainingModelVersionEvents(context.Context, string, int) ([]domain.TrainingModelVersionEventRecord, error)
+	ListTrainingModelEvents(context.Context, string, int) ([]domain.TrainingModelEvent, error)
 	GetLatestTrainingBenchmarkRun(context.Context, string, string) (domain.TrainingBenchmarkRunRecord, error)
 	ListTrainingGoldItems(context.Context, string, int, int) ([]domain.TrainingGoldItemRecord, error)
 	InsertTrainingCanaryObservation(context.Context, domain.InsertTrainingCanaryObservationInput) (domain.TrainingCanaryObservationRecord, error)
@@ -121,6 +122,20 @@ func trainingLifecycleContract(t *testing.T, s lifecycleContractStore, seed func
 		if _, err := s.RejectTrainingModelVersion(ctx, domain.RejectTrainingModelVersionInput{VersionID: version, FromStatus: "canary", ActorUserID: "admin"}); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// end walks a job to its end, and says when that was.
+	end := func(t *testing.T, model, jobType, status string, params domain.JSONMap) *time.Time {
+		t.Helper()
+		job, err := s.CreateTrainingJob(ctx, domain.CreateTrainingJobInput{ModelKey: model, JobType: jobType, Params: params})
+		if err != nil {
+			t.Fatal(err)
+		}
+		lease := leaseTrainingJob(t, s, job.JobID, "trainer", time.Time{})
+		ended, err := s.UpdateTrainingJobStatus(ctx, domain.UpdateTrainingJobStatusInput{JobID: job.JobID, LeaseToken: lease.LeaseToken, Status: status})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &ended.CompletedAt
 	}
 	requireActive := func(t *testing.T, model, versionID string) {
 		t.Helper()
@@ -406,6 +421,82 @@ func trainingLifecycleContract(t *testing.T, s lifecycleContractStore, seed func
 		requireActive(t, model, status.ActiveModelVersion)
 	})
 
+	t.Run("the newest things that happened to a model are listed", func(t *testing.T) {
+		model, other := newModel(t), newModel(t)
+		gold := freezeGoldSet(t, s, model, "gold of "+model)
+		active, trial, waiting := model+"-active", model+"-canary", model+"-candidate"
+		for _, step := range []func() error{
+			func() error {
+				_, err := storeTrainingResult(t, s, model, domain.StoreTrainingResultInput{Benchmark: &domain.TrainingBenchmarkResult{
+					Run: domain.TrainingBenchmarkRunInput{ModelVersionID: waiting, GoldSetID: gold.GoldSetID, GoldSetContentHash: gold.ContentHash, ReportURI: "https://reports.example.org/1"},
+				}})
+				return err
+			},
+			func() error { pass(t, gold, trial, active); return nil },
+			func() error {
+				_, err := s.PromoteTrainingModelVersion(ctx, domain.PromoteTrainingModelVersionInput{VersionID: trial, ActorUserID: "admin"})
+				return err
+			},
+			func() error {
+				_, err := s.RollbackTrainingModelVersion(ctx, domain.RollbackTrainingModelVersionInput{VersionID: trial, TargetVersionID: active, ActorUserID: "admin"})
+				return err
+			},
+			func() error {
+				_, err := s.RejectTrainingModelVersion(ctx, domain.RejectTrainingModelVersionInput{VersionID: waiting, FromStatus: "candidate", ActorUserID: "admin"})
+				return err
+			},
+			func() error {
+				end(t, model, "training.benchmark", "failed", domain.JSONMap{"model_version_id": active})
+				return nil
+			},
+			func() error { end(t, model, "training.sync", "failed", nil); return nil },
+		} {
+			if err := step(); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(time.Millisecond) // the next thing happens later
+		}
+		end(t, model, "training.sync", "succeeded", nil)
+		end(t, model, "training.sync", "failed", domain.JSONMap{"review_pool_digest": "somebody's own reviews"})
+		end(t, other, "training.sync", "failed", nil)
+
+		list := func(limit int) []domain.TrainingModelEvent {
+			t.Helper()
+			events, err := s.ListTrainingModelEvents(ctx, model, limit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := range events {
+				if time.Since(events[i].At) > time.Minute {
+					t.Errorf("event %+v did not happen just now", events[i])
+				}
+				events[i].At = time.Time{}
+			}
+			return events
+		}
+		want := []domain.TrainingModelEvent{
+			{Kind: "training.sync.failed"},
+			{Kind: "training.benchmark.failed", VersionID: active},
+			{Kind: "rejected", VersionID: waiting},
+			{Kind: "restored_active", VersionID: active},
+			{Kind: "promoted_active", VersionID: trial},
+			{Kind: "benchmark_passed", VersionID: trial, GoldSetContentHash: gold.ContentHash},
+			{Kind: "benchmark_failed", VersionID: waiting, GoldSetContentHash: gold.ContentHash, ReportURI: "https://reports.example.org/1"},
+		}
+		if got := list(len(want)); !slices.Equal(got, want) {
+			t.Errorf("newest events = %+v, want %+v", got, want)
+		}
+		added := map[domain.TrainingModelEvent]bool{}
+		for _, event := range list(0)[len(want):] {
+			added[event] = true
+		}
+		for _, status := range []string{"active", "retired", "candidate", "canary", "rejected"} {
+			if first := (domain.TrainingModelEvent{Kind: "added", VersionID: model + "-" + status}); !added[first] || len(added) != 5 {
+				t.Errorf("first events = %+v, want %+v among five", added, first)
+			}
+		}
+	})
+
 	t.Run("a sync never moves the active version", func(t *testing.T) {
 		model := newModel(t)
 		synced, err := s.GetTrainingModelStatus(ctx, model)
@@ -438,19 +529,6 @@ func trainingLifecycleContract(t *testing.T, s lifecycleContractStore, seed func
 
 	t.Run("the last training with the shared labels counts, when it went well", func(t *testing.T) {
 		model, other := newModel(t), newModel(t)
-		end := func(modelKey, jobType, status string) *time.Time {
-			t.Helper()
-			job, err := s.CreateTrainingJob(ctx, domain.CreateTrainingJobInput{ModelKey: modelKey, JobType: jobType})
-			if err != nil {
-				t.Fatal(err)
-			}
-			lease := leaseTrainingJob(t, s, job.JobID, "trainer", time.Time{})
-			ended, err := s.UpdateTrainingJobStatus(ctx, domain.UpdateTrainingJobStatusInput{JobID: job.JobID, LeaseToken: lease.LeaseToken, Status: status})
-			if err != nil {
-				t.Fatal(err)
-			}
-			return &ended.CompletedAt
-		}
 		want := func(want *time.Time) {
 			t.Helper()
 			status, err := s.GetTrainingModelStatus(ctx, model)
@@ -458,12 +536,12 @@ func trainingLifecycleContract(t *testing.T, s lifecycleContractStore, seed func
 				t.Fatalf("last training = %v (err %v), want %v", status.LastRetrainAt, err, want)
 			}
 		}
-		end(model, "training.assemble", "failed")
-		end(model, "training.sync", "succeeded")
-		end(other, "training.assemble", "succeeded")
+		end(t, model, "training.assemble", "failed", nil)
+		end(t, model, "training.sync", "succeeded", nil)
+		end(t, other, "training.assemble", "succeeded", nil)
 		want(nil)
-		want(end(model, "training.assemble", "succeeded"))
-		last := end(model, "training.assemble", "succeeded")
+		want(end(t, model, "training.assemble", "succeeded", nil))
+		last := end(t, model, "training.assemble", "succeeded", nil)
 		want(last)
 		if _, err := storeTrainingResult(t, s, model, domain.StoreTrainingResultInput{ModelStatus: &domain.TrainingModelStatusRecord{ModelKey: model, ActiveModelVersion: model + "-active"}}); err != nil {
 			t.Fatal(err)

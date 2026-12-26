@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -786,6 +787,47 @@ func (s *MemoryStore) ListTrainingModelVersionEvents(ctx context.Context, versio
 	}
 	sort.SliceStable(records, func(i, j int) bool { return records[i].CreatedAt.After(records[j].CreatedAt) })
 	return take(records, limit), nil
+}
+
+// trainingVersionNews are the version events that a model's history tells. The
+// version that another one replaces has an event too, which would say it twice.
+var trainingVersionNews = []string{"promoted_canary", "promoted_active", "promote_with_pending_held_out", "restored_active", "rejected"}
+
+// ListTrainingModelEvents returns the newest things that happened to a model:
+// "added", "benchmark_passed" and "benchmark_failed", trainingVersionNews, and
+// "<job type>.failed". A job with people's own reviews is theirs, and not in it.
+func (s *MemoryStore) ListTrainingModelEvents(_ context.Context, modelKey string, limit int) ([]domain.TrainingModelEvent, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	events := []domain.TrainingModelEvent{}
+	for id, version := range s.training.versions {
+		if version.ModelKey != modelKey {
+			continue
+		}
+		events = append(events, domain.TrainingModelEvent{At: version.CreatedAt, Kind: "added", VersionID: id})
+		for _, event := range s.training.versionEvents[id] {
+			if slices.Contains(trainingVersionNews, event.EventType) {
+				events = append(events, domain.TrainingModelEvent{At: event.CreatedAt, Kind: event.EventType, VersionID: id})
+			}
+		}
+		for _, run := range s.training.benchmarkRuns[id] {
+			kind := "benchmark_failed"
+			if run.GuardrailsPassed {
+				kind = "benchmark_passed"
+			}
+			events = append(events, domain.TrainingModelEvent{At: run.CreatedAt, Kind: kind, VersionID: id, GoldSetContentHash: run.GoldSetContentHash, ReportURI: run.ReportURI})
+		}
+	}
+	for _, job := range s.training.jobs {
+		if job.ModelKey == modelKey && job.Status == "failed" && job.Params["review_pool_digest"] == nil {
+			versionID, _ := job.Params["model_version_id"].(string)
+			events = append(events, domain.TrainingModelEvent{At: job.CompletedAt, Kind: job.JobType + ".failed", VersionID: versionID})
+		}
+	}
+	slices.SortFunc(events, func(a, b domain.TrainingModelEvent) int {
+		return cmp.Or(b.At.Compare(a.At), strings.Compare(a.Kind, b.Kind), strings.Compare(a.VersionID, b.VersionID))
+	})
+	return take(events, limit), nil
 }
 
 func (s *MemoryStore) storeTrainingBenchmarkLocked(input domain.TrainingBenchmarkResult) (domain.TrainingBenchmarkVerdict, error) {

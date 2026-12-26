@@ -176,6 +176,15 @@ func (deps ServerDeps) writeTrainingModelStatus(w http.ResponseWriter, r *http.R
 	if value, ok := activeMetrics["promotion_benchmark_ready"].(bool); ok {
 		promotionReady = value
 	}
+	events, err := deps.Store.ListTrainingModelEvents(r.Context(), status.ModelKey, 20)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	recentEvents := make([]trainingRecentEvent, len(events))
+	for i, event := range events {
+		recentEvents[i] = newTrainingRecentEvent(event)
+	}
 	goldEcho, canaryEcho, runningBenchmark, runningFinetune := deps.trainingStatusEchoes(r, status)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"gold":                        goldEcho,
@@ -183,6 +192,7 @@ func (deps ServerDeps) writeTrainingModelStatus(w http.ResponseWriter, r *http.R
 		"canary":                      canaryEcho,
 		"running_benchmark":           runningBenchmark,
 		"running_finetune":            runningFinetune,
+		"recent_events":               recentEvents,
 		"model_key":                   status.ModelKey,
 		"dataset_name":                status.DatasetName,
 		"dataset_id":                  nullableString(status.DatasetID),
@@ -212,6 +222,45 @@ func (deps ServerDeps) writeTrainingModelStatus(w http.ResponseWriter, r *http.R
 		"retrain_gate_counts":         status.RetrainGateCounts,
 		"retrain_gate_thresholds":     status.RetrainGateThresholds,
 	})
+}
+
+// trainingEventWords say what happened to a model as the training page does.
+var trainingEventWords = map[string]string{
+	"added":                         "{version} added",
+	"benchmark_passed":              "{version} passed the checks on the test images",
+	"benchmark_failed":              "{version} failed the checks on the test images",
+	"promoted_canary":               "{version} started its live trial",
+	"promoted_active":               "{version} became the current version",
+	"promote_with_pending_held_out": "{version} became the current version without a check on a new survey",
+	"restored_active":               "Rolled back to {version}",
+	"rejected":                      "{version} set aside",
+	"training.sync.failed":          "Ultra couldn’t finish checking the images",
+	"training.assemble.failed":      "Ultra couldn’t finish the training",
+	"training.finetune.failed":      "Ultra couldn’t finish the training",
+	"training.benchmark.failed":     "Ultra couldn’t test {version}",
+	"training.gold_freeze.failed":   "Ultra couldn’t prepare the test images",
+}
+
+type trainingRecentEvent struct {
+	At            time.Time `json:"ts"`
+	Kind          string    `json:"kind"`
+	VersionID     string    `json:"version_id,omitempty"`
+	GoldHashShort string    `json:"gold_hash_short,omitempty"`
+	ReportURI     string    `json:"report_uri,omitempty"`
+	Summary       string    `json:"summary"`
+}
+
+func newTrainingRecentEvent(event domain.TrainingModelEvent) trainingRecentEvent {
+	recent := trainingRecentEvent{
+		At: event.At.UTC(), Kind: event.Kind, VersionID: event.VersionID,
+		GoldHashShort: event.GoldSetContentHash[:min(6, len(event.GoldSetContentHash))],
+		Summary:       strings.ReplaceAll(trainingEventWords[event.Kind], "{version}", event.VersionID),
+	}
+	// Other reports are files of the server, which a browser cannot open.
+	if strings.HasPrefix(event.ReportURI, "https://") || strings.HasPrefix(event.ReportURI, "http://") {
+		recent.ReportURI = event.ReportURI
+	}
+	return recent
 }
 
 func (deps ServerDeps) handleTrainingDomains(w http.ResponseWriter, r *http.Request) {

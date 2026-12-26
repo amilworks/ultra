@@ -1,10 +1,10 @@
-// One timeline, newest first, merged from the recent events, the training requests and the versions. Only a
-// failure is marked.
+// One timeline, newest first, merged from the recent events and the training requests. Only a failure is
+// marked.
 
 import { Fragment } from "react";
 
 import { Status } from "@/components/ui/status";
-import type { PrairieRetrainRecord, TrainingModelStatus, TrainingModelVersionRecord } from "@/types";
+import type { PrairieRetrainRecord, TrainingModelStatus } from "@/types";
 import { formatTimestamp, plainText } from "./format";
 
 type HistoryRow = {
@@ -26,16 +26,16 @@ const REQUEST_WORDS: Partial<Record<PrairieRetrainRecord["status"], string>> = {
 
 export function VersionHistory({
   status,
-  versions,
   retrainRequests,
 }: {
   status: TrainingModelStatus;
-  versions: TrainingModelVersionRecord[];
   retrainRequests: PrairieRetrainRecord[];
 }) {
   const rows: HistoryRow[] = [];
 
   for (const event of status.recent_events ?? []) {
+    // The request for that training is below, with the reason.
+    if (event.kind === "training.assemble.failed") continue;
     rows.push({
       ts: event.ts,
       text: plainText(event.summary),
@@ -50,13 +50,6 @@ export function VersionHistory({
       text: REQUEST_WORDS[request.status] ?? `Training ${request.status}`,
       detail: [request.note, request.error].filter(Boolean).join(" · ") || undefined,
       failed: request.status === "failed",
-    });
-  }
-  for (const version of versions) {
-    rows.push({
-      ts: version.created_at,
-      text: `${version.version_id} added${version.status === "rejected" ? ", then set aside" : ""}`,
-      failed: false,
     });
   }
 

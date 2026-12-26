@@ -6077,6 +6077,36 @@ components:
           items: { type: string }
         retrain_gate_counts: { type: object, additionalProperties: true, description: "What the last training has not used: reviewed_images, total_objects and per_class" }
         retrain_gate_thresholds: { $ref: "#/components/schemas/JsonObject" }
+        recent_events:
+          type: array
+          description: The newest 20 things that happened to the model, newest first. Jobs with somebody's own reviews are not among them
+          items: { $ref: "#/components/schemas/V2TrainingRecentEvent" }
+    V2TrainingRecentEvent:
+      type: object
+      required: [ts, kind, summary]
+      properties:
+        ts: { type: string, format: date-time }
+        kind:
+          type: string
+          description: A failed job has the job's type with ".failed", such as training.sync.failed
+          enum:
+            - added
+            - benchmark_passed
+            - benchmark_failed
+            - promoted_canary
+            - promoted_active
+            - promote_with_pending_held_out
+            - restored_active
+            - rejected
+            - training.sync.failed
+            - training.assemble.failed
+            - training.finetune.failed
+            - training.benchmark.failed
+            - training.gold_freeze.failed
+        version_id: { type: string, description: The version it happened to }
+        gold_hash_short: { type: string, description: The first six characters of the hash of the test images }
+        report_uri: { type: string, description: "The address of the report, when it is a page" }
+        summary: { type: string, description: The event in words }
     V2PrairieRetrainListResponse:
       type: object
       required: [count, requests]

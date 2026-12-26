@@ -358,6 +358,16 @@ type TrainingModelVersionEventRecord struct {
 	CreatedAt          time.Time `json:"created_at"`
 }
 
+// TrainingModelEvent is something that happened to a model: to one of its
+// versions, whose history also names who did it, or a job that failed.
+type TrainingModelEvent struct {
+	At                 time.Time
+	Kind               string
+	VersionID          string
+	GoldSetContentHash string
+	ReportURI          string
+}
+
 type AppendTrainingModelVersionEventInput struct {
 	EventID            string
 	VersionID          string

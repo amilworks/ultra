@@ -1005,6 +1005,32 @@ LIMIT $2`,
 	return records, nil
 }
 
+func (s *PostgresStore) ListTrainingModelEvents(ctx context.Context, modelKey string, limit int) ([]domain.TrainingModelEvent, error) {
+	rows, _ := s.pool.Query(ctx, `
+SELECT created_at, 'added' AS kind, version_id, '' AS gold_set_content_hash, '' AS report_uri
+FROM control_training_model_versions
+WHERE model_key = $1
+UNION ALL
+SELECT e.created_at, e.event_type, e.version_id, '', ''
+FROM control_training_model_version_events e
+JOIN control_training_model_versions v USING (version_id)
+WHERE v.model_key = $1 AND e.event_type = ANY($2)
+UNION ALL
+SELECT r.created_at, CASE WHEN r.guardrails_passed THEN 'benchmark_passed' ELSE 'benchmark_failed' END,
+       v.version_id, r.gold_set_content_hash, r.report_uri
+FROM control_training_benchmark_runs r
+JOIN control_training_model_versions v ON v.version_id = r.model_version_id
+WHERE v.model_key = $1
+UNION ALL
+SELECT COALESCE(completed_at, updated_at), job_type || '.failed', COALESCE(params->>'model_version_id', ''), '', ''
+FROM control_training_jobs
+WHERE model_key = $1 AND status = 'failed' AND NOT params ? 'review_pool_digest'
+ORDER BY created_at DESC, kind, version_id
+LIMIT $3`, modelKey, trainingVersionNews, limit32(limit, 200))
+	events, err := pgx.CollectRows(rows, pgx.RowToStructByPos[domain.TrainingModelEvent])
+	return events, mapPgError(err)
+}
+
 func storeTrainingBenchmarkTx(ctx context.Context, tx pgx.Tx, input domain.TrainingBenchmarkResult) (domain.TrainingBenchmarkVerdict, error) {
 	version, err := lockTrainingVersionTx(ctx, tx, input.Run.ModelVersionID)
 	if err != nil {

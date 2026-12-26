@@ -3,6 +3,9 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
+	"sync"
 	"testing"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
@@ -12,9 +15,15 @@ import (
 type lifecycleContractStore interface {
 	CreateTrainingModelVersion(context.Context, domain.CreateTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error)
 	GetTrainingModelVersion(context.Context, string) (domain.TrainingModelVersionRecord, error)
+	ListTrainingModelVersions(context.Context, string, int, int) ([]domain.TrainingModelVersionRecord, error)
+	ListTrainingLineages(context.Context, string, int, int) ([]domain.TrainingLineageRecord, error)
 	GetTrainingModelStatus(context.Context, string) (domain.TrainingModelStatusRecord, error)
+	PromoteTrainingModelVersion(context.Context, domain.PromoteTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error)
 	RollbackTrainingModelVersion(context.Context, domain.RollbackTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error)
 	UpsertTrainingModelStatus(context.Context, domain.TrainingModelStatusRecord) (domain.TrainingModelStatusRecord, error)
+	CreateTrainingGoldSetDraft(context.Context, domain.CreateTrainingGoldSetInput) (domain.TrainingGoldSetRecord, error)
+	UpdateTrainingGoldSetState(context.Context, domain.UpdateTrainingGoldSetStateInput) (domain.TrainingGoldSetRecord, error)
+	InsertTrainingBenchmarkRun(context.Context, domain.InsertTrainingBenchmarkRunInput) (domain.TrainingBenchmarkRunRecord, error)
 }
 
 func TestMemoryTrainingLifecycleContract(t *testing.T) {
@@ -49,7 +58,7 @@ func TestPostgresTrainingLifecycleContract(t *testing.T) {
 			}
 		}
 		t.Cleanup(func() {
-			for _, table := range []string{"model_status", "model_versions", "lineages", "models"} {
+			for _, table := range []string{"model_status", "model_versions", "lineages", "gold_sets", "models"} {
 				if _, err := pool.Exec(ctx, `DELETE FROM control_training_`+table+` WHERE model_key = $1`, model); err != nil {
 					t.Error(err)
 				}
@@ -74,6 +83,34 @@ func trainingLifecycleContract(t *testing.T, s lifecycleContractStore, seed func
 			}
 		}
 		return model
+	}
+	// onTrial adds versions that passed the gate and are in their live trial.
+	onTrial := func(t *testing.T, model string, count int) []string {
+		t.Helper()
+		gold, err := s.CreateTrainingGoldSetDraft(ctx, domain.CreateTrainingGoldSetInput{ModelKey: model})
+		for _, status := range []string{"freezing", "frozen"} {
+			if err == nil {
+				gold, err = s.UpdateTrainingGoldSetState(ctx, domain.UpdateTrainingGoldSetStateInput{GoldSetID: gold.GoldSetID, Status: status, ContentHash: "gold of " + model})
+			}
+		}
+		versions := make([]string, count)
+		for i := range versions {
+			versions[i] = fmt.Sprintf("%s-trial-%d", model, i)
+			if err == nil {
+				_, err = s.CreateTrainingModelVersion(ctx, domain.CreateTrainingModelVersionInput{
+					VersionID: versions[i], LineageID: model + "-shared", ModelKey: model, Status: "canary", Metrics: domain.JSONMap{"promotion_benchmark_ready": true},
+				})
+			}
+			if err == nil {
+				_, err = s.InsertTrainingBenchmarkRun(ctx, domain.InsertTrainingBenchmarkRunInput{
+					ModelVersionID: versions[i], GoldSetID: gold.GoldSetID, GoldSetContentHash: gold.ContentHash, GuardrailsPassed: true,
+				})
+			}
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return versions
 	}
 	requireActive := func(t *testing.T, model, versionID string) {
 		t.Helper()
@@ -105,6 +142,55 @@ func trainingLifecycleContract(t *testing.T, s lifecycleContractStore, seed func
 			t.Fatalf("rollback to the retired version = %+v (err %v)", restored, err)
 		}
 		requireActive(t, model, model+"-retired")
+	})
+
+	t.Run("promotions and rollbacks at the same time leave one active version", func(t *testing.T) {
+		model := newModel(t)
+		var changes sync.WaitGroup
+		for _, version := range onTrial(t, model, 20) {
+			changes.Go(func() {
+				if _, err := s.PromoteTrainingModelVersion(ctx, domain.PromoteTrainingModelVersionInput{VersionID: version, ActorUserID: "admin"}); err != nil {
+					t.Errorf("promote %s: %v", version, err)
+				}
+			})
+			changes.Go(func() {
+				// A conflict means that another change was faster.
+				for err := ErrConflict; errors.Is(err, ErrConflict); {
+					var status domain.TrainingModelStatusRecord
+					if status, err = s.GetTrainingModelStatus(ctx, model); err == nil {
+						_, err = s.RollbackTrainingModelVersion(ctx, domain.RollbackTrainingModelVersionInput{VersionID: status.ActiveModelVersion, ActorUserID: "admin"})
+					}
+					if err != nil && !errors.Is(err, ErrConflict) {
+						t.Errorf("rollback: %v", err)
+					}
+				}
+			})
+		}
+		changes.Wait()
+
+		lineages, err := s.ListTrainingLineages(ctx, TrainingSeedDomainID, 1000, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var served, active []string
+		for _, lineage := range lineages {
+			if lineage.ModelKey == model {
+				served = append(served, lineage.ActiveVersionID)
+			}
+		}
+		versions, err := s.ListTrainingModelVersions(ctx, model+"-shared", 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, version := range versions {
+			if version.Status == "active" {
+				active = append(active, version.VersionID)
+			}
+		}
+		if len(served) != 1 || !slices.Equal(active, served) {
+			t.Fatalf("active versions = %v, served = %v, want one and the same", active, served)
+		}
+		requireActive(t, model, served[0])
 	})
 
 	t.Run("a sync never moves the active version", func(t *testing.T) {

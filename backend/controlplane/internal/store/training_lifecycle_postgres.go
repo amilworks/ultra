@@ -12,10 +12,10 @@ import (
 )
 
 // M4 lifecycle transactions, Postgres side: everything happens inside ONE DB
-// transaction with the version rows locked (plan section 8.1's "the
-// transaction is the law") - re-reading the benchmark verdict and the gold
-// hash under the lock defends against a stale-passing candidate sneaking
-// through after gold changed.
+// transaction with the model's lineage and the version rows locked (plan
+// section 8.1's "the transaction is the law") - re-reading the benchmark
+// verdict and the gold hash under the lock defends against a stale-passing
+// candidate sneaking through after gold changed.
 
 func (s *PostgresStore) PromoteTrainingModelVersion(ctx context.Context, input domain.PromoteTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error) {
 	versionID := strings.TrimSpace(input.VersionID)
@@ -25,6 +25,9 @@ func (s *PostgresStore) PromoteTrainingModelVersion(ctx context.Context, input d
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	if err := lockTrainingLineageTx(ctx, tx, versionID); err != nil {
+		return domain.TrainingModelVersionRecord{}, err
+	}
 	version, err := lockTrainingVersionTx(ctx, tx, versionID)
 	if err != nil {
 		return domain.TrainingModelVersionRecord{}, err
@@ -152,6 +155,9 @@ func (s *PostgresStore) RollbackTrainingModelVersion(ctx context.Context, input 
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	if err := lockTrainingLineageTx(ctx, tx, activeID); err != nil {
+		return domain.TrainingModelVersionRecord{}, err
+	}
 	active, err := lockTrainingVersionTx(ctx, tx, activeID)
 	if err != nil {
 		return domain.TrainingModelVersionRecord{}, err
@@ -217,6 +223,19 @@ UPDATE control_training_model_status SET active_model_version = $1 WHERE model_k
 }
 
 // --- tx helpers ---------------------------------------------------------------
+
+// lockTrainingLineageTx keeps every other change of the active version waiting
+// until the transaction ends. A change takes it before it reads anything, so it
+// sees what the change before it has done.
+func lockTrainingLineageTx(ctx context.Context, tx pgx.Tx, versionID string) error {
+	_, err := tx.Exec(ctx, `
+SELECT 1
+FROM control_training_lineages l
+JOIN control_training_model_versions v USING (model_key)
+WHERE v.version_id = $1 AND l.scope = 'shared'
+FOR NO KEY UPDATE OF l`, versionID)
+	return mapPgError(err)
+}
 
 func lockTrainingVersionTx(ctx context.Context, tx pgx.Tx, versionID string) (domain.TrainingModelVersionRecord, error) {
 	row := tx.QueryRow(ctx, `

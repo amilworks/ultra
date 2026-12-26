@@ -18,6 +18,7 @@ from fake_agent import (
     answer,
     graph_state,
     model_finished,
+    subagent_started,
     text_delta,
     tool_failed,
     tool_finished,
@@ -723,7 +724,7 @@ def test_run_job_scopes_subagent_tool_events_in_stream(tmp_path: Path):
     assert events[-1]["payload"]["response_text"] == " and reconciling."
 
 
-def test_run_job_maps_dynamic_task_namespace_to_parent_subagent_type(tmp_path: Path):
+def test_run_job_names_the_subagent_of_a_dynamic_namespace(tmp_path: Path):
     dynamic_namespace = "tools:f9fde1a0-7bf1-5231-cabb-b5815b5fbb51"
     helper = [dynamic_namespace]
     agent = FakeAgent(
@@ -736,6 +737,7 @@ def test_run_job_maps_dynamic_task_namespace_to_parent_subagent_type(tmp_path: P
                     "description": "Compute the requested statistics.",
                 },
             ),
+            subagent_started("code-runner", helper),
             tool_started(
                 "execute",
                 "execute-call-1",

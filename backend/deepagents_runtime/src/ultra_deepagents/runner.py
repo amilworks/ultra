@@ -1566,8 +1566,7 @@ async def _stream_agent_attempt(
     stream = await agent.astream_events(payload, config=config, context=context, version="v3")
     has_streamed_text = False
     saw_tool_event = False
-    pending_task_subagent_names: list[str] = []
-    dynamic_namespace_subagent_names: dict[str, str] = {}
+    subagent_names: dict[str, str] = {}
     attempt_usage = _empty_token_usage()
     attempt_model = ""
     attempt_finish_reason = ""
@@ -1639,11 +1638,9 @@ async def _stream_agent_attempt(
                 except StopAsyncIteration:
                     break
                 last_stream_activity_at = loop.time()
-                _bind_dynamic_task_namespace(
-                    event,
-                    pending_task_subagent_names,
-                    dynamic_namespace_subagent_names,
-                )
+                if event["method"] == "lifecycle":
+                    _note_subagent_name(event["params"]["data"], subagent_names)
+                    continue
                 finished_call = _finished_model_call(event)
                 if finished_call is not None:
                     finish, metadata = finished_call
@@ -1672,7 +1669,7 @@ async def _stream_agent_attempt(
                             usage_event_id=usage_event_id,
                         ),
                         event,
-                        dynamic_namespace_subagent_names,
+                        subagent_names,
                     )
                     if trace_input_callback is not None:
                         logical_input = trace_input_callback.take_exact_match(
@@ -1711,12 +1708,7 @@ async def _stream_agent_attempt(
                         tool_event,
                         execute_runtime_image_digest,
                     )
-                    _track_task_subagent_start(tool_event, pending_task_subagent_names)
-                    tool_event = _annotate_tool_event_scope(
-                        tool_event,
-                        event,
-                        dynamic_namespace_subagent_names,
-                    )
+                    tool_event = _annotate_tool_event_scope(tool_event, event, subagent_names)
                     tool_event = _annotate_task_delegation_failure(tool_event)
                     _track_delegation_evidence(delegation_evidence, tool_event)
                     _track_active_tool_call(active_tool_calls, tool_event)
@@ -1765,9 +1757,7 @@ async def _stream_agent_attempt(
                                 raise AgentProgressStalledError(observation.verdict)
                     continue
                 subagent_event = _subagent_message_event_from_stream_event(
-                    context,
-                    event,
-                    dynamic_namespace_subagent_names,
+                    context, event, subagent_names
                 )
                 if subagent_event is not None:
                     model_output_boundary_at = last_stream_activity_at
@@ -3770,10 +3760,10 @@ def _json_object_from_text(text: str) -> dict[str, Any] | None:
 def _subagent_message_event_from_stream_event(
     context: AgentRunContext,
     event: dict[str, Any],
-    dynamic_namespace_subagent_names: dict[str, str] | None = None,
+    subagent_names: dict[str, str],
 ) -> dict[str, Any] | None:
-    source = _subagent_source_from_event(event, dynamic_namespace_subagent_names)
-    if not source:
+    subagent_name = _subagent_name(event, subagent_names)
+    if not subagent_name:
         return None
     text = _stream_text_delta(event)
     if not text or _is_context_summary(event):
@@ -3781,7 +3771,7 @@ def _subagent_message_event_from_stream_event(
     _, metadata = event["params"]["data"]
     return normalize_subagent_message_delta(
         context,
-        name=source,
+        name=subagent_name,
         text=text,
         task_id=metadata.get("run_id"),
         payload={"namespace": _event_namespace(event)},
@@ -3792,12 +3782,9 @@ def _subagent_message_event_from_stream_event(
 def _annotate_tool_event_scope(
     tool_event: dict[str, Any],
     stream_event: dict[str, Any],
-    dynamic_namespace_subagent_names: dict[str, str] | None = None,
+    subagent_names: dict[str, str],
 ) -> dict[str, Any]:
-    subagent_name = _subagent_source_from_event(
-        stream_event,
-        dynamic_namespace_subagent_names,
-    )
+    subagent_name = _subagent_name(stream_event, subagent_names)
     if not subagent_name:
         return tool_event
     payload = dict(tool_event.get("payload") or {})
@@ -3815,12 +3802,9 @@ def _annotate_tool_event_scope(
 def _annotate_usage_event_scope(
     usage_event: dict[str, Any],
     stream_event: dict[str, Any],
-    dynamic_namespace_subagent_names: dict[str, str] | None = None,
+    subagent_names: dict[str, str],
 ) -> dict[str, Any]:
-    subagent_name = _subagent_source_from_event(
-        stream_event,
-        dynamic_namespace_subagent_names,
-    )
+    subagent_name = _subagent_name(stream_event, subagent_names)
     if not subagent_name:
         return usage_event
     payload = dict(usage_event.get("payload") or {})
@@ -3833,55 +3817,18 @@ def _annotate_usage_event_scope(
     return scoped
 
 
-def _track_task_subagent_start(
-    tool_event: dict[str, Any],
-    pending_task_subagent_names: list[str],
-) -> None:
-    if tool_event.get("event_kind") != "tool_call.started":
-        return
-    payload = tool_event.get("payload")
-    if not isinstance(payload, dict) or payload.get("tool_name") != "task":
-        return
-    subagent_name = _first_nonempty_string(payload.get("subagent_type"))
-    if subagent_name:
-        pending_task_subagent_names.append(subagent_name)
+def _note_subagent_name(lifecycle: dict[str, Any], subagent_names: dict[str, str]) -> None:
+    """Keep the name with which LangGraph announces a subagent, by the call that started it."""
+    if lifecycle["event"] == "started" and lifecycle.get("graph_name"):
+        subagent_names.setdefault(lifecycle["namespace"][0], lifecycle["graph_name"])
 
 
-def _bind_dynamic_task_namespace(
-    event: dict[str, Any],
-    pending_task_subagent_names: list[str],
-    dynamic_namespace_subagent_names: dict[str, str],
-) -> None:
-    source = _raw_subagent_source_from_event(event)
-    if not source or not pending_task_subagent_names:
-        return
-    if source == pending_task_subagent_names[0]:
-        pending_task_subagent_names.pop(0)
-        return
-    if source in dynamic_namespace_subagent_names:
-        return
-    if not _is_dynamic_task_namespace(source):
-        return
-    dynamic_namespace_subagent_names[source] = pending_task_subagent_names.pop(0)
-
-
-def _is_dynamic_task_namespace(source: str) -> bool:
-    return source.startswith("tools:")
-
-
-def _subagent_source_from_event(
-    event: dict[str, Any],
-    dynamic_namespace_subagent_names: dict[str, str] | None = None,
-) -> str:
-    source = _raw_subagent_source_from_event(event)
-    if source and dynamic_namespace_subagent_names:
-        return dynamic_namespace_subagent_names.get(source, source)
-    return source
-
-
-def _raw_subagent_source_from_event(event: dict[str, Any]) -> str:
+def _subagent_name(event: dict[str, Any], subagent_names: dict[str, str]) -> str:
+    """The subagent an event comes from; empty for the coordinator."""
     namespace = _event_namespace(event)
-    return namespace[-1] if namespace else ""
+    # The first part is the tool call. Below it, map_task numbers its subagents, which are
+    # all of one kind.
+    return subagent_names.get(namespace[0], namespace[0]) if namespace else ""
 
 
 def _first_nonempty_string(*values: Any) -> str:

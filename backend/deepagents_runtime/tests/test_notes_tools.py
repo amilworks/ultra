@@ -1372,6 +1372,7 @@ def test_notes_enabled_run_redacts_unexpected_subagent_delta():
     event = _subagent_message_event_from_stream_event(
         _context(),
         text_delta(sentinel, namespace=["general-purpose"]),
+        {},
     )
 
     assert event is not None

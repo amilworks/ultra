@@ -10,12 +10,14 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
+from deepagents import create_deep_agent
 from fake_agent import ScriptedModel
 from langchain.agents import create_agent
 from langchain_core.messages import AIMessage
 from langchain_core.tools import tool
 from ultra_deepagents import runner
 from ultra_deepagents.context import AgentRunContext
+from ultra_deepagents.map_task import build_map_task_tool
 from ultra_deepagents.progress_guard import ProgressStallDetector
 from ultra_deepagents.runner import (
     AgentProgressStalledError,
@@ -109,6 +111,70 @@ def test_events_of_a_compiled_agent_become_run_events(killed_sandboxes):
     assert completed["output_preview"] == "42 nm"
     assert "valid integer" in failed["error"]
     assert killed_sandboxes == []
+
+
+def test_events_of_subagents_carry_the_name_of_the_subagent(tmp_path):
+    analyst = {
+        "name": "analyst",
+        "description": "Measures samples.",
+        "system_prompt": "Measure what you are asked to.",
+        "tools": [measure],
+        "model": ScriptedModel(
+            answers=[
+                _calls("measure", "call-3", length=42),
+                AIMessage("It is 42 nm long."),
+                AIMessage("The first is short."),
+                AIMessage("The second is long."),
+            ]
+        ),
+    }
+    coordinator = ScriptedModel(
+        answers=[
+            _calls("task", "call-1", subagent_type="typist", description="There is no typist."),
+            _calls("task", "call-2", subagent_type="analyst", description="Measure the sample."),
+            _calls(
+                "map_task",
+                "call-4",
+                subagent_type="analyst",
+                items=["the first", "the second"],
+                max_concurrency=1,
+            ),
+            AIMessage("Done."),
+        ]
+    )
+    agent = create_deep_agent(
+        coordinator,
+        tools=[build_map_task_tool([analyst], model=coordinator, workspace_dir=tmp_path)],
+        subagents=[analyst],
+        context_schema=AgentRunContext,
+        name="ultra-research-agent",
+    )
+    events: list[dict[str, Any]] = []
+
+    async def publish(event: dict[str, Any]) -> None:
+        events.append(event)
+
+    asyncio.run(
+        _stream_agent_attempt(
+            agent,
+            messages=[{"role": "user", "content": "Measure the samples."}],
+            context=_context(),
+            sequencer=RunEventSequencer("run-1"),
+            publish_event=publish,
+        )
+    )
+
+    assert [
+        (event["event_kind"], event["agent_role"])
+        for event in events
+        if event["payload"].get("namespace")
+    ] == [
+        ("tool_call.started", "analyst"),
+        ("tool_call.completed", "analyst"),
+        ("subagent.message.delta", "analyst"),
+        ("subagent.message.delta", "analyst"),
+        ("subagent.message.delta", "analyst"),
+    ]
 
 
 class _LongWatch:

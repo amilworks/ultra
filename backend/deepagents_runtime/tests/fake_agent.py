@@ -166,6 +166,12 @@ def model_finished(
     return _event("messages", (chunk, metadata), namespace)
 
 
+def subagent_started(name: str, namespace: Sequence[str]) -> Event:
+    """LangGraph announces a subagent before it does anything."""
+    data = {"event": "started", "namespace": list(namespace), "graph_name": name}
+    return _event("lifecycle", data, namespace[:-1])
+
+
 def tool_started(
     name: str, call_id: str, tool_input: dict[str, Any], *, namespace: Sequence[str] = ()
 ) -> Event:

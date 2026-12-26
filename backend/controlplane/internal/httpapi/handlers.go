@@ -16947,8 +16947,17 @@ func writeBulkLifecycleStoreError(w http.ResponseWriter, err error) {
 	writeStoreError(w, err)
 }
 
+// writeError answers with the reason. An internal error stays on the server: the client
+// reads "internal error", and guardResponseWriter logs the cause.
 func writeError(w http.ResponseWriter, status int, err error) {
-	writeJSON(w, status, map[string]string{"error": err.Error()})
+	if g, ok := w.(*guardedResponseWriter); ok {
+		g.err = err
+	}
+	message := err.Error()
+	if status == http.StatusInternalServerError {
+		message = "internal error"
+	}
+	writeJSON(w, status, map[string]string{"error": message})
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {

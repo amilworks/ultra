@@ -158,7 +158,7 @@ progressbar2==4.7.1
 propcache==0.5.4
 psutil==7.2.2
 PuLP==3.3.2
-pyarrow==26.0.1
+pyarrow==25.0.0
 pycparser==3.12
 pyct==0.6.0
 pydantic==2.12.5

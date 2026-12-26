@@ -96,6 +96,16 @@ def test_video_recipe_identity_rejects_mutated_frame_schedule(tmp_path: Path) ->
     assert raised.value.code == "video_recipe_identity_mismatch"
 
 
+def test_recipes_of_the_control_plane_keep_their_identity() -> None:
+    # imageservice_video_export_test.go checks that Go sends exactly these recipes.
+    shared = Path(__file__).resolve().parents[2] / "shared" / "video_export_recipes.json"
+    cases = json.loads(shared.read_text(encoding="utf-8"))["cases"]
+    assert cases
+    for case in cases:
+        recipe = case["recipe"]
+        assert video_export._validate_recipe(recipe, case["render_id"], recipe["resource_id"]) == recipe
+
+
 def test_frame_url_freezes_selected_channels_time_and_depth() -> None:
     recipe = _recipe("file_stack", "a" * 64, 10)
     url = video_export._frame_url(

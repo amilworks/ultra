@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -62,6 +63,90 @@ func TestCanonicalVideoRecipeUsesCrossLanguageUTF8Identity(t *testing.T) {
 	}
 	if bytes.Contains(canonical, []byte(`\u003c`)) || !bytes.Contains(canonical, []byte("\u03bc")) {
 		t.Fatalf("canonical recipe JSON = %s", canonical)
+	}
+}
+
+// The imaging worker hashes the recipe again. test_imaging_video_export.py reads the same file.
+func TestVideoRecipesMatchTheSharedCases(t *testing.T) {
+	t.Parallel()
+
+	content, err := os.ReadFile("../../../shared/video_export_recipes.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shared struct {
+		Cases []struct {
+			Name     string                   `json:"name"`
+			Request  videoExportCreateRequest `json:"request"`
+			Recipe   json.RawMessage          `json:"recipe"`
+			RenderID string                   `json:"render_id"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(content, &shared); err != nil {
+		t.Fatal(err)
+	}
+	if len(shared.Cases) == 0 {
+		t.Fatal("there are no shared cases")
+	}
+	for _, test := range shared.Cases {
+		var want videoExportRecipe
+		if err := json.Unmarshal(test.Recipe, &want); err != nil {
+			t.Fatal(err)
+		}
+		record := resourceRecord{
+			FileID: want.ResourceID, OriginalName: "stack.ome.tiff", SHA256: want.Source.SHA256, SizeBytes: want.Source.SizeBytes,
+		}
+		recipe, renderID, err := canonicalVideoExportRecipe(record, want.Axes, test.Request)
+		if err != nil {
+			t.Fatalf("%s: %v", test.Name, err)
+		}
+		sent, err := canonicalVideoExportJSON(recipe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(sent) != string(test.Recipe) || renderID != test.RenderID {
+			t.Errorf("%s: Go sends\n%s\nas %s, want\n%s\nas %s", test.Name, sent, renderID, test.Recipe, test.RenderID)
+		}
+	}
+}
+
+func TestAVideoWithoutChannelColorsIsSentWithAnEmptyList(t *testing.T) {
+	t.Parallel()
+
+	imageService := httptest.NewServer(http.NotFoundHandler())
+	defer imageService.Close()
+	control := newImagingTest(t, imageService.URL, "")
+	fileID := uploadNamedFileForProxyTest(t, control.router, "cells.nd2", []byte("content"))
+	setAuthoritativeImageAxesForTest(t, control.store, fileID, 3, 3, 3)
+	request := httptest.NewRequest(http.MethodPost, "/v2/uploads/"+fileID+"/video-exports", strings.NewReader(
+		`{"mode":"z_sweep","profile":"preview","fixed_z":0,"fixed_t":0,"channels":[0],"scalar_render_mode":"intensity"}`,
+	))
+	request.Header.Set("Content-Type", "application/json")
+	setProxyOwnerHeaders(request)
+	answer := httptest.NewRecorder()
+	control.jobs.jobs = nil
+	control.router.ServeHTTP(answer, request)
+	if answer.Code != http.StatusAccepted || len(control.jobs.jobs) != 1 {
+		t.Fatalf("status = %d, body = %s, jobs = %+v", answer.Code, answer.Body, control.jobs.jobs)
+	}
+	message, err := json.Marshal(control.jobs.jobs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sent struct {
+		Metadata struct {
+			RenderID string          `json:"render_id"`
+			Recipe   json.RawMessage `json:"recipe"`
+		} `json:"metadata"`
+	}
+	if err := json.Unmarshal(message, &sent); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(sent.Metadata.Recipe, []byte(`"channel_colors":[]`)) {
+		t.Errorf("the worker accepts only a list of colors: %s", sent.Metadata.Recipe)
+	}
+	if digest := fmt.Sprintf("%x", sha256.Sum256(sent.Metadata.Recipe)); digest != sent.Metadata.RenderID {
+		t.Errorf("render id = %s, the SHA-256 of the recipe is %s", sent.Metadata.RenderID, digest)
 	}
 }
 

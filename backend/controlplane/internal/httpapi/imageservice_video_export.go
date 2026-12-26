@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -82,10 +83,24 @@ type videoExportRecipe struct {
 	Enhancement               string                    `json:"enhancement"`
 	Negative                  bool                      `json:"negative"`
 	ScalarRenderMode          string                    `json:"scalar_render_mode"`
-	ScalarThresholdValue      *float64                  `json:"scalar_threshold_value"`
+	ScalarThresholdValue      *videoExportNumber        `json:"scalar_threshold_value"`
 	ScalarThresholdForeground string                    `json:"scalar_threshold_foreground"`
 	FullResolution            bool                      `json:"full_resolution"`
 	MaxFrameEdge              int                       `json:"max_frame_edge"`
+}
+
+// videoExportNumber is written as Python writes a number, because the worker hashes the recipe again.
+type videoExportNumber float64
+
+func (number videoExportNumber) MarshalJSON() ([]byte, error) {
+	value := float64(number)
+	if value == 0 {
+		return []byte("0"), nil // without the sign of a negative zero
+	}
+	if math.Abs(value) < 1e-4 {
+		return strconv.AppendFloat(nil, value, 'e', -1, 64), nil
+	}
+	return json.Marshal(value)
 }
 
 type videoExportArtifact struct {
@@ -290,8 +305,9 @@ func canonicalVideoExportRecipe(record resourceRecord, axes videoExportAxes, req
 	if err := validateVideoExportChannels(request.Channels, request.ChannelColors, axes.C); err != nil {
 		return videoExportRecipe{}, "", err
 	}
-	for index := range request.ChannelColors {
-		request.ChannelColors[index] = strings.ToLower(request.ChannelColors[index])
+	colors := make([]string, len(request.ChannelColors)) // never null: the worker accepts only a list
+	for index, color := range request.ChannelColors {
+		colors[index] = strings.ToLower(color)
 	}
 	strictScalar := isNiftiUpload(record.OriginalName, record.ContentType)
 	if strictScalar && len(request.Channels) != 1 {
@@ -361,11 +377,11 @@ func canonicalVideoExportRecipe(record resourceRecord, axes videoExportAxes, req
 		FixedT:                    request.FixedT,
 		StrictScalarSlice:         strictScalar,
 		Channels:                  append([]int(nil), request.Channels...),
-		ChannelColors:             append([]string(nil), request.ChannelColors...),
+		ChannelColors:             colors,
 		Enhancement:               strings.TrimSpace(request.Enhancement),
 		Negative:                  request.Negative,
 		ScalarRenderMode:          request.ScalarRenderMode,
-		ScalarThresholdValue:      request.ScalarThresholdValue,
+		ScalarThresholdValue:      (*videoExportNumber)(request.ScalarThresholdValue),
 		ScalarThresholdForeground: request.ScalarThresholdForeground,
 		FullResolution:            false,
 		MaxFrameEdge:              1024,
@@ -479,12 +495,12 @@ func validVideoExportManifest(manifest videoExportManifest, record resourceRecor
 		Profile:                   manifest.Recipe.Profile,
 		FixedZ:                    manifest.Recipe.FixedZ,
 		FixedT:                    manifest.Recipe.FixedT,
-		Channels:                  append([]int(nil), manifest.Recipe.Channels...),
-		ChannelColors:             append([]string(nil), manifest.Recipe.ChannelColors...),
+		Channels:                  manifest.Recipe.Channels,
+		ChannelColors:             manifest.Recipe.ChannelColors,
 		Enhancement:               manifest.Recipe.Enhancement,
 		Negative:                  manifest.Recipe.Negative,
 		ScalarRenderMode:          manifest.Recipe.ScalarRenderMode,
-		ScalarThresholdValue:      manifest.Recipe.ScalarThresholdValue,
+		ScalarThresholdValue:      (*float64)(manifest.Recipe.ScalarThresholdValue),
 		ScalarThresholdForeground: manifest.Recipe.ScalarThresholdForeground,
 	})
 	if err != nil || rebuiltID != renderID || !reflect.DeepEqual(rebuilt, manifest.Recipe) {

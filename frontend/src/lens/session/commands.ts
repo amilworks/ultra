@@ -6,6 +6,7 @@
  * That may be no words at all. `null` means that there was nothing to do.
  */
 import type { Vec2 } from "../engine/protocol";
+import { coursesIn, stepIn, stepSpoken, type Course } from "../model/course";
 import type { Command } from "../model/input";
 import { axisOf, middleOf, tileAt, type Tile } from "../model/layout";
 import { isInside, isNear, REACH } from "../model/overlay";
@@ -22,6 +23,7 @@ import {
   stepSlice,
   stepTime,
   toggleChannel,
+  type Edit,
 } from "../model/state";
 import type { LensSession } from "./session";
 
@@ -49,13 +51,40 @@ export const fit = (session: LensSession, tile = session.activeTile()): Outcome 
   return DONE;
 };
 
+/** Goes along a course by hand, which does not play any more then. */
+export const goByHand = (session: LensSession, course: Course, edit: Edit): void => {
+  session.player.onHand(course);
+  session.apply(edit);
+};
+
 /** Goes through the slices of a tile. */
 export const stepSlices = (session: LensSession, tile: Tile, steps: number): Outcome => {
   const { file } = session;
   const axis = axisOf(tile);
   if (axis === null || file.size[axis] < 2 || session.isClosed) return null;
-  session.apply(stepSlice(axis, steps));
+  goByHand(session, axis, stepSlice(axis, steps));
   return sliceSpoken(file, axis, session.state.get().point[axis]);
+};
+
+/** What the key for it plays: what plays already, else time, else the slices of the tile that has the
+ * focus. */
+export const courseNow = (session: LensSession): Course | null => {
+  const { file, player, state } = session;
+  const tile = session.activeTile();
+  const courses = coursesIn(file, state.get());
+  const isHere = (one: Course | null): one is Course => one !== null && courses.includes(one);
+  return [player.playing.get(), "time" as const, tile ? axisOf(tile) : null].find(isHere) ?? null;
+};
+
+/** Plays what a slider stands for, or stops it. */
+export const play = (session: LensSession, course: Course): Outcome => {
+  const { file, player } = session;
+  if (player.playing.get() !== course) {
+    player.play(course);
+    return "Playing";
+  }
+  player.pause();
+  return `Paused. ${stepSpoken(file, course, stepIn(session.state.get(), course))}`;
 };
 
 /** What a click does at a pixel of the stage: it puts the point there, or takes it away, or
@@ -66,6 +95,8 @@ export const actAt = (session: LensSession, pixel: Vec2, reach: number): Outcome
   const spot = tile && session.spotIn(tile, pixel);
   if (!tile || !spot || !isInside(file, spot.place)) return null;
   const { isMeasuring, view, isPointSet } = session.state.get();
+  // What is measured, and a point, belong to the slice that is seen.
+  if (isMeasuring || session.player.playing.get() !== "time") session.player.pause();
   if (isMeasuring) {
     session.apply(setEnd(spot));
     const { line } = session.state.get();
@@ -114,10 +145,10 @@ export const run = (session: LensSession, command: Command): Outcome => {
       return stepSlices(session, tile, command.steps);
     case "slice-end":
       if (axis === null || file.size[axis] < 2) return null;
-      session.apply(setSlice(axis, command.end === "first" ? 0 : file.size[axis] - 1));
+      goByHand(session, axis, setSlice(axis, command.end === "first" ? 0 : file.size[axis] - 1));
       return sliceSpoken(file, axis, session.state.get().point[axis]);
     case "time":
-      session.apply(stepTime(command.steps));
+      goByHand(session, "time", stepTime(command.steps));
       return timeSpoken(file, session.state.get().time);
     case "pan":
     case "orbit":
@@ -133,6 +164,10 @@ export const run = (session: LensSession, command: Command): Outcome => {
     }
     case "act":
       return actAt(session, middleOf(tile), REACH.mouse);
+    case "play": {
+      const course = courseNow(session);
+      return course === null ? null : play(session, course);
+    }
     case "measure":
       if (session.state.get().view === "volume") return null;
       session.apply((state) => setMeasuring(!state.isMeasuring)(state, file));

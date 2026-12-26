@@ -254,6 +254,7 @@ Give a meaning one icon, and keep an icon to one meaning. It bends where the wor
 | Zoom | `zoom-in`, `zoom-out` |
 | Send | `arrow-up` |
 | Problem | `circle-alert` |
+| Play, pause | `play`, `pause` |
 | Steer, queue, stop | `zap`, `arrow-up`, `square` with its word |
 
 ## Words

@@ -60,6 +60,59 @@ describe("slices", () => {
   });
 });
 
+describe("the key that plays", () => {
+  it("plays time, and stops what plays, and says where that is", () => {
+    const { session, press } = open(CELLS, { time: 3 });
+    expect(press({ kind: "play" })).toBe("Playing");
+    expect(session.player.playing.get()).toBe("time");
+    expect(press({ kind: "play" })).toBe("Paused. Time 4 of 12");
+    session.player.play(2);
+    expect(press({ kind: "play" })).toBe("Paused. Slice 49 of 96");
+  });
+
+  it("without time plays the slices of the tile that has the focus", () => {
+    const { session, press } = open(SCAN, { view: "slices" });
+    session.setFocus(0);
+    press({ kind: "play" });
+    expect(session.player.playing.get()).toBe(0);
+  });
+
+  it("does nothing where there is nothing to go through", () => {
+    expect(open(PHOTO).press({ kind: "play" })).toBeNull();
+    expect(open(SCAN, { view: "volume" }).press({ kind: "play" })).toBeNull();
+  });
+});
+
+it("ends what plays when somebody goes along it, also where there is no step further on", () => {
+  const { session, press } = open(CELLS, { time: 11 });
+  session.player.play("time");
+  expect(press({ kind: "slice-end", end: "last" })).toBe("Slice 96 of 96");
+  expect(session.player.playing.get()).toBe("time");
+  expect(press({ kind: "time", steps: 1 })).toBe("Time 12 of 12");
+  expect(session.player.playing.get()).toBeNull();
+  const commands: Command[] = [{ kind: "slice", steps: 1 }, { kind: "slice-end", end: "last" }];
+  for (const command of commands) {
+    session.player.play(2);
+    expect(press(command)).toBe("Slice 96 of 96");
+    expect(session.player.playing.get()).toBeNull();
+  }
+});
+
+it("stands still for a line, and for a point if slices are played", () => {
+  const { session } = open(CELLS);
+  session.player.play("time");
+  actAt(session, MIDDLE, 4);
+  expect(session.player.playing.get()).toBe("time");
+  session.player.play(2);
+  actAt(session, MIDDLE, 0);
+  expect(session.player.playing.get()).toBeNull();
+  session.player.play("time");
+  session.apply(setMeasuring(true));
+  actAt(session, MIDDLE, 4);
+  expect(session.player.playing.get()).toBeNull();
+  expect(session.state.get().line).toMatchObject({ time: 0 });
+});
+
 it("goes through the time points and says which one it is", () => {
   const { press, state } = open(CELLS);
   expect(press({ kind: "time", steps: 3 })).toBe("Time 4 of 12");

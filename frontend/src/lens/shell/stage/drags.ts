@@ -158,6 +158,8 @@ const nearestSpot = (session: LensSession, tile: Tile, [x, y]: Vec2): Spot | nul
 /** Draws a line and measures it. If a click has set one end already, this sets the other. */
 export const measuring = (session: LensSession, tile: Tile, from: Vec2): Drag => {
   const { file, state } = session;
+  // A line belongs to the slice and the time where it is drawn.
+  session.player.pause();
   const before = state.get().line;
   const first = nearestSpot(session, tile, from);
   if (first && !isBegunAt(before, first)) session.apply(setEnd(first));

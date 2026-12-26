@@ -1,5 +1,5 @@
 /** Keys. One listener serves the whole viewer: they act wherever in it the focus is. */
-import { useEffect, useEffectEvent, type KeyboardEvent } from "react";
+import { useEffect, useEffectEvent, useRef, type KeyboardEvent } from "react";
 import { isInLayerOverViewer, isTypingTarget } from "@/components/viewer/fullscreenState";
 import { commandOf } from "../model/input";
 import { VOLUME } from "../model/layout";
@@ -36,6 +36,8 @@ export const useKeys = (keysFor: KeysFor) => {
   /** The file whose pictures can be seen. While what it says about itself covers them, the keys
    * for them rest. */
   const inSight = () => (session?.state.get().showsMetadata ? null : session);
+  /** The key that was pressed last, if that has done something here. */
+  const used = useRef<string | null>(null);
 
   // Esc ends one thing at a time. It is heard here before a sheet around the viewer hears it,
   // which would close.
@@ -65,6 +67,7 @@ export const useKeys = (keysFor: KeysFor) => {
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement> | globalThis.KeyboardEvent) => {
     const { target } = event;
+    if (!event.repeat) used.current = null;
     if (!(target instanceof Element)) return;
     // A field that has nothing to take back passes Esc on, and it leads out of the field.
     const isField = isTypingTarget(target) && !isInLayerOverViewer(target, viewer);
@@ -76,8 +79,14 @@ export const useKeys = (keysFor: KeysFor) => {
       isVolume: seen?.activeTile()?.id === VOLUME,
       hasTime: seen !== null && seen.file.opened.info.times > 1,
     });
-    // Enter presses the button that has the focus.
-    if (!command || (command.kind === "act" && !target.closest("[data-tile]"))) return;
+    if (!command) {
+      // Space plays once. The page would scroll for as long as it is held.
+      if (event.repeat && event.key === used.current) event.preventDefault();
+      return;
+    }
+    // Enter and Space press the button that has the focus.
+    if (command.kind === "act" && !target.closest("[data-tile]")) return;
+    if (command.kind === "play" && target.closest("button")) return;
     if (command.kind === "full-screen") {
       fullscreen.toggle();
       say(fullscreen.isOn ? "Full screen is off" : "Full screen");
@@ -90,10 +99,11 @@ export const useKeys = (keysFor: KeysFor) => {
     } else {
       const said = seen && run(seen, command);
       if (said === null) return;
-      // A key can be held to go through the slices. Every channel counts.
-      say(said, command.kind !== "channel");
+      // A key can be held to go through the slices. Every channel counts, and every pause.
+      say(said, command.kind !== "channel" && command.kind !== "play");
     }
     event.preventDefault();
+    used.current = event.key;
   };
 
   // While a picture is on its way, the browser takes the focus from what is hidden or switched off.

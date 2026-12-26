@@ -64,6 +64,7 @@ export const firstState = (file: LensFile): LensState => {
       isFullDetail: false,
     },
     isMeasuring: false,
+    speed: null,
     line: null,
     saved: [],
   };

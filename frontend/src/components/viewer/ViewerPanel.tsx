@@ -382,7 +382,10 @@ export function ViewerStepSlider({
   index,
   count,
   note,
+  start,
+  isPlaying = false,
   container,
+  onHold,
   onIndexChange,
   onSilentChange,
   className,
@@ -395,8 +398,14 @@ export function ViewerStepSlider({
   count: number;
   /** What else there is to say about this one: a time, a range. */
   note?: string | null;
+  /** Stands before the line: a button that lets it go along by itself. */
+  start?: ReactNode;
+  /** Whether it goes along by itself. A screen reader hears that, and not every step. */
+  isPlaying?: boolean;
   /** Where the tips open. */
   container?: HTMLElement | null;
+  /** Somebody has a hand on the slider. That may change nothing: a key at its end, a handle that is held still. */
+  onHold?: () => void;
   onIndexChange: (index: number) => void;
   /** Follows a change of which a screen reader says nothing by itself: by a button, or by a number that was
       typed. A slider says where it is. */
@@ -452,15 +461,28 @@ export function ViewerStepSlider({
           </Tip>
         </div>
       </div>
-      <Slider
-        aria-label={label}
-        className="h-5 pointer-coarse:h-(--control)"
-        min={1}
-        max={count}
-        value={[index + 1]}
-        valueText={() => [`${index + 1} of ${count}`, note].filter(Boolean).join(", ")}
-        onValueChange={([number]) => onIndexChange(number - 1)}
-      />
+      <div className="flex h-5 min-w-0 items-center gap-1 pointer-coarse:h-(--control) pointer-coarse:gap-2">
+        {start ? <div className="-ml-1.5">{start}</div> : null}
+        <Slider
+          aria-label={label}
+          className="h-5 min-w-0 flex-1 pointer-coarse:h-(--control)"
+          min={1}
+          max={count}
+          value={[index + 1]}
+          valueText={() =>
+            isPlaying ? "Playing" : [`${index + 1} of ${count}`, note].filter(Boolean).join(", ")
+          }
+          onValueChange={([number]) => onIndexChange(number - 1)}
+          // Until it is lifted, a finger may only want to scroll.
+          onPointerDown={({ pointerType }) => {
+            if (pointerType === "mouse") onHold?.();
+          }}
+          onPointerUp={onHold}
+          onKeyDown={({ key }) => {
+            if (/^(Arrow|Page|Home|End)/.test(key)) onHold?.();
+          }}
+        />
+      </div>
     </div>
   );
 }

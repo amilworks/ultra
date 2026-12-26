@@ -33,6 +33,16 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it("while something is played nobody is told that details are loading", () => {
+  report("preview");
+  session.player.play("time");
+  vi.advanceTimersByTime(5000);
+  expect(said()).toBeNull();
+  session.player.pause();
+  vi.advanceTimersByTime(2000);
+  expect(said()).toBe("Loading detail");
+});
+
 describe("a file that the server still unpacks", () => {
   const part = (failed: number) => {
     const whole = reportOn(session);

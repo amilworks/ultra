@@ -11,6 +11,7 @@ import { MENUS } from "./interface/menus.mjs";
 import { MOVES } from "./interface/moves.mjs";
 import { NUMBERS } from "./interface/numbers.mjs";
 import { OPENING } from "./interface/opening.mjs";
+import { PLAYING } from "./interface/playing.mjs";
 import { ROOM } from "./interface/room.mjs";
 import { TOUCH } from "./interface/touch.mjs";
 import { TROUBLE } from "./interface/trouble.mjs";
@@ -24,6 +25,7 @@ export const INTERFACE = [
   ...LOOKS,
   ...MASKS,
   ...MOVES,
+  ...PLAYING,
   ...VOLUME,
   ...COPIES,
   ...ROOM,

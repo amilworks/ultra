@@ -508,6 +508,25 @@ describe("between two files", () => {
     expect(colors()).toHaveFocus();
   });
 
+  it("the focus comes back there, too, if the choice of a speed leaves meanwhile", async () => {
+    await mountOpen();
+    byKeyboard();
+    report(SCAN);
+    press(" ");
+    const speed = screen.getByRole("combobox", { name: "Speed" });
+    fireEvent.click(screen.getByRole("button", { name: "More contrast" }));
+    const colors = () => screen.getByRole("combobox", { name: "Colors" });
+    focusOn(colors());
+    press("Enter");
+    focusOn(screen.getByRole("option", { name: "Labels" }));
+    press("Enter");
+    expect(speed).not.toBeInTheDocument();
+    // The list has closed, and its button is switched off. The picture must not take the focus now.
+    expect(document.body).toHaveFocus();
+    await answer({ ...SCAN, semantics: "labels" });
+    expect(colors()).toHaveFocus();
+  });
+
   it("the focus stays where somebody goes while the next one opens", async () => {
     render(<button>Resources</button>);
     const { change } = await mountOpen();
@@ -561,6 +580,23 @@ describe("the focus", () => {
     act(() => screen.getByRole("application").blur());
     fireEvent.click(screen.getByText("scan.nii"));
     expect(screen.getByRole("application")).toHaveFocus();
+  });
+
+  it("goes to the picture when the choice of a speed leaves, also out of its list", async () => {
+    await mountOpen();
+    report(SCAN);
+    const picture = screen.getByRole("application");
+    const speed = () => screen.queryByRole("combobox", { name: "Speed" });
+    for (const isOpen of [false, true]) {
+      press(" ");
+      focusOn(speed() as HTMLElement);
+      if (isOpen) press("ArrowDown");
+      expect(screen.queryAllByRole("listbox")).toHaveLength(isOpen ? 1 : 0);
+      fireEvent.wheel(picture, { clientX: 100, clientY: 100, deltaY: 120 });
+      await settled();
+      expect(speed()).not.toBeInTheDocument();
+      expect(picture).toHaveFocus();
+    }
   });
 
   it("stays on a control that was clicked", async () => {
@@ -619,6 +655,34 @@ describe("a key", () => {
     expect(press("Enter")).toBe(true);
     focusOn(screen.getByRole("application"));
     expect(press("Enter")).toBe(false);
+  });
+
+  it("Space plays and pauses, but presses a button that has the focus", async () => {
+    await mountOpen(CELLS);
+    report(CELLS);
+    expect(press(" ")).toBe(false);
+    expect(screen.getByRole("button", { name: "Time, pause" })).toBeInTheDocument();
+    expect(screen.getByText("Playing")).toBeInTheDocument();
+    expect(press(" ")).toBe(false);
+    expect(screen.getByText("Paused. Time 1 of 12")).toBeInTheDocument();
+    focusOn(screen.getByRole("button", { name: "Full screen" }));
+    expect(press(" ")).toBe(true);
+    expect(screen.getByRole("button", { name: "Time, play" })).toBeInTheDocument();
+  });
+
+  it("Space does nothing more while it is held, where it has played something", async () => {
+    await mountOpen(CELLS);
+    report(CELLS);
+    /** Whether the page may scroll: with the press, and while the key is held. */
+    const hold = (element: HTMLElement) => {
+      focusOn(element);
+      return [press(" "), press(" ", { repeat: true })];
+    };
+    expect(hold(screen.getByRole("slider", { name: "Slice" }))).toEqual([false, false]);
+    expect(screen.getByRole("button", { name: "Time, pause" })).toBeInTheDocument();
+    expect(hold(screen.getByRole("button", { name: "Full screen" }))).toEqual([true, true]);
+    choose("Metadata");
+    expect(hold(screen.getByRole("tabpanel"))).toEqual([true, true]);
   });
 
   it("with ⌘ or Ctrl belongs to the browser", async () => {

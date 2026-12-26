@@ -108,6 +108,8 @@ export interface LensState {
   line: MeasuredLine | null;
   /** What is saved with the file about masks. */
   saved: SavedMask[];
+  /** How many steps in a second are played. `null` as long as nobody has chosen. */
+  speed: number | null;
 }
 
 /** A place that somebody points at in a slice. */
@@ -303,6 +305,10 @@ export const setCut =
 
 export const resetCut = (): Edit => (state, file) =>
   setVolume({ cut: wholeCut(file) })(state, file);
+
+export const setSpeed =
+  (speed: number): Edit =>
+  (state) => ({ ...state, speed });
 
 // --- Measuring ---
 

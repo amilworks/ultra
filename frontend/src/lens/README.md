@@ -122,6 +122,8 @@ goes on from the one that was asked for last.
 | Direction of the slice: XY, XZ, YZ. For patients: Axial, Coronal, Sagittal | 2D, data with depth |
 | One slider for each axis that can be stepped along: the axis across the slice in 2D, all three in Slices | More than one sample along it |
 | Time | More than one time point |
+| A button at the left end of each line that plays it, and pauses | With each slider |
+| Speed, beside the heading: 2, 5, 10, 20, 30 per second, Real time | While something plays. Real time if the file says so, see below |
 
 In 2D the slider is called Slice. In Slices the sliders have the names and the order of
 the tiles, or else Z, Y, X.
@@ -135,6 +137,21 @@ The number is a field and looks like one from the start, as high as its line. En
 what was typed, and so does leaving the field. A number past the end becomes the last slice,
 and Esc brings the old one back. Beside it stand two buttons, one slice back and one on,
 which repeat while they are held.
+
+**Playing.** It goes on from where the slider stands, and after the last step comes the first.
+One thing plays at a time. Every step is seen: the next one comes when the time of the one before
+is over and that one is on screen. So a slow line makes it slower and leaves nothing out, and a
+step that cannot be loaded is seen as what it is and does not end it. At first it goes as fast as
+the pictures were taken, `Real time`, if the file says that these are 5 to 30 in a second. Else it
+is `10 per second`, or slower if so few steps would be over in less than two seconds. A speed that
+somebody chooses holds for everything that plays in this file.
+
+It stops at the step that is on screen when the button is pressed again, and when somebody
+measures, and when they save or copy a picture. It stops, too, when anything else moves
+the same slider, when somebody holds its handle or presses a key at its end, when a point is put
+while slices play, when the view has no such slider, and when Metadata covers the picture. Zoom,
+contrast, channels, turning a volume and the reading go on meanwhile. While the page is in the
+background or nobody can be reached, it waits.
 
 ### Volume
 In the volume view.
@@ -428,6 +445,7 @@ narrower than any phone, such as a page that is enlarged to 400 %.
 | + or =, −, 0 | Zoom in, out, fit |
 | 1 to 9 | The channel in that line of the panel, on or off |
 | Enter | What a click does, in the middle of the slice that has the focus |
+| Space | Play and pause: what plays, else time; without time, the slices that have the focus |
 | N, P | The next and the previous well that holds a picture, row by row, with the same field. In another file that holds several pictures, the next and the previous of these |
 | Shift + N, Shift + P | The next and the previous field of the well |
 | M | Measure |
@@ -444,12 +462,13 @@ The stage has the focus when the viewer opens, and after a view was chosen with 
 click beside the controls gives it back to the picture. Keys act while the focus is in the
 viewer. While a picture is on its way they act without it, too, because the browser takes it from
 what is hidden or switched off. A key that the focused control uses itself is its own, such as the
-arrows, Home, End and Page Down on a slider or on the views. On a
+arrows, Home, End and Page Down on a slider or on the views, and Enter and Space on a button. On a
 line with two handles Home and End move the one that has the focus, at most to the other one. A
 field, a `Select`, an open menu and an open dialog keep every key. In a field Esc takes back what
 was typed; once more, it leads back to the picture. With ⌘, Ctrl or Alt a key belongs to the
 browser. The next file leaves the focus on its control. Among the views it goes to the one
-that this file is shown in.
+that this file is shown in. If the choice of a speed has it when that goes away, it goes back to
+the picture.
 
 **N and P** stop at the first and at the last picture, and pass what could not be opened. They can be
 used while the next one is on its way. Held, they wait for each, so that all of them are seen. So do
@@ -463,7 +482,10 @@ has pressed a well goes on from there with the arrows, so the map keeps the focu
 new place is said, `Slice 44 of 96`, and while a key is held only the first and the last one.
 What else a key does is said too: `GFP off`, `200%`, `Full screen`, `Well B7`, `Field 2 of 4`. So
 are a reading at the point, a distance and the words of section 6, and `Loaded` once what they said
-was missing has arrived. The reading under a moving pointer is not.
+was missing has arrived. The reading under a moving pointer is not. While something plays, its steps
+are not said, nor the values at the point: its slider says `Playing` then, and its tile is called
+`Axial, playing`. The key and the button say `Playing`, and `Paused. Slice 44 of 96`. Then the values
+are said again.
 
 ## 6. Words for what is missing
 
@@ -487,7 +509,7 @@ they come once and stay (`hooks/use-long-wait`).
 | The file is being unpacked on the server. A series is open meanwhile, as soon as its first time points are there | Preparing this file · 42%. Without the number while it is not known |
 | Something could not be loaded after several tries | Some parts couldn’t be loaded · Try again. If it is not in every channel: Some parts of GFP couldn’t be loaded |
 | A part or a channel in sight is still empty after 2 s | Loading |
-| Coarser data is shown for more than 2 s | Loading detail |
+| Coarser data is shown for more than 2 s, and nothing plays | Loading detail |
 | Not all of it fits into memory, and the file has nothing coarser | Only the middle is shown. The rest doesn’t fit into memory |
 | A volume is empty, because nothing in it is above Surface at or Hide below | Nothing here is above 4012. Lower “Surface at”. Of a mask: Nothing here is above 3900. Lower “Threshold”. Of several: Nothing here is above its threshold. Lower “Threshold”. With several channels: Nothing here is brighter than 12%. Of coarser data, which may miss what is small: Nothing at this detail is above 4012. If the contrast begins above all of it: Nothing here is above 4012. Change the contrast |
 | The finest fitting level does not fit into memory | Shown at 1/4 detail. If only the pixels are fewer than the screen has: Shown at less than full detail |
@@ -670,6 +692,7 @@ session/        One open file. No React
   session.ts      The state of the open file; sends it to the engine and takes its reports
   commands.ts     What a person can do. Keys, buttons, the menu and the pointer all come here
   beginning.ts    Puts right how a file is first seen, where that shows nothing
+  player.ts       Plays the slices or time, and leaves nothing out
   windows.ts      Finds the windows of the channels and the lines of their histograms
   masks.ts        Finds the thresholds of masks and saves them with the file
   readings.ts     Asks for the values under the pointer
@@ -696,6 +719,7 @@ model/          What the screen knows. Pure functions, no React, no browser
   lines.ts        How the lines of the panel lie on values: the sliders and the histogram
   colors.ts       The colours on offer for a channel, and the colour maps
   position.ts     Slices, time, thickness, directions, and what they are called
+  course.ts       What can be gone through step by step, and how fast
   reading.ts      Values and positions as text
   numbers.ts      How numbers are written, read and rounded
   summary.ts      What closed groups of the panel say about themselves
@@ -768,5 +792,4 @@ whichever viewer is open: if that breaks, the row of files, the title and the ap
 
 ## 11. Not yet
 
-- A play button for time.
 - Videos through the slices or the time points.

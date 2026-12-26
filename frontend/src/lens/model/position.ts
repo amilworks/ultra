@@ -93,13 +93,18 @@ export const thicknessLine = (
 /** Whether slices of this thickness are made of several slices of the file. */
 export const isThick = (file: LensFile, state: LensState): boolean => slicesInOne(file, state) > 1;
 
-/** The name of a tile for a screen reader: `Axial, slice 43 of 96`. */
+/** The name of a tile for a screen reader: `Axial, slice 43 of 96`. While its slices are played there
+ * is no number, or each of them would be said. */
 export const tileName = (
   file: LensFile,
   { slice, axis }: SliceDirection,
   { point }: LensState,
-): string =>
-  file.size[axis] > 1 ? `${slice}, slice ${point[axis] + 1} of ${file.size[axis]}` : slice;
+  isPlaying = false,
+): string => {
+  if (file.size[axis] < 2) return slice;
+  if (isPlaying) return `${slice}, playing`;
+  return `${slice}, slice ${point[axis] + 1} of ${file.size[axis]}`;
+};
 
 /** Tells a saved picture from the others of the file: `axial-43-time-4`, or `a3-field-2` in a
  * plate. `image` is the path of the one that is open in a store that holds several. */

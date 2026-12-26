@@ -83,6 +83,8 @@ export type Command =
   /** What a click does, in the middle of the picture. */
   | { kind: "act" }
   | { kind: "measure" }
+  /** Goes on by itself, or stops. */
+  | { kind: "play" }
   /** Another picture of the store: of a plate the next well, or the next field of this one. */
   | { kind: "picture"; step: 1 | -1; isInWell: boolean }
   | { kind: "full-screen" }
@@ -126,6 +128,7 @@ const ONCE: Record<string, Command> = {
   "?": { kind: "keys" },
   f: { kind: "full-screen" },
   m: { kind: "measure" },
+  " ": { kind: "play" },
 };
 
 const IS_LATIN = /^[\p{Script=Latin}\p{ASCII}]$/u;

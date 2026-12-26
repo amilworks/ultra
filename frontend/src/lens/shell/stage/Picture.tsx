@@ -29,10 +29,12 @@ export function Picture(props: PictureProps) {
   const { file } = session;
   const { id, x, y, width, height } = tile;
   const axis = axisOf(tile);
+  const isPlaying = useStore(session.player.playing, (course) => course !== null && course === axis);
   const name = useStore(session.state, (state) => {
     if (axis === null) return "Volume";
     // A flat picture has no slices to tell apart.
-    return file.hasDepth ? tileName(file, directionAcross(file, axis), state) : "Picture";
+    if (!file.hasDepth) return "Picture";
+    return tileName(file, directionAcross(file, axis), state, isPlaying);
   });
   return (
     <div

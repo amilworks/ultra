@@ -192,4 +192,20 @@ describe("somebody who does not see the screen hears", () => {
     await wait(1000);
     expect(said).toEqual(["37 HU", "38 HU"]);
   });
+
+  it("no values while something plays, and those where it stops", async () => {
+    const { session, said, answer, apply, draw } = showStage(CELLS);
+    apply(putPoint([512, 512, 48]));
+    await answer("37", "412", "0");
+    act(() => session.player.play("time"));
+    await wait(20);
+    draw();
+    await answer("38", "413", "0");
+    // The next time point has been asked for, and takes long.
+    await wait(1000);
+    expect(said).toEqual([]);
+    act(() => session.player.pause());
+    await wait(1000);
+    expect(said).toEqual(["DAPI 38, GFP 413, Channel 3 0"]);
+  });
 });

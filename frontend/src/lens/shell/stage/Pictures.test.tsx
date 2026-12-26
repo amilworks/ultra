@@ -12,7 +12,7 @@ const FINGER = { pointerType: "touch" };
 
 describe("a tile", () => {
   it("is called after its slice, and after the volume", () => {
-    const { apply } = showStage(SCAN, { view: "slices" });
+    const { session, apply } = showStage(SCAN, { view: "slices" });
     const names = () =>
       screen.getAllByRole("application").map((tile) => tile.getAttribute("aria-label"));
     expect(names()).toEqual([
@@ -23,6 +23,10 @@ describe("a tile", () => {
     ]);
     apply(setSlice(2, 30));
     expect(names()[0]).toBe("Axial, slice 31 of 40");
+    // A name that changed with every step would be said with every step.
+    act(() => session.player.play(2));
+    expect(names()[0]).toBe("Axial, playing");
+    expect(names()[1]).toBe("Coronal, slice 257 of 512");
   });
 
   it("has no slice to name in a flat picture", () => {

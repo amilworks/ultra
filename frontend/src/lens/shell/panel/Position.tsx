@@ -5,8 +5,10 @@ import { viewportOf } from "../../model/overlay";
 import { slicesText, sliceSpoken, steppable, timeSpoken, timeText } from "../../model/position";
 import type { Axis } from "../../model/source";
 import { chooseDirection, setSlice, setTime } from "../../model/state";
+import { goByHand } from "../../session/commands";
 import { useStore } from "../../store";
 import { useLens } from "../context";
+import { PlayButton, Speed } from "./Play";
 
 export function Position() {
   const { session } = useLens();
@@ -16,7 +18,7 @@ export function Position() {
   const hasTime = file.opened.info.times > 1;
   if (directions.length === 0 && !hasTime) return null;
   return (
-    <ViewerPanelGroup title="Position">
+    <ViewerPanelGroup title="Position" action={<Speed />}>
       {view === "2d" && file.hasDepth ? <Direction /> : null}
       {directions.map(({ axis, slider }) => (
         <SliceSlider key={axis} axis={axis} label={view === "2d" ? "Slice" : slider} />
@@ -53,6 +55,7 @@ function SliceSlider({ axis, label }: { axis: Axis; label: string }) {
   const { session, portal, say } = useLens();
   const { file } = session;
   const index = useStore(session.state, ({ point }) => point[axis]);
+  const isPlaying = useStore(session.player.playing, (course) => course === axis);
   // A thick picture, or one drawn from a coarser level, stands for several slices.
   const slices = useStore(session.report, (report) => {
     const plane = viewportOf(report, axis)?.plane;
@@ -64,8 +67,11 @@ function SliceSlider({ axis, label }: { axis: Axis; label: string }) {
       index={index}
       count={file.size[axis]}
       note={slices}
+      start={<PlayButton course={axis} label={label} />}
+      isPlaying={isPlaying}
       container={portal}
-      onIndexChange={(slice) => session.apply(setSlice(axis, slice))}
+      onHold={() => session.player.onHand(axis)}
+      onIndexChange={(slice) => goByHand(session, axis, setSlice(axis, slice))}
       onSilentChange={(slice) => say(sliceSpoken(file, axis, slice), true)}
     />
   );
@@ -75,14 +81,18 @@ function TimeSlider() {
   const { session, portal, say } = useLens();
   const { file } = session;
   const time = useStore(session.state, (state) => state.time);
+  const isPlaying = useStore(session.player.playing, (course) => course === "time");
   return (
     <ViewerStepSlider
       label="Time"
       index={time}
       count={file.opened.info.times}
       note={timeText(file, time)}
+      start={<PlayButton course="time" label="Time" />}
+      isPlaying={isPlaying}
       container={portal}
-      onIndexChange={(next) => session.apply(setTime(next))}
+      onHold={() => session.player.onHand("time")}
+      onIndexChange={(next) => goByHand(session, "time", setTime(next))}
       onSilentChange={(next) => say(timeSpoken(file, next), true)}
     />
   );

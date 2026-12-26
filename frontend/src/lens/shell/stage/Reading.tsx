@@ -108,11 +108,12 @@ function Value({ session: { file, state, report }, channel, text, place, isAlone
 }
 
 /** Says what the file holds at the point that somebody has put, there or in the next slice. The
- * reading under a moving pointer is not said. */
+ * reading under a moving pointer is not said, nor what passes while something plays. */
 const useSpokenValues = (session: LensSession) => {
-  const { file, state, readings } = session;
+  const { file, state, readings, player } = session;
   const { say } = useLens();
   const last = useRef<object | null>(null);
+  const isPlaying = useStore(player.playing, (course) => course !== null);
   const point = useStore(state, (present) => (present.isPointSet ? present.point : null));
   const spoken = useStore(readings.reading, (read) => {
     if (!read || !isFull(read) || !isAlike(read.sample, point)) return null;
@@ -127,11 +128,11 @@ const useSpokenValues = (session: LensSession) => {
   }, [point]);
   useEffect(() => {
     // The pointer has left, and the reading is at the point again.
-    if (!spoken || isAlike(spoken, last.current)) return;
+    if (isPlaying || !spoken || isAlike(spoken, last.current)) return;
     const timer = window.setTimeout(() => {
       last.current = spoken;
       say(spoken.text);
     }, REST_MS);
     return () => window.clearTimeout(timer);
-  }, [spoken, say]);
+  }, [isPlaying, spoken, say]);
 };

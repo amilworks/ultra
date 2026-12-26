@@ -42,14 +42,16 @@ export class Notices {
     this.again();
   }
 
-  update(state: LensState, report: Report | null): void {
-    this.again = () => this.update(state, report);
+  /** While something is played, sharper and coarser pictures come and go. That is no news. */
+  update(state: LensState, report: Report | null, isPlaying = false): void {
+    this.again = () => this.update(state, report, isPlaying);
     const now = performance.now();
     // Nothing is drawn while the page is hidden, and nobody waits or reads.
     const isSeen = !document.hidden;
     this.newsSince = isSeen && this.news ? (this.newsSince ?? now) : null;
     this.emptySince = isSeen && isEmpty(report) ? (this.emptySince ?? now) : null;
-    this.coarseSince = isSeen && isCoarse(report) ? (this.coarseSince ?? now) : null;
+    const isWaiting = isSeen && !isPlaying;
+    this.coarseSince = isWaiting && isCoarse(report) ? (this.coarseSince ?? now) : null;
     const waited = (since: number | null) => (since === null ? 0 : now - since);
     if (waited(this.newsSince) >= NEWS_MS) this.news = null;
     const notice =

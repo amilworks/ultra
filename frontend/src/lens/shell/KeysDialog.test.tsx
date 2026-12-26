@@ -29,11 +29,11 @@ const DEPTH = ["Page Up, Page Down", "Home, End", "Arrows"];
 it.each([
   ["a photograph", PHOTO, []],
   ["one with more than 8 bits", DEEP_PHOTO, ["Hold C and drag"]],
-  ["colour pictures of slices", COLOR_STACK, ["↑ ↓ ← →", ...DEPTH, "Hold C and drag"]],
+  ["colour pictures of slices", COLOR_STACK, ["↑ ↓ ← →", "Space", ...DEPTH, "Hold C and drag"]],
   ["a thin section", STAINS, ["1 to 9", "Hold C and drag"]],
-  ["a scan", SCAN, ["↑ ↓ ← →", ...DEPTH, "Hold C and drag"]],
-  ["labels", ORGANS, ["↑ ↓ ← →", ...DEPTH]],
-  ["cells over time", CELLS, ["↑ ↓", "← →", ...DEPTH, "1 to 9", "Hold C and drag"]],
+  ["a scan", SCAN, ["↑ ↓ ← →", "Space", ...DEPTH, "Hold C and drag"]],
+  ["labels", ORGANS, ["↑ ↓ ← →", "Space", ...DEPTH]],
+  ["cells over time", CELLS, ["↑ ↓", "← →", "Space", ...DEPTH, "1 to 9", "Hold C and drag"]],
 ])("lists only the keys that do something in this file: %s", (_what, like, more) => {
   expect(show(like).keys.sort()).toEqual([...ALWAYS, ...more].sort());
 });

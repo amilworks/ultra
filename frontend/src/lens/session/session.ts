@@ -43,6 +43,7 @@ import { Beginning } from "./beginning";
 import { Masks, type MaskStore } from "./masks";
 import { Notices } from "./notices";
 import { patiently } from "./patience";
+import { Player } from "./player";
 import { Readings, type Place, type Reader } from "./readings";
 import { Windows } from "./windows";
 
@@ -97,6 +98,7 @@ export class LensSession {
   readonly masks: Masks;
   readonly readings: Readings;
   readonly notices: Notices;
+  readonly player: Player;
 
   private readonly beginning: Beginning | null;
   private readonly cameras = new Map<Camera["kind"], KeptCamera>();
@@ -158,6 +160,12 @@ export class LensSession {
     this.beginning = isNew ? new Beginning(this) : null;
     this.windows.findings.subscribe(() => this.beginning?.update());
     this.readings = new Readings(source);
+    this.player = new Player(file, this.state, this.report, (edit) => {
+      this.apply(edit);
+      // In the same refresh in which the step before was seen.
+      this.flush();
+    });
+    this.player.playing.subscribe(() => this.refreshNotices());
     for (const { camera, fitted } of cameras) {
       this.cameras.set(camera.kind, { camera, fitted });
       // It does not matter in which viewport.
@@ -189,6 +197,7 @@ export class LensSession {
     this.arrange();
     this.windows.onEdit();
     this.masks.onEdit();
+    this.player.onEdit();
     this.beginning?.update();
     this.refreshNotices();
     this.readAtPlace();
@@ -320,9 +329,11 @@ export class LensSession {
   }
 
   /** The pixels of the stage, as soon as the exact picture is there, or after 5 seconds as it is
-   * then. Fails with an `AbortError` if the file is left before that. */
+   * then. What plays stops at the step on screen. Fails with an `AbortError` if the file is left before
+   * that. */
   async capture(): Promise<CapturedPixels> {
     this.end.signal.throwIfAborted();
+    this.player.pause();
     this.flush();
     return this.engine.capture();
   }
@@ -340,6 +351,7 @@ export class LensSession {
   close(): void {
     this.end.abort();
     cancelAnimationFrame(this.frame);
+    this.player.close();
     this.windows.close();
     this.masks.close();
     this.readings.close();
@@ -415,8 +427,10 @@ export class LensSession {
   }
 
   private refreshNotices(): void {
+    if (this.isClosed) return;
     const report = this.report.get();
-    this.notices.update(this.state.get(), report && { ...report, problem: this.problem });
+    const isPlaying = this.player.playing.get() !== null;
+    this.notices.update(this.state.get(), report && { ...report, problem: this.problem }, isPlaying);
   }
 
   // --- The reading ---

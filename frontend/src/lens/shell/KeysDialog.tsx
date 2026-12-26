@@ -18,6 +18,7 @@ const keysOf = (file: LensFile, picture: string): (ViewerMetadataFact | false)[]
     hasDepth && { label: "Page Up, Page Down", value: "Ten slices" },
     hasDepth && { label: "Home, End", value: "First and last slice" },
     hasTime && { label: "← →", value: "One time point" },
+    (hasDepth || hasTime) && { label: "Space", value: "Play and pause" },
     plate !== null && { label: "N, P", value: "Next and previous well" },
     hasFields && { label: "Shift + N, P", value: "Next and previous field" },
     hasPictures && { label: "N, P", value: "Next and previous picture" },

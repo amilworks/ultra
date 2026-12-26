@@ -124,6 +124,7 @@ describe("a key", () => {
     ["9", { kind: "channel", line: 8 }],
     ["Enter", { kind: "act" }],
     ["m", { kind: "measure" }],
+    [" ", { kind: "play" }],
     ["f", { kind: "full-screen" }],
     ["Escape", { kind: "back" }],
     ["?", { kind: "keys" }],
@@ -212,7 +213,7 @@ describe("a key", () => {
     expect(commandOf(press(key, { code }), SLICES)).toEqual(command);
   });
 
-  it.each(["a", "Tab", " ", "Shift", "Dead", "Unidentified", ""])("%j is not ours", (key) => {
+  it.each(["a", "Tab", "Shift", "Dead", "Unidentified", ""])("%j is not ours", (key) => {
     expect(commandOf(press(key, { code: "KeyF" }), SLICES)).toBeNull();
   });
 });

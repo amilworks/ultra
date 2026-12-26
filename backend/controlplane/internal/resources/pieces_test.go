@@ -49,7 +49,7 @@ func uploadsWithPieces(t *testing.T, root string) []string {
 func TestSweepUploadsRemovesThePiecesOfUploadsThatAreOver(t *testing.T) {
 	ctx := context.Background()
 	root, mem := t.TempDir(), store.NewMemoryStore()
-	files := New(root, mem)
+	files := New(root, mem, nil)
 	if removed, err := files.SweepUploads(ctx, 10); removed != 0 || err != nil {
 		t.Fatalf("sweep without any upload = %d, %v", removed, err)
 	}
@@ -78,7 +78,7 @@ func TestSweepUploadsRemovesThePiecesOfUploadsThatAreOver(t *testing.T) {
 func TestSweepUploadsStopsAtItsLimitAndGoesOnLater(t *testing.T) {
 	ctx := context.Background()
 	root, mem := t.TempDir(), store.NewMemoryStore()
-	files := New(root, mem)
+	files := New(root, mem, nil)
 	for _, id := range []string{"one", "two", "three"} {
 		uploadWithPieces(t, files, mem, id, "completed", time.Now())
 	}
@@ -92,5 +92,36 @@ func TestSweepUploadsStopsAtItsLimitAndGoesOnLater(t *testing.T) {
 	cancel()
 	if removed, _ := files.SweepUploads(stopped, 2); removed != 0 {
 		t.Fatalf("a pass whose time is over removed %d uploads", removed)
+	}
+}
+
+func TestSweepRemovesContentThatACrashLeft(t *testing.T) {
+	files := New(t.TempDir(), store.NewMemoryStore(), nil)
+	put := func(name string, age time.Duration) {
+		t.Helper()
+		path := filepath.Join(files.root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, time.Now().Add(-age), time.Now().Add(-age)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := files.sweepStaged(); err != nil {
+		t.Fatalf("sweep without any upload: %v", err)
+	}
+	put(".incoming/file_new__a.txt", 23*time.Hour)
+	put(".incoming/file_old__a.txt", 25*time.Hour)
+	put(".incoming/file_waits__a.txt", 25*time.Hour)
+	put(".catalog-reconcile/file_waits.catalog-reconcile.json", 25*time.Hour)
+	if err := files.sweepStaged(); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{".catalog-reconcile/file_waits.catalog-reconcile.json", ".incoming/file_new__a.txt", ".incoming/file_waits__a.txt"}
+	if got := onDisk(t, files); !slices.Equal(got, want) {
+		t.Fatalf("after the sweep: %v, want %v", got, want)
 	}
 }

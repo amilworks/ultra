@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
 
@@ -273,7 +274,7 @@ func verifiedBisqueMutationTarget(kind string, name string, path string, expecte
 	}
 	return bisqueMutationUploadTarget{
 		Kind:      kind,
-		Name:      safeOriginalFilename(name),
+		Name:      resources.SafeFilename(name),
 		SHA256:    digest,
 		SizeBytes: int64(len(content)),
 	}, content, nil

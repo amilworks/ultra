@@ -2,13 +2,19 @@ package resources
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
+
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 )
 
 // The pieces of an upload wait here until its file is complete:
@@ -18,6 +24,8 @@ const piecesFolder = ".upload_sessions"
 const (
 	// An upload that rests this long is given up. Until then a browser can go on with it.
 	idleUpload = 7 * 24 * time.Hour
+	// Staged content that did not change for this long was left by a crash.
+	idleStaged = 24 * time.Hour
 	// One pass of the sweep stops after this many uploads or this much time; the next one goes on.
 	sweepMaxUploads = 1000
 	sweepMaxTime    = 10 * time.Minute
@@ -49,6 +57,66 @@ func (s *Service) RemoveUploadPieces(ctx context.Context, sessionID string) {
 	if sessionID != "" {
 		removePieces(ctx, s.uploadPieces(sessionID))
 	}
+}
+
+// Assemble puts the pieces of a file together. It checks each piece again, and the whole against the digest that the
+// browser announced.
+func (s *Service) Assemble(file domain.UploadSessionFileRecord, pieces []domain.UploadChunkRecord) (StagedFile, error) {
+	if err := checkPieces(file, pieces); err != nil {
+		return StagedFile{}, err
+	}
+	staged, err := s.stage(file.OriginalName, func(out io.Writer) error {
+		for _, piece := range pieces {
+			if err := s.appendPiece(out, piece); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return StagedFile{}, err
+	}
+	if file.DeclaredSHA256 != "" && !strings.EqualFold(file.DeclaredSHA256, staged.SHA256) {
+		s.Discard(staged)
+		return StagedFile{}, InvalidError("completed file checksum mismatch")
+	}
+	return staged, nil
+}
+
+// checkPieces sorts the pieces and makes sure that together they are the whole file.
+func checkPieces(file domain.UploadSessionFileRecord, pieces []domain.UploadChunkRecord) error {
+	slices.SortFunc(pieces, func(a, b domain.UploadChunkRecord) int { return a.ChunkIndex - b.ChunkIndex })
+	size := int64(0)
+	for index, piece := range pieces {
+		if piece.ChunkIndex != index || piece.Status != "verified" || piece.Offset != size || piece.SizeBytes <= 0 {
+			return InvalidError("upload chunks are incomplete")
+		}
+		size += piece.SizeBytes
+	}
+	if size != file.SizeBytes {
+		return InvalidError("upload chunks are incomplete")
+	}
+	return nil
+}
+
+func (s *Service) appendPiece(out io.Writer, piece domain.UploadChunkRecord) error {
+	file, err := os.Open(s.PiecePath(piece.SessionID, piece.FileToken, piece.ChunkIndex))
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	digest := sha256.New()
+	size, err := Copy(io.MultiWriter(out, digest), file)
+	if err != nil {
+		return err
+	}
+	if size != piece.SizeBytes {
+		return InvalidError("chunk size changed before commit")
+	}
+	if piece.SHA256 != "" && !strings.EqualFold(piece.SHA256, hex.EncodeToString(digest.Sum(nil))) {
+		return InvalidError("chunk checksum mismatch before commit")
+	}
+	return nil
 }
 
 func removePieces(ctx context.Context, folder string) bool {
@@ -108,13 +176,37 @@ func uploadIsOver(status string, known bool, pieces string) bool {
 	return err == nil && time.Since(info.ModTime()) > idleUpload
 }
 
+// sweepStaged removes content that was never completed. Content with a recovery file belongs to Recover.
+func (s *Service) sweepStaged() error {
+	folder := filepath.Join(s.root, incomingFolder)
+	files, err := os.ReadDir(folder)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, file := range files {
+		info, err := file.Info()
+		if err != nil || time.Since(info.ModTime()) < idleStaged {
+			continue
+		}
+		resourceID, _, _ := strings.Cut(file.Name(), "__")
+		if _, err := os.Lstat(filepath.Join(s.root, RecoveryDir, RecoveryName(resourceID))); errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, os.Remove(filepath.Join(folder, file.Name())))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // RunUploadSweep sweeps at once and then every interval, until ctx ends.
 func (s *Service) RunUploadSweep(ctx context.Context, interval time.Duration) {
 	sweep := func() {
 		pass, cancel := context.WithTimeout(ctx, sweepMaxTime)
 		defer cancel()
 		removed, err := s.SweepUploads(pass, sweepMaxUploads)
-		if err != nil && pass.Err() == nil {
+		if err = errors.Join(err, s.sweepStaged()); err != nil && pass.Err() == nil {
 			slog.WarnContext(ctx, "sweep of finished uploads failed", "error", err)
 		}
 		if removed > 0 {

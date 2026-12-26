@@ -691,6 +691,12 @@ func (lock *Lock) removePath() error {
 	return SyncDirectory(lock.directory)
 }
 
+// drop releases the lock and removes its file, which nothing needs as long as nobody works on the resource.
+func (lock *Lock) drop() {
+	_ = lock.removePath()
+	_ = lock.Release()
+}
+
 func (lock *Lock) Release() error {
 	if lock == nil {
 		return nil

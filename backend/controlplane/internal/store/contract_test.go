@@ -50,6 +50,7 @@ type contract struct {
 type contractStore interface {
 	AcquireRunLease(context.Context, domain.AcquireRunLeaseInput) (domain.RunLeaseRecord, error)
 	AddResourcesToCollection(context.Context, domain.AddResourcesToCollectionInput) (domain.AddResourcesToCollectionResult, error)
+	AdoptResource(context.Context, domain.AdoptResourceInput) (domain.AdoptResourceResult, error)
 	AppendRunEvent(context.Context, domain.AppendRunEventInput) (domain.RunEventRecord, error)
 	AppendRunEventIfRunActive(context.Context, domain.AppendRunEventInput) (domain.RunEventRecord, RunEventAppendOutcome, error)
 	AppendUploadSessionEvent(context.Context, domain.AppendUploadSessionEventInput) (domain.UploadSessionEventRecord, error)
@@ -72,7 +73,6 @@ type contractStore interface {
 	CreateUser(context.Context, domain.CreateUserInput) (domain.UserAccount, error)
 	DeleteBisqueCredentialBySessionID(context.Context, string) error
 	FinalizeRunTokenUsage(context.Context, domain.FinalizeRunTokenUsageInput) (domain.RunTokenUsageSummary, bool, error)
-	FindActiveResourceByShaForUser(context.Context, string, string, string, int64) (domain.ResourceRecord, error)
 	FindRunByIdempotencyKey(context.Context, string, string, string) (domain.RunRecord, bool, error)
 	GetActiveBisqueCredentialForUser(context.Context, string, string) (domain.BisqueCredentialRecord, bool, error)
 	GetArtifactForUser(context.Context, string, string) (domain.ArtifactRecord, error)

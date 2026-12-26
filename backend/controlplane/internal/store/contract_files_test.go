@@ -244,13 +244,14 @@ var fileContract = []contractCase{
 		c.lists(c.library(owner, domain.ResourceListInput{Limit: 2, Offset: 1}), ids[1:3]...)
 
 		// Of several files with the same bytes, the newest one stands for them.
-		same, err := c.store.FindActiveResourceByShaForUser(c.Context(), owner.userID, owner.orgID, "abc123", 5)
+		again := newFile(owner.userID, "")
+		again.Resource.OwnerOrgID, again.Resource.SHA256, again.Resource.SizeBytes = owner.orgID, "abc123", 5
+		again.DuplicateEvent = &domain.AppendResourceEventInput{EventType: "resource.upload_deduplicated"}
+		same, err := c.store.AdoptResource(c.Context(), again)
 		c.must(err)
-		if same.ResourceID != ids[0] {
+		if !same.Duplicate || same.Resource.ResourceID != ids[0] {
 			c.Fatalf("file with the same bytes = %+v, want %s", same, ids[0])
 		}
-		_, err = c.store.FindActiveResourceByShaForUser(c.Context(), owner.userID, owner.orgID, "abc123", 6)
-		c.refuses(err, ErrNotFound)
 	}},
 
 	{"a file without an organization belongs to its owner in every organization", func(c contract) {

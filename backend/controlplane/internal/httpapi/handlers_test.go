@@ -3442,7 +3442,7 @@ func TestResourceThumbnailMetadataIsConservative(t *testing.T) {
 	root := t.TempDir()
 	write := func(fileID, name string, body []byte) domain.ResourceRecord {
 		t.Helper()
-		storageName := fileID + "__" + safeOriginalFilename(name)
+		storageName := fileID + "__" + resources.SafeFilename(name)
 		if err := os.WriteFile(filepath.Join(root, storageName), body, 0o600); err != nil {
 			t.Fatalf("write %s: %v", name, err)
 		}
@@ -5497,21 +5497,16 @@ func TestV2UploadRetainsDurableReconciliationIntentOnUnknownCatalogOutcome(t *te
 			t.Fatalf("resource list status = %d body=%s", response.Code, response.Body.String())
 		}
 	}
-	// Reconciliation runs independently of the viewer hot path. Recover the
-	// catalog and wait for the bounded worker without issuing a request that
-	// could hide a broken steady-state scheduler.
-	var resource domain.ResourceRecord
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		resource, err = catalog.GetResourceForUser(context.Background(), retained.FileID, "unknown-user", "unknown-org")
-		_, intentErr := os.Stat(filepath.Join(uploadRoot, resources.RecoveryDir, resources.RecoveryName(retained.FileID)))
-		if err == nil && errors.Is(intentErr, os.ErrNotExist) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("background catalog reconciliation did not converge: catalog=%v intent=%v", err, intentErr)
-		}
-		time.Sleep(10 * time.Millisecond)
+	recovery, err := NewResources(ServerDeps{Store: catalog, UploadRoot: uploadRoot})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := recovery.Recover(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	resource, err := catalog.GetResourceForUser(context.Background(), retained.FileID, "unknown-user", "unknown-org")
+	if err != nil {
+		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(uploadRoot, resource.StoragePath)); err != nil {
 		t.Fatalf("reconciled catalog row points at removed data: %v", err)
@@ -6997,34 +6992,6 @@ func TestV2UploadSessionLargeFolderCatalogsManySmallFilesWithoutPerFileChunkScan
 	}
 }
 
-func TestOrganizationByIDUsesExactLookupWhenAvailable(t *testing.T) {
-	t.Parallel()
-
-	org := domain.Organization{
-		OrgID:     "bench-org",
-		Name:      "Benchmark Organization",
-		Status:    "active",
-		CreatedAt: domain.Now(),
-		UpdatedAt: domain.Now(),
-		Metadata:  domain.JSONMap{"source": "test"},
-	}
-	mem := store.NewMemoryStore()
-	store := &exactOrganizationLookupStore{MemoryStore: mem, org: org}
-	found, ok, err := (ServerDeps{Store: store}).organizationByID(context.Background(), " bench-org ")
-	if err != nil {
-		t.Fatalf("organizationByID: %v", err)
-	}
-	if !ok || found.OrgID != org.OrgID {
-		t.Fatalf("organizationByID = %+v found=%t, want exact org", found, ok)
-	}
-	if store.getCalls != 1 {
-		t.Fatalf("GetOrganization calls = %d, want 1", store.getCalls)
-	}
-	if store.listCalls != 0 {
-		t.Fatalf("ListOrganizations calls = %d, want exact lookup without full list scan", store.listCalls)
-	}
-}
-
 func BenchmarkV2UploadSessionManySmallFiles(b *testing.B) {
 	for _, fileCount := range []int{1000, 10000} {
 		b.Run(fmt.Sprintf("%d_files", fileCount), func(b *testing.B) {
@@ -7127,49 +7094,6 @@ func BenchmarkV2UploadSessionManySmallFilesPostgres(b *testing.B) {
 	}
 }
 
-func TestCopyWithPooledBufferAvoidsWriterToFastPath(t *testing.T) {
-	t.Parallel()
-
-	source := &writerToProbeReader{data: []byte("microscopy tile bytes")}
-	var destination bytes.Buffer
-
-	copied, err := copyWithPooledBuffer(&destination, source)
-	if err != nil {
-		t.Fatalf("copyWithPooledBuffer: %v", err)
-	}
-	if copied != int64(len(source.data)) {
-		t.Fatalf("copied = %d, want %d", copied, len(source.data))
-	}
-	if destination.String() != string(source.data) {
-		t.Fatalf("destination = %q, want %q", destination.String(), string(source.data))
-	}
-	if source.writerToCalled {
-		t.Fatalf("copyWithPooledBuffer used WriterTo fast path instead of the pooled buffer")
-	}
-}
-
-type writerToProbeReader struct {
-	data           []byte
-	offset         int
-	writerToCalled bool
-}
-
-func (r *writerToProbeReader) Read(p []byte) (int, error) {
-	if r.offset >= len(r.data) {
-		return 0, io.EOF
-	}
-	n := copy(p, r.data[r.offset:])
-	r.offset += n
-	return n, nil
-}
-
-func (r *writerToProbeReader) WriteTo(w io.Writer) (int64, error) {
-	r.writerToCalled = true
-	n, err := w.Write(r.data[r.offset:])
-	r.offset += n
-	return int64(n), err
-}
-
 func TestV2UploadSessionRejectsTamperedVerifiedChunkBeforeCommit(t *testing.T) {
 	t.Parallel()
 
@@ -7187,7 +7111,7 @@ func TestV2UploadSessionRejectsTamperedVerifiedChunkBeforeCommit(t *testing.T) {
 
 	created := createUploadSessionForTest(t, router, createBody, "tamper-user", "tamper-org", http.StatusCreated)
 	uploadChunkForTest(t, router, created.Session.SessionID, "tamper-file", 0, 0, payload, hex.EncodeToString(chunkSHA[:]), "tamper-user", "tamper-org")
-	chunkPath := resources.New(uploadRoot, mem).PiecePath(created.Session.SessionID, "tamper-file", 0)
+	chunkPath := resources.New(uploadRoot, mem, nil).PiecePath(created.Session.SessionID, "tamper-file", 0)
 	if err := os.WriteFile(chunkPath, []byte("changed-data"), 0o644); err != nil {
 		t.Fatalf("tamper staged chunk: %v", err)
 	}
@@ -7470,6 +7394,16 @@ func (s *unknownOutcomeUploadStore) UpsertResource(ctx context.Context, input do
 	return record, err
 }
 
+func (s *unknownOutcomeUploadStore) AdoptResource(ctx context.Context, input domain.AdoptResourceInput) (domain.AdoptResourceResult, error) {
+	result, err := s.MemoryStore.AdoptResource(ctx, input)
+	if err == nil {
+		s.mu.Lock()
+		s.successfulWrites++
+		s.mu.Unlock()
+	}
+	return result, err
+}
+
 func (s *unknownOutcomeUploadStore) successfulWriteCount() int {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -7484,26 +7418,6 @@ func (s *unknownOutcomeUploadStore) GetResourceForUser(ctx context.Context, reso
 		return domain.ResourceRecord{}, errors.New("catalog reconciliation lookup unavailable")
 	}
 	return s.MemoryStore.GetResourceForUser(ctx, resourceID, userID, orgID)
-}
-
-type exactOrganizationLookupStore struct {
-	*store.MemoryStore
-	org       domain.Organization
-	getCalls  int
-	listCalls int
-}
-
-func (s *exactOrganizationLookupStore) ListOrganizations(context.Context, int, string) ([]domain.Organization, error) {
-	s.listCalls++
-	return []domain.Organization{s.org}, nil
-}
-
-func (s *exactOrganizationLookupStore) GetOrganization(_ context.Context, orgID string) (domain.Organization, bool, error) {
-	s.getCalls++
-	if strings.TrimSpace(orgID) != s.org.OrgID {
-		return domain.Organization{}, false, nil
-	}
-	return s.org, true, nil
 }
 
 type uploadFileFixture struct {
@@ -13459,7 +13373,7 @@ func writeTestUploadFile(t *testing.T, uploadRoot string, originalName string, d
 		t.Fatalf("create upload root: %v", err)
 	}
 	fileID := domain.NewID("file")
-	safeName := safeOriginalFilename(originalName)
+	safeName := resources.SafeFilename(originalName)
 	path := filepath.Join(uploadRoot, fileID+"__"+safeName)
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		t.Fatalf("write upload fixture: %v", err)

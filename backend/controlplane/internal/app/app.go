@@ -267,6 +267,7 @@ func New(cfg config.Config) (*App, error) {
 		return nil, err
 	}
 	startFns = append(startFns, func(ctx context.Context) error {
+		go files.RunRecovery(ctx, time.Minute)
 		go files.RunUploadSweep(ctx, time.Hour)
 		return nil
 	})

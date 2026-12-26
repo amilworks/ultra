@@ -1,0 +1,301 @@
+package resources
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"maps"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
+)
+
+// Content is written here and moves out in one step when it is complete. Nothing in here is a file of a person yet.
+const incomingFolder = ".incoming"
+
+const (
+	// The last steps of an adoption go on without the person who asked for it, for this long at most.
+	adoptTime = time.Minute
+	// How long the database may take to enter a file.
+	enterTime = 20 * time.Second
+)
+
+// Owner is the person a file belongs to.
+type Owner struct {
+	UserID string `json:"user_id,omitempty"`
+	OrgID  string `json:"org_id,omitempty"`
+	Role   string `json:"role,omitempty"`
+}
+
+func (owner Owner) normalized() Owner {
+	owner.UserID = strings.TrimSpace(owner.UserID)
+	owner.OrgID = strings.TrimSpace(owner.OrgID)
+	owner.Role = strings.TrimSpace(owner.Role)
+	if owner.UserID == "" {
+		owner.UserID = "local-user"
+	}
+	if owner.Role == "" {
+		owner.Role = "researcher"
+	}
+	return owner
+}
+
+// Upload is what is known about a new file besides its content.
+type Upload struct {
+	Owner       Owner          `json:"-"` // kept beside the upload in a recovery file
+	Name        string         `json:"name"`
+	ContentType string         `json:"content_type,omitempty"`
+	ProjectID   string         `json:"project_id,omitempty"`
+	SourceType  string         `json:"source_type"`
+	SourceURI   string         `json:"source_uri,omitempty"`
+	RunID       string         `json:"run_id,omitempty"` // the run whose worker brought the file
+	Event       string         `json:"event"`
+	EventData   domain.JSONMap `json:"event_data,omitempty"`
+	// Dedupe answers with a file of the owner that has the same content, if there is one, instead of keeping it twice.
+	Dedupe bool `json:"dedupe,omitempty"`
+}
+
+// StagedFile is the complete content of a file that is not a resource yet.
+type StagedFile struct {
+	ID        string // of the resource it becomes
+	Path      string
+	SizeBytes int64
+	SHA256    string
+}
+
+// Ingest makes a new file of what body gives: it writes and hashes the content once, then adopts it.
+func (s *Service) Ingest(ctx context.Context, upload Upload, body io.Reader) (domain.ResourceRecord, error) {
+	upload.Name = SafeFilename(upload.Name)
+	file, err := s.stage(upload.Name, func(out io.Writer) error {
+		_, err := Copy(out, body)
+		return err
+	})
+	if err != nil {
+		return domain.ResourceRecord{}, err
+	}
+	return s.Adopt(ctx, upload, file)
+}
+
+func (s *Service) stage(name string, write func(io.Writer) error) (StagedFile, error) {
+	folder := filepath.Join(s.root, incomingFolder)
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		return StagedFile{}, err
+	}
+	staged := StagedFile{ID: domain.NewID("file")}
+	staged.Path = filepath.Join(folder, staged.ID+"__"+SafeFilename(name))
+	file, err := os.Create(staged.Path)
+	if err != nil {
+		return StagedFile{}, err
+	}
+	digest := sha256.New()
+	err = write(io.MultiWriter(file, digest))
+	if err == nil {
+		staged.SizeBytes, err = file.Seek(0, io.SeekCurrent)
+	}
+	if err = errors.Join(err, file.Close()); err != nil {
+		s.Discard(staged)
+		return StagedFile{}, err
+	}
+	staged.SHA256 = hex.EncodeToString(digest.Sum(nil))
+	return staged, nil
+}
+
+// Discard removes staged content that is not wanted. What it cannot remove is left to the sweep.
+func (s *Service) Discard(file StagedFile) {
+	_ = os.Remove(file.Path)
+}
+
+// Adopt makes staged content a resource. A file gets into the catalog in no other way.
+//
+// It writes a recovery file with all that is known and moves the content into place. Then one transaction checks the
+// limits, looks for the same content, and writes the row and its event. If that fails, the content is removed. If the
+// database does not say whether it failed, the content and the recovery file stay, and Recover ends the work.
+func (s *Service) Adopt(ctx context.Context, upload Upload, file StagedFile) (domain.ResourceRecord, error) {
+	entry := adoption{
+		ResourceID: file.ID,
+		Place:      filepath.Base(file.Path),
+		Owner:      upload.Owner.normalized(),
+		CreatedAt:  domain.Now(),
+		SizeBytes:  file.SizeBytes,
+		SHA256:     file.SHA256,
+		Upload:     &upload,
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), adoptTime)
+	defer cancel()
+	resource, err := s.adopt(ctx, entry)
+	if err != nil {
+		s.Discard(file)
+		return domain.ResourceRecord{}, fmt.Errorf("adopt %s: %w", file.ID, err)
+	}
+	return resource, nil
+}
+
+func (s *Service) adopt(ctx context.Context, entry adoption) (domain.ResourceRecord, error) {
+	root, err := os.OpenRoot(s.root)
+	if err != nil {
+		return domain.ResourceRecord{}, err
+	}
+	defer root.Close()
+	// The lock keeps Recover away from an adoption that is still going on.
+	lock, err := AcquireLock(ctx, root, entry.ResourceID, "")
+	if err != nil {
+		return domain.ResourceRecord{}, err
+	}
+	defer lock.drop()
+	var resource domain.ResourceRecord
+	if err = writeNote(root, entry.note(), entry); err == nil {
+		resource, err = s.complete(ctx, root, entry)
+	}
+	if err != nil && !errors.Is(err, store.ErrOutcomeUnknown) {
+		s.forget(ctx, root, entry)
+	}
+	return resource, err
+}
+
+// complete takes an adoption from its recovery file to the end. Steps that were done before are not done twice.
+func (s *Service) complete(ctx context.Context, root *os.Root, entry adoption) (domain.ResourceRecord, error) {
+	if err := s.moveIntoPlace(root, entry); err != nil {
+		return domain.ResourceRecord{}, err
+	}
+	limits, err := s.limits(ctx, entry.Owner, entry.Upload.ProjectID)
+	if err != nil {
+		return domain.ResourceRecord{}, err
+	}
+	path := filepath.Join(s.root, entry.Place)
+	input := domain.AdoptResourceInput{Resource: s.describe(path, entry), Limits: limits}
+	input.Event = domain.AppendResourceEventInput{
+		ActorUserID: entry.Owner.UserID, ActorOrgID: entry.Owner.OrgID,
+		EventType: entry.Upload.Event, Metadata: eventData(input.Resource, entry.Upload.EventData),
+	}
+	if entry.Upload.Dedupe {
+		input.DuplicateEvent = &domain.AppendResourceEventInput{
+			ActorUserID: entry.Owner.UserID, ActorOrgID: entry.Owner.OrgID,
+			EventType: "resource.upload_deduplicated", Metadata: entry.Upload.EventData,
+		}
+	}
+	result, err := s.enter(ctx, input)
+	if err != nil {
+		return domain.ResourceRecord{}, err
+	}
+	if result.Duplicate {
+		s.forget(ctx, root, entry)
+		return result.Resource, nil
+	}
+	if err := root.Remove(entry.note()); err != nil {
+		slog.WarnContext(ctx, "the recovery file of a finished upload was not removed", "resource_id", entry.ResourceID, "error", err)
+	}
+	if s.formats != nil {
+		s.formats.Adopted(ctx, path, result.Resource)
+	}
+	return result.Resource, nil
+}
+
+func (s *Service) moveIntoPlace(root *os.Root, entry adoption) error {
+	if err := writeNote(root, entry.ownerNote(), ownerNote{
+		Owner: entry.Owner, SourceURI: entry.Upload.SourceURI, SourceType: entry.Upload.SourceType, ProjectID: entry.Upload.ProjectID,
+	}); err != nil {
+		return err
+	}
+	_, err := root.Lstat(entry.Place)
+	if errors.Is(err, os.ErrNotExist) {
+		return root.Rename(entry.staged(), entry.Place)
+	}
+	return err
+}
+
+func (s *Service) describe(path string, entry adoption) domain.UpsertResourceInput {
+	upload := entry.Upload
+	resource := domain.UpsertResourceInput{
+		ResourceID:   entry.ResourceID,
+		OriginalName: upload.Name,
+		ContentType:  upload.ContentType,
+		SizeBytes:    entry.SizeBytes,
+		SHA256:       entry.SHA256,
+		StorageURI:   StorageURI(path),
+		StoragePath:  filepath.Base(path),
+		SourceType:   upload.SourceType,
+		ResourceKind: "file",
+		SourceURI:    upload.SourceURI,
+		ProjectID:    upload.ProjectID,
+		OwnerUserID:  entry.Owner.UserID,
+		OwnerOrgID:   entry.Owner.OrgID,
+		OwnerRole:    entry.Owner.Role,
+		Status:       domain.ResourceStatusActive,
+		CreatedAt:    entry.CreatedAt,
+		UpdatedAt:    domain.Now(),
+		Metadata:     domain.JSONMap{"source": "upload_store"},
+	}
+	if upload.RunID != "" {
+		resource.Metadata["source_run_id"] = upload.RunID
+		resource.Metadata["source_authority"] = "trusted_worker_run"
+	}
+	if s.formats != nil {
+		s.formats.Describe(path, &resource)
+	}
+	return resource
+}
+
+// eventData is what the event of a new file says about it.
+func eventData(resource domain.UpsertResourceInput, extra domain.JSONMap) domain.JSONMap {
+	data := domain.JSONMap{
+		"source_type":   resource.SourceType,
+		"resource_kind": resource.ResourceKind,
+		"original_name": resource.OriginalName,
+		"size_bytes":    resource.SizeBytes,
+		"sha256":        resource.SHA256,
+	}
+	if resource.SourceURI != "" {
+		data["source_uri"] = resource.SourceURI
+	}
+	if resource.ProjectID != "" {
+		data["project_id"] = resource.ProjectID
+	}
+	maps.Copy(data, extra)
+	return data
+}
+
+// enter writes the row and its event. If the database does not confirm them, asking again tells what happened.
+func (s *Service) enter(ctx context.Context, input domain.AdoptResourceInput) (domain.AdoptResourceResult, error) {
+	try := func() (domain.AdoptResourceResult, error) {
+		ctx, cancel := context.WithTimeout(ctx, enterTime)
+		defer cancel()
+		return s.store.AdoptResource(ctx, input)
+	}
+	result, err := try()
+	if !errors.Is(err, store.ErrOutcomeUnknown) {
+		return result, err
+	}
+	if repeated, repeatErr := try(); repeatErr == nil || refused(repeatErr) {
+		return repeated, repeatErr
+	}
+	return result, err
+}
+
+// refused reports whether the store decided that a file is not entered.
+func refused(err error) bool {
+	var quota *domain.ResourceQuotaError
+	return errors.As(err, &quota) || errors.Is(err, store.ErrConflict)
+}
+
+// Files are copied in large steps, which takes far fewer system calls. The pool keeps the memory bounded.
+var copyBuffers = sync.Pool{New: func() any {
+	buffer := make([]byte, 512*1024)
+	return &buffer
+}}
+
+// Copy is io.Copy with a large buffer.
+func Copy(out io.Writer, in io.Reader) (int64, error) {
+	buffer := copyBuffers.Get().(*[]byte)
+	defer copyBuffers.Put(buffer)
+	// The wrappers hide shortcuts of files and connections that would bring their own small buffer.
+	return io.CopyBuffer(struct{ io.Writer }{out}, struct{ io.Reader }{in}, *buffer)
+}

@@ -77,7 +77,7 @@ func firstPathSegment(relPath string) string {
 	return p
 }
 
-// sanitizeBundleSegment validates ONE path segment for a bundle. Unlike safeOriginalFilename
+// sanitizeBundleSegment validates ONE path segment for a bundle. Unlike resources.SafeFilename
 // it PRESERVES leading dots (zarr's .zattrs/.zarray/.zgroup) and rejects — rather than
 // silently rewrites — any segment with unexpected characters, because a zarr store is
 // content-addressed and a rewritten chunk key would corrupt it. Allows the zarr key
@@ -552,7 +552,7 @@ func finalizedBundleFileIdentity(path string, verifyContent bool) (bundleTreeAct
 		return bundleTreeActualFile{}, fmt.Errorf("bundle contains non-regular entry %q", filepath.Base(path))
 	}
 	hasher := sha256.New()
-	written, hashErr := copyWithPooledBuffer(hasher, file)
+	written, hashErr := resources.Copy(hasher, file)
 	after, statErr := file.Stat()
 	closeErr := file.Close()
 	if hashErr != nil {

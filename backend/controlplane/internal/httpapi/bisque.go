@@ -1664,7 +1664,7 @@ func (service *BisqueService) UploadNamedFile(ctx context.Context, originalName 
 func (service *BisqueService) UploadNamedBytes(ctx context.Context, originalName string, content []byte, credentials BisqueCredentials) (BisqueUploadRecord, error) {
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
-	part, err := writer.CreateFormFile("file", safeOriginalFilename(originalName))
+	part, err := writer.CreateFormFile("file", resources.SafeFilename(originalName))
 	if err != nil {
 		return BisqueUploadRecord{}, err
 	}
@@ -2150,7 +2150,7 @@ func saveImportedUploadFile(root string, originalName string, contentType string
 		return uploadedFileRecord{}, err
 	}
 	fileID := domain.NewID("file")
-	safeName := safeOriginalFilename(originalName)
+	safeName := resources.SafeFilename(originalName)
 	target := filepath.Join(root, fileID+"__"+safeName)
 	if !resources.PathIsUnderRoot(root, target) {
 		return uploadedFileRecord{}, errUnsafeArtifactPath

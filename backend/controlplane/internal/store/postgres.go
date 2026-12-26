@@ -3391,36 +3391,6 @@ SELECT EXISTS (SELECT 1 FROM tombstoned)`, resourceID, claimedAt.UTC()).Scan(&pu
 	return purged, nil
 }
 
-// resourceUsageWhere aggregates active-resource count + bytes for one ownership column.
-// A server-side aggregate so a quota check costs one indexed scan instead of shipping the
-// whole catalog to the app and capping it.
-func (s *PostgresStore) resourceUsageWhere(ctx context.Context, column, value string) (int, int64, error) {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return 0, 0, nil
-	}
-	var count int64
-	var bytes int64
-	// column is a fixed identifier chosen by the typed callers below, never user input.
-	query := `SELECT count(*), COALESCE(sum(size_bytes), 0) FROM control_resources WHERE status = 'active' AND ` + column + ` = $1`
-	if err := s.pool.QueryRow(ctx, query, value).Scan(&count, &bytes); err != nil {
-		return 0, 0, mapPgError(err)
-	}
-	return int(count), bytes, nil
-}
-
-func (s *PostgresStore) ResourceUsageForOwner(ctx context.Context, userID string) (int, int64, error) {
-	return s.resourceUsageWhere(ctx, "owner_user_id", userID)
-}
-
-func (s *PostgresStore) ResourceUsageForOrg(ctx context.Context, orgID string) (int, int64, error) {
-	return s.resourceUsageWhere(ctx, "owner_org_id", orgID)
-}
-
-func (s *PostgresStore) ResourceUsageForProject(ctx context.Context, projectID string) (int, int64, error) {
-	return s.resourceUsageWhere(ctx, "project_id", projectID)
-}
-
 // ClearUploadSessionIdempotencyKey nulls a session's idempotency_key so a re-upload of
 // the same content can claim a fresh session (the partial unique index excludes empty
 // keys). A no-op if the session does not exist.
@@ -3802,25 +3772,23 @@ func (s *PostgresStore) ListUploadSessionEvents(ctx context.Context, sessionID s
 	return events, nil
 }
 
-func (s *PostgresStore) FindActiveResourceByShaForUser(ctx context.Context, userID string, orgID string, sha256 string, sizeBytes int64) (domain.ResourceRecord, error) {
-	row, err := s.queries.FindActiveResourceByShaForUser(ctx, sqlc.FindActiveResourceByShaForUserParams{
-		OwnerUserID: strings.TrimSpace(userID),
-		OwnerOrgID:  nullableText(orgID),
-		Sha256:      nullableText(sha256),
-		SizeBytes:   sizeBytes,
-	})
-	if err != nil {
-		return domain.ResourceRecord{}, mapPgError(err)
-	}
-	return resourceFromRow(row), nil
-}
-
 func (s *PostgresStore) UpsertResource(ctx context.Context, input domain.UpsertResourceInput) (domain.ResourceRecord, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return domain.ResourceRecord{}, err
 	}
 	defer tx.Rollback(ctx)
+	resource, err := s.upsertResourceTx(ctx, tx, input)
+	if err != nil {
+		return domain.ResourceRecord{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return domain.ResourceRecord{}, err
+	}
+	return resource, nil
+}
+
+func (s *PostgresStore) upsertResourceTx(ctx context.Context, tx pgx.Tx, input domain.UpsertResourceInput) (domain.ResourceRecord, error) {
 	resourceID := input.ResourceID
 	if resourceID == "" {
 		resourceID = domain.NewID("file")
@@ -3893,9 +3861,6 @@ func (s *PostgresStore) UpsertResource(ctx context.Context, input domain.UpsertR
 	resource := resourceFromRow(row)
 	if err := upsertResourceSearchDocumentTx(ctx, tx, resource); err != nil {
 		return domain.ResourceRecord{}, mapPgError(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return domain.ResourceRecord{}, err
 	}
 	return resource, nil
 }
@@ -5724,6 +5689,10 @@ func (s *PostgresStore) ResourceStorageStats(ctx context.Context) (domain.Resour
 }
 
 func (s *PostgresStore) CreateResourceEvent(ctx context.Context, input domain.AppendResourceEventInput) (domain.ResourceEventRecord, error) {
+	return createResourceEvent(ctx, s.queries, input)
+}
+
+func createResourceEvent(ctx context.Context, queries *sqlc.Queries, input domain.AppendResourceEventInput) (domain.ResourceEventRecord, error) {
 	eventID := strings.TrimSpace(input.EventID)
 	if eventID == "" {
 		eventID = domain.NewID("resource_event")
@@ -5732,7 +5701,7 @@ func (s *PostgresStore) CreateResourceEvent(ctx context.Context, input domain.Ap
 	if ts.IsZero() {
 		ts = domain.Now()
 	}
-	row, err := s.queries.CreateResourceEvent(ctx, sqlc.CreateResourceEventParams{
+	row, err := queries.CreateResourceEvent(ctx, sqlc.CreateResourceEventParams{
 		EventID:     eventID,
 		ResourceID:  strings.TrimSpace(input.ResourceID),
 		ActorUserID: nullableText(input.ActorUserID),

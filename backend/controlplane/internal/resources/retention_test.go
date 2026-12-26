@@ -186,7 +186,7 @@ func TestReconcileResourceLifecycleFencesBackfillsLegacyCatalogStates(t *testing
 	}
 
 	for attempt := 1; attempt <= 2; attempt++ {
-		reconciled, err := New(rootPath, mem).reconcileFences(ctx, 2)
+		reconciled, err := New(rootPath, mem, nil).reconcileFences(ctx, 2)
 		if err != nil {
 			t.Fatalf("reconcile attempt %d: %v", attempt, err)
 		}
@@ -234,7 +234,7 @@ func TestReconcileResourceLifecycleFencesRechecksStateUnderLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	flipping := &restoreDuringLifecycleListStore{MemoryStore: mem, resourceID: resourceID}
-	reconciled, err := New(rootPath, flipping).reconcileFences(ctx, 10)
+	reconciled, err := New(rootPath, flipping, nil).reconcileFences(ctx, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +283,7 @@ func TestReconcileResourceLifecycleFencesHealsActiveSoftDeleteCrashBoundaries(t 
 					t.Fatal(err)
 				}
 			}
-			reconciled, err := New(rootPath, mem).reconcileFences(ctx, 1)
+			reconciled, err := New(rootPath, mem, nil).reconcileFences(ctx, 1)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -315,7 +315,7 @@ func TestLifecycleFenceRepairHealsCrashBoundaryOnSurvivingReplica(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	go New(rootPath, mem).RunFenceRepair(ctx, 5*time.Millisecond)
+	go New(rootPath, mem, nil).RunFenceRepair(ctx, 5*time.Millisecond)
 	if err := ensureResourceFilesystemDeleteFence(root, resourceID); err != nil {
 		t.Fatal(err)
 	}
@@ -369,7 +369,7 @@ func TestSoftDeleteFenceRepairContinuesPastBusyResource(t *testing.T) {
 	}
 	defer held.Release() //nolint:errcheck // test cleanup
 
-	reconciled, reconcileErr := New(rootPath, mem).repairFences(ctx)
+	reconciled, reconcileErr := New(rootPath, mem, nil).repairFences(ctx)
 	if reconcileErr == nil || !strings.Contains(reconcileErr.Error(), busyID) {
 		t.Fatalf("reconciliation error = %v, want isolated busy-resource error", reconcileErr)
 	}
@@ -410,7 +410,7 @@ func TestLifecycleFenceStartupContinuesPastMalformedMarker(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	reconciled, reconcileErr := New(rootPath, mem).reconcileFences(ctx, 1)
+	reconciled, reconcileErr := New(rootPath, mem, nil).reconcileFences(ctx, 1)
 
 	if reconcileErr != nil {
 		t.Fatalf("entry-local malformed marker made reconciliation fatal: %v", reconcileErr)
@@ -581,7 +581,7 @@ func TestConcurrentLifecycleFenceReconcilersHealActiveMarkerIdempotently(t *test
 	for range 2 {
 		go func() {
 			<-start
-			_, err := New(rootPath, mem).reconcileFences(ctx, 1)
+			_, err := New(rootPath, mem, nil).reconcileFences(ctx, 1)
 			results <- err
 		}()
 	}
@@ -616,7 +616,7 @@ func TestReclaimExternalResourcePublishesPermanentFenceBeforeCatalogBlock(t *tes
 		t.Fatal(err)
 	}
 	observing := &fenceObservingRetentionStore{MemoryStore: mem, root: rootPath}
-	reclaimed, bytes, err := New(rootPath, observing).reclaimBatch(ctx, 1, nil)
+	reclaimed, bytes, err := New(rootPath, observing, nil).reclaimBatch(ctx, 1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -738,7 +738,7 @@ func TestReclaimExpiredResourcesRemovesLeadingDotResourceWithoutTouchingNeighbor
 	if _, err := mem.SoftDeleteResourceForUser(ctx, resourceID, "u", "o", time.Now().Add(-31*24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	reclaimed, bytes, err := New(root, mem).reclaimBatch(ctx, 10, nil)
+	reclaimed, bytes, err := New(root, mem, nil).reclaimBatch(ctx, 10, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -806,7 +806,7 @@ func TestReclaimExpiredNiftiDoesNotDeleteNestedResourceAtLegacySidecarPath(t *te
 	if _, err := mem.SoftDeleteResourceForUser(ctx, deletedID, "u", "o", time.Now().Add(-31*24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	reclaimed, _, err := New(root, mem).reclaimBatch(ctx, 10, nil)
+	reclaimed, _, err := New(root, mem, nil).reclaimBatch(ctx, 10, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -842,7 +842,7 @@ func TestReclaimExpiredResourcesRejectsSpecialResourceIDWithoutDeletingBundles(t
 		ResourceID: ".", StorageURI: StorageURI(source), Status: domain.ResourceStatusPurging, UpdatedAt: claimedAt,
 	}}}
 
-	reclaimed, bytes, err := New(root, stub).reclaimBatch(ctx, 10, nil)
+	reclaimed, bytes, err := New(root, stub, nil).reclaimBatch(ctx, 10, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -890,7 +890,7 @@ func TestRetentionSweepContinuesPastClassificationCapForManagedFileURI(t *testin
 		UpdatedAt:   claimedAt.Add(time.Duration(poisonCount) * time.Nanosecond),
 	})
 	stub := &retentionGCStub{claims: claims}
-	reclaimed, bytes, err := New(root, stub).Reclaim(context.Background(), batch)
+	reclaimed, bytes, err := New(root, stub, nil).Reclaim(context.Background(), batch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1004,7 +1004,7 @@ func TestReclaimExpiredResourcesDeletesStrictDerivativeNamespace(t *testing.T) {
 	if _, err := mem.SoftDeleteResourceForUser(ctx, resourceID, "u", "o", time.Now().Add(-31*24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	reclaimed, bytes, err := New(root, mem).reclaimBatch(ctx, 10, nil)
+	reclaimed, bytes, err := New(root, mem, nil).reclaimBatch(ctx, 10, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1424,7 +1424,7 @@ func TestReclaimExpiredResourcesFailsClosedOnEscapingDerivedSymlink(t *testing.T
 	if _, err := mem.SoftDeleteResourceForUser(ctx, resourceID, "u", "o", time.Now().Add(-31*24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	reclaimed, bytes, err := New(root, mem).reclaimBatch(ctx, 1, nil)
+	reclaimed, bytes, err := New(root, mem, nil).reclaimBatch(ctx, 1, nil)
 	if err == nil || !strings.Contains(err.Error(), "inventory claimed derivative namespaces") {
 		t.Fatalf("reclaim error = %v, want derived-root preflight failure", err)
 	}
@@ -1516,7 +1516,7 @@ func TestReclaimExpiredResources(t *testing.T) {
 		t.Fatalf("retention backlog count = %d, want 2 (the two past-window resources)", backlog.Count)
 	}
 
-	reclaimed, bytes, err := New(root, mem).reclaimBatch(ctx, 100, nil)
+	reclaimed, bytes, err := New(root, mem, nil).reclaimBatch(ctx, 100, nil)
 	if err != nil {
 		t.Fatalf("reclaim: %v", err)
 	}
@@ -1616,7 +1616,7 @@ func TestReclaimExpiredResourcesDeletesCatalogFileStorageURI(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	reclaimed, bytes, err := New(root, mem).reclaimBatch(ctx, 100, nil)
+	reclaimed, bytes, err := New(root, mem, nil).reclaimBatch(ctx, 100, nil)
 	if err != nil {
 		t.Fatalf("reclaim: %v", err)
 	}
@@ -1670,7 +1670,7 @@ func TestReclaimExpiredResourcesDeletesRelativeStoragePathUnderRoot(t *testing.T
 		t.Fatal(err)
 	}
 
-	reclaimed, bytes, err := New(root, mem).reclaimBatch(ctx, 100, nil)
+	reclaimed, bytes, err := New(root, mem, nil).reclaimBatch(ctx, 100, nil)
 	if err != nil {
 		t.Fatalf("reclaim: %v", err)
 	}
@@ -1711,7 +1711,7 @@ func TestReclaimExpiredResourcesDoesNotPurgeWhenArtifactRemovalFails(t *testing.
 		t.Fatal(err)
 	}
 
-	reclaimed, bytes, err := New(root, mem).reclaimBatch(ctx, 100, nil)
+	reclaimed, bytes, err := New(root, mem, nil).reclaimBatch(ctx, 100, nil)
 	if err != nil {
 		t.Fatalf("reclaim: %v", err)
 	}
@@ -1756,7 +1756,7 @@ func TestReclaimPartialCleanupKeepsPurgingFence(t *testing.T) {
 	if _, err := mem.SoftDeleteResourceForUser(ctx, resourceID, "u", "o", time.Now().Add(-31*24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	reclaimed, bytes, err := New(root, mem).reclaimBatch(ctx, 1, nil)
+	reclaimed, bytes, err := New(root, mem, nil).reclaimBatch(ctx, 1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1799,7 +1799,7 @@ func TestReclaimPurgeFailureKeepsPurgingFence(t *testing.T) {
 		t.Fatal(err)
 	}
 	gcStore := &failingPurgeRetentionStore{MemoryStore: mem, err: errors.New("catalog unavailable")}
-	reclaimed, bytes, err := New(root, gcStore).reclaimBatch(ctx, 1, nil)
+	reclaimed, bytes, err := New(root, gcStore, nil).reclaimBatch(ctx, 1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1849,7 +1849,7 @@ func TestReclaimRejectsSymlinkedManagedSource(t *testing.T) {
 	if _, err := mem.SoftDeleteResourceForUser(ctx, resourceID, "u", "o", time.Now().Add(-31*24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	reclaimed, bytes, err := New(root, mem).reclaimBatch(ctx, 1, nil)
+	reclaimed, bytes, err := New(root, mem, nil).reclaimBatch(ctx, 1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1901,7 +1901,7 @@ func TestReclaimExpiredResourcesDeletesOwnedBundleDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	reclaimed, bytes, err := New(root, mem).reclaimBatch(ctx, 100, nil)
+	reclaimed, bytes, err := New(root, mem, nil).reclaimBatch(ctx, 100, nil)
 	if err != nil {
 		t.Fatalf("reclaim: %v", err)
 	}
@@ -1916,41 +1916,6 @@ func TestReclaimExpiredResourcesDeletesOwnedBundleDirectory(t *testing.T) {
 	}
 	if expired, err := mem.ListResourcesPastRetention(ctx, time.Now(), 100); err != nil || len(expired) != 0 {
 		t.Fatalf("expired resources after bundle reclaim = %+v err=%v, want none", expired, err)
-	}
-}
-
-// TestResourceUsageAggregatesScopeAndExcludeDeleted verifies the quota aggregates count
-// only ACTIVE resources for the requested owner/project — so deleting frees quota and a
-// quota check never mis-counts another user's data.
-func TestResourceUsageAggregatesScopeAndExcludeDeleted(t *testing.T) {
-	t.Parallel()
-	mem := store.NewMemoryStore()
-	ctx := context.Background()
-	mk := func(id, user, project string, bytes int64, deleted bool) {
-		if _, err := mem.UpsertResource(ctx, domain.UpsertResourceInput{
-			ResourceID: id, OwnerUserID: user, ProjectID: project, SizeBytes: bytes, Status: "active",
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if deleted {
-			if _, err := mem.SoftDeleteResourceForUser(ctx, id, user, "", time.Now()); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	mk("r1", "alice", "proj", 100, false)
-	mk("r2", "alice", "proj", 200, false)
-	mk("r3", "alice", "proj", 999, true) // deleted -> excluded from quota
-	mk("r4", "bob", "other", 50, false)  // different owner + project
-
-	if c, b, _ := mem.ResourceUsageForOwner(ctx, "alice"); c != 2 || b != 300 {
-		t.Fatalf("owner usage = %d/%d, want 2/300 (active only, deleted excluded)", c, b)
-	}
-	if c, b, _ := mem.ResourceUsageForProject(ctx, "proj"); c != 2 || b != 300 {
-		t.Fatalf("project usage = %d/%d, want 2/300", c, b)
-	}
-	if c, b, _ := mem.ResourceUsageForOwner(ctx, "bob"); c != 1 || b != 50 {
-		t.Fatalf("bob usage = %d/%d, want 1/50 (scoped to owner)", c, b)
 	}
 }
 
@@ -1974,7 +1939,7 @@ func TestReclaimExpiredResourcesRespectsBatch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	reclaimed, _, err := New(root, mem).reclaimBatch(ctx, 2, nil)
+	reclaimed, _, err := New(root, mem, nil).reclaimBatch(ctx, 2, nil)
 	if err != nil {
 		t.Fatalf("reclaim: %v", err)
 	}
@@ -2019,7 +1984,7 @@ func TestBlockedExternalResourcesDoNotStarveLocalRetention(t *testing.T) {
 	if _, err := mem.SoftDeleteResourceForUser(ctx, localID, "u", "o", time.Now().Add(-31*24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	reclaimed, _, err := New(root, mem).reclaimBatch(ctx, 2, nil)
+	reclaimed, _, err := New(root, mem, nil).reclaimBatch(ctx, 2, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2062,7 +2027,7 @@ func TestConcurrentRetentionGCClaimsEachResourceOnce(t *testing.T) {
 	for range 2 {
 		go func() {
 			<-start
-			reclaimed, _, err := New(root, mem).reclaimBatch(ctx, resourceCount, nil)
+			reclaimed, _, err := New(root, mem, nil).reclaimBatch(ctx, resourceCount, nil)
 			results <- reclaimed
 			errs <- err
 		}()

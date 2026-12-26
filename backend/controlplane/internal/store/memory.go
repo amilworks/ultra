@@ -2309,6 +2309,10 @@ func (s *MemoryStore) UpsertResource(ctx context.Context, input domain.UpsertRes
 	_ = ctx
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.upsertResourceLocked(input)
+}
+
+func (s *MemoryStore) upsertResourceLocked(input domain.UpsertResourceInput) (domain.ResourceRecord, error) {
 	resourceID := input.ResourceID
 	if resourceID == "" {
 		resourceID = domain.NewID("file")
@@ -2482,28 +2486,6 @@ func (s *MemoryStore) ListResourceIDsForOwner(ctx context.Context, userID string
 		}
 	}
 	return existing, nil
-}
-
-func (s *MemoryStore) FindActiveResourceByShaForUser(ctx context.Context, userID string, orgID string, sha256 string, sizeBytes int64) (domain.ResourceRecord, error) {
-	_ = ctx
-	sha256 = strings.TrimSpace(sha256)
-	if sha256 == "" {
-		return domain.ResourceRecord{}, ErrNotFound
-	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	matched := []domain.ResourceRecord{}
-	for _, resource := range s.resources {
-		if resource.Status == "active" && resource.SHA256 == sha256 && resource.SizeBytes == sizeBytes &&
-			resourceVisibleToOwner(resource, userID, orgID) {
-			matched = append(matched, resource)
-		}
-	}
-	if len(matched) == 0 {
-		return domain.ResourceRecord{}, ErrNotFound
-	}
-	sortResourcesNewestFirst(matched)
-	return resourceWithNormalizedTags(matched[0]), nil
 }
 
 func (s *MemoryStore) CreateResourceCollection(ctx context.Context, input domain.CreateResourceCollectionInput) (domain.ResourceCollectionRecord, error) {
@@ -3507,47 +3489,14 @@ func (s *MemoryStore) PurgeClaimedResource(ctx context.Context, resourceID strin
 	return true, nil
 }
 
-// resourceUsageBy aggregates active-resource count + bytes for resources matching key(r).
-// An aggregate so quota checks never load the whole catalog into memory.
-func (s *MemoryStore) resourceUsageBy(want string, key func(domain.ResourceRecord) string) (int, int64) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if strings.TrimSpace(want) == "" {
-		return 0, 0
-	}
-	var count int
-	var bytes int64
-	for _, resource := range s.resources {
-		if strings.TrimSpace(resource.Status) == "active" && strings.TrimSpace(key(resource)) == want {
-			count++
-			bytes += resource.SizeBytes
-		}
-	}
-	return count, bytes
-}
-
-func (s *MemoryStore) ResourceUsageForOwner(ctx context.Context, userID string) (int, int64, error) {
-	_ = ctx
-	count, bytes := s.resourceUsageBy(strings.TrimSpace(userID), func(r domain.ResourceRecord) string { return r.OwnerUserID })
-	return count, bytes, nil
-}
-
-func (s *MemoryStore) ResourceUsageForOrg(ctx context.Context, orgID string) (int, int64, error) {
-	_ = ctx
-	count, bytes := s.resourceUsageBy(strings.TrimSpace(orgID), func(r domain.ResourceRecord) string { return r.OwnerOrgID })
-	return count, bytes, nil
-}
-
-func (s *MemoryStore) ResourceUsageForProject(ctx context.Context, projectID string) (int, int64, error) {
-	_ = ctx
-	count, bytes := s.resourceUsageBy(strings.TrimSpace(projectID), func(r domain.ResourceRecord) string { return r.ProjectID })
-	return count, bytes, nil
-}
-
 func (s *MemoryStore) CreateResourceEvent(ctx context.Context, input domain.AppendResourceEventInput) (domain.ResourceEventRecord, error) {
 	_ = ctx
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.createResourceEventLocked(input)
+}
+
+func (s *MemoryStore) createResourceEventLocked(input domain.AppendResourceEventInput) (domain.ResourceEventRecord, error) {
 	if _, ok := s.resources[strings.TrimSpace(input.ResourceID)]; !ok {
 		return domain.ResourceEventRecord{}, ErrNotFound
 	}

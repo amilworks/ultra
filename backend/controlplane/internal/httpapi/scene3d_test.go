@@ -20,6 +20,7 @@ import (
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
@@ -479,7 +480,7 @@ func seedColmapDirectoryResource(t *testing.T, mem *store.MemoryStore, root, fil
 	// Staged in a subdirectory for the same reason seedTextResource does it: the
 	// upload-catalog migration re-catalogs top-level upload-root entries and would
 	// otherwise clobber the seeded ownership.
-	storageRelative := filepath.Join("staged", fileID+"__"+safeOriginalFilename(name))
+	storageRelative := filepath.Join("staged", fileID+"__"+resources.SafeFilename(name))
 	writeColmapModel(t, filepath.Join(root, storageRelative), relatives...)
 	if _, err := mem.UpsertResource(context.Background(), domain.UpsertResourceInput{
 		ResourceID:   fileID,

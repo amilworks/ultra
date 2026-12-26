@@ -147,6 +147,19 @@ def test_a_worker_that_needs_leases_needs_the_address_of_the_control_plane():
         RuntimeSettings(control_base_url="", control_run_lease_required=True)
 
 
+def test_a_worker_does_not_start_with_the_old_name_of_its_queue():
+    """It would open a second queue beside the one that the other workers share."""
+    old, new = "ULTRA_DEEPAGENTS_WORKER_DURABLE", "ULTRA_CONTROL_NATS_WORKER_DURABLE"
+
+    for refused in ({old: "lab"}, {old: "lab", new: "other"}):
+        with pytest.raises(ValidationError, match=f"{old} must be renamed to {new}") as error:
+            from_env(**refused)
+        assert "lab" not in str(error.value)
+    for accepted in ({old: "ultra-deepagents-worker"}, {old: "lab", new: "lab"}, {new: "lab"}):
+        expected = accepted.get(new, "ultra-deepagents-worker")
+        assert from_env(**accepted).nats_worker_durable == expected
+
+
 def test_the_key_of_the_vision_model_can_be_in_a_file(tmp_path: Path):
     file = tmp_path / "key"
     file.write_text("from-the-file\n", encoding="utf-8")

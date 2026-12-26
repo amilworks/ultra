@@ -272,7 +272,9 @@ class RuntimeSettings(QueueSettings):
     nats_cancel_subject: str = setting(
         "ultra.runs.cancel", "ULTRA_NATS_CANCEL_SUBJECT", "ULTRA_CONTROL_NATS_CANCEL_SUBJECT"
     )
-    nats_worker_durable: str = setting("ultra-deepagents-worker", "ULTRA_DEEPAGENTS_WORKER_DURABLE")
+    nats_worker_durable: str = setting(
+        "ultra-deepagents-worker", "ULTRA_CONTROL_NATS_WORKER_DURABLE"
+    )
     worker_max_concurrency: int = setting(64, "ULTRA_DEEPAGENTS_WORKER_MAX_CONCURRENCY", ge=1)
     # The queue gives a job to another worker when this one shows no sign of life for this long.
     # It gives one at least twice in that time.
@@ -353,6 +355,16 @@ class RuntimeSettings(QueueSettings):
         ]
         if older:
             given = {"ULTRA_UPLOAD_ROOTS": (*older, "data/uploads"), **given}
+        return given
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_the_old_name_of_the_queue(cls, given: dict[str, Any]) -> dict[str, Any]:
+        """It would not count, and the worker would open a second queue."""
+        old, new = "ULTRA_DEEPAGENTS_WORKER_DURABLE", "ULTRA_CONTROL_NATS_WORKER_DURABLE"
+        in_use = given.get(new, cls.model_fields["nats_worker_durable"].default)
+        if given.get(old, in_use) != in_use:
+            raise ValueError(f"{old} must be renamed to {new}, which has another value")
         return given
 
     @model_validator(mode="after")

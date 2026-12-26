@@ -131,7 +131,7 @@ func Load() Config {
 		NATSEventConsumer:    envString("ULTRA_CONTROL_NATS_EVENT_CONSUMER", "ultra-control-event-ingest"),
 		// Must match the worker's partition count, or events published to a
 		// partition the control plane has no consumer for are stored but never
-		// ingested (runs look hung). The worker (config.py) reads
+		// ingested (runs look hung). The worker (settings.py) reads
 		// ULTRA_NATS_EVENT_PARTITIONS first, then ULTRA_CONTROL_NATS_EVENT_PARTITIONS;
 		// mirror that precedence exactly so a single shared var keeps both sides
 		// in agreement.

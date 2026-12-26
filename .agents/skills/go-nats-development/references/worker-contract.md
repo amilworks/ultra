@@ -24,7 +24,7 @@ test name or copy historical envelope fields without reading their consumers.
 | Events base | `ULTRA_CONTROL_NATS_EVENTS_SUBJECT` | `ULTRA_NATS_EVENTS_SUBJECT`, then control variable |
 | Partitions | `ULTRA_NATS_EVENT_PARTITIONS`, then `ULTRA_CONTROL_NATS_EVENT_PARTITIONS` | Same precedence |
 | Cancel | `ULTRA_CONTROL_NATS_CANCEL_SUBJECT` | `ULTRA_NATS_CANCEL_SUBJECT`, then control variable |
-| Worker durable | Control-plane diagnostic setting | `ULTRA_DEEPAGENTS_WORKER_DURABLE` |
+| Worker durable | `ULTRA_CONTROL_NATS_WORKER_DURABLE`, only to show the queue to admins | `ULTRA_CONTROL_NATS_WORKER_DURABLE` |
 
 Run-event subjects are `<events>.p.<fnv1a32(run_id) % N>`. Both languages hash
 UTF-8 bytes with FNV-1a-32. Verify default, clamping, and invalid-value behavior on

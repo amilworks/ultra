@@ -21,6 +21,7 @@ import {
   snapshotDropPayload,
   summarizeDropIssues,
 } from "@/lib/dropTraversal";
+import { bundleRootForRelativePath } from "@/lib/pendingBundles";
 import { ScreenHeader, ScreenToolbar, usePhoneForm } from "@/components/layout/ScreenHeader";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -553,12 +554,17 @@ const canDismissUploadProgress = (value: string): boolean => {
 
 const canCancelUploadProgress = (item: ResourceUploadProgress): boolean => {
   const status = String(item.status || "").toLowerCase();
-  return Boolean(item.sessionId) && status !== "completed" && status !== "canceled";
+  // One that waits for others has no session yet, and never gets one after Cancel.
+  return (
+    status === "queued" ||
+    (Boolean(item.sessionId) && status !== "completed" && status !== "canceled")
+  );
 };
 
+/** Once everything has been sent, there is nothing left to pause. */
 const canPauseUploadProgress = (item: ResourceUploadProgress): boolean => {
   const status = String(item.status || "").toLowerCase();
-  return Boolean(item.sessionId) && ["queued", "creating", "uploading", "verifying"].includes(status);
+  return Boolean(item.sessionId) && ["queued", "creating", "uploading"].includes(status);
 };
 
 const normalizeUploadRelativePath = (value: unknown): string | null => {
@@ -605,7 +611,14 @@ const parseUploadFingerprint = (value: unknown): ParsedUploadFingerprint | null 
   };
 };
 
+/** Whether the upload is a whole store, which has the name of its folder. */
+const isBundleUpload = (item: ResourceUploadProgress): boolean =>
+  Boolean(item.relativePath) && bundleRootForRelativePath(item.relativePath ?? "") === item.relativePath;
+
 const fileMatchesUploadProgress = (file: File, item: ResourceUploadProgress): boolean => {
+  if (isBundleUpload(item)) {
+    return bundleRootForRelativePath(file.webkitRelativePath) === item.relativePath;
+  }
   const parsedFingerprint = parseUploadFingerprint(item.fingerprint);
   if (parsedFingerprint) {
     const selectedIdentity =
@@ -1226,27 +1239,28 @@ export function ResourceBrowser({
     if (files.length === 0) {
       return;
     }
+    // Same funnel as drops: junk filtering, nested-zarr re-rooting, cap with
+    // truncated-bundle withholding. An upload that goes on needs it as well: it
+    // only matches the one that stopped if it has the same files.
+    const normalized = normalizePickedFiles(files);
+    const message = summarizeDropIssues(normalized);
     if (!resumeFrom) {
-      // Same funnel as drops: junk filtering, nested-zarr re-rooting, cap
-      // with truncated-bundle withholding. Resume-reselects skip it — they
-      // must match the interrupted upload's recorded paths byte for byte.
-      const normalized = normalizePickedFiles(files);
-      const message = summarizeDropIssues(normalized);
       setUploadReselectionError(message);
       if (normalized.files.length > 0) {
         onUploadFiles?.(normalized.files);
       }
       return;
     }
-    const matchingFile = files.find((file) => fileMatchesUploadProgress(file, resumeFrom)) ?? null;
+    const matchingFile =
+      normalized.files.find((file) => fileMatchesUploadProgress(file, resumeFrom)) ?? null;
     if (!matchingFile) {
       setUploadReselectionError(
-        `That isn’t the same file. Choose “${resumeFrom.fileName}” to continue this upload.`
+        `That isn’t the same ${isBundleUpload(resumeFrom) ? "folder" : "file"}. Choose “${resumeFrom.fileName}” to continue this upload.`
       );
       return;
     }
-    setUploadReselectionError(null);
-    onUploadFiles?.(resumeFrom.relativePath ? files : [matchingFile], { resumeFrom });
+    setUploadReselectionError(message);
+    onUploadFiles?.(resumeFrom.relativePath ? normalized.files : [matchingFile], { resumeFrom });
   };
 
   const isExternalFileDrag = (event: DragEvent<HTMLElement>): boolean => {
@@ -3364,6 +3378,10 @@ export function ResourceBrowser({
               <UploadRow
                 key={item.id}
                 item={item}
+                isShared={visibleUploadProgress.some(
+                  (other) =>
+                    other.id !== item.id && item.sessionId && other.sessionId === item.sessionId
+                )}
                 onReselect={requestUploadReselection}
                 onPause={onPauseUploadProgress}
                 onCancel={onCancelUploadProgress}
@@ -3700,12 +3718,15 @@ function FolderWords({ collection }: { collection: ResourceCollectionRecord }) {
 /** One upload: its name and how much has arrived, what it is doing, and what you can do about it. */
 function UploadRow({
   item,
+  isShared,
   onReselect,
   onPause,
   onCancel,
   onDismiss,
 }: {
   item: ResourceUploadProgress;
+  /** Whether other files that were chosen with this one are paused and canceled together with it. */
+  isShared: boolean;
   onReselect: (item: ResourceUploadProgress) => void;
   onPause?: (item: ResourceUploadProgress) => void;
   onCancel?: (item: ResourceUploadProgress) => void;
@@ -3718,6 +3739,8 @@ function UploadRow({
   const note =
     uploadProgressErrorLabel(item.error) ??
     (recoveryLabel ? `Choose the same ${item.relativePath ? "folder" : "file"} to continue.` : null);
+  const all = isShared ? " all" : "";
+  const whatEnds = isShared ? `all files chosen with ${item.fileName}` : `${item.fileName} upload`;
   const actions: Array<{ label: string; name: string; tonal?: boolean; run: () => void }> = [];
   if (recoveryLabel) {
     actions.push({
@@ -3732,16 +3755,16 @@ function UploadRow({
   }
   if (onPause && canPauseUploadProgress(item)) {
     actions.push({
-      label: "Pause",
-      name: `Pause ${item.fileName} upload`,
+      label: `Pause${all}`,
+      name: `Pause ${whatEnds}`,
       tonal: true,
       run: () => onPause(item),
     });
   }
   if (onCancel && canCancelUploadProgress(item)) {
     actions.push({
-      label: "Cancel",
-      name: `Cancel ${item.fileName} upload`,
+      label: `Cancel${all}`,
+      name: `Cancel ${whatEnds}`,
       run: () => onCancel(item),
     });
   }

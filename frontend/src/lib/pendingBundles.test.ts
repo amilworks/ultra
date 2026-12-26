@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bundleRootForRelativePath, groupPendingUploads } from "./pendingBundles";
+import { attachedNames, bundleRootForRelativePath, groupPendingUploads } from "./pendingBundles";
 
 describe("bundleRootForRelativePath", () => {
   it("detects .ome.zarr / .zarr directory roots", () => {
@@ -73,5 +73,16 @@ describe("plain folder grouping (display-only)", () => {
     ]);
     expect(groups[0].isBundle).toBe(true);
     expect(groups[0].isFolder).toBeFalsy();
+  });
+});
+
+describe("what a message says is attached to it", () => {
+  it("is a store by its own name, whatever files are in it", () => {
+    const files = [
+      { name: ".zattrs", size: 1, webkitRelativePath: "plate.ome.zarr/.zattrs" },
+      { name: "0", size: 1, webkitRelativePath: "plate.ome.zarr/A/1/0/0/0" },
+      { name: "notes.txt", size: 1 },
+    ];
+    expect(attachedNames(files)).toEqual(["plate.ome.zarr", "notes.txt"]);
   });
 });

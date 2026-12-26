@@ -199,6 +199,38 @@ func (deps ServerDeps) bundleAwaitsFinalization(ctx context.Context, root string
 	return err == nil && status == ""
 }
 
+// cancelUpload ends an upload and deletes what it has stored. What has become a resource stays, and
+// once that is all of it the cancel is refused.
+func (deps ServerDeps) cancelUpload(ctx context.Context, sessions uploadSessionStore, root string, session domain.UploadSessionRecord, principal requestPrincipal) (domain.UploadSessionRecord, error) {
+	mayCancel := func(session domain.UploadSessionRecord) bool {
+		return !uploadSessionTerminal(session.Status) ||
+			session.Status == "completed" && deps.hasUnfinishedBundle(ctx, root, session)
+	}
+	if !mayCancel(session) {
+		return session, store.Conflictf("upload session is %s", session.Status)
+	}
+	// Once all files have arrived, this folder is gone. The sweep goes by it if the server stops
+	// between the lines below, so it has to be there before the session is called canceled.
+	if err := os.MkdirAll(uploadSessionStagingRoot(root, session.SessionID), 0o755); err != nil {
+		slog.WarnContext(ctx, "a canceled upload has no folder", "session_id", session.SessionID, "error", err)
+	}
+	unlock, err := lockUploadOutcome(ctx, root, session.SessionID)
+	if err != nil {
+		// The disk can be so full that the lock has no room, and a cancel makes some. No bundle
+		// becomes a resource without the lock either.
+		slog.WarnContext(ctx, "an upload is canceled without its lock", "session_id", session.SessionID, "error", err)
+		unlock = func() {}
+	}
+	session, err = changeUploadSessionStatus(ctx, sessions, session, "canceled", "canceled by user", mayCancel)
+	unlock()
+	if err != nil {
+		return session, err
+	}
+	deps.recordUploadSessionEvent(ctx, session, principal, "upload_session.canceled", nil)
+	deps.removeCanceledUpload(ctx, root, session)
+	return session, nil
+}
+
 // removeCanceledUpload deletes what a canceled upload has stored. The members of its bundles are
 // out of the way when it returns. If that fails, the folder of the session stays, because it is
 // what brings the sweep back to them.

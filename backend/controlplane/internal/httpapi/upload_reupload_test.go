@@ -1,10 +1,17 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -143,6 +150,87 @@ func TestASessionWithoutItsFilesIsStartedAnew(t *testing.T) {
 	}
 	if again := createUploadSessionForTest(t, router, body, chunkTestUser, chunkTestOrg, http.StatusOK); again.Session.SessionID != started.Session.SessionID {
 		t.Fatalf("the folder sent again = session %s, want %s", again.Session.SessionID, started.Session.SessionID)
+	}
+}
+
+// TestABundleGetsItsNameAsEveryOtherFileDoes: a name with a space or another sign does not turn thousands
+// of members into thousands of resources.
+func TestABundleGetsItsNameAsEveryOtherFileDoes(t *testing.T) {
+	t.Parallel()
+	memory := store.NewMemoryStore()
+	router, _ := chunkTestRouter(t, memory)
+	folder := map[string]string{"Plate 7 (é).ome.zarr/.zattrs": "{}", "Plate 7 (é).ome.zarr/B/3/0/.zattrs": "[]"}
+	sessionID := startFolderUpload(t, router, "folder", folder)
+	for path := range folder {
+		completeForChunkTest(t, router, sessionID, memberToken(path))
+	}
+	finalizeForTest(t, router, sessionID)
+
+	records, err := memory.ListResources(context.Background(), 100, 0)
+	if err != nil || len(records) != 1 || records[0].OriginalName != "Plate_7____.ome.zarr" {
+		t.Fatalf("the resources are %+v (err=%v), want one with the name of the folder", records, err)
+	}
+}
+
+// TestABundleIsRefusedBeforeItIsSent: the path of a member is a key of the store, so it cannot be changed.
+// One that cannot be kept, or that two files have, is refused before anything is sent, and not after
+// everything has been.
+func TestABundleIsRefusedBeforeItIsSent(t *testing.T) {
+	t.Parallel()
+	for name, paths := range map[string][]string{
+		"a sign that no key may have":     {"a.ome.zarr/labels/my cells/0"},
+		"two stores of one name in there": {"a.ome.zarr/labels/0", "a.ome.zarr/labels/1", "a.ome.zarr/labels/0"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, router := reuploadTestRouter(t)
+			create := createUploadSessionRequest{}
+			for index, path := range paths {
+				create.Files = append(create.Files, createUploadSessionFileRequest{
+					FileToken: strconv.Itoa(index), OriginalName: "0", RelativePath: path, SizeBytes: 1,
+				})
+			}
+			body, err := json.Marshal(create)
+			if err != nil {
+				t.Fatal(err)
+			}
+			answer := httptest.NewRecorder()
+			router.ServeHTTP(answer, httptest.NewRequest(http.MethodPost, "/v2/upload-sessions", bytes.NewReader(body)))
+			refused := strings.TrimPrefix(paths[len(paths)-1], "a.ome.zarr/")
+			if answer.Code != http.StatusBadRequest || !strings.Contains(answer.Body.String(), refused) {
+				t.Fatalf("create = %d %s, want 400 and %q", answer.Code, answer.Body, refused)
+			}
+		})
+	}
+}
+
+// TestAnUploadOfWhichOnlyTheEndIsMissingCanBeCanceled: every file has arrived, so the session is completed,
+// but nothing has become of its bundle. Once it is a resource, there is nothing left to cancel.
+func TestAnUploadOfWhichOnlyTheEndIsMissingCanBeCanceled(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		isFinalized bool
+		status      int
+		left        int
+	}{
+		"not finalized": {status: http.StatusOK},
+		"finalized":     {isFinalized: true, status: http.StatusConflict, left: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			router, root := chunkTestRouter(t, store.NewMemoryStore())
+			sessionID := startFolderUpload(t, router, "folder", map[string]string{"signals.zarr/a/0": "0123"})
+			if last := completeForChunkTest(t, router, sessionID, "signals.zarr_a_0"); last.Session.Status != "completed" {
+				t.Fatalf("session after its last file = %s, want completed", last.Session.Status)
+			}
+			if test.isFinalized {
+				finalizeForTest(t, router, sessionID)
+			}
+			postToUploadSession(t, router, sessionID, "cancel", test.status)
+			if left, err := os.ReadDir(filepath.Join(root, bundlesDirName)); err != nil || len(left) != test.left {
+				t.Fatalf("%d bundles are left (err=%v), want %d", len(left), err, test.left)
+			}
+		})
 	}
 }
 

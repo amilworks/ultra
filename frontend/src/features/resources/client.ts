@@ -1,4 +1,11 @@
-import type { ApiClient } from "@/lib/api";
+import {
+  isUploadCanceled,
+  UploadPausedError,
+  type ApiClient,
+  type UploadFilesOptions,
+} from "@/lib/api";
+import { queuedBundle } from "@/lib/bundleProgress";
+import { groupPendingUploads } from "@/lib/pendingBundles";
 import type {
   ResourceKindFilter,
   ResourceSharingFilter,
@@ -44,7 +51,52 @@ import type {
   ResourceShareGrantListResponse,
   ResourceShareGrantResponse,
   ResourceShareGrantsCreateResponse,
+  UploadedFileRecord,
 } from "@/types";
+
+/**
+ * Uploads what somebody has chosen, and says what it has become. Every bundle goes up by itself, so that it
+ * can be paused, canceled and continued without the others. Whatever happens to one part, the next ones go
+ * up. `failures` are what went wrong, which a pause or a cancel is not.
+ */
+export const uploadInParts = async (
+  apiClient: Pick<ApiClient, "uploadFiles">,
+  { plainFiles, bundleFiles }: { plainFiles: File[]; bundleFiles: File[] },
+  { isCanceled, ...options }: Omit<UploadFilesOptions, "isCanceled"> & {
+    /** Whether somebody pressed Cancel on the line with this id. */
+    isCanceled: (id: string) => boolean;
+  }
+): Promise<{
+  plainUploaded: UploadedFileRecord[];
+  bundlesUploaded: UploadedFileRecord[];
+  failures: unknown[];
+}> => {
+  const failures: unknown[] = [];
+  const upload = async (files: File[], others?: UploadFilesOptions) => {
+    try {
+      return (await apiClient.uploadFiles(files, { ...options, ...others })).uploaded;
+    } catch (error) {
+      if (!(error instanceof UploadPausedError || isUploadCanceled(error))) {
+        failures.push(error);
+      }
+      return [];
+    }
+  };
+  const bundles = groupPendingUploads(bundleFiles).map((group) => ({
+    files: group.indices.map((index) => bundleFiles[index]),
+    line: queuedBundle(group),
+  }));
+  bundles.forEach(({ line }) => options.onProgress?.(line));
+  // Only the bundles have a line while they wait, so the other files do not wait.
+  const plainUploaded = await upload(plainFiles);
+  const bundlesUploaded: UploadedFileRecord[] = [];
+  for (const { files, line } of bundles) {
+    if (!isCanceled(line.id)) {
+      bundlesUploaded.push(...(await upload(files, { isCanceled: () => isCanceled(line.id) })));
+    }
+  }
+  return { plainUploaded, bundlesUploaded, failures };
+};
 
 export type ResourceLibraryQuery = {
   limit?: number;

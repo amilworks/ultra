@@ -958,7 +958,7 @@ func (deps ServerDeps) handleBisquePush(w http.ResponseWriter, r *http.Request) 
 			CollectionID: collectionID,
 			UserID:       principal.UserID,
 			OrgID:        principal.OrgID,
-			Limit:        uploadSessionMaxFilesPerBatch,
+			Limit:        maxResourcesPerRequest,
 		})
 		if err != nil {
 			writeStoreError(w, err)

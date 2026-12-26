@@ -7260,7 +7260,7 @@ func TestV2UploadSessionRejectsTooManyFilesForBackpressure(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("oversized upload-session manifest status = %d body=%s, want 400", rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), "cannot include more than 10000 files") {
+	if !strings.Contains(rec.Body.String(), "cannot include more than 50000 files") {
 		t.Fatalf("oversized upload-session body = %s, want file-count limit", rec.Body.String())
 	}
 }

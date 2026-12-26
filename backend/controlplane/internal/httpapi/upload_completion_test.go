@@ -896,10 +896,7 @@ func TestCancelIsFinishedWhenTheClientLeaves(t *testing.T) {
 		leave()
 		return ctx.Err()
 	})
-	cancel := httptest.NewRequest(http.MethodPost, "/v2/upload-sessions/"+sessionID+"/cancel", nil).WithContext(ctx)
-	cancel.Header.Set("X-Ultra-User-Id", chunkTestUser)
-	cancel.Header.Set("X-Ultra-Org-Id", chunkTestOrg)
-	router.ServeHTTP(httptest.NewRecorder(), cancel)
+	router.ServeHTTP(httptest.NewRecorder(), uploadSessionRequest(sessionID, "cancel").WithContext(ctx))
 
 	if left, err := os.ReadDir(filepath.Join(root, bundlesDirName)); err != nil || len(left) != 0 {
 		t.Fatalf("bundles after the cancel: %v err=%v, want none", left, err)
@@ -1037,15 +1034,9 @@ func TestCancelWaitsForAMemberThatIsBeingMoved(t *testing.T) {
 	sessionID := startFolderUpload(t, router, "folder", map[string]string{"signals.zarr/empty": "", "notes.txt": "not sent yet"})
 	controlStore.calls.Store(0)
 
-	complete := httptest.NewRequest(http.MethodPost, "/v2/upload-sessions/"+sessionID+"/files/signals.zarr_empty/complete", nil)
-	complete.Header.Set("X-Ultra-User-Id", chunkTestUser)
-	complete.Header.Set("X-Ultra-Org-Id", chunkTestOrg)
-	completion := serveInBackground(router, complete)
+	completion := serveInBackground(router, uploadSessionRequest(sessionID, "files/signals.zarr_empty/complete"))
 	receiveWithin(t, 10*time.Second, controlStore.held, "the completion")
-	cancel := httptest.NewRequest(http.MethodPost, "/v2/upload-sessions/"+sessionID+"/cancel", nil)
-	cancel.Header.Set("X-Ultra-User-Id", chunkTestUser)
-	cancel.Header.Set("X-Ultra-Org-Id", chunkTestOrg)
-	canceled := serveInBackground(router, cancel)
+	canceled := serveInBackground(router, uploadSessionRequest(sessionID, "cancel"))
 	select {
 	case rec := <-canceled:
 		t.Fatalf("the cancel answered %d while a member was being moved", rec.Code)
@@ -1059,6 +1050,162 @@ func TestCancelWaitsForAMemberThatIsBeingMoved(t *testing.T) {
 	}
 	if left, err := os.ReadDir(filepath.Join(root, bundlesDirName)); err != nil || len(left) != 0 {
 		t.Fatalf("bundles after the cancel: %v err=%v, want none", left, err)
+	}
+}
+
+// startStore uploads all files of a small store, of which only the last step is missing then.
+func startStore(t *testing.T, router http.Handler) (sessionID string, bundleID string) {
+	t.Helper()
+	sessionID = startFolderUpload(t, router, "folder", map[string]string{"signals.zarr/a/0": "0123"})
+	return sessionID, completeForChunkTest(t, router, sessionID, "signals.zarr_a_0").Resource.FileID
+}
+
+func assertRefusedAs(t *testing.T, rec *httptest.ResponseRecorder, reason string) {
+	t.Helper()
+	if want := `{"error":"` + reason + `"}`; rec.Code != http.StatusConflict || strings.TrimSpace(rec.Body.String()) != want {
+		t.Fatalf("answer = %d %s, want 409 %s", rec.Code, rec.Body.String(), want)
+	}
+}
+
+func TestAStoreIsFinishedAlsoIfTheClientLeaves(t *testing.T) {
+	t.Parallel()
+	controlStore := &stepStore{MemoryStore: store.NewMemoryStore()}
+	router, _ := chunkTestRouter(t, controlStore)
+	sessionID, bundleID := startStore(t, router)
+	ctx, leave := context.WithCancel(context.Background())
+	defer leave()
+	controlStore.onEvery(func(ctx context.Context, _ string) error {
+		leave()
+		return ctx.Err()
+	})
+
+	router.ServeHTTP(httptest.NewRecorder(), uploadSessionRequest(sessionID, "finalize-bundle").WithContext(ctx))
+	controlStore.onEvery(nil)
+	assertListedResources(t, router, "the client has left", bundleID)
+}
+
+func TestACancelIsRefusedOnceTheStoreBecomesAResource(t *testing.T) {
+	t.Parallel()
+	controlStore := &stepStore{MemoryStore: store.NewMemoryStore()}
+	router, root := chunkTestRouter(t, controlStore)
+	sessionID, bundleID := startStore(t, router)
+	var canceled <-chan *httptest.ResponseRecorder
+	controlStore.onceBefore("resource", func(context.Context) error {
+		canceled = serveInBackground(router, uploadSessionRequest(sessionID, "cancel"))
+		select {
+		case rec := <-canceled:
+			t.Errorf("the cancel answered %d while the resource was being made", rec.Code)
+		case <-time.After(200 * time.Millisecond):
+		}
+		return nil
+	})
+
+	finalizeForTest(t, router, sessionID)
+	assertRefusedAs(t, receiveWithin(t, 10*time.Second, canceled, "the cancel"), "upload session is completed")
+	assertListedResources(t, router, "after the late cancel", bundleID)
+	assertStoredBytes(t, filepath.Join(root, bundlesDirName, bundleID, "signals.zarr", "a", "0"), []byte("0123"))
+}
+
+// Nothing is asked again about a member that has arrived, so the last step is what comes next.
+func TestTheLastStepEndsASessionThatTheLastFileCouldNotEnd(t *testing.T) {
+	t.Parallel()
+	controlStore := &stepStore{MemoryStore: store.NewMemoryStore()}
+	router, _ := chunkTestRouter(t, controlStore)
+	sessionID := startFolderUpload(t, router, "folder", map[string]string{"signals.zarr/a/0": "0123"})
+	controlStore.failOnce("session")
+	postToUploadSession(t, router, sessionID, "files/signals.zarr_a_0/complete", http.StatusInternalServerError)
+
+	bundle := finalizeForTest(t, router, sessionID)
+	assertRefusedAs(t, postToUploadSession(t, router, sessionID, "cancel", http.StatusConflict), "upload session is completed")
+	assertListedResources(t, router, "after the cancel", bundle.FileID)
+}
+
+func TestACanceledStoreDoesNotBecomeAResource(t *testing.T) {
+	t.Parallel()
+	controlStore := &stepStore{MemoryStore: store.NewMemoryStore()}
+	router, root := chunkTestRouter(t, controlStore)
+	sessionID, _ := startStore(t, router)
+	var canceled <-chan *httptest.ResponseRecorder
+	// This lookup is made when the files have been looked through, and the resource comes next.
+	controlStore.onceBefore("lookup", func(ctx context.Context) error {
+		canceled = serveInBackground(router, uploadSessionRequest(sessionID, "cancel"))
+		eventually(t, "the session is canceled", func() bool {
+			session, err := controlStore.GetUploadSessionForUser(ctx, sessionID, chunkTestUser, chunkTestOrg)
+			return err == nil && session.Status == "canceled"
+		})
+		return nil
+	})
+
+	late := postToUploadSession(t, router, sessionID, "finalize-bundle", http.StatusConflict)
+	assertRefusedAs(t, late, "upload session is canceled")
+	if rec := receiveWithin(t, 10*time.Second, canceled, "the cancel"); rec.Code != http.StatusOK {
+		t.Fatalf("cancel = %d body=%s, want 200", rec.Code, rec.Body.String())
+	}
+	assertListedResources(t, router, "after the cancel")
+	if left, err := os.ReadDir(filepath.Join(root, bundlesDirName)); err != nil || len(left) != 0 {
+		t.Fatalf("bundles after the cancel: %v err=%v, want none", left, err)
+	}
+	again := postToUploadSession(t, router, sessionID, "finalize-bundle", http.StatusConflict)
+	assertRefusedAs(t, again, "upload session is canceled")
+}
+
+// The mutexes of a server do not hold for another one that shares the upload root.
+func TestACancelAndTheLastStepExcludeEachOtherAcrossServers(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ action, step string }{
+		{action: "cancel", step: "canceled"},
+		{action: "finalize-bundle", step: "resource"},
+	} {
+		t.Run(test.action, func(t *testing.T) {
+			t.Parallel()
+			controlStore := &stepStore{MemoryStore: store.NewMemoryStore()}
+			router, root := chunkTestRouter(t, controlStore)
+			sessionID, _ := startStore(t, router)
+			controlStore.onceBefore(test.step, func(ctx context.Context) error {
+				short, stop := context.WithTimeout(ctx, 50*time.Millisecond)
+				defer stop()
+				unlock, err := lockUploadOutcome(short, root, sessionID)
+				if err == nil {
+					unlock()
+				}
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Errorf("another server asks for the lock: err=%v, want it to wait", err)
+				}
+				return nil
+			})
+
+			postToUploadSession(t, router, sessionID, test.action, http.StatusOK)
+			if left, err := os.ReadDir(filepath.Join(root, resourceLockDir)); err != nil || len(left) != 0 {
+				t.Fatalf("locks after the answer: %v err=%v, want none", left, err)
+			}
+		})
+	}
+}
+
+// On a full disk the lock can fail, and nothing helps there as a cancel does.
+func TestAnUploadCanBeCanceledWithoutTheLock(t *testing.T) {
+	t.Parallel()
+	router, root := chunkTestRouter(t, store.NewMemoryStore())
+	sessionID, _ := startStore(t, router)
+	writeTestFile(t, root, resourceLockDir)
+
+	postToUploadSession(t, router, sessionID, "finalize-bundle", http.StatusInternalServerError)
+	postToUploadSession(t, router, sessionID, "cancel", http.StatusOK)
+	assertListedResources(t, router, "after the cancel")
+	assertNothingStagedSoon(t, root)
+}
+
+func TestTheAnswerAboutAStoreWithoutItsFilesNamesNoFolderOfTheServer(t *testing.T) {
+	t.Parallel()
+	router, root := chunkTestRouter(t, store.NewMemoryStore())
+	sessionID, bundleID := startStore(t, router)
+	if err := os.RemoveAll(filepath.Join(root, bundlesDirName, bundleID)); err != nil {
+		t.Fatal(err)
+	}
+
+	refused := postToUploadSession(t, router, sessionID, "finalize-bundle", http.StatusConflict).Body.String()
+	if strings.Contains(refused, bundleID) || !strings.Contains(refused, "signals.zarr") {
+		t.Fatalf("answer = %s, want it to name the store and not where it lies", refused)
 	}
 }
 
@@ -1103,6 +1250,8 @@ func TestTheSweepFinishesACancelThatStoppedHalfway(t *testing.T) {
 	t.Parallel()
 	for name, folder := range map[string]map[string]string{
 		"while files are still to come": {"signals.zarr/a/0": "0123", "notes.txt": "not sent yet"},
+		// All chunks are gone by then, and the folder that they were in.
+		"after the last file": {"signals.zarr/a/0": "0123"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

@@ -593,8 +593,12 @@ const (
 	runEventStreamCatchupEvery     = time.Second
 	uploadSessionMaxParallelFiles  = 4
 	uploadSessionMaxParallelChunks = 8 // more in-flight chunks better saturate the link for large files
-	uploadSessionMaxFilesPerBatch  = 10_000
-	directUploadMaxBodyBytes       = int64(5) << 30
+	// An OME-Zarr store is one session. Its files are announced in one request, which may have
+	// maxJSONBodyBytes, and are answered as one list. The page has the same number (MAX_BUNDLE_FILES).
+	uploadSessionMaxFilesPerBatch = 50_000
+	// maxResourcesPerRequest is how many resources one request may name, and one answer may list.
+	maxResourcesPerRequest   = 10_000
+	directUploadMaxBodyBytes = int64(5) << 30
 )
 
 // 512KiB buffers cut syscall count ~16x versus 32KiB on the upload hot paths — chunk
@@ -3864,6 +3868,10 @@ func (deps ServerDeps) handleCreateUploadSession(w http.ResponseWriter, r *http.
 		"file_count": len(fileInputs),
 	}
 	bundles := detectSessionBundles(fileInputs, func() string { return domain.NewID("file") })
+	if err := checkBundleMembers(bundles, fileInputs); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
 	if len(bundles) > 0 {
 		sessionMetadata["bundles"] = bundleMetadataValue(bundles)
 	}
@@ -4420,6 +4428,13 @@ func (deps ServerDeps) handleFinalizeUploadBundle(w http.ResponseWriter, r *http
 			unlockBundles[index]()
 		}
 	}()
+	// All files have arrived, so the resource is made even if the client leaves now.
+	r = r.WithContext(context.WithoutCancel(r.Context()))
+	// A cancel takes the members away under these locks.
+	if err := refuseCanceledUpload(r.Context(), sessions, session); err != nil {
+		writeStoreError(w, err)
+		return
+	}
 	files, err := sessions.ListUploadSessionFiles(r.Context(), session.SessionID)
 	if err != nil {
 		writeStoreError(w, err)
@@ -4436,6 +4451,13 @@ func (deps ServerDeps) handleFinalizeUploadBundle(w http.ResponseWriter, r *http
 		dir := bundleDirPath(root, bundle)
 		identity, identityErr := finalizedBundleTreeIdentity(dir, top, bundle, files)
 		if identityErr != nil {
+			slog.WarnContext(r.Context(), "a bundle cannot be finalized",
+				"session_id", session.SessionID, "bundle_id", bundle.ID, "error", identityErr)
+			// Where the server keeps its files is not for the client.
+			var onDisk *fs.PathError
+			if errors.As(identityErr, &onDisk) {
+				identityErr = onDisk.Err
+			}
 			writeError(w, http.StatusConflict, fmt.Errorf("directory-format bundle %q is not finalizable: %w", bundle.Name, identityErr))
 			return
 		}
@@ -4492,8 +4514,8 @@ func (deps ServerDeps) handleFinalizeUploadBundle(w http.ResponseWriter, r *http
 			PreviewURL:   "/v2/uploads/" + url.PathEscape(b.ID) + "/preview",
 			Principal:    principal.record(),
 		}
-		if err := deps.catalogUploadedFileAtPath(r.Context(), root, bundle.dir, record, "resource.uploaded"); err != nil {
-			writeError(w, http.StatusInternalServerError, err)
+		if err := deps.catalogUploadedBundle(r.Context(), sessions, session, root, bundle.dir, record); err != nil {
+			writeStoreError(w, err)
 			return
 		}
 		results = append(results, record)
@@ -4649,13 +4671,11 @@ func (deps ServerDeps) handleCancelUploadSession(w http.ResponseWriter, r *http.
 	}
 	// A second cancel is refused, so this one is finished even if its client leaves.
 	r = r.WithContext(context.WithoutCancel(r.Context()))
-	session, err = changeUploadSessionStatus(r.Context(), sessions, session, "canceled", "canceled by user", uploadSessionOpen)
+	session, err = deps.cancelUpload(r.Context(), sessions, root, session, deps.principalFromRequest(r, ""))
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	deps.recordUploadSessionEvent(r.Context(), session, deps.principalFromRequest(r, ""), "upload_session.canceled", nil)
-	deps.removeCanceledUpload(r.Context(), root, session)
 	response, err := uploadSessionState(r.Context(), sessions, session)
 	if err != nil {
 		writeStoreError(w, err)
@@ -5407,7 +5427,7 @@ func (deps ServerDeps) handlePatchResourceCollection(w http.ResponseWriter, r *h
 		CollectionID: collection.CollectionID,
 		UserID:       principal.UserID,
 		OrgID:        principal.OrgID,
-		Limit:        uploadSessionMaxFilesPerBatch,
+		Limit:        maxResourcesPerRequest,
 	})
 	if err != nil {
 		writeStoreError(w, err)
@@ -5442,7 +5462,7 @@ func (deps ServerDeps) handleDeleteResourceCollection(w http.ResponseWriter, r *
 		CollectionID: collectionID,
 		UserID:       principal.UserID,
 		OrgID:        principal.OrgID,
-		Limit:        uploadSessionMaxFilesPerBatch,
+		Limit:        maxResourcesPerRequest,
 	})
 	if err != nil {
 		writeStoreError(w, err)
@@ -5490,7 +5510,7 @@ func (deps ServerDeps) handleRestoreResourceCollection(w http.ResponseWriter, r 
 		CollectionID: collection.CollectionID,
 		UserID:       principal.UserID,
 		OrgID:        principal.OrgID,
-		Limit:        uploadSessionMaxFilesPerBatch,
+		Limit:        maxResourcesPerRequest,
 	})
 	if err != nil {
 		writeStoreError(w, err)
@@ -5857,7 +5877,7 @@ func (deps ServerDeps) handleCreateDatasetSnapshot(w http.ResponseWriter, r *htt
 			CollectionID: sourceCollectionID,
 			UserID:       principal.UserID,
 			OrgID:        principal.OrgID,
-			Limit:        uploadSessionMaxFilesPerBatch,
+			Limit:        maxResourcesPerRequest,
 		})
 		if err != nil {
 			writeStoreError(w, err)
@@ -6197,7 +6217,7 @@ func (deps ServerDeps) handleCreateDataAgentJob(w http.ResponseWriter, r *http.R
 			CollectionID: sourceCollectionID,
 			UserID:       principal.UserID,
 			OrgID:        principal.OrgID,
-			Limit:        uploadSessionMaxFilesPerBatch,
+			Limit:        maxResourcesPerRequest,
 		})
 		if err != nil {
 			writeStoreError(w, err)
@@ -7216,7 +7236,7 @@ func (deps ServerDeps) handleDownloadResourceCollection(w http.ResponseWriter, r
 		CollectionID: collection.CollectionID,
 		UserID:       principal.UserID,
 		OrgID:        principal.OrgID,
-		Limit:        uploadSessionMaxFilesPerBatch,
+		Limit:        maxResourcesPerRequest,
 	})
 	if err != nil {
 		writeStoreError(w, err)
@@ -7754,8 +7774,8 @@ func (deps ServerDeps) handleBulkDeleteResources(w http.ResponseWriter, r *http.
 		writeError(w, http.StatusBadRequest, errors.New("resource_ids must include at least one resource"))
 		return
 	}
-	if len(resourceIDs) > uploadSessionMaxFilesPerBatch {
-		writeError(w, http.StatusBadRequest, fmt.Errorf("resource_ids cannot include more than %d resources", uploadSessionMaxFilesPerBatch))
+	if len(resourceIDs) > maxResourcesPerRequest {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("resource_ids cannot include more than %d resources", maxResourcesPerRequest))
 		return
 	}
 	principal := deps.principalFromRequest(r, "")
@@ -7854,8 +7874,8 @@ func (deps ServerDeps) handleBulkRestoreResources(w http.ResponseWriter, r *http
 		writeError(w, http.StatusBadRequest, errors.New("resource_ids must include at least one resource"))
 		return
 	}
-	if len(resourceIDs) > uploadSessionMaxFilesPerBatch {
-		writeError(w, http.StatusBadRequest, fmt.Errorf("resource_ids cannot include more than %d resources", uploadSessionMaxFilesPerBatch))
+	if len(resourceIDs) > maxResourcesPerRequest {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("resource_ids cannot include more than %d resources", maxResourcesPerRequest))
 		return
 	}
 	principal := deps.principalFromRequest(r, "")
@@ -8108,8 +8128,8 @@ func (deps ServerDeps) handleCreateResourceShareGrants(w http.ResponseWriter, r 
 		writeError(w, http.StatusBadRequest, errors.New("resource_ids must include at least one resource"))
 		return
 	}
-	if len(resourceIDs) > uploadSessionMaxFilesPerBatch {
-		writeError(w, http.StatusBadRequest, fmt.Errorf("resource_ids cannot include more than %d resources", uploadSessionMaxFilesPerBatch))
+	if len(resourceIDs) > maxResourcesPerRequest {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("resource_ids cannot include more than %d resources", maxResourcesPerRequest))
 		return
 	}
 	role := strings.TrimSpace(request.Role)

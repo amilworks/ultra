@@ -79,13 +79,17 @@ func sendFileInTwoChunks(t *testing.T, router http.Handler, sessionID string, fi
 	}
 }
 
-func postToUploadSession(t *testing.T, router http.Handler, sessionID string, action string, wantStatus int) *httptest.ResponseRecorder {
-	t.Helper()
+func uploadSessionRequest(sessionID string, action string) *http.Request {
 	req := httptest.NewRequest(http.MethodPost, "/v2/upload-sessions/"+sessionID+"/"+action, nil)
 	req.Header.Set("X-Ultra-User-Id", chunkTestUser)
 	req.Header.Set("X-Ultra-Org-Id", chunkTestOrg)
+	return req
+}
+
+func postToUploadSession(t *testing.T, router http.Handler, sessionID string, action string, wantStatus int) *httptest.ResponseRecorder {
+	t.Helper()
 	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
+	router.ServeHTTP(rec, uploadSessionRequest(sessionID, action))
 	if rec.Code != wantStatus {
 		t.Fatalf("%s status = %d body=%s, want %d", action, rec.Code, rec.Body.String(), wantStatus)
 	}

@@ -1,3 +1,4 @@
+import { bundleRootForRelativePath } from "./pendingBundles";
 import { firstBundleSegmentIndex, isDirectoryBundleName } from "./specialFormats";
 
 // Drag-and-drop directory traversal for upload drops.
@@ -28,7 +29,12 @@ export type DropIssue =
   | { kind: "entry-error"; path: string; message: string }
   | { kind: "too-many-files"; limit: number }
   | { kind: "empty-directory"; name: string }
-  | { kind: "truncated-bundle"; name: string };
+  /** A store that is left out. `isTooLarge` says that it has too many files by itself. */
+  | { kind: "truncated-bundle"; name: string; isTooLarge: boolean }
+  /** A store that is left out, because what lies at `path` in it cannot be read. */
+  | { kind: "unreadable-bundle"; name: string; path: string }
+  /** A store at `path` in the drop that is left out, because one of the same name goes up. */
+  | { kind: "repeated-bundle"; path: string };
 
 /**
  * True only for drags that originate outside the page (OS file managers).
@@ -56,8 +62,30 @@ export type DropCollection = {
   issues: DropIssue[];
 };
 
-/** Mirrors the server's per-upload-session file cap (uploadSessionMaxFilesPerBatch). */
+/** The most files of one drop. Each becomes a resource, of which one request names no more than this. */
 export const MAX_DROPPED_FILES = 10_000;
+
+/** The most files of all directory bundles in one drop, which become one resource each. It mirrors the
+ * server's per-upload-session file cap (uploadSessionMaxFilesPerBatch). */
+export const MAX_BUNDLE_FILES = 50_000;
+
+/** The name of a store in `files` that one in `attached` has, too. A store goes up under its own name
+ * wherever it lies, so two of one name cannot go up together: their files would be the same. */
+export const repeatedBundle = (
+  attached: readonly File[],
+  files: readonly File[]
+): string | null => {
+  const roots = (list: readonly File[]) =>
+    list.map((file) => bundleRootForRelativePath(file.webkitRelativePath));
+  const names = new Set(roots(attached));
+  return roots(files).find((name) => name !== null && names.has(name)) ?? null;
+};
+
+/** Whether so many files can go up together. */
+export const fitsOneUpload = (files: readonly File[]): boolean => {
+  const inBundles = files.filter((file) => bundleRootForRelativePath(file.webkitRelativePath)).length;
+  return inBundles <= MAX_BUNDLE_FILES && files.length - inBundles <= MAX_DROPPED_FILES;
+};
 
 // OS metadata files that users never mean to upload. Deliberately NOT a
 // blanket dotfile filter: OME-Zarr stores depend on dotfiles (.zattrs,
@@ -186,9 +214,11 @@ const describeError = (error: unknown): string => {
  * - Files inside dropped directories get `webkitRelativePath` synthesized
  *   from the entry's fullPath (picker parity); loose files keep it empty.
  * - OS junk is skipped and counted; unreadable entries become issues and the
- *   walk continues — one locked file must not sink a 5,000-file drop.
- * - The walk stops at MAX_DROPPED_FILES with a `too-many-files` issue so the
- *   user hears about the server's session cap before hashing gigabytes.
+ *   walk continues — one locked file must not sink a 5,000-file drop. A store
+ *   with an unreadable entry is left out, though: it is one thing.
+ * - The walk stops at MAX_DROPPED_FILES files outside of stores, with a
+ *   `too-many-files` issue. A store that does not fit into MAX_BUNDLE_FILES is
+ *   left out. The user hears about both before gigabytes are hashed.
  */
 export async function collectDroppedFiles(payload: DropPayload): Promise<DropCollection> {
   const collection: DropCollection = {
@@ -211,20 +241,37 @@ export async function collectDroppedFiles(payload: DropPayload): Promise<DropCol
   }
 
   let capped = false;
-  // Bundle roots whose walk was cut off by the cap: a partially-walked zarr
-  // must not upload, or the server commits a silently incomplete bundle.
-  const truncatedBundleRoots = new Set<string>();
+  let looseFiles = 0;
+  let bundleFiles = 0;
+  const bundleNames = new Set<string>();
+
+  /** What was found of a zarr store. It goes up as a whole or not at all: the server would take a part
+   * of it for all of it. `leftOut` says why it does not go up. */
+  type FoundStore = { name: string; files: File[]; leftOut: DropIssue | null };
 
   type WalkContext = {
     underDirectory: boolean;
     /** Chars to strip from entry.fullPath when synthesizing relative paths. */
     pathBase: number;
-    /** Top path segment of the enclosing zarr store, when inside one. */
-    zarrRoot: string | null;
+    /** The enclosing zarr store, when inside one. */
+    store: FoundStore | null;
+  };
+
+  const cannotRead = (entry: EntryLike, { pathBase, store }: WalkContext, error: unknown): void => {
+    const path = relativePathForEntry(entry, pathBase);
+    const issue: DropIssue = { kind: "entry-error", path, message: describeError(error) };
+    if (!store) {
+      collection.issues.push(issue);
+      return;
+    }
+    const { name } = store;
+    store.leftOut =
+      path === name ? issue : { kind: "unreadable-bundle", name, path: path.slice(name.length + 1) };
   };
 
   const walk = async (entry: EntryLike, context: WalkContext): Promise<void> => {
-    if (capped) {
+    const { store } = context;
+    if (capped || store?.leftOut) {
       return;
     }
     if (entry.isFile) {
@@ -232,27 +279,26 @@ export async function collectDroppedFiles(payload: DropPayload): Promise<DropCol
         collection.skippedJunkCount += 1;
         return;
       }
-      if (collection.files.length >= MAX_DROPPED_FILES) {
+      if (store && bundleFiles + store.files.length >= MAX_BUNDLE_FILES) {
+        const isTooLarge = store.files.length >= MAX_BUNDLE_FILES;
+        store.leftOut = { kind: "truncated-bundle", name: store.name, isTooLarge };
+        return;
+      }
+      if (!store && looseFiles >= MAX_DROPPED_FILES) {
         capped = true;
         collection.issues.push({ kind: "too-many-files", limit: MAX_DROPPED_FILES });
-        if (context.zarrRoot) {
-          truncatedBundleRoots.add(context.zarrRoot);
-        }
         return;
       }
       try {
         const file = await entryFile(entry);
-        collection.files.push(
+        (store ?? collection).files.push(
           context.underDirectory
             ? defineRelativePath(file, relativePathForEntry(entry, context.pathBase))
             : file
         );
+        looseFiles += store ? 0 : 1;
       } catch (error) {
-        collection.issues.push({
-          kind: "entry-error",
-          path: relativePathForEntry(entry, context.pathBase),
-          message: describeError(error),
-        });
+        cannotRead(entry, context, error);
       }
       return;
     }
@@ -262,38 +308,47 @@ export async function collectDroppedFiles(payload: DropPayload): Promise<DropCol
     // loose resources. Rooting its subtree at the store (scan.zarr/…) makes a
     // nested store upload identically to a directly-dropped one. First .zarr
     // wins — zarr-within-zarr is one store.
-    let childContext: WalkContext = { ...context, underDirectory: true };
-    if (!context.zarrRoot && isZarrDirectoryName(entry.name)) {
-      childContext = {
-        underDirectory: true,
-        pathBase: entry.fullPath.length - entry.name.length,
-        zarrRoot: entry.name,
-      };
+    const found: FoundStore | null =
+      !store && isZarrDirectoryName(entry.name)
+        ? { name: entry.name, files: [], leftOut: null }
+        : null;
+    if (found && bundleNames.has(found.name)) {
+      const path = relativePathForEntry(entry, context.pathBase);
+      collection.issues.push({ kind: "repeated-bundle", path });
+      return;
     }
+    const childContext: WalkContext = found
+      ? { underDirectory: true, pathBase: entry.fullPath.length - entry.name.length, store: found }
+      : { ...context, underDirectory: true };
     try {
       const children = await readAllDirectoryEntries(entry);
       for (const child of children) {
         await walk(child, childContext);
-        if (capped) {
-          return;
+        if (capped || childContext.store?.leftOut) {
+          break;
         }
       }
     } catch (error) {
-      collection.issues.push({
-        kind: "entry-error",
-        path: relativePathForEntry(entry, context.pathBase),
-        message: describeError(error),
-      });
+      cannotRead(entry, childContext, error);
+    }
+    if (found?.leftOut) {
+      collection.issues.push(found.leftOut);
+    } else if (found?.files.length) {
+      collection.files = collection.files.concat(found.files);
+      bundleFiles += found.files.length;
+      bundleNames.add(found.name);
     }
   };
 
-  const rootContext: WalkContext = { underDirectory: false, pathBase: 0, zarrRoot: null };
+  const rootContext: WalkContext = { underDirectory: false, pathBase: 0, store: null };
   for (const entry of payload.entries) {
     if (entry.isDirectory) {
       collection.topLevelDirectories.push(entry.name);
       const before = collection.files.length;
+      const issuesBefore = collection.issues.length;
       await walk(entry, rootContext);
-      if (!capped && collection.files.length === before) {
+      // A folder of which nothing goes up for another reason is not called empty as well.
+      if (collection.files.length === before && collection.issues.length === issuesBefore) {
         collection.issues.push({ kind: "empty-directory", name: entry.name });
       }
     } else {
@@ -301,16 +356,6 @@ export async function collectDroppedFiles(payload: DropPayload): Promise<DropCol
     }
     if (capped) {
       break;
-    }
-  }
-
-  if (truncatedBundleRoots.size > 0) {
-    collection.files = collection.files.filter((file) => {
-      const topSegment = (file.webkitRelativePath ?? "").split("/")[0] ?? "";
-      return !truncatedBundleRoots.has(topSegment);
-    });
-    for (const name of truncatedBundleRoots) {
-      collection.issues.push({ kind: "truncated-bundle", name });
     }
   }
 
@@ -355,11 +400,26 @@ export function summarizeDropIssues(collection: DropCollection): string | null {
   } else if (readErrors.length > 1) {
     parts.push(`${readErrors.length} items could not be read and were skipped.`);
   }
+  const repeated = collection.issues.filter((issue) => issue.kind === "repeated-bundle");
+  if (repeated.length === 1) {
+    parts.push(
+      `"${repeated[0].path}" was skipped: another folder in this drop has the same name. Drop it on its own.`
+    );
+  } else if (repeated.length > 1) {
+    parts.push(
+      `${repeated.length} OME-Zarr folders were skipped: others in this drop have the same name. Drop them one by one.`
+    );
+  }
+  const limit = MAX_BUNDLE_FILES.toLocaleString();
   for (const issue of collection.issues) {
     if (issue.kind === "truncated-bundle") {
       parts.push(
-        `"${issue.name}" was skipped: the store did not fit in this drop's file limit, and a partial store must not upload. Drop it on its own.`
+        issue.isTooLarge
+          ? `"${issue.name}" has more than ${limit} files, which is the most for one upload. Write it with larger chunks or with shards.`
+          : `"${issue.name}" was skipped: the OME-Zarr folders in this drop have more than ${limit} files together. Drop it on its own.`
       );
+    } else if (issue.kind === "unreadable-bundle") {
+      parts.push(`"${issue.name}" was skipped: "${issue.path}" in it could not be read.`);
     }
   }
   return parts.length > 0 ? parts.join(" ") : null;
@@ -375,9 +435,9 @@ export function summarizeDropIssues(collection: DropCollection): string | null {
  * - A directory bundle nested below the picked root is RE-ROOTED at the
  *   bundle segment, exactly like the drop walk: picking a zarr's parent must
  *   not explode the store into loose per-chunk resources.
- * - The file cap mirrors the drop semantics: keep the first MAX_DROPPED_FILES,
- *   and withhold any bundle the cap truncated — a partial store must not
- *   upload.
+ * - The file caps mirror the drop semantics: keep the first MAX_DROPPED_FILES,
+ *   and leave out any bundle that does not fit into MAX_BUNDLE_FILES as a whole.
+ * - So do the names: of two bundles with one name, only the first goes up.
  * - An empty selection (or one that was all junk) is reported, not swallowed.
  */
 export function normalizePickedFiles(files: readonly File[]): DropCollection {
@@ -388,8 +448,8 @@ export function normalizePickedFiles(files: readonly File[]): DropCollection {
     issues: [],
   };
   const seenTopDirectories = new Set<string>();
-  const truncatedBundleRoots = new Set<string>();
-  let capped = false;
+  const picked: Array<{ file: File; bundle: string | null }> = [];
+  const filesByBundle = new Map<string, number>();
 
   for (const file of files) {
     const nativePath = file.webkitRelativePath ?? "";
@@ -404,35 +464,45 @@ export function normalizePickedFiles(files: readonly File[]): DropCollection {
       collection.skippedJunkCount += 1;
       continue;
     }
-    let relativePath = nativePath;
-    const bundleIndex = relativePath ? firstBundleSegmentIndex(relativePath) : -1;
-    if (bundleIndex > 0) {
-      relativePath = relativePath.split("/").slice(bundleIndex).join("/");
+    const segments = nativePath.split("/");
+    const bundleIndex = firstBundleSegmentIndex(nativePath);
+    const relativePath = segments.slice(Math.max(0, bundleIndex)).join("/");
+    // Its place in the picked folder tells a bundle from another one of the same name.
+    const bundle = bundleIndex < 0 ? null : segments.slice(0, bundleIndex + 1).join("/");
+    if (bundle) {
+      filesByBundle.set(bundle, (filesByBundle.get(bundle) ?? 0) + 1);
     }
-    const topSegment = relativePath.includes("/") ? relativePath.split("/")[0] : "";
-    if (collection.files.length >= MAX_DROPPED_FILES) {
-      if (!capped) {
-        capped = true;
-        collection.issues.push({ kind: "too-many-files", limit: MAX_DROPPED_FILES });
-      }
-      if (topSegment && isDirectoryBundleName(topSegment)) {
-        truncatedBundleRoots.add(topSegment);
-      }
-      continue;
-    }
-    collection.files.push(
-      relativePath !== nativePath ? defineRelativePath(file, relativePath) : file
-    );
+    picked.push({
+      file: relativePath !== nativePath ? defineRelativePath(file, relativePath) : file,
+      bundle,
+    });
   }
 
-  if (truncatedBundleRoots.size > 0) {
-    collection.files = collection.files.filter((file) => {
-      const topSegment = (file.webkitRelativePath ?? "").split("/")[0] ?? "";
-      return !truncatedBundleRoots.has(topSegment);
-    });
-    for (const name of truncatedBundleRoots) {
-      collection.issues.push({ kind: "truncated-bundle", name });
+  let bundleFiles = 0;
+  const bundleNames = new Set<string>();
+  for (const [path, count] of filesByBundle) {
+    const name = path.slice(path.lastIndexOf("/") + 1);
+    if (!bundleNames.has(name) && bundleFiles + count <= MAX_BUNDLE_FILES) {
+      bundleNames.add(name);
+      bundleFiles += count;
+      continue;
     }
+    collection.issues.push(
+      bundleNames.has(name)
+        ? { kind: "repeated-bundle", path }
+        : { kind: "truncated-bundle", name, isTooLarge: count > MAX_BUNDLE_FILES }
+    );
+    filesByBundle.delete(path);
+  }
+  let looseFiles = 0;
+  for (const { file, bundle } of picked) {
+    if (bundle ? filesByBundle.has(bundle) : looseFiles < MAX_DROPPED_FILES) {
+      collection.files.push(file);
+    }
+    looseFiles += bundle ? 0 : 1;
+  }
+  if (looseFiles > MAX_DROPPED_FILES) {
+    collection.issues.push({ kind: "too-many-files", limit: MAX_DROPPED_FILES });
   }
   if (files.length > 0 && collection.files.length === 0 && collection.issues.length === 0) {
     collection.issues.push({

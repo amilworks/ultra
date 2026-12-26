@@ -43,6 +43,8 @@ The engine is off by default. `ULTRA_CONTROL_LENS_ENGINE_ENABLED=true` switches 
 
 With the engine the process needs up to about 1.6 GiB more memory: 384 MiB for the parts that it keeps, 256 MiB to compute and to send, 512 MiB for the decoders of PNG and JPEG, up to 300 MiB for where the samples of TIFF files lie, and what Go's collector leaves until its next round. That was measured with six people who open one file after the other. With 24 people at once and many large pictures it was 2.3 GiB, and 1.7 GiB at the same speed with `GOMEMLIMIT=1600MiB`. Where memory is limited, set that variable to what the rest of the process needs and 1600 MiB more.
 
+An upload session takes at most 50,000 files, which `max_files_per_session` says in its answer. Its description is one JSON text of up to 16 MiB. The page allows so many only for OME-Zarr folders, which become one resource each, and 10,000 of all others. The names of what is inside such a folder are the keys of its store, which are never changed. So they may only have letters, digits, `.`, `_` and `-`, and an upload with another one is refused before anything is sent.
+
 ## Postgres Integration
 
 ```bash

@@ -6,7 +6,8 @@ import {
   type ReviewProposal,
   type ReviewUpdate,
 } from "@/features/training/review";
-import { bundleRootForRelativePath } from "./pendingBundles";
+import { reportBundlesAsOne } from "./bundleProgress";
+import { bundleRootForRelativePath, groupPendingUploads } from "./pendingBundles";
 import type {
   AccountRequestPayload,
   AccountRequestResponse,
@@ -192,7 +193,7 @@ export type UploadProgressEvent = {
   relativePath?: string;
   contentType?: string;
   chunkSizeBytes?: number;
-  status: "creating" | "uploading" | "verifying" | "paused" | "completed" | "failed";
+  status: "queued" | "creating" | "uploading" | "verifying" | "paused" | "completed" | "failed";
   totalBytes: number;
   bytesVerified: number;
   bytesCommitted: number;
@@ -213,6 +214,8 @@ export type UploadFilesOptions = {
   onProgress?: (event: UploadProgressEvent) => void;
   resumeSession?: UploadResumeSessionOptions;
   pauseSignal?: UploadPauseSignal;
+  /** Whether somebody pressed Cancel before the server knew of the upload. */
+  isCanceled?: () => boolean;
 };
 
 type V2UploadFilePlan = {
@@ -1637,10 +1640,20 @@ const isRetryableUploadChunkError = (error: unknown): boolean => {
   return error instanceof TypeError;
 };
 
-const isUploadSessionPausedConflict = (error: unknown): boolean =>
+/** Whether the server refused something because of what has become of the upload. */
+const isRefusedAs = (status: "paused" | "canceled" | "completed", error: unknown): boolean =>
   error instanceof ApiError &&
   error.status === 409 &&
-  /upload session is paused/i.test(error.message);
+  isRecord(error.detail) &&
+  error.detail.error === `upload session is ${status}`;
+
+const isUploadSessionPausedConflict = (error: unknown): boolean => isRefusedAs("paused", error);
+
+/** Whether an upload ended because somebody pressed Cancel. */
+export const isUploadCanceled = (error: unknown): boolean => isRefusedAs("canceled", error);
+
+/** Whether Pause or Cancel came too late, because everything had arrived. */
+export const isUploadCompleted = (error: unknown): boolean => isRefusedAs("completed", error);
 
 const isUploadSessionPaused = (
   options: UploadFilesOptions,
@@ -1674,6 +1687,8 @@ export const canonicalizeHdf5FeatureIds = (values: readonly string[], maxIds = 6
 export class ApiClient {
   private readonly baseUrl: string;
   private readonly apiKey?: string;
+  /** Breaks off the pieces that are on their way, for each upload that goes up. */
+  private readonly uploadsUnderWay = new Map<string, AbortController>();
   private v2ThreadIdsByConversation: Map<string, string> | null = null;
   private readonly v2ArtifactIdsByRunPath = new Map<string, string>();
 
@@ -3652,22 +3667,19 @@ export class ApiClient {
   }
 
   async uploadFiles(files: File[], options: UploadFilesOptions = {}): Promise<UploadFilesResponse> {
-    if (files.length === 0) {
-      return { file_count: 0, uploaded: [] };
-    }
-    // Bundle finalization lives only in the multi-file session path, so a
-    // single-member zarr store (one .zattrs, a lone chunk) must route there
-    // too — the single-file path would land its bytes without ever cataloging
-    // the bundle resource.
-    const singleFileIsBundleMember =
-      files.length === 1 &&
-      Boolean(bundleRootForRelativePath(files[0].webkitRelativePath ?? ""));
-    if (files.length > 1 || singleFileIsBundleMember) {
-      return this.uploadMultipleFilesWithV2Session(files, options);
-    }
     const uploaded: UploadFilesResponse["uploaded"] = [];
-    for (const [index, file] of files.entries()) {
-      uploaded.push(await this.uploadFileWithV2Session(file, index, options));
+    // Every store has an upload of its own, so that it is the same one whatever goes up with it.
+    // A store of one file goes this way too, because it has to be put together at the end.
+    for (const { indices } of groupPendingUploads(files).filter((group) => group.isBundle)) {
+      const store = indices.map((index) => files[index]);
+      uploaded.push(...(await this.uploadMultipleFilesWithV2Session(store, options)).uploaded);
+    }
+    // The answer to an upload with a store names only the store, so the other files have their own.
+    const others = files.filter((file) => !bundleRootForRelativePath(file.webkitRelativePath));
+    if (others.length > 1) {
+      uploaded.push(...(await this.uploadMultipleFilesWithV2Session(others, options)).uploaded);
+    } else if (others.length === 1) {
+      uploaded.push(await this.uploadFileWithV2Session(others[0], 0, options));
     }
     return { file_count: uploaded.length, uploaded };
   }
@@ -3677,6 +3689,7 @@ export class ApiClient {
   }
 
   async pauseUploadSession(sessionId: string): Promise<UploadSessionResponse> {
+    this.stopSending(sessionId, "paused");
     return this.updateUploadSessionControl(
       `/v2/upload-sessions/${encodeURIComponent(sessionId)}/pause`
     );
@@ -3689,9 +3702,19 @@ export class ApiClient {
   }
 
   async cancelUploadSession(sessionId: string): Promise<UploadSessionResponse> {
+    this.stopSending(sessionId, "canceled");
     return this.updateUploadSessionControl(
       `/v2/upload-sessions/${encodeURIComponent(sessionId)}/cancel`
     );
+  }
+
+  /** Ends an upload as the server would, but before it is asked. On a slow line the pieces that are on
+   * their way would hold up the question, and whatever goes up next. */
+  private stopSending(sessionId: string, status: "paused" | "canceled"): void {
+    const refusal = { error: `upload session is ${status}` };
+    this.uploadsUnderWay
+      .get(sessionId)
+      ?.abort(new ApiError("Request failed with status 409", 409, refusal));
   }
 
   private async createUploadSession(
@@ -3744,7 +3767,8 @@ export class ApiClient {
     fileToken: string,
     chunkIndex: number,
     offset: number,
-    chunk: Blob
+    chunk: Blob,
+    signal: AbortSignal
   ): Promise<UploadChunkResponse> {
     const chunkSha = await this.sha256Blob(chunk);
     const chunkUrl = buildUrl(
@@ -3764,12 +3788,14 @@ export class ApiClient {
           }),
           body: chunk,
           credentials: "include",
+          signal,
         });
         if (!response.ok) {
           await parseError(response);
         }
         return (await response.json()) as UploadChunkResponse;
       } catch (error) {
+        signal.throwIfAborted();
         const retryDelayMs = V2_UPLOAD_CHUNK_RETRY_DELAYS_MS[attemptIndex];
         if (retryDelayMs === undefined || !isRetryableUploadChunkError(error)) {
           throw error;
@@ -3817,8 +3843,13 @@ export class ApiClient {
     return data.bundles ?? [];
   }
 
-  private async buildV2UploadFilePlan(file: File, fileIndex: number): Promise<V2UploadFilePlan> {
-    const fileToken = await this.uploadFileToken(file, fileIndex);
+  /** `fileIndex` is the place among the files to send, and `position` the one in the order of their paths. */
+  private async buildV2UploadFilePlan(
+    file: File,
+    fileIndex: number,
+    position: number
+  ): Promise<V2UploadFilePlan> {
+    const fileToken = await this.uploadFileToken(file, position);
     const fingerprint = await this.fileFingerprint(file);
     const relativePath = this.fileRelativePath(file);
     const contentType = file.type || "application/octet-stream";
@@ -3865,15 +3896,25 @@ export class ApiClient {
     files: File[],
     options: UploadFilesOptions
   ): Promise<UploadFilesResponse> {
-    const plans = await Promise.all(files.map((file, index) => this.buildV2UploadFilePlan(file, index)));
+    // A dropped folder and a chosen one come in different orders. In the order of the paths, both are the
+    // same upload, which goes on where it stopped.
+    const sorted = files
+      .map((file, fileIndex) => ({ file, fileIndex, path: this.fileRelativePath(file) ?? file.name }))
+      .sort((a, b) => (a.path < b.path ? -1 : Number(a.path > b.path)));
+    const plans = await Promise.all(
+      sorted.map(({ file, fileIndex }, position) => this.buildV2UploadFilePlan(file, fileIndex, position))
+    );
     const latestProgressById = new Map<string, UploadProgressEvent>();
+    const bundles = reportBundlesAsOne(files, (event) => options.onProgress?.(event));
     const trackedOptions: UploadFilesOptions = {
       ...options,
       onProgress: (event) => {
         latestProgressById.set(event.id, event);
-        options.onProgress?.(event);
+        bundles.tell(event);
       },
     };
+    const sending = new AbortController();
+    let sessionId = "";
     plans.forEach((plan) => {
       this.emitV2UploadProgress(plan, trackedOptions, {
         fileToken: plan.fileToken,
@@ -3896,12 +3937,34 @@ export class ApiClient {
           size_bytes: plan.file.size,
         })),
       });
-      const sessionId = state.session.session_id;
+      sessionId = state.session.session_id;
       if (!sessionId) {
         throw new ApiError("Upload session response was missing session state", 500, state);
       }
-      if (state.session.status === "paused") {
+      this.uploadsUnderWay.set(sessionId, sending);
+      if (options.isCanceled?.()) {
+        // From now on nothing can be sent, and that ends the upload.
+        await this.cancelUploadSession(sessionId);
+      } else if (state.session.status === "paused") {
         state = await this.resumeUploadSession(sessionId);
+      }
+      // Also the files that wait for others name the upload, because Pause and Cancel concern them too.
+      plans.forEach((plan) => {
+        this.emitV2UploadProgress(plan, trackedOptions, {
+          sessionId,
+          fileToken: plan.fileToken,
+          status: "queued",
+          bytesVerified: 0,
+          bytesCommitted: 0,
+        });
+      });
+      // A store may have tens of thousands of files, so nothing is searched for once per file.
+      const sessionFiles = new Map(state.files.map((file) => [file.file_token, file]));
+      const sessionChunks = new Map<string, NonNullable<UploadSessionResponse["chunks"]>>();
+      for (const chunk of state.chunks ?? []) {
+        const others = sessionChunks.get(chunk.file_token);
+        if (others) others.push(chunk);
+        else sessionChunks.set(chunk.file_token, [chunk]);
       }
       const uploaded: UploadFilesResponse["uploaded"] = Array.from({ length: plans.length });
       let nextPlanTaskIndex = 0;
@@ -3912,19 +3975,33 @@ export class ApiClient {
           if (!plan) {
             return;
           }
-        const sessionFile = state.files.find((item) => item.file_token === plan.fileToken);
+        const sessionFile = sessionFiles.get(plan.fileToken);
         if (!sessionFile?.file_token) {
           throw new ApiError("Upload session response was missing session file state", 500, {
             session_id: sessionId,
             file_token: plan.fileToken,
           });
         }
+          // Of a store that goes on where it stopped, thousands of files may be there already. They are no
+          // resources of their own, so nothing is asked about them.
+          if (sessionFile.status === "completed" && bundleRootForRelativePath(plan.relativePath ?? undefined)) {
+            this.emitV2UploadProgress(plan, trackedOptions, {
+              sessionId,
+              fileToken: plan.fileToken,
+              status: "completed",
+              bytesVerified: plan.file.size,
+              bytesCommitted: plan.file.size,
+            });
+            continue;
+          }
           uploaded[plan.fileIndex] = await this.uploadFilePlanInV2Session(
             plan,
             state,
             sessionId,
             sessionFile,
-            trackedOptions
+            sessionChunks.get(plan.fileToken) ?? [],
+            trackedOptions,
+            sending.signal
           );
         }
       };
@@ -3935,9 +4012,10 @@ export class ApiClient {
       // per bundle and we return those instead of the N member stubs.
       const bundleMap = state.session.metadata?.bundles;
       if (bundleMap && typeof bundleMap === "object" && Object.keys(bundleMap as Record<string, unknown>).length > 0) {
-        const bundles = await this.finalizeUploadBundle(sessionId);
-        if (bundles.length > 0) {
-          return { file_count: bundles.length, uploaded: bundles };
+        const resources = await this.finalizeUploadBundle(sessionId);
+        bundles.end("completed");
+        if (resources.length > 0) {
+          return { file_count: resources.length, uploaded: resources };
         }
       }
       return { file_count: uploaded.length, uploaded };
@@ -3948,6 +4026,11 @@ export class ApiClient {
             ? error
             : new UploadPausedError("")
           : null;
+      if (pausedError) {
+        bundles.end("paused");
+      } else {
+        bundles.end("failed", normalizeUploadProgressError(error));
+      }
       plans.forEach((plan) => {
         const latestProgress = latestProgressById.get(plan.progressID);
         if (latestProgress?.status === "completed") {
@@ -3964,6 +4047,7 @@ export class ApiClient {
           return;
         }
         this.emitV2UploadProgress(plan, trackedOptions, {
+          sessionId: latestProgress?.sessionId,
           fileToken: plan.fileToken,
           status: "failed",
           bytesVerified: latestProgress?.bytesVerified ?? 0,
@@ -3971,10 +4055,17 @@ export class ApiClient {
           error: normalizeUploadProgressError(error),
         });
       });
+      // The rest of a store is of no use without the file that failed. Other files go on by themselves.
+      const isStore = plans.some((plan) => bundleRootForRelativePath(plan.relativePath ?? undefined));
+      if (pausedError || isUploadCanceled(error) || isStore) {
+        sending.abort(error);
+      }
       if (pausedError) {
         throw pausedError;
       }
       throw error;
+    } finally {
+      this.uploadsUnderWay.delete(sessionId);
     }
   }
 
@@ -3983,7 +4074,9 @@ export class ApiClient {
     state: UploadSessionResponse,
     sessionId: string,
     sessionFile: UploadSessionResponse["files"][number],
-    options: UploadFilesOptions
+    chunks: NonNullable<UploadSessionResponse["chunks"]>,
+    options: UploadFilesOptions,
+    signal: AbortSignal
   ): Promise<UploadFilesResponse["uploaded"][number]> {
     if (sessionFile.status === "completed" && sessionFile.resource_id) {
       const complete = await this.completeUploadSessionFile(sessionId, sessionFile.file_token);
@@ -3998,8 +4091,8 @@ export class ApiClient {
     }
 
     const verifiedChunks = new Map<number, { offset: number; size: number }>();
-    (state.chunks ?? [])
-      .filter((chunk) => chunk.file_token === sessionFile.file_token && chunk.status === "verified")
+    chunks
+      .filter((chunk) => chunk.status === "verified")
       .forEach((chunk) => {
         verifiedChunks.set(chunk.chunk_index, { offset: chunk.offset, size: chunk.size_bytes });
       });
@@ -4035,6 +4128,14 @@ export class ApiClient {
         throw new UploadPausedError(sessionId, sessionFile.file_token);
       }
     };
+    // On a slow line the first piece needs a while.
+    this.emitV2UploadProgress(plan, options, {
+      sessionId,
+      fileToken: sessionFile.file_token,
+      status: "uploading",
+      bytesVerified: verifiedBytes(),
+      bytesCommitted: 0,
+    });
     const uploadNextChunk = async () => {
       for (;;) {
         throwIfPaused();
@@ -4050,7 +4151,8 @@ export class ApiClient {
             sessionFile.file_token,
             task.chunkIndex,
             task.offset,
-            plan.file.slice(task.offset, task.end)
+            plan.file.slice(task.offset, task.end),
+            signal
           );
         } catch (error) {
           if (isUploadSessionPausedConflict(error)) {
@@ -4119,6 +4221,7 @@ export class ApiClient {
       bytesVerified: 0,
       bytesCommitted: 0,
     });
+    const sending = new AbortController();
     let latestSessionId: string | undefined;
     let latestFileToken = fileToken;
     let latestBytesVerified = 0;
@@ -4145,6 +4248,7 @@ export class ApiClient {
         throw new ApiError("Upload session response was missing session file state", 500, state);
       }
       latestSessionId = sessionId;
+      this.uploadsUnderWay.set(sessionId, sending);
       latestBytesVerified = Math.max(latestBytesVerified, state.session.bytes_verified ?? 0);
       latestBytesCommitted = Math.max(latestBytesCommitted, state.session.bytes_committed ?? 0);
       if (state.session.status === "paused") {
@@ -4220,7 +4324,8 @@ export class ApiClient {
               sessionFile.file_token,
               task.chunkIndex,
               task.offset,
-              file.slice(task.offset, task.end)
+              file.slice(task.offset, task.end),
+              sending.signal
             );
           } catch (error) {
             if (isUploadSessionPausedConflict(error)) {
@@ -4301,6 +4406,8 @@ export class ApiClient {
         error: normalizeUploadProgressError(error),
       });
       throw error;
+    } finally {
+      this.uploadsUnderWay.delete(latestSessionId ?? "");
     }
   }
 

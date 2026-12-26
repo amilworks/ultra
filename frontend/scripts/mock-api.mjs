@@ -807,7 +807,7 @@ const buildMockTokenUsage = (days = 365) => {
 const uploadSessionLimits = () => ({
   max_parallel_files: 4,
   max_parallel_chunks: 4,
-  max_files_per_session: 10000,
+  max_files_per_session: 50000,
 });
 
 const uploadSessionPayload = (sessionRecord) => ({

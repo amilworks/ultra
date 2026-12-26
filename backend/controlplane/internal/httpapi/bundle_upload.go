@@ -1,11 +1,13 @@
 package httpapi
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
 
 // Bundle uploads: directory-shaped special formats (OME-Zarr) arrive as a SET of upload
@@ -132,15 +135,46 @@ func detectSessionBundles(files []domain.UpsertUploadSessionFileInput, newID fun
 		if _, seen := out[top]; seen {
 			continue
 		}
-		safeTop, ok := sanitizeBundleSegment(top)
-		if !ok {
-			continue
-		}
 		if sf := detectSpecialFormatByName(top); sf != nil && sf.Shape == "directory" {
-			out[top] = bundleInfo{ID: newID(), Name: safeTop, FormatID: sf.ID}
+			out[top] = bundleInfo{ID: newID(), Name: bundleNameFromFolder(top), FormatID: sf.ID}
 		}
 	}
 	return out
+}
+
+// bundleNameFromFolder is no part of a key, so a sign that a name may not have is replaced, as in the names
+// of all other files.
+func bundleNameFromFolder(folder string) string {
+	if name, ok := sanitizeBundleSegment(folder); ok {
+		return name
+	}
+	return safeOriginalFilename(folder)
+}
+
+// checkBundleMembers refuses a bundle with a member whose path cannot be kept, or is there twice, before
+// anything of it is sent.
+func checkBundleMembers(bundles map[string]bundleInfo, files []domain.UpsertUploadSessionFileInput) error {
+	seen := make(map[string]bool)
+	for _, file := range files {
+		top := firstPathSegment(file.RelativePath)
+		bundle, isMember := bundles[top]
+		if !isMember {
+			continue
+		}
+		member, ok := relativeBundleMemberPath(top, bundle, file.RelativePath)
+		if !ok {
+			return fmt.Errorf(
+				`"%s" cannot be uploaded: names inside it may only have letters, digits, ".", "_" and "-", and one is "%s"`,
+				top, strings.TrimPrefix(file.RelativePath, top+"/"),
+			)
+		}
+		path := top + "/" + member
+		if seen[path] {
+			return fmt.Errorf(`"%s" cannot be uploaded: it has "%s" twice`, top, member)
+		}
+		seen[path] = true
+	}
+	return nil
 }
 
 // bundleMetadataValue serializes the bundle map for storage on the session metadata.
@@ -197,20 +231,76 @@ func bundleMemberTarget(root string, session domain.UploadSessionRecord, file do
 	if len(bundles) == 0 {
 		return "", bundleInfo{}, false
 	}
-	b, ok := bundles[firstPathSegment(file.RelativePath)]
+	top := firstPathSegment(file.RelativePath)
+	b, ok := bundles[top]
 	if !ok {
 		return "", bundleInfo{}, false
 	}
-	safeRel, ok := sanitizeBundleRelPath(file.RelativePath)
+	safeRel, ok := relativeBundleMemberPath(top, b, file.RelativePath)
 	if !ok {
 		return "", bundleInfo{}, false
 	}
 	bundleRoot := filepath.Join(root, bundlesDirName, b.ID)
-	dest := filepath.Join(bundleRoot, safeRel)
+	dest := filepath.Join(bundleRoot, b.Name, safeRel)
 	if !pathIsUnderRoot(bundleRoot, dest) {
 		return "", bundleInfo{}, false
 	}
 	return dest, b, true
+}
+
+// hasUnfinishedBundle says whether a session, of which all files may be there, still needs finalizing.
+func (deps ServerDeps) hasUnfinishedBundle(ctx context.Context, root string, session domain.UploadSessionRecord) bool {
+	for _, bundle := range sessionBundles(session) {
+		if deps.bundleAwaitsFinalization(ctx, root, session, bundle.ID) {
+			return true
+		}
+	}
+	return false
+}
+
+// catalogUploadedBundle makes a bundle a resource, unless its upload was canceled in the meantime.
+func (deps ServerDeps) catalogUploadedBundle(ctx context.Context, sessions uploadSessionStore, session domain.UploadSessionRecord, root string, dir string, record uploadedFileRecord) error {
+	unlock, err := lockUploadOutcome(ctx, root, session.SessionID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := refuseCanceledUpload(ctx, sessions, session); err != nil {
+		return err
+	}
+	return deps.catalogUploadedFileAtPath(ctx, root, dir, record, "resource.uploaded")
+}
+
+func refuseCanceledUpload(ctx context.Context, sessions uploadSessionStore, session domain.UploadSessionRecord) error {
+	session, err := sessions.GetUploadSessionForUser(ctx, session.SessionID, session.OwnerUserID, session.OwnerOrgID)
+	if err == nil {
+		// The database can have failed after the last file. What has become a resource is not to stay open.
+		session, err = endCompleteUploadSession(ctx, sessions, session)
+	}
+	if err == nil && session.Status == "canceled" {
+		err = store.Conflictf("upload session is canceled")
+	}
+	return err
+}
+
+// lockUploadOutcome is held while an upload is canceled and while a bundle of it becomes a resource, so that
+// only one of the two happens, also if two servers share the upload root. The file of the lock is there only
+// as long as somebody holds it.
+func lockUploadOutcome(ctx context.Context, root string, sessionID string) (func(), error) {
+	uploadRoot, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	defer uploadRoot.Close()
+	lock, err := acquireResourceLifecycleLockMode(ctx, uploadRoot, sessionID, "", "."+sessionID+"__upload.lock", true, true)
+	if err != nil {
+		return nil, err
+	}
+	return func() {
+		if err := errors.Join(lock.removePath(), lock.release()); err != nil {
+			slog.WarnContext(ctx, "the lock of an upload was not given back", "session_id", sessionID, "error", err)
+		}
+	}, nil
 }
 
 // bundleFinalizeReHashMaxTotalBytes is the total bundle size at or below which
@@ -558,17 +648,15 @@ func finalizedBundleFileIdentity(path string, verifyContent bool) (bundleTreeAct
 	}, nil
 }
 
+// relativeBundleMemberPath is the path of a member below the root of its bundle, which is a key of the store
+// and stays as it is.
 func relativeBundleMemberPath(bundleTop string, bundle bundleInfo, raw string) (string, bool) {
-	safe, ok := sanitizeBundleRelPath(raw)
-	if !ok {
+	path := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
+	member, isBelow := strings.CutPrefix(path, bundleTop+"/")
+	if !isBelow || bundleNameFromFolder(bundleTop) != bundle.Name {
 		return "", false
 	}
-	parts := strings.Split(safe, "/")
-	safeTop, ok := sanitizeBundleSegment(bundleTop)
-	if !ok || safeTop != bundle.Name || len(parts) < 2 || parts[0] != safeTop {
-		return "", false
-	}
-	return strings.Join(parts[1:], "/"), true
+	return sanitizeBundleRelPath(member)
 }
 
 func resourceTreeIdentityDescriptor(manifestSHA256 string) domain.JSONMap {

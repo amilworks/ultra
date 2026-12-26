@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -229,6 +230,69 @@ func checkAllCompleteWithTheLastFile(t *testing.T, sessions interface {
 		if totals, err := sessions.GetUploadSessionTotals(ctx, sessionID); err != nil || totals.AllComplete != step.allComplete {
 			t.Fatalf("after %s is %s: %+v err=%v, want AllComplete %t", step.token, step.status, totals, err, step.allComplete)
 		}
+	}
+}
+
+// A plate goes up as one session with as many files as the page allows. They are written and read as one list.
+// Every piece asks for the totals, so these must not go through all files as long as bytes are missing.
+func TestPostgresStoreHoldsTheFilesOfAWholePlate(t *testing.T) {
+	const count = 50_000
+	sessions := appendEventTestStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	files := make([]domain.UpsertUploadSessionFileInput, count)
+	for i := range files {
+		files[i] = domain.UpsertUploadSessionFileInput{
+			FileToken: fmt.Sprintf("%05d", i), OriginalName: fmt.Sprint(i % 100),
+			RelativePath: fmt.Sprintf("plate.ome.zarr/%d/%d", i/100, i%100), Status: "completed",
+		}
+	}
+	// The first one has all bytes, and is as late as the last one, which is empty.
+	first, last := &files[0], &files[count-1]
+	first.SizeBytes, first.Status, last.Status = 1, "uploading", "uploading"
+	session, written, err := sessions.CreateUploadSessionWithFiles(ctx, domain.CreateUploadSessionInput{OwnerUserID: "u", TotalBytes: 1}, files)
+	if err != nil || len(written) != count {
+		t.Fatalf("CreateUploadSessionWithFiles = %d files, %v", len(written), err)
+	}
+	defer func() {
+		_, err := sessions.pool.Exec(context.Background(), `DELETE FROM control_upload_sessions WHERE session_id = $1`, session.SessionID)
+		if err != nil {
+			t.Errorf("removing the plate: %v", err)
+		}
+	}()
+	if read, err := sessions.ListUploadSessionFiles(ctx, session.SessionID); err != nil || len(read) != count {
+		t.Fatalf("ListUploadSessionFiles = %d files, %v", len(read), err)
+	}
+
+	isComplete := func() bool {
+		totals, err := sessions.GetUploadSessionTotals(ctx, session.SessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return totals.AllComplete
+	}
+	began := time.Now()
+	for range 1000 {
+		if isComplete() {
+			t.Fatal("complete before a byte has arrived")
+		}
+	}
+	if took := time.Since(began); took > 10*time.Second {
+		t.Errorf("1000 pieces waited %v for the totals", took)
+	}
+	complete := func(file domain.UpsertUploadSessionFileInput) {
+		file.SessionID, file.Status = session.SessionID, "completed"
+		if _, err := sessions.UpsertUploadSessionFile(ctx, file); err != nil {
+			t.Fatal(err)
+		}
+	}
+	complete(*first)
+	if isComplete() {
+		t.Error("complete without the last file")
+	}
+	complete(*last)
+	if !isComplete() {
+		t.Error("not complete with all files")
 	}
 }
 

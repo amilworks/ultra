@@ -2764,6 +2764,8 @@ describe("ApiClient V2 chat bridge", () => {
 
     expect(progressEvents.filter((event) => event.fileName === "alpha.ome.tiff")).toEqual([
       { fileName: "alpha.ome.tiff", status: "creating", bytesVerified: 0 },
+      { fileName: "alpha.ome.tiff", status: "queued", bytesVerified: 0 },
+      { fileName: "alpha.ome.tiff", status: "uploading", bytesVerified: 0 },
       { fileName: "alpha.ome.tiff", status: "uploading", bytesVerified: 5 },
       { fileName: "alpha.ome.tiff", status: "completed", bytesVerified: 5 },
     ]);

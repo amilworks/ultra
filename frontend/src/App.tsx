@@ -84,7 +84,8 @@ import {
   ApiClient,
   ApiError,
   isSteeringClosedError,
-  UploadPausedError,
+  isUploadCanceled,
+  isUploadCompleted,
   type NoteDirectAppendReceipt,
   type StreamTokenEvent,
   type UploadProgressEvent,
@@ -133,7 +134,7 @@ import {
   type WelcomePrimaryAction,
 } from "./components/chat/Welcome";
 import { openFigureLightbox, type LightboxFigure } from "./lib/figureLightbox";
-import { bundleRootForRelativePath, groupPendingUploads } from "./lib/pendingBundles";
+import { attachedNames, bundleRootForRelativePath, groupPendingUploads } from "./lib/pendingBundles";
 import { filesFromClipboard } from "./lib/clipboardFiles";
 import {
   draftWithQuotedSelection,
@@ -156,8 +157,11 @@ import type {
 import type { VirtuosoHandle } from "react-virtuoso";
 import {
   collectDroppedFiles,
+  fitsOneUpload,
   isOsFileDrag,
+  MAX_BUNDLE_FILES,
   MAX_DROPPED_FILES,
+  repeatedBundle,
   snapshotDropPayload,
   summarizeDropIssues,
 } from "./lib/dropTraversal";
@@ -285,6 +289,7 @@ import {
   restoreResourceCollection as restoreResourceCollectionRequest,
   restoreResource as restoreResourceRequest,
   revokeResourceShareGrant as revokeResourceShareGrantRequest,
+  uploadInParts,
 } from "./features/resources/client";
 import {
   createResourceUploadQueueStore,
@@ -295,6 +300,7 @@ import {
   createResourceUploadProgressFrameBatcher,
   mergeResourceUploadProgress,
 } from "./features/resources/uploadProgressBatcher";
+import { interruptedUploadLine, isUploadInFlight } from "./features/resources/uploadLines";
 import { DEFAULT_THINKING_TEXT } from "./lib/runStepCopy";
 import { useLocalStorageState } from "./lib/useLocalStorageState";
 import type {
@@ -604,13 +610,6 @@ const loadComposerWorkflows = (): Promise<ComposerWorkflowsModule> => {
   return composerWorkflowsModulePromise;
 };
 
-const RESOURCE_UPLOAD_IN_FLIGHT_STATUSES = new Set([
-  "queued",
-  "creating",
-  "uploading",
-  "verifying",
-]);
-
 const summarizeResourceUploadProgress = (
   items: ResourceUploadProgress[]
 ): { inFlight: number; completed: number; failed: number } => {
@@ -623,7 +622,7 @@ const summarizeResourceUploadProgress = (
       completed += 1;
     } else if (status === "failed") {
       failed += 1;
-    } else if (RESOURCE_UPLOAD_IN_FLIGHT_STATUSES.has(status)) {
+    } else if (isUploadInFlight(item)) {
       inFlight += 1;
     }
   }
@@ -5458,8 +5457,10 @@ export function App() {
   const [resourcesLoadingMore, setResourcesLoadingMore] = useState(false);
   const [resourceCollectionsLoading, setResourceCollectionsLoading] = useState(false);
   const [resourcesError, setResourcesError] = useState<string | null>(null);
-  // The list itself did not come. Kept apart from resourcesError, which also carries what went wrong with
-  // an upload while the list is still good.
+  /** What went wrong with the last upload. Loading the list, which follows every upload, does not end it. */
+  const [resourceUploadProblem, setResourceUploadProblem] = useState<string | null>(null);
+  // The list itself did not come. Kept apart from resourcesError, which also carries what went wrong while
+  // the list is still good.
   const [resourcesLoadFailed, setResourcesLoadFailed] = useState(false);
   const [resourcesLoadMoreFailed, setResourcesLoadMoreFailed] = useState(false);
   const [resourcesUploading, setResourcesUploading] = useState(false);
@@ -5503,6 +5504,8 @@ export function App() {
   }
   const resourceUploadInFlightRef = useRef(0);
   const pausedResourceUploadSessionIdsRef = useRef<Set<string>>(new Set());
+  /** The lines and the uploads for which Cancel was pressed. What is still said of them is not shown. */
+  const canceledResourceUploadIdsRef = useRef<Set<string>>(new Set());
   const resourceListKeyRef = useRef("");
   const [resourceQuery, setResourceQuery] = useState("");
   const [debouncedResourceQuery, setDebouncedResourceQuery] = useState("");
@@ -5788,6 +5791,7 @@ export function App() {
     let cancelled = false;
     void hydrateResourceUploadProgressFromQueueStore(resourceUploadQueueStore, {
       loadUploadSession: (sessionId) => apiClient.getUploadSessionStatus(sessionId),
+      loadResource: (fileId) => apiClient.getResource(fileId),
     })
       .then((hydratedProgress) => {
         if (cancelled || hydratedProgress.length === 0) {
@@ -7354,10 +7358,17 @@ export function App() {
       // The per-drop cap protects a single traversal, but drops accumulate in
       // pendingFiles and the server rejects sessions past the same limit at
       // send time — refuse the overage here, where the user can still react.
-      const alreadyPending = activeConversation?.pendingFiles.length ?? 0;
-      if (alreadyPending + files.length > MAX_DROPPED_FILES) {
+      const alreadyPending = activeConversation?.pendingFiles ?? [];
+      if (!fitsOneUpload([...alreadyPending, ...files])) {
         showErrorToast(
-          `A message can carry up to ${MAX_DROPPED_FILES.toLocaleString()} files. ${alreadyPending.toLocaleString()} are already attached.`
+          `A message can carry up to ${MAX_DROPPED_FILES.toLocaleString()} files, and ${MAX_BUNDLE_FILES.toLocaleString()} in OME-Zarr folders. ${alreadyPending.length.toLocaleString()} are already attached.`
+        );
+        return;
+      }
+      const repeated = repeatedBundle(alreadyPending, files);
+      if (repeated) {
+        showErrorToast(
+          `"${repeated}" is already attached, and a message can carry only one OME-Zarr folder of that name.`
         );
         return;
       }
@@ -8184,6 +8195,7 @@ export function App() {
     setResources([]);
     setResourcesLoading(false);
     setResourcesError(null);
+    setResourceUploadProblem(null);
     setConversationDeletingById({});
     setResourceDeletingById({});
     setAdminOverview(null);
@@ -9742,6 +9754,10 @@ export function App() {
   }, []);
 
   const updateResourceUploadProgress = useCallback((event: UploadProgressEvent): void => {
+    const canceled = canceledResourceUploadIdsRef.current;
+    if (canceled.has(event.id) || canceled.has(event.sessionId ?? "")) {
+      return;
+    }
     void persistResourceUploadProgressEvent(resourceUploadQueueStore, event);
     resourceUploadProgressBatcherRef.current?.enqueue(event);
   }, []);
@@ -9751,10 +9767,16 @@ export function App() {
   const uploadResourceFiles = useCallback(
     async (files: File[], context?: ResourceUploadReselectionContext): Promise<void> => {
       const selectedFiles = files.filter((file) => file.size >= 0);
+      if (selectedFiles.length === 0) {
+        return;
+      }
       // Ref, not just state: drop traversal made callers async, so two quick
       // drops can both observe stale resourcesUploading=false in their render
       // closures. The ref is checked-and-set synchronously.
-      if (selectedFiles.length === 0 || resourcesUploading || resourcesUploadingRef.current) {
+      if (resourcesUploading || resourcesUploadingRef.current) {
+        showErrorToast(
+          "These files were not added, because another upload is still running. Add them when that has finished."
+        );
         return;
       }
       resourcesUploadingRef.current = true;
@@ -9770,16 +9792,15 @@ export function App() {
       const uploadTargetCollection = context?.uploadTargetCollection ?? activeResourceCollection;
       const activeUploadCollectionId = String(uploadTargetCollection?.collection_id ?? "").trim();
       // Bundle files (zarr stores) and plain files upload in separate
-      // sessions when both are present: a bundle-bearing session's response
-      // carries only bundle records, which would strip the plain files'
-      // records and defeat folder placement below.
+      // sessions: a bundle-bearing session's response carries only bundle
+      // records, which would strip the plain files' records and defeat folder
+      // placement below.
       const bundleFiles = selectedFiles.filter((file) =>
         Boolean(bundleRootForRelativePath(file.webkitRelativePath ?? ""))
       );
       const plainFiles = selectedFiles.filter(
         (file) => !bundleRootForRelativePath(file.webkitRelativePath ?? "")
       );
-      const mixedUpload = bundleFiles.length > 0 && plainFiles.length > 0;
       // Dropped/picked folders land as folders: group plain files by the top
       // segment of their relative path, keyed to input order (the per-file
       // upload response is index-aligned with its input). Skipped when the
@@ -9806,29 +9827,26 @@ export function App() {
         });
       }
       pausedResourceUploadSessionIdsRef.current.clear();
+      canceledResourceUploadIdsRef.current.clear();
       setResourcesUploading(true);
       setResourcesError(null);
+      setResourceUploadProblem(null);
       try {
         const uploadStartedAtMs = Date.now();
-        const uploadOptions = {
-          onProgress: updateResourceUploadProgress,
-          resumeSession,
-          pauseSignal: {
-            isPaused: (sessionId: string) => pausedResourceUploadSessionIdsRef.current.has(sessionId),
-          },
-        };
-        let plainUploaded: UploadedFileRecord[];
-        let allUploaded: UploadedFileRecord[];
-        if (mixedUpload) {
-          const bundleResponse = await apiClient.uploadFiles(bundleFiles, uploadOptions);
-          const plainResponse = await apiClient.uploadFiles(plainFiles, uploadOptions);
-          plainUploaded = plainResponse.uploaded;
-          allUploaded = [...bundleResponse.uploaded, ...plainResponse.uploaded];
-        } else {
-          const response = await apiClient.uploadFiles(selectedFiles, uploadOptions);
-          plainUploaded = bundleFiles.length > 0 ? [] : response.uploaded;
-          allUploaded = response.uploaded;
-        }
+        const { plainUploaded, bundlesUploaded, failures } = await uploadInParts(
+          apiClient,
+          { plainFiles, bundleFiles },
+          {
+            onProgress: updateResourceUploadProgress,
+            resumeSession,
+            pauseSignal: {
+              isPaused: (sessionId) => pausedResourceUploadSessionIdsRef.current.has(sessionId),
+            },
+            isCanceled: (id) => canceledResourceUploadIdsRef.current.has(id),
+          }
+        );
+        const problems = failures.map(normalizeApiError);
+        const allUploaded = [...bundlesUploaded, ...plainUploaded];
         const uploadedFileIds = uniqueFileIds(allUploaded.map((file) => file.file_id));
         // Server-side checksum dedupe returns the EXISTING record with no
         // explicit flag — the only client-visible trace is a created_at that
@@ -9867,7 +9885,7 @@ export function App() {
                 : current
             );
           } catch (error) {
-            setResourcesError(`Uploaded, but could not add to folder: ${normalizeApiError(error)}`);
+            problems.push(`Uploaded, but could not add to folder: ${normalizeApiError(error)}`);
           }
         } else if (folderGroupIndices.size > 0 && plainUploaded.length === plainFiles.length) {
           // Reuse-by-name must consult the server, not the resourceCollections
@@ -9915,7 +9933,7 @@ export function App() {
                   : `Created folder “${folderName}” with ${groupFileIds.length} ${plural}`
               );
             } catch (error) {
-              setResourcesError(
+              problems.push(
                 `Uploaded, but couldn’t add to folder “${folderName}”: ${normalizeApiError(error)}`
               );
             }
@@ -9927,13 +9945,14 @@ export function App() {
           writeResourceUploadProgressToStorage(next);
           return next;
         });
+        if (problems.length > 0) {
+          const sentences = [...new Set(problems)].map((text) => text.replace(/[^.!?…]$/, "$&."));
+          setResourceUploadProblem(sentences.join(" "));
+        }
         setResourceRefreshToken((value) => value + 1);
         setResourceCollectionRefreshToken((value) => value + 1);
       } catch (error) {
-        if (error instanceof UploadPausedError) {
-          return;
-        }
-        setResourcesError(normalizeApiError(error));
+        setResourceUploadProblem(normalizeApiError(error));
       } finally {
         flushResourceUploadProgress();
         resourcesUploadingRef.current = false;
@@ -10031,25 +10050,14 @@ export function App() {
         bytesVerified: item.bytesVerified,
         bytesCommitted: 0,
       });
-      setResourcesError(null);
+      setResourceUploadProblem(null);
       try {
-        const response = await apiClient.pauseUploadSession(sessionId);
-        updateResourceUploadProgress({
-          id: item.id,
-          fileName: item.fileName,
-          fileIndex: 0,
-          fileToken: item.fileToken ?? undefined,
-          sessionId,
-          fingerprint: item.fingerprint ?? undefined,
-          relativePath: item.relativePath ?? undefined,
-          status: "paused",
-          totalBytes: item.totalBytes,
-          bytesVerified: Math.max(item.bytesVerified, response.session.bytes_verified ?? 0),
-          bytesCommitted: response.session.bytes_committed ?? 0,
-        });
+        await apiClient.pauseUploadSession(sessionId);
       } catch (error) {
         pausedResourceUploadSessionIdsRef.current.delete(sessionId);
-        setResourcesError(normalizeApiError(error));
+        if (!isUploadCompleted(error)) {
+          setResourceUploadProblem(normalizeApiError(error));
+        }
       }
     },
     [apiClient, updateResourceUploadProgress]
@@ -10058,20 +10066,42 @@ export function App() {
   const cancelResourceUploadProgress = useCallback(
     async (item: ResourceUploadProgress): Promise<void> => {
       const sessionId = String(item.sessionId ?? "").trim();
+      canceledResourceUploadIdsRef.current.add(item.id);
       if (!sessionId) {
         dismissResourceUploadProgress(item);
         return;
       }
+      canceledResourceUploadIdsRef.current.add(sessionId);
       pausedResourceUploadSessionIdsRef.current.delete(sessionId);
-      setResourcesError(null);
+      setResourceUploadProblem(null);
+      // The server may need a while to delete what has arrived. Nobody has to wait for that. Files that were
+      // chosen together share an upload, so their lines go with this one.
+      const isOver = (line: ResourceUploadProgress) =>
+        line.id === item.id || line.sessionId === sessionId;
+      const withoutUpload = (lines: ResourceUploadProgress[]) => lines.filter((line) => !isOver(line));
+      flushResourceUploadProgress();
+      setResourceUploadProgress(withoutUpload);
       try {
         await apiClient.cancelUploadSession(sessionId);
-        dismissResourceUploadProgress(item);
       } catch (error) {
-        setResourcesError(normalizeApiError(error));
+        if (isUploadCompleted(error)) {
+          setResourceUploadProblem(`“${item.fileName}” had already arrived. It is in Resources.`);
+        } else if (!isUploadCanceled(error)) {
+          canceledResourceUploadIdsRef.current.delete(item.id);
+          canceledResourceUploadIdsRef.current.delete(sessionId);
+          // Nothing of it is on its way any more, but it can go on.
+          setResourceUploadProgress((current) => [
+            ...resourceUploadProgress.filter(isOver).map(interruptedUploadLine),
+            ...withoutUpload(current),
+          ]);
+          setResourceUploadProblem(normalizeApiError(error));
+          return;
+        }
       }
+      void resourceUploadQueueStore.removeSession(sessionId);
+      dismissResourceUploadProgress(item);
     },
-    [apiClient, dismissResourceUploadProgress]
+    [apiClient, dismissResourceUploadProgress, flushResourceUploadProgress, resourceUploadProgress]
   );
 
   const createResourceFolderFromSelection = useCallback(
@@ -11646,27 +11676,10 @@ export function App() {
         newlyUploadedFiles: [],
       };
     }
-    // Bundle (zarr) and plain files upload in SEPARATE sessions: a
-    // bundle-bearing session's client response carries only bundle records
-    // (api.ts uploadMultipleFilesWithV2Session), which would silently drop the
-    // plain files' records — and with them, the files themselves — from the
-    // run. Same split the Resources upload path uses.
-    const bundleFiles = pendingFilesSnapshot.filter((file) =>
-      Boolean(bundleRootForRelativePath(file.webkitRelativePath ?? ""))
-    );
-    const plainFiles = pendingFilesSnapshot.filter(
-      (file) => !bundleRootForRelativePath(file.webkitRelativePath ?? "")
-    );
     let uploadedRecords: UploadedFileRecord[];
     const { onProgress, finish } = trackComposerUpload(conversationId, pendingFilesSnapshot);
     try {
-      if (bundleFiles.length > 0 && plainFiles.length > 0) {
-        const bundleResponse = await apiClient.uploadFiles(bundleFiles, { onProgress });
-        const plainResponse = await apiClient.uploadFiles(plainFiles, { onProgress });
-        uploadedRecords = [...bundleResponse.uploaded, ...plainResponse.uploaded];
-      } else {
-        uploadedRecords = (await apiClient.uploadFiles(pendingFilesSnapshot, { onProgress })).uploaded;
-      }
+      uploadedRecords = (await apiClient.uploadFiles(pendingFilesSnapshot, { onProgress })).uploaded;
     } finally {
       finish();
     }
@@ -14005,7 +14018,7 @@ export function App() {
       role: "user",
       content: text,
       createdAt: Date.now(),
-      uploadedFileNames: conversation.pendingFiles.map((file) => file.name),
+      uploadedFileNames: attachedNames(conversation.pendingFiles),
       noteReferences: selectedNotesForTurn.length > 0 ? selectedNotesForTurn : undefined,
       excludedNoteIntentText:
         excludedNoteIntentTextForTurn.length > 0
@@ -14690,7 +14703,7 @@ export function App() {
     // the exact live failure this flow replaces.
     const pendingFilesSnapshot = conversation.pendingFiles;
     const uploadedFilesSnapshot = conversation.uploadedFiles;
-    const uploadedFileNames = pendingFilesSnapshot.map((file) => file.name);
+    const uploadedFileNames = attachedNames(pendingFilesSnapshot);
     setActivePromptValue("");
     setPastedComposerTextForConversation(conversationId, []);
     updateConversation(conversationId, (current) => {
@@ -15836,10 +15849,13 @@ export function App() {
                 loading={resourcesLoading}
                 loadingMore={resourcesLoadingMore}
                 hasMore={resourceHasMore}
-                error={resourcesError}
+                error={resourcesError ?? resourceUploadProblem}
                 loadFailed={resourcesLoadFailed}
                 loadMoreFailed={resourcesLoadMoreFailed}
-                onDismissError={() => setResourcesError(null)}
+                onDismissError={() => {
+                  setResourcesError(null);
+                  setResourceUploadProblem(null);
+                }}
                 query={resourceQuery}
                 kindFilter={resourceKindFilter}
                 sourceFilter={resourceSourceFilter}

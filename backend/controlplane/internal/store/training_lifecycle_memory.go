@@ -132,8 +132,8 @@ func (s *MemoryStore) RollbackTrainingModelVersion(ctx context.Context, input do
 	s.repointTrainingLineageLocked(target.ModelKey, targetID, now)
 	// NO benchmark required: returning to a known-good pinned baseline. The
 	// gate catches forgetting; rollback undoes it; rollback is never blocked.
-	s.appendTrainingVersionEventLocked(activeID, "rolled_back", input.ActorUserID, "active", "retired", strings.TrimSpace(input.Reason), now)
-	s.appendTrainingVersionEventLocked(targetID, "restored_active", input.ActorUserID, "retired", "active", strings.TrimSpace(input.Reason), now)
+	s.appendTrainingVersionEventLocked(activeID, "rolled_back", input.ActorUserID, "active", "retired", "", now)
+	s.appendTrainingVersionEventLocked(targetID, "restored_active", input.ActorUserID, "retired", "active", "", now)
 	return cloneTrainingVersion(target), nil
 }
 

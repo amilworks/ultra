@@ -29,7 +29,6 @@ type RollbackTrainingModelVersionInput struct {
 	// TargetVersionID is a retired version, by default the one retired last.
 	TargetVersionID string
 	ActorUserID     string
-	Reason          string
 }
 
 // RejectTrainingModelVersionInput sets a version aside that waits for a decision

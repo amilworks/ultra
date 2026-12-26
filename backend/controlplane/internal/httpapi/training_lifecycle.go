@@ -543,7 +543,6 @@ func (deps ServerDeps) handleRejectTrainingModelVersion(w http.ResponseWriter, r
 func (deps ServerDeps) handlePromoteTrainingModelVersionReal(w http.ResponseWriter, r *http.Request) {
 	versionID := strings.TrimSpace(chi.URLParam(r, "version_id"))
 	var request struct {
-		Note           string `json:"note"`
 		OverrideReason string `json:"override_reason"`
 	}
 	if !decodeOptionalJSON(w, r, &request) {
@@ -613,7 +612,6 @@ func (deps ServerDeps) handleRollbackTrainingModelVersionReal(w http.ResponseWri
 	versionID := strings.TrimSpace(chi.URLParam(r, "version_id"))
 	var request struct {
 		TargetVersionID string `json:"target_version_id"`
-		Note            string `json:"note"`
 	}
 	if !decodeOptionalJSON(w, r, &request) {
 		return
@@ -623,7 +621,6 @@ func (deps ServerDeps) handleRollbackTrainingModelVersionReal(w http.ResponseWri
 		VersionID:       versionID,
 		TargetVersionID: strings.TrimSpace(request.TargetVersionID),
 		ActorUserID:     principal.UserID,
-		Reason:          strings.TrimSpace(request.Note),
 	})
 	if err != nil {
 		writeStoreError(w, err)

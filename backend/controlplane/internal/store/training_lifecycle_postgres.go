@@ -217,10 +217,10 @@ UPDATE control_training_model_status SET active_model_version = $1 WHERE model_k
 		targetID, target.ModelKey); execErr != nil {
 		return domain.TrainingModelVersionRecord{}, mapPgError(execErr)
 	}
-	if eventErr := appendTrainingVersionEventTx(ctx, tx, activeID, "rolled_back", input.ActorUserID, "active", "retired", strings.TrimSpace(input.Reason), now); eventErr != nil {
+	if eventErr := appendTrainingVersionEventTx(ctx, tx, activeID, "rolled_back", input.ActorUserID, "active", "retired", "", now); eventErr != nil {
 		return domain.TrainingModelVersionRecord{}, eventErr
 	}
-	if eventErr := appendTrainingVersionEventTx(ctx, tx, targetID, "restored_active", input.ActorUserID, "retired", "active", strings.TrimSpace(input.Reason), now); eventErr != nil {
+	if eventErr := appendTrainingVersionEventTx(ctx, tx, targetID, "restored_active", input.ActorUserID, "retired", "active", "", now); eventErr != nil {
 		return domain.TrainingModelVersionRecord{}, eventErr
 	}
 	if err := tx.Commit(ctx); err != nil {

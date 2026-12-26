@@ -5233,7 +5233,6 @@ paths:
             schema:
               type: object
               properties:
-                note: { type: string }
                 override_reason: { type: string, description: Why a version may go live before its held-out test is done }
       responses:
         "200":
@@ -5260,7 +5259,6 @@ paths:
               type: object
               properties:
                 target_version_id: { type: string, description: The version that was active before when absent }
-                note: { type: string }
       responses:
         "200":
           description: The version that is active again

@@ -363,7 +363,6 @@ export type TrainingModelVersionListResponse = {
 };
 
 export type TrainingVersionPromoteRequest = {
-  note?: string | null;
   // Required by the server when promoting canary -> active while the gold
   // set's held-out slice is pending (plan section 8.2); audited.
   override_reason?: string | null;
@@ -371,7 +370,6 @@ export type TrainingVersionPromoteRequest = {
 
 export type TrainingVersionRollbackRequest = {
   target_version_id?: string | null;
-  note?: string | null;
 };
 
 export type PrairieStatusResponse = {

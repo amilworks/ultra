@@ -211,12 +211,6 @@ class RareSpotTrainExecutor:
             "log_tail": "".join(tail)[-2000:],
         }
 
-    @staticmethod
-    def _consume_line(*_args: Any, **_kwargs: Any) -> None:
-        # Reserved hook for future structured-log parsing; kept explicit so the
-        # main loop reads top-to-bottom without a second regex pass helper.
-        return None
-
 
 from . import register  # noqa: E402 - register after the class is defined
 

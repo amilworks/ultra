@@ -139,8 +139,6 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     out_dir = Path(args.out).expanduser().resolve()
-    # Allow reading staged images from anywhere under /workspace and the image dirs.
-    allowed_roots = tuple({str(p.parent) for p in images} | {"/workspace"})
     overrides = {
         name: value
         for name in ("tile_size", "tile_overlap", "conf", "iou")
@@ -153,7 +151,6 @@ def main(argv: list[str] | None = None) -> int:
         weights=weights,
         yolov5_path=args.yolov5,
         artifact_root=out_dir,
-        allowed_input_roots=allowed_roots,
         spectral=args.spectral,
         stability=args.stability,
         **overrides,

@@ -15,9 +15,6 @@ class RareSpotConfig:
     weights_path: Path
     yolov5_path: Path
     artifact_root: Path
-    allowed_input_roots: tuple[Path, ...]
-    upload_roots: tuple[Path, ...] = ()
-    upload_database_url: str = ""
     weights: WeightsIdentity = NAMED_FILE
     tile_size: int = RECIPE.tile_size
     tile_overlap: float = RECIPE.tile_overlap
@@ -37,21 +34,10 @@ class RareSpotConfig:
     @classmethod
     def from_settings(cls, settings: RuntimeSettings | None = None) -> RareSpotConfig:
         settings = settings or RuntimeSettings.from_env()
-        allowed_roots = tuple(
-            Path(value).expanduser().resolve()
-            for value in settings.rarespot_allowed_input_roots
-        )
-        upload_roots = tuple(
-            _resolve_repo_relative(value)
-            for value in settings.rarespot_upload_roots
-        )
         return cls(
             weights_path=_resolve_repo_relative(settings.rarespot_weights_path),
             yolov5_path=_resolve_repo_relative(settings.rarespot_yolov5_path),
             artifact_root=_resolve_repo_relative(settings.rarespot_artifact_root),
-            allowed_input_roots=allowed_roots,
-            upload_roots=upload_roots,
-            upload_database_url=settings.rarespot_upload_database_url,
             tile_size=int(settings.rarespot_imgsz),
             tile_overlap=float(settings.rarespot_tile_overlap),
             conf=float(settings.rarespot_conf_threshold),
@@ -74,7 +60,6 @@ class RareSpotConfig:
         weights_path: str | Path,
         yolov5_path: str | Path,
         artifact_root: str | Path,
-        allowed_input_roots: tuple[str | Path, ...] = (),
         weights: WeightsIdentity = NAMED_FILE,
         tile_size: int = RECIPE.tile_size,
         tile_overlap: float = RECIPE.tile_overlap,
@@ -92,9 +77,6 @@ class RareSpotConfig:
             weights_path=Path(weights_path).expanduser().resolve(),
             yolov5_path=Path(yolov5_path).expanduser().resolve(),
             artifact_root=Path(artifact_root).expanduser().resolve(),
-            allowed_input_roots=tuple(
-                Path(value).expanduser().resolve() for value in allowed_input_roots
-            ),
             weights=weights,
             tile_size=int(tile_size),
             tile_overlap=float(tile_overlap),

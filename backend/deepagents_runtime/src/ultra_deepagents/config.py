@@ -218,9 +218,7 @@ class RuntimeSettings:
     rarespot_artifact_root: str = "data/artifacts"
     rarespot_weights_path: str = "data/models/yolo/RareSpotWeights.pt"
     rarespot_yolov5_path: str = "third_party/yolov5"
-    rarespot_allowed_input_roots: tuple[str, ...] = ()
     rarespot_upload_roots: tuple[str, ...] = ("data/uploads",)
-    rarespot_upload_database_url: str = ""
     rarespot_tile_overlap: float = RECIPE.tile_overlap
     rarespot_conf_threshold: float = RECIPE.conf
     rarespot_iou_threshold: float = RECIPE.iou
@@ -504,12 +502,7 @@ class RuntimeSettings:
                 "data/models/yolo/RareSpotWeights.pt",
             ),
             rarespot_yolov5_path=os.getenv("YOLOV5_RUNTIME_PATH", "third_party/yolov5"),
-            rarespot_allowed_input_roots=_env_tuple("ULTRA_RARESPOT_ALLOWED_INPUT_ROOTS"),
             rarespot_upload_roots=_rarespot_upload_roots(),
-            rarespot_upload_database_url=os.getenv(
-                "ULTRA_RARESPOT_UPLOAD_DATABASE_URL",
-                os.getenv("RUN_STORE_PATH", ""),
-            ),
             rarespot_tile_overlap=float(
                 os.getenv("ULTRA_RARESPOT_TILE_OVERLAP", str(RECIPE.tile_overlap))
             ),

@@ -170,24 +170,17 @@ func TestCiftiDetection(t *testing.T) {
 		intentCode: 3002,
 	})
 	order, _, _ := niftiHeaderVersion(header)
-	info, ok := niftiCiftiFromHeader(order, header, "rfMRI_REST1.dtseries.nii")
-	if !ok {
+	if !niftiCiftiFromHeader(order, header, "matrix.nii") {
 		t.Fatalf("dtseries not detected as CIFTI")
-	}
-	if info.label != "dense timeseries" {
-		t.Fatalf("label = %q, want dense timeseries", info.label)
-	}
-	if len(info.matrixDims) != 2 || info.matrixDims[0] != 1200 || info.matrixDims[1] != 91282 {
-		t.Fatalf("matrixDims = %v, want [1200 91282]", info.matrixDims)
 	}
 	// Filename fallback (no intent code) still catches it.
 	plain := buildNifti2Header(nifti2Config{dim: []int64{1, 1, 1, 1, 5, 7}})
-	if _, ok := niftiCiftiFromHeader(order, plain, "scan.dscalar.nii"); !ok {
+	if !niftiCiftiFromHeader(order, plain, "scan.dscalar.nii") {
 		t.Fatalf("dscalar name should be detected as CIFTI")
 	}
 	// A real NIfTI-2 spatial volume is NOT CIFTI.
 	vol := buildNifti2Header(nifti2Config{dim: []int64{40, 48, 32}})
-	if _, ok := niftiCiftiFromHeader(order, vol, "brain.nii"); ok {
+	if niftiCiftiFromHeader(order, vol, "brain.nii") {
 		t.Fatalf("plain NIfTI-2 volume misclassified as CIFTI")
 	}
 }
@@ -198,13 +191,14 @@ func TestCiftiPeekAndViewerDescriptor(t *testing.T) {
 	path := filepath.Join(dir, "rfMRI_REST1_LR_Atlas_hp2000_clean.dtseries.nii")
 	header := buildNifti2Header(nifti2Config{
 		dim:        []int64{1, 1, 1, 1, 1200, 91282},
+		datatype:   16,
+		bitpix:     32,
 		intentCode: 3002,
 	})
 	if err := os.WriteFile(path, header, 0o600); err != nil {
 		t.Fatalf("write CIFTI fixture: %v", err)
 	}
-	info, ok := niftiCiftiPeek(path, "rfMRI_REST1_LR_Atlas_hp2000_clean.dtseries.nii")
-	if !ok {
+	if !niftiCiftiPeek(path, "rfMRI_REST1_LR_Atlas_hp2000_clean.dtseries.nii") {
 		t.Fatalf("niftiCiftiPeek did not detect the CIFTI file")
 	}
 
@@ -213,7 +207,7 @@ func TestCiftiPeekAndViewerDescriptor(t *testing.T) {
 	// view; the richer type-aware descriptor is covered in cifti_test.go with real
 	// nibabel fixtures.
 	rec := httptest.NewRecorder()
-	ServerDeps{}.writeCiftiViewer(rec, resourceRecord{FileID: "file_cifti", OriginalName: "rest.dtseries.nii"}, info, path)
+	ServerDeps{}.writeCiftiViewer(rec, resourceRecord{FileID: "file_cifti", OriginalName: "rest.dtseries.nii"}, path)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("viewer status = %d, want 200", rec.Code)
 	}
@@ -299,7 +293,7 @@ func TestV2Nifti2VolumeAndCiftiViewer(t *testing.T) {
 	}
 
 	ciftiID := upload("rest.dtseries.nii", buildNifti2Header(nifti2Config{
-		dim: []int64{1, 1, 1, 1, 100, 200}, intentCode: 3002,
+		dim: []int64{1, 1, 1, 1, 100, 200}, datatype: 16, bitpix: 32, intentCode: 3002,
 	}))
 	cifti := viewer(ciftiID)
 	if cifti["kind"] != "cifti" {

@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"bytes"
-	"compress/gzip"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
@@ -42,7 +41,6 @@ const (
 	ciftiCarpetMaxRows  = 1200 // rows sampled for the carpet (viewport-bounded)
 	ciftiCarpetMaxCols  = 1200 // columns kept for the carpet
 	ciftiConnMaxNodes   = 240  // N for the N×N connectivity matrix
-	ciftiGzipDecompCap  = int64(3) << 30
 	ciftiCarpetClipZ    = 3.0
 	ciftiMaxParcelNames = 512
 
@@ -70,6 +68,8 @@ var (
 	reIndexCount   = regexp.MustCompile(`IndexCount="([^"]+)"`)
 	reParcelName   = regexp.MustCompile(`<Parcel\b[^>]*Name="([^"]+)"`)
 )
+
+var errCompressedCifti = errors.New("compressed CIFTI files cannot be shown; unpack the file and upload it again")
 
 type ciftiBrainModel struct {
 	Name  string
@@ -295,12 +295,10 @@ func parseCiftiMeta(path string) (ciftiMeta, error) {
 		return ciftiMeta{}, err
 	}
 	defer func() { _ = f.Close() }()
-	// CIFTI is stored uncompressed (.nii); a rare .gz is handled by the readers.
-	var rs io.ReadSeeker = f
 	if isGzipPath(path) {
-		return ciftiMeta{}, errors.New("gzipped CIFTI headers are read via the matrix reader")
+		return ciftiMeta{}, errCompressedCifti
 	}
-	header, _, err := readNiftiHeaderBytes(rs)
+	header, _, err := readNiftiHeaderBytes(f)
 	if err != nil {
 		return ciftiMeta{}, err
 	}
@@ -373,13 +371,11 @@ func isGzipPath(path string) bool {
 	return strings.HasSuffix(strings.ToLower(strings.TrimSpace(path)), ".gz")
 }
 
-// ciftiMatrix is a bounded reader over the on-disk float matrix. Uncompressed
-// files read rows with ReadAt (O(1) per row); a gzip file is decompressed once
-// (capped) into memory. The physical layout is data[row*physCols + col].
+// ciftiMatrix is a bounded reader over the on-disk matrix: a row is one ReadAt.
+// The physical layout is data[row*physCols + col].
 type ciftiMatrix struct {
 	f        *os.File
-	buf      []byte // decompressed payload (gz only), starting at vox_offset
-	base     int64  // vox_offset for the ReadAt path
+	base     int64 // vox_offset
 	physRows int
 	physCols int
 	bytesPer int
@@ -390,50 +386,21 @@ type ciftiMatrix struct {
 }
 
 func openCiftiMatrix(path string, m ciftiMeta) (*ciftiMatrix, error) {
-	// Physical (on-disk) rows/cols follow dim[6] (outer) × dim[5] (inner). The
-	// display "rows/cols" in meta may be swapped for scalar files, but the
-	// endpoints below only serve timeseries (location-on-rows) and symmetric
-	// connectivity, where physical rows == display rows.
-	physCols := m.physCols
-	physRows := m.physRows
-	mat := &ciftiMatrix{
-		base: m.voxOffset, physRows: physRows, physCols: physCols,
-		bytesPer: m.bytesPer, dtype: m.dtype, order: m.order, slope: m.slope, inter: m.inter,
-	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
-	if !isGzipPath(path) {
-		mat.f = f
-		return mat, nil
-	}
-	defer func() { _ = f.Close() }()
-	zr, err := gzip.NewReader(f)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = zr.Close() }()
-	if _, err := io.CopyN(io.Discard, zr, m.voxOffset); err != nil {
-		return nil, err
-	}
-	need := int64(physRows) * int64(physCols) * int64(m.bytesPer)
-	if need > ciftiGzipDecompCap {
-		return nil, errors.New("gzipped CIFTI is too large to preview; download the original")
-	}
-	buf := make([]byte, need)
-	if _, err := io.ReadFull(zr, buf); err != nil {
-		return nil, err
-	}
-	mat.buf = buf
-	return mat, nil
+	// Physical (on-disk) rows/cols follow dim[6] (outer) × dim[5] (inner). The
+	// display "rows/cols" in meta may be swapped for scalar files, but the
+	// endpoints below only serve timeseries (location-on-rows) and symmetric
+	// connectivity, where physical rows == display rows.
+	return &ciftiMatrix{
+		f: f, base: m.voxOffset, physRows: m.physRows, physCols: m.physCols,
+		bytesPer: m.bytesPer, dtype: m.dtype, order: m.order, slope: m.slope, inter: m.inter,
+	}, nil
 }
 
-func (m *ciftiMatrix) close() {
-	if m.f != nil {
-		_ = m.f.Close()
-	}
-}
+func (m *ciftiMatrix) close() { _ = m.f.Close() }
 
 // row reads physical row r (physCols values) as float64, applying the rescale.
 func (m *ciftiMatrix) row(r int) ([]float64, error) {
@@ -442,16 +409,8 @@ func (m *ciftiMatrix) row(r int) ([]float64, error) {
 	}
 	rowBytes := m.physCols * m.bytesPer
 	raw := make([]byte, rowBytes)
-	if m.f != nil {
-		if _, err := m.f.ReadAt(raw, m.base+int64(r)*int64(rowBytes)); err != nil && err != io.EOF {
-			return nil, err
-		}
-	} else {
-		off := r * rowBytes
-		if off+rowBytes > len(m.buf) {
-			return nil, io.ErrUnexpectedEOF
-		}
-		copy(raw, m.buf[off:off+rowBytes])
+	if _, err := m.f.ReadAt(raw, m.base+int64(r)*int64(rowBytes)); err != nil && err != io.EOF {
+		return nil, err
 	}
 	out := make([]float64, m.physCols)
 	for c := 0; c < m.physCols; c++ {
@@ -544,9 +503,6 @@ func validateCiftiThumbnailMeta(meta ciftiMeta) error {
 }
 
 func ciftiThumbnailPreflight(path string) (ciftiMeta, error) {
-	if isGzipPath(path) {
-		return ciftiMeta{}, errors.New("gzipped CIFTI thumbnails are unsupported")
-	}
 	meta, err := parseCiftiMeta(path)
 	if err != nil {
 		return ciftiMeta{}, err
@@ -937,8 +893,7 @@ func (deps ServerDeps) resolveCiftiRequest(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return resourceRecord{}, "", ciftiMeta{}, false
 	}
-	if info, isCifti := niftiCiftiPeek(path, record.OriginalName); !isCifti {
-		_ = info
+	if !niftiCiftiPeek(path, record.OriginalName) {
 		writeError(w, http.StatusUnsupportedMediaType, errors.New("not a CIFTI file"))
 		return resourceRecord{}, "", ciftiMeta{}, false
 	}
@@ -995,41 +950,37 @@ func (deps ServerDeps) handleGetUploadCiftiConnectivity(w http.ResponseWriter, r
 
 // writeCiftiViewer returns the kind:"cifti" descriptor: what the file is, its
 // matrix shape and structures, and which views (carpet / connectivity) apply.
-func (deps ServerDeps) writeCiftiViewer(w http.ResponseWriter, record resourceRecord, info ciftiInfo, path string) {
-	fileIDSegment := url.PathEscape(record.FileID)
+func (deps ServerDeps) writeCiftiViewer(w http.ResponseWriter, record resourceRecord, path string) {
 	meta, err := parseCiftiMeta(path)
-	views := []string{}
+	if errors.Is(err, errCompressedCifti) {
+		deps.writeUndecodableViewer(w, record, "Compressed CIFTI files can't be shown. Unpack the file and upload it again to see its matrix.")
+		return
+	}
+	if err != nil {
+		deps.writeUndecodableViewer(w, record, "The matrix of this CIFTI file can't be read. Download the original to open it in a desktop tool.")
+		return
+	}
+	fileIDSegment := url.PathEscape(record.FileID)
+	views := []string{"carpet"}
+	switch meta.kind {
+	case "timeseries":
+		views = []string{"carpet", "connectivity"}
+	case "connectivity":
+		views = []string{"connectivity"}
+	}
 	structures := []map[string]any{}
-	label := info.label
-	var rowsN, colsN int
-	colAxis := map[string]any{}
-	if err == nil {
-		label = meta.label
-		rowsN, colsN = meta.rows.size, meta.cols.size
-		switch meta.kind {
-		case "timeseries":
-			views = []string{"carpet", "connectivity"}
-		case "connectivity":
-			views = []string{"connectivity"}
-		default:
-			views = []string{"carpet"}
-		}
-		for _, s := range meta.rows.structures {
-			structures = append(structures, map[string]any{"name": s.Name, "count": s.Count})
-		}
-		colAxis = map[string]any{"role": meta.cols.role, "size": meta.cols.size}
-		if meta.cols.step > 0 {
-			colAxis["step"] = meta.cols.step
-			colAxis["unit"] = "s"
-		}
-	} else {
-		// Header parsed but XML/meta failed: still offer the carpet of the raw matrix.
-		views = []string{"carpet"}
+	for _, s := range meta.rows.structures {
+		structures = append(structures, map[string]any{"name": s.Name, "count": s.Count})
+	}
+	colAxis := map[string]any{"role": meta.cols.role, "size": meta.cols.size}
+	if meta.cols.step > 0 {
+		colAxis["step"] = meta.cols.step
+		colAxis["unit"] = "s"
 	}
 	message := fmt.Sprintf(
 		"CIFTI-2 %s — brain data on grayordinates (cortical-surface vertices + subcortical "+
 			"voxels). Shown as its data matrix; the anatomical surface render needs Connectome "+
-			"Workbench.", label,
+			"Workbench.", meta.label,
 	)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"kind":          "cifti",
@@ -1038,10 +989,10 @@ func (deps ServerDeps) writeCiftiViewer(w http.ResponseWriter, record resourceRe
 		"original_name": record.OriginalName,
 		"format":        "cifti",
 		"modality":      "connectivity",
-		"cifti_type":    label,
+		"cifti_type":    meta.label,
 		"views":         views,
-		"rows":          rowsN,
-		"cols":          colsN,
+		"rows":          meta.rows.size,
+		"cols":          meta.cols.size,
 		"structures":    structures,
 		"column_axis":   colAxis,
 		"service_urls": map[string]any{

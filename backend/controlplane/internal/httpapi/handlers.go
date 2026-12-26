@@ -7295,8 +7295,8 @@ func (deps ServerDeps) writeNiftiUploadViewer(w http.ResponseWriter, root string
 	// CIFTI (.dtseries.nii et al.) is a NIfTI-2 container whose data is a
 	// grayordinate/parcel matrix, not a spatial volume. Route it to the CIFTI
 	// viewer (carpet + connectivity) instead of the slice loader. See cifti.go.
-	if info, ok := niftiCiftiPeek(path, record.OriginalName); ok {
-		deps.writeCiftiViewer(w, record, info, path)
+	if niftiCiftiPeek(path, record.OriginalName) {
+		deps.writeCiftiViewer(w, record, path)
 		return
 	}
 	sidecarIdentity := niftiDecompressedSidecarIdentity{

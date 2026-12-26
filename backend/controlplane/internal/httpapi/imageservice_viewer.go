@@ -637,12 +637,16 @@ func (deps ServerDeps) handleGetUploadViewerService(w http.ResponseWriter, r *ht
 // rather than a broken 1x1 canvas stuck on "Loading…". axis_sizes is kept (zeroed) so
 // existing viewer-info parsers that read it unconditionally don't choke.
 func (deps ServerDeps) writeUnsupportedFormatViewer(w http.ResponseWriter, record resourceRecord) {
-	fileIDSegment := url.PathEscape(record.FileID)
-	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(record.OriginalName)), ".")
-	label := strings.ToUpper(ext)
+	label := strings.ToUpper(strings.TrimPrefix(filepath.Ext(record.OriginalName), "."))
 	if label == "" {
 		label = "this format"
 	}
+	deps.writeUndecodableViewer(w, record, fmt.Sprintf("%s files can't be previewed by the image engine yet. Download the original to open it in a desktop tool.", label))
+}
+
+func (deps ServerDeps) writeUndecodableViewer(w http.ResponseWriter, record resourceRecord, message string) {
+	fileIDSegment := url.PathEscape(record.FileID)
+	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(record.OriginalName)), ".")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"kind":             "unsupported",
 		"decodable":        false,
@@ -660,7 +664,7 @@ func (deps ServerDeps) writeUnsupportedFormatViewer(w http.ResponseWriter, recor
 		"service_urls": map[string]any{
 			"download": "/v2/resources/" + fileIDSegment + "/download",
 		},
-		"message": fmt.Sprintf("%s files can't be previewed by the image engine yet. Download the original to open it in a desktop tool.", label),
+		"message": message,
 	})
 }
 
@@ -2058,8 +2062,7 @@ func resourceIsCifti(record resourceRecord, path string) bool {
 	if !isNiftiUpload(record.OriginalName, record.ContentType) {
 		return false
 	}
-	_, ok := niftiCiftiPeek(path, record.OriginalName)
-	return ok
+	return niftiCiftiPeek(path, record.OriginalName)
 }
 
 func isScientificThumbnailCandidate(record resourceRecord) bool {

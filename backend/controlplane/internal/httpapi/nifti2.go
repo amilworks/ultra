@@ -284,29 +284,6 @@ func readNiftiHeaderBytes(r io.Reader) (header []byte, consumed int, err error) 
 // slices without the accompanying surface meshes, so we detect them and return an
 // honest "download to open in a surface viewer" descriptor.
 
-// niftiCiftiIntentLabels maps the NIFTI_INTENT connectivity codes to a short
-// human label. Anything in [3000, 3100) that is not listed is still treated as
-// CIFTI (generic label).
-var niftiCiftiIntentLabels = map[int]string{
-	3001: "dense connectivity",
-	3002: "dense timeseries",
-	3003: "parcellated connectivity",
-	3004: "parcellated timeseries",
-	3006: "dense scalar",
-	3007: "dense label",
-	3008: "parcellated scalar",
-	3009: "parcellated dense",
-	3010: "dense parcellated",
-	3011: "parcellated connectivity series",
-	3012: "parcellated connectivity scalar",
-}
-
-type ciftiInfo struct {
-	intentCode int
-	label      string
-	matrixDims []int64 // the non-trivial (>1) dims: the connectivity matrix shape
-}
-
 // niftiCiftiExtensions are the double-extension names CIFTI uses. Used as a
 // fallback when the header is unavailable; the intent code is authoritative.
 var niftiCiftiExtensions = []string{
@@ -326,63 +303,41 @@ func isCiftiName(name string) bool {
 	return false
 }
 
-// niftiCiftiFromHeader returns CIFTI info when the NIfTI-2 header carries a CIFTI
-// connectivity intent code (or, as a fallback, the name matches a CIFTI double
-// extension). Non-CIFTI headers return ok=false.
-func niftiCiftiFromHeader(order binary.ByteOrder, header []byte, name string) (ciftiInfo, bool) {
-	if len(header) < nifti2HeaderSize {
-		if isCiftiName(name) {
-			return ciftiInfo{label: "connectivity"}, true
-		}
-		return ciftiInfo{}, false
-	}
-	intent := niftiInt32(order, header[504:508])
-	isCifti := (intent >= 3000 && intent < 3100) || isCiftiName(name)
-	if !isCifti {
-		return ciftiInfo{}, false
-	}
-	label := niftiCiftiIntentLabels[intent]
-	if label == "" {
-		label = "connectivity"
-	}
-	// Scan all seven possible dims (not just dim[0] of them): different CIFTI
-	// types place the matrix in different slots, and the trivial ones are 1.
-	var matrix []int64
-	for i := 1; i <= 7; i++ {
-		if size := nifti2Dimension(order, header, i); size > 1 {
-			matrix = append(matrix, int64(size))
+// niftiCiftiFromHeader reports whether a NIfTI-2 header carries a CIFTI connectivity
+// intent code (or, as a fallback, the name matches a CIFTI double extension).
+func niftiCiftiFromHeader(order binary.ByteOrder, header []byte, name string) bool {
+	if len(header) >= nifti2HeaderSize {
+		if intent := niftiInt32(order, header[504:508]); intent >= 3000 && intent < 3100 {
+			return true
 		}
 	}
-	return ciftiInfo{intentCode: intent, label: label, matrixDims: matrix}, true
+	return isCiftiName(name)
 }
 
-// niftiCiftiPeek opens the file, reads its header, and reports CIFTI info when it
-// is a CIFTI file. Errors (unreadable, not NIfTI-2) return ok=false so the caller
-// falls through to the normal NIfTI-1/2 volume path.
-func niftiCiftiPeek(path string, originalName string) (ciftiInfo, bool) {
+// niftiCiftiPeek opens the file, reads its header, and reports whether it is a CIFTI
+// file. Errors (unreadable, not NIfTI-2) give false so the caller falls through to
+// the normal NIfTI-1/2 volume path.
+func niftiCiftiPeek(path string, originalName string) bool {
 	file, err := os.Open(path)
 	if err != nil {
-		return ciftiInfo{}, false
+		return false
 	}
 	defer func() { _ = file.Close() }()
 	var reader io.Reader = file
-	if strings.HasSuffix(strings.ToLower(strings.TrimSpace(path)), ".gz") {
+	if isGzipPath(path) {
 		gzr, gerr := gzip.NewReader(file)
 		if gerr != nil {
-			return ciftiInfo{}, false
+			return false
 		}
 		defer func() { _ = gzr.Close() }()
 		reader = gzr
 	}
 	header, _, err := readNiftiHeaderBytes(reader)
 	if err != nil {
-		return ciftiInfo{}, false
+		return false
 	}
 	order, version, err := niftiHeaderVersion(header)
-	if err != nil || version != 2 {
-		return ciftiInfo{}, false
-	}
-	return niftiCiftiFromHeader(order, header, originalName)
+	return err == nil && version == 2 && niftiCiftiFromHeader(order, header, originalName)
 }
 
 // The CIFTI viewer descriptor (kind:"cifti") lives in cifti.go, which parses the

@@ -5,9 +5,12 @@ import (
 	"compress/gzip"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
+	"errors"
 	"image/color"
 	"image/png"
 	"math"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -215,6 +218,50 @@ func TestRenderCiftiThumbnailRejectsMalformedTruncatedAndGzip(t *testing.T) {
 	}
 	if _, err := renderCiftiThumbnailPNG(path); err != nil {
 		t.Fatalf("valid control fixture failed: %v", err)
+	}
+}
+
+// A view is offered only for a matrix that can be read. Everything else can still be downloaded.
+func TestACiftiFileWithoutAReadableMatrixOffersNoView(t *testing.T) {
+	t.Parallel()
+	control := newImagingTest(t, "", "")
+	_, plain := writeCifti2Fixture(t, "matrix.dtseries.nii", 4, 30, func(row, col int) float32 { return float32(row * col) })
+	var packed bytes.Buffer
+	writer := gzip.NewWriter(&packed)
+	_, writeErr := writer.Write(plain)
+	if err := errors.Join(writeErr, writer.Close()); err != nil {
+		t.Fatal(err)
+	}
+	complexNumbers := bytes.Clone(plain)
+	binary.LittleEndian.PutUint16(complexNumbers[12:14], 32)
+	for name, file := range map[string]struct {
+		content []byte
+		views   int
+	}{
+		"matrix.dtseries.nii":    {plain, 2},
+		"matrix.dtseries.nii.gz": {packed.Bytes(), 0},
+		"numbers.dtseries.nii":   {complexNumbers, 0},
+	} {
+		fileID := uploadNamedFileForProxyTest(t, control.router, name, file.content)
+		answer := getAsOwner(t, control.router, "/v2/uploads/"+fileID+"/viewer", nil)
+		var descriptor struct {
+			Kind        string            `json:"kind"`
+			Decodable   bool              `json:"decodable"`
+			Views       []string          `json:"views"`
+			ServiceURLs map[string]string `json:"service_urls"`
+			Message     string            `json:"message"`
+		}
+		if err := json.Unmarshal(answer.Body.Bytes(), &descriptor); err != nil || answer.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d, body = %s", name, answer.Code, answer.Body)
+		}
+		if len(descriptor.Views) != file.views || descriptor.Decodable != (file.views > 0) || descriptor.ServiceURLs["download"] == "" || descriptor.Message == "" {
+			t.Errorf("%s: %+v", name, descriptor)
+		}
+		for _, view := range descriptor.Views {
+			if answer := getAsOwner(t, control.router, descriptor.ServiceURLs[view], nil); answer.Code != http.StatusOK {
+				t.Errorf("%s: %s: status = %d, body = %s", name, view, answer.Code, answer.Body)
+			}
+		}
 	}
 }
 

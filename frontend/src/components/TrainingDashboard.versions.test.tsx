@@ -196,7 +196,7 @@ describe("training dashboard versions tab", () => {
       rollBack.focus();
       fireEvent.click(rollBack);
       const dialog = await screen.findByRole("alertdialog", { name: "Go back to v1?" });
-      expect(dialog).toHaveTextContent("v2 is retired");
+      expect(dialog).toHaveTextContent("It becomes the current version right away, and v2 is retired.");
       fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
       await waitFor(() => expect(rollBack).toHaveFocus());
       expect(api.rollbackTrainingModelVersion).not.toHaveBeenCalled();

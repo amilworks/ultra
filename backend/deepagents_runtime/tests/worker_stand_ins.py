@@ -5,22 +5,41 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+import time
 from collections.abc import Awaitable, Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from nats.js.errors import NotFoundError
+import nats
+import pytest
+from nats.errors import ConnectionClosedError
+from nats.js.api import ConsumerConfig
+from nats.js.errors import NotFoundError, ServiceUnavailableError
+from ultra_deepagents.worker.loop import WorkerLoop
+
+
+async def until(condition: Callable[[], object]) -> None:
+    async def wait() -> None:
+        while not condition():
+            await asyncio.sleep(0.005)
+
+    await asyncio.wait_for(wait(), timeout=5)
 
 
 class Message:
     """One delivery of a job. ``answers`` holds what the worker told the server about it."""
 
+    subject = "ultra.runs.jobs"
+
     def __init__(self, job: Any, *, attempt: int = 1) -> None:
         self.data = job if isinstance(job, bytes) else json.dumps(job).encode()
-        self.metadata = SimpleNamespace(num_delivered=attempt)
+        self.metadata = SimpleNamespace(
+            num_delivered=attempt, sequence=SimpleNamespace(stream=1, consumer=1)
+        )
         self.answers: list[str] = []
+        self.extended = 0
 
     def _answer(self, answer: str) -> None:
         self.answers.append(answer)
@@ -38,40 +57,94 @@ class Message:
         self._answer("term")
 
     async def in_progress(self) -> None:
-        pass
+        self.extended += 1
 
 
 class NATS:
-    """A server with one consumer that hands out ``jobs`` in turn."""
-
-    is_connected = True
+    """A server whose one consumer hands out ``jobs``. ``connect`` stands in for ``nats.connect``."""
 
     def __init__(self, *jobs: Message) -> None:
         self.jobs = list(jobs)
+        self.has_stream = True
+        self.consumer: ConsumerConfig | None = None
+        self.consumer_updates = 0
+        self.connections: list[Connection] = []
 
-    async def connect(self, _url: str) -> NATS:
-        return self
+    async def connect(self, _url: str, **_options: Any) -> Connection:
+        self.connections.append(Connection(self))
+        return self.connections[-1]
 
-    def jetstream(self) -> NATS:
+
+def settle(loop: WorkerLoop, *messages: Message) -> None:
+    """Let a loop work until it has answered these messages and has nothing in hand."""
+
+    async def work() -> None:
+        running = asyncio.create_task(loop.run())
+        try:
+            await until(lambda: all(m.answers for m in messages) and not loop.jobs_in_hand)
+        finally:
+            running.cancel()
+            await asyncio.wait([running])
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(nats, "connect", NATS(*messages).connect)
+        asyncio.run(work())
+
+
+class Connection:
+    """One connection, which is also its own JetStream context and its own pull subscription."""
+
+    def __init__(self, server: NATS) -> None:
+        self._server = server
+        self.is_reconnecting = False
+        self.is_closed = False
+
+    @property
+    def is_connected(self) -> bool:
+        return not (self.is_reconnecting or self.is_closed)
+
+    def jetstream(self) -> Connection:
         return self
 
     async def add_stream(self, **_config: Any) -> None:
         pass
 
-    async def consumer_info(self, _stream: str, _durable: str) -> None:
-        raise NotFoundError
+    async def consumer_info(self, _stream: str, _durable: str) -> SimpleNamespace:
+        if self._server.consumer is None:
+            raise NotFoundError
+        return SimpleNamespace(config=self._server.consumer)
 
-    async def add_consumer(self, _stream: str, config: Any) -> None:
-        pass
+    async def add_consumer(self, _stream: str, config: ConsumerConfig) -> None:
+        if not self._server.has_stream:
+            raise NotFoundError
+        self._server.consumer = config
+        self._server.consumer_updates += 1
 
-    async def pull_subscribe(self, *_args: Any, **_config: Any) -> NATS:
+    async def pull_subscribe(self, *_args: Any, config: Any = None, **_options: Any) -> Connection:
+        self._server.consumer = config or ConsumerConfig()
         return self
 
-    async def subscribe(self, _subject: str, cb: Callable[[Any], Awaitable[None]]) -> NATS:
+    async def pull_subscribe_bind(self, **_options: Any) -> Connection:
+        return self
+
+    async def subscribe(self, _subject: str, cb: Callable[[Any], Awaitable[None]]) -> Connection:
         return self
 
     async def publish(self, *_args: Any, **_kwargs: Any) -> None:
         pass
+
+    async def fetch(self, batch: int, timeout: float) -> list[Message]:
+        deadline = time.monotonic() + timeout
+        while True:
+            if self.is_closed:
+                raise ConnectionClosedError
+            if self._server.consumer is None:
+                raise ServiceUnavailableError
+            if self._server.jobs:
+                return [self._server.jobs.pop(0)]
+            if time.monotonic() > deadline:
+                raise asyncio.TimeoutError
+            await asyncio.sleep(0.005)
 
     async def unsubscribe(self) -> None:
         pass
@@ -80,14 +153,7 @@ class NATS:
         pass
 
     async def close(self) -> None:
-        pass
-
-    async def fetch(self, batch: int, timeout: float) -> list[Message]:
-        if not self.jobs:
-            await asyncio.sleep(timeout)
-            raise asyncio.TimeoutError
-        taken, self.jobs = self.jobs[:batch], self.jobs[batch:]
-        return taken
+        self.is_closed = True
 
 
 class ControlPlane(ThreadingHTTPServer):

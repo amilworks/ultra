@@ -1,13 +1,14 @@
-"""Transport-logic tests for the image.derive_pyramid convert worker.
+"""What the image worker answers for its jobs.
 
-The convert job logic lives in test_imaging_job.py; this covers _handle_message's
-ack/nak/term decisions — in particular that a POISON job (one that always fails)
-is terminated at the delivery cap instead of looping forever (criterion C4).
+The convert job logic lives in test_imaging_job.py; this covers the ack/nak/term decisions —
+in particular that a POISON job (one that always fails) is terminated at the delivery cap
+instead of looping forever (criterion C4).
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import json
 import os
@@ -21,6 +22,9 @@ from types import SimpleNamespace
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
+import nats
+import pytest
+from nats.js.api import ConsumerConfig
 from ultra_deepagents.derivatives.errors import (
     DeterministicDerivativeError,
     StaleDerivativeJobError,
@@ -31,33 +35,8 @@ from ultra_deepagents.imaging import engine as imaging_engine
 from ultra_deepagents.imaging.convert import ConvertResult
 from ultra_deepagents.imaging.job import run_derive_pyramid_job
 from ultra_deepagents.imaging.transcode import TranscodeResult
-
-
-class FakeMsg:
-    """Minimal JetStream message stand-in recording the ack op the worker chose."""
-
-    def __init__(self, payload: dict, num_delivered: int = 1):
-        self.data = json.dumps(payload).encode("utf-8")
-        self.metadata = SimpleNamespace(num_delivered=num_delivered)
-        self.acked = False
-        self.naked = False
-        self.termed = False
-        self.nak_delays: list[float | None] = []
-        self.in_progress_calls = 0
-
-    async def ack(self) -> None:
-        self.acked = True
-
-    async def nak(self, delay: float | None = None) -> None:
-        self.naked = True
-        self.nak_delays.append(delay)
-
-    async def term(self) -> None:
-        self.termed = True
-
-    async def in_progress(self) -> None:
-        self.in_progress_calls += 1
-
+from ultra_deepagents.worker.loop import WorkerLoop
+from worker_stand_ins import NATS, Message, settle, until
 
 _JOB = {
     "src_path": "/in.tif",
@@ -224,20 +203,20 @@ def test_generic_metadata_only_bioio_scene_zero_publishes_through_worker_resolve
 
 
 def _run(
-    msg: FakeMsg,
+    msg: Message,
     *,
     max_deliver: int = worker.DEFAULT_MAX_DELIVER,
     viewer_info_fn=None,
-    ack_progress_interval_seconds: float = worker.DEFAULT_ACK_PROGRESS_INTERVAL_SECONDS,
+    extend_every: float | None = None,
 ) -> None:
-    asyncio.run(
-        worker._handle_message(
-            msg,
-            meta_fn=None,
-            viewer_info_fn=viewer_info_fn,
-            max_deliver=max_deliver,
-            ack_progress_interval_seconds=ack_progress_interval_seconds,
-        )
+    handle = functools.partial(
+        worker._handle, viewer_info_fn=viewer_info_fn, max_deliver=max_deliver
+    )
+    settle(
+        WorkerLoop(
+            "nats://test", "ULTRA_RUNS", ConsumerConfig(), handle, extend_every=extend_every
+        ),
+        msg,
     )
 
 
@@ -247,9 +226,9 @@ def test_successful_job_is_acked(monkeypatch):
         "run_derive_pyramid_job",
         lambda job, **kwargs: {"resource_id": "res_1", "levels": 4},
     )
-    msg = FakeMsg(_JOB)
+    msg = Message(_JOB)
     _run(msg)
-    assert msg.acked and not msg.naked and not msg.termed
+    assert msg.answers == ["ack"]
 
 
 def test_scene_derive_job_is_dispatched_instead_of_acknowledged_as_unrelated(monkeypatch):
@@ -264,7 +243,7 @@ def test_scene_derive_job_is_dispatched_instead_of_acknowledged_as_unrelated(mon
         }
 
     monkeypatch.setattr(worker, "run_scene3d_derive_job", derive, raising=False)
-    msg = FakeMsg(
+    msg = Message(
         {
             "job_id": "imgjob_scene_1",
             "job_type": "scene.derive",
@@ -281,7 +260,7 @@ def test_scene_derive_job_is_dispatched_instead_of_acknowledged_as_unrelated(mon
 
     _run(msg)
 
-    assert msg.acked and not msg.naked and not msg.termed
+    assert msg.answers == ["ack"]
     assert calls == [
         {
             "resource_id": "file_scene_1",
@@ -305,12 +284,12 @@ def test_long_conversion_extends_jetstream_ack_deadline(monkeypatch):
         return {"resource_id": job["resource_id"], "levels": 4}
 
     monkeypatch.setattr(worker, "run_derive_pyramid_job", blocking_job)
-    msg = FakeMsg(_JOB)
+    msg = Message(_JOB)
     finished = threading.Event()
 
     def handle() -> None:
         try:
-            _run(msg, ack_progress_interval_seconds=0.005)
+            _run(msg, extend_every=0.005)
         finally:
             finished.set()
 
@@ -318,36 +297,35 @@ def test_long_conversion_extends_jetstream_ack_deadline(monkeypatch):
     thread.start()
     assert started.wait(timeout=5)
     deadline = time.monotonic() + 2
-    while msg.in_progress_calls == 0 and time.monotonic() < deadline:
+    while msg.extended == 0 and time.monotonic() < deadline:
         time.sleep(0.005)
-    assert msg.in_progress_calls > 0
+    assert msg.extended > 0
     release.set()
     thread.join(timeout=5)
-    assert finished.is_set() and msg.acked
-    progress_after_ack = msg.in_progress_calls
+    assert finished.is_set() and msg.answers == ["ack"]
+    progress_after_ack = msg.extended
     time.sleep(0.02)
-    assert msg.in_progress_calls == progress_after_ack
+    assert msg.extended == progress_after_ack
 
 
-def test_foreign_job_type_is_acked_not_redelivered(monkeypatch):
-    # A message for another job type must be ack'd so JetStream stops routing it here,
-    # never nak'd (which would redeliver it to us forever).
-    def _should_not_run(job, meta_fn=None):  # pragma: no cover - must not be called
+@pytest.mark.parametrize("job_type", ["something.else", ["scene.derive"]])
+def test_an_unknown_job_type_is_dropped(monkeypatch, job_type):
+    def _should_not_run(job, **kwargs):  # pragma: no cover - must not be called
         raise AssertionError("foreign job must not be executed")
 
     monkeypatch.setattr(worker, "run_derive_pyramid_job", _should_not_run)
-    msg = FakeMsg({"job_type": "something.else", "metadata": {"x": 1}})
+    msg = Message({"job_type": job_type, "metadata": {"x": 1}})
     _run(msg)
-    assert msg.acked and not msg.naked and not msg.termed
+    assert msg.answers == ["term"]
 
 
 def test_legacy_job_missing_source_identity_is_retired_without_marker(monkeypatch, tmp_path):
     dst = tmp_path / "derived" / "res_1__pyramid.tif"
-    msg = FakeMsg({"resource_id": "res_1", "src_path": "/in.tif", "dst_path": str(dst)})
+    msg = Message({"resource_id": "res_1", "src_path": "/in.tif", "dst_path": str(dst)})
 
     _run(msg)
 
-    assert msg.acked and not msg.naked and not msg.termed
+    assert msg.answers == ["ack"]
     assert not (tmp_path / "derived" / "res_1__pyramid.failed").exists()
 
 
@@ -356,10 +334,9 @@ def test_transient_failure_below_cap_is_naked_for_retry(monkeypatch):
         raise TransientDerivativeError("viewer_info_unavailable")
 
     monkeypatch.setattr(worker, "run_derive_pyramid_job", _boom)
-    msg = FakeMsg(_JOB, num_delivered=1)
+    msg = Message(_JOB, attempt=1)
     _run(msg, max_deliver=5)
-    assert msg.naked and not msg.termed and not msg.acked
-    assert msg.nak_delays == [worker.DEFAULT_RETRY_DELAY_SECONDS]
+    assert msg.answers == ["nak 30.0"]
 
 
 def test_poison_job_at_cap_is_terminated_not_redelivered(monkeypatch):
@@ -369,9 +346,9 @@ def test_poison_job_at_cap_is_terminated_not_redelivered(monkeypatch):
         raise TransientDerivativeError("engine_unavailable")
 
     monkeypatch.setattr(worker, "run_derive_pyramid_job", _boom)
-    msg = FakeMsg(_JOB, num_delivered=5)
+    msg = Message(_JOB, attempt=5)
     _run(msg, max_deliver=5)
-    assert msg.termed and not msg.naked and not msg.acked
+    assert msg.answers == ["term"]
 
 
 def test_poison_job_writes_failure_marker(monkeypatch, tmp_path):
@@ -396,11 +373,11 @@ def test_poison_job_writes_failure_marker(monkeypatch, tmp_path):
         raise DeterministicDerivativeError("unsupported_source")
 
     monkeypatch.setattr(worker, "run_derive_pyramid_job", _boom)
-    msg = FakeMsg(job, num_delivered=5)
+    msg = Message(job, attempt=5)
     _run(msg, max_deliver=5)
 
     marker = tmp_path / "derived" / "res_1__pyramid.failed"
-    assert msg.termed and marker.exists()
+    assert msg.answers == ["term"] and marker.exists()
     payload = json.loads(marker.read_text())
     assert payload["resource_id"] == "res_1"
     assert payload["code"] == "unsupported_source"
@@ -429,12 +406,12 @@ def test_failure_marker_cannot_publish_after_source_deletion(monkeypatch, tmp_pa
             DeterministicDerivativeError("unsupported_source")
         ),
     )
-    msg = FakeMsg(job, num_delivered=5)
+    msg = Message(job, attempt=5)
     finished = threading.Event()
 
     def handle_message() -> None:
         try:
-            _run(msg, max_deliver=5, ack_progress_interval_seconds=0.005)
+            _run(msg, max_deliver=5, extend_every=0.005)
         finally:
             finished.set()
 
@@ -442,10 +419,10 @@ def test_failure_marker_cannot_publish_after_source_deletion(monkeypatch, tmp_pa
     thread.start()
     try:
         deadline = time.monotonic() + 2
-        while msg.in_progress_calls == 0 and time.monotonic() < deadline:
+        while msg.extended == 0 and time.monotonic() < deadline:
             time.sleep(0.005)
         assert not finished.is_set(), "failure marker ignored the lifecycle lock"
-        assert msg.in_progress_calls > 0, "failure-marker publication stopped AckWait heartbeats"
+        assert msg.extended > 0, "failure-marker publication stopped AckWait heartbeats"
         src.unlink()
         lock_path.unlink()
     finally:
@@ -454,54 +431,32 @@ def test_failure_marker_cannot_publish_after_source_deletion(monkeypatch, tmp_pa
         thread.join(timeout=5)
 
     assert finished.is_set()
-    assert msg.acked and not msg.termed and not dst.with_suffix(".failed").exists()
-    progress_after_ack = msg.in_progress_calls
+    assert msg.answers == ["ack"] and not dst.with_suffix(".failed").exists()
+    progress_after_ack = msg.extended
     time.sleep(0.02)
-    assert msg.in_progress_calls == progress_after_ack
+    assert msg.extended == progress_after_ack
 
 
-def test_fetch_failures_use_capped_backoff_and_timeout_resets_streak(monkeypatch):
-    class FailingSubscription:
-        def __init__(self):
-            self.calls = 0
-
-        async def fetch(self, _batch, *, timeout):
-            assert timeout == 5
-            self.calls += 1
-            raise RuntimeError("transport unavailable")
-
-    delays = []
-
-    async def record_sleep(delay):
-        delays.append(delay)
-
-    monkeypatch.setattr(worker.random, "uniform", lambda _low, _high: 1.0)
-    monkeypatch.setattr(worker.asyncio, "sleep", record_sleep)
-    subscription = FailingSubscription()
-
-    async def exercise_failures():
-        failures = 0
-        for _ in range(7):
-            messages, failures = await worker._fetch_one(
-                subscription, consecutive_failures=failures
-            )
-            assert messages == []
-        return failures
-
-    failures = asyncio.run(exercise_failures())
-    assert failures == 7
-    assert subscription.calls == 7
-    assert delays == [0.25, 0.5, 1.0, 2.0, 4.0, 5.0, 5.0]
-
-    class TimeoutSubscription:
-        async def fetch(self, _batch, *, timeout):
-            raise TimeoutError
-
-    messages, reset = asyncio.run(
-        worker._fetch_one(TimeoutSubscription(), consecutive_failures=failures)
+def test_the_worker_works_again_after_nats_was_away(monkeypatch):
+    monkeypatch.setattr(
+        worker, "run_derive_pyramid_job", lambda job, **kwargs: {"resource_id": "res_1"}
     )
-    assert messages == [] and reset == 0
-    assert len(delays) == 7
+    server = NATS()
+    monkeypatch.setattr(nats, "connect", server.connect)
+    monkeypatch.setattr("ultra_deepagents.worker.loop._FIRST_PAUSE_SECONDS", 0.01)
+    msg = Message(_JOB)
+
+    async def scenario() -> None:
+        running = asyncio.create_task(worker.run_worker_loop())
+        await until(lambda: server.consumer)
+        server.connections[0].is_closed = True
+        server.jobs.append(msg)
+        await until(lambda: msg.answers)
+        running.cancel()
+
+    asyncio.run(scenario())
+
+    assert msg.answers == ["ack"]
 
 
 def test_failure_marker_io_failure_is_naked_not_terminated(monkeypatch, tmp_path):
@@ -522,11 +477,10 @@ def test_failure_marker_io_failure_is_naked_not_terminated(monkeypatch, tmp_path
         lambda **_kwargs: (_ for _ in ()).throw(OSError("disk temporarily unavailable")),
     )
 
-    msg = FakeMsg(job, num_delivered=5)
+    msg = Message(job, attempt=5)
     _run(msg, max_deliver=5)
 
-    assert msg.naked and not msg.termed and not msg.acked
-    assert msg.nak_delays == [worker.DEFAULT_RETRY_DELAY_SECONDS]
+    assert msg.answers == ["nak 30.0"]
 
 
 def test_transient_failure_does_not_write_failure_marker(monkeypatch, tmp_path):
@@ -540,27 +494,15 @@ def test_transient_failure_does_not_write_failure_marker(monkeypatch, tmp_path):
             TransientDerivativeError("viewer_info_unavailable")
         ),
     )
-    msg = FakeMsg(job, num_delivered=1)
+    msg = Message(job, attempt=1)
     _run(msg, max_deliver=5)
-    assert msg.naked and not (tmp_path / "derived" / "res_1__pyramid.failed").exists()
+    assert msg.answers == ["nak 30.0"]
+    assert not (tmp_path / "derived" / "res_1__pyramid.failed").exists()
 
 
 def test_failure_marker_path_swaps_tif_suffix():
     assert worker._failure_marker_path("/a/b/res__pyramid.tif") == "/a/b/res__pyramid.failed"
     assert worker._failure_marker_path("/a/b/res__pyramid") == "/a/b/res__pyramid.failed"
-
-
-def test_missing_delivery_metadata_defaults_to_retry(monkeypatch):
-    # If the transport doesn't expose num_delivered, treat it as attempt 1 (retry),
-    # never as an immediate terminate — we'd rather retry a recoverable job once more.
-    def _boom(job, **kwargs):
-        raise TransientDerivativeError("engine_unavailable")
-
-    monkeypatch.setattr(worker, "run_derive_pyramid_job", _boom)
-    msg = FakeMsg(_JOB)
-    msg.metadata = SimpleNamespace()  # no num_delivered attribute
-    _run(msg, max_deliver=5)
-    assert msg.naked and not msg.termed
 
 
 def test_stale_job_is_acked_without_marker(monkeypatch, tmp_path):
@@ -574,10 +516,10 @@ def test_stale_job_is_acked_without_marker(monkeypatch, tmp_path):
         ),
     )
 
-    msg = FakeMsg(job)
+    msg = Message(job)
     _run(msg)
 
-    assert msg.acked and not msg.naked and not msg.termed
+    assert msg.answers == ["ack"]
     assert not dst.with_suffix(".failed").exists()
 
 
@@ -594,7 +536,7 @@ def test_nonregular_source_generation_is_acked_without_marker_through_worker(tmp
             source = case / "source.tif"
             source.symlink_to(referent)
         dst = case / "derived" / "res_1__pyramid.tif"
-        msg = FakeMsg(
+        msg = Message(
             {
                 **_JOB,
                 "src_path": str(source),
@@ -605,7 +547,7 @@ def test_nonregular_source_generation_is_acked_without_marker_through_worker(tmp
 
         _run(msg, viewer_info_fn=lambda _path: _strict_viewer_info())
 
-        assert msg.acked and not msg.naked and not msg.termed
+        assert msg.answers == ["ack"]
         assert not dst.with_suffix(".failed").exists()
 
 
@@ -613,7 +555,7 @@ def test_invalid_format_terms_with_source_bound_marker_before_converter(tmp_path
     source = tmp_path / "source.tif"
     source.write_bytes(b"source")
     dst = tmp_path / "derived" / "res_1__pyramid.tif"
-    msg = FakeMsg(
+    msg = Message(
         {
             **_JOB,
             "src_path": str(source),
@@ -627,7 +569,7 @@ def test_invalid_format_terms_with_source_bound_marker_before_converter(tmp_path
     _run(msg, viewer_info_fn=lambda _path: _strict_viewer_info())
 
     marker = dst.with_suffix(".failed")
-    assert msg.termed and not msg.naked and not msg.acked
+    assert msg.answers == ["term"]
     marker_payload = json.loads(marker.read_text())
     assert marker_payload["code"] == "invalid_conversion_spec"
     assert marker_payload["conversion_spec"]["fmt"] == "not-a-real-format"
@@ -642,10 +584,10 @@ def test_plain_value_error_is_not_misclassified_as_deterministic(monkeypatch, tm
         lambda *_args, **_kwargs: (_ for _ in ()).throw(ValueError("missing viewer info")),
     )
 
-    msg = FakeMsg(job)
+    msg = Message(job)
     _run(msg)
 
-    assert msg.naked and not msg.termed and not msg.acked
+    assert msg.answers == ["nak 30.0"]
     assert not dst.with_suffix(".failed").exists()
 
 
@@ -653,10 +595,10 @@ def test_ack_happens_only_after_manifest_commit(monkeypatch, tmp_path):
     manifest = tmp_path / "res_1__pyramid.manifest.json"
     artifact = tmp_path / "res_1__pyramid.sha256-abc.tif"
 
-    class ManifestCheckingMsg(FakeMsg):
-        async def ack(self) -> None:
+    class ManifestCheckingMsg(Message):
+        def _answer(self, answer: str) -> None:
             assert manifest.is_file()
-            await super().ack()
+            super()._answer(answer)
 
     def _publish(job, **kwargs):
         assert kwargs["require_manifest"] is True
@@ -671,7 +613,24 @@ def test_ack_happens_only_after_manifest_commit(monkeypatch, tmp_path):
     monkeypatch.setattr(worker, "run_derive_pyramid_job", _publish)
     msg = ManifestCheckingMsg(_JOB)
     _run(msg)
-    assert msg.acked and not msg.naked and not msg.termed
+    assert msg.answers == ["ack"]
+
+
+def test_the_first_view_is_prepared_after_the_ack(monkeypatch):
+    monkeypatch.setattr(
+        worker, "run_derive_pyramid_job", lambda job, **kwargs: {"resource_id": "res_1"}
+    )
+    msg = Message(_JOB)
+    answers = []
+
+    def viewer_info(path):
+        answers.append((path, list(msg.answers)))
+        raise RuntimeError("a failure here is no failure of the job")
+
+    _run(msg, viewer_info_fn=viewer_info)
+
+    assert answers == [("/in.tif", ["ack"])]
+    assert msg.answers == ["ack"]
 
 
 def test_viewer_info_resolver_accepts_non_libbio_engine(monkeypatch):

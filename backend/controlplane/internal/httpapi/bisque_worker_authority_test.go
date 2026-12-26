@@ -15,7 +15,10 @@ import (
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func testRunAuthorityMetadata(
@@ -249,5 +252,75 @@ func TestWorkerBisqueMutationRequiresRunCapabilityAndReplaysReceipt(t *testing.T
 	released := post("/v2/bisque/upload", `{"file_ids":["`+selectedID+`"]}`, "worker-a", lease.LeaseToken, sessionID)
 	if released.Code != http.StatusUnauthorized {
 		t.Fatalf("released lease status = %d body=%s, want 401", released.Code, released.Body.String())
+	}
+}
+
+// A worker numbers its own events, and a number is stored once. Receipts that the server writes in
+// the middle of a run used to take such numbers, and the worker's events with them were then lost.
+func TestWorkerBisqueReceiptsLeaveTheWorkersEventNumbersFree(t *testing.T) {
+	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
+	}
+	ctx := t.Context()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	if err := store.ApplyPostgresSchema(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	postgres := store.NewPostgresStore(pool)
+	runs := runcontrol.NewService(postgres, eventbus.NewMemoryBus())
+	userID := domain.NewID("receipts")
+	thread, err := runs.CreateThread(ctx, runcontrol.CreateThreadRequest{UserID: userID, Title: "upload to BisQue"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := runs.CreateRun(ctx, runcontrol.CreateRunRequest{
+		ThreadID: thread.ThreadID, UserID: userID, Goal: "upload to BisQue",
+		Messages: []domain.ThreadMessage{{Role: "user", Content: "upload to BisQue"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	workerSends := func(number int64, kind string) {
+		t.Helper()
+		eventID := domain.NewID("evt")
+		if _, err := runs.IngestRunEvent(ctx, domain.AppendRunEventInput{
+			EventID: eventID, RunID: run.RunID, ThreadID: run.ThreadID, SourceSequence: number,
+			EventKind: kind, Payload: domain.JSONMap{"status": "running"},
+		}); err != nil {
+			t.Errorf("worker event %d: %v", number, err)
+		}
+		if _, found, err := postgres.GetRunEvent(ctx, eventID); err != nil || !found {
+			t.Errorf("worker event %d (%s) is not stored: %v", number, kind, err)
+		}
+	}
+
+	workerSends(2, "run.started") // 1 is the event that created the run
+	workerSends(3, "tool.started")
+	deps := ServerDeps{Store: postgres}
+	authority := bisqueRequestAuthority{Worker: true, Run: run}
+	upload, _, _, err := deps.beginWorkerBisqueMutation(ctx, authority, "bisque.upload", bisqueUploadMutationRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := deps.completeWorkerBisqueMutation(ctx, upload, bisqueUploadResponse{}); err != nil {
+		t.Fatal(err)
+	}
+	dataset, _, _, err := deps.beginWorkerBisqueMutation(ctx, authority, "bisque.create_dataset", bisqueDatasetMutationRequest{Name: "Outputs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps.markWorkerBisqueMutationAmbiguous(ctx, dataset, context.DeadlineExceeded)
+	for number := int64(4); number <= 8; number++ {
+		workerSends(number, "message.delta")
+	}
+	for _, receiptID := range []string{upload.StartedID, upload.CompletedID, dataset.StartedID, dataset.AmbiguousID} {
+		if receipt, found, err := postgres.GetRunEvent(ctx, receiptID); err != nil || !found || receipt.SourceSequence != 0 {
+			t.Errorf("receipt %s: found=%v number=%d err=%v, want stored without a worker number", receiptID, found, receipt.SourceSequence, err)
+		}
 	}
 }

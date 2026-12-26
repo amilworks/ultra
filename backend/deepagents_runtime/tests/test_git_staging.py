@@ -138,18 +138,16 @@ def test_clone_repo_to_dir_default_protocol_blocks_file_url(tmp_path: Path):
     assert not (tmp_path / "ws" / "repo").exists()
 
 
-def test_clone_repo_to_dir_enforces_size_cap_and_cleans_up(tmp_path: Path):
+def test_clone_repo_to_dir_enforces_size_cap(tmp_path: Path):
     _make_local_repo(tmp_path / "src", {"big.txt": "x" * 5000})
-    dest = tmp_path / "ws" / "repo"
     with pytest.raises(GitStageError) as excinfo:
         clone_repo_to_dir(
             f"file://{(tmp_path / 'src').resolve()}",
-            dest,
+            tmp_path / "ws" / "repo",
             config=GitStagingConfig(max_bytes=100),
             allowed_protocols="https:file",
         )
     assert excinfo.value.code == "repo_too_large"
-    assert not dest.exists()
 
 
 def test_clone_repo_to_dir_refuses_on_low_free_disk(tmp_path: Path, monkeypatch):
@@ -192,18 +190,15 @@ def test_clone_repo_to_dir_caps_concurrent_clones(tmp_path: Path, monkeypatch):
 def test_stage_git_repo_redacts_host_path_from_failure_message(tmp_path: Path, monkeypatch):
     import ultra_deepagents.context_tools as ct
 
-    ctx = _context(tmp_path)
-    ws_root = str(Path(ctx.workspace_root).expanduser().resolve())
-
     def boom(url, dest, *, ref="", commit="", config, allowed_protocols="https"):
-        raise GitStageError(
-            "git_clone_failed", f"fatal: could not write to {ws_root}/staged_repos/owner_repo/x"
-        )
+        raise GitStageError("git_clone_failed", f"fatal: could not write to {dest}/x")
 
     monkeypatch.setattr(ct, "clone_repo_to_dir", boom)
-    result = ct.stage_git_repo(ctx, repo_url="https://github.com/owner/repo.git", config=GitStagingConfig())
+    result = ct.stage_git_repo(
+        _context(tmp_path), repo_url="https://github.com/owner/repo.git", config=GitStagingConfig()
+    )
     assert result["ok"] is False
-    assert ws_root not in result["message"]
+    assert str(tmp_path) not in result["message"]
     assert "/workspace/staged_repos/owner_repo/x" in result["message"]
 
 
@@ -253,6 +248,40 @@ def test_stage_git_repo_rejects_bad_url_before_any_clone(tmp_path: Path):
     )
     assert result["ok"] is False
     assert result["error"] == "scheme_not_allowed"
+
+
+def test_a_repository_replaces_its_older_clone_only_when_it_is_complete(
+    tmp_path: Path, monkeypatch
+):
+    import ultra_deepagents.context_tools as ct
+
+    def clone_locally(_url, dest, **options):
+        source = f"file://{(tmp_path / 'src').resolve()}"
+        return clone_repo_to_dir(source, dest, allowed_protocols="https:file", **options)
+
+    def stage(max_bytes: int):
+        return ct.stage_git_repo(
+            _context(tmp_path),
+            repo_url="https://github.com/owner/repo.git",
+            config=GitStagingConfig(max_bytes=max_bytes),
+        )
+
+    monkeypatch.setattr(ct, "clone_repo_to_dir", clone_locally)
+    _make_local_repo(tmp_path / "src", {"run.py": "1\n"})
+    clone = Path(stage(max_bytes=1000)["staged_path"])
+    (clone / "result.txt").write_text("from the run")
+    _make_local_repo(tmp_path / "src", {"run.py": "2\n", "data.txt": "x" * 5000})
+
+    too_large = stage(max_bytes=1000)
+    kept = sorted(path.name for path in clone.iterdir())
+    cloned = stage(max_bytes=10_000)
+
+    assert too_large["error"] == "repo_too_large"
+    assert kept == [".git", "result.txt", "run.py"]
+    assert (cloned["ok"], cloned["file_count"]) == (True, 2)
+    assert sorted(path.name for path in clone.iterdir()) == [".git", "data.txt", "run.py"]
+    assert (clone / "run.py").read_text() == "2\n"
+    assert not list((tmp_path / ".private").iterdir())
 
 
 def test_stage_git_repo_for_analysis_text_redacts_host_paths(tmp_path: Path, monkeypatch):

@@ -177,17 +177,16 @@ def clone_repo_to_dir(
     config: GitStagingConfig,
     allowed_protocols: str = _DEFAULT_ALLOWED_PROTOCOLS,
 ) -> dict[str, object]:
-    """Shallow-clone ``url`` into ``dest`` with hardened git, return clone facts.
+    """Shallow-clone ``url`` into the new folder ``dest`` with hardened git, return clone facts.
 
     Optionally checks out an exact ``commit`` SHA; always records the resolved
-    HEAD SHA. Enforces ``config.max_bytes`` and removes ``dest`` on overflow.
+    HEAD SHA. Enforces ``config.max_bytes``. What a failed clone leaves in ``dest``
+    is the caller's to remove.
     ``allowed_protocols`` is a colon-separated transport allowlist; production
     keeps the ``"https"`` default and only tests widen it (e.g. ``"https:file"``
     to exercise clone mechanics against a local repo).
     """
     dest = Path(dest)
-    if dest.exists():
-        shutil.rmtree(dest, ignore_errors=True)
     dest.parent.mkdir(parents=True, exist_ok=True)
     depth = max(1, int(config.depth or 1))
     timeout = config.timeout_seconds if config.timeout_seconds and config.timeout_seconds > 0 else None
@@ -282,7 +281,6 @@ def _do_clone(
 
     total_bytes, file_count = _measure_tree(dest)
     if config.max_bytes > 0 and total_bytes > config.max_bytes:
-        shutil.rmtree(dest, ignore_errors=True)
         raise GitStageError(
             "repo_too_large",
             f"Cloned repo is {total_bytes} bytes, exceeds the {config.max_bytes}-byte cap.",

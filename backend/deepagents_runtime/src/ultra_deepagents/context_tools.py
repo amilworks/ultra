@@ -223,16 +223,14 @@ def stage_git_repo(
     except GitStageError as exc:
         return {"ok": False, "error": exc.code, "message": exc.message}
 
-    slug = repo_slug(url)
-    workspace_root = Path(context.workspace_root).expanduser().resolve()
-    stage_root = workspace_root / "staged_repos"
-    target = stage_root / slug
+    name = f"staged_repos/{repo_slug(url)}"
+    workspace = RunFolder(context.workspace_root)
     try:
-        info = clone_repo_to_dir(url, target, ref=clean_ref, commit=clean_commit, config=config)
+        with workspace.replace(name) as new:
+            info = clone_repo_to_dir(url, new, ref=clean_ref, commit=clean_commit, config=config)
     except GitStageError as exc:
-        # git stderr can carry absolute host paths; relativize them to the sandbox
-        # mapping so a deliberately-failing clone cannot leak host filesystem layout.
-        message = exc.message.replace(str(workspace_root), "/workspace")
+        # What git says can hold the path of the clone on this host.
+        message = exc.message.replace(str(new), f"/workspace/{name}")
         return {"ok": False, "error": exc.code, "message": message, "repo_url": url}
 
     return {
@@ -242,8 +240,8 @@ def stage_git_repo(
         "resolved_commit": info["resolved_commit"],
         "file_count": info["file_count"],
         "total_bytes": info["total_bytes"],
-        "staged_path": str(target),
-        "sandbox_path": f"/workspace/staged_repos/{slug}",
+        "staged_path": str(workspace.path / name),
+        "sandbox_path": f"/workspace/{name}",
     }
 
 

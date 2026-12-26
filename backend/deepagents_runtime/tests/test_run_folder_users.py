@@ -10,12 +10,16 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, NamedTuple
+from unittest.mock import patch
 
 import pytest
+from ultra_deepagents import context_tools
+from ultra_deepagents.code_execution.git_staging import GitStagingConfig
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.context_tools import (
     stage_artifact,
     stage_catalog_resources,
+    stage_git_repo,
     stage_uploaded_files,
 )
 from ultra_deepagents.run_outputs import collect_output_artifacts, has_render_proof
@@ -81,6 +85,16 @@ def _stage_an_upload(run: Path) -> None:
     stage_uploaded_files(context, upload_roots=[run / "uploads"])
 
 
+def _clone_a_repository(run: Path) -> None:
+    def clone(_url: str, folder: Path, **_options: Any) -> dict[str, Any]:
+        _file(folder / "table.csv", "new")
+        return {"resolved_commit": "", "total_bytes": 3, "file_count": 1}
+
+    url = "https://github.com/owner/repository"
+    with patch.object(context_tools, "clone_repo_to_dir", clone):
+        stage_git_repo(_context(run), repo_url=url, config=GitStagingConfig())
+
+
 def _stage_a_folder(run: Path) -> None:
     _file(run / "uploads/bundles/file-1/image.zarr/table.csv", "new")
     resources = [{"resource_id": "file-1"}]
@@ -109,6 +123,9 @@ WRITERS = {
     ),
     "a staged artifact": Use("workspace/staged_artifacts/outputs/table.csv", _stage_a_new_artifact),
     "a staged upload": Use("workspace/staged_uploads/file-1/table.csv", _stage_an_upload),
+    "a file of a repository": Use(
+        "workspace/staged_repos/owner_repository/table.csv", _clone_a_repository
+    ),
     "a file in a staged folder": Use(
         "workspace/staged_resources/file-1/image.zarr/table.csv", _stage_a_folder
     ),

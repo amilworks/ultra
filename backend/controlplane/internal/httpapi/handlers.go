@@ -12373,7 +12373,10 @@ func (deps ServerDeps) migrateUploadCatalog(ctx context.Context, root string) er
 			continue
 		}
 		if err := deps.catalogResourceRecordAtPathWithEventMetadata(ctx, root, candidate.path, record, "resource.migrated", nil); err != nil {
-			return err
+			if !errors.Is(err, store.ErrConflict) {
+				return err
+			}
+			slog.WarnContext(ctx, "skipped a file the catalog already knows differently", "resource_id", candidate.fileID, "error", err)
 		}
 	}
 	return nil

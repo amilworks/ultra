@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -8369,6 +8370,57 @@ func TestEnsureUploadCatalogMigratedDoesNotCacheTransientFailure(t *testing.T) {
 	}
 	if err := deps.ensureUploadCatalogMigrated(context.Background(), root); err != nil {
 		t.Fatalf("migration must retry after a transient failure, got: %v", err)
+	}
+}
+
+// The first list after a restart reads the upload folder. A file whose side file is gone looks as if
+// it had no owner; the catalog keeps the owner it knows, and nobody else's files are held up by that.
+func TestUploadCatalogMigrationSkipsAFileThatLostItsSideFile(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	mem := store.NewMemoryStore()
+	startServer := func() http.Handler {
+		uploadCatalogMigrations.Delete(root) // a new process has not read the folder yet
+		return NewRouter(ServerDeps{Runs: runcontrol.NewService(mem, eventbus.NewMemoryBus()), Store: mem, UploadRoot: root})
+	}
+	t.Cleanup(func() { uploadCatalogMigrations.Delete(root) })
+	fileIDsOf := func(router http.Handler, userID, orgID string) []string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/v2/resources", nil)
+		req.Header.Set("X-Ultra-User-Id", userID)
+		req.Header.Set("X-Ultra-Org-Id", orgID)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		var listed resourcesResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &listed); err != nil || rec.Code != http.StatusOK {
+			t.Fatalf("list for %s = %d %s", userID, rec.Code, rec.Body.String())
+		}
+		fileIDs := []string{}
+		for _, resource := range listed.Resources {
+			fileIDs = append(fileIDs, resource.FileID)
+		}
+		return fileIDs
+	}
+
+	lost := uploadNamedFileForProxyTest(t, startServer(), "scan.png", testPNGBytes(t, 3, 3))
+	sideFiles, err := filepath.Glob(filepath.Join(root, ".meta", lost+"*"))
+	if err != nil || len(sideFiles) == 0 {
+		t.Fatalf("side files = %v, err=%v", sideFiles, err)
+	}
+	for _, sideFile := range sideFiles {
+		if err := os.Remove(sideFile); err != nil {
+			t.Fatal(err)
+		}
+	}
+	added := writeTestUploadFile(t, root, "added-by-hand.png", testPNGBytes(t, 3, 3))
+
+	restarted := startServer()
+	if got := fileIDsOf(restarted, "test-user", "test-org"); !slices.Equal(got, []string{added}) {
+		t.Errorf("another user's files = %v, want %v", got, []string{added})
+	}
+	if got := fileIDsOf(restarted, "field-researcher", "smithsonian"); !slices.Equal(got, []string{lost}) {
+		t.Errorf("the owner's files = %v, want %v", got, []string{lost})
 	}
 }
 

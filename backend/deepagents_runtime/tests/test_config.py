@@ -167,26 +167,6 @@ def test_runtime_settings_builder_disabled_by_default_opt_in(monkeypatch):
     assert RuntimeSettings.from_env().builder_enabled is True
 
 
-def test_runtime_settings_tool_program_is_bounded_and_opt_in(monkeypatch):
-    monkeypatch.delenv("ULTRA_DEEPAGENTS_TOOL_PROGRAM_ENABLED", raising=False)
-    assert RuntimeSettings.from_env().tool_program_enabled is False
-
-    monkeypatch.setenv("ULTRA_DEEPAGENTS_TOOL_PROGRAM_ENABLED", "1")
-    monkeypatch.setenv("ULTRA_DEEPAGENTS_TOOL_PROGRAM_MAX_OPERATIONS", "9")
-    monkeypatch.setenv("ULTRA_DEEPAGENTS_TOOL_PROGRAM_MAX_CONCURRENCY", "3")
-    settings = RuntimeSettings.from_env()
-
-    assert settings.tool_program_enabled is True
-    assert settings.tool_program_max_operations == 9
-    assert settings.tool_program_max_concurrency == 3
-
-    monkeypatch.setenv("ULTRA_DEEPAGENTS_TOOL_PROGRAM_MAX_OPERATIONS", "999")
-    monkeypatch.setenv("ULTRA_DEEPAGENTS_TOOL_PROGRAM_MAX_CONCURRENCY", "999")
-    clamped = RuntimeSettings.from_env()
-    assert clamped.tool_program_max_operations == 64
-    assert clamped.tool_program_max_concurrency == 16
-
-
 def test_runtime_settings_default_to_higher_autonomous_continuation_guard(monkeypatch):
     monkeypatch.delenv("ULTRA_DEEPAGENTS_COMPLETION_MAX_CONTINUATIONS", raising=False)
 

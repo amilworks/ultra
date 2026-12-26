@@ -928,9 +928,8 @@ def test_agent_registers_only_scoped_leased_coordinator_note_tools(monkeypatch):
         "create_deep_agent",
         lambda **kwargs: pytest.fail("Notes-enabled runs must not build a Deep Agent surface"),
     )
-    settings = _settings(tool_program_enabled=True)
     result = build_research_agent(
-        settings,
+        _settings(),
         model=object(),
         backend=object(),
         tools=[object()],

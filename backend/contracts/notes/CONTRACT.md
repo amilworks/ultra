@@ -101,8 +101,8 @@ missing note.
 Only the coordinator may receive these tools. A Notes-enabled run uses a narrow
 agent surface containing only the authorized Notes tools; it does not inherit
 filesystem, execute, memory, output, artifact, caller-tool, Builder, subagent,
-map, or tool-program capabilities. Expanding that surface is a privacy-boundary
-change requiring a new audit.
+or map capabilities. Expanding that surface is a privacy-boundary change
+requiring a new audit.
 
 ### `search_notes`
 

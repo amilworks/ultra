@@ -27,12 +27,6 @@ class RuntimeSettings:
     # only max_input_tokens does NOT enable native structured output, so the
     # subagent ToolStrategy auto-retry handoff is preserved.
     model_max_input_tokens: int = 0
-    # Opt-in typed multi-tool programs. The program surface is an explicit
-    # allowlist; the operation/concurrency caps are host authority, not prompt
-    # suggestions. Byte and timeout limits remain conservative code constants.
-    tool_program_enabled: bool = False
-    tool_program_max_operations: int = 16
-    tool_program_max_concurrency: int = 4
     # Experimental local Trace Lens enrichment.  Off by default; when enabled,
     # existing token-usage events may carry content-free structural input counts.
     trace_lens_inputs_enabled: bool = False
@@ -302,24 +296,6 @@ class RuntimeSettings:
             model_max_input_tokens=max(
                 0,
                 int(os.getenv("ULTRA_DEEPAGENTS_MODEL_MAX_INPUT_TOKENS", "0")),
-            ),
-            tool_program_enabled=_env_bool(
-                "ULTRA_DEEPAGENTS_TOOL_PROGRAM_ENABLED",
-                False,
-            ),
-            tool_program_max_operations=max(
-                1,
-                min(
-                    64,
-                    int(os.getenv("ULTRA_DEEPAGENTS_TOOL_PROGRAM_MAX_OPERATIONS", "16")),
-                ),
-            ),
-            tool_program_max_concurrency=max(
-                1,
-                min(
-                    16,
-                    int(os.getenv("ULTRA_DEEPAGENTS_TOOL_PROGRAM_MAX_CONCURRENCY", "4")),
-                ),
             ),
             trace_lens_inputs_enabled=_env_bool(
                 "ULTRA_DEEPAGENTS_TRACE_LENS_INPUTS",

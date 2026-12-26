@@ -4,7 +4,7 @@ import logging
 import re
 import time
 import unicodedata
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import suppress
 from copy import deepcopy
 from pathlib import Path
@@ -45,13 +45,7 @@ from ultra_deepagents.deepagents_compat import (
     build_deepagents_07_middleware,
 )
 from ultra_deepagents.episodic.tools import build_episodic_tools
-from ultra_deepagents.harness_plugins import (
-    HarnessPlugin,
-    HarnessPluginRegistry,
-    ProgramToolPolicy,
-    ToolConcurrency,
-    program_policy_from_tool_metadata,
-)
+from ultra_deepagents.harness_plugins import HarnessPlugin, HarnessPluginRegistry
 from ultra_deepagents.map_task import GENERAL_PURPOSE_SUBAGENT_SPEC, build_map_task_tool
 from ultra_deepagents.model import build_chat_model, build_vision_chat_model
 from ultra_deepagents.multimodal import (
@@ -72,11 +66,6 @@ from ultra_deepagents.resources.tools import build_resource_tools
 from ultra_deepagents.steering import SteeringInboxMiddleware
 from ultra_deepagents.subagent_resilience import SubagentFailureIsolationMiddleware
 from ultra_deepagents.todo_reminders import UltraTodoReminderMiddleware
-from ultra_deepagents.tool_program import (
-    ToolProgramLimits,
-    build_tool_program_prompt,
-    build_tool_program_tool,
-)
 from ultra_deepagents.trace_lens_inputs import build_agent_configuration
 from ultra_deepagents.vision import build_vision_tools
 
@@ -1472,70 +1461,6 @@ def ensure_ultra_harness_profile() -> None:
     _ULTRA_HARNESS_PROFILE_REGISTERED = True
 
 
-_PROGRAM_CONTEXT_TOOLS = {
-    "artifact_manifest": ToolConcurrency.PARALLEL,
-    "stage_artifact_for_analysis": ToolConcurrency.EXCLUSIVE,
-    "stage_uploaded_files_for_analysis": ToolConcurrency.EXCLUSIVE,
-}
-_PROGRAM_PAPER_TOOLS = {
-    "ingest_arxiv_paper": ToolConcurrency.EXCLUSIVE,
-    "ingest_pdf_resource": ToolConcurrency.EXCLUSIVE,
-    "paper_manifest": ToolConcurrency.PARALLEL,
-    "search_paper": ToolConcurrency.PARALLEL,
-    "read_paper_pages": ToolConcurrency.PARALLEL,
-    "read_paper_section": ToolConcurrency.PARALLEL,
-    "bind_paper_text_literal": ToolConcurrency.PARALLEL,
-    "render_paper_page": ToolConcurrency.EXCLUSIVE,
-}
-_PROGRAM_BISQUE_TOOLS = {
-    "bisque_search_resources": ToolConcurrency.PARALLEL,
-    "bisque_dataset_members": ToolConcurrency.PARALLEL,
-    "bisque_image_annotations": ToolConcurrency.PARALLEL,
-    "bisque_dataset_annotation_summary": ToolConcurrency.PARALLEL,
-    "bisque_download_resource": ToolConcurrency.EXCLUSIVE,
-    "bisque_module_runs": ToolConcurrency.PARALLEL,
-}
-_PROGRAM_EPISODIC_TOOLS = {
-    "search_past_research": ToolConcurrency.PARALLEL,
-}
-_PROGRAM_RESOURCE_TOOLS = {
-    "search_resources": ToolConcurrency.PARALLEL,
-    "stage_resource_for_analysis": ToolConcurrency.EXCLUSIVE,
-}
-_PROGRAM_GIT_TOOLS = {
-    "stage_git_repo_for_analysis": ToolConcurrency.EXCLUSIVE,
-}
-_PROGRAM_JSON_OBJECT_SCHEMA = {"type": "object"}
-
-
-def _program_policies(
-    tools: Sequence[Any],
-    modes: Mapping[str, ToolConcurrency],
-) -> tuple[ProgramToolPolicy, ...]:
-    policies: list[ProgramToolPolicy] = []
-    for tool_object in tools:
-        name = str(getattr(tool_object, "name", "") or "").strip()
-        concurrency = modes.get(name)
-        if concurrency is None:
-            continue
-        policies.append(
-            ProgramToolPolicy(
-                tool_name=name,
-                concurrency=concurrency,
-                result_schema=_PROGRAM_JSON_OBJECT_SCHEMA,
-            )
-        )
-    return tuple(policies)
-
-
-def _custom_program_policies(tools: Sequence[Any]) -> tuple[ProgramToolPolicy, ...]:
-    return tuple(
-        policy
-        for tool_object in tools
-        if (policy := program_policy_from_tool_metadata(tool_object)) is not None
-    )
-
-
 def build_subagents(
     paper_tools: Sequence[BaseTool | Any] | None = None,
     *,
@@ -1843,7 +1768,7 @@ def build_system_prompt(
     # coordinator drove 155 inline code-runner calls instead of delegating the loop.
     if settings.builder_enabled:
         sections.append(BUILDER_DELEGATION_GUIDANCE)
-    # Extension SDKs are deterministic for a frozen plugin surface. Per-run
+    # Plugin sections are deterministic for a frozen plugin surface. Per-run
     # identity, resources, and time are appended by middleware instead, so the
     # expensive static prefix remains cacheable and appears exactly once.
     sections.extend(section.strip() for section in extension_sections if section.strip())
@@ -2732,82 +2657,19 @@ def build_research_agent(
     )
     plugin_registry = HarnessPluginRegistry(
         (
-            HarnessPlugin(
-                name="caller",
-                order=0,
-                tools=tuple(caller_tools),
-                program_tools=(
-                    _custom_program_policies(caller_tools) if settings.tool_program_enabled else ()
-                ),
-            ),
-            HarnessPlugin(
-                name="context",
-                order=10,
-                tools=tuple(context_tools),
-                program_tools=(
-                    _program_policies(context_tools, _PROGRAM_CONTEXT_TOOLS)
-                    if settings.tool_program_enabled
-                    else ()
-                ),
-            ),
-            HarnessPlugin(
-                name="papers",
-                order=20,
-                tools=tuple(paper_tools),
-                program_tools=(
-                    _program_policies(paper_tools, _PROGRAM_PAPER_TOOLS)
-                    if settings.tool_program_enabled
-                    else ()
-                ),
-            ),
-            HarnessPlugin(
-                name="bisque",
-                order=30,
-                tools=tuple(bisque_tools),
-                program_tools=(
-                    _program_policies(bisque_tools, _PROGRAM_BISQUE_TOOLS)
-                    if settings.tool_program_enabled
-                    else ()
-                ),
-            ),
-            HarnessPlugin(
-                name="episodic",
-                order=40,
-                tools=tuple(episodic_tools),
-                program_tools=(
-                    _program_policies(episodic_tools, _PROGRAM_EPISODIC_TOOLS)
-                    if settings.tool_program_enabled
-                    else ()
-                ),
-            ),
-            HarnessPlugin(
-                name="resources",
-                order=50,
-                tools=tuple(resource_tools),
-                program_tools=(
-                    _program_policies(resource_tools, _PROGRAM_RESOURCE_TOOLS)
-                    if settings.tool_program_enabled
-                    else ()
-                ),
-            ),
+            HarnessPlugin(name="caller", order=0, tools=tuple(caller_tools)),
+            HarnessPlugin(name="context", order=10, tools=tuple(context_tools)),
+            HarnessPlugin(name="papers", order=20, tools=tuple(paper_tools)),
+            HarnessPlugin(name="bisque", order=30, tools=tuple(bisque_tools)),
+            HarnessPlugin(name="episodic", order=40, tools=tuple(episodic_tools)),
+            HarnessPlugin(name="resources", order=50, tools=tuple(resource_tools)),
             HarnessPlugin(
                 name="notes",
                 order=55,
                 tools=tuple(note_tools),
-                # Notes are coordinator-only and therefore deliberately have no
-                # tool-program policy.
                 prompt_sections=(NOTES_PROMPT_GUIDANCE,) if note_tools else (),
             ),
-            HarnessPlugin(
-                name="git",
-                order=60,
-                tools=tuple(git_tools),
-                program_tools=(
-                    _program_policies(git_tools, _PROGRAM_GIT_TOOLS)
-                    if settings.tool_program_enabled
-                    else ()
-                ),
-            ),
+            HarnessPlugin(name="git", order=60, tools=tuple(git_tools)),
         )
     )
     resolved_tools = list(plugin_registry.freeze().tools)
@@ -2911,28 +2773,7 @@ def build_research_agent(
             tools=(map_task_tool,),
         )
     )
-    program_surface = plugin_registry.freeze()
-    if settings.tool_program_enabled and program_surface.program_tools:
-        tool_program_tool = build_tool_program_tool(
-            program_surface.program_tools,
-            limits=ToolProgramLimits(
-                max_operations=settings.tool_program_max_operations,
-                max_concurrency=min(
-                    settings.tool_program_max_concurrency,
-                    settings.tool_program_max_operations,
-                ),
-            ),
-        )
-        plugin_registry.register(
-            HarnessPlugin(
-                name="tool-program",
-                order=80,
-                tools=(tool_program_tool,),
-                prompt_sections=(build_tool_program_prompt(program_surface.program_sdk),),
-            )
-        )
-    resolved_surface = plugin_registry.freeze()
-    resolved_tools = list(resolved_surface.tools)
+    resolved_tools = list(plugin_registry.freeze().tools)
     compute_resources = sandbox_compute_resources(settings)
     capability_manifest_tool = build_tool_capability_manifest_tool(
         resolved_tools,
@@ -2946,14 +2787,13 @@ def build_research_agent(
             tools=(capability_manifest_tool,),
         )
     )
-    registered_surface = plugin_registry.freeze()
-    registered_tools = list(registered_surface.tools)
+    surface = plugin_registry.freeze()
+    resolved_tools = list(surface.tools)
     system_prompt = build_system_prompt(
         settings,
         context,
-        extension_sections=registered_surface.prompt_sections,
+        extension_sections=surface.prompt_sections,
     )
-    resolved_tools = registered_tools
 
     if trace_surface_sink is not None:
         # Local diagnostics must not affect agent construction. Do not log

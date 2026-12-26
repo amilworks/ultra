@@ -284,7 +284,7 @@ deepagents-test: ## Run Python Deep Agents runtime tests
 	cd backend/deepagents_runtime && uv run --frozen --python 3.11 --extra dev pytest -q
 
 deepagents-worker-test: ## Run Deep Agents worker transport, lease, and redelivery tests
-	cd backend/deepagents_runtime && uv run --frozen --python 3.11 --extra dev pytest -q tests/test_worker_transport.py
+	cd backend/deepagents_runtime && uv run --frozen --python 3.11 --extra dev pytest -q tests/test_worker_*.py tests/test_run_control.py
 
 deepagents-autonomy-test: ## Run deterministic Deep Agents autonomy quality and routing tests
 	cd backend/deepagents_runtime && uv run --frozen --python 3.11 --extra dev pytest -q \

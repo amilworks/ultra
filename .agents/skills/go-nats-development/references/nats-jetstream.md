@@ -46,8 +46,7 @@ rules (each one a past incident):
   silently no-ops on already-deployed streams (this is exactly how the stream once
   grew unbounded to 372MB despite retention "being configured").
 
-The Python worker ALSO ensures the stream at startup (nats_worker.py:747-758),
-tolerating only "stream name already in use".
+Python workers wait for the stream and never create or change it (worker/loop.py).
 
 ## Publishers
 

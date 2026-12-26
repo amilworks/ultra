@@ -71,10 +71,15 @@ class NATS:
         self.consumer: ConsumerConfig | None = None
         self.consumer_updates = 0
         self.connections: list[Connection] = []
+        self.published: list[Any] = []
+        self._subscribers: dict[str, Callable[[Any], Awaitable[None]]] = {}
 
     async def connect(self, _url: str, **_options: Any) -> Connection:
         self.connections.append(Connection(self))
         return self.connections[-1]
+
+    async def send(self, subject: str, data: bytes) -> None:
+        await self._subscribers[subject](SimpleNamespace(subject=subject, data=data))
 
 
 def settle(loop: WorkerLoop, *messages: Message) -> None:
@@ -108,9 +113,6 @@ class Connection:
     def jetstream(self) -> Connection:
         return self
 
-    async def add_stream(self, **_config: Any) -> None:
-        pass
-
     async def consumer_info(self, _stream: str, _durable: str) -> SimpleNamespace:
         if self._server.consumer is None:
             raise NotFoundError
@@ -122,18 +124,15 @@ class Connection:
         self._server.consumer = config
         self._server.consumer_updates += 1
 
-    async def pull_subscribe(self, *_args: Any, config: Any = None, **_options: Any) -> Connection:
-        self._server.consumer = config or ConsumerConfig()
-        return self
-
     async def pull_subscribe_bind(self, **_options: Any) -> Connection:
         return self
 
-    async def subscribe(self, _subject: str, cb: Callable[[Any], Awaitable[None]]) -> Connection:
+    async def subscribe(self, subject: str, cb: Callable[[Any], Awaitable[None]]) -> Connection:
+        self._server._subscribers[subject] = cb
         return self
 
-    async def publish(self, *_args: Any, **_kwargs: Any) -> None:
-        pass
+    async def publish(self, _subject: str, payload: bytes, **_options: Any) -> None:
+        self._server.published.append(json.loads(payload))
 
     async def fetch(self, batch: int, timeout: float) -> list[Message]:
         deadline = time.monotonic() + timeout
@@ -147,9 +146,6 @@ class Connection:
             if time.monotonic() > deadline:
                 raise asyncio.TimeoutError
             await asyncio.sleep(0.005)
-
-    async def unsubscribe(self) -> None:
-        pass
 
     async def flush(self, timeout: float) -> None:
         pass

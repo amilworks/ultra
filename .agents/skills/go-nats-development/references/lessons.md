@@ -62,9 +62,8 @@ Default MaxReconnects=60 permanently CLOSES the connection → dispatch + ingest
 silently stop until process restart.
 **Guard:** `nats.MaxReconnects(-1)` + ReconnectWait 2s + logged
 Disconnect/Reconnect/Error/Closed handlers (nats.go:99-129). Initial connect still
-fails fast (misconfig surfaces at boot). Python mirror: `_RECOVERABLE_NATS_ERRORS`
-supervision loop in nats_worker.py. Inspect sibling workers' current supervision
-before copying a loop; historical missing guards may already be fixed.
+fails fast (misconfig surfaces at boot). Python mirror: `WorkerLoop` in
+worker/loop.py, the one loop of all queue workers.
 **Rule:** preserve unlimited reconnects and logged lifecycle on Go connections;
 use the Python client's actual configuration/supervision contract on that side.
 
@@ -172,7 +171,7 @@ subjects.
 
 An immediate nak on EventPublishError burned MaxDeliver in seconds during a NATS
 blip.
-**Guard:** `_nak_message(message, delay_seconds=...)` (nats_worker.py:1105-1111).
+**Guard:** `Retry(delay)` in worker/loop.py: a retry without a delay cannot be written.
 **Rule:** transient NAK = delayed NAK, always. (The last residual violation —
 the initial-status-check skip-publish failure — was fixed in PR #87 alongside
 the shutdown-requeue NAK; see L18 for why the shutdown case needs its delay
@@ -182,8 +181,8 @@ even where MaxDeliver burn is not a concern.)
 
 `return renewed or lease` silently fell back to the stale lease object → worker
 believed it held a lease it had lost.
-**Guard:** nats_worker.py:430 — failed renewal returns None, visibly. Worker keeps
-computing on lease-service-unavailable; aborts ONLY on 409.
+**Guard:** `LeaseKeepalive` (worker/lease.py) logs a failed renewal and tries again.
+Worker keeps computing on lease-service-unavailable; aborts ONLY on 409.
 **Rule:** never coalesce a failed renewal into the old lease.
 Check the current caller before deciding whether this historical failure remains.
 
@@ -205,8 +204,8 @@ ghost until AckWait expired — 5 minutes at production settings — turning eve
 graceful deploy with an in-flight run into a 5-minute stall. The undelivered
 buffered message also hung Drain() for its full 30s timeout on every such
 shutdown.
-**Guard:** `_SHUTDOWN_NAK_DELAY_SECONDS = _JOB_FETCH_MAX_WAIT_SECONDS + 1.0`
-(nats_worker.py) — the shutdown NAK schedules redelivery beyond the worker's
+**Guard:** `_STOP_RETRY_SECONDS = _REQUEST_SECONDS + 1.0`
+(worker/loop.py) — the shutdown NAK schedules redelivery beyond the worker's
 own last possible pull request, so it lands on a live worker. Measured:
 teardown 30s → 0.0s.
 **Rule:** a NAK from a worker that is about to stop consuming must delay past
@@ -227,11 +226,12 @@ duplicates window 24h.
 
 ## Checkpoint completion and sibling workers
 
-The historical delete-before-ACK bug is fixed in the current worker: terminal
-handling confirms `_ack_message` before `_delete_checkpointer_thread`, retaining
-and flushing state when ACK fails. Preserve this ordering.
+The historical delete-before-ACK bug is fixed in the current worker: a settled run
+returns `Ack(after=...)`, whose step deletes the checkpoint only when the server
+has confirmed the ACK, and otherwise retains and flushes it. Preserve this ordering.
 
-When changing a sibling worker, inspect its current reconnect supervision,
-delayed NAKs, lease renewal, checkpoint retention, and atomic output publication.
+Reconnects, delayed NAKs and lease renewal are the same code for every queue worker
+(worker/). When changing one of them, also inspect its checkpoint retention and
+atomic output publication.
 Reproduce a suspected defect before classifying it as open; old incident notes
 are not evidence that the current implementation still has it.

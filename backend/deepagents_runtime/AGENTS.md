@@ -14,7 +14,7 @@ with the repository [working agreement](../../AGENTS.md).
 - Python executes leased work; it does not become product, run-status, scheduling, budget, or JetStream-topology authority.
 - Every run event producer must use the run’s one shared `RunEventSequencer`. `event_id` remains the end-to-end idempotency key. Do not introduce a second counter or derive ordering from arrival time.
 - Preserve delayed NAKs, explicit retry classes, reconnect supervision, lease-token fencing, and cancellation settlement. Persist resumable work and publish terminal evidence before ACK; delete the checkpoint only after the broker confirms ACK. Retain it if ACK is uncertain.
-- Go owns stream policy and run-event ingest reconciliation. The worker currently ensures its stream and reconciles its job consumer at startup; preserve that existing ownership boundary. Do not grant agent tools or diagnostic helpers arbitrary topology mutation.
+- Go owns the stream and run-event ingest reconciliation. A queue worker waits for the stream and owns only its own pull consumer. Do not grant agent tools or diagnostic helpers arbitrary topology mutation.
 - Keep model prose outside authority. Typed plans, tool inputs/results, artifacts, host-written receipts, policy decisions, and durable events carry authority.
 - Sandbox paths and resource locators are hostile input. Preserve no-follow traversal, run/user ownership, bounded reads/writes, immutable inputs, and cleanup after durable publication.
 - Preserve NGFF limits in [reader.py](src/ultra_deepagents/ngff/reader.py) and [render.py](src/ultra_deepagents/ngff/render.py): metadata bytes/depth, decoded chunk bytes, chunk-file counts, full-plane reads, and aggregate render memory. Small tiles can still decode whole chunks; use [guard regressions](tests/test_ngff_hardening.py) when changing these paths.
@@ -24,7 +24,7 @@ with the repository [working agreement](../../AGENTS.md).
 ## Sources of truth
 
 - Runtime package: `src/ultra_deepagents/`.
-- Worker transport: `src/ultra_deepagents/nats_worker.py`.
+- Queue workers: `src/ultra_deepagents/worker/` (loop, lease, heartbeat, process) for all of them; `nats_worker.py` and `run_control.py` for chat runs.
 - Run event construction/shape: `src/ultra_deepagents/events.py`; Go consumers live under `backend/controlplane/internal/runcontrol` and `internal/domain`.
 - Configuration: `src/ultra_deepagents/config.py` plus matching Go/deployment environment consumers.
 - Tests: `tests/`. Locked environment: this directory’s `pyproject.toml` and `uv.lock`.

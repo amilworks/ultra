@@ -59,9 +59,9 @@ the corresponding authorization; a skill's presence does not grant it.
 - Lease expiry alone does not prove worker death. Preserve recent-progress
   vetoes, token fencing, authoritative conflict handling, and database-time
   semantics.
-- Go owns stream retention policy and event-ingest consumers. Existing Python
-  startup code ensures its stream and reconciles its job consumer; diagnostics
-  and agent tools must not acquire arbitrary topology administration.
+- Go owns the stream, its retention policy and event-ingest consumers. A Python
+  worker waits for the stream and owns only its pull consumer; diagnostics and
+  agent tools must not acquire arbitrary topology administration.
 - Extend stream update-merge and consumer config matchers when adding settings.
   Preserve operator retention limits and `MaxAge >= Duplicates`. Treat current
   tuning as a baseline; change it only with workload evidence and matching tests.

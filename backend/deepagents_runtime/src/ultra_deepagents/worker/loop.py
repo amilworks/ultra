@@ -211,7 +211,7 @@ class WorkerLoop:
             outcome = await self._outcome(message)
         finally:
             extending.cancel()
-        confirmed = await _finish(self._answer(message, outcome))
+        confirmed = await finish(self._answer(message, outcome))
         if isinstance(outcome, Ack) and outcome.after is not None:
             await outcome.after(confirmed)
 
@@ -326,11 +326,15 @@ async def hang_up(nc: Client) -> None:
         await asyncio.wait_for(nc.close(), timeout=1)
 
 
-async def _finish(work: Coroutine[Any, Any, T]) -> T:
+async def finish(work: Coroutine[Any, Any, T]) -> T:
     """Let ``work`` end although the caller is cancelled meanwhile, and only then pass that on."""
     task = asyncio.create_task(work)
-    try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError:
-        await asyncio.wait([task])
-        raise
+    cancelled = False
+    while not task.done():
+        try:
+            await asyncio.wait([task])
+        except asyncio.CancelledError:
+            cancelled = True
+    if cancelled:
+        raise asyncio.CancelledError
+    return task.result()

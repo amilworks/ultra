@@ -8,8 +8,9 @@ test name or copy historical envelope fields without reading their consumers.
 
 - Go: `internal/eventbus/bus.go` and `nats.go`, `internal/runcontrol/service.go`,
   `internal/domain`, `internal/config/config.go`, and store append queries.
-- Python: `src/ultra_deepagents/nats_worker.py`, `events.py`, `runner.py`,
-  `schemas.py`, and `config.py`.
+- Python: `src/ultra_deepagents/worker/` (shared by all queue workers),
+  `nats_worker.py`, `run_control.py`, `events.py`, `runner.py`, `schemas.py`,
+  and `config.py`.
 - Go paths are relative to `backend/controlplane`; Python paths to
   `backend/deepagents_runtime`.
 
@@ -30,10 +31,9 @@ UTF-8 bytes with FNV-1a-32. Verify default, clamping, and invalid-value behavior
 both sides when changing configuration, not just the happy path. Partition count
 changes require a coordinated rollout: an unconsumed partition strands events.
 
-Go owns stream policy and event-ingest consumers. Existing Python startup
-`_ensure_stream` and `_reconcile_consumer` ensure the stream and reconcile the
-worker's pull consumer. Do not confuse that existing startup behavior with
-permission for diagnostic helpers or agent tools to alter shared topology.
+Go owns the stream and the event-ingest consumers. `WorkerLoop` waits for the
+stream, and creates or updates only its own pull consumer. That is no permission
+for diagnostic helpers or agent tools to alter shared topology.
 
 ## Jobs and message identity
 
@@ -110,15 +110,16 @@ resume code together before changing either meaning.
 
 ## Retry, ACK, and checkpoint completion
 
-Python transient NAKs carry a delay. The shutdown delay exceeds the outstanding
-pull request's max wait so the dying worker cannot consume its own redelivery.
-The old immediate-NAK exceptions are fixed; do not reintroduce them.
+A Python worker answers each delivery with `Ack`, `Retry(delay)` or
+`Drop(reason)`, so transient NAKs carry a delay. The shutdown delay exceeds the
+outstanding pull request's max wait so the dying worker cannot consume its own
+redelivery. The old immediate-NAK exceptions are fixed; do not reintroduce them.
 
 Persist resumable work, settle terminal publication, then confirm the broker
-ACK. Delete checkpoint state only after confirmation. The current
-`_ack_message` returns success/failure; terminal paths retain and flush the
-checkpoint on failure. A lost ACK must not force an expensive run to restart
-without its resumable state.
+ACK. Delete checkpoint state only after confirmation: `Ack(after=...)` tells the
+next step whether the server confirmed it, and without a confirmation terminal
+paths retain and flush the checkpoint. A lost ACK must not force an expensive run
+to restart without its resumable state.
 
 Go ingest uses `InProgress` with explicit error classes. Transient errors
 retain events until recovery or shutdown; deterministic/unknown errors and

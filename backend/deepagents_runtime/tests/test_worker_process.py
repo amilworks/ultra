@@ -154,7 +154,7 @@ def chat_worker_with_a_sandbox_command() -> None:
             super().__init__(run_job_func=run_job)
 
     job = {"run_id": "run-1", "thread_id": "thread-1", "user_id": "user-1", "goal": "wait"}
-    nats_worker.nats.connect = NATS(_Reported(job)).connect
+    nats.connect = NATS(_Reported(job)).connect
     nats_worker.NATSDeepAgentsWorker = Worker
     nats_worker.main()
 

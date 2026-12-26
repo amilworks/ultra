@@ -463,7 +463,7 @@ class ChaosWorker(NATSDeepAgentsWorker):
 
 
 async def start_worker(worker: ChaosWorker) -> asyncio.Task:
-    task = asyncio.create_task(worker._serve_one_connection())
+    task = asyncio.create_task(worker.run_forever())
     # Give the worker one beat to connect and provision before callers publish.
     await asyncio.sleep(0.3)
     return task

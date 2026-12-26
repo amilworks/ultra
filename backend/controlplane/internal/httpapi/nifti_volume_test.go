@@ -284,9 +284,9 @@ func TestNiftiDecompressionDoesNotBlockDeletionOrPublishLate(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := resources.New(rootPath, mem, nil).SoftDelete(context.Background(), domain.ResourceLifecycleMutationInput{
-		ResourceID: resourceID, OwnerUserID: "nifti-user",
-	}); err != nil {
+	if _, err := resources.New(rootPath, mem, nil).SetStatus(
+		context.Background(), resources.Owner{UserID: "nifti-user"}, []string{resourceID}, domain.ResourceStatusDeleted, "",
+	); err != nil {
 		t.Fatalf("deletion waited on NIfTI decompression: %v", err)
 	}
 

@@ -402,8 +402,6 @@ type resourceCatalogStore interface {
 	UpsertResource(context.Context, domain.UpsertResourceInput) (domain.ResourceRecord, error)
 	GetResourceForUser(context.Context, string, string, string) (domain.ResourceRecord, error)
 	ListResourcesForUser(context.Context, domain.ResourceListInput) (domain.ResourceListPage, error)
-	SoftDeleteResourceForUser(context.Context, string, string, string, time.Time) (domain.ResourceRecord, error)
-	RestoreResourceForUser(context.Context, string, string, string, time.Time) (domain.ResourceRecord, error)
 	ResourceStorageStats(context.Context) (domain.ResourceStorageStats, error)
 }
 
@@ -5777,237 +5775,72 @@ func (deps ServerDeps) handlePatchResource(w http.ResponseWriter, r *http.Reques
 }
 
 func (deps ServerDeps) handleDeleteResource(w http.ResponseWriter, r *http.Request) {
-	files, ok := deps.files(w)
-	if !ok {
-		return
-	}
-	root, err := deps.resolvedUploadRoot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	if err := deps.ensureUploadCatalogMigrated(r.Context(), root); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
 	fileID := chi.URLParam(r, "file_id")
-	principal := deps.principalFromRequest(r, "")
-	if _, _, _, err := files.SoftDelete(r.Context(), domain.ResourceLifecycleMutationInput{
-		ResourceID:  fileID,
-		OwnerUserID: principal.UserID,
-		OwnerOrgID:  principal.OrgID,
-		ActorUserID: principal.UserID,
-		ActorOrgID:  principal.OrgID,
-		TS:          domain.Now(),
-	}); err != nil {
-		writeStoreError(w, err)
-		return
+	if _, ok := deps.setFileStatus(w, r, []string{fileID}, domain.ResourceStatusDeleted, ""); ok {
+		writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "soft_deleted": true, "file_id": fileID})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "soft_deleted": true, "file_id": fileID})
 }
 
 func (deps ServerDeps) handleRestoreResource(w http.ResponseWriter, r *http.Request) {
-	files, ok := deps.files(w)
-	if !ok {
-		return
+	if change, ok := deps.setFileStatus(w, r, []string{chi.URLParam(r, "file_id")}, domain.ResourceStatusActive, ""); ok {
+		writeJSON(w, http.StatusOK, resourceResponse{Resource: change.Resources[0]})
 	}
-	root, err := deps.resolvedUploadRoot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	if err := deps.ensureUploadCatalogMigrated(r.Context(), root); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	resource, _, _, err := files.Restore(r.Context(), domain.ResourceLifecycleMutationInput{
-		ResourceID:  chi.URLParam(r, "file_id"),
-		OwnerUserID: principal.UserID,
-		OwnerOrgID:  principal.OrgID,
-		ActorUserID: principal.UserID,
-		ActorOrgID:  principal.OrgID,
-		TS:          domain.Now(),
-	}, false)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resourceResponse{Resource: deps.resourceRecordFromCatalog(root, resource)})
 }
 
-// bulkFileChangeTimeout bounds one request that deletes or restores many files.
-const bulkFileChangeTimeout = 30 * time.Second
+// fileStatusTimeout bounds one request that deletes or restores files. What it has done by then stays, and the caller
+// is asked to repeat it.
+const fileStatusTimeout = 30 * time.Second
 
 func (deps ServerDeps) handleBulkDeleteResources(w http.ResponseWriter, r *http.Request) {
-	files, ok := deps.files(w)
-	if !ok {
-		return
-	}
-	owners, ok := deps.Store.(resourceOwnerLookupStore)
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource owner lookup is not configured"})
-		return
-	}
-	root, err := deps.resolvedUploadRoot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	operationCtx, cancelOperation := context.WithTimeout(r.Context(), bulkFileChangeTimeout)
-	defer cancelOperation()
-	if err := deps.ensureUploadCatalogMigrated(operationCtx, root); err != nil {
-		writeBulkLifecycleStoreError(w, err)
-		return
-	}
 	var request bulkLifecycleResourcesRequest
 	if !decodeJSON(w, r, &request) {
 		return
 	}
-	resourceIDs := uniqueTrimmedStringValues(request.ResourceIDs)
-	if len(resourceIDs) == 0 {
-		writeError(w, http.StatusBadRequest, errors.New("resource_ids must include at least one resource"))
-		return
+	if change, ok := deps.setFileStatus(w, r, request.ResourceIDs, domain.ResourceStatusDeleted, "resources_bulk_delete"); ok {
+		writeJSON(w, http.StatusOK, change)
 	}
-	if len(resourceIDs) > uploadSessionMaxFilesPerBatch {
-		writeError(w, http.StatusBadRequest, fmt.Errorf("resource_ids cannot include more than %d resources", uploadSessionMaxFilesPerBatch))
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	for _, resourceID := range resourceIDs {
-		resource, err := owners.GetResourceForOwner(operationCtx, resourceID, principal.UserID, principal.OrgID)
-		if err != nil {
-			writeBulkLifecycleStoreError(w, err)
-			return
-		}
-		if !resourceOwnedByPrincipal(resource, principal) {
-			writeStoreError(w, store.ErrNotFound)
-			return
-		}
-	}
-	deletedAt := domain.Now()
-	records := make([]resourceRecord, 0, len(resourceIDs))
-	events := make([]domain.ResourceEventRecord, 0, len(resourceIDs))
-	for _, resourceID := range resourceIDs {
-		record, event, transitioned, err := files.SoftDelete(
-			operationCtx,
-			domain.ResourceLifecycleMutationInput{
-				ResourceID:  resourceID,
-				OwnerUserID: principal.UserID,
-				OwnerOrgID:  principal.OrgID,
-				ActorUserID: principal.UserID,
-				ActorOrgID:  principal.OrgID,
-				TS:          deletedAt,
-				Metadata: domain.JSONMap{
-					"source":      "resources_bulk_delete",
-					"deleted_at":  deletedAt.UTC().Format(time.RFC3339Nano),
-					"batch_count": len(resourceIDs),
-				},
-			},
-		)
-		if err != nil {
-			writeBulkLifecycleStoreError(w, err)
-			return
-		}
-		records = append(records, deps.resourceRecordFromCatalog(root, record))
-		if !transitioned {
-			continue
-		}
-		if strings.TrimSpace(event.EventID) != "" {
-			events = append(events, event)
-		}
-	}
-	writeJSON(w, http.StatusOK, bulkLifecycleResourcesResponse{
-		Count:     len(records),
-		Resources: records,
-		Events:    events,
-	})
 }
 
 func (deps ServerDeps) handleBulkRestoreResources(w http.ResponseWriter, r *http.Request) {
-	files, ok := deps.files(w)
-	if !ok {
-		return
-	}
-	owners, ok := deps.Store.(resourceOwnerLookupStore)
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource owner lookup is not configured"})
-		return
-	}
-	root, err := deps.resolvedUploadRoot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	operationCtx, cancelOperation := context.WithTimeout(r.Context(), bulkFileChangeTimeout)
-	defer cancelOperation()
-	if err := deps.ensureUploadCatalogMigrated(operationCtx, root); err != nil {
-		writeBulkLifecycleStoreError(w, err)
-		return
-	}
 	var request bulkLifecycleResourcesRequest
 	if !decodeJSON(w, r, &request) {
 		return
 	}
-	resourceIDs := uniqueTrimmedStringValues(request.ResourceIDs)
-	if len(resourceIDs) == 0 {
-		writeError(w, http.StatusBadRequest, errors.New("resource_ids must include at least one resource"))
-		return
+	if change, ok := deps.setFileStatus(w, r, request.ResourceIDs, domain.ResourceStatusActive, "resources_bulk_restore"); ok {
+		writeJSON(w, http.StatusOK, change)
 	}
-	if len(resourceIDs) > uploadSessionMaxFilesPerBatch {
-		writeError(w, http.StatusBadRequest, fmt.Errorf("resource_ids cannot include more than %d resources", uploadSessionMaxFilesPerBatch))
-		return
+}
+
+// setFileStatus deletes files of the caller or restores them, or answers why it cannot.
+func (deps ServerDeps) setFileStatus(w http.ResponseWriter, r *http.Request, fileIDs []string, status, source string) (bulkLifecycleResourcesResponse, bool) {
+	files, ok := deps.files(w)
+	if !ok {
+		return bulkLifecycleResourcesResponse{}, false
 	}
-	principal := deps.principalFromRequest(r, "")
-	for _, resourceID := range resourceIDs {
-		resource, err := owners.GetResourceForOwner(operationCtx, resourceID, principal.UserID, principal.OrgID)
-		if err != nil {
-			writeBulkLifecycleStoreError(w, err)
-			return
-		}
-		if !resourceOwnedByPrincipal(resource, principal) {
-			writeStoreError(w, store.ErrNotFound)
-			return
-		}
+	root, err := deps.resolvedUploadRoot()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return bulkLifecycleResourcesResponse{}, false
 	}
-	restoredAt := domain.Now()
-	records := make([]resourceRecord, 0, len(resourceIDs))
-	events := make([]domain.ResourceEventRecord, 0, len(resourceIDs))
-	for _, resourceID := range resourceIDs {
-		record, event, transitioned, err := files.Restore(
-			operationCtx,
-			domain.ResourceLifecycleMutationInput{
-				ResourceID:  resourceID,
-				OwnerUserID: principal.UserID,
-				OwnerOrgID:  principal.OrgID,
-				ActorUserID: principal.UserID,
-				ActorOrgID:  principal.OrgID,
-				TS:          restoredAt,
-				Metadata: domain.JSONMap{
-					"source":      "resources_bulk_restore",
-					"restored_at": restoredAt.UTC().Format(time.RFC3339Nano),
-					"batch_count": len(resourceIDs),
-				},
-			},
-			true,
-		)
-		if err != nil {
-			writeBulkLifecycleStoreError(w, err)
-			return
-		}
-		records = append(records, deps.resourceRecordFromCatalog(root, record))
-		if !transitioned {
-			continue
-		}
-		if strings.TrimSpace(event.EventID) != "" {
-			events = append(events, event)
-		}
+	ctx, cancel := context.WithTimeout(r.Context(), fileStatusTimeout)
+	defer cancel()
+	err = deps.ensureUploadCatalogMigrated(ctx, root)
+	var change resources.StatusChange
+	if err == nil {
+		change, err = files.SetStatus(ctx, resources.Owner(deps.principalFromRequest(r, "")), fileIDs, status, source)
 	}
-	writeJSON(w, http.StatusOK, bulkLifecycleResourcesResponse{
-		Count:     len(records),
-		Resources: records,
-		Events:    events,
-	})
+	if errors.Is(err, context.DeadlineExceeded) {
+		err = resources.ErrBusy
+	}
+	if err != nil {
+		writeStoreError(w, err)
+		return bulkLifecycleResourcesResponse{}, false
+	}
+	records := make([]resourceRecord, 0, len(change.Resources))
+	for _, file := range change.Resources {
+		records = append(records, deps.resourceRecordFromCatalog(root, file))
+	}
+	return bulkLifecycleResourcesResponse{Count: len(records), Resources: records, Events: change.Events}, true
 }
 
 func (deps ServerDeps) handleCreateResourceShareGrant(w http.ResponseWriter, r *http.Request) {
@@ -11413,14 +11246,6 @@ func writeStoreError(w http.ResponseWriter, err error) {
 		return
 	}
 	writeError(w, http.StatusInternalServerError, err)
-}
-
-func writeBulkLifecycleStoreError(w http.ResponseWriter, err error) {
-	if errors.Is(err, context.DeadlineExceeded) {
-		writeStoreError(w, resources.ErrBusy)
-		return
-	}
-	writeStoreError(w, err)
 }
 
 // writeError answers with the reason. An internal error stays on the server: the client

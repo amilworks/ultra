@@ -198,6 +198,54 @@ func TestARestoredFileHasToFit(t *testing.T) {
 	expect(http.StatusRequestEntityTooLarge, http.MethodPost, "/v2/resources/restore/bulk", `{"resource_ids":["file_old","file_new"]}`)
 }
 
+func TestAFileThatHasTheStatusKeepsIt(t *testing.T) {
+	t.Parallel()
+	for _, many := range []bool{false, true} {
+		mem := store.NewMemoryStore()
+		router := NewRouter(ServerDeps{Store: mem, UploadRoot: t.TempDir()})
+		putFile(t, mem, "file_a")
+		for step, change := range []string{"restore", "delete", "delete", "restore", "restore"} {
+			var answer *httptest.ResponseRecorder
+			switch {
+			case many:
+				answer = asAda(router, http.MethodPost, "/v2/resources/"+change+"/bulk", `{"resource_ids":["file_a"]}`)
+			case change == "delete":
+				answer = asAda(router, http.MethodDelete, "/v2/resources/file_a", "")
+			default:
+				answer = asAda(router, http.MethodPost, "/v2/resources/file_a/restore", "")
+			}
+			if answer.Code != http.StatusOK || !strings.Contains(answer.Body.String(), `"file_id":"file_a"`) {
+				t.Fatalf("many = %v, step %d, %s = %d %s", many, step, change, answer.Code, answer.Body.String())
+			}
+		}
+		events, err := mem.ListResourceEvents(t.Context(), "file_a", 10)
+		if err != nil || len(events) != 2 || events[0].EventType != "resource.restored" || events[1].EventType != "resource.deleted" {
+			t.Fatalf("many = %v: events = %+v, %v, want one for each change", many, events, err)
+		}
+	}
+}
+
+func TestDeletingManyFilesStopsBeforeTheFirst(t *testing.T) {
+	t.Parallel()
+	mem := store.NewMemoryStore()
+	router := NewRouter(ServerDeps{Store: mem, UploadRoot: t.TempDir()})
+	putFile(t, mem, "file_a")
+	for id, input := range map[string]domain.UpsertResourceInput{
+		"file_foreign":  {OwnerUserID: "eve", OwnerOrgID: "lab"},
+		"file_removing": {OwnerUserID: "ada", OwnerOrgID: "lab", Status: domain.ResourceStatusPurging},
+	} {
+		input.ResourceID = id
+		if _, err := mem.UpsertResource(t.Context(), input); err != nil {
+			t.Fatal(err)
+		}
+		answer := asAda(router, http.MethodPost, "/v2/resources/delete/bulk", `{"resource_ids":["file_a","`+id+`"]}`)
+		file, err := mem.GetResourceForOwner(t.Context(), "file_a", "ada", "lab")
+		if answer.Code != http.StatusNotFound || err != nil || file.Status != domain.ResourceStatusActive {
+			t.Fatalf("with %s = %d %s, the other file = %+v, %v, want 404 and no change", id, answer.Code, answer.Body.String(), file, err)
+		}
+	}
+}
+
 func TestFilesAndFoldersAreSharedByTheSameRules(t *testing.T) {
 	t.Parallel()
 	mem := store.NewMemoryStore()

@@ -56,8 +56,8 @@ Measured with programs that no cache knew, 512³ samples of 16 bits, 1280 × 800
 
 ## Alternatives
 
-*A change to wgpu* is the right place and should be proposed there. We did not want to
-maintain a copy of it until then. *Compiling ahead*, for a volume while a slice is looked at,
+*A change to wgpu* would be the right place. Until it has one, we would have to maintain a copy
+of wgpu. *Compiling ahead*, for a volume while a slice is looked at,
 would save the wait in Chrome and move it to another moment in Safari and with WebGL2. It is
 once per computer and kind of data, so we have not built it. *Simpler programs* until the good
 ones are there would mean even more programs.

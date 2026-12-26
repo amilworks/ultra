@@ -19,10 +19,9 @@ OME-Zarr:
    asked. [Decision 13](0013-levels-on-demand.md) says how.
 2. Files of microscope vendors and large images through the converted copy that the platform
    makes of them anyway.
-3. DICOM series and HDF5 data sets are still to come.
 
-Until a format is presented, the document route answers `415` and the interface opens the
-previous viewer. Each format replaces a rendering path of that viewer.
+For every other format, such as DICOM, the document route answers `415` and the interface opens the
+previous viewer. Each format that is presented replaces a rendering path of that viewer.
 
 ## Consequences
 
@@ -30,8 +29,7 @@ previous viewer. Each format replaces a rendering path of that viewer.
   one for what is not there yet.
 - Responses never change, so browsers keep them for a week and do not ask again.
 - The server reads files, checks access and sends numbers. It has no windows, colours or
-  projections. The old routes can go when their last caller has moved: exports, thumbnails and
-  videos will use the command-line build of the engine.
+  projections. The old routes can go when their last caller has moved.
 - Samples that the server presents are packed with gzip on the way. That makes scans about half as
   large, and masks far smaller than that.
 

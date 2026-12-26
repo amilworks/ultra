@@ -39,7 +39,8 @@ is the logging convention everywhere — no logger injection, no metrics library
   Unimplemented endpoints: `deps.handleNotConfigured("...")`, not 404.
 - Handler shape: `func (deps ServerDeps) handleX(w http.ResponseWriter, r *http.Request)`
   — value receiver on ServerDeps; first line `if !deps.ready(w) { return }` (503 when
-  store/runs not configured). Path params: `chi.URLParam(r, "run_id")`.
+  store/runs not configured). Path params: `chi.URLParam(r, "run_id")`, already decoded
+  by `decodePathParameters`; one that contains a slash is refused before the handler (400).
 - Decode: `decodeJSON(w, r, &target)` — MaxBytesReader 16MiB, rejects trailing JSON,
   413/400 written for you, returns bool.
 - Errors: `writeError(w, status, err)` → `{"error": "..."}`;

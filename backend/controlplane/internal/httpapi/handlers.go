@@ -618,6 +618,7 @@ func NewRouter(deps ServerDeps) http.Handler {
 		r.Post("/auth/logout", handleAuthLogout(deps))
 		r.Get("/auth/workos/callback", deps.handleWorkOSCallback)
 		r.Group(func(r chi.Router) {
+			r.Use(decodePathParameters)
 			r.Use(deps.requireTrainingWorker)
 			if deps.WorkOS.Enabled() {
 				r.Use(deps.requireWorkOSAccount)

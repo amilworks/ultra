@@ -179,6 +179,9 @@ ORDER BY updated_at DESC LIMIT 1`, active.ModelKey)
 	if target.ModelKey != active.ModelKey {
 		return domain.TrainingModelVersionRecord{}, ErrNotFound
 	}
+	if target.Status != "retired" {
+		return domain.TrainingModelVersionRecord{}, rollbackTargetConflict(target)
+	}
 
 	now := domain.Now()
 	if _, execErr := tx.Exec(ctx, `

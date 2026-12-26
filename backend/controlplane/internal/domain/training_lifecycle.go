@@ -23,7 +23,7 @@ type PromoteTrainingModelVersionInput struct {
 type RollbackTrainingModelVersionInput struct {
 	// VersionID is the CURRENT ACTIVE version being rolled back.
 	VersionID string
-	// TargetVersionID defaults to the most recently retired version.
+	// TargetVersionID is a retired version, by default the one retired last.
 	TargetVersionID string
 	ActorUserID     string
 	Reason          string

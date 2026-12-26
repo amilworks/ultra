@@ -24,9 +24,11 @@ from ultra_deepagents.derivatives.errors import (
     StaleDerivativeJobError,
     TransientDerivativeError,
 )
+from ultra_deepagents.derivatives.files import encode_record
 from ultra_deepagents.derivatives.locks import DerivativeTarget, publication_lock
-from ultra_deepagents.imaging import derivative_manifest
+from ultra_deepagents.imaging import derivative_manifest, pyramid_publication
 from ultra_deepagents.imaging.convert import ConvertResult
+from ultra_deepagents.imaging.derivative_manifest import pyramid_target
 from ultra_deepagents.imaging.job import run_derive_pyramid_job
 from ultra_deepagents.imaging.transcode import TranscodedScene
 from ultra_deepagents.imaging.worker import extract_derive_pyramid_payload
@@ -54,7 +56,7 @@ def _viewer_info(*, dtype="uint16", names=None, spacing=None, scene="scene-0", t
     }
 
 
-def _strict_job(src, dst):
+def _job(src, dst):
     payload = src.read_bytes()
     return {
         "resource_id": "file-1",
@@ -66,20 +68,21 @@ def _strict_job(src, dst):
     }
 
 
-def _writing_convert(calls):
+def _writing_convert(calls, content=b"derived pyramid data"):
     def convert(src, dst, *, spec):
         calls.append((src, dst, spec))
         with open(dst, "wb") as artifact:
-            artifact.write(b"strict pyramid bytes")
+            artifact.write(content)
         return ConvertResult(src, dst, 0, "", "")
 
     return convert
 
 
-def _derive(tmp_path, steps, *, name="source.ome.tif", axes=None, meta=None, **job):
+def _derive(tmp_path, steps, *, name="source.ome.tif", axes=None, meta=None, content=None, **job):
     """Run a job for a small source called ``name``. ``steps`` gets what was asked and written.
 
-    ``meta`` is what libbioimage says about the source, or the error it ends with.
+    ``meta`` is what libbioimage says about the source, or the error it ends with, and
+    ``content`` what the converter writes.
     """
     src = tmp_path / name
     src.write_bytes(b"source")
@@ -101,11 +104,12 @@ def _derive(tmp_path, steps, *, name="source.ome.tif", axes=None, meta=None, **j
     def convert(source, destination, *, spec):
         steps.append(f"convert {Path(source).name}")
         steps.append(asdict(spec))
-        return _writing_convert([])(source, destination, spec=spec)
+        written = b"derived pyramid data" if content is None else content
+        return _writing_convert([], written)(source, destination, spec=spec)
 
     dst = tmp_path / "derived" / "file-1__pyramid.tif"
     return run_derive_pyramid_job(
-        {**_strict_job(src, dst), "fmt": "auto", **job},
+        {**_job(src, dst), "fmt": "auto", **job},
         convert_fn=convert,
         transcode_fn=transcode,
         meta_fn=None if meta is None else native_meta,
@@ -189,14 +193,14 @@ def test_managed_directory_creation_retries_parent_fsync_after_mkdir_succeeds(
     assert (tmp_path / ".staging" / "file-1" / "pyramid").is_dir()
 
 
-def test_strict_derivative_publishes_immutable_artifact_manifest_last_and_replays(tmp_path):
+def test_derivative_publishes_immutable_artifact_manifest_last_and_replays(tmp_path):
     src = tmp_path / "source.ome.tif"
     src.write_bytes(b"source-generation-one")
     dst = tmp_path / "derived" / "file-1__pyramid.tif"
     calls = []
 
     first = run_derive_pyramid_job(
-        _strict_job(src, dst),
+        _job(src, dst),
         convert_fn=_writing_convert(calls),
         meta_fn=lambda _path: {"image_num_x": 16, "image_num_y": 8},
         viewer_info_fn=lambda _path: _viewer_info(),
@@ -206,9 +210,9 @@ def test_strict_derivative_publishes_immutable_artifact_manifest_last_and_replay
     manifest = json.loads(manifest_path.read_text())
     artifact = manifest_path.parent / manifest["artifact"]["basename"]
     assert not dst.exists()
-    assert artifact.is_file() and artifact.read_bytes() == b"strict pyramid bytes"
+    assert artifact.is_file() and artifact.read_bytes() == b"derived pyramid data"
     assert manifest["source"] == {
-        "sha256": _strict_job(src, dst)["source_sha256"],
+        "sha256": _job(src, dst)["source_sha256"],
         "size_bytes": len(b"source-generation-one"),
     }
     assert manifest["conversion_spec"] == {
@@ -240,10 +244,10 @@ def test_strict_derivative_publishes_immutable_artifact_manifest_last_and_replay
         "tile_t": False,
         "tile_z": False,
     }
-    assert first["manifest_path"] == str(manifest_path)
+    assert first["derived_path"] == str(artifact)
 
     replay = run_derive_pyramid_job(
-        _strict_job(src, dst),
+        _job(src, dst),
         convert_fn=_writing_convert(calls),
         meta_fn=lambda _path: {"image_num_x": 16, "image_num_y": 8},
         viewer_info_fn=lambda _path: _viewer_info(),
@@ -254,7 +258,7 @@ def test_strict_derivative_publishes_immutable_artifact_manifest_last_and_replay
 
 
 @pytest.mark.parametrize("tombstone_kind", ["permanent", "deleted"])
-def test_strict_derivative_cannot_publish_after_resource_tombstone(tmp_path, tombstone_kind):
+def test_derivative_cannot_publish_after_resource_tombstone(tmp_path, tombstone_kind):
     upload_root = tmp_path / "uploads"
     upload_root.mkdir()
     src = upload_root / "file-1__source.ome.tif"
@@ -267,7 +271,7 @@ def test_strict_derivative_cannot_publish_after_resource_tombstone(tmp_path, tom
 
     with pytest.raises(StaleDerivativeJobError) as excinfo:
         run_derive_pyramid_job(
-            _strict_job(src, dst),
+            _job(src, dst),
             convert_fn=_writing_convert(calls),
             meta_fn=lambda _path: {"image_num_x": 16, "image_num_y": 8},
             viewer_info_fn=lambda _path: _viewer_info(),
@@ -278,7 +282,7 @@ def test_strict_derivative_cannot_publish_after_resource_tombstone(tmp_path, tom
     assert not dst.with_suffix(".manifest.json").exists()
 
 
-def test_strict_derivative_conversion_does_not_block_delete_and_fails_closed(tmp_path):
+def test_derivative_conversion_does_not_block_delete_and_fails_closed(tmp_path):
     upload_root = tmp_path / "uploads"
     upload_root.mkdir()
     src = upload_root / "file-1__source.ome.tif"
@@ -291,7 +295,7 @@ def test_strict_derivative_conversion_does_not_block_delete_and_fails_closed(tmp
         del spec
         conversion_started.set()
         assert release_conversion.wait(timeout=5), "test did not release conversion"
-        Path(staged_path).write_bytes(b"strict pyramid bytes")
+        Path(staged_path).write_bytes(b"derived pyramid data")
         return ConvertResult(str(src), str(staged_path), 0, "", "")
 
     outcome = []
@@ -299,7 +303,7 @@ def test_strict_derivative_conversion_does_not_block_delete_and_fails_closed(tmp
     def publish():
         try:
             run_derive_pyramid_job(
-                _strict_job(src, dst),
+                _job(src, dst),
                 convert_fn=blocking_convert,
                 meta_fn=lambda _path: {"image_num_x": 16, "image_num_y": 8},
                 viewer_info_fn=lambda _path: _viewer_info(),
@@ -352,7 +356,7 @@ def test_catalog_hashing_does_not_hold_lifecycle_lock(monkeypatch, tmp_path):
     def publish():
         try:
             run_derive_pyramid_job(
-                _strict_job(src, dst),
+                _job(src, dst),
                 convert_fn=_writing_convert([]),
                 meta_fn=lambda _path: {"image_num_x": 16, "image_num_y": 8},
                 viewer_info_fn=lambda _path: _viewer_info(),
@@ -387,22 +391,21 @@ def test_artifact_hashing_does_not_hold_lifecycle_lock(monkeypatch, tmp_path):
     dst = upload_root / "derived" / "file-1__pyramid.tif"
     hashing_started = threading.Event()
     release_hashing = threading.Event()
-    original_digest = derivative_manifest._open_digest_and_sync_regular_file
+    original_digest = pyramid_publication.digest_open_file
 
-    def blocking_digest(path, **kwargs):
-        result = original_digest(path, **kwargs)
-        if kwargs.get("label") == "temporary derivative artifact":
-            hashing_started.set()
-            assert release_hashing.wait(timeout=5)
-        return result
+    def blocking_digest(descriptor):
+        digest = original_digest(descriptor)
+        hashing_started.set()
+        assert release_hashing.wait(timeout=5)
+        return digest
 
-    monkeypatch.setattr(derivative_manifest, "_open_digest_and_sync_regular_file", blocking_digest)
+    monkeypatch.setattr(pyramid_publication, "digest_open_file", blocking_digest)
     outcome = []
 
     def publish():
         try:
             run_derive_pyramid_job(
-                _strict_job(src, dst),
+                _job(src, dst),
                 convert_fn=_writing_convert([]),
                 meta_fn=lambda _path: {"image_num_x": 16, "image_num_y": 8},
                 viewer_info_fn=lambda _path: _viewer_info(),
@@ -430,7 +433,7 @@ def test_artifact_hashing_does_not_hold_lifecycle_lock(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("ancestor", [".locks", ".tombstones"])
-def test_strict_derivative_rejects_symlinked_lifecycle_ancestor(tmp_path, ancestor):
+def test_derivative_rejects_symlinked_lifecycle_ancestor(tmp_path, ancestor):
     upload_root = tmp_path / "uploads"
     upload_root.mkdir()
     external = tmp_path / "external"
@@ -443,7 +446,7 @@ def test_strict_derivative_rejects_symlinked_lifecycle_ancestor(tmp_path, ancest
 
     with pytest.raises(TransientDerivativeError):
         run_derive_pyramid_job(
-            _strict_job(src, dst),
+            _job(src, dst),
             convert_fn=_writing_convert(calls),
             meta_fn=lambda _path: {"image_num_x": 16, "image_num_y": 8},
             viewer_info_fn=lambda _path: _viewer_info(),
@@ -453,7 +456,7 @@ def test_strict_derivative_rejects_symlinked_lifecycle_ancestor(tmp_path, ancest
     assert list(external.iterdir()) == []
 
 
-def test_concurrent_strict_publication_singleflights_and_leaves_no_temporary_files(tmp_path):
+def test_concurrent_publication_singleflights_and_leaves_no_temporary_files(tmp_path):
     src = tmp_path / "source.ome.tif"
     src.write_bytes(b"source-generation-one")
     dst = tmp_path / "derived" / "file-1__pyramid.tif"
@@ -463,7 +466,7 @@ def test_concurrent_strict_publication_singleflights_and_leaves_no_temporary_fil
     def publish():
         start.wait()
         return run_derive_pyramid_job(
-            _strict_job(src, dst),
+            _job(src, dst),
             convert_fn=_writing_convert(calls),
             meta_fn=lambda _path: {"image_num_x": 16, "image_num_y": 8},
             viewer_info_fn=lambda _path: _viewer_info(),
@@ -497,7 +500,7 @@ def test_new_work_owner_reclaims_private_workspace_without_touching_other_resour
     unrelated.write_bytes(b"keep")
 
     result = run_derive_pyramid_job(
-        _strict_job(src, dst),
+        _job(src, dst),
         convert_fn=_writing_convert([]),
         meta_fn=lambda _path: {"image_num_x": 16, "image_num_y": 8},
         viewer_info_fn=lambda _path: _viewer_info(),
@@ -547,7 +550,7 @@ def convert(_source, path, *, spec):
     os.write(descriptor, b"call\n")
     os.close(descriptor)
     time.sleep(0.1)
-    pathlib.Path(path).write_bytes(b"strict pyramid bytes")
+    pathlib.Path(path).write_bytes(b"derived pyramid data")
 run_derive_pyramid_job(
     {
         "resource_id": "file-1",
@@ -642,7 +645,7 @@ os.close(descriptor)
         holder.wait(timeout=5)
 
 
-def test_strict_publication_rejects_artifact_path_swap_after_semantic_probe(tmp_path):
+def test_publication_rejects_artifact_path_swap_after_semantic_probe(tmp_path):
     src = tmp_path / "source.ome.tif"
     src.write_bytes(b"source-generation-one")
     dst = tmp_path / "derived" / "file-1__pyramid.tif"
@@ -657,7 +660,7 @@ def test_strict_publication_rejects_artifact_path_swap_after_semantic_probe(tmp_
 
     with pytest.raises(DeterministicDerivativeError) as excinfo:
         run_derive_pyramid_job(
-            _strict_job(src, dst),
+            _job(src, dst),
             convert_fn=_writing_convert([]),
             meta_fn=lambda _path: {"image_num_x": 16, "image_num_y": 8},
             viewer_info_fn=swapping_viewer_info,
@@ -668,7 +671,7 @@ def test_strict_publication_rejects_artifact_path_swap_after_semantic_probe(tmp_
     assert not any(".tmp-" in entry.name for entry in dst.parent.iterdir())
 
 
-def test_strict_publication_fences_source_swap_during_source_semantic_probe(tmp_path):
+def test_publication_fences_source_swap_during_source_semantic_probe(tmp_path):
     src = tmp_path / "source.ome.tif"
     src.write_bytes(b"source-one")
     initial_mtime = src.stat().st_mtime_ns
@@ -685,7 +688,7 @@ def test_strict_publication_fences_source_swap_during_source_semantic_probe(tmp_
 
     with pytest.raises(StaleDerivativeJobError) as excinfo:
         run_derive_pyramid_job(
-            _strict_job(src, dst),
+            _job(src, dst),
             convert_fn=_writing_convert(calls),
             meta_fn=lambda _path: {"image_num_x": 16, "image_num_y": 8},
             viewer_info_fn=swapping_source_viewer,
@@ -695,13 +698,13 @@ def test_strict_publication_fences_source_swap_during_source_semantic_probe(tmp_
     assert calls == []
 
 
-def test_strict_publication_preserves_old_manifest_when_source_swaps_during_derived_probe(
+def test_publication_preserves_old_manifest_when_source_swaps_during_derived_probe(
     tmp_path,
 ):
     src = tmp_path / "source.ome.tif"
     src.write_bytes(b"source-one")
     dst = tmp_path / "derived" / "file-1__pyramid.tif"
-    base_job = _strict_job(src, dst)
+    base_job = _job(src, dst)
     run_derive_pyramid_job(
         base_job,
         convert_fn=_writing_convert([]),
@@ -732,7 +735,7 @@ def test_strict_publication_preserves_old_manifest_when_source_swaps_during_deri
     assert manifest_path.read_bytes() == old_manifest
 
 
-def test_strict_publication_accepts_display_default_changes_without_changing_pixel_semantics(
+def test_publication_accepts_display_default_changes_without_changing_pixel_semantics(
     tmp_path,
 ):
     src = tmp_path / "source.ome.tif"
@@ -744,7 +747,7 @@ def test_strict_publication_accepts_display_default_changes_without_changing_pix
     derived_info["display_defaults"] = {"channels": [0]}
 
     result = run_derive_pyramid_job(
-        _strict_job(src, dst),
+        _job(src, dst),
         convert_fn=_writing_convert([]),
         meta_fn=lambda _path: {"image_num_x": 16, "image_num_y": 8},
         viewer_info_fn=lambda path: source_info
@@ -763,7 +766,7 @@ def test_final_manifest_commit_recovers_equal_size_artifact_swap_and_preserves_v
     src = tmp_path / "source.ome.tif"
     src.write_bytes(b"source-one")
     dst = tmp_path / "derived" / "file-1__pyramid.tif"
-    job = _strict_job(src, dst)
+    job = _job(src, dst)
     first = run_derive_pyramid_job(
         job,
         convert_fn=_writing_convert([]),
@@ -773,7 +776,7 @@ def test_final_manifest_commit_recovers_equal_size_artifact_swap_and_preserves_v
     manifest_path = dst.with_suffix(".manifest.json")
     old_manifest = manifest_path.read_bytes()
     artifact_path = os.fspath(first["derived_path"])
-    original_replace = derivative_manifest.os.replace
+    original_replace = os.replace
     swapped = False
 
     def swap_artifact_at_commit(source, target, **folders):
@@ -787,7 +790,7 @@ def test_final_manifest_commit_recovers_equal_size_artifact_swap_and_preserves_v
             original_replace(replacement, artifact_path)
         return original_replace(source, target, **folders)
 
-    monkeypatch.setattr(derivative_manifest.os, "replace", swap_artifact_at_commit)
+    monkeypatch.setattr(os, "replace", swap_artifact_at_commit)
 
     with pytest.raises(TransientDerivativeError) as excinfo:
         run_derive_pyramid_job(
@@ -800,7 +803,7 @@ def test_final_manifest_commit_recovers_equal_size_artifact_swap_and_preserves_v
     assert excinfo.value.code == "artifact_publication_changed"
     assert manifest_path.read_bytes() == old_manifest
     _, restored_artifact = _assert_valid_manifest_artifact_pair(manifest_path)
-    assert restored_artifact.read_bytes() == b"strict pyramid bytes"
+    assert restored_artifact.read_bytes() == b"derived pyramid data"
 
 
 def test_first_manifest_commit_removes_record_after_equal_size_artifact_swap(monkeypatch, tmp_path):
@@ -808,10 +811,10 @@ def test_first_manifest_commit_removes_record_after_equal_size_artifact_swap(mon
     src.write_bytes(b"source-one")
     dst = tmp_path / "derived" / "file-1__pyramid.tif"
     manifest_path = dst.with_suffix(".manifest.json")
-    original_replace = derivative_manifest.os.replace
+    original_replace = os.replace
     swapped = False
 
-    def swap_artifact_at_commit(source, target):
+    def swap_artifact_at_commit(source, target, **folders):
         nonlocal swapped
         if os.fspath(target) == os.fspath(manifest_path) and not swapped:
             swapped = True
@@ -823,13 +826,13 @@ def test_first_manifest_commit_removes_record_after_equal_size_artifact_swap(mon
             replacement.write_bytes(b"mutant pyramid bytes")
             os.utime(replacement, ns=(current.st_atime_ns, current.st_mtime_ns))
             original_replace(replacement, artifact_path)
-        return original_replace(source, target)
+        return original_replace(source, target, **folders)
 
-    monkeypatch.setattr(derivative_manifest.os, "replace", swap_artifact_at_commit)
+    monkeypatch.setattr(os, "replace", swap_artifact_at_commit)
 
     with pytest.raises(TransientDerivativeError) as excinfo:
         run_derive_pyramid_job(
-            _strict_job(src, dst),
+            _job(src, dst),
             convert_fn=_writing_convert([]),
             meta_fn=lambda _path: {"image_num_x": 16, "image_num_y": 8},
             viewer_info_fn=lambda _path: _viewer_info(),
@@ -843,7 +846,7 @@ def test_failed_commit_does_not_restore_manifest_with_invalid_prior_referent(mon
     src = tmp_path / "source.ome.tif"
     src.write_bytes(b"source-one")
     dst = tmp_path / "derived" / "file-1__pyramid.tif"
-    job = _strict_job(src, dst)
+    job = _job(src, dst)
     first = run_derive_pyramid_job(
         job,
         convert_fn=_writing_convert([]),
@@ -853,7 +856,7 @@ def test_failed_commit_does_not_restore_manifest_with_invalid_prior_referent(mon
     prior_artifact = tmp_path / "derived" / Path(first["derived_path"]).name
     prior_artifact.write_bytes(b"mutant pyramid bytes")
     manifest_path = dst.with_suffix(".manifest.json")
-    original_replace = derivative_manifest.os.replace
+    original_replace = os.replace
     swapped = False
 
     def write_second_generation(src_path, dst_path, *, spec):
@@ -862,7 +865,7 @@ def test_failed_commit_does_not_restore_manifest_with_invalid_prior_referent(mon
             artifact.write(b"second pyramid bytes")
         return ConvertResult(src_path, dst_path, 0, "", "")
 
-    def swap_new_artifact_at_commit(source, target):
+    def swap_new_artifact_at_commit(source, target, **folders):
         nonlocal swapped
         if os.fspath(target) == os.fspath(manifest_path) and not swapped:
             swapped = True
@@ -876,9 +879,9 @@ def test_failed_commit_does_not_restore_manifest_with_invalid_prior_referent(mon
             replacement.write_bytes(b"mutant pyramid bytes")
             os.utime(replacement, ns=(current.st_atime_ns, current.st_mtime_ns))
             original_replace(replacement, new_artifact)
-        return original_replace(source, target)
+        return original_replace(source, target, **folders)
 
-    monkeypatch.setattr(derivative_manifest.os, "replace", swap_new_artifact_at_commit)
+    monkeypatch.setattr(os, "replace", swap_new_artifact_at_commit)
 
     with pytest.raises(TransientDerivativeError) as excinfo:
         run_derive_pyramid_job(
@@ -896,7 +899,7 @@ def test_final_manifest_commit_rolls_back_when_source_becomes_symlink(monkeypatc
     src = tmp_path / "source.ome.tif"
     src.write_bytes(b"source-one")
     dst = tmp_path / "derived" / "file-1__pyramid.tif"
-    job = _strict_job(src, dst)
+    job = _job(src, dst)
     run_derive_pyramid_job(
         job,
         convert_fn=_writing_convert([]),
@@ -905,7 +908,7 @@ def test_final_manifest_commit_rolls_back_when_source_becomes_symlink(monkeypatc
     )
     manifest_path = dst.with_suffix(".manifest.json")
     old_manifest = manifest_path.read_bytes()
-    original_replace = derivative_manifest.os.replace
+    original_replace = os.replace
     swapped = False
 
     def swap_source_after_commit(source, target, **folders):
@@ -919,7 +922,7 @@ def test_final_manifest_commit_rolls_back_when_source_becomes_symlink(monkeypatc
             src.symlink_to(replacement)
         return result
 
-    monkeypatch.setattr(derivative_manifest.os, "replace", swap_source_after_commit)
+    monkeypatch.setattr(os, "replace", swap_source_after_commit)
 
     with pytest.raises(StaleDerivativeJobError) as excinfo:
         run_derive_pyramid_job(
@@ -937,18 +940,18 @@ def test_source_eio_from_filesystem_adapter_is_retryable(monkeypatch, tmp_path):
     src = tmp_path / "source.ome.tif"
     src.write_bytes(b"source-one")
     dst = tmp_path / "derived" / "file-1__pyramid.tif"
-    original_open = derivative_manifest.os.open
+    original_open = os.open
 
     def fail_source_open(path, flags, *args, **kwargs):
         if os.fspath(path) == os.fspath(src):
             raise OSError(errno.EIO, "injected source read failure")
         return original_open(path, flags, *args, **kwargs)
 
-    monkeypatch.setattr(derivative_manifest.os, "open", fail_source_open)
+    monkeypatch.setattr(os, "open", fail_source_open)
 
     with pytest.raises(TransientDerivativeError) as excinfo:
         run_derive_pyramid_job(
-            _strict_job(src, dst),
+            _job(src, dst),
             convert_fn=_writing_convert([]),
             meta_fn=lambda _path: {"image_num_x": 16, "image_num_y": 8},
             viewer_info_fn=lambda _path: _viewer_info(),
@@ -961,7 +964,7 @@ def test_artifact_fsync_eio_from_filesystem_adapter_is_retryable(monkeypatch, tm
     src = tmp_path / "source.ome.tif"
     src.write_bytes(b"source-one")
     dst = tmp_path / "derived" / "file-1__pyramid.tif"
-    original_fsync = derivative_manifest.os.fsync
+    original_fsync = os.fsync
     failed = False
 
     def fail_first_fsync(descriptor):
@@ -971,11 +974,11 @@ def test_artifact_fsync_eio_from_filesystem_adapter_is_retryable(monkeypatch, tm
             raise OSError(errno.EIO, "injected artifact sync failure")
         return original_fsync(descriptor)
 
-    monkeypatch.setattr(derivative_manifest.os, "fsync", fail_first_fsync)
+    monkeypatch.setattr(os, "fsync", fail_first_fsync)
 
     with pytest.raises(TransientDerivativeError) as excinfo:
         run_derive_pyramid_job(
-            _strict_job(src, dst),
+            _job(src, dst),
             convert_fn=_writing_convert([]),
             meta_fn=lambda _path: {"image_num_x": 16, "image_num_y": 8},
             viewer_info_fn=lambda _path: _viewer_info(),
@@ -984,12 +987,12 @@ def test_artifact_fsync_eio_from_filesystem_adapter_is_retryable(monkeypatch, tm
     assert excinfo.value.code == "artifact_io_unavailable"
 
 
-def test_strict_replay_fences_source_and_artifact_generations_around_semantic_probe(tmp_path):
+def test_replay_fences_source_and_artifact_generations_around_semantic_probe(tmp_path):
     src = tmp_path / "source.ome.tif"
     src.write_bytes(b"source-one")
     dst = tmp_path / "derived" / "file-1__pyramid.tif"
     calls = []
-    base_job = _strict_job(src, dst)
+    base_job = _job(src, dst)
     first = run_derive_pyramid_job(
         base_job,
         convert_fn=_writing_convert(calls),
@@ -1001,7 +1004,7 @@ def test_strict_replay_fences_source_and_artifact_generations_around_semantic_pr
     def swap_artifact(path):
         if os.fspath(path) == artifact_path:
             replacement = tmp_path / "replacement-artifact"
-            replacement.write_bytes(b"strict pyramid bytes")
+            replacement.write_bytes(b"derived pyramid data")
             os.replace(replacement, artifact_path)
         return _viewer_info()
 
@@ -1034,12 +1037,12 @@ def test_strict_replay_fences_source_and_artifact_generations_around_semantic_pr
     assert excinfo.value.code == "source_generation_changed"
 
 
-def test_strict_replay_is_invalidated_by_spec_change_and_force(tmp_path):
+def test_replay_is_invalidated_by_spec_change_and_force(tmp_path):
     src = tmp_path / "source.ome.tif"
     src.write_bytes(b"source-generation-one")
     dst = tmp_path / "derived" / "file-1__pyramid.tif"
     calls = []
-    base = _strict_job(src, dst)
+    base = _job(src, dst)
     kwargs = {
         "convert_fn": _writing_convert(calls),
         "meta_fn": lambda _path: {"image_num_x": 16, "image_num_y": 8},
@@ -1061,7 +1064,7 @@ def test_strict_replay_is_invalidated_by_spec_change_and_force(tmp_path):
 
     manifest = json.loads(dst.with_suffix(".manifest.json").read_text())
     manifest["conversion_spec"]["producer_revision"] = "mutable-build-label"
-    dst.with_suffix(".manifest.json").write_text(json.dumps(manifest))
+    dst.with_suffix(".manifest.json").write_bytes(encode_record(manifest))
     regenerated = run_derive_pyramid_job(changed, **kwargs)
     assert regenerated["status"] == "succeeded"
     assert len(calls) == 4
@@ -1084,7 +1087,7 @@ def test_forced_envelope_redelivery_replays_once_and_reclaims_previous_digest(tm
         return {
             "job_id": job_id,
             "job_type": "image.derive_pyramid",
-            "metadata": {**_strict_job(src, dst), "force": True},
+            "metadata": {**_job(src, dst), "force": True},
         }
 
     kwargs = {
@@ -1109,7 +1112,7 @@ def test_forced_envelope_redelivery_replays_once_and_reclaims_previous_digest(tm
 
     assert second["status"] == "succeeded"
     assert len(calls) == 2
-    assert manifest["schema"] == derivative_manifest.SCHEMA_V1
+    assert manifest["schema"] == derivative_manifest.SCHEMA
     assert "request" not in manifest
     force_record = json.loads(
         (tmp_path / ".staging" / "file-1" / "pyramid" / "request.json").read_text()
@@ -1127,7 +1130,7 @@ def test_forced_redelivery_repairs_private_record_from_durable_journal(monkeypat
     envelope = {
         "job_id": "derive-request-crash-window",
         "job_type": "image.derive_pyramid",
-        "metadata": {**_strict_job(src, dst), "force": True},
+        "metadata": {**_job(src, dst), "force": True},
     }
     job = extract_derive_pyramid_payload(envelope)
     assert job is not None
@@ -1136,29 +1139,21 @@ def test_forced_redelivery_repairs_private_record_from_durable_journal(monkeypat
         "meta_fn": lambda _path: {"image_num_x": 16, "image_num_y": 8},
         "viewer_info_fn": lambda _path: _viewer_info(),
     }
-    original_cleanup = derivative_manifest._cleanup_publication_workspace
-    original_write_force_record = derivative_manifest._write_force_record
-    simulate_crash_window = True
+    original_write = pyramid_publication._write_private
 
-    def maybe_cleanup(destination):
-        if simulate_crash_window:
-            return None
-        return original_cleanup(destination)
+    def write_only_the_journal(staging, name, record):
+        if name == "journal":
+            original_write(staging, name, record)
 
-    def maybe_write_force_record(destination, force_id, manifest_payload):
-        if simulate_crash_window:
-            return None
-        return original_write_force_record(destination, force_id, manifest_payload)
-
-    monkeypatch.setattr(derivative_manifest, "_cleanup_publication_workspace", maybe_cleanup)
-    monkeypatch.setattr(derivative_manifest, "_write_force_record", maybe_write_force_record)
-
-    first = run_derive_pyramid_job(job, **kwargs)
+    with monkeypatch.context() as crash_window:
+        crash_window.setattr(pyramid_publication, "_clean_staging", lambda _target: None)
+        crash_window.setattr(pyramid_publication, "_write_private", write_only_the_journal)
+        first = run_derive_pyramid_job(job, **kwargs)
     workspace = tmp_path / ".staging" / "file-1" / "pyramid"
     journal = json.loads((workspace / "journal.json").read_text())
 
     assert first["status"] == "succeeded"
-    assert journal["schema"] == derivative_manifest.PUBLICATION_JOURNAL_SCHEMA_V2
+    assert journal["schema"] == pyramid_publication.JOURNAL_SCHEMA
     assert journal["force_id"] == "derive-request-crash-window"
     assert (
         journal["manifest_sha256"]
@@ -1166,7 +1161,6 @@ def test_forced_redelivery_repairs_private_record_from_durable_journal(monkeypat
     )
     assert not (workspace / "request.json").exists()
 
-    simulate_crash_window = False
     redelivery = run_derive_pyramid_job(job, **kwargs)
     force_record = json.loads((workspace / "request.json").read_text())
 
@@ -1185,7 +1179,7 @@ def test_transient_force_record_read_failure_retries_without_conversion(monkeypa
     envelope = {
         "job_id": "derive-request-read-eio",
         "job_type": "image.derive_pyramid",
-        "metadata": {**_strict_job(src, dst), "force": True},
+        "metadata": {**_job(src, dst), "force": True},
     }
     job = extract_derive_pyramid_payload(envelope)
     assert job is not None
@@ -1196,14 +1190,14 @@ def test_transient_force_record_read_failure_retries_without_conversion(monkeypa
     }
     first = run_derive_pyramid_job(job, **kwargs)
     assert first["status"] == "succeeded"
-    original_read = derivative_manifest.read_regular
+    original_read = pyramid_publication.read_regular
 
     def fail_force_record_read(path, **kwargs):
         if path == "request.json":
             raise OSError(errno.EIO, "injected force-record read failure")
         return original_read(path, **kwargs)
 
-    monkeypatch.setattr(derivative_manifest, "read_regular", fail_force_record_read)
+    monkeypatch.setattr(pyramid_publication, "read_regular", fail_force_record_read)
 
     with pytest.raises(TransientDerivativeError) as excinfo:
         run_derive_pyramid_job(job, **kwargs)
@@ -1217,7 +1211,7 @@ def test_rollout_publication_remains_v1_and_replayable(tmp_path):
     src.write_bytes(b"source-generation-one")
     dst = tmp_path / "derived" / "file-1__pyramid.tif"
     calls = []
-    job = _strict_job(src, dst)
+    job = _job(src, dst)
     kwargs = {
         "convert_fn": _writing_convert(calls),
         "meta_fn": lambda _path: {"image_num_x": 16, "image_num_y": 8},
@@ -1226,7 +1220,7 @@ def test_rollout_publication_remains_v1_and_replayable(tmp_path):
     run_derive_pyramid_job(job, **kwargs)
     manifest_path = dst.with_suffix(".manifest.json")
     manifest = json.loads(manifest_path.read_text())
-    assert manifest["schema"] == derivative_manifest.SCHEMA_V1
+    assert manifest["schema"] == derivative_manifest.SCHEMA
     assert "request" not in manifest
 
     replay = run_derive_pyramid_job(job, **kwargs)
@@ -1239,7 +1233,7 @@ def test_crash_journal_reclaims_only_uncommitted_resource_workspace(tmp_path):
     src = tmp_path / "source.ome.tif"
     src.write_bytes(b"source-generation-one")
     dst = tmp_path / "derived" / "file-1__pyramid.tif"
-    job = _strict_job(src, dst)
+    job = _job(src, dst)
     kwargs = {
         "convert_fn": _writing_convert([]),
         "meta_fn": lambda _path: {"image_num_x": 16, "image_num_y": 8},
@@ -1265,9 +1259,11 @@ def test_crash_journal_reclaims_only_uncommitted_resource_workspace(tmp_path):
     (workspace / "journal.json").write_text(
         json.dumps(
             {
-                "schema": "ultra.image-pyramid-publication-journal.v1",
+                "schema": pyramid_publication.JOURNAL_SCHEMA,
                 "artifact_basename": orphan.name,
                 "previous_artifact_basename": committed.name,
+                "force_id": "",
+                "manifest_sha256": "f" * 64,
             }
         )
     )
@@ -1295,16 +1291,18 @@ def test_crash_recovery_rejects_symlinked_derived_without_touching_referent(tmp_
     (workspace / "journal.json").write_text(
         json.dumps(
             {
-                "schema": "ultra.image-pyramid-publication-journal.v1",
+                "schema": pyramid_publication.JOURNAL_SCHEMA,
                 "artifact_basename": artifact_name,
                 "previous_artifact_basename": "",
+                "force_id": "",
+                "manifest_sha256": "f" * 64,
             }
         )
     )
     os.symlink(outside, upload_root / "derived")
 
     with pytest.raises(TransientDerivativeError) as excinfo:
-        derivative_manifest._cleanup_publication_workspace(destination)
+        pyramid_publication._clean_staging(pyramid_target(destination, upload_root / "source.tif"))
 
     assert excinfo.value.code == "publication_recovery_unavailable"
     assert outside_artifact.read_bytes() == b"outside artifact"
@@ -1323,7 +1321,7 @@ def test_spec_change_reclaims_prior_digest_even_when_not_replay_compatible(tmp_p
         calls.append((source, destination, spec))
         return ConvertResult(source, destination, 0, "", "")
 
-    base = _strict_job(src, dst)
+    base = _job(src, dst)
     kwargs = {
         "convert_fn": convert,
         "meta_fn": lambda _path: {"image_num_x": 16, "image_num_y": 8},
@@ -1343,12 +1341,12 @@ def test_equal_size_in_place_artifact_mutation_after_commit_is_rejected(monkeypa
     src.write_bytes(b"source-generation-one")
     dst = tmp_path / "derived" / "file-1__pyramid.tif"
     manifest_path = dst.with_suffix(".manifest.json")
-    original_replace = derivative_manifest.os.replace
+    original_replace = os.replace
     mutated = False
 
-    def mutate_artifact_after_manifest_commit(source, target):
+    def mutate_artifact_after_manifest_commit(source, target, **folders):
         nonlocal mutated
-        result = original_replace(source, target)
+        result = original_replace(source, target, **folders)
         if os.fspath(target) == os.fspath(manifest_path) and not mutated:
             mutated = True
             artifact = next(dst.parent.glob("file-1__pyramid.sha256-*.tif"))
@@ -1363,11 +1361,11 @@ def test_equal_size_in_place_artifact_mutation_after_commit_is_rejected(monkeypa
                 os.utime(artifact, ns=(before.st_atime_ns, before.st_mtime_ns))
         return result
 
-    monkeypatch.setattr(derivative_manifest.os, "replace", mutate_artifact_after_manifest_commit)
+    monkeypatch.setattr(os, "replace", mutate_artifact_after_manifest_commit)
 
     with pytest.raises(TransientDerivativeError) as excinfo:
         run_derive_pyramid_job(
-            _strict_job(src, dst),
+            _job(src, dst),
             convert_fn=_writing_convert([]),
             meta_fn=lambda _path: {"image_num_x": 16, "image_num_y": 8},
             viewer_info_fn=lambda _path: _viewer_info(),
@@ -1389,7 +1387,7 @@ def test_manifest_size_admission_precedes_conversion(tmp_path, channel_count, ad
 
     if admitted:
         result = run_derive_pyramid_job(
-            _strict_job(src, dst),
+            _job(src, dst),
             convert_fn=_writing_convert(calls),
             meta_fn=lambda _path: {"image_num_x": 16, "image_num_y": 8},
             viewer_info_fn=lambda _path: info,
@@ -1402,7 +1400,7 @@ def test_manifest_size_admission_precedes_conversion(tmp_path, channel_count, ad
 
     with pytest.raises(DeterministicDerivativeError) as excinfo:
         run_derive_pyramid_job(
-            _strict_job(src, dst),
+            _job(src, dst),
             convert_fn=_writing_convert(calls),
             meta_fn=lambda _path: {"image_num_x": 16, "image_num_y": 8},
             viewer_info_fn=lambda _path: info,
@@ -1412,7 +1410,7 @@ def test_manifest_size_admission_precedes_conversion(tmp_path, channel_count, ad
     assert not dst.parent.exists()
 
 
-def test_strict_preferred_reader_binds_czi_scene_provenance(tmp_path):
+def test_preferred_reader_binds_czi_scene_provenance(tmp_path):
     src = tmp_path / "source.czi"
     src.write_bytes(b"czi-source")
     dst = tmp_path / "derived" / "file-1__pyramid.tif"
@@ -1425,7 +1423,7 @@ def test_strict_preferred_reader_binds_czi_scene_provenance(tmp_path):
         return TranscodedScene(series_count=3, series_index=0, series_name="Scene0")
 
     run_derive_pyramid_job(
-        _strict_job(src, dst),
+        _job(src, dst),
         convert_fn=_writing_convert([]),
         meta_fn=lambda _path: {"image_num_x": 16, "image_num_y": 8},
         transcode_fn=transcode,
@@ -1446,7 +1444,7 @@ def test_strict_preferred_reader_binds_czi_scene_provenance(tmp_path):
     }
 
 
-def test_strict_nd2_does_not_fall_back_to_native_when_bioio_fails(tmp_path):
+def test_nd2_does_not_fall_back_to_native_when_bioio_fails(tmp_path):
     from ultra_deepagents.imaging.transcode import TranscodeInputError
 
     src = tmp_path / "source.nd2"
@@ -1456,7 +1454,7 @@ def test_strict_nd2_does_not_fall_back_to_native_when_bioio_fails(tmp_path):
 
     with pytest.raises(DeterministicDerivativeError) as excinfo:
         run_derive_pyramid_job(
-            _strict_job(src, dst),
+            _job(src, dst),
             convert_fn=_writing_convert(native_calls),
             meta_fn=lambda _path: {"image_num_x": 16, "image_num_y": 8},
             transcode_fn=lambda *_args, **_kwargs: (_ for _ in ()).throw(
@@ -1469,7 +1467,7 @@ def test_strict_nd2_does_not_fall_back_to_native_when_bioio_fails(tmp_path):
     assert native_calls == []
 
 
-def test_strict_source_replacement_with_same_size_and_mtime_is_rejected(tmp_path):
+def test_source_replacement_with_same_size_and_mtime_is_rejected(tmp_path):
     src = tmp_path / "source.ome.tif"
     src.write_bytes(b"source-one")
     initial_mtime = src.stat().st_mtime_ns
@@ -1486,7 +1484,7 @@ def test_strict_source_replacement_with_same_size_and_mtime_is_rejected(tmp_path
 
     with pytest.raises(StaleDerivativeJobError) as excinfo:
         run_derive_pyramid_job(
-            _strict_job(src, dst),
+            _job(src, dst),
             convert_fn=replace_source,
             meta_fn=lambda _path: {"image_num_x": 16, "image_num_y": 8},
             viewer_info_fn=lambda _path: _viewer_info(),
@@ -1494,7 +1492,7 @@ def test_strict_source_replacement_with_same_size_and_mtime_is_rejected(tmp_path
     assert excinfo.value.code == "source_generation_changed"
 
 
-def test_strict_source_symlink_is_rejected_before_decode(tmp_path):
+def test_source_symlink_is_rejected_before_decode(tmp_path):
     target = tmp_path / "target.ome.tif"
     target.write_bytes(b"source")
     src = tmp_path / "source.ome.tif"
@@ -1504,7 +1502,7 @@ def test_strict_source_symlink_is_rejected_before_decode(tmp_path):
 
     with pytest.raises(StaleDerivativeJobError) as excinfo:
         run_derive_pyramid_job(
-            _strict_job(target, dst) | {"src_path": str(src)},
+            _job(target, dst) | {"src_path": str(src)},
             convert_fn=_writing_convert(called),
             meta_fn=lambda _path: {"image_num_x": 16, "image_num_y": 8},
             viewer_info_fn=lambda _path: _viewer_info(),
@@ -1517,9 +1515,7 @@ def test_strict_source_symlink_is_rejected_before_decode(tmp_path):
     "corruption",
     ["unknown", "trailing", "duplicate", "oversize", "unsafe", "symlink", "capability"],
 )
-def test_strict_derivative_rejects_noncanonical_or_unsafe_manifest_and_regenerates(
-    tmp_path, corruption
-):
+def test_derivative_rejects_noncanonical_or_unsafe_manifest_and_regenerates(tmp_path, corruption):
     src = tmp_path / "source.ome.tif"
     src.write_bytes(b"source")
     dst = tmp_path / "derived" / "file-1__pyramid.tif"
@@ -1529,43 +1525,103 @@ def test_strict_derivative_rejects_noncanonical_or_unsafe_manifest_and_regenerat
         "meta_fn": lambda _path: {"image_num_x": 16, "image_num_y": 8},
         "viewer_info_fn": lambda _path: _viewer_info(),
     }
-    run_derive_pyramid_job(_strict_job(src, dst), **kwargs)
+    run_derive_pyramid_job(_job(src, dst), **kwargs)
     manifest_path = dst.with_suffix(".manifest.json")
     manifest = json.loads(manifest_path.read_text())
     if corruption == "unknown":
         manifest["unexpected"] = True
-        manifest_path.write_text(json.dumps(manifest))
+        manifest_path.write_bytes(encode_record(manifest))
     elif corruption == "trailing":
-        manifest_path.write_text(json.dumps(manifest) + "\n{}")
+        manifest_path.write_bytes(encode_record(manifest) + b"{}")
     elif corruption == "duplicate":
-        manifest_path.write_text(
-            json.dumps(manifest).replace('"schema":', '"schema":"duplicate","schema":', 1)
+        manifest_path.write_bytes(
+            encode_record(manifest).replace(b'"schema":', b'"schema":"duplicate","schema":', 1)
         )
     elif corruption == "oversize":
         manifest_path.write_text("{" + " " * (1 << 20) + "}")
     elif corruption == "unsafe":
         manifest["artifact"]["basename"] = "../outside.tif"
-        manifest_path.write_text(json.dumps(manifest))
+        manifest_path.write_bytes(encode_record(manifest))
     elif corruption == "capability":
         manifest["capabilities"]["tile_t"] = True
-        manifest_path.write_text(json.dumps(manifest))
+        manifest_path.write_bytes(encode_record(manifest))
     else:
         artifact = manifest_path.parent / manifest["artifact"]["basename"]
         artifact.unlink()
         artifact.symlink_to(src)
 
-    result = run_derive_pyramid_job(_strict_job(src, dst), **kwargs)
+    result = run_derive_pyramid_job(_job(src, dst), **kwargs)
 
     assert result["status"] == "succeeded"
     assert len(calls) == 2
 
 
-def test_strict_derivative_failure_and_source_fence_preserve_old_manifest(tmp_path):
+def test_a_pyramid_goes_with_its_damaged_manifest_when_another_one_is_published(tmp_path):
+    first = _derive(tmp_path, [], tile_size=256)
+    manifest_path = tmp_path / "derived" / "file-1__pyramid.manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest_path.write_bytes(encode_record({**manifest, "unexpected": True}))
+
+    second = _derive(tmp_path, [], content=b"another pyramid")
+
+    assert not Path(first["derived_path"]).exists()
+    _, artifact = _assert_valid_manifest_artifact_pair(manifest_path)
+    assert artifact == Path(second["derived_path"])
+    assert artifact.read_bytes() == b"another pyramid"
+
+
+def test_a_forced_job_reads_the_pyramid_that_it_replaces_once(monkeypatch, tmp_path):
+    first = _derive(tmp_path, [])
+    inode = os.stat(first["derived_path"]).st_ino
+    original_pread = os.pread
+    starts = []
+
+    def pread(descriptor, count, offset):
+        if offset == 0 and os.fstat(descriptor).st_ino == inode:
+            starts.append(count)
+        return original_pread(descriptor, count, offset)
+
+    monkeypatch.setattr(os, "pread", pread)
+    _derive(tmp_path, [], content=b"another pyramid", force=True, force_id="again")
+
+    assert len(starts) == 1
+
+
+@pytest.mark.parametrize("job", [{}, {"force_id": ""}, {"force_id": "../x"}], ids=str)
+def test_a_forced_job_has_to_say_which_request_it_answers(tmp_path, job):
+    steps = []
+    with pytest.raises(StaleDerivativeJobError, match="^invalid_force_request$"):
+        _derive(tmp_path, steps, force=True, **job)
+    assert steps == []
+
+
+def test_a_job_that_is_not_forced_may_have_any_id(tmp_path):
+    assert _derive(tmp_path, [], force_id="../x")["status"] == "succeeded"
+
+
+def test_a_converter_has_to_write_a_file_of_its_own(tmp_path):
+    src = tmp_path / "source.ome.tif"
+    src.write_bytes(b"source")
+
+    def link_to_the_source(source, destination, *, spec):
+        os.unlink(destination)
+        os.symlink(source, destination)
+
+    with pytest.raises(DeterministicDerivativeError, match="^conversion_artifact_changed$"):
+        run_derive_pyramid_job(
+            _job(src, tmp_path / "derived" / "file-1__pyramid.tif"),
+            convert_fn=link_to_the_source,
+            viewer_info_fn=lambda _path: _viewer_info(),
+        )
+    assert list((tmp_path / "derived").iterdir()) == []
+
+
+def test_derivative_failure_and_source_fence_preserve_old_manifest(tmp_path):
     src = tmp_path / "source.ome.tif"
     src.write_bytes(b"source-one")
     dst = tmp_path / "derived" / "file-1__pyramid.tif"
     run_derive_pyramid_job(
-        _strict_job(src, dst),
+        _job(src, dst),
         convert_fn=_writing_convert([]),
         meta_fn=lambda _path: {"image_num_x": 16, "image_num_y": 8},
         viewer_info_fn=lambda _path: _viewer_info(),
@@ -1583,7 +1639,7 @@ def test_strict_derivative_failure_and_source_fence_preserve_old_manifest(tmp_pa
 
     with pytest.raises(StaleDerivativeJobError) as excinfo:
         run_derive_pyramid_job(
-            _strict_job(src, dst),
+            _job(src, dst),
             convert_fn=mutate_source,
             meta_fn=lambda _path: {"image_num_x": 16, "image_num_y": 8},
             viewer_info_fn=lambda _path: _viewer_info(),
@@ -1592,11 +1648,11 @@ def test_strict_derivative_failure_and_source_fence_preserve_old_manifest(tmp_pa
     assert manifest_path.read_bytes() == old_manifest
 
 
-def test_strict_derivative_rejects_wrong_catalog_sha_before_conversion(tmp_path):
+def test_derivative_rejects_wrong_catalog_sha_before_conversion(tmp_path):
     src = tmp_path / "source.ome.tif"
     src.write_bytes(b"source")
     dst = tmp_path / "derived" / "file-1__pyramid.tif"
-    job = _strict_job(src, dst)
+    job = _job(src, dst)
     job["source_sha256"] = "0" * 64
     calls = []
 
@@ -1615,7 +1671,7 @@ def test_strict_derivative_rejects_wrong_catalog_sha_before_conversion(tmp_path)
 def test_a_job_that_does_not_name_a_generation_of_its_source_is_refused(tmp_path, missing):
     src = tmp_path / "source.ome.tif"
     src.write_bytes(b"source")
-    job = _strict_job(src, tmp_path / "derived" / "file-1__pyramid.tif")
+    job = _job(src, tmp_path / "derived" / "file-1__pyramid.tif")
     del job[missing]
 
     with pytest.raises(KeyError, match=missing):
@@ -1696,7 +1752,7 @@ def test_a_source_that_libbioimage_only_recognizes_is_refused_before_the_convers
     assert steps == ["meta of source.ome.tif"]
 
 
-def test_strict_native_pyramid_terminal_is_fenced_to_source_generation(tmp_path):
+def test_native_pyramid_terminal_is_fenced_to_source_generation(tmp_path):
     src = tmp_path / "source.ome.tif"
     src.write_bytes(b"source-one")
     initial_mtime = src.stat().st_mtime_ns
@@ -1711,7 +1767,7 @@ def test_strict_native_pyramid_terminal_is_fenced_to_source_generation(tmp_path)
 
     with pytest.raises(StaleDerivativeJobError) as excinfo:
         run_derive_pyramid_job(
-            _strict_job(src, dst),
+            _job(src, dst),
             convert_fn=_writing_convert([]),
             meta_fn=swapping_meta,
             viewer_info_fn=lambda _path: _viewer_info(),
@@ -1720,7 +1776,7 @@ def test_strict_native_pyramid_terminal_is_fenced_to_source_generation(tmp_path)
     assert excinfo.value.code == "source_generation_changed"
 
 
-def test_strict_missing_viewer_info_dependency_is_retryable_before_convert(tmp_path):
+def test_missing_viewer_info_dependency_is_retryable_before_convert(tmp_path):
     src = tmp_path / "source.ome.tif"
     src.write_bytes(b"source")
     dst = tmp_path / "derived" / "file-1__pyramid.tif"
@@ -1728,7 +1784,7 @@ def test_strict_missing_viewer_info_dependency_is_retryable_before_convert(tmp_p
 
     with pytest.raises(TransientDerivativeError) as excinfo:
         run_derive_pyramid_job(
-            _strict_job(src, dst),
+            _job(src, dst),
             convert_fn=_writing_convert(calls),
             meta_fn=lambda _path: {"image_num_x": 16, "image_num_y": 8},
             viewer_info_fn=None,
@@ -1739,7 +1795,7 @@ def test_strict_missing_viewer_info_dependency_is_retryable_before_convert(tmp_p
     assert not dst.parent.exists()
 
 
-def test_strict_unknown_runtime_convert_failure_is_retryable(tmp_path):
+def test_unknown_runtime_convert_failure_is_retryable(tmp_path):
     src = tmp_path / "source.ome.tif"
     src.write_bytes(b"source")
     dst = tmp_path / "derived" / "file-1__pyramid.tif"
@@ -1749,7 +1805,7 @@ def test_strict_unknown_runtime_convert_failure_is_retryable(tmp_path):
 
     with pytest.raises(TransientDerivativeError) as excinfo:
         run_derive_pyramid_job(
-            _strict_job(src, dst),
+            _job(src, dst),
             convert_fn=fail_convert,
             meta_fn=lambda _path: {"image_num_x": 16, "image_num_y": 8},
             viewer_info_fn=lambda _path: _viewer_info(),
@@ -1766,14 +1822,14 @@ def test_strict_unknown_runtime_convert_failure_is_retryable(tmp_path):
         ("fmt", "not-a-real-format"),
     ],
 )
-def test_strict_invalid_conversion_spec_is_typed_before_publication(tmp_path, field, value):
+def test_invalid_conversion_spec_is_typed_before_publication(tmp_path, field, value):
     src = tmp_path / "source.ome.tif"
     src.write_bytes(b"source")
     dst = tmp_path / "derived" / "file-1__pyramid.tif"
 
     with pytest.raises(DeterministicDerivativeError) as excinfo:
         run_derive_pyramid_job(
-            {**_strict_job(src, dst), field: value},
+            {**_job(src, dst), field: value},
             convert_fn=_writing_convert([]),
             meta_fn=lambda _path: {"image_num_x": 16, "image_num_y": 8},
             viewer_info_fn=lambda _path: _viewer_info(),
@@ -1783,7 +1839,7 @@ def test_strict_invalid_conversion_spec_is_typed_before_publication(tmp_path, fi
     assert not dst.parent.exists()
 
 
-def test_strict_structured_convert_disposition_and_lower_layer_error_preservation(tmp_path):
+def test_structured_convert_disposition_and_lower_layer_error_preservation(tmp_path):
     from ultra_deepagents.imaging.convert import (
         ConversionDependencyError,
         ConversionInputError,
@@ -1799,7 +1855,7 @@ def test_strict_structured_convert_disposition_and_lower_layer_error_preservatio
             raise exc
 
         return run_derive_pyramid_job(
-            _strict_job(src, dst),
+            _job(src, dst),
             convert_fn=fail_convert,
             meta_fn=lambda _path: {"image_num_x": 16, "image_num_y": 8},
             viewer_info_fn=lambda _path: _viewer_info(),
@@ -1820,7 +1876,7 @@ def test_strict_structured_convert_disposition_and_lower_layer_error_preservatio
     assert preserved.value.code == "lower_layer_retry"
 
 
-def test_strict_missing_bioio_dependency_is_retryable(tmp_path):
+def test_missing_bioio_dependency_is_retryable(tmp_path):
     from ultra_deepagents.imaging.transcode import TranscodeDependencyError
 
     src = tmp_path / "source.nd2"
@@ -1829,7 +1885,7 @@ def test_strict_missing_bioio_dependency_is_retryable(tmp_path):
 
     with pytest.raises(TransientDerivativeError) as excinfo:
         run_derive_pyramid_job(
-            _strict_job(src, dst),
+            _job(src, dst),
             convert_fn=_writing_convert([]),
             meta_fn=lambda _path: {"image_num_x": 16, "image_num_y": 8},
             transcode_fn=lambda *_args, **_kwargs: (_ for _ in ()).throw(

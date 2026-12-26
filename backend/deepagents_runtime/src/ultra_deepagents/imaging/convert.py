@@ -24,7 +24,6 @@ from ultra_deepagents.derivatives.errors import log_program_failure
 __all__ = [
     "PyramidSpec",
     "ConvertResult",
-    "pyramid_options",
     "convert_command",
     "derive_pyramid",
     "DEFAULT_IMGCNV",
@@ -39,6 +38,7 @@ DEFAULT_IMGCNV = "imgcnv"
 
 _COMPRESSIONS = frozenset({"none", "packbits", "lzw", "jpeg", "zip", "lzma", "jxr"})
 _LAYOUTS = frozenset({"subdirs", "topdirs"})
+_FORMATS = frozenset({"auto", "bigtiff", "ome-bigtiff"})
 _DETERMINISTIC_INPUT_DIAGNOSTICS = (
     "input format is not supported",
     "unsupported input format",
@@ -73,6 +73,9 @@ class PyramidSpec:
     which keeps the native (level 0) tiles addressable via ``-tile SZ,XID,YID,0``.
     The ``subdirs`` SubIFD layout (COG style) leaves the base level unreadable via
     the embedded-tile reader in this engine build, so ``topdirs`` is the serving default.
+
+    A job can ask for the format ``auto``: the publisher replaces it by the one that keeps every
+    plane of the source.
     """
 
     tile_size: int = 512
@@ -80,8 +83,21 @@ class PyramidSpec:
     layout: str = "topdirs"
     fmt: str = "bigtiff"
 
+    def __post_init__(self) -> None:
+        size = self.tile_size
+        if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
+            raise ValueError(f"tile_size must be a positive int, got {size!r}")
+        for name, value, known in (
+            ("compression", self.compression, _COMPRESSIONS),
+            ("layout", self.layout, _LAYOUTS),
+            ("fmt", self.fmt, _FORMATS),
+        ):
+            if value not in known:
+                raise ValueError(f"{name} must be one of {sorted(known)}, got {value!r}")
+
     def options(self) -> str:
-        return pyramid_options(self.tile_size, self.compression, self.layout)
+        """The ``-options`` of ``imgcnv``."""
+        return f"compression {self.compression} tiles {self.tile_size} pyramid {self.layout}"
 
 
 @dataclass
@@ -95,19 +111,6 @@ class ConvertResult:
     @property
     def ok(self) -> bool:
         return self.returncode == 0
-
-
-def pyramid_options(tile_size: int = 512, compression: str = "lzw", layout: str = "topdirs") -> str:
-    """Build the ``imgcnv -options`` string for a tiled pyramid write."""
-    if not isinstance(tile_size, int) or isinstance(tile_size, bool) or tile_size <= 0:
-        raise ValueError(f"tile_size must be a positive int, got {tile_size!r}")
-    if compression not in _COMPRESSIONS:
-        raise ValueError(
-            f"unknown compression {compression!r}; expected one of {sorted(_COMPRESSIONS)}"
-        )
-    if layout not in _LAYOUTS:
-        raise ValueError(f"layout must be one of {sorted(_LAYOUTS)}, got {layout!r}")
-    return f"compression {compression} tiles {tile_size} pyramid {layout}"
 
 
 def convert_command(

@@ -1,7 +1,7 @@
 """The ``image.derive_pyramid`` job: make the tiled pyramid that a large source is served from.
 
 ``imgcnv`` writes the pyramid. Microscopy formats that bioio reads better become a plain OME-TIFF
-first. ``derivative_manifest`` checks the result and publishes it. The converters and the readers
+first. ``pyramid_publication`` checks the result and publishes it. The converters and the readers
 are parameters, so the tests need none of these programs.
 """
 
@@ -11,7 +11,8 @@ import os
 import re
 from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, fields
+from pathlib import Path
 from typing import Any
 
 from ultra_deepagents.derivatives.errors import (
@@ -26,7 +27,12 @@ from ultra_deepagents.imaging.convert import (
     PyramidSpec,
     derive_pyramid,
 )
-from ultra_deepagents.imaging.derivative_manifest import ViewerInfoFn, run_strict_publication
+from ultra_deepagents.imaging.derivative_manifest import pyramid_target
+from ultra_deepagents.imaging.pyramid_publication import (
+    PyramidRequest,
+    ViewerInfoFn,
+    publish_pyramid,
+)
 from ultra_deepagents.imaging.transcode import (
     TranscodedScene,
     TranscodeError,
@@ -34,44 +40,38 @@ from ultra_deepagents.imaging.transcode import (
     transcode_to_ome_tiff,
 )
 
-__all__ = ["ConvertFn", "DerivePyramidJob", "MetaFn", "TranscodeFn", "run_derive_pyramid_job"]
+__all__ = ["ConvertFn", "MetaFn", "TranscodeFn", "run_derive_pyramid_job"]
 
 ConvertFn = Callable[..., ConvertResult]
 MetaFn = Callable[[str], dict[str, Any]]
 TranscodeFn = Callable[[str, str], TranscodedScene]
 
 
-@dataclass(frozen=True)
-class DerivePyramidJob:
-    """One generation of a source, named by the digest and size it has in the catalog."""
+_FORCE_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 
-    resource_id: str
-    src_path: str
-    dst_path: str
-    source_sha256: str
-    source_size_bytes: int
-    spec: PyramidSpec
-    force: bool
-    force_id: str | None
 
-    @classmethod
-    def from_dict(cls, payload: dict[str, Any]) -> DerivePyramidJob:
-        spec = {
-            field.name: payload[field.name]
-            for field in fields(PyramidSpec)
-            if field.name in payload
-        }
-        force_id = payload.get("force_id")
-        return cls(
-            resource_id=str(payload["resource_id"]),
-            src_path=str(payload["src_path"]),
-            dst_path=str(payload["dst_path"]),
-            source_sha256=str(payload["source_sha256"]),
-            source_size_bytes=int(payload["source_size_bytes"]),
-            spec=PyramidSpec(**spec),
-            force=payload.get("force") is True,
-            force_id=None if force_id is None else str(force_id),
-        )
+def _requested(payload: dict[str, Any]) -> PyramidRequest:
+    """What a job asks for, in the form in which the control plane sends it."""
+    target = pyramid_target(Path(payload["dst_path"]), Path(payload["src_path"]))
+    if target.resource_id != payload["resource_id"]:
+        raise DeterministicDerivativeError("publication_destination_invalid")
+    names = [field.name for field in fields(PyramidSpec) if field.name in payload]
+    try:
+        spec = PyramidSpec(**{name: payload[name] for name in names})
+    except (TypeError, ValueError) as exc:
+        raise DeterministicDerivativeError("invalid_conversion_spec") from exc
+    force_id = ""
+    if payload.get("force") is True:
+        force_id = str(payload.get("force_id", ""))
+        if _FORCE_ID_RE.fullmatch(force_id) is None:
+            raise StaleDerivativeJobError("invalid_force_request")
+    return PyramidRequest(
+        target,
+        source_sha256=str(payload["source_sha256"]),
+        source_size_bytes=int(payload["source_size_bytes"]),
+        spec=spec,
+        force_id=force_id,
+    )
 
 
 def _extension_of(path: str) -> str:
@@ -147,25 +147,24 @@ def run_derive_pyramid_job(
     ``meta_fn`` is the metadata as libbioimage has it, ``viewer_info_fn`` what the image service
     says about a file, and ``source_viewer_info_fn`` what bioio says about the formats it reads.
     """
-    job = DerivePyramidJob.from_dict(payload)
-    if job.force and job.force_id is None:
-        raise StaleDerivativeJobError("invalid_force_request")
+    request = _requested(payload)
     if viewer_info_fn is None:
         raise TransientDerivativeError("viewer_info_unavailable")
-    with_bioio = _extension_of(job.src_path) in _prefer_bioio_extensions()
+    source = str(request.target.source)
+    with_bioio = _extension_of(source) in _prefer_bioio_extensions()
 
     def produce(destination: str, spec: PyramidSpec) -> dict[str, Any] | None:
         if with_bioio:
             intermediate = destination + ".transcode.ome.tif"
             try:
-                scene = _transcode(job.src_path, intermediate, transcode_fn)
+                scene = _transcode(source, intermediate, transcode_fn)
                 _convert(intermediate, destination, spec, convert_fn)
             finally:
                 with suppress(OSError):
                     os.remove(intermediate)
             return asdict(scene)
         try:
-            meta = None if meta_fn is None else dict(meta_fn(job.src_path))
+            meta = None if meta_fn is None else dict(meta_fn(source))
         except Exception:  # the converter decides whether the source can be read
             meta = None
         if meta is not None:
@@ -173,20 +172,13 @@ def run_derive_pyramid_job(
                 return None
             if _meta_int(meta, "image_num_x") < 1:  # recognized, but there is no decoder for it
                 raise DeterministicDerivativeError("unsupported_source")
-        _convert(job.src_path, destination, spec, convert_fn)
+        _convert(source, destination, spec, convert_fn)
         return {}
 
-    return run_strict_publication(
-        resource_id=job.resource_id,
-        src_path=job.src_path,
-        dst_path=job.dst_path,
-        source_sha256=job.source_sha256,
-        source_size_bytes=job.source_size_bytes,
-        viewer_info_fn=viewer_info_fn,
-        source_viewer_info_fn=source_viewer_info_fn if with_bioio else viewer_info_fn,
-        source_reader="bioio" if with_bioio else "libbioimage",
-        conversion_spec=asdict(job.spec),
-        produce_fn=produce,
-        force=job.force,
-        force_id=job.force_id,
+    return publish_pyramid(
+        request,
+        reader="bioio" if with_bioio else "libbioimage",
+        source_viewer_info=(source_viewer_info_fn if with_bioio else None) or viewer_info_fn,
+        viewer_info=viewer_info_fn,
+        produce=produce,
     )

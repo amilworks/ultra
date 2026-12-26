@@ -7,5 +7,7 @@
 - ``engine`` decides which reader opens a file: ``native_engine`` (libbioimage), ``bioio_engine``
   (tifffile and bioio), ``hdf5`` or, for tests, ``stub_engine``. ``engine_api`` is what they have
   in common.
-- ``worker`` runs the jobs: ``job`` makes tiled pyramids and ``video_export`` renders videos.
+- ``worker`` runs the jobs. ``job`` makes tiled pyramids, ``pyramid_publication`` checks them and
+  makes them visible, and ``derivative_manifest`` is what the control plane reads about them.
+  ``video_export`` renders videos.
 """

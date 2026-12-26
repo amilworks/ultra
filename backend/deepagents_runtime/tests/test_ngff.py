@@ -532,6 +532,25 @@ def test_ngff_viewerinfo_preserves_ome_channel_defaults_in_canonical_shape(tmp_p
     assert "channel_lut_transport" in viewer["viewer"]["display_capabilities"]
 
 
+def test_a_missing_value_is_drawn_black(tmp_path):
+    import zarr
+    from PIL import Image
+    from ultra_deepagents.ngff.reader import open_ngff
+    from ultra_deepagents.ngff.render import render_slice_png
+
+    path = str(tmp_path / "missing.ome.zarr")
+    _write_single_level_ngff(path, dataset_transforms=[{"type": "scale", "scale": [1, 1]}])
+    values = np.linspace(0.0, 1.0, 24, dtype="float32").reshape(4, 6)
+    values[2, 3] = np.nan
+    zarr.open_group(path, mode="a").create_array("0", data=values, overwrite=True)
+
+    with np.errstate(invalid="raise"):  # what NaN is as a byte depends on the processor
+        pixels = np.asarray(Image.open(io.BytesIO(render_slice_png(open_ngff(path)))))
+
+    assert pixels[2, 3] == 0
+    assert pixels[2, 2] > 0 and pixels[2, 4] > pixels[2, 2]
+
+
 def test_ngff_default_policy_caps_viewer_and_thumbnail_plane_reads(tmp_path, monkeypatch):
     from ultra_deepagents.ngff.reader import open_ngff
     from ultra_deepagents.ngff.render import render_thumbnail_png

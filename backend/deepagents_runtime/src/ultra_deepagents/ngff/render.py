@@ -94,12 +94,12 @@ def _global_window(img: NgffImage, ci: int) -> tuple[float, float]:
 
 
 def _window_to_uint8(plane: np.ndarray, start: float, end: float) -> np.ndarray:
-    """Map a 2D plane to uint8 using a resolved [start, end] window."""
+    """Map a 2D plane to uint8 using a resolved [start, end] window. A missing value is black."""
     p = plane.astype(np.float32, copy=False)
     if end <= start:
         end = start + 1.0
     scaled = (p - float(start)) / (float(end) - float(start))
-    np.clip(scaled, 0.0, 1.0, out=scaled)
+    np.fmin(np.fmax(scaled, 0.0, out=scaled), 1.0, out=scaled)
     return cast(np.ndarray, (scaled * 255.0 + 0.5).astype(np.uint8))
 
 

@@ -27,6 +27,8 @@ type lifecycleContractStore interface {
 	ListTrainingModelVersionEvents(context.Context, string, int) ([]domain.TrainingModelVersionEventRecord, error)
 	GetLatestTrainingBenchmarkRun(context.Context, string, string) (domain.TrainingBenchmarkRunRecord, error)
 	ListTrainingGoldItems(context.Context, string, int, int) ([]domain.TrainingGoldItemRecord, error)
+	InsertTrainingCanaryObservation(context.Context, domain.InsertTrainingCanaryObservationInput) (domain.TrainingCanaryObservationRecord, error)
+	CountTrainingTrialRuns(context.Context, string) (int, error)
 }
 
 func TestMemoryTrainingLifecycleContract(t *testing.T) {
@@ -61,7 +63,7 @@ func TestPostgresTrainingLifecycleContract(t *testing.T) {
 			}
 		}
 		t.Cleanup(func() {
-			for _, table := range []string{"jobs", "model_status", "model_versions", "lineages", "gold_sets", "models"} {
+			for _, table := range []string{"jobs", "canary_observations", "model_status", "model_versions", "lineages", "gold_sets", "models"} {
 				if _, err := pool.Exec(ctx, `DELETE FROM control_training_`+table+` WHERE model_key = $1`, model); err != nil {
 					t.Error(err)
 				}
@@ -87,6 +89,15 @@ func trainingLifecycleContract(t *testing.T, s lifecycleContractStore, seed func
 		}
 		return model
 	}
+	pass := func(t *testing.T, gold domain.TrainingGoldSetRecord, version string) {
+		t.Helper()
+		if _, err := storeTrainingResult(t, s, gold.ModelKey, domain.StoreTrainingResultInput{Benchmark: &domain.TrainingBenchmarkResult{
+			Run:            domain.TrainingBenchmarkRunInput{ModelVersionID: version, GoldSetID: gold.GoldSetID, GoldSetContentHash: gold.ContentHash, GuardrailsPassed: true},
+			VersionMetrics: domain.JSONMap{"promotion_benchmark_ready": true},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// onTrial adds versions that passed the gate and are in their live trial.
 	onTrial := func(t *testing.T, model string, count int) []string {
 		t.Helper()
@@ -94,16 +105,10 @@ func trainingLifecycleContract(t *testing.T, s lifecycleContractStore, seed func
 		versions := make([]string, count)
 		for i := range versions {
 			versions[i] = fmt.Sprintf("%s-trial-%d", model, i)
-			_, err := s.CreateTrainingModelVersion(ctx, domain.CreateTrainingModelVersionInput{VersionID: versions[i], LineageID: model + "-shared", ModelKey: model, Status: "canary"})
-			if err == nil {
-				_, err = storeTrainingResult(t, s, model, domain.StoreTrainingResultInput{Benchmark: &domain.TrainingBenchmarkResult{
-					Run:            domain.TrainingBenchmarkRunInput{ModelVersionID: versions[i], GoldSetID: gold.GoldSetID, GoldSetContentHash: gold.ContentHash, GuardrailsPassed: true},
-					VersionMetrics: domain.JSONMap{"promotion_benchmark_ready": true},
-				}})
-			}
-			if err != nil {
+			if _, err := s.CreateTrainingModelVersion(ctx, domain.CreateTrainingModelVersionInput{VersionID: versions[i], LineageID: model + "-shared", ModelKey: model, Status: "canary"}); err != nil {
 				t.Fatal(err)
 			}
+			pass(t, gold, versions[i])
 		}
 		return versions
 	}
@@ -186,6 +191,49 @@ func trainingLifecycleContract(t *testing.T, s lifecycleContractStore, seed func
 			t.Fatalf("active versions = %v, served = %v, want one and the same", active, served)
 		}
 		requireActive(t, model, served[0])
+	})
+
+	t.Run("a live trial lasts as long as asked", func(t *testing.T) {
+		model := newModel(t)
+		gold, version := freezeGoldSet(t, s, model, "gold of "+model), model+"-candidate"
+		pass(t, gold, version)
+		start := domain.Now().Add(-time.Hour).Truncate(time.Microsecond)
+		promote := func(after time.Duration) (domain.TrainingModelVersionRecord, error) {
+			return s.PromoteTrainingModelVersion(ctx, domain.PromoteTrainingModelVersionInput{
+				VersionID: version, ActorUserID: "admin", Now: start.Add(after), MinTrialRuns: 2, MinTrialHours: 24,
+			})
+		}
+		refused := func(after time.Duration, sofar string) {
+			t.Helper()
+			var gate *domain.TrainingGateFailedError
+			if got, err := promote(after); !errors.As(err, &gate) || !slices.Equal(gate.Reasons, []string{"the live trial is not over: " + sofar + " so far"}) {
+				t.Fatalf("after %s the version is %q (err %v), want it to wait: %s", after, got.Status, err, sofar)
+			}
+			requireActive(t, model, model+"-active")
+		}
+		finished := func(run string, want int) {
+			t.Helper()
+			_, err := s.InsertTrainingCanaryObservation(ctx, domain.InsertTrainingCanaryObservationInput{ModelKey: model, CanaryVersionID: version, ActiveVersionID: model + "-active", RunID: run})
+			runs, countErr := s.CountTrainingTrialRuns(ctx, version)
+			if err := errors.Join(err, countErr); err != nil || runs != want {
+				t.Fatalf("after %s the trial has %d runs (err %v), want %d", run, runs, err, want)
+			}
+		}
+		if got, err := promote(0); err != nil || got.Status != "canary" {
+			t.Fatalf("the start of the trial = %+v (err %v)", got, err)
+		}
+		refused(24*time.Hour, "0 of 2 runs and 24 of 24 hours")
+		finished("run-1", 1)
+		finished("run-1", 1)
+		refused(24*time.Hour, "1 of 2 runs and 24 of 24 hours")
+		finished("run-2", 2)
+		// Another measurement does not start the trial again.
+		pass(t, gold, version)
+		refused(24*time.Hour-time.Second, "2 of 2 runs and 23 of 24 hours")
+		if got, err := promote(24 * time.Hour); err != nil || got.Status != "active" {
+			t.Fatalf("the end of the trial = %+v (err %v)", got, err)
+		}
+		requireActive(t, model, version)
 	})
 
 	t.Run("a version is set aside in the status that was decided on", func(t *testing.T) {

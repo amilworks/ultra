@@ -14,6 +14,9 @@ type PromoteTrainingModelVersionInput struct {
 	ActorUserID    string
 	OverrideReason string
 	Now            time.Time
+	// A live trial lasts at least this long before everyone gets the version.
+	MinTrialRuns  int
+	MinTrialHours int
 	// RequiredMetricKeysCheck is the cheap Go half of the two-layer metrics
 	// enforcement (section 7.4), injected so the store stays schema-agnostic.
 	// Nil skips the check (tests only).

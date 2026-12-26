@@ -796,8 +796,8 @@ func (s *MemoryStore) storeTrainingBenchmarkLocked(input domain.TrainingBenchmar
 	if !ok {
 		return domain.TrainingBenchmarkVerdict{}, ErrNotFound
 	}
-	run, verdict, now := input.Run, newTrainingBenchmarkVerdict(input), domain.Now()
-	version.Metrics, version.Metadata, version.UpdatedAt = cloneJSONMap(input.VersionMetrics), cloneJSONMap(version.Metadata), now
+	run, verdict := input.Run, newTrainingBenchmarkVerdict(input)
+	version.Metrics, version.Metadata = cloneJSONMap(input.VersionMetrics), cloneJSONMap(version.Metadata)
 	version.Metadata["guardrails"] = map[string]any(input.Guardrails)
 	s.training.versions[version.VersionID] = version
 	s.training.benchmarkRuns[version.VersionID] = append(s.training.benchmarkRuns[version.VersionID], domain.TrainingBenchmarkRunRecord{
@@ -811,7 +811,7 @@ func (s *MemoryStore) storeTrainingBenchmarkLocked(input domain.TrainingBenchmar
 		GuardrailsPassed:   run.GuardrailsPassed,
 		GuardrailsReasons:  append([]string{}, run.GuardrailsReasons...),
 		ReportURI:          strings.TrimSpace(run.ReportURI),
-		CreatedAt:          now,
+		CreatedAt:          domain.Now(),
 	})
 	return verdict, nil
 }
@@ -908,6 +908,22 @@ func (s *MemoryStore) ListTrainingCanaryObservations(ctx context.Context, modelK
 	}
 	sort.SliceStable(records, func(i, j int) bool { return records[i].CreatedAt.After(records[j].CreatedAt) })
 	return take(records, limit), nil
+}
+
+func (s *MemoryStore) CountTrainingTrialRuns(_ context.Context, versionID string) (int, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.countTrainingTrialRunsLocked(strings.TrimSpace(versionID)), nil
+}
+
+func (s *MemoryStore) countTrainingTrialRunsLocked(versionID string) int {
+	runs := map[string]bool{}
+	for _, observation := range s.training.canaryObservations {
+		if observation.CanaryVersionID == versionID {
+			runs[observation.RunID] = true
+		}
+	}
+	return len(runs)
 }
 
 func (s *MemoryStore) upsertTrainingModelStatusLocked(record domain.TrainingModelStatusRecord) (domain.TrainingModelStatusRecord, error) {

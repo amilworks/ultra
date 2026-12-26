@@ -79,7 +79,8 @@ type TrainingModelVersionRecord struct {
 	Metadata      JSONMap    `json:"metadata"`
 	ActivatedAt   *time.Time `json:"activated_at,omitempty"`
 	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
+	// UpdatedAt is when the status changed last. A live trial started then.
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type TrainingModelStatusRecord struct {

@@ -42,6 +42,10 @@ func (s *PostgresStore) PromoteTrainingModelVersion(ctx context.Context, input d
 		return domain.TrainingModelVersionRecord{}, ErrConflict
 	}
 
+	now := input.Now
+	if now.IsZero() {
+		now = domain.Now()
+	}
 	gold, goldOK, err := currentFrozenGoldTx(ctx, tx, version.ModelKey)
 	if err != nil {
 		return domain.TrainingModelVersionRecord{}, err
@@ -73,6 +77,13 @@ func (s *PostgresStore) PromoteTrainingModelVersion(ctx context.Context, input d
 			}
 		}
 	}
+	if toStatus == "active" {
+		runs, runsErr := countTrainingTrialRuns(ctx, tx, versionID)
+		if runsErr != nil {
+			return domain.TrainingModelVersionRecord{}, runsErr
+		}
+		reasons = append(reasons, trainingTrialShortfall(version, runs, now, input)...)
+	}
 	if toStatus == "active" && heldOutPending && strings.TrimSpace(input.OverrideReason) == "" {
 		reasons = append(reasons,
 			"held-out slice is pending new survey data - promoting to active requires an audited override_reason")
@@ -81,10 +92,6 @@ func (s *PostgresStore) PromoteTrainingModelVersion(ctx context.Context, input d
 		return domain.TrainingModelVersionRecord{}, &domain.TrainingGateFailedError{Reasons: reasons}
 	}
 
-	now := input.Now
-	if now.IsZero() {
-		now = domain.Now()
-	}
 	if toStatus == "active" {
 		rows, demoteErr := tx.Query(ctx, `
 UPDATE control_training_model_versions

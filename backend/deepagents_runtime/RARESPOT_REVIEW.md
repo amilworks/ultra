@@ -27,7 +27,7 @@ Before its first sandbox container, a run asks the control plane once which vers
 
 The weights built into the sandbox image answer instead when the control plane names no version or does not reply, when no SHA-256 is registered, or when the file is missing or has other bytes. The worker logs a warning, and the report gives the reason.
 
-An admin decides which version is active. Where WorkOS signs people in, starting and ending a live trial, switching everyone, rolling back and registering a version take an admin account. Everyone who trains can compare versions and set a waiting one aside.
+An admin decides which version is active. Where WorkOS signs people in, starting and ending a live trial, switching everyone, rolling back and registering a version take an admin account. Everyone who trains can compare versions and set a waiting one aside. A live trial takes at least 20 runs and 24 hours before an admin can switch everyone (`ULTRA_CONTROL_TRAINING_MIN_SOAK_RUNS`, `ULTRA_CONTROL_TRAINING_MIN_SOAK_HOURS`).
 
 `ULTRA_RARESPOT_SERVING_RESOLVER` turns this on. Give the control plane and every agent worker the same value: the workers act on it, and the Training page tells reviewers whether promoted versions are in use. It is off unless set, because a trained file stays in the training worker's folder (`ULTRA_TRAINING_WORKDIR_ROOT`) and Ultra has no route that sends it to another host. Turn it on where every host with agent workers has that folder at the same path. Docker Compose runs all services on one host and turns it on. Build the sandbox image from the same release as the worker: an older image keeps to its own weights and its summary has no `weights`.
 

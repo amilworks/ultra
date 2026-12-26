@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -33,9 +34,16 @@ func (s *MemoryStore) PromoteTrainingModelVersion(ctx context.Context, input dom
 		return domain.TrainingModelVersionRecord{}, ErrConflict
 	}
 
+	now := input.Now
+	if now.IsZero() {
+		now = domain.Now()
+	}
 	gold, goldOK := s.currentFrozenGoldLocked(version.ModelKey)
 	reasons := s.promoteGateReasonsLocked(version, gold, goldOK, input)
 	heldOutPending := goldOK && goldHeldOutState(gold) == "pending_new_survey"
+	if toStatus == "active" {
+		reasons = append(reasons, trainingTrialShortfall(version, s.countTrainingTrialRunsLocked(versionID), now, input)...)
+	}
 	if toStatus == "active" && heldOutPending && strings.TrimSpace(input.OverrideReason) == "" {
 		reasons = append(reasons,
 			"held-out slice is pending new survey data - promoting to active requires an audited override_reason")
@@ -44,10 +52,6 @@ func (s *MemoryStore) PromoteTrainingModelVersion(ctx context.Context, input dom
 		return domain.TrainingModelVersionRecord{}, &domain.TrainingGateFailedError{Reasons: reasons}
 	}
 
-	now := input.Now
-	if now.IsZero() {
-		now = domain.Now()
-	}
 	if toStatus == "active" {
 		for id, row := range s.training.versions {
 			if row.ModelKey == version.ModelKey && row.Status == "active" && id != versionID {
@@ -70,6 +74,16 @@ func (s *MemoryStore) PromoteTrainingModelVersion(ctx context.Context, input dom
 	}
 	s.appendTrainingVersionEventLocked(versionID, eventType, input.ActorUserID, fromStatus, toStatus, strings.TrimSpace(input.OverrideReason), now)
 	return cloneTrainingVersion(version), nil
+}
+
+// trainingTrialShortfall is the reason to wait while a live trial is too short.
+func trainingTrialShortfall(version domain.TrainingModelVersionRecord, runs int, now time.Time, input domain.PromoteTrainingModelVersionInput) []string {
+	elapsed := now.Sub(version.UpdatedAt)
+	if runs >= input.MinTrialRuns && elapsed >= time.Duration(input.MinTrialHours)*time.Hour {
+		return nil
+	}
+	return []string{fmt.Sprintf("the live trial is not over: %d of %d runs and %d of %d hours so far",
+		runs, input.MinTrialRuns, int(elapsed.Hours()), input.MinTrialHours)}
 }
 
 func (s *MemoryStore) RollbackTrainingModelVersion(ctx context.Context, input domain.RollbackTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error) {

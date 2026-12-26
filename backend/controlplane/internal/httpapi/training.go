@@ -356,16 +356,14 @@ func (deps ServerDeps) trainingStatusEchoes(
 				if version.Status != "canary" {
 					continue
 				}
-				observations, _ := deps.Store.ListTrainingCanaryObservations(ctx, status.ModelKey, version.VersionID, 1000)
-				// A run that a worker reports twice is still one run.
-				runs := map[string]bool{}
-				for _, observation := range observations {
-					runs[observation.RunID] = true
+				runs, err := deps.Store.CountTrainingTrialRuns(ctx, version.VersionID)
+				if err != nil {
+					break
 				}
 				canaryEcho = map[string]any{
 					"canary_version_id": version.VersionID,
 					"soak_started_at":   version.UpdatedAt.UTC().Format(time.RFC3339),
-					"runs_observed":     len(runs),
+					"runs_observed":     runs,
 					"min_soak_runs":     trainingMinSoakRuns(),
 					"min_soak_hours":    trainingMinSoakHours(),
 					// The resolver's fnv1a32(run_id)%10 split.

@@ -155,6 +155,7 @@ type trainingStore interface {
 	GetLatestTrainingBenchmarkRun(ctx context.Context, modelVersionID string, goldSetContentHash string) (domain.TrainingBenchmarkRunRecord, error)
 	InsertTrainingCanaryObservation(ctx context.Context, input domain.InsertTrainingCanaryObservationInput) (domain.TrainingCanaryObservationRecord, error)
 	ListTrainingCanaryObservations(ctx context.Context, modelKey string, canaryVersionID string, limit int) ([]domain.TrainingCanaryObservationRecord, error)
+	CountTrainingTrialRuns(ctx context.Context, versionID string) (int, error)
 
 	ReviewActivity(ctx context.Context, modelKey string, ownerUserID string) (domain.ReviewActivity, error)
 	CreateTrainingReviewFrame(context.Context, domain.TrainingReviewFrame) (domain.TrainingReviewFrame, error)

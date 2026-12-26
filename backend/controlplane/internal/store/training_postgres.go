@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store/sqlc"
 )
 
 // GoldGate training reads (M0). Rows are written by the schema.sql seed today;
@@ -1049,11 +1050,11 @@ func storeTrainingBenchmarkTx(ctx context.Context, tx pgx.Tx, input domain.Train
 	if err != nil {
 		return domain.TrainingBenchmarkVerdict{}, err
 	}
-	run, verdict, now := input.Run, newTrainingBenchmarkVerdict(input), domain.Now()
+	run, verdict := input.Run, newTrainingBenchmarkVerdict(input)
 	if _, err := tx.Exec(ctx, `
 UPDATE control_training_model_versions
-SET metrics = $2, metadata = metadata || jsonb_build_object('guardrails', $3::jsonb), updated_at = $4
-WHERE version_id = $1`, version.VersionID, jsonBytes(input.VersionMetrics), jsonBytes(input.Guardrails), now); err != nil {
+SET metrics = $2, metadata = metadata || jsonb_build_object('guardrails', $3::jsonb)
+WHERE version_id = $1`, version.VersionID, jsonBytes(input.VersionMetrics), jsonBytes(input.Guardrails)); err != nil {
 		return domain.TrainingBenchmarkVerdict{}, mapPgError(err)
 	}
 	_, err = tx.Exec(ctx, `
@@ -1072,7 +1073,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
 		run.GuardrailsPassed,
 		jsonStringsBytes(run.GuardrailsReasons),
 		strings.TrimSpace(run.ReportURI),
-		now,
+		domain.Now(),
 	)
 	return verdict, mapPgError(err)
 }
@@ -1164,6 +1165,18 @@ LIMIT $3`,
 		return nil, mapPgError(err)
 	}
 	return records, nil
+}
+
+func (s *PostgresStore) CountTrainingTrialRuns(ctx context.Context, versionID string) (int, error) {
+	return countTrainingTrialRuns(ctx, s.pool, strings.TrimSpace(versionID))
+}
+
+// countTrainingTrialRuns counts the runs that finished on a version in its live
+// trial. A run that a worker reports twice is still one run.
+func countTrainingTrialRuns(ctx context.Context, db sqlc.DBTX, versionID string) (runs int, err error) {
+	err = db.QueryRow(ctx, `
+SELECT count(DISTINCT run_id) FROM control_training_canary_observations WHERE canary_version_id = $1`, versionID).Scan(&runs)
+	return runs, mapPgError(err)
 }
 
 // ErrActiveVersionChanged refuses the outcome of a sync that was judged for a

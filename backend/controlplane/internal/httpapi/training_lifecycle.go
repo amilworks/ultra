@@ -367,10 +367,7 @@ func (deps ServerDeps) handleDispatchTrainingRetrain(w http.ResponseWriter, r *h
 		status.RetrainGateReasons = []string{"Check the selected data source first."}
 	}
 	if !status.RetrainGate {
-		writeJSON(w, http.StatusConflict, map[string]any{
-			"error":   "gate_blocked",
-			"reasons": status.RetrainGateReasons,
-		})
+		writeTrainingGateClosed(w, "gate_blocked", status.RetrainGateReasons)
 		return
 	}
 	// Warm-start provenance rides the envelope (same worker-contract rule as
@@ -558,6 +555,8 @@ func (deps ServerDeps) handlePromoteTrainingModelVersionReal(w http.ResponseWrit
 		ActorUserID:    principal.UserID,
 		OverrideReason: strings.TrimSpace(request.OverrideReason),
 		Now:            time.Now().UTC(),
+		MinTrialRuns:   trainingMinSoakRuns(),
+		MinTrialHours:  trainingMinSoakHours(),
 		RequiredMetricKeysCheck: func(metrics domain.JSONMap) error {
 			return trainingRequiredMetricKeysCheck(metrics)
 		},
@@ -565,13 +564,19 @@ func (deps ServerDeps) handlePromoteTrainingModelVersionReal(w http.ResponseWrit
 	if err != nil {
 		var gateErr *domain.TrainingGateFailedError
 		if errors.As(err, &gateErr) {
-			writeJSON(w, http.StatusConflict, map[string]any{"error": "gate_failed", "reasons": gateErr.Reasons})
+			writeTrainingGateClosed(w, "gate_failed", gateErr.Reasons)
 			return
 		}
 		writeStoreError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, version)
+}
+
+// writeTrainingGateClosed refuses a step for these reasons. The page shows the
+// message.
+func writeTrainingGateClosed(w http.ResponseWriter, code string, reasons []string) {
+	writeJSON(w, http.StatusConflict, map[string]any{"error": code, "reasons": reasons, "message": strings.Join(reasons, "\n")})
 }
 
 // trainingRequiredMetricKeysCheck is the cheap Go half of the two-layer

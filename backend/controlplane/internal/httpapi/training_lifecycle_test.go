@@ -236,8 +236,14 @@ func TestTrainingGoldFreezeLifecycleAndBaseline(t *testing.T) {
 	}
 }
 
+// endTrialsAtOnce lets a version leave its live trial without a run or a wait.
+func endTrialsAtOnce(t *testing.T) {
+	t.Setenv("ULTRA_CONTROL_TRAINING_MIN_SOAK_RUNS", "0")
+	t.Setenv("ULTRA_CONTROL_TRAINING_MIN_SOAK_HOURS", "0")
+}
+
 func TestTrainingPromoteVetoOverrideAndRollback(t *testing.T) {
-	t.Parallel()
+	endTrialsAtOnce(t)
 	router, mem, _ := newTrainingTestRouter(t)
 	goldSetID, goldHash := freezeGoldViaAPI(t, router, "yolov5_rarespot", "pending_new_survey")
 	// Pin the baseline.
@@ -399,7 +405,7 @@ func TestTrainingSeedReproducesV1Clauses(t *testing.T) {
 // gold-freeze -> external registration -> benchmark -> canary -> active ->
 // rollback through the SAME generic surface, with segmentation clause rows.
 func TestMegaSegAcceptanceWalk(t *testing.T) {
-	t.Parallel()
+	endTrialsAtOnce(t)
 	router, mem, _ := newTrainingTestRouter(t)
 	now := time.Now().UTC()
 
@@ -599,21 +605,24 @@ func TestTrainingServingResolverAndCanaryObservations(t *testing.T) {
 		t.Fatalf("nested canary_metrics did not round-trip: %#v", metrics)
 	}
 
-	// The trial counts runs: the same run reported again changes nothing.
-	runsObserved := func() any {
-		_, status := doJSON(t, router, http.MethodGet, "/v2/training/models/yolov5_rarespot/status", nil)
-		canary, _ := status["canary"].(map[string]any)
-		return canary["runs_observed"]
-	}
+	// The trial counts runs: the same run reported again changes nothing. A
+	// promotion that comes too early is refused with the numbers of the status.
 	for _, step := range []struct {
 		run  string
-		want float64
+		want int
 	}{{canaryRun, 1}, {"another-run", 2}} {
 		rec, _ = doJSON(t, router, http.MethodPost, "/v2/training/models/yolov5_rarespot/canary-observations", map[string]any{
 			"run_id": step.run, "canary_version_id": "yolov5_rarespot-v1",
 		})
-		if got := runsObserved(); rec.Code != http.StatusOK || got != step.want {
-			t.Fatalf("after a report of %s (%d) the trial counts %v runs, want %v", step.run, rec.Code, got, step.want)
+		_, status := doJSON(t, router, http.MethodGet, "/v2/training/models/yolov5_rarespot/status", nil)
+		canary, _ := status["canary"].(map[string]any)
+		if rec.Code != http.StatusOK || canary["runs_observed"] != float64(step.want) || canary["min_soak_runs"] != 20.0 || canary["min_soak_hours"] != 24.0 {
+			t.Fatalf("after a report of %s (%d) the status says %v, want %d of 20 runs and 24 hours", step.run, rec.Code, canary, step.want)
+		}
+		rec, refusal := doJSON(t, router, http.MethodPost, "/v2/training/model-versions/yolov5_rarespot-v1/promote", map[string]any{"override_reason": "no new survey yet"})
+		reason := fmt.Sprintf("the live trial is not over: %d of 20 runs and 0 of 24 hours so far", step.want)
+		if rec.Code != http.StatusConflict || refusal["message"] != reason {
+			t.Fatalf("an early promotion = %d %v, want 409: %s", rec.Code, refusal, reason)
 		}
 	}
 

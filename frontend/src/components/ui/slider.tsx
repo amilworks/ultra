@@ -28,6 +28,8 @@ function Slider({
   onPointerMove,
   onPointerUp,
   onPointerCancel,
+  onKeyDown,
+  minStepsBetweenThumbs = 0,
   "aria-label": label,
   "aria-labelledby": labelledBy,
   ...props
@@ -49,6 +51,18 @@ function Slider({
   /** Where a finger came down, and what it would set. It may only want to scroll. So nothing changes until it
       has gone sideways or is lifted. */
   const finger = React.useRef<{ x: number; y: number; values?: number[] } | null>(null)
+
+  /** Of several handles Radix moves the first one with Home and the last one with End, whichever has the focus.
+      Here it is the one with the focus, and it goes as far as the next one. */
+  const goToNeighbour = (event: React.KeyboardEvent<HTMLElement>) => {
+    const index = [...event.currentTarget.querySelectorAll("[role=slider]")].indexOf(event.target as Element)
+    const side = event.key === "Home" ? -1 : event.key === "End" ? 1 : 0
+    const limit = _values[index + side]
+    if (index < 0 || side === 0 || limit === undefined) return
+    event.preventDefault()
+    const to = limit - side * minStepsBetweenThumbs * (props.step ?? 1)
+    onValueChange?.(_values.map((own, other) => (other === index ? to : own)))
+  }
 
   return (
     <SliderPrimitive.Root
@@ -92,6 +106,11 @@ function Slider({
         finger.current = null
         onPointerCancel?.(event)
       }}
+      onKeyDown={(event) => {
+        onKeyDown?.(event)
+        goToNeighbour(event)
+      }}
+      minStepsBetweenThumbs={minStepsBetweenThumbs}
       {...props}
     >
       <SliderPrimitive.Track

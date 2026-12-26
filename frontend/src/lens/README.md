@@ -347,7 +347,8 @@ tile: the reading is the one there, and Enter does there what a click does.
 The stage has the focus when the viewer opens, and after a view was chosen with the
 pointer. A click beside the controls gives it back to the picture. Keys act while the focus is
 in the viewer. A key that the focused control uses itself is its own, such as the arrows, Home,
-End and Page Down on a slider or on the views. A field, a `Select`, an open menu and an open
+End and Page Down on a slider or on the views. On a line with two handles Home and End move the one
+that has the focus, at most to the other one. A field, a `Select`, an open menu and an open
 dialog keep every key. In a field Esc takes back what was typed; once more, it leads back to the
 picture. With ⌘, Ctrl or Alt a key belongs to the browser. The next file leaves the focus on its
 control. Among the views it goes to the one that this file is shown in.

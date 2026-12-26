@@ -33,6 +33,25 @@ describe("Slider", () => {
     expect(screen.getByRole("slider", { name: "Clip X end" })).not.toHaveAttribute("aria-valuetext");
   });
 
+  it("moves the handle that has the focus with Home and End, as far as the next one", () => {
+    const given = vi.fn();
+    const range = { value: [20, 80], min: 0, max: 100, onValueChange: given };
+    const { rerender } = render(<Slider thumbLabels={["From", "To"]} {...range} />);
+    const pressAll = () => {
+      for (const name of ["From", "To"]) {
+        for (const key of ["Home", "End"]) {
+          const handle = screen.getByRole("slider", { name });
+          act(() => handle.focus());
+          fireEvent.keyDown(handle, { key });
+        }
+      }
+      return given.mock.calls.splice(0).map(([values]) => values);
+    };
+    expect(pressAll()).toEqual([[0, 80], [80, 80], [20, 20], [20, 100]]);
+    rerender(<Slider thumbLabels={["From", "To"]} {...range} step={2} minStepsBetweenThumbs={3} />);
+    expect(pressAll()).toEqual([[0, 80], [74, 80], [20, 26], [20, 100]]);
+  });
+
   it("lets a finger that moves up or down scroll the panel it lies in", () => {
     render(<Slider aria-label="Density" value={[50]} />);
     const classes = screen.getByRole("slider").closest('[data-slot="slider"]')?.className.split(/\s+/);

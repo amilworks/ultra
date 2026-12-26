@@ -22,6 +22,7 @@ from ultra_deepagents.papers.table_evidence import (
     PaperTableEvidenceValidationError,
     parse_exact_numeric_literal,
 )
+from ultra_deepagents.run_folders import RunFolder
 from ultra_deepagents.tool_support import RunPaths, ToolFailure, tool_result
 
 ARXIV_ID_RE = re.compile(r"^(?:\d{4}\.\d{4,5}|[A-Za-z-]+(?:\.[A-Z]{2})?/\d{7})(?:v\d+)?$")
@@ -109,7 +110,7 @@ def ingest_pdf_file(
     source_pdf: str | Path,
     *,
     paper_id: str = "",
-    cache_root: str | Path | None = None,
+    cache_root: str | Path,
     source_url: str = "",
     title: str = "",
 ) -> dict[str, Any]:
@@ -134,7 +135,7 @@ def ingest_arxiv_pdf(
     context: AgentRunContext,
     arxiv_id_or_url: str,
     *,
-    cache_root: str | Path | None = None,
+    cache_root: str | Path,
 ) -> dict[str, Any]:
     arxiv_id = normalize_arxiv_id(arxiv_id_or_url)
     paper_id = _safe_paper_id(f"arxiv_{arxiv_id}")
@@ -202,7 +203,7 @@ def _index_pdf(
     pdf: bytes,
     *,
     paper_id: str,
-    cache_root: str | Path | None,
+    cache_root: str | Path,
     source_url: str,
     title: str,
 ) -> dict[str, Any]:
@@ -211,13 +212,10 @@ def _index_pdf(
     chunks = _chunk_pages(paper_id, pages)
     extraction_status = "ok" if any(page["text"].strip() for page in pages) else "no_text"
     extractor_id, extractor_revision = _paper_text_extractor_binding()
-    paper_dir = _paper_dir(context, paper_id, cache_root=cache_root)
-    target_pdf = paper_dir / "paper.pdf"
     manifest = {
         "paper_id": paper_id,
         "title": title or paper_id,
         "source_url": source_url,
-        "pdf_path": str(target_pdf),
         "sha256": sha256,
         "page_count": len(pages),
         "pages_with_text": sum(1 for page in pages if page["text"].strip()),
@@ -232,17 +230,19 @@ def _index_pdf(
             "span_semantics": "zero-based Unicode code-point offsets; end_char is exclusive",
         },
     }
-    paper_dir.mkdir(parents=True, exist_ok=True)
-    target_pdf.write_bytes(pdf)
-    _write_jsonl(paper_dir / "pages.jsonl", pages)
-    _write_jsonl(paper_dir / "chunks.jsonl", chunks)
-    # The manifest comes last, because a paper that has one counts as ingested.
-    _write_json(paper_dir / "manifest.json", manifest)
+    # In one step, because other runs of this user may read or ingest the same paper.
+    papers = _paper_root(context, cache_root=cache_root)
+    with RunFolder(papers.parent).replace(f"{papers.name}/{paper_id}") as folder:
+        folder.mkdir()
+        (folder / "paper.pdf").write_bytes(pdf)
+        _write_jsonl(folder / "pages.jsonl", pages)
+        _write_jsonl(folder / "chunks.jsonl", chunks)
+        _write_json(folder / "manifest.json", manifest)
 
     return {
         "ok": True,
         "paper_id": paper_id,
-        "paper_dir": str(paper_dir),
+        "paper_dir": str(papers / paper_id),
         "page_count": len(pages),
         "chunk_count": len(chunks),
         "extraction_status": extraction_status,
@@ -277,7 +277,7 @@ def _read_bounded_pdf_bytes(path: Path) -> bytes:
 def paper_manifest_cache(
     context: AgentRunContext,
     *,
-    cache_root: str | Path | None = None,
+    cache_root: str | Path,
 ) -> dict[str, Any]:
     papers = []
     root = _paper_root(context, cache_root=cache_root)
@@ -304,7 +304,7 @@ def search_paper_cache(
     paper_id: str,
     query: str,
     max_chunks: int = 8,
-    cache_root: str | Path | None = None,
+    cache_root: str | Path,
 ) -> dict[str, Any]:
     safe_paper_id, paper_dir = _resolve_cached_paper(context, paper_id, cache_root=cache_root)
     chunks = _load_jsonl(paper_dir / "chunks.jsonl")
@@ -335,7 +335,7 @@ def read_paper_pages_from_cache(
     *,
     paper_id: str,
     pages: str,
-    cache_root: str | Path | None = None,
+    cache_root: str | Path,
 ) -> dict[str, Any]:
     safe_paper_id, paper_dir = _resolve_cached_paper(context, paper_id, cache_root=cache_root)
     all_pages = _load_jsonl(paper_dir / "pages.jsonl")
@@ -368,7 +368,7 @@ def bind_paper_text_literal_from_cache(
     exact_suffix: str = "",
     row_id: str = "",
     column_id: str = "",
-    cache_root: str | Path | None = None,
+    cache_root: str | Path,
 ) -> dict[str, Any]:
     """Bind one exact born-digital substring to a verified cached PDF page.
 
@@ -515,7 +515,7 @@ def render_paper_page_from_cache(
     *,
     paper_id: str,
     page: int,
-    cache_root: str | Path | None = None,
+    cache_root: str | Path,
 ) -> dict[str, Any]:
     safe_paper_id, paper_dir = _resolve_cached_paper(context, paper_id, cache_root=cache_root)
     manifest = _read_json(paper_dir / "manifest.json")
@@ -568,7 +568,7 @@ def render_paper_page_from_cache(
 
 
 class PaperTools:
-    def __init__(self, upload_roots: Iterable[str | Path], cache_root: str | Path | None) -> None:
+    def __init__(self, upload_roots: Iterable[str | Path], cache_root: str | Path) -> None:
         self._upload_roots = tuple(upload_roots)
         self._cache_root = cache_root
 
@@ -709,7 +709,7 @@ class PaperTools:
 def build_paper_tools(
     upload_roots: Iterable[str | Path] = (),
     *,
-    cache_root: str | Path | None = None,
+    cache_root: str | Path,
 ) -> list[BaseTool]:
     tools = PaperTools(upload_roots, cache_root)
     methods: list[Callable[..., str]] = [
@@ -909,7 +909,7 @@ def _verified_cached_page_text(
     *,
     paper_id: str,
     page: int,
-    cache_root: str | Path | None,
+    cache_root: str | Path,
 ) -> tuple[str, dict[str, Any], str]:
     safe_paper_id, paper_dir = _resolve_cached_paper(context, paper_id, cache_root=cache_root)
     try:
@@ -1127,10 +1127,8 @@ def _parse_page_spec(pages: str, *, max_page: int) -> list[int]:
 def _paper_root(
     context: AgentRunContext,
     *,
-    cache_root: str | Path | None = None,
+    cache_root: str | Path,
 ) -> Path:
-    if cache_root is None:
-        return Path(context.workspace_root).expanduser().resolve() / "papers"
     root = Path(cache_root).expanduser().resolve()
     return root / _safe_paper_id(context.org_id) / _safe_paper_id(context.user_id)
 
@@ -1139,7 +1137,7 @@ def _paper_dir(
     context: AgentRunContext,
     paper_id: str,
     *,
-    cache_root: str | Path | None = None,
+    cache_root: str | Path,
 ) -> Path:
     return _paper_root(context, cache_root=cache_root) / _safe_paper_id(paper_id)
 
@@ -1148,7 +1146,7 @@ def _resolve_cached_paper(
     context: AgentRunContext,
     paper_id: str,
     *,
-    cache_root: str | Path | None = None,
+    cache_root: str | Path,
 ) -> tuple[str, Path]:
     safe_paper_id = _safe_paper_id(paper_id)
     root = _paper_root(context, cache_root=cache_root)

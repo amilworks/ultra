@@ -15,6 +15,7 @@ type lifecycleContractStore interface {
 	GetTrainingModelVersion(context.Context, string) (domain.TrainingModelVersionRecord, error)
 	GetTrainingModelStatus(context.Context, string) (domain.TrainingModelStatusRecord, error)
 	RollbackTrainingModelVersion(context.Context, domain.RollbackTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error)
+	UpsertTrainingModelStatus(context.Context, domain.TrainingModelStatusRecord) (domain.TrainingModelStatusRecord, error)
 }
 
 func TestMemoryTrainingLifecycleContract(t *testing.T) {
@@ -111,6 +112,33 @@ func trainingLifecycleContract(t *testing.T, s lifecycleContractStore, seed func
 		})
 		if err != nil || restored.VersionID != model+"-retired" {
 			t.Fatalf("rollback to the retired version = %+v (err %v)", restored, err)
+		}
+		requireActive(t, model, model+"-retired")
+	})
+
+	t.Run("a sync never moves the active version", func(t *testing.T) {
+		model := newModel(t)
+		synced, err := s.GetTrainingModelStatus(ctx, model)
+		if err != nil {
+			t.Fatal(err)
+		}
+		synced.ReviewedImages = 64
+		if _, err := s.RollbackTrainingModelVersion(ctx, domain.RollbackTrainingModelVersionInput{
+			VersionID: model + "-active", ActorUserID: "admin",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.UpsertTrainingModelStatus(ctx, synced); !errors.Is(err, ErrConflict) {
+			t.Fatalf("status read before the rollback: err = %v, want ErrConflict", err)
+		}
+		requireActive(t, model, model+"-retired")
+		current, err := s.GetTrainingModelStatus(ctx, model)
+		if err != nil || current.ReviewedImages != 0 {
+			t.Fatalf("a refused write must change nothing: %+v (err %v)", current, err)
+		}
+		current.ReviewedImages = 64
+		if stored, err := s.UpsertTrainingModelStatus(ctx, current); err != nil || stored.ReviewedImages != 64 {
+			t.Fatalf("status read after the rollback = %+v (err %v)", stored, err)
 		}
 		requireActive(t, model, model+"-retired")
 	})

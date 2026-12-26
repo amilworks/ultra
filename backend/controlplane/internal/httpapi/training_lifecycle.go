@@ -1285,9 +1285,24 @@ func (deps ServerDeps) handleTrainingGoldResult(w http.ResponseWriter, r *http.R
 	writeJSON(w, http.StatusOK, goldSet)
 }
 
-// handleTrainingStatusResult: the sync worker's status write + server-side
-// Gate A evaluation (the trigger gate is computed HERE, from the policy row +
-// the fixed active-passes-gold precondition, never by the worker).
+// trainingSyncResult is the worker's flat contract: status fields at the top
+// level plus the Gate A counts under retrain_gate_counts.
+type trainingSyncResult struct {
+	DatasetName            string         `json:"dataset_name"`
+	DatasetID              string         `json:"dataset_id"`
+	ModelHealth            string         `json:"model_health"`
+	ReviewedImages         int64          `json:"reviewed_images"`
+	UnreviewedImages       int64          `json:"unreviewed_images"`
+	ClassCounts            domain.JSONMap `json:"class_counts"`
+	PerClassNewObjects     domain.JSONMap `json:"per_class_new_objects"`
+	UnsupportedClassCounts domain.JSONMap `json:"unsupported_class_counts"`
+	RetrainGateCounts      struct {
+		ReviewedImages int64            `json:"reviewed_images"`
+		TotalObjects   int64            `json:"total_objects"`
+		PerClass       map[string]int64 `json:"per_class"`
+	} `json:"retrain_gate_counts"`
+}
+
 func (deps ServerDeps) handleTrainingStatusResult(w http.ResponseWriter, r *http.Request) {
 	training, ok := deps.trainingWriteStore()
 	if !ok {
@@ -1300,24 +1315,8 @@ func (deps ServerDeps) handleTrainingStatusResult(w http.ResponseWriter, r *http
 		writeStoreError(w, err)
 		return
 	}
-	// The worker's flat contract: status fields at the top level plus the
-	// Gate A counts under retrain_gate_counts.
-	var request struct {
-		DatasetName            string         `json:"dataset_name"`
-		DatasetID              string         `json:"dataset_id"`
-		ModelHealth            string         `json:"model_health"`
-		ReviewedImages         int64          `json:"reviewed_images"`
-		UnreviewedImages       int64          `json:"unreviewed_images"`
-		ClassCounts            domain.JSONMap `json:"class_counts"`
-		PerClassNewObjects     domain.JSONMap `json:"per_class_new_objects"`
-		UnsupportedClassCounts domain.JSONMap `json:"unsupported_class_counts"`
-		RetrainGateCounts      struct {
-			ReviewedImages int64            `json:"reviewed_images"`
-			TotalObjects   int64            `json:"total_objects"`
-			PerClass       map[string]int64 `json:"per_class"`
-		} `json:"retrain_gate_counts"`
-	}
-	if !decodeJSON(w, r, &request) {
+	var result trainingSyncResult
+	if !decodeJSON(w, r, &result) {
 		return
 	}
 	// A private review check reports through its leased status receipt; only
@@ -1326,41 +1325,63 @@ func (deps ServerDeps) handleTrainingStatusResult(w http.ResponseWriter, r *http
 		writeError(w, http.StatusConflict, errors.New("status results are accepted only from a BisQue sync job"))
 		return
 	}
-	previous, _ := training.GetTrainingModelStatus(r.Context(), job.ModelKey)
-	record := previous
-	record.ModelKey = job.ModelKey
-	record.DatasetName = request.DatasetName
-	if strings.TrimSpace(request.DatasetID) != "" {
-		record.DatasetID = request.DatasetID
+	// A promotion or rollback that lands in between makes the store refuse the
+	// write; the gate is then evaluated again, for the new active version.
+	var updated domain.TrainingModelStatusRecord
+	for range 3 {
+		updated, err = storeTrainingSyncResult(r.Context(), training, job.ModelKey, result)
+		if !errors.Is(err, store.ErrConflict) {
+			break
+		}
 	}
-	if strings.TrimSpace(request.ModelHealth) != "" {
-		record.ModelHealth = request.ModelHealth
+	if err != nil {
+		writeStoreError(w, err)
+		return
 	}
-	record.ReviewedImages = request.ReviewedImages
-	record.UnreviewedImages = request.UnreviewedImages
-	record.ClassCounts = request.ClassCounts
-	record.PerClassNewObjects = request.PerClassNewObjects
-	record.UnsupportedClassCounts = request.UnsupportedClassCounts
+	writeJSON(w, http.StatusOK, updated)
+}
+
+// storeTrainingSyncResult writes the model status with the server-side Gate A
+// evaluation (the trigger gate is computed HERE, from the policy row + the
+// fixed active-passes-gold precondition, never by the worker).
+func storeTrainingSyncResult(ctx context.Context, training trainingWriteStore, modelKey string, result trainingSyncResult) (domain.TrainingModelStatusRecord, error) {
+	record, err := training.GetTrainingModelStatus(ctx, modelKey)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return domain.TrainingModelStatusRecord{}, err
+	}
+	record.ModelKey = modelKey
+	record.DatasetName = result.DatasetName
+	if strings.TrimSpace(result.DatasetID) != "" {
+		record.DatasetID = result.DatasetID
+	}
+	if strings.TrimSpace(result.ModelHealth) != "" {
+		record.ModelHealth = result.ModelHealth
+	}
+	record.ReviewedImages = result.ReviewedImages
+	record.UnreviewedImages = result.UnreviewedImages
+	record.ClassCounts = result.ClassCounts
+	record.PerClassNewObjects = result.PerClassNewObjects
+	record.UnsupportedClassCounts = result.UnsupportedClassCounts
 	now := time.Now().UTC()
 	record.LastSyncAt = &now
 	record.RetrainGateCounts = domain.JSONMap{
-		"reviewed_images": request.RetrainGateCounts.ReviewedImages,
-		"total_objects":   request.RetrainGateCounts.TotalObjects,
-		"per_class":       request.RetrainGateCounts.PerClass,
+		"reviewed_images": result.RetrainGateCounts.ReviewedImages,
+		"total_objects":   result.RetrainGateCounts.TotalObjects,
+		"per_class":       result.RetrainGateCounts.PerClass,
 	}
 
 	daysSinceLastTrain := float64(-1)
-	if previous.LastRetrainAt != nil {
-		daysSinceLastTrain = now.Sub(*previous.LastRetrainAt).Hours() / 24
+	if record.LastRetrainAt != nil {
+		daysSinceLastTrain = now.Sub(*record.LastRetrainAt).Hours() / 24
 	}
 
-	policyRecord, policyErr := training.GetTrainingGatePolicy(r.Context(), job.ModelKey)
+	policyRecord, policyErr := training.GetTrainingGatePolicy(ctx, modelKey)
 	if policyErr == nil {
 		var activePassesGold *bool
-		if gold, goldErr := training.GetCurrentTrainingGoldSet(r.Context(), job.ModelKey); goldErr == nil {
+		if gold, goldErr := training.GetCurrentTrainingGoldSet(ctx, modelKey); goldErr == nil {
 			passes := false
 			if record.ActiveModelVersion != "" {
-				if run, runErr := training.GetLatestTrainingBenchmarkRun(r.Context(), record.ActiveModelVersion, gold.ContentHash); runErr == nil {
+				if run, runErr := training.GetLatestTrainingBenchmarkRun(ctx, record.ActiveModelVersion, gold.ContentHash); runErr == nil {
 					passes = run.GuardrailsPassed
 				}
 			}
@@ -1376,9 +1397,9 @@ func (deps ServerDeps) handleTrainingStatusResult(w http.ResponseWriter, r *http
 			MinReviewed: policyRecord.MinReviewed, MinNewObjects: policyRecord.MinNewObjects,
 			MinPerClassObjects: perClassPolicy, MinDays: policyRecord.MinDays,
 		}, gateengine.GateACounts{
-			ReviewedImagesSinceActive: request.RetrainGateCounts.ReviewedImages,
-			NewTotalObjects:           request.RetrainGateCounts.TotalObjects,
-			NewPerClassObjects:        request.RetrainGateCounts.PerClass,
+			ReviewedImagesSinceActive: result.RetrainGateCounts.ReviewedImages,
+			NewTotalObjects:           result.RetrainGateCounts.TotalObjects,
+			NewPerClassObjects:        result.RetrainGateCounts.PerClass,
 			DaysSinceLastTrain:        daysSinceLastTrain,
 			ActivePassesGold:          activePassesGold,
 		})
@@ -1389,12 +1410,7 @@ func (deps ServerDeps) handleTrainingStatusResult(w http.ResponseWriter, r *http
 			"min_per_class_objects": policyRecord.MinPerClassObjects, "min_days": policyRecord.MinDays,
 		}
 	}
-	updated, err := training.UpsertTrainingModelStatus(r.Context(), record)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, updated)
+	return training.UpsertTrainingModelStatus(ctx, record)
 }
 
 // goldItemWire is the training worker's gold-item wire shape; label_uri,

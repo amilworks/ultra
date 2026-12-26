@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -814,6 +815,49 @@ func TestTrainingStatusEchoesRunningFinetuneProgress(t *testing.T) {
 	}
 	if mAP, _ := rf["map50"].(float64); mAP != 0.78 {
 		t.Fatalf("running_finetune.map50 = %v want 0.78", rf["map50"])
+	}
+}
+
+// rollbackDuringSync restores another version while a sync result is evaluated:
+// after the model status was read, before it is written.
+type rollbackDuringSync struct {
+	*store.MemoryStore
+	rollback func()
+}
+
+func (s rollbackDuringSync) GetTrainingGatePolicy(ctx context.Context, modelKey string) (domain.TrainingGatePolicyRecord, error) {
+	s.rollback()
+	return s.MemoryStore.GetTrainingGatePolicy(ctx, modelKey)
+}
+
+func TestTrainingSyncKeepsAVersionRestoredMeanwhile(t *testing.T) {
+	t.Parallel()
+	mem := store.NewMemoryStore()
+	previous, err := mem.CreateTrainingModelVersion(t.Context(), domain.CreateTrainingModelVersionInput{
+		VersionID: "previous", LineageID: store.TrainingSeedLineageID, ModelKey: store.TrainingSeedModelKey, Status: "retired",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bus := eventbus.NewMemoryBus()
+	router := NewRouter(ServerDeps{Version: "test", Runs: runcontrol.NewService(mem, bus), TrainingJobs: bus, Store: rollbackDuringSync{
+		MemoryStore: mem,
+		rollback: sync.OnceFunc(func() {
+			if _, err := mem.RollbackTrainingModelVersion(t.Context(), domain.RollbackTrainingModelVersionInput{
+				VersionID: store.TrainingSeedVersionID, TargetVersionID: previous.VersionID, ActorUserID: "admin",
+			}); err != nil {
+				t.Error(err)
+			}
+		}),
+	}})
+	rec, dispatched := doJSON(t, router, http.MethodPost, "/v2/training/models/yolov5_rarespot/sync", nil)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("sync dispatch = %d body=%s", rec.Code, rec.Body)
+	}
+	jobID, _ := dispatched["job_id"].(string)
+	rec, stored := doJSON(t, router, http.MethodPost, "/v2/training/jobs/"+jobID+"/status-result", map[string]any{"reviewed_images": 64})
+	if rec.Code != http.StatusOK || stored["active_model_version"] != previous.VersionID || stored["reviewed_images"] != float64(64) {
+		t.Fatalf("status-result = %d body=%s, want the counts with active version %q", rec.Code, rec.Body, previous.VersionID)
 	}
 }
 

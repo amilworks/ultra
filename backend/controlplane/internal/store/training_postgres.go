@@ -1397,6 +1397,9 @@ LIMIT $3`,
 	return records, nil
 }
 
+// UpsertTrainingModelStatus stores the outcome of a dataset sync. Promotion and
+// rollback own the active version: the write is refused with ErrConflict when
+// it is no longer the one in record, which the gate verdict was computed for.
 func (s *PostgresStore) UpsertTrainingModelStatus(ctx context.Context, record domain.TrainingModelStatusRecord) (domain.TrainingModelStatusRecord, error) {
 	modelKey := strings.TrimSpace(record.ModelKey)
 	if modelKey == "" {
@@ -1429,11 +1432,11 @@ SET dataset_name = EXCLUDED.dataset_name,
     unsupported_class_counts = EXCLUDED.unsupported_class_counts,
     last_sync_at = EXCLUDED.last_sync_at,
     last_retrain_at = EXCLUDED.last_retrain_at,
-    active_model_version = EXCLUDED.active_model_version,
     retrain_gate = EXCLUDED.retrain_gate,
     retrain_gate_reasons = EXCLUDED.retrain_gate_reasons,
     retrain_gate_counts = EXCLUDED.retrain_gate_counts,
     retrain_gate_thresholds = EXCLUDED.retrain_gate_thresholds
+WHERE control_training_model_status.active_model_version IS NOT DISTINCT FROM EXCLUDED.active_model_version
 RETURNING model_key, COALESCE(dataset_name, ''), COALESCE(dataset_id, ''), COALESCE(model_health, ''),
           reviewed_images, unreviewed_images, class_counts, per_class_new_objects,
           unsupported_class_counts, last_sync_at, last_retrain_at,
@@ -1456,6 +1459,9 @@ RETURNING model_key, COALESCE(dataset_name, ''), COALESCE(dataset_id, ''), COALE
 		jsonBytes(record.RetrainGateCounts),
 		jsonBytes(record.RetrainGateThresholds),
 	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.TrainingModelStatusRecord{}, Conflictf("the active version of %s changed during the sync", modelKey)
+	}
 	if err != nil {
 		return domain.TrainingModelStatusRecord{}, mapPgError(err)
 	}

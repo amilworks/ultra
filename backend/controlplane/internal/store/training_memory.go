@@ -1074,6 +1074,9 @@ func (s *MemoryStore) UpsertTrainingModelStatus(ctx context.Context, record doma
 		return domain.TrainingModelStatusRecord{}, ErrNotFound
 	}
 	record.ModelKey = modelKey
+	if current, ok := s.training.statuses[modelKey]; ok && current.ActiveModelVersion != record.ActiveModelVersion {
+		return domain.TrainingModelStatusRecord{}, Conflictf("the active version of %s changed during the sync", modelKey)
+	}
 	stored := cloneTrainingStatus(record)
 	s.training.statuses[modelKey] = stored
 	return cloneTrainingStatus(stored), nil

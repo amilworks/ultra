@@ -838,9 +838,10 @@ func TestTrainingModelStatusUpsert(t *testing.T) {
 		t.Fatalf("gate reasons must be replaced, got %+v", got.RetrainGateReasons)
 	}
 
-	// Second upsert overwrites again (the sync worker is the single writer).
+	// Second upsert overwrites again.
 	if _, err := memory.UpsertTrainingModelStatus(ctx, domain.TrainingModelStatusRecord{
 		ModelKey:           TrainingSeedModelKey,
+		ActiveModelVersion: TrainingSeedVersionID,
 		ModelHealth:        "watch",
 		RetrainGate:        false,
 		RetrainGateReasons: []string{"below min_reviewed"},

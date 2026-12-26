@@ -70,12 +70,15 @@ RUN apt-get update \
 # below so it resolves against this exact torch. torchvision is a hard YOLOv5 dep
 # (utils/general.py: torchvision.ops.nms) and is otherwise absent; without an
 # explicit pin a later imaging-lib bump silently moves torch and breaks NMS parity.
-RUN python -m pip install --no-cache-dir --upgrade pip \
+RUN python -m pip install --no-cache-dir "pip==26.3.1" \
     && python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cu130 \
         "torch==2.12.1+cu130" \
         "torchvision==0.27.1+cu130"
 
-RUN python -m pip install --no-cache-dir \
+# Fixes the version of every package that the pip commands below install, those that
+# packages bring along included, so that one commit always gives the same set.
+COPY deploy/docker/deepagents-sandbox.constraints.txt /opt/constraints.txt
+RUN python -m pip install --no-cache-dir --constraint /opt/constraints.txt \
         SimpleITK \
         bioio \
         bioio-bioformats \
@@ -128,7 +131,7 @@ RUN python -m pip install --no-cache-dir \
         torchio \
         xarray \
         zarr \
-    && python -m pip install --no-cache-dir --no-deps rt-utils
+    && python -m pip install --no-cache-dir --constraint /opt/constraints.txt --no-deps rt-utils
 
 # Bake the RareSpot prairie-dog detection assets so the prairie-dog-detection Skill
 # runs entirely in the --network none sandbox (which mounts only /workspace+/outputs).
@@ -171,7 +174,7 @@ RUN python -c "import nibabel, SimpleITK, PIL, numpy; import ast; ast.parse(open
 # untouched. squidpy is deliberately excluded here: its working builds need numpy>=2 while
 # numpy==1.26.4 forces an old build that breaks on dask 2026 — it lives in the isolated
 # /opt/biograph conda env below instead.
-RUN python -m pip install --no-cache-dir \
+RUN python -m pip install --no-cache-dir --constraint /opt/constraints.txt \
         "numpy==1.26.4" \
         "zarr>=3.1" \
         "dask>=2026.6" \
@@ -191,7 +194,7 @@ RUN python -m pip install --no-cache-dir \
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg tesseract-ocr \
     && rm -rf /var/lib/apt/lists/* \
-    && python -m pip install --no-cache-dir pytesseract \
+    && python -m pip install --no-cache-dir --constraint /opt/constraints.txt pytesseract \
     && tesseract --version | head -1 \
     && ffmpeg -version | head -1 \
     && python -c "import pytesseract; print('ocr toolchain OK:', pytesseract.get_tesseract_version())"
@@ -206,6 +209,7 @@ RUN apt-get update \
 # builds on both arm64 and amd64. The computational-biology Skill points the agent at
 # /opt/biograph/bin/python for SBM and spatial-graph work; everything else stays in the
 # default interpreter. /opt/biograph is NOT placed on PATH so it never shadows the main env.
+# The versions below are exact; conda chooses the packages that they need.
 RUN set -eux; \
     export MAMBA_ROOT_PREFIX=/opt/mamba; \
     arch="$(uname -m)"; \
@@ -216,14 +220,14 @@ RUN set -eux; \
     esac; \
     curl -Ls "https://micro.mamba.pm/api/micromamba/${mamba_platform}/latest" | tar -xj -C /usr/local bin/micromamba; \
     micromamba create -y -p /opt/biograph -c conda-forge \
-        "python=3.11" \
-        graph-tool \
-        squidpy \
-        scanpy \
-        anndata \
-        leidenalg \
-        python-igraph \
-        matplotlib; \
+        python=3.11.18 \
+        graph-tool=2.98 \
+        squidpy=1.8.2 \
+        scanpy=1.11.5 \
+        anndata=0.12.19 \
+        leidenalg=0.12.0 \
+        python-igraph=1.0.0 \
+        matplotlib=3.11.2; \
     micromamba clean --all --yes; \
     rm -rf /opt/mamba/pkgs /usr/local/bin/micromamba; \
     /opt/biograph/bin/python -c "import graph_tool.all as gt, squidpy, scanpy, anndata, leidenalg, igraph; print('biograph env OK: graph-tool', gt.__version__.split()[0], '| squidpy', squidpy.__version__, '| scanpy', scanpy.__version__)"
@@ -240,7 +244,7 @@ RUN set -eux; \
 # needs GDAL dev headers absent from this image — the pyogrio engine replaces it) and richdem
 # (no py3.11 wheel; builds against the removed CPython PyFrameObject C-API — pysheds +
 # xarray-spatial replace its flow-routing). The geo wheels bundle GDAL/GEOS/PROJ (no apt GDAL).
-RUN python -m pip install --no-cache-dir \
+RUN python -m pip install --no-cache-dir --constraint /opt/constraints.txt \
         "numpy==1.26.4" \
         "zarr>=3.1" \
         "dask>=2026.6" \
@@ -265,8 +269,6 @@ RUN python -m pip install --no-cache-dir \
     && python -c "import numpy, zarr, dask, torch, torchvision, cv2, bioio_ome_zarr; assert numpy.__version__ == '1.26.4', numpy.__version__; print('geo main-env no-regression OK: numpy', numpy.__version__, 'zarr', zarr.__version__)" \
     && python -c "import geopandas, pyogrio, shapely, pyproj, rasterio, rioxarray, libpysal, esda, pointpats, spreg, spopt, pylandstats, rasterstats, xrspatial, pysheds, movingpandas, contextily, mapclassify; print('geo main-env imports OK: geopandas', geopandas.__version__, 'esda', esda.__version__)"
 
-# numba/llvmlite mis-detects the CPU's feature set on some virtualized hosts (notably the arm64
-# Docker VM on Apple Silicon), emitting an illegal instruction (SIGILL) on the FIRST @njit
 # Headless Chromium for the report-preview skill: the agent renders its own
 # outputs/report.html to a screenshot + console log (skills/report-preview)
 # before delivery, catching broken figure refs and script errors the reader
@@ -275,7 +277,7 @@ RUN python -m pip install --no-cache-dir \
 # outbound request). Verified end-to-end in this image lineage before this
 # line landed: pip playwright + install --with-deps chromium, then
 # render_report.py returns 0/2/3 semantics with a correct findings log.
-RUN python -m pip install --no-cache-dir playwright \
+RUN python -m pip install --no-cache-dir --constraint /opt/constraints.txt playwright \
     && playwright install --with-deps chromium
 
 # Report-authoring extras (both offline-safe for the reader's sandboxed
@@ -288,7 +290,7 @@ RUN python -m pip install --no-cache-dir playwright \
 #   include_plotlyjs="inline" (~3.5MB of inline JS; the canvas CSP allows
 #   inline scripts). Static figure exports stay on matplotlib — deliberately
 #   NO kaleido, which would bundle a second private Chromium.
-RUN python -m pip install --no-cache-dir latex2mathml plotly
+RUN python -m pip install --no-cache-dir --constraint /opt/constraints.txt latex2mathml plotly
 
 # Bespoke 3D for reports: the vendored three.js IIFE (global THREE, incl.
 # THREE.OrbitControls) built in the stage above. Reports inline the FILE
@@ -303,6 +305,8 @@ COPY --from=threejs-bundle /build/THREE_LICENSE /opt/report-assets/THREE_LICENSE
 COPY --from=chartjs-bundle /build/chart.iife.min.js /opt/report-assets/chart.iife.min.js
 COPY --from=chartjs-bundle /build/CHART_LICENSE /opt/report-assets/CHART_LICENSE
 
+# numba/llvmlite mis-detects the CPU's feature set on some virtualized hosts (notably the arm64
+# Docker VM on Apple Silicon), emitting an illegal instruction (SIGILL) on the FIRST @njit
 # compile — which hard-crashes every numba-JIT path: umap / scanpy neighbors (bio),
 # xarray-spatial terrain (ecology), esda conditional permutations. Forcing
 # generic baseline-ISA codegen makes the JIT correct on every host; the modest loss of

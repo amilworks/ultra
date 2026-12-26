@@ -21,7 +21,8 @@ import (
 // more distances, by which these are made, with 4 some of the distances changed, with 5 some planes
 // became depth that had been channels, and it was left to the reader which channels are on at first,
 // with 6 and 7 it changed which pages of a TIFF are levels, slices and pictures. With 8 the names and
-// colours of the channels went from the metadata into the document, and PNG files are turned too.
+// colours of the channels went from the metadata into the document, pages that may be smaller copies are
+// compared, and PNG files are turned too.
 const lensPresentation = 8
 
 // lensImmutable is safe because another content gets another address.

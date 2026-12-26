@@ -110,6 +110,28 @@ with TiffWriter('levels.tif', ome=True) as file:
     file.write(numbers('u2', c=2, y=5, x=9)[0, :, 0], subfiletype=1, **options)
 
 
+def mosaic(y, x, along_y, along_x):
+    """A picture with structure everywhere that takes little room."""
+    y, x = np.ogrid[:y, :x]
+    return ((y // 4 * along_y + x // 4 * along_x) % 8 * 30).astype('u1')
+
+
+# Smaller copies as a script writes them: nothing in the file says that they are any. In the last file there are none.
+with TiffWriter('copies.tif') as file:
+    for step in 1, 2, 4:
+        file.write(mosaic(64, 96, 3, 5)[::step, ::step], photometric='minisblack', compression='zlib')
+stack = np.stack([mosaic(48, 72, along_y, 3) for along_y in (1, 2, 5)])
+with TiffWriter('copies-stack.tif') as file:
+    options = {'photometric': 'minisblack', 'compression': 'lzw', 'metadata': None}
+    file.write(stack, **options)
+    file.write(stack.reshape(3, 16, 3, 24, 3).mean(axis=(2, 4)).round().astype('u1'), **options)
+with TiffWriter('copies-none.tif') as file:
+    options = {'photometric': 'minisblack', 'compression': 'zlib', 'tile': (32, 32)}
+    file.write(mosaic(64, 64, 3, 5), **options)
+    file.write((mosaic(64, 64, 3, 5)[::2, ::2] > 120) * np.uint8(255), **options)
+    file.write(mosaic(32, 32, 2, 3), **options)
+
+
 def fluoview(*axes):
     """The header of FluoView. It has room for ten axes: a name, how many samples or planes there are, where
     the first one lies, how far they lie apart, and a unit."""

@@ -438,13 +438,29 @@ with `preparing`.
 - Which of the three a file is, its first bytes decide, because names are often wrong. One that
   begins like none of them is treated like any other kind of file that the server does not know.
 - A page of a TIFF is a coarser level of a picture before it if it is marked as one, by bit 0 of tag
-  254 or a 2 in tag 255, and if a sample of it covers a whole number of samples of the picture. Some
-  scanners for slides leave the mark out. So a page without it is a level too if a sample covers two
-  to four of the next finer level along each side, if both are in tiles, and if the page does not
-  say that it is one of its own: by bit 1 of tag 254, a 3 in tag 255 or a page number in tag 297.
-  If the picture has several slices, each needs a level of its own, and one without the mark has to
-  lie directly behind the next finer page of its slice. Every other page is a slice, or a picture of
-  its own, whatever its size.
+  254 or a 2 in tag 255, and if a sample of it covers a whole number of samples of the picture. Many
+  programs leave the mark out. So a page without it may be a level too, if a sample covers two to
+  four of the next finer level along each side, and if the page does not say that it is one of its
+  own: by bit 1 of tag 254, a 3 in tag 255 or a page number in tag 297. Then the samples decide. At
+  eight places with some structure, spread over the page and over up to four slices, 16 × 16 samples
+  are held against those that they would stand for. The page is a level if they are the averages of
+  these, or single ones of them, up to three tenths of the structure, and as bright. It is a picture
+  of its own if they differ by six tenths or more, and if no more than six in ten lie between the
+  lowest and the highest that they would stand for. If the samples do not tell, because there is too
+  little structure or because more than 64 MiB would have to be unpacked, the form does: the page is
+  a level if all pages are in tiles, and if each lies directly behind the next finer page of its
+  slice where there are several. An array that tifffile describes is a level only if it has the mark
+  or if the samples say so. If the picture has several slices, each needs a level of its own. Every
+  other page is a slice, or a picture of its own, whatever its size.
+- Somebody may have drawn on a smaller copy, such as a scale bar, and as a level that page could not
+  be opened any more. So if the samples speak for a level and the form does not, all of the page is
+  searched, in every slice. It is a picture of its own if eight or more samples of a place of 16 ×
+  16 are darker or brighter than everything that they and their neighbours would stand for, by more
+  than a quarter of the range of that and a quarter of the structure. A search may use three
+  quarters of what is left of the 64 MiB, so that something remains for the next level. If the
+  larger pages of all slices have more than about 36 MB together, or 19 if they are packed, that is
+  too little. Then some bands of rows are left out, spread over all slices, and what is drawn there
+  is not noticed. Nor is what is drawn on a page in tiles that has the form of a level.
 - A mask, which has bit 2 of tag 254 or a 4 in tag 262, only says which pixels of a page before it are
   to be shown. It is neither a slice nor a picture, and is left out with the note `pages:ignored`. If
   the first page has that mark as well, it means something else in this file, and no page is left out

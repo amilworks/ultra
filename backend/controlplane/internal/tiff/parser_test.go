@@ -164,6 +164,8 @@ func TestEachErrorOfTheDiskIsPassedOn(t *testing.T) {
 		"FluoView":  {grey(1, 1).with(map[uint16]any{tagFluoView: plain.fluoView(ofAPixel()...)})},
 		"tifffile":  {grey(1, 1).described(`{"shape": [1, 1]}`), grey(1, 2).described(`{"shape": [1, 1]}`)},
 		"any texts": {grey(1, 1).described("a text"), grey(1, 2).described("another one")},
+		"copies":    {draw(40, 40, 1).page(), half(draw(40, 40, 1)).page()},
+		"arrays":    {draw(40, 40, 1).page().asArray(), half(draw(40, 40, 1)).page().asArray()},
 	} {
 		file := form{order: binary.LittleEndian, gap: 2 * windowBytes}.file(pages...) // so that each part needs a call
 		for bad := 1; ; bad++ {

@@ -78,8 +78,8 @@ func testFile(t testing.TB, name string) []byte {
 
 func TestFilesOfTifffileHaveTheSamplesThatWereWritten(t *testing.T) {
 	names, err := filepath.Glob("testdata/*.tif")
-	if err != nil || len(names) != len(written) {
-		t.Fatalf("there are %d files, and %d are known", len(names), len(written))
+	if err != nil || len(names) != len(written)+len(compared) {
+		t.Fatalf("there are %d files, and %d are known", len(names), len(written)+len(compared))
 	}
 	for name, want := range written {
 		t.Run(name, func(t *testing.T) {

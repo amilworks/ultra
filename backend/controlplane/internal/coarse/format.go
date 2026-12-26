@@ -91,53 +91,6 @@ func (format *format) inOrder(sample uint64) uint64 {
 	return bits.ReverseBytes64(sample) >> (64 - 8*format.bytes)
 }
 
-// decode converts little-endian samples. Those of 64 bits are rounded.
-func (format *format) decode(into []float64, row []byte) {
-	order := binary.LittleEndian
-	switch format.number {
-	case samples.Uint8:
-		for i := range into {
-			into[i] = float64(row[i])
-		}
-	case samples.Int8:
-		for i := range into {
-			into[i] = float64(int8(row[i]))
-		}
-	case samples.Uint16:
-		for i := range into {
-			into[i] = float64(order.Uint16(row[2*i:]))
-		}
-	case samples.Int16:
-		for i := range into {
-			into[i] = float64(int16(order.Uint16(row[2*i:])))
-		}
-	case samples.Uint32:
-		for i := range into {
-			into[i] = float64(order.Uint32(row[4*i:]))
-		}
-	case samples.Int32:
-		for i := range into {
-			into[i] = float64(int32(order.Uint32(row[4*i:])))
-		}
-	case samples.Uint64:
-		for i := range into {
-			into[i] = float64(order.Uint64(row[8*i:]))
-		}
-	case samples.Int64:
-		for i := range into {
-			into[i] = float64(int64(order.Uint64(row[8*i:])))
-		}
-	case samples.Float32:
-		for i := range into {
-			into[i] = float64(math.Float32frombits(order.Uint32(row[4*i:])))
-		}
-	case samples.Float64:
-		for i := range into {
-			into[i] = math.Float64frombits(order.Uint64(row[8*i:]))
-		}
-	}
-}
-
 // encode returns the bits of the sample with this value. A number that rounding has pushed out
 // of the range of 64 bits becomes the largest, whatever the machine would make of it.
 func (format *format) encode(value float64) uint64 {

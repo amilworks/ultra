@@ -45,6 +45,8 @@ type parser struct {
 	layouts map[layout]*layout
 	// texts is how many bytes of descriptions have been read.
 	texts int64
+	// compared is there as soon as two pages have been held against each other.
+	compared *comparison
 }
 
 func newParser(ctx context.Context, file *File, source io.ReaderAt) *parser {

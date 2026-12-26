@@ -138,7 +138,7 @@ func (labels *labels) isKnown(bits uint64) bool {
 	var sample [8]byte
 	var value [1]float64
 	labels.format.put(sample[:], bits)
-	labels.format.decode(value[:], sample[:])
+	labels.format.number.Decode(value[:], sample[:])
 	return labels.format.isKnown(value[0])
 }
 

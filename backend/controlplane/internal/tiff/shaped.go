@@ -35,8 +35,14 @@ func (parser *parser) readShaped(description entry, pages []page) ([]*stack, err
 		for i := range made.pages {
 			made.pages[i] += at
 		}
-		level := group{pages[at].alike(), made.pages}
-		if !level.isReduced || !isLevel(stacks, level, pages) {
+		isLevel := false
+		if made.behind == 0 { // else a level would lose the planes that have no page
+			level := group{alike: pages[at].alike(), pages: made.pages, isDescribed: true}
+			if isLevel, err = parser.comparison().isLevel(stacks, level, pages); err != nil {
+				return nil, err
+			}
+		}
+		if !isLevel {
 			stacks = append(stacks, made)
 		}
 		if len(stacks) > maxPictures {

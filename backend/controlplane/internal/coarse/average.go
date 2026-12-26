@@ -34,7 +34,7 @@ func (averages *averages) reduce(into []byte, rows rows) {
 	clear(sums)
 	clear(known)
 	for samples := range rows.all {
-		format.decode(row, format.littleEndian(samples, averages.spare))
+		format.number.Decode(row, format.littleEndian(samples, averages.spare))
 		averages.add(sums, known, row)
 	}
 	for i, sum := range sums {

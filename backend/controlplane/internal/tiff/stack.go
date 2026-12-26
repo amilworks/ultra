@@ -58,7 +58,7 @@ func (parser *parser) pictures(pages []page) ([]*Picture, error) {
 	if err != nil {
 		return nil, err
 	}
-	stacks, hasMasks, err := stackRest(stacks, pages)
+	stacks, hasMasks, err := parser.stackRest(stacks, pages)
 	if err != nil {
 		return nil, err
 	}

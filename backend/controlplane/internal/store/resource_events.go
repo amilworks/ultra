@@ -59,3 +59,11 @@ func shareEvents(eventType, actorUserID, actorOrgID string, at time.Time, via *v
 	}
 	return events
 }
+
+// lifecycleEvent is the entry in the history of a file for its deletion or its return.
+func lifecycleEvent(input domain.ResourceLifecycleMutationInput, eventType string, ts time.Time) domain.AppendResourceEventInput {
+	return domain.AppendResourceEventInput{
+		EventID: input.EventID, ResourceID: input.ResourceID, ActorUserID: input.ActorUserID, ActorOrgID: input.ActorOrgID,
+		EventType: eventType, TS: ts, Metadata: input.Metadata,
+	}
+}

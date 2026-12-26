@@ -3657,24 +3657,9 @@ func (s *PostgresStore) SoftDeleteResourceForUserWithEvent(
 		if err != nil {
 			return err
 		}
-		eventID := strings.TrimSpace(input.EventID)
-		if eventID == "" {
-			eventID = domain.NewID("resource_event")
-		}
-		eventRow, err := queries.CreateResourceEvent(ctx, sqlc.CreateResourceEventParams{
-			EventID:     eventID,
-			ResourceID:  resourceID,
-			ActorUserID: nullableText(input.ActorUserID),
-			ActorOrgID:  nullableText(input.ActorOrgID),
-			EventType:   "resource.deleted",
-			Ts:          timestamptz(ts),
-			Metadata:    jsonBytes(input.Metadata),
-		})
-		if err != nil {
-			return err
-		}
-		result.Resource, result.Event = resourceFromRow(row), resourceEventFromRow(eventRow)
-		return nil
+		result.Resource = resourceFromRow(row)
+		result.Event, err = createResourceEvent(ctx, queries, lifecycleEvent(input, "resource.deleted", ts))
+		return err
 	})
 	if err != nil {
 		return domain.ResourceLifecycleMutationResult{}, err
@@ -3713,24 +3698,9 @@ func (s *PostgresStore) RestoreResourceForUserWithEvent(
 		if err != nil {
 			return err
 		}
-		eventID := strings.TrimSpace(input.EventID)
-		if eventID == "" {
-			eventID = domain.NewID("resource_event")
-		}
-		eventRow, err := queries.CreateResourceEvent(ctx, sqlc.CreateResourceEventParams{
-			EventID:     eventID,
-			ResourceID:  resourceID,
-			ActorUserID: nullableText(input.ActorUserID),
-			ActorOrgID:  nullableText(input.ActorOrgID),
-			EventType:   "resource.restored",
-			Ts:          timestamptz(ts),
-			Metadata:    jsonBytes(input.Metadata),
-		})
-		if err != nil {
-			return err
-		}
-		result.Resource, result.Event = resourceFromRow(row), resourceEventFromRow(eventRow)
-		return nil
+		result.Resource = resourceFromRow(row)
+		result.Event, err = createResourceEvent(ctx, queries, lifecycleEvent(input, "resource.restored", ts))
+		return err
 	})
 	if err != nil {
 		return domain.ResourceLifecycleMutationResult{}, err

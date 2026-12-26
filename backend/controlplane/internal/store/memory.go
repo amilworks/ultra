@@ -2756,25 +2756,12 @@ func (s *MemoryStore) SoftDeleteResourceForUserWithEvent(
 	resource.DeletedAt = ts
 	resource.RetentionExpiresAt = ts.Add(defaultResourceRetention)
 	resource.UpdatedAt = ts
-	eventID := strings.TrimSpace(input.EventID)
-	if eventID == "" {
-		eventID = domain.NewID("resource_event")
-	}
-	event := domain.ResourceEventRecord{
-		EventID:     eventID,
-		ResourceID:  resource.ResourceID,
-		ActorUserID: strings.TrimSpace(input.ActorUserID),
-		ActorOrgID:  strings.TrimSpace(input.ActorOrgID),
-		EventType:   "resource.deleted",
-		TS:          ts,
-		Metadata:    cloneJSONMap(input.Metadata),
+	event, err := s.createResourceEventLocked(lifecycleEvent(input, "resource.deleted", ts))
+	if err != nil {
+		return domain.ResourceLifecycleMutationResult{}, err
 	}
 	s.resources[resource.ResourceID] = resource
-	s.resourceEvents = append(s.resourceEvents, event)
-	return domain.ResourceLifecycleMutationResult{
-		Resource: resourceWithNormalizedTags(resource),
-		Event:    event,
-	}, nil
+	return domain.ResourceLifecycleMutationResult{Resource: resourceWithNormalizedTags(resource), Event: event}, nil
 }
 
 func (s *MemoryStore) RestoreResourceForUserWithEvent(
@@ -2807,25 +2794,12 @@ func (s *MemoryStore) RestoreResourceForUserWithEvent(
 	resource.DeletedAt = time.Time{}
 	resource.RetentionExpiresAt = time.Time{}
 	resource.UpdatedAt = ts
-	eventID := strings.TrimSpace(input.EventID)
-	if eventID == "" {
-		eventID = domain.NewID("resource_event")
-	}
-	event := domain.ResourceEventRecord{
-		EventID:     eventID,
-		ResourceID:  resource.ResourceID,
-		ActorUserID: strings.TrimSpace(input.ActorUserID),
-		ActorOrgID:  strings.TrimSpace(input.ActorOrgID),
-		EventType:   "resource.restored",
-		TS:          ts,
-		Metadata:    cloneJSONMap(input.Metadata),
+	event, err := s.createResourceEventLocked(lifecycleEvent(input, "resource.restored", ts))
+	if err != nil {
+		return domain.ResourceLifecycleMutationResult{}, err
 	}
 	s.resources[resource.ResourceID] = resource
-	s.resourceEvents = append(s.resourceEvents, event)
-	return domain.ResourceLifecycleMutationResult{
-		Resource: resourceWithNormalizedTags(resource),
-		Event:    event,
-	}, nil
+	return domain.ResourceLifecycleMutationResult{Resource: resourceWithNormalizedTags(resource), Event: event}, nil
 }
 
 func (s *MemoryStore) ResourceStorageStats(ctx context.Context) (domain.ResourceStorageStats, error) {
@@ -3053,7 +3027,7 @@ func (s *MemoryStore) createResourceEventLocked(input domain.AppendResourceEvent
 		ActorOrgID:  strings.TrimSpace(input.ActorOrgID),
 		EventType:   strings.TrimSpace(input.EventType),
 		TS:          ts.UTC(),
-		Metadata:    mapOrEmpty(input.Metadata),
+		Metadata:    cloneJSONMap(input.Metadata),
 	}
 	s.resourceEvents = append(s.resourceEvents, record)
 	return record, nil

@@ -31,7 +31,6 @@ func asAda(router http.Handler, method, path, body string) *httptest.ResponseRec
 	return answer
 }
 
-// putFile enters a file of ada in the catalog. There is nothing on the disk.
 // softDelete puts a file into the trash.
 func softDelete(t *testing.T, mem *store.MemoryStore, resourceID, userID, orgID string, at time.Time) {
 	t.Helper()
@@ -42,6 +41,7 @@ func softDelete(t *testing.T, mem *store.MemoryStore, resourceID, userID, orgID 
 	}
 }
 
+// putFile enters a file of ada in the catalog. There is nothing on the disk.
 func putFile(t *testing.T, mem *store.MemoryStore, id string) {
 	t.Helper()
 	if _, err := mem.UpsertResource(t.Context(), domain.UpsertResourceInput{

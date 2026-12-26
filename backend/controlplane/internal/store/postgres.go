@@ -3290,12 +3290,18 @@ func (s *PostgresStore) CreateResourceCollection(ctx context.Context, input doma
 	var collection domain.ResourceCollectionRecord
 	err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
 		if parentID != "" {
-			// The foreign key is content with a deleted folder: it keeps its row.
+			// The foreign key is content with any folder, also a deleted one: it keeps its row.
+			var parentType string
 			if err := tx.QueryRow(ctx, `
-SELECT collection_id FROM control_resource_collections
-WHERE collection_id = $1 AND status = 'active'
-FOR SHARE`, parentID).Scan(&parentID); err != nil {
+SELECT c.collection_type FROM control_resource_collections c
+WHERE c.collection_id = @collection_id AND c.status = 'active' AND `+collectionOwnedSQL+`
+FOR SHARE`, pgx.StrictNamedArgs{
+				"collection_id": parentID, "user_id": ownerUserID, "org_id": strings.TrimSpace(input.OwnerOrgID),
+			}).Scan(&parentType); err != nil {
 				return err
+			}
+			if parentType != "folder" {
+				return ErrParentNotFolder
 			}
 		}
 		collection, err = scanCollection(tx.QueryRow(ctx, `

@@ -2315,9 +2315,19 @@ func (s *MemoryStore) CreateResourceCollection(ctx context.Context, input domain
 	if collectionID == "" {
 		collectionID = domain.NewID("collection")
 	}
+	ownerUserID := strings.TrimSpace(input.OwnerUserID)
+	if ownerUserID == "" {
+		ownerUserID = "local-user"
+	}
 	parentCollectionID := strings.TrimSpace(input.ParentCollectionID)
-	if parentCollectionID != "" && s.collections[parentCollectionID].Status != "active" {
-		return domain.ResourceCollectionRecord{}, ErrNotFound
+	if parentCollectionID != "" {
+		parent, err := s.ownActiveCollectionLocked(parentCollectionID, ownerUserID, input.OwnerOrgID)
+		if err != nil {
+			return domain.ResourceCollectionRecord{}, err
+		}
+		if parent.CollectionType != "folder" {
+			return domain.ResourceCollectionRecord{}, ErrParentNotFolder
+		}
 	}
 	if _, exists := s.collections[collectionID]; exists {
 		return domain.ResourceCollectionRecord{}, ErrConflict
@@ -2330,10 +2340,6 @@ func (s *MemoryStore) CreateResourceCollection(ctx context.Context, input domain
 	updatedAt := input.UpdatedAt
 	if updatedAt.IsZero() {
 		updatedAt = createdAt
-	}
-	ownerUserID := strings.TrimSpace(input.OwnerUserID)
-	if ownerUserID == "" {
-		ownerUserID = "local-user"
 	}
 	collectionType := strings.ToLower(strings.TrimSpace(input.CollectionType))
 	if collectionType == "" {

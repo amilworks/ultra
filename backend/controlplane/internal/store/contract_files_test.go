@@ -650,7 +650,7 @@ var folderContract = []contractCase{
 
 	{"a folder with subfolders stays, and nobody else learns of it", func(c contract) {
 		owner, stranger := newSomeone(), newSomeone()
-		parent := c.newFolder(owner, domain.CreateResourceCollectionInput{Name: "Study"})
+		parent := c.newFolder(owner, domain.CreateResourceCollectionInput{Name: "Study", CollectionType: "folder"})
 		child := c.newFolder(owner, domain.CreateResourceCollectionInput{Name: "Slides", ParentCollectionID: parent.CollectionID})
 		if child.ParentCollectionID != parent.CollectionID {
 			c.Fatalf("subfolder = %+v", child)
@@ -674,20 +674,30 @@ var folderContract = []contractCase{
 		c.lists(c.folders(owner, domain.ResourceCollectionListInput{}), parent.CollectionID, child.CollectionID)
 	}},
 
-	{"a folder needs its parent", func(c contract) {
-		owner := newSomeone()
-		deleted := c.newFolder(owner, domain.CreateResourceCollectionInput{})
+	{"a folder goes only into a folder of its owner", func(c contract) {
+		owner, reader := newSomeone(), newSomeone()
+		deleted := c.newFolder(owner, domain.CreateResourceCollectionInput{CollectionType: "folder"})
 		c.must(c.deleteFolder(deleted))
 		for _, parentID := range []string{domain.NewID("collection"), deleted.CollectionID} {
 			_, err := c.newSubfolder(owner, parentID)
 			c.refuses(err, ErrNotFound)
 		}
+		dataset := c.newFolder(owner, domain.CreateResourceCollectionInput{CollectionType: "dataset"})
+		_, err := c.newSubfolder(owner, dataset.CollectionID)
+		c.refuses(err, ErrParentNotFolder)
+
+		shared := c.newFolder(owner, domain.CreateResourceCollectionInput{CollectionType: "folder"})
+		c.shareFolder(shared, reader)
+		_, err = c.newSubfolder(reader, shared.CollectionID)
+		c.refuses(err, ErrNotFound)
+		_, err = c.newSubfolder(owner, shared.CollectionID)
+		c.must(err)
 	}},
 
 	{"nothing is put into a folder at the moment it is deleted", func(c contract) {
 		owner := newSomeone()
 		for range 25 {
-			parent := c.newFolder(owner, domain.CreateResourceCollectionInput{})
+			parent := c.newFolder(owner, domain.CreateResourceCollectionInput{CollectionType: "folder"})
 			var created, deleted error
 			c.atOnce(
 				func() error { _, created = c.newSubfolder(owner, parent.CollectionID); return nil },

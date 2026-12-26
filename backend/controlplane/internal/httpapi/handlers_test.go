@@ -13728,7 +13728,7 @@ func TestNestedResourceCollectionLifecycle(t *testing.T) {
 		Store:   memoryStore,
 	})
 
-	createCollection := func(t *testing.T, user string, body string) (int, resourceCollectionResponse) {
+	createCollectionAnswer := func(t *testing.T, user string, body string) (int, string) {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodPost, "/v2/resource-collections", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
@@ -13736,9 +13736,14 @@ func TestNestedResourceCollectionLifecycle(t *testing.T) {
 		req.Header.Set("X-Ultra-Org-Id", "org-a")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
+		return rec.Code, rec.Body.String()
+	}
+	createCollection := func(t *testing.T, user string, body string) (int, resourceCollectionResponse) {
+		t.Helper()
+		code, answer := createCollectionAnswer(t, user, body)
 		var decoded resourceCollectionResponse
-		_ = json.Unmarshal(rec.Body.Bytes(), &decoded)
-		return rec.Code, decoded
+		_ = json.Unmarshal([]byte(answer), &decoded)
+		return code, decoded
 	}
 
 	code, parent := createCollection(t, "alice", `{"name":"experiments","collection_type":"folder"}`)
@@ -13755,17 +13760,27 @@ func TestNestedResourceCollectionLifecycle(t *testing.T) {
 		t.Fatalf("child parent = %q, want %q", child.Collection.ParentCollectionID, parent.Collection.CollectionID)
 	}
 
-	// Another user must not be able to nest under alice's folder.
-	code, _ = createCollection(t, "mallory",
-		fmt.Sprintf(`{"name":"sneaky","collection_type":"folder","parent_collection_id":%q}`, parent.Collection.CollectionID))
-	if code != http.StatusNotFound {
-		t.Fatalf("cross-owner nest status = %d, want 404", code)
+	// A new folder goes only into a folder of its owner. Whoever reads a shared one gets the answer for a missing one.
+	if _, err := memoryStore.CreateResourceCollectionShareGrant(t.Context(), domain.CreateResourceCollectionShareGrantInput{
+		CollectionID: parent.Collection.CollectionID, OwnerUserID: "alice", OwnerOrgID: "org-a", GranteeUserID: "bob",
+	}); err != nil {
+		t.Fatal(err)
 	}
-
-	// Unknown parent is a 404, not a 500.
-	code, _ = createCollection(t, "alice", `{"name":"orphan","collection_type":"folder","parent_collection_id":"collection_missing"}`)
-	if code != http.StatusNotFound {
-		t.Fatalf("missing parent status = %d, want 404", code)
+	for user, parentID := range map[string]string{
+		"alice": "collection_missing", "bob": parent.Collection.CollectionID, "carol": parent.Collection.CollectionID,
+	} {
+		code, answer := createCollectionAnswer(t, user, fmt.Sprintf(`{"name":"late","collection_type":"folder","parent_collection_id":%q}`, parentID))
+		if code != http.StatusNotFound || !strings.Contains(answer, "parent collection not found") {
+			t.Fatalf("a folder of %s in %s = %d %s, want 404", user, parentID, code, answer)
+		}
+	}
+	code, dataset := createCollection(t, "alice", `{"name":"cells","collection_type":"dataset"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("create dataset status = %d, want 201", code)
+	}
+	code, answer := createCollectionAnswer(t, "alice", fmt.Sprintf(`{"name":"late","collection_type":"folder","parent_collection_id":%q}`, dataset.Collection.CollectionID))
+	if code != http.StatusBadRequest || !strings.Contains(answer, "parent collection must be a folder") {
+		t.Fatalf("a folder in a dataset = %d %s, want 400", code, answer)
 	}
 
 	// Deleting a folder with an active subfolder is blocked with 409.
@@ -13796,13 +13811,10 @@ func TestNestedResourceCollectionLifecycle(t *testing.T) {
 		t.Fatalf("delete parent after child status = %d, want 200", deleteParentRec.Code)
 	}
 
-	// A deleted parent is invisible to the owner-scoped lookup → 404 (the
-	// handler's explicit deleted-status branch covers stores that still
-	// return deleted rows).
 	code, _ = createCollection(t, "alice",
 		fmt.Sprintf(`{"name":"late","collection_type":"folder","parent_collection_id":%q}`, parent.Collection.CollectionID))
-	if code != http.StatusNotFound && code != http.StatusConflict {
-		t.Fatalf("nest under deleted parent status = %d, want 404 or 409", code)
+	if code != http.StatusNotFound {
+		t.Fatalf("nest under deleted parent status = %d, want 404", code)
 	}
 }
 

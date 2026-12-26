@@ -440,6 +440,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2ResourceCollectionResponse"
+        "400":
+          description: The name is missing, the type is unknown, or the parent is not a folder
+        "404":
+          description: Parent collection not found for this owner
     get:
       operationId: listV2ResourceCollections
       parameters:

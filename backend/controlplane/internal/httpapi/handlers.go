@@ -3435,37 +3435,13 @@ func (deps ServerDeps) handleCreateResourceCollection(w http.ResponseWriter, r *
 		return
 	}
 	principal := principalFromRequest(r)
-	parentCollectionID := strings.TrimSpace(req.ParentCollectionID)
-	if parentCollectionID != "" {
-		// Owner-scoped parent validation. Without it any caller could nest a
-		// collection under another user's folder by guessing its id (the FK
-		// checks existence only), and a bad id surfaced as a raw 500.
-		parent, parentErr := deps.Store.GetResourceCollectionForUser(
-			r.Context(), parentCollectionID, principal.UserID, principal.OrgID)
-		if parentErr != nil {
-			if errors.Is(parentErr, store.ErrNotFound) {
-				writeError(w, http.StatusNotFound, errors.New("parent collection not found"))
-				return
-			}
-			writeStoreError(w, parentErr)
-			return
-		}
-		if parent.Status == "deleted" {
-			writeError(w, http.StatusConflict, errors.New("parent collection is deleted"))
-			return
-		}
-		if parent.CollectionType != "folder" {
-			writeError(w, http.StatusBadRequest, errors.New("parent collection must be a folder"))
-			return
-		}
-	}
 	now := domain.Now()
 	collection, err := deps.Store.CreateResourceCollection(r.Context(), domain.CreateResourceCollectionInput{
 		OwnerUserID:        principal.UserID,
 		OwnerOrgID:         principal.OrgID,
 		OwnerRole:          principal.Role,
 		ProjectID:          strings.TrimSpace(req.ProjectID),
-		ParentCollectionID: parentCollectionID,
+		ParentCollectionID: strings.TrimSpace(req.ParentCollectionID),
 		Name:               name,
 		Description:        strings.TrimSpace(req.Description),
 		CollectionType:     collectionType,
@@ -3474,11 +3450,16 @@ func (deps ServerDeps) handleCreateResourceCollection(w http.ResponseWriter, r *
 		UpdatedAt:          now,
 		Metadata:           mapOrEmptyJSON(req.Metadata),
 	})
-	if err != nil {
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeError(w, http.StatusNotFound, errors.New("parent collection not found"))
+	case errors.Is(err, store.ErrParentNotFolder):
+		writeError(w, http.StatusBadRequest, err)
+	case err != nil:
 		writeStoreError(w, err)
-		return
+	default:
+		writeJSON(w, http.StatusCreated, resourceCollectionResponse{Collection: collection})
 	}
-	writeJSON(w, http.StatusCreated, resourceCollectionResponse{Collection: collection})
 }
 
 func (deps ServerDeps) handleListResourceCollections(w http.ResponseWriter, r *http.Request) {

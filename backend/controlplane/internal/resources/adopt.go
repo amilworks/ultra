@@ -64,7 +64,9 @@ type Upload struct {
 	Dedupe bool `json:"dedupe,omitempty"`
 }
 
-// StagedFile is the complete content of a file that is not a resource yet.
+// StagedFile is the complete content of a file that is not a resource yet. It can also be a folder that is one
+// resource, such as an OME-Zarr image. A folder stands where it belongs, bundles/<id>/<name>, and its digest is the one
+// of its manifest.
 type StagedFile struct {
 	ID        string // of the resource it becomes
 	Path      string
@@ -82,7 +84,8 @@ func (s *Service) Ingest(ctx context.Context, upload Upload, body io.Reader) (do
 	if err != nil {
 		return domain.ResourceRecord{}, err
 	}
-	return s.Adopt(ctx, upload, file)
+	adopted, err := s.Adopt(ctx, upload, file)
+	return adopted.Resource, err
 }
 
 func (s *Service) stage(name string, write func(io.Writer) error) (StagedFile, error) {
@@ -114,15 +117,20 @@ func (s *Service) Discard(file StagedFile) {
 	_ = os.Remove(file.Path)
 }
 
-// Adopt makes staged content a resource. A file gets into the catalog in no other way.
+// Adopt makes staged content a resource. A file gets into the catalog in no other way. A repeat is harmless.
 //
 // It writes a recovery file with all that is known and moves the content into place. Then one transaction checks the
-// limits, looks for the same content, and writes the row and its event. If that fails, the content is removed. If the
-// database does not say whether it failed, the content and the recovery file stay, and Recover ends the work.
-func (s *Service) Adopt(ctx context.Context, upload Upload, file StagedFile) (domain.ResourceRecord, error) {
+// limits, looks for the same content, and writes the row and its event. If that fails, the content is removed; only a
+// folder stays, so that its upload can be finished again. If the database does not say whether it failed, the content
+// and the recovery file stay, and Recover ends the work.
+func (s *Service) Adopt(ctx context.Context, upload Upload, file StagedFile) (domain.AdoptResourceResult, error) {
+	place, err := filepath.Rel(s.root, file.Path)
+	if err != nil {
+		return domain.AdoptResourceResult{}, err
+	}
 	entry := adoption{
 		ResourceID: file.ID,
-		Place:      filepath.Base(file.Path),
+		Place:      strings.TrimPrefix(place, incomingFolder+"/"),
 		Owner:      upload.Owner.normalized(),
 		CreatedAt:  domain.Now(),
 		SizeBytes:  file.SizeBytes,
@@ -131,44 +139,46 @@ func (s *Service) Adopt(ctx context.Context, upload Upload, file StagedFile) (do
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), adoptTime)
 	defer cancel()
-	resource, err := s.adopt(ctx, entry)
+	adopted, err := s.adopt(ctx, entry)
 	if err != nil {
-		s.Discard(file)
-		return domain.ResourceRecord{}, fmt.Errorf("adopt %s: %w", file.ID, err)
+		if !entry.folder() {
+			s.Discard(file)
+		}
+		return domain.AdoptResourceResult{}, fmt.Errorf("adopt %s: %w", file.ID, err)
 	}
-	return resource, nil
+	return adopted, nil
 }
 
-func (s *Service) adopt(ctx context.Context, entry adoption) (domain.ResourceRecord, error) {
+func (s *Service) adopt(ctx context.Context, entry adoption) (domain.AdoptResourceResult, error) {
 	root, err := os.OpenRoot(s.root)
 	if err != nil {
-		return domain.ResourceRecord{}, err
+		return domain.AdoptResourceResult{}, err
 	}
 	defer root.Close()
 	// The lock keeps Recover away from an adoption that is still going on.
 	lock, err := AcquireLock(ctx, root, entry.ResourceID, "")
 	if err != nil {
-		return domain.ResourceRecord{}, err
+		return domain.AdoptResourceResult{}, err
 	}
 	defer lock.drop()
-	var resource domain.ResourceRecord
+	var adopted domain.AdoptResourceResult
 	if err = writeNote(root, entry.note(), entry); err == nil {
-		resource, err = s.complete(ctx, root, entry)
+		adopted, err = s.complete(ctx, root, entry)
 	}
 	if err != nil && !errors.Is(err, store.ErrOutcomeUnknown) {
 		s.forget(ctx, root, entry)
 	}
-	return resource, err
+	return adopted, err
 }
 
 // complete takes an adoption from its recovery file to the end. Steps that were done before are not done twice.
-func (s *Service) complete(ctx context.Context, root *os.Root, entry adoption) (domain.ResourceRecord, error) {
+func (s *Service) complete(ctx context.Context, root *os.Root, entry adoption) (domain.AdoptResourceResult, error) {
 	if err := s.moveIntoPlace(root, entry); err != nil {
-		return domain.ResourceRecord{}, err
+		return domain.AdoptResourceResult{}, err
 	}
 	limits, err := s.limits(ctx, entry.Owner, entry.Upload.ProjectID)
 	if err != nil {
-		return domain.ResourceRecord{}, err
+		return domain.AdoptResourceResult{}, err
 	}
 	path := filepath.Join(s.root, entry.Place)
 	input := domain.AdoptResourceInput{Resource: s.describe(path, entry), Limits: limits}
@@ -182,21 +192,21 @@ func (s *Service) complete(ctx context.Context, root *os.Root, entry adoption) (
 			EventType: "resource.upload_deduplicated", Metadata: entry.Upload.EventData,
 		}
 	}
-	result, err := s.enter(ctx, input)
+	adopted, err := s.enter(ctx, input)
 	if err != nil {
-		return domain.ResourceRecord{}, err
+		return domain.AdoptResourceResult{}, err
 	}
-	if result.Duplicate {
+	if adopted.Resource.ResourceID != entry.ResourceID { // the owner has the same content already
 		s.forget(ctx, root, entry)
-		return result.Resource, nil
+		return adopted, nil
 	}
 	if err := root.Remove(entry.note()); err != nil {
 		slog.WarnContext(ctx, "the recovery file of a finished upload was not removed", "resource_id", entry.ResourceID, "error", err)
 	}
 	if s.formats != nil {
-		s.formats.Adopted(ctx, path, result.Resource)
+		s.formats.Adopted(ctx, path, adopted.Resource)
 	}
-	return result.Resource, nil
+	return adopted, nil
 }
 
 func (s *Service) moveIntoPlace(root *os.Root, entry adoption) error {

@@ -3,6 +3,8 @@ package resources
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"io/fs"
@@ -157,6 +159,103 @@ func TestAnUploadThatIsNotEnteredLeavesNothing(t *testing.T) {
 				t.Fatalf("on disk: %v, want only the first file %v", after, before)
 			}
 		})
+	}
+}
+
+// putFolder uploads a folder that is one resource, up to the point where it is adopted.
+func putFolder(t *testing.T, files *Service) StagedFile {
+	t.Helper()
+	folder := StagedFile{ID: domain.NewID("file"), SizeBytes: 9}
+	folder.Path = filepath.Join(files.root, "bundles", folder.ID, "scan.ome.zarr")
+	manifest := "manifest"
+	for name, content := range map[string]string{".zgroup": "{", TreeManifestPath: manifest} {
+		path := filepath.Join(folder.Path, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	digest := sha256.Sum256([]byte(manifest))
+	folder.SHA256 = hex.EncodeToString(digest[:])
+	return folder
+}
+
+func TestAFolderIsAdoptedWhereItStands(t *testing.T) {
+	files, mem := newService(t)
+	ctx, folder := context.Background(), putFolder(t, files)
+	content := onDisk(t, files)
+
+	mem.limit(t, "ann", 1)
+	other, err := files.Ingest(ctx, ann("a.txt"), strings.NewReader("a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var quota *domain.ResourceQuotaError
+	if _, err := files.Adopt(ctx, ann("scan.ome.zarr"), folder); !errors.As(err, &quota) {
+		t.Fatalf("error = %v, want the limit", err)
+	}
+	if _, _, _, err := files.SoftDelete(ctx, domain.ResourceLifecycleMutationInput{ResourceID: other.ResourceID, OwnerUserID: "ann", OwnerOrgID: "lab"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, existing := range []bool{false, true} {
+		adopted, err := files.Adopt(ctx, ann("scan.ome.zarr"), folder)
+		if err != nil || adopted.Existing != existing || adopted.Resource.ResourceID != folder.ID {
+			t.Fatalf("adopted = %+v, %v", adopted, err)
+		}
+		if resource := adopted.Resource; resource.StorageURI != StorageURI(folder.Path) || resource.SizeBytes != 9 || resource.SHA256 != folder.SHA256 {
+			t.Fatalf("row = %+v", resource)
+		}
+	}
+	for _, name := range append(content, ".meta/"+folder.ID+".json") {
+		if !slices.Contains(onDisk(t, files), name) {
+			t.Fatalf("on disk: %v, want %s", onDisk(t, files), name)
+		}
+	}
+	if _, _, _, err := files.SoftDelete(ctx, domain.ResourceLifecycleMutationInput{ResourceID: folder.ID, OwnerUserID: "ann", OwnerOrgID: "lab"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := files.Adopt(ctx, ann("scan.ome.zarr"), folder); !errors.Is(err, ErrDeleted) {
+		t.Fatalf("error = %v, want that the folder is deleted", err)
+	}
+}
+
+func TestRecoverAFolder(t *testing.T) {
+	for _, damaged := range []bool{false, true} {
+		files, mem := newService(t)
+		folder := putFolder(t, files)
+		content := onDisk(t, files)
+		mem.adopt = func(domain.AdoptResourceInput) (domain.AdoptResourceResult, error) {
+			return domain.AdoptResourceResult{}, store.ErrOutcomeUnknown
+		}
+		if _, err := files.Adopt(context.Background(), ann("scan.ome.zarr"), folder); !errors.Is(err, store.ErrOutcomeUnknown) {
+			t.Fatal(err)
+		}
+		mem.adopt = nil
+		if damaged {
+			if err := os.WriteFile(filepath.Join(folder.Path, TreeManifestPath), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := files.Recover(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		want := content
+		_, err := mem.GetResourceForOwner(context.Background(), folder.ID, "ann", "lab")
+		if damaged {
+			if !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("lookup of the damaged folder: %v, want no row", err)
+			}
+		} else {
+			if err != nil {
+				t.Fatal(err)
+			}
+			want = append([]string{".meta/" + folder.ID + ".json"}, content...)
+		}
+		if got := onDisk(t, files); !slices.Equal(got, want) {
+			t.Fatalf("on disk: %v, want %v", got, want)
+		}
 	}
 }
 

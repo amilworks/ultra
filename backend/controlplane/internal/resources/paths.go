@@ -7,6 +7,9 @@ import (
 	"unicode"
 )
 
+// TreeManifestPath is where a folder that is one resource lists its files, with their sizes and digests.
+const TreeManifestPath = ".ultra/tree-manifest.json"
+
 // PathIsUnderRoot reports whether candidate is root or lies below it.
 func PathIsUnderRoot(root string, candidate string) bool {
 	rel, err := filepath.Rel(root, candidate)

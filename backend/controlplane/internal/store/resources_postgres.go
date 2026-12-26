@@ -53,7 +53,7 @@ func (s *PostgresStore) adoptResourceTx(ctx context.Context, tx pgx.Tx, input do
 		if !sameStoredFile(existing, resource) {
 			return domain.AdoptResourceResult{}, ErrConflict
 		}
-		return domain.AdoptResourceResult{Resource: existing}, nil
+		return domain.AdoptResourceResult{Resource: existing, Existing: true}, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return domain.AdoptResourceResult{}, err
@@ -67,7 +67,7 @@ func (s *PostgresStore) adoptResourceTx(ctx context.Context, tx pgx.Tx, input do
 			event := *input.DuplicateEvent
 			event.ResourceID = row.ResourceID
 			_, err = createResourceEvent(ctx, queries, event)
-			return domain.AdoptResourceResult{Resource: resourceFromRow(row), Duplicate: true}, err
+			return domain.AdoptResourceResult{Resource: resourceFromRow(row), Existing: true}, err
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return domain.AdoptResourceResult{}, err

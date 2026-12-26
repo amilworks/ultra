@@ -115,9 +115,9 @@ func TestAdoptResourceEntersAFileOnce(t *testing.T) {
 		ctx := context.Background()
 		owner := domain.NewID("user")
 		input := newFile(owner, "a")
-		for range 2 {
+		for _, existing := range []bool{false, true} {
 			result, err := store.AdoptResource(ctx, input)
-			if err != nil || result.Duplicate || result.Resource.ResourceID != input.Resource.ResourceID || result.Resource.Status != "active" {
+			if err != nil || result.Existing != existing || result.Resource.ResourceID != input.Resource.ResourceID || result.Resource.Status != "active" {
 				t.Fatalf("adopted = %+v, %v, want the file", result, err)
 			}
 		}
@@ -164,13 +164,13 @@ func TestAdoptResourceFindsTheSameContent(t *testing.T) {
 		old, first := newFile(owner, "a"), newFile(owner, "a")
 		old.Resource.CreatedAt = domain.Now().Add(-time.Hour)
 		adopt(old)
-		if result := adopt(first); result.Duplicate {
+		if result := adopt(first); result.Existing {
 			t.Fatal("a file that asked for no comparison was compared")
 		}
 
 		second := again(owner)
 		result := adopt(second)
-		if !result.Duplicate || result.Resource.ResourceID != first.Resource.ResourceID {
+		if !result.Existing || result.Resource.ResourceID != first.Resource.ResourceID {
 			t.Fatalf("same content = %+v, want the newest file with it, %s", result, first.Resource.ResourceID)
 		}
 		if _, err := store.GetResourceForOwner(ctx, second.Resource.ResourceID, owner, ""); !errors.Is(err, ErrNotFound) {
@@ -179,7 +179,7 @@ func TestAdoptResourceFindsTheSameContent(t *testing.T) {
 		if types := eventTypes(t, store, first.Resource.ResourceID); !slices.Equal(types, []string{"resource.upload_deduplicated", "resource.uploaded"}) {
 			t.Fatalf("events = %v, want the upload and the repeat", types)
 		}
-		if result := adopt(again(domain.NewID("user"))); result.Duplicate {
+		if result := adopt(again(domain.NewID("user"))); result.Existing {
 			t.Fatal("a file of another person was used")
 		}
 		for _, input := range []domain.AdoptResourceInput{old, first} {
@@ -187,7 +187,7 @@ func TestAdoptResourceFindsTheSameContent(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if result := adopt(again(owner)); result.Duplicate {
+		if result := adopt(again(owner)); result.Existing {
 			t.Fatal("a deleted file was used")
 		}
 	})

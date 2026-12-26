@@ -60,7 +60,9 @@ type AdoptResourceInput struct {
 	Limits         []ResourceLimit
 }
 
+// AdoptResourceResult is the new file, or the one that was in the catalog before: the same file, or one with the same
+// content.
 type AdoptResourceResult struct {
-	Resource  ResourceRecord
-	Duplicate bool // Resource is a file that the owner had before
+	Resource ResourceRecord
+	Existing bool
 }

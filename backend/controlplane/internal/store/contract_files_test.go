@@ -249,7 +249,7 @@ var fileContract = []contractCase{
 		again.DuplicateEvent = &domain.AppendResourceEventInput{EventType: "resource.upload_deduplicated"}
 		same, err := c.store.AdoptResource(c.Context(), again)
 		c.must(err)
-		if !same.Duplicate || same.Resource.ResourceID != ids[0] {
+		if !same.Existing || same.Resource.ResourceID != ids[0] {
 			c.Fatalf("file with the same bytes = %+v, want %s", same, ids[0])
 		}
 	}},

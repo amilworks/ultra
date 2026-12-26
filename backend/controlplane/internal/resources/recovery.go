@@ -33,6 +33,8 @@ type adoption struct {
 
 func (entry adoption) staged() string { return filepath.Join(incomingFolder, entry.Place) }
 
+func (entry adoption) folder() bool { return strings.HasPrefix(entry.Place, BundlesDir+"/") }
+
 func (entry adoption) note() string {
 	return filepath.Join(RecoveryDir, RecoveryName(entry.ResourceID))
 }
@@ -185,7 +187,8 @@ func readAdoption(root *os.Root, resourceID string) (adoption, error) {
 		return adoption{}, err
 	}
 	place, err := CleanRelativePath(entry.Place)
-	if err != nil || entry.ResourceID != resourceID || !strings.HasPrefix(place, resourceID+"__") {
+	if err != nil || entry.ResourceID != resourceID ||
+		!strings.HasPrefix(place, resourceID+"__") && !strings.HasPrefix(place, BundlesDir+"/"+resourceID+"/") {
 		return adoption{}, errors.New("the recovery file does not belong to this file")
 	}
 	entry.Place = place
@@ -212,7 +215,9 @@ var errDamaged = errors.New("the content is not what was uploaded")
 // findContent looks for the content where it belongs and where it was written, and compares it with the recovery file.
 func findContent(root *os.Root, entry *adoption) error {
 	name := entry.Place
-	if _, err := root.Lstat(name); errors.Is(err, os.ErrNotExist) {
+	if entry.folder() {
+		name = filepath.Join(entry.Place, TreeManifestPath)
+	} else if _, err := root.Lstat(name); errors.Is(err, os.ErrNotExist) {
 		name = entry.staged()
 	}
 	if err := ValidateSourcePath(root, name, false); err != nil {
@@ -232,15 +237,19 @@ func findContent(root *os.Root, entry *adoption) error {
 	if entry.SHA256 == "" {
 		entry.SizeBytes, entry.SHA256 = size, digest
 	}
-	if size != entry.SizeBytes || digest != entry.SHA256 {
+	if digest != entry.SHA256 || size != entry.SizeBytes && !entry.folder() {
 		return errDamaged
 	}
 	return nil
 }
 
-// forget removes content that did not become a resource, and last its recovery file.
+// forget removes content that did not become a resource, and last its recovery file. A folder stays.
 func (s *Service) forget(ctx context.Context, root *os.Root, entry adoption) {
-	for _, name := range []string{entry.staged(), entry.Place, entry.ownerNote(), entry.note()} {
+	names := []string{entry.ownerNote(), entry.note()}
+	if !entry.folder() {
+		names = append([]string{entry.staged(), entry.Place}, names...)
+	}
+	for _, name := range names {
 		if err := root.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
 			slog.WarnContext(ctx, "a file that is not needed was not removed", "file", name, "error", err)
 			return

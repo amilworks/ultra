@@ -3862,7 +3862,7 @@ func (deps ServerDeps) handleCompleteUploadSessionFile(w http.ResponseWriter, r 
 		})
 		return
 	}
-	resource, err := files.Adopt(r.Context(), resources.Upload{
+	adopted, err := files.Adopt(r.Context(), resources.Upload{
 		Owner:       resources.Owner(principal),
 		Name:        file.OriginalName,
 		ContentType: file.ContentType,
@@ -3877,20 +3877,21 @@ func (deps ServerDeps) handleCompleteUploadSessionFile(w http.ResponseWriter, r 
 		writeStoreError(w, err)
 		return
 	}
-	session, file, err = deps.finishUploadSessionFile(r.Context(), sessions, session, file, resource.ResourceID, staged.SHA256, principal)
+	session, file, err = deps.finishUploadSessionFile(r.Context(), sessions, session, file, adopted.Resource.ResourceID, staged.SHA256, principal)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, uploadSessionFileCompleteResponse{Session: session, File: file, Resource: uploadedFileRecordFromCatalog(resource)})
+	writeJSON(w, http.StatusOK, uploadSessionFileCompleteResponse{Session: session, File: file, Resource: uploadedFileRecordFromCatalog(adopted.Resource)})
 }
 
 // handleFinalizeUploadBundle commits the directory-format bundle(s) of an upload session
 // (OME-Zarr folder uploads) as catalog resources — ONE resource per bundle, pointing at its
 // reconstructed tree under {root}/bundles/{id}/{name}. Members were already written there by
-// the per-file complete handler. Idempotent (UpsertResource on a stable bundle id).
+// the per-file complete handler. Idempotent: a repeat answers with the same resources.
 func (deps ServerDeps) handleFinalizeUploadBundle(w http.ResponseWriter, r *http.Request) {
-	if !deps.ready(w) {
+	files, ok := deps.files(w)
+	if !ok {
 		return
 	}
 	root, err := deps.resolvedUploadRoot()
@@ -3931,7 +3932,7 @@ func (deps ServerDeps) handleFinalizeUploadBundle(w http.ResponseWriter, r *http
 			unlockBundles[index]()
 		}
 	}()
-	files, err := sessions.ListUploadSessionFiles(r.Context(), session.SessionID)
+	members, err := sessions.ListUploadSessionFiles(r.Context(), session.SessionID)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -3945,7 +3946,7 @@ func (deps ServerDeps) handleFinalizeUploadBundle(w http.ResponseWriter, r *http
 	for _, top := range bundleTops {
 		bundle := bundles[top]
 		dir := bundleDirPath(root, bundle)
-		identity, identityErr := finalizedBundleTreeIdentity(dir, top, bundle, files)
+		identity, identityErr := finalizedBundleTreeIdentity(dir, top, bundle, members)
 		if identityErr != nil {
 			writeError(w, http.StatusConflict, fmt.Errorf("directory-format bundle %q is not finalizable: %w", bundle.Name, identityErr))
 			return
@@ -3953,66 +3954,35 @@ func (deps ServerDeps) handleFinalizeUploadBundle(w http.ResponseWriter, r *http
 		prepared = append(prepared, preparedBundle{info: bundle, dir: dir, identity: identity})
 	}
 
-	now := domain.Now().Format(time.RFC3339Nano)
 	results := make([]uploadedFileRecord, 0, len(prepared))
 	newlyCataloged := 0
-	catalog, hasCatalog := deps.resourceCatalogStore()
 	for _, bundle := range prepared {
-		b := bundle.info
-		if hasCatalog {
-			existing, lookupErr := catalog.GetResourceForUser(
-				r.Context(), b.ID, principal.UserID, principal.OrgID,
-			)
-			if lookupErr == nil {
-				existingPath, pathErr := resolveCatalogResourcePath(root, existing)
-				if pathErr != nil || filepath.Clean(existingPath) != filepath.Clean(bundle.dir) ||
-					existing.Status != "active" || existing.OriginalName != b.Name ||
-					existing.SizeBytes != bundle.identity.SizeBytes ||
-					!strings.EqualFold(existing.SHA256, bundle.identity.ManifestSHA256) {
-					writeError(w, http.StatusConflict, fmt.Errorf(
-						"directory-format bundle %q is already cataloged with a different immutable identity", b.Name,
-					))
-					return
-				}
-				results = append(results, uploadedFileRecordFromCatalog(existing))
-				continue
-			}
-			if !errors.Is(lookupErr, store.ErrNotFound) {
-				writeStoreError(w, lookupErr)
-				return
-			}
+		adopted, err := files.Adopt(r.Context(), resources.Upload{
+			Owner:       resources.Owner(principal),
+			Name:        bundle.info.Name,
+			ContentType: "application/octet-stream",
+			ProjectID:   session.ProjectID,
+			SourceType:  "upload",
+			SourceURI:   uploadSessionSourceURI(session.SessionID, bundle.info.ID),
+			Event:       "resource.uploaded",
+			EventData:   domain.JSONMap{"upload_session_id": session.SessionID},
+		}, resources.StagedFile{
+			ID: bundle.info.ID, Path: bundle.dir, SizeBytes: bundle.identity.SizeBytes, SHA256: bundle.identity.ManifestSHA256,
+		})
+		if errors.Is(err, store.ErrConflict) || errors.Is(err, resources.ErrDeleted) {
+			writeError(w, http.StatusConflict, fmt.Errorf(
+				"directory-format bundle %q is already cataloged with a different immutable identity", bundle.info.Name,
+			))
+			return
 		}
-		// Bundle members are retained before they become one catalog resource.
-		// Enforce quota again on the final physical tree size so the generated
-		// manifest overhead and the aggregate member bytes are both charged.
-		if err := deps.resources.CheckRoom(r.Context(), resources.Owner(principal), domain.ResourceRequest{
-			ProjectID: session.ProjectID, Resources: 1, Bytes: bundle.identity.SizeBytes,
-		}); err != nil {
+		if err != nil {
 			writeStoreError(w, err)
 			return
 		}
-		record := uploadedFileRecord{
-			FileID:       b.ID,
-			OriginalName: b.Name,
-			ContentType:  "application/octet-stream",
-			SizeBytes:    bundle.identity.SizeBytes,
-			SHA256:       bundle.identity.ManifestSHA256,
-			CreatedAt:    now,
-			SourceURI:    uploadSessionSourceURI(session.SessionID, b.ID),
-			ProjectID:    session.ProjectID,
-			PreviewURL:   "/v2/uploads/" + url.PathEscape(b.ID) + "/preview",
-			Principal:    principal.record(),
+		results = append(results, uploadedFileRecordFromCatalog(adopted.Resource))
+		if !adopted.Existing {
+			newlyCataloged++
 		}
-		if err := deps.catalogUploadedFileAtPath(r.Context(), root, bundle.dir, record, "resource.uploaded"); err != nil {
-			writeError(w, http.StatusInternalServerError, err)
-			return
-		}
-		results = append(results, record)
-		newlyCataloged++
-	}
-	if len(results) == 0 {
-		writeError(w, http.StatusBadRequest, errors.New("no bundle contents found to finalize"))
-		return
 	}
 	if newlyCataloged > 0 {
 		deps.recordUploadSessionEvent(r.Context(), session, principal, "upload_session.bundle_finalized", domain.JSONMap{
@@ -9501,25 +9471,6 @@ func (deps ServerDeps) catalogUploadedFileWithEventMetadata(ctx context.Context,
 	}
 	resource.TrustedSourceRunID = record.TrustedSourceRunID
 	return deps.catalogResourceRecordWithEventMetadata(ctx, root, resource, eventType, eventMetadata)
-}
-
-func (deps ServerDeps) catalogUploadedFileAtPath(ctx context.Context, root string, path string, record uploadedFileRecord, eventType string) error {
-	resource := resourceRecord{
-		FileID:             record.FileID,
-		OriginalName:       record.OriginalName,
-		ContentType:        contentTypeForUpload(record.OriginalName, record.ContentType),
-		SizeBytes:          record.SizeBytes,
-		SHA256:             record.SHA256,
-		CreatedAt:          record.CreatedAt,
-		SourceType:         "upload",
-		ResourceKind:       resourceKindForContent(record.OriginalName, record.ContentType),
-		SourceURI:          record.SourceURI,
-		ProjectID:          record.ProjectID,
-		PreviewURL:         record.PreviewURL,
-		Principal:          record.Principal,
-		TrustedSourceRunID: record.TrustedSourceRunID,
-	}
-	return deps.catalogResourceRecordAtPathWithEventMetadata(ctx, root, path, resource, eventType, nil)
 }
 
 func (deps ServerDeps) catalogResourceRecordWithEventMetadata(ctx context.Context, root string, record resourceRecord, eventType string, eventMetadata domain.JSONMap) error {

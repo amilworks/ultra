@@ -17,14 +17,14 @@ func (s *MemoryStore) AdoptResource(_ context.Context, input domain.AdoptResourc
 		if !resourceVisibleToOwner(existing, resource.OwnerUserID, resource.OwnerOrgID) || !sameStoredFile(existing, resource) {
 			return domain.AdoptResourceResult{}, ErrConflict
 		}
-		return domain.AdoptResourceResult{Resource: existing}, nil
+		return domain.AdoptResourceResult{Resource: existing, Existing: true}, nil
 	}
 	if input.DuplicateEvent != nil {
 		if existing, ok := s.newestSameContentLocked(resource); ok {
 			event := *input.DuplicateEvent
 			event.ResourceID = existing.ResourceID
 			_, err := s.createResourceEventLocked(event)
-			return domain.AdoptResourceResult{Resource: existing, Duplicate: true}, err
+			return domain.AdoptResourceResult{Resource: existing, Existing: true}, err
 		}
 	}
 	if err := s.checkResourceLimitsLocked(input.Limits, resourceRequest(resource)); err != nil {

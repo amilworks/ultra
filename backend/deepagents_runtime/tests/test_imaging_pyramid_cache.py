@@ -187,6 +187,17 @@ def test_a_copy_that_fails_leaves_the_original_in_use(pyramids, monkeypatch, tmp
     assert os.strerror(errno.ENOSPC) in caplog.text
 
 
+def test_a_copy_that_gets_no_room_does_not_take_it_from_the_next(pyramids, monkeypatch):
+    def fail(_incoming):
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(pyramid_cache, "_evict_pyramid_cache", fail)
+
+    with pytest.raises(RuntimeError):
+        pyramid_cache.localize_pyramid(pyramids("fixture"))
+    assert pyramid_cache._pyramid_bytes_arriving == 0
+
+
 def test_cold_localized_pyramid_rejects_source_replacement_during_copy(
     pyramids, monkeypatch, tmp_path
 ):

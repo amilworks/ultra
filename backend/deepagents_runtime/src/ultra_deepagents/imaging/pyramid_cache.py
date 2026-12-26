@@ -92,8 +92,9 @@ def _pyramid_cache_space(size: int) -> Iterator[None]:
             )
         )
         _pyramid_bytes_arriving += size
-        _evict_pyramid_cache(_pyramid_bytes_arriving)
     try:
+        with _pyramid_space:
+            _evict_pyramid_cache(_pyramid_bytes_arriving)
         yield
     finally:
         with _pyramid_space:

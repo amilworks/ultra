@@ -14,6 +14,7 @@ import io
 import json
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -198,8 +199,7 @@ def test_vision_subagent_registers_with_tool_and_no_permissions():
     s = _settings()
     tools = vision_pkg.build_vision_tools(s, workspace_dir="/tmp/ws", artifact_dir="/tmp/out")
     [v] = build_subagents([VISION_REASONER], s, tools={"vision": tools}, backend=StateBackend())
-    assert "inspect_images" in [t.name for t in v["tools"]]
-    assert "extract_paper_table_evidence" in [t.name for t in v["tools"]]
+    assert [t.name for t in v["tools"]] == ["inspect_images", "screen_images"]
     assert v["response_format"] is not SCOPED_DELEGATION_RESPONSE_FORMAT  # deep-copied
     assert v["response_format"] == SCOPED_DELEGATION_RESPONSE_FORMAT
     assert "permissions" not in v  # inherits parent read-only perms; never self-sets
@@ -730,37 +730,22 @@ def test_extract_paper_table_retry_preserves_json_mode_and_seals_successful_budg
     assert raw_path.read_bytes() == raw.encode("utf-8")
 
 
-def test_extract_paper_table_evidence_rejects_operator_strings_without_attestation(
-    monkeypatch,
-    tmp_path,
-):
-    fake = _FakeModel(_ai("{}"))
-    monkeypatch.setattr(vision_client, "build_vision_chat_model", lambda _settings: fake)
-    tools = {
-        tool.name: tool
-        for tool in vision_pkg.build_vision_tools(
-            _settings(),
-            workspace_dir=str(tmp_path),
-            artifact_dir=str(tmp_path),
-            paper_context=_ctx("Read Table 2"),
+@pytest.mark.parametrize(
+    "missing",
+    ["qwen_vlm_deployment_attestation_path", "qwen_vlm_deployment_attestation_sha256"],
+)
+def test_the_table_tool_is_offered_only_with_an_attested_deployment(tmp_path, missing):
+    def names(settings: RuntimeSettings) -> list[str]:
+        tools = vision_pkg.build_vision_tools(
+            settings, artifact_dir=tmp_path, paper_context=_ctx("Read Table 2")
         )
-    }
+        return [tool.name for tool in tools]
 
-    output = tools["extract_paper_table_evidence"].invoke(
-        {
-            "paper_id": "alloy",
-            "extraction_spec": _table_spec(
-                page=2,
-                table_id="table-2",
-                rows=[{"row_id": "r1", "label": "row"}],
-                columns=[{"column_id": "c1", "label": "value", "unit": None}],
-            ),
-        }
-    )
+    attested = _attested_settings(tmp_path)
 
-    assert "independently mounted" in output
-    assert "Operator model revision/runtime strings are not attestation" in output
-    assert not fake.calls
+    assert names(attested) == ["inspect_images", "extract_paper_table_evidence", "screen_images"]
+    # The settings that name a model revision and a runtime attest nothing.
+    assert names(replace(attested, **{missing: ""})) == ["inspect_images", "screen_images"]
 
 
 def test_extract_paper_table_evidence_rejects_non_json_model_output(
@@ -820,7 +805,7 @@ def test_paper_table_tool_schema_is_closed_and_requires_scientific_identity_fiel
     tool = {
         item.name: item
         for item in vision_pkg.build_vision_tools(
-            _settings(),
+            _attested_settings(tmp_path),
             workspace_dir=str(tmp_path),
             artifact_dir=str(tmp_path),
             paper_context=_ctx("Read a table"),

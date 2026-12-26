@@ -288,4 +288,11 @@ def build_vision_tools(
             + report
         )
 
-    return [inspect_images, extract_paper_table_evidence, screen_images]
+    tools = [inspect_images, screen_images]
+    # Only an attested deployment can seal a table. Without one the tool would refuse every call.
+    if (
+        settings.qwen_vlm_deployment_attestation_path
+        and settings.qwen_vlm_deployment_attestation_sha256
+    ):
+        tools.insert(1, extract_paper_table_evidence)
+    return tools

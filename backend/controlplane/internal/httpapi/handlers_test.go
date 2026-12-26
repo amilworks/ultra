@@ -15113,10 +15113,13 @@ func testRGBPNGBytes(t *testing.T, width int, height int, pixels []color.RGBA) [
 // Both claims are only a little above the limits, so that this test does no harm if they are gone.
 func TestOMEMetadataDoesNotFollowEveryClaim(t *testing.T) {
 	describe := func(claims string) (*omeTIFFMetadata, error) {
-		page := newLensTestPage(4, 4)
-		page.texts = map[int]string{270: `<OME><Image><Pixels SizeX="4" SizeY="4" ` + claims + `</Pixels></Image></OME>`}
+		text := `<OME><Image><Pixels SizeX="4" SizeY="4" ` + claims + `</Pixels></Image></OME>`
+		// A TIFF whose only page has only a description. The text begins at byte 26.
+		file := append([]byte("II*\x00"), 8, 0, 0, 0, 1, 0, 14, 1, 2, 0)
+		file = binary.LittleEndian.AppendUint32(file, uint32(len(text)))
+		file = append(file, 26, 0, 0, 0, 0, 0, 0, 0)
 		path := filepath.Join(t.TempDir(), "claims.ome.tif")
-		if err := os.WriteFile(path, lensTestTIFF(page), 0o600); err != nil {
+		if err := os.WriteFile(path, append(file, text...), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		return omeTIFFMetadataForPath(path)
@@ -15126,7 +15129,7 @@ func TestOMEMetadataDoesNotFollowEveryClaim(t *testing.T) {
 		if (err == nil) != isFine {
 			t.Errorf("%d channels: %v", channels, err)
 		}
-		if isFine && len(meta.ChannelNames) != channels {
+		if isFine && err == nil && len(meta.ChannelNames) != channels {
 			t.Errorf("%d channels have %d names", channels, len(meta.ChannelNames))
 		}
 	}

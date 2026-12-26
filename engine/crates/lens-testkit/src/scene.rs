@@ -32,6 +32,7 @@ pub fn view(info: &SourceInfo, window: Window) -> View {
                     true => ChannelColor::Solid(Rgb(*color)),
                     false => ChannelColor::Map(ColorMap::Gray),
                 },
+                marks: false,
             })
             .collect(),
         mixing: Mixing::Add,

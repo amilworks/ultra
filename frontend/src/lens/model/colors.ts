@@ -15,6 +15,10 @@ export const CHANNEL_COLORS = [
   { name: "White", color: "#ffffff" },
 ] as const;
 
+/** What a slice shows instead of a value below the window of its channel, and above it, if it is
+ * asked for marks. `MARKS` in `engine/crates/lens-core/src/color/mod.rs` */
+export const MARK_COLORS = { below: "#55bbff", above: "#ff4488" } as const;
+
 /** From the darkest to the brightest value through several colours. For a single channel. */
 export const COLOR_MAPS: Record<ColorMapName, string> = {
   gray: "Gray",

@@ -71,6 +71,17 @@ largest of each component. Missing channels take no part. If every channel is mi
 shows the `pending` colour, so that nobody takes the place for a dark sample or for the end of
 the data, and a volume shows the background.
 
+**Marks.** In a slice a channel can ask for marks where its window cuts something off. Let `v` be
+the value that a pixel shows of it, after averaging, interpolation and projection, and
+`p = (v - zero) / (one - zero)`, not limited. Where `p < -10⁻⁵` the pixel is light blue,
+`#55bbff`, and where `p > 1 + 10⁻⁵` it is pink, `#ff4488`, whatever the channels together would
+show. If several channels ask, one that is above counts before one that is below. A mark tells
+where a value lies and not how bright it is: gamma, inversion and the order of the window's ends
+change nothing. A value that equals an end is inside. So 255 has no mark in a window that ends
+there: the file does not say what its detector could measure. In a window without width everything
+but its value is outside. A colour picture is marked where one of its colours is outside. Labels
+and volumes have no marks, and missing samples keep the colours they have.
+
 **Output.** `floor(255 · v + ½ + ε)` for each component, written as exactly `k / 255`.
 
 **Extremes.** The largest or smallest value of a projection is the largest or smallest
@@ -294,7 +305,7 @@ pixel then shows exactly one sample.
    take the extreme, *Mean* averages with the overlap lengths from step 2 as weights.
    Slices without a value are left out; if none has one, the result is missing.
 
-5. Tone, colour, mixing, output.
+5. Tone, colour, mixing, marks, output.
 
 Values are never interpolated between slices. A slice view shows slices that exist.
 

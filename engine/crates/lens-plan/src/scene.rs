@@ -301,7 +301,7 @@ impl<'a> Scene<'a> {
             brick: self.brick,
             windows,
             pages,
-            channels: channels.iter().map(|(channel, tone)| channel_of(channel, *tone)).collect(),
+            channels: channels.iter().map(|(channel, tone)| self.channel(channel, *tone)).collect(),
             mixing: view.mixing,
             labels,
             // Floats carry their own mark for missing samples.
@@ -315,6 +315,13 @@ impl<'a> Scene<'a> {
                 Sight::Volume(sight) => PassKind::Volume(self.volume(sight, &levels, labels)),
             },
         }
+    }
+
+    fn channel(&self, channel: &ChannelView, tone: Option<Tone>) -> Channel {
+        // So that a volume is not drawn again when they are switched on.
+        let has_marks = matches!(*self.sight, Sight::Plane(_))
+            && self.subject.info.semantics != Semantics::Labels;
+        channel_of(&ChannelView { marks: channel.marks && has_marks, ..*channel }, tone)
     }
 
     fn tone(&self, channel: &ChannelView) -> Option<Tone> {
@@ -489,6 +496,7 @@ fn channel_of(channel: &ChannelView, tone: Option<Tone>) -> Channel {
         exponent: narrow(tone.exponent()),
         invert: tone.invert,
         color: channel.color,
+        marks: channel.marks,
     }
 }
 

@@ -151,12 +151,23 @@ impl CodeWindow {
         if width == 0.0 { 1e30 } else { (1.0 / width).clamp(-1e30, 1e30) }
     }
 
-    /// Where the code lies in the window, limited to 0..1.
+    /// Where the code lies in the window. 0 and 1 are its ends.
+    #[must_use]
+    pub fn place(self, code: f64) -> f64 {
+        (code - self.zero) * self.gain()
+    }
+
+    /// The same, limited to 0..1.
     #[must_use]
     pub fn normalise(self, code: f64) -> f64 {
-        ((code - self.zero) * self.gain()).clamp(0.0, 1.0)
+        self.place(code).clamp(0.0, 1.0)
     }
 }
+
+/// So far a value has to lie from a window to be outside of it, as a part of its width. A flat
+/// area that has exactly the value of an end must not get marks from rounding. One code is more
+/// than this in every window on 16 bits.
+pub const OUTSIDE: f64 = 1e-5;
 
 /// Everything between a code and a normalised brightness.
 #[derive(Clone, Copy, Debug, PartialEq)]

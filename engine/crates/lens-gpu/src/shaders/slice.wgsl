@@ -198,6 +198,7 @@ fn value_under(channel: u32, pixel: vec2u) -> f32 {
 @fragment fn slice_of_values(@builtin(position) at: vec4f) -> @location(0) vec4f {
   let pixel = vec2u(at.xy);
   var sum = vec3f(0.0);
+  var side = INSIDE;
   var is_empty = true;
   for (var channel = 0u; channel < picture.channel_count; channel += 1u) {
     let value = value_under(channel, pixel);
@@ -206,13 +207,14 @@ fn value_under(channel: u32, pixel: vec2u) -> f32 {
     }
     if (value != NOTHING) {
       sum = add_channel(sum, color_of(channel, brightness(channel, value)));
+      side = max(side, side_of(channel, value));
       is_empty = false;
     }
   }
   if (is_empty) {
     return finished(picture.pending);
   }
-  return finished(sum);
+  return finished(marked(sum, side));
 }
 
 // Whether a level has every brick that the slab needs under a pixel.

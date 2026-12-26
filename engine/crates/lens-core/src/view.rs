@@ -63,6 +63,9 @@ pub struct ChannelView {
     pub invert: bool,
     /// Colour.
     pub color: ChannelColor,
+    /// Whether slices mark what is darker or brighter than the window.
+    #[serde(default)]
+    pub marks: bool,
 }
 
 const fn one() -> f64 {
@@ -102,6 +105,7 @@ impl ChannelView {
                 gamma: 1.0,
                 invert: info.invert,
                 color: color.map_or(ChannelColor::Map(ColorMap::Gray), ChannelColor::Solid),
+                marks: false,
             }
         };
         (0..).zip(&source.channels).zip(named).map(look).collect()
@@ -111,7 +115,8 @@ impl ChannelView {
     #[must_use]
     pub fn first(source: &SourceInfo, channel: u32) -> Self {
         let color = ChannelColor::Map(ColorMap::Gray);
-        let unknown = Self { channel, window: None, gamma: 1.0, invert: false, color };
+        let unknown =
+            Self { channel, window: None, gamma: 1.0, invert: false, color, marks: false };
         Self::first_of_each(source).get(channel as usize).copied().unwrap_or(unknown)
     }
 
@@ -576,6 +581,7 @@ fn is_color_picture(source: &SourceInfo) -> bool {
 /// Red, green and blue in one window.
 fn pure_colors(source: &SourceInfo, wanted: &[ChannelView]) -> Vec<ChannelView> {
     let window = common_window(source, wanted);
+    let marks = wanted.iter().any(|view| view.marks);
     (0_u32..)
         .zip(PURE_COLORS)
         .take(source.channels.len())
@@ -585,6 +591,7 @@ fn pure_colors(source: &SourceInfo, wanted: &[ChannelView]) -> Vec<ChannelView> 
             gamma: 1.0,
             invert: false,
             color: ChannelColor::Solid(color),
+            marks,
         })
         .collect()
 }
@@ -691,6 +698,7 @@ mod tests {
             gamma: 2.0,
             invert: false,
             color: ChannelColor::Map(ColorMap::Gray),
+            marks: false,
         };
         let backwards = channel.tone(ValueScale::IDENTITY).unwrap();
         assert!((backwards.apply(10.0) - 1.0).abs() < 1e-12);

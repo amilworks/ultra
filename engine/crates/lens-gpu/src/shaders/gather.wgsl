@@ -13,6 +13,7 @@
   let first = first_ray(at.xy);
   let count = picture.rays * picture.rays;
   var sum = vec3f(0.0);
+  var side = INSIDE;
   var is_empty = true;
   for (var channel = 0u; channel < picture.channel_count; channel += 1u) {
     var value = 0.0;
@@ -36,8 +37,9 @@
       // Largest values are turned ones.
       value = select(picture.channels[channel].turn * value, value / weight, IS_MEAN);
       sum = add_channel(sum, color_of(channel, brightness(channel, value)));
+      side = max(side, side_of(channel, value));
       is_empty = false;
     }
   }
-  return rounded(select(sum, picture.background, is_empty));
+  return rounded(select(marked(sum, side), picture.background, is_empty));
 }

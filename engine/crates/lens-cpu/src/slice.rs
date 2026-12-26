@@ -85,7 +85,7 @@ impl<'a, S: Samples> Slice<'a, S> {
         let color = if self.labels {
             codes.first().copied().flatten().map(|code| labels::color(label_of(code)))
         } else {
-            self.channels.color(&codes)
+            self.channels.mark(&codes).or_else(|| self.channels.color(&codes))
         };
         Some(color.unwrap_or(pending))
     }

@@ -98,6 +98,9 @@ impl Scene {
             Some(normal) => Camera::Plane(plane(info, &view, normal, extent, dice)),
             None => Camera::Volume(volume(info, extent, dice)),
         };
+        for channel in &mut view.channels {
+            channel.marks = dice.chance(0.3);
+        }
         Self { phantom, view, stage, camera }
     }
 

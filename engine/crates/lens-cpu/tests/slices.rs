@@ -7,9 +7,10 @@ use common::{At, Data, PLAIN, color, grey, row};
 use lens_core::{
     Axis, Semantics, Space, SpaceFrame, ValueScale, VoxelType, Window,
     camera::{Extent, PlaneCamera},
-    color::{ColorMap, Rgb, label_color},
+    color::{ColorMap, MARKS, Rgb, label_color},
     geometry::Convention,
     glam::{DAffine3, DMat3, DVec2, DVec3, UVec2},
+    picture::Picture,
     view::{Camera, ChannelColor, ChannelView, Interpolation, Mixing, Projection, Slab, View},
 };
 use lens_cpu::Shot;
@@ -290,7 +291,7 @@ fn halves_are_rounded_up() {
 /// Contracts C18 and C23. The slices before and behind the focus have another label.
 #[test]
 fn labels_keep_their_colours_at_every_zoom() {
-    let labels = [0, 1, 1, 2, 1, 256];
+    let labels = [0, 1, 1, 2, 1, 512];
     let data =
         Data::new([6, 6, 3], |at| f64::from(if at.z == 1 { labels[at.x as usize] } else { 9 }))
             .labels();
@@ -304,7 +305,7 @@ fn labels_keep_their_colours_at_every_zoom() {
         let picture = data.draw(&view, camera, [width, 1], 0);
         (0..width).map(|x| color(&picture, x, 0)).collect::<Vec<_>>()
     };
-    // Two pixels for a sample. Labels 1 and 256 share a colour.
+    // Two pixels for a sample. Labels 1 and 512 share a colour.
     let enlarged = [empty, empty, one, one, one, one, two, two, one, one, one, one];
     assert_eq!(shown(above(2.5, 2.5, 0.5), 12), enlarged);
     // One pixel for three samples shows the middle one.
@@ -840,4 +841,83 @@ fn the_chosen_level_is_drawn_and_one_that_does_not_exist_is_empty() {
     let shown =
         [0, 1, 2].map(|level| row(&data.draw(&view, above(0.5, 0.5, 1.0), [2, 2], level), 0));
     assert_eq!(shown, [[Some(70); 2], [Some(140); 2], [None; 2]]);
+}
+
+// What the window cuts off.
+
+const BELOW: [u8; 3] = MARKS[0].0;
+const ABOVE: [u8; 3] = MARKS[1].0;
+
+fn marked(mut view: View) -> View {
+    view.channels.iter_mut().for_each(|channel| channel.marks = true);
+    view
+}
+
+/// The colours of the first row.
+fn colors<const N: usize>(picture: &Picture) -> [[u8; 3]; N] {
+    let mut colors = [[0; 3]; N];
+    for (x, out) in (0..).zip(&mut colors) {
+        *out = color(picture, x, 0);
+    }
+    colors
+}
+
+/// Contract C66. The ends of a window are in it. Nothing is cut off where a sample is as bright as
+/// the window reaches.
+#[test]
+fn what_the_window_cuts_off_is_marked() {
+    let codes = [39.0, 40.0, 50.0, 60.0, 61.0, f64::NAN];
+    let data = Data::new([6, 1, 1], |at| codes[at.x as usize]);
+    let mut view = marked(nearest(view(&data.info, Window::new(40.0, 60.0))));
+    let mut shown = |low: f64, high: f64, invert: bool| {
+        view.channels[0].window = Some(Window { low, high });
+        view.channels[0].invert = invert;
+        colors::<6>(&data.draw(&view, above(2.5, 0.0, 1.0), [6, 1], 0))
+    };
+    let [black, middle, white] = [[0; 3], [128; 3], [255; 3]];
+    assert_eq!(shown(40.0, 60.0, false), [BELOW, black, middle, white, ABOVE, PENDING.0]);
+    // The value counts, not how bright it is.
+    let turned = [BELOW, white, middle, black, ABOVE, PENDING.0];
+    assert_eq!(shown(40.0, 60.0, true), turned);
+    assert_eq!(shown(60.0, 40.0, false), turned);
+    // Only one value is in a window without width.
+    assert_eq!(shown(50.0, 50.0, false), [BELOW, BELOW, black, ABOVE, ABOVE, PENDING.0]);
+}
+
+/// Contract C66. Averages, and what lies between two samples, count as they are drawn.
+#[test]
+fn marks_stand_for_the_value_that_is_shown() {
+    let data = Data::new([2, 2, 1], |at| f64::from(at.x) * 100.0);
+    let view = marked(view(&data.info, Window::new(20.0, 80.0)));
+    // Codes 0, 0, 12.5, 37.5, 62.5, 87.5, 100 and 100.
+    let shown: [_; 8] = colors(&data.draw(&view, above(0.5, 0.0, 0.25), [8, 1], 0));
+    assert_eq!(shown, [BELOW, BELOW, BELOW, [74; 3], [181; 3], ABOVE, ABOVE, ABOVE]);
+    // All samples under one pixel.
+    let shown: [_; 1] = colors(&data.draw(&view, above(0.5, 0.5, 2.0), [1, 1], 0));
+    assert_eq!(shown, [[128; 3]]);
+}
+
+/// Contract C66.
+#[test]
+fn only_the_channels_that_ask_for_it_are_marked() {
+    let codes = [[0.0, 0.0, 200.0, 50.0], [200.0, 50.0, 0.0, 200.0]];
+    let data = Data::new([4, 1, 1], |at| codes[at.channel as usize][at.x as usize]);
+    let data = data.with_channels(2);
+    let mut view = marked(nearest(view(&data.info, Window::new(40.0, 60.0))));
+    let shown = |view: &View| colors::<4>(&data.draw(view, above(1.5, 0.0, 1.0), [4, 1], 0));
+    // What is too bright in one of them counts before what is too dark in another.
+    assert_eq!(shown(&view), [ABOVE, BELOW, ABOVE, ABOVE]);
+    view.channels[1].marks = false;
+    let [asked @ .., last] = shown(&view);
+    assert_eq!(asked, [BELOW, BELOW, ABOVE]);
+    assert!(![BELOW, ABOVE].contains(&last), "only the second channel is too bright there");
+}
+
+/// Contract C66. A number is a name there, and not too large or too small.
+#[test]
+fn labels_have_no_marks() {
+    let labels = Data::new([3, 1, 1], |at| f64::from(at.x)).labels();
+    let view = view(&labels.info, Window::new(1.0, 1.0));
+    let draw = |view: &View| colors::<3>(&labels.draw(view, above(1.0, 0.0, 1.0), [3, 1], 0));
+    assert_eq!(draw(&marked(view.clone())), draw(&view));
 }

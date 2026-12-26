@@ -170,6 +170,13 @@ pub const CHANNEL_COLORS: [Rgb; 8] = [
     Rgb([0xb0, 0x7c, 0xff]),
 ];
 
+/// What a slice shows instead of a value below the window of its channel, and above it.
+///
+/// Light blue and pink. They can be told from each other, from every grey, from both ends of
+/// every colour map and from every colour in [`CHANNEL_COLORS`], also by people who see red,
+/// green or blue less well.
+pub const MARKS: [Rgb; 2] = [Rgb([0x55, 0xbb, 0xff]), Rgb([0xff, 0x44, 0x88])];
+
 /// The label that a code stands for. A negative one keeps its 32 bits.
 #[must_use]
 pub fn label_of(code: f64) -> u32 {

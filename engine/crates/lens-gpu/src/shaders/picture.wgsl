@@ -11,6 +11,8 @@
 //   FLOATS                   whether codes are floats, which carry their own mark for that
 //   WIDE_LABELS              whether labels have 32 bits
 //   CODE, LOWEST             what turns a texel into a code
+//   OUTSIDE                  how far from a window a value is outside of it, by its width
+//   MARK_BELOW, MARK_ABOVE   the colours of such values, if they are marked
 
 struct Channel {
   // The code drawn as 0, as the sum of two numbers. The first is the nearest `f32`.
@@ -64,6 +66,8 @@ struct Picture {
   // a pixel of a tile, whose corner has the first ray of the pixel `corner`.
   rays: i32,
   corner: vec2i,
+  // Bit `i` says whether values outside of the window of channel `i` are marked.
+  marks: u32,
   channels: array<Channel, 8>,
   windows: array<Window, 16>,
 }
@@ -211,6 +215,23 @@ fn color_of(channel: u32, n: f32) -> vec3f {
 fn color_of_label(label: u32) -> vec3f {
   let place = select((label - 1u) % 511u + 1u, 0u, label == 0u);
   return textureLoad(tables, vec3u(place % 256u, place / 256u, 0u), 0).rgb;
+}
+
+// The sides of a window on which a value can lie. The larger one counts.
+const INSIDE: u32 = 0u;
+const BELOW: u32 = 1u;
+const ABOVE: u32 = 2u;
+
+// Where a value lies, if its channel is marked.
+fn side_of(channel: u32, value: f32) -> u32 {
+  let place = place_in_window(channel, value);
+  let side = select(select(INSIDE, BELOW, place < -OUTSIDE), ABOVE, place > 1.0 + OUTSIDE);
+  return select(INSIDE, side, ((picture.marks >> channel) & 1u) != 0u);
+}
+
+// The colour of a pixel, or that of the mark in its place.
+fn marked(color: vec3f, side: u32) -> vec3f {
+  return select(select(color, MARK_BELOW, side == BELOW), MARK_ABOVE, side == ABOVE);
 }
 
 // Adds the colour of a channel to those before it. The sum is limited when it is complete.

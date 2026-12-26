@@ -7,8 +7,10 @@
 use lens_core::{
     VoxelType,
     average::Average,
+    color::{MARKS, Rgb},
     glam::{UVec3, Vec4},
     num,
+    tone::OUTSIDE,
     view::{Projection, VolumeMode},
 };
 use lens_plan::frame::{Filter, Pass, PassKind};
@@ -240,7 +242,10 @@ impl Variant {
              const FLOATS: bool = {};\n\
              const WIDE_LABELS: bool = {};\n\
              const CODE: vec2f = {}.xy;\n\
-             const LOWEST: f32 = {:?};\n",
+             const LOWEST: f32 = {:?};\n\
+             const OUTSIDE: f32 = {:?};\n\
+             const MARK_BELOW: vec3f = {};\n\
+             const MARK_ABOVE: vec3f = {};\n",
             num::EDGE,
             Average::NEEDED,
             self.holes,
@@ -248,6 +253,9 @@ impl Variant {
             self.voxel == VoxelType::U32,
             vector(code),
             lowest(self.voxel),
+            OUTSIDE,
+            color(MARKS[0]),
+            color(MARKS[1]),
         )
     }
 
@@ -319,6 +327,11 @@ pub(crate) const fn lowest(voxel: VoxelType) -> f32 {
         VoxelType::I16 => -32768.0,
         VoxelType::U8 | VoxelType::U16 | VoxelType::U32 | VoxelType::F32 => 0.0,
     }
+}
+
+fn color(color: Rgb) -> String {
+    let [r, g, b] = color.unit().map(num::narrow);
+    format!("vec3f({r:?}, {g:?}, {b:?})")
 }
 
 fn vector(numbers: Vec4) -> String {

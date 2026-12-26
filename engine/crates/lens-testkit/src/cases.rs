@@ -232,7 +232,11 @@ mod tests {
         thread,
     };
 
-    use lens_core::{Semantics, SpaceFrame, view::Interpolation};
+    use lens_core::{
+        Semantics, SpaceFrame,
+        color::{MARKS, Rgb},
+        view::Interpolation,
+    };
 
     use super::*;
 
@@ -245,13 +249,28 @@ mod tests {
 
     #[test]
     fn scenes_are_small_and_have_names_of_their_own() {
-        assert!((80..=130).contains(&CASES.len()), "{} scenes", CASES.len());
+        assert!((80..=150).contains(&CASES.len()), "{} scenes", CASES.len());
         let names: HashSet<_> = CASES.iter().map(|case| case.name).collect();
         assert_eq!(names.len(), CASES.len());
         for Case { name, size, .. } in &*CASES {
             let is_file_name = |c| matches!(c, 'a'..='z' | '0'..='9' | '-' | '.');
             assert!(name.chars().all(is_file_name), "{name}");
             assert!(size.min_element() >= 64 && size.max_element() <= 128, "{name}: {size}");
+        }
+    }
+
+    /// Otherwise a renderer without marks would pass.
+    #[test]
+    fn scenes_with_marks_show_both() {
+        let marked: Vec<&Case> =
+            CASES.iter().filter(|case| case.name.starts_with("marks-")).collect();
+        assert_eq!(marked.len(), 5);
+        for case in marked {
+            let picture = case.expected(case.level());
+            for Rgb(mark) in MARKS {
+                let pixels = picture.pixels().iter().filter(|pixel| pixel[..3] == mark).count();
+                assert!(pixels > 20, "{}: {pixels} pixels of {mark:?}", case.name);
+            }
         }
     }
 

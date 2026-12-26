@@ -23,6 +23,7 @@ export const opened: Whole<P.Opened> = {
       },
       "gamma": 1.0,
       "invert": false,
+      "marks": false,
       "window": {
         "high": 240.0,
         "low": -160.0
@@ -170,6 +171,7 @@ export const opened: Whole<P.Opened> = {
         },
         "gamma": 1.0,
         "invert": false,
+        "marks": false,
         "window": {
           "high": 240.0,
           "low": -160.0
@@ -558,6 +560,7 @@ export const view: Whole<P.View> = {
       },
       "gamma": 1.0,
       "invert": false,
+      "marks": false,
       "window": {
         "high": 240.0,
         "low": -160.0

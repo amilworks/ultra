@@ -207,6 +207,8 @@ pub struct Channel {
     pub invert: bool,
     /// Colours from dark to bright.
     pub color: ChannelColor,
+    /// Whether a value outside of the window has the colour of a mark. Never in a volume.
+    pub marks: bool,
 }
 
 /// How samples are read between their centres.

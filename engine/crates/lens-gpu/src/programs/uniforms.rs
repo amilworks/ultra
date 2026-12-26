@@ -63,7 +63,8 @@ pub(crate) struct Picture {
     keeps_largest: u32,
     rays: i32,
     corner: IVec2,
-    pad_1: [u32; 2],
+    marks: u32,
+    pad_1: u32,
     channels: [Channel; CHANNELS],
     windows: [Window; LEVELS],
 }
@@ -235,7 +236,8 @@ fn picture(
         corner: part.min.as_ivec2(),
         ..Picture::zeroed()
     };
-    for (to, from) in out.channels.iter_mut().zip(&pass.channels) {
+    for ((bit, to), from) in (0..).zip(&mut out.channels).zip(&pass.channels) {
+        out.marks |= u32::from(from.marks) << bit;
         let (color, has_table) = match from.color {
             ChannelColor::Solid(color) => (unit(color), false),
             // Its table would give the same.
@@ -503,7 +505,7 @@ mod tests {
                 fields!(Window: first, entry, bricks, stride, steps),
                 fields!(
                     Picture: background, channel_count, pending, level_count, no_data, no_label,
-                    keeps_largest, rays, corner, channels, windows
+                    keeps_largest, rays, corner, marks, channels, windows
                 ),
             ]
         };

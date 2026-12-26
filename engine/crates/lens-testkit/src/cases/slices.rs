@@ -17,6 +17,7 @@ pub(super) fn cases() -> Vec<Case> {
     let groups = [
         sample_types(),
         tones(),
+        marks(),
         holes(),
         channels(),
         zooms(),
@@ -95,6 +96,45 @@ fn tones() -> Vec<Case> {
                 view.channels[0].gamma = 2.6;
             },
         ),
+    ]
+}
+
+/// Values outside of the window have colours of their own.
+fn marks() -> Vec<Case> {
+    let mark = |view: &mut View| view.channels.iter_mut().for_each(|channel| channel.marks = true);
+    let z = Axis::Z;
+    // 129 codes, and the window ends at two of them.
+    let few = random(VoxelType::U8, [90, 70, 1], [64.0, 192.0]);
+    let mut falling = Phantom::new(&recipe(VoxelType::I16, [150, 100, 1]), |at| {
+        4000.0 * rough_hills(at) - 1000.0
+    });
+    falling.info.channels[0].scale = ValueScale::new(-0.5, 700.0).unwrap();
+    let three = Recipe { channels: 3, no_data: Some(0.0), ..recipe(VoxelType::U16, [70, 50, 1]) };
+    let three = Phantom::new(&three, |at| with_holes(at, 1.0 + 60_000.0 * hills(at)));
+    let colour =
+        Recipe { semantics: Semantics::Rgb, channels: 3, ..recipe(VoxelType::U16, [70, 50, 9]) };
+    let colour = Phantom::new(&colour, |at| 65_535.0 * hills(at));
+    let long = Phantom::new(&recipe(VoxelType::U8, [140, 60, 50]), |at| 250.0 * rough_hills(at));
+    vec![
+        Case::slice("marks-beside-the-ends", few, [80.0, 176.0], z, [44.2, 34.6, 0.0], 0.3)
+            .with(nearest)
+            .with(mark),
+        // Averages, a negative slope, and dark and bright swapped.
+        Case::slice("marks-of-averages", falling, [-500.3, 400.7], z, [74.2, 49.3, 0.0], 1.7)
+            .with(mark)
+            .with(|view| {
+                view.channels[0].invert = true;
+                view.channels[0].gamma = 1.8;
+            }),
+        // The second channel is outside of its window, too, but nobody asks.
+        Case::slice("marks-over-channels", three, [9000.3, 51_000.7], z, [34.6, 24.7, 0.0], 0.6)
+            .with(mark)
+            .with(|view| view.channels[1].marks = false),
+        Case::slice("marks-in-a-thick-slab", long, [105.3, 140.7], z, [70.3, 30.2, 25.0], 3.3)
+            .with(mark)
+            .with(|view| view.slab = Slab::of(44, Projection::Mean)),
+        Case::slice("marks-in-colour", colour, [9000.3, 51_000.7], z, [34.6, 24.7, 4.0], 0.6)
+            .with(mark),
     ]
 }
 

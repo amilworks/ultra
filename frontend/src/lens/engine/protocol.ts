@@ -150,6 +150,8 @@ export interface ChannelView {
   gamma?: number;
   invert?: boolean;
   color: { solid: string } | { map: ColorMapName };
+  /** Whether slices mark what is darker or brighter than the window. `false`, if left out. */
+  marks?: boolean;
 }
 
 export type VolumeMode = "maximum" | "mean" | "composite" | "surface";

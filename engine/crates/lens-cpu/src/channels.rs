@@ -2,8 +2,10 @@
 
 use lens_core::{
     SourceInfo, Tone,
+    color::MARKS,
     glam::DVec3,
     num,
+    tone::OUTSIDE,
     view::{ChannelColor, Mixing, View},
 };
 
@@ -18,6 +20,7 @@ pub(crate) struct Channel {
     /// Whether a larger code is a larger physical value.
     rising: bool,
     color: ChannelColor,
+    marks: bool,
 }
 
 impl Channel {
@@ -58,6 +61,7 @@ impl Channels {
                 tone: shown.tone(scale)?,
                 rising: scale.slope() > 0.0,
                 color: shown.color,
+                marks: shown.marks,
             })
         });
         Self { list: list.collect(), mixing: view.mixing }
@@ -91,6 +95,18 @@ impl Channels {
                 Mixing::Maximum => a.max(b),
             })
             .map(|color| color.min(DVec3::ONE))
+    }
+
+    /// "Marks": what a slice shows if a channel that is marked has a value outside of its window.
+    pub(crate) fn mark(&self, codes: &Codes) -> Option<DVec3> {
+        let marked = self.list.iter().zip(codes).filter(|(channel, _)| channel.marks);
+        let places = marked.filter_map(|(channel, code)| Some(channel.tone.window.place((*code)?)));
+        let [below, above] = MARKS.map(|color| DVec3::from(color.unit()));
+        places.fold(None, |mark, place| match place {
+            _ if place > 1.0 + OUTSIDE => Some(above),
+            _ if place < -OUTSIDE => mark.or(Some(below)),
+            _ => mark,
+        })
     }
 
     /// The largest brightness, and the channel that is lit: the first in the list, unless a

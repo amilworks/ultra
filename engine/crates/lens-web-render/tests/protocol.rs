@@ -124,6 +124,7 @@ fn channel() -> ChannelView {
         gamma: 1.0,
         invert: false,
         color: ChannelColor::Map(ColorMap::Gray),
+        marks: false,
     }
 }
 

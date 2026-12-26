@@ -718,6 +718,25 @@ fn labels_are_drawn_as_one_channel() {
     assert_eq!((pass.channels.len(), pass.labels), (1, true));
 }
 
+/// A volume has none, and is not drawn again because of them.
+#[test]
+fn marks_change_slices_and_nothing_else() {
+    for (semantics, change) in
+        [(Semantics::Intensity, [true, false]), (Semantics::Labels, [false; 2])]
+    {
+        let mut info = stack(1, 1);
+        info.semantics = semantics;
+        let mut sim = Simulation::new(info, &[Look::Z, Look::Volume], limits(64));
+        sim.settle();
+        let before = sim.last.frame.passes.clone();
+        sim.set(|view| view.channels[0].marks = true);
+        sim.settle();
+        let after = &sim.last.frame.passes;
+        let changed: Vec<bool> = before.iter().zip(after).map(|(old, new)| old != new).collect();
+        assert_eq!(changed, change, "{semantics:?}");
+    }
+}
+
 #[test]
 fn a_viewport_without_pixels_costs_nothing() {
     let mut sim = Simulation::new(stack(1, 1), &[Look::Z, Look::Volume], limits(64));

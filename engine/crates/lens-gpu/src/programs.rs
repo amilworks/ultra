@@ -423,7 +423,14 @@ mod tests {
             PlaneGrid { corner: DVec2::ZERO, step: DVec2::splat(step), size: UVec2::splat(1000) };
         let level = PlaneLevel { grid, first: 0, count: slices, ends: Vec2::ONE };
         let color = ChannelColor::Solid(Rgb::WHITE);
-        let channel = Channel { zero: [0.0; 2], gain: 1.0, exponent: 1.0, invert: false, color };
+        let channel = Channel {
+            zero: [0.0; 2],
+            gain: 1.0,
+            exponent: 1.0,
+            invert: false,
+            color,
+            marks: false,
+        };
         Pass {
             id: 1,
             rect: Rect { min: UVec2::ZERO, size: UVec2::splat(100) },

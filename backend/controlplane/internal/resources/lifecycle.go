@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -47,6 +48,11 @@ type Lock struct {
 	name      string
 }
 
+// resourceDerivationKinds names everything that holds a work lock while it derives something
+// from a resource. NIfTI sidecars are made in this process, the others by the image worker
+// (WorkKind in ultra_deepagents/derivatives/locks.py).
+var resourceDerivationKinds = []string{"pyramid", "nifti", "scene3d", "video"}
+
 func resourceLifecycleLockName(resourceID string) string {
 	return "." + resourceID + "__pyramid.lock"
 }
@@ -55,12 +61,10 @@ func resourceDerivationLockName(resourceID, kind string) (string, error) {
 	if !SafeID(resourceID) {
 		return "", errors.New("invalid resource derivation lock target")
 	}
-	switch kind {
-	case "pyramid", "nifti", "scene3d":
-		return "." + resourceID + "__" + kind + ".work.lock", nil
-	default:
+	if !slices.Contains(resourceDerivationKinds, kind) {
 		return "", errors.New("invalid resource derivation lock kind")
 	}
+	return "." + resourceID + "__" + kind + ".work.lock", nil
 }
 
 func resourceDeletionIntentName(resourceID string) string {
@@ -1066,7 +1070,7 @@ func removeResourceDerivationLocks(root *os.Root, resourceID string) error {
 		return err
 	}
 	defer locks.Close()
-	for _, kind := range []string{"pyramid", "nifti", "scene3d"} {
+	for _, kind := range resourceDerivationKinds {
 		name, nameErr := resourceDerivationLockName(resourceID, kind)
 		if nameErr != nil {
 			return nameErr

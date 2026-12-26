@@ -296,7 +296,7 @@ func reconcileResourceLifecyclePermanentTombstoneBatch(
 		}
 		var workLocks []*Lock
 		workFailed := false
-		for _, kind := range []string{"pyramid", "nifti"} {
+		for _, kind := range resourceDerivationKinds {
 			lockCtx, cancelLock := context.WithTimeout(ctx, resourceTerminalCleanupLockWait)
 			lock, lockErr := acquireResourceDerivationCleanupLock(
 				lockCtx, uploadRoot, resourceID, kind,

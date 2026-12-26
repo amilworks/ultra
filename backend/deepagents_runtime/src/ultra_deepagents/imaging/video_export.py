@@ -13,12 +13,12 @@ import json
 import os
 import re
 import secrets
-import stat
 import subprocess
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
@@ -29,6 +29,7 @@ from ultra_deepagents.derivatives.errors import (
     TransientDerivativeError,
 )
 from ultra_deepagents.derivatives.files import (
+    FileIdentity,
     digest_file,
     encode_record,
     fsync_directory,
@@ -36,7 +37,7 @@ from ultra_deepagents.derivatives.files import (
     read_regular,
     write_atomic,
 )
-from ultra_deepagents.derivatives.locks import DerivativeTarget, publication_lock
+from ultra_deepagents.derivatives.locks import DerivativeTarget, publication_lock, work_lock
 
 VIDEO_MANIFEST_SCHEMA = "ultra.image-video-export-manifest.v1"
 VIDEO_RECIPE_SCHEMA = "ultra.image-video-export-recipe.v1"
@@ -424,196 +425,242 @@ def _manifest_ready(job: dict[str, Any]) -> bool:
         digest, identity = digest_file(job["output_path"], label="video")
     except (OSError, ValueError):
         return False
-    return digest == artifact["sha256"] and identity.size_bytes == artifact["size_bytes"]
+    return bool(digest == artifact["sha256"] and identity.size_bytes == artifact["size_bytes"])
+
+
+def _frame_reader(job: dict[str, Any]) -> Callable[[int], bytes]:
+    """How this job gets one PNG frame from the control plane, by its index in the source."""
+    base_url = os.environ.get("ULTRA_CONTROL_BASE_URL", "").strip()
+    worker_token = os.environ.get("ULTRA_CONTROL_WORKER_TOKEN", "").strip()
+    parsed = urllib.parse.urlparse(base_url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc or not worker_token:
+        raise TransientDerivativeError("video_frame_service_not_configured")
+
+    def read(source_index: int) -> bytes:
+        return _fetch_frame(
+            _frame_url(base_url, job["resource_id"], job["recipe"], source_index, job["render_id"]),
+            worker_token=worker_token,
+            owner_user_id=job["owner_user_id"],
+            owner_org_id=job["owner_org_id"],
+            owner_role=job["owner_role"],
+        )
+
+    return read
+
+
+class _Encoder:
+    """An ffmpeg that turns PNG frames into one MP4."""
+
+    def __init__(self, output: Path, *, fps: int) -> None:
+        self._output = output
+        command = [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "png",
+            "-framerate",
+            str(fps),
+            "-i",
+            "pipe:0",
+            "-an",
+            "-vf",
+            (
+                "pad=ceil(iw/2)*2:ceil(ih/2)*2,"
+                "scale=in_range=pc:out_range=tv:out_color_matrix=bt709,"
+                "format=yuv420p"
+            ),
+            "-c:v",
+            "libx264",
+            "-preset",
+            "medium",
+            "-crf",
+            "18",
+            "-pix_fmt",
+            "yuv420p",
+            "-color_range",
+            "tv",
+            "-colorspace",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "iec61966-2-1",
+            "-movflags",
+            "+faststart",
+            "-map_metadata",
+            "-1",
+            "-threads",
+            "2",
+            "-y",
+            str(output),
+        ]
+        try:
+            self._process = subprocess.Popen(
+                command,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError as exc:
+            raise TransientDerivativeError("video_encoder_unavailable") from exc
+        assert self._process.stdin is not None
+        self._frames = self._process.stdin
+
+    def __enter__(self) -> _Encoder:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._process.kill()
+        with suppress(OSError):
+            self._frames.close()
+        with suppress(subprocess.TimeoutExpired):
+            self._process.wait(timeout=10)
+
+    def write(self, frame: bytes) -> None:
+        try:
+            self._frames.write(frame)
+        except OSError as exc:
+            raise TransientDerivativeError("video_encoding_failed") from exc
+
+    def finish(self) -> None:
+        """Wait until the video is complete."""
+        try:
+            self._frames.close()
+            complete = self._process.wait(timeout=300) == 0 and self._output.stat().st_size > 0
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise TransientDerivativeError("video_encoding_failed") from exc
+        if not complete:
+            raise TransientDerivativeError("video_encoding_failed")
 
 
 def _target(job: dict[str, Any]) -> DerivativeTarget:
     return DerivativeTarget(job["output_path"].parent.parent, job["resource_id"], job["src_path"])
 
 
-def run_video_export_job(raw_job: dict[str, Any]) -> dict[str, Any]:
-    job = _validate_job(raw_job)
-    control_base_url = os.environ.get("ULTRA_CONTROL_BASE_URL", "").strip()
-    worker_token = os.environ.get("ULTRA_CONTROL_WORKER_TOKEN", "").strip()
-    parsed_base = urllib.parse.urlparse(control_base_url)
-    if parsed_base.scheme not in {"http", "https"} or not parsed_base.netloc or not worker_token:
-        raise TransientDerivativeError("video_frame_service_not_configured")
+def _status(job: dict[str, Any], *, frames_completed: int) -> dict[str, Any]:
+    recipe = job["recipe"]
+    return {
+        "schema": VIDEO_STATUS_SCHEMA,
+        "render_id": job["render_id"],
+        "resource_id": job["resource_id"],
+        "source": recipe["source"],
+        "mode": recipe["mode"],
+        "profile": recipe["profile"],
+        "source_frame_count": recipe["source_frame_count"],
+        "frames_total": len(recipe["frame_indices"]),
+        "frames_completed": frames_completed,
+        "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+
+
+def _remove(*paths: Path) -> None:
+    for path in paths:
+        with suppress(OSError):
+            path.unlink()
+
+
+def _publish_progress(
+    job: dict[str, Any], target: DerivativeTarget, *, frames_completed: int
+) -> None:
+    with publication_lock(target):
+        _write_record(job["progress_path"], _status(job, frames_completed=frames_completed))
+        _remove(job["queued_path"], job["failed_path"])
+
+
+def _encode(
+    job: dict[str, Any], target: DerivativeTarget, output: Path, read_frame: Callable[[int], bytes]
+) -> tuple[int, int]:
+    """Draw and encode every frame into ``output``; returns the width and height of a frame."""
+    indices = job["recipe"]["frame_indices"]
+    geometry: tuple[int, int] | None = None
+    _publish_progress(job, target, frames_completed=0)
+    reported = time.monotonic()
+    with _Encoder(output, fps=job["recipe"]["fps"]) as encoder:
+        for completed, source_index in enumerate(indices, start=1):
+            frame = read_frame(source_index)
+            dimensions = _png_dimensions(frame)
+            if geometry not in (None, dimensions):
+                raise DeterministicDerivativeError("video_frame_geometry_changed")
+            geometry = dimensions
+            encoder.write(frame)
+            if completed == len(indices) or time.monotonic() - reported >= 1:
+                _publish_progress(job, target, frames_completed=completed)
+                reported = time.monotonic()
+        encoder.finish()
+    assert geometry is not None  # a recipe names at least one frame
+    return geometry
+
+
+def _publish(
+    job: dict[str, Any],
+    target: DerivativeTarget,
+    generation: FileIdentity,
+    encoded: Path,
+    geometry: tuple[int, int],
+) -> None:
+    """Make an encoded video visible: first the file, then the manifest that vouches for it."""
     output: Path = job["output_path"]
-    recipe: dict[str, Any] = job["recipe"]
-    target = _target(job)
-    generation = target.verify_source(job["source_sha256"], job["source_size_bytes"])
+    recipe = job["recipe"]
+    width, height = geometry
+    with encoded.open("rb") as stream:
+        os.fsync(stream.fileno())
+    digest, identity = digest_file(encoded, label="video")
+    manifest = {
+        "schema": VIDEO_MANIFEST_SCHEMA,
+        "render_id": job["render_id"],
+        "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "source": recipe["source"],
+        "recipe": recipe,
+        "artifact": {
+            "basename": output.name,
+            "sha256": digest,
+            "size_bytes": identity.size_bytes,
+            "media_type": "video/mp4",
+            "width": width + (width % 2),
+            "height": height + (height % 2),
+            "frame_count": len(recipe["frame_indices"]),
+            "fps": recipe["fps"],
+        },
+    }
     with publication_lock(target):
         target.require_unchanged(generation)
-        if _manifest_ready(job):
-            return {
-                "resource_id": job["resource_id"],
-                "render_id": job["render_id"],
-                "status": "ready",
-            }
-        output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        for marker in (job["queued_path"], job["progress_path"], job["failed_path"]):
-            with suppress(OSError):
-                marker.unlink()
-        progress = {
-            "schema": VIDEO_STATUS_SCHEMA,
-            "render_id": job["render_id"],
-            "resource_id": job["resource_id"],
-            "source": recipe["source"],
-            "mode": recipe["mode"],
-            "profile": recipe["profile"],
-            "source_frame_count": recipe["source_frame_count"],
-            "frames_total": len(recipe["frame_indices"]),
-            "frames_completed": 0,
-            "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        }
-        _write_record(job["progress_path"], progress)
-        temporary = output.parent / f".{output.stem}.tmp-{secrets.token_hex(8)}.mp4"
-        stderr_file = None
-        process: subprocess.Popen[bytes] | None = None
-        width = height = 0
-        try:
-            stderr_file = open(os.devnull, "wb")
-            command = [
-                "ffmpeg",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-nostdin",
-                "-f",
-                "image2pipe",
-                "-vcodec",
-                "png",
-                "-framerate",
-                str(recipe["fps"]),
-                "-i",
-                "pipe:0",
-                "-an",
-                "-vf",
-                (
-                    "pad=ceil(iw/2)*2:ceil(ih/2)*2,"
-                    "scale=in_range=pc:out_range=tv:out_color_matrix=bt709,"
-                    "format=yuv420p"
-                ),
-                "-c:v",
-                "libx264",
-                "-preset",
-                "medium",
-                "-crf",
-                "18",
-                "-pix_fmt",
-                "yuv420p",
-                "-color_range",
-                "tv",
-                "-colorspace",
-                "bt709",
-                "-color_primaries",
-                "bt709",
-                "-color_trc",
-                "iec61966-2-1",
-                "-movflags",
-                "+faststart",
-                "-map_metadata",
-                "-1",
-                "-threads",
-                "2",
-                "-y",
-                str(temporary),
-            ]
+        os.replace(encoded, output)
+        fsync_directory(output.parent)
+        _write_record(job["manifest_path"], manifest)
+        _remove(job["queued_path"], job["progress_path"], job["failed_path"])
+
+
+def run_video_export_job(raw_job: dict[str, Any]) -> dict[str, Any]:
+    """Draw, encode and publish one video.
+
+    Drawing takes minutes and holds only the work lock, so the resource can be deleted
+    meanwhile. The publication lock then refuses the next progress record or the result, and
+    the job ends.
+    """
+    job = _validate_job(raw_job)
+    read_frame = _frame_reader(job)
+    target = _target(job)
+    generation = target.verify_source(job["source_sha256"], job["source_size_bytes"])
+    output: Path = job["output_path"]
+    with work_lock(target, "video"):
+        target.require_unchanged(generation)
+        if not _manifest_ready(job):
+            encoded = output.with_name(f".{output.stem}.tmp-{secrets.token_hex(8)}.mp4")
             try:
-                process = subprocess.Popen(
-                    command,
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.DEVNULL,
-                    stderr=stderr_file,
-                )
-            except (FileNotFoundError, OSError) as exc:
-                raise TransientDerivativeError("video_encoder_unavailable") from exc
-            assert process.stdin is not None
-            last_progress = time.monotonic()
-            for completed, source_index in enumerate(recipe["frame_indices"], start=1):
-                frame = _fetch_frame(
-                    _frame_url(
-                        control_base_url, job["resource_id"], recipe, source_index, job["render_id"]
-                    ),
-                    worker_token=worker_token,
-                    owner_user_id=job["owner_user_id"],
-                    owner_org_id=job["owner_org_id"],
-                    owner_role=job["owner_role"],
-                )
-                dimensions = _png_dimensions(frame)
-                if completed == 1:
-                    width, height = dimensions
-                elif dimensions != (width, height):
-                    raise DeterministicDerivativeError("video_frame_geometry_changed")
-                try:
-                    process.stdin.write(frame)
-                except (BrokenPipeError, OSError) as exc:
-                    raise TransientDerivativeError("video_encoding_failed") from exc
-                if (
-                    completed == len(recipe["frame_indices"])
-                    or time.monotonic() - last_progress >= 1
-                ):
-                    progress["frames_completed"] = completed
-                    progress["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-                    _write_record(job["progress_path"], progress)
-                    last_progress = time.monotonic()
-            process.stdin.close()
-            return_code = process.wait(timeout=300)
-            if return_code != 0:
-                raise TransientDerivativeError("video_encoding_failed")
-            process = None
-            temporary_info = temporary.lstat()
-            if (
-                stat.S_ISLNK(temporary_info.st_mode)
-                or not stat.S_ISREG(temporary_info.st_mode)
-                or temporary_info.st_size <= 0
-            ):
-                raise TransientDerivativeError("video_encoding_failed")
-            artifact_sha256, artifact = digest_file(temporary, label="video")
-            target.require_unchanged(generation)
-            os.replace(temporary, output)
-            with output.open("rb") as artifact_stream:
-                os.fsync(artifact_stream.fileno())
-            fsync_directory(output.parent)
-            manifest = {
-                "schema": VIDEO_MANIFEST_SCHEMA,
-                "render_id": job["render_id"],
-                "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                "source": recipe["source"],
-                "recipe": recipe,
-                "artifact": {
-                    "basename": output.name,
-                    "sha256": artifact_sha256,
-                    "size_bytes": artifact.size_bytes,
-                    "media_type": "video/mp4",
-                    "width": width + (width % 2),
-                    "height": height + (height % 2),
-                    "frame_count": len(recipe["frame_indices"]),
-                    "fps": recipe["fps"],
-                },
-            }
-            _write_record(job["manifest_path"], manifest)
-            for marker in (job["queued_path"], job["progress_path"], job["failed_path"]):
-                with suppress(OSError):
-                    marker.unlink()
-            return {
-                "resource_id": job["resource_id"],
-                "render_id": job["render_id"],
-                "status": "ready",
-            }
-        finally:
-            if process is not None:
-                with suppress(Exception):
-                    if process.stdin is not None:
-                        process.stdin.close()
-                with suppress(Exception):
-                    process.kill()
-                with suppress(Exception):
-                    process.wait(timeout=10)
-            if stderr_file is not None:
-                stderr_file.close()
-            with suppress(OSError):
-                temporary.unlink()
+                geometry = _encode(job, target, encoded, read_frame)
+                _publish(job, target, generation, encoded, geometry)
+            except StaleDerivativeJobError:
+                # Given up for good. A progress record would hold back a new request.
+                _remove(job["progress_path"])
+                raise
+            finally:
+                _remove(encoded)
+    return {"resource_id": job["resource_id"], "render_id": job["render_id"], "status": "ready"}
 
 
 def write_video_failure_marker(raw_job: dict[str, Any] | None, code: str) -> str:
@@ -623,24 +670,11 @@ def write_video_failure_marker(raw_job: dict[str, Any] | None, code: str) -> str
         if raw_job is None:
             return "not_applicable"
         job = _validate_job(raw_job)
-        marker = {
-            "schema": VIDEO_STATUS_SCHEMA,
-            "render_id": job["render_id"],
-            "resource_id": job["resource_id"],
-            "source": job["recipe"]["source"],
-            "mode": job["recipe"]["mode"],
-            "profile": job["recipe"]["profile"],
-            "source_frame_count": job["recipe"]["source_frame_count"],
-            "frames_total": len(job["recipe"]["frame_indices"]),
-            "frames_completed": 0,
-            "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "code": code if re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code) else "video_export_failed",
-        }
+        if re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code) is None:
+            code = "video_export_failed"
         with publication_lock(_target(job)):
-            _write_record(job["failed_path"], marker)
-            for stale in (job["queued_path"], job["progress_path"]):
-                with suppress(OSError):
-                    stale.unlink()
+            _write_record(job["failed_path"], {**_status(job, frames_completed=0), "code": code})
+            _remove(job["queued_path"], job["progress_path"])
         return "written"
     except StaleDerivativeJobError:
         return "stale"

@@ -80,6 +80,7 @@ func TestDerivativeNameMatcherUsesExactOwnedGrammar(t *testing.T) {
 		".file_a__pyramid.work.lock",
 		".file_a__nifti.work.lock",
 		".file_a__scene3d.work.lock",
+		".file_a__video.work.lock",
 	}
 	for _, name := range negatives {
 		if matcher.MatchString(name) {
@@ -472,6 +473,12 @@ func TestTerminalReconciliationUsesBoundedBatches(t *testing.T) {
 }
 
 func TestTerminalReconciliationDrainsLatePublisherStages(t *testing.T) {
+	for _, kind := range resourceDerivationKinds {
+		t.Run(kind, func(t *testing.T) { testTerminalReconciliationDrains(t, kind) })
+	}
+}
+
+func testTerminalReconciliationDrains(t *testing.T, kind string) {
 	rootPath := t.TempDir()
 	root, err := os.OpenRoot(rootPath)
 	if err != nil {
@@ -480,7 +487,7 @@ func TestTerminalReconciliationDrainsLatePublisherStages(t *testing.T) {
 	defer root.Close()
 	ctx := context.Background()
 	const resourceID = "file_terminal_late_stage"
-	held, err := AcquireDerivationLock(ctx, root, resourceID, "pyramid", "")
+	held, err := AcquireDerivationLock(ctx, root, resourceID, kind, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -542,7 +549,7 @@ func TestTerminalReconciliationDrainsLatePublisherStages(t *testing.T) {
 	)); err != nil {
 		t.Fatalf("durable permanent tombstone was removed: %v", err)
 	}
-	for _, kind := range []string{"pyramid", "nifti"} {
+	for _, kind := range resourceDerivationKinds {
 		name, _ := resourceDerivationLockName(resourceID, kind)
 		if _, err := os.Lstat(filepath.Join(rootPath, resourceLockDir, name)); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("%s work lock survived terminal cleanup: %v", kind, err)
@@ -971,7 +978,7 @@ func TestReclaimExpiredResourcesDeletesStrictDerivativeNamespace(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root, resourceLockDir), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range []string{"pyramid", "nifti"} {
+	for _, kind := range resourceDerivationKinds {
 		name, err := resourceDerivationLockName(resourceID, kind)
 		if err != nil {
 			t.Fatal(err)
@@ -1024,7 +1031,7 @@ func TestReclaimExpiredResourcesDeletesStrictDerivativeNamespace(t *testing.T) {
 	if reconciled, err := repairTerminalOnce(ctx, root); err != nil || reconciled != 1 {
 		t.Fatalf("terminal cleanup = %d err=%v, want purged namespace finalized", reconciled, err)
 	}
-	for _, kind := range []string{"pyramid", "nifti"} {
+	for _, kind := range resourceDerivationKinds {
 		name, _ := resourceDerivationLockName(resourceID, kind)
 		if _, err := os.Stat(filepath.Join(root, resourceLockDir, name)); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("%s work lock survived successful purge: %v", kind, err)
@@ -1155,7 +1162,7 @@ func TestGoLocksContendWithPythonWorker(t *testing.T) {
 			return AcquireLock(ctx, root, resourceID, "")
 		},
 	}
-	for _, kind := range []string{"pyramid", "scene3d"} {
+	for _, kind := range []string{"pyramid", "scene3d", "video"} {
 		locks[fmt.Sprintf("work_lock(target, %q)", kind)] = func(ctx context.Context, root *os.Root) (*Lock, error) {
 			return AcquireDerivationLock(ctx, root, resourceID, kind, "")
 		}

@@ -1,9 +1,15 @@
 from __future__ import annotations
 
+import errno
 import hashlib
 import io
+import itertools
 import json
+import os
+import threading
 import urllib.error
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +19,7 @@ from ultra_deepagents.derivatives.errors import (
     StaleDerivativeJobError,
     TransientDerivativeError,
 )
+from ultra_deepagents.derivatives.locks import DerivativeTarget, publication_lock
 from ultra_deepagents.imaging import video_export
 from ultra_deepagents.imaging.video_export import run_video_export_job
 from ultra_deepagents.imaging.worker import _extract_supported_payload
@@ -122,45 +129,48 @@ def test_frame_url_freezes_selected_channels_time_and_depth() -> None:
     assert "full_resolution=false" in url
 
 
-class _Sink(io.BytesIO):
-    def close(self) -> None:
-        # The fake encoder does not need the bytes after close; keep the sink writable
-        # so cleanup can safely call close more than once.
-        pass
+# A PNG header with a stable 7x5 geometry. The stand-in for ffmpeg never decodes the frames.
+FRAME = (
+    b"\x89PNG\r\n\x1a\n"
+    + b"\x00\x00\x00\rIHDR"
+    + (7).to_bytes(4, "big")
+    + (5).to_bytes(4, "big")
+    + b"\x08\x06\x00\x00\x00"
+)
 
 
-class _FakeEncoder:
-    def __init__(self, command: list[str], **_: Any) -> None:
-        self.output = Path(command[-1])
-        self.stdin = _Sink()
+@pytest.fixture
+def ffmpeg(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch):
+    """Put a shell script in the place of ffmpeg; ``$output`` is the file it has to write.
 
-    def wait(self, timeout: int) -> int:
-        assert timeout == 300
-        self.output.write_bytes(b"fake-mp4")
-        return 0
+    Returns a function that replaces the script; without one there is no ffmpeg at all.
+    """
+    directory = tmp_path_factory.mktemp("bin")
+    program = directory / "ffmpeg"
 
-    def kill(self) -> None:
-        return None
+    def install(script: str | None) -> None:
+        program.unlink(missing_ok=True)
+        if script is not None:
+            program.write_text(f"#!/bin/sh\nfor output; do :; done\n{script}\n", encoding="utf-8")
+            program.chmod(0o755)
 
-
-def test_video_job_publishes_manifest_last_with_exact_recipe(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    job = _job(tmp_path)
-    # Minimal PNG header carrying a stable 7x5 IHDR geometry. The encoder is mocked;
-    # frame bytes need only exercise the transport/geometry contract here.
-    frame = (
-        b"\x89PNG\r\n\x1a\n"
-        + b"\x00\x00\x00\rIHDR"
-        + (7).to_bytes(4, "big")
-        + (5).to_bytes(4, "big")
-        + b"\x08\x06\x00\x00\x00"
-    )
+    monkeypatch.setenv("PATH", f"{directory}:/bin:/usr/bin")
     monkeypatch.setenv("ULTRA_CONTROL_BASE_URL", "http://control-plane:8000")
     monkeypatch.setenv("ULTRA_CONTROL_WORKER_TOKEN", "worker-secret")
-    monkeypatch.setattr(video_export, "_fetch_frame", lambda *_args, **_kwargs: frame)
-    monkeypatch.setattr(video_export.subprocess, "Popen", _FakeEncoder)
+    monkeypatch.setattr(video_export, "_fetch_frame", lambda *_args, **_kwargs: FRAME)
+    install('cat > /dev/null; echo run >> "${0%/*}/runs"; printf fake-mp4 > "$output"')
+    install.runs = directory / "runs"  # type: ignore[attr-defined]
+    return install
 
+
+def _derived(job: dict[str, Any]) -> set[str]:
+    """What the export left in the shared folder, by the last part of the name."""
+    folder = Path(job["output_path"]).parent
+    return {entry.name.removeprefix(Path(job["output_path"]).stem) for entry in folder.iterdir()}
+
+
+def test_video_job_publishes_manifest_last_with_exact_recipe(tmp_path: Path, ffmpeg) -> None:
+    job = _job(tmp_path)
     result = run_video_export_job(job)
     assert result["status"] == "ready"
     manifest = json.loads(Path(job["manifest_path"]).read_text(encoding="utf-8"))
@@ -171,7 +181,87 @@ def test_video_job_publishes_manifest_last_with_exact_recipe(
     assert manifest["artifact"]["height"] == 6
     assert manifest["artifact"]["frame_count"] == 4
     assert Path(job["output_path"]).read_bytes() == b"fake-mp4"
-    assert not Path(job["progress_path"]).exists()
+    assert _derived(job) == {".mp4", ".manifest.json"}
+
+
+def _delete(job: dict[str, Any], kind: str) -> None:
+    """What the control plane does: a tombstone under the lock, then the owned files go."""
+    root = Path(job["output_path"]).parent.parent
+    with publication_lock(DerivativeTarget(root, job["resource_id"], Path(job["src_path"]))):
+        marker = root / ".tombstones" / kind / job["resource_id"]
+        marker.parent.mkdir(parents=True)
+        marker.write_text("deleted\n", encoding="utf-8")
+        if kind == "permanent":
+            for entry in Path(job["output_path"]).parent.iterdir():
+                entry.unlink()
+
+
+@pytest.mark.parametrize("kind", ["permanent", "deleted"])
+@pytest.mark.parametrize("frame", [1, 4])
+def test_a_file_can_be_deleted_while_its_video_is_made(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ffmpeg, kind: str, frame: int
+) -> None:
+    job = _job(tmp_path)
+    frames = itertools.count(1)
+
+    def fetch(*_args: object, **_kwargs: object) -> bytes:
+        if next(frames) == frame:
+            deletion = threading.Thread(target=_delete, args=(job, kind), daemon=True)
+            deletion.start()
+            deletion.join(5)
+            assert not deletion.is_alive(), "the deletion had to wait for the video"
+        return FRAME
+
+    monkeypatch.setattr(video_export, "_fetch_frame", fetch)
+    with pytest.raises(StaleDerivativeJobError, match="resource_deleted"):
+        run_video_export_job(job)
+    assert _derived(job) == set()
+    assert video_export.write_video_failure_marker(job, "video_encoding_failed") == "stale"
+    assert _derived(job) == set()
+
+
+def test_a_second_export_of_the_same_video_waits_for_the_first_and_uses_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ffmpeg
+) -> None:
+    job = _job(tmp_path)
+    drawing, go_on = threading.Event(), threading.Event()
+
+    def fetch(*_args: object, **_kwargs: object) -> bytes:
+        drawing.set()
+        assert go_on.wait(5)
+        return FRAME
+
+    monkeypatch.setattr(video_export, "_fetch_frame", fetch)
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(run_video_export_job, job)
+        assert drawing.wait(5)
+        second = pool.submit(run_video_export_job, job)
+        with pytest.raises(FutureTimeout):
+            second.result(0.2)
+        go_on.set()
+        assert first.result(5) == second.result(5)
+    assert ffmpeg.runs.read_text(encoding="utf-8").splitlines() == ["run"]
+    assert _derived(job) == {".mp4", ".manifest.json"}
+
+
+def test_a_full_disk_is_reported_as_such_and_leaves_nothing_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ffmpeg
+) -> None:
+    job = _job(tmp_path)
+    replace = os.replace
+
+    def fail(source: Path, destination: Path) -> None:
+        if str(destination) == job["output_path"]:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        replace(source, destination)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", fail)
+        with pytest.raises(OSError) as raised:
+            run_video_export_job(job)
+    assert raised.value.errno == errno.ENOSPC
+    assert _derived(job) == {".progress.json"}
+    assert run_video_export_job(job)["status"] == "ready"
 
 
 @pytest.mark.parametrize(

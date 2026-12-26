@@ -3790,7 +3790,6 @@ paths:
       summary: Profile of the run's owner, for the worker that executes the run
       security:
         - UltraWorkerToken: []
-        - UltraWorkOSSession: []
       parameters:
         - $ref: "#/components/parameters/RunID"
       responses:
@@ -3807,7 +3806,6 @@ paths:
       summary: Search the earlier conversations of the run's owner
       security:
         - UltraWorkerToken: []
-        - UltraWorkOSSession: []
       parameters:
         - $ref: "#/components/parameters/RunID"
       requestBody:
@@ -3848,7 +3846,6 @@ paths:
       summary: Search the resources the run's owner can read
       security:
         - UltraWorkerToken: []
-        - UltraWorkOSSession: []
       parameters:
         - $ref: "#/components/parameters/RunID"
       requestBody:
@@ -3884,7 +3881,6 @@ paths:
       summary: Look up resources by id before the worker copies their files
       security:
         - UltraWorkerToken: []
-        - UltraWorkOSSession: []
       parameters:
         - $ref: "#/components/parameters/RunID"
       requestBody:
@@ -4047,7 +4043,6 @@ paths:
     post:
       operationId: acquireRunLease
       security:
-        - UltraWorkOSSession: []
         - UltraWorkerToken: []
       parameters:
         - $ref: "#/components/parameters/RunID"
@@ -4069,7 +4064,6 @@ paths:
     patch:
       operationId: renewRunLease
       security:
-        - UltraWorkOSSession: []
         - UltraWorkerToken: []
       parameters:
         - $ref: "#/components/parameters/RunID"
@@ -4091,7 +4085,6 @@ paths:
     delete:
       operationId: releaseRunLease
       security:
-        - UltraWorkOSSession: []
         - UltraWorkerToken: []
       parameters:
         - $ref: "#/components/parameters/RunID"
@@ -4827,7 +4820,6 @@ paths:
     get:
       operationId: resolveV2TrainingServingWeights
       security:
-        - UltraWorkOSSession: []
         - UltraWorkerToken: []
       parameters:
         - name: model_key

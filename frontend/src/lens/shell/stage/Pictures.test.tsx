@@ -53,6 +53,18 @@ describe("a tile", () => {
     expect(screen.getByText("Axial 21/40")).toBeInTheDocument();
   });
 
+  it("says once which well it is, where no panel has it", () => {
+    const fields = [{ path: "A/3/0" }, { path: "A/3/1" }];
+    const plate = { rows: ["A"], columns: ["3"], wells: ["A/3"], fields };
+    for (const view of ["2d", "slices"] as const) {
+      showStage({ ...SCAN, plate }, { view }, { showsPanel: false, picture: "A/3/1" });
+      expect(screen.getAllByText("A3, field 2")).toHaveLength(1);
+      cleanup();
+    }
+    showStage({ ...SCAN, plate }, {}, { picture: "A/3/1" });
+    expect(screen.queryByText("A3, field 2")).toBeNull();
+  });
+
   it("says once which time it is, where no panel has it", () => {
     const times = () => screen.queryAllByText(/^Time/).map(({ textContent }) => textContent);
     for (const view of ["2d", "slices", "volume"] as const) {

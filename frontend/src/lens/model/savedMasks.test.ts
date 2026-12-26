@@ -63,13 +63,15 @@ describe("the previous viewer", () => {
     expect(savedFor(withEntries(saved, removed), 0, 0)).toBeNull();
   });
 
-  it("leaves out only what is saved for further pictures of a file", () => {
+  it("leaves out only what is saved for further pictures of a file, and for a plate", () => {
     const first = messageWith(entriesToSave([], 900, at(0), undefined), source);
     const other = messageWith(entriesToSave([], 700, at(0), "2"), { ...source, image: "2" });
-    const both = { ...first, selections: { ...first.selections, ...other.selections } };
-    expect(Object.keys(both.selections)).toEqual(["c0:t0", "c0:t0:2"]);
-    const { selections } = normalizeViewerCalibrations(kept(both), SHA) ?? {};
-    expect(Object.keys(selections ?? {})).toEqual(["c0:t0"]);
+    const ofPlate = messageWith(entriesToSave([], 700, at(0), undefined, "DAPI"), source);
+    const all = [first, other, ofPlate].map(({ selections }) => selections);
+    const selections = Object.assign({}, ...all) as MaskMessage["selections"];
+    expect(Object.keys(selections)).toEqual(["c0:t0", "c0:t0:2", "c0:t0:DAPI"]);
+    const read = normalizeViewerCalibrations(kept({ ...first, selections }), SHA);
+    expect(Object.keys(read?.selections ?? {})).toEqual(["c0:t0"]);
   });
 });
 
@@ -83,6 +85,13 @@ describe("a threshold", () => {
     ]);
     // Each goes with its own threshold of Otsu.
     expect(late.map((one) => one.threshold_provenance.t)).toEqual([5, 0]);
+  });
+
+  it("goes by the name of its channel in a plate, also once it is taken away", () => {
+    const saved = entriesToSave([], 900, at(0), undefined, "DAPI");
+    const { selections } = messageWith(entriesToRemove(saved, 0), source);
+    expect(Object.keys(selections)).toEqual(["c0:t0:DAPI"]);
+    expect(selections["c0:t0:DAPI"]).toMatchObject({ channel_name: "DAPI", render_mode: "auto" });
   });
 
   it("is saved after the revision that is known, also where that is no mask", () => {

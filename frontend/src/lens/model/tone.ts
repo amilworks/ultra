@@ -35,7 +35,8 @@ export const withTones =
       const tone = tones.get(kinds[channel]);
       if (!tone) return look;
       const isMask = tone.isMask && canBeMask(file, channel);
-      return { ...look, ...toneOf(file, { ...look, ...tone, isMask }) };
+      // In a plate it counts as chosen, so that it does not grow with the wells.
+      return { ...look, ...toneOf(file, { ...look, ...tone, isMask }), isChosen: true };
     });
     return { ...state, channels, hasMarks };
   };

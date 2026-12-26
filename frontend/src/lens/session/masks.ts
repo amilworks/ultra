@@ -15,6 +15,7 @@ import {
   entriesToSave,
   entryAt,
   messageWith,
+  nameInPlate,
   provenanceOf,
   savedFor,
   withEntries,
@@ -90,9 +91,9 @@ export class Masks {
   /** Otsu's threshold of a channel at a time point, as a value. `null` if there is none, and
    * `undefined` as long as nobody has asked. */
   otsuOf(channel: number, time: number): number | null | undefined {
-    const saved = entryAt(this.state.get().saved, channel, time);
+    const saved = this.savedOtsu(channel, time);
     const known = this.found.get()[keyOf(channel, time)];
-    const code = saved ? saved.threshold_provenance.value : known && known.code;
+    const code = saved ? saved.value : known && known.code;
     return typeof code === "number" ? valueOf(this.file, channel, code) : code;
   }
 
@@ -141,19 +142,18 @@ export class Masks {
 
   /** Saves the threshold of a channel with the file. Returns whether it was saved. */
   save(channel: number): Promise<boolean> {
-    return this.send(channel, async ({ sha256, image }) => {
+    return this.send(channel, async ({ image, ...source }) => {
       const { state, file } = this;
       const { time, saved } = state.get();
       const threshold = thresholdOf(file, state.get(), channel);
       const key = keyOf(channel, time);
-      const present = entryAt(saved, channel, time);
-      if (!present && !this.found.get()[key]) await this.find(channel, time);
+      const known = this.savedOtsu(channel, time);
+      if (!known && !this.found.get()[key]) await this.find(channel, time);
       const otsu = this.found.get()[key];
-      const provenance =
-        present?.threshold_provenance ??
-        (otsu && provenanceOf(otsu, { channel, t: time, sha256 }));
+      const provenance = known ?? (otsu && provenanceOf(otsu, { channel, t: time, ...source }));
       if (!provenance || threshold === null) throw new Error("There is no threshold to save");
-      return entriesToSave(saved, codeOf(file, channel, threshold), provenance, image);
+      const code = codeOf(file, channel, threshold);
+      return entriesToSave(saved, code, provenance, image, nameInPlate(file, channel));
     });
   }
 
@@ -166,6 +166,15 @@ export class Masks {
   close(): void {
     this.end.abort();
     window.clearTimeout(this.timer);
+  }
+
+  /** Otsu's threshold that is saved with this picture. In a plate it may be from another field. */
+  private savedOtsu(
+    channel: number,
+    time: number,
+  ): SavedMask["threshold_provenance"] | undefined {
+    const found = entryAt(this.state.get().saved, channel, time)?.threshold_provenance;
+    return found?.image === this.store?.source.field ? found : undefined;
   }
 
   private lookOf(channel: number): ChannelLook {

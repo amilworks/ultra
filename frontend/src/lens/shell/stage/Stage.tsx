@@ -29,17 +29,22 @@ export interface StageProps extends ComponentProps<"div"> {
 
 const NOTHING: Store<Report | null> = createStore<Report | null>(null);
 
+/** Whether what is on the canvas goes with the names around it. Until the engine has said something
+ * about this file, the one before may be there. A picture of the same file is kept, and if the
+ * engine is busy, for longer than its names are. */
+const isItsOwn = (report: Report | null): boolean => report !== null && !report.keepsPicture;
+
 export function Stage({ host, status, session, showsPanel, ...props }: StageProps) {
   const [over, setOver] = useState<HTMLElement | null>(null);
   useNoScrolling(over);
-  // Until the engine has said something about this file, its canvas may show the one before.
-  const hasReport = useStore(session?.report ?? NOTHING, (report) => report !== null);
+  const isOwn = useStore(session?.report ?? NOTHING, isItsOwn);
+  const keepsPicture = status.kind === "opening" && status.isSameFile === true;
   return (
     <div
       {...props}
       className={cn("viewer-stage lens-stage", !session && "viewer-stage-wait")}
       data-status={status.kind}
-      data-has-picture={status.kind === "open" && hasReport}
+      data-has-picture={keepsPicture || (status.kind === "open" && isOwn)}
     >
       <div ref={host} className="lens-host" />
       <div ref={setOver} className="lens-over">

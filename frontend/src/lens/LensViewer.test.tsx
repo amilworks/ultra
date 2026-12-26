@@ -151,7 +151,7 @@ describe("a file", () => {
 
   it("opens, and the workspace learns how many samples it has", async () => {
     const { props } = await mountOpen();
-    expect(props.onOpened).toHaveBeenCalledExactlyOnceWith("scan", [512, 512, 40]);
+    expect(props.onOpened).toHaveBeenCalledExactlyOnceWith("scan", [512, 512, 40], null);
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
       "2D",
       "Slices",
@@ -162,7 +162,7 @@ describe("a file", () => {
 
   it("without depth has two views, and one that is a flat colour picture no panel", async () => {
     const { props } = await mountOpen(PHOTO);
-    expect(props.onOpened).toHaveBeenCalledWith("scan", [1600, 900]);
+    expect(props.onOpened).toHaveBeenCalledWith("scan", [1600, 900], null);
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["2D", "Metadata"]);
     expect(panel()).not.toBeInTheDocument();
   });
@@ -183,7 +183,7 @@ describe("a file", () => {
     cells.answer(200);
     await settled();
     expect(engine().documents).toHaveLength(1);
-    expect(props.onOpened).toHaveBeenCalledExactlyOnceWith("photo", [1600, 900]);
+    expect(props.onOpened).toHaveBeenCalledExactlyOnceWith("photo", [1600, 900], null);
   });
 
   it("that this viewer cannot show goes to the other one", async () => {
@@ -216,12 +216,89 @@ describe("a file", () => {
     await act(async () => server.last.answer(422, { reason: "metadata" }));
     await settled();
     await answer(store, { image: "0" });
+    report(store);
     expect(props.onRefused).not.toHaveBeenCalled();
     expect(pictures()).toHaveTextContent("0");
     expect(pictures()).toHaveFocus();
     // One line on the stage, and the same for a screen reader.
     const words = "Picture “1” couldn’t be opened. Its metadata is missing or not valid";
     expect(screen.getAllByText(words)).toHaveLength(2);
+  });
+
+  it("that is a plate says which well is open, and N and P go to the ones beside it", async () => {
+    const facts = (well: string) => {
+      const fields = [{ path: `${well}/0` }, { path: `${well}/1` }];
+      const plate = { rows: ["A"], columns: ["1", "2", "3"], wells: ["A/1", "A/3"], fields };
+      return { image: `${well}/0`, ultra: { plate } };
+    };
+    const { props } = mount();
+    await answer(STAINS, facts("A/1"));
+    report(STAINS);
+    expect(props.onOpened).toHaveBeenLastCalledWith("scan", [2000, 1500], "A1, field 1");
+    const requests = () => server.requests.map(({ url }) => url);
+    press("p");
+    expect(requests()).toHaveLength(1);
+    press("n");
+    expect(server.last.url).toBe("/files/scan?image=A%2F3%2F0");
+    // The controls stay as they are until the next picture is there, but the way on is open.
+    const rest = panel()?.querySelector(".lens-panel-rest");
+    expect(rest).toHaveAttribute("inert");
+    expect(panel()).not.toHaveAttribute("inert");
+    await answer(STAINS, facts("A/3"));
+    report(STAINS);
+    expect(rest).not.toHaveAttribute("inert");
+    expect(props.onOpened).toHaveBeenLastCalledWith("scan", [2000, 1500], "A3, field 1");
+    // What it says about itself covers the picture.
+    choose("Metadata");
+    press("p");
+    expect(requests()).toHaveLength(2);
+    choose("2D");
+    press("N", { shiftKey: true });
+    expect(server.last.url).toBe("/files/scan?image=A%2F3%2F1");
+  });
+
+  it("that is a plate leaves the keys on its map after a press there", async () => {
+    const plate = { rows: ["A"], columns: ["1", "2"], wells: ["A/1", "A/2"] };
+    const facts = (well: string) => {
+      const image = `${well}/0`;
+      return { image, ultra: { plate: { ...plate, fields: [{ path: image }] } } };
+    };
+    mount();
+    await answer(STAINS, facts("A/1"));
+    report(STAINS);
+    byPointer();
+    const next = screen.getByRole("gridcell", { name: "A2" });
+    focusOn(next);
+    fireEvent.click(next);
+    await answer(STAINS, facts("A/2"));
+    report(STAINS);
+    expect(next).toHaveFocus();
+    press("ArrowLeft");
+    expect(server.last.url).toBe("/files/scan?image=A%2F1%2F0");
+    expect(screen.getByRole("gridcell", { name: "A1" })).toHaveFocus();
+  });
+
+  it("that is a plate hears N also after the browser has taken the focus away", async () => {
+    const plate = { rows: ["A"], columns: ["1", "2", "3"], wells: ["A/1", "A/2", "A/3"] };
+    const facts = (well: string) => {
+      const image = `${well}/0`;
+      return { image, ultra: { plate: { ...plate, fields: [{ path: image }] } } };
+    };
+    render(<button>Resources</button>);
+    mount();
+    await answer(STAINS, facts("A/1"));
+    report(STAINS);
+    press("n");
+    // It does so with what is hidden or switched off while the next well is on its way.
+    act(() => screen.getByRole("application").blur());
+    expect(document.body).toHaveFocus();
+    press("n");
+    // This one is not meant for the viewer.
+    focusOn(screen.getByRole("button", { name: "Resources" }));
+    press("p");
+    await answer(STAINS, facts("A/2"));
+    report(STAINS);
+    expect(server.last.url).toBe("/files/scan?image=A%2F3%2F0");
   });
 
   it("goes to the other one without a GPU, and so does every other file", () => {
@@ -281,6 +358,15 @@ describe("the picture", () => {
     await answer(CELLS);
     expect(stage()).toHaveAttribute("data-has-picture", "false");
     report(CELLS);
+    expect(stage()).toHaveAttribute("data-has-picture", "true");
+  });
+
+  it("is hidden while a busy engine still keeps the one before under the next name", async () => {
+    await mountOpen();
+    const complete = reportOn(sessionFor(SCAN).session);
+    act(() => engine().events.onReport({ ...complete, keepsPicture: true }));
+    expect(stage()).toHaveAttribute("data-has-picture", "false");
+    report(SCAN);
     expect(stage()).toHaveAttribute("data-has-picture", "true");
   });
 
@@ -367,7 +453,7 @@ describe("between two files", () => {
     expect(server.requests).toHaveLength(1);
     change({ fileId: "cells" });
     await answer(CELLS);
-    expect(props.onOpened).toHaveBeenLastCalledWith("cells", [1024, 1024, 96]);
+    expect(props.onOpened).toHaveBeenLastCalledWith("cells", [1024, 1024, 96], null);
   });
 
   it("the focus comes back to the control that had it", async () => {
@@ -593,7 +679,10 @@ describe("a key", () => {
 
   it("does nothing between two files, except for full screen", async () => {
     const { change } = await mountOpen();
+    const focused = screen.getByRole("application");
     change({ fileId: "cells" });
+    // The browser takes it from a tile that is hidden.
+    act(() => focused.blur());
     press("m");
     expect(measuring()).not.toBeChecked();
     press("f");

@@ -6,6 +6,7 @@ import {
 } from "@/components/viewer/ViewerMetadata";
 import type { Anatomy, SourceChannel, Vec3 } from "../engine/protocol";
 import { plain } from "../model/numbers";
+import { placeName } from "../model/plate";
 import { fullValue } from "../model/reading";
 import { AXES, axesOf, channelName, toWorld, type Axis, type LensFile } from "../model/source";
 import { noteText } from "../model/words";
@@ -44,6 +45,7 @@ const scaleText = ({ slope, intercept }: SourceChannel["scale"]): string => {
 export function Metadata({ name }: { name: string }) {
   const { session, picture } = useLens();
   const { file } = session;
+  const { plate } = file;
   const { info, units, dataType, images, notes, name: title } = file.opened;
   const { timeAxis, noData, channels, levels } = info;
   const axes = axesOf(file);
@@ -127,6 +129,21 @@ export function Metadata({ name }: { name: string }) {
               label: `Level ${level}`,
               value: samples(geometry.size),
             }))}
+          />
+        </ViewerMetadataGroup>
+      ) : null}
+      {plate ? (
+        <ViewerMetadataGroup title="Plate">
+          <ViewerMetadataFacts
+            rows={[
+              Boolean(plate.name) && { label: "Name", value: plate.name },
+              { label: "On the stage", value: placeName(plate, picture) },
+              { label: "Path", value: picture },
+              {
+                label: "Wells with a picture",
+                value: `${plate.wells.length} of ${plate.rows.length * plate.columns.length}`,
+              },
+            ]}
           />
         </ViewerMetadataGroup>
       ) : null}

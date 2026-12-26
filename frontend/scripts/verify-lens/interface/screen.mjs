@@ -113,6 +113,7 @@ const wordsFor = (sight, stage) => {
     view === "2d" ? "Slice" : slider,
     counted(point[across], file.size[across], slabText(sight, across)),
   ]);
+  if (file.field?.count > 1) fields.push(["Field", counted(file.field.index, file.field.count)]);
   if (file.times > 1) {
     const since = `, ${(time * file.step).toFixed(1)} s`;
     fields.push(["Time", counted(time, file.times, since)]);

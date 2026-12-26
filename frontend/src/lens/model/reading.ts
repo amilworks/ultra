@@ -1,6 +1,7 @@
 /** Values and positions as text. */
 import type { Projection, SampleValue, Vec3 } from "../engine/protocol";
 import { digitsFor, fixed, plain, roundStep, short, toStep } from "./numbers";
+import { placeName } from "./plate";
 import {
   axesOf,
   channelName,
@@ -128,10 +129,12 @@ interface Read {
 
 const NAMES = ["x", "y", "z"];
 
-/** One line for a notebook, with all digits, and with the samples counted from 0. */
+/** One line for a notebook, with all digits, and with the samples counted from 0. `picture` is the
+ * path of the open one in a store that holds several. */
 export const copiedText = (
   file: LensFile,
   { sample, time, across, thick, values }: Read,
+  picture = "",
 ): string => {
   const { times, channels } = file.opened.info;
   const average =
@@ -146,6 +149,7 @@ export const copiedText = (
   const places = axesOf(file).map((axis) => `${NAMES[axis]} ${sample[axis]}`);
   if (times > 1) places.push(`t ${time}`);
   const parts = [`${places.join(", ")} (from 0)`];
+  if (file.plate) parts.unshift(placeName(file.plate, picture));
   if (hasPlaces(file)) parts.push(positionInFull(file, sample));
   for (const { channel, value, slice } of values) {
     const name = channels.length > 1 ? `${channelName(file, channel)} (c ${channel}) ` : "";

@@ -32,6 +32,7 @@ export const describeViewerFile = (
   {
     info = null,
     samples,
+    place = null,
     textKind = null,
     document = null,
   }: {
@@ -39,6 +40,8 @@ export const describeViewerFile = (
     /** From a viewer that reads the file itself: how many samples it has along each axis, or null
      *  until that is known. What the server says about the size does not count then. */
     samples?: readonly number[] | null;
+    /** From the same viewer: which picture of a plate it shows. */
+    place?: string | null;
     textKind?: TextResourceKind | null;
     document?: "pdf" | "office" | "video" | null;
   } = {}
@@ -57,7 +60,7 @@ export const describeViewerFile = (
     ]);
   }
   if (samples) {
-    return gridContext(samples.length > 2 ? "Volume" : "Image", samples);
+    return joined([place, gridContext(samples.length > 2 ? "Volume" : "Image", samples)]);
   }
   if (!info || info.decodable === false || samples === null) {
     return joined([fileTypeLabel(file.original_name), size(file)]);

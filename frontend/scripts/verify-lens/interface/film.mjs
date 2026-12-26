@@ -5,26 +5,29 @@ import { renderer } from "../browsers.mjs";
 import { compare, difference } from "../pictures.mjs";
 import { fromPng } from "../png.mjs";
 import { heldBack, until } from "./app.mjs";
-import { CELLS, MITOSIS, PHOTO, YEAST } from "./files.mjs";
+import { CELLS, MITOSIS, PHOTO, PLATE, YEAST } from "./files.mjs";
 import { chooseFile, open } from "./hands.mjs";
 import { correct, expectSight, stageOn } from "./screen.mjs";
 import { firstSight, pointOf } from "./sight.mjs";
 
-/** Does something, and returns every picture that the screen has shown meanwhile. A page that is
- * `slowed` leaves more of them between two steps of its work. */
+/** So long the stage keeps the picture of a file until the next one of it is there. */
+const KEPT_MS = 250;
+
+/** Does something, and returns every picture that the screen has shown meanwhile, and when. A page
+ * that is `slowed` leaves more of them between two steps of its work. */
 const film = async ({ context, page }, action, slowed = 1) => {
   const session = await context.newCDPSession(page);
   await session.send("Emulation.setCPUThrottlingRate", { rate: slowed });
   const frames = [];
-  session.on("Page.screencastFrame", ({ data, sessionId }) => {
-    frames.push(Buffer.from(data, "base64"));
+  session.on("Page.screencastFrame", ({ data, metadata, sessionId }) => {
+    frames.push({ png: Buffer.from(data, "base64"), time: 1000 * metadata.timestamp });
     session.send("Page.screencastFrameAck", { sessionId }).catch(() => {});
   });
   await session.send("Page.startScreencast", { format: "png", everyNthFrame: 1 });
   await action();
   await session.detach();
   assert.ok(frames.length > 0, "there is no film");
-  return frames.map(fromPng);
+  return frames.map(({ png, time }) => ({ ...fromPng(png), time }));
 };
 
 /** Which file is in the picture: only `YEAST` has as much red as green everywhere. Everything
@@ -285,6 +288,31 @@ export const FILM = [
     },
   },
   {
+    name: "from well to well the stage is never empty",
+    isOnce: true,
+    async run(visitor) {
+      const { page } = visitor;
+      await open(visitor, this.name, PLATE);
+      const { tiles } = await stageOn(visitor);
+      await page.locator("[data-tile]").focus();
+      const presses = [];
+      const frames = await film(visitor, async () => {
+        const way = [["n", "B/3/0"], ["p", "B/2/0"], ["p", "A/3/0"], ["Shift+N", "A/3/1"]];
+        for (const [key, path] of way) {
+          presses.push(Date.now());
+          await page.keyboard.press(key);
+          await expectSight(visitor, `${this.name}, ${path}`, firstSight(PLATE.fieldAt(path)));
+        }
+      });
+      // On a busy machine the next picture may take longer than the one before is kept.
+      const after = ({ time }) => time - Math.max(...presses.filter((press) => press <= time));
+      const kept = frames.filter((frame) => after(frame) < KEPT_MS);
+      const empty = kept.filter((frame) => !pictureOn(frame, tiles[0])).map(after);
+      assert.ok(kept.length > 0, "nothing was seen soon after a key");
+      assert.deepEqual(empty, [], `no picture so many ms after a key, of ${kept.length} frames`);
+    },
+  },
+  {
     name: "a picture goes with its name, also while the renderer is busy",
     isOnce: true,
     async run(visitor) {
@@ -302,6 +330,42 @@ export const FILM = [
         }
       });
       await expectOwnNames(frames);
+    },
+  },
+  {
+    name: "a well goes with its name, also while the renderer is busy",
+    isOnce: true,
+    async run(visitor) {
+      const { page } = visitor;
+      await open(visitor, this.name, PLATE);
+      const { tiles } = await stageOn(visitor);
+      const [{ x, y, width, height }] = tiles;
+      // Without what is written over it.
+      const middle = { x: x + width / 4, y: y + height / 4, width: width / 2, height: height / 2 };
+      const boxes = [await page.getByText("B2, field 1").boundingBox(), middle];
+      const partsOf = (frame) => boxes.map((box) => pixelsIn(frame, box));
+      const [name, picture] = partsOf(fromPng(await page.screenshot()));
+      const samples = heldBack();
+      visitor.answer = async ({ part, give }) => {
+        if (part.includes("/c/")) {
+          samples.isAsked = true;
+          await samples.wait;
+        }
+        return give();
+      };
+      const frames = await film(visitor, async () => {
+        await page.keyboard.press("n");
+        // The renderer has said something about the next well, and then has no time to draw it.
+        assert.ok(await until(visitor, () => samples.isAsked, Boolean), "nothing was asked for");
+        await occupyRenderer(visitor);
+        samples.release();
+        await expectSight(visitor, this.name, firstSight(PLATE.fieldAt("B/3/0")));
+      });
+      const isSame = (one, other) => difference(one, other, SAME_NAME).isRight;
+      const seen = frames.map(partsOf).filter(([, its]) => isSame(picture, its));
+      assert.ok(seen.length > 0, "the film does not show the first well");
+      const wrong = seen.filter(([its]) => !isSame(name, its)).length;
+      assert.equal(wrong, 0, `${wrong} of ${frames.length} pictures show B2 under another name`);
     },
   },
 ];

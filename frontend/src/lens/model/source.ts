@@ -1,5 +1,6 @@
 /** What never changes while a file is open, worked out once from its description. */
 import type { Opened, SourceChannel, SourceInfo, Vec3 } from "../engine/protocol";
+import type { Plate } from "./plate";
 
 /** x, y and z. */
 export type Axis = 0 | 1 | 2;
@@ -16,6 +17,8 @@ export interface SliceDirection {
 
 export interface LensFile {
   opened: Opened;
+  /** The plate of wells that it is a field of. */
+  plate: Plate | null;
   /** Samples along x, y and z. */
   size: Vec3;
   /** From one sample to the next along x, y and z, in the unit of the file. */
@@ -69,12 +72,13 @@ const hasWindows = ({ semantics, voxel, times }: SourceInfo, [, , planes]: Vec3)
   semantics === "intensity" ||
   (semantics === "rgb" && (voxel !== "u8" || planes > 1 || times > 1));
 
-export const describeFile = (opened: Opened): LensFile => {
+export const describeFile = (opened: Opened, plate: Plate | null = null): LensFile => {
   const { info, units, notes } = opened;
   const { size } = info.levels[0].geometry;
   const flat = ([2, 1, 0] as const).find((axis) => size[axis] === 1) ?? null;
   return {
     opened,
+    plate,
     size,
     spacing: AXES.map((axis) => Math.hypot(...columnOf(opened, axis))) as Vec3,
     guessed: AXES.filter((axis) => notes.includes(`space:assumed:${"xyz"[axis]}`)),
@@ -93,7 +97,8 @@ export const describeFile = (opened: Opened): LensFile => {
 export const nameInFile = ({ name }: SourceChannel): string | undefined => name?.trim();
 
 /** Whether there is anything to set. A photo has nothing. */
-export const hasPanel = ({ isLabels, hasContrast, hasDepth, opened }: LensFile): boolean =>
+export const hasPanel = ({ isLabels, hasContrast, hasDepth, opened, plate }: LensFile): boolean =>
+  plate !== null ||
   isLabels ||
   hasContrast ||
   hasDepth ||
@@ -145,16 +150,22 @@ export const sampleAt = (position: number): number => Math.floor(position + 0.5 
 export const nearestSample = ({ size }: LensFile, place: Vec3): Vec3 =>
   AXES.map((axis) => Math.min(Math.max(sampleAt(place[axis]), 0), size[axis] - 1)) as Vec3;
 
-/** Whether two files have their samples at the same places, so that a place in one is the same
- * place in the other. */
-export const isSameGrid = (a: LensFile, b: LensFile): boolean => {
-  const [one, other] = [a.opened.info, b.opened.info];
+/** Whether two files have as many samples and the same way from each to the next, wherever the
+ * first one lies. */
+export const isSameShape = (a: LensFile, b: LensFile): boolean => {
   const nearly = 1e-3 * Math.min(...a.spacing);
   return (
     a.size.every((samples, axis) => samples === b.size[axis]) &&
-    one.space.frame === other.space.frame &&
-    one.space.indexToWorld.every(
-      (value, place) => Math.abs(value - other.space.indexToWorld[place]) <= nearly,
-    )
+    a.opened.info.space.frame === b.opened.info.space.frame &&
+    AXES.every((axis) => isNear(columnOf(a.opened, axis), columnOf(b.opened, axis), nearly))
   );
 };
+
+const isNear = (a: Vec3, b: Vec3, nearly: number): boolean =>
+  AXES.every((axis) => Math.abs(a[axis] - b[axis]) <= nearly);
+
+/** Whether two files have their samples at the same places, so that a place in one is the same
+ * place in the other. */
+export const isSameGrid = (a: LensFile, b: LensFile): boolean =>
+  isSameShape(a, b) &&
+  isNear(columnOf(a.opened, 3), columnOf(b.opened, 3), 1e-3 * Math.min(...a.spacing));

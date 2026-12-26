@@ -16,6 +16,7 @@ import {
   timeSpoken,
   timeText,
 } from "./position";
+import type { Field } from "./plate";
 import type { LensState } from "./state";
 
 const stateOf = (like: FileLike, change: Partial<LensState> = {}): LensState => ({
@@ -189,6 +190,24 @@ describe("a saved picture is called after what it shows", () => {
     const nameOf = (like: FileLike) => pictureName(fileLike({ ...like, images }), stateOf(like), "1");
     expect(nameOf({ size: [9, 9, 1] })).toBe("picture-2");
     expect(nameOf(CELLS)).toBe("picture-2-xy-49-time-1");
+  });
+
+  it("and in a plate the well and the field", () => {
+    const plate = {
+      rows: ["A"],
+      columns: ["3"],
+      wells: ["A/3"],
+      acquisitions: [{ id: "1", name: "Before" }, { id: "2" }],
+      fields: [{ path: "A/3/0", acquisition: "1" }, { path: "A/3/1", acquisition: "1" }],
+    };
+    const nameOf = (fields: Field[], path: string) => {
+      const like: FileLike = { size: [9, 9, 1], plate: { ...plate, fields } };
+      return pictureName(fileLike(like), stateOf(like), path);
+    };
+    expect(nameOf(plate.fields.slice(1), "A/3/1")).toBe("a3");
+    expect(nameOf(plate.fields, "A/3/1")).toBe("a3-field-2");
+    const again = [...plate.fields, { path: "A/3/2", acquisition: "2" }];
+    expect(nameOf(again, "A/3/1")).toBe("a3-before-field-2");
   });
 });
 

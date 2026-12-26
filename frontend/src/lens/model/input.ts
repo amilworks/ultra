@@ -83,6 +83,8 @@ export type Command =
   /** What a click does, in the middle of the picture. */
   | { kind: "act" }
   | { kind: "measure" }
+  /** Another picture of the store: of a plate the next well, or the next field of this one. */
+  | { kind: "picture"; step: 1 | -1; isInWell: boolean }
   | { kind: "full-screen" }
   /** Ends one thing. */
   | { kind: "back" }
@@ -165,6 +167,9 @@ export const commandOf = (
     if (key === "End") return { kind: "slice-end", end: "last" };
   }
   if (key in ZOOMS) return { kind: "zoom", factor: ZOOMS[key] };
+  if (key === "n" || key === "p") {
+    return { kind: "picture", step: key === "n" ? 1 : -1, isInWell: shiftKey };
+  }
   // The others do something once, however long they are held.
   if (repeat) return null;
   if (/^[1-9]$/.test(key)) return { kind: "channel", line: Number(key) - 1 };

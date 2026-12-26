@@ -188,6 +188,14 @@ describe("a line for a notebook", () => {
     );
   });
 
+  it("begins with the well and the field in a plate", () => {
+    const fields = [{ path: "B/12/0" }, { path: "B/12/1" }];
+    const plate = { rows: ["B"], columns: ["12"], wells: ["B/12"], fields };
+    const read = { sample: [5, 7, 0] as Vec3, time: 0, across: 2 as const, values: [] };
+    const file = fileLike({ size: [9, 9, 1], plate });
+    expect(copiedText(file, read, "B/12/1")).toBe("B12, field 2 · x 5, y 7 (from 0)");
+  });
+
   it("leaves out what the file does not have", () => {
     const line = (like: Partial<FileLike> = {}) =>
       copiedText(fileLike({ size: [1600, 900, 1], dataType: "uint8", ...like }), {

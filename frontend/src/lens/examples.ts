@@ -4,6 +4,7 @@ import type { Opened, SourceChannel, SourceInfo, Vec3 } from "./engine/protocol"
 import { initSync, LensReader } from "./engine/wasm/data";
 import type { Surface } from "./model/layout";
 import { entriesToSave, provenanceOf, type SavedMask } from "./model/savedMasks";
+import type { Plate } from "./model/plate";
 import { describeFile, type LensFile } from "./model/source";
 
 // The real engine: how a file is shown at first is its choice, and the interface goes by it.
@@ -29,6 +30,8 @@ export interface FileLike {
   levels?: number;
   images?: Opened["images"];
   notes?: string[];
+  /** The plate that it is a field of. */
+  plate?: Plate;
 }
 
 /** What the server says about such a file: `engine/docs/wire.md`, section 1. */
@@ -99,7 +102,7 @@ export const openedLike = (like: FileLike): Opened => {
   return opened;
 };
 
-export const fileLike = (like: FileLike): LensFile => describeFile(openedLike(like));
+export const fileLike = (like: FileLike): LensFile => describeFile(openedLike(like), like.plate);
 
 /** A CT scan with thick slices. */
 export const SCAN: FileLike = {
@@ -158,12 +161,18 @@ export const SHA = "ab".repeat(32);
 interface Saving {
   t?: number;
   revision?: number;
+  /** In a plate: which field it is from, and what its channel is called. */
+  field?: string;
+  name?: string;
 }
 /** A threshold that is saved with a file, for its first channel. */
-export const savedMask = (code: number, { t = 0, revision = 1 }: Saving = {}): SavedMask => {
+export const savedMask = (
+  code: number,
+  { t = 0, revision = 1, field, name }: Saving = {},
+): SavedMask => {
   const otsu = { code: 77, samples: 9, planes: [0], isExact: true, isUsual: true };
-  const provenance = provenanceOf(otsu, { channel: 0, t, sha256: SHA });
-  return { ...entriesToSave([], code, provenance, undefined)[0], revision };
+  const provenance = provenanceOf(otsu, { channel: 0, t, sha256: SHA, field });
+  return { ...entriesToSave([], code, provenance, undefined, name)[0], revision };
 };
 
 /** The stage in a window of 1440 × 900, on a screen with a pixel ratio of 2. */

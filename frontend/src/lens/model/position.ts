@@ -1,6 +1,7 @@
 /** Where one is in the data: slices, time and thickness, and what they are called. */
 import type { Vec2, Vec3 } from "../engine/protocol";
 import { digitsFor, fixed, plain } from "./numbers";
+import { placeName } from "./plate";
 import {
   AXES,
   distance,
@@ -100,8 +101,8 @@ export const tileName = (
 ): string =>
   file.size[axis] > 1 ? `${slice}, slice ${point[axis] + 1} of ${file.size[axis]}` : slice;
 
-/** Tells a saved picture from the others of the file: `axial-43-time-4`. `image` is the path of the
- * one that is open in a store that holds several. */
+/** Tells a saved picture from the others of the file: `axial-43-time-4`, or `a3-field-2` in a
+ * plate. `image` is the path of the one that is open in a store that holds several. */
 export const pictureName = (file: LensFile, state: LensState, image: string): string => {
   const { view, point, time } = state;
   const { images, info } = file.opened;
@@ -109,6 +110,7 @@ export const pictureName = (file: LensFile, state: LensState, image: string): st
   // Several may have the same name, or none.
   const number = images.findIndex(({ path }) => path === image) + 1;
   if (images.length > 1 && number > 0) parts.unshift(`picture-${number}`);
+  if (file.plate) parts.unshift(placeName(file.plate, image).replace(/[^\p{L}\p{N}]+/gu, "-"));
   if (view === "volume") parts.push("volume");
   if (info.times > 1) parts.push(`time-${time + 1}`);
   return parts.join("-").toLowerCase() || "view";

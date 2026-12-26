@@ -17,6 +17,8 @@ export interface ChannelFindings {
   /** Where that look has found something, and what is at the outer faces of the data. `null` until
    * it is over. */
   places: Pick<Contrast, "middle" | "outside"> | null;
+  /** Only in a plate: the smallest window that holds those of all pictures that have been open. */
+  wells: DisplayWindow | null;
 }
 
 export const NOTHING_FOUND: ChannelFindings = {
@@ -24,6 +26,7 @@ export const NOTHING_FOUND: ChannelFindings = {
   seen: null,
   isFlat: false,
   places: null,
+  wells: null,
 };
 
 const ofLevel = (level: number, width: number): DisplayWindow => ({
@@ -120,6 +123,9 @@ const windowInFile = (file: LensFile, channel: number): DisplayWindow | null => 
 const offersInView = (file: LensFile, found: ChannelFindings): boolean =>
   !file.isPatient || (found.seen !== null && !offersCtWindows(file, found));
 
+/** The window that all wells of a plate have for as long as nobody has chosen another one. */
+export const ALL_WELLS = "All wells";
+
 /** The windows on offer. */
 export const namedWindows = (
   file: LensFile,
@@ -130,6 +136,7 @@ export const namedWindows = (
 ): NamedWindow[] => {
   const inFile = windowInFile(file, channel);
   return [
+    ...(found.wells ? [{ name: ALL_WELLS, window: found.wells }] : []),
     { name: "Auto", window: found.auto },
     { name: "Full", window: found.seen },
     ...(offersInView(file, found) ? [{ name: "In view", window: inView }] : []),

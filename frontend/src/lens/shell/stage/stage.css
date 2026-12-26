@@ -31,7 +31,7 @@
     visibility 0s linear calc(300ms + var(--motion-exit));
 }
 
-.lens-stage[data-status="opening"] .lens-tile > :is(.lens-mark, .lens-length) {
+.lens-stage[data-status="opening"][data-has-picture="false"] .lens-tile > :is(.lens-mark, .lens-length) {
   visibility: hidden;
   transition: none;
 }

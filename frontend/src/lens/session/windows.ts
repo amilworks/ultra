@@ -19,6 +19,7 @@ import {
   widened,
   type ChannelFindings,
 } from "../model/contrast";
+import { firstState } from "../model/first";
 import { thresholdOf } from "../model/mask";
 import type { LensFile } from "../model/source";
 import {
@@ -146,6 +147,9 @@ export class Windows {
   readonly inView: Store<InView[]> = createStore<InView[]>([]);
 
   private readonly source: WindowSource;
+  /** Whether a channel begins with a window. In a plate its wells have that one in common, and not
+   * what a look at the samples gives. */
+  private readonly isNamed: boolean[];
   /** What a glance at a channel has shown. There is one for each, before its first picture. */
   private readonly glances = new Map<number, Promise<Contrast | null>>();
   /** The full looks that are on their way. */
@@ -176,6 +180,7 @@ export class Windows {
   ) {
     const { isRgb } = file;
     this.source = isRgb ? forAllColors(source, state.get().shown) : source;
+    this.isNamed = firstState(file).channels.map(({ window }) => window !== null);
     this.findings = createStore(findings);
   }
 
@@ -205,7 +210,8 @@ export class Windows {
         this.apply(findWindow(channel, BRAIN));
         continue;
       }
-      this.glance(channel);
+      if (this.findings.get()[channel].wells) this.goOn(channel);
+      else this.glance(channel);
       if (own.some(({ range }) => range)) this.beginWaiting(channel);
       if (hasArrived(own)) void this.search(channel);
     }
@@ -259,6 +265,15 @@ export class Windows {
     if (!this.searches.get().includes(search)) return;
     this.giveUp(channel);
     if (found) this.apply(setWindow(channel, found));
+  }
+
+  /** Goes back to the window that all wells of a plate have. This one is looked at first, if that
+   * has not been done and the file names no window for it. */
+  followWells(channel: number): void {
+    const { wells, auto } = this.findings.get()[channel];
+    this.giveUp(channel);
+    this.apply(followWindow(channel, wells, auto === null && !this.isNamed[channel]));
+    void this.search(channel);
   }
 
   /** Who has chosen another window does not want the one any more that is being looked for. */
@@ -366,11 +381,14 @@ export class Windows {
     if (!present) return;
     // In a colour picture nothing but black is black, however bright its darkest place is.
     const black = range && this.file.isRgb ? { low: 0, high: 0 } : null;
+    // What has no difference says nothing about the others.
+    const isOwn = !this.isNamed[channel] && !(isFlat && !range && !this.inSight(channel));
     const next = {
       auto: auto ?? present.auto,
       seen: widened(present.seen, widened(black, range)),
       isFlat: auto ? isFlat : present.isFlat,
       places: places ?? present.places,
+      wells: this.file.plate ? widened(present.wells, isOwn ? auto : null) : null,
     };
     if (isAlike(next, present)) return;
     this.findings.set(this.findings.get().map((other, n) => (n === channel ? next : other)));
@@ -393,10 +411,24 @@ export class Windows {
 
   /** Shows a channel with a window that was found, unless somebody has set another one. */
   private show(channel: number, found: DisplayWindow, isProvisional: boolean): void {
+    const { wells } = this.findings.get()[channel];
+    const shared = wells && isProvisional ? hullOf(wells, found) : (wells ?? found);
     const edit = this.isForBrain(channel, found)
       ? findWindow(channel, BRAIN)
-      : findWindow(channel, found, isProvisional);
+      : findWindow(channel, shared, isProvisional);
     this.apply(edit);
+  }
+
+  /** In a plate there is a window from the wells before. If this well needs a larger one and that
+   * is found soon, it is waited for, so that nothing is too bright for a moment. */
+  private goOn(channel: number): void {
+    if (this.waiting.has(channel)) return;
+    this.waiting.add(channel);
+    void this.search(channel);
+    this.later(SOON_MS, () => {
+      const { wells } = this.findings.get()[channel];
+      if (wells) this.apply(findWindow(channel, wells, true));
+    });
   }
 
   /** Looks at a few places, so that there is a picture soon. If there are more to look at, the
@@ -467,9 +499,13 @@ export class Windows {
     const { auto, isFlat } = this.findings.get()[channel];
     const inSight = this.inSight(channel);
     if (!isFlat || !inSight || isSameWindow(inSight, auto)) return;
-    const isOurs = this.windowOf(channel) === auto;
+    const isOurs = this.file.plate
+      ? !this.state.get().channels[channel].isChosen
+      : this.windowOf(channel) === auto;
     this.note(channel, null, inSight, true);
-    if (isOurs) this.apply(followWindow(channel, inSight));
+    if (isOurs) {
+      this.apply(followWindow(channel, this.findings.get()[channel].wells ?? inSight));
+    }
   }
 
   /** Looks at samples from the whole file. `null` if they have no difference. */

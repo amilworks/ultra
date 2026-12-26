@@ -12,9 +12,10 @@ uses, and how the code is cut.
 
 1. **The picture comes first.** Nothing lies over the data that does not explain it.
 2. **Nothing changes that nobody touched.** Another slice, time point, channel, view or
-   window size never changes the contrast, the place, the zoom or the angle. The one exception is
-   what a first look puts right: the contrast of a channel in which it has found nothing, and a
-   picture in which there is nothing to see (section 7).
+   window size never changes the contrast, the place, the zoom or the angle. The exceptions are
+   what a first look puts right, which is the contrast of a channel in which it has found nothing and
+   a picture in which there is nothing to see, and the contrast that all wells of a plate have in
+   common (section 7).
 3. **Numbers are the file's numbers.** A value on screen is the stored sample, scaled as
    the file says. It has a unit only if the file names one.
 4. **What is missing is said once, in words, where it is missing.** What is complete is
@@ -80,7 +81,7 @@ Sliders follow a finger once it has gone 10 px sideways, or go to where it is li
 down, a finger scrolls the panel and changes nothing. After a key, a step button or a typed
 number a screen reader says the new place.
 
-Groups in this order: Picture, Position, Volume, Cutaway, Channels, Contrast, More,
+Groups in this order: Picture (in a plate Well), Position, Volume, Cutaway, Channels, Contrast, More,
 Measure. What belongs to the view comes first, then what all views share. A group appears
 when it has something to act on. One that is closed at first comes into sight with what is in
 it when it is opened. A photo, which is one colour picture of 8 bits, is shown as it is: it has
@@ -97,6 +98,23 @@ time. They have a single look: no contrast, no projections to choose from.
 A `Select` with the pictures of a store that holds several. Choosing one opens it like a
 file of its own. If that one cannot be shown, or is not there any more, the picture from before
 comes back as it was, and a line says so (section 6). If that is gone as well, the first one does.
+
+### Well
+In a plate, in the place of Picture. It can be used while the next picture is on its way, too, and
+goes on from the one that was asked for last.
+
+- **The name** of the open well stands in the heading, as a field. `B3`, `b 3` and `B03` are the
+  same there, and a name that no well with a picture has brings the old one back. Two buttons
+  beside it open the well before and the next one, and repeat while they are held.
+- **The map** shows the wells as they lie on the plate. The open one is filled, and its row and its
+  column stand out at the edges. The others that hold a picture can be pressed, and those without
+  one are a dot. The one under the pointer is named in the heading: `C5`, or `H12, no picture`. A
+  well is as large as the panel allows, but at most 28. Where the names at an edge do not all have
+  room, only every second, third and so on is there. With more than 98 rows or columns a well would
+  be smaller than 3, and there is no map.
+- **Acquisition,** a `Select`, if the open well was taken several times. One that has no name in the
+  file is `Acquisition 2`.
+- **Field,** a slider like those under Position, if this acquisition has several in the well.
 
 ### Position
 | Control | When |
@@ -196,7 +214,7 @@ off, the first in the picture takes its place.
   other programs show them; and those of CT for patient data whose lowest sample is air,
   from −3100 to −900: Brain, Subdural, Stroke, Soft tissue, Posterior fossa, Bone, Lung. While
   nothing of the channel can be loaded, there is neither an Auto nor a Full nor an "In view" to
-  press.
+  press. In a plate "All wells" comes before them (section 7).
 - **In view** is found like Auto, but in what is on screen when it is pressed: in 2D in the part of
   the slice that can be seen, in Slices in that of all three, in Volume in what the cutaway has
   left. It does not follow another slice or another zoom (section 1). It is marked only while the
@@ -299,7 +317,7 @@ Everything written over a picture stands on the dark glass and in one place:
 | Bottom left | The scale. If the slices stand two by two and are narrower than 300, it is below the name of its tile, because a flat slice lies in the middle and has to stay free. There it waits while there are words, if there is little room below it |
 | Bottom left, above the scale | What is missing (section 6) |
 | Bottom right of the slice under the pointer | The reading: position and values there |
-| Top left of a tile | Which slice it is: `Axial`, `XY`. Where the panel is hidden, with its number and in 2D too: `Axial 43/96`. There the first tile also says the time, in every view: `Time 4/20 · 2.4 s` |
+| Top left of a tile | Which slice it is: `Axial`, `XY`. Where the panel is hidden, with its number and in 2D too: `Axial 43/96`. There the first tile also says, in every view, which picture of a plate it is and the time: `A3, field 2`, `Time 4/20 · 2.4 s` |
 | Middle of the right and of the lower edge | R, L, A, P, S, I, only for patients |
 | Bottom right of a volume | Three short axes that turn with it, each with its letter: R, A, S for patients, else X, Y, Z. One that points at the eye is a dot without a letter |
 | At the end of a measured line | Its length: `12.3 mm`. "Unknown length" if it leads to other planes and the file does not say how far apart they are |
@@ -391,14 +409,15 @@ pressed a place. The button is not there while Metadata covers the picture, nor 
 narrower than any phone, such as a page that is enlarged to 400 %.
 
 - "Copy position and value" writes one line with all digits, and with the samples counted
-  from 0: `x 512, y 300, z 42, t 11 (from 0) · 128.0, 75.0, 42.0 µm · GFP (c 1) 412`.
+  from 0: `x 512, y 300, z 42, t 11 (from 0) · 128.0, 75.0, 42.0 µm · GFP (c 1) 412`. In a plate
+  it begins with the well: `A3, field 2 · x 512, …`.
 - Nobody sees a clipboard, so a toast says what is in it: "Position copied", "Picture copied".
 - A picture is copied and saved as it is on the stage, with its scale, letters, names,
   words and the measured line, as soon as it is at rest, and after 5 seconds at the latest.
   If it was not complete by then, the toast says so. The name of a saved one says which slice
   and time it is: `cells-xy-13-time-4.png`, also for a file with two extensions such as
   `cells.ome.tif`. In a file that holds several pictures it says
-  first which of them it is: `slides-picture-2.png`.
+  first which of them it is: `slides-picture-2.png`, or `screen-a3-field-2.png` in a plate.
 
 | Key | Does |
 |---|---|
@@ -409,6 +428,8 @@ narrower than any phone, such as a page that is enlarged to 400 %.
 | + or =, −, 0 | Zoom in, out, fit |
 | 1 to 9 | The channel in that line of the panel, on or off |
 | Enter | What a click does, in the middle of the slice that has the focus |
+| N, P | The next and the previous well that holds a picture, row by row, with the same field. In another file that holds several pictures, the next and the previous of these |
+| Shift + N, Shift + P | The next and the previous field of the well |
 | M | Measure |
 | F | Full screen |
 | Esc | Ends one thing at a time: the measuring, the point in 2D, Full screen, the sheet around the viewer |
@@ -419,20 +440,30 @@ narrower than any phone, such as a page that is enlarged to 400 %.
 the focus. When the focus came by keyboard, a small cross stands in the middle of the
 tile: the reading is the one there, and Enter does there what a click does.
 
-The stage has the focus when the viewer opens, and after a view was chosen with the
-pointer. A click beside the controls gives it back to the picture. Keys act while the focus is
-in the viewer. A key that the focused control uses itself is its own, such as the arrows, Home,
-End and Page Down on a slider or on the views. On a line with two handles Home and End move the one
-that has the focus, at most to the other one. A field, a `Select`, an open menu and an open
-dialog keep every key. In a field Esc takes back what was typed; once more, it leads back to the
-picture. With ⌘, Ctrl or Alt a key belongs to the browser. The next file leaves the focus on its
-control. Among the views it goes to the one that this file is shown in.
+The stage has the focus when the viewer opens, and after a view was chosen with the pointer. A
+click beside the controls gives it back to the picture. Keys act while the focus is in the
+viewer. While a picture is on its way they act without it, too, because the browser takes it from
+what is hidden or switched off. A key that the focused control uses itself is its own, such as the
+arrows, Home, End and Page Down on a slider or on the views. On a
+line with two handles Home and End move the one that has the focus, at most to the other one. A
+field, a `Select`, an open menu and an open dialog keep every key. In a field Esc takes back what
+was typed; once more, it leads back to the picture. With ⌘, Ctrl or Alt a key belongs to the
+browser. The next file leaves the focus on its control. Among the views it goes to the one
+that this file is shown in.
+
+**N and P** stop at the first and at the last picture, and pass what could not be opened. They can be
+used while the next one is on its way. Held, they wait for each, so that all of them are seen. So do
+the arrows on the map.
+
+**The map** of a plate is one stop for the Tab key, on the open well. The arrows open the next one in
+their direction that holds a picture, and Home and End the first and the last one in the row. Whoever
+has pressed a well goes on from there with the arrows, so the map keeps the focus after a press.
 
 **Screen readers.** A tile is an `application`, so that its keys arrive. After a key the
 new place is said, `Slice 44 of 96`, and while a key is held only the first and the last one.
-What else a key does is said too: `GFP off`, `200%`, `Full screen`. So are a reading at the
-point, a distance and the words of section 6, and `Loaded` once what they said was missing has
-arrived. The reading under a moving pointer is not.
+What else a key does is said too: `GFP off`, `200%`, `Full screen`, `Well B7`, `Field 2 of 4`. So
+are a reading at the point, a distance and the words of section 6, and `Loaded` once what they said
+was missing has arrived. The reading under a moving pointer is not.
 
 ## 6. Words for what is missing
 
@@ -446,7 +477,7 @@ they come once and stay (`hooks/use-long-wait`).
 | State | Words |
 |---|---|
 | A file is not open after 2 s | Opening this file |
-| One of several pictures cannot be opened, and the one from before is back. This stands for 8 s, before everything below | Picture “1” couldn’t be opened. With the reason, if it is known: Picture “1” couldn’t be opened. Its data type isn’t supported |
+| One of several pictures cannot be opened, and the one from before is back. This stands for 8 s, before everything below | Picture “1” couldn’t be opened. With the reason, if it is known: Picture “1” couldn’t be opened. Its data type isn’t supported. In a plate: Well A2 couldn’t be opened. It is damaged. In the open well: A3, field 2 couldn’t be opened. If there is none: Well A2 couldn’t be opened. It has no picture |
 | The server shows the file in another way by now, or not in this viewer any more | This view is out of date · Open again |
 | The session has ended | Your session has ended · Sign in again |
 | The file is no longer shared, or was deleted | You no longer have access to this file |
@@ -582,13 +613,30 @@ picture on. That is kept while the page is open, for the files that were open to
 switched on and for every file that is opened beside one of them. Another row of files begins
 without it, and can have one of its own.
 
+**A plate** has one look for all of its wells, so that they can be compared. Another well keeps the
+place and the zoom, the view, the channels with their colours, and whatever else was set, also the
+threshold of a mask, but not the measured line. What is saved with the file is saved for all wells,
+and so everybody sees the same mask in each of them. What somebody says that the numbers are holds
+for the whole plate, too. Pictures with other channels, such as those of the next staining, have a
+look of their own, and what is saved for a channel holds only where the channel at its place has the
+same name.
+
+It also has one contrast, or an empty well would look as bright as a full one. This is the smallest
+window that holds those which the wells that have been open would have by themselves. It grows with
+them until somebody chooses another one, and that holds for all wells. "All wells" goes back to the
+common one. A channel in which there is no difference adds nothing to it. The next well waits for up
+to 100 ms for its own window, so that nothing is too bright for a moment. A plate opens in the middle
+and not at its edge, which is often empty: noise that is seen first looks bright until a well with
+something in it has been open. If all files of the row have one contrast, the wells have that one too,
+and it does not grow.
+
 ## 8. Which viewer opens a file
 
 This one, if the answer of `GET /v2/uploads/{id}/viewer` has `lens.supported`, the browser
 can draw with WebGPU or WebGL2, and nobody chose the previous viewer, or that one cannot show
 the file. If the server or the engine cannot read the file after all, or there is no GPU, the
 previous viewer opens without a message, except that a damaged file is called so. Of a store with
-several pictures only the first one decides that.
+several pictures, or a plate of them, only the first one decides that.
 
 "Use the previous viewer" is remembered in this browser. For files that both can show, a
 line above the picture then offers "Use the new viewer". The previous viewer keeps what
@@ -632,6 +680,8 @@ session/        One open file. No React
   memory.ts       What the workspace remembers about its files
 model/          What the screen knows. Pure functions, no React, no browser
   source.ts       The open file: its size, axes, units, and what they are called
+  plate.ts        The wells of a plate and their fields: their names, and who is beside whom
+  pictures.ts     Which picture of a store the keys N and P open
   state.ts        LensState and everything that changes it
   first.ts        The first look: a description → a LensState
   view.ts         LensState → the engine's View
@@ -686,7 +736,11 @@ take their place from `layout.ts` and the newest report.
 one file after the other, and `session/park.ts` keeps it for a minute after its box has left
 the page, because the next file often follows. When another file is chosen, the stage is
 emptied at once and fills with the first report about that file: until then the canvas is hidden,
-because a busy engine has not cleared it yet. As soon as a file is open, the viewer makes room for
+because a busy engine has not cleared it yet. Between two pictures of one file the canvas keeps the
+first until there is something to see of the second in every tile, but no longer than a quarter of a
+second, and the controls change together with it. A busy engine lets it go later, so then the canvas
+is hidden until the report says that it has. A picture that is asked for in the meantime waits.
+As soon as a file is open, the viewer makes room for
 its panel, or takes it back, and the stage is measured, before React draws the panel. So the
 engine never draws a file for a stage of another size. The box stays while Metadata covers it, and
 a stage without a size is not sent.

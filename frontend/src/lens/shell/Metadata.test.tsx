@@ -137,6 +137,23 @@ it("lists the pictures of a store, and which one is on the stage", () => {
   expect(factsUnder("Pictures")).toEqual({ Overview: "", "1": "On the stage" });
 });
 
+it("says of a plate where the picture lies in it, and how many wells have one", () => {
+  const plate = {
+    name: "Screen 7",
+    rows: ["A", "B"],
+    columns: ["1", "2", "3"],
+    wells: ["A/3", "B/1"],
+    fields: [{ path: "A/3/000000" }, { path: "A/3/000001" }],
+  };
+  show({ ...CELLS, plate }, "A/3/000001");
+  expect(factsUnder("Plate")).toEqual({
+    Name: "Screen 7",
+    "On the stage": "A3, field 2",
+    Path: "A/3/000001",
+    "Wells with a picture": "2 of 6",
+  });
+});
+
 it("explains in sentences what was assumed about the file", () => {
   show({ ...SCAN, notes: ["space:pixdim"] });
   expect(titles()).toContain("Notes");

@@ -29,13 +29,21 @@ interface Around extends Partial<StageProps> {
   width?: number;
   height?: number;
   isPhone?: boolean;
+  /** The path of the picture in its store. */
+  picture?: string;
 }
 
 /** Shows a file, of which the engine has drawn everything. */
 export const showStage = (
   like: FileLike,
   change: Partial<LensState> = {},
-  { width = SURFACE.width, height = SURFACE.height, isPhone = false, ...props }: Around = {},
+  {
+    width = SURFACE.width,
+    height = SURFACE.height,
+    isPhone = false,
+    picture = "",
+    ...props
+  }: Around = {},
 ) => {
   const nothing = () => {};
   vi.stubGlobal("matchMedia", () => ({
@@ -52,11 +60,11 @@ export const showStage = (
     act(() => session.onReport({ ...report, viewports, ...more }));
   };
   draw();
-  const status: Status = { kind: "open", session, picture: "" };
+  const status: Status = { kind: "open", session, picture };
   const stage = (more: Partial<StageProps> = {}) => (
     <Stage host={null} status={status} session={session} showsPanel {...props} {...more} />
   );
-  const result = renderInLens(stage(), session);
+  const result = renderInLens(stage(), session, { picture });
   const again = (more: Partial<StageProps>) => result.rerender(stage(more));
   const apply = (edit: Edit) => {
     act(() => session.apply(edit));

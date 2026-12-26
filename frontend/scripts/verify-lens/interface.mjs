@@ -15,6 +15,7 @@ import { ROOM } from "./interface/room.mjs";
 import { TOUCH } from "./interface/touch.mjs";
 import { TROUBLE } from "./interface/trouble.mjs";
 import { VOLUME } from "./interface/volume.mjs";
+import { WELLS } from "./interface/wells.mjs";
 
 export const INTERFACE = [
   ...OPENING,
@@ -26,6 +27,7 @@ export const INTERFACE = [
   ...VOLUME,
   ...COPIES,
   ...ROOM,
+  ...WELLS,
   ...KEYS,
   ...MENUS,
   ...TOUCH,

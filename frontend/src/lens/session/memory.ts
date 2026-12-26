@@ -1,6 +1,6 @@
 /** What a workspace remembers about its files. The workspace makes it without loading the
  * viewer, so nothing here may need the engine. */
-import type { SourceInfo } from "../engine/protocol";
+import type { DisplayWindow, SourceInfo } from "../engine/protocol";
 import type { Tone } from "../model/tone";
 import type { Kept } from "./session";
 
@@ -12,7 +12,8 @@ export type Meaning = SourceInfo["semantics"];
 export interface Remembered extends Kept {
   /** Names the version of its data. */
   version: string;
-  /** Names its file, and the picture, whatever its numbers mean. */
+  /** Names its file, and the picture, whatever its numbers mean. All those of a plate have one
+   * name. */
   key: string;
   picture: string;
 }
@@ -24,6 +25,12 @@ export interface CommonContrast {
   hasMarks: boolean;
 }
 
+/** What the next picture of a plate goes on with. */
+export type PlateLook = Pick<Kept, "file" | "state"> & {
+  /** For each channel the smallest window that holds those of all pictures so far. */
+  wells: (DisplayWindow | null)[];
+};
+
 export interface Memory {
   /** What was set for a picture. The one that was left last is the last. */
   kept: Map<string, Remembered>;
@@ -33,6 +40,8 @@ export interface Memory {
   pictures: Map<string, string>;
   /** For each file that has its contrast in common with others: that one. */
   commons: Map<string, CommonContrast>;
+  /** How the pictures of a plate are seen, for each set of channels in it. */
+  plates: Map<string, PlateLook>;
 }
 
 export const createMemory = (): Memory => ({
@@ -40,6 +49,7 @@ export const createMemory = (): Memory => ({
   meanings: new Map(),
   pictures: new Map(),
   commons: new Map(),
+  plates: new Map(),
 });
 
 let present = createMemory();

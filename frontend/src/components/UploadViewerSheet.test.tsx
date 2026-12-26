@@ -48,7 +48,12 @@ vi.mock("../lens/LensViewer", () => ({
         {fileId}
         <p>{context}</p>
         <p>{isFolder ? "A folder" : "One file"}</p>
-        <button onClick={() => fileId && onOpened(fileId, [512, 512, 40])}>Finish opening</button>
+        <button onClick={() => fileId && onOpened(fileId, [512, 512, 40], null)}>
+          Finish opening
+        </button>
+        <button onClick={() => fileId && onOpened(fileId, [512, 512], "A3, field 2")}>
+          Open a well
+        </button>
         <button onClick={() => fileId && onRefused(fileId, false)}>Refuse</button>
         <button onClick={() => fileId && onRefused(fileId, true)}>Refuse as damaged</button>
         <button onClick={onNoGpu}>Give up</button>
@@ -724,6 +729,9 @@ describe("UploadViewerWorkspace with Lens", () => {
     expect(await lens()).toHaveTextContent("Volume · 512 × 512 × 40 vox");
     expect(onFileChange).toHaveBeenLastCalledWith("scan.tif", "Volume · 512 × 512 × 40 vox");
     expect(onFileChange.mock.calls.flat()).not.toContainEqual(expect.stringContaining("1 × 1"));
+    press("Open a well");
+    const context = "A3, field 2 · Image · 512 × 512 px";
+    expect(onFileChange).toHaveBeenLastCalledWith("scan.tif", context);
   });
 
   it("stays on the page between two files, so that nothing jumps", async () => {

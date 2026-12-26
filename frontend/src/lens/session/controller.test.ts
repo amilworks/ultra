@@ -83,6 +83,8 @@ const answer = async (controller: LensController, like: FileLike, facts: object 
   await settled();
   engine().show(openedLike(like));
   await settled();
+  // The controls of the picture before wait for the next one of the same file.
+  if (controller.status.get().kind === "opening") await vi.advanceTimersByTimeAsync(250);
   return sessionOf(controller);
 };
 const openFile = (controller: LensController, key: string, like: FileLike, facts?: object) => {
@@ -750,8 +752,6 @@ describe("a store that holds several pictures", () => {
       await openFile(controller, "a", PICTURES, { image: "0" });
       for (const path of ["1", "2"]) {
         controller.openPicture(path);
-        // Nobody can choose while there is nothing on the stage.
-        controller.openPicture("3");
         await refuse();
         await answer(controller, PICTURES, { image: "0" });
         expect(said(controller)).toBe(`Picture “${path}” couldn’t be opened`);

@@ -15,7 +15,15 @@ import type {
   VolumeMode,
 } from "../engine/protocol";
 import type { SavedMask } from "./savedMasks";
-import { AXES, isSameGrid, nearestSample, sampleAt, type Axis, type LensFile } from "./source";
+import {
+  AXES,
+  isSameGrid,
+  isSameShape,
+  nearestSample,
+  sampleAt,
+  type Axis,
+  type LensFile,
+} from "./source";
 
 /** The ways to look at the data. */
 export type LensView = "2d" | "slices" | "volume";
@@ -240,8 +248,11 @@ export const setWindow = (channel: number, window: DisplayWindow): Edit =>
   giveWindow(channel, { window, isProvisional: false, isChosen: true });
 
 /** Gives a channel a window that nobody has chosen, and that may change again. */
-export const followWindow = (channel: number, window: DisplayWindow): Edit =>
-  giveWindow(channel, { window, isProvisional: false, isChosen: false });
+export const followWindow = (
+  channel: number,
+  window: DisplayWindow | null,
+  isProvisional = false,
+): Edit => giveWindow(channel, { window, isProvisional, isChosen: false });
 
 /** Whether a channel waits for a window from its samples. */
 export const awaitsWindow = ({ channels }: LensState, channel: number): boolean => {
@@ -352,4 +363,24 @@ export const continueFrom =
     const time = before.file.opened.info.times > 1 ? before.state.time : state.time;
     const seen = { ...state, view, showsMetadata, across, point, isPointSet };
     return all(setTime(time), setVolume({ cut: volume.cut }))(seen, file);
+  };
+
+/** The next picture of a plate is seen as the last one: with its channels, their colors and
+ * windows, and at the same place, if its samples lie in the same way. What was measured stays in
+ * its well. */
+export const continueInPlate =
+  (before: { state: LensState; file: LensFile }): Edit =>
+  (first, file) => {
+    const last = before.state;
+    const { across, point, isPointSet, volume } = isSameShape(before.file, file) ? last : first;
+    const seen: LensState = {
+      ...last,
+      view: file.hasDepth ? last.view : "2d",
+      across,
+      point,
+      isPointSet,
+      volume: { ...last.volume, cut: volume.cut },
+      line: null,
+    };
+    return setTime(last.time)(seen, file);
   };

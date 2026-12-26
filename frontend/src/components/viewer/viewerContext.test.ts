@@ -43,6 +43,13 @@ describe("describeViewerFile", () => {
     expect(describeViewerFile(file("cell.tiff", 0))).not.toMatch(/KB/);
   });
 
+  it("begins with the place on a plate", () => {
+    const says = (place: string | null) =>
+      describeViewerFile(file("plate.ome.zarr"), { samples: [2160, 2160], place });
+    expect(says("A3, field 2")).toBe("A3, field 2 · Image · 2,160 × 2,160 px");
+    expect(says(null)).toBe("Image · 2,160 × 2,160 px");
+  });
+
   it("counts the samples that a viewer has found itself, and gives no size before that", () => {
     const unknown = info({ axis_sizes: { T: 1, C: 1, Z: 1, Y: 1, X: 1 } });
     const says = (samples: number[] | null) =>

@@ -22,7 +22,8 @@ const ARRAYS = { uint8: Uint8Array, uint16: Uint16Array, float32: Float32Array }
 const fileOf = ({ id, name, size, steps, channels, codeAt, times = 1, ...more }) => {
   const { offset = [0, 0, 0], unit = "micrometer", frame = "image", step } = more;
   // Where nobody counts requests, several slices are in one chunk.
-  const { depth = 1, positionText, valueText = String, semantics, type = "uint16", images } = more;
+  const { depth = 1, positionText, valueText = String, semantics, type = "uint16" } = more;
+  const { images, plate, image = images?.[0].path } = more;
   const [width, height] = size;
   const row = (axis) => [...[0, 1, 2].map((one) => (one === axis ? steps[axis] : 0)), offset[axis]];
   const ultra = {
@@ -30,8 +31,9 @@ const fileOf = ({ id, name, size, steps, channels, codeAt, times = 1, ...more })
     channels,
     time: step && { step, unit: "second" },
     images,
+    plate,
   };
-  const grid = { size, chunk: [width, height, depth], type, times, image: images?.[0].path };
+  const grid = { size, chunk: [width, height, depth], type, times, image };
   return {
     slices: IMAGE,
     /** What a picture is dark and bright with at first. */
@@ -289,9 +291,67 @@ export const SCREEN = fileOf({
   codeAt: ([x, y, z], channel, time) => STEP * (20 + ((3 * x + 5 * y + z + time + channel) % 220)),
 });
 
+/** A plate, of which each field is a flat picture with samples of its own. `fieldAt` is the file
+ * that is seen in a field, and `open` is the one that is seen first. */
+const plateOf = ({ plate, fields, open, codeIn, ...like }) => {
+  const fieldAt = (path) => {
+    const [row, column, field] = path.split("/");
+    const paths = Array.from({ length: fields }, (_, one) => ({ path: `${row}/${column}/${one}` }));
+    const place = [plate.wells.indexOf(`${row}/${column}`), Number(field)];
+    return fileOf({
+      ...like,
+      size: [24, 18, 1],
+      steps: [0.5, 0.5, 1],
+      positionText: ([x, y]) => `${x.toFixed(1)}, ${y.toFixed(1)} µm`,
+      image: path,
+      plate: { ...plate, fields: paths },
+      field: { index: Number(field), count: fields },
+      codeAt: ([x, y], channel) => codeIn(place, 3 * x + 5 * y, channel),
+    });
+  };
+  return {
+    ...fieldAt(open),
+    fieldAt,
+    document: (wanted, path) => fieldAt(path || open).document(wanted),
+    chunk: (inStore) => fieldAt(inStore.split("/", 3).join("/")).chunk(inStore),
+  };
+};
+const SIX_WELLS = {
+  rows: ["A", "B"],
+  columns: ["1", "2", "3"],
+  wells: ["A/1", "A/3", "B/2", "B/3"],
+};
+
+/** A2 and B1 hold nothing. A well or a field too far would be seen. */
+export const PLATE = plateOf({
+  id: "lens_plate",
+  name: "plate.ome.zarr",
+  plate: SIX_WELLS,
+  fields: 2,
+  open: "B/2/0",
+  channels: [
+    { name: "DAPI", color: "#0080ff", window: WINDOW },
+    { name: "GFP", color: "#80ff00", window: WINDOW },
+  ],
+  codeIn: ([well, field], at, channel) =>
+    STEP * (20 + ((at + 41 * well + 97 * field + 71 * channel) % 220)),
+});
+
+/** One that does not say how bright it is. The first well is empty, and each is brighter than the
+ * one before. */
+export const DOSES = plateOf({
+  id: "lens_doses",
+  name: "doses.ome.zarr",
+  plate: SIX_WELLS,
+  fields: 1,
+  open: "B/2/0",
+  channels: [{}],
+  codeIn: ([well], at) => (well === 0 ? 100 : 100 + (at % 100) * 100 * well),
+});
+
 export const FILES = [
   ...[CELLS, YEAST, MITOSIS, HEAD, PLAIN, PHOTO, DARK, HEIGHTS],
-  ...[HOLLOW, UNSTAINED, TISSUE, SCREEN],
+  ...[HOLLOW, UNSTAINED, TISSUE, SCREEN, PLATE, DOSES],
 ];
 
 /** As the server lists them. */

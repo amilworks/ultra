@@ -21,11 +21,18 @@ export const isFocusNowhere = (viewer: HTMLElement): boolean => {
   return !place || place.contains(viewer.querySelector(".lens-stage"));
 };
 
+/** Marks controls that can be used while the next picture opens. After a press the keys go on from
+ * there. */
+export const KEEPS_FOCUS = { "data-keeps-focus": true };
+
 /** Whether nobody misses the focus where it is: nowhere, or where a click has left it. */
 export const isFocusFree = (viewer: HTMLElement): boolean => {
   const { activeElement: place } = document;
   const isInUse =
-    focusCameFromKeyboard() || isTypingTarget(place) || isInLayerOverViewer(place, viewer);
+    focusCameFromKeyboard() ||
+    isTypingTarget(place) ||
+    isInLayerOverViewer(place, viewer) ||
+    Boolean(place?.closest("[data-keeps-focus]"));
   return isFocusNowhere(viewer) || !isInUse;
 };
 
@@ -34,9 +41,11 @@ export const openList = (viewer: HTMLElement): HTMLElement | null =>
   viewer.querySelector('[role="combobox"][aria-expanded="true"]');
 
 /** A control as it is drawn now: "Colors" stands in another place while a file shows labels. Of the
- * views it is the one that this file is shown in, because a tab that gets the focus is chosen. */
+ * views and of the wells it is the one that is open. */
 export const presentOf = (viewer: HTMLElement, control: HTMLElement | null): HTMLElement | null => {
-  if (control?.role === "tab") return viewer.querySelector('[role="tab"][aria-selected="true"]');
+  if (control?.role === "tab" || control?.role === "gridcell") {
+    return viewer.querySelector(`[role="${control.role}"][aria-selected="true"]`);
+  }
   const name = control?.getAttribute("aria-label");
   if (!name || control?.isConnected) return control;
   return viewer.querySelector(`[aria-label=${JSON.stringify(name)}]`);

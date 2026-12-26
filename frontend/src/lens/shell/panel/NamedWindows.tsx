@@ -3,7 +3,7 @@ import { useState } from "react";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { cn } from "@/lib/utils";
 import type { DisplayWindow } from "../../engine/protocol";
-import { isSameWindow, namedWindows } from "../../model/contrast";
+import { ALL_WELLS, isSameWindow, namedWindows } from "../../model/contrast";
 import { canBeMask, leaveMask } from "../../model/mask";
 import { all, awaitsWindow, setWindow } from "../../model/state";
 import { isEvenIn, isMissing } from "../../model/words";
@@ -41,8 +41,10 @@ export function NamedWindows({ channel }: { channel: number }) {
   );
   const inUse = useStore(session.state, (state) => {
     if (awaitsWindow(state, channel)) return [];
-    const { window } = state.channels[channel];
-    return named.filter((one) => isSameWindow(one.window, window)).map(({ name }) => name);
+    const { window, isChosen } = state.channels[channel];
+    const same = named.filter((one) => isSameWindow(one.window, window)).map(({ name }) => name);
+    // This well may have the same one by itself. Then it depends on what somebody has chosen.
+    return same.filter((name) => (name === ALL_WELLS) !== isChosen || !same.includes(ALL_WELLS));
   });
   // Two of them can be the same window. Then it is the one that was pressed.
   const [pressed, setPressed] = useState<string | null>(null);
@@ -73,6 +75,9 @@ export function NamedWindows({ channel }: { channel: number }) {
     if (name === "Auto") {
       session.apply(leaveMask(channel));
       void windows.setAuto(channel);
+    } else if (name === ALL_WELLS) {
+      session.apply(leaveMask(channel));
+      windows.followWells(channel);
     } else if (window) {
       // It may be the one that the channel has. Then nothing else changes.
       windows.giveUp(channel);

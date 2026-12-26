@@ -7,6 +7,8 @@ import type { ApiClient } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { normalizeViewerCalibrations } from "@/lib/viewerManifest";
 import type { UploadViewerInfo } from "@/types";
+import { pictureBeside, type Step } from "./model/pictures";
+import { placeName } from "./model/plate";
 import type { MaskMessage } from "./model/savedMasks";
 import { axesOf, hasPanel } from "./model/source";
 import { chooseView, type LensState, type LensView } from "./model/state";
@@ -43,7 +45,7 @@ export interface LensViewerProps {
   /** What was set for each file. It outlives the viewer. */
   memory: Memory;
   /** A file is open. `samples` says how many it has along each of its axes. */
-  onOpened: (fileId: string, samples: number[]) => void;
+  onOpened: (fileId: string, samples: number[], place: string | null) => void;
   /** This viewer cannot show the file, perhaps because its content is broken. */
   onRefused: (fileId: string, isDamaged: boolean) => void;
   /** It cannot show any file in this browser. */
@@ -71,6 +73,7 @@ export function LensViewer(props: LensViewerProps) {
   const [panes, setPanes] = useState<HTMLElement | null>(null);
   const host = useRef<HTMLDivElement>(null);
   const status = useWhole(controller.status);
+  const isStepping = status.kind === "opening" && status.isSameFile === true;
   const fullscreen = useFullscreen(shell);
   useFading(shell, panes, fullscreen.isOn);
   const isPhone = useIsPhone();
@@ -108,11 +111,13 @@ export function LensViewer(props: LensViewerProps) {
       else onRefused(fileId, present.isDamaged);
     }
     if (present.kind === "open") {
-      const { file } = present.session;
+      const { picture, session } = present;
+      const { file } = session;
       // React does the same in a moment. But the engine is told now how large the stage is.
       if (hasPanel(file) && !isAlone) panes?.setAttribute("data-viewer-panel", "true");
       else panes?.removeAttribute("data-viewer-panel");
-      onOpened(fileId, axesOf(file).map((axis) => file.size[axis]));
+      const samples = axesOf(file).map((axis) => file.size[axis]);
+      onOpened(fileId, samples, file.plate && placeName(file.plate, picture));
     }
   });
   // All of this happens before the browser paints: the picture of the file before must not be
@@ -162,7 +167,26 @@ export function LensViewer(props: LensViewerProps) {
   const showKeys = () => setShowsKeys(true);
   const open = isWaiting ? null : session;
   const { say } = speech;
-  const onKeyDown = useKeys({ viewer: shell, session: open, fullscreen, onHelp: showKeys, say });
+  const onStep = (step: Step, isHeld: boolean): string | null => {
+    if (!last || (isWaiting && !isStepping) || last.session.state.get().showsMetadata) return null;
+    // Held, a key waits for each picture, so that all of them are seen.
+    if (isHeld && !controller.isThere) return null;
+    const { picture, session } = last;
+    const asked = controller.asked.get() ?? picture;
+    const next = pictureBeside(session.file, { open: picture, asked, lost: controller.lost }, step);
+    if (next === null) return null;
+    controller.openPicture(next.path);
+    return next.spoken;
+  };
+  const onKeyDown = useKeys({
+    viewer: shell,
+    session: open,
+    isWaiting,
+    fullscreen,
+    onHelp: showKeys,
+    onStep,
+    say,
+  });
 
   /** A click beside the controls gives the focus to nothing. The keys go on from the picture. */
   const onClick = () => {
@@ -224,7 +248,7 @@ export function LensViewer(props: LensViewerProps) {
             <Menu {...offered} session={open} onClosed={onMenuClosed}>
               <Stage host={host} status={status} session={session} showsPanel={showsPanel} />
             </Menu>
-            {showsPanel ? <Panel isWaiting={isWaiting} /> : null}
+            {showsPanel ? <Panel isWaiting={isWaiting} isStepping={isStepping} /> : null}
             {tab === "metadata" && open ? <Metadata name={name} /> : null}
             {status.kind === "problem" ? (
               <StageProblem

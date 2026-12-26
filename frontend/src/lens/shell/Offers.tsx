@@ -106,7 +106,7 @@ export function Offers(props: OffersProps) {
     // It begins before the menu closes, so that what is being read ahead goes on loading.
     const end = new AbortController();
     const reading = inTime(read(end.signal), COPY_MS).finally(() => end.abort());
-    const line = reading.then((values) => copiedText(file, values));
+    const line = reading.then((values) => copiedText(file, values, image));
     // Nobody sees a clipboard, and the menu has closed.
     if (await copyTextToClipboard(line)) showActionToast("Position copied");
     else fail("copy the position");

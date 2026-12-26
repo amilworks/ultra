@@ -3,6 +3,7 @@ import { useEffect, useEffectEvent, type KeyboardEvent } from "react";
 import { isInLayerOverViewer, isTypingTarget } from "@/components/viewer/fullscreenState";
 import { commandOf } from "../model/input";
 import { VOLUME } from "../model/layout";
+import type { Step } from "../model/pictures";
 import { run } from "../session/commands";
 import type { LensSession } from "../session/session";
 import { focusStage } from "./focus";
@@ -13,9 +14,13 @@ interface KeysFor {
   viewer: HTMLElement | null;
   /** The open file, if there is one. */
   session: LensSession | null;
+  /** Whether a file is on its way, or another picture of the same one. */
+  isWaiting: boolean;
   fullscreen: Fullscreen;
   /** Shows the list of keys. */
   onHelp: () => void;
+  /** Opens another picture of the store, also while one is on its way. */
+  onStep: (step: Step, isHeld: boolean) => string | null;
   say: Say;
 }
 
@@ -26,7 +31,8 @@ const keepsKeys = (target: Element, viewer: Element | null): boolean =>
   target.matches('[role="combobox"]');
 
 /** Returns what the viewer does when a key is pressed. */
-export const useKeys = ({ viewer, session, fullscreen, onHelp, say }: KeysFor) => {
+export const useKeys = (keysFor: KeysFor) => {
+  const { viewer, session, isWaiting, fullscreen, onHelp, onStep, say } = keysFor;
   /** The file whose pictures can be seen. While what it says about itself covers them, the keys
    * for them rest. */
   const inSight = () => (session?.state.get().showsMetadata ? null : session);
@@ -57,7 +63,7 @@ export const useKeys = ({ viewer, session, fullscreen, onHelp, say }: KeysFor) =
     return () => window.removeEventListener("keydown", listener, true);
   }, []);
 
-  return (event: KeyboardEvent<HTMLElement>) => {
+  const onKeyDown = (event: KeyboardEvent<HTMLElement> | globalThis.KeyboardEvent) => {
     const { target } = event;
     if (!(target instanceof Element)) return;
     // A field that has nothing to take back passes Esc on, and it leads out of the field.
@@ -76,7 +82,12 @@ export const useKeys = ({ viewer, session, fullscreen, onHelp, say }: KeysFor) =
       fullscreen.toggle();
       say(fullscreen.isOn ? "Full screen is off" : "Full screen");
     } else if (command.kind === "keys") onHelp();
-    else {
+    else if (command.kind === "picture") {
+      const said = onStep(command, event.repeat);
+      if (said === null) return;
+      event.preventDefault();
+      say(said, true);
+    } else {
       const said = seen && run(seen, command);
       if (said === null) return;
       // A key can be held to go through the slices. Every channel counts.
@@ -84,4 +95,19 @@ export const useKeys = ({ viewer, session, fullscreen, onHelp, say }: KeysFor) =
     }
     event.preventDefault();
   };
+
+  // While a picture is on its way, the browser takes the focus from what is hidden or switched off.
+  // Keys arrive at what holds the viewer then, until the viewer gives the focus back.
+  const onKeyAround = useEffectEvent((event: globalThis.KeyboardEvent) => {
+    const { target } = event;
+    if (!isWaiting || !(target instanceof Element) || target === viewer) return;
+    if (target.contains(viewer)) onKeyDown(event);
+  });
+  useEffect(() => {
+    const listener = (event: globalThis.KeyboardEvent) => onKeyAround(event);
+    window.addEventListener("keydown", listener);
+    return () => window.removeEventListener("keydown", listener);
+  }, []);
+
+  return onKeyDown;
 };

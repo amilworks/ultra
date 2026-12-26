@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 
 import { expectSoon, goTo, until } from "./app.mjs";
-import { CELLS, YEAST } from "./files.mjs";
+import { CELLS, PLATE, YEAST } from "./files.mjs";
 import { chooseView, open, type } from "./hands.mjs";
 import { expectSight, linesIn } from "./screen.mjs";
 import { keepMasks } from "./server.mjs";
@@ -144,6 +144,33 @@ export const MASKS = [
       await pressAgain(visitor, "Remove the saved threshold");
       await button(visitor, "Save with the file").waitFor();
       await openOther("taken away", firstSight(CELLS));
+      await other.page.close();
+    },
+  },
+  {
+    name: "a plate has one threshold for all of its wells, wherever it was saved",
+    isOnce: true,
+    async run(visitor) {
+      visitor.answer = keepMasks();
+      const { page, context } = visitor;
+      const go = (well) => page.getByRole("gridcell", { name: well, exact: true }).click();
+      const inField = (path) => firstSight(PLATE.fieldAt(path));
+      const expectMask = (one, path) =>
+        expectSight(one, `${this.name}, ${path}`, withMask(inField(path), 0, 30_000));
+      await open(visitor, this.name, PLATE);
+      await go("B3");
+      await expectSight(visitor, `${this.name}, gray`, inField("B/3/0"));
+      await mask(visitor).click();
+      await type(visitor, "Threshold", 30_000);
+      await button(visitor, "Save with the file").click();
+      await button(visitor, "Remove the saved threshold").waitFor();
+      await expectMask(visitor, "B/3/0");
+      await go("A1");
+      await expectMask(visitor, "A/1/0");
+      // Whoever comes later sees another well first.
+      const other = { ...visitor, page: await context.newPage() };
+      await goTo(other, PLATE);
+      await expectMask(other, "B/2/0");
       await other.page.close();
     },
   },

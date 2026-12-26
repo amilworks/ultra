@@ -1,10 +1,12 @@
 /** One picture on the stage: a stop for the Tab key, with what is written on it. */
 import { axisOf, type Tile } from "../../model/layout";
 import { viewportOf } from "../../model/overlay";
+import { placeName } from "../../model/plate";
 import { tileName, timeText } from "../../model/position";
 import { directionAcross } from "../../model/source";
 import type { LensSession } from "../../session/session";
 import { useStore } from "../../store";
+import { useLens } from "../context";
 import { Axes } from "./Axes";
 import { Mark, MeasureMark, PointMark } from "./Marks";
 import { crossPath } from "./shapes";
@@ -63,9 +65,12 @@ export function Picture(props: PictureProps) {
 type LabelProps = Pick<PictureProps, "session" | "tile" | "isFirst" | "showsPanel">;
 
 /** Which slice it is: `Axial`. Where no panel has the numbers they stand here: `Axial 43/96`, and
- * on the first tile the time of all of them, `Time 4/20 · 2.4 s`. */
+ * on the first tile what holds for all of them: in a plate `A3, field 2`, and the time, `Time 4/20
+ * · 2.4 s`. */
 function Label({ session, tile, isFirst, showsPanel }: LabelProps) {
+  const { picture } = useLens();
   const { file } = session;
+  const place = !showsPanel && isFirst && file.plate ? placeName(file.plate, picture) : null;
   const { times } = file.opened.info;
   const axis = axisOf(tile);
   const slice = useStore(session.state, ({ view, point }) => {
@@ -79,9 +84,10 @@ function Label({ session, tile, isFirst, showsPanel }: LabelProps) {
     const since = timeText(file, state.time);
     return `Time ${state.time + 1}/${times}${since ? ` · ${since}` : ""}`;
   });
-  if (!slice && !time) return null;
+  if (!place && !slice && !time) return null;
   return (
     <span data-in-picture aria-hidden="true" className="viewer-stage-label lens-label">
+      {place ? <span>{place}</span> : null}
       {slice ? <span>{slice}</span> : null}
       {time ? <span>{time}</span> : null}
     </span>

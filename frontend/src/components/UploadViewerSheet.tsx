@@ -583,7 +583,11 @@ export function UploadViewerWorkspace({
   );
   const refusal = selectedFileId ? refusedByLens.get(selectedFileId) : undefined;
   const [hasGpu, setHasGpu] = useState(true);
-  const [samplesById, setSamplesById] = useState<Record<string, number[]>>({});
+  // What Lens has found in a file: its samples along each axis, and which picture of a plate is
+  // open.
+  const [openedById, setOpenedById] = useState<
+    Record<string, { samples: number[]; place: string | null }>
+  >({});
   const usesPreviousViewer = useStore(preferences, ({ usesPrevious }) => usesPrevious);
   const canUseLens = Boolean(
     selectedFileId &&
@@ -637,7 +641,8 @@ export function UploadViewerWorkspace({
   const fileContext = selectedFile
     ? describeViewerFile(selectedFile, {
         info: selectedViewerInfo,
-        samples: usesLens ? samplesById[selectedFile.file_id] ?? null : undefined,
+        samples: usesLens ? openedById[selectedFile.file_id]?.samples ?? null : undefined,
+        place: openedById[selectedFile.file_id]?.place,
         textKind: selectedTextKind,
         document: selectedFileIsPdf
           ? "pdf"
@@ -810,8 +815,8 @@ export function UploadViewerWorkspace({
           context={fileContext}
           apiClient={apiClient}
           memory={presentMemory()}
-          onOpened={(fileId, samples) =>
-            setSamplesById((previous) => ({ ...previous, [fileId]: samples }))
+          onOpened={(fileId, samples, place) =>
+            setOpenedById((previous) => ({ ...previous, [fileId]: { samples, place } }))
           }
           onRefused={(fileId, isDamaged) =>
             setRefusedByLens((previous) => new Map(previous).set(fileId, { isDamaged }))

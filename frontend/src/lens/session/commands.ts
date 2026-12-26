@@ -139,6 +139,7 @@ export const run = (session: LensSession, command: Command): Outcome => {
       return session.state.get().isMeasuring ? "Measuring" : NOT_MEASURING;
     case "back":
       return endOne(session);
+    case "picture":
     case "full-screen":
     case "keys":
       return null;

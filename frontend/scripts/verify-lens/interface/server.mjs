@@ -82,7 +82,8 @@ const answerFor = async ({ file, part, request, response }, changes) => {
     send(response, "application/json", JSON.stringify({ ...info, lens, ...changes }));
   } else if (part === "lens") {
     const { searchParams } = new URL(request.url, "http://localhost");
-    send(response, "application/json", file.document(searchParams.get("semantics")));
+    const document = file.document(searchParams.get("semantics"), searchParams.get("image"));
+    send(response, "application/json", document);
   } else if (part === "metadata") {
     askMock(request, response);
   } else {
@@ -115,11 +116,13 @@ export const keepMasks = () => {
       response.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(body));
     if (part === "lens") {
       const { searchParams } = new URL(request.url, "http://localhost");
-      const document = JSON.parse(file.document(searchParams.get("semantics")));
+      const asked = ["semantics", "image"].map((name) => searchParams.get(name));
+      const document = JSON.parse(file.document(...asked));
       document.ultra.masks = {
         source_sha256: digest,
         may_save: true,
-        saved: Object.values(saved),
+        // Those of the first picture of a file, or of a whole plate. Others have a name.
+        saved: Object.values(saved).filter(({ image }) => image === undefined),
       };
       return answer(200, document);
     }

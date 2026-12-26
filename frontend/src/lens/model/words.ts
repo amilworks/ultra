@@ -263,6 +263,7 @@ export const noticeAbout = (
  * `engine/docs/wire.md`, section 1 */
 const CAUSES: Record<string, string> = {
   "not-found": "It is no longer in this file",
+  "no-field": "It has no picture",
   format: "Its format isn’t supported",
   data_type: "Its data type isn’t supported",
   no_coarse_level: "It is too large and has no coarser levels",
@@ -271,11 +272,18 @@ const CAUSES: Record<string, string> = {
   too_large: "Its metadata is too large",
 };
 
-/** Said beside the picture from before, which is shown again. */
-export const refusedPicture = (name: string, reason: string | null): Notice => {
+const refused = (what: string, reason: string | null): Notice => {
   const cause = reason && CAUSES[reason];
-  return say(`Picture “${name}” couldn’t be opened${cause ? `. ${cause}` : ""}`);
+  return say(`${what} couldn’t be opened${cause ? `. ${cause}` : ""}`);
 };
+
+/** Said beside the picture from before, which is shown again. */
+export const refusedPicture = (name: string, reason: string | null): Notice =>
+  refused(`Picture “${name}”`, reason);
+
+/** The same in a plate: `Well A2 couldn’t be opened. It is damaged`. */
+export const refusedField = (name: string, reason: string | null): Notice =>
+  refused(name, reason === "not-found" ? "no-field" : reason);
 
 /** While the server unpacks a file. Only what is finished is 100%, and 0.29 · 100 is
  * 28.999999999999996. */

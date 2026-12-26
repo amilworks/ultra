@@ -21,14 +21,14 @@ WHERE user_id = $1
 -- name: ListThreads :many
 SELECT * FROM control_threads
 WHERE ($1::text = '' OR status = $1)
-ORDER BY updated_at DESC
+ORDER BY updated_at DESC, thread_id ASC
 LIMIT $2 OFFSET $3;
 
 -- name: ListThreadsForUser :many
 SELECT * FROM control_threads
 WHERE user_id = $1
   AND ($2::text = '' OR status = $2)
-ORDER BY updated_at DESC
+ORDER BY updated_at DESC, thread_id ASC
 LIMIT $3 OFFSET $4;
 
 -- name: InsertThreadMessage :one
@@ -65,7 +65,7 @@ SELECT * FROM control_runs WHERE run_id = $1 AND user_id = $2;
 SELECT * FROM control_runs
 WHERE ($1::text = '' OR thread_id = $1)
   AND ($2::text = '' OR status = $2)
-ORDER BY updated_at DESC
+ORDER BY updated_at DESC, run_id ASC
 LIMIT $3 OFFSET $4;
 
 -- name: UpdateRunStatus :one
@@ -115,7 +115,7 @@ FROM control_artifacts a
 JOIN control_runs r ON r.run_id = a.run_id
 WHERE a.run_id = $1
   AND r.user_id = $2
-ORDER BY a.created_at DESC
+ORDER BY a.created_at DESC, a.artifact_id ASC
 LIMIT $3;
 
 -- name: GetArtifact :one
@@ -903,5 +903,5 @@ WHERE owner_user_id = $1
   AND sha256 = $3
   AND size_bytes = $4
   AND status = 'active'
-ORDER BY created_at DESC
+ORDER BY created_at DESC, resource_id ASC
 LIMIT 1;

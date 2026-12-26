@@ -39,7 +39,7 @@ Use this production order: deploy the backend with all gates false (legacy brows
 make postgres-init
 ULTRA_CONTROL_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:55432/bisque_ultra_test make control-migrate
 cd backend/controlplane
-ULTRA_CONTROL_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:55432/bisque_ultra_test go test ./internal/store -run TestPostgresStoreThreadRunEventArtifactFlow -count=1
+ULTRA_CONTROL_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:55432/bisque_ultra_test go test ./internal/store -run TestStoreContract -count=1
 ```
 
 `ultra-control migrate` applies the schema and records its version; `ultra-control serve` refuses a database with an older version. Run `make control-migrate` during deploys before starting `ultra-control`. The schema owns first-class admin users and organizations (`control_users`, `control_organizations`) and worker fleet heartbeats (`control_worker_heartbeats`) so local admin account management and autonomous-worker operations stay aligned with a future WorkOS-backed identity boundary.

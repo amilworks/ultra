@@ -59,11 +59,6 @@ func ensureNoteIdentity(record *domain.NoteRecord) {
 	}
 }
 
-func escapeNoteLike(query string) string {
-	replacer := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
-	return replacer.Replace(query)
-}
-
 func (s *PostgresStore) CreateNote(ctx context.Context, record domain.NoteRecord) (domain.NoteRecord, error) {
 	ensureNoteIdentity(&record)
 	return scanNote(s.pool.QueryRow(ctx, `
@@ -288,7 +283,7 @@ LIMIT $2 OFFSET $3`, input.UserID, limit, offset)
 		defer rows.Close()
 		return collectNoteItems(rows, page)
 	}
-	pattern := "%" + escapeNoteLike(query) + "%"
+	pattern := "%" + escapeLike(query) + "%"
 	if err := s.pool.QueryRow(ctx, `
 SELECT COUNT(*) FROM control_notes
 WHERE user_id = $1 AND (title ILIKE $2 ESCAPE '\' OR body_markdown ILIKE $2 ESCAPE '\')`, input.UserID, pattern).Scan(&page.TotalCount); err != nil {
@@ -379,7 +374,7 @@ ORDER BY COALESCE(content_updated_at, updated_at) DESC, note_id ASC
 LIMIT $7`, input.UserID, hasSnapshot, snapshotAt,
 			hasAfter, after.ContentUpdatedAt, after.NoteID, limit)
 	} else if sortMode == domain.NoteSearchSortRecent {
-		pattern := "%" + escapeNoteLike(query) + "%"
+		pattern := "%" + escapeLike(query) + "%"
 		rows, err = s.pool.Query(queryContext, `
 SELECT note_id, title,
        substring(body_markdown from GREATEST(strpos(lower(body_markdown), lower($2)) - 120, 1) for 500),
@@ -393,7 +388,7 @@ ORDER BY COALESCE(content_updated_at, updated_at) DESC, note_id ASC
 LIMIT $9`, input.UserID, query, pattern, hasSnapshot, snapshotAt,
 			hasAfter, after.ContentUpdatedAt, after.NoteID, limit)
 	} else {
-		pattern := "%" + escapeNoteLike(query) + "%"
+		pattern := "%" + escapeLike(query) + "%"
 		rows, err = s.pool.Query(queryContext, `
 SELECT note_id, title, snippet, pinned, revision, updated_at,
        content_updated_at, sort_rank

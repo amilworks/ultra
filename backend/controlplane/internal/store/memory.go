@@ -16,31 +16,9 @@ import (
 )
 
 var (
-	ErrNotFound                      = errors.New("not found")
-	ErrConflict                      = errors.New("already exists")
-	ErrNoteRevisionConflict          = errors.New("note revision conflict")
-	ErrNoteReadTokenInvalid          = errors.New("note read token is invalid or expired")
-	ErrNoteProposalExpired           = errors.New("note append proposal expired")
-	ErrNoteUndoConflict              = errors.New("note append can no longer be undone safely")
-	ErrNoteRetrievalBudget           = errors.New("note retrieval budget exhausted")
-	ErrNoteSearchTimeout             = errors.New("note search timed out")
-	ErrNoteAppendIdempotencyConflict = errors.New("note append idempotency key is bound to another request")
-	ErrNoteAppendNotCommitted        = errors.New("note append request was not committed")
-	ErrNoteCreateIdempotencyConflict = errors.New("note create idempotency key is bound to another request")
-	ErrNoteCreateReplayDeleted       = errors.New("note create replay target was deleted")
-	errRunEventPayloadCycle          = errors.New("run event payload contains a cycle")
-	errRunEventPayloadUnsupported    = errors.New("run event payload contains an unsupported mutable reference")
+	errRunEventPayloadCycle       = errors.New("run event payload contains a cycle")
+	errRunEventPayloadUnsupported = errors.New("run event payload contains an unsupported mutable reference")
 )
-
-const defaultResourceRetention = 30 * 24 * time.Hour
-
-type uploadSessionStats struct {
-	FileCount          int
-	CompletedFileCount int
-	BytesReceived      int64
-	BytesVerified      int64
-	BytesCommitted     int64
-}
 
 type MemoryStore struct {
 	mu                      sync.RWMutex
@@ -48,6 +26,8 @@ type MemoryStore struct {
 	messages                map[string][]domain.ThreadMessage
 	runs                    map[string]domain.RunRecord
 	events                  map[string][]domain.RunEventRecord
+	lastEventSequences      map[string]int64  // by run; survives the pruning of events
+	runsOfEvents            map[string]string // run id by event id
 	artifacts               map[string]domain.ArtifactRecord
 	resources               map[string]domain.ResourceRecord
 	resourcePurgeTombstones map[string]time.Time
@@ -62,7 +42,6 @@ type MemoryStore struct {
 	uploadFilesBySession    map[string]map[string]struct{}
 	uploadChunksByFile      map[string]map[string]struct{}
 	uploadChunksBySession   map[string]map[string]struct{}
-	uploadSessionStats      map[string]uploadSessionStats
 	uploadEvents            []domain.UploadSessionEventRecord
 	users                   map[string]domain.UserAccount
 	runTokenUsage           map[string]domain.RunTokenUsageRecord
@@ -91,6 +70,8 @@ func NewMemoryStore() *MemoryStore {
 		messages:                map[string][]domain.ThreadMessage{},
 		runs:                    map[string]domain.RunRecord{},
 		events:                  map[string][]domain.RunEventRecord{},
+		lastEventSequences:      map[string]int64{},
+		runsOfEvents:            map[string]string{},
 		artifacts:               map[string]domain.ArtifactRecord{},
 		resources:               map[string]domain.ResourceRecord{},
 		resourcePurgeTombstones: map[string]time.Time{},
@@ -105,7 +86,6 @@ func NewMemoryStore() *MemoryStore {
 		uploadFilesBySession:    map[string]map[string]struct{}{},
 		uploadChunksByFile:      map[string]map[string]struct{}{},
 		uploadChunksBySession:   map[string]map[string]struct{}{},
-		uploadSessionStats:      map[string]uploadSessionStats{},
 		uploadEvents:            []domain.UploadSessionEventRecord{},
 		users:                   map[string]domain.UserAccount{},
 		runTokenUsage:           map[string]domain.RunTokenUsageRecord{},
@@ -253,7 +233,7 @@ func (s *MemoryStore) GetBisqueCredentialBySessionID(ctx context.Context, sessio
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	record, ok := s.bisque[sessionID]
-	if !ok || strings.TrimSpace(record.Status) == "deleted" {
+	if !ok || record.Status == "deleted" {
 		return domain.BisqueCredentialRecord{}, false, nil
 	}
 	return record, true, nil
@@ -271,24 +251,23 @@ func (s *MemoryStore) GetActiveBisqueCredentialForUser(ctx context.Context, user
 	orgID = strings.TrimSpace(orgID)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	var best domain.BisqueCredentialRecord
-	found := false
+	active := []domain.BisqueCredentialRecord{}
 	for _, record := range s.bisque {
-		if !strings.EqualFold(record.UserID, userID) {
+		if record.UserID != userID || record.Status != "active" {
 			continue
 		}
-		if orgID != "" && record.OrgID != "" && !strings.EqualFold(record.OrgID, orgID) {
+		if orgID != "" && record.OrgID != "" && record.OrgID != orgID {
 			continue
 		}
-		if strings.TrimSpace(record.Status) != "active" {
-			continue
-		}
-		if !found || record.UpdatedAt.After(best.UpdatedAt) {
-			best = record
-			found = true
-		}
+		active = append(active, record)
 	}
-	return best, found, nil
+	if len(active) == 0 {
+		return domain.BisqueCredentialRecord{}, false, nil
+	}
+	sortNewestFirst(active, func(record domain.BisqueCredentialRecord) (time.Time, string) {
+		return record.UpdatedAt, record.SessionID
+	})
+	return active[0], true, nil
 }
 
 func (s *MemoryStore) DeleteBisqueCredentialBySessionID(ctx context.Context, sessionID string) error {
@@ -299,16 +278,19 @@ func (s *MemoryStore) DeleteBisqueCredentialBySessionID(ctx context.Context, ses
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.bisque, sessionID)
+	if record, ok := s.bisque[sessionID]; ok {
+		record.Status = "deleted"
+		record.UpdatedAt = domain.Now()
+		s.bisque[sessionID] = record
+	}
 	return nil
 }
 
+// bisqueSessionIDForOwnerLocked finds the one record of an owner and a server,
+// a deleted one too: linking the server again brings it back.
 func (s *MemoryStore) bisqueSessionIDForOwnerLocked(userID string, orgID string, rootURL string) string {
 	for sessionID, record := range s.bisque {
-		if strings.EqualFold(record.UserID, userID) &&
-			strings.EqualFold(record.OrgID, orgID) &&
-			strings.EqualFold(strings.TrimRight(record.RootURL, "/"), rootURL) &&
-			strings.TrimSpace(record.Status) != "deleted" {
+		if record.UserID == userID && record.OrgID == orgID && record.RootURL == rootURL {
 			return sessionID
 		}
 	}
@@ -319,10 +301,6 @@ func orgMatchesQuery(org domain.Organization, query string) bool {
 	return strings.Contains(strings.ToLower(org.OrgID), query) ||
 		strings.Contains(strings.ToLower(org.Name), query) ||
 		strings.Contains(strings.ToLower(org.Status), query)
-}
-
-func normalizeOrgID(orgID string) string {
-	return strings.ToLower(strings.TrimSpace(orgID))
 }
 
 func (s *MemoryStore) CreateOrganization(ctx context.Context, input domain.CreateOrganizationInput) (domain.Organization, error) {
@@ -380,14 +358,8 @@ func (s *MemoryStore) ListOrganizations(ctx context.Context, limit int, query st
 		}
 		orgs = append(orgs, org)
 	}
-	sort.Slice(orgs, func(i, j int) bool {
-		return orgs[i].CreatedAt.After(orgs[j].CreatedAt)
-	})
-	return take(orgs, limit), nil
-}
-
-func normalizeEmail(email string) string {
-	return strings.ToLower(strings.TrimSpace(email))
+	sortNewestFirst(orgs, func(org domain.Organization) (time.Time, string) { return org.CreatedAt, org.OrgID })
+	return pageOf(orgs, limit, 0, accountPageSize), nil
 }
 
 func (s *MemoryStore) ListUsers(ctx context.Context, limit int, query string) ([]domain.UserAccount, error) {
@@ -402,10 +374,8 @@ func (s *MemoryStore) ListUsers(ctx context.Context, limit int, query string) ([
 		}
 		users = append(users, user)
 	}
-	sort.Slice(users, func(i, j int) bool {
-		return users[i].CreatedAt.After(users[j].CreatedAt)
-	})
-	return take(users, limit), nil
+	sortNewestFirst(users, func(user domain.UserAccount) (time.Time, string) { return user.CreatedAt, user.UserID })
+	return pageOf(users, limit, 0, accountPageSize), nil
 }
 
 func (s *MemoryStore) GetUserByID(ctx context.Context, userID string) (domain.UserAccount, bool, error) {
@@ -586,16 +556,6 @@ func runTokenUsageKey(runID string, usageEventID string) string {
 	return runID + "\x00" + usageEventID
 }
 
-func tokenUsageBucketDay(day time.Time, occurredAt time.Time) time.Time {
-	if day.IsZero() {
-		if occurredAt.IsZero() {
-			occurredAt = domain.Now()
-		}
-		return occurredAt.UTC().Truncate(24 * time.Hour)
-	}
-	return day.UTC().Truncate(24 * time.Hour)
-}
-
 func (s *MemoryStore) addUserTokenUsageLocked(userID string, day time.Time, inputTokens int64, outputTokens int64, totalTokens int64, runCount int64, now time.Time) {
 	dayKey := day.Format("2006-01-02")
 	byDay, ok := s.tokenUsageDaily[userID]
@@ -717,11 +677,10 @@ func (s *MemoryStore) UpsertWorkerHeartbeat(ctx context.Context, input domain.Up
 	heartbeatAt = heartbeatAt.UTC()
 	startedAt := input.StartedAt
 	if startedAt.IsZero() {
-		if existing, ok := s.workers[workerID]; ok && !existing.StartedAt.IsZero() {
-			startedAt = existing.StartedAt
-		} else {
-			startedAt = heartbeatAt
-		}
+		startedAt = heartbeatAt
+	}
+	if existing, ok := s.workers[workerID]; ok {
+		startedAt = existing.StartedAt
 	}
 	startedAt = startedAt.UTC()
 	worker := domain.WorkerHeartbeatRecord{
@@ -748,10 +707,10 @@ func (s *MemoryStore) ListWorkerHeartbeats(ctx context.Context, limit int) ([]do
 	for _, worker := range s.workers {
 		workers = append(workers, worker)
 	}
-	sort.Slice(workers, func(i, j int) bool {
-		return workers[i].LastHeartbeatAt.After(workers[j].LastHeartbeatAt)
+	sortNewestFirst(workers, func(worker domain.WorkerHeartbeatRecord) (time.Time, string) {
+		return worker.LastHeartbeatAt, worker.WorkerID
 	})
-	return take(workers, limit), nil
+	return pageOf(workers, limit, 0, accountPageSize), nil
 }
 
 func (s *MemoryStore) GetWorkerHeartbeat(ctx context.Context, workerID string) (domain.WorkerHeartbeatRecord, bool, error) {
@@ -781,13 +740,7 @@ func (s *MemoryStore) CreateThread(ctx context.Context, input domain.CreateThrea
 		Metadata:  mapOrEmpty(input.Metadata),
 	}
 	s.threads[thread.ThreadID] = thread
-	for _, msg := range input.InitialMessages {
-		msg.MessageID = domain.NewID("msg")
-		msg.ThreadID = thread.ThreadID
-		msg.CreatedAt = now
-		msg.Metadata = mapOrEmpty(msg.Metadata)
-		s.messages[thread.ThreadID] = append(s.messages[thread.ThreadID], msg)
-	}
+	s.messages[thread.ThreadID] = newThreadMessages(thread.ThreadID, "", input.InitialMessages, now)
 	return thread, nil
 }
 
@@ -866,12 +819,22 @@ func (s *MemoryStore) HardDeleteThreadForUser(ctx context.Context, threadID stri
 	}
 
 	for runID := range runIDs {
+		for _, event := range s.events[runID] {
+			delete(s.runsOfEvents, event.EventID)
+		}
 		delete(s.runs, runID)
 		delete(s.events, runID)
+		delete(s.lastEventSequences, runID)
 		delete(s.leases, runID)
-		delete(s.runTokenUsage, runID)
 		delete(s.runTokenUsageFinalized, runID)
 		delete(s.noteRunUsage, runID)
+		delete(s.steerMessages, runID)
+		delete(s.steerBarriers, runID)
+	}
+	for key, usage := range s.runTokenUsage {
+		if _, ofDeletedRun := runIDs[usage.RunID]; ofDeletedRun {
+			delete(s.runTokenUsage, key)
+		}
 	}
 	for tokenHash, grant := range s.noteReadGrants {
 		if _, derivedFromDeletedRun := runIDs[grant.RunID]; derivedFromDeletedRun {
@@ -919,91 +882,38 @@ func (s *MemoryStore) ApplyGeneratedThreadTitle(ctx context.Context, input domai
 
 func (s *MemoryStore) ListThreads(ctx context.Context, limit int, offset int, status string) (domain.ThreadListPage, error) {
 	_ = ctx
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	threads := make([]domain.ThreadRecord, 0, len(s.threads))
-	status = strings.TrimSpace(status)
-	for _, thread := range s.threads {
-		if status != "" && string(thread.Status) != status {
-			continue
-		}
-		threads = append(threads, thread)
-	}
-	sort.Slice(threads, func(i, j int) bool {
-		return threads[i].UpdatedAt.After(threads[j].UpdatedAt)
-	})
-	totalCount := len(threads)
-	if offset < 0 {
-		offset = 0
-	}
-	if limit <= 0 {
-		limit = totalCount
-	}
-	if offset >= len(threads) {
-		threads = []domain.ThreadRecord{}
-	} else {
-		end := offset + limit
-		if end > len(threads) {
-			end = len(threads)
-		}
-		threads = threads[offset:end]
-	}
-	return domain.ThreadListPage{
-		Threads:    threads,
-		TotalCount: totalCount,
-		Limit:      limit,
-		Offset:     offset,
-	}, nil
+	return s.threadPage(limit, offset, status, func(domain.ThreadRecord) bool { return true }), nil
 }
 
 func (s *MemoryStore) ListThreadsForUser(ctx context.Context, userID string, limit int, offset int, status string) (domain.ThreadListPage, error) {
 	_ = ctx
+	return s.threadPage(limit, offset, status, func(thread domain.ThreadRecord) bool { return thread.UserID == userID }), nil
+}
+
+func (s *MemoryStore) threadPage(limit int, offset int, status string, include func(domain.ThreadRecord) bool) domain.ThreadListPage {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	threads := make([]domain.ThreadRecord, 0, len(s.threads))
 	status = strings.TrimSpace(status)
+	threads := make([]domain.ThreadRecord, 0, len(s.threads))
 	for _, thread := range s.threads {
-		if thread.UserID != userID {
-			continue
+		if include(thread) && (status == "" || string(thread.Status) == status) {
+			threads = append(threads, thread)
 		}
-		if status != "" && string(thread.Status) != status {
-			continue
-		}
-		threads = append(threads, thread)
 	}
-	sort.Slice(threads, func(i, j int) bool {
-		return threads[i].UpdatedAt.After(threads[j].UpdatedAt)
-	})
-	totalCount := len(threads)
-	if offset < 0 {
-		offset = 0
-	}
-	if limit <= 0 {
-		limit = totalCount
-	}
-	if offset >= len(threads) {
-		threads = []domain.ThreadRecord{}
-	} else {
-		end := offset + limit
-		if end > len(threads) {
-			end = len(threads)
-		}
-		threads = threads[offset:end]
-	}
+	sortNewestFirst(threads, func(thread domain.ThreadRecord) (time.Time, string) { return thread.UpdatedAt, thread.ThreadID })
 	return domain.ThreadListPage{
-		Threads:    threads,
-		TotalCount: totalCount,
-		Limit:      limit,
-		Offset:     offset,
-	}, nil
+		Threads:    pageOf(threads, limit, offset, threadPageSize),
+		TotalCount: len(threads),
+		Limit:      int(limit32(limit, threadPageSize)),
+		Offset:     max(offset, 0),
+	}
 }
 
 func (s *MemoryStore) ListThreadMessages(ctx context.Context, threadID string) ([]domain.ThreadMessage, error) {
 	_ = ctx
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	messages := append([]domain.ThreadMessage(nil), s.messages[threadID]...)
-	return messages, nil
+	return append([]domain.ThreadMessage{}, s.messages[threadID]...), nil
 }
 
 func (s *MemoryStore) ListThreadMessagesForUser(ctx context.Context, threadID string, userID string) ([]domain.ThreadMessage, error) {
@@ -1014,8 +924,7 @@ func (s *MemoryStore) ListThreadMessagesForUser(ctx context.Context, threadID st
 	if !ok || thread.UserID != userID || !threadVisibleForUserRead(thread) {
 		return nil, ErrNotFound
 	}
-	messages := append([]domain.ThreadMessage(nil), s.messages[threadID]...)
-	return messages, nil
+	return append([]domain.ThreadMessage{}, s.messages[threadID]...), nil
 }
 
 // ListThreadMessagePageForUser returns a "load earlier" page of a thread's messages (most-recent
@@ -1061,6 +970,11 @@ func (s *MemoryStore) CreateRun(ctx context.Context, input domain.CreateRunInput
 	if _, ok := s.threads[input.ThreadID]; !ok {
 		return domain.RunRecord{}, ErrNotFound
 	}
+	if key, _ := input.Metadata["idempotency_key"].(string); key != "" {
+		if _, taken := s.runByIdempotencyKeyLocked(input.ThreadID, input.UserID, key); taken {
+			return domain.RunRecord{}, ErrConflict
+		}
+	}
 	now := domain.Now()
 	workflowKind := input.WorkflowKind
 	if workflowKind == "" {
@@ -1095,14 +1009,7 @@ func (s *MemoryStore) CreateRun(ctx context.Context, input domain.CreateRunInput
 		thread.LatestRunID = run.RunID
 		thread.UpdatedAt = now
 		s.threads[input.ThreadID] = thread
-		for _, msg := range input.Messages {
-			msg.MessageID = domain.NewID("msg")
-			msg.ThreadID = input.ThreadID
-			msg.RunID = threadMessageRunID(msg, run.RunID)
-			msg.CreatedAt = now
-			msg.Metadata = mapOrEmpty(msg.Metadata)
-			s.messages[input.ThreadID] = append(s.messages[input.ThreadID], msg)
-		}
+		s.messages[input.ThreadID] = append(s.messages[input.ThreadID], newThreadMessages(input.ThreadID, run.RunID, input.Messages, now)...)
 	}
 	return run, nil
 }
@@ -1111,15 +1018,20 @@ func (s *MemoryStore) FindRunByIdempotencyKey(ctx context.Context, threadID stri
 	_ = ctx
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	run, found := s.runByIdempotencyKeyLocked(threadID, userID, idempotencyKey)
+	return run, found, nil
+}
+
+func (s *MemoryStore) runByIdempotencyKeyLocked(threadID string, userID string, idempotencyKey string) (domain.RunRecord, bool) {
 	for _, run := range s.runs {
 		if run.ThreadID != threadID || run.UserID != userID {
 			continue
 		}
-		if token, ok := run.Metadata["idempotency_key"].(string); ok && token == idempotencyKey {
-			return run, true, nil
+		if key, ok := run.Metadata["idempotency_key"].(string); ok && key == idempotencyKey {
+			return run, true
 		}
 	}
-	return domain.RunRecord{}, false, nil
+	return domain.RunRecord{}, false
 }
 
 func (s *MemoryStore) MarkRunDispatched(ctx context.Context, runID string, dispatchedAt time.Time) (domain.RunRecord, error) {
@@ -1133,9 +1045,7 @@ func (s *MemoryStore) MarkRunDispatched(ctx context.Context, runID string, dispa
 	if dispatchedAt.IsZero() {
 		dispatchedAt = domain.Now()
 	}
-	if run.Metadata == nil {
-		run.Metadata = domain.JSONMap{}
-	}
+	run.Metadata = cloneJSONMap(run.Metadata)
 	run.Metadata["job_dispatched_at"] = dispatchedAt.UTC().Format(time.RFC3339Nano)
 	run.UpdatedAt = domain.Now()
 	s.runs[runID] = run
@@ -1186,17 +1096,8 @@ func (s *MemoryStore) ListRuns(ctx context.Context, threadID string, status stri
 		}
 		runs = append(runs, run)
 	}
-	sort.Slice(runs, func(i, j int) bool {
-		return runs[i].UpdatedAt.After(runs[j].UpdatedAt)
-	})
-	if offset < 0 {
-		offset = 0
-	}
-	if offset >= len(runs) {
-		return []domain.RunRecord{}, nil
-	}
-	runs = runs[offset:]
-	return take(runs, limit), nil
+	sortNewestFirst(runs, func(run domain.RunRecord) (time.Time, string) { return run.UpdatedAt, run.RunID })
+	return pageOf(runs, limit, offset, threadPageSize), nil
 }
 
 // SearchRunHistoryForUser mirrors the Postgres episodic search for tests/dev:
@@ -1210,8 +1111,8 @@ func (s *MemoryStore) SearchRunHistoryForUser(ctx context.Context, userID string
 	terms := runHistorySearchTerms(opts.Query)
 	exclude := strings.TrimSpace(opts.ExcludeRunID)
 	limit := opts.Limit
-	if limit <= 0 || limit > 20 {
-		limit = 20
+	if limit > runHistoryPageSize {
+		limit = runHistoryPageSize
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -1236,12 +1137,12 @@ func (s *MemoryStore) SearchRunHistoryForUser(ctx context.Context, userID string
 				continue
 			}
 		}
-		title := ""
-		if thread, ok := s.threads[run.ThreadID]; ok {
-			title = thread.Title
+		thread, ok := s.threads[run.ThreadID]
+		if ok && !threadVisibleForUserRead(thread) {
+			continue
 		}
 		if len(terms) > 0 {
-			haystack := strings.ToLower(run.Goal + "\n" + run.ResponseText + "\n" + title)
+			haystack := strings.ToLower(run.Goal + "\n" + run.ResponseText + "\n" + thread.Title)
 			missing := false
 			for _, term := range terms {
 				if !strings.Contains(haystack, term) {
@@ -1253,30 +1154,22 @@ func (s *MemoryStore) SearchRunHistoryForUser(ctx context.Context, userID string
 				continue
 			}
 		}
-		snippet := run.ResponseText
-		if len(snippet) > runHistorySnippetChars {
-			snippet = snippet[:runHistorySnippetChars]
-		}
 		hits = append(hits, domain.RunHistoryHit{
 			RunID:           run.RunID,
 			ThreadID:        run.ThreadID,
-			Title:           title,
+			Title:           thread.Title,
 			Goal:            run.Goal,
-			ResponseSnippet: snippet,
+			ResponseSnippet: firstRunes(run.ResponseText, runHistorySnippetChars),
 			CompletedAt:     run.CompletedAt,
 		})
 	}
-	sort.Slice(hits, func(i, j int) bool {
-		ti, tj := hits[i].CompletedAt, hits[j].CompletedAt
-		if ti == nil {
-			return false
+	sortNewestFirst(hits, func(hit domain.RunHistoryHit) (time.Time, string) {
+		if hit.CompletedAt == nil {
+			return time.Time{}, hit.RunID
 		}
-		if tj == nil {
-			return true
-		}
-		return ti.After(*tj)
+		return *hit.CompletedAt, hit.RunID
 	})
-	return take(hits, limit), nil
+	return pageOf(hits, limit, 0, runHistoryPageSize), nil
 }
 
 func (s *MemoryStore) GetRunLease(ctx context.Context, runID string) (domain.RunLeaseRecord, bool, error) {
@@ -1372,19 +1265,6 @@ func (s *MemoryStore) appendCompletedAssistantMessageLocked(run domain.RunRecord
 	})
 }
 
-func isInternalRunMetadata(metadata domain.JSONMap) bool {
-	if metadata == nil {
-		return false
-	}
-	if internal, ok := metadata["internal"].(bool); ok && internal {
-		return true
-	}
-	if visible, ok := metadata["visible_in_thread"].(bool); ok && !visible {
-		return true
-	}
-	return false
-}
-
 func (s *MemoryStore) AcquireRunLease(ctx context.Context, input domain.AcquireRunLeaseInput) (domain.RunLeaseRecord, error) {
 	_ = ctx
 	s.mu.Lock()
@@ -1398,15 +1278,19 @@ func (s *MemoryStore) AcquireRunLease(ctx context.Context, input domain.AcquireR
 	}
 	now := leaseNow(input.Now)
 	ttl := positiveLeaseTTL(input.TTL)
-	if existing, ok := s.leases[input.RunID]; ok && existing.LeaseExpiresAt.After(now) {
-		return domain.RunLeaseRecord{}, ErrConflict
+	createdAt := now
+	if existing, ok := s.leases[input.RunID]; ok {
+		if existing.LeaseExpiresAt.After(now) {
+			return domain.RunLeaseRecord{}, ErrConflict
+		}
+		createdAt = existing.CreatedAt
 	}
 	lease := domain.RunLeaseRecord{
 		RunID:          input.RunID,
 		WorkerID:       strings.TrimSpace(input.WorkerID),
 		LeaseToken:     domain.NewID("lease"),
 		LeaseExpiresAt: now.Add(ttl),
-		CreatedAt:      now,
+		CreatedAt:      createdAt,
 		UpdatedAt:      now,
 	}
 	s.leases[input.RunID] = lease
@@ -1484,10 +1368,58 @@ func (s *MemoryStore) AppendRunEvent(ctx context.Context, input domain.AppendRun
 	_ = ctx
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.appendRunEventLocked(input)
+}
+
+// AppendRunEventIfRunActive mirrors the Postgres fast path: a duplicate
+// event ID returns the stored record (checked before the live-run gate so
+// redelivered terminal events still replay), a missing or terminal run drops
+// the event, and otherwise the event is appended.
+func (s *MemoryStore) AppendRunEventIfRunActive(ctx context.Context, input domain.AppendRunEventInput) (domain.RunEventRecord, RunEventAppendOutcome, error) {
+	_ = ctx
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	existing, found, err := s.runEventLocked(input.EventID)
+	if err != nil {
+		return domain.RunEventRecord{}, RunEventAppendOutcomeDropped, err
+	}
+	if found {
+		return existing, RunEventAppendOutcomeDuplicate, nil
+	}
+	run, ok := s.runs[input.RunID]
+	if !ok || isTerminalRunStatus(run.Status) {
+		return domain.RunEventRecord{}, RunEventAppendOutcomeDropped, nil
+	}
+	event, err := s.appendRunEventLocked(input)
+	if err != nil {
+		return domain.RunEventRecord{}, RunEventAppendOutcomeDropped, err
+	}
+	return event, RunEventAppendOutcomeAppended, nil
+}
+
+// appendRunEventLocked stores an event under the keys PostgreSQL enforces: an
+// event id is used once, and a worker's number once per run.
+func (s *MemoryStore) appendRunEventLocked(input domain.AppendRunEventInput) (domain.RunEventRecord, error) {
 	if _, ok := s.runs[input.RunID]; !ok {
 		return domain.RunEventRecord{}, ErrNotFound
 	}
-	seq := int64(len(s.events[input.RunID]) + 1)
+	if _, taken := s.runsOfEvents[input.EventID]; taken {
+		return domain.RunEventRecord{}, ErrConflict
+	}
+	sequence := s.lastEventSequences[input.RunID] + 1
+	sourceSequence := sourceSequenceOrDefault(input.SourceSequence, sequence)
+	if input.NoSourceSequence {
+		// Control-plane authored events live outside the worker's
+		// source_sequence space (zero = none in the record shape).
+		sourceSequence = 0
+	}
+	if sourceSequence > 0 {
+		for _, existing := range s.events[input.RunID] {
+			if existing.SourceSequence == sourceSequence {
+				return domain.RunEventRecord{}, ErrConflict
+			}
+		}
+	}
 	eventID := input.EventID
 	if eventID == "" {
 		eventID = domain.NewID("event")
@@ -1496,19 +1428,13 @@ func (s *MemoryStore) AppendRunEvent(ctx context.Context, input domain.AppendRun
 	if ts.IsZero() {
 		ts = domain.Now()
 	}
-	sourceSequence := sourceSequenceOrDefault(input.SourceSequence, seq)
-	if input.NoSourceSequence {
-		// Control-plane authored events live outside the worker's
-		// source_sequence space (zero = none in the record shape).
-		sourceSequence = 0
-	}
 	storedPayload, err := cloneRunEventPayload(input.Payload)
 	if err != nil {
 		return domain.RunEventRecord{}, err
 	}
 	event := domain.RunEventRecord{
 		EventID:        eventID,
-		Sequence:       seq,
+		Sequence:       sequence,
 		SourceSequence: sourceSequence,
 		RunID:          input.RunID,
 		ThreadID:       input.ThreadID,
@@ -1529,68 +1455,9 @@ func (s *MemoryStore) AppendRunEvent(ctx context.Context, input domain.AppendRun
 		return domain.RunEventRecord{}, err
 	}
 	s.events[input.RunID] = append(s.events[input.RunID], event)
+	s.lastEventSequences[input.RunID] = sequence
+	s.runsOfEvents[eventID] = input.RunID
 	return returnedEvent, nil
-}
-
-// AppendRunEventIfRunActive mirrors the Postgres fast path: a duplicate
-// event ID returns the stored record (checked before the live-run gate so
-// redelivered terminal events still replay), a missing or terminal run drops
-// the event, and otherwise the event is appended.
-func (s *MemoryStore) AppendRunEventIfRunActive(ctx context.Context, input domain.AppendRunEventInput) (domain.RunEventRecord, RunEventAppendOutcome, error) {
-	_ = ctx
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if input.EventID != "" {
-		for _, existing := range s.events[input.RunID] {
-			if existing.EventID == input.EventID {
-				cloned, err := cloneRunEventRecord(existing)
-				if err != nil {
-					return domain.RunEventRecord{}, RunEventAppendOutcomeDropped, err
-				}
-				return cloned, RunEventAppendOutcomeDuplicate, nil
-			}
-		}
-	}
-	run, ok := s.runs[input.RunID]
-	if !ok || isTerminalRunStatus(run.Status) {
-		return domain.RunEventRecord{}, RunEventAppendOutcomeDropped, nil
-	}
-	eventID := input.EventID
-	if eventID == "" {
-		eventID = domain.NewID("event")
-	}
-	ts := input.TS
-	if ts.IsZero() {
-		ts = domain.Now()
-	}
-	storedPayload, err := cloneRunEventPayload(input.Payload)
-	if err != nil {
-		return domain.RunEventRecord{}, RunEventAppendOutcomeDropped, err
-	}
-	event := domain.RunEventRecord{
-		EventID:        eventID,
-		Sequence:       int64(len(s.events[input.RunID]) + 1),
-		SourceSequence: sourceSequenceOrDefault(input.SourceSequence, int64(len(s.events[input.RunID])+1)),
-		RunID:          input.RunID,
-		ThreadID:       input.ThreadID,
-		EventKind:      input.EventKind,
-		EventType:      input.EventType,
-		NodeName:       input.NodeName,
-		TaskID:         input.TaskID,
-		CheckpointID:   input.CheckpointID,
-		ScopeID:        input.ScopeID,
-		AgentRole:      input.AgentRole,
-		Level:          input.Level,
-		TS:             ts,
-		Message:        input.Message,
-		Payload:        storedPayload,
-	}
-	returnedEvent, err := cloneRunEventRecord(event)
-	if err != nil {
-		return domain.RunEventRecord{}, RunEventAppendOutcomeDropped, err
-	}
-	s.events[input.RunID] = append(s.events[input.RunID], event)
-	return returnedEvent, RunEventAppendOutcomeAppended, nil
 }
 
 func sourceSequenceOrDefault(sourceSequence int64, defaultSequence int64) int64 {
@@ -1604,18 +1471,14 @@ func (s *MemoryStore) GetRunEvent(ctx context.Context, eventID string) (domain.R
 	_ = ctx
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if eventID == "" {
-		return domain.RunEventRecord{}, false, nil
-	}
-	for _, events := range s.events {
-		for _, event := range events {
-			if event.EventID == eventID {
-				cloned, err := cloneRunEventRecord(event)
-				if err != nil {
-					return domain.RunEventRecord{}, false, err
-				}
-				return cloned, true, nil
-			}
+	return s.runEventLocked(eventID)
+}
+
+func (s *MemoryStore) runEventLocked(eventID string) (domain.RunEventRecord, bool, error) {
+	for _, event := range s.events[s.runsOfEvents[eventID]] {
+		if event.EventID == eventID {
+			cloned, err := cloneRunEventRecord(event)
+			return cloned, err == nil, err
 		}
 	}
 	return domain.RunEventRecord{}, false, nil
@@ -1679,6 +1542,7 @@ func (s *MemoryStore) PruneRunEventDeltas(ctx context.Context, olderThan time.Ti
 		for _, event := range events {
 			if removed < int64(limit) {
 				if _, prune := kindSet[event.EventKind]; prune {
+					delete(s.runsOfEvents, event.EventID)
 					removed++
 					continue
 				}
@@ -1720,38 +1584,25 @@ func (s *MemoryStore) ListRunEventsAfterForUser(ctx context.Context, runID strin
 }
 
 func cloneLatestRunEventsPage(source []domain.RunEventRecord, limit int) ([]domain.RunEventRecord, error) {
-	if limit > 0 && len(source) > limit {
-		source = source[len(source)-limit:]
-	}
-	events := append([]domain.RunEventRecord(nil), source...)
-	for index := range events {
-		cloned, err := cloneRunEventRecord(events[index])
-		if err != nil {
-			return nil, err
-		}
-		events[index] = cloned
-	}
-	return events, nil
+	limit = int(limit32(limit, runRecordPageSize))
+	return cloneRunEventRecords(source[max(0, len(source)-limit):])
 }
 
 func cloneRunEventsPageAfter(source []domain.RunEventRecord, afterSequence int64, limit int) ([]domain.RunEventRecord, error) {
 	start := sort.Search(len(source), func(index int) bool {
 		return source[index].Sequence > afterSequence
 	})
-	if start >= len(source) {
-		return []domain.RunEventRecord{}, nil
-	}
-	end := len(source)
-	if limit > 0 && start+limit < end {
-		end = start + limit
-	}
-	events := append([]domain.RunEventRecord(nil), source[start:end]...)
-	for index := range events {
-		cloned, err := cloneRunEventRecord(events[index])
+	return cloneRunEventRecords(pageOf(source, limit, start, runRecordPageSize))
+}
+
+func cloneRunEventRecords(source []domain.RunEventRecord) ([]domain.RunEventRecord, error) {
+	events := make([]domain.RunEventRecord, 0, len(source))
+	for _, event := range source {
+		cloned, err := cloneRunEventRecord(event)
 		if err != nil {
 			return nil, err
 		}
-		events[index] = cloned
+		events = append(events, cloned)
 	}
 	return events, nil
 }
@@ -2022,10 +1873,10 @@ func (s *MemoryStore) ListRunArtifactsForUser(ctx context.Context, runID string,
 			artifacts = append(artifacts, artifact)
 		}
 	}
-	sort.Slice(artifacts, func(i, j int) bool {
-		return artifacts[i].CreatedAt.After(artifacts[j].CreatedAt)
+	sortNewestFirst(artifacts, func(artifact domain.ArtifactRecord) (time.Time, string) {
+		return artifact.CreatedAt, artifact.ArtifactID
 	})
-	return take(artifacts, limit), nil
+	return pageOf(artifacts, limit, 0, runRecordPageSize), nil
 }
 
 func (s *MemoryStore) GetArtifactForUser(ctx context.Context, artifactID string, userID string) (domain.ArtifactRecord, error) {
@@ -2095,10 +1946,12 @@ func (s *MemoryStore) CreateUploadSession(ctx context.Context, input domain.Crea
 		CompletedAt:        input.CompletedAt,
 		Metadata:           mapOrEmpty(input.Metadata),
 	}
-	s.uploadSessions[session.SessionID] = session
-	if _, ok := s.uploadSessionStats[session.SessionID]; !ok {
-		s.uploadSessionStats[session.SessionID] = uploadSessionStats{}
+	if session.IdempotencyKey != "" {
+		if _, taken := s.uploadSessionByIdempotencyKeyLocked(session.IdempotencyKey, session.OwnerUserID, session.OwnerOrgID); taken {
+			return domain.UploadSessionRecord{}, ErrConflict
+		}
 	}
+	s.uploadSessions[session.SessionID] = session
 	return session, nil
 }
 
@@ -2121,22 +1974,20 @@ func (s *MemoryStore) GetUploadSessionByIdempotencyKeyForUser(ctx context.Contex
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	var matched domain.UploadSessionRecord
-	for _, session := range s.uploadSessions {
-		if session.IdempotencyKey != idempotencyKey {
-			continue
-		}
-		if !resourceVisibleToOwner(domain.ResourceRecord{OwnerUserID: session.OwnerUserID, OwnerOrgID: session.OwnerOrgID}, userID, orgID) {
-			continue
-		}
-		if matched.SessionID == "" || session.CreatedAt.After(matched.CreatedAt) {
-			matched = session
-		}
-	}
-	if matched.SessionID == "" {
+	session, found := s.uploadSessionByIdempotencyKeyLocked(idempotencyKey, strings.TrimSpace(userID), strings.TrimSpace(orgID))
+	if !found {
 		return domain.UploadSessionRecord{}, ErrNotFound
 	}
-	return matched, nil
+	return session, nil
+}
+
+func (s *MemoryStore) uploadSessionByIdempotencyKeyLocked(idempotencyKey string, userID string, orgID string) (domain.UploadSessionRecord, bool) {
+	for _, session := range s.uploadSessions {
+		if session.IdempotencyKey == idempotencyKey && session.OwnerUserID == userID && session.OwnerOrgID == orgID {
+			return session, true
+		}
+	}
+	return domain.UploadSessionRecord{}, false
 }
 
 func (s *MemoryStore) UpdateUploadSession(ctx context.Context, input domain.UpdateUploadSessionInput) (domain.UploadSessionRecord, error) {
@@ -2147,9 +1998,7 @@ func (s *MemoryStore) UpdateUploadSession(ctx context.Context, input domain.Upda
 	if !ok || !resourceVisibleToOwner(domain.ResourceRecord{OwnerUserID: session.OwnerUserID, OwnerOrgID: session.OwnerOrgID}, input.OwnerUserID, input.OwnerOrgID) {
 		return domain.UploadSessionRecord{}, ErrNotFound
 	}
-	if strings.TrimSpace(input.Status) != "" {
-		session.Status = strings.TrimSpace(input.Status)
-	}
+	session.Status = strings.TrimSpace(input.Status)
 	session.BytesReceived = input.BytesReceived
 	session.BytesVerified = input.BytesVerified
 	session.BytesCommitted = input.BytesCommitted
@@ -2158,12 +2007,8 @@ func (s *MemoryStore) UpdateUploadSession(ctx context.Context, input domain.Upda
 	if session.UpdatedAt.IsZero() {
 		session.UpdatedAt = domain.Now()
 	}
-	if !input.CompletedAt.IsZero() {
-		session.CompletedAt = input.CompletedAt
-	}
-	if input.Metadata != nil {
-		session.Metadata = mapOrEmpty(input.Metadata)
-	}
+	session.CompletedAt = input.CompletedAt
+	session.Metadata = mapOrEmpty(input.Metadata)
 	s.uploadSessions[session.SessionID] = session
 	return session, nil
 }
@@ -2208,14 +2053,15 @@ func (s *MemoryStore) upsertUploadSessionFileLocked(input domain.UpsertUploadSes
 	if _, ok := s.uploadSessions[strings.TrimSpace(input.SessionID)]; !ok {
 		return domain.UploadSessionFileRecord{}, ErrNotFound
 	}
+	fileKey := uploadFileKey(input.SessionID, input.FileToken)
+	existing, exists := s.uploadFiles[fileKey]
 	now := domain.Now()
 	createdAt := input.CreatedAt
 	if createdAt.IsZero() {
-		if existing, ok := s.uploadFiles[uploadFileKey(input.SessionID, input.FileToken)]; ok && !existing.CreatedAt.IsZero() {
-			createdAt = existing.CreatedAt
-		} else {
-			createdAt = now
-		}
+		createdAt = now
+	}
+	if exists {
+		createdAt = existing.CreatedAt
 	}
 	updatedAt := input.UpdatedAt
 	if updatedAt.IsZero() {
@@ -2242,21 +2088,12 @@ func (s *MemoryStore) upsertUploadSessionFileLocked(input domain.UpsertUploadSes
 		CompletedAt:    input.CompletedAt,
 		Metadata:       mapOrEmpty(input.Metadata),
 	}
-	fileKey := uploadFileKey(file.SessionID, file.FileToken)
-	stats := s.uploadSessionStats[file.SessionID]
-	if existing, ok := s.uploadFiles[fileKey]; ok {
-		stats = removeUploadFileFromStats(stats, existing)
-	} else {
-		stats.FileCount++
-		if _, ok := s.uploadFilesBySession[file.SessionID]; !ok {
-			s.uploadFilesBySession[file.SessionID] = map[string]struct{}{}
-		}
-		s.uploadFilesBySession[file.SessionID][fileKey] = struct{}{}
+	if s.uploadFilesBySession[file.SessionID] == nil {
+		s.uploadFilesBySession[file.SessionID] = map[string]struct{}{}
 	}
-	stats = addUploadFileToStats(stats, file)
-	s.uploadSessionStats[file.SessionID] = stats
+	s.uploadFilesBySession[file.SessionID][fileKey] = struct{}{}
 	s.uploadFiles[fileKey] = file
-	s.syncUploadSessionStatsLocked(file.SessionID, stats, file.UpdatedAt)
+	s.addUploadProgressLocked(file.SessionID, uploadFileProgress(file.Status, file.SizeBytes).minus(uploadFileProgress(existing.Status, existing.SizeBytes)), file.UpdatedAt)
 	return file, nil
 }
 
@@ -2315,87 +2152,45 @@ func (s *MemoryStore) UpsertUploadChunk(ctx context.Context, input domain.Upsert
 		Error:      strings.TrimSpace(input.Error),
 		Metadata:   mapOrEmpty(input.Metadata),
 	}
-	if existing, ok := s.uploadChunks[chunkKey]; ok && existing.Status == "verified" && !sameVerifiedUploadChunk(existing, chunk) {
-		return domain.UploadChunkRecord{}, fmt.Errorf("%w: verified upload chunk cannot be replaced with different bytes", ErrConflict)
+	existing := s.uploadChunks[chunkKey]
+	if existing.Status == "verified" && !sameVerifiedUploadChunk(existing, chunk) {
+		return domain.UploadChunkRecord{}, errVerifiedChunk
 	}
-	stats := s.uploadSessionStats[chunk.SessionID]
-	if existing, ok := s.uploadChunks[chunkKey]; ok {
-		stats = removeUploadChunkFromStats(stats, existing)
-	} else {
-		fileKey := uploadFileKey(chunk.SessionID, chunk.FileToken)
-		if _, ok := s.uploadChunksByFile[fileKey]; !ok {
-			s.uploadChunksByFile[fileKey] = map[string]struct{}{}
-		}
-		s.uploadChunksByFile[fileKey][chunkKey] = struct{}{}
-		if _, ok := s.uploadChunksBySession[chunk.SessionID]; !ok {
-			s.uploadChunksBySession[chunk.SessionID] = map[string]struct{}{}
-		}
-		s.uploadChunksBySession[chunk.SessionID][chunkKey] = struct{}{}
+	fileKey := uploadFileKey(chunk.SessionID, chunk.FileToken)
+	if s.uploadChunksByFile[fileKey] == nil {
+		s.uploadChunksByFile[fileKey] = map[string]struct{}{}
 	}
-	stats = addUploadChunkToStats(stats, chunk)
-	s.uploadSessionStats[chunk.SessionID] = stats
+	s.uploadChunksByFile[fileKey][chunkKey] = struct{}{}
+	if s.uploadChunksBySession[chunk.SessionID] == nil {
+		s.uploadChunksBySession[chunk.SessionID] = map[string]struct{}{}
+	}
+	s.uploadChunksBySession[chunk.SessionID][chunkKey] = struct{}{}
 	s.uploadChunks[chunkKey] = chunk
-	s.syncUploadSessionStatsLocked(chunk.SessionID, stats, chunk.ReceivedAt)
+	s.addUploadProgressLocked(chunk.SessionID, uploadChunkProgress(chunk.Status, chunk.SizeBytes).minus(uploadChunkProgress(existing.Status, existing.SizeBytes)), chunk.ReceivedAt)
 	return chunk, nil
 }
 
-func (s *MemoryStore) syncUploadSessionStatsLocked(sessionID string, stats uploadSessionStats, updatedAt time.Time) {
-	session, ok := s.uploadSessions[strings.TrimSpace(sessionID)]
-	if !ok {
+func (s *MemoryStore) addUploadProgressLocked(sessionID string, change uploadProgress, updatedAt time.Time) {
+	if change == (uploadProgress{}) {
 		return
 	}
-	session.BytesReceived = stats.BytesReceived
-	session.BytesVerified = stats.BytesVerified
-	session.BytesCommitted = stats.BytesCommitted
+	session := s.uploadSessions[sessionID]
+	session.BytesReceived = max(0, session.BytesReceived+change.Received)
+	session.BytesVerified = max(0, session.BytesVerified+change.Verified)
+	session.BytesCommitted = max(0, session.BytesCommitted+change.Committed)
 	if updatedAt.IsZero() {
 		updatedAt = domain.Now()
 	}
-	if session.UpdatedAt.IsZero() || !updatedAt.UTC().Before(session.UpdatedAt) {
+	if updatedAt.After(session.UpdatedAt) {
 		session.UpdatedAt = updatedAt.UTC()
 	}
-	s.uploadSessions[session.SessionID] = session
+	s.uploadSessions[sessionID] = session
 }
 
 func sameVerifiedUploadChunk(existing domain.UploadChunkRecord, next domain.UploadChunkRecord) bool {
 	return existing.Offset == next.Offset &&
 		existing.SizeBytes == next.SizeBytes &&
 		strings.EqualFold(strings.TrimSpace(existing.SHA256), strings.TrimSpace(next.SHA256))
-}
-
-func addUploadFileToStats(stats uploadSessionStats, file domain.UploadSessionFileRecord) uploadSessionStats {
-	if file.Status == "completed" {
-		stats.CompletedFileCount++
-		stats.BytesCommitted += file.SizeBytes
-	}
-	return stats
-}
-
-func removeUploadFileFromStats(stats uploadSessionStats, file domain.UploadSessionFileRecord) uploadSessionStats {
-	if file.Status == "completed" {
-		stats.CompletedFileCount--
-		stats.BytesCommitted -= file.SizeBytes
-	}
-	return stats
-}
-
-func addUploadChunkToStats(stats uploadSessionStats, chunk domain.UploadChunkRecord) uploadSessionStats {
-	if chunk.Status == "verified" || chunk.Status == "received" {
-		stats.BytesReceived += chunk.SizeBytes
-	}
-	if chunk.Status == "verified" {
-		stats.BytesVerified += chunk.SizeBytes
-	}
-	return stats
-}
-
-func removeUploadChunkFromStats(stats uploadSessionStats, chunk domain.UploadChunkRecord) uploadSessionStats {
-	if chunk.Status == "verified" || chunk.Status == "received" {
-		stats.BytesReceived -= chunk.SizeBytes
-	}
-	if chunk.Status == "verified" {
-		stats.BytesVerified -= chunk.SizeBytes
-	}
-	return stats
 }
 
 func (s *MemoryStore) ListUploadChunks(ctx context.Context, sessionID string, fileToken string) ([]domain.UploadChunkRecord, error) {
@@ -2442,42 +2237,30 @@ func (s *MemoryStore) GetUploadSessionTotals(ctx context.Context, sessionID stri
 	_ = ctx
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	sessionID = strings.TrimSpace(sessionID)
-	if stats, ok := s.uploadSessionStats[sessionID]; ok {
-		return domain.UploadSessionTotals{
-			BytesReceived:  stats.BytesReceived,
-			BytesVerified:  stats.BytesVerified,
-			BytesCommitted: stats.BytesCommitted,
-			AllComplete:    stats.FileCount > 0 && stats.CompletedFileCount == stats.FileCount,
-		}, nil
+	session, ok := s.uploadSessions[strings.TrimSpace(sessionID)]
+	if !ok {
+		return domain.UploadSessionTotals{}, ErrNotFound
 	}
-	var totals domain.UploadSessionTotals
-	fileCount := 0
-	allComplete := true
-	for _, file := range s.uploadFiles {
-		if file.SessionID != sessionID {
-			continue
-		}
-		fileCount++
-		if file.Status == "completed" {
-			totals.BytesCommitted += file.SizeBytes
-		} else {
-			allComplete = false
-		}
+	return domain.UploadSessionTotals{
+		BytesReceived:  session.BytesReceived,
+		BytesVerified:  session.BytesVerified,
+		BytesCommitted: session.BytesCommitted,
+		AllComplete:    s.uploadSessionCompleteLocked(session),
+	}, nil
+}
+
+// uploadSessionCompleteLocked goes by bytes, or by files when all are empty.
+func (s *MemoryStore) uploadSessionCompleteLocked(session domain.UploadSessionRecord) bool {
+	if session.TotalBytes > 0 {
+		return session.BytesCommitted >= session.TotalBytes
 	}
-	for _, chunk := range s.uploadChunks {
-		if chunk.SessionID != sessionID {
-			continue
-		}
-		if chunk.Status == "verified" || chunk.Status == "received" {
-			totals.BytesReceived += chunk.SizeBytes
-		}
-		if chunk.Status == "verified" {
-			totals.BytesVerified += chunk.SizeBytes
+	files := s.uploadFilesBySession[session.SessionID]
+	for key := range files {
+		if s.uploadFiles[key].Status != "completed" {
+			return false
 		}
 	}
-	totals.AllComplete = fileCount > 0 && allComplete
-	return totals, nil
+	return len(files) > 0
 }
 
 func (s *MemoryStore) UploadSessionOperationalMetrics(ctx context.Context) (domain.UploadSessionOperationalMetrics, error) {
@@ -2525,22 +2308,14 @@ func (s *MemoryStore) ListUploadSessionEvents(ctx context.Context, sessionID str
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	sessionID = strings.TrimSpace(sessionID)
-	if _, ok := s.uploadSessions[sessionID]; !ok {
-		return nil, ErrNotFound
-	}
 	events := make([]domain.UploadSessionEventRecord, 0, len(s.uploadEvents))
 	for _, event := range s.uploadEvents {
 		if event.SessionID == sessionID {
 			events = append(events, event)
 		}
 	}
-	sort.Slice(events, func(i, j int) bool {
-		if events[i].TS.Equal(events[j].TS) {
-			return events[i].EventID < events[j].EventID
-		}
-		return events[i].TS.After(events[j].TS)
-	})
-	return take(events, limit), nil
+	sortNewestFirst(events, func(event domain.UploadSessionEventRecord) (time.Time, string) { return event.TS, event.EventID })
+	return pageOf(events, limit, 0, resourcePageSize), nil
 }
 
 func (s *MemoryStore) UpsertResource(ctx context.Context, input domain.UpsertResourceInput) (domain.ResourceRecord, error) {
@@ -2690,9 +2465,7 @@ func (s *MemoryStore) GetResourceForUser(ctx context.Context, resourceID string,
 	if !ok || !s.resourceReadableByUserLocked(resource, userID, orgID) || strings.TrimSpace(resource.Status) != "active" {
 		return domain.ResourceRecord{}, ErrNotFound
 	}
-	resource = resourceWithNormalizedTags(resource)
-	resource.ShareSummary = s.resourceShareSummaryLocked(resource, userID, orgID)
-	return resource, nil
+	return resourceWithNormalizedTags(resource), nil
 }
 
 func (s *MemoryStore) GetResourceForOwner(ctx context.Context, resourceID string, userID string, orgID string) (domain.ResourceRecord, error) {
@@ -2703,9 +2476,7 @@ func (s *MemoryStore) GetResourceForOwner(ctx context.Context, resourceID string
 	if !ok || !resourceVisibleToOwner(resource, userID, orgID) {
 		return domain.ResourceRecord{}, ErrNotFound
 	}
-	resource = resourceWithNormalizedTags(resource)
-	resource.ShareSummary = s.resourceShareSummaryLocked(resource, userID, orgID)
-	return resource, nil
+	return resourceWithNormalizedTags(resource), nil
 }
 
 func (s *MemoryStore) ListResourceIDsForOwner(ctx context.Context, userID string, orgID string, resourceIDs []string) (map[string]bool, error) {
@@ -2734,25 +2505,18 @@ func (s *MemoryStore) FindActiveResourceByShaForUser(ctx context.Context, userID
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	var matched domain.ResourceRecord
+	matched := []domain.ResourceRecord{}
 	for _, resource := range s.resources {
-		if strings.TrimSpace(resource.Status) != "active" {
-			continue
-		}
-		if !resourceVisibleToOwner(resource, userID, orgID) {
-			continue
-		}
-		if strings.TrimSpace(resource.SHA256) != sha256 || resource.SizeBytes != sizeBytes {
-			continue
-		}
-		if matched.ResourceID == "" || resource.CreatedAt.Before(matched.CreatedAt) {
-			matched = resource
+		if resource.Status == "active" && resource.SHA256 == sha256 && resource.SizeBytes == sizeBytes &&
+			resourceVisibleToOwner(resource, userID, orgID) {
+			matched = append(matched, resource)
 		}
 	}
-	if matched.ResourceID == "" {
+	if len(matched) == 0 {
 		return domain.ResourceRecord{}, ErrNotFound
 	}
-	return matched, nil
+	sortResourcesNewestFirst(matched)
+	return resourceWithNormalizedTags(matched[0]), nil
 }
 
 func (s *MemoryStore) CreateResourceCollection(ctx context.Context, input domain.CreateResourceCollectionInput) (domain.ResourceCollectionRecord, error) {
@@ -2765,6 +2529,12 @@ func (s *MemoryStore) CreateResourceCollection(ctx context.Context, input domain
 	}
 	if _, exists := s.collections[collectionID]; exists {
 		return domain.ResourceCollectionRecord{}, ErrConflict
+	}
+	parentCollectionID := strings.TrimSpace(input.ParentCollectionID)
+	if parentCollectionID != "" {
+		if _, exists := s.collections[parentCollectionID]; !exists {
+			return domain.ResourceCollectionRecord{}, ErrNotFound
+		}
 	}
 	now := domain.Now()
 	createdAt := input.CreatedAt
@@ -2793,7 +2563,7 @@ func (s *MemoryStore) CreateResourceCollection(ctx context.Context, input domain
 		OwnerOrgID:         strings.TrimSpace(input.OwnerOrgID),
 		OwnerRole:          strings.TrimSpace(input.OwnerRole),
 		ProjectID:          strings.TrimSpace(input.ProjectID),
-		ParentCollectionID: strings.TrimSpace(input.ParentCollectionID),
+		ParentCollectionID: parentCollectionID,
 		Name:               strings.TrimSpace(input.Name),
 		Description:        strings.TrimSpace(input.Description),
 		CollectionType:     collectionType,
@@ -2856,10 +2626,12 @@ func (s *MemoryStore) ListResourceCollectionsForUser(ctx context.Context, input 
 	projectID := strings.TrimSpace(input.ProjectID)
 	collections := make([]domain.ResourceCollectionRecord, 0, len(s.collections))
 	for _, collection := range s.collections {
-		if !s.collectionReadableByUserLocked(collection, input.UserID, input.OrgID) {
+		if collection.Status != status {
 			continue
 		}
-		if strings.TrimSpace(collection.Status) != status {
+		// Only its owner sees a folder that is not active.
+		if !collectionVisibleToOwner(collection, input.UserID, input.OrgID) &&
+			!(status == "active" && s.collectionReadableByUserLocked(collection, input.UserID, input.OrgID)) {
 			continue
 		}
 		if collectionType != "" && collection.CollectionType != collectionType {
@@ -2874,28 +2646,14 @@ func (s *MemoryStore) ListResourceCollectionsForUser(ctx context.Context, input 
 		collection.ResourceCount = s.collectionResourceCountLocked(collection.CollectionID)
 		collections = append(collections, collection)
 	}
-	sort.Slice(collections, func(i, j int) bool {
-		if collections[i].UpdatedAt.Equal(collections[j].UpdatedAt) {
-			return collections[i].CollectionID < collections[j].CollectionID
-		}
-		return collections[i].UpdatedAt.After(collections[j].UpdatedAt)
+	sortNewestFirst(collections, func(collection domain.ResourceCollectionRecord) (time.Time, string) {
+		return collection.UpdatedAt, collection.CollectionID
 	})
-	total := len(collections)
-	offset := input.Offset
-	if offset < 0 {
-		offset = 0
-	}
-	if offset >= len(collections) {
-		collections = []domain.ResourceCollectionRecord{}
-	} else {
-		collections = collections[offset:]
-	}
-	collections = take(collections, input.Limit)
 	return domain.ResourceCollectionListPage{
-		Collections: collections,
-		TotalCount:  total,
-		Limit:       input.Limit,
-		Offset:      input.Offset,
+		Collections: pageOf(collections, input.Limit, input.Offset, resourcePageSize),
+		TotalCount:  len(collections),
+		Limit:       int(limit32(input.Limit, resourcePageSize)),
+		Offset:      max(input.Offset, 0),
 	}, nil
 }
 
@@ -3066,7 +2824,9 @@ func (s *MemoryStore) RemoveResourcesFromCollection(ctx context.Context, input d
 			revokedShareGrants = append(revokedShareGrants, grant)
 		}
 	}
-	collection.UpdatedAt = removedAt.UTC()
+	if len(removed) > 0 {
+		collection.UpdatedAt = removedAt.UTC()
+	}
 	collection.ResourceCount = s.collectionResourceCountLocked(collectionID)
 	s.collections[collectionID] = collection
 	return domain.RemoveResourcesFromCollectionResult{
@@ -3212,22 +2972,11 @@ func (s *MemoryStore) ListResourcesForCollectionForUser(ctx context.Context, inp
 		resource.ShareSummary = shareSummary
 		resources = append(resources, resource)
 	}
-	total := len(resources)
-	offset := input.Offset
-	if offset < 0 {
-		offset = 0
-	}
-	if offset >= len(resources) {
-		resources = []domain.ResourceRecord{}
-	} else {
-		resources = resources[offset:]
-	}
-	resources = take(resources, input.Limit)
 	return domain.ResourceListPage{
-		Resources:  resources,
-		TotalCount: total,
-		Limit:      input.Limit,
-		Offset:     input.Offset,
+		Resources:  pageOf(resources, input.Limit, input.Offset, resourcePageSize),
+		TotalCount: len(resources),
+		Limit:      int(limit32(input.Limit, resourcePageSize)),
+		Offset:     max(input.Offset, 0),
 	}, nil
 }
 
@@ -3291,28 +3040,12 @@ func (s *MemoryStore) ListResourcesForUser(ctx context.Context, input domain.Res
 		resource.ShareSummary = shareSummary
 		resources = append(resources, resource)
 	}
-	sort.Slice(resources, func(i, j int) bool {
-		if resources[i].CreatedAt.Equal(resources[j].CreatedAt) {
-			return resources[i].ResourceID < resources[j].ResourceID
-		}
-		return resources[i].CreatedAt.After(resources[j].CreatedAt)
-	})
-	total := len(resources)
-	offset := input.Offset
-	if offset < 0 {
-		offset = 0
-	}
-	if offset >= len(resources) {
-		resources = []domain.ResourceRecord{}
-	} else {
-		resources = resources[offset:]
-	}
-	resources = take(resources, input.Limit)
+	sortResourcesNewestFirst(resources)
 	return domain.ResourceListPage{
-		Resources:  resources,
-		TotalCount: total,
-		Limit:      input.Limit,
-		Offset:     input.Offset,
+		Resources:  pageOf(resources, input.Limit, input.Offset, resourcePageSize),
+		TotalCount: len(resources),
+		Limit:      int(limit32(input.Limit, resourcePageSize)),
+		Offset:     max(input.Offset, 0),
 	}, nil
 }
 
@@ -3388,19 +3121,14 @@ func (s *MemoryStore) ListResources(ctx context.Context, limit int, offset int) 
 	for _, resource := range s.resources {
 		resources = append(resources, resourceWithNormalizedTags(resource))
 	}
-	sort.Slice(resources, func(i, j int) bool {
-		if resources[i].CreatedAt.Equal(resources[j].CreatedAt) {
-			return resources[i].ResourceID < resources[j].ResourceID
-		}
-		return resources[i].CreatedAt.After(resources[j].CreatedAt)
+	sortResourcesNewestFirst(resources)
+	return pageOf(resources, limit, offset, resourceScanPageSize), nil
+}
+
+func sortResourcesNewestFirst(resources []domain.ResourceRecord) {
+	sortNewestFirst(resources, func(resource domain.ResourceRecord) (time.Time, string) {
+		return resource.CreatedAt, resource.ResourceID
 	})
-	if offset < 0 {
-		offset = 0
-	}
-	if offset >= len(resources) {
-		return []domain.ResourceRecord{}, nil
-	}
-	return take(resources[offset:], limit), nil
 }
 
 // ListResourceLifecycleFenceCandidates pages terminal and restorable deletion
@@ -3408,12 +3136,9 @@ func (s *MemoryStore) ListResources(ctx context.Context, limit int, offset int) 
 // publication fences for rows created before lifecycle fencing existed.
 func (s *MemoryStore) ListResourceLifecycleFenceCandidates(ctx context.Context, afterResourceID string, limit int) ([]domain.ResourceRecord, error) {
 	_ = ctx
-	if limit <= 0 {
-		limit = 100
-	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	resources := make([]domain.ResourceRecord, 0, limit)
+	resources := []domain.ResourceRecord{}
 	for _, resource := range s.resources {
 		if resource.ResourceID <= afterResourceID {
 			continue
@@ -3426,7 +3151,7 @@ func (s *MemoryStore) ListResourceLifecycleFenceCandidates(ctx context.Context, 
 	sort.Slice(resources, func(i, j int) bool {
 		return resources[i].ResourceID < resources[j].ResourceID
 	})
-	return take(resources, limit), nil
+	return pageOf(resources, limit, 0, lifecycleFencePageSize), nil
 }
 
 func (s *MemoryStore) GetResourceLifecycleStatus(ctx context.Context, resourceID string) (string, bool, error) {
@@ -4024,13 +3749,8 @@ func (s *MemoryStore) ListResourceShareGrantsForResource(ctx context.Context, in
 		}
 		grants = append(grants, grant)
 	}
-	sort.Slice(grants, func(i, j int) bool {
-		if grants[i].CreatedAt.Equal(grants[j].CreatedAt) {
-			return grants[i].GrantID < grants[j].GrantID
-		}
-		return grants[i].CreatedAt.After(grants[j].CreatedAt)
-	})
-	return take(grants, input.Limit), nil
+	sortNewestFirst(grants, func(grant domain.ResourceShareGrantRecord) (time.Time, string) { return grant.CreatedAt, grant.GrantID })
+	return pageOf(grants, input.Limit, 0, resourcePageSize), nil
 }
 
 func (s *MemoryStore) RevokeResourceShareGrant(ctx context.Context, input domain.RevokeResourceShareGrantInput) (domain.ResourceShareGrantRecord, error) {
@@ -4241,8 +3961,6 @@ func resourceCollectionMatchesQuery(collection domain.ResourceCollectionRecord, 
 		collection.CollectionID,
 		collection.Name,
 		collection.Description,
-		collection.CollectionType,
-		collection.ProjectID,
 	}
 	for _, candidate := range candidates {
 		if strings.Contains(strings.ToLower(strings.TrimSpace(candidate)), query) {
@@ -4275,55 +3993,6 @@ func (s *MemoryStore) nextCollectionPositionLocked(collectionID string) int64 {
 	return next
 }
 
-func uniqueTrimmedStrings(values []string) []string {
-	seen := map[string]struct{}{}
-	out := make([]string, 0, len(values))
-	for _, value := range values {
-		value = strings.TrimSpace(value)
-		if value == "" {
-			continue
-		}
-		if _, ok := seen[value]; ok {
-			continue
-		}
-		seen[value] = struct{}{}
-		out = append(out, value)
-	}
-	return out
-}
-
-func mapOrEmpty(value domain.JSONMap) domain.JSONMap {
-	if value == nil {
-		return domain.JSONMap{}
-	}
-	return value
-}
-
-func cloneJSONMap(value domain.JSONMap) domain.JSONMap {
-	if value == nil {
-		return domain.JSONMap{}
-	}
-	out := make(domain.JSONMap, len(value))
-	for key, item := range value {
-		out[key] = item
-	}
-	return out
-}
-
-func leaseNow(now time.Time) time.Time {
-	if now.IsZero() {
-		return domain.Now()
-	}
-	return now.UTC()
-}
-
-func positiveLeaseTTL(ttl time.Duration) time.Duration {
-	if ttl <= 0 {
-		return time.Minute
-	}
-	return ttl
-}
-
 func take[T any](values []T, limit int) []T {
 	if limit <= 0 || len(values) <= limit {
 		return values
@@ -4345,7 +4014,9 @@ func (s *MemoryStore) ListResourceCollectionShareGrantsForCollection(ctx context
 			grants = append(grants, grant)
 		}
 	}
-	sort.Slice(grants, func(i, j int) bool { return grants[i].CreatedAt.After(grants[j].CreatedAt) })
+	sortNewestFirst(grants, func(grant domain.ResourceCollectionShareGrantRecord) (time.Time, string) {
+		return grant.CreatedAt, grant.GrantID
+	})
 	return grants, nil
 }
 

@@ -26,8 +26,7 @@ import (
 // Store is everything the server needs from a store. Both stores have all of it, so no
 // feature depends on which one is in use.
 type Store interface {
-	runcontrol.Store
-	resources.Store
+	httpapi.Store
 	httpapi.NoteProposalExpiryStore
 	httpapi.RunEventRetentionStore
 	httpapi.BisquePersistentCredentialStore

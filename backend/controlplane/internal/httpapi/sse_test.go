@@ -274,7 +274,7 @@ func TestRunEventsStreamDeliversSequenceOrderWhenBusCarriesPartialEvents(t *test
 }
 
 type listRunEventsHookStore struct {
-	runcontrol.Store
+	Store
 	afterList   func()
 	mu          sync.Mutex
 	afterLimits []int

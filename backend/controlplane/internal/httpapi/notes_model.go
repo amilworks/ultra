@@ -184,15 +184,11 @@ func (deps ServerDeps) handleModelNoteSearch(w http.ResponseWriter, r *http.Requ
 			Rank: cursor.Rank, ContentUpdatedAt: cursor.ContentUpdatedAt, NoteID: cursor.NoteID,
 		}
 	}
-	capability, ok := deps.notesCapability(w)
-	if !ok {
-		return
-	}
-	if err := capability.ConsumeNoteSearchBudget(r.Context(), authority.Run.RunID, authority.Run.UserID); err != nil {
+	if err := deps.Store.ConsumeNoteSearchBudget(r.Context(), authority.Run.RunID, authority.Run.UserID); err != nil {
 		writeNoteStoreError(w, err)
 		return
 	}
-	page, err := capability.SearchNotesForUser(r.Context(), domain.NoteSearchInput{
+	page, err := deps.Store.SearchNotesForUser(r.Context(), domain.NoteSearchInput{
 		UserID: authority.Run.UserID, Query: req.Query,
 		Sort: domain.NoteSearchSort(req.Sort), Limit: limit + 1,
 		SnapshotAt: snapshotAt, After: after,
@@ -299,11 +295,7 @@ func (deps ServerDeps) handleModelNoteRead(w http.ResponseWriter, r *http.Reques
 	if maxChars > maxModelNoteReadChars {
 		maxChars = maxModelNoteReadChars
 	}
-	capability, ok := deps.notesCapability(w)
-	if !ok {
-		return
-	}
-	note, err := capability.GetNoteForUser(r.Context(), req.NoteID, authority.Run.UserID)
+	note, err := deps.Store.GetNoteForUser(r.Context(), req.NoteID, authority.Run.UserID)
 	if err != nil {
 		writeNoteStoreError(w, err)
 		return
@@ -324,13 +316,13 @@ func (deps ServerDeps) handleModelNoteRead(w http.ResponseWriter, r *http.Reques
 	}
 	end := noteChunkEnd(note.BodyMarkdown, start, maxChars)
 	body := note.BodyMarkdown[start:end]
-	if err := capability.ConsumeNoteReadBudget(r.Context(), authority.Run.RunID, authority.Run.UserID, len(body)); err != nil {
+	if err := deps.Store.ConsumeNoteReadBudget(r.Context(), authority.Run.RunID, authority.Run.UserID, len(body)); err != nil {
 		writeNoteStoreError(w, err)
 		return
 	}
 	readToken := domain.NewID("nread")
 	now := domain.Now()
-	if err := capability.CreateNoteReadGrant(r.Context(), domain.NoteReadGrantRecord{
+	if err := deps.Store.CreateNoteReadGrant(r.Context(), domain.NoteReadGrantRecord{
 		TokenHash: domain.NoteBodySHA256(readToken), RunID: authority.Run.RunID,
 		UserID: authority.Run.UserID, NoteID: note.NoteID, Revision: note.Revision,
 		ExpiresAt: now.Add(noteReadGrantLifetime), CreatedAt: now,
@@ -426,13 +418,9 @@ func (deps ServerDeps) handleModelNoteAppendProposal(w http.ResponseWriter, r *h
 		writeError(w, http.StatusBadRequest, errors.New("valid note_id, expected_revision, body_markdown, read_token, and idempotency_key are required"))
 		return
 	}
-	capability, ok := deps.notesCapability(w)
-	if !ok {
-		return
-	}
 	now := domain.Now()
 	requestDigest := domain.ComputeNoteContentDigest(req.NoteID+":"+strconv.FormatInt(req.ExpectedRevision, 10), req.BodyMarkdown)
-	proposal, err := capability.CreateNoteAppendProposal(r.Context(), domain.CreateNoteAppendProposalInput{
+	proposal, err := deps.Store.CreateNoteAppendProposal(r.Context(), domain.CreateNoteAppendProposalInput{
 		ProposalID: domain.NewID("nprop"), RunID: authority.Run.RunID,
 		UserID: authority.Run.UserID, NoteID: req.NoteID,
 		ExpectedRevision: req.ExpectedRevision, BodyMarkdown: req.BodyMarkdown,
@@ -459,19 +447,15 @@ func (deps ServerDeps) handleGetNoteAppendProposal(w http.ResponseWriter, r *htt
 		writeError(w, http.StatusServiceUnavailable, errors.New("model Note proposals are disabled"))
 		return
 	}
-	capability, ok := deps.notesCapability(w)
-	if !ok {
-		return
-	}
 	principal := deps.principalFromRequest(r, "")
-	proposal, err := capability.GetNoteAppendProposalForUser(r.Context(), chi.URLParam(r, "proposal_id"), principal.UserID)
+	proposal, err := deps.Store.GetNoteAppendProposalForUser(r.Context(), chi.URLParam(r, "proposal_id"), principal.UserID)
 	if err != nil {
 		writeNoteStoreError(w, err)
 		return
 	}
 	response := noteProposalMetadata(proposal, true)
 	if proposal.Status == domain.NoteAppendProposalStatusCommitted && proposal.OperationID != "" {
-		operation, err := capability.GetNoteAppendOperationForUser(r.Context(), proposal.OperationID, principal.UserID)
+		operation, err := deps.Store.GetNoteAppendOperationForUser(r.Context(), proposal.OperationID, principal.UserID)
 		if err != nil {
 			writeNoteStoreError(w, err)
 			return
@@ -509,12 +493,8 @@ func (deps ServerDeps) handleCommitNoteAppendProposal(w http.ResponseWriter, r *
 		writeError(w, http.StatusBadRequest, errors.New("body_markdown must be non-empty and no larger than 32 KiB"))
 		return
 	}
-	capability, ok := deps.notesCapability(w)
-	if !ok {
-		return
-	}
 	principal := deps.principalFromRequest(r, "")
-	receipt, err := capability.CommitNoteAppendProposalForUser(r.Context(), domain.CommitNoteAppendProposalInput{
+	receipt, err := deps.Store.CommitNoteAppendProposalForUser(r.Context(), domain.CommitNoteAppendProposalInput{
 		ProposalID: chi.URLParam(r, "proposal_id"), OperationID: domain.NewID("nop"),
 		UserID: principal.UserID, BodyMarkdown: req.BodyMarkdown, Now: domain.Now(),
 	})
@@ -537,12 +517,8 @@ func (deps ServerDeps) handleUndoNoteAppendOperation(w http.ResponseWriter, r *h
 		writeError(w, http.StatusServiceUnavailable, errors.New("model Note proposals are disabled"))
 		return
 	}
-	capability, ok := deps.notesCapability(w)
-	if !ok {
-		return
-	}
 	principal := deps.principalFromRequest(r, "")
-	receipt, err := capability.UndoNoteAppendOperationForUser(r.Context(), domain.UndoNoteAppendOperationInput{
+	receipt, err := deps.Store.UndoNoteAppendOperationForUser(r.Context(), domain.UndoNoteAppendOperationInput{
 		OperationID: chi.URLParam(r, "operation_id"), UserID: principal.UserID, Now: domain.Now(),
 	})
 	if err != nil {
@@ -603,12 +579,8 @@ func (deps ServerDeps) authorizeRunNoteSelection(ctx context.Context, userID str
 	if !present {
 		return selection, false, nil
 	}
-	capability, ok := deps.Store.(noteCapabilityStore)
-	if !ok {
-		return nil, true, errors.New("notes are not available on this deployment")
-	}
 	for index, reference := range scope.Notes {
-		note, err := capability.GetNoteForUser(ctx, reference.NoteID, userID)
+		note, err := deps.Store.GetNoteForUser(ctx, reference.NoteID, userID)
 		if err != nil {
 			return nil, true, err
 		}

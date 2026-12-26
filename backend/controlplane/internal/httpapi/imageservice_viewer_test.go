@@ -1667,7 +1667,7 @@ func TestMaskSliceFailsClosedWithoutSidecarOrForNifti(t *testing.T) {
 	t.Parallel()
 
 	maskPath := "/v2/uploads/missing/slice?scalar_render_mode=mask&scalar_threshold_value=1&scalar_threshold_foreground=above"
-	unconfigured := NewRouter(ServerDeps{})
+	unconfigured := NewRouter(ServerDeps{Store: store.NewMemoryStore(), UploadRoot: t.TempDir()})
 	req := httptest.NewRequest(http.MethodGet, maskPath, nil)
 	rec := httptest.NewRecorder()
 	unconfigured.ServeHTTP(rec, req)

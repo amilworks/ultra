@@ -2,8 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"errors"
-	"net/http"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/tiffmeta"
@@ -16,20 +14,7 @@ func NewResources(deps ServerDeps) (*resources.Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	files, ok := deps.Store.(resources.Store)
-	if !ok {
-		return nil, errors.New("the store does not keep files")
-	}
-	return resources.New(root, files, fileFormats{deps}), nil
-}
-
-// files returns the service for people's files, or answers that this server has none.
-func (deps ServerDeps) files(w http.ResponseWriter) (*resources.Service, bool) {
-	if deps.resources == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource catalog is not configured"})
-		return nil, false
-	}
-	return deps.resources, true
+	return resources.New(root, deps.Store, fileFormats{deps}), nil
 }
 
 // fileFormats tells the service what this package knows about the contents of files.

@@ -52,7 +52,7 @@ import (
 type ServerDeps struct {
 	Version           string
 	Runs              *runcontrol.Service
-	Store             runcontrol.Store
+	Store             Store
 	Bus               runEventSource
 	ArtifactRoot      string
 	UploadRoot        string
@@ -272,20 +272,6 @@ type runEventSource interface {
 	SubscribeRunEvents(ctx context.Context, runID string) (<-chan domain.RunEventRecord, func())
 }
 
-type accountStore interface {
-	CreateUser(context.Context, domain.CreateUserInput) (domain.UserAccount, error)
-	GetUserByID(context.Context, string) (domain.UserAccount, bool, error)
-	GetUserByEmail(context.Context, string) (domain.UserAccount, bool, error)
-	ListUsers(context.Context, int, string) ([]domain.UserAccount, error)
-	UpdateUserStatus(context.Context, string, string) (domain.UserAccount, error)
-	UpdateUserProfile(context.Context, domain.UpdateUserProfileInput) (domain.UserAccount, error)
-}
-
-// runHistorySearchStore is the optional capability backing episodic memory.
-type runHistorySearchStore interface {
-	SearchRunHistoryForUser(context.Context, string, domain.RunHistorySearchOptions) ([]domain.RunHistoryHit, error)
-}
-
 type episodicSearchRequest struct {
 	Query     string `json:"query"`
 	SinceDays int    `json:"since_days,omitempty"`
@@ -367,12 +353,6 @@ type runResourceResolveResponse struct {
 	Missing   []string         `json:"missing"`
 }
 
-type usageStatsStore interface {
-	GetUserTokenUsageStats(context.Context, string) (domain.UserTokenUsageStats, error)
-	ListUserTokenUsageDaily(context.Context, string, time.Time) ([]domain.UserTokenUsageDaily, error)
-	GetUserLongestRunSeconds(context.Context, string) (int64, error)
-}
-
 type localBootstrapAccount struct {
 	Username    string
 	Password    string
@@ -382,111 +362,6 @@ type localBootstrapAccount struct {
 	Status      string
 	OrgID       string
 	Metadata    domain.JSONMap
-}
-
-type organizationStore interface {
-	CreateOrganization(context.Context, domain.CreateOrganizationInput) (domain.Organization, error)
-	ListOrganizations(context.Context, int, string) ([]domain.Organization, error)
-}
-
-type runLeaseReader interface {
-	GetRunLease(context.Context, string) (domain.RunLeaseRecord, bool, error)
-}
-
-type workerHeartbeatStore interface {
-	UpsertWorkerHeartbeat(context.Context, domain.UpsertWorkerHeartbeatInput) (domain.WorkerHeartbeatRecord, error)
-	ListWorkerHeartbeats(context.Context, int) ([]domain.WorkerHeartbeatRecord, error)
-}
-
-type resourceCatalogStore interface {
-	UpsertResource(context.Context, domain.UpsertResourceInput) (domain.ResourceRecord, error)
-	GetResourceForUser(context.Context, string, string, string) (domain.ResourceRecord, error)
-	ListResourcesForUser(context.Context, domain.ResourceListInput) (domain.ResourceListPage, error)
-	ResourceStorageStats(context.Context) (domain.ResourceStorageStats, error)
-}
-
-type resourceOwnerLookupStore interface {
-	GetResourceForOwner(context.Context, string, string, string) (domain.ResourceRecord, error)
-}
-
-type resourceOwnerBatchLookupStore interface {
-	ListResourceIDsForOwner(context.Context, string, string, []string) (map[string]bool, error)
-}
-
-type resourceCollectionStore interface {
-	CreateResourceCollection(context.Context, domain.CreateResourceCollectionInput) (domain.ResourceCollectionRecord, error)
-	GetResourceCollectionForUser(context.Context, string, string, string) (domain.ResourceCollectionRecord, error)
-	RenameResourceCollectionForUser(context.Context, domain.RenameResourceCollectionInput) (domain.ResourceCollectionRecord, error)
-	ListResourceCollectionsForUser(context.Context, domain.ResourceCollectionListInput) (domain.ResourceCollectionListPage, error)
-	SoftDeleteResourceCollectionForUser(context.Context, string, string, string, time.Time) (domain.ResourceCollectionRecord, error)
-	RestoreResourceCollectionForUser(context.Context, string, string, string, time.Time) (domain.ResourceCollectionRecord, error)
-	AddResourcesToCollection(context.Context, domain.AddResourcesToCollectionInput) (domain.AddResourcesToCollectionResult, error)
-	RemoveResourcesFromCollection(context.Context, domain.RemoveResourcesFromCollectionInput) (domain.RemoveResourcesFromCollectionResult, error)
-	ListResourcesForCollectionForUser(context.Context, domain.ResourceCollectionResourceListInput) (domain.ResourceListPage, error)
-}
-
-type resourceCatalogAdminStore interface {
-	ListResources(context.Context, int, int) ([]domain.ResourceRecord, error)
-}
-
-type resourceEventStore interface {
-	CreateResourceEvent(context.Context, domain.AppendResourceEventInput) (domain.ResourceEventRecord, error)
-}
-
-type resourceMetadataPatchStore interface {
-	MergeResourceMetadataForUser(context.Context, domain.MergeResourceMetadataInput) (domain.ResourceRecord, error)
-}
-
-type resourceRenameStore interface {
-	RenameResourceForUser(context.Context, domain.RenameResourceInput) (domain.ResourceRecord, error)
-}
-
-type resourceShareGrantStore interface {
-	ListResourceShareGrantsForResource(context.Context, domain.ListResourceShareGrantsInput) ([]domain.ResourceShareGrantRecord, error)
-}
-
-type resourceCollectionShareGrantStore interface {
-	ListResourceCollectionShareGrantsForCollection(ctx context.Context, collectionID string, ownerUserID string, ownerOrgID string) ([]domain.ResourceCollectionShareGrantRecord, error)
-}
-
-type uploadSessionStore interface {
-	CreateUploadSession(context.Context, domain.CreateUploadSessionInput) (domain.UploadSessionRecord, error)
-	GetUploadSessionForUser(context.Context, string, string, string) (domain.UploadSessionRecord, error)
-	GetUploadSessionByIdempotencyKeyForUser(context.Context, string, string, string) (domain.UploadSessionRecord, error)
-	// ClearUploadSessionIdempotencyKey frees a session's idempotency-key slot (set to
-	// NULL/empty) so a re-upload of the same content can take a fresh session. Used to
-	// supersede a terminal session whose committed result is no longer live.
-	ClearUploadSessionIdempotencyKey(context.Context, string) error
-	UpdateUploadSession(context.Context, domain.UpdateUploadSessionInput) (domain.UploadSessionRecord, error)
-	UpsertUploadSessionFile(context.Context, domain.UpsertUploadSessionFileInput) (domain.UploadSessionFileRecord, error)
-	ListUploadSessionFiles(context.Context, string) ([]domain.UploadSessionFileRecord, error)
-	UpsertUploadChunk(context.Context, domain.UpsertUploadChunkInput) (domain.UploadChunkRecord, error)
-	ListUploadChunks(context.Context, string, string) ([]domain.UploadChunkRecord, error)
-}
-
-type uploadSessionFileBatchStore interface {
-	CreateUploadSessionFiles(context.Context, []domain.UpsertUploadSessionFileInput) ([]domain.UploadSessionFileRecord, error)
-}
-
-type uploadSessionFileLookupStore interface {
-	GetUploadSessionFile(context.Context, string, string) (domain.UploadSessionFileRecord, error)
-}
-
-type uploadSessionChunkStore interface {
-	ListUploadSessionChunks(context.Context, string) ([]domain.UploadChunkRecord, error)
-}
-
-type uploadSessionTotalsStore interface {
-	GetUploadSessionTotals(context.Context, string) (domain.UploadSessionTotals, error)
-}
-
-type uploadSessionEventStore interface {
-	AppendUploadSessionEvent(context.Context, domain.AppendUploadSessionEventInput) (domain.UploadSessionEventRecord, error)
-	ListUploadSessionEvents(context.Context, string, int) ([]domain.UploadSessionEventRecord, error)
-}
-
-type uploadSessionOperationalMetricsStore interface {
-	UploadSessionOperationalMetrics(context.Context) (domain.UploadSessionOperationalMetrics, error)
 }
 
 type uploadCatalogMigrationState struct {
@@ -519,8 +394,7 @@ func NewRouter(deps ServerDeps) http.Handler {
 	if deps.BisqueCredentials == nil {
 		deps.BisqueCredentials = NewBisqueCredentialStore()
 	}
-	// Only a router without a full store, as some tests build it, goes without the service.
-	deps.resources, _ = NewResources(deps)
+	deps.resources, _ = NewResources(deps) // the server does not start when this fails
 	if deps.adminSnapshots == nil {
 		deps.adminSnapshots = &singleflight.Group{}
 	}
@@ -542,7 +416,7 @@ func NewRouter(deps ServerDeps) http.Handler {
 	if !deps.noteModelFeatures.initialized {
 		deps.noteModelFeatures = newNoteModelFeatureConfigFromEnv()
 	}
-	if !deps.WorkOS.Enabled() {
+	if deps.Store != nil && !deps.WorkOS.Enabled() {
 		_ = deps.ensureLocalBootstrapAccounts(context.Background())
 	}
 	r := chi.NewRouter()
@@ -836,16 +710,6 @@ func (deps ServerDeps) handleAccountRequest(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusForbidden, errors.New("account requests are disabled when WorkOS auth is enabled"))
 		return
 	}
-	accounts, ok := deps.Store.(accountStore)
-	if !ok {
-		writeJSON(w, http.StatusNotImplemented, map[string]any{
-			"authenticated": false,
-			"status":        "not_configured",
-			"service":       "ultra-control-v2",
-			"detail":        "account request storage is not configured",
-		})
-		return
-	}
 	var payload struct {
 		Name        string `json:"name"`
 		Email       string `json:"email"`
@@ -861,13 +725,13 @@ func (deps ServerDeps) handleAccountRequest(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, errors.New("name, email, and affiliation are required"))
 		return
 	}
-	user, found, err := accounts.GetUserByEmail(r.Context(), email)
+	user, found, err := deps.Store.GetUserByEmail(r.Context(), email)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
 	if !found {
-		user, err = accounts.CreateUser(r.Context(), domain.CreateUserInput{
+		user, err = deps.Store.CreateUser(r.Context(), domain.CreateUserInput{
 			Email:       email,
 			DisplayName: name,
 			Role:        "researcher",
@@ -880,7 +744,7 @@ func (deps ServerDeps) handleAccountRequest(w http.ResponseWriter, r *http.Reque
 		})
 		if err != nil {
 			if errors.Is(err, store.ErrConflict) {
-				user, found, err = accounts.GetUserByEmail(r.Context(), email)
+				user, found, err = deps.Store.GetUserByEmail(r.Context(), email)
 				if err != nil {
 					writeStoreError(w, err)
 					return
@@ -933,16 +797,10 @@ func handleAuthLogin(deps ServerDeps) http.HandlerFunc {
 			username = "local-user"
 		}
 		if bootstrap, ok := localBootstrapAccountForCredential(username, payload.Password); ok {
-			account := localBootstrapAccountRecord(bootstrap)
-			if accounts, storeOK := deps.Store.(accountStore); storeOK {
-				ensured, err := ensureLocalBootstrapAccount(r.Context(), accounts, bootstrap)
-				if err != nil {
-					writeStoreError(w, err)
-					return
-				}
-				if strings.TrimSpace(ensured.UserID) != "" {
-					account = ensured
-				}
+			account, err := deps.ensureLocalBootstrapAccount(r.Context(), bootstrap)
+			if err != nil {
+				writeStoreError(w, err)
+				return
 			}
 			setDevAuthCookie(w, "bisque:"+bootstrap.Username)
 			session := devAuthSession(bootstrap.Username, "bisque", nil, deps.DevAdminEnabled)
@@ -1173,23 +1031,19 @@ func localBootstrapAccountForCredential(username string, password string) (local
 }
 
 func (deps ServerDeps) ensureLocalBootstrapAccounts(ctx context.Context) error {
-	accounts, ok := deps.Store.(accountStore)
-	if !ok {
-		return nil
-	}
 	for _, bootstrap := range localBootstrapAccounts() {
-		if _, err := ensureLocalBootstrapAccount(ctx, accounts, bootstrap); err != nil {
+		if _, err := deps.ensureLocalBootstrapAccount(ctx, bootstrap); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func ensureLocalBootstrapAccount(ctx context.Context, accounts accountStore, bootstrap localBootstrapAccount) (domain.UserAccount, error) {
-	if account, found, err := accounts.GetUserByID(ctx, bootstrap.UserID); err != nil || found {
+func (deps ServerDeps) ensureLocalBootstrapAccount(ctx context.Context, bootstrap localBootstrapAccount) (domain.UserAccount, error) {
+	if account, found, err := deps.Store.GetUserByID(ctx, bootstrap.UserID); err != nil || found {
 		return account, err
 	}
-	account, err := accounts.CreateUser(ctx, domain.CreateUserInput{
+	account, err := deps.Store.CreateUser(ctx, domain.CreateUserInput{
 		UserID:      bootstrap.UserID,
 		DisplayName: bootstrap.DisplayName,
 		Role:        bootstrap.Role,
@@ -1199,7 +1053,7 @@ func ensureLocalBootstrapAccount(ctx context.Context, accounts accountStore, boo
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
-			if account, found, getErr := accounts.GetUserByID(ctx, bootstrap.UserID); getErr != nil || found {
+			if account, found, getErr := deps.Store.GetUserByID(ctx, bootstrap.UserID); getErr != nil || found {
 				return account, getErr
 			}
 		}
@@ -1208,26 +1062,11 @@ func ensureLocalBootstrapAccount(ctx context.Context, accounts accountStore, boo
 	return account, nil
 }
 
-func localBootstrapAccountRecord(bootstrap localBootstrapAccount) domain.UserAccount {
-	now := domain.Now()
-	return domain.UserAccount{
-		UserID:      bootstrap.UserID,
-		DisplayName: bootstrap.DisplayName,
-		Role:        bootstrap.Role,
-		Status:      bootstrap.Status,
-		OrgID:       bootstrap.OrgID,
-		CreatedAt:   now,
-		UpdatedAt:   now,
-		Metadata:    bootstrap.Metadata,
-	}
-}
-
 func (deps ServerDeps) enforceLocalLoginApproval(w http.ResponseWriter, r *http.Request, username string) (domain.UserAccount, bool) {
-	accounts, ok := deps.Store.(accountStore)
-	if !ok {
+	if deps.Store == nil { // no accounts, and nobody to approve them
 		return domain.UserAccount{}, true
 	}
-	account, found, err := deps.lookupOrCreateLocalLoginAccount(r.Context(), accounts, username)
+	account, found, err := deps.lookupOrCreateLocalLoginAccount(r.Context(), username)
 	if err != nil {
 		writeStoreError(w, err)
 		return domain.UserAccount{}, false
@@ -1253,16 +1092,16 @@ func (deps ServerDeps) enforceLocalLoginApproval(w http.ResponseWriter, r *http.
 	return domain.UserAccount{}, false
 }
 
-func (deps ServerDeps) lookupOrCreateLocalLoginAccount(ctx context.Context, accounts accountStore, username string) (domain.UserAccount, bool, error) {
+func (deps ServerDeps) lookupOrCreateLocalLoginAccount(ctx context.Context, username string) (domain.UserAccount, bool, error) {
 	normalizedUsername := strings.TrimSpace(username)
 	email := normalizeAuthEmail(normalizedUsername)
 	if email != "" {
-		if account, found, err := accounts.GetUserByEmail(ctx, email); err != nil || found {
+		if account, found, err := deps.Store.GetUserByEmail(ctx, email); err != nil || found {
 			return account, found, err
 		}
 	}
 	userID := devPrincipalUserID(normalizedUsername, "bisque")
-	if account, found, err := accounts.GetUserByID(ctx, userID); err != nil || found {
+	if account, found, err := deps.Store.GetUserByID(ctx, userID); err != nil || found {
 		return account, found, err
 	}
 	input := domain.CreateUserInput{
@@ -1278,15 +1117,15 @@ func (deps ServerDeps) lookupOrCreateLocalLoginAccount(ctx context.Context, acco
 	if email != "" {
 		input.Email = email
 	}
-	account, err := accounts.CreateUser(ctx, input)
+	account, err := deps.Store.CreateUser(ctx, input)
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			if email != "" {
-				if account, found, getErr := accounts.GetUserByEmail(ctx, email); getErr != nil || found {
+				if account, found, getErr := deps.Store.GetUserByEmail(ctx, email); getErr != nil || found {
 					return account, found, getErr
 				}
 			}
-			return accounts.GetUserByID(ctx, userID)
+			return deps.Store.GetUserByID(ctx, userID)
 		}
 		return domain.UserAccount{}, false, err
 	}
@@ -1368,22 +1207,18 @@ func (deps ServerDeps) requireWorkOSAdmin(next http.Handler) http.Handler {
 }
 
 func (deps ServerDeps) resolveWorkOSAccount(ctx context.Context, snapshot workOSSessionSnapshot) (workOSSessionSnapshot, domain.UserAccount, bool, error) {
-	accounts, ok := deps.Store.(accountStore)
-	if !ok {
-		return snapshot, domain.UserAccount{Status: "not_configured"}, false, errors.New("Ultra account storage is not configured")
-	}
-	account, found, err := accounts.GetUserByID(ctx, snapshot.Principal.UserID)
+	account, found, err := deps.Store.GetUserByID(ctx, snapshot.Principal.UserID)
 	if err != nil {
 		return snapshot, domain.UserAccount{}, false, err
 	}
 	if !found && strings.TrimSpace(snapshot.Email) != "" {
-		account, found, err = accounts.GetUserByEmail(ctx, snapshot.Email)
+		account, found, err = deps.Store.GetUserByEmail(ctx, snapshot.Email)
 		if err != nil {
 			return snapshot, domain.UserAccount{}, false, err
 		}
 	}
 	if !found {
-		account, err = accounts.CreateUser(ctx, domain.CreateUserInput{
+		account, err = deps.Store.CreateUser(ctx, domain.CreateUserInput{
 			UserID:      snapshot.Principal.UserID,
 			Email:       snapshot.Email,
 			DisplayName: workOSDisplayName(snapshot),
@@ -1398,9 +1233,9 @@ func (deps ServerDeps) resolveWorkOSAccount(ctx context.Context, snapshot workOS
 		})
 		if err != nil {
 			if errors.Is(err, store.ErrConflict) {
-				account, found, err = accounts.GetUserByID(ctx, snapshot.Principal.UserID)
+				account, found, err = deps.Store.GetUserByID(ctx, snapshot.Principal.UserID)
 				if err == nil && !found && strings.TrimSpace(snapshot.Email) != "" {
-					account, found, err = accounts.GetUserByEmail(ctx, snapshot.Email)
+					account, found, err = deps.Store.GetUserByEmail(ctx, snapshot.Email)
 				}
 				if err == nil && found {
 					return deps.applyAdminEmailOverride(applyUltraAccountToWorkOSSnapshot(snapshot, account)), account, isActiveAccount(account), nil
@@ -1479,8 +1314,6 @@ func accountStatusMessage(status string) string {
 		return "Your account has been disabled. Contact an administrator for access."
 	case "rejected":
 		return "Your account request was not approved. Contact an administrator for details."
-	case "not_configured":
-		return "Account approval storage is not configured."
 	default:
 		return "Your account request is pending administrator approval."
 	}
@@ -2396,10 +2229,6 @@ type adminRetentionBacklog struct {
 	PurgingBytes     int64 `json:"purging_bytes"`
 }
 
-type retentionBacklogStore interface {
-	RetentionBacklog(context.Context, time.Time) (domain.ResourceRetentionBacklog, error)
-}
-
 type adminOverviewResponse struct {
 	GeneratedAt      string                                 `json:"generated_at"`
 	Runtime          RuntimeSummary                         `json:"runtime"`
@@ -2592,13 +2421,8 @@ func (deps ServerDeps) handleGetCurrentUser(w http.ResponseWriter, r *http.Reque
 	if !deps.ready(w) {
 		return
 	}
-	accounts, ok := deps.Store.(accountStore)
-	if !ok {
-		writeError(w, http.StatusNotImplemented, errors.New("account profiles are not supported by this store"))
-		return
-	}
 	principal := deps.principalFromRequest(r, "")
-	account, found, err := accounts.GetUserByID(r.Context(), principal.UserID)
+	account, found, err := deps.Store.GetUserByID(r.Context(), principal.UserID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
@@ -2618,24 +2442,19 @@ func (deps ServerDeps) handleUpdateCurrentUser(w http.ResponseWriter, r *http.Re
 	if !deps.ready(w) {
 		return
 	}
-	accounts, ok := deps.Store.(accountStore)
-	if !ok {
-		writeError(w, http.StatusNotImplemented, errors.New("account profiles are not supported by this store"))
-		return
-	}
 	principal := deps.principalFromRequest(r, "")
 	var req updateProfileRequest
 	if !decodeOptionalJSON(w, r, &req) {
 		return
 	}
 	ctx := r.Context()
-	existing, found, err := accounts.GetUserByID(ctx, principal.UserID)
+	existing, found, err := deps.Store.GetUserByID(ctx, principal.UserID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
 	if !found {
-		created, createErr := accounts.CreateUser(ctx, domain.CreateUserInput{
+		created, createErr := deps.Store.CreateUser(ctx, domain.CreateUserInput{
 			UserID: principal.UserID,
 			Role:   principal.Role,
 			OrgID:  principal.OrgID,
@@ -2649,7 +2468,7 @@ func (deps ServerDeps) handleUpdateCurrentUser(w http.ResponseWriter, r *http.Re
 	}
 	profile := userProfileFromAccount(existing)
 	req.apply(&profile)
-	account, err := accounts.UpdateUserProfile(ctx, domain.UpdateUserProfileInput{
+	account, err := deps.Store.UpdateUserProfile(ctx, domain.UpdateUserProfileInput{
 		UserID:  principal.UserID,
 		Profile: profile,
 	})
@@ -2668,17 +2487,12 @@ func (deps ServerDeps) handleGetRunUserProfile(w http.ResponseWriter, r *http.Re
 	if !deps.ready(w) {
 		return
 	}
-	accounts, hasAccounts := deps.Store.(accountStore)
-	if !hasAccounts {
-		writeError(w, http.StatusNotImplemented, errors.New("account profiles are not supported by this store"))
-		return
-	}
 	runID := strings.TrimSpace(chi.URLParam(r, "run_id"))
 	run, resolved := deps.runForWorkerOrUser(w, r, runID)
 	if !resolved {
 		return
 	}
-	account, found, err := accounts.GetUserByID(r.Context(), run.UserID)
+	account, found, err := deps.Store.GetUserByID(r.Context(), run.UserID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
@@ -2700,11 +2514,6 @@ func (deps ServerDeps) handleEpisodicSearch(w http.ResponseWriter, r *http.Reque
 	if !deps.ready(w) {
 		return
 	}
-	history, ok := deps.Store.(runHistorySearchStore)
-	if !ok {
-		writeError(w, http.StatusNotImplemented, errors.New("run history search is not supported by this store"))
-		return
-	}
 	runID := strings.TrimSpace(chi.URLParam(r, "run_id"))
 	run, resolved := deps.runForWorkerOrUser(w, r, runID)
 	if !resolved {
@@ -2723,7 +2532,7 @@ func (deps ServerDeps) handleEpisodicSearch(w http.ResponseWriter, r *http.Reque
 		since := domain.Now().AddDate(0, 0, -req.SinceDays)
 		opts.Since = &since
 	}
-	hits, err := history.SearchRunHistoryForUser(r.Context(), run.UserID, opts)
+	hits, err := deps.Store.SearchRunHistoryForUser(r.Context(), run.UserID, opts)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
@@ -2748,11 +2557,6 @@ func (deps ServerDeps) handleRunResourceSearch(w http.ResponseWriter, r *http.Re
 	if !deps.ready(w) {
 		return
 	}
-	catalog, ok := deps.resourceCatalogStore()
-	if !ok {
-		writeError(w, http.StatusNotImplemented, errors.New("resource catalog is not supported by this store"))
-		return
-	}
 	runID := strings.TrimSpace(chi.URLParam(r, "run_id"))
 	run, resolved := deps.runForWorkerOrUser(w, r, runID)
 	if !resolved {
@@ -2775,7 +2579,7 @@ func (deps ServerDeps) handleRunResourceSearch(w http.ResponseWriter, r *http.Re
 	if limit <= 0 {
 		limit = 50
 	}
-	page, err := catalog.ListResourcesForUser(r.Context(), domain.ResourceListInput{
+	page, err := deps.Store.ListResourcesForUser(r.Context(), domain.ResourceListInput{
 		UserID: run.UserID,
 		OrgID:  trustedRunOrgID(run),
 		Query:  strings.TrimSpace(req.Query),
@@ -2807,11 +2611,6 @@ func (deps ServerDeps) handleRunResourceResolve(w http.ResponseWriter, r *http.R
 	if !deps.ready(w) {
 		return
 	}
-	catalog, ok := deps.resourceCatalogStore()
-	if !ok {
-		writeError(w, http.StatusNotImplemented, errors.New("resource catalog is not supported by this store"))
-		return
-	}
 	runID := strings.TrimSpace(chi.URLParam(r, "run_id"))
 	run, resolved := deps.runForWorkerOrUser(w, r, runID)
 	if !resolved {
@@ -2840,7 +2639,7 @@ func (deps ServerDeps) handleRunResourceResolve(w http.ResponseWriter, r *http.R
 			continue
 		}
 		seen[id] = true
-		resource, err := catalog.GetResourceForUser(r.Context(), id, run.UserID, orgID)
+		resource, err := deps.Store.GetResourceForUser(r.Context(), id, run.UserID, orgID)
 		if err != nil {
 			missing = append(missing, id)
 			continue
@@ -2880,28 +2679,23 @@ func (deps ServerDeps) handleGetTokenUsage(w http.ResponseWriter, r *http.Reques
 	if !deps.ready(w) {
 		return
 	}
-	usageStore, ok := deps.Store.(usageStatsStore)
-	if !ok {
-		writeError(w, http.StatusNotImplemented, errors.New("token usage tracking is not supported by this store"))
-		return
-	}
 	principal := deps.principalFromRequest(r, "")
 	days := parseDaysQuery(r, 365, 730)
 	ctx := r.Context()
 	today := domain.Now().UTC().Truncate(24 * time.Hour)
 	since := today.AddDate(0, 0, -(days - 1))
 
-	stats, err := usageStore.GetUserTokenUsageStats(ctx, principal.UserID)
+	stats, err := deps.Store.GetUserTokenUsageStats(ctx, principal.UserID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	daily, err := usageStore.ListUserTokenUsageDaily(ctx, principal.UserID, since)
+	daily, err := deps.Store.ListUserTokenUsageDaily(ctx, principal.UserID, since)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	longestSeconds, err := usageStore.GetUserLongestRunSeconds(ctx, principal.UserID)
+	longestSeconds, err := deps.Store.GetUserLongestRunSeconds(ctx, principal.UserID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
@@ -3236,12 +3030,7 @@ func (deps ServerDeps) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	req.FileIDs = uniqueTrimmedStringValues(req.FileIDs)
 	var selectedResources []domain.ResourceRecord
 	if len(req.FileIDs) > 0 {
-		catalog, ok := deps.resourceCatalogStore()
-		if !ok {
-			writeError(w, http.StatusNotImplemented, errors.New("resource catalog is not supported by this store"))
-			return
-		}
-		authorized, resources, err := authorizeRunFileIDs(r.Context(), catalog, principal, req.FileIDs)
+		authorized, resources, err := authorizeRunFileIDs(r.Context(), deps.Store, principal, req.FileIDs)
 		if err != nil {
 			writeStoreError(w, err)
 			return
@@ -3326,10 +3115,6 @@ func (deps ServerDeps) handleUploadFiles(w http.ResponseWriter, r *http.Request)
 	if !authorized {
 		return
 	}
-	files, ok := deps.files(w)
-	if !ok {
-		return
-	}
 	if r.ContentLength > directUploadMaxBodyBytes {
 		writeDirectUploadTooLarge(w)
 		return
@@ -3360,7 +3145,7 @@ func (deps ServerDeps) handleUploadFiles(w http.ResponseWriter, r *http.Request)
 	}
 	uploaded := make([]uploadedFileRecord, 0, len(r.MultipartForm.File["files"]))
 	for _, header := range r.MultipartForm.File["files"] {
-		resource, err := ingestFormFile(r.Context(), files, upload, header)
+		resource, err := ingestFormFile(r.Context(), deps.resources, upload, header)
 		if err != nil {
 			writeStoreError(w, err)
 			return
@@ -3381,15 +3166,6 @@ func ingestFormFile(ctx context.Context, files *resources.Service, upload resour
 }
 
 func (deps ServerDeps) handleCreateUploadSession(w http.ResponseWriter, r *http.Request) {
-	files, ok := deps.files(w)
-	if !ok {
-		return
-	}
-	sessions, ok := deps.uploadSessionStore()
-	if !ok {
-		writeError(w, http.StatusNotImplemented, errors.New("upload sessions are not configured"))
-		return
-	}
 	var req createUploadSessionRequest
 	if !decodeJSON(w, r, &req) {
 		return
@@ -3470,15 +3246,15 @@ func (deps ServerDeps) handleCreateUploadSession(w http.ResponseWriter, r *http.
 	}
 	idempotencyKey := idempotencyKeyFromRequest(r, req.IdempotencyKey)
 	if idempotencyKey != "" {
-		existing, err := sessions.GetUploadSessionByIdempotencyKeyForUser(r.Context(), idempotencyKey, principal.UserID, principal.OrgID)
+		existing, err := deps.Store.GetUploadSessionByIdempotencyKeyForUser(r.Context(), idempotencyKey, principal.UserID, principal.OrgID)
 		if err == nil {
 			// A still-in-flight session (active/paused) replays so the client resumes it.
 			// A TERMINAL session (completed/canceled) replays ONLY if its committed result
 			// is still live; otherwise the user is re-uploading a file they finished and
 			// then deleted (or a canceled attempt), which must start a FRESH upload — not
 			// 409 against the dead session (the reported "upload session is completed" bug).
-			if !uploadSessionTerminal(existing.Status) || deps.terminalUploadSessionReplayable(r.Context(), sessions, existing) {
-				existingFiles, err := sessions.ListUploadSessionFiles(r.Context(), existing.SessionID)
+			if !uploadSessionTerminal(existing.Status) || deps.terminalUploadSessionReplayable(r.Context(), existing) {
+				existingFiles, err := deps.Store.ListUploadSessionFiles(r.Context(), existing.SessionID)
 				if err != nil {
 					writeStoreError(w, err)
 					return
@@ -3487,7 +3263,7 @@ func (deps ServerDeps) handleCreateUploadSession(w http.ResponseWriter, r *http.
 					writeStoreError(w, fmt.Errorf("%w: upload session idempotency replay does not match original manifest", store.ErrConflict))
 					return
 				}
-				response, err := uploadSessionState(r.Context(), sessions, existing)
+				response, err := deps.uploadSessionState(r.Context(), existing)
 				if err != nil {
 					writeStoreError(w, err)
 					return
@@ -3497,7 +3273,7 @@ func (deps ServerDeps) handleCreateUploadSession(w http.ResponseWriter, r *http.
 			}
 			// Supersede the dead terminal session: free its idempotency-key slot so the
 			// fresh session below can claim it (the partial unique index ignores empty keys).
-			if err := sessions.ClearUploadSessionIdempotencyKey(r.Context(), existing.SessionID); err != nil {
+			if err := deps.Store.ClearUploadSessionIdempotencyKey(r.Context(), existing.SessionID); err != nil {
 				writeStoreError(w, err)
 				return
 			}
@@ -3506,13 +3282,13 @@ func (deps ServerDeps) handleCreateUploadSession(w http.ResponseWriter, r *http.
 			return
 		}
 	}
-	if err := files.CheckRoom(r.Context(), resources.Owner(principal), domain.ResourceRequest{
+	if err := deps.resources.CheckRoom(r.Context(), resources.Owner(principal), domain.ResourceRequest{
 		ProjectID: strings.TrimSpace(req.ProjectID), Resources: uploadResourceCount(fileInputs, bundles), Bytes: totalBytes,
 	}); err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	session, err := sessions.CreateUploadSession(r.Context(), domain.CreateUploadSessionInput{
+	session, err := deps.Store.CreateUploadSession(r.Context(), domain.CreateUploadSessionInput{
 		OwnerUserID:        principal.UserID,
 		OwnerOrgID:         principal.OrgID,
 		OwnerRole:          principal.Role,
@@ -3532,8 +3308,8 @@ func (deps ServerDeps) handleCreateUploadSession(w http.ResponseWriter, r *http.
 		// unique-index race. Resolve to that winner and replay it instead of failing the
 		// loser with a 409 — re-uploading a file must succeed, not error.
 		if idempotencyKey != "" && errors.Is(err, store.ErrConflict) {
-			if winner, lookupErr := sessions.GetUploadSessionByIdempotencyKeyForUser(r.Context(), idempotencyKey, principal.UserID, principal.OrgID); lookupErr == nil {
-				response, stateErr := uploadSessionState(r.Context(), sessions, winner)
+			if winner, lookupErr := deps.Store.GetUploadSessionByIdempotencyKeyForUser(r.Context(), idempotencyKey, principal.UserID, principal.OrgID); lookupErr == nil {
+				response, stateErr := deps.uploadSessionState(r.Context(), winner)
 				if stateErr != nil {
 					writeStoreError(w, stateErr)
 					return
@@ -3548,7 +3324,7 @@ func (deps ServerDeps) handleCreateUploadSession(w http.ResponseWriter, r *http.
 	for index := range fileInputs {
 		fileInputs[index].SessionID = session.SessionID
 	}
-	created, err := createUploadSessionFiles(r.Context(), sessions, fileInputs)
+	created, err := deps.Store.CreateUploadSessionFiles(r.Context(), fileInputs)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -3569,17 +3345,12 @@ func (deps ServerDeps) handleGetUploadSession(w http.ResponseWriter, r *http.Req
 	if !deps.ready(w) {
 		return
 	}
-	sessions, ok := deps.uploadSessionStore()
-	if !ok {
-		writeError(w, http.StatusNotImplemented, errors.New("upload sessions are not configured"))
-		return
-	}
-	session, err := deps.uploadSessionForRequest(r, sessions)
+	session, err := deps.uploadSessionForRequest(r)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	response, err := uploadSessionState(r.Context(), sessions, session)
+	response, err := deps.uploadSessionState(r.Context(), session)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -3600,12 +3371,7 @@ func (deps ServerDeps) handleUploadSessionChunk(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	sessions, ok := deps.uploadSessionStore()
-	if !ok {
-		writeError(w, http.StatusNotImplemented, errors.New("upload sessions are not configured"))
-		return
-	}
-	session, err := deps.uploadSessionForRequest(r, sessions)
+	session, err := deps.uploadSessionForRequest(r)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -3630,7 +3396,7 @@ func (deps ServerDeps) handleUploadSessionChunk(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusBadRequest, errors.New("X-Upload-Chunk-Sha256 must be a sha256 hex digest"))
 		return
 	}
-	file, err := uploadSessionFileForToken(r.Context(), sessions, session.SessionID, fileToken)
+	file, err := deps.Store.GetUploadSessionFile(r.Context(), session.SessionID, fileToken)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -3683,7 +3449,7 @@ func (deps ServerDeps) handleUploadSessionChunk(w http.ResponseWriter, r *http.R
 	actualSHA := hex.EncodeToString(hasher.Sum(nil))
 	if actualSHA != declaredChunkSHA {
 		_ = os.Remove(tmp)
-		if err := recordFailedUploadChunk(r.Context(), sessions, session, file, chunkIndex, offset, size, actualSHA, "chunk checksum mismatch"); err != nil {
+		if err := deps.recordFailedUploadChunk(r.Context(), session, file, chunkIndex, offset, size, actualSHA, "chunk checksum mismatch"); err != nil {
 			writeStoreError(w, err)
 			return
 		}
@@ -3692,7 +3458,7 @@ func (deps ServerDeps) handleUploadSessionChunk(w http.ResponseWriter, r *http.R
 	}
 	if file.SizeBytes > 0 && offset+size > file.SizeBytes {
 		_ = os.Remove(tmp)
-		if err := recordFailedUploadChunk(r.Context(), sessions, session, file, chunkIndex, offset, size, actualSHA, "chunk exceeds declared file size"); err != nil {
+		if err := deps.recordFailedUploadChunk(r.Context(), session, file, chunkIndex, offset, size, actualSHA, "chunk exceeds declared file size"); err != nil {
 			writeStoreError(w, err)
 			return
 		}
@@ -3711,7 +3477,7 @@ func (deps ServerDeps) handleUploadSessionChunk(w http.ResponseWriter, r *http.R
 	}
 
 	now := domain.Now()
-	chunk, err := sessions.UpsertUploadChunk(r.Context(), domain.UpsertUploadChunkInput{
+	chunk, err := deps.Store.UpsertUploadChunk(r.Context(), domain.UpsertUploadChunkInput{
 		SessionID:  session.SessionID,
 		FileToken:  file.FileToken,
 		ChunkIndex: chunkIndex,
@@ -3736,14 +3502,14 @@ func (deps ServerDeps) handleUploadSessionChunk(w http.ResponseWriter, r *http.R
 	if file.Status == "pending" {
 		file.Status = "uploading"
 		file.UpdatedAt = now
-		updated, err := sessions.UpsertUploadSessionFile(r.Context(), uploadSessionFileInput(file))
+		updated, err := deps.Store.UpsertUploadSessionFile(r.Context(), uploadSessionFileInput(file))
 		if err != nil {
 			writeStoreError(w, err)
 			return
 		}
 		file = updated
 	}
-	session, err = sessions.GetUploadSessionForUser(r.Context(), session.SessionID, session.OwnerUserID, session.OwnerOrgID)
+	session, err = deps.Store.GetUploadSessionForUser(r.Context(), session.SessionID, session.OwnerUserID, session.OwnerOrgID)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -3752,28 +3518,19 @@ func (deps ServerDeps) handleUploadSessionChunk(w http.ResponseWriter, r *http.R
 }
 
 func (deps ServerDeps) handleCompleteUploadSessionFile(w http.ResponseWriter, r *http.Request) {
-	files, ok := deps.files(w)
-	if !ok {
-		return
-	}
 	root, err := deps.resolvedUploadRoot()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	sessions, ok := deps.uploadSessionStore()
-	if !ok {
-		writeError(w, http.StatusNotImplemented, errors.New("upload sessions are not configured"))
-		return
-	}
-	session, err := deps.uploadSessionForRequest(r, sessions)
+	session, err := deps.uploadSessionForRequest(r)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
 	principal := deps.principalFromRequest(r, "")
 	fileToken := resources.SafePathToken(chi.URLParam(r, "file_token"))
-	file, err := uploadSessionFileForToken(r.Context(), sessions, session.SessionID, fileToken)
+	file, err := deps.Store.GetUploadSessionFile(r.Context(), session.SessionID, fileToken)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -3791,19 +3548,19 @@ func (deps ServerDeps) handleCompleteUploadSessionFile(w http.ResponseWriter, r 
 	// that the first request removes.
 	unlock := uploadCompletionLocks.Lock(session.SessionID + "\x00" + fileToken)
 	defer unlock()
-	if file, err = uploadSessionFileForToken(r.Context(), sessions, session.SessionID, fileToken); err != nil {
+	if file, err = deps.Store.GetUploadSessionFile(r.Context(), session.SessionID, fileToken); err != nil {
 		writeStoreError(w, err)
 		return
 	}
 	if deps.respondUploadFileAlreadyCompleted(w, r, root, session, file, principal) {
 		return
 	}
-	chunks, err := sessions.ListUploadChunks(r.Context(), session.SessionID, file.FileToken)
+	chunks, err := deps.Store.ListUploadChunks(r.Context(), session.SessionID, file.FileToken)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	staged, err := files.Assemble(file, chunks)
+	staged, err := deps.resources.Assemble(file, chunks)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -3823,11 +3580,11 @@ func (deps ServerDeps) handleCompleteUploadSessionFile(w http.ResponseWriter, r 
 			err = os.Rename(staged.Path, dest)
 		}
 		if err != nil {
-			files.Discard(staged)
+			deps.resources.Discard(staged)
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
-		session, completedFile, err := deps.finishUploadSessionFile(r.Context(), sessions, session, file, bundle.ID, staged.SHA256, principal)
+		session, completedFile, err := deps.finishUploadSessionFile(r.Context(), session, file, bundle.ID, staged.SHA256, principal)
 		if err != nil {
 			writeStoreError(w, err)
 			return
@@ -3839,7 +3596,7 @@ func (deps ServerDeps) handleCompleteUploadSessionFile(w http.ResponseWriter, r 
 		})
 		return
 	}
-	adopted, err := files.Adopt(r.Context(), resources.Upload{
+	adopted, err := deps.resources.Adopt(r.Context(), resources.Upload{
 		Owner:       resources.Owner(principal),
 		Name:        file.OriginalName,
 		ContentType: file.ContentType,
@@ -3854,7 +3611,7 @@ func (deps ServerDeps) handleCompleteUploadSessionFile(w http.ResponseWriter, r 
 		writeStoreError(w, err)
 		return
 	}
-	session, file, err = deps.finishUploadSessionFile(r.Context(), sessions, session, file, adopted.Resource.ResourceID, staged.SHA256, principal)
+	session, file, err = deps.finishUploadSessionFile(r.Context(), session, file, adopted.Resource.ResourceID, staged.SHA256, principal)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -3867,21 +3624,12 @@ func (deps ServerDeps) handleCompleteUploadSessionFile(w http.ResponseWriter, r 
 // reconstructed tree under {root}/bundles/{id}/{name}. Members were already written there by
 // the per-file complete handler. Idempotent: a repeat answers with the same resources.
 func (deps ServerDeps) handleFinalizeUploadBundle(w http.ResponseWriter, r *http.Request) {
-	files, ok := deps.files(w)
-	if !ok {
-		return
-	}
 	root, err := deps.resolvedUploadRoot()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	sessions, ok := deps.uploadSessionStore()
-	if !ok {
-		writeError(w, http.StatusNotImplemented, errors.New("upload sessions are not configured"))
-		return
-	}
-	session, err := deps.uploadSessionForRequest(r, sessions)
+	session, err := deps.uploadSessionForRequest(r)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -3909,7 +3657,7 @@ func (deps ServerDeps) handleFinalizeUploadBundle(w http.ResponseWriter, r *http
 			unlockBundles[index]()
 		}
 	}()
-	members, err := sessions.ListUploadSessionFiles(r.Context(), session.SessionID)
+	members, err := deps.Store.ListUploadSessionFiles(r.Context(), session.SessionID)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -3934,7 +3682,7 @@ func (deps ServerDeps) handleFinalizeUploadBundle(w http.ResponseWriter, r *http
 	results := make([]uploadedFileRecord, 0, len(prepared))
 	newlyCataloged := 0
 	for _, bundle := range prepared {
-		adopted, err := files.Adopt(r.Context(), resources.Upload{
+		adopted, err := deps.resources.Adopt(r.Context(), resources.Upload{
 			Owner:       resources.Owner(principal),
 			Name:        bundle.info.Name,
 			ContentType: "application/octet-stream",
@@ -4030,14 +3778,9 @@ func (deps ServerDeps) respondUploadFileAlreadyCompleted(w http.ResponseWriter, 
 		writeError(w, http.StatusConflict, errors.New("upload session file is already completed without a committed resource"))
 		return true
 	}
-	catalog, ok := deps.Store.(resourceCatalogStore)
-	if !ok {
-		writeError(w, http.StatusConflict, errors.New("upload session file is already completed"))
-		return true
-	}
 	deps.removeStoredFilePieces(r.Context(), session, file)
 	var record uploadedFileRecord
-	resource, err := catalog.GetResourceForUser(r.Context(), file.ResourceID, principal.UserID, principal.OrgID)
+	resource, err := deps.Store.GetResourceForUser(r.Context(), file.ResourceID, principal.UserID, principal.OrgID)
 	if err == nil {
 		record = uploadedFileRecordFromCatalog(resource)
 	} else if _, bundle, isMember := bundleMemberTarget(root, session, file); isMember && errors.Is(err, store.ErrNotFound) {
@@ -4055,12 +3798,7 @@ func (deps ServerDeps) handleCancelUploadSession(w http.ResponseWriter, r *http.
 	if !deps.ready(w) {
 		return
 	}
-	sessions, ok := deps.uploadSessionStore()
-	if !ok {
-		writeError(w, http.StatusNotImplemented, errors.New("upload sessions are not configured"))
-		return
-	}
-	session, err := deps.uploadSessionForRequest(r, sessions)
+	session, err := deps.uploadSessionForRequest(r)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -4069,20 +3807,20 @@ func (deps ServerDeps) handleCancelUploadSession(w http.ResponseWriter, r *http.
 		writeError(w, http.StatusConflict, fmt.Errorf("upload session is %s", session.Status))
 		return
 	}
-	received, verified, committed, _, err := uploadSessionTotals(r.Context(), sessions, session.SessionID)
+	totals, err := deps.Store.GetUploadSessionTotals(r.Context(), session.SessionID)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
 	now := domain.Now()
-	session, err = sessions.UpdateUploadSession(r.Context(), domain.UpdateUploadSessionInput{
+	session, err = deps.Store.UpdateUploadSession(r.Context(), domain.UpdateUploadSessionInput{
 		SessionID:      session.SessionID,
 		OwnerUserID:    session.OwnerUserID,
 		OwnerOrgID:     session.OwnerOrgID,
 		Status:         "canceled",
-		BytesReceived:  received,
-		BytesVerified:  verified,
-		BytesCommitted: committed,
+		BytesReceived:  totals.BytesReceived,
+		BytesVerified:  totals.BytesVerified,
+		BytesCommitted: totals.BytesCommitted,
 		Error:          "canceled by user",
 		UpdatedAt:      now,
 		Metadata:       session.Metadata,
@@ -4093,7 +3831,7 @@ func (deps ServerDeps) handleCancelUploadSession(w http.ResponseWriter, r *http.
 	}
 	deps.recordUploadSessionEvent(r.Context(), session, deps.principalFromRequest(r, ""), "upload_session.canceled", nil)
 	deps.resources.RemoveUploadPieces(r.Context(), session.SessionID)
-	response, err := uploadSessionState(r.Context(), sessions, session)
+	response, err := deps.uploadSessionState(r.Context(), session)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -4113,12 +3851,7 @@ func (deps ServerDeps) handleUploadSessionLifecycle(w http.ResponseWriter, r *ht
 	if !deps.ready(w) {
 		return
 	}
-	sessions, ok := deps.uploadSessionStore()
-	if !ok {
-		writeError(w, http.StatusNotImplemented, errors.New("upload sessions are not configured"))
-		return
-	}
-	session, err := deps.uploadSessionForRequest(r, sessions)
+	session, err := deps.uploadSessionForRequest(r)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -4127,19 +3860,19 @@ func (deps ServerDeps) handleUploadSessionLifecycle(w http.ResponseWriter, r *ht
 		writeError(w, http.StatusConflict, fmt.Errorf("upload session is %s", session.Status))
 		return
 	}
-	received, verified, committed, _, err := uploadSessionTotals(r.Context(), sessions, session.SessionID)
+	totals, err := deps.Store.GetUploadSessionTotals(r.Context(), session.SessionID)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	session, err = sessions.UpdateUploadSession(r.Context(), domain.UpdateUploadSessionInput{
+	session, err = deps.Store.UpdateUploadSession(r.Context(), domain.UpdateUploadSessionInput{
 		SessionID:      session.SessionID,
 		OwnerUserID:    session.OwnerUserID,
 		OwnerOrgID:     session.OwnerOrgID,
 		Status:         status,
-		BytesReceived:  received,
-		BytesVerified:  verified,
-		BytesCommitted: committed,
+		BytesReceived:  totals.BytesReceived,
+		BytesVerified:  totals.BytesVerified,
+		BytesCommitted: totals.BytesCommitted,
 		Error:          errorText,
 		UpdatedAt:      domain.Now(),
 		Metadata:       session.Metadata,
@@ -4149,7 +3882,7 @@ func (deps ServerDeps) handleUploadSessionLifecycle(w http.ResponseWriter, r *ht
 		return
 	}
 	deps.recordUploadSessionEvent(r.Context(), session, deps.principalFromRequest(r, ""), eventType, nil)
-	response, err := uploadSessionState(r.Context(), sessions, session)
+	response, err := deps.uploadSessionState(r.Context(), session)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -4182,15 +3915,11 @@ func uploadSessionTerminal(status string) bool {
 // rather than start a fresh upload. True only for a fully-completed session whose every
 // committed file still resolves to an active resource; a canceled session, or one whose
 // resource was soft-deleted, is NOT replayable and must be superseded by a fresh upload.
-func (deps ServerDeps) terminalUploadSessionReplayable(ctx context.Context, sessions uploadSessionStore, session domain.UploadSessionRecord) bool {
+func (deps ServerDeps) terminalUploadSessionReplayable(ctx context.Context, session domain.UploadSessionRecord) bool {
 	if session.Status != "completed" {
 		return false // canceled has no committed result to replay
 	}
-	catalog, ok := deps.Store.(resourceCatalogStore)
-	if !ok {
-		return false
-	}
-	files, err := sessions.ListUploadSessionFiles(ctx, session.SessionID)
+	files, err := deps.Store.ListUploadSessionFiles(ctx, session.SessionID)
 	if err != nil || len(files) == 0 {
 		return false
 	}
@@ -4198,50 +3927,32 @@ func (deps ServerDeps) terminalUploadSessionReplayable(ctx context.Context, sess
 		if file.Status != "completed" || strings.TrimSpace(file.ResourceID) == "" {
 			return false
 		}
-		if _, err := catalog.GetResourceForUser(ctx, file.ResourceID, session.OwnerUserID, session.OwnerOrgID); err != nil {
+		if _, err := deps.Store.GetResourceForUser(ctx, file.ResourceID, session.OwnerUserID, session.OwnerOrgID); err != nil {
 			return false // the committed resource is gone / soft-deleted -> supersede
 		}
 	}
 	return true
 }
 
-func (deps ServerDeps) uploadSessionForRequest(r *http.Request, sessions uploadSessionStore) (domain.UploadSessionRecord, error) {
+func (deps ServerDeps) uploadSessionForRequest(r *http.Request) (domain.UploadSessionRecord, error) {
 	principal := deps.principalFromRequest(r, "")
-	return sessions.GetUploadSessionForUser(r.Context(), chi.URLParam(r, "session_id"), principal.UserID, principal.OrgID)
+	return deps.Store.GetUploadSessionForUser(r.Context(), chi.URLParam(r, "session_id"), principal.UserID, principal.OrgID)
 }
 
-func uploadSessionState(ctx context.Context, sessions uploadSessionStore, session domain.UploadSessionRecord) (uploadSessionResponse, error) {
-	files, err := sessions.ListUploadSessionFiles(ctx, session.SessionID)
+func (deps ServerDeps) uploadSessionState(ctx context.Context, session domain.UploadSessionRecord) (uploadSessionResponse, error) {
+	files, err := deps.Store.ListUploadSessionFiles(ctx, session.SessionID)
 	if err != nil {
 		return uploadSessionResponse{}, err
 	}
-	chunks, err := uploadSessionChunksForFiles(ctx, sessions, session.SessionID, files)
+	chunks, err := deps.Store.ListUploadSessionChunks(ctx, session.SessionID)
 	if err != nil {
 		return uploadSessionResponse{}, err
 	}
-	events := []domain.UploadSessionEventRecord{}
-	if eventStore, ok := sessions.(uploadSessionEventStore); ok {
-		events, err = eventStore.ListUploadSessionEvents(ctx, session.SessionID, 200)
-		if err != nil {
-			return uploadSessionResponse{}, err
-		}
+	events, err := deps.Store.ListUploadSessionEvents(ctx, session.SessionID, 200)
+	if err != nil {
+		return uploadSessionResponse{}, err
 	}
 	return uploadSessionResponse{Session: session, Files: files, Chunks: chunks, Events: events, Limits: defaultUploadSessionLimits()}, nil
-}
-
-func createUploadSessionFiles(ctx context.Context, sessions uploadSessionStore, inputs []domain.UpsertUploadSessionFileInput) ([]domain.UploadSessionFileRecord, error) {
-	if batchStore, ok := sessions.(uploadSessionFileBatchStore); ok {
-		return batchStore.CreateUploadSessionFiles(ctx, inputs)
-	}
-	files := make([]domain.UploadSessionFileRecord, 0, len(inputs))
-	for _, input := range inputs {
-		file, err := sessions.UpsertUploadSessionFile(ctx, input)
-		if err != nil {
-			return nil, err
-		}
-		files = append(files, file)
-	}
-	return files, nil
 }
 
 func defaultUploadSessionLimits() uploadSessionLimits {
@@ -4250,62 +3961,6 @@ func defaultUploadSessionLimits() uploadSessionLimits {
 		MaxParallelChunks:  uploadSessionMaxParallelChunks,
 		MaxFilesPerSession: uploadSessionMaxFilesPerBatch,
 	}
-}
-
-func uploadSessionChunksForFiles(ctx context.Context, sessions uploadSessionStore, sessionID string, files []domain.UploadSessionFileRecord) ([]domain.UploadChunkRecord, error) {
-	if aggregate, ok := sessions.(uploadSessionChunkStore); ok {
-		chunks, err := aggregate.ListUploadSessionChunks(ctx, sessionID)
-		if err != nil {
-			return nil, err
-		}
-		sortUploadChunks(chunks)
-		return chunks, nil
-	}
-	chunks := make([]domain.UploadChunkRecord, 0)
-	for _, file := range files {
-		fileChunks, err := sessions.ListUploadChunks(ctx, sessionID, file.FileToken)
-		if err != nil {
-			return nil, err
-		}
-		chunks = append(chunks, fileChunks...)
-	}
-	sortUploadChunks(chunks)
-	return chunks, nil
-}
-
-func sortUploadChunks(chunks []domain.UploadChunkRecord) {
-	sort.Slice(chunks, func(i, j int) bool {
-		if chunks[i].FileToken == chunks[j].FileToken {
-			return chunks[i].ChunkIndex < chunks[j].ChunkIndex
-		}
-		return chunks[i].FileToken < chunks[j].FileToken
-	})
-}
-
-func uploadSessionFileByToken(files []domain.UploadSessionFileRecord, fileToken string) (domain.UploadSessionFileRecord, bool) {
-	fileToken = resources.SafePathToken(fileToken)
-	for _, file := range files {
-		if file.FileToken == fileToken {
-			return file, true
-		}
-	}
-	return domain.UploadSessionFileRecord{}, false
-}
-
-func uploadSessionFileForToken(ctx context.Context, sessions uploadSessionStore, sessionID string, fileToken string) (domain.UploadSessionFileRecord, error) {
-	fileToken = resources.SafePathToken(fileToken)
-	if lookup, ok := sessions.(uploadSessionFileLookupStore); ok {
-		return lookup.GetUploadSessionFile(ctx, sessionID, fileToken)
-	}
-	files, err := sessions.ListUploadSessionFiles(ctx, sessionID)
-	if err != nil {
-		return domain.UploadSessionFileRecord{}, err
-	}
-	file, ok := uploadSessionFileByToken(files, fileToken)
-	if !ok {
-		return domain.UploadSessionFileRecord{}, store.ErrNotFound
-	}
-	return file, nil
 }
 
 func uploadSessionManifestMatches(session domain.UploadSessionRecord, existingFiles []domain.UploadSessionFileRecord, requestedFiles []domain.UpsertUploadSessionFileInput, totalBytes int64, projectID string) bool {
@@ -4350,8 +4005,8 @@ func writeDirectUploadTooLarge(w http.ResponseWriter) {
 	writeError(w, http.StatusRequestEntityTooLarge, fmt.Errorf("direct upload body exceeds %d bytes; use resumable upload sessions for larger files", directUploadMaxBodyBytes))
 }
 
-func recordFailedUploadChunk(ctx context.Context, sessions uploadSessionStore, session domain.UploadSessionRecord, file domain.UploadSessionFileRecord, chunkIndex int, offset int64, size int64, actualSHA string, message string) error {
-	existingChunks, err := sessions.ListUploadChunks(ctx, session.SessionID, file.FileToken)
+func (deps ServerDeps) recordFailedUploadChunk(ctx context.Context, session domain.UploadSessionRecord, file domain.UploadSessionFileRecord, chunkIndex int, offset int64, size int64, actualSHA string, message string) error {
+	existingChunks, err := deps.Store.ListUploadChunks(ctx, session.SessionID, file.FileToken)
 	if err != nil {
 		return err
 	}
@@ -4364,7 +4019,7 @@ func recordFailedUploadChunk(ctx context.Context, sessions uploadSessionStore, s
 		}
 	}
 	now := domain.Now()
-	_, err = sessions.UpsertUploadChunk(ctx, domain.UpsertUploadChunkInput{
+	_, err = deps.Store.UpsertUploadChunk(ctx, domain.UpsertUploadChunkInput{
 		SessionID:  session.SessionID,
 		FileToken:  file.FileToken,
 		ChunkIndex: chunkIndex,
@@ -4425,8 +4080,8 @@ func uploadSessionFileInput(file domain.UploadSessionFileRecord) domain.UpsertUp
 }
 
 // finishUploadSessionFile records that a file of the upload is stored as resourceID, and removes its pieces.
-func (deps ServerDeps) finishUploadSessionFile(ctx context.Context, sessions uploadSessionStore, session domain.UploadSessionRecord, file domain.UploadSessionFileRecord, resourceID string, computedSHA string, principal requestPrincipal) (domain.UploadSessionRecord, domain.UploadSessionFileRecord, error) {
-	session, file, err := completeUploadSessionStoreState(ctx, sessions, session, file, resourceID, computedSHA)
+func (deps ServerDeps) finishUploadSessionFile(ctx context.Context, session domain.UploadSessionRecord, file domain.UploadSessionFileRecord, resourceID string, computedSHA string, principal requestPrincipal) (domain.UploadSessionRecord, domain.UploadSessionFileRecord, error) {
+	session, file, err := deps.completeUploadSessionStoreState(ctx, session, file, resourceID, computedSHA)
 	if err != nil {
 		return session, file, err
 	}
@@ -4443,7 +4098,7 @@ func (deps ServerDeps) removeStoredFilePieces(ctx context.Context, session domai
 	deps.resources.RemoveFilePieces(ctx, session.SessionID, file.FileToken)
 }
 
-func completeUploadSessionStoreState(ctx context.Context, sessions uploadSessionStore, session domain.UploadSessionRecord, file domain.UploadSessionFileRecord, resourceID string, computedSHA string) (domain.UploadSessionRecord, domain.UploadSessionFileRecord, error) {
+func (deps ServerDeps) completeUploadSessionStoreState(ctx context.Context, session domain.UploadSessionRecord, file domain.UploadSessionFileRecord, resourceID string, computedSHA string) (domain.UploadSessionRecord, domain.UploadSessionFileRecord, error) {
 	now := domain.Now()
 	file.ResourceID = resourceID
 	file.ComputedSHA256 = computedSHA
@@ -4451,25 +4106,26 @@ func completeUploadSessionStoreState(ctx context.Context, sessions uploadSession
 	file.Error = ""
 	file.UpdatedAt = now
 	file.CompletedAt = now
-	completedFile, err := sessions.UpsertUploadSessionFile(ctx, uploadSessionFileInput(file))
+	completedFile, err := deps.Store.UpsertUploadSessionFile(ctx, uploadSessionFileInput(file))
 	if err != nil {
 		return domain.UploadSessionRecord{}, domain.UploadSessionFileRecord{}, err
 	}
-	updatedSession, err := sessions.GetUploadSessionForUser(ctx, session.SessionID, session.OwnerUserID, session.OwnerOrgID)
+	updatedSession, err := deps.Store.GetUploadSessionForUser(ctx, session.SessionID, session.OwnerUserID, session.OwnerOrgID)
 	if err != nil {
 		return domain.UploadSessionRecord{}, domain.UploadSessionFileRecord{}, err
 	}
 	allComplete := updatedSession.TotalBytes > 0 && updatedSession.BytesCommitted >= updatedSession.TotalBytes
 	if updatedSession.TotalBytes == 0 {
-		_, _, _, allComplete, err = uploadSessionTotals(ctx, sessions, session.SessionID)
+		totals, err := deps.Store.GetUploadSessionTotals(ctx, session.SessionID)
 		if err != nil {
 			return domain.UploadSessionRecord{}, domain.UploadSessionFileRecord{}, err
 		}
+		allComplete = totals.AllComplete
 	}
 	if !allComplete {
 		return updatedSession, completedFile, nil
 	}
-	updatedSession, err = sessions.UpdateUploadSession(ctx, domain.UpdateUploadSessionInput{
+	updatedSession, err = deps.Store.UpdateUploadSession(ctx, domain.UpdateUploadSessionInput{
 		SessionID:      session.SessionID,
 		OwnerUserID:    session.OwnerUserID,
 		OwnerOrgID:     session.OwnerOrgID,
@@ -4485,44 +4141,6 @@ func completeUploadSessionStoreState(ctx context.Context, sessions uploadSession
 		return domain.UploadSessionRecord{}, domain.UploadSessionFileRecord{}, err
 	}
 	return updatedSession, completedFile, nil
-}
-
-func uploadSessionTotals(ctx context.Context, sessions uploadSessionStore, sessionID string) (int64, int64, int64, bool, error) {
-	if totalsStore, ok := sessions.(uploadSessionTotalsStore); ok {
-		totals, err := totalsStore.GetUploadSessionTotals(ctx, sessionID)
-		if err != nil {
-			return 0, 0, 0, false, err
-		}
-		return totals.BytesReceived, totals.BytesVerified, totals.BytesCommitted, totals.AllComplete, nil
-	}
-	files, err := sessions.ListUploadSessionFiles(ctx, sessionID)
-	if err != nil {
-		return 0, 0, 0, false, err
-	}
-	chunks, err := uploadSessionChunksForFiles(ctx, sessions, sessionID, files)
-	if err != nil {
-		return 0, 0, 0, false, err
-	}
-	var received int64
-	var verified int64
-	var committed int64
-	allComplete := len(files) > 0
-	for _, file := range files {
-		if file.Status == "completed" {
-			committed += file.SizeBytes
-		} else {
-			allComplete = false
-		}
-	}
-	for _, chunk := range chunks {
-		if chunk.Status == "verified" || chunk.Status == "received" {
-			received += chunk.SizeBytes
-		}
-		if chunk.Status == "verified" {
-			verified += chunk.SizeBytes
-		}
-	}
-	return received, verified, committed, allComplete, nil
 }
 
 func parseUploadChunkIndex(value string) (int, error) {
@@ -4590,17 +4208,12 @@ func (deps ServerDeps) handleListResources(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	catalog, ok := deps.resourceCatalogStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource catalog is not configured"})
-		return
-	}
 	principal := deps.principalFromRequest(r, "")
 	if err := deps.ensureUploadCatalogMigrated(r.Context(), root); err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	page, err := catalog.ListResourcesForUser(r.Context(), domain.ResourceListInput{
+	page, err := deps.Store.ListResourcesForUser(r.Context(), domain.ResourceListInput{
 		UserID:          principal.UserID,
 		OrgID:           principal.OrgID,
 		Query:           strings.TrimSpace(r.URL.Query().Get("q")),
@@ -4629,11 +4242,6 @@ func (deps ServerDeps) handleListResources(w http.ResponseWriter, r *http.Reques
 }
 
 func (deps ServerDeps) handleCreateResourceCollection(w http.ResponseWriter, r *http.Request) {
-	collections, ok := deps.resourceCollectionStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource collections are not configured"})
-		return
-	}
 	var req createResourceCollectionRequest
 	if !decodeJSON(w, r, &req) {
 		return
@@ -4654,7 +4262,7 @@ func (deps ServerDeps) handleCreateResourceCollection(w http.ResponseWriter, r *
 		// Owner-scoped parent validation. Without it any caller could nest a
 		// collection under another user's folder by guessing its id (the FK
 		// checks existence only), and a bad id surfaced as a raw 500.
-		parent, parentErr := collections.GetResourceCollectionForUser(
+		parent, parentErr := deps.Store.GetResourceCollectionForUser(
 			r.Context(), parentCollectionID, principal.UserID, principal.OrgID)
 		if parentErr != nil {
 			if errors.Is(parentErr, store.ErrNotFound) {
@@ -4674,7 +4282,7 @@ func (deps ServerDeps) handleCreateResourceCollection(w http.ResponseWriter, r *
 		}
 	}
 	now := domain.Now()
-	collection, err := collections.CreateResourceCollection(r.Context(), domain.CreateResourceCollectionInput{
+	collection, err := deps.Store.CreateResourceCollection(r.Context(), domain.CreateResourceCollectionInput{
 		OwnerUserID:        principal.UserID,
 		OwnerOrgID:         principal.OrgID,
 		OwnerRole:          principal.Role,
@@ -4696,18 +4304,13 @@ func (deps ServerDeps) handleCreateResourceCollection(w http.ResponseWriter, r *
 }
 
 func (deps ServerDeps) handleListResourceCollections(w http.ResponseWriter, r *http.Request) {
-	collections, ok := deps.resourceCollectionStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource collections are not configured"})
-		return
-	}
 	status, err := parseResourceLifecycleStatus(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
 	principal := deps.principalFromRequest(r, "")
-	page, err := collections.ListResourceCollectionsForUser(r.Context(), domain.ResourceCollectionListInput{
+	page, err := deps.Store.ListResourceCollectionsForUser(r.Context(), domain.ResourceCollectionListInput{
 		UserID:    principal.UserID,
 		OrgID:     principal.OrgID,
 		Query:     strings.TrimSpace(r.URL.Query().Get("q")),
@@ -4725,11 +4328,6 @@ func (deps ServerDeps) handleListResourceCollections(w http.ResponseWriter, r *h
 }
 
 func (deps ServerDeps) handlePatchResourceCollection(w http.ResponseWriter, r *http.Request) {
-	collections, ok := deps.resourceCollectionStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource collections are not configured"})
-		return
-	}
 	var req patchResourceCollectionRequest
 	if !decodeJSON(w, r, &req) {
 		return
@@ -4745,7 +4343,7 @@ func (deps ServerDeps) handlePatchResourceCollection(w http.ResponseWriter, r *h
 		return
 	}
 	principal := deps.principalFromRequest(r, "")
-	existing, err := collections.GetResourceCollectionForUser(r.Context(), collectionID, principal.UserID, principal.OrgID)
+	existing, err := deps.Store.GetResourceCollectionForUser(r.Context(), collectionID, principal.UserID, principal.OrgID)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -4755,7 +4353,7 @@ func (deps ServerDeps) handlePatchResourceCollection(w http.ResponseWriter, r *h
 		return
 	}
 	now := domain.Now()
-	collection, err := collections.RenameResourceCollectionForUser(r.Context(), domain.RenameResourceCollectionInput{
+	collection, err := deps.Store.RenameResourceCollectionForUser(r.Context(), domain.RenameResourceCollectionInput{
 		CollectionID: collectionID,
 		UserID:       principal.UserID,
 		OrgID:        principal.OrgID,
@@ -4766,7 +4364,7 @@ func (deps ServerDeps) handlePatchResourceCollection(w http.ResponseWriter, r *h
 		writeStoreError(w, err)
 		return
 	}
-	members, err := collections.ListResourcesForCollectionForUser(r.Context(), domain.ResourceCollectionResourceListInput{
+	members, err := deps.Store.ListResourcesForCollectionForUser(r.Context(), domain.ResourceCollectionResourceListInput{
 		CollectionID: collection.CollectionID,
 		UserID:       principal.UserID,
 		OrgID:        principal.OrgID,
@@ -4790,18 +4388,13 @@ func (deps ServerDeps) handlePatchResourceCollection(w http.ResponseWriter, r *h
 }
 
 func (deps ServerDeps) handleDeleteResourceCollection(w http.ResponseWriter, r *http.Request) {
-	collections, ok := deps.resourceCollectionStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource collections are not configured"})
-		return
-	}
 	principal := deps.principalFromRequest(r, "")
 	collectionID := strings.TrimSpace(chi.URLParam(r, "collection_id"))
 	if collectionID == "" {
 		writeError(w, http.StatusBadRequest, errors.New("collection id is required"))
 		return
 	}
-	members, err := collections.ListResourcesForCollectionForUser(r.Context(), domain.ResourceCollectionResourceListInput{
+	members, err := deps.Store.ListResourcesForCollectionForUser(r.Context(), domain.ResourceCollectionResourceListInput{
 		CollectionID: collectionID,
 		UserID:       principal.UserID,
 		OrgID:        principal.OrgID,
@@ -4812,7 +4405,7 @@ func (deps ServerDeps) handleDeleteResourceCollection(w http.ResponseWriter, r *
 		return
 	}
 	deletedAt := domain.Now()
-	collection, err := collections.SoftDeleteResourceCollectionForUser(r.Context(), collectionID, principal.UserID, principal.OrgID, deletedAt)
+	collection, err := deps.Store.SoftDeleteResourceCollectionForUser(r.Context(), collectionID, principal.UserID, principal.OrgID, deletedAt)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -4832,11 +4425,6 @@ func (deps ServerDeps) handleDeleteResourceCollection(w http.ResponseWriter, r *
 }
 
 func (deps ServerDeps) handleRestoreResourceCollection(w http.ResponseWriter, r *http.Request) {
-	collections, ok := deps.resourceCollectionStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource collections are not configured"})
-		return
-	}
 	principal := deps.principalFromRequest(r, "")
 	collectionID := strings.TrimSpace(chi.URLParam(r, "collection_id"))
 	if collectionID == "" {
@@ -4844,12 +4432,12 @@ func (deps ServerDeps) handleRestoreResourceCollection(w http.ResponseWriter, r 
 		return
 	}
 	restoredAt := domain.Now()
-	collection, err := collections.RestoreResourceCollectionForUser(r.Context(), collectionID, principal.UserID, principal.OrgID, restoredAt)
+	collection, err := deps.Store.RestoreResourceCollectionForUser(r.Context(), collectionID, principal.UserID, principal.OrgID, restoredAt)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	members, err := collections.ListResourcesForCollectionForUser(r.Context(), domain.ResourceCollectionResourceListInput{
+	members, err := deps.Store.ListResourcesForCollectionForUser(r.Context(), domain.ResourceCollectionResourceListInput{
 		CollectionID: collection.CollectionID,
 		UserID:       principal.UserID,
 		OrgID:        principal.OrgID,
@@ -4876,18 +4464,13 @@ func (deps ServerDeps) handleRestoreResourceCollection(w http.ResponseWriter, r 
 // handleListResourceCollectionShareGrants: owner-only view of a folder's
 // collection-level grants — the "People with access" list for folders.
 func (deps ServerDeps) handleListResourceCollectionShareGrants(w http.ResponseWriter, r *http.Request) {
-	collections, ok := deps.Store.(resourceCollectionShareGrantStore)
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "collection sharing is not configured"})
-		return
-	}
 	principal := deps.principalFromRequest(r, "")
 	collectionID := strings.TrimSpace(chi.URLParam(r, "collection_id"))
 	if collectionID == "" {
 		writeError(w, http.StatusBadRequest, errors.New("collection id is required"))
 		return
 	}
-	grants, err := collections.ListResourceCollectionShareGrantsForCollection(r.Context(), collectionID, principal.UserID, principal.OrgID)
+	grants, err := deps.Store.ListResourceCollectionShareGrantsForCollection(r.Context(), collectionID, principal.UserID, principal.OrgID)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -4896,12 +4479,8 @@ func (deps ServerDeps) handleListResourceCollectionShareGrants(w http.ResponseWr
 }
 
 func (deps ServerDeps) handleRevokeResourceCollectionShareGrant(w http.ResponseWriter, r *http.Request) {
-	files, ok := deps.files(w)
-	if !ok {
-		return
-	}
 	owner := resources.Owner(deps.principalFromRequest(r, ""))
-	grant, err := files.RevokeFolder(r.Context(), owner, chi.URLParam(r, "collection_id"), chi.URLParam(r, "grant_id"))
+	grant, err := deps.resources.RevokeFolder(r.Context(), owner, chi.URLParam(r, "collection_id"), chi.URLParam(r, "grant_id"))
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -4910,10 +4489,6 @@ func (deps ServerDeps) handleRevokeResourceCollectionShareGrant(w http.ResponseW
 }
 
 func (deps ServerDeps) handleCreateResourceCollectionShareGrants(w http.ResponseWriter, r *http.Request) {
-	files, ok := deps.files(w)
-	if !ok {
-		return
-	}
 	root, err := deps.resolvedUploadRoot()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
@@ -4928,7 +4503,7 @@ func (deps ServerDeps) handleCreateResourceCollectionShareGrants(w http.Response
 		return
 	}
 	owner := resources.Owner(deps.principalFromRequest(r, ""))
-	folder, grants, err := files.ShareFolder(r.Context(), owner, chi.URLParam(r, "collection_id"), request.grant())
+	folder, grants, err := deps.resources.ShareFolder(r.Context(), owner, chi.URLParam(r, "collection_id"), request.grant())
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -4948,11 +4523,6 @@ func (deps ServerDeps) handleAddResourcesToCollection(w http.ResponseWriter, r *
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	collections, ok := deps.resourceCollectionStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource collections are not configured"})
-		return
-	}
 	var req addResourcesToCollectionRequest
 	if !decodeJSON(w, r, &req) {
 		return
@@ -4963,7 +4533,7 @@ func (deps ServerDeps) handleAddResourcesToCollection(w http.ResponseWriter, r *
 		return
 	}
 	principal := deps.principalFromRequest(r, "")
-	result, err := collections.AddResourcesToCollection(r.Context(), domain.AddResourcesToCollectionInput{
+	result, err := deps.Store.AddResourcesToCollection(r.Context(), domain.AddResourcesToCollectionInput{
 		CollectionID:  chi.URLParam(r, "collection_id"),
 		OwnerUserID:   principal.UserID,
 		OwnerOrgID:    principal.OrgID,
@@ -5000,11 +4570,6 @@ func (deps ServerDeps) handleRemoveResourceFromCollection(w http.ResponseWriter,
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	collections, ok := deps.resourceCollectionStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource collections are not configured"})
-		return
-	}
 	collectionID := strings.TrimSpace(chi.URLParam(r, "collection_id"))
 	resourceID := strings.TrimSpace(chi.URLParam(r, "file_id"))
 	if collectionID == "" || resourceID == "" {
@@ -5013,7 +4578,7 @@ func (deps ServerDeps) handleRemoveResourceFromCollection(w http.ResponseWriter,
 	}
 	principal := deps.principalFromRequest(r, "")
 	removedAt := domain.Now()
-	result, err := collections.RemoveResourcesFromCollection(r.Context(), domain.RemoveResourcesFromCollectionInput{
+	result, err := deps.Store.RemoveResourcesFromCollection(r.Context(), domain.RemoveResourcesFromCollectionInput{
 		CollectionID:    collectionID,
 		OwnerUserID:     principal.UserID,
 		OwnerOrgID:      principal.OrgID,
@@ -5052,11 +4617,6 @@ func (deps ServerDeps) handleListResourceCollectionResources(w http.ResponseWrit
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	collections, ok := deps.resourceCollectionStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource collections are not configured"})
-		return
-	}
 	metadataFilters, err := parseResourceMetadataFilters(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
@@ -5068,7 +4628,7 @@ func (deps ServerDeps) handleListResourceCollectionResources(w http.ResponseWrit
 		return
 	}
 	principal := deps.principalFromRequest(r, "")
-	page, err := collections.ListResourcesForCollectionForUser(r.Context(), domain.ResourceCollectionResourceListInput{
+	page, err := deps.Store.ListResourcesForCollectionForUser(r.Context(), domain.ResourceCollectionResourceListInput{
 		CollectionID:    chi.URLParam(r, "collection_id"),
 		UserID:          principal.UserID,
 		OrgID:           principal.OrgID,
@@ -5294,15 +4854,10 @@ type shareTarget struct {
 // grantees are picked from real principals instead of typed as free text,
 // which silently matched nobody (principal ids are synthetic, not emails).
 func (deps ServerDeps) handleListShareTargets(w http.ResponseWriter, r *http.Request) {
-	accounts, ok := deps.Store.(accountStore)
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "share targets are not configured"})
-		return
-	}
 	principal := deps.principalFromRequest(r, "")
 	principalOrg := strings.TrimSpace(principal.OrgID)
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
-	records, err := accounts.ListUsers(r.Context(), 500, query)
+	records, err := deps.Store.ListUsers(r.Context(), 500, query)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -5355,21 +4910,12 @@ func (deps ServerDeps) handleDownloadResourceCollection(w http.ResponseWriter, r
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	files, ok := deps.files(w)
-	if !ok {
-		return
-	}
-	catalog, ok := deps.resourceCatalogStore()
-	if !ok {
-		writeStoreError(w, store.ErrNotFound)
-		return
-	}
 	if err := deps.ensureUploadCatalogMigrated(r.Context(), root); err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
 	principal := deps.principalFromRequest(r, "")
-	collection, members, err := files.Select(r.Context(), resources.Owner(principal), chi.URLParam(r, "collection_id"))
+	collection, members, err := deps.resources.Select(r.Context(), resources.Owner(principal), chi.URLParam(r, "collection_id"))
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -5401,7 +4947,7 @@ func (deps ServerDeps) handleDownloadResourceCollection(w http.ResponseWriter, r
 
 	skipped := 0
 	for _, member := range members {
-		resource, memberErr := catalog.GetResourceForUser(r.Context(), member.ResourceID, principal.UserID, principal.OrgID)
+		resource, memberErr := deps.Store.GetResourceForUser(r.Context(), member.ResourceID, principal.UserID, principal.OrgID)
 		if memberErr != nil {
 			skipped++
 			continue
@@ -5477,18 +5023,13 @@ func (deps ServerDeps) handleDownloadResource(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	catalog, ok := deps.resourceCatalogStore()
-	if !ok {
-		writeStoreError(w, store.ErrNotFound)
-		return
-	}
 	if err := deps.ensureUploadCatalogMigrated(r.Context(), root); err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
 	fileID := chi.URLParam(r, "file_id")
 	principal := deps.principalFromRequest(r, "")
-	resource, err := catalog.GetResourceForUser(r.Context(), fileID, principal.UserID, principal.OrgID)
+	resource, err := deps.Store.GetResourceForUser(r.Context(), fileID, principal.UserID, principal.OrgID)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -5576,11 +5117,6 @@ func (deps ServerDeps) handlePatchResource(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	catalog, ok := deps.resourceCatalogStore()
-	if !ok {
-		writeStoreError(w, store.ErrNotFound)
-		return
-	}
 	if err := deps.ensureUploadCatalogMigrated(r.Context(), root); err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
@@ -5596,7 +5132,7 @@ func (deps ServerDeps) handlePatchResource(w http.ResponseWriter, r *http.Reques
 	}
 	fileID := chi.URLParam(r, "file_id")
 	principal := deps.principalFromRequest(r, "")
-	resource, err := catalog.GetResourceForUser(r.Context(), fileID, principal.UserID, principal.OrgID)
+	resource, err := deps.Store.GetResourceForUser(r.Context(), fileID, principal.UserID, principal.OrgID)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -5671,13 +5207,8 @@ func (deps ServerDeps) handlePatchResource(w http.ResponseWriter, r *http.Reques
 	now := domain.Now()
 	updated := resource
 	if len(req.Metadata) > 0 {
-		metadataStore, ok := deps.Store.(resourceMetadataPatchStore)
-		if !ok {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource metadata editing is not configured"})
-			return
-		}
 		metadataKeys := sortedJSONMapKeys(req.Metadata)
-		updated, err = metadataStore.MergeResourceMetadataForUser(r.Context(), domain.MergeResourceMetadataInput{
+		updated, err = deps.Store.MergeResourceMetadataForUser(r.Context(), domain.MergeResourceMetadataInput{
 			ResourceID:                 fileID,
 			UserID:                     principal.UserID,
 			OrgID:                      principal.OrgID,
@@ -5735,13 +5266,8 @@ func (deps ServerDeps) handlePatchResource(w http.ResponseWriter, r *http.Reques
 		})
 	}
 	if renamedOriginalName != "" && renamedOriginalName != updated.OriginalName {
-		renameStore, ok := deps.Store.(resourceRenameStore)
-		if !ok {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource renaming is not configured"})
-			return
-		}
 		previousName := updated.OriginalName
-		updated, err = renameStore.RenameResourceForUser(r.Context(), domain.RenameResourceInput{
+		updated, err = deps.Store.RenameResourceForUser(r.Context(), domain.RenameResourceInput{
 			ResourceID:   fileID,
 			UserID:       principal.UserID,
 			OrgID:        principal.OrgID,
@@ -5801,10 +5327,6 @@ func (deps ServerDeps) handleBulkRestoreResources(w http.ResponseWriter, r *http
 
 // setFileStatus deletes files of the caller or restores them, or answers why it cannot.
 func (deps ServerDeps) setFileStatus(w http.ResponseWriter, r *http.Request, fileIDs []string, status, source string) (bulkLifecycleResourcesResponse, bool) {
-	files, ok := deps.files(w)
-	if !ok {
-		return bulkLifecycleResourcesResponse{}, false
-	}
 	root, err := deps.resolvedUploadRoot()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
@@ -5815,7 +5337,7 @@ func (deps ServerDeps) setFileStatus(w http.ResponseWriter, r *http.Request, fil
 	err = deps.ensureUploadCatalogMigrated(ctx, root)
 	var change resources.StatusChange
 	if err == nil {
-		change, err = files.SetStatus(ctx, resources.Owner(deps.principalFromRequest(r, "")), fileIDs, status, source)
+		change, err = deps.resources.SetStatus(ctx, resources.Owner(deps.principalFromRequest(r, "")), fileIDs, status, source)
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		err = resources.ErrBusy
@@ -5832,16 +5354,12 @@ func (deps ServerDeps) setFileStatus(w http.ResponseWriter, r *http.Request, fil
 }
 
 func (deps ServerDeps) handleCreateResourceShareGrant(w http.ResponseWriter, r *http.Request) {
-	files, ok := deps.files(w)
-	if !ok {
-		return
-	}
 	var request createResourceShareGrantRequest
 	if !decodeJSON(w, r, &request) {
 		return
 	}
 	owner := resources.Owner(deps.principalFromRequest(r, ""))
-	grants, err := files.Share(r.Context(), owner, []string{chi.URLParam(r, "file_id")}, request.grant())
+	grants, err := deps.resources.Share(r.Context(), owner, []string{chi.URLParam(r, "file_id")}, request.grant())
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -5850,16 +5368,12 @@ func (deps ServerDeps) handleCreateResourceShareGrant(w http.ResponseWriter, r *
 }
 
 func (deps ServerDeps) handleCreateResourceShareGrants(w http.ResponseWriter, r *http.Request) {
-	files, ok := deps.files(w)
-	if !ok {
-		return
-	}
 	var request createResourceShareGrantsRequest
 	if !decodeJSON(w, r, &request) {
 		return
 	}
 	owner := resources.Owner(deps.principalFromRequest(r, ""))
-	grants, err := files.Share(r.Context(), owner, request.ResourceIDs, request.grant())
+	grants, err := deps.resources.Share(r.Context(), owner, request.ResourceIDs, request.grant())
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -5868,18 +5382,13 @@ func (deps ServerDeps) handleCreateResourceShareGrants(w http.ResponseWriter, r 
 }
 
 func (deps ServerDeps) handleListResourceShareGrants(w http.ResponseWriter, r *http.Request) {
-	shareGrants, ok := deps.Store.(resourceShareGrantStore)
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource sharing is not configured"})
-		return
-	}
 	fileID := strings.TrimSpace(chi.URLParam(r, "file_id"))
 	if fileID == "" {
 		writeError(w, http.StatusBadRequest, errors.New("resource id is required"))
 		return
 	}
 	principal := deps.principalFromRequest(r, "")
-	grants, err := shareGrants.ListResourceShareGrantsForResource(r.Context(), domain.ListResourceShareGrantsInput{
+	grants, err := deps.Store.ListResourceShareGrantsForResource(r.Context(), domain.ListResourceShareGrantsInput{
 		ResourceID:  fileID,
 		OwnerUserID: principal.UserID,
 		OwnerOrgID:  principal.OrgID,
@@ -5894,12 +5403,8 @@ func (deps ServerDeps) handleListResourceShareGrants(w http.ResponseWriter, r *h
 }
 
 func (deps ServerDeps) handleRevokeResourceShareGrant(w http.ResponseWriter, r *http.Request) {
-	files, ok := deps.files(w)
-	if !ok {
-		return
-	}
 	owner := resources.Owner(deps.principalFromRequest(r, ""))
-	grant, err := files.Revoke(r.Context(), owner, chi.URLParam(r, "file_id"), chi.URLParam(r, "grant_id"))
+	grant, err := deps.resources.Revoke(r.Context(), owner, chi.URLParam(r, "file_id"), chi.URLParam(r, "grant_id"))
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -6525,15 +6030,10 @@ func (deps ServerDeps) handleAdminReconcileResources(w http.ResponseWriter, r *h
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	catalog, ok := deps.Store.(resourceCatalogAdminStore)
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource catalog snapshot is not configured"})
-		return
-	}
 	const pageSize = 1000
 	var resources []domain.ResourceRecord
 	for {
-		page, err := catalog.ListResources(r.Context(), pageSize, len(resources))
+		page, err := deps.Store.ListResources(r.Context(), pageSize, len(resources))
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err)
 			return
@@ -6670,11 +6170,6 @@ func (deps ServerDeps) handleWorkerHeartbeat(w http.ResponseWriter, r *http.Requ
 	if !deps.ready(w) {
 		return
 	}
-	workers, ok := deps.Store.(workerHeartbeatStore)
-	if !ok {
-		writeError(w, http.StatusServiceUnavailable, errors.New("worker heartbeat store is not configured"))
-		return
-	}
 	var req workerHeartbeatRequest
 	if !decodeJSON(w, r, &req) {
 		return
@@ -6694,7 +6189,7 @@ func (deps ServerDeps) handleWorkerHeartbeat(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid last_heartbeat_at: %w", err))
 		return
 	}
-	worker, err := workers.UpsertWorkerHeartbeat(r.Context(), domain.UpsertWorkerHeartbeatInput{
+	worker, err := deps.Store.UpsertWorkerHeartbeat(r.Context(), domain.UpsertWorkerHeartbeatInput{
 		WorkerID:        workerID,
 		WorkerKind:      req.WorkerKind,
 		Status:          req.Status,
@@ -6757,11 +6252,7 @@ func (deps ServerDeps) adminImageCacheStats() adminImageCacheStats {
 // undelete window — the reclaimable backlog an operator watches to decide whether to
 // enable the retention GC. Read-only; never deletes.
 func (deps ServerDeps) adminRetentionBacklog(ctx context.Context) adminRetentionBacklog {
-	store, ok := deps.Store.(retentionBacklogStore)
-	if !ok {
-		return adminRetentionBacklog{}
-	}
-	backlog, err := store.RetentionBacklog(ctx, time.Now())
+	backlog, err := deps.Store.RetentionBacklog(ctx, time.Now())
 	if err != nil {
 		return adminRetentionBacklog{}
 	}
@@ -6876,26 +6367,12 @@ func (deps ServerDeps) handleAdminOrganizations(w http.ResponseWriter, r *http.R
 	if !deps.ready(w) {
 		return
 	}
-	orgs, ok := deps.Store.(organizationStore)
-	if !ok {
-		writeJSON(w, http.StatusNotImplemented, map[string]any{
-			"status":  "not_configured",
-			"service": "ultra-control-v2",
-			"detail":  "admin organization storage is not configured",
-		})
-		return
-	}
-	records, err := orgs.ListOrganizations(r.Context(), parseLimit(r, 250), r.URL.Query().Get("q"))
+	records, err := deps.Store.ListOrganizations(r.Context(), parseLimit(r, 250), r.URL.Query().Get("q"))
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	counts, err := deps.adminStats()
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	resources, err := counts.AdminResourceStats(r.Context())
+	resources, err := deps.Store.AdminResourceStats(r.Context())
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -6925,15 +6402,6 @@ func (deps ServerDeps) handleAdminCreateOrganization(w http.ResponseWriter, r *h
 	if !deps.ready(w) {
 		return
 	}
-	orgs, ok := deps.Store.(organizationStore)
-	if !ok {
-		writeJSON(w, http.StatusNotImplemented, map[string]any{
-			"status":  "not_configured",
-			"service": "ultra-control-v2",
-			"detail":  "admin organization storage is not configured",
-		})
-		return
-	}
 	var req adminCreateOrganizationRequest
 	if !decodeJSON(w, r, &req) {
 		return
@@ -6942,7 +6410,7 @@ func (deps ServerDeps) handleAdminCreateOrganization(w http.ResponseWriter, r *h
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name or org_id is required"})
 		return
 	}
-	org, err := orgs.CreateOrganization(r.Context(), domain.CreateOrganizationInput{
+	org, err := deps.Store.CreateOrganization(r.Context(), domain.CreateOrganizationInput{
 		OrgID:    req.OrgID,
 		Name:     req.Name,
 		Status:   req.Status,
@@ -6959,15 +6427,6 @@ func (deps ServerDeps) handleAdminCreateUser(w http.ResponseWriter, r *http.Requ
 	if !deps.ready(w) {
 		return
 	}
-	accounts, ok := deps.Store.(accountStore)
-	if !ok {
-		writeJSON(w, http.StatusNotImplemented, map[string]any{
-			"status":  "not_configured",
-			"service": "ultra-control-v2",
-			"detail":  "admin account storage is not configured",
-		})
-		return
-	}
 	var req adminCreateUserRequest
 	if !decodeJSON(w, r, &req) {
 		return
@@ -6976,7 +6435,7 @@ func (deps ServerDeps) handleAdminCreateUser(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "email or user_id is required"})
 		return
 	}
-	user, err := accounts.CreateUser(r.Context(), domain.CreateUserInput{
+	user, err := deps.Store.CreateUser(r.Context(), domain.CreateUserInput{
 		UserID:      req.UserID,
 		Email:       req.Email,
 		DisplayName: req.DisplayName,
@@ -6996,15 +6455,6 @@ func (deps ServerDeps) handleAdminUpdateUserStatus(w http.ResponseWriter, r *htt
 	if !deps.ready(w) {
 		return
 	}
-	accounts, ok := deps.Store.(accountStore)
-	if !ok {
-		writeJSON(w, http.StatusNotImplemented, map[string]any{
-			"status":  "not_configured",
-			"service": "ultra-control-v2",
-			"detail":  "admin account storage is not configured",
-		})
-		return
-	}
 	userID := strings.TrimSpace(chi.URLParam(r, "user_id"))
 	if userID == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "user_id is required"})
@@ -7021,7 +6471,7 @@ func (deps ServerDeps) handleAdminUpdateUserStatus(w http.ResponseWriter, r *htt
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "status must be active, pending, disabled, or rejected"})
 		return
 	}
-	user, err := accounts.UpdateUserStatus(r.Context(), userID, status)
+	user, err := deps.Store.UpdateUserStatus(r.Context(), userID, status)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -7033,21 +6483,12 @@ func (deps ServerDeps) handleAdminDeleteUser(w http.ResponseWriter, r *http.Requ
 	if !deps.ready(w) {
 		return
 	}
-	accounts, ok := deps.Store.(accountStore)
-	if !ok {
-		writeJSON(w, http.StatusNotImplemented, map[string]any{
-			"status":  "not_configured",
-			"service": "ultra-control-v2",
-			"detail":  "admin account storage is not configured",
-		})
-		return
-	}
 	userID := strings.TrimSpace(chi.URLParam(r, "user_id"))
 	if userID == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "user_id is required"})
 		return
 	}
-	user, err := accounts.UpdateUserStatus(r.Context(), userID, "disabled")
+	user, err := deps.Store.UpdateUserStatus(r.Context(), userID, "disabled")
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -7333,16 +6774,6 @@ func (a *adminActivityAccumulator) periods() []adminActivityPeriod {
 	return periods
 }
 
-// adminStatsStore counts for the admin snapshot, so that it does not have to read every
-// message, event and file.
-type adminStatsStore interface {
-	AdminUserMessageStats(ctx context.Context, since24h, since7d, since30d time.Time) ([]domain.AdminUserMessageStats, error)
-	AdminUserEventStats(ctx context.Context, since24h, since7d, since30d time.Time) ([]domain.AdminUserEventStats, error)
-	AdminResourceStats(ctx context.Context) (domain.AdminResourceStats, error)
-	AdminUploadsByHour(ctx context.Context, since time.Time) ([]domain.AdminHourCount, error)
-	AdminToolUsage(ctx context.Context, since time.Time) ([]domain.AdminToolUsage, error)
-}
-
 // adminUsageHours counts hour by hour: the current one and the 23 before it.
 type adminUsageHours struct {
 	first   time.Time
@@ -7366,14 +6797,6 @@ func (h *adminUsageHours) at(ts time.Time) *adminUsageBucket {
 	return &h.buckets[i]
 }
 
-func (deps ServerDeps) adminStats() (adminStatsStore, error) {
-	counts, ok := deps.Store.(adminStatsStore)
-	if !ok {
-		return nil, errors.New("the store cannot count for the admin screens")
-	}
-	return counts, nil
-}
-
 func (deps ServerDeps) loadAdminSnapshot(ctx context.Context) (adminSnapshot, error) {
 	if deps.adminSnapshots == nil {
 		return deps.computeAdminSnapshot(ctx)
@@ -7393,10 +6816,6 @@ func (deps ServerDeps) loadAdminSnapshot(ctx context.Context) (adminSnapshot, er
 }
 
 func (deps ServerDeps) computeAdminSnapshot(ctx context.Context) (adminSnapshot, error) {
-	counts, err := deps.adminStats()
-	if err != nil {
-		return adminSnapshot{}, err
-	}
 	now := domain.Now()
 	since := now.Add(-24 * time.Hour)
 	since7d := now.Add(-7 * 24 * time.Hour)
@@ -7411,20 +6830,20 @@ func (deps ServerDeps) computeAdminSnapshot(ctx context.Context) (adminSnapshot,
 	if err != nil {
 		return adminSnapshot{}, err
 	}
-	resourceStats, err := counts.AdminResourceStats(ctx)
+	resourceStats, err := deps.Store.AdminResourceStats(ctx)
 	if err != nil {
 		return adminSnapshot{}, err
 	}
-	messageStats, err := counts.AdminUserMessageStats(ctx, since, since7d, since30d)
+	messageStats, err := deps.Store.AdminUserMessageStats(ctx, since, since7d, since30d)
 	if err != nil {
 		return adminSnapshot{}, err
 	}
-	eventStats, err := counts.AdminUserEventStats(ctx, since, since7d, since30d)
+	eventStats, err := deps.Store.AdminUserEventStats(ctx, since, since7d, since30d)
 	if err != nil {
 		return adminSnapshot{}, err
 	}
 	hours := newAdminUsageHours(now)
-	uploadsByHour, err := counts.AdminUploadsByHour(ctx, hours.first)
+	uploadsByHour, err := deps.Store.AdminUploadsByHour(ctx, hours.first)
 	if err != nil {
 		return adminSnapshot{}, err
 	}
@@ -7433,38 +6852,30 @@ func (deps ServerDeps) computeAdminSnapshot(ctx context.Context) (adminSnapshot,
 			hour.Uploads = uploads.Count
 		}
 	}
-	toolUsage, err := counts.AdminToolUsage(ctx, since7d)
+	toolUsage, err := deps.Store.AdminToolUsage(ctx, since7d)
 	if err != nil {
 		return adminSnapshot{}, err
 	}
-	uploadSessionMetrics := domain.UploadSessionOperationalMetrics{}
-	if metricsStore, ok := deps.Store.(uploadSessionOperationalMetricsStore); ok {
-		uploadSessionMetrics, err = metricsStore.UploadSessionOperationalMetrics(ctx)
-		if err != nil {
-			return adminSnapshot{}, err
-		}
+	uploadSessionMetrics, err := deps.Store.UploadSessionOperationalMetrics(ctx)
+	if err != nil {
+		return adminSnapshot{}, err
 	}
-	workers := []adminWorkerRecord{}
-	if workerStore, ok := deps.Store.(workerHeartbeatStore); ok {
-		records, err := workerStore.ListWorkerHeartbeats(ctx, 250)
-		if err != nil {
-			return adminSnapshot{}, err
-		}
-		workers = adminWorkerRecords(records, now)
+	heartbeats, err := deps.Store.ListWorkerHeartbeats(ctx, 250)
+	if err != nil {
+		return adminSnapshot{}, err
 	}
+	workers := adminWorkerRecords(heartbeats, now)
 
 	users := map[string]*adminUserSummary{}
-	if accounts, ok := deps.Store.(accountStore); ok {
-		records, err := accounts.ListUsers(ctx, 10000, "")
-		if err != nil {
-			return adminSnapshot{}, err
-		}
-		for _, record := range records {
-			summary := adminUser(users, record.UserID)
-			applyAccountToAdminUser(summary, record)
-			if hour := hours.at(record.CreatedAt); hour != nil {
-				hour.NewUsers++
-			}
+	accounts, err := deps.Store.ListUsers(ctx, 10000, "")
+	if err != nil {
+		return adminSnapshot{}, err
+	}
+	for _, record := range accounts {
+		summary := adminUser(users, record.UserID)
+		applyAccountToAdminUser(summary, record)
+		if hour := hours.at(record.CreatedAt); hour != nil {
+			hour.NewUsers++
 		}
 	}
 	userSeen24h := map[string]bool{}
@@ -7826,27 +7237,25 @@ func (deps ServerDeps) adminRunStaleCheck(ctx context.Context, run domain.RunRec
 }
 
 func (deps ServerDeps) applyAdminRunLeaseAndStaleness(ctx context.Context, run domain.RunRecord, now time.Time, diagnostic *adminRunDiagnostic) error {
-	if leases, ok := deps.Store.(runLeaseReader); ok {
-		lease, found, err := leases.GetRunLease(ctx, run.RunID)
-		if err != nil {
-			return err
+	lease, found, err := deps.Store.GetRunLease(ctx, run.RunID)
+	if err != nil {
+		return err
+	}
+	if found {
+		diagnostic.Lease = &lease
+		remaining := lease.LeaseExpiresAt.Sub(now).Seconds()
+		if remaining < 0 {
+			remaining = 0
 		}
-		if found {
-			diagnostic.Lease = &lease
-			remaining := lease.LeaseExpiresAt.Sub(now).Seconds()
-			if remaining < 0 {
-				remaining = 0
+		diagnostic.LeaseSecondsRemaining = &remaining
+		diagnostic.LeaseActive = lease.LeaseExpiresAt.After(now)
+		diagnostic.LeaseExpired = !diagnostic.LeaseActive
+		if !lease.UpdatedAt.IsZero() {
+			age := now.Sub(lease.UpdatedAt).Seconds()
+			if age < 0 {
+				age = 0
 			}
-			diagnostic.LeaseSecondsRemaining = &remaining
-			diagnostic.LeaseActive = lease.LeaseExpiresAt.After(now)
-			diagnostic.LeaseExpired = !diagnostic.LeaseActive
-			if !lease.UpdatedAt.IsZero() {
-				age := now.Sub(lease.UpdatedAt).Seconds()
-				if age < 0 {
-					age = 0
-				}
-				diagnostic.LeaseLastRenewedAgeSeconds = &age
-			}
+			diagnostic.LeaseLastRenewedAgeSeconds = &age
 		}
 	}
 	age := now.Sub(diagnostic.LastActivityAt)
@@ -8815,34 +8224,7 @@ func (deps ServerDeps) resolvedUploadRoot() (string, error) {
 	return filepath.Abs(filepath.Clean(root))
 }
 
-func (deps ServerDeps) resourceCatalogStore() (resourceCatalogStore, bool) {
-	if deps.Store == nil {
-		return nil, false
-	}
-	catalog, ok := deps.Store.(resourceCatalogStore)
-	return catalog, ok
-}
-
-func (deps ServerDeps) resourceCollectionStore() (resourceCollectionStore, bool) {
-	if deps.Store == nil {
-		return nil, false
-	}
-	collections, ok := deps.Store.(resourceCollectionStore)
-	return collections, ok
-}
-
-func (deps ServerDeps) uploadSessionStore() (uploadSessionStore, bool) {
-	if deps.Store == nil {
-		return nil, false
-	}
-	sessions, ok := deps.Store.(uploadSessionStore)
-	return sessions, ok
-}
-
 func (deps ServerDeps) ensureUploadCatalogMigrated(ctx context.Context, root string) error {
-	if _, ok := deps.resourceCatalogStore(); !ok {
-		return nil
-	}
 	stateValue, _ := uploadCatalogMigrations.LoadOrStore(root, &uploadCatalogMigrationState{})
 	state := stateValue.(*uploadCatalogMigrationState)
 	state.mu.Lock()
@@ -8896,20 +8278,17 @@ func (deps ServerDeps) migrateUploadCatalog(ctx context.Context, root string) er
 		}
 		return err
 	}
-	ownerLookup, hasOwnerLookup := deps.Store.(resourceOwnerLookupStore)
-	batchOwnerLookup, hasBatchOwnerLookup := deps.Store.(resourceOwnerBatchLookupStore)
 
 	type uploadCatalogOwnerKey struct {
 		userID string
 		orgID  string
 	}
 	type uploadCatalogCandidate struct {
-		fileID   string
-		path     string
-		metadata uploadMetadataRecord
+		fileID string
+		path   string
 	}
 	candidates := make([]uploadCatalogCandidate, 0, len(entries))
-	batchLookupIDs := map[uploadCatalogOwnerKey][]string{}
+	idsByOwner := map[uploadCatalogOwnerKey][]string{}
 	for _, entry := range entries {
 		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
 			continue
@@ -8922,53 +8301,28 @@ func (deps ServerDeps) migrateUploadCatalog(ctx context.Context, root string) er
 		if !safeUploadID(fileID) {
 			continue
 		}
-		metadata := uploadMetadataRecord{}
-		if hasOwnerLookup || hasBatchOwnerLookup {
-			metadata = readUploadMetadata(root, fileID)
-			userID := strings.TrimSpace(metadata.Principal.UserID)
-			if userID != "" && hasBatchOwnerLookup {
-				key := uploadCatalogOwnerKey{userID: userID, orgID: strings.TrimSpace(metadata.Principal.OrgID)}
-				batchLookupIDs[key] = append(batchLookupIDs[key], fileID)
-			}
-			candidates = append(candidates, uploadCatalogCandidate{
-				fileID:   fileID,
-				path:     path,
-				metadata: metadata,
-			})
-			continue
+		metadata := readUploadMetadata(root, fileID)
+		if userID := strings.TrimSpace(metadata.Principal.UserID); userID != "" {
+			key := uploadCatalogOwnerKey{userID: userID, orgID: strings.TrimSpace(metadata.Principal.OrgID)}
+			idsByOwner[key] = append(idsByOwner[key], fileID)
 		}
-		candidates = append(candidates, uploadCatalogCandidate{
-			fileID: fileID,
-			path:   path,
-		})
+		candidates = append(candidates, uploadCatalogCandidate{fileID: fileID, path: path})
 	}
 
 	existingByFileID := map[string]bool{}
-	if hasBatchOwnerLookup {
-		for key, resourceIDs := range batchLookupIDs {
-			existing, err := batchOwnerLookup.ListResourceIDsForOwner(ctx, key.userID, key.orgID, resourceIDs)
-			if err != nil {
-				return err
-			}
-			for resourceID := range existing {
-				existingByFileID[resourceID] = true
-			}
+	for key, resourceIDs := range idsByOwner {
+		existing, err := deps.Store.ListResourceIDsForOwner(ctx, key.userID, key.orgID, resourceIDs)
+		if err != nil {
+			return err
+		}
+		for resourceID := range existing {
+			existingByFileID[resourceID] = true
 		}
 	}
 
 	for _, candidate := range candidates {
 		if existingByFileID[candidate.fileID] {
 			continue
-		}
-		if !hasBatchOwnerLookup && hasOwnerLookup {
-			userID := strings.TrimSpace(candidate.metadata.Principal.UserID)
-			if userID != "" {
-				if _, err := ownerLookup.GetResourceForOwner(ctx, candidate.fileID, userID, strings.TrimSpace(candidate.metadata.Principal.OrgID)); err == nil {
-					continue
-				} else if !errors.Is(err, store.ErrNotFound) {
-					return err
-				}
-			}
 		}
 		record, err := uploadResourceFromPathWithDeps(deps, root, candidate.path)
 		if err != nil {
@@ -9013,13 +8367,12 @@ func resourceMatchesCatalogInput(resource domain.ResourceRecord, input domain.Up
 		strings.TrimSpace(resource.Status) == domain.ResourceStatusActive
 }
 
-func reconcileCatalogWrite(
+func (deps ServerDeps) reconcileCatalogWrite(
 	ctx context.Context,
-	catalog resourceCatalogStore,
 	input domain.UpsertResourceInput,
 	writeErr error,
 ) (domain.ResourceRecord, error) {
-	resource, lookupErr := catalog.GetResourceForUser(
+	resource, lookupErr := deps.Store.GetResourceForUser(
 		ctx,
 		strings.TrimSpace(input.ResourceID),
 		strings.TrimSpace(input.OwnerUserID),
@@ -9040,10 +8393,6 @@ func reconcileCatalogWrite(
 }
 
 func (deps ServerDeps) catalogResourceRecordAtPathWithEventMetadata(ctx context.Context, root string, path string, record resourceRecord, eventType string, eventMetadata domain.JSONMap) error {
-	catalog, ok := deps.resourceCatalogStore()
-	if !ok {
-		return nil
-	}
 	record.Principal = normalizedResourcePrincipal(record.Principal)
 	path = filepath.Clean(path)
 	if !resources.PathIsUnderRoot(root, path) {
@@ -9074,9 +8423,9 @@ func (deps ServerDeps) catalogResourceRecordAtPathWithEventMetadata(ctx context.
 		Tags:         record.Tags,
 		Metadata:     uploadCatalogMetadataForPath(path, record),
 	}
-	resource, err := catalog.UpsertResource(ctx, input)
+	resource, err := deps.Store.UpsertResource(ctx, input)
 	if err != nil {
-		resource, err = reconcileCatalogWrite(ctx, catalog, input, err)
+		resource, err = deps.reconcileCatalogWrite(ctx, input, err)
 		if err != nil {
 			return err
 		}
@@ -9231,11 +8580,10 @@ func (deps ServerDeps) recordResourceEvent(ctx context.Context, resourceID strin
 }
 
 func (deps ServerDeps) appendResourceEvent(ctx context.Context, resourceID string, principal requestPrincipal, eventType string, metadata domain.JSONMap) (domain.ResourceEventRecord, bool) {
-	events, ok := deps.Store.(resourceEventStore)
-	if !ok || strings.TrimSpace(resourceID) == "" || strings.TrimSpace(eventType) == "" {
+	if strings.TrimSpace(resourceID) == "" || strings.TrimSpace(eventType) == "" {
 		return domain.ResourceEventRecord{}, false
 	}
-	event, err := events.CreateResourceEvent(ctx, domain.AppendResourceEventInput{
+	event, err := deps.Store.CreateResourceEvent(ctx, domain.AppendResourceEventInput{
 		ResourceID:  resourceID,
 		ActorUserID: principal.UserID,
 		ActorOrgID:  principal.OrgID,
@@ -9249,15 +8597,14 @@ func (deps ServerDeps) appendResourceEvent(ctx context.Context, resourceID strin
 }
 
 func (deps ServerDeps) recordUploadSessionEvent(ctx context.Context, session domain.UploadSessionRecord, principal requestPrincipal, eventType string, metadata domain.JSONMap) {
-	events, ok := deps.Store.(uploadSessionEventStore)
-	if !ok || strings.TrimSpace(session.SessionID) == "" || strings.TrimSpace(eventType) == "" {
+	if strings.TrimSpace(session.SessionID) == "" || strings.TrimSpace(eventType) == "" {
 		return
 	}
 	eventMetadata := uploadSessionEventMetadata(session)
 	for key, value := range metadata {
 		eventMetadata[key] = value
 	}
-	_, _ = events.AppendUploadSessionEvent(ctx, domain.AppendUploadSessionEventInput{
+	_, _ = deps.Store.AppendUploadSessionEvent(ctx, domain.AppendUploadSessionEventInput{
 		SessionID:   session.SessionID,
 		ActorUserID: principal.UserID,
 		ActorOrgID:  principal.OrgID,
@@ -9424,14 +8771,10 @@ func listUploadResourceEntriesWithDeps(deps ServerDeps, root string) ([]uploadRe
 }
 
 func (deps ServerDeps) findUploadResourceForRequest(ctx context.Context, root string, principal requestPrincipal, fileID string) (resourceRecord, string, error) {
-	catalog, ok := deps.resourceCatalogStore()
-	if !ok {
-		return resourceRecord{}, "", store.ErrNotFound
-	}
 	if err := deps.ensureUploadCatalogMigrated(ctx, root); err != nil {
 		return resourceRecord{}, "", err
 	}
-	resource, err := catalog.GetResourceForUser(ctx, fileID, principal.UserID, principal.OrgID)
+	resource, err := deps.Store.GetResourceForUser(ctx, fileID, principal.UserID, principal.OrgID)
 	if err != nil {
 		return resourceRecord{}, "", err
 	}

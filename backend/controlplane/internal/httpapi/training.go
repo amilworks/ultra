@@ -20,40 +20,8 @@ import (
 // truthful state (real zeros until the M1 sync, a real registry row, a real
 // version 0). Write routes stay 501 until their milestones land.
 
-type trainingStore interface {
-	ListTrainingModels(ctx context.Context) ([]domain.TrainingModelRecord, error)
-	GetTrainingModel(ctx context.Context, modelKey string) (domain.TrainingModelRecord, error)
-	GetTrainingModelStatus(ctx context.Context, modelKey string) (domain.TrainingModelStatusRecord, error)
-	ListTrainingDomains(ctx context.Context, limit int, offset int) ([]domain.TrainingDomainRecord, error)
-	ListTrainingLineages(ctx context.Context, domainID string, limit int, offset int) ([]domain.TrainingLineageRecord, error)
-	ListTrainingModelVersions(ctx context.Context, lineageID string, limit int, offset int) ([]domain.TrainingModelVersionRecord, error)
-	GetTrainingModelVersion(ctx context.Context, versionID string) (domain.TrainingModelVersionRecord, error)
-	ListTrainingRetrainRequests(ctx context.Context, modelKey string, limit int) ([]domain.TrainingRetrainRequestRecord, error)
-}
-
-// Both stores must satisfy the capability interface at compile time — a silent
-// type-assertion failure would degrade every training read to empty/503 (the
-// facade failure mode this milestone exists to kill).
-var (
-	_ trainingStore = (*store.PostgresStore)(nil)
-	_ trainingStore = (*store.MemoryStore)(nil)
-)
-
-func (deps ServerDeps) trainingStore() (trainingStore, bool) {
-	if deps.Store == nil {
-		return nil, false
-	}
-	training, ok := deps.Store.(trainingStore)
-	return training, ok
-}
-
 func (deps ServerDeps) handleTrainingModels(w http.ResponseWriter, r *http.Request) {
-	training, ok := deps.trainingStore()
-	if !ok {
-		writeJSON(w, http.StatusOK, trainingModelsResponse{Count: 0, Models: []trainingModelRecord{}})
-		return
-	}
-	models, err := training.ListTrainingModels(r.Context())
+	models, err := deps.Store.ListTrainingModels(r.Context())
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -129,17 +97,12 @@ var rareSpotServingResolver = config.Setting("ULTRA_RARESPOT_SERVING_RESOLVER", 
 // metrics key the plan pins for the promote gate. They can never report a
 // readiness no benchmark produced.
 func (deps ServerDeps) writeTrainingModelStatus(w http.ResponseWriter, r *http.Request, modelKey string) {
-	training, ok := deps.trainingStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "training reads are not configured"})
-		return
-	}
-	status, err := training.GetTrainingModelStatus(r.Context(), modelKey)
+	status, err := deps.Store.GetTrainingModelStatus(r.Context(), modelKey)
 	if errors.Is(err, store.ErrNotFound) {
 		// A registered model without a status row (a freshly onboarded model
 		// before its first sync) reads as honest zeros, not a 404 — the M5
 		// onboarding walk depends on this. Unknown model keys still 404.
-		model, modelErr := training.GetTrainingModel(r.Context(), modelKey)
+		model, modelErr := deps.Store.GetTrainingModel(r.Context(), modelKey)
 		if modelErr != nil {
 			writeStoreError(w, modelErr)
 			return
@@ -180,7 +143,7 @@ func (deps ServerDeps) writeTrainingModelStatus(w http.ResponseWriter, r *http.R
 	activeGuardrails := domain.JSONMap{}
 	var activatedAt any
 	if strings.TrimSpace(status.ActiveModelVersion) != "" {
-		active, activeErr := training.GetTrainingModelVersion(r.Context(), status.ActiveModelVersion)
+		active, activeErr := deps.Store.GetTrainingModelVersion(r.Context(), status.ActiveModelVersion)
 		switch {
 		case activeErr == nil:
 			activeMetrics = active.Metrics
@@ -246,12 +209,7 @@ func (deps ServerDeps) writeTrainingModelStatus(w http.ResponseWriter, r *http.R
 }
 
 func (deps ServerDeps) handleTrainingDomains(w http.ResponseWriter, r *http.Request) {
-	training, ok := deps.trainingStore()
-	if !ok {
-		writeJSON(w, http.StatusOK, map[string]any{"count": 0, "domains": []any{}})
-		return
-	}
-	domains, err := training.ListTrainingDomains(r.Context(), clampLimit(parseLimit(r, 200), 1000), parseOffset(r))
+	domains, err := deps.Store.ListTrainingDomains(r.Context(), clampLimit(parseLimit(r, 200), 1000), parseOffset(r))
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -260,13 +218,8 @@ func (deps ServerDeps) handleTrainingDomains(w http.ResponseWriter, r *http.Requ
 }
 
 func (deps ServerDeps) handleTrainingLineages(w http.ResponseWriter, r *http.Request) {
-	training, ok := deps.trainingStore()
-	if !ok {
-		writeJSON(w, http.StatusOK, map[string]any{"count": 0, "lineages": []any{}})
-		return
-	}
 	domainID := strings.TrimSpace(chi.URLParam(r, "domain_id"))
-	lineages, err := training.ListTrainingLineages(r.Context(), domainID, clampLimit(parseLimit(r, 200), 1000), parseOffset(r))
+	lineages, err := deps.Store.ListTrainingLineages(r.Context(), domainID, clampLimit(parseLimit(r, 200), 1000), parseOffset(r))
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -275,13 +228,8 @@ func (deps ServerDeps) handleTrainingLineages(w http.ResponseWriter, r *http.Req
 }
 
 func (deps ServerDeps) handleTrainingVersions(w http.ResponseWriter, r *http.Request) {
-	training, ok := deps.trainingStore()
-	if !ok {
-		writeJSON(w, http.StatusOK, map[string]any{"count": 0, "versions": []any{}})
-		return
-	}
 	lineageID := strings.TrimSpace(chi.URLParam(r, "lineage_id"))
-	versions, err := training.ListTrainingModelVersions(r.Context(), lineageID, clampLimit(parseLimit(r, 200), 1000), parseOffset(r))
+	versions, err := deps.Store.ListTrainingModelVersions(r.Context(), lineageID, clampLimit(parseLimit(r, 200), 1000), parseOffset(r))
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -290,13 +238,8 @@ func (deps ServerDeps) handleTrainingVersions(w http.ResponseWriter, r *http.Req
 }
 
 func (deps ServerDeps) handleTrainingRetrainRequests(w http.ResponseWriter, r *http.Request) {
-	training, ok := deps.trainingStore()
-	if !ok {
-		writeJSON(w, http.StatusOK, map[string]any{"count": 0, "requests": []any{}})
-		return
-	}
 	modelKey := strings.TrimSpace(chi.URLParam(r, "model_key"))
-	requests, err := training.ListTrainingRetrainRequests(r.Context(), modelKey, clampLimit(parseLimit(r, 200), 1000))
+	requests, err := deps.Store.ListTrainingRetrainRequests(r.Context(), modelKey, clampLimit(parseLimit(r, 200), 1000))
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -321,19 +264,14 @@ func nullableString(value string) any {
 
 // trainingStatusEchoes assembles the v1.3 status-read echoes (plan 3.6/14.5:
 // gold.freeze_state, canary soak, running_benchmark) at READ time — zero new
-// tables, each individually optional so the UI degrades cleanly when this
-// deployment lacks the write store.
+// tables, each individually optional.
 func (deps ServerDeps) trainingStatusEchoes(
 	r *http.Request, status domain.TrainingModelStatusRecord,
 ) (any, any, any, any) {
-	training, ok := deps.trainingWriteStore()
-	if !ok {
-		return nil, nil, nil, nil
-	}
 	ctx := r.Context()
 
 	var goldEcho any
-	if goldSets, err := training.ListTrainingGoldSets(ctx, status.ModelKey, 1); err == nil && len(goldSets) > 0 {
+	if goldSets, err := deps.Store.ListTrainingGoldSets(ctx, status.ModelKey, 1); err == nil && len(goldSets) > 0 {
 		newest := goldSets[0]
 		state := "ready" // a draft exists and is freezable
 		switch newest.Status {
@@ -379,7 +317,7 @@ func (deps ServerDeps) trainingStatusEchoes(
 	var runningBenchmark any
 	var runningFinetune any
 	for _, jobStatus := range []string{"running", "queued"} {
-		jobs, err := training.ListTrainingJobs(ctx, status.ModelKey, jobStatus, 10)
+		jobs, err := deps.Store.ListTrainingJobs(ctx, status.ModelKey, jobStatus, 10)
 		if err != nil {
 			break
 		}
@@ -399,7 +337,7 @@ func (deps ServerDeps) trainingStatusEchoes(
 					"started_at": startedAt.UTC().Format(time.RFC3339),
 				}
 			case (job.JobType == "training.finetune" || job.JobType == "training.assemble") && runningFinetune == nil && (job.Params["review_pool_digest"] == nil || job.OwnerUserID == deps.principalFromRequest(r, "").UserID):
-				runningFinetune = deps.runningFinetuneEcho(ctx, training, job, startedAt)
+				runningFinetune = deps.runningFinetuneEcho(ctx, job, startedAt)
 			}
 		}
 		if runningBenchmark != nil && runningFinetune != nil {
@@ -408,14 +346,14 @@ func (deps ServerDeps) trainingStatusEchoes(
 	}
 
 	var canaryEcho any
-	if lineage, ok := trainingSharedLineageForModel(ctx, training, status.ModelKey); ok {
-		versions, err := training.ListTrainingModelVersions(ctx, lineage.LineageID, 50, 0)
+	if lineage, ok := trainingSharedLineageForModel(ctx, deps.Store, status.ModelKey); ok {
+		versions, err := deps.Store.ListTrainingModelVersions(ctx, lineage.LineageID, 50, 0)
 		if err == nil {
 			for _, version := range versions {
 				if version.Status != "canary" {
 					continue
 				}
-				observations, _ := training.ListTrainingCanaryObservations(ctx, status.ModelKey, version.VersionID, 1000)
+				observations, _ := deps.Store.ListTrainingCanaryObservations(ctx, status.ModelKey, version.VersionID, 1000)
 				// A run that a worker reports twice is still one run.
 				runs := map[string]bool{}
 				for _, observation := range observations {
@@ -440,10 +378,10 @@ func (deps ServerDeps) trainingStatusEchoes(
 
 // runningFinetuneEcho surfaces live finetune progress on the status read: the
 // in-flight job plus the completed/total (and best mAP) from its latest
-// training.progress event. Read-time, best-effort — a missing event store or no
-// progress yet simply omits the fields, never fails the status read.
+// training.progress event. Read-time, best-effort — no progress yet simply omits
+// the fields, never fails the status read.
 func (deps ServerDeps) runningFinetuneEcho(
-	ctx context.Context, training trainingWriteStore, job domain.TrainingJobRecord, startedAt time.Time,
+	ctx context.Context, job domain.TrainingJobRecord, startedAt time.Time,
 ) map[string]any {
 	echo := map[string]any{
 		"job_id":     job.JobID,
@@ -451,7 +389,7 @@ func (deps ServerDeps) runningFinetuneEcho(
 		"status":     job.Status,
 		"started_at": startedAt.UTC().Format(time.RFC3339),
 	}
-	events, err := training.ListTrainingJobEvents(ctx, job.JobID, 200)
+	events, err := deps.Store.ListTrainingJobEvents(ctx, job.JobID, 200)
 	if err != nil {
 		return echo
 	}

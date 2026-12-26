@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"math"
@@ -73,29 +72,12 @@ func normalizeModelKey(model string) string {
 	return strings.ToLower(strings.TrimSpace(model))
 }
 
-// adminMetricsStore computes the value-proving metric set. A store without it
-// makes the endpoint report available=false.
-type adminMetricsStore interface {
-	AdminMetrics(ctx context.Context, params domain.AdminMetricsParams) (domain.AdminMetrics, error)
-}
-
 func (deps ServerDeps) handleAdminMetrics(w http.ResponseWriter, r *http.Request) {
 	if !deps.ready(w) {
 		return
 	}
 	now := time.Now().UTC()
 	rangeDays := parseRangeDaysParam(r)
-
-	store, ok := deps.Store.(adminMetricsStore)
-	if !ok {
-		writeJSON(w, http.StatusOK, adminMetricsResponse{
-			GeneratedAt: now.Format(time.RFC3339Nano),
-			Available:   false,
-			RangeDays:   rangeDays,
-			NorthStar:   adminNorthStarResponse{Label: northStarLabel, Definition: northStarDefinition},
-		})
-		return
-	}
 
 	params := domain.AdminMetricsParams{
 		Now:                  now,
@@ -106,7 +88,7 @@ func (deps ServerDeps) handleAdminMetrics(w http.ResponseWriter, r *http.Request
 		PowerUserThreshold:   powerUserThreshold,
 		CostSince:            now.AddDate(0, 0, -costDailyWindowDays),
 	}
-	metrics, err := store.AdminMetrics(r.Context(), params)
+	metrics, err := deps.Store.AdminMetrics(r.Context(), params)
 	if err != nil {
 		writeStoreError(w, err)
 		return

@@ -96,10 +96,11 @@ headers/cookie → `"local-user"`.
 
 ## Store layer
 
-- Two full implementations of `runcontrol.Store` + optional capability interfaces:
-  `store/postgres.go` and `store/memory.go`. **Every new store feature is implemented
-  on BOTH**, then feature-detected by the consumer via a small consumer-side interface
-  + type assertion (`deps.Store.(accountStore)` pattern — httpapi declares dozens).
+- Two full implementations, `store/postgres.go` and `store/memory.go`. **Every new
+  store feature is implemented on BOTH.** Each consumer names what it calls:
+  `runcontrol.Store`, `resources.Store`, and `httpapi.Store` (`internal/httpapi/stores.go`,
+  made of small interfaces by subject). A new method goes into the interface of its
+  subject; the compiler then asks both stores for it, and handlers call `deps.Store.X`.
 - sqlc: schema `internal/store/schema.sql`, queries `internal/store/queries.sql`,
   output `internal/store/sqlc` (committed). Regenerate with `make control-generate`
   (sqlc v1.31.1 pinned via `go run ...@version`). Query naming

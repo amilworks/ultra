@@ -106,7 +106,7 @@ func TestV2AdminRunsFindsOlderRunsOfAUser(t *testing.T) {
 }
 
 func TestV2AdminDeletesAConversationForGood(t *testing.T) {
-	test := func(t *testing.T, db runcontrol.Store) {
+	test := func(t *testing.T, db Store) {
 		ctx := context.Background()
 		artifactRoot := t.TempDir()
 		router := NewRouter(ServerDeps{Runs: runcontrol.NewService(db, eventbus.NewMemoryBus()), Store: db, ArtifactRoot: artifactRoot})

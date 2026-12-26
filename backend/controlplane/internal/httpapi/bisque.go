@@ -642,10 +642,6 @@ func (deps ServerDeps) handleImportBisqueResources(w http.ResponseWriter, r *htt
 	if !authorized {
 		return
 	}
-	files, ok := deps.files(w)
-	if !ok {
-		return
-	}
 	var req bisqueImportRequest
 	if !decodeJSON(w, r, &req) {
 		return
@@ -659,7 +655,7 @@ func (deps ServerDeps) handleImportBisqueResources(w http.ResponseWriter, r *htt
 	uploaded := make([]uploadedFileRecord, 0, len(resources))
 	imports := make([]BisqueImportRecord, 0, len(resources))
 	for _, resourceURI := range resources {
-		imported, err := deps.Bisque.ImportResource(r.Context(), files, resourceURI, authority.Principal, authority.Credentials)
+		imported, err := deps.Bisque.ImportResource(r.Context(), deps.resources, resourceURI, authority.Principal, authority.Credentials)
 		if err != nil {
 			writeBisqueError(w, err)
 			return
@@ -709,10 +705,6 @@ func (deps ServerDeps) handleBisqueUpload(w http.ResponseWriter, r *http.Request
 		preparedFiles = append(preparedFiles, preparedBisqueFileUpload{record: record, path: path})
 	}
 	preparedArtifacts := make([]preparedBisqueArtifactUpload, 0, len(req.ArtifactIDs))
-	if len(req.ArtifactIDs) > 0 && deps.Store == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "artifact store is not configured"})
-		return
-	}
 	if len(req.ArtifactIDs) > 0 && strings.TrimSpace(deps.ArtifactRoot) == "" {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "artifact root is not configured"})
 		return
@@ -921,11 +913,7 @@ func (deps ServerDeps) handleBisquePush(w http.ResponseWriter, r *http.Request) 
 	}
 
 	for _, collectionID := range collectionIDs {
-		files, ok := deps.files(w)
-		if !ok {
-			return
-		}
-		collection, members, err := files.Select(r.Context(), resources.Owner(principal), collectionID)
+		collection, members, err := deps.resources.Select(r.Context(), resources.Owner(principal), collectionID)
 		if err != nil {
 			writeStoreError(w, err)
 			return

@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"strconv"
@@ -13,32 +12,6 @@ import (
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
-
-// noteCapabilityStore is the optional store capability behind the Notes
-// surface — the same pattern as the other capability interfaces: implemented
-// by both the Postgres store and the memory twin, type-asserted off
-// deps.Store so deployments without it degrade to 501 instead of panicking.
-type noteCapabilityStore interface {
-	CreateNote(ctx context.Context, record domain.NoteRecord) (domain.NoteRecord, error)
-	CreateNoteForUserIdempotent(ctx context.Context, input domain.CreateNoteIdempotentInput) (domain.NoteRecord, bool, error)
-	FindNoteCreateReplayForUser(ctx context.Context, userID string, idempotencyKey string, requestDigest string) (domain.NoteRecord, bool, error)
-	GetNoteForUser(ctx context.Context, noteID string, userID string) (domain.NoteRecord, error)
-	UpdateNoteForUser(ctx context.Context, noteID string, userID string, input domain.NoteUpdateInput) (domain.NoteRecord, error)
-	DeleteNoteForUser(ctx context.Context, noteID string, userID string) error
-	ListNotesForUser(ctx context.Context, input domain.NoteListInput) (domain.NoteListPage, error)
-	SearchNotesForUser(ctx context.Context, input domain.NoteSearchInput) (domain.NoteSearchPage, error)
-	ConsumeNoteSearchBudget(ctx context.Context, runID string, userID string) error
-	ConsumeNoteReadBudget(ctx context.Context, runID string, userID string, returnedBytes int) error
-	CreateNoteReadGrant(ctx context.Context, grant domain.NoteReadGrantRecord) error
-	CreateNoteAppendProposal(ctx context.Context, input domain.CreateNoteAppendProposalInput) (domain.NoteAppendProposalRecord, error)
-	GetNoteAppendProposalForUser(ctx context.Context, proposalID string, userID string) (domain.NoteAppendProposalRecord, error)
-	GetNoteAppendOperationForUser(ctx context.Context, operationID string, userID string) (domain.NoteAppendOperationRecord, error)
-	CommitNoteAppendProposalForUser(ctx context.Context, input domain.CommitNoteAppendProposalInput) (domain.NoteAppendOperationRecord, error)
-	UndoNoteAppendOperationForUser(ctx context.Context, input domain.UndoNoteAppendOperationInput) (domain.NoteAppendOperationRecord, error)
-	DirectAppendNoteForUser(ctx context.Context, input domain.DirectNoteAppendInput) (domain.NoteDirectAppendOperationRecord, bool, error)
-	FindNoteDirectAppendReplayForUser(ctx context.Context, userID string, idempotencyKey string, requestDigest string) (domain.NoteDirectAppendOperationRecord, bool, error)
-	UndoDirectNoteAppendForUser(ctx context.Context, input domain.UndoDirectNoteAppendInput) (domain.NoteDirectAppendOperationRecord, error)
-}
 
 const (
 	maxNoteTitleLength = 512
@@ -60,15 +33,6 @@ type noteWriteRequest struct {
 	Pinned           *bool   `json:"pinned"`
 	EditorMode       *string `json:"editor_mode"`
 	ExpectedRevision *int64  `json:"expected_revision"`
-}
-
-func (deps ServerDeps) notesCapability(w http.ResponseWriter) (noteCapabilityStore, bool) {
-	capability, ok := deps.Store.(noteCapabilityStore)
-	if !ok {
-		writeError(w, http.StatusNotImplemented, errors.New("notes are not available on this deployment"))
-		return nil, false
-	}
-	return capability, true
 }
 
 func validateNoteWrite(req noteWriteRequest) error {
@@ -97,10 +61,6 @@ func (deps ServerDeps) handleListNotes(w http.ResponseWriter, r *http.Request) {
 	if !deps.ready(w) {
 		return
 	}
-	capability, ok := deps.notesCapability(w)
-	if !ok {
-		return
-	}
 	principal := deps.principalFromRequest(r, "")
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
@@ -112,7 +72,7 @@ func (deps ServerDeps) handleListNotes(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, errors.New(`sort must be "browse" or "recent"`))
 		return
 	}
-	page, err := capability.ListNotesForUser(r.Context(), domain.NoteListInput{
+	page, err := deps.Store.ListNotesForUser(r.Context(), domain.NoteListInput{
 		UserID: principal.UserID,
 		Query:  r.URL.Query().Get("query"),
 		Sort:   domain.NoteListSort(sortMode),
@@ -131,10 +91,6 @@ func (deps ServerDeps) handleListNotes(w http.ResponseWriter, r *http.Request) {
 
 func (deps ServerDeps) handleCreateNote(w http.ResponseWriter, r *http.Request) {
 	if !deps.ready(w) {
-		return
-	}
-	capability, ok := deps.notesCapability(w)
-	if !ok {
 		return
 	}
 	var req noteWriteRequest
@@ -177,7 +133,7 @@ func (deps ServerDeps) handleCreateNote(w http.ResponseWriter, r *http.Request) 
 		requestDigest := domain.ComputeNoteCreateRequestDigest(
 			record.UserID, record.OrgID, record.Title, record.BodyMarkdown, record.Pinned, record.EditorMode,
 		)
-		replay, found, lookupErr := capability.FindNoteCreateReplayForUser(
+		replay, found, lookupErr := deps.Store.FindNoteCreateReplayForUser(
 			r.Context(), record.UserID, idempotencyKey, requestDigest,
 		)
 		if lookupErr != nil {
@@ -193,7 +149,7 @@ func (deps ServerDeps) handleCreateNote(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		var first bool
-		created, first, err = capability.CreateNoteForUserIdempotent(r.Context(), domain.CreateNoteIdempotentInput{
+		created, first, err = deps.Store.CreateNoteForUserIdempotent(r.Context(), domain.CreateNoteIdempotentInput{
 			Record: record, IdempotencyKey: idempotencyKey, RequestDigest: requestDigest,
 		})
 		if !first {
@@ -204,7 +160,7 @@ func (deps ServerDeps) handleCreateNote(w http.ResponseWriter, r *http.Request) 
 			writeError(w, http.StatusBadRequest, validationErr)
 			return
 		}
-		created, err = capability.CreateNote(r.Context(), record)
+		created, err = deps.Store.CreateNote(r.Context(), record)
 	}
 	if err != nil {
 		writeNoteStoreError(w, err)
@@ -217,12 +173,8 @@ func (deps ServerDeps) handleGetNote(w http.ResponseWriter, r *http.Request) {
 	if !deps.ready(w) {
 		return
 	}
-	capability, ok := deps.notesCapability(w)
-	if !ok {
-		return
-	}
 	principal := deps.principalFromRequest(r, "")
-	record, err := capability.GetNoteForUser(r.Context(), chi.URLParam(r, "note_id"), principal.UserID)
+	record, err := deps.Store.GetNoteForUser(r.Context(), chi.URLParam(r, "note_id"), principal.UserID)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -232,10 +184,6 @@ func (deps ServerDeps) handleGetNote(w http.ResponseWriter, r *http.Request) {
 
 func (deps ServerDeps) handleUpdateNote(w http.ResponseWriter, r *http.Request) {
 	if !deps.ready(w) {
-		return
-	}
-	capability, ok := deps.notesCapability(w)
-	if !ok {
 		return
 	}
 	var req noteWriteRequest
@@ -263,7 +211,7 @@ func (deps ServerDeps) handleUpdateNote(w http.ResponseWriter, r *http.Request) 
 		// The owner lookup avoids inventing authority and the actual write still
 		// uses the exact same atomic CAS path. This mode is temporary last-write-
 		// wins behavior and must be disabled before model append proposals.
-		current, err := capability.GetNoteForUser(r.Context(), chi.URLParam(r, "note_id"), principal.UserID)
+		current, err := deps.Store.GetNoteForUser(r.Context(), chi.URLParam(r, "note_id"), principal.UserID)
 		if err != nil {
 			writeStoreError(w, err)
 			return
@@ -275,7 +223,7 @@ func (deps ServerDeps) handleUpdateNote(w http.ResponseWriter, r *http.Request) 
 		trimmed := strings.TrimSpace(*req.Title)
 		title = &trimmed
 	}
-	record, err := capability.UpdateNoteForUser(r.Context(), chi.URLParam(r, "note_id"), principal.UserID, domain.NoteUpdateInput{
+	record, err := deps.Store.UpdateNoteForUser(r.Context(), chi.URLParam(r, "note_id"), principal.UserID, domain.NoteUpdateInput{
 		ExpectedRevision: expectedRevision,
 		Title:            title,
 		BodyMarkdown:     req.BodyMarkdown,
@@ -293,12 +241,8 @@ func (deps ServerDeps) handleDeleteNote(w http.ResponseWriter, r *http.Request) 
 	if !deps.ready(w) {
 		return
 	}
-	capability, ok := deps.notesCapability(w)
-	if !ok {
-		return
-	}
 	principal := deps.principalFromRequest(r, "")
-	if err := capability.DeleteNoteForUser(r.Context(), chi.URLParam(r, "note_id"), principal.UserID); err != nil {
+	if err := deps.Store.DeleteNoteForUser(r.Context(), chi.URLParam(r, "note_id"), principal.UserID); err != nil {
 		writeStoreError(w, err)
 		return
 	}
@@ -332,16 +276,12 @@ func (deps ServerDeps) handleDirectNoteAppend(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusBadRequest, errors.New("Idempotency-Key header must contain between 1 and 256 bytes"))
 		return
 	}
-	capability, ok := deps.notesCapability(w)
-	if !ok {
-		return
-	}
 	principal := deps.principalFromRequest(r, "")
 	noteID := strings.TrimSpace(chi.URLParam(r, "note_id"))
 	requestDigest := domain.ComputeNoteDirectAppendRequestDigest(
 		principal.UserID, noteID, req.ExpectedRevision, req.BodyMarkdown,
 	)
-	replay, found, lookupErr := capability.FindNoteDirectAppendReplayForUser(
+	replay, found, lookupErr := deps.Store.FindNoteDirectAppendReplayForUser(
 		r.Context(), principal.UserID, idempotencyKey, requestDigest,
 	)
 	if lookupErr != nil {
@@ -360,7 +300,7 @@ func (deps ServerDeps) handleDirectNoteAppend(w http.ResponseWriter, r *http.Req
 		writeNoteNotCommitted(w, noteAppendNotCommittedCode, errors.New("body_markdown must be non-empty and no larger than 32 KiB"))
 		return
 	}
-	receipt, created, err := capability.DirectAppendNoteForUser(r.Context(), domain.DirectNoteAppendInput{
+	receipt, created, err := deps.Store.DirectAppendNoteForUser(r.Context(), domain.DirectNoteAppendInput{
 		OperationID: domain.NewID("ndop"), UserID: principal.UserID, NoteID: noteID,
 		ExpectedRevision: req.ExpectedRevision, BodyMarkdown: req.BodyMarkdown,
 		IdempotencyKey: idempotencyKey, RequestDigest: requestDigest, Now: domain.Now(),
@@ -390,12 +330,8 @@ func (deps ServerDeps) handleUndoDirectNoteAppend(w http.ResponseWriter, r *http
 		writeError(w, http.StatusUnauthorized, errors.New("browser authentication required"))
 		return
 	}
-	capability, ok := deps.notesCapability(w)
-	if !ok {
-		return
-	}
 	principal := deps.principalFromRequest(r, "")
-	receipt, err := capability.UndoDirectNoteAppendForUser(r.Context(), domain.UndoDirectNoteAppendInput{
+	receipt, err := deps.Store.UndoDirectNoteAppendForUser(r.Context(), domain.UndoDirectNoteAppendInput{
 		OperationID: chi.URLParam(r, "operation_id"), UserID: principal.UserID, Now: domain.Now(),
 	})
 	if err != nil {

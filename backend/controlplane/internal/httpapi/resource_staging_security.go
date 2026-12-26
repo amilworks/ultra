@@ -32,7 +32,7 @@ const (
 // descriptors; caller-supplied descriptors never provide checksum authority.
 func authorizeRunFileIDs(
 	ctx context.Context,
-	catalog resourceCatalogStore,
+	catalog fileStore,
 	principal requestPrincipal,
 	fileIDs []string,
 ) ([]string, []domain.ResourceRecord, error) {

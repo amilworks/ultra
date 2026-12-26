@@ -35,6 +35,7 @@ import (
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/testdb"
@@ -7253,7 +7254,7 @@ func TestV2UploadSessionRejectsTamperedVerifiedChunkBeforeCommit(t *testing.T) {
 
 	created := createUploadSessionForTest(t, router, createBody, "tamper-user", "tamper-org", http.StatusCreated)
 	uploadChunkForTest(t, router, created.Session.SessionID, "tamper-file", 0, 0, payload, hex.EncodeToString(chunkSHA[:]), "tamper-user", "tamper-org")
-	chunkPath := uploadSessionChunkPath(uploadRoot, created.Session.SessionID, "tamper-file", 0)
+	chunkPath := resources.New(uploadRoot, mem).PiecePath(created.Session.SessionID, "tamper-file", 0)
 	if err := os.WriteFile(chunkPath, []byte("changed-data"), 0o644); err != nil {
 		t.Fatalf("tamper staged chunk: %v", err)
 	}

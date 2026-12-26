@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
 
@@ -1011,7 +1012,7 @@ func cleanRootRelativePath(path string) (string, error) {
 }
 
 func relativePathUnderRoot(root, path string) (string, bool) {
-	if !pathIsUnderRoot(root, path) {
+	if !resources.PathIsUnderRoot(root, path) {
 		return "", false
 	}
 	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(path))

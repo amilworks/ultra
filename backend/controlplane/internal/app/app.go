@@ -255,18 +255,7 @@ func New(cfg config.Config) (*App, error) {
 		}
 		workOSAuth = auth
 	}
-	var start func(context.Context) error
-	if len(startFns) > 0 {
-		start = func(ctx context.Context) error {
-			for _, startFn := range startFns {
-				if err := startFn(ctx); err != nil {
-					return err
-				}
-			}
-			return nil
-		}
-	}
-	handler := httpapi.NewRouter(httpapi.ServerDeps{
+	deps := httpapi.ServerDeps{
 		Version:             cfg.AppVersion,
 		Runs:                runService,
 		Store:               controlStore,
@@ -286,9 +275,28 @@ func New(cfg config.Config) (*App, error) {
 		WorkerToken:         cfg.WorkerToken,
 		PublicURL:           explicitPublicURL(cfg),
 		DatabaseDiagnostics: databaseDiagnostics,
+	}
+	files, err := httpapi.NewResources(deps)
+	if err != nil {
+		for _, closeFn := range closeFns {
+			closeFn()
+		}
+		return nil, err
+	}
+	startFns = append(startFns, func(ctx context.Context) error {
+		go files.RunUploadSweep(ctx, time.Hour)
+		return nil
 	})
+	start := func(ctx context.Context) error {
+		for _, startFn := range startFns {
+			if err := startFn(ctx); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	return &App{
-		Handler:   handler,
+		Handler:   httpapi.NewRouter(deps),
 		Store:     controlStore,
 		Bus:       bus,
 		RunEvents: runEvents,

@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
 
@@ -2183,7 +2184,7 @@ func saveImportedUploadFile(root string, originalName string, contentType string
 	fileID := domain.NewID("file")
 	safeName := safeOriginalFilename(originalName)
 	target := filepath.Join(root, fileID+"__"+safeName)
-	if !pathIsUnderRoot(root, target) {
+	if !resources.PathIsUnderRoot(root, target) {
 		return uploadedFileRecord{}, errUnsafeArtifactPath
 	}
 	destination, err := os.Create(target)

@@ -1,0 +1,140 @@
+package httpapi
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
+)
+
+func piecesOnDisk(t *testing.T, root string) []string {
+	t.Helper()
+	pieces, err := filepath.Glob(filepath.Join(root, ".upload_sessions", "*", "*", "*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pieces
+}
+
+func folderUploadBody(t *testing.T, key string, folder string, contents map[string]string) (string, map[string]uploadFileFixture) {
+	t.Helper()
+	request := createUploadSessionRequest{IdempotencyKey: key}
+	fixtures := map[string]uploadFileFixture{}
+	for name, payload := range contents {
+		sum := sha256.Sum256([]byte(payload))
+		token := strings.NewReplacer("/", "-", ".", "_").Replace(name)
+		fixtures[name] = uploadFileFixture{token: token, payload: []byte(payload), sha: hex.EncodeToString(sum[:])}
+		request.Files = append(request.Files, createUploadSessionFileRequest{
+			FileToken: token, OriginalName: filepath.Base(name), RelativePath: folder + "/" + name, SizeBytes: int64(len(payload)),
+		})
+	}
+	body, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body), fixtures
+}
+
+func TestPiecesOfAnUploadAreRemovedOnceTheFileIsStored(t *testing.T) {
+	t.Parallel()
+	root, mem := t.TempDir(), store.NewMemoryStore()
+	router := NewRouter(ServerDeps{Runs: runcontrol.NewService(mem, eventbus.NewMemoryBus()), Store: mem, UploadRoot: root})
+	files, body, _ := largeFolderUploadFixture(t, 2, "remove-pieces")
+	session := createUploadSessionForTest(t, router, string(body), "ada", "lab", http.StatusCreated).Session.SessionID
+	for _, file := range files {
+		uploadChunkForTest(t, router, session, file.token, 0, 0, file.payload, file.sha, "ada", "lab")
+	}
+
+	first := completeUploadSessionFileForTest(t, router, session, files[0].token, "ada", "lab", http.StatusOK)
+	if pieces := piecesOnDisk(t, root); len(pieces) != 1 || !strings.Contains(pieces[0], files[1].token) {
+		t.Fatalf("pieces after the first file = %v, want only those of the second", pieces)
+	}
+	if again := completeUploadSessionFileForTest(t, router, session, files[0].token, "ada", "lab", http.StatusOK); again.Resource.FileID != first.Resource.FileID {
+		t.Fatalf("a repeated completion answered with %s, want %s", again.Resource.FileID, first.Resource.FileID)
+	}
+
+	completeUploadSessionFileForTest(t, router, session, files[1].token, "ada", "lab", http.StatusOK)
+	if entries, err := os.ReadDir(filepath.Join(root, ".upload_sessions")); err != nil || len(entries) != 0 {
+		t.Fatalf("folders of pieces after the last file = %v, %v, want none", entries, err)
+	}
+	if again := completeUploadSessionFileForTest(t, router, session, files[0].token, "ada", "lab", http.StatusOK); again.Resource.FileID != first.Resource.FileID {
+		t.Fatalf("a repeated completion answered with %s, want %s", again.Resource.FileID, first.Resource.FileID)
+	}
+}
+
+// The upload of a folder goes on after a reload of the page: files that are already in are completed again.
+func TestCompletingAFileOfAFolderAgainAnswersTheSame(t *testing.T) {
+	t.Parallel()
+	root, mem := t.TempDir(), store.NewMemoryStore()
+	router := NewRouter(ServerDeps{Runs: runcontrol.NewService(mem, eventbus.NewMemoryBus()), Store: mem, UploadRoot: root})
+	body, files := folderUploadBody(t, "folder-again", "scan.ome.zarr", map[string]string{".zgroup": `{"zarr_format":2}`, "0/0": "0123"})
+	session := createUploadSessionForTest(t, router, body, "ada", "lab", http.StatusCreated).Session.SessionID
+	for _, file := range files {
+		uploadChunkForTest(t, router, session, file.token, 0, 0, file.payload, file.sha, "ada", "lab")
+		first := completeUploadSessionFileForTest(t, router, session, file.token, "ada", "lab", http.StatusOK)
+		again := completeUploadSessionFileForTest(t, router, session, file.token, "ada", "lab", http.StatusOK)
+		if first.Resource.OriginalName != "scan.ome.zarr" || again.Resource != first.Resource {
+			t.Fatalf("repeated completion = %+v, want %+v", again.Resource, first.Resource)
+		}
+	}
+	if pieces := piecesOnDisk(t, root); len(pieces) != 0 {
+		t.Fatalf("pieces after the folder is in = %v, want none", pieces)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/v2/upload-sessions/"+session+"/finalize-bundle", nil)
+	request.Header.Set("X-Ultra-User-Id", "ada")
+	request.Header.Set("X-Ultra-Org-Id", "lab")
+	answer := httptest.NewRecorder()
+	router.ServeHTTP(answer, request)
+	if answer.Code != http.StatusOK {
+		t.Fatalf("finalize = %d %s", answer.Code, answer.Body.String())
+	}
+}
+
+func TestAnUploadThatExceedsTheQuotaIsRefusedAtItsStart(t *testing.T) {
+	t.Parallel()
+	mem := store.NewMemoryStore()
+	router := NewRouter(ServerDeps{Runs: runcontrol.NewService(mem, eventbus.NewMemoryBus()), Store: mem, UploadRoot: t.TempDir()})
+	for user, limits := range map[string]domain.JSONMap{
+		"two-files": {"resource_quota_count": 2}, "ten-bytes": {"resource_quota_bytes": 10},
+	} {
+		if _, err := mem.CreateUser(context.Background(), domain.CreateUserInput{UserID: user, Email: user + "@example.org", Metadata: limits}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	twoFiles := map[string]string{"a.txt": "12345", "b.txt": "12345"}
+	threeFiles := map[string]string{"a.txt": "1", "b.txt": "2", "c.txt": "3"}
+	for _, test := range []struct {
+		name, user, folder string
+		contents           map[string]string
+		want               int
+	}{
+		{"as many files as allowed", "two-files", "run", twoFiles, http.StatusCreated},
+		{"one file too many", "two-files", "run", threeFiles, http.StatusRequestEntityTooLarge},
+		{"a folder that is one resource", "two-files", "scan.ome.zarr", threeFiles, http.StatusCreated},
+		{"as many bytes as allowed", "ten-bytes", "run", twoFiles, http.StatusCreated},
+		{"one byte too many", "ten-bytes", "run", map[string]string{"a.txt": "12345678901"}, http.StatusRequestEntityTooLarge},
+	} {
+		body, _ := folderUploadBody(t, test.name, test.folder, test.contents)
+		request := httptest.NewRequest(http.MethodPost, "/v2/upload-sessions", strings.NewReader(body))
+		request.Header.Set("X-Ultra-User-Id", test.user)
+		answer := httptest.NewRecorder()
+		router.ServeHTTP(answer, request)
+		if answer.Code != test.want {
+			t.Fatalf("%s: %d %s, want %d", test.name, answer.Code, answer.Body.String(), test.want)
+		}
+		if refused := strings.Contains(answer.Body.String(), "resource_quota_exceeded"); refused != (test.want != http.StatusCreated) {
+			t.Fatalf("%s: %s", test.name, answer.Body.String())
+		}
+	}
+}

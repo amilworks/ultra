@@ -999,7 +999,7 @@ func (s *Service) RecoverExpiredRunLeases(ctx context.Context, req RecoverExpire
 			continue
 		}
 		if lease.Live() {
-			heartbeat, stale, err := s.staleRunLeaseOwnerHeartbeat(ctx, lease, now, workerHeartbeatStaleAfter)
+			heartbeat, stale, err := s.staleRunLeaseOwnerHeartbeat(ctx, lease, workerHeartbeatStaleAfter)
 			if err != nil {
 				failed(run, err)
 				continue
@@ -1107,7 +1107,6 @@ func (s *Service) runHasRecentWorkerProgress(ctx context.Context, runID string, 
 func (s *Service) staleRunLeaseOwnerHeartbeat(
 	ctx context.Context,
 	lease domain.RunLeaseRecord,
-	now time.Time,
 	staleAfter time.Duration,
 ) (domain.WorkerHeartbeatRecord, bool, error) {
 	if staleAfter <= 0 {
@@ -1123,7 +1122,7 @@ func (s *Service) staleRunLeaseOwnerHeartbeat(
 	if !found {
 		return domain.WorkerHeartbeatRecord{}, true, nil
 	}
-	if now.Sub(heartbeat.LastHeartbeatAt) < staleAfter {
+	if lease.ReadAt.Sub(heartbeat.LastHeartbeatAt) < staleAfter {
 		return heartbeat, false, nil
 	}
 	return heartbeat, true, nil

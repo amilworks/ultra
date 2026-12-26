@@ -696,6 +696,7 @@ func (s *MemoryStore) UpsertWorkerHeartbeat(ctx context.Context, input domain.Up
 		LastHeartbeatAt: heartbeatAt,
 		UpdatedAt:       now,
 		Metadata:        mapOrEmpty(input.Metadata),
+		ReadAt:          now,
 	}
 	s.workers[worker.WorkerID] = worker
 	return worker, nil
@@ -707,6 +708,7 @@ func (s *MemoryStore) ListWorkerHeartbeats(ctx context.Context, limit int) ([]do
 	defer s.mu.RUnlock()
 	workers := make([]domain.WorkerHeartbeatRecord, 0, len(s.workers))
 	for _, worker := range s.workers {
+		worker.ReadAt = domain.Now()
 		workers = append(workers, worker)
 	}
 	sortNewestFirst(workers, func(worker domain.WorkerHeartbeatRecord) (time.Time, string) {
@@ -723,6 +725,7 @@ func (s *MemoryStore) GetWorkerHeartbeat(ctx context.Context, workerID string) (
 	if !ok {
 		return domain.WorkerHeartbeatRecord{}, false, nil
 	}
+	worker.ReadAt = domain.Now()
 	return worker, true, nil
 }
 

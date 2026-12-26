@@ -1149,6 +1149,9 @@ type WorkerHeartbeatRecord struct {
 	LastHeartbeatAt time.Time `json:"last_heartbeat_at"`
 	UpdatedAt       time.Time `json:"updated_at"`
 	Metadata        JSONMap   `json:"metadata"`
+	// ReadAt is when the store read the heartbeat, by the clock that it stamps
+	// heartbeats with.
+	ReadAt time.Time `json:"-"`
 }
 
 type CreateUserInput struct {

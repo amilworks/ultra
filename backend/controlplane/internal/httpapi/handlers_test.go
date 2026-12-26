@@ -2929,6 +2929,25 @@ func TestAdminMeasuresARunLeaseWithTheClockOfTheStore(t *testing.T) {
 	}
 }
 
+func TestAdminMeasuresAHeartbeatWithTheClockOfTheStore(t *testing.T) {
+	t.Parallel()
+	// The first two were read by a clock that is a day ahead of this host.
+	tomorrow := time.Now().Add(24 * time.Hour)
+	workers := adminWorkerRecords([]domain.WorkerHeartbeatRecord{
+		{WorkerID: "fresh", LastHeartbeatAt: tomorrow, ReadAt: tomorrow.Add(time.Minute)},
+		{WorkerID: "gone", LastHeartbeatAt: tomorrow, ReadAt: tomorrow.Add(time.Hour)},
+		{WorkerID: "early", LastHeartbeatAt: tomorrow, ReadAt: time.Now()},
+	})
+	for i, want := range []struct {
+		seconds float64
+		stale   bool
+	}{{60, false}, {3600, true}, {0, false}} {
+		if got := workers[i]; *got.HeartbeatAgeSeconds != want.seconds || got.Stale != want.stale || got.Active == want.stale {
+			t.Errorf("worker %s = %v seconds, stale %v, active %v, want %v", got.WorkerID, *got.HeartbeatAgeSeconds, got.Stale, got.Active, want)
+		}
+	}
+}
+
 func TestV2AdminRunsFlagExpiredRunLeaseAsStale(t *testing.T) {
 	t.Parallel()
 

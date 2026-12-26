@@ -655,7 +655,7 @@ func (s aheadStore) GetRunLease(ctx context.Context, runID string) (domain.RunLe
 func TestServiceRecoverExpiredRunLeasesUsesTheClockOfTheStore(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// The worker of these runs sends no heartbeat.
+	// The worker of these runs sends one heartbeat, when it takes the run.
 	for ahead, want := range map[time.Duration]string{
 		0:                "",
 		30 * time.Minute: "stale_run_lease_worker_heartbeat",
@@ -673,6 +673,9 @@ func TestServiceRecoverExpiredRunLeasesUsesTheClockOfTheStore(t *testing.T) {
 		}
 		if _, err := service.AcquireRunLease(ctx, AcquireRunLeaseRequest{RunID: run.RunID, WorkerID: "worker", TTL: time.Hour}); err != nil {
 			t.Fatalf("AcquireRunLease: %v", err)
+		}
+		if _, err := mem.UpsertWorkerHeartbeat(ctx, domain.UpsertWorkerHeartbeatInput{WorkerID: "worker"}); err != nil {
+			t.Fatalf("UpsertWorkerHeartbeat: %v", err)
 		}
 		if _, err := service.RecoverExpiredRunLeases(ctx, RecoverExpiredRunLeasesRequest{Limit: 10}); err != nil {
 			t.Fatalf("RecoverExpiredRunLeases: %v", err)

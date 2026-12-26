@@ -458,7 +458,7 @@ func (deps ServerDeps) computeAdminSnapshot(ctx context.Context) (adminSnapshot,
 		Activity:         adminActivity(users),
 		UsageLast24h:     usage,
 		ToolUsage7d:      adminToolUsageRecords(tools),
-		Workers:          adminWorkerRecords(workers, now),
+		Workers:          adminWorkerRecords(workers),
 		Users:            adminUserSummaries(users),
 		ResourceProjects: resourceOwnerSummaries(files.Projects),
 		Issues:           issues,
@@ -778,14 +778,14 @@ func resourceOwnerSummaries(owners []domain.AdminResourceOwnerStats) []adminReso
 	return summaries
 }
 
-func adminWorkerRecords(workers []domain.WorkerHeartbeatRecord, now time.Time) []adminWorkerRecord {
+func adminWorkerRecords(workers []domain.WorkerHeartbeatRecord) []adminWorkerRecord {
 	records := make([]adminWorkerRecord, 0, len(workers))
 	for _, worker := range workers {
 		lastHeartbeatAt := worker.LastHeartbeatAt
 		if lastHeartbeatAt.IsZero() {
 			lastHeartbeatAt = worker.UpdatedAt
 		}
-		age := now.Sub(lastHeartbeatAt)
+		age := worker.ReadAt.Sub(lastHeartbeatAt)
 		if age < 0 {
 			age = 0
 		}

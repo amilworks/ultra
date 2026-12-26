@@ -28,6 +28,7 @@ from ultra_deepagents.code_execution.progress import (
     ExecuteProgressEvent,
     current_execute_progress_sink,
 )
+from ultra_deepagents.run_folders import RunFolder
 
 if TYPE_CHECKING:
     from ultra_deepagents.training.serving import RunWeights
@@ -559,25 +560,29 @@ class DockerSandboxBackend(BaseSandbox):
                 pass
 
     def upload_files(self, files: list[tuple[str, bytes]]) -> list[FileUploadResponse]:
+        workspace = RunFolder(self.workspace_dir)
         responses: list[FileUploadResponse] = []
         for requested_path, content in files:
+            error: str | None = None
             try:
-                target = resolve_workspace_file(self.workspace_dir, requested_path)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(content)
+                target = resolve_workspace_file(workspace.path, requested_path)
+                if target.is_dir():
+                    error = "is_directory"
+                else:
+                    workspace.write(str(target.relative_to(workspace.path)), content)
             except ValueError:
-                responses.append(FileUploadResponse(path=requested_path, error="permission_denied"))
+                error = "permission_denied"
             except OSError as exc:
-                responses.append(FileUploadResponse(path=requested_path, error=str(exc)))
-            else:
-                responses.append(FileUploadResponse(path=requested_path, error=None))
+                error = str(exc)
+            responses.append(FileUploadResponse(path=requested_path, error=error))
         return responses
 
     def download_files(self, paths: list[str]) -> list[FileDownloadResponse]:
+        workspace = RunFolder(self.workspace_dir)
         responses: list[FileDownloadResponse] = []
         for requested_path in paths:
             try:
-                target = resolve_workspace_file(self.workspace_dir, requested_path)
+                target = resolve_workspace_file(workspace.path, requested_path)
                 if not target.exists():
                     responses.append(
                         FileDownloadResponse(path=requested_path, error="file_not_found")
@@ -586,7 +591,8 @@ class DockerSandboxBackend(BaseSandbox):
                 if not target.is_file():
                     responses.append(FileDownloadResponse(path=requested_path, error="not_a_file"))
                     continue
-                content = target.read_bytes()
+                with workspace.open(str(target.relative_to(workspace.path))) as file:
+                    content = file.read()
             except ValueError:
                 responses.append(
                     FileDownloadResponse(path=requested_path, error="permission_denied")

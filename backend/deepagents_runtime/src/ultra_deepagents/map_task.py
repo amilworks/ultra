@@ -36,6 +36,7 @@ from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, Field
 
 from ultra_deepagents.context import AgentRunContext
+from ultra_deepagents.run_folders import RunFolder
 
 logger = logging.getLogger(__name__)
 
@@ -192,14 +193,11 @@ def build_map_task_tool(
 
         jsonl_note = ""
         if workspace_dir is not None:
+            name = f"map_task/{subagent_type}_{_safe_call_slug(runtime.tool_call_id)}.jsonl"
+            lines = "".join(json.dumps(entry, ensure_ascii=False) + "\n" for entry in results)
             try:
-                out_dir = Path(workspace_dir) / "map_task"
-                out_dir.mkdir(parents=True, exist_ok=True)
-                name = f"{subagent_type}_{_safe_call_slug(runtime.tool_call_id)}.jsonl"
-                with (out_dir / name).open("w", encoding="utf-8") as handle:
-                    for entry in results:
-                        handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
-                jsonl_note = f"/workspace/map_task/{name}"
+                RunFolder(workspace_dir).write(name, lines.encode())
+                jsonl_note = f"/workspace/{name}"
             except OSError:  # offload is best-effort; previews still return
                 logger.warning(
                     "The full results of a map_task batch could not be written.",

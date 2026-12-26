@@ -20,17 +20,18 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from ultra_deepagents.code_execution.paths import SANDBOX_ROOT, resolve_workspace_file
+from ultra_deepagents.code_execution.paths import SANDBOX_ROOT
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.rarespot.artifacts import sha256_file
 from ultra_deepagents.rarespot.config import serves_promoted_versions
 from ultra_deepagents.rarespot.weights import MOUNTED_WEIGHTS, SERVING_ENV, ServingVersion
+from ultra_deepagents.run_folders import RunFolder
 from ultra_deepagents.training.manifests import RARESPOT_MANIFEST
 from ultra_deepagents.training.resolver import ServingWeightsResolver
 
 logger = logging.getLogger(__name__)
 
-_TRIAL_RECEIPT = f"{SANDBOX_ROOT}/.tmp/rarespot-trial.json"
+_TRIAL_RECEIPT = ".tmp/rarespot-trial.json"
 _TRIAL_RECEIPT_MAX_BYTES = 64 * 1024
 
 
@@ -91,7 +92,7 @@ class RunWeights:
         if problem:
             return self._built_in(f"Version {version_id} was not used: {problem}.", path)
         logger.info("RareSpot in run %s: version %s.", self._run_id, version_id)
-        receipt = _TRIAL_RECEIPT if answer.get("is_canary") else ""
+        receipt = f"{SANDBOX_ROOT}/{_TRIAL_RECEIPT}" if answer.get("is_canary") else ""
         return ServingVersion(version_id, sha256=sha256, trial_receipt=receipt), path
 
     def _built_in(self, problem: str, path: Path | None = None) -> tuple[ServingVersion, None]:
@@ -119,13 +120,10 @@ def _problem(path: Path, sha256: str) -> str:
 
 def _trial_metrics(workspace_dir: Path, version_id: str) -> dict[str, Any] | None:
     """What the detector noted when it finished on this version. Code in the sandbox can write
-    anything there, so the note has to be a small regular file inside the workspace."""
+    anything there, so no more is read than a note can hold."""
     try:
-        path = resolve_workspace_file(workspace_dir, _TRIAL_RECEIPT)
-        if not path.is_file():
-            return None
-        with path.open("rb") as handle:
-            receipt = json.loads(handle.read(_TRIAL_RECEIPT_MAX_BYTES))
+        with RunFolder(workspace_dir).open(_TRIAL_RECEIPT) as file:
+            receipt = json.loads(file.read(_TRIAL_RECEIPT_MAX_BYTES))
     except (OSError, ValueError, RecursionError):
         return None
     if not isinstance(receipt, dict) or receipt.get("version_id") != version_id:

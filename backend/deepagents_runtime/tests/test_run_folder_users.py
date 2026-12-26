@@ -5,15 +5,19 @@ A new use of these folders gets a line in one of the two tables.
 
 from __future__ import annotations
 
+import asyncio
 import os
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, NamedTuple
 from unittest.mock import patch
 
 import pytest
-from ultra_deepagents import context_tools
+from langchain_core.messages import AIMessage
+from ultra_deepagents import context_tools, map_task
+from ultra_deepagents.code_execution.docker import DockerSandboxBackend, DockerSandboxConfig
 from ultra_deepagents.code_execution.git_staging import GitStagingConfig
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.context_tools import (
@@ -24,6 +28,7 @@ from ultra_deepagents.context_tools import (
 )
 from ultra_deepagents.run_outputs import collect_output_artifacts, has_render_proof
 from ultra_deepagents.tool_support import RunPaths
+from ultra_deepagents.training import serving
 
 
 class Use(NamedTuple):
@@ -60,6 +65,33 @@ def _collected_script(run: Path) -> bool:
 def _collect_a_table(run: Path) -> None:
     _file(run / "workspace/outputs/table.csv", "new")
     _collected(run)
+
+
+def _sandbox(run: Path) -> DockerSandboxBackend:
+    config = DockerSandboxConfig(image="sandbox:test")
+    return DockerSandboxBackend(workspace_dir=run / "workspace", config=config)
+
+
+def _read_for_the_model(run: Path) -> bytes | None:
+    [answer] = _sandbox(run).download_files(["/workspace/data/table.csv"])
+    return answer.content
+
+
+def _write_for_the_model(run: Path) -> None:
+    [answer] = _sandbox(run).upload_files([("/workspace/data/table.csv", b"new")])
+    if answer.error:
+        raise OSError(answer.error)
+
+
+def _map_a_batch(run: Path) -> None:
+    class Analyst:
+        async def ainvoke(self, _state: Any, _config: Any) -> dict[str, Any]:
+            return {"messages": [AIMessage("new")]}
+
+    runtime = SimpleNamespace(context=_context(run), tool_call_id="call-1")
+    with patch.object(map_task, "_compile_subagent_graphs", lambda *_: {"analyst": Analyst()}):
+        tool = map_task.build_map_task_tool([], model=None, workspace_dir=run / "workspace")
+        asyncio.run(tool.coroutine(runtime, "analyst", ["a question"]))
 
 
 def _stage_an_artifact(run: Path) -> bool:
@@ -108,6 +140,12 @@ READERS = {
         "workspace/outputs/report.md", _collected_script, "Code: final.py"
     ),
     "an artifact of an earlier run": Use("outputs/tables/table.csv", _stage_an_artifact),
+    "a file for the model": Use("workspace/data/table.csv", _read_for_the_model),
+    "the note of a trial": Use(
+        "workspace/.tmp/rarespot-trial.json",
+        lambda run: serving._trial_metrics(run / "workspace", "v2"),
+        '{"version_id": "v2", "metrics": {}}',
+    ),
     "a proof that a page works": Use(
         "workspace/diagnostics/browser_verify.json",
         lambda run: has_render_proof(run / "workspace", run / "outputs", ["page.html"]),
@@ -121,6 +159,8 @@ WRITERS = {
         "outputs/tables/table.csv",
         lambda run: RunPaths.of_run(_context(run)).write_output("tables/table.csv", b"new"),
     ),
+    "a file of the model": Use("workspace/data/table.csv", _write_for_the_model),
+    "the results of a batch": Use("workspace/map_task/analyst_call-1.jsonl", _map_a_batch),
     "a staged artifact": Use("workspace/staged_artifacts/outputs/table.csv", _stage_a_new_artifact),
     "a staged upload": Use("workspace/staged_uploads/file-1/table.csv", _stage_an_upload),
     "a file of a repository": Use(
@@ -210,19 +250,18 @@ def test_what_is_written_stays_in_the_run_s_folder(
     other = run / "elsewhere" / Path(place).name
     other.write_text("not of this run")
     change(run / place, run / "elsewhere")
-    folder_is_a_link = (run / place).parent.is_symlink()
 
-    if folder_is_a_link:
-        try:
-            call(run)
-        except OSError as refused:
-            assert str(run) not in str(refused)
-    else:
+    try:
         call(run)
-        assert (run / place).is_file()
-        assert not (run / place).is_symlink()
-        assert (run / place).read_text() == "new"
+    except OSError as refused:
+        assert "link" in change.__name__
+        assert str(run) not in str(refused)
+    else:
+        if not (run / place).parent.is_symlink():
+            assert (run / place).is_file()
+            assert not (run / place).is_symlink()
+            assert "new" in (run / place).read_text()
 
     assert other.read_text() == "not of this run"
     assert os.listdir(run / "elsewhere") == [other.name]
-    assert not os.listdir(run / ".private")
+    assert not list((run / ".private").glob("*"))

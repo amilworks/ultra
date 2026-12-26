@@ -143,9 +143,11 @@ class RunFolder:
             self.put(private / "new", name)
 
     def write(self, name: str, data: bytes) -> Path:
-        """Write a file, in place of what has this name."""
+        """Write a file, in place of what has this name. A file passes its permissions on."""
         with self.replace(name) as new:
             new.write_bytes(data)
+            with contextlib.suppress(OSError), self.open(name) as old:
+                new.chmod(os.fstat(old.fileno()).st_mode & 0o777)
         return self.path / name
 
     def write_once(self, name: str, data: bytes) -> Path:

@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import concurrent.futures
+import errno
 import io
 import os
 import subprocess
@@ -587,6 +588,63 @@ def test_docker_sandbox_upload_and_download_use_workspace_paths(tmp_path: Path):
     assert upload.error is None
     assert download.error is None
     assert download.content == b"x,y\n1,2\n"
+
+
+def test_the_model_reads_and_writes_through_a_link_that_stays_in_the_workspace(tmp_path: Path):
+    backend = _sandbox(tmp_path)
+    workspace = tmp_path / "workspace"
+    (workspace / "results").mkdir()
+    (workspace / "results" / "first.csv").write_bytes(b"old")
+    (workspace / "latest.csv").symlink_to("results/first.csv")
+
+    [written] = backend.upload_files([("/workspace/latest.csv", b"new")])
+    [read] = backend.download_files(["/workspace/latest.csv"])
+
+    assert (written.error, read.content) == (None, b"new")
+    assert (workspace / "latest.csv").is_symlink()
+    assert (workspace / "results" / "first.csv").read_bytes() == b"new"
+
+
+def test_a_script_stays_executable_when_the_model_writes_it_again(tmp_path: Path):
+    backend = _sandbox(tmp_path)
+    script = tmp_path / "workspace" / "run.sh"
+    script.write_text("exit 1")
+    script.chmod(0o755)
+
+    [answer] = backend.upload_files([("/workspace/run.sh", b"exit 0")])
+
+    assert answer.error is None
+    assert (script.read_text(), script.stat().st_mode & 0o777) == ("exit 0", 0o755)
+
+
+@pytest.mark.parametrize(
+    ("path", "read", "written"),
+    [
+        ("/workspace/gone.csv", "file_not_found", None),
+        ("/workspace/folder", "not_a_file", "is_directory"),
+        ("/workspace", "not_a_file", "is_directory"),
+        ("/workspace/circle", "file_not_found", None),
+        ("/workspace/outside.csv", "permission_denied", "permission_denied"),
+        ("/etc/hosts", "permission_denied", "permission_denied"),
+        (
+            "/workspace/file/a.csv",
+            "file_not_found",
+            f"[Errno {errno.ENOTDIR}] Not a directory: 'file/a.csv'",
+        ),
+    ],
+)
+def test_the_model_reads_why_a_file_cannot_be_read_or_written(
+    tmp_path: Path, path: str, read: str, written: str | None
+):
+    backend = _sandbox(tmp_path)
+    workspace = tmp_path / "workspace"
+    (workspace / "folder").mkdir()
+    (workspace / "file").write_bytes(b"")
+    (workspace / "circle").symlink_to("circle")
+    (workspace / "outside.csv").symlink_to(tmp_path / "outside.csv")
+
+    assert backend.download_files([path])[0].error == read
+    assert backend.upload_files([(path, b"new")])[0].error == written
 
 
 def test_cleanup_expired_code_workspaces_removes_old_run_dirs(tmp_path: Path):

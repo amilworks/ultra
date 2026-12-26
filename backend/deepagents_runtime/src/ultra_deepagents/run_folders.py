@@ -135,12 +135,18 @@ class RunFolder:
                     os.rename(leaf, new.with_name(uuid.uuid4().hex), src_dir_fd=folder)
         return self.path / name
 
+    @contextlib.contextmanager
+    def replace(self, name: str) -> Iterator[Path]:
+        """A private place for a new file or folder. It gets ``name`` when the block ends well."""
+        with errors_about(name), self.private() as private:
+            yield private / "new"
+            self.put(private / "new", name)
+
     def write(self, name: str, data: bytes) -> Path:
         """Write a file, in place of what has this name."""
-        with errors_about(name), self.private() as private:
-            new = private / "new"
+        with self.replace(name) as new:
             new.write_bytes(data)
-            return self.put(new, name)
+        return self.path / name
 
     def write_once(self, name: str, data: bytes) -> Path:
         """Write a file that nothing replaces. Raises FileExistsError if its name is taken, unless

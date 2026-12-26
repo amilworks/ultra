@@ -7,11 +7,17 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, NamedTuple
 
 import pytest
 from ultra_deepagents.context import AgentRunContext
+from ultra_deepagents.context_tools import (
+    stage_artifact,
+    stage_catalog_resources,
+    stage_uploaded_files,
+)
 from ultra_deepagents.run_outputs import collect_output_artifacts, has_render_proof
 from ultra_deepagents.tool_support import RunPaths
 
@@ -48,9 +54,37 @@ def _collected_script(run: Path) -> bool:
 
 
 def _collect_a_table(run: Path) -> None:
-    (run / "workspace/outputs").mkdir()
-    (run / "workspace/outputs/table.csv").write_text("new")
+    _file(run / "workspace/outputs/table.csv", "new")
     _collected(run)
+
+
+def _stage_an_artifact(run: Path) -> bool:
+    """For this, the outputs are those of an earlier run."""
+    artifact = {
+        "type": "artifact",
+        "artifact_id": "artifact-1",
+        "run_id": "outputs",
+        "path": "tables/table.csv",
+    }
+    context = replace(_context(run), resource_descriptors=(artifact,))
+    return bool(stage_artifact(context, artifact_id="artifact-1")["ok"])
+
+
+def _stage_a_new_artifact(run: Path) -> None:
+    _file(run / "outputs/tables/table.csv", "new")
+    _stage_an_artifact(run)
+
+
+def _stage_an_upload(run: Path) -> None:
+    _file(run / "uploads/file-1__table.csv", "new")
+    context = replace(_context(run), selected_file_ids=("file-1",))
+    stage_uploaded_files(context, upload_roots=[run / "uploads"])
+
+
+def _stage_a_folder(run: Path) -> None:
+    _file(run / "uploads/bundles/file-1/image.zarr/table.csv", "new")
+    resources = [{"resource_id": "file-1"}]
+    stage_catalog_resources(_context(run), upload_roots=[run / "uploads"], resources=resources)
 
 
 READERS = {
@@ -59,6 +93,7 @@ READERS = {
     "a report that names a script": Use(
         "workspace/outputs/report.md", _collected_script, "Code: final.py"
     ),
+    "an artifact of an earlier run": Use("outputs/tables/table.csv", _stage_an_artifact),
     "a proof that a page works": Use(
         "workspace/diagnostics/browser_verify.json",
         lambda run: has_render_proof(run / "workspace", run / "outputs", ["page.html"]),
@@ -72,6 +107,11 @@ WRITERS = {
         "outputs/tables/table.csv",
         lambda run: RunPaths.of_run(_context(run)).write_output("tables/table.csv", b"new"),
     ),
+    "a staged artifact": Use("workspace/staged_artifacts/outputs/table.csv", _stage_a_new_artifact),
+    "a staged upload": Use("workspace/staged_uploads/file-1/table.csv", _stage_an_upload),
+    "a file in a staged folder": Use(
+        "workspace/staged_resources/file-1/image.zarr/table.csv", _stage_a_folder
+    ),
 }
 
 
@@ -82,22 +122,27 @@ def run(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def _file(place: Path, _elsewhere: Path) -> None:
-    place.parent.mkdir()
-    place.write_text("old")
+def _file(place: Path, text: str) -> None:
+    place.parent.mkdir(parents=True, exist_ok=True)
+    place.write_text(text)
+
+
+def _older_file(place: Path, _elsewhere: Path) -> None:
+    _file(place, "old")
 
 
 def _link_in_place_of_the_file(place: Path, elsewhere: Path) -> None:
-    place.parent.mkdir()
+    place.parent.mkdir(parents=True)
     place.symlink_to(elsewhere / place.name)
 
 
 def _link_in_place_of_the_folder(place: Path, elsewhere: Path) -> None:
+    place.parent.parent.mkdir(parents=True, exist_ok=True)
     place.parent.symlink_to(elsewhere)
 
 
 def _pipe_in_place_of_the_file(place: Path, _elsewhere: Path) -> None:
-    place.parent.mkdir()
+    place.parent.mkdir(parents=True)
     os.mkfifo(place)
 
 
@@ -106,8 +151,7 @@ def test_what_is_read_is_a_file_of_the_run(run: Path, name: str) -> None:
     place, call, text = READERS[name]
     missing = call(run)
 
-    (run / place).parent.mkdir()
-    (run / place).write_text(text)
+    _file(run / place, text)
 
     assert call(run) != missing
 
@@ -134,7 +178,12 @@ def test_everything_else_is_as_good_as_missing(
 
 @pytest.mark.parametrize(
     "change",
-    [_file, _link_in_place_of_the_file, _link_in_place_of_the_folder, _pipe_in_place_of_the_file],
+    [
+        _older_file,
+        _link_in_place_of_the_file,
+        _link_in_place_of_the_folder,
+        _pipe_in_place_of_the_file,
+    ],
 )
 @pytest.mark.parametrize("name", WRITERS)
 def test_what_is_written_stays_in_the_run_s_folder(

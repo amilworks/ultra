@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 import shutil
 from collections.abc import Iterable
+from io import BufferedReader
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -21,6 +23,10 @@ from ultra_deepagents.code_execution.git_staging import (
     validate_ref,
 )
 from ultra_deepagents.context import AgentRunContext
+from ultra_deepagents.run_folders import RunFolder, copy_open_file
+from ultra_deepagents.tool_support import ToolFailure
+
+logger = logging.getLogger(__name__)
 
 # Uploads a mid-run steer attached, keyed by run id. AgentRunContext is frozen
 # at run start, so files that arrive later need a second authority source —
@@ -115,7 +121,6 @@ def stage_uploaded_files(
         }
 
     roots = _resolved_upload_roots(upload_roots)
-    stage_root = Path(context.workspace_root).expanduser().resolve() / "staged_uploads"
     staged_files: list[dict[str, Any]] = []
     missing: list[str] = []
     for file_id in requested:
@@ -124,16 +129,8 @@ def stage_uploaded_files(
             missing.append(file_id)
             continue
         target_name = _uploaded_original_name(source.name, file_id)
-        token = _safe_path_token(file_id)
-        target = stage_root / token / target_name
-        is_bundle = _stage_source_into(source, target)
-        staged_file = {
-            "file_id": file_id,
-            "source_path": str(source),
-            "staged_path": str(target),
-            "sandbox_path": f"/workspace/staged_uploads/{token}/{target_name}",
-            "kind": "directory" if is_bundle else "file",
-        }
+        name = f"staged_uploads/{_safe_path_token(file_id)}/{target_name}"
+        staged_file = {"file_id": file_id, **_stage_upload(context, source, name)}
         if binding := _selected_resource_binding(context, file_id=file_id):
             staged_file.update(binding)
         staged_files.append(staged_file)
@@ -159,15 +156,14 @@ def stage_catalog_resources(
     the run owner's read access is already enforced there. Each resource is located
     in the shared upload store by id (same store ``stage_uploaded_files`` reads) and
     copied in — either a single-file blob OR a directory bundle (e.g. an OME-Zarr
-    committed under ``bundles/{id}/``), which is staged as a whole tree via
-    ``copytree`` (see :func:`_stage_source_into`); resources with no locally stored
+    committed under ``bundles/{id}/``), which is staged as a whole tree
+    (see :func:`_stage_upload`); resources with no locally stored
     file are reported under ``unavailable`` so the agent can fall back (e.g. to
     BisQue) instead of silently missing data. The resource id is re-validated against
     the safe id charset before it reaches any filesystem glob — defense-in-depth so
     the worker enforces its own invariant rather than trusting the upstream id shape.
     """
     roots = _resolved_upload_roots(upload_roots)
-    stage_root = Path(context.workspace_root).expanduser().resolve() / "staged_resources"
     staged: list[dict[str, Any]] = []
     unavailable: list[dict[str, Any]] = []
     for resource in resources:
@@ -188,16 +184,11 @@ def stage_catalog_resources(
             )
             continue
         target_name = _uploaded_original_name(source.name, resource_id)
-        token = _safe_path_token(resource_id)
-        target = stage_root / token / target_name
-        is_bundle = _stage_source_into(source, target)
+        name = f"staged_resources/{_safe_path_token(resource_id)}/{target_name}"
         staged_resource = {
             "resource_id": resource_id,
             "original_name": target_name,
-            "source_path": str(source),
-            "staged_path": str(target),
-            "sandbox_path": f"/workspace/staged_resources/{token}/{target_name}",
-            "kind": "directory" if is_bundle else "file",
+            **_stage_upload(context, source, name),
         }
         staged_resource.update(_catalog_resource_binding(resource, resource_id=resource_id))
         staged.append(staged_resource)
@@ -286,33 +277,22 @@ def stage_artifact(
             "path": path,
         }
 
-    source = _artifact_source_path(context, descriptor)
-    if source is None:
-        return {
-            "ok": False,
-            "error": "artifact_source_not_resolved",
-            "artifact": _public_descriptor(descriptor),
-        }
-    if not source.exists() or not source.is_file():
-        return {
-            "ok": False,
-            "error": "artifact_file_missing",
-            "source_path": str(source),
-            "artifact": _public_descriptor(descriptor),
-        }
+    artifact = _public_descriptor(descriptor)
+    try:
+        source_name, source = _open_artifact(context, descriptor)
+    except ToolFailure as failure:
+        return {"ok": False, "error": failure.code, "artifact": artifact}
 
-    stage_root = Path(context.workspace_root).expanduser().resolve() / "staged_artifacts"
     run_id = _safe_path_token(str(descriptor.get("run_id") or "prior_run"))
-    target_name = _safe_path_token(source.name) or "artifact"
-    target = stage_root / run_id / target_name
-    target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source, target)
+    name = f"staged_artifacts/{run_id}/{_safe_path_token(source_name) or 'artifact'}"
+    workspace = RunFolder(context.workspace_root)
+    with source, workspace.replace(name) as new:
+        copy_open_file(source, new)
     return {
         "ok": True,
-        "artifact": _public_descriptor(descriptor),
-        "source_path": str(source),
-        "staged_path": str(target),
-        "sandbox_path": f"/workspace/staged_artifacts/{run_id}/{target_name}",
+        "artifact": artifact,
+        "staged_path": str(workspace.path / name),
+        "sandbox_path": f"/workspace/{name}",
     }
 
 
@@ -421,7 +401,6 @@ def _find_artifact_descriptor(
         if target_path:
             candidate_paths = {
                 str(descriptor.get("path") or "").strip(),
-                str(descriptor.get("relative_path") or "").strip(),
                 str(descriptor.get("source_path") or "").strip(),
             }
             if target_path in candidate_paths:
@@ -429,20 +408,28 @@ def _find_artifact_descriptor(
     return None
 
 
-def _artifact_source_path(context: AgentRunContext, descriptor: dict[str, Any]) -> Path | None:
-    artifact_store_root = Path(context.artifact_root).expanduser().resolve().parent
-    candidates = [str(descriptor.get("source_path") or "")]
-    run_id = str(descriptor.get("run_id") or "").strip()
-    relative_path = str(descriptor.get("path") or descriptor.get("relative_path") or "").strip()
-    if run_id and relative_path and not relative_path.startswith("/"):
-        candidates.append(str(artifact_store_root / run_id / relative_path))
-    for candidate in candidates:
-        if not candidate:
+def _open_artifact(
+    context: AgentRunContext, descriptor: dict[str, Any]
+) -> tuple[str, BufferedReader]:
+    """The name and the file of an artifact, by the path it was announced with, or else by its place
+    in the folder of its run. No link is followed below the folder that holds all runs."""
+    runs = RunFolder(Path(context.artifact_root).parent)
+    announced = descriptor.get("source_path") or ""
+    in_the_run = f"{descriptor.get('run_id') or ''}/{descriptor.get('path') or ''}"
+    code = "artifact_source_not_resolved"
+    for path in (announced, in_the_run):
+        try:
+            name = (runs.path / path).relative_to(runs.path)
+            return name.name, runs.open(str(name))
+        except ValueError:  # this is no path to a file of a run
             continue
-        path = Path(candidate).expanduser().resolve()
-        if _is_under(path, artifact_store_root):
-            return path
-    return None
+        except OSError as error:
+            code = "artifact_file_missing"
+            logger.warning(
+                "The file of an artifact cannot be opened.",
+                extra={"run_id": context.run_id, "file": path, "error": str(error)},
+            )
+    raise ToolFailure(code)
 
 
 def _is_under(path: Path, root: Path) -> bool:
@@ -815,14 +802,18 @@ def _uploaded_original_name(filename: str, file_id: str) -> str:
     return _safe_path_token(filename) or "upload"
 
 
-def _stage_source_into(source: Path, target: Path) -> bool:
-    """Copy a resolved upload source into ``target``. Returns True if the source is a
-    DIRECTORY bundle (e.g. an OME-Zarr tree), False for a single file — so callers can
-    tell the model how to read the staged path. A bundle is copied with ``copytree`` so the
-    whole .ome.zarr (.zattrs/.zgroup + chunks) lands in the sandbox; a file uses ``copy2``."""
-    target.parent.mkdir(parents=True, exist_ok=True)
-    if source.is_dir():
-        shutil.copytree(source, target, dirs_exist_ok=True)
-        return True
-    shutil.copy2(source, target)
-    return False
+def _stage_upload(context: AgentRunContext, source: Path, name: str) -> dict[str, str]:
+    """Copy an upload into the workspace: a file, or a folder such as an OME-Zarr as a whole."""
+    workspace = RunFolder(context.workspace_root)
+    is_folder = source.is_dir()
+    with workspace.replace(name) as new:
+        if is_folder:
+            shutil.copytree(source, new)
+        else:
+            shutil.copy2(source, new)
+    return {
+        "source_path": str(source),
+        "staged_path": str(workspace.path / name),
+        "sandbox_path": f"/workspace/{name}",
+        "kind": "directory" if is_folder else "file",
+    }

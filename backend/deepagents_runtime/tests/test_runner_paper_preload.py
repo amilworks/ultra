@@ -280,14 +280,14 @@ def test_an_upload_that_cannot_be_copied_is_told_to_the_model_and_the_others_sta
     (uploads / "file-1__counts.csv").write_text("cell,count")
     (uploads / "file-2__scan.tif").write_bytes(b"II")
     (uploads / "file-3__notes.md").write_text("Day 1")
-    copy = context_tools._stage_source_into
+    copy = context_tools.shutil.copy2
 
-    def copy_on_a_full_disk(source: Path, target: Path) -> bool:
+    def copy_on_a_full_disk(source: Path, target: Path) -> Path:
         if source.suffix == ".tif":
             raise OSError(28, "No space left on device", str(target))
         return copy(source, target)
 
-    monkeypatch.setattr(context_tools, "_stage_source_into", copy_on_a_full_disk)
+    monkeypatch.setattr(context_tools.shutil, "copy2", copy_on_a_full_disk)
 
     context = load_uploads(
         _with_uploads(

@@ -245,7 +245,11 @@ func (deps ServerDeps) proxyImageServiceCachedVia(cache *imageResponseCache, w h
 		}
 	}
 	// Read at most maxEntry+1 so an unexpectedly large body bounds memory and self-skips caching.
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, cache.maxEntry+1))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, cache.maxEntry+1))
+	if err != nil {
+		writeError(w, http.StatusBadGateway, fmt.Errorf("image service stopped answering: %w", err))
+		return
+	}
 
 	if contentType != "" {
 		w.Header().Set("Content-Type", contentType)

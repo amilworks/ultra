@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
@@ -333,6 +334,49 @@ func TestV2OwnedMalformedViewerSelectorsWinBeforeUnavailableStorage(t *testing.T
 		router.ServeHTTP(unauthorizedRec, unauthorized)
 		if unauthorizedRec.Code != http.StatusNotFound {
 			t.Fatalf("unauthorized malformed request %q status = %d, want hidden 404", requestPath, unauthorizedRec.Code)
+		}
+	}
+}
+
+// Go's own reader looks at the first page of a TIFF only, so what the catalog says about a plain stack
+// is no limit: the image service knows the number of pages. An OME header does say how many there are.
+func TestPlainTIFFStackOpensPagesTheCatalogDoesNotKnow(t *testing.T) {
+	t.Parallel()
+
+	var askedFor atomic.Value
+	imageService := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		askedFor.Store(r.URL.Query().Get("z"))
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte("\x89PNG\r\n\x1a\n"))
+	}))
+	defer imageService.Close()
+	mem := store.NewMemoryStore()
+	router := NewRouter(ServerDeps{
+		Runs: runcontrol.NewService(mem, eventbus.NewMemoryBus()), Store: mem,
+		UploadRoot: t.TempDir(), ImageServiceURL: imageService.URL,
+	})
+	values := make([]uint16, 5*4*4)
+	plain := uploadNamedFileForProxyTest(t, router, "stack.tif", testTIFFPagesBytes(t, 4, 4, 5, "", values))
+	described := uploadNamedFileForProxyTest(t, router, "stack.ome.tif", testOmeTIFFStackBytes(t, 4, 4, 5, 1, []string{"DAPI"}, values))
+
+	for _, test := range []struct {
+		fileID, z string
+		want      int
+	}{
+		{plain, "3", http.StatusOK},
+		{described, "3", http.StatusOK},
+		{described, "5", http.StatusUnprocessableEntity},
+	} {
+		askedFor.Store("")
+		req := httptest.NewRequest(http.MethodGet, "/v2/uploads/"+test.fileID+"/slice?z="+test.z, nil)
+		setProxyOwnerHeaders(req)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != test.want {
+			t.Errorf("page %s = %d %s, want %d", test.z, rec.Code, rec.Body.String(), test.want)
+		}
+		if asked := askedFor.Load() == test.z; asked != (test.want == http.StatusOK) {
+			t.Errorf("page %s: the image service was asked for page %q", test.z, askedFor.Load())
 		}
 	}
 }

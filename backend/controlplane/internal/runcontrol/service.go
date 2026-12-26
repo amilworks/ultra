@@ -1023,13 +1023,19 @@ func (s *Service) RecoverExpiredRunLeases(ctx context.Context, req RecoverExpire
 	}
 	heartbeatReader, canReadWorkerHeartbeats := s.store.(workerHeartbeatReader)
 	result := RecoverExpiredRunLeasesResult{Checked: len(runs)}
+	// A run that fails here must not hold up the runs behind it.
+	var failures []error
+	failed := func(run domain.RunRecord, err error) {
+		failures = append(failures, fmt.Errorf("run %s: %w", run.RunID, err))
+	}
 	for _, run := range runs {
 		if !isRecoverableRunStatus(run.Status) {
 			continue
 		}
 		lease, found, err := s.store.GetRunLease(ctx, run.RunID)
 		if err != nil {
-			return result, err
+			failed(run, err)
+			continue
 		}
 		if !found {
 			if run.Status != domain.RunStatusQueued {
@@ -1058,7 +1064,8 @@ func (s *Service) RecoverExpiredRunLeases(ctx context.Context, req RecoverExpire
 					},
 				})
 				if err != nil {
-					return result, err
+					failed(run, err)
+					continue
 				}
 				result.RequeuedRuns = append(result.RequeuedRuns, requeued)
 				continue
@@ -1079,7 +1086,8 @@ func (s *Service) RecoverExpiredRunLeases(ctx context.Context, req RecoverExpire
 				},
 			})
 			if err != nil {
-				return result, err
+				failed(run, err)
+				continue
 			}
 			result.RequeuedRuns = append(result.RequeuedRuns, requeued)
 			continue
@@ -1096,7 +1104,8 @@ func (s *Service) RecoverExpiredRunLeases(ctx context.Context, req RecoverExpire
 				workerHeartbeatStaleAfter,
 			)
 			if err != nil {
-				return result, err
+				failed(run, err)
+				continue
 			}
 			if !stale {
 				continue
@@ -1123,7 +1132,8 @@ func (s *Service) RecoverExpiredRunLeases(ctx context.Context, req RecoverExpire
 				Metadata: metadata,
 			})
 			if err != nil {
-				return result, err
+				failed(run, err)
+				continue
 			}
 			result.RequeuedRuns = append(result.RequeuedRuns, requeued)
 			continue
@@ -1145,11 +1155,12 @@ func (s *Service) RecoverExpiredRunLeases(ctx context.Context, req RecoverExpire
 			},
 		})
 		if err != nil {
-			return result, err
+			failed(run, err)
+			continue
 		}
 		result.RequeuedRuns = append(result.RequeuedRuns, requeued)
 	}
-	return result, nil
+	return result, errors.Join(failures...)
 }
 
 func (s *Service) listRecoverableRuns(ctx context.Context, limit int) ([]domain.RunRecord, error) {

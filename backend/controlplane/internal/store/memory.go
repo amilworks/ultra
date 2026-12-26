@@ -4120,6 +4120,12 @@ func (s *MemoryStore) UpdateDataAgentJob(ctx context.Context, input domain.Updat
 	if updatedAt.IsZero() {
 		updatedAt = domain.Now()
 	}
+	if dataAgentJobStatusIsTerminal(job.Status) { // the rule training jobs already follow
+		if job.Status == status {
+			return job, domain.DataAgentJobEventRecord{}, nil
+		}
+		return domain.DataAgentJobRecord{}, domain.DataAgentJobEventRecord{}, ErrConflict
+	}
 	job.Status = status
 	job.ProgressCompleted = clampDataAgentProgress(input.ProgressCompleted, input.ProgressTotal)
 	if input.ProgressTotal > 0 {
@@ -4142,7 +4148,7 @@ func (s *MemoryStore) UpdateDataAgentJob(ctx context.Context, input domain.Updat
 	} else if !dataAgentJobStatusIsTerminal(status) {
 		job.CompletedAt = time.Time{}
 	}
-	if input.OutputSummary != nil {
+	if len(input.OutputSummary) > 0 {
 		job.OutputSummary = cloneJSONMap(input.OutputSummary)
 	}
 	// Only replace metadata when the update actually carries some: status/progress

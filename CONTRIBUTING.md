@@ -26,7 +26,7 @@ Issue forms apply the right `type:` label for you (bug → `type: fix`, feature 
 ## Local development
 
 - **Run the stack:** `make up` starts the production-parity stack (see the [README](README.md)).
-- **Go control-plane:** `make -C backend/controlplane test`  ·  `go vet ./...`
+- **Go control-plane:** `make control-test`  ·  `make control-lint`
 - **Frontend:**
   - `pnpm --dir frontend test:unit`
   - `pnpm --dir frontend typecheck`

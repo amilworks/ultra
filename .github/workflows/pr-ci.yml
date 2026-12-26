@@ -98,6 +98,9 @@ jobs:
           go-version-file: backend/controlplane/go.mod
           cache-dependency-path: backend/controlplane/go.sum
 
+      - name: Vet Go control plane and check its formatting
+        run: make control-lint
+
       - name: Run Go control-plane tests
         run: make control-test
 

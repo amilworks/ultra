@@ -357,6 +357,7 @@ pnpm --dir frontend install --frozen-lockfile
 make quality
 make test
 make deepagents-test
+make control-lint
 make control-test
 pnpm --dir frontend lint
 pnpm --dir frontend typecheck

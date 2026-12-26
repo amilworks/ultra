@@ -344,6 +344,7 @@ def test_pr_ci_workflow_covers_release_gates() -> None:
     assert "pnpm --dir frontend build" in workflow
     assert "pnpm --dir frontend bundle:check" in workflow
     assert "pnpm --dir frontend test:smoke" in workflow
+    assert "make control-lint" in workflow
     assert "make control-test" in workflow
     assert "make deepagents-test" in workflow
     assert "make deepagents-autonomy-test" in workflow

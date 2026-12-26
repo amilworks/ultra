@@ -1,19 +1,23 @@
-.PHONY: test integration soak run migrate tidy generate
+.PHONY: test lint integration soak run migrate tidy generate
 
 generate:
 	go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 generate
 
+# -count=1: some tests read files outside this module, and the test cache does not see those change.
 test:
-	go test ./...
+	go test -count=1 ./...
 
+lint:
+	go vet ./...
+	@files="$$(gofmt -l .)"; [ -z "$$files" ] || { echo "Not formatted, run gofmt -w on:"; echo "$$files"; exit 1; }
+
+# All tests, with both servers. -p=1: the packages share one database.
+integration: export ULTRA_CONTROL_TEST_DATABASE_URL ?= postgresql://postgres:postgres@127.0.0.1:55432/bisque_ultra_test
+integration: export ULTRA_CONTROL_TEST_NATS_URL ?= nats://127.0.0.1:4222
+integration: export ULTRA_CONTROL_TEST_REQUIRE_SERVICES = 1
 integration:
-	ULTRA_CONTROL_DATABASE_URL=$${ULTRA_CONTROL_TEST_DATABASE_URL:-postgresql://postgres:postgres@127.0.0.1:55432/bisque_ultra_test} \
-		go run ./cmd/ultra-control migrate
-	ULTRA_CONTROL_TEST_DATABASE_URL=$${ULTRA_CONTROL_TEST_DATABASE_URL:-postgresql://postgres:postgres@127.0.0.1:55432/bisque_ultra_test} \
-	ULTRA_CONTROL_TEST_NATS_URL=$${ULTRA_CONTROL_TEST_NATS_URL:-nats://127.0.0.1:4222} \
-		go test -p=1 ./internal/app ./internal/eventbus ./internal/httpapi ./internal/store \
-			-run 'TestNewClosesTheDatabasePoolWhenALaterStepFails|TestNATSRunEventInHandIsFinishedWhenTheSubscriberStops|TestNATSRunEventThatCannotBeDecodedIsLoggedAndDropped|TestAppPostgresAndNATSFlowPersistsWorkerEventsAcrossRestart|TestAppPostgresAndNATSFlowPersistsThousandEventAutonomousRun|TestAppPostgresAndNATSFlowPersistsMixedToolEventAutonomousRun|TestAppPostgresAndNATSIngestsWorkerEventsPublishedWhileControlPlaneIsDown|TestAppPostgresAndNATSIdempotentRetriesPublishOneDurableJob|TestAppPostgresAndNATSHorizontalIdempotentRetriesPublishOneDurableJob|TestAppPostgresAndNATSCompletionPersistsAssistantTranscriptAcrossRestart|TestAppPostgresRunLeaseSurvivesRestartAndAllowsRecoveryAfterExpiry|TestNATSBusPublishesJobAndRunEvent|TestNATSBusDeduplicatesPublishRetriesByDeterministicMessageID|TestNATSRunEventConsumerSurvivesSubscriberShutdown|TestNATSRunEventConsumerReconcilesExistingUnsafeDefaults|TestNATSRunEventConsumerSupportsMultipleControlPlaneSubscribers|TestStoreContract|TestPostgresResourceLifecycleMutationRollsBackWithoutAuditEvent|TestPostgresStoreRetentionClaimPrioritizesManagedBeforeLimit|TestPostgresStoreLifecycleFenceCandidatesAreStable|TestPostgresSchemaReapplyPreservesPurgeTombstones|TestPostgresNoteProposalCommitUndoAndHardDeleteCascade|TestPostgresCheckpointRowsCascadeOnRunAndThreadHardDelete|TestPostgresNoteDerivedRunStaysInSourceButNotCrossConversationHistory|TestPostgresNoteCASAllowsExactlyOneConcurrentWriter|TestPostgresNoteRetrievalBudgetIsDurableAndOwnerBound|TestPostgresTrainingReviewContract|TestAdminStatsAreTheSameInBothStores|TestListRunsLooksForTheUserAndTheTextInAllRuns' \
-			-count=1
+	ULTRA_CONTROL_DATABASE_URL="$$ULTRA_CONTROL_TEST_DATABASE_URL" go run ./cmd/ultra-control migrate
+	go test -count=1 -p=1 ./...
 
 soak:
 	go test ./internal/runcontrol -run 'TestServiceControlPlaneSoakConcurrentIdempotentRunsAndWorkerEvents|TestServiceControlPlaneSoakHighVolumeToolEventsRemainReplayable' -count=1

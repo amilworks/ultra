@@ -15,7 +15,7 @@ The Makefile, package scripts, and CI remain the executable authority.
 | Root Python/tests | `uv run --project backend/deepagents_runtime --frozen --extra dev python -m pytest <paths>` | `make test`; `make quality` for affected Python quality |
 | Python runtime | In `backend/deepagents_runtime`: `uv run --frozen --python 3.11 --extra dev python -m pytest <paths>` | `make deepagents-test` |
 | Worker transport, leases, recovery | `make deepagents-worker-test` and relevant Go packages | Real PostgreSQL/NATS tests plus `make autonomy-gate` |
-| Go | In `backend/controlplane`: `go test ./internal/<package>`; formatting check on changed Go files | `make control-test`, `go vet ./...`; real integration for storage/transport semantics |
+| Go | In `backend/controlplane`: `go test ./internal/<package>` | `make control-lint`, `make control-test`; `make control-integration` for storage/transport semantics |
 | OpenAPI contract | In `backend/controlplane`: `go test ./internal/openapi` | Relevant API and frontend tests |
 | Schema/sqlc | `make control-generate`; inspect generated diff | Relevant store tests, real PostgreSQL for DDL/transaction changes |
 | React/component behavior | In `frontend`: `pnpm test:unit <paths>` | `make frontend-quality` |
@@ -31,11 +31,11 @@ or implementation structure in another file.
 
 ## Infrastructure and evidence limits
 
-- `make control-test` runs Go tests, but tests requiring PostgreSQL/NATS skip without their test URLs. `make control-integration` uses a curated regex: inspect `backend/controlplane/Makefile` and run affected integration tests explicitly if absent from that selection. A green summary is not proof that a skipped test ran.
+- `make control-test` runs Go tests, but tests requiring PostgreSQL/NATS skip without their test URLs. `make control-integration` runs every Go test with both servers, and a missing one fails. A green summary is not proof that a skipped test ran.
 - Integration tests must use an isolated test database and transport namespace. Check service ownership before starting or restarting shared local infrastructure.
 - `make autonomy-gate` combines runtime, frontend, Go integration, and soak checks. Use it for changes crossing those boundaries, not every localized edit.
 - Ruff, mypy and pytest come from the runtime's `dev` extra; the settings for Ruff and mypy are in the root `pyproject.toml`. For focused Ruff, use `uv run --project backend/deepagents_runtime --frozen --extra dev ruff ...` at the root.
-- `make quality` is a local gate; current PR CI does not run all of it. Go CI does not substitute for `go vet` or a formatting check.
+- `make quality` is a local gate; current PR CI does not run all of it.
 - `make deepagents-smoke` calls a configured model endpoint. Live autonomy/delegation/rigor/episodic targets make real runs; use them only for the corresponding authorized qualification.
 - The read-only browser smoke covers layout and navigation. It does not prove the full send/stream/reload mutation journey. Qualify that claim with an isolated mutation-capable fixture or an authorized live journey.
 - Preserve resumable state on uncertain outcomes. For worker completion: durable terminal publication, confirmed broker ACK, then checkpoint deletion. For browser mutations: authoritative decoded receipt before clearing recovery.

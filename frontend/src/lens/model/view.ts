@@ -47,6 +47,7 @@ export const toView = (
     interpolation: state.isSmooth ? "linear" : "nearest",
     convention,
     slab: { slices: slicesIn(file, state.thickness), projection: state.projection },
+    sliceDetail: volume.isFullDetail ? "full" : "screen",
     volume: {
       mode: volume.mode,
       density: volume.density,
@@ -57,7 +58,8 @@ export const toView = (
         ([first, last], axis): Vec2 => [first / size[axis], (last + 1) / size[axis]],
       ) as [Vec2, Vec2, Vec2],
       cutFaces: true,
-      detail: volume.isFullDetail ? "full" : "screen",
+      // The small volume beside three slices does not load as much as a large one.
+      detail: state.view === "volume" && volume.isFullDetail ? "full" : "screen",
       interpolation: hasMask(state) ? "nearest" : "linear",
     },
     crosshair: state.view === "slices" && state.hasCrosshair,

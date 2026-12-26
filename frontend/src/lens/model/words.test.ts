@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import type { ChannelReport, Report, Vec2, ViewportReport } from "../engine/protocol";
+import type { ChannelReport, Report, Vec2, Vec3, ViewportReport } from "../engine/protocol";
 import {
   CELLS,
   COLOR_STACK,
@@ -261,6 +261,29 @@ describe("of the small volume beside three slices", () => {
     // The slices come first.
     expect(beside(cut, { range: [0, 0] })).toBe("Every sample here is 0");
     expect(beside(cut, { absent: 4, range: null })).toBe("The file has no data here");
+  });
+});
+
+describe("of slices that a phone shows coarser to load less", () => {
+  const inSlices = (different: Difference) => saidOf(CELLS, { view: "slices" }, different);
+  const half = { level: 1, factor: [2, 2, 1] as Vec3, saving: "on" as const };
+  const quarter = { ...half, level: 2, factor: [4, 4, 2] as Vec3 };
+  const short = { saving: "off" as const, limited: true };
+
+  it("it is said how coarse they are at most, with a way to all of it", () => {
+    const words = "Shown at 1/2 detail to save data · Full detail";
+    expect(inSlices({ first: { detail: half } })).toBe(words);
+    expect(inSlices({ detail: quarter, first: { detail: half } })).toBe(
+      "Shown at 1/4 detail to save data · Full detail",
+    );
+    // What memory has no room for comes later: nobody can do anything about it.
+    expect(inSlices({ detail: { ...quarter, ...short }, first: { detail: half } })).toBe(words);
+  });
+
+  it("nothing is said once they are shown in full detail, unless memory is short then", () => {
+    expect(inSlices({ detail: { saving: "off" } })).toBeNull();
+    const first = { detail: { ...half, ...short } };
+    expect(inSlices({ detail: { ...quarter, ...short }, first })).toBe("Shown at 1/4 detail");
   });
 });
 

@@ -24,8 +24,8 @@ use lens_core::{
 };
 use lens_data::{Contrast, Otsu, Value, document::ImageRef};
 use lens_engine::{
-    Caps, ChannelReport, DetailReport, Interface, Machine, Moment, PlaneReport, Report, State,
-    ViewportReport,
+    Caps, ChannelReport, DetailReport, Interface, Machine, Moment, PlaneReport, Report, Saving,
+    State, ViewportReport,
 };
 use lens_web_data::{EventMessage, Opened, Units};
 use lens_web_render::{GpuDescription, JobMessage, TickMessage, Trouble};
@@ -137,6 +137,7 @@ fn view() -> View {
         interpolation: Interpolation::Linear,
         convention: Convention::Neurological,
         slab: Slab::default(),
+        slice_detail: Detail::Full,
         volume: VolumeStyle::default(),
         crosshair: true,
         playing: Some(Playing::Time),
@@ -160,6 +161,7 @@ fn report() -> Report {
                 factor: [1.0; 3],
                 reduction: Reduction::None,
                 limited: false,
+                saving: Some(Saving::On),
             },
             plane: Some(PlaneReport {
                 frame: ends,
@@ -274,6 +276,11 @@ fn examples() -> Vec<(&'static str, &'static str, Json)> {
             ),
         ),
         ("states", "Names<P.ViewportState>", every!(State: Loading, Preview, Complete, Incomplete)),
+        (
+            "savings",
+            r#"Names<NonNullable<P.ViewportReport["detail"]["saving"]>>"#,
+            every!(Saving: On, Off),
+        ),
         (
             "ignored",
             "Kinds<P.Ignored>",

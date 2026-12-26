@@ -148,6 +148,7 @@ impl Host {
         });
         let limits = Limits {
             gpu_bytes: 256 << 20,
+            slices_bytes: None,
             texture_edge: 2048,
             cube_edge: 32,
             block_bytes: 1 << 20,

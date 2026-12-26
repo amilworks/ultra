@@ -36,20 +36,25 @@ export const cutSummary = ({ directions, size }: LensFile, { volume }: LensState
 export const moreSummary = (
   file: LensFile,
   state: LensState,
-  { convention, isPerspective }: { convention: Convention; isPerspective: boolean },
+  { convention, isPerspective, savesData }: {
+    convention: Convention;
+    isPerspective: boolean;
+    /** Whether slices are coarser than they could be, or would be without "Full detail". */
+    savesData: boolean;
+  },
 ): string | null => {
   const { isLabels, isRgb, isPatient } = file;
   const { view, isSmooth, hasCrosshair, mixing, shown, projection, volume } = state;
   const overlap = !isRgb && shown.length > 1 && mixing === "maximum" && "Brightest";
-  if (view === "volume") {
-    return joined([overlap, isPerspective && "Perspective", volume.isFullDetail && "Full detail"]);
-  }
+  const detail = volume.isFullDetail && "Full detail";
+  if (view === "volume") return joined([overlap, isPerspective && "Perspective", detail]);
   const length = thicknessText(file, state);
   return joined([
     !isLabels && !hasMask(state) && isSmooth !== isPatient && (isSmooth ? "Smooth" : "Not smooth"),
     view === "slices" && !hasCrosshair && "No crosshair",
     overlap,
     isPatient && SIDES[convention],
+    view === "slices" && savesData && detail,
     !isLabels && isThick(file, state) && (isRgb ? length : `${length}, ${PROJECTIONS[projection]}`),
   ]);
 };

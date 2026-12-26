@@ -157,8 +157,8 @@ impl<'a> Sight<'a> {
     }
 
     /// Chooses the levels to read, so that all that is loaded of them is at most `room`
-    /// bricks per channel.
-    pub(crate) fn choose(&self, brick: BrickShape, room: u64) -> Choice {
+    /// bricks per channel. The best `coarser` ones are left out, but never the last one.
+    pub(crate) fn choose(&self, brick: BrickShape, room: u64, coarser: usize) -> Choice {
         let levels: Vec<(u32, LevelGeometry)> = (0..)
             .zip(&self.info().levels)
             .map(|(number, level)| (number, level.geometry))
@@ -168,10 +168,11 @@ impl<'a> Sight<'a> {
             })
             .collect();
         let geometries: Vec<_> = levels.iter().map(|(_, geometry)| *geometry).collect();
-        let candidates = match self {
+        let mut candidates = match self {
             Self::Plane(sight) => sight.candidates(&geometries),
             Self::Volume(sight) => sight.candidates(&geometries),
         };
+        candidates.drain(..coarser.min(candidates.len().saturating_sub(1)));
         let numbers: Vec<u32> = levels.iter().map(|(number, _)| *number).collect();
 
         let mut seen: BTreeMap<u32, Option<InSight>> = BTreeMap::new();

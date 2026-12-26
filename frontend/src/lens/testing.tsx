@@ -200,6 +200,7 @@ const viewportReport = ({ file, state }: LensSession, tile: Tile): ViewportRepor
       container: null,
       reduction: "none" as const,
       limited: false,
+      saving: null,
     },
     channels: shown.map(channelReport),
   };

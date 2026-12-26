@@ -102,6 +102,18 @@ pub struct DetailReport {
     pub reduction: Reduction,
     /// Whether a finer level would suit the pixels but does not fit into memory.
     pub limited: bool,
+    /// Whether a slice is shown coarser than its pixels ask for, so that a phone loads less.
+    pub saving: Option<Saving>,
+}
+
+/// What a phone does about a slice that costs too much beside other pictures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Saving {
+    /// It is shown coarser.
+    On,
+    /// It would be, but the view asks for all of it.
+    Off,
 }
 
 /// Where a slice lies.
@@ -246,6 +258,7 @@ pub(crate) fn describe(
             factor: geometry.scale.to_array(),
             reduction: info.levels.get(level as usize).map_or(Reduction::Unknown, |l| l.reduction),
             limited: scene.choice.limited || channels.iter().any(|c| c.left_out > 0),
+            saving: scene.saving,
         },
         plane: match &*scene.sight {
             Sight::Plane(sight) => Some(PlaneReport {

@@ -28,6 +28,6 @@ pub use lens_core::Failure;
 pub use lens_gpu::{Caps, Compiler, Fault, Gpu, GpuError, Interface, Reading, Renderer, Target};
 pub use lens_plan::{
     ChannelReport, DetailReport, Job, JobId, Limits, LoadLimits, Moment, PlaneReport, Report,
-    State, ViewportReport,
+    Saving, State, ViewportReport,
 };
 pub use machine::Machine;

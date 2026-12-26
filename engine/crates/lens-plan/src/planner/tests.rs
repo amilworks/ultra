@@ -8,6 +8,7 @@
 mod lost;
 mod on_screen;
 mod playing;
+mod saving;
 
 use std::collections::BTreeMap;
 
@@ -352,12 +353,13 @@ fn a_slice_comes_before_a_volume_that_has_less_to_load() {
 /// anything. If that would keep the picture waiting for long, they share the line.
 #[test]
 fn a_slice_that_somebody_stays_at_comes_before_pictures_that_show_nothing() {
-    for (edge, tiles) in [(1024, 16), (4096, 0)] {
+    for (edge, channels, tiles) in [(1024, 1, 16), (1024, 3, 48), (4096, 1, 0)] {
         let mut info = source(UVec3::new(edge, edge, 40), &[UVec3::ONE, UVec3::new(16, 16, 1)]);
+        info.channels = vec![ChannelInfo::default(); channels];
         for level in &mut info.levels {
             level.chunk = ChunkShape { x: 256, y: 256, z: 1, c: 1, t: 1 };
         }
-        let loading = LoadLimits { jobs: 24, bytes: 64 << 20 };
+        let loading = LoadLimits { jobs: 64, bytes: 64 << 20 };
         let limits = Limits { loading, ..limits(256) };
         let mut sim = Simulation::new(info, &[Look::Z, Look::X], limits);
         sim.plan();
@@ -376,7 +378,7 @@ fn a_slice_that_somebody_stays_at_comes_before_pictures_that_show_nothing() {
         sim.now = gone_at + 500.0 - 16.0;
         sim.plan();
         assert_eq!(sim.report(1).state, State::Loading);
-        assert_eq!(coming(&sim), tiles, "of {edge} x {edge} samples");
+        assert_eq!(coming(&sim), tiles, "of {channels} x {edge} x {edge} samples");
     }
 }
 

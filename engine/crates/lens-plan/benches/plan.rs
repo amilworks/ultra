@@ -76,6 +76,7 @@ fn hand_over(planner: &mut Planner, jobs: &[Job], now: f64) {
 fn at_rest(info: SourceInfo) -> (Planner, f64) {
     let mut planner = Planner::new(Limits {
         gpu_bytes: 512 << 20,
+        slices_bytes: None,
         texture_edge: 2048,
         cube_edge: 64,
         block_bytes: 4 << 20,

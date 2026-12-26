@@ -189,6 +189,12 @@ const unreached = (
   return `Nothing ${place} is ${limit}. ${advice}`;
 };
 
+/** As a part of the file, the coarsest of these pictures. */
+const detailText = (pictures: ViewportReport[]): string => {
+  const part = Math.round(Math.max(...pictures.flatMap(({ detail }) => detail.factor)));
+  return part > 1 ? `Shown at 1/${part} detail` : "Shown at less than full detail";
+};
+
 /** What a notice needs to know that is not in the report. */
 export interface Circumstances {
   /** So long the picture has been empty, and coarser than it should be. */
@@ -241,11 +247,10 @@ export const noticeAbout = (
   const volume = pictures.find(({ id }) => id === VOLUME);
   const empty = volume && unreached(file, state, volume, place);
   if (empty) return say(empty);
-  const limited = pictures.find(({ detail }) => detail.limited);
-  if (limited) {
-    const part = Math.round(Math.max(...limited.detail.factor));
-    return say(part > 1 ? `Shown at 1/${part} detail` : "Shown at less than full detail");
-  }
+  const saving = pictures.filter(({ detail }) => detail.saving === "on");
+  if (saving.length > 0) return say(`${detailText(saving)} to save data`, "full-detail");
+  const limited = pictures.filter(({ detail }) => detail.limited);
+  if (limited.length > 0) return say(detailText(limited));
   if (pictures.some((viewport) => mayMissSpots(file, state, viewport))) {
     return say("Small spots may be missing", more);
   }

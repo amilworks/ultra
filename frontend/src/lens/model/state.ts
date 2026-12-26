@@ -61,6 +61,7 @@ export interface VolumeLook {
   light: number;
   /** The first and the last sample that is left along x, y and z. */
   cut: [Vec2, Vec2, Vec2];
+  /** Also of the slices that a phone would show coarser to load less. */
   isFullDetail: boolean;
 }
 

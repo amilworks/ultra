@@ -200,6 +200,9 @@ export interface View {
   convention?: "as-stored" | "neurological" | "radiological";
   /** Slices that are shown as one, for pictures across x, y and z. The focus is in the middle. */
   slab?: { slices: Vec3; projection: Projection };
+  /** Beside other pictures on a phone. `full`: slices are never shown coarser to load less.
+   * `screen`, if left out. */
+  sliceDetail?: "screen" | "full";
   volume?: Partial<VolumeStyle>;
   /** Lines where the other slices on the stage are. `false`, if left out. */
   crosshair?: boolean;
@@ -345,6 +348,9 @@ export interface ViewportReport {
     reduction: Reduction;
     /** Whether a finer level would suit the pixels but does not fit into memory. */
     limited: boolean;
+    /** Whether a slice is shown coarser than its pixels ask for, so that a phone loads less. `off`:
+     * it would be, but the view asks for all of it. */
+    saving: "on" | "off" | null;
   };
   /** Only for slices. */
   plane: PlaneReport | null;

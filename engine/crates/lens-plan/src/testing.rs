@@ -51,6 +51,7 @@ pub(crate) fn extent(width: f64, height: f64) -> Extent {
 pub(crate) fn limits(gpu_mib: u64) -> Limits {
     Limits {
         gpu_bytes: gpu_mib << 20,
+        slices_bytes: None,
         texture_edge: 2048,
         cube_edge: 64,
         block_bytes: 2 << 20,

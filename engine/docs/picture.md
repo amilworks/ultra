@@ -393,6 +393,11 @@ most four samples wide on both axes: the samples of the others are averages, whi
 of the threshold although their parts are on both. Only what does not fit into its memory comes from
 a coarser one.
 
+On a phone, slices beside other pictures may be coarser than all of this. Together they then need no
+more of the file than pictures may take in GPU memory (160 MiB, after an accident less), as far as
+it has coarser levels. The report says so (`saving`), and with `sliceDetail: "full"` in the view
+they are not. A single slice never is.
+
 ## A volume
 
 Let `q(t) = o + t · d` be a ray in coordinates of level `L`, `A` the matrix that carries

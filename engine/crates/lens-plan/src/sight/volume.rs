@@ -229,7 +229,7 @@ mod tests {
         let level = |detail, room| {
             let style = VolumeStyle { detail, ..VolumeStyle::default() };
             let sight = Sight::Volume(VolumeSight::new(&info, camera, size, &style));
-            let choice = sight.choose(CUBE, room);
+            let choice = sight.choose(CUBE, room, 0);
             (choice.levels[0].level, choice.limited)
         };
         assert_eq!(level(Detail::Screen, 1000), (2, false));
@@ -245,7 +245,7 @@ mod tests {
         let level = |scale| {
             let camera = front(&info, size, scale);
             let sight = VolumeSight::new(&info, camera, size, &VolumeStyle::default());
-            Sight::Volume(sight).choose(CUBE, 1000).levels[0].level
+            Sight::Volume(sight).choose(CUBE, 1000, 0).levels[0].level
         };
         assert_eq!([level(2.56), level(1.0), level(0.5), level(0.25)], [2, 2, 1, 0]);
     }

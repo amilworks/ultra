@@ -203,7 +203,7 @@ const expectRoom = async (visitor, finger = 0) => {
 };
 
 /** Which pieces of the glass lie on each other. A small tile has nothing free in its middle. */
-const coveredOn = async ({ page }) =>
+export const coveredOn = async ({ page }) =>
   (await page.evaluate(glassFaults)).filter((fault) => fault.includes(" lies on "));
 
 /** All that is written on the picture can be read, and what is under the pointer is among it. */

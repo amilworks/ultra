@@ -1,7 +1,7 @@
 import { screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Report } from "../../engine/protocol";
-import type { LensView } from "../../model/state";
+import { chooseView, type LensView } from "../../model/state";
 import { preferences, setPreferences } from "../../preferences";
 import { CELLS, COLOR_STACK, ORGANS, reportOn, SCAN, STAINS, type FileLike } from "../../testing";
 import { at, choose, click, groups, openPanel, press } from "./testing";
@@ -93,6 +93,26 @@ describe("Thickness", () => {
     press("Thickness", "End");
     expect(at("Thickness")).toBe("40 slices");
     expect(screen.queryByRole("radiogroup", { name: "Through the thickness" })).toBeNull();
+  });
+});
+
+describe("Full detail", () => {
+  it("is offered in Slices only where a phone loads less for them, or would", () => {
+    const { session, report, state, apply } = openPanel(CELLS, { view: "slices" });
+    click("button", "More");
+    const offers = (saving: "on" | "off" | null) => {
+      const whole = reportOn(session);
+      whole.viewports[0].detail.saving = saving;
+      report(whole);
+      return inMore().includes("Full detail");
+    };
+    expect([offers(null), offers("on")]).toEqual([false, true]);
+    click("switch", "Full detail");
+    expect(state().volume.isFullDetail).toBe(true);
+    expect([offers(null), offers("off")]).toEqual([false, true]);
+    // The last report is still about Slices then.
+    apply(chooseView("2d"));
+    expect(inMore()).not.toContain("Full detail");
   });
 });
 

@@ -399,9 +399,22 @@ export const DOSES = plateOf({
   codeIn: ([well], at) => (well === 0 ? 100 : 100 + (at % 100) * 100 * well),
 });
 
+/** Slices across x and y need all 185 MB of its finest level, which has an image in each chunk. No
+ * picture of it is compared, so what it holds is everywhere the same. */
+export const DEEP = {
+  id: "lens_deep",
+  name: "deep.tif",
+  document: () => {
+    const grid = { size: [1024, 1024, 176], chunk: [1024, 1024, 1], levels: 4, type: "uint8" };
+    return documentOf({ ...grid, ultra: { channels: [{ window: [0, 255] }] } });
+  },
+  chunk: (inStore) => BYTES.subarray(0, (1024 >> Number(inStore[0])) ** 2),
+};
+const BYTES = Buffer.from(Array.from({ length: 1024 * 1024 }, (_, i) => i % 251));
+
 export const FILES = [
   ...[CELLS, YEAST, MITOSIS, HEAD, PLAIN, PHOTO, DARK, HEIGHTS],
-  ...[HOLLOW, UNSTAINED, MASKS, NUCLEI, STORE, TISSUE, SCREEN, PLATE, DOSES],
+  ...[HOLLOW, UNSTAINED, MASKS, NUCLEI, STORE, TISSUE, SCREEN, PLATE, DOSES, DEEP],
 ];
 
 /** As the server lists them. */

@@ -13,6 +13,7 @@ import { NUMBERS } from "./interface/numbers.mjs";
 import { OPENING } from "./interface/opening.mjs";
 import { PLAYING } from "./interface/playing.mjs";
 import { ROOM } from "./interface/room.mjs";
+import { SAVING } from "./interface/saving.mjs";
 import { TOUCH } from "./interface/touch.mjs";
 import { TROUBLE } from "./interface/trouble.mjs";
 import { VOLUME } from "./interface/volume.mjs";
@@ -33,6 +34,7 @@ export const INTERFACE = [
   ...KEYS,
   ...MENUS,
   ...TOUCH,
+  ...SAVING,
   ...TROUBLE,
   ...LEAVING,
 ].map((one) => ({ on: WHOLE_APP, ...one }));

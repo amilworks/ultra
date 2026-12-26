@@ -17,7 +17,7 @@ use lens_core::{
     color::Rgb,
     glam::{DVec3, UVec2, UVec3},
     source::{ChunkShape, Registration},
-    view::{Look, Stage, View, Viewport},
+    view::{Detail, Look, Stage, View, Viewport},
 };
 use lens_plan::{Job, Limits, LoadLimits, Plan, Planner, State};
 
@@ -43,6 +43,7 @@ const GIGABIT: Line = Line { latency_ms: 6.0, mbit: 900.0 };
 /// What the engine allows on a computer, and on a phone.
 const COMPUTER: Limits = Limits {
     gpu_bytes: 512 << 20,
+    slices_bytes: None,
     texture_edge: 2048,
     cube_edge: 64,
     block_bytes: 16 << 20,
@@ -50,6 +51,7 @@ const COMPUTER: Limits = Limits {
 };
 const PHONE: Limits = Limits {
     gpu_bytes: 160 << 20,
+    slices_bytes: Some(160 << 20),
     block_bytes: 4 << 20,
     loading: LoadLimits { jobs: 8, bytes: 32 << 20 },
     ..COMPUTER
@@ -657,12 +659,14 @@ fn the_next_slice_does_not_wait_for_the_volume() {
 }
 
 /// A block of the volume, or of a slice across x, is cut from many images. While it is on its way,
-/// it takes more memory than requests may have, and the line for seconds.
+/// it takes more memory than requests may have, and the line for seconds. A phone loads those of
+/// slices only if somebody asks for them.
 #[test]
 fn the_next_slices_do_not_wait_for_a_block_of_large_images() {
     for (limits, depth) in [(COMPUTER, 100), (PHONE, 100), (PHONE, 400)] {
         for line in [HOME, CAMPUS] {
             let mut browser = Browser::within(limits, images(depth), &FOUR_UP, 1, line);
+            browser.set(|view| view.slice_detail = Detail::Full);
             browser.until(covered);
             for z in [20.0, 80.0, 35.0, 65.0] {
                 browser.run(browser.now + 700.0);
@@ -1048,8 +1052,7 @@ fn the_volume_is_there_as_soon_as_the_line_allows() {
         browser.run(3000.0);
         browser.set(|view| view.focus.z = 61.0);
         browser.until(complete);
-        let samples: u64 = browser.cache.iter().map(|&chunk| browser.samples(chunk)).sum();
-        let alone = samples as f64 * info.voxel.size() as f64 / line.bytes_per_ms();
+        let alone = bytes_that_came(&browser) / line.bytes_per_ms();
         assert!(browser.now < alone * 1.05, "{} ms instead of {alone} ms", browser.now);
         assert_eq!(browser.repeated, 0);
     }
@@ -1071,6 +1074,24 @@ fn a_sharp_slice_stays_sharp_while_the_volume_arrives() {
         browser.run(browser.now + FRAME);
         assert!(is_sharp(&browser.plan), "coarse again after {} ms", browser.now);
     }
+}
+
+/// The bytes of all chunks that have arrived.
+fn bytes_that_came(browser: &Browser) -> f64 {
+    let samples: u64 = browser.cache.iter().map(|&chunk| browser.samples(chunk)).sum();
+    samples as f64 * browser.planner.source().unwrap().voxel.size() as f64
+}
+
+/// The slices across x and y need a piece of each of the 300 images, which have 630 MB.
+#[test]
+fn a_phone_loads_a_quarter_of_a_large_stack_for_slices() {
+    let size = UVec3::new(1024, 1024, 300);
+    let boxes = |s: UVec3| if s == size { s.with_z(1) } else { UVec3::new(128, 128, 32) };
+    let info = source(size, VoxelType::U16, &halved(4, UVec3::ONE), boxes);
+    let mut browser = Browser::within(PHONE, info, &FOUR_UP, 1, HOME);
+    browser.until(complete);
+    let bytes = bytes_that_came(&browser);
+    assert!(bytes < 160e6, "{bytes} bytes");
 }
 
 #[path = "slow_lines/playing.rs"]

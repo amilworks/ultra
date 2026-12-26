@@ -156,8 +156,15 @@ describe("the engine draws", () => {
   });
 
   it("as much detail as the screen can show, or all of it", () => {
-    expect(viewOf(CELLS).volume?.detail).toBe("screen");
-    expect(viewOf(CELLS, setVolume({ isFullDetail: true })).volume?.detail).toBe("full");
+    const detailOf = (...edits: Edit[]) => {
+      const { sliceDetail, volume } = viewOf(CELLS, ...edits);
+      return [sliceDetail, volume?.detail];
+    };
+    const all = setVolume({ isFullDetail: true });
+    expect(detailOf(chooseView("volume"))).toEqual(["screen", "screen"]);
+    expect(detailOf(chooseView("volume"), all)).toEqual(["full", "full"]);
+    // The small volume in Slices does not take it over.
+    expect(detailOf(chooseView("slices"), all)).toEqual(["full", "screen"]);
   });
 
   it("a volume as it was set", () => {

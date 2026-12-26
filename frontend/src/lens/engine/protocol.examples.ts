@@ -196,6 +196,7 @@ export const opened: Whole<P.Opened> = {
         1
       ]
     },
+    "sliceDetail": "full",
     "time": 1,
     "volume": {
       "clip": [
@@ -291,7 +292,8 @@ export const tick: Whole<P.TickMessage> = {
           ],
           "level": 0,
           "limited": false,
-          "reduction": "none"
+          "reduction": "none",
+          "saving": "on"
         },
         "exact": true,
         "fitted": false,
@@ -463,6 +465,11 @@ export const states: Names<P.ViewportState> = {
   "preview": "preview"
 };
 
+export const savings: Names<NonNullable<P.ViewportReport["detail"]["saving"]>> = {
+  "off": "off",
+  "on": "on"
+};
+
 export const ignored: Kinds<P.Ignored> = {
   "focus": {
     "kind": "focus"
@@ -603,6 +610,7 @@ export const view: Whole<P.View> = {
       1
     ]
   },
+  "sliceDetail": "full",
   "time": 1,
   "volume": {
     "clip": [

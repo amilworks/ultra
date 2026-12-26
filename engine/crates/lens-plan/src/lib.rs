@@ -34,4 +34,4 @@ pub use lens_core::Failure;
 pub use loading::{Job, JobId, LoadLimits};
 pub use moments::Moment;
 pub use planner::{Limits, Plan, Planner};
-pub use report::{ChannelReport, DetailReport, PlaneReport, Report, State, ViewportReport};
+pub use report::{ChannelReport, DetailReport, PlaneReport, Report, Saving, State, ViewportReport};

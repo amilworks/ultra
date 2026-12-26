@@ -23,6 +23,8 @@ export const documentOf = ({ size, chunk, type, times = 1, channels = 1, levels 
   const axes = names.map((name) => ({ name, type: kinds[name] ?? "space" }));
   const ome = { version: "0.5", multiscales: [{ axes, datasets }] };
   const group = { zarr_format: 3, node_type: "group", attributes: { ome } };
+  // No chunk is larger than its level.
+  const chunkAt = (step) => chunk.map((edge, axis) => Math.min(edge, size[axis] / step));
   const folder = image && `${image}/`;
   const metadata = { [`${folder}zarr.json`]: JSON.stringify(group) };
   for (const [level, step] of steps.entries()) {
@@ -33,7 +35,7 @@ export const documentOf = ({ size, chunk, type, times = 1, channels = 1, levels 
       data_type: type,
       chunk_grid: {
         name: "regular",
-        configuration: { chunk_shape: [1, 1, ...[...chunk].reverse()] },
+        configuration: { chunk_shape: [1, 1, ...chunkAt(step).reverse()] },
       },
       chunk_key_encoding: { name: "default", configuration: { separator: "/" } },
       fill_value: 0,

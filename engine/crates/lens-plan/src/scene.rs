@@ -3,7 +3,8 @@
 use std::rc::Rc;
 
 use lens_core::{
-    Axis, BrickKey, BrickShape, BrickStats, CodeWindow, LevelGeometry, Semantics, Tone, VoxelType,
+    Axis, BrickKey, BrickShape, BrickStats, CodeWindow, Level, LevelGeometry, Semantics, Tone,
+    VoxelType,
     camera::Extent,
     color::label_of,
     glam::{DMat3, UVec2, UVec3, Vec2},
@@ -21,6 +22,7 @@ use crate::{
     moments::Moment,
     on_screen::Picture,
     overlay::Pen,
+    report::Saving,
     sight::{Choice, InSight, PlaneSight, Purpose, Sight, VolumeSight},
 };
 
@@ -46,6 +48,9 @@ pub(crate) struct Scene<'a> {
     pub(crate) choice: Rc<Choice>,
     /// Bricks per channel that it may use.
     room: u64,
+    /// How many of the levels that would suit its pixels better it leaves out.
+    coarser: usize,
+    pub(crate) saving: Option<Saving>,
     /// Its position among the viewports. Slices come first, and of these the one with the least to
     /// load.
     pub(crate) turn: usize,
@@ -86,10 +91,20 @@ impl<'a> Scene<'a> {
                 Sight::Volume(VolumeSight::new(info, camera, extent, &view.volume))
             }
         };
-        let choice = Rc::new(sight.choose(brick, room));
-        let time = moment.time;
-        let sight = Rc::new(sight);
-        Some(Self { subject, viewport, rect, brick, time, sight, choice, room, turn: 0 })
+        let choice = Rc::new(sight.choose(brick, room, 0));
+        Some(Self {
+            subject,
+            viewport,
+            rect,
+            brick,
+            time: moment.time,
+            sight: Rc::new(sight),
+            choice,
+            room,
+            coarser: 0,
+            saving: None,
+            turn: 0,
+        })
     }
 
     pub(crate) fn picture(&self) -> Picture {
@@ -100,7 +115,12 @@ impl<'a> Scene<'a> {
         (self.viewport.id, self.time, slice)
     }
 
-    /// Samples in the chunks that the wanted level needs for each channel.
+    /// The level that is shown once everything has arrived. `None` if there is nothing to see.
+    pub(crate) fn level(&self) -> Option<u32> {
+        self.choice.levels.first().map(|seen| seen.level)
+    }
+
+    /// Samples in the chunks that the wanted level needs.
     pub(crate) fn cost(&self) -> u64 {
         self.choice.levels.first().map_or(0, |seen| self.cost_of(seen))
     }
@@ -125,12 +145,48 @@ impl<'a> Scene<'a> {
     }
 
     fn cost_of(&self, seen: &InSight) -> u64 {
-        let info = self.subject.info;
-        let Some(level) = info.levels.get(seen.level as usize) else { return 0 };
+        let Some(level) = self.subject.info.levels.get(seen.level as usize) else { return 0 };
         let first = seen.window.min * self.brick.size();
         let end = first + seen.window.dims * self.brick.size();
+        let mut samples = level.samples_touched(first, end);
+        // The last chunk may be smaller. If it counted as less, the slices beside this one would
+        // change their level when somebody reaches it.
+        if let Some(axis) = self.normal().map(Axis::index) {
+            let chunks = level.chunks_touched(first, end)[axis];
+            samples[axis] = chunks.saturating_mul(level.chunk_size()[axis]);
+        }
+        self.samples_in_chunks(level, samples)
+    }
+
+    /// The same for all of a level.
+    pub(crate) fn cost_of_all(&self, level: u32) -> u64 {
+        let level = self.subject.info.levels.get(level as usize);
+        level.map_or(0, |level| self.samples_in_chunks(level, level.geometry.size))
+    }
+
+    /// Samples in chunks that have so many along each axis. Channels and time points in the same
+    /// chunk arrive together, whether they are shown or not.
+    fn samples_in_chunks(&self, level: &Level, samples: UVec3) -> u64 {
+        let Subject { info, view, .. } = self.subject;
+        let chunk_of = |channel: u32| channel / level.chunk.c.max(1);
+        let arriving = (0..).zip(&info.channels).filter(|(channel, _)| {
+            view.channels.iter().any(|shown| chunk_of(shown.channel) == chunk_of(*channel))
+        });
+        let channels = arriving.count() as u64;
         let times = level.chunk.t.min(info.times).max(1);
-        num::volume(level.samples_touched(first, end)).saturating_mul(times.into())
+        num::volume(samples).saturating_mul(channels).saturating_mul(times.into())
+    }
+
+    /// Whether this is a slice that can be shown coarser.
+    pub(crate) fn has_coarser(&self) -> bool {
+        self.normal().is_some() && self.choice.levels.len() > 1
+    }
+
+    /// The same, with one more of the better levels left out.
+    pub(crate) fn coarser(&self) -> Self {
+        let coarser = self.coarser + 1;
+        let choice = Rc::new(self.sight.choose(self.brick, self.room, coarser));
+        Self { coarser, choice, ..self.clone() }
     }
 
     /// The same viewport at another moment.
@@ -140,7 +196,7 @@ impl<'a> Scene<'a> {
             let slice = moment.slices[plane.layout.normal.index()];
             if slice != plane.slice {
                 let sight = Sight::Plane(plane.at(slice));
-                scene.choice = Rc::new(sight.choose(self.brick, self.room));
+                scene.choice = Rc::new(sight.choose(self.brick, self.room, self.coarser));
                 scene.sight = Rc::new(sight);
             }
         }

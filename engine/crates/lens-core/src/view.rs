@@ -222,7 +222,7 @@ impl VolumeMode {
     }
 }
 
-/// Which resolution level a volume at rest is drawn from.
+/// Which resolution level a picture at rest is drawn from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Detail {
@@ -448,6 +448,10 @@ pub struct View {
     /// Slab thickness for slice views.
     #[serde(default)]
     pub slab: Slab,
+    /// How fine slices beside other pictures are. With [`Detail::Screen`] a phone may show them
+    /// coarser than the screen is, to load less. With [`Detail::Full`] they are as fine as alone.
+    #[serde(default)]
+    pub slice_detail: Detail,
     /// Volume view settings.
     #[serde(default)]
     pub volume: VolumeStyle,
@@ -509,6 +513,7 @@ impl View {
             interpolation: Interpolation::Linear,
             convention: Convention::default(),
             slab: Slab::default(),
+            slice_detail: Detail::Screen,
             volume: VolumeStyle { mode, ..VolumeStyle::default() },
             crosshair: true,
             playing: None,

@@ -1,5 +1,7 @@
 //! Turns a view into requests and a picture.
 
+mod saving;
+
 use std::{collections::BTreeMap, mem};
 
 use lens_core::{
@@ -22,12 +24,16 @@ use crate::{
     scene::{Scene, device_rect, is_there},
     sight::{InSight, Purpose},
 };
+use saving::save;
 
 /// What the device allows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// GPU memory for bricks, in bytes.
     pub gpu_bytes: u64,
+    /// What slices beside other pictures may need of the file together, decoded, in bytes. `None`
+    /// if that does not matter.
+    pub slices_bytes: Option<u64>,
     /// The longest edge of a 3D texture.
     pub texture_edge: u32,
     /// The longest edge of a volume brick, a power of two.
@@ -362,7 +368,8 @@ impl Planner {
         self.timeline.play(view.playing);
         self.timeline.ask(asked, now);
         let scrubs_until = self.timeline.scrubs_until();
-        let scenes = look(subject, cuts, &self.cameras, atlas.spec(), asked);
+        let limit = self.limits.slices_bytes;
+        let scenes = look(subject, cuts, &self.cameras, (atlas.spec(), limit), asked);
 
         let is_there = |id: &BrickId| is_there(subject, atlas, id);
         // A brick that will never arrive is not worth waiting for.
@@ -455,7 +462,7 @@ impl Planner {
         };
         // Others wait for no more than a portion of it.
         let (sought, portion) = (self.timeline.sought(now), self.loader.portion());
-        let bytes = (view.channels.len() * info.voxel.size()) as u64;
+        let bytes = info.voxel.size() as u64;
         let is_sought = |scene: &Scene<'_>| {
             let is_new = scene.normal().is_some_and(|axis| sought[axis.index()]);
             is_new && scene.cost().saturating_mul(bytes) <= portion
@@ -525,19 +532,23 @@ impl Planner {
 /// They share the memory. If there is enough for what all of them need, and for one more
 /// slice, everybody gets that. Otherwise slices get up to half of it, but rarely need that
 /// much. A volume uses everything they leave, apart from some room for the next slices.
+///
+/// `slices_bytes` is what slices may need of the file, if there is more than one picture.
 fn look<'a>(
     subject: Subject<'a>,
     cuts: &Cuts,
     cameras: &Cameras,
-    spec: &AtlasSpec,
+    (spec, slices_bytes): (&AtlasSpec, Option<u64>),
     moment: Moment,
 ) -> Vec<Scene<'a>> {
     let channels = subject.view.channels.len().max(1) as u64;
     let pages = u64::from(spec.page_count());
+    let samples = |bytes: u64| bytes / subject.info.voxel.size() as u64;
+    let to_load = slices_bytes.filter(|_| subject.stage.viewports.len() > 1).map(samples);
     let look_through =
         |viewports: &[(usize, &'a Viewport)], share: u64| -> Vec<(usize, Scene<'a>)> {
             let count = viewports.len() as u64;
-            viewports
+            let mut scenes: Vec<_> = viewports
                 .iter()
                 .filter_map(|&(place, viewport)| {
                     let brick = cuts.brick(viewport.look);
@@ -546,7 +557,11 @@ fn look<'a>(
                     let scene = Scene::new(subject, viewport, camera, moment, (brick, room))?;
                     Some((place, scene))
                 })
-                .collect()
+                .collect();
+            if let Some(limit) = to_load {
+                save(&mut scenes, limit);
+            }
+            scenes
         };
 
     let viewports: Vec<_> =

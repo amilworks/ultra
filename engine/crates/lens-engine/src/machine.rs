@@ -34,9 +34,12 @@ impl Machine {
             _ if memory_gb >= 16.0 => 1024,
             _ => 512,
         };
+        let gpu_bytes = ((gpu * MIB) >> retreat.min(4)).max(64 * MIB);
         let workers = self.workers.max(1);
         Limits {
-            gpu_bytes: ((gpu * MIB) >> retreat.min(4)).max(64 * MIB),
+            gpu_bytes,
+            // An ordinary scan has as much, 300 images of 512 × 512 samples, and stays exact.
+            slices_bytes: self.handheld.then_some(gpu_bytes),
             texture_edge: caps.cube_edge,
             cube_edge: 64,
             block_bytes: if self.handheld { 4 * MIB } else { 16 * MIB },
@@ -83,6 +86,16 @@ mod tests {
             (limits.block_bytes / MIB, limits.loading.bytes / MIB)
         };
         assert_eq!((blocks(desk), blocks(phone)), ((16, 128), (4, 32)));
+    }
+
+    #[test]
+    fn only_a_phone_loads_less_for_slices() {
+        let slices = |handheld, retreat| {
+            let machine = Machine { handheld, ..Machine::default() };
+            machine.limits(&caps(Interface::WebGpu, false), retreat).slices_bytes
+        };
+        let phone = [0, 1].map(|retreat| slices(true, retreat));
+        assert_eq!((slices(false, 0), phone), (None, [Some(160 * MIB), Some(80 * MIB)]));
     }
 
     #[test]

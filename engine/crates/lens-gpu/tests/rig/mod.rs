@@ -54,6 +54,7 @@ impl Rig {
     pub(crate) fn new() -> Self {
         let limits = Limits {
             gpu_bytes: 256 << 20,
+            slices_bytes: None,
             texture_edge: 2048,
             cube_edge: 64,
             block_bytes: 4 << 20,

@@ -6,8 +6,8 @@ use lens_core::{
     geometry::Convention,
     glam::{DVec2, UVec2},
     view::{
-        ChannelColor, ChannelView, Interpolation, Look, Mixing, Slab, Stage, View, Viewport,
-        VolumeStyle,
+        ChannelColor, ChannelView, Detail, Interpolation, Look, Mixing, Slab, Stage, View,
+        Viewport, VolumeStyle,
     },
 };
 
@@ -39,6 +39,7 @@ pub fn view(info: &SourceInfo, window: Window) -> View {
         interpolation: Interpolation::Linear,
         convention: Convention::AsStored,
         slab: Slab::default(),
+        slice_detail: Detail::Screen,
         volume: VolumeStyle::default(),
         crosshair: false,
         playing: None,

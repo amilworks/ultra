@@ -113,6 +113,11 @@ The engine asks for no more than it may take on the machine it runs on. The numb
 | Other computers | 512 MiB | 16 MiB | 128 MiB | up to 6 |
 | 16 GB of memory or more | 1024 MiB | 16 MiB | 128 MiB | up to 6 |
 
+On a phone, slices beside each other need no more than these 160 MiB of the file either, unless it
+has no coarser levels or somebody asks for all of them. They load more than they need in a window
+that keeps nothing, such as a private one. There the images that the data workers have no room for
+are asked for again.
+
 Data that does not fit is shown at the level that does, and the report says so. A picture
 never fails because a file is large. For a moment more may be under way than the table allows:
 the first parts of a picture wait only for each other, and the details of the slice with the least

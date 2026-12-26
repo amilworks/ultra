@@ -320,7 +320,7 @@ as usual, such as `10 slices, Maximum`, and for patients which side is left.
 | Overlap: Add, Brightest | More than one channel |
 | Left and right: Neurological, Radiological, As stored | 2D and Slices, patients |
 | Perspective, with an angle of 30° from the lower to the upper edge | Volume |
-| Full detail | Volume, if the file has coarser levels |
+| Full detail | Volume, if the file has coarser levels. On a phone also Slices, if they are shown coarser to load less. It is one switch for both |
 | Thickness, with Maximum, Average or Minimum once it is more than one slice | 2D and Slices, data with depth, not for labels. Colour pictures are averaged, without a choice |
 
 Thickness is one slice or a length that is the same in all directions: `5 mm`. If the file does
@@ -537,6 +537,7 @@ they come once and stay (`hooks/use-long-wait`).
 | Coarser data is shown for more than 2 s, and nothing plays | Loading detail |
 | Not all of it fits into memory, and the file has nothing coarser | Only the middle is shown. The rest doesn’t fit into memory |
 | A volume is empty, because nothing in it is above Surface at or Hide below | Nothing here is above 4012. Lower “Surface at”. Of a mask: Nothing here is above 3900. Lower “Threshold”. Of several: Nothing here is above its threshold. Lower “Threshold”. With several channels: Nothing here is brighter than 12%. Of coarser data, which may miss what is small: Nothing at this detail is above 4012. If the contrast begins above all of it: Nothing here is above 4012. Change the contrast |
+| On a phone, the slices beside each other would need more of the file than its GPU memory (160 MiB, after an accident less) | Shown at 1/2 detail to save data · Full detail |
 | The finest fitting level does not fit into memory | Shown at 1/4 detail. If only the pixels are fewer than the screen has: Shown at less than full detail |
 | A largest or smallest value is taken from averages, or a mask is made of them | Small spots may be missing · Full detail |
 | The file has no data for anything in sight | The file has no data here. Of coarser data: The file has no data at this detail · Full detail |
@@ -563,7 +564,7 @@ may all be 0 where a mask has a thousand small cells, and an average has no valu
 samples have none.
 
 "1/4 detail" is the number of file samples along one side of a shown one. "Full detail" is
-offered in the volume view, where it is a control. In Slices the small volume does not count:
+offered where it is a control (section 3). In Slices the small volume does not count:
 it nearly always shows less than the file has, and the words would lie on a slice, which misses
 nothing. Only if parts of it are missing for lack of memory, and nothing else is to be said, there
 is a line: Only the middle of the volume is shown. The rest doesn’t fit into memory.

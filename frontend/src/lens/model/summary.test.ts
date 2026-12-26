@@ -14,8 +14,8 @@ const cut = (like: FileLike, ...edits: Edit[]) => cutSummary(...setUp(like, edit
 const more = (
   like: FileLike,
   edits: Edit[] = [],
-  { convention = "neurological" as Convention, isPerspective = false } = {},
-) => moreSummary(...setUp(like, edits), { convention, isPerspective });
+  { convention = "neurological" as Convention, isPerspective = false, savesData = false } = {},
+) => moreSummary(...setUp(like, edits), { convention, isPerspective, savesData });
 
 describe("under a closed Cutaway stands what is left of the volume", () => {
   it("in the directions in which it is cut, with slices counted from 1", () => {
@@ -79,6 +79,18 @@ describe("under a closed More stands what is not as usual", () => {
     expect(more(CELLS, unusual, { isPerspective: true })).toBe(
       "Brightest · Perspective · Full detail",
     );
+  });
+
+  it("in Slices the full detail only where a phone would load less", () => {
+    const isFull = setVolume({ isFullDetail: true });
+    const edits = [chooseView("slices"), isFull];
+    expect(more(CELLS, edits)).toBeNull();
+    const thick = [...edits, setDrawing({ thickness: 20 })];
+    expect(more(SCAN, thick, { savesData: true })).toBe(
+      "Patient’s left on the left · Full detail · 20 mm, Maximum",
+    );
+    // The last report may still be about Slices.
+    expect(more(CELLS, [chooseView("2d"), isFull], { savesData: true })).toBeNull();
   });
 
   it("nothing about how channels overlap while there is one", () => {

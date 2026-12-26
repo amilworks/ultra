@@ -38,6 +38,11 @@ export function More() {
     const camera = viewportOf(report, VOLUME)?.camera;
     return camera?.kind === "volume" && camera.fieldOfView !== null;
   });
+  // Only a phone shows slices coarser to load less.
+  const savesData = useStore(
+    session.report,
+    (report) => report?.viewports.some(({ detail }) => detail.saving !== null) ?? false,
+  );
   // No sample has a value between inside and outside of a mask.
   const isMasked = useStore(session.state, hasMask);
   const { view, isSmooth, hasCrosshair, mixing, isFullDetail, isMixed, summary } = useStore(
@@ -49,7 +54,7 @@ export function More() {
       mixing: state.mixing,
       isFullDetail: state.volume.isFullDetail,
       isMixed: state.shown.length > 1,
-      summary: moreSummary(file, state, { convention, isPerspective }),
+      summary: moreSummary(file, state, { convention, isPerspective, savesData }),
     }),
   );
   const isVolume = view === "volume";
@@ -57,6 +62,9 @@ export function More() {
   const hasOverlap = isMixed && !file.isRgb;
   const hasSides = !isVolume && file.isPatient;
   const hasThickness = !isVolume && file.hasDepth && !file.isLabels;
+  const hasDetail = isVolume
+    ? file.opened.info.levels.length > 1
+    : view === "slices" && savesData;
   // In the other views there always is something: the crosshair, the perspective.
   if (view === "2d" && !hasSmooth && !hasOverlap && !hasSides && !hasThickness) return null;
   return (
@@ -110,7 +118,7 @@ export function More() {
             }}
           />
         ) : null}
-        {isVolume && file.opened.info.levels.length > 1 ? (
+        {hasDetail ? (
           <ViewerPanelSwitch
             label="Full detail"
             checked={isFullDetail}

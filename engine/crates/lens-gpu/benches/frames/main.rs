@@ -104,6 +104,7 @@ fn main() {
         let volume = make();
         let mut planner = Planner::new(Limits {
             gpu_bytes: 1 << 30,
+            slices_bytes: None,
             texture_edge: 2048,
             cube_edge: 64,
             block_bytes: 4 << 20,

@@ -450,3 +450,75 @@ func notePositiveInt64(value any) (int64, bool) {
 	}
 	return 0, false
 }
+
+// The two note editing surfaces. Values are stored verbatim in
+// control_notes.editor_mode.
+const (
+	NoteEditorModeMarkdown  = "markdown"
+	NoteEditorModePlaintext = "plaintext"
+)
+
+// NoteRecord is a user's personal note: markdown as the source of truth,
+// owner-scoped everywhere it is read. Deletion is HARD deletion — a note the
+// user deletes is erased, not concealed.
+type NoteRecord struct {
+	NoteID       string `json:"note_id"`
+	UserID       string `json:"user_id,omitempty"`
+	OrgID        string `json:"org_id,omitempty"`
+	Title        string `json:"title"`
+	BodyMarkdown string `json:"body_markdown"`
+	Pinned       bool   `json:"pinned"`
+	// EditorMode is the owner's editing surface for this note — "markdown"
+	// (rich, doc-style) or "plaintext" (raw mono). Sticky per note; purely a
+	// presentation preference. The body is plain markdown in either mode.
+	EditorMode string `json:"editor_mode"`
+	// Revision is the monotonic compare-and-swap token for every mutation.
+	// ContentDigest identifies the title/body bytes used for model provenance;
+	// it is descriptive and must never be treated as mutation authority.
+	Revision         int64     `json:"revision"`
+	ContentDigest    string    `json:"content_digest"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
+	ContentUpdatedAt time.Time `json:"content_updated_at"`
+}
+
+// NoteListItem is the list-pane projection: no full body, just enough to
+// render a row (the snippet is computed server-side from the body head).
+type NoteListItem struct {
+	NoteID           string    `json:"note_id"`
+	Title            string    `json:"title"`
+	Snippet          string    `json:"snippet"`
+	Pinned           bool      `json:"pinned"`
+	Revision         int64     `json:"revision"`
+	UpdatedAt        time.Time `json:"updated_at"`
+	ContentUpdatedAt time.Time `json:"content_updated_at"`
+}
+
+type NoteListInput struct {
+	UserID string
+	Query  string
+	Sort   NoteListSort
+	Limit  int
+	Offset int
+}
+
+type NoteListSort string
+
+const (
+	NoteListSortBrowse NoteListSort = "browse"
+	NoteListSortRecent NoteListSort = "recent"
+)
+
+type NoteListPage struct {
+	Notes      []NoteListItem
+	TotalCount int
+}
+
+// NoteUpdateInput carries a partial update; nil fields are left untouched.
+type NoteUpdateInput struct {
+	ExpectedRevision int64
+	Title            *string
+	BodyMarkdown     *string
+	Pinned           *bool
+	EditorMode       *string
+}

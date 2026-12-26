@@ -45,7 +45,8 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 TEST_PRAIRIE = REPO_ROOT / "test-prairie"
 FRAME = "EnrNE_Day2_Run1__0211"
 
-pytestmark = pytest.mark.skipif(
+# The survey frames are not in the repository; everything else runs without them.
+needs_survey_frames = pytest.mark.skipif(
     not (TEST_PRAIRIE / f"{FRAME}.JPG").is_file(),
     reason="test-prairie fixtures not present",
 )
@@ -81,6 +82,7 @@ def materialized(tmp_path_factory) -> tuple[dict, Path]:
 # -------------------------------------------------------------- frame source
 
 
+@needs_survey_frames
 def test_local_directory_frame_source_lists_gt_frames() -> None:
     source = LocalDirectoryFrameSource(TEST_PRAIRIE)
     frames = source.list_frames()
@@ -349,6 +351,7 @@ def test_resolve_frame_source_routes_bisque_with_params(monkeypatch, tmp_path) -
 # ------------------------------------------------------------ materialization
 
 
+@needs_survey_frames
 def test_materialize_emits_standard_item_with_exif_and_identity(materialized) -> None:
     manifest, _ = materialized
     assert manifest["model_key"] == "yolov5_rarespot"
@@ -377,6 +380,7 @@ def test_materialize_emits_standard_item_with_exif_and_identity(materialized) ->
     assert item["source_ref"]["frame_stem"] == FRAME
 
 
+@needs_survey_frames
 def test_materialize_selects_gt2_and_matches_census_counts(materialized) -> None:
     manifest, _ = materialized
     item = manifest["items"][0]
@@ -392,6 +396,7 @@ def test_materialize_selects_gt2_and_matches_census_counts(materialized) -> None
     assert len(item["metadata"]["ignore_boxes"]) == expected["prairie_dog_in_burrow"]
 
 
+@needs_survey_frames
 def test_materialize_tiles_full_frame_and_labels_only_model_classes(materialized) -> None:
     manifest, workdir = materialized
     item = manifest["items"][0]
@@ -409,6 +414,7 @@ def test_materialize_tiles_full_frame_and_labels_only_model_classes(materialized
     assert class_ids <= {0, 1}  # nc=2; no third class ever reaches the trainer
 
 
+@needs_survey_frames
 def test_pdib_boxes_became_gray_ignore_regions_with_no_label_rows(materialized) -> None:
     from PIL import Image
 
@@ -452,6 +458,7 @@ def test_pdib_boxes_became_gray_ignore_regions_with_no_label_rows(materialized) 
     assert checked > 0, "no pdib box landed strictly inside a tile - fixture assumption broke"
 
 
+@needs_survey_frames
 def test_ignore_sidecar_is_folded_into_gt_label_sha(materialized) -> None:
     manifest, _ = materialized
     item = manifest["items"][0]
@@ -1111,6 +1118,7 @@ def test_train_translates_store_weights_to_the_models_mount(tmp_path, monkeypatc
     assert not (workdir / "warmstart.pt").exists()
 
 
+@needs_survey_frames
 def test_assemble_finetune_dataset_layout_exclusion_and_identity(tmp_path) -> None:
     source_root = tmp_path / "frames"
     source_root.mkdir()

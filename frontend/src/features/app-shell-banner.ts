@@ -11,7 +11,7 @@ export type PageMessage =
       /** What was done instead, or what to do. */
       next?: string;
       /** The raw words, folded under Details. */
-      details: string;
+      details?: string;
       action?: { label: string; onSelect: () => void };
     };
 

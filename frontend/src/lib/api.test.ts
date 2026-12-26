@@ -3419,6 +3419,38 @@ describe("ApiClient V2 chat bridge", () => {
     ]);
   });
 
+  it("says which limit refused a file when all of it had arrived", async () => {
+    const file = new File(["scan"], "scan.nii", { lastModified: 1 });
+    const answer = (status: number, body: unknown) =>
+      new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+    const session = { session_id: "upload_session_full", status: "active", total_bytes: file.size };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/v2/upload-sessions")) {
+          return answer(201, { session, files: JSON.parse(String(init?.body)).files, chunks: [] });
+        }
+        if (url.endsWith("/chunks/0")) {
+          return answer(200, { session, chunk: { chunk_index: 0, size_bytes: file.size, status: "verified" } });
+        }
+        return answer(413, {
+          error: "resource_quota_exceeded",
+          quota: { scope_type: "user", scope_id: "ada", limit_resources: 100, current_resources: 100 },
+        });
+      })
+    );
+    const told: unknown[] = [];
+    const refusal =
+      "There is not enough room: your account can keep 100 files and has 100. Move some files to trash and try again, or ask an administrator for more room.";
+    await expect(
+      new ApiClient({ baseUrl: "https://ultra.example.org" }).uploadFiles([file], {
+        onProgress: (event) => told.push(event.error),
+      })
+    ).rejects.toThrow(refusal);
+    expect(told).toContain(refusal);
+  });
+
   it("reopens paused V2 upload sessions before sending resumed chunks", async () => {
     const file = new File(["paused bytes"], "paused-brain.nii", {
       type: "application/x-nifti",

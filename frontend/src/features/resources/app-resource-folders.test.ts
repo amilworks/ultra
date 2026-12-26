@@ -121,6 +121,13 @@ describe("Resources app folder search wiring", () => {
     }
   });
 
+  it("says which limit refused an upload, a restore or an import, before anything else the server sent", () => {
+    expect(appSource).toMatch(
+      /const normalizeApiError = [^}]*const reachedLimit = describeResourceQuota\(error\.detail\);\s*if \(reachedLimit\) \{\s*return reachedLimit;/
+    );
+    expect(appSource).toMatch(/\.\.\.BISQUE_IMPORT_PROBLEM,\s*\.\.\.\(reachedLimit \? \{ next: reachedLimit \}/);
+  });
+
   it("stops after a page that did not load, and tells the end of the list so", () => {
     const loadMore = actions.get("loadMoreResources");
     expect(loadMore).toMatch(/\.catch\(\(\) => \{[\s\S]*?setResourcesLoadMoreFailed\(true\);\s*\}\)/);

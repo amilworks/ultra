@@ -7029,7 +7029,10 @@ components:
           additionalProperties:
             type: integer
             minimum: 0
-        inaccessible: { type: integer, minimum: 0 }
+        inaccessible:
+          type: integer
+          minimum: 0
+          description: Images that BisQue does not let this account read. images_checked leaves them out.
         truncated: { type: boolean }
         annotated_images:
           type: array

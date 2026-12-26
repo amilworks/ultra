@@ -7,7 +7,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
+
+	"golang.org/x/sync/errgroup"
 )
 
 // This file adds the reliable count/annotation primitives that the generic
@@ -314,6 +315,8 @@ func bisqueNodeHasShapeChild(node bisqueXMLResource) bool {
 
 // --- dataset-wide "images with annotations" ---
 
+// ImagesWithAnnotations fails when BisQue does, because every number would be
+// too low. An image that BisQue refuses is only counted as inaccessible.
 func (service *BisqueService) ImagesWithAnnotations(ctx context.Context, datasetRef string, maxImages int, credentials BisqueCredentials) (bisqueDatasetAnnotationsResponse, error) {
 	if service == nil {
 		return bisqueDatasetAnnotationsResponse{}, bisqueClientError("BisQue integration is not configured")
@@ -340,24 +343,21 @@ func (service *BisqueService) ImagesWithAnnotations(ctx context.Context, dataset
 		inaccessible bool
 	}
 	probes := make([]probe, len(toScan))
-	semaphore := make(chan struct{}, bisqueAnnotationScanConcurrency)
-	var wg sync.WaitGroup
-	for i := range toScan {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			semaphore <- struct{}{}
-			defer func() { <-semaphore }()
-			member := toScan[idx]
-			info, probeErr := service.ImageAnnotationCount(ctx, member.ResourceUniq, credentials)
-			if probeErr != nil {
-				probes[idx] = probe{member: member, inaccessible: true}
-				return
+	scan, ctx := errgroup.WithContext(ctx) // the first error ends it
+	scan.SetLimit(bisqueAnnotationScanConcurrency)
+	for i, member := range toScan {
+		scan.Go(func() error {
+			info, err := service.ImageAnnotationCount(ctx, member.ResourceUniq, credentials)
+			if isBisqueFailure(err) {
+				return err
 			}
-			probes[idx] = probe{info: info, member: member}
-		}(i)
+			probes[i] = probe{info: info, member: member, inaccessible: err != nil}
+			return nil
+		})
 	}
-	wg.Wait()
+	if err := scan.Wait(); err != nil {
+		return bisqueDatasetAnnotationsResponse{}, err
+	}
 
 	response := bisqueDatasetAnnotationsResponse{
 		DatasetUniq:     members.DatasetUniq,

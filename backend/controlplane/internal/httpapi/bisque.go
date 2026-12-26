@@ -1854,6 +1854,17 @@ func bisqueFailed(what string, cause error) *bisqueNoAnswer {
 	return &bisqueNoAnswer{serviceFailed("BisQue", what, cause)}
 }
 
+// isBisqueFailure reports whether an error is about BisQue itself, and not only about the resource that it was asked
+// for. BisQue refuses a resource with 4xx, but with 408 and 429 it was only too slow or too busy.
+func isBisqueFailure(err error) bool {
+	var upstream bisqueUpstreamError
+	if errors.As(err, &upstream) {
+		return upstream.statusCode < 400 || upstream.statusCode >= 500 ||
+			upstream.statusCode == http.StatusRequestTimeout || upstream.statusCode == http.StatusTooManyRequests
+	}
+	return errors.As(err, new(*bisqueNoAnswer))
+}
+
 func writeBisqueNotConfigured(w http.ResponseWriter) {
 	writeJSON(w, http.StatusNotImplemented, map[string]any{
 		"status":  "not_configured",

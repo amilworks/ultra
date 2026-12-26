@@ -971,6 +971,7 @@ class LibBioImageEngine(_Hdf5EngineMixin):
                 "scope": "volume",
                 "strategy": "exact",
                 "sample_count": total_samples,
+                "z_samples": list(range(depth)),
                 "read_count": depth * len(selected_channels) * 2,
                 "returned_bytes": total_samples * 4 * 2,
             },

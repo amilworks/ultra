@@ -76,3 +76,12 @@ def test_a_read_that_gives_no_pixels_is_not_shown_as_an_empty_picture(ask, route
 def test_an_image_without_a_size_has_no_volume(ask):
     response = ask("/scalar-volume", meta={"image_num_x": 0, "image_num_y": 0})
     assert response.status_code == 422, response.text
+
+
+def test_a_volume_histogram_names_the_planes_it_covers(ask):
+    """The control plane refuses a histogram whose sampling and threshold do not agree."""
+    answer = ask("/histogram", scope="volume", bins=16).json()
+    assert answer["sampling"]["z_samples"] == [0, 1, 2, 3, 4]
+    for key in ("sample_count", "z_samples"):
+        assert answer["threshold"][key] == answer["sampling"][key]
+    assert answer["threshold"]["sampling_algorithm"] == answer["sampling"]["algorithm"]

@@ -16,6 +16,7 @@ import (
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
@@ -27,6 +28,15 @@ func piecesOnDisk(t *testing.T, root string) []string {
 		t.Fatal(err)
 	}
 	return pieces
+}
+
+func foldersOnDisk(t *testing.T, root string) []string {
+	t.Helper()
+	folders, err := filepath.Glob(filepath.Join(root, "bundles", "*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return folders
 }
 
 func folderUploadBody(t *testing.T, key string, folder string, contents map[string]string) (string, map[string]uploadFileFixture) {
@@ -116,6 +126,39 @@ func TestCompletingAFileOfAFolderAgainAnswersTheSame(t *testing.T) {
 	router.ServeHTTP(answer, request)
 	if answer.Code != http.StatusOK {
 		t.Fatalf("finalize = %d %s", answer.Code, answer.Body.String())
+	}
+}
+
+// A folder is written to its place while it arrives. Without its upload, nothing else would lead to it.
+func TestTheFolderOfACancelledUploadIsRemoved(t *testing.T) {
+	t.Parallel()
+	root, mem := t.TempDir(), store.NewMemoryStore()
+	router := NewRouter(ServerDeps{Runs: runcontrol.NewService(mem, eventbus.NewMemoryBus()), Store: mem, UploadRoot: root})
+	upload := func(key string, last string) {
+		t.Helper()
+		body, files := folderUploadBody(t, key, "scan.ome.zarr", map[string]string{".zgroup": `{"zarr_format":2}`, "0/0": "0123"})
+		session := createUploadSessionForTest(t, router, body, "ada", "lab", http.StatusCreated).Session.SessionID
+		for name, file := range files {
+			uploadChunkForTest(t, router, session, file.token, 0, 0, file.payload, file.sha, "ada", "lab")
+			if last == "finalize-bundle" || name == ".zgroup" {
+				completeUploadSessionFileForTest(t, router, session, file.token, "ada", "lab", http.StatusOK)
+			}
+		}
+		if answer := asAda(router, http.MethodPost, "/v2/upload-sessions/"+session+"/"+last, ""); answer.Code != http.StatusOK {
+			t.Fatalf("%s = %d %s", last, answer.Code, answer.Body)
+		}
+	}
+	upload("finished", "finalize-bundle")
+	finished := foldersOnDisk(t, root)
+	upload("cancelled", "cancel")
+	if before := foldersOnDisk(t, root); len(finished) != 1 || len(before) != 2 {
+		t.Fatalf("folders = %v, then %v, want one more", finished, before)
+	}
+	if _, err := resources.New(root, mem, nil).Sweep(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if left := foldersOnDisk(t, root); !slices.Equal(left, finished) {
+		t.Fatalf("folders after the sweep = %v, want %v", left, finished)
 	}
 }
 

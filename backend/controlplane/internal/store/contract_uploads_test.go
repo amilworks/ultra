@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
@@ -134,6 +135,35 @@ var uploadContract = []contractCase{
 			c.putUploadFile(session, "file-b", size, "completed")
 			c.uploaded(session, 0, 0, 5+size, true)
 		}
+	}},
+
+	{"a folder is abandoned when its upload is over and it is no resource", func(c contract) {
+		now := domain.Now()
+		folder := func(status string, updatedAt time.Time) string {
+			session, id := c.newUpload(newSomeone(), domain.CreateUploadSessionInput{}), domain.NewID("file")
+			for _, name := range []string{".zgroup", "0/0"} {
+				_, err := c.store.UpsertUploadSessionFile(c.Context(), domain.UpsertUploadSessionFileInput{
+					SessionID: session.SessionID, FileToken: name, OriginalName: name, Status: "completed", ResourceID: id,
+				})
+				c.must(err)
+			}
+			_, err := c.store.UpdateUploadSession(c.Context(), domain.UpdateUploadSessionInput{
+				SessionID: session.SessionID, OwnerUserID: session.OwnerUserID, OwnerOrgID: session.OwnerOrgID, Status: status, UpdatedAt: updatedAt,
+			})
+			c.must(err)
+			return id
+		}
+		lately, longAgo := now.Add(-time.Minute), now.Add(-2*time.Hour)
+		canceled, left := folder("canceled", lately), folder("completed", longAgo)
+		folder("canceled", longAgo) // nobody asks for this one
+		resource := c.newFile(newSomeone(), domain.UpsertResourceInput{ResourceID: folder("completed", longAgo)})
+		deleted := c.newFile(newSomeone(), domain.UpsertResourceInput{ResourceID: folder("canceled", longAgo)})
+		c.deleteFile(deleted, now)
+		asked := []string{folder("completed", lately), folder("active", longAgo), resource.ResourceID, deleted.ResourceID, "file_unknown", canceled, left}
+
+		abandoned, err := c.store.AbandonedFolders(c.Context(), asked, time.Hour)
+		c.must(err)
+		c.listsByID(slices.Sorted(slices.Values(abandoned)), []string{canceled, left})
 	}},
 
 	{"a verified piece is never replaced by other bytes", func(c contract) {

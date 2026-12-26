@@ -50,6 +50,7 @@ type contract struct {
 // contractStore is what the cases ask of a store.
 type contractStore interface {
 	trainingJobStore
+	AbandonedFolders(context.Context, []string, time.Duration) ([]string, error)
 	AcquireRunLease(context.Context, domain.AcquireRunLeaseInput) (domain.RunLeaseRecord, error)
 	AddResourcesToCollection(context.Context, domain.AddResourcesToCollectionInput) (domain.AddResourcesToCollectionResult, error)
 	AdoptResource(context.Context, domain.AdoptResourceInput) (domain.AdoptResourceResult, error)

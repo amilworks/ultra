@@ -182,6 +182,25 @@ SELECT session_id, status FROM control_upload_sessions WHERE session_id = ANY($1
 	return statuses, mapPgError(rows.Err())
 }
 
+// AbandonedFolders returns those of the folders that will not become a resource: their upload was cancelled, or it ended
+// and nothing happened since for the time idle, and the catalog does not have them.
+func (s *PostgresStore) AbandonedFolders(ctx context.Context, folderIDs []string, idle time.Duration) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `
+SELECT folder.id
+FROM unnest($1::text[]) AS folder(id)
+CROSS JOIN LATERAL (
+  SELECT session_id FROM control_upload_session_files WHERE resource_id = folder.id LIMIT 1
+) AS file
+JOIN control_upload_sessions AS upload USING (session_id)
+WHERE (upload.status = 'canceled' OR upload.status = 'completed' AND upload.updated_at < now() - make_interval(secs => $2))
+  AND NOT EXISTS (SELECT 1 FROM control_resources WHERE resource_id = folder.id)`, folderIDs, idle.Seconds())
+	if err != nil {
+		return nil, mapPgError(err)
+	}
+	abandoned, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	return abandoned, mapPgError(err)
+}
+
 // createResourceEventsTx writes the events of one change, however many files it touched. They have their ids and times.
 func createResourceEventsTx(ctx context.Context, tx pgx.Tx, events []domain.AppendResourceEventInput) error {
 	_, err := tx.CopyFrom(ctx, pgx.Identifier{"control_resource_events"},

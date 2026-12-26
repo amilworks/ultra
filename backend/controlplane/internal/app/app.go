@@ -257,7 +257,7 @@ func (a *App) Start(ctx context.Context) error {
 	background.every(ctx, "upload sweep", 0, time.Hour, func(ctx context.Context) error {
 		removed, err := a.files.Sweep(ctx)
 		if removed > 0 {
-			slog.InfoContext(ctx, "pieces of finished uploads removed", "uploads", removed)
+			slog.InfoContext(ctx, "leftovers of uploads removed", "count", removed)
 		}
 		return err
 	})

@@ -2,6 +2,7 @@ package resources
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -72,6 +73,85 @@ func TestSweepUploadsRemovesThePiecesOfUploadsThatAreOver(t *testing.T) {
 	idle, err := mem.GetUploadSessionForUser(ctx, "idle", "ada", "")
 	if err != nil || idle.Status != "canceled" || idle.Error == "" {
 		t.Fatalf("idle upload = %q (%q), %v, want it canceled with a reason", idle.Status, idle.Error, err)
+	}
+}
+
+func TestSweepFoldersRemovesOnlyWhatWillNotBecomeAResource(t *testing.T) {
+	ctx := context.Background()
+	mem := store.NewMemoryStore()
+	files := New(t.TempDir(), mem, nil)
+	recent, longAgo := time.Now().Add(-6*24*time.Hour), time.Now().Add(-8*24*time.Hour)
+	put := func(name string) {
+		t.Helper()
+		path := filepath.Join(files.root, name)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, nil, 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	folder := func(id string, status string, updatedAt time.Time) {
+		t.Helper()
+		put("bundles/" + id + "/scan.ome.zarr/0/0")
+		uploadWithPieces(t, files, mem, "upload-"+id, status, updatedAt)
+		if status == "" {
+			return
+		}
+		_, err := mem.UpsertUploadSessionFile(ctx, domain.UpsertUploadSessionFileInput{
+			SessionID: "upload-" + id, FileToken: "0", OriginalName: "0", Status: "completed", ResourceID: id,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = mem.UpdateUploadSession(ctx, domain.UpdateUploadSessionInput{
+			SessionID: "upload-" + id, OwnerUserID: "ada", Status: status, UpdatedAt: updatedAt,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	folder("file_canceled", "canceled", recent)
+	folder("file_idle", "active", longAgo)
+	folder("file_refused", "completed", longAgo)
+	folder("file_active", "active", recent)
+	folder("file_arrived", "completed", recent)
+	folder("file_unknown", "", longAgo)
+	folder("file_adopted", "canceled", longAgo)
+	put(".meta/file_adopted.json")
+	folder("file_interrupted", "canceled", longAgo)
+	put(".catalog-reconcile/file_interrupted.catalog-reconcile.json")
+	folder("file_busy", "canceled", longAgo)
+	root, err := os.OpenRoot(files.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	busy, err := AcquireLock(ctx, root, "file_busy", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	left := func() []string {
+		t.Helper()
+		if _, err := files.Sweep(ctx); err != nil {
+			t.Fatal(err)
+		}
+		entries, err := os.ReadDir(filepath.Join(files.root, BundlesDir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, entry := range entries {
+			names = append(names, entry.Name())
+		}
+		return names
+	}
+	want := []string{"file_active", "file_adopted", "file_arrived", "file_busy", "file_interrupted", "file_unknown"}
+	if got := left(); !slices.Equal(got, want) {
+		t.Fatalf("folders after the sweep = %v, want %v", got, want)
+	}
+	if err := busy.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if got := left(); slices.Contains(got, "file_busy") {
+		t.Fatalf("folders after the next sweep = %v, want the one that was in use removed", got)
 	}
 }
 

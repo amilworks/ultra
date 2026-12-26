@@ -12,6 +12,7 @@ import (
 // Store is what the service needs from the database.
 type Store interface {
 	CloseIdleUploadSessions(ctx context.Context, sessionIDs []string, idle time.Duration) (map[string]string, error)
+	AbandonedFolders(ctx context.Context, folderIDs []string, idle time.Duration) ([]string, error)
 
 	GetUserByID(ctx context.Context, userID string) (domain.UserAccount, bool, error)
 	GetOrganization(ctx context.Context, orgID string) (domain.Organization, bool, error)

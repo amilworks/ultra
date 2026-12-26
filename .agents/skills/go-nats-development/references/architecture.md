@@ -152,7 +152,7 @@ NIfTI decompress, etc.) are package variables next to their use instead,
 `config.Setting(name, default, config.Switch)`; `Load` checks these too. Do not parse
 `os.Getenv` by hand.
 
-Key defaults: HTTP `127.0.0.1:8088` (container: `0.0.0.0:8000`); stream `ULTRA_RUNS`;
+Key defaults: HTTP `127.0.0.1:8000` (container: `0.0.0.0:8000`); stream `ULTRA_RUNS`;
 subjects `ultra.runs.jobs` / `ultra.runs.events` / `ultra.runs.cancel` /
 `ultra.data_agent.jobs` (image jobs) / `ultra.training.jobs`; ingest consumer
 `ultra-control-event-ingest`; worker durable `ultra-deepagents-worker`; partitions 64 (env chain

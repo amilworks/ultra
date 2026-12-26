@@ -31,10 +31,12 @@ until ultra-control migrate; do
   echo "[control] schema not applied, retrying in 2s..."
   sleep 2
 done
-echo "[control] starting API on ${ULTRA_CONTROL_HTTP_ADDR:-0.0.0.0:8000}"
+echo "[control] starting API on $ULTRA_CONTROL_HTTP_ADDR"
 exec ultra-control serve
 EOF
 RUN chmod +x /usr/local/bin/entrypoint.sh
 
+# The default of the program, 127.0.0.1, is reached only from inside the container.
+ENV ULTRA_CONTROL_HTTP_ADDR=0.0.0.0:8000
 EXPOSE 8000
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

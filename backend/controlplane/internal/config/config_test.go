@@ -15,8 +15,8 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.AppVersion != "test-version" {
 		t.Fatalf("AppVersion = %q", cfg.AppVersion)
 	}
-	if cfg.HTTPAddr == "" {
-		t.Fatalf("HTTPAddr must have default")
+	if cfg.HTTPAddr != "127.0.0.1:8000" {
+		t.Fatalf("HTTPAddr = %q, want the address that the README names and the page asks", cfg.HTTPAddr)
 	}
 	if cfg.ReadTimeout != 0 {
 		t.Fatalf("ReadTimeout = %s, want no whole-body default timeout", cfg.ReadTimeout)

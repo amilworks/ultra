@@ -70,6 +70,7 @@ const show = (like: FileLike, given: Partial<MenuProps> = {}, change: Partial<Le
     downloadUrl: "/files/scan/download",
     isFolder: false,
     fullscreen: { isOn: false, toggle: vi.fn(), leave: vi.fn() },
+    onVideo: vi.fn(),
     onKeys: vi.fn(),
     onUsePrevious: vi.fn(),
     onClosed: vi.fn(),
@@ -104,6 +105,7 @@ describe("the menu", () => {
       "Copy position and value",
       "Copy picture",
       "Save picture",
+      "Save video",
       "Download original",
       "Full screen",
       "Keys",
@@ -113,7 +115,7 @@ describe("the menu", () => {
 
   it("offers nothing that cannot be done", () => {
     isTouch = true;
-    show(SCAN, { downloadUrl: null, onUsePrevious: null }, { view: "volume" });
+    show(SCAN, { downloadUrl: null, onVideo: null, onUsePrevious: null }, { view: "volume" });
     open();
     expect(offers()).toEqual([
       "Fit image to view",
@@ -121,6 +123,16 @@ describe("the menu", () => {
       "Save picture",
       "Full screen",
     ]);
+  });
+
+  it("offers a video only where something can move", () => {
+    const { unmount } = show(SCAN, {}, { view: "volume" });
+    open();
+    expect(offers()).toContain("Save video");
+    unmount();
+    show(PHOTO);
+    open();
+    expect(offers()).not.toContain("Save video");
   });
 
   it("copies no position where there is no data", () => {
@@ -253,6 +265,7 @@ describe("it opens", () => {
 
 describe("what opens something else", () => {
   it.each([
+    ["Save video", "onVideo"],
     ["Keys", "onKeys"],
     ["Use the previous viewer", "onUsePrevious"],
   ] as const)("waits until the menu has given the focus back: %s", async (name, action) => {
@@ -447,6 +460,7 @@ it("from the button in the toolbar takes the picture of the stage, too", () => {
     downloadUrl: null,
     isFolder: false,
     fullscreen: { isOn: false, toggle: vi.fn(), leave: vi.fn() },
+    onVideo: null,
     onKeys: vi.fn(),
     onUsePrevious: null,
     onClosed: vi.fn(),

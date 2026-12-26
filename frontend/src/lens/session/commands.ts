@@ -66,8 +66,8 @@ export const stepSlices = (session: LensSession, tile: Tile, steps: number): Out
   return sliceSpoken(file, axis, session.state.get().point[axis]);
 };
 
-/** What the key for it plays: what plays already, else time, else the slices of the tile that has the
- * focus. */
+/** What the key for it plays, and what a video goes through at first: what plays already, else
+ * time, else the slices of the tile that has the focus. */
 export const courseNow = (session: LensSession): Course | null => {
   const { file, player, state } = session;
   const tile = session.activeTile();

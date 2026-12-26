@@ -11,6 +11,7 @@ import { LensEngine, type StopReason } from "@/lens/engine/client";
 import { loadDocument } from "@/lens/engine/document";
 import { browserPlatform } from "@/lens/engine/platform";
 import type { Camera, GpuDescription, Opened, Report, Stage, View } from "@/lens/engine/protocol";
+import { Encoder } from "@/lens/shell/video/encoder";
 
 /** What is shown, and how. The example `export` of `lens-testkit` writes them. */
 interface Scene {
@@ -134,7 +135,7 @@ class Place {
   }
 }
 
-const harness = { Place, loadDocument };
+const harness = { Place, loadDocument, Encoder };
 
 declare global {
   interface Window {

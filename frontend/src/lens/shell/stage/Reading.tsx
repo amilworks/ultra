@@ -6,7 +6,7 @@ import { positionText, valueText } from "../../model/reading";
 import { channelName, type LensFile } from "../../model/source";
 import { isFull, type Place, type Reading as Read } from "../../session/readings";
 import type { LensSession } from "../../session/session";
-import { isAlike, useStore } from "../../store";
+import { isAlike, useStore, useWhole } from "../../store";
 import { useLens } from "../context";
 import { partsOf, widestPosition, widestValues } from "./widest";
 
@@ -108,12 +108,14 @@ function Value({ session: { file, state, report }, channel, text, place, isAlone
 }
 
 /** Says what the file holds at the point that somebody has put, there or in the next slice. The
- * reading under a moving pointer is not said, nor what passes while something plays. */
+ * reading under a moving pointer is not said, nor what passes while something plays or a video is
+ * made. */
 const useSpokenValues = (session: LensSession) => {
-  const { file, state, readings, player } = session;
+  const { file, state, readings, player, isFilmed } = session;
   const { say } = useLens();
   const last = useRef<object | null>(null);
   const isPlaying = useStore(player.playing, (course) => course !== null);
+  const isPassing = useWhole(isFilmed) || isPlaying;
   const point = useStore(state, (present) => (present.isPointSet ? present.point : null));
   const spoken = useStore(readings.reading, (read) => {
     if (!read || !isFull(read) || !isAlike(read.sample, point)) return null;
@@ -128,11 +130,11 @@ const useSpokenValues = (session: LensSession) => {
   }, [point]);
   useEffect(() => {
     // The pointer has left, and the reading is at the point again.
-    if (isPlaying || !spoken || isAlike(spoken, last.current)) return;
+    if (isPassing || !spoken || isAlike(spoken, last.current)) return;
     const timer = window.setTimeout(() => {
       last.current = spoken;
       say(spoken.text);
     }, REST_MS);
     return () => window.clearTimeout(timer);
-  }, [isPlaying, spoken, say]);
+  }, [isPassing, spoken, say]);
 };

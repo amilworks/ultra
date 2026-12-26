@@ -910,6 +910,38 @@ describe("the menu", () => {
   });
 });
 
+describe("a video", () => {
+  const openMenu = () => fireEvent.contextMenu(screen.getByRole("application"));
+  const canMake = (supported: boolean) =>
+    vi.stubGlobal("VideoEncoder", { isConfigSupported: () => Promise.resolve({ supported }) });
+
+  it("is offered only by a browser that can make one", async () => {
+    canMake(false);
+    await mountOpen(CELLS);
+    openMenu();
+    expect(screen.queryByRole("menuitem", { name: "Save video" })).not.toBeInTheDocument();
+  });
+
+  it("begins with what is playing, which then stands, and has the numbers in the picture", async () => {
+    canMake(true);
+    await mountOpen(CELLS);
+    report(CELLS);
+    fireEvent.click(screen.getByRole("button", { name: "Slice, play" }));
+    expect(screen.queryByText("XY 49/96")).not.toBeInTheDocument();
+    openMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Save video" }));
+    await settled();
+    const dialog = screen.getByRole("dialog", { name: "Save video" });
+    expect(within(dialog).getByRole("radio", { name: "Slice" })).toBeChecked();
+    expect(screen.getByRole("button", { name: "Slice, play", hidden: true })).toBeInTheDocument();
+    expect(screen.getByText("XY 49/96")).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await settled();
+    expect(screen.queryByText("XY 49/96")).not.toBeInTheDocument();
+    expect(screen.getByRole("application")).toHaveFocus();
+  });
+});
+
 describe("the button for the menu", () => {
   const button = () => screen.getByRole("button", { name: "More actions" });
   const offers = () =>

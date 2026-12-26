@@ -1,4 +1,5 @@
 /** The stage as a picture: what the engine has drawn, and over it what is written on it. */
+import type { CapturedPixels } from "../engine/protocol";
 import { pictureName } from "../model/position";
 import type { LensSession } from "../session/session";
 
@@ -156,6 +157,28 @@ const draw = (pen: Pen, element: Element, isInPicture: boolean) => {
   pen.restore();
 };
 
+/** Draws the stage as the page shows it at this moment, one pixel for each pixel of the screen. */
+export const drawStage = (
+  canvas: HTMLCanvasElement,
+  stage: Element,
+  { width, height, pixels }: CapturedPixels,
+): CanvasRenderingContext2D => {
+  canvas.width = width;
+  canvas.height = height;
+  // Everything is read back, so the GPU would be a detour.
+  const pen = canvas.getContext("2d", { willReadFrequently: true });
+  if (!pen) throw new Error("there is no canvas for the picture");
+  const { buffer, byteOffset, byteLength } = pixels;
+  const colors = new Uint8ClampedArray(buffer, byteOffset, byteLength);
+  pen.putImageData(new ImageData(colors, width, height), 0, 0);
+  // What follows is measured on the page.
+  const page = stage.getBoundingClientRect();
+  pen.scale(width / page.width, height / page.height);
+  pen.translate(-page.left, -page.top);
+  draw(pen, stage, false);
+  return pen;
+};
+
 export interface StagePicture {
   /** A PNG with one pixel for each pixel of the screen. */
   blob: Blob;
@@ -172,23 +195,12 @@ export const pictureOf = async (
   stage: Element,
   image: string,
 ): Promise<StagePicture> => {
-  const { width, height, pixels, isUnfinished } = await session.capture();
+  const pixels = await session.capture();
   const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
-  const pen = canvas.getContext("2d");
-  if (!pen) throw new Error("there is no canvas for the picture");
-  const { buffer, byteOffset, byteLength } = pixels;
-  const colors = new Uint8ClampedArray(buffer, byteOffset, byteLength);
-  pen.putImageData(new ImageData(colors, width, height), 0, 0);
-  // What follows is measured on the page.
-  const page = stage.getBoundingClientRect();
-  pen.scale(width / page.width, height / page.height);
-  pen.translate(-page.left, -page.top);
-  draw(pen, stage, false);
+  drawStage(canvas, stage, pixels);
   // Now, because somebody may go on while it is packed.
   const name = pictureName(session.file, session.state.get(), image);
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
   if (!blob) throw new Error("it is empty");
-  return { blob, name, isUnfinished };
+  return { blob, name, isUnfinished: pixels.isUnfinished };
 };

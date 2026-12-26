@@ -147,7 +147,7 @@ is `10 per second`, or slower if so few steps would be over in less than two sec
 somebody chooses holds for everything that plays in this file.
 
 It stops at the step that is on screen when the button is pressed again, and when somebody
-measures, and when they save or copy a picture. It stops, too, when anything else moves
+measures, saves a picture or a video, or copies a picture. It stops, too, when anything else moves
 the same slider, when somebody holds its handle or presses a key at its end, when a point is put
 while slices play, when the view has no such slider, and when Metadata covers the picture. Zoom,
 contrast, channels, turning a volume and the reading go on meanwhile. While the page is in the
@@ -334,7 +334,7 @@ Everything written over a picture stands on the dark glass and in one place:
 | Bottom left | The scale. If the slices stand two by two and are narrower than 300, it is below the name of its tile, because a flat slice lies in the middle and has to stay free. There it waits while there are words, if there is little room below it |
 | Bottom left, above the scale | What is missing (section 6) |
 | Bottom right of the slice under the pointer | The reading: position and values there |
-| Top left of a tile | Which slice it is: `Axial`, `XY`. Where the panel is hidden, with its number and in 2D too: `Axial 43/96`. There the first tile also says, in every view, which picture of a plate it is and the time: `A3, field 2`, `Time 4/20 · 2.4 s` |
+| Top left of a tile | Which slice it is: `Axial`, `XY`. Where the panel is hidden, and in a video, with its number and in 2D too: `Axial 43/96`. There the first tile also says, in every view, which picture of a plate it is and the time: `A3, field 2`, `Time 4/20 · 2.4 s` |
 | Middle of the right and of the lower edge | R, L, A, P, S, I, only for patients |
 | Bottom right of a volume | Three short axes that turn with it, each with its letter: R, A, S for patients, else X, Y, Z. One that points at the eye is a dot without a letter |
 | At the end of a measured line | Its length: `12.3 mm`. "Unknown length" if it leads to other planes and the file does not say how far apart they are |
@@ -358,7 +358,8 @@ because a length is right at one depth only.
 it: a small cross with a free middle, which a click on it or Esc takes away. In Slices it is
 where the lines of the crosshair meet, a light colour with a dark edge that leaves the
 middle free. It can be dragged as far as all slices keep it in sight. The volume shows the
-three slices as thin outlines in the same colour. The cross in 2D is not part of a saved picture.
+three slices as thin outlines in the same colour. The cross in 2D is not part of a saved picture
+or video.
 
 **The reading.** It is taken under the pointer, and at the point while no pointer is over
 the data. It belongs to the slice and the time on screen, and position and value belong to
@@ -413,7 +414,8 @@ press then opens no menu. The length is measured between two places in the file'
 unequal samples count as what they are.
 
 **The menu:** Fit image to view · Measure · Copy position and value · Copy picture · Save
-picture · Download original · Show as channels · Full screen · Keys · Use the previous viewer.
+picture · Save video · Download original · Show as channels · Full screen · Keys · Use the previous
+viewer. "Save video" is there if this browser can make one and something in the view can move.
 "Keys" opens the list that `?` opens; it is not there on a touch screen. For a store, which is a
 folder, "Download original" is "Download as zip". "Show as channels" is there for a colour picture, and
 "Show as a color picture" for three channels, unless they are a stack with more than 8 bits: those
@@ -431,10 +433,24 @@ narrower than any phone, such as a page that is enlarged to 400 %.
 - Nobody sees a clipboard, so a toast says what is in it: "Position copied", "Picture copied".
 - A picture is copied and saved as it is on the stage, with its scale, letters, names,
   words and the measured line, as soon as it is at rest, and after 5 seconds at the latest.
-  If it was not complete by then, the toast says so. The name of a saved one says which slice
+  If it was not complete by then, the toast says so. A complete one is without words that wait for
+  something else, such as "Preparing this file". The name of a saved one says which slice
   and time it is: `cells-xy-13-time-4.png`, also for a file with two extensions such as
   `cells.ome.tif`. In a file that holds several pictures it says
   first which of them it is: `slides-picture-2.png`, or `screen-a3-field-2.png` in a plate.
+- "Save video" asks what moves, from where to where and how fast: the slices, time, or one turn of a
+  volume. At first it is what Space plays, and for a volume without time the turn. A video shows
+  what a saved picture shows, and the numbers of slice and time, because no panel stands beside it.
+  Each step is one picture of it, which is taken when it is at rest, however long that takes. The
+  stage goes through the steps meanwhile, and the dialog says how far it is: `Picture 44 of 96`.
+  Afterwards everything is where it was. All pictures have one size and one contrast: if the window
+  gets another size meanwhile, or if the contrast is found only then or has to grow, it begins again.
+  A turn has 240 pictures and lasts 8 seconds, and after its last one comes the first.
+  The file is an MP4 with H.264, or with VP9 where a browser has no H.264, and at most 4096 × 2304
+  pixels large, or 2304 × 4096. Its name says what it goes through: `cells-xy-1-96-time-4.mp4`,
+  `head-volume-turn.mp4`. It goes on while the page is in the background, except on a phone. If it
+  cannot be made, the dialog says `The video couldn’t be made` and offers Try again, with everything
+  that was chosen.
 
 | Key | Does |
 |---|---|
@@ -485,7 +501,7 @@ are a reading at the point, a distance and the words of section 6, and `Loaded` 
 was missing has arrived. The reading under a moving pointer is not. While something plays, its steps
 are not said, nor the values at the point: its slider says `Playing` then, and its tile is called
 `Axial, playing`. The key and the button say `Playing`, and `Paused. Slice 44 of 96`. Then the values
-are said again.
+are said again. While a video is made, they are not said either.
 
 ## 6. Words for what is missing
 
@@ -661,10 +677,9 @@ previous viewer opens without a message, except that a damaged file is called so
 several pictures, or a plate of them, only the first one decides that.
 
 "Use the previous viewer" is remembered in this browser. For files that both can show, a
-line above the picture then offers "Use the new viewer". The previous viewer keeps what
-this one does not have yet: videos through the slices or the time points. A threshold that was
-saved in one of them is there in the other one. The previous viewer knows masks only of the first
-picture in a TIFF with depth, and shows a saved one only at its own time point.
+line above the picture then offers "Use the new viewer". A threshold that was saved in one of them
+is there in the other one. The previous viewer knows masks only of the first picture in a TIFF with
+depth, and shows a saved one only at its own time point.
 
 ## 9. How it is built
 
@@ -675,6 +690,7 @@ shell/          The parts of the screen
   Toolbar.tsx     The views, "Hide panel", Full screen, the button for the menu
   stage/          The pictures: tiles, pointer, what is written over them
   panel/          The controls for the data
+  video/          A video of the stage: the dialog, how it is made, the encoder, the file
   Offers.tsx      What the menu offers
   Menu.tsx        The menu where the picture is pressed
   MenuButton.tsx  The same under its button
@@ -720,6 +736,8 @@ model/          What the screen knows. Pure functions, no React, no browser
   colors.ts       The colours on offer for a channel, and the colour maps
   position.ts     Slices, time, thickness, directions, and what they are called
   course.ts       What can be gone through step by step, and how fast
+  turn.ts         One turn of a volume
+  video.ts        What a video can show, how long it lasts, and what it is called
   reading.ts      Values and positions as text
   numbers.ts      How numbers are written, read and rounded
   summary.ts      What closed groups of the panel say about themselves
@@ -769,6 +787,12 @@ its panel, or takes it back, and the stage is measured, before React draws the p
 engine never draws a file for a stage of another size. The box stays while Metadata covers it, and
 a stage without a size is not sent.
 
+**A video** is made from pictures that are taken as "Save picture" takes one. Each is drawn on a
+canvas of its own: when the GPU process of Chromium ends, the canvases that are there are emptied
+some time later, and nothing says so when they are read. They are packed by the processor and not by
+the graphics card. That is as fast as the pictures come, is the same on every machine, and goes on
+when the GPU process ends. `video/mp4.ts` writes the file, because no browser does.
+
 **Parts.** `components/viewer/ViewerFrame`, `ViewerPanel`, `ViewerZoomToolbar` and
 `ViewerMetadata` are shared with the other viewers. A control that is missing there and
 useful to others is added there or in `components/ui`, not here. `ViewerBoundary` stands around
@@ -783,13 +807,10 @@ whichever viewer is open: if that breaks, the row of files, the title and the ap
 - Components are tested through roles and names, as a screen reader finds them.
 - `pnpm verify:lens --only pictures,life` drives the engine without the interface in real
   browsers: every case of the engine's test kit against its reference picture, on a Mac in Safari's
-  engine too, and accidents such as workers that crash or hang, a lost GPU, a server that refuses,
-  odd sizes and a page in the background.
+  engine too, which also has to pack a video, and accidents such as workers that crash or hang, a
+  lost GPU, a server that refuses, odd sizes and a page in the background.
 - `pnpm verify:lens --only interface` opens the production build of the whole app in a browser,
   with the engine behind it, and uses mouse, keys and fingers. Every picture and number has to be
-  that of the file. It is where a rule belongs that needs a layout, pixels or a focus ring.
+  that of the file, and so do the pictures of a video. It is where a rule belongs that needs a
+  layout, pixels or a focus ring.
   Without `--only`, both are done.
-
-## 11. Not yet
-
-- Videos through the slices or the time points.

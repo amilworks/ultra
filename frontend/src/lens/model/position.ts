@@ -107,17 +107,25 @@ export const tileName = (
 };
 
 /** Tells a saved picture from the others of the file: `axial-43-time-4`, or `a3-field-2` in a
- * plate. `image` is the path of the one that is open in a store that holds several. */
-export const pictureName = (file: LensFile, state: LensState, image: string): string => {
+ * plate. `image` is the path of the one that is open in a store that holds several. A video goes
+ * through some `steps` of time or of an axis, and these take the place of the one. */
+export const pictureName = (
+  file: LensFile,
+  state: LensState,
+  image: string,
+  moving?: { course: "time" | Axis; steps: string },
+): string => {
   const { view, point, time } = state;
+  const at = (course: "time" | Axis, step: number) =>
+    course === moving?.course ? moving.steps : String(step + 1);
   const { images, info } = file.opened;
-  const parts = steppable(file, state).map(({ axis, slice }) => `${slice}-${point[axis] + 1}`);
+  const parts = steppable(file, state).map(({ axis, slice }) => `${slice}-${at(axis, point[axis])}`);
   // Several may have the same name, or none.
   const number = images.findIndex(({ path }) => path === image) + 1;
   if (images.length > 1 && number > 0) parts.unshift(`picture-${number}`);
   if (file.plate) parts.unshift(placeName(file.plate, image).replace(/[^\p{L}\p{N}]+/gu, "-"));
   if (view === "volume") parts.push("volume");
-  if (info.times > 1) parts.push(`time-${time + 1}`);
+  if (info.times > 1) parts.push(`time-${at("time", time)}`);
   return parts.join("-").toLowerCase() || "view";
 };
 

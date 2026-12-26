@@ -390,6 +390,15 @@ export const ACCIDENTS = [
       );
       await page.hide();
       assert.equal(await page.evaluate(() => document.visibilityState), "hidden");
+      const expectAt = (at, pixels, message) => {
+        const { isRight } = difference(pictureOf(at), pixels, moment(at).tolerance);
+        assert.ok(isRight, message);
+      };
+      const waited = await page.evaluate(async ({ view }) => {
+        window.place.engine.setView(view);
+        return [...(await window.place.engine.capture()).pixels];
+      }, moment([4, 5]));
+      expectAt([4, 5], waited, "a picture that somebody waits for is another one");
       await page.evaluate(({ view }) => window.place.engine.setView(view), moment([5, 6]));
       await pause(2000);
       await page.show();
@@ -399,8 +408,7 @@ export const ACCIDENTS = [
         await place.rest(ms);
         return [...(await place.engine.capture()).pixels];
       }, visitor.patienceMs);
-      const { isRight } = difference(pictureOf([5, 6]), pixels, moment([5, 6]).tolerance);
-      assert.ok(isRight, "the picture is not the last one that was asked for");
+      expectAt([5, 6], pixels, "the picture is not the last one that was asked for");
     },
   },
 ];

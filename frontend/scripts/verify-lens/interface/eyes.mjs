@@ -83,6 +83,9 @@ const openEyes = (controls) => {
     if (control.role === "slider" && !isInPlace(control)) {
       faults.push(`the handle of ${name} is beside its number`);
     }
+    if (control.matches("input") && control.scrollWidth > control.clientWidth) {
+      faults.push(`${control.value} is cut off in ${name}`);
+    }
     // What is switched off is never hit.
     if (getComputedStyle(control).pointerEvents === "none") return faults;
     const [x, y] = [box.left + box.width / 2, box.top + box.height / 2];

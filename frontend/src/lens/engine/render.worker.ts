@@ -23,6 +23,9 @@ const post = serve<RenderCommand, RenderEvent>((command) => receive(command));
 
 /** A wake-up this close is the next refresh of the screen. */
 const SOON_MS = 8;
+/** A page in the background has no refreshes. If none has come for so long, a picture that somebody
+ * waits for is made without them. */
+const UNSEEN_MS = 200;
 /** What the GPU says between two ticks, such as that it is gone, is only heard in the next one.
  * So there is always a next one. */
 const PULSE_MS = 2000;
@@ -40,6 +43,15 @@ let hasView = false;
 /** Which data worker has which request. */
 const askedAt = new Map<number, MessagePort>();
 let refresh = 0;
+/** Runs while a refresh is waited for that may never come. */
+let doubt = 0;
+/** Whether none has come. */
+let isUnseen = false;
+/** Whether a tick is on its way that does not wait for one. */
+let isHurrying = false;
+/** A phone takes the GPU away from a page in the background. There nothing is done without a
+ * refresh. */
+let isHandheld = false;
 let timer = 0;
 let isListening = false;
 /** The last report. The engine does not repeat itself, so after a tick it still holds. */
@@ -85,12 +97,31 @@ const forgive = (error: unknown) => {
 };
 
 const wake = () => {
-  if (refresh === 0 && renderer) {
+  if (!renderer) return;
+  if (refresh === 0) {
     refresh = requestAnimationFrame(() => {
       refresh = 0;
+      clearTimeout(doubt);
+      doubt = 0;
+      isUnseen = false;
       guard(tick);
     });
   }
+  if (!capture || isHandheld) return;
+  if (isUnseen) hurry();
+  else if (doubt === 0) {
+    doubt = self.setTimeout(() => {
+      doubt = 0;
+      isUnseen = true;
+      hurry();
+    }, UNSEEN_MS);
+  }
+};
+
+const hurry = () => {
+  if (isHurrying) return;
+  isHurrying = true;
+  turns.port2.postMessage("tick");
 };
 
 const tick = (engine: LensRenderer) => {
@@ -153,7 +184,12 @@ const listen = () => {
   isListening = true;
   turns.port2.postMessage(null);
 };
-turns.port1.onmessage = () => {
+turns.port1.onmessage = ({ data }) => {
+  if (data === "tick") {
+    isHurrying = false;
+    guard(tick);
+    return;
+  }
   isListening = false;
   guard((engine) => {
     if (!engine.poll()) return;
@@ -222,6 +258,7 @@ const receiveBlock = (message: BlockEvent) => {
 const init = async (command: Extract<RenderCommand, { kind: "init" }>) => {
   const { canvas, graphics, machine, module, retreat } = command;
   ports = command.ports;
+  isHandheld = machine.handheld;
   for (const port of ports) hear(port, receiveBlock);
   // Dealt with in a tick, as with WebGPU, and so not while nobody looks at the page: a phone
   // takes the GPU away from pages in the background.

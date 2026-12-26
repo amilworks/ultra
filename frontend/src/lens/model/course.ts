@@ -1,4 +1,5 @@
-/** What a picture can go through step by step: the time points, or the slices across an axis. */
+/** What a picture can go through step by step: the time points, or the slices across an axis. The
+ * stage plays it, and a video is made of it. */
 import type { Report } from "../engine/protocol";
 import { sliceSpoken, steppable, timeSpoken } from "./position";
 import type { Axis, LensFile } from "./source";

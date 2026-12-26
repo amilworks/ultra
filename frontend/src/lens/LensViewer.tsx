@@ -11,9 +11,12 @@ import { pictureBeside, type Step } from "./model/pictures";
 import { placeName } from "./model/plate";
 import type { MaskMessage } from "./model/savedMasks";
 import { axesOf, hasPanel } from "./model/source";
+import type { Course } from "./model/course";
 import { chooseView, type LensState, type LensView } from "./model/state";
+import { courseNow } from "./session/commands";
 import { LensController, type Status } from "./session/controller";
 import type { Memory } from "./session/memory";
+import type { LensSession } from "./session/session";
 import { LensProvider } from "./shell/context";
 import { focusStage, isFocusFree, isFocusNowhere, openList, presentOf } from "./shell/focus";
 import { useFading, useFullscreen, useIsPhone } from "./shell/fullscreen";
@@ -28,6 +31,8 @@ import { createSpeech, Spoken } from "./shell/Spoken";
 import { Stage } from "./shell/stage/Stage";
 import { StageProblem } from "./shell/StageProblem";
 import { Toolbar } from "./shell/Toolbar";
+import { canEncode } from "./shell/video/encoder";
+import { VideoDialog } from "./shell/video/VideoDialog";
 import { createStore, useStore, useWhole, type Store } from "./store";
 import "./lens.css";
 
@@ -64,6 +69,14 @@ const tabOf = (state: LensState | null): LensView | "metadata" | "" => {
   return state.showsMetadata ? "metadata" : state.view;
 };
 
+/** Of what somebody wants a video. */
+interface Filmed {
+  stage: Element;
+  session: LensSession;
+  /** What goes on in it at first. */
+  course: Course | null;
+}
+
 export function LensViewer(props: LensViewerProps) {
   const { fileId, row, name, isFolder, context, apiClient, memory } = props;
   const { onOpened, onRefused, onNoGpu, onUsePrevious, onMasksSaved } = props;
@@ -79,6 +92,11 @@ export function LensViewer(props: LensViewerProps) {
   const isPhone = useIsPhone();
   const [isPanelHidden, setPanelHidden] = useState(false);
   const [showsKeys, setShowsKeys] = useState(false);
+  const [canFilm, setCanFilm] = useState(false);
+  useEffect(() => {
+    void canEncode().then(setCanFilm);
+  }, []);
+  const [filmed, setFilmed] = useState<Filmed | null>(null);
 
   // The next file often is there at once. Until then the controls of the one before stay in
   // their places, so that nothing flickers.
@@ -203,8 +221,21 @@ export function LensViewer(props: LensViewerProps) {
   // Nearly every file has one. Its place is kept, so that the words do not move when it comes.
   const keepsPlace = session === null && isWaiting && !isAlone;
   const downloadUrl = fileId === null ? null : apiClient.resourceDownloadUrl(fileId);
+  const openVideo = () => {
+    const stage = shell?.querySelector(".lens-stage");
+    if (!stage || !session) return;
+    setFilmed({ stage, session, course: courseNow(session) });
+    session.player.pause();
+  };
+  const video = filmed && filmed.session === session && !isWaiting ? filmed : null;
   const offered: Offered = {
-    name, downloadUrl, isFolder, fullscreen, onKeys: showKeys, onUsePrevious,
+    name,
+    downloadUrl,
+    isFolder,
+    fullscreen,
+    onVideo: canFilm ? openVideo : null,
+    onKeys: showKeys,
+    onUsePrevious,
   };
   const onMenuClosed = () => {
     if (shell && session) focusStage(shell, session);
@@ -246,7 +277,13 @@ export function LensViewer(props: LensViewerProps) {
             aria-busy={isWaiting}
           >
             <Menu {...offered} session={open} onClosed={onMenuClosed}>
-              <Stage host={host} status={status} session={session} showsPanel={showsPanel} />
+              <Stage
+                host={host}
+                status={status}
+                session={session}
+                // A video has no panel beside it.
+                showsPanel={showsPanel && !video}
+              />
             </Menu>
             {showsPanel ? <Panel isWaiting={isWaiting} isStepping={isStepping} /> : null}
             {tab === "metadata" && open ? <Metadata name={name} /> : null}
@@ -260,6 +297,14 @@ export function LensViewer(props: LensViewerProps) {
           </TabsContent>
         </Tabs>
         {last ? <KeysDialog open={showsKeys} onOpenChange={setShowsKeys} /> : null}
+        {video ? (
+          <VideoDialog
+            name={name}
+            stage={video.stage}
+            course={video.course}
+            onClose={() => setFilmed(null)}
+          />
+        ) : null}
         <Spoken words={speech.words} />
       </section>
     </LensProvider>

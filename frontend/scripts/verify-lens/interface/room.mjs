@@ -437,4 +437,21 @@ export const ROOM = [
       assert.deepEqual(await field.boundingBox(), place);
     },
   },
+  {
+    name: "the dialog for a video fits on a phone that is held sideways, with the longest numbers",
+    isOnce: true,
+    ...PHONE,
+    screen: [844, 330],
+    async run(visitor) {
+      const { page } = visitor;
+      await goTo(visitor, SCREEN);
+      await page.getByRole("button", { name: "More actions" }).click();
+      await page.getByRole("menuitem", { name: "Save video" }).click();
+      const dialog = page.getByRole("dialog", { name: "Save video" });
+      await dialog.getByRole("radio", { name: "Time" }).click();
+      assert.equal(await dialog.getByRole("textbox", { name: "To" }).inputValue(), "12000");
+      const find = () => dialog.evaluate(layerFaults);
+      assert.deepEqual(await until(visitor, find, (all) => all.length === 0), []);
+    },
+  },
 ];

@@ -208,4 +208,20 @@ describe("somebody who does not see the screen hears", () => {
     await wait(1000);
     expect(said).toEqual(["DAPI 38, GFP 413, Channel 3 0"]);
   });
+
+  it("no values of the steps that a video goes through, nor the same again after it", async () => {
+    const { session, said, answer, apply } = showStage(SCAN);
+    apply(putPoint([256, 256, 20]));
+    await answer("37");
+    await wait(1000);
+    act(() => session.isFilmed.set(true));
+    for (const [slice, code] of [[0, "50"], [1, "51"], [20, "37"]] as const) {
+      apply(setSlice(2, slice));
+      await answer(code);
+      await wait(1000);
+    }
+    act(() => session.isFilmed.set(false));
+    await wait(1000);
+    expect(said).toEqual(["37 HU"]);
+  });
 });

@@ -16,13 +16,19 @@ import { useLens } from "../context";
 const LONG = 80;
 
 /** One line on the glass, and what can be done about it. */
-function Line({ children, action, isLong = false }: {
+function Line({ children, action, isLong = false, isInPicture = false }: {
   children: ReactNode;
   action?: ReactNode;
   isLong?: boolean;
+  /** Whether it is also in a picture or a video that is saved. */
+  isInPicture?: boolean;
 }) {
   return (
-    <Readout data-in-picture data-long={isLong || undefined} className="lens-words h-auto">
+    <Readout
+      data-in-picture={isInPicture || undefined}
+      data-long={isLong || undefined}
+      className="lens-words h-auto"
+    >
       <ReadoutText className="whitespace-normal">{children}</ReadoutText>
       {action}
     </Readout>
@@ -49,11 +55,13 @@ export function Words({ session }: { session: LensSession }) {
     }
   }, [session, notice, isLoaded, say]);
   if (!notice) return null;
-  const { text, action } = notice;
+  const { text, action, isWaiting } = notice;
   return (
     <Line
       action={action && <Action action={action} session={session} controller={controller} />}
       isLong={text.length > LONG}
+      // Where nothing is missing, they wait for something that the picture does not show.
+      isInPicture={!(isWaiting && isLoaded)}
     >
       {text}
     </Line>

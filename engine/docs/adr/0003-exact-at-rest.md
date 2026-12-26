@@ -81,7 +81,10 @@ milliseconds:
   one, slices and many volumes are exact even while they move.
 - The change from preview to exact is visible as a slight sharpening. The report says which
   of the two is shown. A capture waits for the exact one, for 5 seconds at most, and says so
-  if it did not get it.
+  if it did not get it. A video asks again until it has it.
+- A page in the background has no refreshes, so nothing is drawn there. A picture that somebody
+  waits for is: if no refresh has come for 200 ms, the worker goes on without them. Not on phones,
+  which take the GPU away from such a page.
 - Two ways to read a sample, both tested.
 
 ## Alternatives

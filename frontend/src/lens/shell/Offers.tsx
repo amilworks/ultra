@@ -4,6 +4,7 @@ import {
   Copy,
   Crosshair,
   Download,
+  Film,
   History,
   ImageDown,
   Keyboard,
@@ -37,6 +38,7 @@ import { inTime } from "../engine/http";
 import { copiedText } from "../model/reading";
 import type { LensFile } from "../model/source";
 import { setMeasuring } from "../model/state";
+import { plansFor } from "../model/video";
 import { fit } from "../session/commands";
 import type { Reader } from "../session/readings";
 import type { LensSession } from "../session/session";
@@ -53,6 +55,8 @@ export interface Offered {
   /** Whether it is a folder, which is loaded as one ZIP file. */
   isFolder: boolean;
   fullscreen: Fullscreen;
+  /** `null` if this browser cannot make videos. */
+  onVideo: (() => void) | null;
   onKeys: () => void;
   /** `null` if there is no other viewer for the file. */
   onUsePrevious: (() => void) | null;
@@ -91,12 +95,13 @@ const canBeColor = ({ opened, isRgb, isLabels, hasDepth }: LensFile): boolean =>
 
 export function Offers(props: OffersProps) {
   const { session, stage, read, name, downloadUrl, isFolder } = props;
-  const { fullscreen, onKeys, onUsePrevious } = props;
+  const { fullscreen, onVideo, onKeys, onUsePrevious } = props;
   const { Item, CheckboxItem, Separator } = props.lines;
   const { controller, picture: image } = useLens();
   const { file } = session;
   const isMeasuring = useStore(session.state, (state) => state.isMeasuring);
   const hasSlices = useStore(session.state, (state) => state.view !== "volume");
+  const canMove = useStore(session.state, (state) => plansFor(file, state).length > 0);
 
   const fail = (what: string) => {
     // Who has gone on to another file does not wait for it any longer.
@@ -161,6 +166,12 @@ export function Offers(props: OffersProps) {
         <ImageDown aria-hidden="true" />
         Save picture
       </Item>
+      {onVideo && canMove ? (
+        <Item onSelect={() => props.onNext(onVideo)}>
+          <Film aria-hidden="true" />
+          Save video
+        </Item>
+      ) : null}
       {downloadUrl ? (
         <Item onSelect={() => downloadFromUrl(downloadUrl, name)}>
           <Download aria-hidden="true" />

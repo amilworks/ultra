@@ -88,7 +88,7 @@ const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 const frame = () => pass(16);
 
 /** Loads the worker into this thread, with two data workers. */
-const start = async (graphics: GraphicsInterface = "webgpu") => {
+const start = async (graphics: GraphicsInterface = "webgpu", handheld = false) => {
   vi.resetModules();
   const engine = standIn();
   const bindings = event<void>();
@@ -122,15 +122,15 @@ const start = async (graphics: GraphicsInterface = "webgpu") => {
     graphics,
     canvas: canvas as unknown as OffscreenCanvas,
     ports: ports as unknown as MessagePort[],
-    machine: { memoryGb: 8, handheld: false, workers: 2 },
+    machine: { memoryGb: 8, handheld, workers: 2 },
     retreat: 1,
   });
   return { engine, bindings, gpu, instantiate, open, posted, transferred, say, canvas, gl, ports };
 };
 
 /** A worker with an open GPU and nothing to do. */
-const startWithGpu = async (graphics: GraphicsInterface = "webgpu") => {
-  const worker = await start(graphics);
+const startWithGpu = async (graphics: GraphicsInterface = "webgpu", handheld = false) => {
+  const worker = await start(graphics, handheld);
   worker.bindings.happen();
   worker.gpu.happen();
   await vi.waitFor(() => expect(worker.posted).toHaveLength(1));
@@ -616,6 +616,46 @@ describe("a picture to save", () => {
     await tick({ report: { ...complete, loading: 1 } as Report });
     expect(count(engine, "capture")).toBe(2);
     expect(answersOf(posted)).toMatchObject([{ id: 5, captured: { isUnfinished: true } }]);
+  });
+
+  describe("in a page in the background, which has no refreshes,", () => {
+    const hide = () => vi.stubGlobal("requestAnimationFrame", () => 1);
+
+    it("is made without them, one after the other", async () => {
+      const { engine, tick, posted, say } = await startWithGpu();
+      say(openFile);
+      say(firstView);
+      await tick({ report: loading });
+      hide();
+      say(ask(5));
+      await pass(190);
+      expect(answersOf(posted)).toEqual([]);
+      engine.ticks.push({ report: complete });
+      vi.spyOn(engine, "captured").mockImplementation(pixels);
+      await pass(20);
+      expect(answersOf(posted)).toMatchObject([{ id: 5, captured: { isUnfinished: false } }]);
+      // Now it knows, and does not wait any more.
+      say(firstView);
+      say(ask(6));
+      await pass(5);
+      expect(answersOf(posted)).toHaveLength(2);
+    });
+
+    it.each([
+      ["nobody waits for one", false, null],
+      ["a phone takes the GPU away from it", true, ask(5, 60_000)],
+    ])("is not made if %s", async (_why, handheld, command) => {
+      const { engine, tick, say } = await startWithGpu("webgpu", handheld);
+      say(openFile);
+      say(firstView);
+      await tick({ report: loading });
+      hide();
+      engine.tickedAt.length = 0;
+      say(firstView);
+      if (command) say(command);
+      await pass(1000);
+      expect(engine.tickedAt).toEqual([]);
+    });
   });
 
   it("is refused if there is none", async () => {

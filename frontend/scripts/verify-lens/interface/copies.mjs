@@ -39,7 +39,7 @@ export const copyPicture = async (visitor) => {
 };
 
 /** Lays a picture of the stage where the stage is. */
-const inPlace = (screen, stage, picture) => {
+export const inPlace = (screen, stage, picture) => {
   const pixels = Uint8Array.from(screen.pixels);
   const [left, top] = pixelsOf(stage.tiles[0], stage).first;
   for (let line = 0; line < picture.height; line += 1) {

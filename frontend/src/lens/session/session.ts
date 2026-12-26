@@ -94,6 +94,8 @@ export class LensSession {
   /** The newest words of the engine about this file. `null` until the first. */
   readonly report: Store<Report | null> = createStore<Report | null>(null);
   readonly tiles: Store<Tile[]> = createStore<Tile[]>([]);
+  /** Whether a video is being made, which goes through the steps. */
+  readonly isFilmed: Store<boolean> = createStore(false);
   readonly windows: Windows;
   readonly masks: Masks;
   readonly readings: Readings;
@@ -328,14 +330,14 @@ export class LensSession {
     return place && ((signal) => this.readings.take(place, signal));
   }
 
-  /** The pixels of the stage, as soon as the exact picture is there, or after 5 seconds as it is
-   * then. What plays stops at the step on screen. Fails with an `AbortError` if the file is left before
-   * that. */
-  async capture(): Promise<CapturedPixels> {
+  /** The pixels of the stage, as soon as the exact picture is there, or after `withinMs`, else 5
+   * seconds, as it is then. What plays stops at the step on screen. Fails with an `AbortError` if the
+   * file is left before that. */
+  async capture(patience?: { withinMs: number }): Promise<CapturedPixels> {
     this.end.signal.throwIfAborted();
     this.player.pause();
     this.flush();
-    return this.engine.capture();
+    return this.engine.capture(patience);
   }
 
   /** What is needed to go on with this file later. */

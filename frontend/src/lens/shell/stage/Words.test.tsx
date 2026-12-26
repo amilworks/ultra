@@ -1,5 +1,7 @@
 import { act, fireEvent, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { LensDataError } from "../../engine/client";
+import { putPoint } from "../../model/state";
 import { CELLS, reportOn, SCAN, sessionFor } from "../../testing";
 import { showStage, standInForBrowser, wait } from "./testing";
 
@@ -55,6 +57,23 @@ describe("the words for what is missing", () => {
     expect(screen.getByText("Preparing this file · 44%")).toBeInTheDocument();
     act(() => session.notices.setPreparing(null));
     expect(said).toEqual(["Preparing this file", "Loaded"]);
+  });
+
+  it("are in a saved picture, unless that has everything and they wait for more", async () => {
+    const { draw, engine, session, apply } = showStage(SCAN);
+    const isSaved = (words: string) =>
+      screen.getByText(words).closest("[data-in-picture]") !== null;
+    act(() => session.notices.setPreparing({ progress: 0.17 }));
+    expect(isSaved("Preparing this file · 17%")).toBe(false);
+    // Now a part of it is not there yet.
+    draw({ state: "loading" });
+    expect(isSaved("Preparing this file · 17%")).toBe(true);
+    act(() => session.notices.setPreparing(null));
+    // Only a value could not be read.
+    apply(putPoint([256, 256, 20]));
+    engine.probes[0].fail(new LensDataError("signed-out", "401"));
+    await wait(0);
+    expect(isSaved("Your session has ended")).toBe(false);
   });
 
   it("are said once, also if they are there before the picture", () => {

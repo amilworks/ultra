@@ -10,44 +10,57 @@ import (
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/imagingtest"
 )
 
-func TestHeaderVersion(t *testing.T) {
+func TestHeaderLayoutsHaveTheSizesOfTheStandard(t *testing.T) {
+	if one, two := binary.Size(fields1{}), binary.Size(Fields{}); one != 348 || two != 540 {
+		t.Fatalf("sizes = %d and %d, want 348 and 540", one, two)
+	}
+}
+
+func TestReadHeaderTellsVersionAndByteOrder(t *testing.T) {
 	t.Parallel()
-	// NIfTI-1: sizeof_hdr 348.
-	h1 := make([]byte, 4)
-	binary.LittleEndian.PutUint32(h1, 348)
-	if _, v, err := HeaderVersion(h1); err != nil || v != 1 {
-		t.Fatalf("NIfTI-1 detection = (%d, %v), want (1, nil)", v, err)
-	}
-	// NIfTI-2: sizeof_hdr 540.
-	h2 := make([]byte, 4)
-	binary.LittleEndian.PutUint32(h2, 540)
-	if _, v, err := HeaderVersion(h2); err != nil || v != 2 {
-		t.Fatalf("NIfTI-2 detection = (%d, %v), want (2, nil)", v, err)
-	}
-	// Big-endian NIfTI-2.
-	h2be := make([]byte, 4)
-	binary.BigEndian.PutUint32(h2be, 540)
-	if order, v, err := HeaderVersion(h2be); err != nil || v != 2 || order != binary.BigEndian {
-		t.Fatalf("big-endian NIfTI-2 = (%v, %d, %v), want (BE, 2, nil)", order, v, err)
+	for name, test := range map[string]struct {
+		size    uint32 // sizeof_hdr
+		order   binary.ByteOrder
+		version int
+	}{
+		"NIfTI-1":            {348, binary.LittleEndian, 1},
+		"NIfTI-2":            {540, binary.LittleEndian, 2},
+		"big-endian NIfTI-1": {348, binary.BigEndian, 1},
+		"big-endian NIfTI-2": {540, binary.BigEndian, 2},
+	} {
+		file := make([]byte, 600)
+		test.order.PutUint32(file, test.size)
+		if header, err := ReadHeader(bytes.NewReader(file)); err != nil || header.Version != test.version || header.Order != test.order {
+			t.Errorf("%s = (%d, %v, %v)", name, header.Version, header.Order, err)
+		}
 	}
 	// Garbage.
-	if _, _, err := HeaderVersion([]byte{1, 2, 3, 4}); err == nil {
-		t.Fatalf("garbage header should error")
+	if _, err := ReadHeader(bytes.NewReader(bytes.Repeat([]byte{1}, 600))); err == nil {
+		t.Errorf("garbage header should error")
 	}
+}
+
+func geometryOf(t *testing.T, file []byte) Geometry {
+	t.Helper()
+	header, err := ReadHeader(bytes.NewReader(file))
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	geometry, err := header.Geometry()
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	return geometry
 }
 
 func TestParseNifti2SpatialGeometry(t *testing.T) {
 	t.Parallel()
-	cfg := imagingtest.Nifti2{
+	geom := geometryOf(t, imagingtest.Nifti2{
 		Dim:       []int64{40, 48, 32}, // W, H, D
 		SformCode: 1,
 		Srow:      [12]float64{2, 0, 0, -80, 0, 2, 0, -96, 0, 0, 3, -64},
 		XYZTUnits: 2, // mm
-	}
-	geom, err := ParseGeometry(cfg.Bytes())
-	if err != nil {
-		t.Fatalf("ParseGeometry(NIfTI-2) failed: %v", err)
-	}
+	}.Bytes())
 	if geom.Width != 40 || geom.Height != 48 || geom.Depth != 32 {
 		t.Fatalf("dims = %dx%dx%d, want 40x48x32", geom.Width, geom.Height, geom.Depth)
 	}
@@ -66,36 +79,26 @@ func TestParseNifti2SpatialGeometry(t *testing.T) {
 	}
 }
 
-func TestReadHeaderConsumesPerVersion(t *testing.T) {
+func TestReadHeaderReadsNoFurtherThanItsVersion(t *testing.T) {
 	t.Parallel()
-	// NIfTI-2 stream consumes the full 544 bytes.
-	h2 := imagingtest.Nifti2{Dim: []int64{8, 8, 8}}.Bytes()
-	_, consumed, err := ReadHeader(bytes.NewReader(h2))
-	if err != nil || consumed != Header2ReadSize {
-		t.Fatalf("NIfTI-2 consumed = (%d, %v), want (%d, nil)", consumed, err, Header2ReadSize)
+	// The voxels of a NIfTI-1 file can begin at 352, and those of a NIfTI-2 file at 544.
+	for want, file := range map[int64][]byte{
+		352: imagingtest.Nifti1{Width: 2, Height: 2, Depth: 2}.Bytes(),
+		544: imagingtest.Nifti2{Dim: []int64{8, 8, 8}}.Bytes(),
+	} {
+		reader := bytes.NewReader(file)
+		header, err := ReadHeader(reader)
+		if read := reader.Size() - int64(reader.Len()); err != nil || read != want || header.Size() != want {
+			t.Errorf("read %d bytes, size %d, error %v, want %d", read, header.Size(), err, want)
+		}
 	}
-	// NIfTI-1 stream consumes only 352, so a small vox_offset is never over-read.
-	h1 := imagingtest.Nifti1{Width: 2, Height: 2, Depth: 2}.Bytes()
-	_, consumed1, err := ReadHeader(bytes.NewReader(h1))
-	if err != nil || consumed1 != header1ReadSize {
-		t.Fatalf("NIfTI-1 consumed = (%d, %v), want (%d, nil)", consumed1, err, header1ReadSize)
-	}
-}
-
-func parseTestHeader(t *testing.T, cfg imagingtest.Nifti1) Geometry {
-	t.Helper()
-	geom, err := ParseGeometry(cfg.Bytes())
-	if err != nil {
-		t.Fatalf("parse: %v", err)
-	}
-	return geom
 }
 
 func TestSformOrientationRAS(t *testing.T) {
-	geom := parseTestHeader(t, imagingtest.Nifti1{
+	geom := geometryOf(t, imagingtest.Nifti1{
 		Width: 1, Height: 1, Depth: 1, SformCode: 1,
 		Srow: [12]float32{2, 0, 0, -90, 0, 2, 0, -126, 0, 0, 2, -72},
-	})
+	}.Bytes())
 	if geom.AffineCode != 3 {
 		t.Fatalf("affineCode = %d, want 3 (sform)", geom.AffineCode)
 	}
@@ -113,10 +116,10 @@ func TestSformOrientationRAS(t *testing.T) {
 
 func TestSformLeftHandedFlip(t *testing.T) {
 	// Negative srow_x[0] flips the first voxel axis to point Left -> LAS.
-	geom := parseTestHeader(t, imagingtest.Nifti1{
+	geom := geometryOf(t, imagingtest.Nifti1{
 		Width: 1, Height: 1, Depth: 1, SformCode: 1,
 		Srow: [12]float32{-2, 0, 0, 90, 0, 2, 0, -126, 0, 0, 2, -72},
-	})
+	}.Bytes())
 	code, ends, _ := Orientation(geom.Affine)
 	if code != "LAS" {
 		t.Fatalf("orientation = %q, want LAS", code)
@@ -128,9 +131,9 @@ func TestSformLeftHandedFlip(t *testing.T) {
 
 func TestQformQfacFlipsThirdAxis(t *testing.T) {
 	// Identity rotation (a=1) with qfac=-1 flips the slice axis -> RAI.
-	geom := parseTestHeader(t, imagingtest.Nifti1{
+	geom := geometryOf(t, imagingtest.Nifti1{
 		Width: 1, Height: 1, Depth: 1, QformCode: 1, Qfac: -1,
-	})
+	}.Bytes())
 	if geom.AffineCode != 2 {
 		t.Fatalf("affineCode = %d, want 2 (qform)", geom.AffineCode)
 	}
@@ -145,9 +148,9 @@ func TestQformQfacFlipsThirdAxis(t *testing.T) {
 
 func TestRescaleRecognizesHounsfieldUnits(t *testing.T) {
 	// CT stored as unsigned codes with scl_inter=-1024: HU = code - 1024.
-	geom := parseTestHeader(t, imagingtest.Nifti1{
+	geom := geometryOf(t, imagingtest.Nifti1{
 		Width: 1, Height: 1, Depth: 1, SclSlope: 1, SclInter: -1024, XYZTUnits: 2,
-	})
+	}.Bytes())
 	if geom.SclInter != -1024 || geom.SclSlope != 1 {
 		t.Fatalf("rescale = slope %v inter %v, want 1/-1024", geom.SclSlope, geom.SclInter)
 	}

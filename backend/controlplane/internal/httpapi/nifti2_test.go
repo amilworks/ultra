@@ -19,25 +19,25 @@ import (
 
 func TestCiftiDetection(t *testing.T) {
 	t.Parallel()
-	// A CIFTI dense timeseries: intent code 3002, trivial spatial dims, matrix in
-	// the last dims.
-	header := imagingtest.Nifti2{
-		Dim:        []int64{1, 1, 1, 1, 1200, 91282},
-		IntentCode: 3002,
-	}.Bytes()
-	order, _, _ := nifti.HeaderVersion(header)
-	if !niftiCiftiFromHeader(order, header, "matrix.nii") {
-		t.Fatalf("dtseries not detected as CIFTI")
-	}
-	// Filename fallback (no intent code) still catches it.
-	plain := imagingtest.Nifti2{Dim: []int64{1, 1, 1, 1, 5, 7}}.Bytes()
-	if !niftiCiftiFromHeader(order, plain, "scan.dscalar.nii") {
-		t.Fatalf("dscalar name should be detected as CIFTI")
-	}
-	// A real NIfTI-2 spatial volume is NOT CIFTI.
-	vol := imagingtest.Nifti2{Dim: []int64{40, 48, 32}}.Bytes()
-	if niftiCiftiFromHeader(order, vol, "brain.nii") {
-		t.Fatalf("plain NIfTI-2 volume misclassified as CIFTI")
+	for name, test := range map[string]struct {
+		file imagingtest.Nifti2
+		want bool
+	}{
+		// A CIFTI dense timeseries: intent code 3002, trivial spatial dims, matrix in
+		// the last dims.
+		"matrix.nii": {imagingtest.Nifti2{Dim: []int64{1, 1, 1, 1, 1200, 91282}, IntentCode: 3002}, true},
+		// Filename fallback (no intent code) still catches it.
+		"scan.dscalar.nii": {imagingtest.Nifti2{Dim: []int64{1, 1, 1, 1, 5, 7}}, true},
+		// A real NIfTI-2 spatial volume is NOT CIFTI.
+		"brain.nii": {imagingtest.Nifti2{Dim: []int64{40, 48, 32}}, false},
+	} {
+		header, err := nifti.ReadHeader(bytes.NewReader(test.file.Bytes()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := niftiCiftiFromHeader(header, name); got != test.want {
+			t.Errorf("%s: CIFTI = %v, want %v", name, got, test.want)
+		}
 	}
 }
 

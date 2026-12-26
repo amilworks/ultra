@@ -1,13 +1,8 @@
 package nifti
 
 import (
-	"compress/gzip"
 	"encoding/binary"
-	"errors"
 	"fmt"
-	"io"
-	"math"
-	"os"
 	"strings"
 )
 
@@ -55,108 +50,60 @@ func (g Geometry) volumeOffset(timeIndex, channelIndex int) int64 {
 	return g.VoxelOffset + g.VolumeBytes()*plane
 }
 
-func ParseGeometry(header []byte) (Geometry, error) {
-	if len(header) < header1ReadSize {
-		return Geometry{}, errors.New("NIfTI file is too small")
-	}
-	order, version, err := HeaderVersion(header)
-	if err != nil {
-		return Geometry{}, err
-	}
-	if version == 2 {
-		return parseGeometry2(order, header)
-	}
-	magic := string(header[344:348])
-	if magic != "n+1\x00" && magic != "ni1\x00" {
+// Geometry checks what the header says about the voxels.
+func (h Header) Geometry() (Geometry, error) {
+	magic := string(h.Magic[:4])
+	if magic != fmt.Sprintf("n+%d\x00", h.Version) && magic != fmt.Sprintf("ni%d\x00", h.Version) {
 		return Geometry{}, fmt.Errorf("unsupported NIfTI magic %q", strings.TrimRight(magic, "\x00"))
 	}
-	dim0 := int16At(order, header[40:42])
-	if dim0 < 2 {
-		return Geometry{}, fmt.Errorf("unsupported NIfTI dimension count %d", dim0)
+	axes := h.Dimension(0)
+	if axes < 2 {
+		return Geometry{}, fmt.Errorf("unsupported NIfTI dimension count %d", axes)
 	}
-	width := dimension1(order, header[42:44])
-	height := dimension1(order, header[44:46])
-	depth := 1
-	if dim0 >= 3 {
-		depth = dimension1(order, header[46:48])
+	length := func(axis int) int {
+		if axis > axes {
+			return 1
+		}
+		return h.Dimension(axis)
 	}
-	timeCount := 1
-	if dim0 >= 4 {
-		timeCount = dimension1(order, header[48:50])
-	}
-	channelCount := 1
-	if dim0 >= 5 {
-		channelCount = dimension1(order, header[50:52])
-	}
-	if width <= 0 || height <= 0 || depth <= 0 {
+	width, height, depth := length(1), length(2), length(3)
+	if width == 0 || height == 0 || depth == 0 {
 		return Geometry{}, fmt.Errorf("invalid NIfTI dimensions %dx%dx%d", width, height, depth)
 	}
-	if timeCount <= 0 {
-		timeCount = 1
-	}
-	if channelCount <= 0 {
-		channelCount = 1
-	}
-	datatype := int16At(order, header[70:72])
-	dtype, bytesPerVoxel, err := scalarType(datatype)
+	dtype, bytesPerVoxel, err := scalarType(h.DataType)
 	if err != nil {
 		return Geometry{}, err
 	}
-	voxOffset := int64(math.Round(float64(float32At(order, header[108:112]))))
-	if voxOffset < header1ReadSize {
-		voxOffset = header1ReadSize
-	}
-	spacingX := spacing1(order, header[80:84])
-	spacingY := spacing1(order, header[84:88])
-	spacingZ := spacing1(order, header[88:92])
-	affine, affineCode := affine1(order, header, spacingX, spacingY, spacingZ)
-	sclSlope, sclInter := rescale1(order, header)
+	affine, affineCode := h.affine()
+	slope, intercept := h.Rescale()
 	return Geometry{
-		Order:         order,
+		Order:         h.Order,
 		Width:         width,
 		Height:        height,
 		Depth:         depth,
-		TimeCount:     timeCount,
-		ChannelCount:  channelCount,
+		TimeCount:     max(length(4), 1),
+		ChannelCount:  max(length(5), 1),
 		DType:         dtype,
 		BytesPerVoxel: bytesPerVoxel,
-		VoxelOffset:   voxOffset,
-		SpacingX:      spacingX,
-		SpacingY:      spacingY,
-		SpacingZ:      spacingZ,
+		VoxelOffset:   max(h.VoxOffset, h.Size()),
+		SpacingX:      h.spacing(1),
+		SpacingY:      h.spacing(2),
+		SpacingZ:      h.spacing(3),
 		Affine:        affine,
 		AffineCode:    affineCode,
-		SclSlope:      sclSlope,
-		SclInter:      sclInter,
-		SpaceUnit:     spaceUnit1(header),
+		SclSlope:      slope,
+		SclInter:      intercept,
+		SpaceUnit:     h.spaceUnit(),
 	}, nil
 }
 
-// ReadGeometry reads the header of a file.
+// ReadGeometry reads the header of a file, packed or not.
 func ReadGeometry(path string) (Geometry, error) {
-	file, err := os.Open(path)
+	header, err := HeaderOf(path)
 	if err != nil {
 		return Geometry{}, err
 	}
-	defer func() {
-		_ = file.Close()
-	}()
-	var reader io.Reader = file
-	if IsGzip(path) {
-		gzipReader, err := gzip.NewReader(file)
-		if err != nil {
-			return Geometry{}, err
-		}
-		defer func() {
-			_ = gzipReader.Close()
-		}()
-		reader = gzipReader
-	}
-	header, _, err := ReadHeader(reader)
-	if err != nil {
-		return Geometry{}, err
-	}
-	return ParseGeometry(header)
+	return header.Geometry()
 }
 
 // DimsOrder names the axes that are longer than 1, the slowest first, and Y and X.
@@ -194,55 +141,7 @@ func (g Geometry) Shape(dimsOrder string) []int {
 	return shape
 }
 
-// rescale1 reads scl_slope/scl_inter (header[112:120]). Per the
-// NIfTI-1 spec a zero (or non-finite) slope means "no rescaling".
-func rescale1(order binary.ByteOrder, header []byte) (float64, float64) {
-	slope := float64(float32At(order, header[112:116]))
-	inter := float64(float32At(order, header[116:120]))
-	if !finite(slope) || slope == 0 {
-		return 1, 0
-	}
-	if !finite(inter) {
-		inter = 0
-	}
-	return slope, inter
-}
-
-// spaceUnit1 decodes the spatial bits (0x07) of xyzt_units
-// (header[123]): 1=meter, 2=millimeter, 3=micron.
-func spaceUnit1(header []byte) string {
-	if len(header) < 124 {
-		return ""
-	}
-	switch header[123] & 0x07 {
-	case 1:
-		return "m"
-	case 2:
-		return "mm"
-	case 3:
-		return "um"
-	default:
-		return ""
-	}
-}
-
-func dimension1(order binary.ByteOrder, data []byte) int {
-	value := int16At(order, data)
-	if value < 0 {
-		return 0
-	}
-	return value
-}
-
-func spacing1(order binary.ByteOrder, data []byte) float64 {
-	value := float64(float32At(order, data))
-	if !finite(value) || value <= 0 {
-		return 1
-	}
-	return value
-}
-
-func scalarType(datatype int) (string, int, error) {
+func scalarType(datatype int16) (string, int, error) {
 	switch datatype {
 	case 2:
 		return "uint8", 1, nil

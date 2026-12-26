@@ -195,11 +195,11 @@ func readVolumeAt(path string, timeIndex, channelIndex int) (Geometry, []byte, e
 		return Geometry{}, nil, err
 	}
 	defer func() { _ = f.Close() }()
-	header, _, err := ReadHeader(f)
+	header, err := ReadHeader(f)
 	if err != nil {
-		return Geometry{}, nil, fmt.Errorf("read NIfTI header: %w", err)
+		return Geometry{}, nil, err
 	}
-	geom, err := ParseGeometry(header)
+	geom, err := header.Geometry()
 	if err != nil {
 		return Geometry{}, nil, err
 	}
@@ -232,11 +232,11 @@ func streamVolume(path string, timeIndex, channelIndex int) (Geometry, []byte, e
 		return Geometry{}, nil, err
 	}
 	defer func() { _ = zr.Close() }()
-	header, headerConsumed, err := ReadHeader(zr)
+	header, err := ReadHeader(zr)
 	if err != nil {
-		return Geometry{}, nil, fmt.Errorf("read NIfTI header: %w", err)
+		return Geometry{}, nil, err
 	}
-	geom, err := ParseGeometry(header)
+	geom, err := header.Geometry()
 	if err != nil {
 		return Geometry{}, nil, err
 	}
@@ -245,9 +245,7 @@ func streamVolume(path string, timeIndex, channelIndex int) (Geometry, []byte, e
 		return Geometry{}, nil, err
 	}
 	offset := geom.volumeOffset(clampIndex(timeIndex, geom.TimeCount), clampIndex(channelIndex, geom.ChannelCount))
-	// Skip from the number of header bytes actually consumed (352 for NIfTI-1,
-	// 544 for NIfTI-2) to the voxel payload.
-	skip := offset - int64(headerConsumed)
+	skip := offset - header.Size()
 	if skip < 0 {
 		return Geometry{}, nil, fmt.Errorf("invalid NIfTI voxel offset %d", offset)
 	}

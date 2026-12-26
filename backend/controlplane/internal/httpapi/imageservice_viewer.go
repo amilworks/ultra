@@ -1762,7 +1762,7 @@ type niftiThumbnailPlan struct {
 	path              string
 	geometry          nifti.Geometry
 	gzipped           bool
-	headerConsumed    int
+	headerConsumed    int64
 	planeOffset       int64
 	planeBytes        int64
 	decompressionWork int64
@@ -1786,11 +1786,11 @@ func niftiThumbnailPreflight(path string) (niftiThumbnailPlan, error) {
 		defer func() { _ = gzipReader.Close() }()
 		reader = gzipReader
 	}
-	header, consumed, err := nifti.ReadHeader(reader)
+	header, err := nifti.ReadHeader(reader)
 	if err != nil {
-		return niftiThumbnailPlan{}, fmt.Errorf("read NIfTI thumbnail header: %w", err)
+		return niftiThumbnailPlan{}, err
 	}
-	geometry, err := nifti.ParseGeometry(header)
+	geometry, err := header.Geometry()
 	if err != nil {
 		return niftiThumbnailPlan{}, err
 	}
@@ -1839,7 +1839,7 @@ func niftiThumbnailPreflight(path string) (niftiThumbnailPlan, error) {
 		return niftiThumbnailPlan{}, errors.New("NIfTI thumbnail admission estimate overflows")
 	}
 	return niftiThumbnailPlan{
-		path: path, geometry: geometry, gzipped: gzipped, headerConsumed: consumed,
+		path: path, geometry: geometry, gzipped: gzipped, headerConsumed: header.Size(),
 		planeOffset: planeOffset, planeBytes: planeBytes, decompressionWork: decompressionWork,
 		reservation: reservation,
 	}, nil
@@ -1874,18 +1874,18 @@ func readNiftiThumbnailPlane(plan niftiThumbnailPlan) ([]byte, error) {
 		return nil, err
 	}
 	defer func() { _ = gzipReader.Close() }()
-	header, consumed, err := nifti.ReadHeader(gzipReader)
-	if err != nil {
-		return nil, fmt.Errorf("read NIfTI thumbnail header: %w", err)
-	}
-	geometry, err := nifti.ParseGeometry(header)
+	header, err := nifti.ReadHeader(gzipReader)
 	if err != nil {
 		return nil, err
 	}
-	if geometry.Width != plan.geometry.Width || geometry.Height != plan.geometry.Height || geometry.Depth != plan.geometry.Depth || geometry.BytesPerVoxel != plan.geometry.BytesPerVoxel || consumed != plan.headerConsumed {
+	geometry, err := header.Geometry()
+	if err != nil {
+		return nil, err
+	}
+	if geometry.Width != plan.geometry.Width || geometry.Height != plan.geometry.Height || geometry.Depth != plan.geometry.Depth || geometry.BytesPerVoxel != plan.geometry.BytesPerVoxel || header.Size() != plan.headerConsumed {
 		return nil, errors.New("NIfTI thumbnail geometry changed during read")
 	}
-	skip := plan.planeOffset - int64(consumed)
+	skip := plan.planeOffset - header.Size()
 	if skip < 0 || plan.decompressionWork <= 0 || plan.decompressionWork > niftiThumbnailMaxGzipWork {
 		return nil, errors.New("NIfTI thumbnail gzip work exceeds the limit")
 	}

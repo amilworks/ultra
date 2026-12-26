@@ -81,6 +81,7 @@
       "budgets",
       "benchmark",
       "resource_descriptors",
+      "earlier_files",
       "metadata"
     ],
     "image": ["job_id", "owner_user_id", "owner_org_id", "job_type", "resource_ids", "metadata"],

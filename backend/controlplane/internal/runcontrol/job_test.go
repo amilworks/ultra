@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -294,4 +295,74 @@ func TestFreeFormMetadataCannotSetAnInputOfARun(t *testing.T) {
 	if free := withoutReservedMetadata(buildRunMetadata(request)); !reflect.DeepEqual(free, request.Metadata) {
 		t.Errorf("free-form metadata can set %v, want only %v", free, request.Metadata)
 	}
+}
+
+// A follow-up is often about the files of the messages before it. The worker chooses the
+// helpers of a run by its files, so every job names these, too.
+func TestAJobNamesTheFilesOfTheMessagesBefore(t *testing.T) {
+	onEachStore(t, func(t *testing.T, db Store) {
+		ctx := context.Background()
+		bus := eventbus.NewMemoryBus()
+		service := NewService(db, bus)
+		owner := domain.NewID("owner")
+		thread, err := service.CreateThread(ctx, CreateThreadRequest{UserID: owner, Title: "Cells"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		chat := []domain.ThreadMessage{}
+		ask := func(goal string, files ...domain.JSONMap) (domain.RunRecord, eventbus.Job) {
+			t.Helper()
+			chat = append(chat, domain.ThreadMessage{Role: "user", Content: goal})
+			run, err := service.CreateRun(ctx, CreateRunRequest{
+				ThreadID: thread.ThreadID, UserID: owner, Goal: goal, Messages: chat, ResourceDescriptors: files,
+				Metadata: domain.JSONMap{"earlier_files": []domain.JSONMap{{"original_name": "invented.tif"}}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			chat = append(chat, domain.ThreadMessage{Role: "assistant", Content: "Answer to: " + goal})
+			return run, <-bus.Jobs()
+		}
+		file := func(name, kind string) domain.JSONMap {
+			return domain.JSONMap{
+				"type": "selected_resource", "file_id": "file-" + name, "original_name": name, "resource_kind": kind,
+				"metadata": domain.JSONMap{"path": "/uploads/" + name},
+			}
+		}
+		plate, counts := file("plate.tif", "image"), file("counts.csv", "table")
+
+		if _, job := ask("Describe the plate.", plate); job.EarlierFiles != nil {
+			t.Errorf("the first message of a chat has earlier files: %v", job.EarlierFiles)
+		}
+		ask("Compare it with the counts.", counts, plate)
+		run, job := ask("And the second well?")
+		want := []domain.JSONMap{
+			{"original_name": "counts.csv", "resource_kind": "table"},
+			{"original_name": "plate.tif", "resource_kind": "image"},
+		}
+		if !reflect.DeepEqual(job.EarlierFiles, want) {
+			t.Errorf("earlier files = %v, want %v", job.EarlierFiles, want)
+		}
+		if _, err := service.RequeueRun(ctx, RequeueRunRequest{RunID: run.RunID}); err != nil {
+			t.Fatal(err)
+		}
+		if again := <-bus.Jobs(); !reflect.DeepEqual(again.EarlierFiles, want) {
+			t.Errorf("earlier files of the repeated job = %v, want %v", again.EarlierFiles, want)
+		}
+
+		// The person removes the message with the counts, and all that came after it.
+		chat = chat[:2]
+		if _, job := ask("Only the plate, please."); !reflect.DeepEqual(job.EarlierFiles, want[1:]) {
+			t.Errorf("earlier files after a message was removed = %v, want %v", job.EarlierFiles, want[1:])
+		}
+
+		many := make([]domain.JSONMap, 2*maxEarlierFiles)
+		for index := range many {
+			many[index] = file(fmt.Sprintf("tile-%d.tif", index), "image")
+		}
+		ask("Look at these tiles.", many...)
+		if _, job := ask("Which one is the sharpest?"); len(job.EarlierFiles) != maxEarlierFiles {
+			t.Errorf("a job names %d earlier files, want at most %d", len(job.EarlierFiles), maxEarlierFiles)
+		}
+	})
 }

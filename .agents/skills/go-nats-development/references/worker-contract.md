@@ -57,6 +57,11 @@ once it has the lease. Until it has them the agent does not start: with an empty
 it would take the goal for all that was said. A worker from before this field does
 exactly that, so update the workers before the control plane.
 
+`earlier_files` has the name and the kind of each file on the messages before, the newest
+first (`original_name` and `resource_kind`, as in `resource_descriptors`). The run cannot
+open these files. The worker reads from them which tools and helpers a follow-up needs.
+A server from before this field sends none, and the words of the chat decide alone.
+
 Dispatch IDs distinguish deliberate requeues from a duplicate publish:
 
 - Jobs: `job:<run_id>[:<dispatch_id>]`.

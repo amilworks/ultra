@@ -143,6 +143,23 @@ def test_a_follow_up_has_the_helpers_of_the_turns_before(
     assert _chosen("Now do the same for the second one.", earlier=earlier) == helpers
 
 
+@pytest.mark.parametrize(
+    ("name", "kind", "helpers"),
+    [
+        ("plate.tif", "image", LOOK),
+        ("counts.csv", "table", CODE),
+        ("notes.md", "document", NONE),
+        ("paper.pdf", "document", PAPERS + LOOK),
+    ],
+)
+def test_a_follow_up_has_the_helpers_of_the_files_before(
+    name: str, kind: str, helpers: list[str]
+) -> None:
+    files = [{"original_name": name, "resource_kind": kind}]
+
+    assert _chosen("Now the other one.", earlier_files=files) == helpers
+
+
 def test_pages_and_tables_are_looked_at_in_an_ingested_paper() -> None:
     paper = {"knowledge_context": {"ingested_papers": [{"paper_id": "paper-1"}]}}
 

@@ -1,8 +1,8 @@
 """What a request calls for, read from its words, its files and its accounts.
 
-The types of the attached files decide first, then the words. For helpers, the words of the user's
-earlier messages count too, so that "now do the same for the second file" has the helpers of the turn
-before. ``surface`` turns the answers into tools and helpers.
+The types of the files decide first, then the words. For helpers, the user's earlier messages count
+too, with their words and their files, so that "now do the same for the second one" has the helpers of
+the turn before. ``surface`` turns the answers into tools and helpers.
 """
 
 from __future__ import annotations
@@ -65,6 +65,8 @@ def needs_papers(context: AgentRunContext) -> bool:
         _has_ingested_papers(context)
         or context.arxiv_papers_not_loaded
         or context.arxiv_papers_not_read
+        # A paper that an earlier run has read is still there for the paper tools.
+        or any(_file_name(file).endswith(".pdf") for file in context.earlier_files)
         or "arxiv" in goal
         or ".pdf" in goal
     )
@@ -102,7 +104,7 @@ def needs_vision(context: AgentRunContext) -> bool:
     """Whether there is something to look at."""
     requests = _requests(context)
     return (
-        "visual" in _attached_file_types(context)
+        "visual" in _file_types(context)
         or any(_VISION_WORDS.search(request) for request in requests)
         or (
             _has_ingested_papers(context)
@@ -113,7 +115,7 @@ def needs_vision(context: AgentRunContext) -> bool:
 
 def needs_code(context: AgentRunContext) -> bool:
     """Whether there is something to compute."""
-    return "table" in _attached_file_types(context) or any(
+    return "table" in _file_types(context) or any(
         _CODE_WORDS.search(request) and not _RARESPOT_WORDS.search(request)
         for request in _requests(context)
     )
@@ -148,24 +150,29 @@ def _has_ingested_papers(context: AgentRunContext) -> bool:
     return isinstance(ingested, list) and any(isinstance(item, dict) for item in ingested)
 
 
-def _attached_file_types(context: AgentRunContext) -> set[str]:
-    files = {
+def _file_types(context: AgentRunContext) -> set[str]:
+    described = {
         file.get("file_id"): file
         for file in context.resource_descriptors
         if file.get("type") == "selected_resource"
     }
-    types = {_attached_file_type(files.get(file_id, {})) for file_id in context.selected_file_ids}
+    attached = [described.get(file_id, {}) for file_id in context.selected_file_ids]
+    types = {_file_type(file) for file in (*attached, *context.earlier_files)}
     if context.selected_resource_uris or context.selected_dataset_uris:
         types.add("visual")
     return types
 
 
-def _attached_file_type(file: Mapping[str, Any]) -> str:
+def _file_type(file: Mapping[str, Any]) -> str:
     """``table``, ``text``, or ``visual``, which an unknown file also may be."""
-    name = str(file.get("original_name") or "").lower()
+    name = _file_name(file)
     kind = file.get("resource_kind")
     if kind == "table" or name.endswith(_SPREADSHEET_SUFFIXES):
         return "table"
     if kind == "document" and not name.endswith(_PAGED_DOCUMENT_SUFFIXES):
         return "text"
     return "visual"
+
+
+def _file_name(file: Mapping[str, Any]) -> str:
+    return str(file.get("original_name") or "").lower()

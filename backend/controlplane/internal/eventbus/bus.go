@@ -32,6 +32,7 @@ type Job struct {
 	Budgets               domain.JSONMap                `json:"budgets,omitempty"`
 	Benchmark             domain.JSONMap                `json:"benchmark,omitempty"`
 	ResourceDescriptors   []domain.JSONMap              `json:"resource_descriptors,omitempty"`
+	EarlierFiles          []domain.JSONMap              `json:"earlier_files,omitempty"` // Name and kind of the files on the messages before this one.
 	Metadata              domain.JSONMap                `json:"metadata,omitempty"`
 }
 

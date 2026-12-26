@@ -328,6 +328,13 @@ func (s *Service) CreateRun(ctx context.Context, req CreateRunRequest) (domain.R
 	if len(resourceDescriptors) > 0 {
 		metadata["resource_descriptors"] = copyJSONMaps(resourceDescriptors)
 	}
+	earlierFiles, err := s.earlierFiles(ctx, req.UserID, chat.kept)
+	if err != nil {
+		return domain.RunRecord{}, err
+	}
+	if len(earlierFiles) > 0 {
+		metadata["earlier_files"] = earlierFiles
+	}
 	internalRun := isInternalToolRunRequest(req)
 	if internalRun {
 		metadata["internal"] = true
@@ -390,7 +397,8 @@ func jobForRun(run domain.RunRecord, messages []domain.ThreadMessage, dispatchID
 		ReasoningMode:         strings.TrimSpace(anyString(run.Metadata["reasoning_mode"])),
 		Budgets:               metadataJSONMap(run.Metadata["budgets"]),
 		Benchmark:             metadataJSONMap(run.Metadata["benchmark"]),
-		ResourceDescriptors:   metadataResourceDescriptors(run.Metadata),
+		ResourceDescriptors:   metadataJSONMaps(run.Metadata["resource_descriptors"]),
+		EarlierFiles:          metadataJSONMaps(run.Metadata["earlier_files"]),
 		Metadata:              metadata,
 	}
 }
@@ -1709,6 +1717,41 @@ func (s *Service) priorArtifactResourceDescriptors(
 	return descriptors, nil
 }
 
+// maxEarlierFiles keeps the job of a chat with very many files small enough for the queue.
+const maxEarlierFiles = 100
+
+// earlierFiles tells the name and the kind of the files on the messages that are still in
+// the chat, the newest first. A follow-up is often about them, and the worker chooses the
+// tools and helpers of a run by its files.
+func (s *Service) earlierFiles(ctx context.Context, userID string, messages []domain.ThreadMessage) ([]domain.JSONMap, error) {
+	files := []domain.JSONMap{}
+	for _, runID := range priorRunIDsFromMessages(messages) {
+		run, err := s.store.GetRunForUser(ctx, runID, userID)
+		if errors.Is(err, store.ErrNotFound) {
+			continue // A message can name any run.
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, descriptor := range metadataJSONMaps(run.Metadata["resource_descriptors"]) {
+			if descriptor["type"] != "selected_resource" {
+				continue
+			}
+			file := domain.JSONMap{
+				"original_name": anyString(descriptor["original_name"]),
+				"resource_kind": anyString(descriptor["resource_kind"]),
+			}
+			if slices.ContainsFunc(files, func(known domain.JSONMap) bool { return maps.Equal(known, file) }) {
+				continue
+			}
+			if files = append(files, file); len(files) == maxEarlierFiles {
+				return files, nil
+			}
+		}
+	}
+	return files, nil
+}
+
 func withoutCallerArtifactDescriptors(descriptors []domain.JSONMap) []domain.JSONMap {
 	filtered := make([]domain.JSONMap, 0, len(descriptors))
 	for _, descriptor := range descriptors {
@@ -1837,6 +1880,7 @@ var reservedMetadataKeys = []string{
 	// What the server notes itself.
 	domain.NotePrivacyLineageMetadataKey,
 	"bisque_session_id",
+	"earlier_files",
 	"internal",
 	"job_dispatched_at",
 	"requeue_dispatch_id",
@@ -2036,8 +2080,8 @@ func metadataStringSlice(value any) []string {
 	}
 }
 
-func metadataResourceDescriptors(metadata domain.JSONMap) []domain.JSONMap {
-	switch typed := metadata["resource_descriptors"].(type) {
+func metadataJSONMaps(value any) []domain.JSONMap {
+	switch typed := value.(type) {
 	case []domain.JSONMap:
 		return copyJSONMaps(typed)
 	case []map[string]any:

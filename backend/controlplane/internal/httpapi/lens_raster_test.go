@@ -365,11 +365,12 @@ func TestLensShowsTwoPhotosThatDoNotFitTogether(t *testing.T) {
 	}
 }
 
-// Whenever somebody leaves, the memory for the decoder is free again as soon as they are gone.
+// Whenever somebody leaves, the memory for the decoder is free again as soon as they are gone. The first leave
+// before their file is found, which the platform answers with 500 like every lookup that is given up.
 func TestLensStopsDecodingForThoseWhoLeft(t *testing.T) {
 	server := newLensTestServer(t, withLensTestFormats(lensFormatPNG))
 	id := server.upload("photo.png", lensTestGreyPNG(t, 6000, 3000, 7))
-	for patience := time.Millisecond; ; patience *= 2 {
+	for patience := time.Microsecond; ; patience *= 2 {
 		status := server.ask(id, "lens", patience).Code
 		if !server.engine.rasterWork.TryAcquire(lensRasterWorkBytes) {
 			t.Fatalf("after %v some memory did not come back", patience)
@@ -378,7 +379,8 @@ func TestLensStopsDecodingForThoseWhoLeft(t *testing.T) {
 		if status == http.StatusOK {
 			break
 		}
-		if status != http.StatusServiceUnavailable {
+		hasGivenUp := status == http.StatusServiceUnavailable || status == http.StatusInternalServerError
+		if !hasGivenUp || patience > time.Minute {
 			t.Fatalf("after %v: %d", patience, status)
 		}
 	}

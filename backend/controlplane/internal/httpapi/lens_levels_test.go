@@ -23,7 +23,7 @@ func TestLensLevelsEndWithASmallOne(t *testing.T) {
 		"a small picture needs none": {[5]int64{1, 1, 1, 512, 512}, [3]float64{1, 1, 1}, samples.Uint8, 1, [5]int64{}},
 		"a head":                     {[5]int64{1, 1, 300, 512, 512}, [3]float64{0.5, 0.5, 1}, samples.Int16, 4, [5]int64{1, 1, 30, 128, 128}},
 		"floating point numbers":     {[5]int64{1, 1, 300, 512, 512}, [3]float64{0.5, 0.5, 1}, samples.Float32, 4, [5]int64{1, 1, 16, 128, 128}},
-		"a wide picture":             {[5]int64{1, 1, 1, 3000, 9000}, [3]float64{1, 1, 1}, samples.Uint8, 6, [5]int64{1, 1, 1, 500, 500}},
+		"a wide picture":             {[5]int64{1, 1, 1, 3000, 9000}, [3]float64{1, 1, 1}, samples.Uint8, 6, [5]int64{1, 1, 1, 512, 512}},
 	} {
 		picture := &lensPicture{
 			number: test.number, spacing: test.spacing, together: 1,
@@ -50,6 +50,30 @@ func TestLensCutsAnAxisIntoEqualParts(t *testing.T) {
 			// Shorter parts would be more.
 			if part > 1 && lensCeil(length, part-1) == lensCeil(length, part) {
 				t.Fatalf("%d in parts of %d leave less for the last one than necessary", length, part)
+			}
+		}
+	}
+}
+
+// The reader holds flat pictures in squares of 256 samples. If a square lies in several tiles, it has to
+// wait for each of them.
+func TestLensCutsFlatPicturesWhereTheReaderDoes(t *testing.T) {
+	for _, number := range []samples.Number{samples.Uint8, samples.Uint16, samples.Float64} {
+		for _, together := range []int64{1, 3} {
+			for _, size := range [][2]int64{{300, 90_000}, {1023, 1025}, {1776, 1736}, {6000, 4000}} {
+				shape := [5]int64{1, together, 1, size[0], size[1]}
+				picture := &lensPicture{number: number, together: together}
+				for level, chunk := range map[string][5]int64{
+					"of strips": picture.finestChunk(shape, lensBlock{width: size[1], height: 1}),
+					"computed":  picture.coarseChunk(shape),
+				} {
+					for axis := 3; axis < 5; axis++ {
+						part := chunk[axis]
+						if part != shape[axis] && part%256 != 0 && 256%part != 0 {
+							t.Errorf("%v %v: a level %s in parts of %v", shape, number, level, chunk)
+						}
+					}
+				}
 			}
 		}
 	}
@@ -402,8 +426,8 @@ func TestLensMakesTilesOfWholeTiles(t *testing.T) {
 		"colours":                  {samples.Uint8, 3, 256, 240, [2]int64{512, 480}},
 		"colours of 16 bits":       {samples.Uint16, 3, 256, 240, [2]int64{512, 240}},
 		"colours of 64 bits":       {samples.Float64, 3, 16, 16, [2]int64{256, 128}},
-		"strips":                   {samples.Uint8, 1, 6000, 7, [2]int64{500, 511}},
-		"tiles larger than a tile": {samples.Uint8, 1, 1024, 2000, [2]int64{500, 500}},
+		"strips":                   {samples.Uint8, 1, 6000, 7, [2]int64{512, 511}},
+		"tiles larger than a tile": {samples.Uint8, 1, 1024, 2000, [2]int64{512, 512}},
 	} {
 		picture := &lensPicture{number: test.number, together: test.together}
 		chunk := picture.finestChunk([5]int64{1, test.together, 4, 4000, 6000}, lensBlock{width: test.width, height: test.height})

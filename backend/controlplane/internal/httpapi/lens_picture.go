@@ -140,23 +140,22 @@ func (picture *lensPicture) tile() (width, height int64) {
 // lensTilePart is the edge of the tiles along an axis. Blocks larger than a tile are cut, since
 // they stay in memory while their parts are asked for.
 func lensTilePart(length, block, edge int64) int64 {
-	if block > edge {
-		return lensEqualPart(length, edge)
-	}
+	block = min(block, edge)
 	return min(edge/block*block, length)
 }
 
-// coarseChunk cuts a computed level.
+// coarseChunk cuts a computed level. The reader holds flat pictures in squares of 256 samples. The tiles
+// end where some of those end, so that it takes each square out of one tile.
 func (picture *lensPicture) coarseChunk(shape [5]int64) [5]int64 {
-	width, height, depth := int64(lensBoxEdge), int64(lensBoxEdge), int64(1)
-	if shape[2] > 1 {
-		plane := width * height * picture.together * picture.number.Bytes()
-		depth = max(min(lensChunkBytes/plane, lensBoxDepth), 1)
-	} else {
-		width, height = picture.tile()
+	if shape[2] == 1 {
+		width, height := picture.tile()
+		return [5]int64{1, picture.together, 1, min(shape[3], height), min(shape[4], width)}
 	}
+	plane := lensBoxEdge * lensBoxEdge * picture.together * picture.number.Bytes()
+	depth := max(min(lensChunkBytes/plane, lensBoxDepth), 1)
 	return [5]int64{
-		1, picture.together, lensEqualPart(shape[2], depth), lensEqualPart(shape[3], height), lensEqualPart(shape[4], width),
+		1, picture.together,
+		lensEqualPart(shape[2], depth), lensEqualPart(shape[3], lensBoxEdge), lensEqualPart(shape[4], lensBoxEdge),
 	}
 }
 

@@ -339,11 +339,12 @@ func TestLensWorkTakesTheMemoryThatIsCounted(t *testing.T) {
 	if built != nil && slices.Contains(built.Settings, debug.BuildSetting{Key: "-race", Value: "true"}) {
 		t.Skip("the race detector doubles what it takes to count labels")
 	}
-	const edge = 1201 // so that the last chunk of a level reaches over the picture
+	// The last chunk of a level reaches over the picture, and takes no more than one band to make.
+	const width, height = 2045, 1021
 	for _, rule := range []coarse.Rule{coarse.Average, coarse.MostFrequent} {
 		picture := &lensPicture{
 			number: samples.Uint16, order: binary.LittleEndian, together: 1, spacing: [3]float64{1, 1, 1},
-			grids: []lensGrid{{shape: [5]int64{1, 1, 1, edge, edge}, chunk: [5]int64{1, 1, 1, 480, 480}}},
+			grids: []lensGrid{{shape: [5]int64{1, 1, 1, height, width}, chunk: [5]int64{1, 1, 1, 512, 512}}},
 			read: func(_ context.Context, _ int, _, _ [5]int64, into []byte) error {
 				for i := range into {
 					into[i] = byte(i)

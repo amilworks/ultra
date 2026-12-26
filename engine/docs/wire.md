@@ -334,9 +334,9 @@ A chunk has at most 1 MiB, and holds samples of one volume, or of the three of a
 - Otherwise, NIfTI and FreeSurfer: one plane is cut into parts of whole rows,
   `parts = ceil(plane / 1 MiB)`, and each part has `min(ceil(rows / parts), floor(1 MiB / row))` rows.
   If even a row has more than 1 MiB, which NIfTI-2 allows, the row is cut.
-- Otherwise, all others: tiles of at most 512 × 512, and smaller ones if those have more than
-  1 MiB. They are made of whole tiles or strips of the file, unless these are larger and have
-  to be cut.
+- Otherwise, all others: tiles of 512 × 512, and smaller ones if those have more than 1 MiB. If
+  the tiles or strips of the file are smaller than that, a tile is made of as many whole ones as
+  fit.
 
 ### Chunks for slices across x and y
 
@@ -381,10 +381,12 @@ in another way than the picture, or that has other channels, is left out, with t
 - There are two sets. `mean/1`, `mean/2` … are averages, `mode/1`, `mode/2` … have the most
   frequent value. The document names the second set for labels, and the first for everything
   else. `multiscales[].type` says which it is. The store holds both.
-- A chunk is a box of about 128 × 128 × 32 samples, half as deep for 4 bytes and a quarter for
-  8, or 512 × 512 if there is only one plane. It has at most 1 MiB. Each axis is cut into as few
-  parts as that allows, and these are as equal as they can be; only the last one may be shorter.
-  The samples are little-endian.
+- In a volume a chunk is a box of about 128 × 128 × 32 samples, half as deep for 4 bytes and a
+  quarter for 8. It has at most 1 MiB. Each axis is cut into as few parts as that allows, and
+  these are as equal as they can be; only the last one may be shorter. If there is only one
+  plane, the chunks are tiles of 512 × 512, and smaller ones if those have more than 1 MiB. They
+  end where the reader's squares of 256 × 256 do, so each square comes out of one tile. The
+  samples are little-endian.
 - Each computed level states its scale and its translation, `spacing · (factor − 1) / 2`. So do the
   levels in the files of Imaris and BigDataViewer, which are averages. For the levels of a TIFF the
   server has only their sizes. It takes the whole number of samples that a sample most likely

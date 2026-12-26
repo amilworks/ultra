@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"compress/gzip"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -9,6 +8,8 @@ import (
 	"math"
 	"os"
 	"strings"
+
+	"github.com/klauspost/compress/gzip"
 )
 
 // NIfTI-2 support + CIFTI detection.

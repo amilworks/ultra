@@ -23,8 +23,9 @@ import (
 // with 6 and 7 it changed which pages of a TIFF are levels, slices and pictures. With 8 the names and
 // colours of the channels went from the metadata into the document, pages that may be smaller copies are
 // compared, and PNG files are turned too. With 9 level 0 came in other chunks as well, for slices
-// across x and y.
-const lensPresentation = 9
+// across x and y. With 10 the tiles of flat pictures became as long as the blocks of the reader, or
+// twice that.
+const lensPresentation = 10
 
 // lensImmutable is safe because another content gets another address.
 const lensImmutable = "private, max-age=604800, immutable"

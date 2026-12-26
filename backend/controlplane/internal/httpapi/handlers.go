@@ -7500,10 +7500,18 @@ func (deps ServerDeps) handleAdminReconcileResources(w http.ResponseWriter, r *h
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource catalog snapshot is not configured"})
 		return
 	}
-	resources, err := catalog.ListResources(r.Context(), 10000, 0)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
+	const pageSize = 1000
+	var resources []domain.ResourceRecord
+	for {
+		page, err := catalog.ListResources(r.Context(), pageSize, len(resources))
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		resources = append(resources, page...)
+		if len(page) < pageSize {
+			break
+		}
 	}
 	uploads, err := listUploadResourceEntriesWithDeps(deps, root)
 	if err != nil {
@@ -7561,7 +7569,7 @@ func (deps ServerDeps) handleAdminReconcileResources(w http.ResponseWriter, r *h
 			continue
 		}
 		info, err := os.Stat(path)
-		if err != nil || info.IsDir() {
+		if err != nil {
 			addIssue(resourceReconcileIssue{
 				IssueType:  "missing_blob",
 				Severity:   "error",
@@ -7571,13 +7579,18 @@ func (deps ServerDeps) handleAdminReconcileResources(w http.ResponseWriter, r *h
 			})
 			continue
 		}
+		// The checksum of a folder is that of the manifest that lists its files.
+		hashedPath := path
+		if info.IsDir() {
+			hashedPath = filepath.Join(path, filepath.FromSlash(treeManifestPath))
+		}
 		if strings.TrimSpace(resource.SHA256) != "" {
 			actualSHA := ""
 			if upload, ok := uploadByID[resource.ResourceID]; ok && filepath.Clean(upload.Path) == filepath.Clean(path) {
 				actualSHA = upload.SHA256
 			}
 			if actualSHA == "" {
-				actualSHA, err = sha256File(path)
+				actualSHA, err = sha256File(hashedPath)
 			}
 			if err != nil {
 				addIssue(resourceReconcileIssue{
@@ -7599,7 +7612,7 @@ func (deps ServerDeps) handleAdminReconcileResources(w http.ResponseWriter, r *h
 				})
 			}
 		}
-		if resourceNeedsPreview(resource) {
+		if !info.IsDir() && resourceNeedsPreview(resource) {
 			if err := validatePreviewSource(path); err != nil {
 				addIssue(resourceReconcileIssue{
 					IssueType:  "failed_preview",

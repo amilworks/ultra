@@ -17,6 +17,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
+	"maps"
 	"math"
 	"mime/multipart"
 	"net/http"
@@ -13849,17 +13850,7 @@ func TestAdminResourceReconcilerDetectsUploadCatalogDrift(t *testing.T) {
 		t.Fatalf("UpsertResource preview: %v", err)
 	}
 
-	req := httptest.NewRequest(http.MethodPost, "/v2/admin/resources/reconcile", nil)
-	req.Header.Set("X-Ultra-User-Id", "local-user")
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("reconcile status = %d body=%s", rec.Code, rec.Body.String())
-	}
-	var response resourceReconcileResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
-		t.Fatalf("decode reconcile response: %v", err)
-	}
+	response := reconcileResources(t, router)
 	issueTypes := map[string]bool{}
 	for _, issue := range response.Issues {
 		issueTypes[issue.IssueType] = true
@@ -13872,6 +13863,101 @@ func TestAdminResourceReconcilerDetectsUploadCatalogDrift(t *testing.T) {
 	if response.IssueCount != len(response.Issues) || response.Summary["checksum_drift"] != 1 {
 		t.Fatalf("reconcile response = %+v, want issue count and drift summary", response)
 	}
+}
+
+func TestAdminResourceReconcilerChecksFoldersByTheirManifest(t *testing.T) {
+	t.Parallel()
+	mem := store.NewMemoryStore()
+	uploadRoot := t.TempDir()
+	router := NewRouter(ServerDeps{
+		Runs:       runcontrol.NewService(mem, eventbus.NewMemoryBus()),
+		Store:      mem,
+		UploadRoot: uploadRoot,
+	})
+
+	addFolder := func(resourceID string) string {
+		t.Helper()
+		storagePath := filepath.Join(bundlesDirName, resourceID, "scan.ome.zarr")
+		manifest := filepath.Join(uploadRoot, storagePath, filepath.FromSlash(treeManifestPath))
+		if err := os.MkdirAll(filepath.Dir(manifest), 0o755); err != nil {
+			t.Fatalf("create folder %s: %v", resourceID, err)
+		}
+		if err := os.WriteFile(manifest, []byte(`{"entries":[]}`), 0o644); err != nil {
+			t.Fatalf("write manifest of %s: %v", resourceID, err)
+		}
+		digest, err := sha256File(manifest)
+		if err != nil {
+			t.Fatalf("hash manifest of %s: %v", resourceID, err)
+		}
+		if _, err := mem.UpsertResource(t.Context(), domain.UpsertResourceInput{
+			ResourceID:   resourceID,
+			OriginalName: "scan.ome.zarr",
+			StoragePath:  storagePath,
+			ResourceKind: "image",
+			OwnerUserID:  "local-user",
+			Status:       "active",
+			SHA256:       digest,
+		}); err != nil {
+			t.Fatalf("UpsertResource(%s): %v", resourceID, err)
+		}
+		return manifest
+	}
+	addFolder("folder_intact")
+	if err := os.WriteFile(addFolder("folder_changed"), []byte(`{"entries":[1]}`), 0o644); err != nil {
+		t.Fatalf("change manifest: %v", err)
+	}
+	addFolder("folder_gone")
+	if err := os.RemoveAll(filepath.Join(uploadRoot, bundlesDirName, "folder_gone")); err != nil {
+		t.Fatalf("remove folder: %v", err)
+	}
+
+	issues := map[string]string{}
+	for _, issue := range reconcileResources(t, router).Issues {
+		issues[issue.ResourceID] += issue.IssueType
+	}
+	want := map[string]string{"folder_changed": "checksum_drift", "folder_gone": "missing_blob"}
+	if !maps.Equal(issues, want) {
+		t.Fatalf("issues = %v, want %v", issues, want)
+	}
+}
+
+func TestAdminResourceReconcilerReadsTheWholeCatalog(t *testing.T) {
+	t.Parallel()
+	mem := store.NewMemoryStore()
+	router := NewRouter(ServerDeps{
+		Runs:       runcontrol.NewService(mem, eventbus.NewMemoryBus()),
+		Store:      mem,
+		UploadRoot: t.TempDir(),
+	})
+	const count = 10_001
+	for i := range count {
+		if _, err := mem.UpsertResource(t.Context(), domain.UpsertResourceInput{
+			ResourceID:   fmt.Sprintf("file_%05d", i),
+			OriginalName: "missing.txt",
+			Status:       "active",
+		}); err != nil {
+			t.Fatalf("UpsertResource: %v", err)
+		}
+	}
+	if got := reconcileResources(t, router).Summary["missing_blob"]; got != count {
+		t.Fatalf("missing blobs = %d, want %d", got, count)
+	}
+}
+
+func reconcileResources(t *testing.T, router http.Handler) resourceReconcileResponse {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/v2/admin/resources/reconcile", nil)
+	req.Header.Set("X-Ultra-User-Id", "local-user")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reconcile status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var response resourceReconcileResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode reconcile response: %v", err)
+	}
+	return response
 }
 
 func jsonArrayEquals(value any, want []string) bool {

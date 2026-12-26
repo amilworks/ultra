@@ -2170,6 +2170,43 @@ def test_link_response_artifact_paths_uses_unique_download_ids():
     )
 
 
+def test_a_script_beside_the_outputs_is_an_artifact_when_the_answer_names_it(tmp_path: Path):
+    async def analyze(call: AgentCall):
+        yield text_delta("The analysis is in final.py.")
+        _write_files(call, {"final.py": b"print('final')", "scratch.py": b"print('scratch')"})
+
+    events: list[dict[str, Any]] = []
+
+    async def publish(event):
+        events.append(event)
+
+    settings = RuntimeSettings(
+        openai_base_url="http://example.test/v1",
+        openai_model="deepseek_v4",
+        workspace_root=str(tmp_path / "workspaces"),
+        artifact_root=str(tmp_path / "artifacts"),
+    )
+    job = RunJobEnvelope(
+        run_id="run-1",
+        thread_id="thread-1",
+        user_id="researcher-1",
+        goal="Analyze the table.",
+        messages=[{"role": "user", "content": "Analyze the table."}],
+    )
+
+    asyncio.run(
+        run_job(
+            job,
+            settings,
+            publish_event=publish,
+            agent_factory=lambda *_args, **_kwargs: FakeAgent(analyze),
+        )
+    )
+
+    created = [event for event in events if event["event_kind"] == "artifact.created"]
+    assert [event["payload"]["path"] for event in created] == ["final.py"]
+
+
 def test_run_job_publishes_artifacts_from_explicit_outputs_directory(tmp_path: Path):
     async def plot(call: AgentCall):
         _write_files(
@@ -5957,80 +5994,6 @@ def test_completion_continuation_prompt_renders_rigor_requirements():
     )
     assert "missing artifact kinds exist: figure" in mixed
     assert "decision rule" in mixed
-
-
-def test_collect_output_artifacts_skips_unreferenced_top_level_scripts(tmp_path: Path):
-    from ultra_deepagents.runner import (
-        _artifact_reference_text,
-        _collect_output_artifacts,
-    )
-
-    job = _study_job({"id": "pro_mode"})
-    context = _context_for_job(job, tmp_path)
-    workspace = Path(context.workspace_root)
-    artifact_dir = Path(context.artifact_root)
-    (workspace / "outputs").mkdir(parents=True)
-    artifact_dir.mkdir(parents=True)
-    (workspace / "final_sim.py").write_text("print('final')\n")
-    (workspace / "scratch_v2.py").write_text("print('scratch')\n")
-    (workspace / "diagnostics").mkdir()
-    (workspace / "diagnostics" / "probe.py").write_text("print('probe')\n")
-    (workspace / "outputs" / "report.md").write_text("# Report\nFinal code: final_sim.py\n")
-
-    reference_text = _artifact_reference_text(_attempt("Study complete; see report.md."), workspace)
-    events = _collect_output_artifacts(
-        context, workspace, artifact_dir, reference_text=reference_text
-    )
-    paths = [event["payload"]["path"] for event in events]
-
-    assert "final_sim.py" in paths
-    assert "scratch_v2.py" not in paths
-    assert all("diagnostics" not in path for path in paths)
-    assert "outputs/report.md" in paths
-
-
-def test_collect_output_artifacts_skips_unreferenced_scratch_crops(tmp_path: Path):
-    from ultra_deepagents.runner import (
-        _artifact_reference_text,
-        _collect_output_artifacts,
-    )
-
-    job = _study_job({"id": "pro_mode"})
-    context = _context_for_job(job, tmp_path)
-    workspace = Path(context.workspace_root)
-    artifact_dir = Path(context.artifact_root)
-    ocr_dir = workspace / "outputs" / "ocr"
-    (ocr_dir / "crops").mkdir(parents=True)
-    artifact_dir.mkdir(parents=True)
-
-    def _write_png(path: Path, color: str) -> None:
-        Image.new("RGB", (8, 8), color).save(path)
-
-    _write_png(ocr_dir / "crop_350_450.png", "red")
-    _write_png(ocr_dir / "crop_x5.png", "green")
-    _write_png(ocr_dir / "crops" / "quote.png", "blue")
-    _write_png(ocr_dir / "crop_referenced.png", "yellow")
-    _write_png(workspace / "outputs" / "cropland_yield.png", "white")
-    (ocr_dir / "crop_notes.txt").write_text("engine vs VLM disagreements\n")
-
-    reference_text = _artifact_reference_text(
-        _attempt(
-            "Transcription in outputs/ocr/page.txt; the disputed glyph is shown "
-            "in crop_referenced.png."
-        ),
-        workspace,
-    )
-    events = _collect_output_artifacts(
-        context, workspace, artifact_dir, reference_text=reference_text
-    )
-    paths = [event["payload"]["path"] for event in events]
-
-    assert "outputs/ocr/crop_350_450.png" not in paths
-    assert "outputs/ocr/crop_x5.png" not in paths
-    assert "outputs/ocr/crops/quote.png" not in paths
-    assert "outputs/ocr/crop_referenced.png" in paths
-    assert "outputs/cropland_yield.png" in paths
-    assert "outputs/ocr/crop_notes.txt" in paths
 
 
 def test_run_job_enforces_rigor_contract_with_one_continuation(tmp_path: Path):

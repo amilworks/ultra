@@ -4,9 +4,7 @@ import asyncio
 import hashlib
 import json
 import logging
-import mimetypes
 import re
-import shutil
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -14,7 +12,6 @@ from typing import Any
 
 from langchain_core.messages import AIMessage
 from openai import APIConnectionError
-from PIL import Image, UnidentifiedImageError
 
 from ultra_deepagents.agent import (
     attempt_ledger_path,
@@ -76,7 +73,6 @@ from ultra_deepagents.run.events import (
     PublishEvent,
     RunEvent,
     RunEventSequencer,
-    normalize_artifact_created,
     normalize_message_delta,
     normalize_run_completed,
     normalize_run_failed,
@@ -95,6 +91,7 @@ from ultra_deepagents.run.messages import (
 from ultra_deepagents.run.papers import load_arxiv_papers, load_uploads
 from ultra_deepagents.run.protocol_guard import DEEPSEEK_DSML_MARKERS, ProtocolLeakGuard
 from ultra_deepagents.run_contract import EventKind
+from ultra_deepagents.run_outputs import collect_output_artifacts, has_render_proof
 from ultra_deepagents.schemas import RunJobEnvelope
 from ultra_deepagents.steering import (
     STEER_CONTENT_PREFIX,
@@ -243,6 +240,16 @@ class AgentAttemptResult:
     usage: dict[str, int] = field(default_factory=_empty_token_usage)
     model: str = ""
     delegation: dict[str, int] = field(default_factory=dict)
+
+    @property
+    def written_text(self) -> str:
+        """All that the model wrote for the user in this attempt."""
+        texts = (
+            self.final_response_text,
+            self.post_tool_streamed_response_text,
+            self.streamed_response_text,
+        )
+        return "\n".join(text for text in texts if text)
 
 
 async def run_job(
@@ -672,11 +679,11 @@ async def run_job(
                 else:
                     model_stream_recoveries_used += 1
                 artifact_events = await asyncio.to_thread(
-                    _collect_output_artifacts,
+                    collect_output_artifacts,
                     context,
                     workspace_dir,
                     artifact_dir,
-                    reference_text=_artifact_reference_text(attempt_result, workspace_dir),
+                    answer_text=attempt_result.written_text,
                 )
                 current_response_text = _choose_response_text(
                     final_response_text=attempt_result.final_response_text,
@@ -763,11 +770,11 @@ async def run_job(
                 attempt_result = exc.partial_result or AgentAttemptResult()
                 resume_from_checkpoint = False
                 artifact_events = await asyncio.to_thread(
-                    _collect_output_artifacts,
+                    collect_output_artifacts,
                     context,
                     workspace_dir,
                     artifact_dir,
-                    reference_text=_artifact_reference_text(attempt_result, workspace_dir),
+                    answer_text=attempt_result.written_text,
                 )
                 exhausted = progress_stall_recoveries_used >= settings.progress_stall_max_recoveries
                 stall_notice = (
@@ -839,16 +846,17 @@ async def run_job(
                 run_usage_model = attempt_result.model
 
             artifact_events = await asyncio.to_thread(
-                _collect_output_artifacts,
+                collect_output_artifacts,
                 context,
                 workspace_dir,
                 artifact_dir,
-                reference_text=_artifact_reference_text(attempt_result, workspace_dir),
+                answer_text=attempt_result.written_text,
             )
             missing_kinds = [
                 *_missing_requested_artifact_kinds(job, artifact_events),
                 *_missing_requested_response_kinds(job, attempt_result),
-                *_missing_render_proof_kinds(
+                *await asyncio.to_thread(
+                    _missing_render_proof_kinds,
                     settings,
                     artifact_events,
                     workspace_dir=workspace_dir,
@@ -1735,340 +1743,6 @@ def _format_profile_markdown(profile: dict[str, Any]) -> str:
     return header + "\n\n" + "\n\n".join(sections) + "\n"
 
 
-_ANIMATION_FRAME_RE = re.compile(
-    r"(^|[_-])frames?[_-]?\d+\.(?:png|jpe?g|webp)$|^frame[_-]?\d+\.(?:png|jpe?g|webp)$",
-    re.IGNORECASE,
-)
-# OCR/vision runs write working region crops (crop_350_450.png, crop_x5.png,
-# crops/quote.png) while deciphering fine print — sandbox scratch, not
-# deliverables. Promoting them buries the real figures under card noise in chat
-# (same failure class as the RareSpot tiles below). "crop" must sit at a word
-# boundary followed by a separator/digit/end so agriculture names (cropland_yield)
-# stay collectable; a matched image is still collected when the answer or a
-# report references it by name — a referenced crop is a deliberate figure.
-_SCRATCH_CROP_RE = re.compile(r"(^|[_-])crop(?:s|ped)?(?=$|[_.\-\d])", re.IGNORECASE)
-_SKIP_OUTPUT_DIRS = {
-    ".cache",
-    ".deepagents",
-    "__pycache__",
-    "diagnostics",
-    "frames",
-    "animation_frames",
-    "tmp_frames",
-    # RareSpot detector scratch — the CLI writes hundreds of intermediate crops/tiles under
-    # the run dir (e.g. 704 stability_tiles + 176 tiles); these must NOT be registered as
-    # durable Resources (they polluted the user's catalog). The deliverables — detections.csv,
-    # predictions.json, report.md, the survey map, and overlays/ — live at the run root.
-    "tiles",
-    "stability_tiles",
-    "stability_yolov5",
-    "prediction_xml",
-    "yolov5",
-}
-# "lease.json": earlier workers left one in workspaces that a resumed run can still have.
-_SKIP_OUTPUT_FILES = {"lease.json", "run.lock", "matplotlibrc"}
-_CODE_SUFFIXES = {".py", ".ipynb", ".r", ".R", ".js", ".ts", ".tsx", ".jsx", ".jl", ".m", ".sh"}
-_TABLE_SUFFIXES = {".csv", ".tsv", ".xlsx", ".xls", ".parquet", ".jsonl"}
-_REPORT_SUFFIXES = {".md", ".txt", ".pdf", ".html"}
-_MODEL_SUFFIXES = {".pt", ".pth", ".ckpt", ".safetensors", ".onnx"}
-_MINIMUM_FIGURE_PPI = 300
-_DPI_CAPABLE_FIGURE_SUFFIXES = {".png", ".jpg", ".jpeg", ".tif", ".tiff"}
-# Vector graphics are figures too. .svg/.eps are unambiguous plots; a .pdf is
-# ambiguous (a matplotlib savefig OR a written report/memo), so it only counts as
-# a figure when the path itself looks plot-like — otherwise it stays a "report".
-# Without this, a run that saves its plots as PDF (common for publication-quality
-# vector output) has zero "figure" artifacts, so a requested "figure" is deemed
-# perpetually missing and the completion guard re-prompts until it hits the cap.
-_VECTOR_FIGURE_SUFFIXES = {".svg", ".eps"}
-_FIGURE_PATH_HINTS = ("fig", "plot", "chart", "diagram", "panel")
-_MIME_TYPES_BY_SUFFIX = {
-    ".md": "text/markdown",
-    ".txt": "text/plain",
-    ".csv": "text/csv",
-    ".tsv": "text/tab-separated-values",
-    ".json": "application/json",
-    ".jsonl": "application/x-ndjson",
-    ".py": "text/x-python",
-    ".r": "text/x-r",
-    ".sh": "text/x-shellscript",
-}
-
-
-def _artifact_reference_text(
-    attempt_result: AgentAttemptResult,
-    workspace_dir: Path,
-) -> str:
-    """Text that 'references' workspace top-level scripts: answer + reports.
-
-    A top-level script counts as a deliverable only when the model mentions it
-    in the final answer or a written report; everything else is debugging
-    scratch that should not become a durable artifact.
-    """
-    parts = [
-        attempt_result.final_response_text,
-        attempt_result.post_tool_streamed_response_text,
-        attempt_result.streamed_response_text,
-    ]
-    report_roots = (workspace_dir / "outputs", workspace_dir)
-    for root in report_roots:
-        if not root.is_dir():
-            continue
-        for report in sorted(root.glob("*.md")):
-            try:
-                parts.append(report.read_text(encoding="utf-8", errors="replace"))
-            except OSError:
-                continue
-    return "\n".join(part for part in parts if part)
-
-
-def _collect_output_artifacts(
-    context: AgentRunContext,
-    workspace_dir: Path,
-    artifact_dir: Path,
-    *,
-    reference_text: str = "",
-) -> list[dict[str, Any]]:
-    events: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    seen_hashes: set[str] = set()
-    output_roots = [
-        (workspace_dir / "outputs", Path("outputs"), True),
-        (workspace_dir, Path("."), False),
-        (artifact_dir, Path("."), True),
-    ]
-    for root, prefix, recursive in output_roots:
-        if not root.exists():
-            continue
-        # The top-level workspace sweep exists to rescue final files the model
-        # left outside /outputs; unreferenced scripts there are debugging
-        # scratch, and promoting them buries the real deliverables. Scripts
-        # under /outputs (model-curated) and non-script files are unaffected.
-        workspace_top_level = root == workspace_dir and not recursive
-        candidates = root.rglob("*") if recursive else root.iterdir()
-        for source in sorted(path for path in candidates if path.is_file()):
-            if not _should_collect_output_file(source, root):
-                continue
-            if (
-                workspace_top_level
-                and source.suffix.lower() in _CODE_SUFFIXES
-                and source.name not in reference_text
-            ):
-                continue
-            if _looks_like_scratch_crop(source, root) and source.name not in reference_text:
-                continue
-            relative = (prefix / source.relative_to(root)).as_posix()
-            if relative.startswith("./"):
-                relative = relative[2:]
-            if not relative or relative in seen:
-                continue
-            seen.add(relative)
-            target = artifact_dir / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            copied = source.resolve() != target.resolve()
-            if copied:
-                shutil.copy2(source, target)
-            figure_quality = _publication_figure_quality(target)
-            content_hash = _file_sha256(target)
-            if content_hash in seen_hashes:
-                if copied:
-                    try:
-                        target.unlink()
-                    except OSError:
-                        pass
-                continue
-            seen_hashes.add(content_hash)
-            events.append(
-                _artifact_event_for_path(
-                    context,
-                    target,
-                    relative,
-                    figure_quality=figure_quality,
-                    sha256=content_hash,
-                )
-            )
-    return events
-
-
-def _should_collect_output_file(path: Path, root: Path) -> bool:
-    try:
-        relative = path.relative_to(root)
-    except ValueError:
-        return False
-    if path.is_symlink():
-        return False
-    if path.name in _SKIP_OUTPUT_FILES:
-        return False
-    if any(part.startswith(".") or part in _SKIP_OUTPUT_DIRS for part in relative.parts):
-        return False
-    lowered_parts = {part.lower() for part in relative.parts[:-1]}
-    if lowered_parts & _SKIP_OUTPUT_DIRS:
-        return False
-    if _ANIMATION_FRAME_RE.search(path.name):
-        return False
-    return True
-
-
-def _looks_like_scratch_crop(path: Path, root: Path) -> bool:
-    if not _artifact_mime_type(path).startswith("image/"):
-        return False
-    if _SCRATCH_CROP_RE.search(path.stem):
-        return True
-    try:
-        relative = path.relative_to(root)
-    except ValueError:
-        return False
-    return any(_SCRATCH_CROP_RE.search(part) for part in relative.parts[:-1])
-
-
-def _artifact_event_for_path(
-    context: AgentRunContext,
-    path: Path,
-    relative_path: str,
-    *,
-    figure_quality: dict[str, Any] | None = None,
-    sha256: str,
-) -> dict[str, Any]:
-    mime_type = _artifact_mime_type(path)
-    kind = _artifact_kind(path, mime_type)
-    path_digest = hashlib.sha256(relative_path.encode("utf-8")).hexdigest()[:16]
-    safe_run_id = re.sub(r"[^A-Za-z0-9_]+", "_", context.run_id).strip("_") or "run"
-    artifact_id = f"artifact_{safe_run_id}_{path_digest}"
-    output_id = f"output_{safe_run_id}_{path_digest}"
-    title = _title_from_path(path)
-    resolved_path = str(path.resolve())
-    payload: dict[str, Any] = {
-        "output_id": output_id,
-        "kind": kind,
-        "relative_path": relative_path,
-        "source_path": resolved_path,
-        "storage_uri": f"file://{resolved_path}",
-        "mime_type": mime_type,
-        "size_bytes": path.stat().st_size,
-        "sha256": sha256,
-        "tool_name": "outputs_collector",
-    }
-    if kind == "figure" and figure_quality is not None:
-        payload["metadata"] = {"figure_quality": figure_quality}
-    return normalize_artifact_created(
-        context,
-        artifact_id=artifact_id,
-        path=relative_path,
-        title=title,
-        payload=payload,
-    )
-
-
-def _publication_figure_quality(path: Path) -> dict[str, Any] | None:
-    """Inspect publication metadata without changing authored artifact bytes.
-
-    Artifacts are durable, hash-addressed outputs. Re-encoding an image here to
-    add DPI metadata invalidates manifests and makes an annotated-image archive
-    disagree with the separately downloadable files. Figure-generation prompts
-    and the sandbox matplotlib configuration request publication DPI upstream;
-    collection only reports whether the authored file met that requirement.
-    """
-
-    if path.suffix.lower() not in _DPI_CAPABLE_FIGURE_SUFFIXES:
-        return None
-    if not _artifact_mime_type(path).startswith("image/"):
-        return None
-    try:
-        with Image.open(path) as image:
-            original_ppi = _image_ppi(image)
-    except (OSError, UnidentifiedImageError):
-        return None
-    return _figure_quality_metadata(
-        original_ppi=original_ppi,
-        final_ppi=original_ppi,
-        normalized=False,
-    )
-
-
-def _image_ppi(image: Image.Image) -> tuple[float, float] | None:
-    value = image.info.get("dpi")
-    if isinstance(value, int | float):
-        ppi = float(value)
-        return (ppi, ppi)
-    if isinstance(value, tuple | list) and len(value) >= 2:
-        try:
-            return (float(value[0]), float(value[1]))
-        except (TypeError, ValueError):
-            return None
-    return None
-
-
-def _ppi_meets_minimum(ppi: tuple[float, float] | None) -> bool:
-    if ppi is None:
-        return False
-    return min(ppi) >= _MINIMUM_FIGURE_PPI - 0.5
-
-
-def _figure_quality_metadata(
-    *,
-    original_ppi: tuple[float, float] | None,
-    final_ppi: tuple[float, float] | None,
-    normalized: bool,
-) -> dict[str, Any]:
-    metadata: dict[str, Any] = {
-        "minimum_ppi": _MINIMUM_FIGURE_PPI,
-        "dpi_metadata_normalized": normalized,
-        "meets_minimum_ppi": _ppi_meets_minimum(final_ppi),
-    }
-    if original_ppi is not None:
-        metadata["original_ppi"] = [round(original_ppi[0], 3), round(original_ppi[1], 3)]
-    if final_ppi is not None:
-        metadata["final_ppi"] = [round(final_ppi[0], 3), round(final_ppi[1], 3)]
-    return metadata
-
-
-def _artifact_mime_type(path: Path) -> str:
-    return (
-        _MIME_TYPES_BY_SUFFIX.get(path.suffix.lower())
-        or mimetypes.guess_type(path.name)[0]
-        or "application/octet-stream"
-    )
-
-
-def _file_sha256(path: Path) -> str:
-    with path.open("rb") as handle:
-        return hashlib.file_digest(handle, "sha256").hexdigest()
-
-
-def _looks_like_figure_path(path: Path) -> bool:
-    """A .pdf/.svg saved plot vs a written report — decide by the path.
-
-    A matplotlib ``savefig("figures/fig3.pdf")`` is a figure; ``report.pdf`` or
-    ``research_memo.pdf`` is not. Match a figure-ish filename hint or a plot
-    directory so the disambiguation does not depend on MIME type alone.
-    """
-    name = path.name.lower()
-    if any(hint in name for hint in _FIGURE_PATH_HINTS):
-        return True
-    return any(part.lower() in ("figure", "figures", "figs", "plots") for part in path.parts)
-
-
-def _artifact_kind(path: Path, mime_type: str) -> str:
-    suffix = path.suffix
-    suffix_lower = suffix.lower()
-    if mime_type.startswith("image/"):
-        return "figure"
-    if suffix in _CODE_SUFFIXES:
-        return "code"
-    if suffix_lower in _MODEL_SUFFIXES:
-        return "model"
-    if suffix_lower in _TABLE_SUFFIXES:
-        return "table"
-    # Vector graphics count as figures. .svg/.eps are unambiguous; a .pdf is a
-    # figure only when the path looks plot-like, so a report/memo PDF stays a report.
-    if suffix_lower in _VECTOR_FIGURE_SUFFIXES:
-        return "figure"
-    if suffix_lower == ".pdf" and _looks_like_figure_path(path):
-        return "figure"
-    if suffix_lower in _REPORT_SUFFIXES:
-        return "report"
-    return "artifact"
-
-
 # Tools whose calls are pure bookkeeping and never invalidate answer text the
 # model has already written. A trailing call to one of these (e.g. marking the
 # todo list complete after writing the report) must not reset the post-tool
@@ -2257,14 +1931,6 @@ def _requires_user_visible_response(job: RunJobEnvelope) -> bool:
 
 
 _HTML_ARTIFACT_SUFFIXES = frozenset({".html", ".htm"})
-# Bounded scan: render proofs live in known spots, never a full workspace walk.
-_RENDER_PROOF_GLOBS = (
-    "diagnostics/report_preview/*.console.json",
-    "diagnostics/*browser_verify*.json",
-    "*browser_verify*.json",
-    "*render_verify*.json",
-)
-_RENDER_PROOF_MTIME_SLACK_SECONDS = 2.0
 
 
 def _html_artifact_paths(artifact_events: list[dict[str, Any]]) -> list[str]:
@@ -2277,59 +1943,6 @@ def _html_artifact_paths(artifact_events: list[dict[str, Any]]) -> list[str]:
         if raw and Path(raw).suffix.lower() in _HTML_ARTIFACT_SUFFIXES:
             paths.append(raw)
     return paths
-
-
-def _newest_html_mtime(html_paths: list[str], roots: tuple[Path, ...]) -> float | None:
-    newest: float | None = None
-    for raw in html_paths:
-        candidates = [Path(raw)] if Path(raw).is_absolute() else []
-        basename = Path(raw).name
-        for root in roots:
-            candidates.append(root / raw)
-            candidates.extend(root.glob(f"**/{basename}"))
-        for candidate in candidates:
-            try:
-                mtime = candidate.stat().st_mtime
-            except OSError:
-                continue
-            if newest is None or mtime > newest:
-                newest = mtime
-    return newest
-
-
-def _render_proof_is_valid(path: Path, *, not_older_than: float | None) -> bool:
-    try:
-        if not_older_than is not None:
-            if path.stat().st_mtime + _RENDER_PROOF_MTIME_SLACK_SECONDS < not_older_than:
-                return False  # proof predates the page's current build
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
-        return False
-    if not isinstance(payload, dict):
-        return False
-    console_errors = payload.get("console_errors")
-    page_errors = payload.get("page_errors")
-    return console_errors == [] and page_errors == []
-
-
-def _has_render_proof(
-    workspace_dir: Path,
-    artifact_dir: Path,
-    *,
-    html_paths: list[str],
-) -> bool:
-    roots = (workspace_dir, artifact_dir)
-    newest_html = _newest_html_mtime(html_paths, roots)
-    for root in roots:
-        for pattern in _RENDER_PROOF_GLOBS:
-            try:
-                matches = sorted(root.glob(pattern))
-            except OSError:
-                continue
-            for match in matches:
-                if _render_proof_is_valid(match, not_older_than=newest_html):
-                    return True
-    return False
 
 
 def _missing_render_proof_kinds(
@@ -2349,7 +1962,7 @@ def _missing_render_proof_kinds(
     html_paths = _html_artifact_paths(artifact_events)
     if not html_paths:
         return []
-    if _has_render_proof(workspace_dir, artifact_dir, html_paths=html_paths):
+    if has_render_proof(workspace_dir, artifact_dir, html_paths):
         return []
     return ["render_proof"]
 
@@ -2440,15 +2053,7 @@ def _missing_rigor_contract_kinds(
         return []
     if not looks_dynamical_system_rigor_goal(context.goal):
         return []
-    response_text = "\n".join(
-        part
-        for part in (
-            attempt_result.final_response_text,
-            attempt_result.post_tool_streamed_response_text,
-            attempt_result.streamed_response_text,
-        )
-        if part
-    )
+    response_text = attempt_result.written_text
     if not response_text.strip():
         # The plain missing-response check owns this case.
         return []
@@ -2686,15 +2291,7 @@ def _has_discriminator_agreement(response_text: str) -> bool:
 
 
 def _missing_delegation_evidence_kinds(attempt_result: AgentAttemptResult) -> list[str]:
-    response_text = "\n".join(
-        part
-        for part in (
-            attempt_result.final_response_text,
-            attempt_result.post_tool_streamed_response_text,
-            attempt_result.streamed_response_text,
-        )
-        if part
-    )
+    response_text = attempt_result.written_text
     if not response_text.strip():
         return []
     task_failed = int(attempt_result.delegation.get("task_failed", 0))
@@ -3104,11 +2701,6 @@ def _current_output_summary(artifact_events: list[dict[str, Any]]) -> list[str]:
         else:
             lines.append(f"- {kind}: {title}")
     return lines
-
-
-def _title_from_path(path: Path) -> str:
-    title = re.sub(r"[_-]+", " ", path.stem).strip()
-    return title.title() if title else path.name
 
 
 def _tool_event_name(tool_event: dict[str, Any]) -> str:

@@ -127,30 +127,3 @@ func TestImageAliasesMediaAndStatusTruth(t *testing.T) {
 		t.Error("display parameters omit runtime cache_key")
 	}
 }
-
-func TestPyramidDerivationContract(t *testing.T) {
-	t.Parallel()
-
-	document := apiDocument(t)
-	item := document.Paths.Find("/v2/uploads/{file_id}/derive-pyramid")
-	if item == nil || item.Post == nil {
-		t.Fatal("the document is missing POST /v2/uploads/{file_id}/derive-pyramid")
-	}
-	response := item.Post.Responses.Value("202")
-	if response == nil || response.Value == nil || response.Value.Content.Get("application/json") == nil {
-		t.Fatal("derive-pyramid 202 response is missing application/json")
-	}
-	for _, status := range []string{"422", "502"} {
-		if item.Post.Responses.Value(status) == nil {
-			t.Fatalf("derive-pyramid responses omit runtime %s", status)
-		}
-	}
-	notConfigured := item.Post.Responses.Value("501")
-	if notConfigured == nil || notConfigured.Value == nil {
-		t.Fatal("derive-pyramid responses omit 501")
-	}
-	schema := notConfigured.Value.Content.Get("application/json")
-	if schema == nil || schema.Schema == nil || schema.Schema.Ref != "#/components/schemas/V2NotConfiguredResponse" {
-		t.Fatalf("derive-pyramid 501 schema = %#v, want V2NotConfiguredResponse", schema)
-	}
-}

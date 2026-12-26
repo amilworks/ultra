@@ -1241,53 +1241,6 @@ func (s *MemoryStore) ListRuns(ctx context.Context, threadID string, status stri
 	return take(runs, limit), nil
 }
 
-func (s *MemoryStore) ListRunsForUser(ctx context.Context, userID string, threadID string, status string, limit int, offset int) ([]domain.RunRecord, error) {
-	_ = ctx
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	unscoped := strings.TrimSpace(threadID) == ""
-	privateThreadIDs := map[string]struct{}{}
-	if unscoped {
-		privateThreadIDs = notePrivacyThreadIDsFromMemoryRuns(s.runs)
-	}
-	if threadID != "" {
-		thread, ok := s.threads[threadID]
-		if !ok || thread.UserID != userID {
-			return nil, ErrNotFound
-		}
-	}
-	runs := make([]domain.RunRecord, 0, len(s.runs))
-	for _, run := range s.runs {
-		if run.UserID != userID {
-			continue
-		}
-		if threadID != "" && run.ThreadID != threadID {
-			continue
-		}
-		if status != "" && string(run.Status) != status {
-			continue
-		}
-		// An unscoped run list crosses conversation boundaries. Keep the run
-		// visible for lifecycle/status clients, but do not copy a Note-derived
-		// final answer out of its source conversation.
-		if _, private := privateThreadIDs[run.ThreadID]; unscoped && private {
-			run.ResponseText = ""
-		}
-		runs = append(runs, run)
-	}
-	sort.Slice(runs, func(i, j int) bool {
-		return runs[i].UpdatedAt.After(runs[j].UpdatedAt)
-	})
-	if offset < 0 {
-		offset = 0
-	}
-	if offset >= len(runs) {
-		return []domain.RunRecord{}, nil
-	}
-	runs = runs[offset:]
-	return take(runs, limit), nil
-}
-
 // SearchRunHistoryForUser mirrors the Postgres episodic search for tests/dev:
 // the user's own succeeded runs matching an optional keyword, most recent first.
 func (s *MemoryStore) SearchRunHistoryForUser(ctx context.Context, userID string, opts domain.RunHistorySearchOptions) ([]domain.RunHistoryHit, error) {
@@ -4726,84 +4679,12 @@ func (s *MemoryStore) ListResourceEvents(ctx context.Context, resourceID string,
 	return take(events, limit), nil
 }
 
-func (s *MemoryStore) ListResourceEventsForUser(ctx context.Context, input domain.ResourceEventListInput) (domain.ResourceEventListPage, error) {
-	_ = ctx
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	resourceID := strings.TrimSpace(input.ResourceID)
-	eventType := strings.TrimSpace(input.EventType)
-	actorUserID := strings.TrimSpace(input.ActorUserID)
-	events := make([]domain.ResourceEventRecord, 0, len(s.resourceEvents))
-	for _, event := range s.resourceEvents {
-		if resourceID != "" && strings.TrimSpace(event.ResourceID) != resourceID {
-			continue
-		}
-		if eventType != "" && strings.TrimSpace(event.EventType) != eventType {
-			continue
-		}
-		if actorUserID != "" && strings.TrimSpace(event.ActorUserID) != actorUserID {
-			continue
-		}
-		resource, ok := s.resources[strings.TrimSpace(event.ResourceID)]
-		if !ok || !s.resourceAuditVisibleToUserLocked(resource, input.UserID, input.OrgID) {
-			continue
-		}
-		events = append(events, event)
-	}
-	sort.Slice(events, func(i, j int) bool {
-		if events[i].TS.Equal(events[j].TS) {
-			return events[i].EventID < events[j].EventID
-		}
-		return events[i].TS.After(events[j].TS)
-	})
-	total := len(events)
-	offset := input.Offset
-	if offset < 0 {
-		offset = 0
-	}
-	if offset >= len(events) {
-		events = []domain.ResourceEventRecord{}
-	} else {
-		events = events[offset:]
-	}
-	limit := input.Limit
-	if limit <= 0 {
-		limit = 200
-	}
-	events = take(events, limit)
-	return domain.ResourceEventListPage{
-		Events:     events,
-		TotalCount: total,
-		Limit:      limit,
-		Offset:     offset,
-	}, nil
-}
-
 func resourceVisibleToOwner(resource domain.ResourceRecord, userID string, orgID string) bool {
 	if strings.TrimSpace(resource.OwnerUserID) != strings.TrimSpace(userID) {
 		return false
 	}
 	ownerOrgID := strings.TrimSpace(resource.OwnerOrgID)
 	return ownerOrgID == "" || ownerOrgID == strings.TrimSpace(orgID)
-}
-
-func (s *MemoryStore) resourceAuditVisibleToUserLocked(resource domain.ResourceRecord, userID string, orgID string) bool {
-	if resourceVisibleToOwner(resource, userID, orgID) {
-		return true
-	}
-	if strings.TrimSpace(resource.Status) != "active" {
-		return false
-	}
-	resourceID := strings.TrimSpace(resource.ResourceID)
-	for _, grant := range s.resourceGrants {
-		if strings.TrimSpace(grant.ResourceID) != resourceID || strings.TrimSpace(grant.Status) != "active" {
-			continue
-		}
-		if resourceGrantMatchesPrincipal(grant, userID, orgID) {
-			return true
-		}
-	}
-	return false
 }
 
 func (s *MemoryStore) resourceReadableByUserLocked(resource domain.ResourceRecord, userID string, orgID string) bool {

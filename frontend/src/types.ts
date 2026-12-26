@@ -766,18 +766,6 @@ export type ResourceEventRecord = {
   metadata?: Record<string, unknown> | null;
 };
 
-export type ResourceBulkTagRequest = {
-  resource_ids: string[];
-  tags: string[];
-  metadata?: Record<string, unknown> | null;
-};
-
-export type ResourceBulkTagResponse = {
-  count: number;
-  resources: ResourceRecord[];
-  events: ResourceEventRecord[];
-};
-
 export type ResourceBulkLifecycleRequest = {
   resource_ids: string[];
 };

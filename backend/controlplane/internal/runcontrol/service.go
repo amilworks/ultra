@@ -36,7 +36,6 @@ type Store interface {
 	GetRun(context.Context, string) (domain.RunRecord, error)
 	GetRunForUser(context.Context, string, string) (domain.RunRecord, error)
 	ListRuns(context.Context, string, string, int, int) ([]domain.RunRecord, error)
-	ListRunsForUser(context.Context, string, string, string, int, int) ([]domain.RunRecord, error)
 	UpdateRunStatus(context.Context, string, domain.RunStatus, string, string) (domain.RunRecord, error)
 	CompleteRun(context.Context, domain.CompleteRunInput) (domain.RunRecord, error)
 	RecordUserTokenUsage(context.Context, domain.RecordUserTokenUsageInput) error

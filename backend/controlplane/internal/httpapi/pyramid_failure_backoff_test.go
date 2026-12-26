@@ -135,17 +135,6 @@ func TestPyramidFailureMarkerRejectsNoncanonicalJSONAndSpecMismatch(t *testing.T
 	}
 }
 
-func TestClearPyramidFailureMarker(t *testing.T) {
-	root := t.TempDir()
-	p := writeFailureMarker(t, root, failureMarkerRecord("file_clear"), time.Now())
-	clearPyramidFailureMarker(root, "file_clear")
-	if _, err := os.Stat(p); !os.IsNotExist(err) {
-		t.Fatalf("marker should be removed, stat err = %v", err)
-	}
-	// Idempotent: clearing a missing marker is a no-op (no panic/error).
-	clearPyramidFailureMarker(root, "file_clear")
-}
-
 func TestDerivedPyramidFailedNameMirrorsWorker(t *testing.T) {
 	// Must match imaging/worker.py _failure_marker_path: <fileID>__pyramid.failed,
 	// next to the <fileID>__pyramid.tif the convert worker would have written.

@@ -319,23 +319,6 @@ type AppendResourceEventInput struct {
 	Metadata    JSONMap
 }
 
-type ResourceEventListInput struct {
-	UserID      string
-	OrgID       string
-	ResourceID  string
-	EventType   string
-	ActorUserID string
-	Limit       int
-	Offset      int
-}
-
-type ResourceEventListPage struct {
-	Events     []ResourceEventRecord
-	TotalCount int
-	Limit      int
-	Offset     int
-}
-
 type ResourceShareGrantRecord struct {
 	GrantID         string    `json:"grant_id"`
 	ResourceID      string    `json:"resource_id"`

@@ -461,28 +461,6 @@ func TestMemoryNoteDerivedRunStaysInSourceButNotCrossConversationHistory(t *test
 	if err != nil || stored.ResponseText != "Answer copied from "+noteSentinel {
 		t.Fatalf("source Note run response = %q err=%v, want preserved", stored.ResponseText, err)
 	}
-	unscoped, err := history.ListRunsForUser(ctx, userID, "", "", 20, 0)
-	if err != nil {
-		t.Fatalf("ListRunsForUser unscoped: %v", err)
-	}
-	seenNote, seenOrdinary := false, false
-	for _, run := range unscoped {
-		if run.RunID == noteRun.RunID {
-			seenNote = true
-			if run.ResponseText != "" {
-				t.Fatalf("unscoped run list copied Note-derived response %q", run.ResponseText)
-			}
-		}
-		if run.RunID == ordinaryRun.RunID {
-			seenOrdinary = true
-			if run.ResponseText == "" {
-				t.Fatal("unscoped run list redacted an ordinary response")
-			}
-		}
-	}
-	if !seenNote || !seenOrdinary {
-		t.Fatalf("unscoped run list omitted lifecycle records: note=%t ordinary=%t", seenNote, seenOrdinary)
-	}
 	allRuns, err := history.ListRuns(ctx, "", "", 20, 0)
 	if err != nil {
 		t.Fatalf("ListRuns unscoped: %v", err)
@@ -491,9 +469,5 @@ func TestMemoryNoteDerivedRunStaysInSourceButNotCrossConversationHistory(t *test
 		if run.RunID == noteRun.RunID && run.ResponseText != "" {
 			t.Fatalf("unscoped internal run list copied Note-derived response %q", run.ResponseText)
 		}
-	}
-	scoped, err := history.ListRunsForUser(ctx, userID, noteRun.ThreadID, "", 20, 0)
-	if err != nil || len(scoped) != 1 || scoped[0].ResponseText != stored.ResponseText {
-		t.Fatalf("source-thread run list = %+v err=%v, want preserved response", scoped, err)
 	}
 }

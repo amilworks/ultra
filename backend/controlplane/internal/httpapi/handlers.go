@@ -472,21 +472,12 @@ type resourceLifecycleMutationStore interface {
 	RestoreResourceForUserWithEvent(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
 }
 
-type resourceEventLogStore interface {
-	ListResourceEvents(context.Context, string, int) ([]domain.ResourceEventRecord, error)
-	ListResourceEventsForUser(context.Context, domain.ResourceEventListInput) (domain.ResourceEventListPage, error)
-}
-
 type resourceMetadataPatchStore interface {
 	MergeResourceMetadataForUser(context.Context, domain.MergeResourceMetadataInput) (domain.ResourceRecord, error)
 }
 
 type resourceRenameStore interface {
 	RenameResourceForUser(context.Context, domain.RenameResourceInput) (domain.ResourceRecord, error)
-}
-
-type resourceTagStore interface {
-	BulkTagResourcesForUser(context.Context, domain.BulkTagResourcesInput) (domain.BulkTagResourcesResult, error)
 }
 
 type resourceShareGrantStore interface {
@@ -621,17 +612,11 @@ func NewRouter(deps ServerDeps) http.Handler {
 	r.Use(guardResponseWriter)
 	r.Get("/v1/health", handleHealth)
 	r.Get("/v1/config/public", handlePublicConfig(deps))
-	r.Get("/v1/auth/session", handleAuthSession(deps))
-	r.Post("/v1/auth/guest", handleAuthGuest(deps))
-	r.Post("/v1/auth/login", handleAuthLogin(deps))
-	r.Post("/v1/auth/logout", handleAuthLogout(deps))
-	r.Post("/v1/bisque/unlink", deps.handleBisqueUnlink)
 	r.Route("/v2", func(r chi.Router) {
 		r.Get("/health", handleHealth)
 		r.Get("/config/public", handlePublicConfig(deps))
 		r.Get("/auth/session", handleAuthSession(deps))
 		r.Post("/auth/request-account", deps.handleAccountRequest)
-		r.Post("/auth/guest", handleAuthGuest(deps))
 		r.Post("/auth/login", handleAuthLogin(deps))
 		r.Post("/auth/logout", handleAuthLogout(deps))
 		r.Get("/auth/workos/callback", deps.handleWorkOSCallback)
@@ -673,12 +658,10 @@ func NewRouter(deps ServerDeps) http.Handler {
 			r.Get("/uploads/{file_id}/tiles/{axis}/{level}/{tile_x}/{tile_y}", deps.handleServeUploadTiles)
 			r.Get("/uploads/{file_id}/atlas", deps.handleServeUploadAtlas)
 			r.Get("/uploads/{file_id}/histogram", deps.handleGetUploadHistogramService)
-			r.Post("/uploads/{file_id}/derive-pyramid", deps.handleDeriveUploadPyramid)
 			r.Post("/uploads/{file_id}/video-exports", deps.handleCreateUploadVideoExport)
 			r.Get("/uploads/{file_id}/video-exports/{render_id}", deps.handleGetUploadVideoExport)
 			r.Get("/uploads/{file_id}/video-exports/{render_id}/download", deps.handleDownloadUploadVideoExport)
 			r.Get("/internal/uploads/{file_id}/render-frame", deps.handleServeUploadVideoFrame)
-			r.Get("/uploads/{file_id}/caption", deps.handleGetUploadCaption)
 			r.Get("/uploads/{file_id}/hdf5/dataset", deps.handleGetUploadHdf5Dataset)
 			r.Get("/uploads/{file_id}/hdf5/preview/slice", deps.handleServeUploadHdf5Slice)
 			r.Get("/uploads/{file_id}/hdf5/preview/atlas", deps.handleServeUploadHdf5Atlas)
@@ -697,7 +680,6 @@ func NewRouter(deps ServerDeps) http.Handler {
 			r.Post("/bisque/datasets", deps.handleBisqueCreateDataset)
 			r.Post("/bisque/push", deps.handleBisquePush)
 			r.Post("/bisque/unlink", deps.handleBisqueUnlink)
-			r.Get("/resource-events", deps.handleListResourceEventLog)
 			r.Get("/notes", deps.handleListNotes)
 			r.Post("/notes", deps.handleCreateNote)
 			r.Get("/notes/{note_id}", deps.handleGetNote)
@@ -711,7 +693,6 @@ func NewRouter(deps ServerDeps) http.Handler {
 			r.Get("/resources", deps.handleListResources)
 			r.Post("/resources/delete/bulk", deps.handleBulkDeleteResources)
 			r.Post("/resources/restore/bulk", deps.handleBulkRestoreResources)
-			r.Post("/resources/tags/bulk", deps.handleBulkTagResources)
 			r.Post("/resources/shares/bulk", deps.handleCreateResourceShareGrants)
 			r.Get("/resources/{file_id}/download", deps.handleDownloadResource)
 			r.Get("/resources/{file_id}/text-head", deps.handleResourceTextHead)
@@ -720,7 +701,6 @@ func NewRouter(deps ServerDeps) http.Handler {
 			r.Patch("/resources/{file_id}", deps.handlePatchResource)
 			r.Delete("/resources/{file_id}", deps.handleDeleteResource)
 			r.Post("/resources/{file_id}/restore", deps.handleRestoreResource)
-			r.Get("/resources/{file_id}/events", deps.handleListResourceEvents)
 			r.Get("/resources/{file_id}/thumbnail", deps.handleServeResourceThumbnail)
 			r.Get("/resources/{file_id}/shares", deps.handleListResourceShareGrants)
 			r.Post("/resources/{file_id}/shares", deps.handleCreateResourceShareGrant)
@@ -752,7 +732,6 @@ func NewRouter(deps ServerDeps) http.Handler {
 			// reuse GET /data-agent/jobs/{id} and POST /data-agent/jobs/{id}/control.
 			r.Post("/analysis/batch", deps.handleCreateBatchAnalysisJob)
 			r.Post("/data-agent/jobs/{job_id}/outputs", deps.handleRegisterAnalysisOutputs)
-			r.Get("/runs", deps.handleListRuns)
 			r.Get("/runs/{run_id}", deps.handleGetRun)
 			r.Get("/runs/{run_id}/user-profile", deps.handleGetRunUserProfile)
 			r.Post("/runs/{run_id}/episodic-search", deps.handleEpisodicSearch)
@@ -776,7 +755,6 @@ func NewRouter(deps ServerDeps) http.Handler {
 			r.Get("/runs/{run_id}/artifacts/caption", deps.handleRunArtifactCaption)
 			r.Get("/artifacts/{artifact_id}", deps.handleGetArtifact)
 			r.Get("/artifacts/{artifact_id}/download", deps.handleDownloadArtifact)
-			r.Post("/artifacts/{artifact_id}/promote-resource", deps.handlePromoteArtifactResource)
 			r.Post("/workers/heartbeat", deps.handleWorkerHeartbeat)
 			r.Group(func(r chi.Router) {
 				if deps.WorkOS.Enabled() {
@@ -824,34 +802,12 @@ func NewRouter(deps ServerDeps) http.Handler {
 			r.Get("/training/models/{model_key}/resolve", deps.handleResolveTrainingServingWeights)
 			r.Post("/training/models/{model_key}/canary-observations", deps.handleInsertTrainingCanaryObservation)
 			r.Get("/training/models/{model_key}/canary-observations", deps.handleListTrainingCanaryObservations)
-			r.Get("/training/datasets", deps.handleEmptyTrainingDatasets)
-			r.Post("/training/datasets", deps.handleNotConfigured("training dataset creation is not configured in the Go control plane yet"))
-			r.Get("/training/datasets/{dataset_id}", deps.handleNotConfigured("training datasets are not configured in the Go control plane yet"))
-			r.Post("/training/datasets/{dataset_id}/items", deps.handleNotConfigured("training dataset item assignment is not configured in the Go control plane yet"))
-			r.Post("/training/jobs", deps.handleNotConfigured("training jobs are not configured in the Go control plane yet"))
 			r.Get("/training/jobs/{job_id}", deps.handleGetTrainingJobProgress)
-			r.Post("/training/jobs/{job_id}/control", deps.handleNotConfigured("training job control is not configured in the Go control plane yet"))
-			r.Post("/training/preflight", deps.handleNotConfigured("training preflight is not configured in the Go control plane yet"))
-			r.Post("/inference/jobs", deps.handleNotConfigured("standalone inference jobs are not configured in the Go control plane yet; use V2 chat tools for RareSpot inference"))
-			r.Get("/inference/jobs/{job_id}/result", deps.handleNotConfigured("standalone inference jobs are not configured in the Go control plane yet; use V2 chat tools for RareSpot inference"))
-			r.Post("/segment/sam3/interactive", deps.handleNotConfigured("SAM3 interactive segmentation is not configured in the Go control plane yet; use V2 chat tools for segmentation workflows"))
-			r.Get("/model-health", deps.handleModelHealth)
-			r.Get("/admin/model-health", deps.handleModelHealth)
 			r.Get("/training/domains", deps.handleTrainingDomains)
-			r.Post("/training/domains", deps.handleNotConfigured("training domain creation is not configured in the Go control plane yet"))
 			r.Get("/training/domains/{domain_id}/lineages", deps.handleTrainingLineages)
-			r.Post("/training/lineages/{lineage_id}/fork", deps.handleNotConfigured("training lineage forks are not configured in the Go control plane yet"))
 			r.Get("/training/lineages/{lineage_id}/versions", deps.handleTrainingVersions)
-			r.Post("/training/update-proposals/preview", deps.handleNotConfigured("training update proposals are not configured in the Go control plane yet"))
-			r.Get("/training/update-proposals", deps.handleEmptyTrainingUpdateProposals)
-			r.Post("/training/update-proposals/{proposal_id}/approve", deps.handleNotConfigured("training update proposal decisions are not configured in the Go control plane yet"))
-			r.Post("/training/update-proposals/{proposal_id}/reject", deps.handleNotConfigured("training update proposal decisions are not configured in the Go control plane yet"))
 			r.Post("/training/model-versions/{version_id}/promote", deps.handlePromoteTrainingModelVersionReal)
 			r.Post("/training/model-versions/{version_id}/rollback", deps.handleRollbackTrainingModelVersionReal)
-			r.Get("/training/merge-requests", deps.handleEmptyTrainingMergeRequests)
-			r.Post("/training/merge-requests", deps.handleNotConfigured("training merge requests are not configured in the Go control plane yet"))
-			r.Post("/training/merge-requests/{merge_id}/approve", deps.handleNotConfigured("training merge request decisions are not configured in the Go control plane yet"))
-			r.Post("/training/merge-requests/{merge_id}/reject", deps.handleNotConfigured("training merge request decisions are not configured in the Go control plane yet"))
 		})
 	})
 	return r
@@ -942,36 +898,6 @@ func handleAuthSession(deps ServerDeps) http.HandlerFunc {
 		}
 		session := devAuthSessionFromRequest(r, deps.DevAdminEnabled, deps.BisqueCredentials)
 		writeJSON(w, http.StatusOK, session)
-	}
-}
-
-func handleAuthGuest(deps ServerDeps) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if deps.WorkOS.Enabled() {
-			writeError(w, http.StatusForbidden, errors.New("guest auth is disabled when WorkOS auth is enabled"))
-			return
-		}
-		var payload struct {
-			Name        string `json:"name"`
-			Email       string `json:"email"`
-			Affiliation string `json:"affiliation"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil && !errors.Is(err, io.EOF) {
-			writeError(w, http.StatusBadRequest, errors.New("invalid guest auth payload"))
-			return
-		}
-		name := strings.TrimSpace(payload.Name)
-		if name == "" {
-			name = "Guest"
-		}
-		email := strings.TrimSpace(payload.Email)
-		affiliation := strings.TrimSpace(payload.Affiliation)
-		setDevAuthCookie(w, "guest:"+name)
-		writeJSON(w, http.StatusOK, devAuthSession(name, "guest", map[string]any{
-			"name":        name,
-			"email":       email,
-			"affiliation": affiliation,
-		}, deps.DevAdminEnabled))
 	}
 }
 
@@ -1658,17 +1584,6 @@ func devAuthSessionFromRequest(r *http.Request, adminEnabled bool, credentials *
 				"bisque_linked": false,
 			}
 		}
-		if username, ok := strings.CutPrefix(value, "guest:"); ok {
-			username = strings.TrimSpace(username)
-			if username == "" {
-				username = "Guest"
-			}
-			return devAuthSession(username, "guest", map[string]any{
-				"name":        username,
-				"email":       "",
-				"affiliation": "",
-			}, adminEnabled)
-		}
 		if sessionID, ok := strings.CutPrefix(value, "bisque_session:"); ok {
 			sessionID = strings.TrimSpace(sessionID)
 			if credentials != nil {
@@ -1900,9 +1815,6 @@ func (deps ServerDeps) devCookiePrincipalUserID(r *http.Request) (string, bool) 
 	if value == "" || value == "signed_out" {
 		return "", false
 	}
-	if username, ok := strings.CutPrefix(value, "guest:"); ok {
-		return devPrincipalUserID(username, "guest"), true
-	}
 	if username, ok := strings.CutPrefix(value, "bisque:"); ok {
 		return devPrincipalUserID(username, "bisque"), true
 	}
@@ -1921,19 +1833,10 @@ func (deps ServerDeps) devCookiePrincipalUserID(r *http.Request) (string, bool) 
 }
 
 func devPrincipalUserID(username string, mode string) string {
-	mode = strings.ToLower(strings.TrimSpace(mode))
-	switch mode {
-	case "bisque":
+	if mode == "bisque" {
 		return "bisque:" + devPrincipalIDSegment(username, "local-user")
-	case "guest":
-		segment := devPrincipalIDSegment(username, "guest")
-		if segment == "guest" {
-			return "local-user"
-		}
-		return "guest:" + segment
-	default:
-		return "local-user"
 	}
+	return "local-user"
 }
 
 func devPrincipalIDSegment(value string, fallback string) string {
@@ -2105,11 +2008,6 @@ type runArtifactsResponse struct {
 	Artifacts []domain.ArtifactRecord `json:"artifacts"`
 }
 
-type runsResponse struct {
-	Count int                `json:"count"`
-	Runs  []domain.RunRecord `json:"runs"`
-}
-
 type artifactResponse struct {
 	Artifact domain.ArtifactRecord `json:"artifact"`
 }
@@ -2253,32 +2151,6 @@ type bulkLifecycleResourcesResponse struct {
 	Events    []domain.ResourceEventRecord `json:"events"`
 }
 
-type bulkTagResourcesRequest struct {
-	ResourceIDs []string       `json:"resource_ids"`
-	Tags        []string       `json:"tags"`
-	Metadata    domain.JSONMap `json:"metadata"`
-}
-
-type bulkTagResourcesResponse struct {
-	Count     int                          `json:"count"`
-	Resources []resourceRecord             `json:"resources"`
-	Events    []domain.ResourceEventRecord `json:"events"`
-}
-
-type resourceEventsResponse struct {
-	ResourceID string                       `json:"resource_id"`
-	Count      int                          `json:"count"`
-	Events     []domain.ResourceEventRecord `json:"events"`
-}
-
-type resourceEventListResponse struct {
-	Count      int                          `json:"count"`
-	TotalCount int                          `json:"total_count"`
-	Limit      int                          `json:"limit"`
-	Offset     int                          `json:"offset"`
-	Events     []domain.ResourceEventRecord `json:"events"`
-}
-
 type createResourceShareGrantRequest struct {
 	GranteeUserID string         `json:"grantee_user_id"`
 	GranteeOrgID  string         `json:"grantee_org_id"`
@@ -2412,11 +2284,6 @@ type dataAgentJobResponse struct {
 type dataAgentJobsResponse struct {
 	Count int                         `json:"count"`
 	Jobs  []domain.DataAgentJobRecord `json:"jobs"`
-}
-
-type promoteArtifactResourceRequest struct {
-	OriginalName string `json:"original_name"`
-	ProjectID    string `json:"project_id"`
 }
 
 type resourceReconcileIssue struct {
@@ -7538,124 +7405,6 @@ func (deps ServerDeps) handleBulkRestoreResources(w http.ResponseWriter, r *http
 	})
 }
 
-func (deps ServerDeps) handleListResourceEventLog(w http.ResponseWriter, r *http.Request) {
-	eventLog, ok := deps.Store.(resourceEventLogStore)
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource event log is not configured"})
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	limit := clampLimit(parseLimit(r, 200), 1000)
-	offset := parseOffset(r)
-	page, err := eventLog.ListResourceEventsForUser(r.Context(), domain.ResourceEventListInput{
-		UserID:      principal.UserID,
-		OrgID:       principal.OrgID,
-		ResourceID:  strings.TrimSpace(r.URL.Query().Get("resource_id")),
-		EventType:   strings.TrimSpace(r.URL.Query().Get("event_type")),
-		ActorUserID: strings.TrimSpace(r.URL.Query().Get("actor_user_id")),
-		Limit:       limit,
-		Offset:      offset,
-	})
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resourceEventListResponse{
-		Count:      len(page.Events),
-		TotalCount: page.TotalCount,
-		Limit:      page.Limit,
-		Offset:     page.Offset,
-		Events:     page.Events,
-	})
-}
-
-func (deps ServerDeps) handleListResourceEvents(w http.ResponseWriter, r *http.Request) {
-	catalog, ok := deps.resourceCatalogStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource catalog is not configured"})
-		return
-	}
-	eventLog, ok := deps.Store.(resourceEventLogStore)
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource event log is not configured"})
-		return
-	}
-	root, err := deps.resolvedUploadRoot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	if err := deps.ensureUploadCatalogMigrated(r.Context(), root); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	fileID := chi.URLParam(r, "file_id")
-	principal := deps.principalFromRequest(r, "")
-	if _, err := catalog.GetResourceForUser(r.Context(), fileID, principal.UserID, principal.OrgID); err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	events, err := eventLog.ListResourceEvents(r.Context(), fileID, parseLimit(r, 200))
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resourceEventsResponse{ResourceID: fileID, Count: len(events), Events: events})
-}
-
-func (deps ServerDeps) handleBulkTagResources(w http.ResponseWriter, r *http.Request) {
-	tagger, ok := deps.Store.(resourceTagStore)
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource tags are not configured"})
-		return
-	}
-	root, err := deps.resolvedUploadRoot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	if err := deps.ensureUploadCatalogMigrated(r.Context(), root); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	var request bulkTagResourcesRequest
-	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-		writeError(w, http.StatusBadRequest, err)
-		return
-	}
-	if len(uniqueTrimmedStringValues(request.ResourceIDs)) == 0 {
-		writeError(w, http.StatusBadRequest, errors.New("resource_ids are required"))
-		return
-	}
-	if len(uniqueTrimmedStringValues(request.Tags)) == 0 {
-		writeError(w, http.StatusBadRequest, errors.New("tags are required"))
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	result, err := tagger.BulkTagResourcesForUser(r.Context(), domain.BulkTagResourcesInput{
-		OwnerUserID: principal.UserID,
-		OwnerOrgID:  principal.OrgID,
-		ActorUserID: principal.UserID,
-		ActorOrgID:  principal.OrgID,
-		ResourceIDs: request.ResourceIDs,
-		Tags:        request.Tags,
-		Metadata:    request.Metadata,
-	})
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	records := make([]resourceRecord, 0, len(result.Resources))
-	for _, resource := range result.Resources {
-		records = append(records, deps.resourceRecordFromCatalog(root, resource))
-	}
-	writeJSON(w, http.StatusOK, bulkTagResourcesResponse{
-		Count:     result.UpdatedCount,
-		Resources: records,
-		Events:    result.Events,
-	})
-}
-
 func (deps ServerDeps) handleCreateResourceShareGrant(w http.ResponseWriter, r *http.Request) {
 	shareGrants, ok := deps.Store.(resourceShareGrantStore)
 	if !ok {
@@ -8066,41 +7815,6 @@ func (deps ServerDeps) handleGetUploadHistogram(w http.ResponseWriter, r *http.R
 	writeJSON(w, http.StatusOK, result)
 }
 
-func (deps ServerDeps) handleGetUploadCaption(w http.ResponseWriter, r *http.Request) {
-	root, err := deps.resolvedUploadRoot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	record, path, err := deps.findUploadResourceForRequest(r.Context(), root, deps.principalFromRequest(r, ""), chi.URLParam(r, "file_id"))
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	imageInfo := uploadImageDescriptorForPath(path, record.ContentType)
-	width, height, warnings := imageInfo.Width, imageInfo.Height, imageInfo.Warnings
-	contentType := strings.TrimSpace(record.ContentType)
-	caption := fmt.Sprintf("Uploaded file %s", record.OriginalName)
-	if strings.HasPrefix(contentType, "image/") {
-		if len(warnings) == 0 && width > 0 && height > 0 {
-			caption = fmt.Sprintf(
-				"Uploaded image %s (%d x %d pixels, %s).",
-				record.OriginalName,
-				width,
-				height,
-				contentType,
-			)
-		} else {
-			caption = fmt.Sprintf("Uploaded image %s (%s); detailed dimensions are unavailable.", record.OriginalName, contentType)
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"file_id": record.FileID,
-		"caption": caption,
-		"source":  "fallback",
-	})
-}
-
 func (deps ServerDeps) handleGetUploadViewer(w http.ResponseWriter, r *http.Request) {
 	root, err := deps.resolvedUploadRoot()
 	if err != nil {
@@ -8497,21 +8211,6 @@ func (deps ServerDeps) writeNiftiUploadViewer(w http.ResponseWriter, root string
 			},
 		},
 	})
-}
-
-func (deps ServerDeps) handleListRuns(w http.ResponseWriter, r *http.Request) {
-	if !deps.ready(w) {
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	threadID := strings.TrimSpace(r.URL.Query().Get("thread_id"))
-	status := strings.TrimSpace(r.URL.Query().Get("status"))
-	runs, err := deps.Store.ListRunsForUser(r.Context(), principal.UserID, threadID, status, parseLimit(r, 100), parseOffset(r))
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, runsResponse{Count: len(runs), Runs: runs})
 }
 
 func (deps ServerDeps) handleGetRun(w http.ResponseWriter, r *http.Request) {
@@ -10704,26 +10403,6 @@ func (deps ServerDeps) resourceAccounting(ctx context.Context) resourceAccountin
 	return accounting
 }
 
-func (deps ServerDeps) handleEmptyTrainingDatasets(w http.ResponseWriter, r *http.Request) {
-	_ = deps
-	writeJSON(w, http.StatusOK, map[string]any{"count": 0, "datasets": []any{}})
-}
-
-func (deps ServerDeps) handleEmptyTrainingUpdateProposals(w http.ResponseWriter, r *http.Request) {
-	_ = deps
-	writeJSON(w, http.StatusOK, map[string]any{"count": 0, "proposals": []any{}})
-}
-
-func (deps ServerDeps) handleEmptyTrainingMergeRequests(w http.ResponseWriter, r *http.Request) {
-	_ = deps
-	writeJSON(w, http.StatusOK, map[string]any{"count": 0, "merge_requests": []any{}})
-}
-
-func (deps ServerDeps) handleModelHealth(w http.ResponseWriter, r *http.Request) {
-	_ = deps
-	writeJSON(w, http.StatusOK, map[string]any{"count": 0, "models": []any{}})
-}
-
 func (deps ServerDeps) handleNotConfigured(message string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		_ = deps
@@ -11266,149 +10945,6 @@ func (deps ServerDeps) handleDownloadArtifact(w http.ResponseWriter, r *http.Req
 		return
 	}
 	deps.serveArtifactRecord(w, r, artifact)
-}
-
-func (deps ServerDeps) handlePromoteArtifactResource(w http.ResponseWriter, r *http.Request) {
-	if !deps.ready(w) {
-		return
-	}
-	catalog, ok := deps.resourceCatalogStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource catalog is not configured"})
-		return
-	}
-	if strings.TrimSpace(deps.ArtifactRoot) == "" {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "artifact root is not configured"})
-		return
-	}
-	uploadRoot, err := deps.resolvedUploadRoot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	var req promoteArtifactResourceRequest
-	if r.Body != nil && r.ContentLength != 0 {
-		if !decodeJSON(w, r, &req) {
-			return
-		}
-	}
-	principal := deps.principalFromRequest(r, "")
-	artifact, err := deps.Store.GetArtifactForUser(r.Context(), chi.URLParam(r, "artifact_id"), principal.UserID)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	artifactPath, err := resolveArtifactDownloadPath(deps.ArtifactRoot, artifact)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err)
-		return
-	}
-	originalName := safeOriginalFilename(req.OriginalName)
-	if originalName == "upload.bin" && strings.TrimSpace(req.OriginalName) == "" {
-		originalName = artifactName(artifact, artifactPath)
-	}
-	record, err := copyFileIntoUploadRoot(uploadRoot, artifactPath, originalName, artifact.MimeType, principal, uploadMetadataRecord{
-		Principal:  principal.record(),
-		SourceURI:  "/v2/artifacts/" + artifact.ArtifactID,
-		SourceType: "artifact",
-		ProjectID:  strings.TrimSpace(req.ProjectID),
-	})
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	if err := deps.enforceResourceQuota(r.Context(), principal, record.ProjectID, record.SizeBytes); err != nil {
-		if cleanupErr := rollbackUncatalogedUpload(r.Context(), uploadRoot, record); cleanupErr != nil {
-			slog.ErrorContext(r.Context(), "promotion quota rollback left a retryable upload deletion intent",
-				"resource_id", record.FileID, "error", cleanupErr)
-			writeError(w, http.StatusInternalServerError, fmt.Errorf("promotion quota rollback cleanup failed: %w", cleanupErr))
-			return
-		}
-		writeResourceQuotaError(w, err)
-		return
-	}
-	resourceRecord := resourceRecord{
-		FileID:        record.FileID,
-		OriginalName:  record.OriginalName,
-		ContentType:   record.ContentType,
-		SizeBytes:     record.SizeBytes,
-		SHA256:        record.SHA256,
-		CreatedAt:     record.CreatedAt,
-		SourceType:    "artifact",
-		ResourceKind:  resourceKindForContent(record.OriginalName, record.ContentType),
-		SourceURI:     record.SourceURI,
-		ProjectID:     strings.TrimSpace(req.ProjectID),
-		PreviewURL:    record.PreviewURL,
-		Principal:     principal.record(),
-		StagedLocally: true,
-		CacheReady:    true,
-	}
-	if err := deps.catalogResourceRecord(r.Context(), uploadRoot, resourceRecord, "resource.promoted"); err != nil {
-		var unknownOutcome *catalogWriteOutcomeUnknownError
-		if errors.As(err, &unknownOutcome) {
-			if intentErr := writeUploadCatalogReconciliationIntent(uploadRoot, record); intentErr != nil {
-				err = errors.Join(err, fmt.Errorf("persist catalog reconciliation intent: %w", intentErr))
-			} else {
-				deps.requestUploadCatalogReconciliation(uploadRoot)
-			}
-			slog.ErrorContext(r.Context(), "promotion catalog outcome is ambiguous; retaining owned bytes for reconciliation",
-				"resource_id", record.FileID, "error", err)
-		} else if cleanupErr := rollbackUncatalogedUpload(r.Context(), uploadRoot, record); cleanupErr != nil {
-			err = errors.Join(err, fmt.Errorf("uncataloged promotion cleanup failed: %w", cleanupErr))
-		}
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	resource, err := catalog.GetResourceForUser(r.Context(), record.FileID, principal.UserID, principal.OrgID)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	promotionMetadata := domain.JSONMap{
-		"artifact_id":            artifact.ArtifactID,
-		"run_id":                 artifact.RunID,
-		"artifact_kind":          artifact.Kind,
-		"artifact_path":          artifact.Path,
-		"artifact_title":         artifact.Title,
-		"artifact_mime_type":     artifact.MimeType,
-		"promoted_resource_id":   resource.ResourceID,
-		"promoted_original_name": resource.OriginalName,
-		"source_uri":             resource.SourceURI,
-		"source_type":            resource.SourceType,
-		"resource_kind":          resource.ResourceKind,
-		"content_type":           resource.ContentType,
-		"size_bytes":             resource.SizeBytes,
-		"sha256":                 resource.SHA256,
-	}
-	if strings.TrimSpace(artifact.SourcePath) != "" {
-		promotionMetadata["artifact_source_path"] = artifact.SourcePath
-	}
-	if strings.TrimSpace(artifact.PreviewPath) != "" {
-		promotionMetadata["artifact_preview_path"] = artifact.PreviewPath
-	}
-	if strings.TrimSpace(artifact.ResultGroupID) != "" {
-		promotionMetadata["artifact_result_group_id"] = artifact.ResultGroupID
-	}
-	if strings.TrimSpace(artifact.StorageURI) != "" {
-		promotionMetadata["artifact_storage_uri"] = artifact.StorageURI
-	}
-	if strings.TrimSpace(artifact.SHA256) != "" {
-		promotionMetadata["artifact_sha256"] = artifact.SHA256
-	}
-	if artifact.SizeBytes > 0 {
-		promotionMetadata["artifact_size_bytes"] = artifact.SizeBytes
-	}
-	if strings.TrimSpace(artifact.ToolName) != "" {
-		promotionMetadata["artifact_tool_name"] = artifact.ToolName
-	}
-	if strings.TrimSpace(artifact.Category) != "" {
-		promotionMetadata["artifact_category"] = artifact.Category
-	}
-	if strings.TrimSpace(resource.ProjectID) != "" {
-		promotionMetadata["project_id"] = resource.ProjectID
-	}
-	deps.recordResourceEvent(r.Context(), resource.ResourceID, principal, "resource.artifact_promoted", promotionMetadata)
-	writeJSON(w, http.StatusCreated, resourceResponse{Resource: deps.resourceRecordFromCatalog(uploadRoot, resource)})
 }
 
 func (deps ServerDeps) serveArtifactRecord(w http.ResponseWriter, r *http.Request, artifact domain.ArtifactRecord) {
@@ -12034,10 +11570,6 @@ func (deps ServerDeps) catalogUploadedFileAtPath(ctx context.Context, root strin
 	return deps.catalogResourceRecordAtPathWithEventMetadata(ctx, root, path, resource, eventType, nil)
 }
 
-func (deps ServerDeps) catalogResourceRecord(ctx context.Context, root string, record resourceRecord, eventType string) error {
-	return deps.catalogResourceRecordWithEventMetadata(ctx, root, record, eventType, nil)
-}
-
 func (deps ServerDeps) catalogResourceRecordWithEventMetadata(ctx context.Context, root string, record resourceRecord, eventType string, eventMetadata domain.JSONMap) error {
 	if _, ok := deps.resourceCatalogStore(); !ok {
 		return nil
@@ -12429,72 +11961,6 @@ func saveUploadedFile(root string, header *multipart.FileHeader, principal reque
 		PreviewURL:   "/v2/uploads/" + url.PathEscape(fileID) + "/preview",
 		ProjectID:    strings.TrimSpace(projectID),
 		Principal:    principal.record(),
-	}, nil
-}
-
-func copyFileIntoUploadRoot(root string, sourcePath string, originalName string, contentType string, principal requestPrincipal, metadata uploadMetadataRecord) (uploadedFileRecord, error) {
-	sourcePath = filepath.Clean(sourcePath)
-	source, err := os.Open(sourcePath)
-	if err != nil {
-		return uploadedFileRecord{}, err
-	}
-	defer source.Close()
-
-	fileID := domain.NewID("file")
-	if strings.TrimSpace(originalName) == "" {
-		originalName = filepath.Base(sourcePath)
-	}
-	originalName = safeOriginalFilename(originalName)
-	target := filepath.Join(root, fileID+"__"+originalName)
-	if !pathIsUnderRoot(root, target) {
-		return uploadedFileRecord{}, errUnsafeArtifactPath
-	}
-	destination, err := os.Create(target)
-	if err != nil {
-		return uploadedFileRecord{}, err
-	}
-	hasher := sha256.New()
-	size, copyErr := io.Copy(io.MultiWriter(destination, hasher), source)
-	closeErr := destination.Close()
-	if copyErr != nil {
-		_ = os.Remove(target)
-		return uploadedFileRecord{}, copyErr
-	}
-	if closeErr != nil {
-		_ = os.Remove(target)
-		return uploadedFileRecord{}, closeErr
-	}
-	info, err := os.Stat(target)
-	if err != nil {
-		return uploadedFileRecord{}, err
-	}
-	if info.Size() > 0 {
-		size = info.Size()
-	}
-	if metadata.Principal.UserID == "" {
-		metadata.Principal = principal.record()
-	}
-	if metadata.SourceType == "" {
-		metadata.SourceType = "upload"
-	}
-	if err := writeUploadMetadataRecord(root, fileID, metadata); err != nil {
-		_ = os.Remove(target)
-		return uploadedFileRecord{}, err
-	}
-	if strings.TrimSpace(contentType) == "" {
-		contentType = contentTypeForUpload(originalName, "")
-	}
-	return uploadedFileRecord{
-		FileID:       fileID,
-		OriginalName: originalName,
-		ContentType:  contentTypeForUpload(originalName, contentType),
-		SizeBytes:    size,
-		SHA256:       hex.EncodeToString(hasher.Sum(nil)),
-		CreatedAt:    info.ModTime().UTC().Format(time.RFC3339Nano),
-		SourceURI:    metadata.SourceURI,
-		ProjectID:    strings.TrimSpace(metadata.ProjectID),
-		PreviewURL:   "/v2/uploads/" + url.PathEscape(fileID) + "/preview",
-		Principal:    metadata.Principal,
 	}, nil
 }
 

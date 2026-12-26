@@ -4120,74 +4120,6 @@ describe("ApiClient V2 chat bridge", () => {
     ]);
   });
 
-  it("bulk tags resources through V2", async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      if (url === "https://ultra.example.org/v2/resources/tags/bulk") {
-        expect(init?.method).toBe("POST");
-        expect(JSON.parse(String(init?.body))).toEqual({
-          resource_ids: ["file_a", "file_b"],
-          tags: ["NPH", "Under 70"],
-          metadata: { source: "resources_bulk_tag_panel" },
-        });
-        return new Response(
-          JSON.stringify({
-            count: 2,
-            resources: [
-              {
-                file_id: "file_a",
-                original_name: "a.nii.gz",
-                size_bytes: 10,
-                sha256: "sha-a",
-                created_at: "2026-06-08T00:00:00Z",
-                source_type: "upload",
-                resource_kind: "file",
-                has_thumbnail: false,
-                tags: ["NPH", "Under 70"],
-              },
-              {
-                file_id: "file_b",
-                original_name: "b.nii.gz",
-                size_bytes: 11,
-                sha256: "sha-b",
-                created_at: "2026-06-08T00:00:01Z",
-                source_type: "upload",
-                resource_kind: "file",
-                has_thumbnail: false,
-                tags: ["NPH", "Under 70"],
-              },
-            ],
-            events: [
-              {
-                event_id: "resource_event_a",
-                resource_id: "file_a",
-                event_type: "resource.tagged",
-                ts: "2026-06-08T00:00:02Z",
-                metadata: { tags_added: ["NPH", "Under 70"] },
-              },
-            ],
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } }
-        );
-      }
-      throw new Error(`Unexpected fetch: ${url}`);
-    });
-    vi.stubGlobal("fetch", fetchMock);
-
-    const client = new ApiClient({ baseUrl: "https://ultra.example.org" });
-    const response = await client.bulkTagResources({
-      resource_ids: ["file_a", "file_b"],
-      tags: ["NPH", "Under 70"],
-      metadata: { source: "resources_bulk_tag_panel" },
-    });
-
-    expect(response.count).toBe(2);
-    expect(response.resources.map((resource) => resource.tags)).toEqual([
-      ["NPH", "Under 70"],
-      ["NPH", "Under 70"],
-    ]);
-  });
-
   it("patches resource metadata through V2", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -6524,7 +6456,6 @@ describe("ApiClient V2 chat bridge", () => {
     expect(urls.every((url) => url.includes("/v2/"))).toBe(true);
     expect(urls.some((url) => url.includes("/v1/"))).toBe(false);
     expect(urls).toContain("https://ultra.example.org/v2/auth/request-account");
-    expect(urls).not.toContain("https://ultra.example.org/v2/auth/guest");
     expect(
       urls.filter((url) => url === "https://ultra.example.org/v2/bisque/unlink")
     ).toHaveLength(1);

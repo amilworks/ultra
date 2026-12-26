@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,7 +20,6 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
-	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
 
@@ -886,73 +884,4 @@ func safeRasterMediaType(contentType string) bool {
 	default:
 		return false
 	}
-}
-
-// handleDeriveUploadPyramid enqueues an `image.derive_pyramid` batch job: convert
-// this upload's source into a tiled pyramid (consumed by the convert worker,
-// which runs libbioimage). The job rides the existing Data Agent job queue. Auth
-// is enforced via the same upload resolution as the serving handlers.
-func (deps ServerDeps) handleDeriveUploadPyramid(w http.ResponseWriter, r *http.Request) {
-	root, err := deps.resolvedUploadRoot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	fileID := chi.URLParam(r, "file_id")
-	record, path, err := deps.findUploadResourceForRequest(r.Context(), root, principal, fileID)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	if deps.DataAgentJobs == nil {
-		deps.handleNotConfigured("image pyramid conversion requires the job queue (set up NATS)")(w, r)
-		return
-	}
-	if !lowercaseSHA256Pattern.MatchString(strings.ToLower(strings.TrimSpace(record.SHA256))) || record.SizeBytes < 0 {
-		writeError(w, http.StatusUnprocessableEntity, errors.New("resource has no immutable source identity for derivation"))
-		return
-	}
-	// Explicit re-derive: clear any prior permanent-failure marker so this attempt is
-	// not suppressed by the backoff (the operator/caller escape hatch to retry).
-	clearPyramidFailureMarker(root, fileID)
-	jobID := domain.NewID("imgjob")
-	dst := filepath.Join(root, "derived", derivedPyramidName(fileID))
-	envelope := eventbus.DataAgentJob{
-		JobID:         jobID,
-		OwnerUserID:   principal.UserID,
-		OwnerOrgID:    principal.OrgID,
-		JobType:       "image.derive_pyramid",
-		ResourceIDs:   []string{fileID},
-		ResourceCount: 1,
-		Metadata: domain.JSONMap{
-			"resource_id":       fileID,
-			"src_path":          path,
-			"dst_path":          dst,
-			"source_sha256":     strings.ToLower(strings.TrimSpace(record.SHA256)),
-			"source_size_bytes": record.SizeBytes,
-			"tile_size":         512,
-			"compression":       "lzw",
-			// topdirs (each level a full page) keeps the native level tile-addressable.
-			// fmt="auto": the worker picks the container from the source's
-			// dimensionality — a z-stack/volume derives to OME-BigTIFF (the OME wrapper
-			// preserves the Z planes, which a plain BigTIFF would flatten) for /slice +
-			// /atlas reads; a flat 2D slide stays BigTIFF, because the OME wrapper breaks
-			// this engine's embedded -tile reader and 2D serving is tile-based.
-			"layout": "topdirs",
-			"fmt":    "auto",
-			"force":  true,
-		},
-	}
-	if err := deps.DataAgentJobs.PublishDataAgentJob(r.Context(), envelope); err != nil {
-		writeError(w, http.StatusBadGateway, fmt.Errorf("failed to enqueue pyramid conversion: %w", err))
-		return
-	}
-	writeJSON(w, http.StatusAccepted, map[string]any{
-		"job_id":           jobID,
-		"job_type":         "image.derive_pyramid",
-		"resource_id":      fileID,
-		"destination_hint": derivedPyramidManifestName(fileID),
-		"status":           "queued",
-	})
 }

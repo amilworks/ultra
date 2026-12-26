@@ -64,8 +64,6 @@ import type {
   ResourceCollectionShareGrantsCreateResponse,
   ResourceBulkLifecycleRequest,
   ResourceBulkLifecycleResponse,
-  ResourceBulkTagRequest,
-  ResourceBulkTagResponse,
   ResourceListResponse,
   ResourceMetadataFilter,
   ResourceRecord,
@@ -4506,23 +4504,6 @@ export class ApiClient {
       return parseError(response);
     }
     return (await response.json()) as ResourceListResponse;
-  }
-
-  async bulkTagResources(request: ResourceBulkTagRequest): Promise<ResourceBulkTagResponse> {
-    const response = await fetch(buildUrl(this.baseUrl, "/v2/resources/tags/bulk"), {
-      method: "POST",
-      headers: this.headers({ "Content-Type": "application/json" }),
-      body: JSON.stringify({
-        resource_ids: uniqueTrimmedStrings(request.resource_ids),
-        tags: uniqueTrimmedStrings(request.tags),
-        ...(request.metadata ? { metadata: request.metadata } : {}),
-      }),
-      credentials: "include",
-    });
-    if (!response.ok) {
-      return parseError(response);
-    }
-    return (await response.json()) as ResourceBulkTagResponse;
   }
 
   async deleteResources(

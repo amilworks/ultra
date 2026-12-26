@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from "vitest";
 import type { ApiClient } from "@/lib/api";
 import {
   createResourceCollectionShareGrants,
-  createBulkResourceTags,
   createBulkResourceShareGrants,
   createResourceShareGrant,
   deleteResourceCollection,
@@ -428,34 +427,6 @@ describe("resource slice client", () => {
         },
       }
     );
-  });
-
-  it("normalizes bulk resource tag helper calls", async () => {
-    const apiClient = {
-      bulkTagResources: vi.fn().mockResolvedValue({
-        count: 2,
-        resources: [
-          { file_id: "file_a", tags: ["NPH"] },
-          { file_id: "file_b", tags: ["NPH"] },
-        ],
-        events: [],
-      }),
-    } as unknown as ApiClient;
-
-    await createBulkResourceTags(apiClient, [" file_a ", "file_b", "file_a", ""], [
-      " NPH ",
-      "under 70",
-      "NPH",
-      "",
-    ]);
-
-    expect(apiClient.bulkTagResources).toHaveBeenCalledWith({
-      resource_ids: ["file_a", "file_b"],
-      tags: ["NPH", "under 70"],
-      metadata: {
-        source: "resources_bulk_tag_panel",
-      },
-    });
   });
 
   it("normalizes resource metadata patch helper calls", async () => {

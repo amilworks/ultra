@@ -56,11 +56,6 @@ func TestSQLCThreadListContractIncludesPaginationAndCount(t *testing.T) {
 			gen:    "func (q *Queries) ListThreadsForUser",
 		},
 		{
-			name:   "tenant run list query",
-			source: "-- name: ListRunsForUser :many",
-			gen:    "func (q *Queries) ListRunsForUser",
-		},
-		{
 			name:   "tenant artifact lookup query",
 			source: "-- name: GetArtifactForUser :one",
 			gen:    "func (q *Queries) GetArtifactForUser",

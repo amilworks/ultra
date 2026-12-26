@@ -177,12 +177,6 @@ func recentPyramidFailure(root string, record resourceRecord, now time.Time) boo
 	return now.Sub(time.Unix(0, generation.MtimeNS)) < window
 }
 
-// clearPyramidFailureMarker removes the failure sidecar so a derivation can be retried
-// (called on an explicit re-derive request — the operator/serve-time escape hatch).
-func clearPyramidFailureMarker(root, fileID string) {
-	_ = os.Remove(derivedPyramidFailedMarkerPath(root, fileID))
-}
-
 // imageServiceStatusError carries the HTTP status of a non-200 image-service
 // response so callers can distinguish "the engine recognized the file but cannot
 // decode it" (415/422 — a permanent, format-level failure) from a transport error
@@ -3584,8 +3578,8 @@ func (deps ServerDeps) enqueuePyramidDerivation(ctx context.Context, root string
 		// A recent derivation PERMANENTLY failed (a source this engine build can't
 		// convert). Back off instead of re-minting a doomed convert on every viewer
 		// open — that repeated heavy imgcnv work is exactly what starved the engine
-		// in the 707k-redelivery incident. The source still serves via direct/slice;
-		// an explicit re-derive (handleDeriveUploadPyramid) clears the marker to retry.
+		// in the 707k-redelivery incident. The source still serves via direct/slice,
+		// and a view after the backoff window tries again.
 		return
 	}
 	if !pyramidDerivationThrottle.reserve(record.FileID, time.Now()) {
@@ -3607,9 +3601,13 @@ func (deps ServerDeps) enqueuePyramidDerivation(ctx context.Context, root string
 			"source_size_bytes": record.SizeBytes,
 			"tile_size":         512,
 			"compression":       "lzw",
-			"layout":            "topdirs", // native level stays tile-addressable (see handleDeriveUploadPyramid)
-			"fmt":               "auto",    // z-stack/volume -> OME-BigTIFF (preserves Z); flat 2D -> BigTIFF
-			"trigger":           trigger,
+			// Each level is a full page, so the native level stays tile-addressable.
+			"layout": "topdirs",
+			// The worker picks the container: a z-stack or volume becomes OME-BigTIFF, which
+			// keeps its Z planes; a flat 2D slide stays BigTIFF, because the OME wrapper
+			// breaks the engine's embedded -tile reader.
+			"fmt":     "auto",
+			"trigger": trigger,
 		},
 	}); err != nil {
 		// Visible, not silent: the image stays viewable via the direct/slice fallback

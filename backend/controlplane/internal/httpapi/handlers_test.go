@@ -231,12 +231,12 @@ func TestDecodeJSONRejectsTrailingValuesAndOversizedBodies(t *testing.T) {
 	})
 }
 
-func TestDevAuthGuestSessionLifecycle(t *testing.T) {
+func TestDevAuthSessionIsLocalUntilLogout(t *testing.T) {
 	t.Parallel()
 
 	router := NewRouter(ServerDeps{Version: "test-version", DevAdminEnabled: true})
 
-	sessionReq := httptest.NewRequest(http.MethodGet, "/v1/auth/session", nil)
+	sessionReq := httptest.NewRequest(http.MethodGet, "/v2/auth/session", nil)
 	sessionRec := httptest.NewRecorder()
 	router.ServeHTTP(sessionRec, sessionReq)
 	if sessionRec.Code != http.StatusOK {
@@ -257,43 +257,7 @@ func TestDevAuthGuestSessionLifecycle(t *testing.T) {
 		t.Fatalf("default session user = %#v, want admin role", defaultSession["user"])
 	}
 
-	guestBody := strings.NewReader(`{"name":"Ada Lovelace","email":"ada@example.org","affiliation":"Analytical Engine Lab"}`)
-	guestReq := httptest.NewRequest(http.MethodPost, "/v1/auth/guest", guestBody)
-	guestReq.Header.Set("Content-Type", "application/json")
-	guestRec := httptest.NewRecorder()
-	router.ServeHTTP(guestRec, guestReq)
-	if guestRec.Code != http.StatusOK {
-		t.Fatalf("guest auth status = %d body=%s", guestRec.Code, guestRec.Body.String())
-	}
-	var guestSession map[string]any
-	if err := json.Unmarshal(guestRec.Body.Bytes(), &guestSession); err != nil {
-		t.Fatalf("decode guest session: %v", err)
-	}
-	if guestSession["authenticated"] != true || guestSession["username"] != "Ada Lovelace" {
-		t.Fatalf("guest session = %#v, want authenticated Ada", guestSession)
-	}
-	if guestSession["is_admin"] != true {
-		t.Fatalf("guest session is_admin = %#v, want local dev admin access", guestSession["is_admin"])
-	}
-	if len(guestRec.Result().Cookies()) == 0 {
-		t.Fatalf("guest auth should set a dev session cookie")
-	}
-	cookieSessionReq := httptest.NewRequest(http.MethodGet, "/v1/auth/session", nil)
-	cookieSessionReq.AddCookie(guestRec.Result().Cookies()[0])
-	cookieSessionRec := httptest.NewRecorder()
-	router.ServeHTTP(cookieSessionRec, cookieSessionReq)
-	var cookieSession map[string]any
-	if err := json.Unmarshal(cookieSessionRec.Body.Bytes(), &cookieSession); err != nil {
-		t.Fatalf("decode cookie session: %v", err)
-	}
-	if cookieSession["username"] != "Ada Lovelace" || cookieSession["mode"] != "guest" {
-		t.Fatalf("cookie session = %#v, want persisted guest", cookieSession)
-	}
-	if cookieSession["is_admin"] != true {
-		t.Fatalf("cookie session is_admin = %#v, want local dev admin access", cookieSession["is_admin"])
-	}
-
-	logoutReq := httptest.NewRequest(http.MethodPost, "/v1/auth/logout", nil)
+	logoutReq := httptest.NewRequest(http.MethodPost, "/v2/auth/logout", nil)
 	logoutRec := httptest.NewRecorder()
 	router.ServeHTTP(logoutRec, logoutReq)
 	if logoutRec.Code != http.StatusOK {
@@ -305,6 +269,20 @@ func TestDevAuthGuestSessionLifecycle(t *testing.T) {
 	}
 	if logoutSession["authenticated"] != false {
 		t.Fatalf("logout session = %#v, want unauthenticated response", logoutSession)
+	}
+
+	signedOutReq := httptest.NewRequest(http.MethodGet, "/v2/auth/session", nil)
+	for _, cookie := range logoutRec.Result().Cookies() {
+		signedOutReq.AddCookie(cookie)
+	}
+	signedOutRec := httptest.NewRecorder()
+	router.ServeHTTP(signedOutRec, signedOutReq)
+	var signedOutSession map[string]any
+	if err := json.Unmarshal(signedOutRec.Body.Bytes(), &signedOutSession); err != nil {
+		t.Fatalf("decode session after logout: %v", err)
+	}
+	if signedOutSession["authenticated"] != false {
+		t.Fatalf("session after logout = %#v, want signed out", signedOutSession)
 	}
 }
 
@@ -427,7 +405,7 @@ func TestLegacyBisqueIdentityCookieIsNotCredentialLinked(t *testing.T) {
 	}
 }
 
-func TestV2HealthConfigAndAuthAliases(t *testing.T) {
+func TestV2HealthConfigAndAuthRoutes(t *testing.T) {
 	t.Parallel()
 
 	router := NewRouter(ServerDeps{Version: "test-version", DevAdminEnabled: true})
@@ -441,27 +419,19 @@ func TestV2HealthConfigAndAuthAliases(t *testing.T) {
 		}
 	}
 
-	guestReq := httptest.NewRequest(http.MethodPost, "/v2/auth/guest", strings.NewReader(`{"name":"Grace Hopper"}`))
-	guestReq.Header.Set("Content-Type", "application/json")
-	guestRec := httptest.NewRecorder()
-	router.ServeHTTP(guestRec, guestReq)
-	if guestRec.Code != http.StatusOK {
-		t.Fatalf("guest alias status = %d body=%s", guestRec.Code, guestRec.Body.String())
-	}
-
 	loginReq := httptest.NewRequest(http.MethodPost, "/v2/auth/login", strings.NewReader(`{"username":"local-user"}`))
 	loginReq.Header.Set("Content-Type", "application/json")
 	loginRec := httptest.NewRecorder()
 	router.ServeHTTP(loginRec, loginReq)
 	if loginRec.Code != http.StatusOK {
-		t.Fatalf("login alias status = %d body=%s", loginRec.Code, loginRec.Body.String())
+		t.Fatalf("login status = %d body=%s", loginRec.Code, loginRec.Body.String())
 	}
 
 	logoutReq := httptest.NewRequest(http.MethodPost, "/v2/auth/logout", nil)
 	logoutRec := httptest.NewRecorder()
 	router.ServeHTTP(logoutRec, logoutReq)
 	if logoutRec.Code != http.StatusOK {
-		t.Fatalf("logout alias status = %d body=%s", logoutRec.Code, logoutRec.Body.String())
+		t.Fatalf("logout status = %d body=%s", logoutRec.Code, logoutRec.Body.String())
 	}
 }
 
@@ -1355,62 +1325,6 @@ func TestV2ThreadDeleteErasesThreadAndTranscript(t *testing.T) {
 	}
 }
 
-func TestV2ListRunsHandler(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	mem := store.NewMemoryStore()
-	bus := eventbus.NewMemoryBus()
-	service := runcontrol.NewService(mem, bus)
-	router := NewRouter(ServerDeps{Version: "test-version", Runs: service, Store: mem})
-
-	thread, err := service.CreateThread(ctx, runcontrol.CreateThreadRequest{
-		UserID: "user-1",
-		Title:  "runs",
-	})
-	if err != nil {
-		t.Fatalf("CreateThread: %v", err)
-	}
-	first, err := service.CreateRun(ctx, runcontrol.CreateRunRequest{
-		ThreadID: thread.ThreadID,
-		UserID:   "user-1",
-		Goal:     "queued run",
-	})
-	if err != nil {
-		t.Fatalf("CreateRun first: %v", err)
-	}
-	second, err := service.CreateRun(ctx, runcontrol.CreateRunRequest{
-		ThreadID: thread.ThreadID,
-		UserID:   "user-1",
-		Goal:     "running run",
-	})
-	if err != nil {
-		t.Fatalf("CreateRun second: %v", err)
-	}
-	if _, err := mem.UpdateRunStatus(ctx, second.RunID, domain.RunStatusRunning, "", ""); err != nil {
-		t.Fatalf("UpdateRunStatus: %v", err)
-	}
-
-	req := httptest.NewRequest(http.MethodGet, "/v2/runs?limit=20&status=queued", nil)
-	req.Header.Set("X-Ultra-User-Id", "user-1")
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("list runs status = %d body=%s", rec.Code, rec.Body.String())
-	}
-
-	var response struct {
-		Count int                `json:"count"`
-		Runs  []domain.RunRecord `json:"runs"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
-		t.Fatalf("decode list runs: %v", err)
-	}
-	if response.Count != 1 || len(response.Runs) != 1 || response.Runs[0].RunID != first.RunID {
-		t.Fatalf("runs = %+v, want queued first run only", response)
-	}
-}
-
 func TestV2UserRoutesAreScopedToRequestPrincipal(t *testing.T) {
 	t.Parallel()
 
@@ -1499,23 +1413,6 @@ func TestV2UserRoutesAreScopedToRequestPrincipal(t *testing.T) {
 	}
 	if threadList.TotalCount != 1 || len(threadList.Threads) != 1 || threadList.Threads[0].UserID != "bob" {
 		t.Fatalf("bob thread list = %+v, want only bob thread", threadList)
-	}
-
-	listRuns := httptest.NewRequest(http.MethodGet, "/v2/runs?limit=20", nil)
-	listRuns.Header.Set("X-Ultra-User-Id", "bob")
-	listRunsRec := httptest.NewRecorder()
-	router.ServeHTTP(listRunsRec, listRuns)
-	if listRunsRec.Code != http.StatusOK {
-		t.Fatalf("bob list runs status = %d body=%s", listRunsRec.Code, listRunsRec.Body.String())
-	}
-	var runList struct {
-		Runs []domain.RunRecord `json:"runs"`
-	}
-	if err := json.Unmarshal(listRunsRec.Body.Bytes(), &runList); err != nil {
-		t.Fatalf("decode bob run list: %v", err)
-	}
-	if len(runList.Runs) != 1 || runList.Runs[0].UserID != "bob" {
-		t.Fatalf("bob run list = %+v, want only bob run", runList)
 	}
 
 	for _, tc := range []struct {
@@ -3389,26 +3286,6 @@ func TestV2UploadAndResourceHandlers(t *testing.T) {
 	if viewerResponse.ServiceURLs.Histogram != "/v2/uploads/"+uploaded.FileID+"/histogram" {
 		t.Fatalf("viewer histogram URL = %q, want V2 histogram URL", viewerResponse.ServiceURLs.Histogram)
 	}
-
-	captionReq := httptest.NewRequest(http.MethodGet, "/v2/uploads/"+uploaded.FileID+"/caption", nil)
-	captionReq.Header.Set("X-Ultra-User-Id", "field-researcher")
-	captionReq.Header.Set("X-Ultra-Org-Id", "smithsonian")
-	captionRec := httptest.NewRecorder()
-	router.ServeHTTP(captionRec, captionReq)
-	if captionRec.Code != http.StatusOK {
-		t.Fatalf("caption status = %d body=%s", captionRec.Code, captionRec.Body.String())
-	}
-	var captionResponse struct {
-		FileID  string `json:"file_id"`
-		Caption string `json:"caption"`
-		Source  string `json:"source"`
-	}
-	if err := json.Unmarshal(captionRec.Body.Bytes(), &captionResponse); err != nil {
-		t.Fatalf("decode caption response: %v", err)
-	}
-	if captionResponse.FileID != uploaded.FileID || !strings.Contains(captionResponse.Caption, "prairie.jpg") || captionResponse.Source != "fallback" {
-		t.Fatalf("caption response = %+v, want fallback caption for uploaded image", captionResponse)
-	}
 }
 
 func TestV2ResourceDownloadServesOriginalBlobWithResourceScope(t *testing.T) {
@@ -4399,20 +4276,9 @@ func TestV2ResourceShareGrantAllowsReadAccessForCollaborator(t *testing.T) {
 		t.Fatalf("bob display body = %q, want uploaded bytes", bobDisplayRec.Body.String())
 	}
 
-	eventsReq := httptest.NewRequest(http.MethodGet, "/v2/resources/"+fileID+"/events?limit=10", nil)
-	eventsReq.Header.Set("X-Ultra-User-Id", "alice")
-	eventsReq.Header.Set("X-Ultra-Org-Id", "org-a")
-	eventsRec := httptest.NewRecorder()
-	router.ServeHTTP(eventsRec, eventsReq)
-	if eventsRec.Code != http.StatusOK {
-		t.Fatalf("events status = %d body=%s", eventsRec.Code, eventsRec.Body.String())
-	}
-	var events resourceEventsResponse
-	if err := json.Unmarshal(eventsRec.Body.Bytes(), &events); err != nil {
-		t.Fatalf("decode events: %v", err)
-	}
-	if !resourceEventsContain(events.Events, "resource.shared") {
-		t.Fatalf("events = %+v, want resource.shared audit event", events.Events)
+	events := recordedResourceEvents(t, mem, fileID)
+	if !resourceEventsContain(events, "resource.shared") {
+		t.Fatalf("events = %+v, want resource.shared audit event", events)
 	}
 }
 
@@ -4552,175 +4418,9 @@ func TestV2ResourceShareGrantCanBeListedAndRevokedByOwner(t *testing.T) {
 		t.Fatalf("shares after revoke = %+v, want revoked grant retained", afterListResponse.Grants)
 	}
 
-	eventsReq := httptest.NewRequest(http.MethodGet, "/v2/resources/"+fileID+"/events?limit=10", nil)
-	eventsReq.Header.Set("X-Ultra-User-Id", "alice")
-	eventsReq.Header.Set("X-Ultra-Org-Id", "org-a")
-	eventsRec := httptest.NewRecorder()
-	router.ServeHTTP(eventsRec, eventsReq)
-	if eventsRec.Code != http.StatusOK {
-		t.Fatalf("events status = %d body=%s", eventsRec.Code, eventsRec.Body.String())
-	}
-	var events resourceEventsResponse
-	if err := json.Unmarshal(eventsRec.Body.Bytes(), &events); err != nil {
-		t.Fatalf("decode events: %v", err)
-	}
-	if !resourceEventsContain(events.Events, "resource.shared") || !resourceEventsContain(events.Events, "resource.share_revoked") {
-		t.Fatalf("events = %+v, want share create and revoke audit events", events.Events)
-	}
-}
-
-func TestV2ResourceEventsListIsScopedAndFilterable(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	uploadRoot := t.TempDir()
-	mem := store.NewMemoryStore()
-	router := NewRouter(ServerDeps{
-		Version:    "test-version",
-		Runs:       runcontrol.NewService(mem, eventbus.NewMemoryBus()),
-		Store:      mem,
-		UploadRoot: uploadRoot,
-	})
-	base := time.Date(2026, 6, 8, 13, 0, 0, 0, time.UTC)
-	inputs := []domain.UpsertResourceInput{
-		{
-			ResourceID:   "file_audit_active",
-			OwnerUserID:  "alice",
-			OwnerOrgID:   "org-a",
-			OriginalName: "audit-active.nii.gz",
-			SourceType:   "upload",
-			ResourceKind: "image",
-			Status:       "active",
-			CreatedAt:    base,
-		},
-		{
-			ResourceID:   "file_audit_deleted",
-			OwnerUserID:  "alice",
-			OwnerOrgID:   "org-a",
-			OriginalName: "audit-deleted.nii.gz",
-			SourceType:   "upload",
-			ResourceKind: "image",
-			Status:       "deleted",
-			CreatedAt:    base.Add(time.Minute),
-			DeletedAt:    base.Add(4 * time.Minute),
-		},
-		{
-			ResourceID:   "file_audit_bob_private",
-			OwnerUserID:  "bob",
-			OwnerOrgID:   "org-b",
-			OriginalName: "bob-private.nii.gz",
-			SourceType:   "upload",
-			ResourceKind: "image",
-			Status:       "active",
-			CreatedAt:    base.Add(2 * time.Minute),
-		},
-	}
-	for _, input := range inputs {
-		if _, err := mem.UpsertResource(ctx, input); err != nil {
-			t.Fatalf("UpsertResource(%s): %v", input.ResourceID, err)
-		}
-	}
-	if _, err := mem.CreateResourceShareGrant(ctx, domain.CreateResourceShareGrantInput{
-		ResourceID:      "file_audit_active",
-		OwnerUserID:     "alice",
-		OwnerOrgID:      "org-a",
-		GranteeUserID:   "bob",
-		GranteeOrgID:    "org-b",
-		Role:            "read",
-		Status:          "active",
-		CreatedByUserID: "alice",
-		CreatedAt:       base.Add(3 * time.Minute),
-	}); err != nil {
-		t.Fatalf("CreateResourceShareGrant: %v", err)
-	}
-	for _, event := range []domain.AppendResourceEventInput{
-		{ResourceID: "file_audit_active", ActorUserID: "alice", ActorOrgID: "org-a", EventType: "resource.tagged", TS: base.Add(4 * time.Minute), Metadata: domain.JSONMap{"tag": "NPH"}},
-		{ResourceID: "file_audit_deleted", ActorUserID: "alice", ActorOrgID: "org-a", EventType: "resource.deleted", TS: base.Add(5 * time.Minute)},
-		{ResourceID: "file_audit_bob_private", ActorUserID: "bob", ActorOrgID: "org-b", EventType: "resource.tagged", TS: base.Add(6 * time.Minute), Metadata: domain.JSONMap{"tag": "private"}},
-	} {
-		if _, err := mem.CreateResourceEvent(ctx, event); err != nil {
-			t.Fatalf("CreateResourceEvent(%s): %v", event.ResourceID, err)
-		}
-	}
-
-	aliceReq := httptest.NewRequest(http.MethodGet, "/v2/resource-events?limit=10", nil)
-	aliceReq.Header.Set("X-Ultra-User-Id", "alice")
-	aliceReq.Header.Set("X-Ultra-Org-Id", "org-a")
-	aliceRec := httptest.NewRecorder()
-	router.ServeHTTP(aliceRec, aliceReq)
-	if aliceRec.Code != http.StatusOK {
-		t.Fatalf("alice events status = %d body=%s", aliceRec.Code, aliceRec.Body.String())
-	}
-	var aliceEvents struct {
-		Count      int                          `json:"count"`
-		TotalCount int                          `json:"total_count"`
-		Limit      int                          `json:"limit"`
-		Offset     int                          `json:"offset"`
-		Events     []domain.ResourceEventRecord `json:"events"`
-	}
-	if err := json.Unmarshal(aliceRec.Body.Bytes(), &aliceEvents); err != nil {
-		t.Fatalf("decode alice events: %v", err)
-	}
-	if aliceEvents.Count != 2 || aliceEvents.TotalCount != 2 || len(aliceEvents.Events) != 2 {
-		t.Fatalf("alice events = %+v, want two owned events", aliceEvents)
-	}
-	if aliceEvents.Events[0].ResourceID != "file_audit_deleted" || aliceEvents.Events[1].ResourceID != "file_audit_active" {
-		t.Fatalf("alice event resource order = %+v, want deleted then active", aliceEvents.Events)
-	}
-
-	deletedReq := httptest.NewRequest(http.MethodGet, "/v2/resource-events?event_type=resource.deleted&limit=10", nil)
-	deletedReq.Header.Set("X-Ultra-User-Id", "alice")
-	deletedReq.Header.Set("X-Ultra-Org-Id", "org-a")
-	deletedRec := httptest.NewRecorder()
-	router.ServeHTTP(deletedRec, deletedReq)
-	if deletedRec.Code != http.StatusOK {
-		t.Fatalf("deleted events status = %d body=%s", deletedRec.Code, deletedRec.Body.String())
-	}
-	var deletedEvents struct {
-		Events []domain.ResourceEventRecord `json:"events"`
-	}
-	if err := json.Unmarshal(deletedRec.Body.Bytes(), &deletedEvents); err != nil {
-		t.Fatalf("decode deleted events: %v", err)
-	}
-	if len(deletedEvents.Events) != 1 || deletedEvents.Events[0].ResourceID != "file_audit_deleted" {
-		t.Fatalf("deleted events = %+v, want only deleted resource event", deletedEvents.Events)
-	}
-
-	bobReq := httptest.NewRequest(http.MethodGet, "/v2/resource-events?resource_id=file_audit_active&limit=10", nil)
-	bobReq.Header.Set("X-Ultra-User-Id", "bob")
-	bobReq.Header.Set("X-Ultra-Org-Id", "org-b")
-	bobRec := httptest.NewRecorder()
-	router.ServeHTTP(bobRec, bobReq)
-	if bobRec.Code != http.StatusOK {
-		t.Fatalf("bob events status = %d body=%s", bobRec.Code, bobRec.Body.String())
-	}
-	var bobEvents struct {
-		Events []domain.ResourceEventRecord `json:"events"`
-	}
-	if err := json.Unmarshal(bobRec.Body.Bytes(), &bobEvents); err != nil {
-		t.Fatalf("decode bob events: %v", err)
-	}
-	if len(bobEvents.Events) != 1 || bobEvents.Events[0].ResourceID != "file_audit_active" {
-		t.Fatalf("bob events = %+v, want only shared resource event", bobEvents.Events)
-	}
-
-	foreignReq := httptest.NewRequest(http.MethodGet, "/v2/resource-events?limit=10", nil)
-	foreignReq.Header.Set("X-Ultra-User-Id", "charlie")
-	foreignReq.Header.Set("X-Ultra-Org-Id", "org-c")
-	foreignRec := httptest.NewRecorder()
-	router.ServeHTTP(foreignRec, foreignReq)
-	if foreignRec.Code != http.StatusOK {
-		t.Fatalf("foreign events status = %d body=%s", foreignRec.Code, foreignRec.Body.String())
-	}
-	var foreignEvents struct {
-		Count  int                          `json:"count"`
-		Events []domain.ResourceEventRecord `json:"events"`
-	}
-	if err := json.Unmarshal(foreignRec.Body.Bytes(), &foreignEvents); err != nil {
-		t.Fatalf("decode foreign events: %v", err)
-	}
-	if foreignEvents.Count != 0 || len(foreignEvents.Events) != 0 {
-		t.Fatalf("foreign events = %+v, want no leaked events", foreignEvents)
+	events := recordedResourceEvents(t, mem, fileID)
+	if !resourceEventsContain(events, "resource.shared") || !resourceEventsContain(events, "resource.share_revoked") {
+		t.Fatalf("events = %+v, want share create and revoke audit events", events)
 	}
 }
 
@@ -4800,44 +4500,20 @@ func TestV2ResourceMetadataPatchMergesAndAuditsOwnerEdit(t *testing.T) {
 		t.Fatalf("patched review metadata = %#v, want merged reader/status", patched.Resource.Metadata["review"])
 	}
 
-	eventsReq := httptest.NewRequest(http.MethodGet, "/v2/resources/file_metadata_patch/events?limit=10", nil)
-	eventsReq.Header.Set("X-Ultra-User-Id", "alice")
-	eventsReq.Header.Set("X-Ultra-Org-Id", "org-a")
-	eventsRec := httptest.NewRecorder()
-	router.ServeHTTP(eventsRec, eventsReq)
-	if eventsRec.Code != http.StatusOK {
-		t.Fatalf("events status = %d body=%s", eventsRec.Code, eventsRec.Body.String())
-	}
-	var events resourceEventsResponse
-	if err := json.Unmarshal(eventsRec.Body.Bytes(), &events); err != nil {
-		t.Fatalf("decode events: %v", err)
-	}
-	metadataEvent, ok := resourceEventByType(events.Events, "resource.metadata_updated")
+	events := recordedResourceEvents(t, mem, "file_metadata_patch")
+	metadataEvent, ok := resourceEventByType(events, "resource.metadata_updated")
 	if !ok {
-		t.Fatalf("events = %+v, want resource.metadata_updated", events.Events)
+		t.Fatalf("events = %+v, want resource.metadata_updated", events)
 	}
 	if metadataEvent.ActorUserID != "alice" || metadataEvent.ActorOrgID != "org-a" {
 		t.Fatalf("metadata event actor = %+v, want alice/org-a", metadataEvent)
 	}
-	keys, _ := metadataEvent.Metadata["metadata_keys"].([]any)
-	if !stringSliceContainsAny(keys, "cohort") || !stringSliceContainsAny(keys, "review") {
+	keys, _ := metadataEvent.Metadata["metadata_keys"].([]string)
+	if !slices.Contains(keys, "cohort") || !slices.Contains(keys, "review") {
 		t.Fatalf("metadata event keys = %#v, want cohort and review; metadata=%+v", keys, metadataEvent.Metadata)
 	}
-
-	eventLogReq := httptest.NewRequest(http.MethodGet, "/v2/resource-events?event_type=resource.metadata_updated&limit=10", nil)
-	eventLogReq.Header.Set("X-Ultra-User-Id", "alice")
-	eventLogReq.Header.Set("X-Ultra-Org-Id", "org-a")
-	eventLogRec := httptest.NewRecorder()
-	router.ServeHTTP(eventLogRec, eventLogReq)
-	if eventLogRec.Code != http.StatusOK {
-		t.Fatalf("event log status = %d body=%s", eventLogRec.Code, eventLogRec.Body.String())
-	}
-	var eventLog resourceEventListResponse
-	if err := json.Unmarshal(eventLogRec.Body.Bytes(), &eventLog); err != nil {
-		t.Fatalf("decode event log: %v", err)
-	}
-	if eventLog.Count != 1 || eventLog.TotalCount != 1 || eventLog.Events[0].ResourceID != "file_metadata_patch" {
-		t.Fatalf("event log = %+v, want one metadata update event", eventLog)
+	if got := countResourceEvents(events, "resource.metadata_updated"); got != 1 {
+		t.Fatalf("resource.metadata_updated events = %d, want 1", got)
 	}
 
 	bobPatchReq := httptest.NewRequest(http.MethodPatch, "/v2/resources/file_metadata_patch", strings.NewReader(`{"metadata":{"cohort":"tampered"}}`))
@@ -4949,123 +4625,56 @@ func TestV2ResourceBulkShareGrantCreatesReadGrantsForOwnedResources(t *testing.T
 	}
 
 	for _, resourceID := range []string{"file_bulk_share_a", "file_bulk_share_b"} {
-		eventsReq := httptest.NewRequest(http.MethodGet, "/v2/resources/"+resourceID+"/events?limit=10", nil)
-		eventsReq.Header.Set("X-Ultra-User-Id", "alice")
-		eventsReq.Header.Set("X-Ultra-Org-Id", "org-a")
-		eventsRec := httptest.NewRecorder()
-		router.ServeHTTP(eventsRec, eventsReq)
-		if eventsRec.Code != http.StatusOK {
-			t.Fatalf("events status for %s = %d body=%s", resourceID, eventsRec.Code, eventsRec.Body.String())
-		}
-		var events resourceEventsResponse
-		if err := json.Unmarshal(eventsRec.Body.Bytes(), &events); err != nil {
-			t.Fatalf("decode events for %s: %v", resourceID, err)
-		}
-		if !resourceEventsContain(events.Events, "resource.shared") {
-			t.Fatalf("events for %s = %+v, want resource.shared audit event", resourceID, events.Events)
+		events := recordedResourceEvents(t, mem, resourceID)
+		if !resourceEventsContain(events, "resource.shared") {
+			t.Fatalf("events for %s = %+v, want resource.shared audit event", resourceID, events)
 		}
 	}
 }
 
-func TestV2ResourceBulkTagAddsTagsFiltersAndAuditsResources(t *testing.T) {
+func TestV2ResourcesListFiltersByEveryRequestedTag(t *testing.T) {
 	t.Parallel()
 
-	uploadRoot := t.TempDir()
 	mem := store.NewMemoryStore()
 	router := NewRouter(ServerDeps{
 		Version:    "test-version",
 		Runs:       runcontrol.NewService(mem, eventbus.NewMemoryBus()),
 		Store:      mem,
-		UploadRoot: uploadRoot,
+		UploadRoot: t.TempDir(),
 	})
-	for _, resource := range []domain.UpsertResourceInput{
-		{
-			ResourceID:   "file_tag_http_a",
-			OwnerUserID:  "tag-user",
-			OwnerOrgID:   "tag-org",
-			OriginalName: "tag-http-a.nii.gz",
-			ContentType:  "application/gzip",
-			SizeBytes:    128,
-			SourceType:   "upload",
-			ResourceKind: "file",
-			Status:       "active",
-			Tags:         []string{"raw"},
-		},
-		{
-			ResourceID:   "file_tag_http_b",
-			OwnerUserID:  "tag-user",
-			OwnerOrgID:   "tag-org",
-			OriginalName: "tag-http-b.nii.gz",
-			ContentType:  "application/gzip",
-			SizeBytes:    256,
-			SourceType:   "upload",
-			ResourceKind: "file",
-			Status:       "active",
-		},
+	for resourceID, tags := range map[string][]string{
+		"file_tag_both": {"raw", "NPH", "Under 70"},
+		"file_tag_one":  {"NPH"},
+		"file_tag_none": nil,
 	} {
-		if _, err := mem.UpsertResource(context.Background(), resource); err != nil {
-			t.Fatalf("UpsertResource(%s): %v", resource.ResourceID, err)
+		if _, err := mem.UpsertResource(context.Background(), domain.UpsertResourceInput{
+			ResourceID:   resourceID,
+			OwnerUserID:  "tag-user",
+			OwnerOrgID:   "tag-org",
+			OriginalName: resourceID + ".nii.gz",
+			SourceType:   "upload",
+			ResourceKind: "file",
+			Status:       "active",
+			Tags:         tags,
+		}); err != nil {
+			t.Fatalf("UpsertResource(%s): %v", resourceID, err)
 		}
 	}
 
-	tagReq := httptest.NewRequest(http.MethodPost, "/v2/resources/tags/bulk", strings.NewReader(`{
-		"resource_ids":["file_tag_http_a","file_tag_http_b"],
-		"tags":["NPH","Under 70","nph"],
-		"metadata":{"source":"resources_bulk_tag_panel"}
-	}`))
-	tagReq.Header.Set("Content-Type", "application/json")
-	tagReq.Header.Set("X-Ultra-User-Id", "tag-user")
-	tagReq.Header.Set("X-Ultra-Org-Id", "tag-org")
-	tagRec := httptest.NewRecorder()
-	router.ServeHTTP(tagRec, tagReq)
-	if tagRec.Code != http.StatusOK {
-		t.Fatalf("bulk tag status = %d body=%s, want 200", tagRec.Code, tagRec.Body.String())
-	}
-	var tagResponse struct {
-		Count     int                          `json:"count"`
-		Resources []resourceRecord             `json:"resources"`
-		Events    []domain.ResourceEventRecord `json:"events"`
-	}
-	if err := json.Unmarshal(tagRec.Body.Bytes(), &tagResponse); err != nil {
-		t.Fatalf("decode bulk tag response: %v", err)
-	}
-	if tagResponse.Count != 2 || len(tagResponse.Resources) != 2 || len(tagResponse.Events) != 2 {
-		t.Fatalf("bulk tag response = %+v, want two resources and two events", tagResponse)
-	}
-	if !reflect.DeepEqual(tagResponse.Resources[0].Tags, []string{"raw", "NPH", "Under 70"}) {
-		t.Fatalf("first tagged resource tags = %#v, want raw plus NPH tags", tagResponse.Resources[0].Tags)
-	}
-
-	listReq := httptest.NewRequest(http.MethodGet, "/v2/resources?tag=nph&tag=under+70&limit=20", nil)
-	listReq.Header.Set("X-Ultra-User-Id", "tag-user")
-	listReq.Header.Set("X-Ultra-Org-Id", "tag-org")
-	listRec := httptest.NewRecorder()
-	router.ServeHTTP(listRec, listReq)
-	if listRec.Code != http.StatusOK {
-		t.Fatalf("tag-filtered resources status = %d body=%s, want 200", listRec.Code, listRec.Body.String())
+	req := httptest.NewRequest(http.MethodGet, "/v2/resources?tag=nph&tag=under+70&limit=20", nil)
+	req.Header.Set("X-Ultra-User-Id", "tag-user")
+	req.Header.Set("X-Ultra-Org-Id", "tag-org")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s, want 200", rec.Code, rec.Body.String())
 	}
 	var listed resourcesResponse
-	if err := json.Unmarshal(listRec.Body.Bytes(), &listed); err != nil {
-		t.Fatalf("decode tag-filtered resources: %v", err)
+	if err := json.Unmarshal(rec.Body.Bytes(), &listed); err != nil {
+		t.Fatalf("decode resources: %v", err)
 	}
-	if listed.Count != 2 || len(listed.Resources) != 2 {
-		t.Fatalf("tag-filtered resources = %+v, want both tagged resources", listed)
-	}
-
-	eventsReq := httptest.NewRequest(http.MethodGet, "/v2/resources/file_tag_http_a/events", nil)
-	eventsReq.Header.Set("X-Ultra-User-Id", "tag-user")
-	eventsReq.Header.Set("X-Ultra-Org-Id", "tag-org")
-	eventsRec := httptest.NewRecorder()
-	router.ServeHTTP(eventsRec, eventsReq)
-	if eventsRec.Code != http.StatusOK {
-		t.Fatalf("resource events status = %d body=%s, want 200", eventsRec.Code, eventsRec.Body.String())
-	}
-	var events resourceEventsResponse
-	if err := json.Unmarshal(eventsRec.Body.Bytes(), &events); err != nil {
-		t.Fatalf("decode resource events: %v", err)
-	}
-	if !resourceEventsContain(events.Events, "resource.tagged") {
-		t.Fatalf("resource events = %+v, want resource.tagged audit event", events.Events)
+	if len(listed.Resources) != 1 || listed.Resources[0].FileID != "file_tag_both" {
+		t.Fatalf("resources = %+v, want only the one with both tags", listed.Resources)
 	}
 }
 
@@ -5208,21 +4817,10 @@ func TestV2ResourceCollectionShareCreatesReadGrantsForFolderMembers(t *testing.T
 		t.Fatalf("bob resources after folder share = %+v, want two shared folder resources only", bobList)
 	}
 
-	eventsReq := httptest.NewRequest(http.MethodGet, "/v2/resources/file_folder_share_a/events?limit=10", nil)
-	eventsReq.Header.Set("X-Ultra-User-Id", "alice")
-	eventsReq.Header.Set("X-Ultra-Org-Id", "org-a")
-	eventsRec := httptest.NewRecorder()
-	router.ServeHTTP(eventsRec, eventsReq)
-	if eventsRec.Code != http.StatusOK {
-		t.Fatalf("events status = %d body=%s", eventsRec.Code, eventsRec.Body.String())
-	}
-	var events resourceEventsResponse
-	if err := json.Unmarshal(eventsRec.Body.Bytes(), &events); err != nil {
-		t.Fatalf("decode folder share events: %v", err)
-	}
-	sharedEvent, ok := resourceEventByType(events.Events, "resource.shared")
+	events := recordedResourceEvents(t, mem, "file_folder_share_a")
+	sharedEvent, ok := resourceEventByType(events, "resource.shared")
 	if !ok {
-		t.Fatalf("events = %+v, want resource.shared", events.Events)
+		t.Fatalf("events = %+v, want resource.shared", events)
 	}
 	if sharedEvent.Metadata["collection_id"] != "collection_folder_share" || sharedEvent.Metadata["source"] != "resource_collection_share" {
 		t.Fatalf("resource.shared metadata = %+v, want collection share context", sharedEvent.Metadata)
@@ -5257,21 +4855,10 @@ func TestV2ResourceCollectionShareCreatesReadGrantsForFolderMembers(t *testing.T
 		t.Fatalf("bob resources after future folder add = %+v, want three inherited shared resources", bobFutureList)
 	}
 
-	futureEventsReq := httptest.NewRequest(http.MethodGet, "/v2/resources/file_folder_share_outside/events?limit=10", nil)
-	futureEventsReq.Header.Set("X-Ultra-User-Id", "alice")
-	futureEventsReq.Header.Set("X-Ultra-Org-Id", "org-a")
-	futureEventsRec := httptest.NewRecorder()
-	router.ServeHTTP(futureEventsRec, futureEventsReq)
-	if futureEventsRec.Code != http.StatusOK {
-		t.Fatalf("future events status = %d body=%s", futureEventsRec.Code, futureEventsRec.Body.String())
-	}
-	var futureEvents resourceEventsResponse
-	if err := json.Unmarshal(futureEventsRec.Body.Bytes(), &futureEvents); err != nil {
-		t.Fatalf("decode future folder share events: %v", err)
-	}
-	futureSharedEvent, ok := resourceEventByType(futureEvents.Events, "resource.shared")
+	futureEvents := recordedResourceEvents(t, mem, "file_folder_share_outside")
+	futureSharedEvent, ok := resourceEventByType(futureEvents, "resource.shared")
 	if !ok {
-		t.Fatalf("future events = %+v, want inherited resource.shared event", futureEvents.Events)
+		t.Fatalf("future events = %+v, want inherited resource.shared event", futureEvents)
 	}
 	if futureSharedEvent.Metadata["collection_id"] != "collection_folder_share" || futureSharedEvent.Metadata["source"] != "resource_collection_share_inherited" {
 		t.Fatalf("future resource.shared metadata = %+v, want inherited collection share context", futureSharedEvent.Metadata)
@@ -5490,6 +5077,16 @@ func TestV2ResourcesListExposesAndFiltersShareSummary(t *testing.T) {
 	}
 }
 
+// recordedResourceEvents returns the audit records of one resource.
+func recordedResourceEvents(t *testing.T, mem *store.MemoryStore, resourceID string) []domain.ResourceEventRecord {
+	t.Helper()
+	events, err := mem.ListResourceEvents(context.Background(), resourceID, 100)
+	if err != nil {
+		t.Fatalf("ListResourceEvents(%s): %v", resourceID, err)
+	}
+	return events
+}
+
 func resourceEventsContain(events []domain.ResourceEventRecord, eventType string) bool {
 	for _, event := range events {
 		if event.EventType == eventType {
@@ -5499,6 +5096,16 @@ func resourceEventsContain(events []domain.ResourceEventRecord, eventType string
 	return false
 }
 
+func countResourceEvents(events []domain.ResourceEventRecord, eventType string) int {
+	count := 0
+	for _, event := range events {
+		if event.EventType == eventType {
+			count++
+		}
+	}
+	return count
+}
+
 func resourceEventByType(events []domain.ResourceEventRecord, eventType string) (domain.ResourceEventRecord, bool) {
 	for _, event := range events {
 		if event.EventType == eventType {
@@ -5506,15 +5113,6 @@ func resourceEventByType(events []domain.ResourceEventRecord, eventType string) 
 		}
 	}
 	return domain.ResourceEventRecord{}, false
-}
-
-func stringSliceContainsAny(values []any, want string) bool {
-	for _, value := range values {
-		if got, ok := value.(string); ok && got == want {
-			return true
-		}
-	}
-	return false
 }
 
 type uploadSessionEventPayload struct {
@@ -6439,21 +6037,10 @@ func TestV2UploadSessionCommittedResourceSupportsCoreFileManagerActions(t *testi
 		t.Fatalf("charlie folder resources status = %d body=%s, want 404", charlieFolderRec.Code, charlieFolderRec.Body.String())
 	}
 
-	eventsReq := httptest.NewRequest(http.MethodGet, "/v2/resources/"+resourceID+"/events?limit=20", nil)
-	eventsReq.Header.Set("X-Ultra-User-Id", "alice")
-	eventsReq.Header.Set("X-Ultra-Org-Id", "org-a")
-	eventsRec := httptest.NewRecorder()
-	router.ServeHTTP(eventsRec, eventsReq)
-	if eventsRec.Code != http.StatusOK {
-		t.Fatalf("resource events status = %d body=%s, want 200", eventsRec.Code, eventsRec.Body.String())
-	}
-	var events resourceEventsResponse
-	if err := json.Unmarshal(eventsRec.Body.Bytes(), &events); err != nil {
-		t.Fatalf("decode resource events: %v", err)
-	}
+	events := recordedResourceEvents(t, mem, resourceID)
 	for _, want := range []string{"resource.uploaded", "resource.collection_added", "resource.shared"} {
-		if !resourceEventsContain(events.Events, want) {
-			t.Fatalf("resource events = %+v, want %s audit event", events.Events, want)
+		if !resourceEventsContain(events, want) {
+			t.Fatalf("resource events = %+v, want %s audit event", events, want)
 		}
 	}
 }
@@ -8631,27 +8218,16 @@ func TestV2ResourceCollectionsCreateAndBulkAddResources(t *testing.T) {
 		t.Fatalf("collection list = %+v, want one folder with resource count", listed)
 	}
 
-	eventsReq := httptest.NewRequest(http.MethodGet, "/v2/resources/file_nph_a/events", nil)
-	eventsReq.Header.Set("X-Ultra-User-Id", "nph-user")
-	eventsReq.Header.Set("X-Ultra-Org-Id", "nph-org")
-	eventsRec := httptest.NewRecorder()
-	router.ServeHTTP(eventsRec, eventsReq)
-	if eventsRec.Code != http.StatusOK {
-		t.Fatalf("resource events status = %d body=%s, want 200", eventsRec.Code, eventsRec.Body.String())
-	}
-	var events resourceEventsResponse
-	if err := json.Unmarshal(eventsRec.Body.Bytes(), &events); err != nil {
-		t.Fatalf("decode resource events: %v", err)
-	}
+	events := recordedResourceEvents(t, mem, "file_nph_a")
 	foundCollectionEvent := false
-	for _, event := range events.Events {
+	for _, event := range events {
 		if event.EventType == "resource.collection_added" && event.Metadata["collection_id"] == created.Collection.CollectionID {
 			foundCollectionEvent = true
 			break
 		}
 	}
 	if !foundCollectionEvent {
-		t.Fatalf("resource events = %+v, want collection membership audit event", events.Events)
+		t.Fatalf("resource events = %+v, want collection membership audit event", events)
 	}
 }
 
@@ -8809,22 +8385,11 @@ func TestV2ResourcesFileManagerRenameAndRemoveFromFolder(t *testing.T) {
 		t.Fatalf("library resources after folder removal = %+v, want removed resource still present in all resources", library)
 	}
 
-	eventsReq := httptest.NewRequest(http.MethodGet, "/v2/resources/file_manager_a/events", nil)
-	eventsReq.Header.Set("X-Ultra-User-Id", "file-manager-user")
-	eventsReq.Header.Set("X-Ultra-Org-Id", "file-manager-org")
-	eventsRec := httptest.NewRecorder()
-	router.ServeHTTP(eventsRec, eventsReq)
-	if eventsRec.Code != http.StatusOK {
-		t.Fatalf("resource events status = %d body=%s, want 200", eventsRec.Code, eventsRec.Body.String())
-	}
-	var events resourceEventsResponse
-	if err := json.Unmarshal(eventsRec.Body.Bytes(), &events); err != nil {
-		t.Fatalf("decode resource events: %v", err)
-	}
+	events := recordedResourceEvents(t, mem, "file_manager_a")
 	seenRename := false
 	seenFolderRename := false
 	seenRemoved := false
-	for _, event := range events.Events {
+	for _, event := range events {
 		switch event.EventType {
 		case "resource.renamed":
 			seenRename = event.Metadata["previous_name"] == "nph-a.nii.gz" && event.Metadata["name"] == "nph-a-reviewed.nii.gz"
@@ -8835,7 +8400,7 @@ func TestV2ResourcesFileManagerRenameAndRemoveFromFolder(t *testing.T) {
 		}
 	}
 	if !seenRename || !seenFolderRename || !seenRemoved {
-		t.Fatalf("resource events = %+v, want resource rename, folder rename, and folder removal events", events.Events)
+		t.Fatalf("resource events = %+v, want resource rename, folder rename, and folder removal events", events)
 	}
 }
 
@@ -8983,21 +8548,10 @@ func TestV2ResourceCollectionDeleteAndRestoreLifecycle(t *testing.T) {
 		t.Fatalf("restored collection = %+v, want active folder preserving member count", restored.Collection)
 	}
 
-	eventsReq := httptest.NewRequest(http.MethodGet, "/v2/resources/file_folder_lifecycle_a/events", nil)
-	eventsReq.Header.Set("X-Ultra-User-Id", "folder-user")
-	eventsReq.Header.Set("X-Ultra-Org-Id", "folder-org")
-	eventsRec := httptest.NewRecorder()
-	router.ServeHTTP(eventsRec, eventsReq)
-	if eventsRec.Code != http.StatusOK {
-		t.Fatalf("resource events status = %d body=%s, want 200", eventsRec.Code, eventsRec.Body.String())
-	}
-	var events resourceEventsResponse
-	if err := json.Unmarshal(eventsRec.Body.Bytes(), &events); err != nil {
-		t.Fatalf("decode resource events: %v", err)
-	}
+	events := recordedResourceEvents(t, mem, "file_folder_lifecycle_a")
 	seenDelete := false
 	seenRestore := false
-	for _, event := range events.Events {
+	for _, event := range events {
 		if event.Metadata["collection_id"] != collection.CollectionID {
 			continue
 		}
@@ -9009,7 +8563,7 @@ func TestV2ResourceCollectionDeleteAndRestoreLifecycle(t *testing.T) {
 		}
 	}
 	if !seenDelete || !seenRestore {
-		t.Fatalf("resource events = %+v, want folder delete and restore audit events", events.Events)
+		t.Fatalf("resource events = %+v, want folder delete and restore audit events", events)
 	}
 }
 
@@ -9187,27 +8741,16 @@ func TestV2DataAgentJobsCreateListInspectAndAudit(t *testing.T) {
 		t.Fatalf("retried job = %+v events=%+v, want reset queued job with retry event", retried.Job, retried.Events)
 	}
 
-	eventsReq := httptest.NewRequest(http.MethodGet, "/v2/resources/file_agent_http_a/events", nil)
-	eventsReq.Header.Set("X-Ultra-User-Id", "agent-user")
-	eventsReq.Header.Set("X-Ultra-Org-Id", "agent-org")
-	eventsRec := httptest.NewRecorder()
-	router.ServeHTTP(eventsRec, eventsReq)
-	if eventsRec.Code != http.StatusOK {
-		t.Fatalf("resource events status = %d body=%s, want 200", eventsRec.Code, eventsRec.Body.String())
-	}
-	var resourceEvents resourceEventsResponse
-	if err := json.Unmarshal(eventsRec.Body.Bytes(), &resourceEvents); err != nil {
-		t.Fatalf("decode resource events: %v", err)
-	}
+	resourceEvents := recordedResourceEvents(t, mem, "file_agent_http_a")
 	foundJobEvent := false
-	for _, event := range resourceEvents.Events {
+	for _, event := range resourceEvents {
 		if event.EventType == "resource.data_agent_job_queued" && event.Metadata["job_id"] == created.Job.JobID {
 			foundJobEvent = true
 			break
 		}
 	}
 	if !foundJobEvent {
-		t.Fatalf("resource events = %+v, want data-agent queued audit event", resourceEvents.Events)
+		t.Fatalf("resource events = %+v, want data-agent queued audit event", resourceEvents)
 	}
 }
 
@@ -9930,38 +9473,11 @@ func TestV2ResourceDeleteIsSoftAndRestoreReactivatesCatalogRow(t *testing.T) {
 		t.Fatalf("resources after restore = %+v, want restored resource", restoredResponse)
 	}
 
-	eventsReq := httptest.NewRequest(http.MethodGet, "/v2/resources/"+fileID+"/events?limit=10", nil)
-	eventsReq.Header.Set("X-Ultra-User-Id", "test-user")
-	eventsReq.Header.Set("X-Ultra-Org-Id", "test-org")
-	eventsRec := httptest.NewRecorder()
-	router.ServeHTTP(eventsRec, eventsReq)
-	if eventsRec.Code != http.StatusOK {
-		t.Fatalf("events status = %d body=%s", eventsRec.Code, eventsRec.Body.String())
-	}
-	var eventsResponse resourceEventsResponse
-	if err := json.Unmarshal(eventsRec.Body.Bytes(), &eventsResponse); err != nil {
-		t.Fatalf("decode resource events: %v", err)
-	}
-	if eventsResponse.ResourceID != fileID || eventsResponse.Count < 3 {
-		t.Fatalf("events response = %+v, want migrated/deleted/restored audit events", eventsResponse)
-	}
-	seenEvents := map[string]bool{}
-	for _, event := range eventsResponse.Events {
-		seenEvents[event.EventType] = true
-	}
+	events := recordedResourceEvents(t, mem, fileID)
 	for _, want := range []string{"resource.migrated", "resource.deleted", "resource.restored"} {
-		if !seenEvents[want] {
-			t.Fatalf("resource events = %+v, missing %s", eventsResponse.Events, want)
+		if !resourceEventsContain(events, want) {
+			t.Fatalf("resource events = %+v, missing %s", events, want)
 		}
-	}
-
-	foreignEventsReq := httptest.NewRequest(http.MethodGet, "/v2/resources/"+fileID+"/events", nil)
-	foreignEventsReq.Header.Set("X-Ultra-User-Id", "other-user")
-	foreignEventsReq.Header.Set("X-Ultra-Org-Id", "test-org")
-	foreignEventsRec := httptest.NewRecorder()
-	router.ServeHTTP(foreignEventsRec, foreignEventsReq)
-	if foreignEventsRec.Code != http.StatusNotFound {
-		t.Fatalf("foreign events status = %d body=%s, want 404", foreignEventsRec.Code, foreignEventsRec.Body.String())
 	}
 }
 
@@ -10218,20 +9734,10 @@ func TestV2ResourceBulkDeleteIsAtomicAndAudited(t *testing.T) {
 		t.Fatalf("active resources after bulk delete = %+v, want none", listed)
 	}
 
-	eventsReq := httptest.NewRequest(http.MethodGet, "/v2/resource-events?event_type=resource.deleted&limit=20", nil)
-	eventsReq.Header.Set("X-Ultra-User-Id", "alice")
-	eventsReq.Header.Set("X-Ultra-Org-Id", "org-a")
-	eventsRec := httptest.NewRecorder()
-	router.ServeHTTP(eventsRec, eventsReq)
-	if eventsRec.Code != http.StatusOK {
-		t.Fatalf("resource event list status = %d body=%s", eventsRec.Code, eventsRec.Body.String())
-	}
-	var events resourceEventListResponse
-	if err := json.Unmarshal(eventsRec.Body.Bytes(), &events); err != nil {
-		t.Fatalf("decode resource events: %v", err)
-	}
-	if events.Count != 2 || events.TotalCount != 2 {
-		t.Fatalf("bulk delete events = %+v, want two deleted events", events)
+	for _, resourceID := range []string{"bulk_delete_a", "bulk_delete_b"} {
+		if got := countResourceEvents(recordedResourceEvents(t, mem, resourceID), "resource.deleted"); got != 1 {
+			t.Fatalf("resource.deleted events of %s = %d, want 1", resourceID, got)
+		}
 	}
 }
 
@@ -10414,25 +9920,9 @@ func TestV2ResourceBulkDeleteRetryResumesWithoutDuplicateEvents(t *testing.T) {
 		}
 	}
 
-	events, err := mem.ListResourceEventsForUser(context.Background(), domain.ResourceEventListInput{
-		UserID:    "alice",
-		OrgID:     "org-a",
-		EventType: "resource.deleted",
-		Limit:     20,
-	})
-	if err != nil {
-		t.Fatalf("ListResourceEventsForUser: %v", err)
-	}
-	if events.TotalCount != 2 || len(events.Events) != 2 {
-		t.Fatalf("deleted events after replay = %+v, want exactly one per resource", events)
-	}
-	counts := map[string]int{}
-	for _, event := range events.Events {
-		counts[event.ResourceID]++
-	}
 	for _, resourceID := range []string{"bulk_delete_resume_a", "bulk_delete_resume_b"} {
-		if counts[resourceID] != 1 {
-			t.Fatalf("deleted event count for %s = %d, want 1; events=%+v", resourceID, counts[resourceID], events.Events)
+		if got := countResourceEvents(recordedResourceEvents(t, mem, resourceID), "resource.deleted"); got != 1 {
+			t.Fatalf("resource.deleted events of %s after replay = %d, want 1", resourceID, got)
 		}
 	}
 }
@@ -10554,24 +10044,9 @@ func TestV2ResourceBulkRestoreIsAtomicAndAudited(t *testing.T) {
 		}
 	}
 
-	eventsReq := httptest.NewRequest(http.MethodGet, "/v2/resource-events?event_type=resource.restored&limit=20", nil)
-	eventsReq.Header.Set("X-Ultra-User-Id", "alice")
-	eventsReq.Header.Set("X-Ultra-Org-Id", "org-a")
-	eventsRec := httptest.NewRecorder()
-	router.ServeHTTP(eventsRec, eventsReq)
-	if eventsRec.Code != http.StatusOK {
-		t.Fatalf("resource restored event list status = %d body=%s", eventsRec.Code, eventsRec.Body.String())
-	}
-	var events resourceEventListResponse
-	if err := json.Unmarshal(eventsRec.Body.Bytes(), &events); err != nil {
-		t.Fatalf("decode resource restored events: %v", err)
-	}
-	if events.Count != 2 || events.TotalCount != 2 {
-		t.Fatalf("bulk restore events = %+v, want two restored events", events)
-	}
-	for _, event := range events.Events {
-		if event.EventType != "resource.restored" {
-			t.Fatalf("bulk restore event = %+v, want resource.restored", event)
+	for _, resourceID := range []string{"bulk_restore_a", "bulk_restore_b"} {
+		if got := countResourceEvents(recordedResourceEvents(t, mem, resourceID), "resource.restored"); got != 1 {
+			t.Fatalf("resource.restored events of %s = %d, want 1", resourceID, got)
 		}
 	}
 }
@@ -10650,25 +10125,9 @@ func TestV2ResourceBulkRestoreRetryResumesWithoutDuplicateEvents(t *testing.T) {
 		}
 	}
 
-	events, err := mem.ListResourceEventsForUser(context.Background(), domain.ResourceEventListInput{
-		UserID:    "alice",
-		OrgID:     "org-a",
-		EventType: "resource.restored",
-		Limit:     20,
-	})
-	if err != nil {
-		t.Fatalf("ListResourceEventsForUser: %v", err)
-	}
-	if events.TotalCount != 2 || len(events.Events) != 2 {
-		t.Fatalf("restored events after replay = %+v, want exactly one per resource", events)
-	}
-	counts := map[string]int{}
-	for _, event := range events.Events {
-		counts[event.ResourceID]++
-	}
 	for _, resourceID := range []string{"bulk_resume_a", "bulk_resume_b"} {
-		if counts[resourceID] != 1 {
-			t.Fatalf("restored event count for %s = %d, want 1; events=%+v", resourceID, counts[resourceID], events.Events)
+		if got := countResourceEvents(recordedResourceEvents(t, mem, resourceID), "resource.restored"); got != 1 {
+			t.Fatalf("resource.restored events of %s after replay = %d, want 1", resourceID, got)
 		}
 	}
 }
@@ -12099,31 +11558,6 @@ func TestResourceWithoutOwnerIsOnlyVisibleToLocalDevPrincipal(t *testing.T) {
 	}
 	if resourceVisibleToPrincipal(resource, requestPrincipal{UserID: "bisque:amil", OrgID: "local-org"}) {
 		t.Fatalf("legacy resource without owner sidecar should not be visible to linked BisQue users")
-	}
-}
-
-func TestV2Sam3InteractiveSegmentationIsExplicitlyNotConfigured(t *testing.T) {
-	t.Parallel()
-
-	router := NewRouter(ServerDeps{
-		Version: "test-version",
-		Runs:    runcontrol.NewService(store.NewMemoryStore(), eventbus.NewMemoryBus()),
-		Store:   store.NewMemoryStore(),
-	})
-
-	req := httptest.NewRequest(http.MethodPost, "/v2/segment/sam3/interactive", strings.NewReader(`{"file_ids":["file_1"],"annotations":[]}`))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
-	if rec.Code != http.StatusNotImplemented {
-		t.Fatalf("SAM3 status = %d body=%s, want 501 not configured", rec.Code, rec.Body.String())
-	}
-	var response map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
-		t.Fatalf("decode SAM3 response: %v", err)
-	}
-	if response["status"] != "not_configured" || response["service"] != "ultra-control-v2" {
-		t.Fatalf("SAM3 response = %#v, want explicit V2 not-configured payload", response)
 	}
 }
 
@@ -14115,18 +13549,9 @@ func TestV2BisqueImportDownloadsResourceIntoUploadStore(t *testing.T) {
 		t.Fatalf("imported bytes changed: got %d want %d", len(data), len(pngBytes))
 	}
 
-	eventsReq := httptest.NewRequest(http.MethodGet, "/v2/resources/"+body.Uploaded[0].FileID+"/events", nil)
-	eventsRec := httptest.NewRecorder()
-	router.ServeHTTP(eventsRec, eventsReq)
-	if eventsRec.Code != http.StatusOK {
-		t.Fatalf("resource events status = %d body=%s, want 200", eventsRec.Code, eventsRec.Body.String())
-	}
-	var events resourceEventsResponse
-	if err := json.Unmarshal(eventsRec.Body.Bytes(), &events); err != nil {
-		t.Fatalf("decode import resource events: %v", err)
-	}
+	events := recordedResourceEvents(t, mem, body.Uploaded[0].FileID)
 	foundImportEvent := false
-	for _, event := range events.Events {
+	for _, event := range events {
 		if event.EventType != "resource.imported" {
 			continue
 		}
@@ -14140,7 +13565,7 @@ func TestV2BisqueImportDownloadsResourceIntoUploadStore(t *testing.T) {
 		}
 	}
 	if !foundImportEvent {
-		t.Fatalf("resource events = %+v, want resource.imported audit metadata with BisQue source provenance", events.Events)
+		t.Fatalf("resource events = %+v, want resource.imported audit metadata with BisQue source provenance", events)
 	}
 }
 
@@ -15278,144 +14703,6 @@ func TestArtifactDownloadServesFilesUnderArtifactRootAndRejectsTraversal(t *test
 	router.ServeHTTP(traversalRec, traversalReq)
 	if traversalRec.Code != http.StatusBadRequest {
 		t.Fatalf("traversal status = %d body=%s, want 400", traversalRec.Code, traversalRec.Body.String())
-	}
-}
-
-func TestArtifactPromotionCopiesArtifactIntoResourceCatalog(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	artifactRoot := t.TempDir()
-	uploadRoot := t.TempDir()
-
-	mem := store.NewMemoryStore()
-	bus := eventbus.NewMemoryBus()
-	service := runcontrol.NewService(mem, bus)
-	router := NewRouter(ServerDeps{
-		Version:      "test-version",
-		Runs:         service,
-		Store:        mem,
-		Bus:          bus,
-		ArtifactRoot: artifactRoot,
-		UploadRoot:   uploadRoot,
-	})
-
-	thread, err := service.CreateThread(ctx, runcontrol.CreateThreadRequest{UserID: "user-1", Title: "artifact promote"})
-	if err != nil {
-		t.Fatalf("CreateThread: %v", err)
-	}
-	run, err := service.CreateRun(ctx, runcontrol.CreateRunRequest{
-		ThreadID: thread.ThreadID,
-		UserID:   "user-1",
-		Goal:     "artifact promote",
-	})
-	if err != nil {
-		t.Fatalf("CreateRun: %v", err)
-	}
-	artifactPath := filepath.Join(artifactRoot, run.RunID, "outputs", "detections.csv")
-	if err := os.MkdirAll(filepath.Dir(artifactPath), 0o755); err != nil {
-		t.Fatalf("MkdirAll artifact: %v", err)
-	}
-	if err := os.WriteFile(artifactPath, []byte("x,y\n1,2\n"), 0o644); err != nil {
-		t.Fatalf("WriteFile artifact: %v", err)
-	}
-	artifact, err := mem.CreateArtifact(ctx, domain.CreateArtifactInput{
-		RunID:    run.RunID,
-		ThreadID: thread.ThreadID,
-		Kind:     "table",
-		Path:     "outputs/detections.csv",
-		MimeType: "text/csv",
-		Title:    "Detections",
-	})
-	if err != nil {
-		t.Fatalf("CreateArtifact: %v", err)
-	}
-
-	req := httptest.NewRequest(http.MethodPost, "/v2/artifacts/"+artifact.ArtifactID+"/promote-resource", strings.NewReader(`{"original_name":"saved-detections.csv"}`))
-	req.Header.Set("X-Ultra-User-Id", "user-1")
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("promote status = %d body=%s", rec.Code, rec.Body.String())
-	}
-	var promoted resourceResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &promoted); err != nil {
-		t.Fatalf("decode promoted resource: %v", err)
-	}
-	if promoted.Resource.FileID == "" || promoted.Resource.OriginalName != "saved-detections.csv" {
-		t.Fatalf("promoted resource = %+v, want saved filename", promoted.Resource)
-	}
-	if promoted.Resource.SourceType != "artifact" || promoted.Resource.ResourceKind != "table" {
-		t.Fatalf("promoted source/kind = %+v, want artifact table", promoted.Resource)
-	}
-	if !strings.Contains(promoted.Resource.SourceURI, artifact.ArtifactID) {
-		t.Fatalf("promoted source_uri = %q, want artifact id", promoted.Resource.SourceURI)
-	}
-	copiedPath := filepath.Join(uploadRoot, promoted.Resource.FileID+"__saved-detections.csv")
-	copied, err := os.ReadFile(copiedPath)
-	if err != nil {
-		t.Fatalf("read promoted upload copy: %v", err)
-	}
-	if string(copied) != "x,y\n1,2\n" {
-		t.Fatalf("copied artifact content = %q", string(copied))
-	}
-
-	listReq := httptest.NewRequest(http.MethodGet, "/v2/resources?source=artifact", nil)
-	listReq.Header.Set("X-Ultra-User-Id", "user-1")
-	listRec := httptest.NewRecorder()
-	router.ServeHTTP(listRec, listReq)
-	if listRec.Code != http.StatusOK {
-		t.Fatalf("list promoted status = %d body=%s", listRec.Code, listRec.Body.String())
-	}
-	var list resourcesResponse
-	if err := json.Unmarshal(listRec.Body.Bytes(), &list); err != nil {
-		t.Fatalf("decode resources: %v", err)
-	}
-	if list.Count != 1 || len(list.Resources) != 1 || list.Resources[0].FileID != promoted.Resource.FileID {
-		t.Fatalf("resources = %+v, want promoted resource only", list)
-	}
-
-	eventsReq := httptest.NewRequest(http.MethodGet, "/v2/resources/"+promoted.Resource.FileID+"/events", nil)
-	eventsReq.Header.Set("X-Ultra-User-Id", "user-1")
-	eventsRec := httptest.NewRecorder()
-	router.ServeHTTP(eventsRec, eventsReq)
-	if eventsRec.Code != http.StatusOK {
-		t.Fatalf("events status = %d body=%s", eventsRec.Code, eventsRec.Body.String())
-	}
-	var events resourceEventsResponse
-	if err := json.Unmarshal(eventsRec.Body.Bytes(), &events); err != nil {
-		t.Fatalf("decode promoted resource events: %v", err)
-	}
-	promotionEvent, ok := resourceEventByType(events.Events, "resource.artifact_promoted")
-	if !ok {
-		t.Fatalf("promoted resource events = %+v, want resource.artifact_promoted", events.Events)
-	}
-	if !resourceEventsContain(events.Events, "resource.promoted") {
-		t.Fatalf("promoted resource events = %+v, want resource.promoted catalog event", events.Events)
-	}
-	wantMetadata := map[string]string{
-		"artifact_id":            artifact.ArtifactID,
-		"run_id":                 run.RunID,
-		"artifact_kind":          artifact.Kind,
-		"artifact_path":          artifact.Path,
-		"artifact_title":         artifact.Title,
-		"artifact_mime_type":     artifact.MimeType,
-		"promoted_original_name": "saved-detections.csv",
-		"source_uri":             promoted.Resource.SourceURI,
-		"resource_kind":          promoted.Resource.ResourceKind,
-	}
-	for key, want := range wantMetadata {
-		if got, _ := promotionEvent.Metadata[key].(string); got != want {
-			t.Fatalf("resource.artifact_promoted metadata[%q] = %#v, want %q; metadata=%+v", key, promotionEvent.Metadata[key], want, promotionEvent.Metadata)
-		}
-	}
-
-	bobReq := httptest.NewRequest(http.MethodPost, "/v2/artifacts/"+artifact.ArtifactID+"/promote-resource", nil)
-	bobReq.Header.Set("X-Ultra-User-Id", "bob")
-	bobRec := httptest.NewRecorder()
-	router.ServeHTTP(bobRec, bobReq)
-	if bobRec.Code != http.StatusNotFound {
-		t.Fatalf("bob promote status = %d body=%s, want 404", bobRec.Code, bobRec.Body.String())
 	}
 }
 

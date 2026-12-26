@@ -68,14 +68,6 @@ WHERE ($1::text = '' OR thread_id = $1)
 ORDER BY updated_at DESC
 LIMIT $3 OFFSET $4;
 
--- name: ListRunsForUser :many
-SELECT * FROM control_runs
-WHERE user_id = $1
-  AND ($2::text = '' OR thread_id = $2)
-  AND ($3::text = '' OR status = $3)
-ORDER BY updated_at DESC
-LIMIT $4 OFFSET $5;
-
 -- name: UpdateRunStatus :one
 UPDATE control_runs
 SET status = $2,
@@ -772,78 +764,6 @@ FROM control_resource_events
 WHERE resource_id = $1
 ORDER BY ts DESC, event_id ASC
 LIMIT $2;
-
--- name: ListResourceEventsForUser :many
-SELECT e.*
-FROM control_resource_events e
-JOIN control_resources r ON r.resource_id = e.resource_id
-WHERE (
-    (
-      r.owner_user_id = $1
-      AND (COALESCE(r.owner_org_id, '') = '' OR r.owner_org_id = $2)
-    )
-    OR (
-      r.status = 'active'
-      AND EXISTS (
-        SELECT 1
-        FROM control_resource_share_grants g
-        WHERE g.resource_id = r.resource_id
-          AND g.status = 'active'
-          AND (
-            (
-              COALESCE(g.grantee_user_id, '') <> ''
-              AND g.grantee_user_id = $1
-              AND (COALESCE(g.grantee_org_id, '') = '' OR g.grantee_org_id = $2)
-            )
-            OR (
-              COALESCE(g.grantee_user_id, '') = ''
-              AND COALESCE(g.grantee_org_id, '') <> ''
-              AND g.grantee_org_id = $2
-            )
-          )
-      )
-    )
-  )
-  AND ($3::text = '' OR e.resource_id = $3)
-  AND ($4::text = '' OR e.event_type = $4)
-  AND ($5::text = '' OR e.actor_user_id = $5)
-ORDER BY e.ts DESC, e.event_id ASC
-LIMIT $6 OFFSET $7;
-
--- name: CountResourceEventsForUser :one
-SELECT COUNT(*)::bigint
-FROM control_resource_events e
-JOIN control_resources r ON r.resource_id = e.resource_id
-WHERE (
-    (
-      r.owner_user_id = $1
-      AND (COALESCE(r.owner_org_id, '') = '' OR r.owner_org_id = $2)
-    )
-    OR (
-      r.status = 'active'
-      AND EXISTS (
-        SELECT 1
-        FROM control_resource_share_grants g
-        WHERE g.resource_id = r.resource_id
-          AND g.status = 'active'
-          AND (
-            (
-              COALESCE(g.grantee_user_id, '') <> ''
-              AND g.grantee_user_id = $1
-              AND (COALESCE(g.grantee_org_id, '') = '' OR g.grantee_org_id = $2)
-            )
-            OR (
-              COALESCE(g.grantee_user_id, '') = ''
-              AND COALESCE(g.grantee_org_id, '') <> ''
-              AND g.grantee_org_id = $2
-            )
-          )
-      )
-    )
-  )
-  AND ($3::text = '' OR e.resource_id = $3)
-  AND ($4::text = '' OR e.event_type = $4)
-  AND ($5::text = '' OR e.actor_user_id = $5);
 
 -- name: AppendUploadSessionEvent :one
 INSERT INTO control_upload_session_events (

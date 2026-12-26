@@ -1656,40 +1656,6 @@ func (s *PostgresStore) ListRuns(ctx context.Context, threadID string, status st
 	return runs, nil
 }
 
-func (s *PostgresStore) ListRunsForUser(ctx context.Context, userID string, threadID string, status string, limit int, offset int) ([]domain.RunRecord, error) {
-	if strings.TrimSpace(threadID) != "" {
-		if _, err := s.GetThreadForUser(ctx, threadID, userID); err != nil {
-			return nil, err
-		}
-	}
-	rows, err := s.queries.ListRunsForUser(ctx, sqlc.ListRunsForUserParams{
-		UserID:  userID,
-		Column2: strings.TrimSpace(threadID),
-		Column3: strings.TrimSpace(status),
-		Limit:   limit32(limit, 100),
-		Offset:  int32(max(offset, 0)),
-	})
-	if err != nil {
-		return nil, err
-	}
-	runs := make([]domain.RunRecord, 0, len(rows))
-	for _, row := range rows {
-		runs = append(runs, runFromRow(row))
-	}
-	if strings.TrimSpace(threadID) == "" {
-		privateThreadIDs, err := s.notePrivacyThreadIDs(ctx, runs)
-		if err != nil {
-			return nil, err
-		}
-		for index := range runs {
-			if _, private := privateThreadIDs[runs[index].ThreadID]; private {
-				runs[index].ResponseText = ""
-			}
-		}
-	}
-	return runs, nil
-}
-
 // runHistorySnippetChars bounds the response excerpt returned per episodic hit.
 const runHistorySnippetChars = 600
 
@@ -7096,42 +7062,6 @@ func (s *PostgresStore) ListResourceEvents(ctx context.Context, resourceID strin
 		events = append(events, resourceEventFromRow(row))
 	}
 	return events, nil
-}
-
-func (s *PostgresStore) ListResourceEventsForUser(ctx context.Context, input domain.ResourceEventListInput) (domain.ResourceEventListPage, error) {
-	params := sqlc.ListResourceEventsForUserParams{
-		OwnerUserID: strings.TrimSpace(input.UserID),
-		OwnerOrgID:  nullableText(input.OrgID),
-		Column3:     strings.TrimSpace(input.ResourceID),
-		Column4:     strings.TrimSpace(input.EventType),
-		Column5:     strings.TrimSpace(input.ActorUserID),
-		Limit:       limit32(input.Limit, 200),
-		Offset:      offset32(input.Offset),
-	}
-	rows, err := s.queries.ListResourceEventsForUser(ctx, params)
-	if err != nil {
-		return domain.ResourceEventListPage{}, mapPgError(err)
-	}
-	count, err := s.queries.CountResourceEventsForUser(ctx, sqlc.CountResourceEventsForUserParams{
-		OwnerUserID: params.OwnerUserID,
-		OwnerOrgID:  params.OwnerOrgID,
-		Column3:     params.Column3,
-		Column4:     params.Column4,
-		Column5:     params.Column5,
-	})
-	if err != nil {
-		return domain.ResourceEventListPage{}, mapPgError(err)
-	}
-	events := make([]domain.ResourceEventRecord, 0, len(rows))
-	for _, row := range rows {
-		events = append(events, resourceEventFromRow(row))
-	}
-	return domain.ResourceEventListPage{
-		Events:     events,
-		TotalCount: int(count),
-		Limit:      int(params.Limit),
-		Offset:     int(params.Offset),
-	}, nil
 }
 
 func threadFromRow(row sqlc.ControlThread) domain.ThreadRecord {

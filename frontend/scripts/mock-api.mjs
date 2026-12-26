@@ -1440,13 +1440,6 @@ const workosSession = () => ({
   is_admin: false,
 });
 
-const readSessionMode = (request) =>
-  String(request.headers.cookie || "")
-    .split(";")
-    .map((value) => value.trim())
-    .find((value) => value.startsWith(`${guestCookieName}=`))
-    ?.slice(guestCookieName.length + 1) || null;
-
 // ---------------------------------------------------------------------------
 // Report-canvas seed: one completed conversation whose run registered a report
 // (html + md), a figure, and a data table — enough for the real app to exercise
@@ -1636,11 +1629,6 @@ const server = http.createServer(async (request, response) => {
       mode: "workos",
       logout_url: "/",
     });
-    return;
-  }
-
-  if (request.method === "POST" && url.pathname === "/v2/auth/guest") {
-    sendJson(response, 200, workosSession());
     return;
   }
 
@@ -3227,103 +3215,12 @@ const server = http.createServer(async (request, response) => {
     return;
   }
 
-  if (request.method === "GET" && url.pathname === "/v1/auth/session") {
-    const sessionMode = readSessionMode(request);
-    if (!sessionMode) {
-      sendJson(response, 200, { authenticated: false });
-      return;
-    }
-    sendJson(response, 200, {
-      authenticated: true,
-      username: sessionMode === "guest" ? "Mobile Smoke" : "Mock BisQue User",
-      bisque_root: bisqueRoot,
-      expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-      mode: sessionMode === "guest" ? "guest" : "bisque",
-      guest_profile:
-        sessionMode === "guest"
-          ? {
-              name: "Mobile Smoke",
-              email: "mobile.smoke@example.com",
-              affiliation: "BisQue Ultra QA",
-            }
-          : null,
-      is_admin: false,
-    });
-    return;
-  }
-
-  if (request.method === "POST" && url.pathname === "/v1/auth/login") {
-    let body = "";
-    for await (const chunk of request) {
-      body += chunk;
-    }
-    const payload = body ? JSON.parse(body) : {};
-    sendJson(
-      response,
-      200,
-      {
-        authenticated: true,
-        username: String(payload.username || "Mock BisQue User"),
-        bisque_root: bisqueRoot,
-        expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-        mode: "bisque",
-        guest_profile: null,
-        is_admin: false,
-      },
-      {
-        "Set-Cookie": `${guestCookieName}=bisque; Path=/; SameSite=Lax`,
-      }
-    );
-    return;
-  }
-
-  if (request.method === "POST" && url.pathname === "/v1/auth/logout") {
-    sendJson(
-      response,
-      200,
-      { authenticated: false },
-      {
-        "Set-Cookie": `${guestCookieName}=; Path=/; Max-Age=0; SameSite=Lax`,
-      }
-    );
-    return;
-  }
-
   if (request.method === "GET" && url.pathname === "/v1/auth/logout/browser") {
     response.writeHead(302, {
       Location: browserLogoutRedirectUrl(url.searchParams.get("next")),
       "Set-Cookie": `${guestCookieName}=; Path=/; Max-Age=0; SameSite=Lax`,
     });
     response.end();
-    return;
-  }
-
-  if (request.method === "POST" && url.pathname === "/v1/auth/guest") {
-    let body = "";
-    for await (const chunk of request) {
-      body += chunk;
-    }
-    const payload = body ? JSON.parse(body) : {};
-    sendJson(
-      response,
-      200,
-      {
-        authenticated: true,
-        username: String(payload.name || "Mobile Smoke"),
-        bisque_root: bisqueRoot,
-        expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-        mode: "guest",
-        guest_profile: {
-          name: String(payload.name || "Mobile Smoke"),
-          email: String(payload.email || "mobile.smoke@example.com"),
-          affiliation: String(payload.affiliation || "BisQue Ultra QA"),
-        },
-        is_admin: false,
-      },
-      {
-        "Set-Cookie": `${guestCookieName}=guest; Path=/; SameSite=Lax`,
-      }
-    );
     return;
   }
 

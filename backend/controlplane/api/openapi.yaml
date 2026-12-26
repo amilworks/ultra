@@ -23,65 +23,6 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PublicConfigResponse"
-  /v1/auth/session:
-    get:
-      operationId: getAuthSession
-      responses:
-        "200":
-          description: Auth session
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/AuthSessionResponse"
-  /v1/auth/guest:
-    post:
-      operationId: continueAsGuest
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                name: { type: string }
-                email: { type: string }
-                affiliation: { type: string }
-      responses:
-        "200":
-          description: Local guest auth session
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/AuthSessionResponse"
-  /v1/auth/login:
-    post:
-      operationId: loginBisque
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                username: { type: string }
-                password: { type: string }
-      responses:
-        "200":
-          description: Local BisQue-compatible auth session
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/AuthSessionResponse"
-  /v1/auth/logout:
-    post:
-      operationId: logoutBisque
-      responses:
-        "200":
-          description: Cleared local auth session
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/AuthSessionResponse"
   /v2/health:
     get:
       operationId: getV2Health
@@ -108,26 +49,6 @@ paths:
       responses:
         "200":
           description: Auth session
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/AuthSessionResponse"
-  /v2/auth/guest:
-    post:
-      operationId: continueAsV2Guest
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                name: { type: string }
-                email: { type: string }
-                affiliation: { type: string }
-      responses:
-        "200":
-          description: Local guest auth session
           content:
             application/json:
               schema:
@@ -1000,44 +921,6 @@ paths:
                   released: { type: boolean }
         "409":
           description: Lease token is invalid
-  /v2/uploads/{file_id}/derive-pyramid:
-    post:
-      operationId: deriveUploadPyramid
-      description: >-
-        Authorize the upload first, then enqueue strict source-bound pyramid
-        publication. The destination hint names the immutable manifest contract;
-        it is not a readable server filesystem path.
-      parameters:
-        - $ref: "#/components/parameters/FileID"
-      responses:
-        "202":
-          description: Strict pyramid derivation queued
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2PyramidDerivationResponse"
-        "404":
-          description: Upload is not visible to the current principal or its storage object is missing
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2APIErrorResponse"
-        "501":
-          description: Background job queue is not configured
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2NotConfiguredResponse"
-        "422":
-          description: Upload has no immutable source identity for strict derivation
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
-        "502":
-          description: Pyramid derivation could not be published to the background job queue
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
   /v2/uploads/{file_id}/video-exports:
     post:
       operationId: createUploadVideoExport
@@ -2732,25 +2615,6 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2NotConfiguredResponse"
-  /v2/uploads/{file_id}/caption:
-    get:
-      operationId: getUploadCaption
-      parameters:
-        - $ref: "#/components/parameters/FileID"
-      responses:
-        "200":
-          description: Upload caption
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [file_id, caption, source]
-                properties:
-                  file_id: { type: string }
-                  caption: { type: string }
-                  source:
-                    type: string
-                    enum: [fallback, llm, cache]
   /v2/uploads/from-bisque:
     post:
       operationId: importV2BisqueResources
@@ -3670,48 +3534,6 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2ResourceListResponse"
-  /v2/resource-events:
-    get:
-      operationId: listResourceEventLog
-      parameters:
-        - name: resource_id
-          in: query
-          schema: { type: string }
-        - name: event_type
-          in: query
-          schema: { type: string }
-        - name: actor_user_id
-          in: query
-          schema: { type: string }
-        - name: limit
-          in: query
-          schema: { type: integer, minimum: 1, maximum: 1000, default: 200 }
-        - name: offset
-          in: query
-          schema: { type: integer, minimum: 0, default: 0 }
-      responses:
-        "200":
-          description: Principal-scoped resource audit events
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2ResourceEventListResponse"
-  /v2/resources/tags/bulk:
-    post:
-      operationId: bulkTagResources
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/V2ResourceBulkTagRequest"
-      responses:
-        "200":
-          description: Tagged resources and audit events
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2ResourceBulkTagResponse"
   /v2/resources/delete/bulk:
     post:
       operationId: bulkDeleteResources
@@ -3893,21 +3715,6 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
-  /v2/resources/{file_id}/events:
-    get:
-      operationId: listResourceEvents
-      parameters:
-        - $ref: "#/components/parameters/FileID"
-        - name: limit
-          in: query
-          schema: { type: integer, minimum: 1, maximum: 1000, default: 200 }
-      responses:
-        "200":
-          description: Tenant-scoped resource audit events
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2ResourceEventsResponse"
   /v2/resources/shares/bulk:
     post:
       operationId: createResourceShareGrants
@@ -4013,29 +3820,6 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
-  /v2/runs:
-    get:
-      operationId: listRuns
-      parameters:
-        - name: thread_id
-          in: query
-          schema: { type: string }
-        - name: status
-          in: query
-          schema: { type: string }
-        - name: limit
-          in: query
-          schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
-        - name: offset
-          in: query
-          schema: { type: integer, minimum: 0, default: 0 }
-      responses:
-        "200":
-          description: Run list
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2RunListResponse"
   /v2/runs/{run_id}:
     get:
       operationId: getRun
@@ -4362,29 +4146,6 @@ paths:
               schema:
                 type: string
                 format: binary
-  /v2/artifacts/{artifact_id}/promote-resource:
-    post:
-      operationId: promoteArtifactResource
-      parameters:
-        - name: artifact_id
-          in: path
-          required: true
-          schema: { type: string }
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/V2PromoteArtifactResourceRequest"
-      responses:
-        "201":
-          description: Artifact copied into the user resource namespace
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2ResourceResponse"
-        "404":
-          description: Artifact not found for the current user
   /v2/workers/heartbeat:
     post:
       operationId: postV2WorkerHeartbeat
@@ -4979,69 +4740,6 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/V2TrainingCanaryObservationListResponse" }
-  /v2/training/datasets:
-    get:
-      operationId: listV2TrainingDatasets
-      parameters:
-        - name: limit
-          in: query
-          schema: { type: integer, minimum: 1, maximum: 1000 }
-      responses:
-        "200":
-          description: Training datasets
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2TrainingDatasetListResponse"
-    post:
-      operationId: createV2TrainingDataset
-      responses:
-        "501":
-          description: Training dataset creation is not configured
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2NotConfiguredResponse"
-  /v2/training/datasets/{dataset_id}:
-    get:
-      operationId: getV2TrainingDataset
-      parameters:
-        - name: dataset_id
-          in: path
-          required: true
-          schema: { type: string }
-      responses:
-        "501":
-          description: Training datasets are not configured
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2NotConfiguredResponse"
-  /v2/training/datasets/{dataset_id}/items:
-    post:
-      operationId: assignV2TrainingDatasetItems
-      parameters:
-        - name: dataset_id
-          in: path
-          required: true
-          schema: { type: string }
-      responses:
-        "501":
-          description: Training dataset item assignment is not configured
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2NotConfiguredResponse"
-  /v2/training/jobs:
-    post:
-      operationId: createV2TrainingJob
-      responses:
-        "501":
-          description: Training jobs are not configured
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2NotConfiguredResponse"
   /v2/training/jobs/{job_id}:
     get:
       operationId: getV2TrainingJob
@@ -5119,92 +4817,6 @@ paths:
         "401": { description: Worker credentials required }
         "404": { description: Job not found }
         "409": { description: Stale lease, changed active model or snapshot, or a conflicting terminal status }
-  /v2/training/jobs/{job_id}/control:
-    post:
-      operationId: controlV2TrainingJob
-      parameters:
-        - name: job_id
-          in: path
-          required: true
-          schema: { type: string }
-      responses:
-        "501":
-          description: Training job control is not configured
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2NotConfiguredResponse"
-  /v2/training/preflight:
-    post:
-      operationId: previewV2TrainingJob
-      responses:
-        "501":
-          description: Training preflight is not configured
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2NotConfiguredResponse"
-  /v2/inference/jobs:
-    post:
-      operationId: createV2InferenceJob
-      responses:
-        "501":
-          description: Standalone inference jobs are not configured
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2NotConfiguredResponse"
-  /v2/inference/jobs/{job_id}/result:
-    get:
-      operationId: getV2InferenceJobResult
-      parameters:
-        - name: job_id
-          in: path
-          required: true
-          schema: { type: string }
-      responses:
-        "501":
-          description: Standalone inference jobs are not configured
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2NotConfiguredResponse"
-  /v2/segment/sam3/interactive:
-    post:
-      operationId: runV2Sam3InteractiveSegmentation
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-      responses:
-        "501":
-          description: SAM3 interactive segmentation is not configured
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2NotConfiguredResponse"
-  /v2/model-health:
-    get:
-      operationId: getV2ModelHealth
-      responses:
-        "200":
-          description: Model health list
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2ModelHealthResponse"
-  /v2/admin/model-health:
-    get:
-      operationId: getV2AdminModelHealth
-      responses:
-        "200":
-          description: Admin model health list
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2ModelHealthResponse"
   /v2/training/domains:
     get:
       operationId: listV2TrainingDomains
@@ -5219,15 +4831,6 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2TrainingDomainListResponse"
-    post:
-      operationId: createV2TrainingDomain
-      responses:
-        "501":
-          description: Training domain creation is not configured
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2NotConfiguredResponse"
   /v2/training/domains/{domain_id}/lineages:
     get:
       operationId: listV2TrainingDomainLineages
@@ -5246,21 +4849,6 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2TrainingLineageListResponse"
-  /v2/training/lineages/{lineage_id}/fork:
-    post:
-      operationId: forkV2TrainingLineage
-      parameters:
-        - name: lineage_id
-          in: path
-          required: true
-          schema: { type: string }
-      responses:
-        "501":
-          description: Training lineage forks are not configured
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2NotConfiguredResponse"
   /v2/training/lineages/{lineage_id}/versions:
     get:
       operationId: listV2TrainingLineageVersions
@@ -5279,75 +4867,6 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2TrainingModelVersionListResponse"
-  /v2/training/update-proposals/preview:
-    post:
-      operationId: previewV2TrainingUpdateProposal
-      responses:
-        "501":
-          description: Training update proposals are not configured
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2NotConfiguredResponse"
-  /v2/training/update-proposals:
-    get:
-      operationId: listV2TrainingUpdateProposals
-      parameters:
-        - name: lineage_id
-          in: query
-          schema: { type: string }
-        - name: status
-          in: query
-          schema: { type: string }
-        - name: limit
-          in: query
-          schema: { type: integer, minimum: 1, maximum: 1000 }
-      responses:
-        "200":
-          description: Training update proposals
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2TrainingUpdateProposalListResponse"
-    post:
-      operationId: createV2TrainingUpdateProposal
-      responses:
-        "501":
-          description: Training update proposals are not configured
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2NotConfiguredResponse"
-  /v2/training/update-proposals/{proposal_id}/approve:
-    post:
-      operationId: approveV2TrainingUpdateProposal
-      parameters:
-        - name: proposal_id
-          in: path
-          required: true
-          schema: { type: string }
-      responses:
-        "501":
-          description: Training update proposal decisions are not configured
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2NotConfiguredResponse"
-  /v2/training/update-proposals/{proposal_id}/reject:
-    post:
-      operationId: rejectV2TrainingUpdateProposal
-      parameters:
-        - name: proposal_id
-          in: path
-          required: true
-          schema: { type: string }
-      responses:
-        "501":
-          description: Training update proposal decisions are not configured
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2NotConfiguredResponse"
   /v2/training/model-versions/{version_id}/promote:
     post:
       operationId: promoteV2TrainingModelVersion
@@ -5374,62 +4893,6 @@ paths:
       responses:
         "501":
           description: Training model rollback is not configured
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2NotConfiguredResponse"
-  /v2/training/merge-requests:
-    get:
-      operationId: listV2TrainingMergeRequests
-      parameters:
-        - name: status
-          in: query
-          schema: { type: string }
-        - name: limit
-          in: query
-          schema: { type: integer, minimum: 1, maximum: 1000 }
-      responses:
-        "200":
-          description: Training merge requests
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2TrainingMergeRequestListResponse"
-    post:
-      operationId: createV2TrainingMergeRequest
-      responses:
-        "501":
-          description: Training merge requests are not configured
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2NotConfiguredResponse"
-  /v2/training/merge-requests/{merge_id}/approve:
-    post:
-      operationId: approveV2TrainingMergeRequest
-      parameters:
-        - name: merge_id
-          in: path
-          required: true
-          schema: { type: string }
-      responses:
-        "501":
-          description: Training merge request decisions are not configured
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2NotConfiguredResponse"
-  /v2/training/merge-requests/{merge_id}/reject:
-    post:
-      operationId: rejectV2TrainingMergeRequest
-      parameters:
-        - name: merge_id
-          in: path
-          required: true
-          schema: { type: string }
-      responses:
-        "501":
-          description: Training merge request decisions are not configured
           content:
             application/json:
               schema:
@@ -6243,15 +5706,6 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/JsonObject"
-    V2TrainingDatasetListResponse:
-      type: object
-      required: [count, datasets]
-      properties:
-        count: { type: integer }
-        datasets:
-          type: array
-          items:
-            $ref: "#/components/schemas/JsonObject"
     V2TrainingDomainListResponse:
       type: object
       required: [count, domains]
@@ -6276,33 +5730,6 @@ components:
       properties:
         count: { type: integer }
         versions:
-          type: array
-          items:
-            $ref: "#/components/schemas/JsonObject"
-    V2TrainingUpdateProposalListResponse:
-      type: object
-      required: [count, proposals]
-      properties:
-        count: { type: integer }
-        proposals:
-          type: array
-          items:
-            $ref: "#/components/schemas/JsonObject"
-    V2TrainingMergeRequestListResponse:
-      type: object
-      required: [count, merge_requests]
-      properties:
-        count: { type: integer }
-        merge_requests:
-          type: array
-          items:
-            $ref: "#/components/schemas/JsonObject"
-    V2ModelHealthResponse:
-      type: object
-      required: [count, models]
-      properties:
-        count: { type: integer }
-        models:
           type: array
           items:
             $ref: "#/components/schemas/JsonObject"
@@ -6753,17 +6180,6 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/V2UploadedFileRecord"
-    V2PyramidDerivationResponse:
-      type: object
-      required: [job_id, job_type, resource_id, destination_hint, status]
-      properties:
-        job_id: { type: string }
-        job_type: { type: string, enum: [image.derive_pyramid] }
-        resource_id: { type: string }
-        destination_hint:
-          type: string
-          description: Basename of the strict publication manifest; never an absolute storage path.
-        status: { type: string, enum: [queued] }
     V2UploadVideoExportRequest:
       type: object
       additionalProperties: false
@@ -7477,58 +6893,6 @@ components:
         metadata:
           type: object
           additionalProperties: true
-    V2ResourceEventsResponse:
-      type: object
-      required: [resource_id, count, events]
-      properties:
-        resource_id: { type: string }
-        count: { type: integer }
-        events:
-          type: array
-          items:
-            $ref: "#/components/schemas/V2ResourceEventRecord"
-    V2ResourceEventListResponse:
-      type: object
-      required: [count, total_count, limit, offset, events]
-      properties:
-        count: { type: integer }
-        total_count: { type: integer }
-        limit: { type: integer }
-        offset: { type: integer }
-        events:
-          type: array
-          items:
-            $ref: "#/components/schemas/V2ResourceEventRecord"
-    V2ResourceBulkTagRequest:
-      type: object
-      required: [resource_ids, tags]
-      properties:
-        resource_ids:
-          type: array
-          minItems: 1
-          maxItems: 10000
-          items: { type: string }
-        tags:
-          type: array
-          minItems: 1
-          maxItems: 200
-          items: { type: string }
-        metadata:
-          type: object
-          additionalProperties: true
-    V2ResourceBulkTagResponse:
-      type: object
-      required: [count, resources, events]
-      properties:
-        count: { type: integer }
-        resources:
-          type: array
-          items:
-            $ref: "#/components/schemas/V2ResourceRecord"
-        events:
-          type: array
-          items:
-            $ref: "#/components/schemas/V2ResourceEventRecord"
     V2ResourceBulkLifecycleRequest:
       type: object
       required: [resource_ids]
@@ -7907,15 +7271,6 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/V2DataAgentJobRecord"
-    V2PromoteArtifactResourceRequest:
-      type: object
-      properties:
-        original_name:
-          type: string
-          description: Optional filename for the promoted Resource. Defaults to the artifact filename.
-        project_id:
-          type: string
-          description: Optional project/study id for accounting when promoting an artifact.
     V2ResourceReconcileIssue:
       type: object
       required: [issue_type, severity, message]
@@ -7972,15 +7327,6 @@ components:
         completed_at: { type: string, nullable: true }
         metadata:
           $ref: "#/components/schemas/JsonObject"
-    V2RunListResponse:
-      type: object
-      required: [count, runs]
-      properties:
-        count: { type: integer }
-        runs:
-          type: array
-          items:
-            $ref: "#/components/schemas/V2RunRecord"
     V2RunLeaseRequest:
       type: object
       properties:

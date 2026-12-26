@@ -507,37 +507,11 @@ func TestPostgresNoteDerivedRunStaysInSourceButNotCrossConversationHistory(t *te
 	if err != nil || stored.ResponseText != "Answer copied from "+noteSentinel {
 		t.Fatalf("source Postgres Note run response = %q err=%v, want preserved", stored.ResponseText, err)
 	}
-	unscoped, err := history.ListRunsForUser(ctx, userID, "", "", 20, 0)
-	if err != nil {
-		t.Fatalf("ListRunsForUser unscoped: %v", err)
-	}
-	seenNote, seenOrdinary := false, false
-	for _, run := range unscoped {
-		if run.RunID == noteRun.RunID {
-			seenNote = true
-			if run.ResponseText != "" {
-				t.Fatalf("unscoped Postgres run list copied Note-derived response %q", run.ResponseText)
-			}
-		}
-		if run.RunID == ordinaryRun.RunID {
-			seenOrdinary = true
-			if run.ResponseText == "" {
-				t.Fatal("unscoped Postgres run list redacted ordinary response")
-			}
-		}
-	}
-	if !seenNote || !seenOrdinary {
-		t.Fatalf("unscoped Postgres run list omitted lifecycle records: note=%t ordinary=%t", seenNote, seenOrdinary)
-	}
-	scoped, err := history.ListRunsForUser(ctx, userID, noteRun.ThreadID, "", 20, 0)
-	if err != nil || len(scoped) != 1 || scoped[0].ResponseText != stored.ResponseText {
-		t.Fatalf("source-thread Postgres run list = %+v err=%v, want preserved response", scoped, err)
-	}
 	allRuns, err := history.ListRuns(ctx, "", "", 500, 0)
 	if err != nil {
 		t.Fatalf("ListRuns unscoped: %v", err)
 	}
-	seenNote = false
+	seenNote := false
 	for _, run := range allRuns {
 		if run.RunID == noteRun.RunID {
 			seenNote = true
@@ -1222,13 +1196,6 @@ func TestPostgresStoreTenantScopedQueriesFilterByUser(t *testing.T) {
 	if _, err := store.GetRunForUser(ctx, aliceRun.RunID, bobID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("GetRunForUser bob err = %v, want ErrNotFound", err)
 	}
-	bobRuns, err := store.ListRunsForUser(ctx, bobID, "", "", 10, 0)
-	if err != nil {
-		t.Fatalf("ListRunsForUser bob: %v", err)
-	}
-	if len(bobRuns) != 1 || bobRuns[0].UserID != bobID {
-		t.Fatalf("bob runs = %+v, want only bob run", bobRuns)
-	}
 	if _, err := store.ListRunEventsForUser(ctx, aliceRun.RunID, bobID, 10); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("ListRunEventsForUser bob err = %v, want ErrNotFound", err)
 	}
@@ -1884,146 +1851,6 @@ func TestRetentionMigrationRollbackAndReapplyPreservesPurgeTombstones(t *testing
 	}
 	if count != 1 {
 		t.Fatalf("purge tombstones after down/reapply = %d, want 1", count)
-	}
-}
-
-func TestPostgresStoreListResourceEventsForUserScopesAndFilters(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
-	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
-
-	if err := ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatalf("ApplyPostgresSchema: %v", err)
-	}
-	store := NewPostgresStore(pool)
-	suffix := domain.NewID("audit")
-	base := time.Date(2026, 6, 8, 12, 0, 0, 0, time.UTC)
-	alice := "alice-" + suffix
-	bob := "bob-" + suffix
-	charlie := "charlie-" + suffix
-	activeID := "file_audit_active_" + suffix
-	deletedID := "file_audit_deleted_" + suffix
-	bobPrivateID := "file_audit_bob_private_" + suffix
-	inputs := []domain.UpsertResourceInput{
-		{
-			ResourceID:   activeID,
-			OwnerUserID:  alice,
-			OwnerOrgID:   "org-a",
-			OriginalName: "audit-active.nii.gz",
-			SourceType:   "upload",
-			ResourceKind: "image",
-			Status:       "active",
-			CreatedAt:    base,
-		},
-		{
-			ResourceID:   deletedID,
-			OwnerUserID:  alice,
-			OwnerOrgID:   "org-a",
-			OriginalName: "audit-deleted.nii.gz",
-			SourceType:   "upload",
-			ResourceKind: "image",
-			Status:       "deleted",
-			CreatedAt:    base.Add(time.Minute),
-			DeletedAt:    base.Add(5 * time.Minute),
-		},
-		{
-			ResourceID:   bobPrivateID,
-			OwnerUserID:  bob,
-			OwnerOrgID:   "org-b",
-			OriginalName: "bob-private.nii.gz",
-			SourceType:   "upload",
-			ResourceKind: "image",
-			Status:       "active",
-			CreatedAt:    base.Add(2 * time.Minute),
-		},
-	}
-	for _, input := range inputs {
-		if _, err := store.UpsertResource(ctx, input); err != nil {
-			t.Fatalf("UpsertResource(%s): %v", input.ResourceID, err)
-		}
-	}
-	if _, err := store.CreateResourceShareGrant(ctx, domain.CreateResourceShareGrantInput{
-		ResourceID:      activeID,
-		OwnerUserID:     alice,
-		OwnerOrgID:      "org-a",
-		GranteeUserID:   bob,
-		GranteeOrgID:    "org-b",
-		Role:            "read",
-		Status:          "active",
-		CreatedByUserID: alice,
-		CreatedAt:       base.Add(3 * time.Minute),
-	}); err != nil {
-		t.Fatalf("CreateResourceShareGrant: %v", err)
-	}
-	events := []domain.AppendResourceEventInput{
-		{ResourceID: activeID, ActorUserID: alice, ActorOrgID: "org-a", EventType: "resource.tagged", TS: base.Add(4 * time.Minute), Metadata: domain.JSONMap{"tag": "NPH"}},
-		{ResourceID: deletedID, ActorUserID: alice, ActorOrgID: "org-a", EventType: "resource.deleted", TS: base.Add(5 * time.Minute)},
-		{ResourceID: bobPrivateID, ActorUserID: bob, ActorOrgID: "org-b", EventType: "resource.tagged", TS: base.Add(6 * time.Minute), Metadata: domain.JSONMap{"tag": "private"}},
-	}
-	for _, event := range events {
-		if _, err := store.CreateResourceEvent(ctx, event); err != nil {
-			t.Fatalf("CreateResourceEvent(%s): %v", event.ResourceID, err)
-		}
-	}
-
-	aliceEvents, err := store.ListResourceEventsForUser(ctx, domain.ResourceEventListInput{
-		UserID: alice,
-		OrgID:  "org-a",
-		Limit:  10,
-	})
-	if err != nil {
-		t.Fatalf("ListResourceEventsForUser alice: %v", err)
-	}
-	if aliceEvents.TotalCount != 2 || len(aliceEvents.Events) != 2 {
-		t.Fatalf("alice events = %+v, want active and deleted owned events", aliceEvents)
-	}
-	if aliceEvents.Events[0].ResourceID != deletedID || aliceEvents.Events[1].ResourceID != activeID {
-		t.Fatalf("alice event order = %+v, want deleted then active", aliceEvents.Events)
-	}
-
-	deletedEvents, err := store.ListResourceEventsForUser(ctx, domain.ResourceEventListInput{
-		UserID:    alice,
-		OrgID:     "org-a",
-		EventType: "resource.deleted",
-		Limit:     10,
-	})
-	if err != nil {
-		t.Fatalf("ListResourceEventsForUser deleted: %v", err)
-	}
-	if deletedEvents.TotalCount != 1 || len(deletedEvents.Events) != 1 || deletedEvents.Events[0].ResourceID != deletedID {
-		t.Fatalf("deleted events = %+v, want only deleted resource event", deletedEvents)
-	}
-
-	bobEvents, err := store.ListResourceEventsForUser(ctx, domain.ResourceEventListInput{
-		UserID:     bob,
-		OrgID:      "org-b",
-		ResourceID: activeID,
-		Limit:      10,
-	})
-	if err != nil {
-		t.Fatalf("ListResourceEventsForUser bob shared resource: %v", err)
-	}
-	if bobEvents.TotalCount != 1 || len(bobEvents.Events) != 1 || bobEvents.Events[0].ResourceID != activeID {
-		t.Fatalf("bob shared events = %+v, want only shared active resource event", bobEvents)
-	}
-
-	foreignEvents, err := store.ListResourceEventsForUser(ctx, domain.ResourceEventListInput{
-		UserID: charlie,
-		OrgID:  "org-c",
-		Limit:  10,
-	})
-	if err != nil {
-		t.Fatalf("ListResourceEventsForUser charlie: %v", err)
-	}
-	if foreignEvents.TotalCount != 0 || len(foreignEvents.Events) != 0 {
-		t.Fatalf("charlie events = %+v, want no leaked audit events", foreignEvents)
 	}
 }
 

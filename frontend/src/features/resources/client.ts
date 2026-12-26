@@ -32,7 +32,6 @@ import type {
   ResourceCollectionResponse,
   ResourceCollectionShareGrantsCreateResponse,
   ResourceBulkLifecycleResponse,
-  ResourceBulkTagResponse,
   ResourceListResponse,
   ResourceMetadataFilter,
   ResourceResponse,
@@ -262,19 +261,6 @@ export const createResourceCollectionShareGrants = (
     },
   });
 };
-
-export const createBulkResourceTags = (
-  apiClient: ApiClient,
-  resourceIds: string[],
-  tags: string[]
-): Promise<ResourceBulkTagResponse> =>
-  apiClient.bulkTagResources({
-    resource_ids: uniqueTrimmedStrings(resourceIds),
-    tags: uniqueTrimmedStrings(tags),
-    metadata: {
-      source: "resources_bulk_tag_panel",
-    },
-  });
 
 export const deleteBulkResources = (
   apiClient: ApiClient,

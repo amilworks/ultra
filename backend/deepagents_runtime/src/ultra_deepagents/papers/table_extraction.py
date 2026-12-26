@@ -312,7 +312,7 @@ def _request(spec: PaperTableExtractionSpec, page: dict[str, Any]) -> dict[str, 
 def _page_png(files: RunPaths, page: dict[str, Any]) -> bytes:
     if page["render_width_px"] * page["render_height_px"] > _MAX_PAGE_PIXELS:
         raise ToolFailure("page_too_large", "The rendered page is too large to be looked at.")
-    with files.open(Path(page["path"])) as stream:
+    with files.open(files.find(page["sandbox_path"])) as stream:
         png = stream.read()
     if hashlib.sha256(png).hexdigest() != page["rendered_png_sha256"]:
         raise ToolFailure("page_changed", "The rendered page was changed before it could be read.")

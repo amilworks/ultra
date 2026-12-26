@@ -17,7 +17,7 @@ from langchain.tools import ToolRuntime
 from langchain_core.tools import BaseTool, StructuredTool
 
 from ultra_deepagents.context import AgentRunContext
-from ultra_deepagents.context_tools import stage_uploaded_files
+from ultra_deepagents.context_tools import _public_stage_result, stage_uploaded_files
 from ultra_deepagents.papers.table_evidence import (
     PaperTableEvidenceValidationError,
     parse_exact_numeric_literal,
@@ -146,7 +146,6 @@ def ingest_arxiv_pdf(
             "ok": True,
             "paper_id": paper_id,
             "cached": True,
-            "paper_dir": str(paper_dir),
             "page_count": manifest.get("page_count", 0),
             "chunk_count": manifest.get("chunk_count", 0),
             "extraction_status": manifest.get("extraction_status", "unknown"),
@@ -242,7 +241,6 @@ def _index_pdf(
     return {
         "ok": True,
         "paper_id": paper_id,
-        "paper_dir": str(papers / paper_id),
         "page_count": len(pages),
         "chunk_count": len(chunks),
         "extraction_status": extraction_status,
@@ -549,7 +547,7 @@ def render_paper_page_from_cache(
         )
         rendered_png_bytes = pixmap.tobytes(output="png")
     relative_path = f"paper_pages/{safe_paper_id}_page_{page:03d}.png"
-    output_path = RunPaths.of_run(context).write_output(relative_path, rendered_png_bytes)
+    RunPaths.of_run(context).write_output(relative_path, rendered_png_bytes)
 
     return {
         "ok": True,
@@ -560,7 +558,6 @@ def render_paper_page_from_cache(
         "render_width_px": pixmap.width,
         "render_height_px": pixmap.height,
         "rendered_png_sha256": hashlib.sha256(rendered_png_bytes).hexdigest(),
-        "path": str(output_path),
         "relative_path": relative_path,
         "sandbox_path": f"/outputs/{relative_path}",
         "citation": f"{safe_paper_id}:p{page}",
@@ -599,12 +596,14 @@ class PaperTools:
                 path = unquote(path.removeprefix("file://"))
             return ingest_pdf_file(context, path, cache_root=self._cache_root)
 
-        staged = stage_uploaded_files(
-            context,
-            upload_roots=self._upload_roots,
-            file_ids=file_ids if file_ids is not None else path or None,
+        staged = _public_stage_result(
+            stage_uploaded_files(
+                context,
+                upload_roots=self._upload_roots,
+                file_ids=file_ids if file_ids is not None else path or None,
+            )
         )
-        files = [Path(file["staged_path"]) for file in staged["staged_files"]]
+        files = [Path(file["sandbox_path"]) for file in staged["staged_files"]]
         pdfs = [file for file in files if file.suffix.lower() == ".pdf"]
         if not pdfs:
             raise PaperError("no_selected_pdf_uploads", _why_no_pdf(staged))

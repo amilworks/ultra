@@ -118,9 +118,9 @@ def string_list(value: Iterable[Any] | str | None, *, separator: str = "") -> li
 class RunPaths:
     """The files of one run, from the paths that the model writes to the files on this host.
 
-    The model knows the run's two folders as ``/workspace`` and ``/outputs``. It may also write the
-    host path of a file in them, or in one of the ``uploads`` folders, because some tools answer with
-    such paths. No other file can be reached: links are followed only as far as they stay inside.
+    The model knows the run's two folders as ``/workspace`` and ``/outputs``. The worker itself also
+    asks with the host path of a file in them, or in one of the ``uploads`` folders. No other file can
+    be reached: links are followed only as far as they stay inside.
     """
 
     def __init__(

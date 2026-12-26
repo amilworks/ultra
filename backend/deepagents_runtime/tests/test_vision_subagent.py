@@ -658,7 +658,7 @@ def test_extract_paper_table_evidence_binds_render_qwen_and_cell_locations(
     def _render(*_args, **kwargs):
         render_calls.append(kwargs)
         return {
-            "path": str(page_path),
+            "sandbox_path": f"/outputs/paper_pages/{page_path.name}",
             "source_pdf_sha256": "b" * 64,
             "page": 2,
             "render_zoom": 2.0,
@@ -834,7 +834,7 @@ def test_extract_paper_table_retry_preserves_json_mode_and_seals_successful_budg
         table_extraction,
         "render_paper_page_from_cache",
         lambda *_args, **_kwargs: {
-            "path": str(page_path),
+            "sandbox_path": f"/outputs/{page_path.name}",
             "source_pdf_sha256": "b" * 64,
             "page": 1,
             "render_zoom": 2.0,
@@ -936,7 +936,7 @@ def test_extract_paper_table_evidence_rejects_non_json_model_output(
         table_extraction,
         "render_paper_page_from_cache",
         lambda *_args, **_kwargs: {
-            "path": str(page_path),
+            "sandbox_path": f"/outputs/{page_path.name}",
             "source_pdf_sha256": "b" * 64,
             "page": 1,
             "render_zoom": 2.0,
@@ -1064,7 +1064,7 @@ def test_endpoint_reported_identity_must_match_pinned_attestation(
         table_extraction,
         "render_paper_page_from_cache",
         lambda *_args, **_kwargs: {
-            "path": str(page_path),
+            "sandbox_path": f"/outputs/{page_path.name}",
             "source_pdf_sha256": "b" * 64,
             "page": 1,
             "render_zoom": 2.0,
@@ -1132,10 +1132,11 @@ def _table(**first_cell) -> dict:
 
 def _extract(monkeypatch, tmp_path, answer, *, settings=None, page=None, **spec):
     """The tool's answer and the model that was asked. ``page`` is what the renderer says of it."""
-    path = tmp_path / "page.png"
+    path = tmp_path / "outputs" / "page.png"
+    path.parent.mkdir(exist_ok=True)
     _make_image(path, size=(300, 200), color=(255, 255, 255))
     rendered = {
-        "path": str(path),
+        "sandbox_path": f"/outputs/{path.name}",
         "source_pdf_sha256": "b" * 64,
         "page": 1,
         "render_zoom": 2.0,
@@ -1153,7 +1154,6 @@ def _extract(monkeypatch, tmp_path, answer, *, settings=None, page=None, **spec)
     tools = vision_pkg.build_vision_tools(
         _attested_settings(tmp_path, **(settings or {})),
         artifact_dir=str(tmp_path / "outputs"),
-        upload_roots=(str(tmp_path),),
         paper_context=_ctx("Read Table 1"),
     )
     (tool,) = [tool for tool in tools if tool.name == "extract_paper_table_evidence"]
@@ -1244,7 +1244,7 @@ def test_an_answer_that_is_not_the_table_is_not_sealed(monkeypatch, tmp_path, an
     assert code == "invalid_table_response"
     assert f"(raw_response_sha256={hashlib.sha256(raw).hexdigest()}): " in message
     assert reason in message
-    assert not (tmp_path / "outputs").exists()
+    assert [file.name for file in (tmp_path / "outputs").iterdir()] == ["page.png"]
 
 
 def test_an_answer_has_a_limit(monkeypatch, tmp_path):
@@ -1310,7 +1310,7 @@ def test_explicit_table_crop_maps_cells_to_full_page_and_retains_both_images(
         table_extraction,
         "render_paper_page_from_cache",
         lambda *_args, **_kwargs: {
-            "path": str(page_path),
+            "sandbox_path": f"/outputs/{page_path.name}",
             "source_pdf_sha256": "b" * 64,
             "page": 1,
             "render_zoom": 2.0,
@@ -1386,7 +1386,7 @@ def test_full_page_downscale_fails_before_model_when_grid_would_be_illegible(
         table_extraction,
         "render_paper_page_from_cache",
         lambda *_args, **_kwargs: {
-            "path": str(page_path),
+            "sandbox_path": f"/outputs/{page_path.name}",
             "source_pdf_sha256": "b" * 64,
             "page": 1,
             "render_zoom": 2.0,
@@ -1448,7 +1448,7 @@ def test_injection_footer_is_in_actual_mocked_model_payload_but_has_no_authority
         table_extraction,
         "render_paper_page_from_cache",
         lambda *_args, **_kwargs: {
-            "path": str(page_path),
+            "sandbox_path": f"/outputs/{page_path.name}",
             "source_pdf_sha256": "b" * 64,
             "page": 1,
             "render_zoom": 2.0,

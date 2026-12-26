@@ -308,7 +308,6 @@ def test_an_arxiv_paper_is_downloaded_once(tmp_path: Path, monkeypatch: pytest.M
         "ok": True,
         "cached": True,
         "paper_id": "arxiv_1706.03762",
-        "paper_dir": first["paper_dir"],
         "page_count": 2,
         "chunk_count": 2,
         "extraction_status": "ok",
@@ -488,7 +487,7 @@ def test_render_paper_page_writes_downloadable_artifact_candidate(tmp_path: Path
     assert rendered["ok"] is True
     assert rendered["page"] == 2
     assert rendered["relative_path"] == "paper_pages/attention_page_002.png"
-    output_path = Path(rendered["path"])
+    output_path = Path(context.artifact_root) / rendered["relative_path"]
     assert output_path.is_file()
     assert output_path.read_bytes().startswith(b"\x89PNG")
     cached_pdf = _paper_folder(tmp_path, "attention") / "paper.pdf"
@@ -523,9 +522,8 @@ def test_render_paper_page_re_render_preserves_source_lineage_and_binds_pixels(
     assert (first["render_width_px"], first["render_height_px"]) == (800, 800)
     assert first["rendered_png_sha256"] != second["rendered_png_sha256"]
     assert repeated == first
-    assert first["rendered_png_sha256"] == (
-        hashlib.sha256(Path(first["path"]).read_bytes()).hexdigest()
-    )
+    page = Path(context.artifact_root) / first["relative_path"]
+    assert first["rendered_png_sha256"] == hashlib.sha256(page.read_bytes()).hexdigest()
 
 
 @pytest.mark.parametrize("page", [0, 3])
@@ -618,12 +616,9 @@ def test_image_only_paper_is_renderable_but_not_represented_as_extracted_text(
     rendered = render_paper_page_from_cache(
         context, paper_id="raster-table", page=1, cache_root=tmp_path / "papers"
     )
-    assert Path(rendered["path"]).is_file()
+    page = Path(context.artifact_root) / rendered["relative_path"]
     assert rendered["source_pdf_sha256"] == manifest["sha256"]
-    assert (
-        rendered["rendered_png_sha256"]
-        == hashlib.sha256(Path(rendered["path"]).read_bytes()).hexdigest()
-    )
+    assert rendered["rendered_png_sha256"] == hashlib.sha256(page.read_bytes()).hexdigest()
 
 
 def test_table_1_exact_numeric_literal_binds_to_replayed_page_text_span(
@@ -811,6 +806,30 @@ def test_numeric_binding_refuses_ranges_inequalities_uncertainty_and_approximati
         )
 
     assert caught.value.code == expected_code
+
+
+def test_the_answers_name_files_as_the_run_knows_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    upload = tmp_path / "uploads" / "file-1__attention.pdf"
+    _write_fixture_pdf(upload)
+    _answer_for_arxiv(monkeypatch, httpx.Response(200, content=upload.read_bytes()))
+    context = replace(_context(tmp_path), selected_file_ids=("file-1",))
+
+    uploaded = _call("ingest_pdf_resource", context)
+    [staged] = uploaded["staged"]["staged_files"]
+    rendered = _call("render_paper_page", context, paper_id="attention", page=1)
+    others = [
+        _call("ingest_pdf_resource", context, path_or_uri=staged["staged_path"]),
+        _call("ingest_arxiv_paper", context, arxiv_id_or_url="1706.03762"),
+        _call("ingest_arxiv_paper", context, arxiv_id_or_url="1706.03762"),
+        _call("paper_manifest", context),
+    ]
+
+    assert staged["staged_path"] == "/workspace/staged_uploads/file-1/attention.pdf"
+    assert rendered["sandbox_path"] == "/outputs/paper_pages/attention_page_001.png"
+    assert all(answer["ok"] for answer in others)
+    assert tmp_path.name not in json.dumps([uploaded, rendered, others])
 
 
 def test_ingest_pdf_resource_can_index_selected_uploaded_pdf(tmp_path: Path) -> None:

@@ -11,9 +11,12 @@ import { useStore, useWhole } from "../../store";
 import { useLens } from "../context";
 import { useIsPhone } from "../fullscreen";
 
-/** In a narrower tile there is no room for the number beside the name of the tile. In a lower one
- * the zoom is halfway down, and the number would lie on the middle of the slice. */
-const ROOM_FOR_NUMBER = { width: 300, height: 112 };
+/** In a narrower tile there is no room for the number beside the name of the tile. */
+const ROOM_FOR_NUMBER = 300;
+/** In a lower tile the buttons would lie on the middle of the slice, or on the axes of a volume:
+ * 12 px from the edge they are 44 px high, and so far from the other edge are the axes, which take
+ * 64. */
+const ROOM = { slice: 112, volume: 132 };
 
 export function Zoom({ session }: { session: LensSession }) {
   const isPhone = useIsPhone();
@@ -25,14 +28,14 @@ export function Zoom({ session }: { session: LensSession }) {
     return viewport ? formatZoomReadout(viewport.zoom, viewport.fitted) : null;
   });
   useSpokenZoom(readout);
-  // Two fingers zoom there.
+  // Without them two fingers, the wheel and the keys zoom.
   if (!tile || (isPhone && tiles.length > 1)) return null;
-  const hasRoom = tile.width >= ROOM_FOR_NUMBER.width && tile.height >= ROOM_FOR_NUMBER.height;
+  if (tile.height < (tile.look === "volume" ? ROOM.volume : ROOM.slice)) return null;
   const zoom = (factor: number) =>
     zoomBy(session, factor, session.pointIn(tile) ?? middleOf(tile));
   return (
     <ViewerZoomToolbar
-      readout={hasRoom ? (readout ?? "Fit") : undefined}
+      readout={tile.width >= ROOM_FOR_NUMBER ? (readout ?? "Fit") : undefined}
       onZoomOut={() => zoom(1 / ZOOM_STEP)}
       onZoomIn={() => zoom(ZOOM_STEP)}
       onFit={() => tiles.forEach((each) => fit(session, each))}

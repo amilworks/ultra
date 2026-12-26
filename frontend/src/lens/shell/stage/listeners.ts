@@ -2,7 +2,7 @@
 import { useEffect } from "react";
 import { isTypingTarget } from "@/components/viewer/fullscreenState";
 import type { Vec2 } from "../../engine/protocol";
-import { isContrastKey } from "../../model/input";
+import { isContrastKey, isPinch } from "../../model/input";
 import { pixelAt } from "../../model/layout";
 import { centerOfPixel } from "../../model/overlay";
 import type { Hand } from "./hand";
@@ -30,12 +30,25 @@ interface SqueezeEvent extends Pointed {
 
 const SCROLLS = ["wheel", "gesturestart", "gesturechange", "gestureend"];
 
-/** Over the stage a wheel never scrolls the page, and a pinch never zooms it. React listens to
- * the wheel in a way that cannot prevent it. */
+/** Whether something around an element has more in it than can be seen. */
+const isScrolled = (element: Element): boolean => {
+  const { parentElement: around } = element;
+  if (!around) return false;
+  const isLonger = around.scrollHeight > around.clientHeight + 1;
+  return (isLonger && getComputedStyle(around).overflowY === "auto") || isScrolled(around);
+};
+
+/** Over the stage a wheel does not scroll the page, and a pinch never zooms it. React listens to
+ * the wheel in a way that cannot prevent it. Only where everything stands in one column, as on a
+ * page that is enlarged to 300 %, the wheel is for that: nobody would get past the picture. */
 export const useNoScrolling = (element: HTMLElement | null): void => {
   useEffect(() => {
     if (!element) return;
-    const prevent = (event: Event) => event.preventDefault();
+    const prevent = (event: Event) => {
+      const isPlain = event instanceof WheelEvent && !isPinch(event);
+      if (isPlain && isScrolled(element)) event.stopPropagation();
+      else event.preventDefault();
+    };
     for (const kind of SCROLLS) element.addEventListener(kind, prevent, { passive: false });
     return () => {
       for (const kind of SCROLLS) element.removeEventListener(kind, prevent);

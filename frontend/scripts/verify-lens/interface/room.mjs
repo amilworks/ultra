@@ -133,6 +133,8 @@ const layerFaults = (layer) => {
 /** The buttons that stand in one line with the first one, from left to right. Runs in the page. */
 const lineOf = (toolbar) => {
   const buttons = [...toolbar.querySelectorAll("button")];
+  // It may be there before they are.
+  if (buttons.length === 0) return [];
   const { top, bottom } = buttons[0].getBoundingClientRect();
   const isBeside = (button) => {
     const box = button.getBoundingClientRect();
@@ -335,16 +337,32 @@ export const ROOM = [
     },
   },
   {
-    name: "a page that is enlarged to 400 % still has a picture, and a way to the panel",
+    name: "an enlarged page is one column, and the wheel leads past the picture and back",
     isOnce: true,
-    screen: [320, 200],
+    screen: [480, 263],
     async run(visitor) {
-      await goTo(visitor, CELLS);
+      const { page } = visitor;
       const sight = firstSight(CELLS);
-      await expectWords(visitor, this.name, sight);
-      // It fills what the name of the file and the views leave.
-      const { x, y, width, height } = await visitor.page.locator(".lens-stage").boundingBox();
-      assert.deepEqual([x, width, y + height], [0, 320, 200]);
+      const scrollTo = async (pixels, part) => {
+        await page.mouse.wheel(0, pixels);
+        const find = () => part.evaluate(isInSight);
+        assert.ok(await until(visitor, find, Boolean), `the wheel does not lead to ${part}`);
+      };
+      // To 300 % and to 400 %.
+      for (const [width, height] of [[480, 263], [320, 256]]) {
+        await page.setViewportSize({ width, height });
+        await goTo(visitor, CELLS);
+        await expectWords(visitor, this.name, sight);
+        // The picture leaves a strip of all that can be seen, for what comes before or after it.
+        const all = await page.locator(".viewer-workspace").boundingBox();
+        const stage = await page.locator(".lens-stage").boundingBox();
+        assert.deepEqual([stage.width, stage.height], [all.width, all.height - 32]);
+        await page.mouse.move(stage.x + 10, stage.y + 10);
+        await scrollTo(stage.height + 80, page.getByRole("heading", { name: "Position" }));
+        await scrollTo(-2 * stage.height, page.getByRole("tab", { name: "2D" }));
+        // No slice has gone by meanwhile.
+        await expectWords(visitor, this.name, sight);
+      }
       await type(visitor, "Slice", 3);
       await expectWords(visitor, this.name, { ...sight, point: sight.point.with(2, 2) });
       // Metadata takes the place of both and begins at its top, wherever somebody was.
@@ -354,17 +372,19 @@ export const ROOM = [
     },
   },
   {
-    name: "on a page that is enlarged to 400 % all that is written on the picture can be read",
+    name: "on an enlarged page all that is written on the picture can be read",
     isOnce: true,
     screen: [320, 200],
     async run(visitor) {
       const { page } = visitor;
       // Beside the zoom, where the slice begins.
       const places = [[CELLS, [2, 13, 5]], [HEAD, [17, 19, 6]]];
-      for (const [width, height] of [[320, 200], [360, 225], [480, 300]]) {
+      for (const [width, height] of [[320, 200], [360, 225], [320, 256], [480, 300]]) {
         await page.setViewportSize({ width, height });
         for (const [file, place] of places) {
-          const sight = await pointAt(visitor, await openLow(visitor, file), 2, place);
+          const first = await openLow(visitor, file);
+          await page.locator(".lens-stage").scrollIntoViewIfNeeded();
+          const sight = await pointAt(visitor, first, 2, place);
           await expectAllRead(visitor, `${file.name}, ${width} x ${height}`, sight);
         }
       }

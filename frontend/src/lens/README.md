@@ -23,16 +23,18 @@ uses, and how the code is cut.
 
 ## 2. The screen
 
-The frame is the one every viewer has: the file's name with its size, the views, Full screen
-and the menu beside them, the stage, and the panel. From 1080 wide the panel stands beside the
-stage. Below that it stands under the stage and scrolls by itself. The stage keeps three
-fifths of the height, so the picture stays in sight while something is set, and a finger
-always finds the panel. In a window that is lower than 480 and at least one and a half times as
-wide as high, such as a phone held sideways, the panel stands beside the stage. Only where that
-would leave less than 128 for the stage, as on a page that is enlarged to 400 %, it stands under it
-after all. Each of the two then fills what can be seen, and one scrolls from the stage to the panel.
-When the sidebar of the app starts folded is said in the design system. On a phone the stage runs
-from edge to edge.
+The frame is the one every viewer has: the file's name with its size, the views, Full screen and the
+menu beside them, the stage, and the panel. From 1080 wide the panel stands beside the stage. Below
+that it stands under the stage and scrolls by itself. The stage keeps three fifths of the height, so
+the picture stays in sight while something is set, and a finger always finds the panel. In a window
+that is lower than 480 and at least one and a half times as wide as high, such as a phone held
+sideways, the panel stands beside the stage, which is never narrower than 128. A window with a mouse
+that is lower than 360 and narrower than 720, such as a page that is enlarged to 300 %, has room for
+neither. There everything from the row of files to the panel is one column that scrolls like any
+other page. The stage is 32 lower than all that can be seen, so that a strip of what comes before or
+after it always shows, and a wheel over it scrolls on, to the panel and back. In full screen the
+wheel goes through the slices as everywhere. When the sidebar of the app starts folded is said in
+the design system. On a phone the stage runs from edge to edge.
 
 | View | Shows | Offered |
 |---|---|---|
@@ -224,7 +226,7 @@ Everything written over a picture stands on the dark glass and in one place:
 
 | Place | What |
 |---|---|
-| Top right | Zoom: `Fit` or `73%`, out, in, fit. The number needs a tile of 300 by 112. Turning a volume does not end `Fit`. Out and in keep the point where it is, else the middle. Not in Slices on a phone: two fingers zoom there |
+| Top right | Zoom: `Fit` or `73%`, out, in, fit. The number needs a tile that is 300 wide. Turning a volume does not end `Fit`. Out and in keep the point where it is, else the middle. Not in Slices on a phone: two fingers zoom there. Nor in a slice lower than 112 or a volume lower than 132, where it would lie on the middle or on the axes |
 | Bottom left | The scale. If the slices stand two by two and are narrower than 300, it is below the name of its tile, because a flat slice lies in the middle and has to stay free. There it waits while there are words, if there is little room below it |
 | Bottom left, above the scale | What is missing (section 6) |
 | Bottom right of the slice under the pointer | The reading: position and values there |
@@ -233,12 +235,13 @@ Everything written over a picture stands on the dark glass and in one place:
 | Bottom right of a volume | Three short axes that turn with it, each with its letter: R, A, S for patients, else X, Y, Z. One that points at the eye is a dot without a letter |
 | At the end of a measured line | Its length: `12.3 mm`. "Unknown length" if it leads to other planes and the file does not say how far apart they are |
 
-In Slices the zoom, the scale and the words belong to the stage and not to a tile: there
-is one of each, in its outer corners. Nothing lies over something else. In a tile narrower or
-lower than 170 there is room for one of them: the words, else the reading, else the scale. In a
-wide one it stands in the left half, beside the zoom. Where the name of the tile or the zoom
-leaves no room for the reading or for that scale, it waits. A name that has no room beside the
-zoom stands below it.
+In Slices the zoom, the scale and the words belong to the stage and not to a tile: there is one of
+each, in its outer corners. Nothing lies over something else. In a tile narrower or lower than 170
+there is room for one of them: the words, else the reading, else the scale. In a wide one it stands
+in the left half, beside the zoom. Where the name of the tile or the zoom leaves no room for the
+reading or for that scale, it waits. A name that has no room beside the zoom stands below it. A tile
+that is narrower than 280 and lower than 96 has neither the letters of a patient nor the axes of a
+volume.
 
 **100 %** is one pixel of the screen for each sample, along the side where samples are
 closest.
@@ -299,7 +302,7 @@ opens it as the view.
 **The wheel.** What scrolls a page down goes to the next slice. A notch of a wheel is one
 slice, and so is every 30 px on a trackpad; one event is never more than one slice, and
 the last slice is the end. Sideways the wheel does nothing, and neither does it while a
-button is held. Over the stage it never scrolls the page.
+button is held. Over the stage it never scrolls the page, unless that is one column (section 2).
 
 **Measuring.** Two clicks, or Enter twice, set the ends; a drag does both at once. A long
 press then opens no menu. The length is measured between two places in the file's unit, so
@@ -315,7 +318,8 @@ also if it was open in another place, and under a finger always inside the windo
 
 A button with three dots at the end of the toolbar, "More actions", opens it as well, for everybody
 who does not think of a right click. "Copy position and value" is not there then, because nobody has
-pressed a place. The button is not there while Metadata covers the picture.
+pressed a place. The button is not there while Metadata covers the picture, nor in a window that is
+narrower than any phone, such as a page that is enlarged to 400 %.
 
 - "Copy position and value" writes one line with all digits, and with the samples counted
   from 0: `x 512, y 300, z 42, t 11 (from 0) · 128.0, 75.0, 42.0 µm · GFP (c 1) 412`.

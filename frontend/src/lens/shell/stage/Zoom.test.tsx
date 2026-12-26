@@ -59,21 +59,24 @@ describe("the zoom", () => {
     expect(button("Zoom in")).toBeInTheDocument();
   });
 
-  it("has no number in a narrow tile, where it would lie on the name, or in a very low one", () => {
+  it("has no number in a narrow tile, where it would lie on the name", () => {
     showStage(SCAN, { view: "slices" }, { width: 600 });
     expect(number()).toBeUndefined();
     expect(button("Zoom in")).toBeInTheDocument();
     cleanup();
     showStage(SCAN, { view: "slices" });
     expect(number()).toBe("Fit");
-    for (const [height, right] of [
-      [111, undefined],
-      [112, "Fit"],
-    ] as const) {
-      cleanup();
-      showStage(SCAN, {}, { height });
-      expect(number()).toBe(right);
-    }
+  });
+
+  it.each([
+    ["2d", "the middle of the slice", 112],
+    ["volume", "the axes", 132],
+  ] as const)("is not in a low tile of %s, where it would lie on %s", (view, _, least) => {
+    showStage(SCAN, { view }, { height: least - 1 });
+    expect(button("Zoom in")).toBeNull();
+    cleanup();
+    showStage(SCAN, { view }, { height: least });
+    expect(number()).toBe("Fit");
   });
 });
 

@@ -65,6 +65,7 @@ export const MENUS = [
       // On a page that is enlarged to 400 % there is not enough room for it on either side.
       await page.setViewportSize({ width: 320, height: 256 });
       await openLow(visitor, CELLS);
+      await page.locator(".lens-stage").scrollIntoViewIfNeeded();
       await expectMenus();
     },
   },

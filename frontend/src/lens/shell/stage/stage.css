@@ -16,18 +16,35 @@
 }
 
 /* The next file often is there at once. What was written over the one before waits a little for it,
-   so that nothing flickers. What was marked in it is gone. */
+   so that nothing flickers, and goes away with the panel. The grounds of the tiles stay. What was
+   marked in it is gone. */
 .lens-stage[data-status="opening"] .lens-over > :not(.lens-opening) {
   visibility: hidden;
-  transition: visibility 0s 300ms;
+  transition: visibility 0s linear calc(300ms + var(--motion-exit));
 }
 
-.lens-stage[data-status="opening"] :is(.lens-mark, .lens-length) {
+.lens-stage[data-status="opening"] .lens-over > :not(.lens-opening, .lens-pictures),
+.lens-stage[data-status="opening"] .lens-tile > * {
+  opacity: 0;
+  transition:
+    opacity var(--motion-exit) var(--motion-ease) 300ms,
+    visibility 0s linear calc(300ms + var(--motion-exit));
+}
+
+.lens-stage[data-status="opening"] .lens-tile > :is(.lens-mark, .lens-length) {
   visibility: hidden;
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lens-stage[data-status="opening"] .lens-over > :not(.lens-opening, .lens-pictures),
+  .lens-stage[data-status="opening"] .lens-tile > * {
+    transition-duration: 0ms;
+  }
 }
 
 .lens-tile {
-  container-type: inline-size;
+  container-type: size;
   position: absolute;
   overflow: hidden;
   border-radius: var(--radius-card);
@@ -78,13 +95,18 @@
   }
 }
 
-/* In a low tile its letters stand below the zoom, as far as they can. */
-.lens-tile:last-of-type .viewer-orientation-label-right {
-  top: max(50%, min(72px, 100% - 14px));
+/* In a low tile the letter at the right edge stands below the zoom. */
+.lens-pictures:has(~ .viewer-zoom-toolbar)
+  > .lens-tile:last-of-type
+  .viewer-orientation-label-right {
+  top: max(50%, 72px);
 }
 
-.lens-tile:last-of-type .viewer-orientation-label-bottom {
-  bottom: clamp(2px, 100% - 82px, var(--space-12));
+/* In a smaller tile letters and axes would lie on its name and on each other. */
+@container (width < 280px) and (height < 96px) {
+  :is(.viewer-orientation-label-right, .viewer-orientation-label-bottom, .lens-axes) {
+    display: none;
+  }
 }
 
 .lens-mark {

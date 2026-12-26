@@ -82,10 +82,11 @@ export const linesIn = ({ page }, selector) =>
   }, selector);
 
 /** How large a slice is shown: 100% is a pixel for each sample, where samples are closest. In a
- * narrow or low tile there is no room for it. */
+ * narrow or low tile there is no room for it, and in a volume less than in a slice. */
 const zoomText = (sight, stage) => {
   const [first] = stage.tiles;
-  if (!first || first.width < 300 || first.height < 112) return undefined;
+  const least = first?.across === 3 ? 132 : 112;
+  if (!first || first.width < 300 || first.height < least) return undefined;
   if (sight.scale === null) return "Fit";
   const { right, down } = sight.file.slices[first.across];
   const closest = Math.min(sight.file.spacing[right[0]], sight.file.spacing[down[0]]);

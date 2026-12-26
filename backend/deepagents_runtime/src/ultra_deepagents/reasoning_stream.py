@@ -12,19 +12,17 @@ that translation, independent of stream protocol, so the worker taps
 from __future__ import annotations
 
 import asyncio
-import logging
 import re
 import time
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
 from langchain_core.callbacks import AsyncCallbackHandler
 
-from ultra_deepagents.events import normalize_reasoning_delta
-
-logger = logging.getLogger(__name__)
+from ultra_deepagents.events import normalize_reasoning_delta, publish_trace_event
 
 # Coalesce per-token thinking into at most a few trace events per second so
 # the UI shows live progress without per-token event-ingest pressure.
@@ -208,7 +206,7 @@ class ReasoningQualityGuard(AsyncCallbackHandler):
         metadata: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> None:
-        if _coordinator_model_call(metadata):
+        if is_coordinator_model_call(metadata):
             self._eligible_runs.add(run_id)
             self._windows[run_id] = ""
             self._observed_chars[run_id] = 0
@@ -257,7 +255,7 @@ class _ReasoningRoundBuffer:
     round_open: bool = False
 
 
-def _coordinator_model_call(metadata: dict[str, Any] | None) -> bool:
+def is_coordinator_model_call(metadata: Mapping[str, Any] | None) -> bool:
     """Mirror the runner's coordinator gate for callback metadata: subagent
     model calls carry their own agent name and run in a nested checkpoint
     namespace (segments joined with "|")."""
@@ -357,7 +355,7 @@ class ReasoningEventStreamer(AsyncCallbackHandler):
         metadata: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> None:
-        if _coordinator_model_call(metadata):
+        if is_coordinator_model_call(metadata):
             self._eligible_runs.add(run_id)
             self._buffers.setdefault(run_id, _ReasoningRoundBuffer())
 
@@ -430,33 +428,14 @@ class ReasoningEventStreamer(AsyncCallbackHandler):
         state.parts = []
         state.chars = 0
         state.round_open = status == "running"
-        stamped = self._sequencer.stamp(
+        await publish_trace_event(
             normalize_reasoning_delta(
                 self._context,
                 text,
                 status=status,
                 redacted=self._redact_content,
                 reasoning_chars=reasoning_chars,
-            )
+            ),
+            sequencer=self._sequencer,
+            publish_event=self._publish_event,
         )
-        allocated_sequence = stamped.get("sequence")
-        try:
-            await self._publish_event(stamped)
-        except Exception:
-            # The reasoning trace is best-effort, but stamp() already consumed a
-            # source_sequence. Dropping the event silently would leave a
-            # permanent hole that stalls the strict per-run ingest gate. Roll the
-            # counter back so the next event reuses this number — but only when
-            # nothing else has stamped since (i.e. we are still the latest
-            # allocation); otherwise the number is genuinely spent and the
-            # control plane's bounded-retry backstop absorbs the gap.
-            if (
-                isinstance(allocated_sequence, int)
-                and self._sequencer.sequence == allocated_sequence
-            ):
-                self._sequencer.sequence = allocated_sequence - 1
-            logger.warning(
-                "Reasoning trace publish failed; continuing run without it.",
-                extra={"run_id": getattr(self._context, "run_id", "")},
-                exc_info=True,
-            )

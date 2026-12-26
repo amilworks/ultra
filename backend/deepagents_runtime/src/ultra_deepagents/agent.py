@@ -56,6 +56,7 @@ from ultra_deepagents.notes.access import note_access_from_selection_context
 from ultra_deepagents.notes.tools import build_notes_tools
 from ultra_deepagents.papers.tools import build_paper_tools
 from ultra_deepagents.progress_guard import read_attempt_ledger_digest
+from ultra_deepagents.prompt_trace import PromptTrace
 from ultra_deepagents.resources.tools import build_resource_tools
 from ultra_deepagents.steering import SteeringInboxMiddleware
 from ultra_deepagents.subagent_resilience import SubagentFailureIsolationMiddleware
@@ -1961,6 +1962,14 @@ def _run_context_runtime_budget_lines(context: AgentRunContext) -> list[str]:
     return lines
 
 
+def run_prompt_sections(context: AgentRunContext, surface: RunSurface) -> dict[str, str]:
+    """The named sections that a request adds to the system prompt."""
+    sections = {"run_context": build_run_context_brief(context, surface)}
+    if is_rigor_intelligence(context) and looks_dynamical_system_rigor_goal(context.goal):
+        sections["results_contract"] = DYNAMICAL_SYSTEMS_RESULTS_CONTRACT_GUIDANCE.strip()
+    return sections
+
+
 def build_runtime_prompt_suffix(
     context: AgentRunContext | None,
     surface: RunSurface,
@@ -1975,12 +1984,7 @@ def build_runtime_prompt_suffix(
     """
     if context is None:
         return ""
-    sections: list[str] = []
-    brief = build_run_context_brief(context, surface)
-    if brief:
-        sections.append(brief)
-    if is_rigor_intelligence(context) and looks_dynamical_system_rigor_goal(context.goal):
-        sections.append(DYNAMICAL_SYSTEMS_RESULTS_CONTRACT_GUIDANCE.strip())
+    sections = list(run_prompt_sections(context, surface).values())
     # Keep the only value that changes on every model call at the very end. This
     # maximizes the reusable request prefix for provider KV/prompt caches.
     if elapsed_seconds is not None and elapsed_seconds >= 0:
@@ -2377,6 +2381,7 @@ def _build_notes_context_agent(
     model: BaseChatModel,
     context: AgentRunContext,
     trace_surface_sink: Callable[[dict[str, Any]], None] | None,
+    prompt_trace: PromptTrace | None,
 ) -> Any:
     """Build the deliberately narrow agent used by every Notes-enabled run.
 
@@ -2414,11 +2419,16 @@ def _build_notes_context_agent(
                 )
             )
 
+    sections = notes_system_prompt_sections(surface)
+    instructions = _join_sections(sections)
+    if prompt_trace is not None:
+        prompt_trace.describe(instructions, [*sections, "run_context"])
+
     return create_agent(
         name="ultra-research-agent",
         model=model,
         tools=note_tools,
-        system_prompt=_join_sections(notes_system_prompt_sections(surface)),
+        system_prompt=instructions,
         context_schema=AgentRunContext,
         middleware=middleware,
         checkpointer=None,
@@ -2493,6 +2503,7 @@ def build_research_agent(
     context: AgentRunContext | None = None,
     checkpointer: Any | None = None,
     trace_surface_sink: Callable[[dict[str, Any]], None] | None = None,
+    prompt_trace: PromptTrace | None = None,
     steering_inbox: Any | None = None,
 ) -> Any:
     ensure_ultra_harness_profile()
@@ -2506,6 +2517,7 @@ def build_research_agent(
             model=resolved_model,
             context=context,
             trace_surface_sink=trace_surface_sink,
+            prompt_trace=prompt_trace,
         )
     resolved_backend = backend
     skills_sources: list[str] | None = None
@@ -2688,11 +2700,17 @@ def build_research_agent(
                 )
             )
 
+    sections = system_prompt_sections(settings, surface)
+    instructions = _join_sections(sections)
+    if prompt_trace is not None:
+        run_sections = run_prompt_sections(context, surface) if context is not None else {}
+        prompt_trace.describe(instructions, [*sections, *run_sections])
+
     return create_deep_agent(
         name="ultra-research-agent",
         model=resolved_model,
         tools=resolved_tools,
-        system_prompt=_join_sections(system_prompt_sections(settings, surface)),
+        system_prompt=instructions,
         context_schema=AgentRunContext,
         subagents=subagents,
         skills=skills_sources,

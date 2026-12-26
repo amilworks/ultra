@@ -16,6 +16,8 @@ from uuid import UUID
 
 from langchain_core.callbacks import AsyncCallbackHandler
 
+from ultra_deepagents.reasoning_stream import is_coordinator_model_call
+
 TRACE_LENS_METADATA_SCHEMA_VERSION = 2
 TRACE_LENS_INPUT_PHASE = "logical_model_invocation_start"
 TRACE_LENS_MAX_PENDING_CALLS = 512
@@ -30,8 +32,6 @@ _SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@+-]{0,95}$")
 _SAFE_MODEL_ID_RE = re.compile(
     r"^[A-Za-z0-9][A-Za-z0-9_.:@+-]{0,63}(?:/[A-Za-z0-9][A-Za-z0-9_.:@+-]{0,63})?$"
 )
-_COORDINATOR_NODES = {"agent", "coordinator", "main", "model", "ultra-research-agent"}
-_COORDINATOR_NAMES = {"ultra-research-agent", "main-agent", "coordinator"}
 _NON_FUNCTION_CLASSES = ("custom", "web_search", "file_search", "code_interpreter", "other")
 
 
@@ -113,24 +113,6 @@ def _flatten_messages(messages: Any) -> list[Any]:
         else:
             flattened.append(item)
     return flattened
-
-
-def _scope_from_metadata(metadata: Mapping[str, Any]) -> tuple[str, str]:
-    node = str(metadata.get("langgraph_node") or "").strip().lower()
-    agent_name = str(metadata.get("lc_agent_name") or "").strip().lower()
-    checkpoint_ns = str(
-        metadata.get("langgraph_checkpoint_ns") or metadata.get("checkpoint_ns") or ""
-    )
-    is_coordinator = (
-        (not node or node in _COORDINATOR_NODES)
-        and (not agent_name or agent_name in _COORDINATOR_NAMES)
-        and "|" not in checkpoint_ns
-    )
-    if is_coordinator:
-        return "coordinator", "coordinator"
-    if node or agent_name or checkpoint_ns:
-        return "subagent", "subagent"
-    return "unknown", "unknown"
 
 
 def _is_summary_message(message: Any) -> bool:
@@ -245,14 +227,14 @@ def build_logical_model_input(
         text_chars += chars
         summary_messages += int(_is_summary_message(message))
         reasoning_continuity_messages += int(_has_reasoning_continuity(message))
-    scope, agent_role = _scope_from_metadata(_mapping(metadata))
+    scope = "coordinator" if is_coordinator_model_call(metadata) else "subagent"
     return {
         "schema_version": TRACE_LENS_METADATA_SCHEMA_VERSION,
         "phase": TRACE_LENS_INPUT_PHASE,
         "capture_scope": "logical_model_invocation",
         "content_captured": False,
         "scope": scope,
-        "agent_role": agent_role,
+        "agent_role": scope,
         "message_count": _bounded_count(len(flattened)),
         "role_counts": {key: _bounded_count(value) for key, value in role_counts.items()},
         "content_block_count": _bounded_count(content_blocks),

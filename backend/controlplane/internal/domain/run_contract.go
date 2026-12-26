@@ -29,6 +29,7 @@ const (
 
 	EventTraceMessageDelta       = "trace.message.delta"
 	EventTraceReasoningDelta     = "trace.reasoning.delta"
+	EventTraceModelPrompt        = "trace.model.prompt"
 	EventTraceModelStalled       = "trace.model.stalled"
 	EventTraceModelTerminal      = "trace.model.terminal"
 	EventTraceHistoryQuarantined = "trace.history.quarantined"

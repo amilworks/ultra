@@ -58,7 +58,7 @@ class AgentCall:
         run_id = uuid4()
         callbacks = self.config["callbacks"]
         for callback in callbacks:
-            await callback.on_chat_model_start({}, [], run_id=run_id, metadata={})
+            await callback.on_chat_model_start({}, [[]], run_id=run_id, metadata={})
         for piece in pieces:
             message = AIMessageChunk(content="", additional_kwargs={"reasoning_content": piece})
             for callback in callbacks:

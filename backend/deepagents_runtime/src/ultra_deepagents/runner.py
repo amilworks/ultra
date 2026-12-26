@@ -72,6 +72,7 @@ from ultra_deepagents.progress_guard import (
     ProgressStallDetector,
     ProgressStallVerdict,
 )
+from ultra_deepagents.prompt_trace import PromptTrace
 from ultra_deepagents.reasoning_stream import (
     ReasoningDegenerationError,
     ReasoningEventStreamer,
@@ -768,6 +769,9 @@ async def run_job(
             # (no control-plane requeue) would otherwise inherit the crashed
             # attempt's closed finalization barrier for the whole retry.
             await steering_inbox.reopen_barrier()
+        prompt_trace = PromptTrace(
+            context=context, sequencer=sequencer, publish_event=publish_event
+        )
         agent = agent_factory(
             settings,
             workspace_dir=workspace_dir,
@@ -777,11 +781,13 @@ async def run_job(
             trace_surface_sink=(
                 trace_surface.update if settings.trace_lens_inputs_enabled else None
             ),
+            prompt_trace=prompt_trace,
             steering_inbox=steering_inbox,
         )
         run_config = run_graph_config(
             context.run_id, recursion_limit=settings.langgraph_recursion_limit
         )
+        run_config["callbacks"] = [prompt_trace]
         resume_from_checkpoint = False
         if checkpointer is not None:
             # Load any durable checkpoint for this run into the (fresh) worker's

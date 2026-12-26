@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
 from ultra_deepagents.context import AgentRunContext
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -26,6 +29,28 @@ class RunEvent:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+async def publish_trace_event(event: dict[str, Any], *, sequencer: Any, publish_event: Any) -> None:
+    """Publish an event that the run can do without: a failure is logged, not raised."""
+    stamped = sequencer.stamp(event)
+    allocated_sequence = stamped.get("sequence")
+    try:
+        await publish_event(stamped)
+    except Exception:
+        # stamp() already consumed a source_sequence. Dropping the event silently
+        # would leave a permanent hole that stalls the strict per-run ingest gate.
+        # Roll the counter back so the next event reuses this number — but only
+        # when nothing else has stamped since (i.e. we are still the latest
+        # allocation); otherwise the number is genuinely spent and the control
+        # plane's bounded-retry backstop absorbs the gap.
+        if isinstance(allocated_sequence, int) and sequencer.sequence == allocated_sequence:
+            sequencer.sequence = allocated_sequence - 1
+        logger.warning(
+            "Trace event publish failed; continuing run without it.",
+            extra={"run_id": event.get("run_id"), "event_kind": event.get("event_kind")},
+            exc_info=True,
+        )
 
 
 def normalize_message_delta(

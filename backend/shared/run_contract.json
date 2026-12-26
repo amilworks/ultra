@@ -36,6 +36,7 @@
     "artifact.created": { "from": ["worker"], "sign_of_life": true },
     "trace.message.delta": { "from": ["worker"], "sign_of_life": true },
     "trace.reasoning.delta": { "from": ["worker"], "sign_of_life": true },
+    "trace.model.prompt": { "from": ["worker"], "sign_of_life": true },
     "trace.model.stalled": { "from": ["worker"], "sign_of_life": true },
     "trace.model.terminal": { "from": ["worker"], "sign_of_life": true },
     "trace.history.quarantined": { "from": ["worker"], "sign_of_life": true },

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
 from pathlib import Path
 
 import pytest
+from ultra_deepagents import run_contract
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.imaging import worker as image_worker
 from ultra_deepagents.run_contract import ENDING_EVENTS, FINISHED_STATUSES, EventKind, RunStatus
@@ -31,6 +33,19 @@ def test_run_events():
     }
     assert set(EventKind) == set(sent)
     assert {kind for kind, event in sent.items() if "ends_run_as" in event} == ENDING_EVENTS
+
+
+def test_every_event_kind_written_out_in_the_code_is_in_the_list():
+    source = Path(run_contract.__file__).parent
+    kinds = {
+        keyword.value.value
+        for path in source.rglob("*.py")
+        for call in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(call, ast.Call)
+        for keyword in call.keywords
+        if keyword.arg == "event_kind" and isinstance(keyword.value, ast.Constant)
+    }
+    assert kinds <= set(EventKind)
 
 
 def test_queue_names(monkeypatch):

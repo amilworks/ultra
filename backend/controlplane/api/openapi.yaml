@@ -6069,7 +6069,7 @@ components:
         dataset_name: { type: string }
         dataset_id: { type: string, nullable: true }
         last_sync_at: { type: string, nullable: true }
-        last_retrain_at: { type: string, nullable: true }
+        last_retrain_at: { type: string, nullable: true, description: "The end of the newest training that succeeded: with the shared labels, or with the caller's own reviews for review_pool" }
         active_model_version: { type: string, nullable: true }
         active_version_activated_at: { type: string, nullable: true }
         model_health: { type: string }

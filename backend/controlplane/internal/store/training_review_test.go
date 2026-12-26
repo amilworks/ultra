@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -321,6 +322,10 @@ func reviewScoreContract(t *testing.T, s reviewContractStore) {
 	request.JobType = "training.assemble"
 	request.Params["purpose"] = "finetune_mix"
 	request.Params["gold_content_hash"] = freezeGoldSet(t, s, model, frames[0].SourceSHA256).ContentHash
+	before, err := s.GetTrainingModelStatus(ctx, model)
+	if err != nil {
+		t.Fatal(err)
+	}
 	job, err = s.CreateTrainingJob(ctx, request)
 	if err != nil {
 		t.Fatal(err)
@@ -355,6 +360,10 @@ func reviewScoreContract(t *testing.T, s reviewContractStore) {
 	}
 	if provenance["weights_sha256"] != strings.Repeat("b", 64) || provenance["review_pool_digest"] != "snapshot" {
 		t.Fatalf("candidate provenance: %+v", v.Metadata)
+	}
+	// The status is about the shared labels, and this was a private training.
+	if after, e := s.GetTrainingModelStatus(ctx, model); e != nil || !reflect.DeepEqual(after, before) {
+		t.Fatalf("the training changed the status %+v to %+v (%v)", before, after, e)
 	}
 }
 

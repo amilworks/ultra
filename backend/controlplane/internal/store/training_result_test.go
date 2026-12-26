@@ -14,6 +14,7 @@ type trainingResultStore interface {
 	CreateTrainingGoldSetDraft(context.Context, domain.CreateTrainingGoldSetInput) (domain.TrainingGoldSetRecord, error)
 	UpdateTrainingGoldSetState(context.Context, domain.UpdateTrainingGoldSetStateInput) (domain.TrainingGoldSetRecord, error)
 	GetTrainingGoldSet(context.Context, string) (domain.TrainingGoldSetRecord, error)
+	GetTrainingModelStatus(context.Context, string) (domain.TrainingModelStatusRecord, error)
 }
 
 // storeTrainingResult stores a result as the worker of a new job does.

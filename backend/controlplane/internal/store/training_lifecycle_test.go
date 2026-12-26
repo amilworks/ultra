@@ -21,7 +21,6 @@ type lifecycleContractStore interface {
 	GetTrainingModelVersion(context.Context, string) (domain.TrainingModelVersionRecord, error)
 	ListTrainingModelVersions(context.Context, string, int, int) ([]domain.TrainingModelVersionRecord, error)
 	ListTrainingLineages(context.Context, string, int, int) ([]domain.TrainingLineageRecord, error)
-	GetTrainingModelStatus(context.Context, string) (domain.TrainingModelStatusRecord, error)
 	PromoteTrainingModelVersion(context.Context, domain.PromoteTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error)
 	RollbackTrainingModelVersion(context.Context, domain.RollbackTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error)
 	RejectTrainingModelVersion(context.Context, domain.RejectTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error)
@@ -288,6 +287,41 @@ func trainingLifecycleContract(t *testing.T, s lifecycleContractStore, seed func
 			t.Fatalf("status = %+v (err %v), want it stored", stored, err)
 		}
 		requireActive(t, model, model+"-retired")
+	})
+
+	t.Run("the last training with the shared labels counts, when it went well", func(t *testing.T) {
+		model, other := newModel(t), newModel(t)
+		end := func(modelKey, jobType, status string) *time.Time {
+			t.Helper()
+			job, err := s.CreateTrainingJob(ctx, domain.CreateTrainingJobInput{ModelKey: modelKey, JobType: jobType})
+			if err != nil {
+				t.Fatal(err)
+			}
+			lease := leaseTrainingJob(t, s, job.JobID, "trainer", time.Time{})
+			ended, err := s.UpdateTrainingJobStatus(ctx, domain.UpdateTrainingJobStatusInput{JobID: job.JobID, LeaseToken: lease.LeaseToken, Status: status})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return &ended.CompletedAt
+		}
+		want := func(want *time.Time) {
+			t.Helper()
+			status, err := s.GetTrainingModelStatus(ctx, model)
+			if err != nil || !reflect.DeepEqual(status.LastRetrainAt, want) {
+				t.Fatalf("last training = %v (err %v), want %v", status.LastRetrainAt, err, want)
+			}
+		}
+		end(model, "training.assemble", "failed")
+		end(model, "training.sync", "succeeded")
+		end(other, "training.assemble", "succeeded")
+		want(nil)
+		want(end(model, "training.assemble", "succeeded"))
+		last := end(model, "training.assemble", "succeeded")
+		want(last)
+		if _, err := storeTrainingResult(t, s, model, domain.StoreTrainingResultInput{ModelStatus: &domain.TrainingModelStatusRecord{ModelKey: model, ActiveModelVersion: model + "-active"}}); err != nil {
+			t.Fatal(err)
+		}
+		want(last)
 	})
 
 	// results is everything that the result of a job can change.

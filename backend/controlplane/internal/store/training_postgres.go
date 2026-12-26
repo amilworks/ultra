@@ -53,46 +53,26 @@ WHERE model_key = $1`, strings.TrimSpace(modelKey))
 	return record, nil
 }
 
-func (s *PostgresStore) GetTrainingModelStatus(ctx context.Context, modelKey string) (domain.TrainingModelStatusRecord, error) {
-	var record domain.TrainingModelStatusRecord
-	var classCounts, perClassNew, unsupported, gateCounts, gateThresholds, gateReasons []byte
-	var lastSync, lastRetrain *time.Time
-	err := s.pool.QueryRow(ctx, `
-SELECT model_key, COALESCE(dataset_name, ''), COALESCE(dataset_id, ''), COALESCE(model_health, ''),
-       reviewed_images, unreviewed_images, class_counts, per_class_new_objects,
-       unsupported_class_counts, last_sync_at, last_retrain_at,
+// trainingModelStatusSelectColumns takes the time of the last retraining from
+// the jobs: the newest one that ended well. A training with somebody's own
+// reviews says nothing about the shared labels.
+const trainingModelStatusSelectColumns = `model_key, COALESCE(dataset_name, ''), COALESCE(dataset_id, ''),
+       COALESCE(model_health, ''), reviewed_images, unreviewed_images, class_counts,
+       per_class_new_objects, unsupported_class_counts, last_sync_at,
+       (SELECT max(job.completed_at) FROM control_training_jobs AS job
+        WHERE job.model_key = control_training_model_status.model_key AND job.job_type = 'training.assemble'
+          AND job.status = 'succeeded' AND NOT job.params ? 'review_pool_digest'),
        COALESCE(active_model_version, ''), retrain_gate, retrain_gate_reasons,
-       retrain_gate_counts, retrain_gate_thresholds
+       retrain_gate_counts, retrain_gate_thresholds`
+
+func (s *PostgresStore) GetTrainingModelStatus(ctx context.Context, modelKey string) (domain.TrainingModelStatusRecord, error) {
+	record, err := scanTrainingModelStatusRow(s.pool.QueryRow(ctx, `
+SELECT `+trainingModelStatusSelectColumns+`
 FROM control_training_model_status
-WHERE model_key = $1`, strings.TrimSpace(modelKey)).Scan(
-		&record.ModelKey,
-		&record.DatasetName,
-		&record.DatasetID,
-		&record.ModelHealth,
-		&record.ReviewedImages,
-		&record.UnreviewedImages,
-		&classCounts,
-		&perClassNew,
-		&unsupported,
-		&lastSync,
-		&lastRetrain,
-		&record.ActiveModelVersion,
-		&record.RetrainGate,
-		&gateReasons,
-		&gateCounts,
-		&gateThresholds,
-	)
+WHERE model_key = $1`, strings.TrimSpace(modelKey)))
 	if err != nil {
 		return domain.TrainingModelStatusRecord{}, mapPgError(err)
 	}
-	record.ClassCounts = jsonMap(classCounts)
-	record.PerClassNewObjects = jsonMap(perClassNew)
-	record.UnsupportedClassCounts = jsonMap(unsupported)
-	record.RetrainGateCounts = jsonMap(gateCounts)
-	record.RetrainGateThresholds = jsonMap(gateThresholds)
-	record.RetrainGateReasons = jsonStringSlice(gateReasons)
-	record.LastSyncAt = utcTimePtr(lastSync)
-	record.LastRetrainAt = utcTimePtr(lastRetrain)
 	return record, nil
 }
 
@@ -1197,11 +1177,11 @@ func upsertTrainingModelStatusTx(ctx context.Context, tx pgx.Tx, record domain.T
 INSERT INTO control_training_model_status (
   model_key, dataset_name, dataset_id, model_health, reviewed_images, unreviewed_images,
   class_counts, per_class_new_objects, unsupported_class_counts, last_sync_at,
-  last_retrain_at, active_model_version, retrain_gate, retrain_gate_reasons,
+  active_model_version, retrain_gate, retrain_gate_reasons,
   retrain_gate_counts, retrain_gate_thresholds
 )
-VALUES ($1, NULLIF($2, ''), NULLIF($3, ''), NULLIF($4, ''), $5, $6, $7, $8, $9, $10, $11,
-        NULLIF($12, ''), $13, $14, $15, $16)
+VALUES ($1, NULLIF($2, ''), NULLIF($3, ''), NULLIF($4, ''), $5, $6, $7, $8, $9, $10,
+        NULLIF($11, ''), $12, $13, $14, $15)
 ON CONFLICT (model_key) DO UPDATE
 SET dataset_name = EXCLUDED.dataset_name,
     dataset_id = EXCLUDED.dataset_id,
@@ -1212,17 +1192,12 @@ SET dataset_name = EXCLUDED.dataset_name,
     per_class_new_objects = EXCLUDED.per_class_new_objects,
     unsupported_class_counts = EXCLUDED.unsupported_class_counts,
     last_sync_at = EXCLUDED.last_sync_at,
-    last_retrain_at = EXCLUDED.last_retrain_at,
     retrain_gate = EXCLUDED.retrain_gate,
     retrain_gate_reasons = EXCLUDED.retrain_gate_reasons,
     retrain_gate_counts = EXCLUDED.retrain_gate_counts,
     retrain_gate_thresholds = EXCLUDED.retrain_gate_thresholds
 WHERE control_training_model_status.active_model_version IS NOT DISTINCT FROM EXCLUDED.active_model_version
-RETURNING model_key, COALESCE(dataset_name, ''), COALESCE(dataset_id, ''), COALESCE(model_health, ''),
-          reviewed_images, unreviewed_images, class_counts, per_class_new_objects,
-          unsupported_class_counts, last_sync_at, last_retrain_at,
-          COALESCE(active_model_version, ''), retrain_gate, retrain_gate_reasons,
-          retrain_gate_counts, retrain_gate_thresholds`,
+RETURNING `+trainingModelStatusSelectColumns,
 		record.ModelKey,
 		strings.TrimSpace(record.DatasetName),
 		strings.TrimSpace(record.DatasetID),
@@ -1233,7 +1208,6 @@ RETURNING model_key, COALESCE(dataset_name, ''), COALESCE(dataset_id, ''), COALE
 		jsonBytes(record.PerClassNewObjects),
 		jsonBytes(record.UnsupportedClassCounts),
 		record.LastSyncAt,
-		record.LastRetrainAt,
 		strings.TrimSpace(record.ActiveModelVersion),
 		record.RetrainGate,
 		jsonStringsBytes(record.RetrainGateReasons),

@@ -138,6 +138,9 @@ func (deps ServerDeps) writeTrainingModelStatus(w http.ResponseWriter, r *http.R
 		status.LastSyncAt = nil
 		status.RetrainGateCounts = domain.JSONMap{}
 		status.RetrainGateReasons = []string{"Check the BisQue dataset first."}
+	} else if trainedSinceSync(status) {
+		status.RetrainGate = false
+		status.RetrainGateReasons = []string{"Check the BisQue dataset again first. The model has been trained since the last check."}
 	}
 	activeMetrics := domain.JSONMap{}
 	activeGuardrails := domain.JSONMap{}

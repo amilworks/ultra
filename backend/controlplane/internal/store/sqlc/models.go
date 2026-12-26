@@ -577,7 +577,6 @@ type ControlTrainingModelStatus struct {
 	PerClassNewObjects     []byte             `json:"per_class_new_objects"`
 	UnsupportedClassCounts []byte             `json:"unsupported_class_counts"`
 	LastSyncAt             pgtype.Timestamptz `json:"last_sync_at"`
-	LastRetrainAt          pgtype.Timestamptz `json:"last_retrain_at"`
 	ActiveModelVersion     pgtype.Text        `json:"active_model_version"`
 	RetrainGate            bool               `json:"retrain_gate"`
 	RetrainGateReasons     []byte             `json:"retrain_gate_reasons"`

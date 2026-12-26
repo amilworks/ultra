@@ -160,6 +160,24 @@ func freezeGoldViaAPI(t *testing.T, router http.Handler, modelKey string, heldOu
 	return goldSetID, contentHash
 }
 
+// syncEnoughLabels walks a sync whose counts are above every threshold of the
+// seeded policy.
+func syncEnoughLabels(t *testing.T, router http.Handler) {
+	t.Helper()
+	rec, dispatch := doJSON(t, router, http.MethodPost, "/v2/training/models/yolov5_rarespot/sync", nil)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("sync dispatch = %d body=%s", rec.Code, rec.Body)
+	}
+	jobID, _ := dispatch["job_id"].(string)
+	rec, _ = doJSON(t, asTrainingWorker(t, router, jobID), http.MethodPost, "/v2/training/jobs/"+jobID+"/status-result", map[string]any{
+		"reviewed_images":     80,
+		"retrain_gate_counts": map[string]any{"reviewed_images": 80, "total_objects": 400, "per_class": map[string]any{"prairie_dog": 60, "burrow": 340}},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status-result = %d body=%s", rec.Code, rec.Body)
+	}
+}
+
 func TestTrainingDispatchCapabilityGateAndPublish(t *testing.T) {
 	t.Parallel()
 	router, _, bus := newTrainingTestRouter(t)
@@ -727,25 +745,8 @@ func TestTrainingRetrainDispatchCarriesWarmStartWeights(t *testing.T) {
 	// Active v0 must pass on the current gold (the fixed Gate A precondition).
 	postBenchmarkResult(t, router, "yolov5_rarespot", "yolov5_rarespot-v0", goldSetID, goldHash, passingDetectionMetrics(0.83))
 
-	// A sync worker reports counts above every policy threshold.
-	rec, dispatch := doJSON(t, router, http.MethodPost, "/v2/training/models/yolov5_rarespot/sync", nil)
-	if rec.Code != http.StatusAccepted {
-		t.Fatalf("sync dispatch = %d", rec.Code)
-	}
-	syncJobID, _ := dispatch["job_id"].(string)
-	rec, _ = doJSON(t, asTrainingWorker(t, router, syncJobID), http.MethodPost, "/v2/training/jobs/"+syncJobID+"/status-result", map[string]any{
-		"reviewed_images": 80,
-		"retrain_gate_counts": map[string]any{
-			"reviewed_images": 80,
-			"total_objects":   400,
-			"per_class":       map[string]any{"prairie_dog": 60, "burrow": 340},
-		},
-	})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status-result = %d body=%s", rec.Code, rec.Body.String())
-	}
-
-	rec, _ = doJSON(t, router, http.MethodPost, "/v2/training/models/yolov5_rarespot/retrain-request", map[string]any{"note": "e2e"})
+	syncEnoughLabels(t, router)
+	rec, _ := doJSON(t, router, http.MethodPost, "/v2/training/models/yolov5_rarespot/retrain-request", map[string]any{"note": "e2e"})
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("retrain dispatch = %d body=%s", rec.Code, rec.Body.String())
 	}
@@ -772,13 +773,8 @@ func TestTrainingRetrainRequestClosesOnJobCompletion(t *testing.T) {
 	goldSetID, goldHash := freezeGoldViaAPI(t, router, "yolov5_rarespot", "pending_new_survey")
 	postBenchmarkResult(t, router, "yolov5_rarespot", "yolov5_rarespot-v0", goldSetID, goldHash, passingDetectionMetrics(0.83))
 
-	rec, dispatch := doJSON(t, router, http.MethodPost, "/v2/training/models/yolov5_rarespot/sync", nil)
-	syncJobID, _ := dispatch["job_id"].(string)
-	doJSON(t, asTrainingWorker(t, router, syncJobID), http.MethodPost, "/v2/training/jobs/"+syncJobID+"/status-result", map[string]any{
-		"reviewed_images":     80,
-		"retrain_gate_counts": map[string]any{"reviewed_images": 80, "total_objects": 400, "per_class": map[string]any{"prairie_dog": 60, "burrow": 340}},
-	})
-	rec, _ = doJSON(t, router, http.MethodPost, "/v2/training/models/yolov5_rarespot/retrain-request", map[string]any{"note": "e2e"})
+	syncEnoughLabels(t, router)
+	rec, _ := doJSON(t, router, http.MethodPost, "/v2/training/models/yolov5_rarespot/retrain-request", map[string]any{"note": "e2e"})
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("retrain dispatch = %d", rec.Code)
 	}
@@ -804,6 +800,39 @@ func TestTrainingRetrainRequestClosesOnJobCompletion(t *testing.T) {
 	if status, _ := requests[0].(map[string]any)["status"].(string); status != "completed" {
 		t.Fatalf("request must close to completed when its job succeeds, got %q", status)
 	}
+}
+
+// The policy of the seeded model asks for three days between two trainings.
+func TestTheNextTrainingWaits(t *testing.T) {
+	t.Parallel()
+	router, _, bus := newTrainingTestRouter(t)
+	model := "/v2/training/models/yolov5_rarespot"
+	goldSetID, goldHash := freezeGoldViaAPI(t, router, "yolov5_rarespot", "populated")
+	postBenchmarkResult(t, router, "yolov5_rarespot", "yolov5_rarespot-v0", goldSetID, goldHash, passingDetectionMetrics(0.83))
+	syncEnoughLabels(t, router)
+	if _, status := doJSON(t, router, http.MethodGet, model+"/status", nil); status["retrain_gate"] != true || status["last_retrain_at"] != nil {
+		t.Fatalf("status = %+v, want a model that is ready for its first training", status)
+	}
+	if rec, _ := doJSON(t, router, http.MethodPost, model+"/retrain-request", nil); rec.Code != http.StatusAccepted {
+		t.Fatalf("retrain dispatch = %d body=%s", rec.Code, rec.Body)
+	}
+	jobID := bus.TrainingJobs()[len(bus.TrainingJobs())-1].JobID
+	if rec, _ := doJSON(t, asTrainingWorker(t, router, jobID), http.MethodPatch, "/v2/training/jobs/"+jobID+"/status", map[string]any{"status": "succeeded"}); rec.Code != http.StatusOK {
+		t.Fatalf("job status = %d body=%s", rec.Code, rec.Body)
+	}
+	refused := func(reason string) {
+		t.Helper()
+		_, status := doJSON(t, router, http.MethodGet, model+"/status", nil)
+		if reasons := fmt.Sprint(status["retrain_gate_reasons"]); status["retrain_gate"] != false || !strings.Contains(reasons, reason) || status["last_retrain_at"] == nil {
+			t.Fatalf("gate = %v, reasons = %s, last training = %v, want it closed: %s", status["retrain_gate"], reasons, status["last_retrain_at"], reason)
+		}
+		if rec, _ := doJSON(t, router, http.MethodPost, model+"/retrain-request", nil); rec.Code != http.StatusConflict {
+			t.Fatalf("retrain dispatch = %d body=%s, want 409", rec.Code, rec.Body)
+		}
+	}
+	refused("Check the BisQue dataset again first.")
+	syncEnoughLabels(t, router)
+	refused("the debounce requires 3")
 }
 
 // quickTrainingWorker ends a job before the request for it is answered.

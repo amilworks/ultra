@@ -102,7 +102,15 @@ func (s *MemoryStore) GetTrainingModelStatus(ctx context.Context, modelKey strin
 	if !ok {
 		return domain.TrainingModelStatusRecord{}, ErrNotFound
 	}
-	return cloneTrainingStatus(record), nil
+	record = cloneTrainingStatus(record)
+	record.LastRetrainAt = nil
+	for _, job := range s.training.jobs {
+		if job.ModelKey == record.ModelKey && job.JobType == "training.assemble" && job.Status == "succeeded" && job.Params["review_pool_digest"] == nil &&
+			(record.LastRetrainAt == nil || job.CompletedAt.After(*record.LastRetrainAt)) {
+			record.LastRetrainAt = &job.CompletedAt
+		}
+	}
+	return record, nil
 }
 
 func (s *MemoryStore) ListTrainingDomains(ctx context.Context, limit int, offset int) ([]domain.TrainingDomainRecord, error) {
@@ -213,7 +221,6 @@ func cloneTrainingStatus(record domain.TrainingModelStatusRecord) domain.Trainin
 	record.RetrainGateThresholds = cloneJSONMap(record.RetrainGateThresholds)
 	record.RetrainGateReasons = append([]string(nil), record.RetrainGateReasons...)
 	record.LastSyncAt = utcTimePtr(record.LastSyncAt)
-	record.LastRetrainAt = utcTimePtr(record.LastRetrainAt)
 	return record
 }
 

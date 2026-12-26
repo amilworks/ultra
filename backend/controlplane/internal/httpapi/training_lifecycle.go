@@ -362,7 +362,7 @@ func (deps ServerDeps) handleDispatchTrainingRetrain(w http.ResponseWriter, r *h
 			writeReviewError(w, err)
 			return
 		}
-	} else if status.RetrainGateCounts["review_pool_digest"] != nil {
+	} else if status.RetrainGateCounts["review_pool_digest"] != nil || trainedSinceSync(status) {
 		status.RetrainGate = false
 		status.RetrainGateReasons = []string{"Check the selected data source first."}
 	}
@@ -415,6 +415,12 @@ func (deps ServerDeps) handleDispatchTrainingRetrain(w http.ResponseWriter, r *h
 		return
 	}
 	trainingDispatchResponse(w, job)
+}
+
+// trainedSinceSync says that the last sync, and the gate that was judged with
+// it, are older than the last training.
+func trainedSinceSync(status domain.TrainingModelStatusRecord) bool {
+	return status.LastRetrainAt != nil && (status.LastSyncAt == nil || status.LastSyncAt.Before(*status.LastRetrainAt))
 }
 
 // handleRegisterTrainingModelVersion: external checkpoint registration

@@ -1138,11 +1138,11 @@ CREATE TABLE IF NOT EXISTS control_training_model_versions (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
--- Sync-job-owned CACHE row (single writer: the training.sync worker from M1 on).
--- active_model_version mirrors control_training_lineages.active_version_id and
--- retrain_gate_thresholds mirrors the control_training_gate_policies row; any
--- writer that updates the canonical tables MUST refresh this row in the same
--- transaction (the seed-parity tests pin the seed copies to one fixture).
+-- What the last sync found out, next to two copies: active_model_version mirrors
+-- control_training_lineages.active_version_id and retrain_gate_thresholds mirrors
+-- the control_training_gate_policies row. Whoever changes an original MUST change
+-- its copy in the same transaction, as promotion and rollback do (the seed-parity
+-- tests pin the seed copies to one fixture).
 CREATE TABLE IF NOT EXISTS control_training_model_status (
   model_key text PRIMARY KEY REFERENCES control_training_models(model_key),
   dataset_name text,
@@ -1154,7 +1154,6 @@ CREATE TABLE IF NOT EXISTS control_training_model_status (
   per_class_new_objects jsonb NOT NULL DEFAULT '{}',
   unsupported_class_counts jsonb NOT NULL DEFAULT '{}',
   last_sync_at timestamptz,
-  last_retrain_at timestamptz,
   active_model_version text,
   retrain_gate boolean NOT NULL DEFAULT false,
   retrain_gate_reasons jsonb NOT NULL DEFAULT '[]',

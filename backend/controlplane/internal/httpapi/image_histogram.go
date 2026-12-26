@@ -290,7 +290,7 @@ func volumeSemanticsFor(threshold thresholdProvenance, value any) *volumeSemanti
 	return &volumeSemantics{sent.dataSemantics, threshold}
 }
 
-// writeNativeUploadHistogram counts what Go itself decodes: one volume of a NIfTI file or the picture of a photo or TIFF.
+// writeNativeUploadHistogram counts what Go itself decodes: one volume of a NIfTI file, or a photo.
 func (deps ServerDeps) writeNativeUploadHistogram(w http.ResponseWriter, r *http.Request, root string, source imageSource) {
 	record, path := source.record, source.path
 	if source.format == formatNifti {
@@ -316,7 +316,7 @@ func (deps ServerDeps) writeNativeUploadHistogram(w http.ResponseWriter, r *http
 		writeJSON(w, http.StatusOK, result)
 		return
 	}
-	img, release, err := decodeUploadImage(path, 0)
+	img, release, err := decodeUploadImage(path)
 	if err != nil {
 		writeImageError(w, r, err)
 		return
@@ -560,8 +560,7 @@ func uploadHistogramDType(img image.Image) string {
 }
 
 // handleGetUploadHistogramService obtains volume calibration from the original
-// source. A display pyramid or Go's first-page decoder cannot be semantic
-// authority for C/T/Z selection.
+// source. A display pyramid cannot be semantic authority for C/T/Z selection.
 func (deps ServerDeps) handleGetUploadHistogramService(w http.ResponseWriter, r *http.Request) {
 	authorization, ok := deps.authorizeUploadServingRequest(w, r)
 	if !ok {
@@ -594,17 +593,10 @@ func (deps ServerDeps) handleGetUploadHistogramService(w http.ResponseWriter, r 
 			deps.writeNativeUploadHistogram(w, r, authorization.root, source)
 			return
 		}
-		sourceInfo, timeCount, channelCount, depth, authorityErr :=
+		_, timeCount, channelCount, _, authorityErr :=
 			deps.sourceImageServiceViewerInfo(r.Context(), path)
 		if authorityErr != nil {
 			writeImageSourceAuthorityError(w, r, authorityErr)
-			return
-		}
-		viewer, _ := jsonObject(sourceInfo["viewer"])
-		renderPolicy, _ := viewer["render_policy"].(string)
-		if source.format == formatTIFF &&
-			timeCount == 1 && channelCount <= 4 && depth == 1 && renderPolicy == "display" {
-			deps.writeNativeUploadHistogram(w, r, authorization.root, source)
 			return
 		}
 		selectedChannels, timeIndex, selectionErr :=

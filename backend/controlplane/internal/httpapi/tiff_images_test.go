@@ -6,17 +6,20 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
 
-func TestOmeTiffUploadViewerKeepsScientificMetadata(t *testing.T) {
+func TestTheCatalogKeepsWhatAnOmeTiffFileSays(t *testing.T) {
 	t.Parallel()
 
 	uploadRoot := t.TempDir()
@@ -46,10 +49,6 @@ func TestOmeTiffUploadViewerKeepsScientificMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse uploaded OME-TIFF resource: %v", err)
 	}
-	descriptor, err := uploadImageDescriptorForPath(matches[0], record.ContentType)
-	if err != nil || descriptor.OME == nil {
-		t.Fatalf("OME-TIFF descriptor = %+v err=%v, want parsed OME metadata", descriptor, err)
-	}
 	if record.ContentType != "image/tiff" || record.ResourceKind != "image" {
 		t.Fatalf("parsed OME-TIFF record = %+v, want image/tiff image", record)
 	}
@@ -76,99 +75,22 @@ func TestOmeTiffUploadViewerKeepsScientificMetadata(t *testing.T) {
 		t.Fatalf("OME-TIFF resource classification = %+v, want image/tiff image", listResponse.Resources[0])
 	}
 
-	viewerReq := httptest.NewRequest(http.MethodGet, "/v2/uploads/"+fileID+"/viewer", nil)
-	viewerReq.Header.Set("X-Ultra-User-Id", "test-user")
-	viewerReq.Header.Set("X-Ultra-Org-Id", "test-org")
-	viewerRec := httptest.NewRecorder()
-	router.ServeHTTP(viewerRec, viewerReq)
-	if viewerRec.Code != http.StatusOK {
-		t.Fatalf("viewer status = %d body=%s", viewerRec.Code, viewerRec.Body.String())
-	}
-	var viewerResponse struct {
-		Kind           string `json:"kind"`
-		Modality       string `json:"modality"`
-		BackendMode    string `json:"backend_mode"`
-		DimsOrder      string `json:"dims_order"`
-		IsMultichannel bool   `json:"is_multichannel"`
-		AxisSizes      struct {
-			X int `json:"X"`
-			Y int `json:"Y"`
-			Z int `json:"Z"`
-			C int `json:"C"`
-			T int `json:"T"`
-		} `json:"axis_sizes"`
-		Metadata struct {
-			Reader      string   `json:"reader"`
-			DimsOrder   string   `json:"dims_order"`
-			ArrayShape  []int    `json:"array_shape"`
-			ArrayDType  string   `json:"array_dtype"`
-			Warnings    []string `json:"warnings"`
-			ContentType string   `json:"content_type"`
-		} `json:"metadata"`
-		Viewer struct {
-			Status              string   `json:"status"`
-			Available           []string `json:"available_surfaces"`
-			DisplayCapabilities []string `json:"display_capabilities"`
-			AssetPreparation    struct {
-				Status          string `json:"status"`
-				NativeSupported bool   `json:"native_supported"`
-				TilePyramid     string `json:"tile_pyramid"`
-			} `json:"asset_preparation"`
-		} `json:"viewer"`
-	}
-	if err := json.Unmarshal(viewerRec.Body.Bytes(), &viewerResponse); err != nil {
-		t.Fatalf("decode viewer response: %v", err)
-	}
-	if viewerResponse.Kind != "image" || viewerResponse.Modality != "microscopy" {
-		t.Fatalf("viewer identity = %+v, want microscopy image", viewerResponse)
-	}
-	if viewerResponse.AxisSizes.X != 2 || viewerResponse.AxisSizes.Y != 1 {
-		t.Fatalf("viewer axis sizes = %+v, want real TIFF dimensions", viewerResponse.AxisSizes)
-	}
-	if viewerResponse.AxisSizes.C != 3 || viewerResponse.AxisSizes.Z != 2 || viewerResponse.AxisSizes.T != 1 {
-		t.Fatalf("viewer axis sizes = %+v, want parsed OME stack dimensions", viewerResponse.AxisSizes)
-	}
-	if !viewerResponse.IsMultichannel {
-		t.Fatalf("is_multichannel = false, want true for OME channel stack")
-	}
-	if viewerResponse.DimsOrder != "ZCYX" || viewerResponse.Metadata.DimsOrder != "ZCYX" {
-		t.Fatalf("viewer dims order = %q metadata=%q, want ZCYX", viewerResponse.DimsOrder, viewerResponse.Metadata.DimsOrder)
-	}
-	if viewerResponse.Metadata.ArrayDType != "uint16" {
-		t.Fatalf("array_dtype = %q, want uint16", viewerResponse.Metadata.ArrayDType)
-	}
-	if !slicesEqualInts(viewerResponse.Metadata.ArrayShape, []int{2, 3, 1, 2}) {
-		t.Fatalf("array_shape = %v, want [2 3 1 2]", viewerResponse.Metadata.ArrayShape)
-	}
-	if viewerResponse.Metadata.Reader != "ome-tiff+xml+go-image" {
-		t.Fatalf("viewer metadata = %+v, want TIFF reader metadata", viewerResponse.Metadata)
-	}
-	if viewerResponse.Viewer.Status != "ready" || viewerResponse.Viewer.AssetPreparation.TilePyramid != "deferred" {
-		t.Fatalf("viewer prep = %+v, want OME stack slice delivery", viewerResponse.Viewer)
-	}
-	if viewerResponse.Viewer.AssetPreparation.NativeSupported {
-		t.Fatalf("native_supported = true, want false until full multiscale OME pyramid serving is prepared")
-	}
-	if len(viewerResponse.Viewer.Available) != 2 || viewerResponse.Viewer.Available[0] != "2d" || viewerResponse.Viewer.Available[1] != "metadata" {
-		t.Fatalf("available surfaces = %v, want 2d + metadata for OME-TIFF stack", viewerResponse.Viewer.Available)
-	}
-	for _, capability := range []string{"channel_visibility", "channel_color", "channel_lut_transport"} {
-		if !sliceContains(viewerResponse.Viewer.DisplayCapabilities, capability) {
-			t.Fatalf("display capabilities = %v, want %s", viewerResponse.Viewer.DisplayCapabilities, capability)
+	header := uploadImageHeaderMetadataForPath(matches[0], record)
+	for field, want := range map[string]any{
+		"reader": "ome-tiff+xml+go-image", "width": 2.0, "height": 1.0, "depth": 2.0, "time_count": 1.0, "channel_count": 3.0,
+		"dims_order": "ZCYX", "array_shape": []any{2.0, 3.0, 1.0, 2.0}, "array_dtype": "uint16", "scene_count": 1.0,
+	} {
+		if !reflect.DeepEqual(header[field], want) {
+			t.Errorf("%s = %v, want %v", field, header[field], want)
 		}
 	}
-
-	displayReq := httptest.NewRequest(http.MethodGet, "/v2/uploads/"+fileID+"/slice?axis=z&z=1&channels=2&window_min=600&window_max=900", nil)
-	displayReq.Header.Set("X-Ultra-User-Id", "test-user")
-	displayReq.Header.Set("X-Ultra-Org-Id", "test-org")
-	displayRec := httptest.NewRecorder()
-	router.ServeHTTP(displayRec, displayReq)
-	if displayRec.Code != http.StatusNotImplemented {
-		t.Fatalf("scientific slice status = %d body=%s, want 501 without image service", displayRec.Code, displayRec.Body.String())
+	microscopy, _ := header["microscopy"].(domain.JSONMap)
+	if names := microscopy["channel_names"]; !reflect.DeepEqual(names, []string{"DAPI", "EGFP", "Brightfield"}) {
+		t.Errorf("channel names = %v", names)
 	}
 }
 
-func TestOmeTiffUploadViewerReadsLargeImageDescription(t *testing.T) {
+func TestTheCatalogReadsALargeImageDescription(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "large-description.ome.tiff")
 	padding := strings.Repeat("x", 17*1024*1024)
 	image := testOmeTIFFStackBytesWithDescriptionPadding(t, 1, 1, 1, 2, []string{"DAPI", "Brightfield"}, []uint16{
@@ -185,162 +107,22 @@ func TestOmeTiffUploadViewerReadsLargeImageDescription(t *testing.T) {
 	if descriptor.ChannelCount != 2 || descriptor.Depth != 1 || descriptor.Width != 1 || descriptor.Height != 1 {
 		t.Fatalf("OME-TIFF descriptor dimensions = %+v, want 1x1 z1 c2", descriptor)
 	}
-	if got := descriptor.OME.Channels[1].Name; got != "Brightfield" {
+	if got := descriptor.OME.ChannelNames[1]; got != "Brightfield" {
 		t.Fatalf("OME channel[1] = %q, want Brightfield", got)
 	}
 }
 
-func TestOmeTiffDisplayAutoWindowsSixteenBitPreview(t *testing.T) {
-	t.Parallel()
-
-	uploadRoot := t.TempDir()
-	router := NewRouter(ServerDeps{
-		Version:    "test-version",
-		Store:      store.NewMemoryStore(),
-		UploadRoot: uploadRoot,
-	})
-	fileID := writeTestUploadFile(
-		t,
-		router,
-		"dim-specimen.ome.tiff",
-		testGray16TIFFBytes(t, 4, 1, []uint16{1000, 1001, 1002, 1003}),
-	)
-
-	displayReq := httptest.NewRequest(http.MethodGet, "/v2/uploads/"+fileID+"/display", nil)
-	displayReq.Header.Set("X-Ultra-User-Id", "test-user")
-	displayReq.Header.Set("X-Ultra-Org-Id", "test-org")
-	displayRec := httptest.NewRecorder()
-	router.ServeHTTP(displayRec, displayReq)
-	if displayRec.Code != http.StatusOK {
-		t.Fatalf("display status = %d body=%s", displayRec.Code, displayRec.Body.String())
+func testGray16PNGBytes(t *testing.T, width int, height int, values []uint16) []byte {
+	t.Helper()
+	img := image.NewGray16(image.Rect(0, 0, width, height))
+	for index, value := range values {
+		img.SetGray16(index%width, index/width, color.Gray16{Y: value})
 	}
-	displayImage, format, err := image.Decode(bytes.NewReader(displayRec.Body.Bytes()))
-	if err != nil {
-		t.Fatalf("decode display PNG: %v", err)
+	var buffer bytes.Buffer
+	if err := png.Encode(&buffer, img); err != nil {
+		t.Fatalf("encode test PNG: %v", err)
 	}
-	if format != "png" {
-		t.Fatalf("display format = %q, want png", format)
-	}
-	dark := color.GrayModel.Convert(displayImage.At(0, 0)).(color.Gray).Y
-	bright := color.GrayModel.Convert(displayImage.At(3, 0)).(color.Gray).Y
-	if dark > 5 || bright < 250 {
-		t.Fatalf("display gray range = dark %d bright %d, want auto-windowed 8-bit contrast", dark, bright)
-	}
-}
-
-func TestOmeTiffDisplayHonorsRequestedWindow(t *testing.T) {
-	t.Parallel()
-
-	uploadRoot := t.TempDir()
-	router := NewRouter(ServerDeps{
-		Version:    "test-version",
-		Store:      store.NewMemoryStore(),
-		UploadRoot: uploadRoot,
-	})
-	fileID := writeTestUploadFile(
-		t,
-		router,
-		"windowed-specimen.ome.tiff",
-		testGray16TIFFBytes(t, 4, 1, []uint16{1000, 1001, 1002, 1003}),
-	)
-
-	displayReq := httptest.NewRequest(
-		http.MethodGet,
-		"/v2/uploads/"+fileID+"/display?enhancement=hounsfield:1001.5:1",
-		nil,
-	)
-	displayReq.Header.Set("X-Ultra-User-Id", "test-user")
-	displayReq.Header.Set("X-Ultra-Org-Id", "test-org")
-	displayRec := httptest.NewRecorder()
-	router.ServeHTTP(displayRec, displayReq)
-	if displayRec.Code != http.StatusOK {
-		t.Fatalf("display status = %d body=%s", displayRec.Code, displayRec.Body.String())
-	}
-	displayImage, format, err := image.Decode(bytes.NewReader(displayRec.Body.Bytes()))
-	if err != nil {
-		t.Fatalf("decode display PNG: %v", err)
-	}
-	if format != "png" {
-		t.Fatalf("display format = %q, want png", format)
-	}
-	belowWindow := color.GrayModel.Convert(displayImage.At(1, 0)).(color.Gray).Y
-	aboveWindow := color.GrayModel.Convert(displayImage.At(2, 0)).(color.Gray).Y
-	if belowWindow > 5 || aboveWindow < 250 {
-		t.Fatalf("requested window mapped pixels to %d/%d, want low/high contrast split", belowWindow, aboveWindow)
-	}
-}
-
-func TestOmeTiffUploadHistogramPreservesSixteenBitValues(t *testing.T) {
-	t.Parallel()
-
-	uploadRoot := t.TempDir()
-	router := NewRouter(ServerDeps{
-		Version:    "test-version",
-		Store:      store.NewMemoryStore(),
-		UploadRoot: uploadRoot,
-	})
-	fileID := writeTestUploadFile(
-		t,
-		router,
-		"histology-intensity.ome.tiff",
-		testGray16TIFFBytes(t, 4, 1, []uint16{1000, 1001, 1002, 1003}),
-	)
-
-	histogramReq := httptest.NewRequest(http.MethodGet, "/v2/uploads/"+fileID+"/histogram?bins=8", nil)
-	histogramReq.Header.Set("X-Ultra-User-Id", "test-user")
-	histogramReq.Header.Set("X-Ultra-Org-Id", "test-org")
-	histogramRec := httptest.NewRecorder()
-	router.ServeHTTP(histogramRec, histogramReq)
-	if histogramRec.Code != http.StatusOK {
-		t.Fatalf("histogram status = %d body=%s", histogramRec.Code, histogramRec.Body.String())
-	}
-	var response struct {
-		FileID    string `json:"file_id"`
-		Bins      int    `json:"bins"`
-		DType     string `json:"dtype"`
-		Source    string `json:"source"`
-		Histogram struct {
-			Bins           []int     `json:"bins"`
-			Edges          []float64 `json:"edges"`
-			Min            float64   `json:"min"`
-			Max            float64   `json:"max"`
-			ChannelIndices []int     `json:"channel_indices"`
-			TimeIndex      int       `json:"time_index"`
-		} `json:"histogram"`
-		SampleCount int `json:"sample_count"`
-	}
-	if err := json.Unmarshal(histogramRec.Body.Bytes(), &response); err != nil {
-		t.Fatalf("decode histogram response: %v", err)
-	}
-	if response.FileID != fileID || response.Bins != 8 || response.Source != "decoded-image" {
-		t.Fatalf("histogram identity = %+v, want decoded 8-bin histogram for upload", response)
-	}
-	if response.DType != "uint16" {
-		t.Fatalf("dtype = %q, want uint16", response.DType)
-	}
-	if response.Histogram.Min != 1000 || response.Histogram.Max != 1003 {
-		t.Fatalf("histogram range = %f..%f, want original uint16 source range", response.Histogram.Min, response.Histogram.Max)
-	}
-	if response.SampleCount != 4 {
-		t.Fatalf("sample_count = %d, want four pixels", response.SampleCount)
-	}
-	if len(response.Histogram.Bins) != 8 || len(response.Histogram.Edges) != 9 {
-		t.Fatalf("histogram sizes = bins %d edges %d, want 8 and 9", len(response.Histogram.Bins), len(response.Histogram.Edges))
-	}
-	total := 0
-	nonzero := 0
-	for _, count := range response.Histogram.Bins {
-		total += count
-		if count > 0 {
-			nonzero++
-		}
-	}
-	if total != 4 || nonzero != 4 {
-		t.Fatalf("histogram counts = %v, want four source samples in four bins", response.Histogram.Bins)
-	}
-	if len(response.Histogram.ChannelIndices) != 1 || response.Histogram.ChannelIndices[0] != 0 || response.Histogram.TimeIndex != 0 {
-		t.Fatalf("histogram axes = channels %v t=%d, want channel 0 time 0", response.Histogram.ChannelIndices, response.Histogram.TimeIndex)
-	}
+	return buffer.Bytes()
 }
 
 func testOmeTIFFStackBytes(t *testing.T, width int, height int, depth int, channels int, channelNames []string, values []uint16) []byte {

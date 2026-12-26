@@ -124,7 +124,6 @@ func TestAFileThatCannotBeReadIsNamedInTheLogOnly(t *testing.T) {
 		"brain.nii":           {volume, []string{"/viewer", "/slice?axis=z&z=0", "/preview", "/display", "/scalar-volume", "/histogram"}},
 		"matrix.dtseries.nii": {matrix, []string{"/viewer"}},
 		"photo.png":           {testPNGBytes(t, 4, 4), []string{"/display?negative=true", "/histogram"}},
-		"page.tif":            {testGray16TIFFBytes(t, 4, 4, nil), []string{"/preview", "/display", "/histogram"}},
 	} {
 		fileID := uploadNamedFileForProxyTest(t, control.router, name, file.content)
 		path := uploadedSourcePathForTest(t, control.root, fileID)
@@ -193,6 +192,8 @@ func TestAStoppedServiceIsDescribedInTheLogOnly(t *testing.T) {
 	)
 	requests := []struct{ method, target, reason string }{
 		{"GET", "uploads/" + stack + "/slice?z=0", image},
+		{"GET", "uploads/" + stack + "/preview", axes},
+		{"GET", "uploads/" + stack + "/display?negative=true", axes},
 		{"GET", "uploads/" + stack + "/slice?scalar_render_mode=mask&scalar_threshold_value=1&scalar_threshold_foreground=above", axes},
 		{"GET", "uploads/" + stack + "/tiles/z/0/0/0", image},
 		{"GET", "uploads/" + stack + "/atlas", image},

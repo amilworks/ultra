@@ -93,7 +93,7 @@ Those layers are deliberately separate. If a page loads but chat fails, the fron
 
 ## Run from source (advanced)
 
-If you want hot reload or to iterate on the app code without rebuilding images, run the services directly from source instead of the Docker Compose path above. This needs the language toolchains installed and does **not** include the libbioimage image service unless you build and run it yourself (the Docker Compose path is the supported way to get the imaging engine). Leave `ULTRA_CONTROL_IMAGE_SERVICE_URL` empty to use the legacy native image path.
+If you want hot reload or to iterate on the app code without rebuilding images, run the services directly from source instead of the Docker Compose path above. This needs the language toolchains installed and does **not** include the libbioimage image service unless you build and run it yourself (the Docker Compose path is the supported way to get the imaging engine). Without it, leave `ULTRA_CONTROL_IMAGE_SERVICE_URL` empty: photos, NIfTI volumes, and 3D scenes still open, while TIFF and microscope files can only be uploaded and downloaded.
 
 ### Before You Start
 

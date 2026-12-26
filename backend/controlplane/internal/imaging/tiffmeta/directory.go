@@ -42,28 +42,28 @@ func readHeader(file io.ReaderAt) (binary.ByteOrder, uint32, error) {
 	}
 	if magic := order.Uint16(header[2:4]); magic != 42 {
 		if magic == 43 {
-			return order, 0, errors.New("BigTIFF is not supported by the native preview reader")
+			return order, 0, errors.New("BigTIFF is not supported")
 		}
 		return order, 0, fmt.Errorf("unsupported TIFF magic %d", magic)
 	}
 	return order, order.Uint32(header[4:8]), nil
 }
 
-func readDirectory(file io.ReaderAt, order binary.ByteOrder, offset uint32) ([]field, uint32, error) {
+func readDirectory(file io.ReaderAt, order binary.ByteOrder, offset uint32) ([]field, error) {
 	if offset == 0 {
-		return nil, 0, errors.New("TIFF IFD offset is empty")
+		return nil, errors.New("TIFF IFD offset is empty")
 	}
 	var countBytes [2]byte
 	if _, err := file.ReadAt(countBytes[:], int64(offset)); err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	count := int(order.Uint16(countBytes[:]))
 	if count < 0 || count > 4096 {
-		return nil, 0, fmt.Errorf("TIFF IFD entry count %d is out of range", count)
+		return nil, fmt.Errorf("TIFF IFD entry count %d is out of range", count)
 	}
-	raw := make([]byte, count*12+4)
+	raw := make([]byte, count*12)
 	if _, err := file.ReadAt(raw, int64(offset)+2); err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	entries := make([]field, 0, count)
 	for index := 0; index < count; index++ {
@@ -77,8 +77,7 @@ func readDirectory(file io.ReaderAt, order binary.ByteOrder, offset uint32) ([]f
 			ValueBytes: valueBytes,
 		})
 	}
-	nextOffset := order.Uint32(raw[count*12 : count*12+4])
-	return entries, nextOffset, nil
+	return entries, nil
 }
 
 func readValue(file io.ReaderAt, order binary.ByteOrder, entry field) ([]byte, error) {
@@ -118,25 +117,6 @@ func typeSize(dataType uint16) int {
 	}
 }
 
-func directoryOffsets(file io.ReaderAt, order binary.ByteOrder, firstOffset uint32, limit int) ([]uint32, error) {
-	offsets := []uint32{}
-	seen := map[uint32]bool{}
-	offset := firstOffset
-	for offset != 0 && (limit <= 0 || len(offsets) < limit) {
-		if seen[offset] {
-			return offsets, errors.New("TIFF IFD chain contains a cycle")
-		}
-		seen[offset] = true
-		offsets = append(offsets, offset)
-		_, nextOffset, err := readDirectory(file, order, offset)
-		if err != nil {
-			return offsets, err
-		}
-		offset = nextOffset
-	}
-	return offsets, nil
-}
-
 func imageDescription(path string) (string, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -149,7 +129,7 @@ func imageDescription(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	entries, _, err := readDirectory(file, order, firstIFDOffset)
+	entries, err := readDirectory(file, order, firstIFDOffset)
 	if err != nil {
 		return "", err
 	}

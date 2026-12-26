@@ -187,6 +187,86 @@ func TestResourceKindClassifiesBinaryAndTextDocuments(t *testing.T) {
 	}
 }
 
+func TestAnAdjustedSixteenBitPhotoUsesTheWholeRangeOfGray(t *testing.T) {
+	t.Parallel()
+
+	uploadRoot := t.TempDir()
+	router := NewRouter(ServerDeps{
+		Version:    "test-version",
+		Store:      store.NewMemoryStore(),
+		UploadRoot: uploadRoot,
+	})
+	fileID := writeTestUploadFile(
+		t,
+		router,
+		"dim-specimen.png",
+		testGray16PNGBytes(t, 4, 1, []uint16{1000, 1001, 1002, 1003}),
+	)
+
+	displayReq := httptest.NewRequest(http.MethodGet, "/v2/uploads/"+fileID+"/display?gamma=1", nil)
+	displayReq.Header.Set("X-Ultra-User-Id", "test-user")
+	displayReq.Header.Set("X-Ultra-Org-Id", "test-org")
+	displayRec := httptest.NewRecorder()
+	router.ServeHTTP(displayRec, displayReq)
+	if displayRec.Code != http.StatusOK {
+		t.Fatalf("display status = %d body=%s", displayRec.Code, displayRec.Body.String())
+	}
+	displayImage, format, err := image.Decode(bytes.NewReader(displayRec.Body.Bytes()))
+	if err != nil {
+		t.Fatalf("decode display PNG: %v", err)
+	}
+	if format != "png" {
+		t.Fatalf("display format = %q, want png", format)
+	}
+	dark := color.GrayModel.Convert(displayImage.At(0, 0)).(color.Gray).Y
+	bright := color.GrayModel.Convert(displayImage.At(3, 0)).(color.Gray).Y
+	if dark > 5 || bright < 250 {
+		t.Fatalf("display gray range = dark %d bright %d, want auto-windowed 8-bit contrast", dark, bright)
+	}
+}
+
+func TestASixteenBitPhotoHonorsTheRequestedWindow(t *testing.T) {
+	t.Parallel()
+
+	uploadRoot := t.TempDir()
+	router := NewRouter(ServerDeps{
+		Version:    "test-version",
+		Store:      store.NewMemoryStore(),
+		UploadRoot: uploadRoot,
+	})
+	fileID := writeTestUploadFile(
+		t,
+		router,
+		"windowed-specimen.png",
+		testGray16PNGBytes(t, 4, 1, []uint16{1000, 1001, 1002, 1003}),
+	)
+
+	displayReq := httptest.NewRequest(
+		http.MethodGet,
+		"/v2/uploads/"+fileID+"/display?enhancement=hounsfield:1001.5:1",
+		nil,
+	)
+	displayReq.Header.Set("X-Ultra-User-Id", "test-user")
+	displayReq.Header.Set("X-Ultra-Org-Id", "test-org")
+	displayRec := httptest.NewRecorder()
+	router.ServeHTTP(displayRec, displayReq)
+	if displayRec.Code != http.StatusOK {
+		t.Fatalf("display status = %d body=%s", displayRec.Code, displayRec.Body.String())
+	}
+	displayImage, format, err := image.Decode(bytes.NewReader(displayRec.Body.Bytes()))
+	if err != nil {
+		t.Fatalf("decode display PNG: %v", err)
+	}
+	if format != "png" {
+		t.Fatalf("display format = %q, want png", format)
+	}
+	belowWindow := color.GrayModel.Convert(displayImage.At(1, 0)).(color.Gray).Y
+	aboveWindow := color.GrayModel.Convert(displayImage.At(2, 0)).(color.Gray).Y
+	if belowWindow > 5 || aboveWindow < 250 {
+		t.Fatalf("requested window mapped pixels to %d/%d, want low/high contrast split", belowWindow, aboveWindow)
+	}
+}
+
 func TestUploadedImageDisplayCanSelectRGBChannel(t *testing.T) {
 	t.Parallel()
 
@@ -225,6 +305,79 @@ func TestUploadedImageDisplayCanSelectRGBChannel(t *testing.T) {
 	second := color.RGBAModel.Convert(displayImage.At(1, 0)).(color.RGBA)
 	if first.R != 10 || first.G != 10 || first.B != 10 || second.R != 180 || second.G != 180 || second.B != 180 {
 		t.Fatalf("selected green channel pixels = %#v %#v, want grayscale 10 and 180", first, second)
+	}
+}
+
+func TestTheHistogramOfAPhotoPreservesSixteenBitValues(t *testing.T) {
+	t.Parallel()
+
+	uploadRoot := t.TempDir()
+	router := NewRouter(ServerDeps{
+		Version:    "test-version",
+		Store:      store.NewMemoryStore(),
+		UploadRoot: uploadRoot,
+	})
+	fileID := writeTestUploadFile(
+		t,
+		router,
+		"histology-intensity.png",
+		testGray16PNGBytes(t, 4, 1, []uint16{1000, 1001, 1002, 1003}),
+	)
+
+	histogramReq := httptest.NewRequest(http.MethodGet, "/v2/uploads/"+fileID+"/histogram?bins=8", nil)
+	histogramReq.Header.Set("X-Ultra-User-Id", "test-user")
+	histogramReq.Header.Set("X-Ultra-Org-Id", "test-org")
+	histogramRec := httptest.NewRecorder()
+	router.ServeHTTP(histogramRec, histogramReq)
+	if histogramRec.Code != http.StatusOK {
+		t.Fatalf("histogram status = %d body=%s", histogramRec.Code, histogramRec.Body.String())
+	}
+	var response struct {
+		FileID    string `json:"file_id"`
+		Bins      int    `json:"bins"`
+		DType     string `json:"dtype"`
+		Source    string `json:"source"`
+		Histogram struct {
+			Bins           []int     `json:"bins"`
+			Edges          []float64 `json:"edges"`
+			Min            float64   `json:"min"`
+			Max            float64   `json:"max"`
+			ChannelIndices []int     `json:"channel_indices"`
+			TimeIndex      int       `json:"time_index"`
+		} `json:"histogram"`
+		SampleCount int `json:"sample_count"`
+	}
+	if err := json.Unmarshal(histogramRec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode histogram response: %v", err)
+	}
+	if response.FileID != fileID || response.Bins != 8 || response.Source != "decoded-image" {
+		t.Fatalf("histogram identity = %+v, want decoded 8-bin histogram for upload", response)
+	}
+	if response.DType != "uint16" {
+		t.Fatalf("dtype = %q, want uint16", response.DType)
+	}
+	if response.Histogram.Min != 1000 || response.Histogram.Max != 1003 {
+		t.Fatalf("histogram range = %f..%f, want original uint16 source range", response.Histogram.Min, response.Histogram.Max)
+	}
+	if response.SampleCount != 4 {
+		t.Fatalf("sample_count = %d, want four pixels", response.SampleCount)
+	}
+	if len(response.Histogram.Bins) != 8 || len(response.Histogram.Edges) != 9 {
+		t.Fatalf("histogram sizes = bins %d edges %d, want 8 and 9", len(response.Histogram.Bins), len(response.Histogram.Edges))
+	}
+	total := 0
+	nonzero := 0
+	for _, count := range response.Histogram.Bins {
+		total += count
+		if count > 0 {
+			nonzero++
+		}
+	}
+	if total != 4 || nonzero != 4 {
+		t.Fatalf("histogram counts = %v, want four source samples in four bins", response.Histogram.Bins)
+	}
+	if len(response.Histogram.ChannelIndices) != 1 || response.Histogram.ChannelIndices[0] != 0 || response.Histogram.TimeIndex != 0 {
+		t.Fatalf("histogram axes = channels %v t=%d, want channel 0 time 0", response.Histogram.ChannelIndices, response.Histogram.TimeIndex)
 	}
 }
 

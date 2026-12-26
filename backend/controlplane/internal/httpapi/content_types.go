@@ -20,14 +20,7 @@ func uploadChannelCount(contentType string) int {
 	}
 }
 
-func uploadNeedsBrowserPNG(originalName string, contentType string) bool {
-	return isTIFFUpload(originalName, contentType)
-}
-
-func uploadRequestNeedsBrowserPNG(originalName string, contentType string, r *http.Request) bool {
-	if uploadNeedsBrowserPNG(originalName, contentType) {
-		return true
-	}
+func uploadRequestNeedsBrowserPNG(r *http.Request) bool {
 	if r == nil {
 		return false
 	}
@@ -160,11 +153,6 @@ func isTextDocumentUpload(originalName string, contentType string) bool {
 		return true
 	}
 	return false
-}
-
-func isOmeTIFFName(originalName string) bool {
-	lowerName := strings.ToLower(strings.TrimSpace(originalName))
-	return strings.HasSuffix(lowerName, ".ome.tif") || strings.HasSuffix(lowerName, ".ome.tiff")
 }
 
 func isTIFFUpload(originalName string, contentType string) bool {

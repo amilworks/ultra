@@ -471,6 +471,17 @@ func imageErrorStatus(w http.ResponseWriter, r *http.Request, err error) int {
 	return status
 }
 
+// decodedPictureBytes is the memory that the pixels of a picture take. A number that is too large to count does not
+// fit into any budget.
+func decodedPictureBytes(width, height int) int64 {
+	pixels, counted := checkedNonNegativeProduct(int64(width), int64(height))
+	size, sized := checkedNonNegativeProduct(pixels, decodedBytesPerPixel)
+	if !counted || !sized {
+		return math.MaxInt64
+	}
+	return size
+}
+
 func checkedNonNegativeProduct(a, b int64) (int64, bool) {
 	if a < 0 || b < 0 {
 		return 0, false

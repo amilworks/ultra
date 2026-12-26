@@ -19,7 +19,6 @@ import (
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/cifti"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/rasterhead"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/tiffmeta"
-	"golang.org/x/image/tiff"
 )
 
 func (deps ServerDeps) handleServeUpload(w http.ResponseWriter, r *http.Request) {
@@ -32,15 +31,17 @@ func (deps ServerDeps) handleServeUpload(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	record, path := source.record, source.path
-	// OME-Zarr is a directory, not a file — http.ServeFile below would fail on it. Render a
-	// display/preview PNG natively via the ngff-service (its /slice is the omero-aware plane
-	// render). Covers both /display and /preview, which share this handler.
-	if source.reader == readerNgff {
+	// A browser shows neither a TIFF file nor the folder of an OME-Zarr store. The service that reads it draws a plane.
+	if source.reader != readerGo {
 		q := url.Values{}
 		for _, key := range []string{"t", "z", "channels"} {
 			if v := strings.TrimSpace(r.URL.Query().Get(key)); v != "" {
 				q.Set(key, v)
 			}
+		}
+		if source.reader == readerImage {
+			deps.serveImageServicePicture(w, r, path, q)
+			return
 		}
 		deps.ngffService().proxyPicture(w, r, deps.imageCache, "/slice", q, "", path)
 		return
@@ -56,47 +57,15 @@ func (deps ServerDeps) handleServeUpload(w http.ResponseWriter, r *http.Request)
 	serveUploadFile(w, r, record, path)
 }
 
-// writeNativeUploadViewer describes what Go itself can show of an image: the first page of a TIFF, or a photo. When Go
-// cannot read the file, it writes nothing and returns false.
+// writeNativeUploadViewer describes a photo, which the browser shows itself. When Go cannot read the file, it writes
+// nothing and returns false.
 func (deps ServerDeps) writeNativeUploadViewer(w http.ResponseWriter, record resourceRecord, path string) bool {
 	imageInfo, err := uploadImageDescriptorForPath(path, record.ContentType)
 	if err != nil {
 		return false
 	}
-	if imageInfo.OME != nil {
-		if validatePreviewSource(path) != nil { // the text also describes samples that Go does not read
-			return false
-		}
-		deps.writeOMETiffUploadViewer(w, record, imageInfo)
-		return true
-	}
-	width, height, warnings := imageInfo.Width, imageInfo.Height, []string{}
 	fileIDSegment := url.PathEscape(record.FileID)
 	channelCount := imageInfo.ChannelCount
-	isTIFF := isTIFFUpload(record.OriginalName, record.ContentType)
-	isOME := isOmeTIFFName(record.OriginalName)
-	modality := "image"
-	reader := "go-image"
-	arrayDType := imageInfo.ArrayDType
-	viewerStatus := "ready"
-	warmupMode := "lazy"
-	nativeSupported := true
-	tilePyramid := "none"
-	if isTIFF {
-		reader = "go-image+tiff"
-		if strings.TrimSpace(arrayDType) == "" {
-			arrayDType = "unknown"
-		}
-		viewerStatus = "preview-ready"
-		warmupMode = "deferred"
-		nativeSupported = false
-		tilePyramid = "deferred"
-		warnings = append(warnings, "TIFF first-plane preview is available; full multiscale tile and volume preparation is deferred.")
-	}
-	if isOME {
-		modality = "microscopy"
-		warnings = append(warnings, "OME metadata and multi-scene series extraction are not yet materialized in the native viewer.")
-	}
 	serviceURLs := map[string]any{
 		"preview":   "/v2/uploads/" + fileIDSegment + "/preview",
 		"display":   "/v2/uploads/" + fileIDSegment + "/display",
@@ -107,15 +76,15 @@ func (deps ServerDeps) writeNativeUploadViewer(w http.ResponseWriter, record res
 		"kind":          "image",
 		"file_id":       record.FileID,
 		"original_name": record.OriginalName,
-		"modality":      modality,
+		"modality":      "image",
 		"backend_mode":  "direct",
 		"dims_order":    imageInfo.DimsOrder,
 		"axis_sizes": map[string]int{
 			"T": 1,
 			"C": channelCount,
 			"Z": 1,
-			"Y": height,
-			"X": width,
+			"Y": imageInfo.Height,
+			"X": imageInfo.Width,
 		},
 		"selected_indices": map[string]int{"T": 0, "C": 0, "Z": 0},
 		"is_volume":        false,
@@ -123,172 +92,32 @@ func (deps ServerDeps) writeNativeUploadViewer(w http.ResponseWriter, record res
 		"is_multichannel":  channelCount > 1,
 		"service_urls":     serviceURLs,
 		"metadata": map[string]any{
-			"reader":       reader,
+			"reader":       "go-image",
 			"dims_order":   imageInfo.DimsOrder,
 			"array_shape":  imageInfo.ArrayShape,
-			"array_dtype":  arrayDType,
+			"array_dtype":  imageInfo.ArrayDType,
 			"scene_count":  1,
-			"warnings":     warnings,
-			"content_type": record.ContentType,
-			"size_bytes":   record.SizeBytes,
-			"sha256":       record.SHA256,
-		},
-		"viewer": map[string]any{
-			"status":             viewerStatus,
-			"warmup_mode":        warmupMode,
-			"backend_mode":       "direct",
-			"default_surface":    "2d",
-			"available_surfaces": []string{"2d", "metadata"},
-			"service_urls":       serviceURLs,
-			"asset_preparation": map[string]any{
-				"status":                viewerStatus,
-				"native_supported":      nativeSupported,
-				"tile_pyramid":          tilePyramid,
-				"volume_representation": "none",
-			},
-		},
-	})
-	return true
-}
-
-func (deps ServerDeps) writeOMETiffUploadViewer(w http.ResponseWriter, record resourceRecord, imageInfo uploadImageDescriptor) {
-	meta := imageInfo.OME
-	if meta == nil {
-		writeError(w, http.StatusUnsupportedMediaType, errors.New("OME-TIFF metadata is unavailable"))
-		return
-	}
-	fileIDSegment := url.PathEscape(record.FileID)
-	serviceURLs := map[string]any{
-		"preview":   "/v2/uploads/" + fileIDSegment + "/preview",
-		"display":   "/v2/uploads/" + fileIDSegment + "/display",
-		"slice":     "/v2/uploads/" + fileIDSegment + "/slice",
-		"histogram": "/v2/uploads/" + fileIDSegment + "/histogram",
-	}
-	selectedZ := positiveIntOr(meta.SizeZ, 1) / 2
-	selectedC := meta.DefaultChannel()
-	channelColors := meta.Colors()
-	spacing := meta.Spacing()
-	// OME-TIFF is non-medical microscopy: 2D-only for now. The multichannel 3D render
-	// is not shippable yet, so we lead with reliable 2D + first-class Z/T scrubbing.
-	// volume_mode stays "slice_stack" below so the 2D Z scrub still knows it is a
-	// stack — only the 3D surfaces are withheld. Mirrors the engine-backed viewerinfo
-	// policy (3D surfaces are medical-only); medical NIfTI/DICOM keep 3D elsewhere.
-	availableSurfaces := []string{"2d", "metadata"}
-	displayCapabilities := []string{"slice_navigation", "intensity_window"}
-	viewerCapabilities := []string{"webgl_first_paint", "direct_delivery", "linear_sampling", "slice_navigation"}
-	measurementPolicy := "pixel-only"
-	if meta.HasSpacing() {
-		displayCapabilities = append(displayCapabilities, "physical_scale")
-		viewerCapabilities = append(viewerCapabilities, "physical_scale")
-		measurementPolicy = "spacing-aware"
-	}
-	if meta.SizeC > 1 {
-		displayCapabilities = append(
-			displayCapabilities,
-			"channel_visibility",
-			"channel_color",
-			"channel_lut_transport",
-		)
-		viewerCapabilities = append(viewerCapabilities, "channel_selection")
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"kind":          "image",
-		"file_id":       record.FileID,
-		"original_name": record.OriginalName,
-		"modality":      "microscopy",
-		"backend_mode":  "direct",
-		"dims_order":    imageInfo.DimsOrder,
-		"axis_sizes": map[string]int{
-			"T": positiveIntOr(meta.SizeT, 1),
-			"C": positiveIntOr(meta.SizeC, 1),
-			"Z": positiveIntOr(meta.SizeZ, 1),
-			"Y": positiveIntOr(meta.SizeY, imageInfo.Height),
-			"X": positiveIntOr(meta.SizeX, imageInfo.Width),
-		},
-		"selected_indices": map[string]int{"T": 0, "C": selectedC, "Z": selectedZ},
-		"is_volume":        meta.SizeZ > 1,
-		"is_timeseries":    meta.SizeT > 1,
-		"is_multichannel":  meta.SizeC > 1,
-		"phys": map[string]any{
-			"resource_uniq":    record.FileID,
-			"name":             record.OriginalName,
-			"x":                positiveIntOr(meta.SizeX, imageInfo.Width),
-			"y":                positiveIntOr(meta.SizeY, imageInfo.Height),
-			"z":                positiveIntOr(meta.SizeZ, 1),
-			"t":                positiveIntOr(meta.SizeT, 1),
-			"ch":               positiveIntOr(meta.SizeC, 1),
-			"pixel_depth":      meta.PixelDepth(),
-			"pixel_format":     meta.PixelFormat(),
-			"pixel_size":       []float64{spacing["x"], spacing["y"], spacing["z"], 1},
-			"pixel_units":      []string{nonEmptyString(meta.PhysicalUnitX, "px"), nonEmptyString(meta.PhysicalUnitY, "px"), nonEmptyString(meta.PhysicalUnitZ, "slice"), "frame"},
-			"channel_names":    meta.ChannelNames,
-			"display_channels": []int{selectedC},
-			"channel_colors":   omeChannelColorPayload(channelColors),
-			"units":            "physical",
-		},
-		"display_defaults": map[string]any{
-			"enhancement":     "d",
-			"negative":        false,
-			"rotate":          0,
-			"fusion_method":   "m",
-			"channel_mode":    "single",
-			"channels":        []int{selectedC},
-			"channel_colors":  channelColors,
-			"time_index":      0,
-			"z_index":         selectedZ,
-			"volume_channel":  selectedC,
-			"volume_clip_min": map[string]float64{"x": 0, "y": 0, "z": 0},
-			"volume_clip_max": map[string]float64{"x": 1, "y": 1, "z": 1},
-		},
-		"service_urls": serviceURLs,
-		"metadata": map[string]any{
-			"reader":           "ome-tiff+xml+go-image",
-			"dims_order":       imageInfo.DimsOrder,
-			"array_shape":      imageInfo.ArrayShape,
-			"array_dtype":      imageInfo.ArrayDType,
-			"physical_spacing": spacing,
-			"scene":            meta.SceneName,
-			"scene_count":      positiveIntOr(meta.SceneCount, 1),
-			"header": map[string]string{
-				"OME DimensionOrder": meta.DimensionOrder,
-			},
-			"microscopy": map[string]any{
-				"channel_names":      meta.ChannelNames,
-				"dimensions_present": imageInfo.DimsOrder,
-				"current_scene":      meta.SceneName,
-				"scene_names":        []string{meta.SceneName},
-			},
 			"warnings":     []string{},
 			"content_type": record.ContentType,
 			"size_bytes":   record.SizeBytes,
 			"sha256":       record.SHA256,
 		},
 		"viewer": map[string]any{
-			"status":               "ready",
-			"warmup_mode":          "lazy",
-			"backend_mode":         "direct",
-			"default_surface":      "2d",
-			"available_surfaces":   availableSurfaces,
-			"default_axis":         "z",
-			"slice_axes":           []string{"z"},
-			"channel_mode":         "single",
-			"volume_mode":          "slice_stack",
-			"render_policy":        "scalar",
-			"delivery_mode":        "direct",
-			"first_paint_mode":     "webgl",
-			"measurement_policy":   measurementPolicy,
-			"texture_policy":       "linear",
-			"display_capabilities": displayCapabilities,
-			"viewer_capabilities":  viewerCapabilities,
-			"service_urls":         serviceURLs,
+			"status":             "ready",
+			"warmup_mode":        "lazy",
+			"backend_mode":       "direct",
+			"default_surface":    "2d",
+			"available_surfaces": []string{"2d", "metadata"},
+			"service_urls":       serviceURLs,
 			"asset_preparation": map[string]any{
 				"status":                "ready",
-				"native_supported":      false,
-				"tile_pyramid":          "deferred",
-				"volume_representation": "slice_stack",
+				"native_supported":      true,
+				"tile_pyramid":          "none",
+				"volume_representation": "none",
 			},
 		},
 	})
+	return true
 }
 
 // resourceThumbnailCapability reports whether handleServeResourceThumbnail can draw the file now, and what the thumbnail
@@ -363,7 +192,7 @@ func uploadImageDescriptorForPath(path string, contentType string) (uploadImageD
 	defer func() {
 		_ = file.Close()
 	}()
-	config, _, err := openUploadImage(file, 0)
+	config, err := pictureConfig(file)
 	if err != nil {
 		return uploadImageDescriptor{}, err
 	}
@@ -436,8 +265,8 @@ type uploadPreviewTransform struct {
 	ChannelsRequested bool
 }
 
-func serveUploadAsPNG(w http.ResponseWriter, path string, transform uploadPreviewTransform, request ...*http.Request) error {
-	img, release, err := decodeUploadPreviewImage(path, transform, request...)
+func serveUploadAsPNG(w http.ResponseWriter, path string, transform uploadPreviewTransform) error {
+	img, release, err := decodeUploadImage(path)
 	if err != nil {
 		return err
 	}
@@ -453,15 +282,7 @@ func sendPNG(w http.ResponseWriter, picture image.Image) {
 	_ = png.Encode(w, picture)
 }
 
-func decodeUploadPreviewImage(path string, transform uploadPreviewTransform, request ...*http.Request) (image.Image, func(), error) {
-	page := 0
-	if omeMeta, err := tiffmeta.ReadOME(path); err == nil {
-		page = omeMeta.Page(selectOMEPlane(omeMeta, transform, request...))
-	}
-	return decodeUploadImage(path, page)
-}
-
-func decodeUploadImage(path string, page int) (image.Image, func(), error) {
+func decodeUploadImage(path string) (image.Image, func(), error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, nil, err
@@ -469,29 +290,30 @@ func decodeUploadImage(path string, page int) (image.Image, func(), error) {
 	defer func() {
 		_ = file.Close()
 	}()
-	return decodeOpenImage(file, page)
+	return decodeOpenImage(file)
 }
 
-// decodeOpenImage decodes a picture, or one page of a TIFF file, if its pixels fit beside those that are in use. The
-// caller releases them when it is done.
-func decodeOpenImage(file *os.File, page int) (image.Image, func(), error) {
-	config, decode, err := openUploadImage(file, page)
+// decodeOpenImage decodes a photo, if its pixels fit beside those that are in use. The caller releases them when it is
+// done. Only the image service draws TIFF files, also those with the name of a photo.
+func decodeOpenImage(file *os.File) (image.Image, func(), error) {
+	if tiffmeta.IsTIFF(file) {
+		return nil, nil, errors.New("image could not be decoded: it is a TIFF file")
+	}
+	config, _, err := image.DecodeConfig(file)
 	if err != nil {
 		return nil, nil, fmt.Errorf("image could not be decoded: %w", err)
 	}
 	if config.Width < 1 || config.Height < 1 {
 		return nil, nil, errors.New("image has no pixels")
 	}
-	pixels, counted := checkedNonNegativeProduct(int64(config.Width), int64(config.Height))
-	size, sized := checkedNonNegativeProduct(pixels, decodedBytesPerPixel)
-	if !counted || !sized {
-		return nil, nil, errImageTooLarge
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return nil, nil, err
 	}
-	release, err := previewInFlightBudget.admit(size)
+	release, err := previewInFlightBudget.admit(decodedPictureBytes(config.Width, config.Height))
 	if err != nil {
 		return nil, nil, err
 	}
-	img, err := decode()
+	img, _, err := image.Decode(file)
 	if err != nil {
 		release()
 		return nil, nil, fmt.Errorf("image could not be decoded: %w", err)
@@ -499,26 +321,13 @@ func decodeOpenImage(file *os.File, page int) (image.Image, func(), error) {
 	return img, release, nil
 }
 
-// openUploadImage reads the header of a picture, or of one page of a TIFF file. Its pixels are read by decode.
-func openUploadImage(file *os.File, page int) (config image.Config, decode func() (image.Image, error), err error) {
+// pictureConfig reads the size and the color model of a photo or a TIFF file, without the pixels.
+func pictureConfig(file *os.File) (image.Config, error) {
 	if tiffmeta.IsTIFF(file) {
-		source := io.NewSectionReader(file, 0, math.MaxInt64)
-		if page > 0 {
-			if source, err = tiffmeta.OpenPage(file, page); err != nil {
-				return image.Config{}, nil, err
-			}
-		}
-		config, err = tiffmeta.DecodeConfig(source)
-		return config, func() (image.Image, error) { return tiff.Decode(source) }, err
+		return tiffmeta.DecodeConfig(file)
 	}
-	config, _, err = image.DecodeConfig(file)
-	return config, func() (image.Image, error) {
-		if _, err := file.Seek(0, io.SeekStart); err != nil {
-			return nil, err
-		}
-		img, _, err := image.Decode(file)
-		return img, err
-	}, err
+	config, _, err := image.DecodeConfig(file)
+	return config, err
 }
 
 func uploadPreviewTransformFromRequest(r *http.Request) uploadPreviewTransform {

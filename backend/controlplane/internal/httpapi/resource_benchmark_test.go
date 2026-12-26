@@ -256,12 +256,7 @@ func benchmarkCatalogStoreWithCaptions(b *testing.B, root string, records []reso
 			CreatedAt:    benchmarkFileTime(b, record),
 			UpdatedAt:    domain.Now(),
 			Metadata: domain.JSONMap{
-				"data_agent": domain.JSONMap{
-					"caption_resources": domain.JSONMap{
-						"status":  "succeeded",
-						"caption": fmt.Sprintf("Deterministic metadata caption %03d for resource discovery.", index%10),
-					},
-				},
+				"descriptor": fmt.Sprintf("Deterministic metadata caption %03d for resource discovery.", index%10),
 			},
 		})
 		if err != nil {

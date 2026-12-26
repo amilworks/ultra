@@ -73,8 +73,8 @@ func resourceRecordMatchesQuery(resource domain.ResourceRecord, query string) bo
 	return resourceMatchesParsedSearchQuery(resource, parseResourceSearchQuery(query))
 }
 
-// resourceDescriptorPaths are the places in the metadata of a file that describe what it shows.
-var resourceDescriptorPaths = []string{
+// resourceDescriptors are the entries in the metadata of a file that describe what it shows.
+var resourceDescriptors = []string{
 	"label",
 	"labels",
 	"descriptor",
@@ -86,18 +86,6 @@ var resourceDescriptorPaths = []string{
 	"modality",
 	"organism",
 	"species",
-	"data_agent.caption_resources.caption",
-	"data_agent.caption_resources.summary",
-	"data_agent.extract_metadata.caption",
-	"data_agent.extract_metadata.summary",
-	"data_agent.extract_metadata.label",
-	"data_agent.extract_metadata.labels",
-	"data_agent.extract_metadata.descriptor",
-	"data_agent.extract_metadata.descriptors",
-	"data_agent.extract_metadata.scientific_descriptor",
-	"data_agent.extract_metadata.scientific_descriptors",
-	"data_agent.quality_check_resources.summary",
-	"data_agent.organize_resources.summary",
 }
 
 // resourceMatchesDescriptors tells whether each descriptor is a tag of the file or part of a text that describes it.
@@ -107,13 +95,12 @@ func resourceMatchesDescriptors(resource domain.ResourceRecord, required []strin
 		return true
 	}
 	tags := resourceTagKeys(tagsForResource(resource))
-	metadata := plainJSON(resource.Metadata)
+	metadata, _ := plainJSON(resource.Metadata).(map[string]any)
 	var texts []string
-	for _, path := range resourceDescriptorPaths {
-		value, _ := metadataAt(metadata, strings.Split(path, "."))
-		elements, isList := value.([]any)
+	for _, name := range resourceDescriptors {
+		elements, isList := metadata[name].([]any)
 		if !isList {
-			elements = []any{value}
+			elements = []any{metadata[name]}
 		}
 		for _, element := range elements {
 			texts = append(texts, metadataText(element))

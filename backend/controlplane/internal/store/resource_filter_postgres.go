@@ -103,9 +103,9 @@ func resourceFilterSQL(input domain.ResourceListInput) (string, pgx.StrictNamedA
 		text := value(descriptor)
 		where(`(r.metadata->'tag_keys' ? `, text, ` OR EXISTS (
     SELECT 1
-    FROM unnest(`, value(resourceDescriptorPaths), `::text[]) AS descriptor(path)
-    CROSS JOIN LATERAL jsonb_path_query(r.metadata #> string_to_array(descriptor.path, '.'), '$[*]') AS element(value)
-    WHERE r.metadata #> string_to_array(descriptor.path, '.') IS NOT NULL AND strpos(lower(element.value #>> '{}'), `, text, `) > 0
+    FROM unnest(`, value(resourceDescriptors), `::text[]) AS descriptor(name)
+    CROSS JOIN LATERAL jsonb_path_query(r.metadata -> descriptor.name, '$[*]') AS element(value)
+    WHERE strpos(lower(element.value #>> '{}'), `, text, `) > 0
   ))`)
 	}
 	for _, wanted := range metadataConditions(input.MetadataFilters) {

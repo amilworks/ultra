@@ -3412,64 +3412,6 @@ func TestV2ResourceDownloadRejectsCatalogPathOutsideUploadRoot(t *testing.T) {
 	}
 }
 
-func TestResourceRecordFromCatalogExposesDataAgentMetadata(t *testing.T) {
-	t.Parallel()
-
-	createdAt := time.Date(2026, 6, 8, 14, 30, 0, 0, time.UTC)
-	record := (ServerDeps{}).resourceRecordFromCatalog(t.TempDir(), domain.ResourceRecord{
-		ResourceID:   "file_agent_captioned",
-		OriginalName: "prairie-cell-image.png",
-		ContentType:  "image/png",
-		SizeBytes:    42,
-		SHA256:       "abc123",
-		SourceType:   "upload",
-		ResourceKind: "image",
-		OwnerUserID:  "field-scientist",
-		OwnerOrgID:   "lab-alpha",
-		CreatedAt:    createdAt,
-		Metadata: domain.JSONMap{
-			"label": "NPH",
-			"data_agent": domain.JSONMap{
-				"caption_resources": domain.JSONMap{
-					"status":         "succeeded",
-					"job_id":         "data_agent_job_caption",
-					"summary_kind":   "caption_generation",
-					"caption":        "Prairie microscopy image with deterministic metadata caption.",
-					"caption_source": "deterministic_metadata",
-					"completed_at":   createdAt.Format(time.RFC3339Nano),
-				},
-			},
-		},
-	})
-
-	payload, err := json.Marshal(resourcesResponse{Count: 1, Resources: []resourceRecord{record}})
-	if err != nil {
-		t.Fatalf("marshal resources response: %v", err)
-	}
-	var decoded resourcesResponse
-	if err := json.Unmarshal(payload, &decoded); err != nil {
-		t.Fatalf("decode resources response: %v", err)
-	}
-	if decoded.Count != 1 || len(decoded.Resources) != 1 {
-		t.Fatalf("decoded resources = %+v, want one resource", decoded)
-	}
-	metadata := decoded.Resources[0].Metadata
-	if metadata["label"] != "NPH" {
-		t.Fatalf("metadata label = %#v, want preserved NPH label", metadata["label"])
-	}
-	agent, ok := metadata["data_agent"].(map[string]any)
-	if !ok {
-		t.Fatalf("metadata data_agent = %#v, want object", metadata["data_agent"])
-	}
-	caption, ok := agent["caption_resources"].(map[string]any)
-	if !ok {
-		t.Fatalf("caption_resources = %#v, want object", agent["caption_resources"])
-	}
-	if caption["status"] != "succeeded" || caption["caption"] == "" || caption["job_id"] != "data_agent_job_caption" {
-		t.Fatalf("caption_resources metadata = %#v, want persisted caption job state", caption)
-	}
-}
-
 func TestResourceThumbnailMetadataIsConservative(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -3634,7 +3576,7 @@ func TestResourceKindClassifiesBinaryAndTextDocuments(t *testing.T) {
 	}
 }
 
-func TestV2ResourcesSearchMatchesDataAgentMetadata(t *testing.T) {
+func TestV2ResourcesSearchMatchesMetadata(t *testing.T) {
 	t.Parallel()
 
 	uploadRoot := t.TempDir()
@@ -3660,13 +3602,8 @@ func TestV2ResourcesSearchMatchesDataAgentMetadata(t *testing.T) {
 		CreatedAt:    createdAt,
 		UpdatedAt:    createdAt,
 		Metadata: domain.JSONMap{
-			"label": "NPH",
-			"data_agent": domain.JSONMap{
-				"caption_resources": domain.JSONMap{
-					"status":  "succeeded",
-					"caption": "Prairie microscopy image with deterministic metadata caption.",
-				},
-			},
+			"label":      "NPH",
+			"descriptor": "Prairie microscopy image of a dividing cell.",
 		},
 	}); err != nil {
 		t.Fatalf("UpsertResource metadata search: %v", err)
@@ -3689,7 +3626,7 @@ func TestV2ResourcesSearchMatchesDataAgentMetadata(t *testing.T) {
 		t.Fatalf("UpsertResource other: %v", err)
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/v2/resources?q=deterministic%20metadata%20caption&limit=20", nil)
+	req := httptest.NewRequest(http.MethodGet, "/v2/resources?q=dividing%20cell&limit=20", nil)
 	req.Header.Set("X-Ultra-User-Id", "metadata-user")
 	req.Header.Set("X-Ultra-Org-Id", "metadata-org")
 	rec := httptest.NewRecorder()
@@ -3702,7 +3639,7 @@ func TestV2ResourcesSearchMatchesDataAgentMetadata(t *testing.T) {
 		t.Fatalf("decode metadata search response: %v", err)
 	}
 	if response.Count != 1 || len(response.Resources) != 1 || response.Resources[0].FileID != "file_metadata_search" {
-		t.Fatalf("metadata search response = %+v, want captioned resource only", response)
+		t.Fatalf("metadata search response = %+v, want the described resource only", response)
 	}
 	if response.Resources[0].Metadata["label"] != "NPH" {
 		t.Fatalf("metadata search result metadata = %#v, want exposed NPH metadata", response.Resources[0].Metadata)
@@ -3925,12 +3862,7 @@ func TestV2ResourcesFilterScientificDescriptors(t *testing.T) {
 			Metadata: domain.JSONMap{
 				"label":                  "NPH",
 				"scientific_descriptors": []any{"ventriculomegaly", "MRI cohort"},
-				"data_agent": domain.JSONMap{
-					"extract_metadata": domain.JSONMap{
-						"status":      "succeeded",
-						"descriptors": []any{"Evans index high"},
-					},
-				},
+				"descriptors":            []any{"Evans index high"},
 			},
 		},
 		{
@@ -3949,12 +3881,7 @@ func TestV2ResourcesFilterScientificDescriptors(t *testing.T) {
 			Metadata: domain.JSONMap{
 				"label":                  "control",
 				"scientific_descriptors": []any{"normal ventricles", "MRI cohort"},
-				"data_agent": domain.JSONMap{
-					"extract_metadata": domain.JSONMap{
-						"status":      "succeeded",
-						"descriptors": []any{"Evans index normal"},
-					},
-				},
+				"descriptors":            []any{"Evans index normal"},
 			},
 		},
 	} {

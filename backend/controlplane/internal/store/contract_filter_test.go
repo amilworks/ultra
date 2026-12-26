@@ -50,11 +50,8 @@ var filterContract = []contractCase{
 					"acquisition": domain.JSONMap{
 						"channels": []any{domain.JSONMap{"name": "DAPI"}, domain.JSONMap{"name": "GFP"}}, "voxel_mm": []float64{0.5, 1.25},
 					},
-					"scientific_descriptors": []any{"ventriculomegaly", "MRI cohort"},
-					"data_agent": domain.JSONMap{
-						"caption_resources": domain.JSONMap{"caption": "Brain with a deterministic metadata caption."},
-						"extract_metadata":  domain.JSONMap{"descriptors": []any{"Evans index high"}},
-					},
+					"scientific_descriptors": []any{"ventriculomegaly", "MRI cohort"}, "descriptors": []any{"Evans index high"},
+					"report": domain.JSONMap{"findings": "Brain with a wide third ventricle."},
 				},
 			},
 			{
@@ -110,10 +107,10 @@ var filterContract = []contractCase{
 			{domain.ResourceListInput{Query: " PRAIRIE "}, "photo"},
 			{domain.ResourceListInput{Query: "nph"}, "young old plain"},
 			{domain.ResourceListInput{Query: "under 70"}, "old"},
-			{domain.ResourceListInput{Query: "deterministic metadata caption"}, "old"},
-			{domain.ResourceListInput{Query: "caption brain"}, "old"},
-			{domain.ResourceListInput{Query: "caption prairie"}, ""},
-			{domain.ResourceListInput{Query: "caption_resources"}, ""},
+			{domain.ResourceListInput{Query: "wide third ventricle"}, "old"},
+			{domain.ResourceListInput{Query: "ventricle brain"}, "old"},
+			{domain.ResourceListInput{Query: "ventricle prairie"}, ""},
+			{domain.ResourceListInput{Query: "findings"}, ""},
 			{domain.ResourceListInput{Query: "50%"}, "table"},
 			{domain.ResourceListInput{Query: "y%d"}, ""},
 			{domain.ResourceListInput{Query: "norm_old"}, "oldest old plain"},

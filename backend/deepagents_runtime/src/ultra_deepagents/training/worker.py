@@ -604,6 +604,7 @@ class TrainingJobProcessor:
                 "status": "candidate",
                 "weights_uri": weights_uri,
                 "provenance": {
+                    "weights_sha256": await asyncio.to_thread(_sha256_path, Path(weights_uri)),
                     "job_id": job.job_id,
                     "job_type": job.job_type,
                     "review_pool_digest": job.params.get("review_pool_digest"),

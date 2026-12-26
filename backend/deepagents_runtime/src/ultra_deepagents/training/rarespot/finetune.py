@@ -12,12 +12,12 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from ultra_deepagents.rarespot.artifacts import sha256_file
 from ultra_deepagents.rarespot.config import RareSpotConfig
 from ultra_deepagents.rarespot.recipe import RECIPE
 from ultra_deepagents.training.adapters import MaterializeContext, TrainContext
 from ultra_deepagents.training.phash import PHASH_KERNEL
 from ultra_deepagents.training.rarespot.evaluate import compute_service_client, resolve_weights_uri
-from ultra_deepagents.training.rarespot.frames import sha256_file
 from ultra_deepagents.training.rarespot.splits import (
     VALIDATION_SHARE,
     split_summary,

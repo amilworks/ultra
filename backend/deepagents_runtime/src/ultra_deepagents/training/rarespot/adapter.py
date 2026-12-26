@@ -7,6 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from ultra_deepagents.rarespot.artifacts import sha256_file
 from ultra_deepagents.rarespot.config import RareSpotConfig
 from ultra_deepagents.rarespot.recipe import RECIPE
 from ultra_deepagents.training.adapters import MaterializeContext, ModelAdapter, register_adapter
@@ -14,7 +15,6 @@ from ultra_deepagents.training.manifests import RARESPOT_MANIFEST
 from ultra_deepagents.training.phash import phash64_file
 from ultra_deepagents.training.rarespot.evaluate import evaluate, resolve_weights_uri, smoke_test
 from ultra_deepagents.training.rarespot.finetune import train
-from ultra_deepagents.training.rarespot.frames import sha256_file
 from ultra_deepagents.training.rarespot.splits import extra_leakage_checks, review_manifest
 from ultra_deepagents.training.rarespot.tiles import materialize_dataset
 

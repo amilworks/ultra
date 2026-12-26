@@ -22,6 +22,7 @@ SETTING = (
 NOT_SETTINGS = {
     "ULTRA_IMAGE",  # a stream in NATS
     "ULTRA_RUNS",  # a stream in NATS
+    "ULTRA_RARESPOT_SERVING",  # given to the detector by the worker of a run
     "YOLOV5_CONFIG_DIR",  # given to YOLOv5, not read
 }
 # Read, but not for anybody to set: docker-compose.yml has it for the local stack.

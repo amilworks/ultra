@@ -210,6 +210,8 @@ services:
       ULTRA_TRAINING_GOLD_FRAME_SOURCE_DIR: ${ULTRA_TRAINING_GOLD_FRAME_SOURCE_DIR:-}
       ULTRA_TRAINING_SLICE_ASSIGNMENTS_URI: ${ULTRA_TRAINING_SLICE_ASSIGNMENTS_URI:-}
       ULTRA_TRAINING_COMPUTE_CONFIGURED: "${ULTRA_COMPUTE_SERVICE_URL:+${ULTRA_COMPUTE_SERVICE_TOKEN:+true}}"
+      # The same value as for the worker below: the Training page says what runs do.
+      ULTRA_RARESPOT_SERVING_RESOLVER: ${ULTRA_RARESPOT_SERVING_RESOLVER:-true}
       ULTRA_CONTROL_HTTP_ADDR: 0.0.0.0:8000
       # Defaults to the stack's own Postgres. Override to reuse an existing,
       # already-migrated database (e.g. the native dev stack's Postgres on the
@@ -335,6 +337,9 @@ services:
       # scaling workers so one runaway sandbox cannot OOM the shared host.
       ULTRA_DEEPAGENTS_SANDBOX_MEMORY: ${ULTRA_SANDBOX_MEMORY:-}
       ULTRA_DEEPAGENTS_SANDBOX_SHM_SIZE: ${ULTRA_SANDBOX_SHM_SIZE:-}
+      # Runs detect with the promoted RareSpot version. This worker can read its file:
+      # the training worker keeps it under the same ULTRA_DATA_DIR.
+      ULTRA_RARESPOT_SERVING_RESOLVER: ${ULTRA_RARESPOT_SERVING_RESOLVER:-true}
       # Optional external vision VLM — off unless ULTRA_QWEN_VLM_ENABLED=true and a
       # reachable endpoint/key are set in .env.docker (we never host this GPU).
       QWEN_VLM_ENABLED: ${ULTRA_QWEN_VLM_ENABLED:-false}

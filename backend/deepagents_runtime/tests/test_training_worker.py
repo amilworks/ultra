@@ -348,22 +348,27 @@ class SplitTrainer(FakeGoldAdapter):
     }
 
     def train(self, ctx: TrainContext) -> dict:
+        weights = ctx.workdir / "best.pt"
+        weights.write_bytes(b"trained")
         return {
-            "weights_uri": "/runs/best.pt",
+            "weights_uri": str(weights),
             "hyp_sha256": "a" * 64,
             "data_manifest_sha256": "b" * 64,
             "split": self.split,
         }
 
 
-def test_candidate_provenance_records_the_fine_tune_split(monkeypatch, tmp_path) -> None:
+def test_candidate_provenance_records_the_weights_and_the_split(monkeypatch, tmp_path) -> None:
     get_adapter("yolov5_rarespot")
     monkeypatch.setitem(ADAPTERS, "yolov5_rarespot", SplitTrainer(items=[]))
     client = FakeControlClient()
     worker = _worker(client, workdir_root=str(tmp_path))
     asyncio.run(worker._process_message(FakeAck(_job_payload(job_type="training.assemble"))))
     assert client.statuses[-1] == ("succeeded", "")
-    [payload] = client.registered_versions
+    [(model_key, payload)] = client.registered_versions
+    assert model_key == "yolov5_rarespot"
+    # Without it no agent worker serves the version (training/serving.py).
+    assert payload["provenance"]["weights_sha256"] == hashlib.sha256(b"trained").hexdigest()
     assert payload["provenance"]["data_manifest_sha256"] == "b" * 64
     assert payload["provenance"]["split"] == SplitTrainer.split
 

@@ -66,6 +66,7 @@ from ultra_deepagents.steering import SteeringInboxMiddleware
 from ultra_deepagents.subagent_resilience import SubagentFailureIsolationMiddleware
 from ultra_deepagents.todo_reminders import UltraTodoReminderMiddleware
 from ultra_deepagents.trace_lens_inputs import build_agent_configuration
+from ultra_deepagents.training.serving import RunWeights
 from ultra_deepagents.vision import build_vision_tools
 
 _FENCED_CODE_BLOCK_RE = re.compile(r"```.*?```|~~~.*?~~~", re.DOTALL)
@@ -2229,6 +2230,7 @@ def build_sandbox_backend(
             worker_id=settings.worker_id,
             run_id=run_id,
         ),
+        rarespot=RunWeights.for_run(settings, run_id),
     )
 
 

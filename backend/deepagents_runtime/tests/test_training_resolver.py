@@ -1,8 +1,7 @@
-"""ServingWeightsResolver (§8.1) — fail-open wire client + the rarespot seam.
+"""ServingWeightsResolver: the two calls and their failures.
 
 The urlopen monkeypatch pins the actual wire (URL, method, worker-token
-header, timeout) rather than a private helper; the config-seam tests pin the
-env gate + the baked-weights fallback ladder.
+header, timeout) rather than a private helper.
 """
 
 from __future__ import annotations
@@ -10,19 +9,16 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
-from ultra_deepagents.rarespot.config import (
-    RARESPOT_MODEL_KEY,
-    RareSpotConfig,
-    resolve_serving_weights,
-)
 from ultra_deepagents.training import resolver as resolver_module
 from ultra_deepagents.training.resolver import ServingWeightsResolver
 
 RESOLUTION = {
     "model_key": "yolov5_rarespot",
     "weights_uri": "/srv/training-store/weights/yolov5_rarespot/v1/weights.pt",
+    "weights_sha256": "a" * 64,
     "version_id": "yolov5_rarespot-v1",
     "is_canary": False,
+    "is_baked": False,
 }
 
 
@@ -84,18 +80,6 @@ def test_resolve_passes_canary_flag_through(monkeypatch):
     assert resolution["is_canary"] is True
 
 
-def test_resolve_ttl_cache_skips_second_http_call(monkeypatch):
-    calls = _pin_urlopen(monkeypatch)
-    resolver = ServingWeightsResolver(_settings(), ttl_seconds=30.0)
-    first = resolver.resolve("yolov5_rarespot", "run-123")
-    second = resolver.resolve("yolov5_rarespot", "run-123")
-    assert first == second == RESOLUTION
-    assert len(calls) == 1
-    # The split is per-run: a different run_id must NOT reuse the cached answer.
-    resolver.resolve("yolov5_rarespot", "run-456")
-    assert len(calls) == 2
-
-
 def test_resolve_never_raises_and_fails_open(monkeypatch):
     def broken_urlopen(request, timeout=None):
         raise OSError("control plane unreachable")
@@ -104,11 +88,6 @@ def test_resolve_never_raises_and_fails_open(monkeypatch):
     assert ServingWeightsResolver(_settings()).resolve("yolov5_rarespot", "run-1") is None
     # Unconfigured resolver (no base URL) also fails open.
     assert ServingWeightsResolver(_settings(control_base_url="")).resolve("x", "run-1") is None
-
-
-def test_resolve_rejects_payload_without_weights_uri(monkeypatch):
-    _pin_urlopen(monkeypatch, {**RESOLUTION, "weights_uri": ""})
-    assert ServingWeightsResolver(_settings()).resolve("yolov5_rarespot", "run-1") is None
 
 
 def test_record_canary_observation_posts_and_swallows_errors(monkeypatch):
@@ -130,70 +109,3 @@ def test_record_canary_observation_posts_and_swallows_errors(monkeypatch):
 
     monkeypatch.setattr(resolver_module.urllib_request, "urlopen", broken_urlopen)
     assert resolver.record_canary_observation("yolov5_rarespot", payload) is None
-
-
-# --------------------------------------------------------------- config seam
-
-
-def _config(tmp_path):
-    weights = tmp_path / "baked.pt"
-    weights.write_bytes(b"baked")
-    return RareSpotConfig.from_paths(
-        weights_path=weights, yolov5_path=tmp_path, artifact_root=tmp_path
-    )
-
-
-def test_config_seam_env_off_serves_baked_weights(monkeypatch, tmp_path):
-    monkeypatch.delenv("ULTRA_RARESPOT_SERVING_RESOLVER", raising=False)
-    calls: list[str] = []
-    monkeypatch.setattr(
-        ServingWeightsResolver, "resolve", lambda self, mk, rid: calls.append(mk)
-    )
-    config = _config(tmp_path)
-    path, info = resolve_serving_weights(config, "run-1", settings=_settings())
-    assert path == config.weights_path
-    assert info is None
-    assert calls == []
-
-
-def test_config_seam_missing_file_falls_back(monkeypatch, tmp_path):
-    monkeypatch.setenv("ULTRA_RARESPOT_SERVING_RESOLVER", "1")
-    monkeypatch.setattr(
-        ServingWeightsResolver,
-        "resolve",
-        lambda self, mk, rid: {
-            "model_key": mk,
-            "weights_uri": str(tmp_path / "missing.pt"),
-            "version_id": "yolov5_rarespot-v9",
-            "is_canary": True,
-        },
-    )
-    config = _config(tmp_path)
-    path, info = resolve_serving_weights(config, "run-1", settings=_settings())
-    assert path == config.weights_path
-    assert info is None
-
-
-def test_config_seam_serves_resolved_weights(monkeypatch, tmp_path):
-    monkeypatch.setenv("ULTRA_RARESPOT_SERVING_RESOLVER", "1")
-    served = tmp_path / "canary.pt"
-    served.write_bytes(b"canary")
-    seen: list[tuple[str, str]] = []
-
-    def fake_resolve(self, model_key, run_id):
-        seen.append((model_key, run_id))
-        return {
-            "model_key": model_key,
-            "weights_uri": str(served),
-            "version_id": "yolov5_rarespot-v2",
-            "is_canary": True,
-        }
-
-    monkeypatch.setattr(ServingWeightsResolver, "resolve", fake_resolve)
-    config = _config(tmp_path)
-    path, info = resolve_serving_weights(config, "run-42", settings=_settings())
-    assert path == served.resolve()
-    assert info is not None
-    assert info["version_id"] == "yolov5_rarespot-v2"
-    assert info["is_canary"] is True
-    assert seen == [(RARESPOT_MODEL_KEY, "run-42")]

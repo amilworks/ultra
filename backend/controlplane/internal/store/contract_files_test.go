@@ -259,7 +259,6 @@ var fileContract = []contractCase{
 		owner, stranger := newSomeone(), newSomeone()
 		file := c.newFile(someone{userID: owner.userID}, domain.UpsertResourceInput{})
 		inOrg := c.newFile(owner, domain.UpsertResourceInput{})
-		others := c.newFile(stranger, domain.UpsertResourceInput{})
 		for _, orgID := range []string{owner.orgID, ""} {
 			updated, err := c.store.UpdateResourceForUser(c.Context(), domain.UpdateResourceInput{
 				ResourceID: file.ResourceID, UserID: owner.userID, OrgID: orgID, OriginalName: "renamed.tif", Patch: domain.JSONMap{"label": "NPH"},
@@ -273,13 +272,6 @@ var fileContract = []contractCase{
 			ResourceID: inOrg.ResourceID, UserID: owner.userID, OrgID: stranger.orgID, OriginalName: "renamed.tif",
 		})
 		c.refuses(err, ErrNotFound)
-
-		asked := []string{" " + file.ResourceID + " ", inOrg.ResourceID, inOrg.ResourceID, others.ResourceID, domain.NewID("file"), ""}
-		existing, err := c.store.ListResourceIDsForOwner(c.Context(), " "+owner.userID+" ", " "+owner.orgID+" ", asked)
-		c.must(err)
-		if len(existing) != 2 || !existing[file.ResourceID] || !existing[inOrg.ResourceID] {
-			c.Fatalf("files of the owner = %v", existing)
-		}
 	}},
 
 	{"tagging files adds to the tags they have", func(c contract) {

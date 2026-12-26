@@ -2310,24 +2310,6 @@ func (s *MemoryStore) GetResourceForOwner(ctx context.Context, resourceID string
 	return resourceWithNormalizedTags(resource), nil
 }
 
-func (s *MemoryStore) ListResourceIDsForOwner(ctx context.Context, userID string, orgID string, resourceIDs []string) (map[string]bool, error) {
-	_ = ctx
-	resourceIDs = uniqueTrimmedStrings(resourceIDs)
-	existing := make(map[string]bool, len(resourceIDs))
-	if len(resourceIDs) == 0 {
-		return existing, nil
-	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	for _, resourceID := range resourceIDs {
-		resource, ok := s.resources[resourceID]
-		if ok && resourceVisibleToOwner(resource, userID, orgID) {
-			existing[resourceID] = true
-		}
-	}
-	return existing, nil
-}
-
 func (s *MemoryStore) CreateResourceCollection(ctx context.Context, input domain.CreateResourceCollectionInput) (domain.ResourceCollectionRecord, error) {
 	_ = ctx
 	s.mu.Lock()
@@ -2985,23 +2967,6 @@ func (s *MemoryStore) RetentionBacklog(ctx context.Context, now time.Time) (doma
 		}
 	}
 	return backlog, nil
-}
-
-func (s *MemoryStore) ListResourcesPastRetention(ctx context.Context, now time.Time, limit int) ([]domain.ResourceRecord, error) {
-	_ = ctx
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	out := []domain.ResourceRecord{}
-	for _, resource := range s.resources {
-		if !resourcePastRetention(resource, now) {
-			continue
-		}
-		out = append(out, resource)
-		if limit > 0 && len(out) >= limit {
-			break
-		}
-	}
-	return out, nil
 }
 
 // ClaimResourcesPastRetention atomically moves eligible rows into a reclaimable

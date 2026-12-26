@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -464,7 +465,7 @@ func TestFinalizeUploadBundleCatalogsCanonicalTreeIdentityAndIsIdempotent(t *tes
 	}
 	wantPhysicalSize := create.TotalBytes + int64(len(manifestBytes))
 	if cataloged.SHA256 != wantDigest || cataloged.SizeBytes != wantPhysicalSize ||
-		dirSizeBytes(bundleDir) != wantPhysicalSize {
+		folderSize(t, bundleDir) != wantPhysicalSize {
 		t.Fatalf("cataloged resource=%#v", cataloged)
 	}
 	second := finalize(http.StatusOK)
@@ -610,4 +611,22 @@ func TestFinalizedBundleTreeIdentitySkipsReHashAboveSizeGate(t *testing.T) {
 	if skipped.ManifestSHA256 != baseline.ManifestSHA256 {
 		t.Fatalf("skip-path identity=%q, want committed baseline %q", skipped.ManifestSHA256, baseline.ManifestSHA256)
 	}
+}
+
+func folderSize(t *testing.T, dir string) (size int64) {
+	t.Helper()
+	err := filepath.WalkDir(dir, func(_ string, entry fs.DirEntry, err error) error {
+		if err != nil || !entry.Type().IsRegular() {
+			return err
+		}
+		info, err := entry.Info()
+		if err == nil {
+			size += info.Size()
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return size
 }

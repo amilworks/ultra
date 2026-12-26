@@ -52,7 +52,6 @@ type fileStore interface {
 	GetResourceForOwner(ctx context.Context, resourceID, userID, orgID string) (domain.ResourceRecord, error)
 	ListResources(ctx context.Context, limit, offset int) ([]domain.ResourceRecord, error)
 	ListResourcesForUser(context.Context, domain.ResourceListInput) (domain.ResourceListPage, error)
-	ListResourceIDsForOwner(ctx context.Context, userID, orgID string, resourceIDs []string) (map[string]bool, error)
 	UpdateResourceForUser(context.Context, domain.UpdateResourceInput) (domain.ResourceRecord, error)
 	CreateResourceEvent(context.Context, domain.AppendResourceEventInput) (domain.ResourceEventRecord, error)
 	ListResourceShareGrantsForResource(context.Context, domain.ListResourceShareGrantsInput) ([]domain.ResourceShareGrantRecord, error)

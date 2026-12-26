@@ -2867,38 +2867,6 @@ func (s *PostgresStore) RetentionBacklog(ctx context.Context, now time.Time) (do
 	return backlog, nil
 }
 
-// ListResourcesPastRetention returns soft-deleted resources whose undelete window has
-// elapsed, oldest first, up to limit. Only the fields a reclaim needs are populated.
-func (s *PostgresStore) ListResourcesPastRetention(ctx context.Context, now time.Time, limit int) ([]domain.ResourceRecord, error) {
-	if limit <= 0 {
-		limit = 100
-	}
-	rows, err := s.pool.Query(ctx,
-		`SELECT resource_id, COALESCE(storage_uri, ''), COALESCE(storage_path, ''), COALESCE(original_name, ''), size_bytes
-		 FROM control_resources
-		 WHERE status = 'deleted' AND retention_expires_at IS NOT NULL AND retention_expires_at < $1
-		 ORDER BY retention_expires_at ASC LIMIT $2`,
-		now.UTC(), limit,
-	)
-	if err != nil {
-		return nil, mapPgError(err)
-	}
-	defer rows.Close()
-	out := []domain.ResourceRecord{}
-	for rows.Next() {
-		var r domain.ResourceRecord
-		if err := rows.Scan(&r.ResourceID, &r.StorageURI, &r.StoragePath, &r.OriginalName, &r.SizeBytes); err != nil {
-			return nil, mapPgError(err)
-		}
-		r.Status = "deleted"
-		out = append(out, r)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, mapPgError(err)
-	}
-	return out, nil
-}
-
 // ClaimResourcesPastRetention atomically leases eligible rows to one GC
 // replica. PostgreSQL's clock is authoritative for both retention expiry and
 // stale-lease recovery, avoiding application-host clock skew.
@@ -3588,39 +3556,6 @@ func (s *PostgresStore) GetResourceForOwner(ctx context.Context, resourceID stri
 		return domain.ResourceRecord{}, mapPgError(err)
 	}
 	return resourceFromRow(row), nil
-}
-
-func (s *PostgresStore) ListResourceIDsForOwner(ctx context.Context, userID string, orgID string, resourceIDs []string) (map[string]bool, error) {
-	resourceIDs = uniqueTrimmedStrings(resourceIDs)
-	existing := make(map[string]bool, len(resourceIDs))
-	if len(resourceIDs) == 0 {
-		return existing, nil
-	}
-	rows, err := s.pool.Query(ctx, `
-SELECT resource_id
-FROM control_resources
-WHERE owner_user_id = $1
-  AND (COALESCE(owner_org_id, '') = '' OR owner_org_id = $2)
-  AND resource_id = ANY($3::text[])`,
-		strings.TrimSpace(userID),
-		strings.TrimSpace(orgID),
-		resourceIDs,
-	)
-	if err != nil {
-		return nil, mapPgError(err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var resourceID string
-		if err := rows.Scan(&resourceID); err != nil {
-			return nil, mapPgError(err)
-		}
-		existing[resourceID] = true
-	}
-	if err := rows.Err(); err != nil {
-		return nil, mapPgError(err)
-	}
-	return existing, nil
 }
 
 func (s *PostgresStore) ListResourcesForUser(ctx context.Context, input domain.ResourceListInput) (domain.ResourceListPage, error) {

@@ -81,11 +81,7 @@ func (deps ServerDeps) authorizeBisqueRequest(
 }
 
 func workerRunAllowsBisqueResourceRecord(run domain.RunRecord, resource resourceRecord) bool {
-	return workerRunAllowsBisqueResourceBinding(run, resource.FileID, resource.Metadata)
-}
-
-func workerRunAllowsBisqueResourceBinding(run domain.RunRecord, id string, metadata domain.JSONMap) bool {
-	resourceID := strings.TrimSpace(id)
+	resourceID := strings.TrimSpace(resource.FileID)
 	if resourceID == "" {
 		return false
 	}
@@ -94,8 +90,8 @@ func workerRunAllowsBisqueResourceBinding(run domain.RunRecord, id string, metad
 			return true
 		}
 	}
-	sourceRunID, _ := safeMetadataString(metadata["source_run_id"], 512)
-	sourceAuthority, _ := safeMetadataString(metadata["source_authority"], 128)
+	sourceRunID, _ := safeMetadataString(resource.Metadata["source_run_id"], 512)
+	sourceAuthority, _ := safeMetadataString(resource.Metadata["source_authority"], 128)
 	return sourceAuthority == "trusted_worker_run" && sourceRunID == run.RunID
 }
 

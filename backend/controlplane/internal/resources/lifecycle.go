@@ -349,14 +349,6 @@ func rejectResourceLifecycleFence(
 	return nil
 }
 
-func resourceFilesystemTombstoned(root *os.Root, resourceID string) (bool, error) {
-	tombstoned, err := resourceFilesystemPermanentlyTombstoned(root, resourceID)
-	if err != nil || tombstoned {
-		return tombstoned, err
-	}
-	return resourceFilesystemSoftDeleteFenced(root, resourceID)
-}
-
 func resourceFilesystemPermanentlyTombstoned(root *os.Root, resourceID string) (bool, error) {
 	return resourceFilesystemMarkerExists(root, resourceID, resourceFilesystemTombstoneName(resourceID))
 }
@@ -1134,10 +1126,6 @@ func removeOwnedResourceNamespaceFromInventory(
 		sourceSizeHint,
 		false,
 	)
-}
-
-func finalizeOwnedResourceNamespace(root *os.Root, resourceID string) (int64, error) {
-	return removeOwnedResourceNamespaceCore(root, resourceID, "", nil, false, 0, true)
 }
 
 func finalizeOwnedResourceNamespaceFromInventory(

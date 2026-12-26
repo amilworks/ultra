@@ -801,7 +801,7 @@ func TestPostgresNoteRetrievalBudgetIsDurableAndOwnerBound(t *testing.T) {
 	}
 }
 
-func TestPostgresStoreListResourcesPastRetentionIncludesStorageURI(t *testing.T) {
+func TestPostgresStoreRetentionClaimIncludesStorageURI(t *testing.T) {
 	ctx := context.Background()
 	store := newPostgresTestStore(t)
 	suffix := domain.NewID("resource")
@@ -827,9 +827,9 @@ func TestPostgresStoreListResourcesPastRetentionIncludesStorageURI(t *testing.T)
 		t.Fatalf("SoftDeleteResourceForUser: %v", err)
 	}
 
-	expired, err := store.ListResourcesPastRetention(ctx, time.Now(), 10000)
+	expired, err := store.ClaimResourcesPastRetention(ctx, time.Minute, 10000)
 	if err != nil {
-		t.Fatalf("ListResourcesPastRetention: %v", err)
+		t.Fatalf("ClaimResourcesPastRetention: %v", err)
 	}
 	for _, resource := range expired {
 		if resource.ResourceID != resourceID {

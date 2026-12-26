@@ -208,8 +208,8 @@ func TestReconcileResourceLifecycleFencesBackfillsLegacyCatalogStates(t *testing
 			t.Fatalf("legacy terminal fence for %s = %v err=%v, want permanent fence", resourceID, fenced, err)
 		}
 	}
-	if fenced, err := resourceFilesystemTombstoned(root, "file_active_unfenced"); err != nil || fenced {
-		t.Fatalf("active resource fence = %v err=%v, want none", fenced, err)
+	if err := rejectResourceLifecycleFence(root, "file_active_unfenced", false, false); err != nil {
+		t.Fatalf("active resource fence = %v, want none", err)
 	}
 	if lock, err := AcquireLock(ctx, root, "file_legacy_deleted", ""); !errors.Is(err, ErrDeleted) {
 		if lock != nil {
@@ -246,8 +246,8 @@ func TestReconcileResourceLifecycleFencesRechecksStateUnderLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	if fenced, err := resourceFilesystemTombstoned(root, resourceID); err != nil || fenced {
-		t.Fatalf("restored resource fence = %v err=%v, want none", fenced, err)
+	if err := rejectResourceLifecycleFence(root, resourceID, false, false); err != nil {
+		t.Fatalf("restored resource fence = %v, want none", err)
 	}
 }
 
@@ -1882,8 +1882,8 @@ func TestReclaimExpiredResourcesDeletesOwnedBundleDirectory(t *testing.T) {
 	if _, statErr := os.Stat(source); !os.IsNotExist(statErr) {
 		t.Fatalf("bundle directory was not deleted, stat err = %v", statErr)
 	}
-	if expired, err := mem.ListResourcesPastRetention(ctx, time.Now(), 100); err != nil || len(expired) != 0 {
-		t.Fatalf("expired resources after bundle reclaim = %+v err=%v, want none", expired, err)
+	if backlog, err := mem.RetentionBacklog(ctx, time.Now()); err != nil || backlog != (domain.ResourceRetentionBacklog{}) {
+		t.Fatalf("backlog after bundle reclaim = %+v err=%v, want none", backlog, err)
 	}
 }
 

@@ -307,16 +307,12 @@ func TestCarpetOfADenseTimeseries(t *testing.T) {
 	if path == "" {
 		t.Skip("set ULTRA_CIFTI_DTSERIES_FIXTURE")
 	}
-	meta, err := ReadMeta(path)
+	mat, err := Open(path)
 	if err != nil {
-		t.Fatalf("ReadMeta: %v", err)
-	}
-	mat, err := OpenMatrix(path, meta)
-	if err != nil {
-		t.Fatalf("OpenMatrix: %v", err)
+		t.Fatalf("Open: %v", err)
 	}
 	defer mat.Close()
-	payload, err := Carpet(mat, meta, 800, 300)
+	payload, err := mat.Carpet(800, 300)
 	if err != nil {
 		t.Fatalf("Carpet: %v", err)
 	}
@@ -340,13 +336,12 @@ func TestConnectivityComputedFromTimeseries(t *testing.T) {
 	if path == "" {
 		t.Skip("set ULTRA_CIFTI_DTSERIES_FIXTURE")
 	}
-	meta, _ := ReadMeta(path)
-	mat, err := OpenMatrix(path, meta)
+	mat, err := Open(path)
 	if err != nil {
-		t.Fatalf("OpenMatrix: %v", err)
+		t.Fatalf("Open: %v", err)
 	}
 	defer mat.Close()
-	payload, err := Connectivity(mat, meta, 120)
+	payload, err := mat.Connectivity(120)
 	if err != nil {
 		t.Fatalf("Connectivity: %v", err)
 	}
@@ -376,19 +371,18 @@ func TestConnectivityStoredInTheFile(t *testing.T) {
 	if path == "" {
 		t.Skip("set ULTRA_CIFTI_PCONN_FIXTURE")
 	}
-	meta, err := ReadMeta(path)
+	mat, err := Open(path)
 	if err != nil {
-		t.Fatalf("ReadMeta: %v", err)
+		t.Fatalf("Open: %v", err)
 	}
-	if meta.Kind != "connectivity" || meta.Label != "parcellated connectivity" {
-		t.Fatalf("kind/label = %q/%q, want connectivity/parcellated connectivity", meta.Kind, meta.Label)
-	}
-	if meta.Rows.Size != 100 || meta.Cols.Size != 100 {
-		t.Fatalf("dims = %d × %d, want 100 × 100", meta.Rows.Size, meta.Cols.Size)
-	}
-	mat, _ := OpenMatrix(path, meta)
 	defer mat.Close()
-	payload, err := Connectivity(mat, meta, 100)
+	if mat.Kind != "connectivity" || mat.Label != "parcellated connectivity" {
+		t.Fatalf("kind/label = %q/%q, want connectivity/parcellated connectivity", mat.Kind, mat.Label)
+	}
+	if mat.Rows.Size != 100 || mat.Cols.Size != 100 {
+		t.Fatalf("dims = %d × %d, want 100 × 100", mat.Rows.Size, mat.Cols.Size)
+	}
+	payload, err := mat.Connectivity(100)
 	if err != nil {
 		t.Fatalf("Connectivity: %v", err)
 	}
@@ -446,16 +440,12 @@ func TestCarpetAndConnectivityWithAMissingValue(t *testing.T) {
 	nan := float32(math.NaN())
 	values := [][]float32{{2, 4, 6, 8, 5}, {8, 6, 4, 2, 5}, {2, 4, 6, 8, nan}}
 	path, _ := imagingtest.WriteCifti(t, "missing.dtseries.nii", 3, 5, func(row, col int) float32 { return values[row][col] })
-	meta, err := ReadMeta(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mat, err := OpenMatrix(path, meta)
+	mat, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer mat.Close()
-	carpet, err := Carpet(mat, meta, CarpetMaxRows, CarpetMaxCols)
+	carpet, err := mat.Carpet(CarpetMaxRows, CarpetMaxCols)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -464,7 +454,7 @@ func TestCarpetAndConnectivityWithAMissingValue(t *testing.T) {
 	if got, err := base64.StdEncoding.DecodeString(carpet["data"].(string)); err != nil || !bytes.Equal(got, want) {
 		t.Errorf("carpet = %v, want %v", got, want)
 	}
-	connectivity, err := Connectivity(mat, meta, ConnectivityMaxNodes)
+	connectivity, err := mat.Connectivity(ConnectivityMaxNodes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -487,15 +477,11 @@ func TestConnectivityWithInfiniteValues(t *testing.T) {
 	} {
 		path, _ := imagingtest.WriteCiftiWithOptions(t, "z.pconn.nii", 2, 2, imagingtest.CiftiOptions{RowRole: "parcels", ColRole: "parcels"},
 			func(row, col int) float32 { return test.values[row][col] })
-		meta, err := ReadMeta(path)
+		mat, err := Open(path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		mat, err := OpenMatrix(path, meta)
-		if err != nil {
-			t.Fatal(err)
-		}
-		connectivity, err := Connectivity(mat, meta, ConnectivityMaxNodes)
+		connectivity, err := mat.Connectivity(ConnectivityMaxNodes)
 		mat.Close()
 		if err != nil {
 			t.Fatal(err)

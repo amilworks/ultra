@@ -75,30 +75,29 @@ func validateThumbnailMeta(meta Meta) error {
 }
 
 // CheckThumbnail fails for a file that cannot have a thumbnail. It reads the header and the XML only.
-func CheckThumbnail(path string) (Meta, error) {
+func CheckThumbnail(path string) error {
 	meta, err := ReadMeta(path)
 	if err != nil {
-		return Meta{}, err
+		return err
 	}
-	return meta, validateThumbnailMeta(meta)
+	return validateThumbnailMeta(meta)
 }
 
 // RenderThumbnail renders a deterministic, metadata-free carpet plot.
 // It never reads a full matrix row: at most 192 rows and 256 values per row are
 // fetched through small contiguous ReadAt windows, independent of declared size.
 func RenderThumbnail(path string) ([]byte, error) {
-	meta, err := CheckThumbnail(path)
-	if err != nil {
-		return nil, err
-	}
-	mat, err := OpenMatrix(path, meta)
+	mat, err := Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer mat.Close()
+	if err := validateThumbnailMeta(mat.Meta); err != nil {
+		return nil, err
+	}
 
-	rowIndices := evenIndices(meta.physRows, thumbnailMaxRows)
-	windows := thumbnailWindows(meta.physCols)
+	rowIndices := evenIndices(mat.physRows, thumbnailMaxRows)
+	windows := thumbnailWindows(mat.physCols)
 	sampledCols := 0
 	for _, window := range windows {
 		sampledCols += window.count

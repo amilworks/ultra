@@ -9,63 +9,53 @@ import (
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/cifti"
 )
 
-func (deps ServerDeps) resolveCiftiRequest(w http.ResponseWriter, r *http.Request) (resourceRecord, string, cifti.Meta, bool) {
+// openCifti opens the file that a request asks for. It answers the request itself when that is not possible.
+func (deps ServerDeps) openCifti(w http.ResponseWriter, r *http.Request) (*cifti.Matrix, bool) {
 	_, record, path, ok := deps.resolveUploadServingRequest(w, r)
 	if !ok {
-		return resourceRecord{}, "", cifti.Meta{}, false
+		return nil, false
 	}
 	if imageFormatOf(record, path) != formatCifti {
 		writeError(w, http.StatusUnsupportedMediaType, errors.New("not a CIFTI file"))
-		return resourceRecord{}, "", cifti.Meta{}, false
+		return nil, false
 	}
-	meta, err := cifti.ReadMeta(path)
+	matrix, err := cifti.Open(path)
 	if err != nil {
 		writeImageError(w, r, err)
-		return resourceRecord{}, "", cifti.Meta{}, false
+		return nil, false
 	}
-	return record, path, meta, true
+	return matrix, true
 }
 
 func (deps ServerDeps) handleGetUploadCiftiCarpet(w http.ResponseWriter, r *http.Request) {
-	_, path, meta, ok := deps.resolveCiftiRequest(w, r)
+	matrix, ok := deps.openCifti(w, r)
 	if !ok {
 		return
 	}
+	defer matrix.Close()
 	maxRows := int(clampInt64(parseInt64Query(r, "max_rows", cifti.CarpetMaxRows), 16, cifti.CarpetMaxRows))
 	maxCols := int(clampInt64(parseInt64Query(r, "max_cols", cifti.CarpetMaxCols), 8, cifti.CarpetMaxCols))
-	mat, err := cifti.OpenMatrix(path, meta)
-	if err != nil {
-		writeImageError(w, r, err)
-		return
-	}
-	defer mat.Close()
-	payload, err := cifti.Carpet(mat, meta, maxRows, maxCols)
-	if err != nil {
-		writeImageError(w, r, err)
-		return
-	}
-	payload["cifti_type"] = meta.Label
-	writeJSON(w, http.StatusOK, payload)
+	payload, err := matrix.Carpet(maxRows, maxCols)
+	writeCiftiView(w, r, matrix, payload, err)
 }
 
 func (deps ServerDeps) handleGetUploadCiftiConnectivity(w http.ResponseWriter, r *http.Request) {
-	_, path, meta, ok := deps.resolveCiftiRequest(w, r)
+	matrix, ok := deps.openCifti(w, r)
 	if !ok {
 		return
 	}
+	defer matrix.Close()
 	nodes := int(clampInt64(parseInt64Query(r, "nodes", cifti.ConnectivityMaxNodes), 8, cifti.ConnectivityMaxNodes))
-	mat, err := cifti.OpenMatrix(path, meta)
+	payload, err := matrix.Connectivity(nodes)
+	writeCiftiView(w, r, matrix, payload, err)
+}
+
+func writeCiftiView(w http.ResponseWriter, r *http.Request, matrix *cifti.Matrix, payload map[string]any, err error) {
 	if err != nil {
 		writeImageError(w, r, err)
 		return
 	}
-	defer mat.Close()
-	payload, err := cifti.Connectivity(mat, meta, nodes)
-	if err != nil {
-		writeImageError(w, r, err)
-		return
-	}
-	payload["cifti_type"] = meta.Label
+	payload["cifti_type"] = matrix.Label
 	writeJSON(w, http.StatusOK, payload)
 }
 

@@ -9994,8 +9994,7 @@ func (deps ServerDeps) resourceThumbnailCapability(root string, record resourceR
 	ready, interaction := true, "static"
 	switch source.format {
 	case formatCifti:
-		_, err := cifti.CheckThumbnail(path)
-		ready = err == nil
+		ready = cifti.CheckThumbnail(path) == nil
 	case formatNifti:
 		_, err := niftiThumbnailPreflight(path)
 		ready = err == nil

@@ -74,6 +74,9 @@ export type TrainingPhaseState = {
   requiresOverride: boolean;
   // Soak progress against policy (null until the canary echo exists).
   soakMet: boolean | null;
+  // No run on this server uses a promoted version, so a live trial can neither
+  // start nor finish.
+  servesBuiltInOnly: boolean;
   candidate: TrainingModelVersionRecord | null;
   canary: TrainingModelVersionRecord | null;
   active: TrainingModelVersionRecord | null;
@@ -152,6 +155,7 @@ export const deriveTrainingPhase = (snapshot: TrainingSnapshot, now: Date = new 
   const candidateVerdict = verdictOnCurrentGold(candidate, status);
   const canaryVerdict = verdictOnCurrentGold(canary, status);
   const heldOutPending = gold?.held_out_state === "pending_new_survey";
+  const servesBuiltInOnly = status.serves_promoted_versions === false;
 
   const canaryEcho = status.canary ?? null;
   const soakMet =
@@ -184,6 +188,7 @@ export const deriveTrainingPhase = (snapshot: TrainingSnapshot, now: Date = new 
     canarySuppressesPromote: false,
     requiresOverride: false,
     soakMet,
+    servesBuiltInOnly,
     candidate,
     canary,
     active,
@@ -208,7 +213,7 @@ export const deriveTrainingPhase = (snapshot: TrainingSnapshot, now: Date = new 
 
   // --- Priority tier 2: canary promote-ready > verdict > canary-soaking -----
   const canaryQualifies = canary != null && canaryVerdict?.passed === true;
-  const canaryPromoteReady = canaryQualifies && soakMet === true;
+  const canaryPromoteReady = canaryQualifies && soakMet === true && !servesBuiltInOnly;
   const verdictPhase: TrainingPhase | null =
     candidateVerdict == null ? null : candidateVerdict.passed ? "candidate-passed" : "candidate-failed";
 
@@ -233,8 +238,7 @@ export const deriveTrainingPhase = (snapshot: TrainingSnapshot, now: Date = new 
       return build(verdictPhase, "attention", null, { canarySuppressesPromote: verdictPhase === "candidate-passed" });
     }
     if (verdictPhase === "candidate-passed") {
-      const promotionReady = candidateVerdict?.passed === true;
-      return build(verdictPhase, "attention", promotionReady ? "promote-canary" : null);
+      return build(verdictPhase, "attention", servesBuiltInOnly ? null : "promote-canary");
     }
     return build(verdictPhase, "attention", null);
   }

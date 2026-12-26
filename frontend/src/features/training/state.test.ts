@@ -364,6 +364,31 @@ describe("priority rule - most-decision-urgent first", () => {
     expect(state.requiresOverride).toBe(true);
   });
 
+  it("offers neither a trial nor a switch where runs keep to the built-in model", () => {
+    const phaseOf = (stage: "candidate" | "canary", serves_promoted_versions?: boolean) =>
+      deriveTrainingPhase(
+        snapshot({
+          status: status({
+            ...goldFrozen({ held_out_state: "populated" }),
+            canary: stage === "canary" ? soakedCanary : null,
+            serves_promoted_versions,
+          }),
+          versions: [
+            version("yolov5_rarespot-v1", stage, { guardrails: passingGuardrails() }),
+            version("yolov5_rarespot-v0", "active", { guardrails: passingGuardrails() }),
+          ],
+        }),
+        NOW
+      );
+    expect(phaseOf("candidate", false)).toMatchObject({ phase: "candidate-passed", primary: null, servesBuiltInOnly: true });
+    expect(phaseOf("canary", false)).toMatchObject({ phase: "canary-soaking", primary: null, servesBuiltInOnly: true });
+    // An older server doesn't say; the page then works as it did.
+    for (const serves of [true, undefined]) {
+      expect(phaseOf("candidate", serves).primary).toBe("promote-canary");
+      expect(phaseOf("canary", serves).primary).toBe("promote-active");
+    }
+  });
+
   it("one-canary rule: a passed verdict shows but its promote primary is suppressed while a canary soaks", () => {
     const state = deriveTrainingPhase(
       snapshot({

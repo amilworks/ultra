@@ -240,6 +240,31 @@ describe("training dashboard versions tab", () => {
       expect(screen.getByRole("button", { name: promote })).toBeInTheDocument();
     });
 
+    it("says where runs keep to the built-in model that new versions aren’t used yet", async () => {
+      const passed = { metadata: { guardrails: { passed: true, reasons: [] } } };
+      const builtIn = version("v0", "active", { metadata: { is_baked: true } });
+      const unused = () => ({ ...status(50), serves_promoted_versions: false });
+      const show = async (versions: object[], text: RegExp) => {
+        renderDashboard(withVersions(unused, versions));
+        selectTab("Training & versions");
+        expect(await screen.findByText(text)).toBeInTheDocument();
+        return within(screen.getByRole("table"));
+      };
+
+      await show([version("v3", "candidate", passed), builtIn], /so a live trial can’t start/);
+      expect(screen.queryByRole("button", { name: "Start live trial" })).not.toBeInTheDocument();
+      cleanup();
+
+      const trial = await show([version("v3", "canary", passed), builtIn], /Detection still runs on the model/);
+      expect(screen.getByRole("heading", { name: "The live trial is waiting" })).toBeInTheDocument();
+      expect(trial.getByText("Trial waiting")).toBeInTheDocument();
+      expect(trial.getByText("In use")).toBeInTheDocument();
+      cleanup();
+
+      const promoted = await show([active, { ...builtIn, status: "retired" }], /New versions aren’t used on this server/);
+      expect(promoted.getByText("Not used yet")).toBeInTheDocument();
+    });
+
     it("needs a reason to switch everyone without a check on a new survey", async () => {
       const guardrails = { passed: true, reasons: [], benchmarked_at: "2026-12-02T12:00:00Z" };
       const api = withVersions(

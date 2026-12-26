@@ -23,10 +23,14 @@ export function VersionTable({
 }) {
   const describe = (version: TrainingModelVersionRecord): { tone: StatusTone; words: string } => {
     if (version.status === "active") {
+      if (state.servesBuiltInOnly && !version.metadata?.is_baked) return { tone: "quiet", words: "Not used yet" };
       const since = activatedAt ?? version.activated_at;
       return { tone: "quiet", words: since ? `In use since ${formatDay(since)}` : "In use" };
     }
-    if (version.status === "canary") return { tone: "live", words: "In a live trial" };
+    if (version.status === "canary")
+      return state.servesBuiltInOnly
+        ? { tone: "quiet", words: "Trial waiting" }
+        : { tone: "live", words: "In a live trial" };
     if (version.status === "candidate") {
       if (version.version_id !== state.candidate?.version_id) return { tone: "quiet", words: "Ready to compare" };
       if (state.phase === "candidate-passed") return { tone: "done", words: "Passed" };

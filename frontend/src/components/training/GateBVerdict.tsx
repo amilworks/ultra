@@ -75,9 +75,11 @@ export function GateBVerdict({
         <p>
           {failed
             ? "Your current version stays in use."
-            : state.canarySuppressesPromote
-              ? "Finish the live trial that is running before starting another."
-              : "Try it on a small share of live requests before switching everyone."}
+            : state.servesBuiltInOnly
+              ? "New versions aren’t used on this server yet, so a live trial can’t start."
+              : state.canarySuppressesPromote
+                ? "Finish the live trial that is running before starting another."
+                : "Try it on a small share of live requests before switching everyone."}
         </p>
       </Step>
 

@@ -209,8 +209,10 @@ export function FocalCard({
     case "canary-soaking": {
       const canary = status.canary;
       const guardrails = (state.canary?.metadata?.guardrails ?? null) as GateGuardrailsWire | null;
-      title = "Live trial in progress";
-      body = (
+      title = state.servesBuiltInOnly ? "The live trial is waiting" : "Live trial in progress";
+      body = state.servesBuiltInOnly ? (
+        "New versions aren’t used on this server yet. Detection still runs on the model Ultra came with."
+      ) : (
         <>
           <p>
             {canary
@@ -221,7 +223,7 @@ export function FocalCard({
           {canary?.drift_note ? <p>{canary.drift_note}</p> : null}
         </>
       );
-      running = true;
+      running = !state.servesBuiltInOnly;
       if (state.primary === "promote-active") actions = primary("Use it for everyone", onPromoteActive);
       extra = (
         <>

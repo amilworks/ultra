@@ -297,6 +297,7 @@ export function TrainingOperations({
     ? `${formatCount(priorFrames)} images from earlier surveys and ${newFrames ? formatCount(newFrames) : "none yet"} from a new one.`
     : "Ultra uses the independent test survey this workspace is set up with.";
   const releaseInProgress = !!state.canary || !!state.candidate;
+  const activeUnused = state.servesBuiltInOnly && !!activeVersion && !activeVersion.metadata?.is_baked;
   const busy = !!busyMessage;
 
   const confirmDialog = (kind: Exclude<TrainingDialogKind, null>, reason?: string) => {
@@ -364,7 +365,7 @@ export function TrainingOperations({
           )
         : null}
 
-      {busyMessage || transientNote || problem || notConfigured || !model ? (
+      {busyMessage || transientNote || problem || notConfigured || activeUnused || !model ? (
         <div className="grid gap-3">
           {busyMessage ? (
             <Status tone="live" role="status">
@@ -376,6 +377,11 @@ export function TrainingOperations({
           {problem}
           {notConfigured ? (
             <Notice title="Training isn’t set up on this server.">You can still read its data and history.</Notice>
+          ) : null}
+          {activeUnused ? (
+            <Notice title="New versions aren’t used on this server yet.">
+              Detection still runs on the model Ultra came with.
+            </Notice>
           ) : null}
           {!model ? <Notice>{`Ultra has no training record for ${modelKey}.`}</Notice> : null}
         </div>

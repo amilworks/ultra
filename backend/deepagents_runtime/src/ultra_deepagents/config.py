@@ -139,7 +139,7 @@ class RuntimeSettings:
     # Opt-in per node: only set where the Docker daemon has the NVIDIA container runtime.
     sandbox_gpus: str = ""
     # Generous-but-finite ceiling on a single execute() so a hung/zombie sandbox call
-    # cannot await forever (subprocess.run kills the docker process on expiry). Sized
+    # cannot await forever (the worker removes the container on expiry). Sized
     # for long scientific batch work (6h) — true zombies are still bounded, while the
     # stream-idle watchdog + per-container memory cgroup catch runaways sooner. Long
     # analysis is allowed up to this cap; 0 disables it (a latent infinite-hang).

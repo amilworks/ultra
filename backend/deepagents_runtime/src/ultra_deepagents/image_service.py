@@ -52,8 +52,7 @@ def main() -> None:
     from ultra_deepagents.imaging.service import create_app
 
     pool = ImagePool(workers=args.workers, prefer_real=not args.stub)
-    app = create_app(runner=pool)
-    uvicorn.run(app, host=args.host, port=args.port)
+    uvicorn.run(create_app(pool), host=args.host, port=args.port)
 
 
 if __name__ == "__main__":

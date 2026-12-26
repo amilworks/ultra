@@ -267,7 +267,6 @@ def atlas_png(
     *,
     component: int = 0,
     feature_ids: str | None = None,
-    **_ignored: Any,
 ) -> bytes:
     """The Z-atlas mosaic PNG matching the summary's ``atlas_scheme``.
 

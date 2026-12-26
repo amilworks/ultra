@@ -1212,13 +1212,6 @@ def test_nonintegral_nearest_grid_aligns_label_atlas_and_filter(tmp_path, monkey
     assert np.all(filtered[0, :5, 3] == 255)
 
 
-def test_atlas_accepts_noop_extras(general_h5):
-    # The URL builder supports enhancement/fusion_method/negative/channels; the reader
-    # must accept + ignore them.
-    png = hdf5.atlas_png(general_h5, "/volume/ct", enhancement="d", negative="false", channels="0")
-    assert png.startswith(_PNG_MAGIC)
-
-
 def test_scalar_volume_headers_and_size(general_h5):
     s = hdf5.dataset_summary(general_h5, "/volume/ct")
     vol = hdf5.scalar_volume(general_h5, "/volume/ct")

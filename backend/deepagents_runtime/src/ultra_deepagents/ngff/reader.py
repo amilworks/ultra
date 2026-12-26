@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import stat
 import threading
 import weakref
@@ -107,6 +108,8 @@ _MAX_METADATA_JSON_DEPTH = int(os.environ.get("ULTRA_NGFF_MAX_METADATA_DEPTH", "
 # The current display renderer is defined only for real scalar samples. Rejecting other kinds
 # avoids silently dropping the imaginary component or misinterpreting structured values.
 _RENDERABLE_DTYPE_KINDS = frozenset("biuf")
+# A colour of the `omero` block, with or without its alpha.
+_HEX_COLOR = re.compile(r"#?([0-9A-Fa-f]{6})(?:[0-9A-Fa-f]{2})?")
 
 
 class NgffError(SourceDecodeError):
@@ -1425,11 +1428,8 @@ def _parse_channels(omero: Any, num_c: int) -> list[NgffChannel]:
 
 def _normalize_hex(value: Any, index: int) -> str:
     fallbacks = ["FFFFFF", "FF0000", "00FF00", "0000FF", "FFFF00", "FF00FF", "00FFFF"]
-    if isinstance(value, str):
-        v = value.strip().lstrip("#")
-        if len(v) in (6, 8):
-            return v[:6].upper()
-    return fallbacks[index % len(fallbacks)]
+    color = _HEX_COLOR.fullmatch(value.strip()) if isinstance(value, str) else None
+    return color[1].upper() if color else fallbacks[index % len(fallbacks)]
 
 
 def _maybe_float(value: Any) -> float | None:

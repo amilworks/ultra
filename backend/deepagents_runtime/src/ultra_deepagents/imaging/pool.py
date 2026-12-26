@@ -6,9 +6,7 @@ pool of worker processes, each holding one engine instance (one in-flight decode
 per process). :class:`InlineRunner` runs the engine in-process — used by tests
 and by deployments that front the service with an external process manager.
 
-Both expose the same minimal async interface the FastAPI app depends on:
-``await runner.call(method, *args, **kwargs)``, a ``workers`` count, ``bulk``
-to hold while reading a part of a whole volume, and ``shutdown()``.
+Both are a :class:`Runner`, which is all that the web side knows of them.
 """
 
 from __future__ import annotations
@@ -17,14 +15,24 @@ import asyncio
 import logging
 import os
 from concurrent.futures import BrokenExecutor, ProcessPoolExecutor
-from typing import Any
+from typing import Any, Protocol
 
-__all__ = ["ImagePool", "InlineRunner", "bulk_slots", "default_workers"]
+__all__ = ["ImagePool", "InlineRunner", "Runner", "bulk_slots", "default_workers"]
 
 logger = logging.getLogger("ultra_deepagents.imaging.pool")
 
 # Module-global engine, initialized once per worker process.
 _ENGINE: Any = None
+
+
+class Runner(Protocol):
+    #: How many calls run at the same time.
+    workers: int
+    #: Held by a call that reads a part of a whole volume.
+    bulk: asyncio.Semaphore
+
+    async def call(self, method: str, *args: Any, **kwargs: Any) -> Any:
+        """The answer of the engine's ``method``."""
 
 
 def default_workers() -> int:

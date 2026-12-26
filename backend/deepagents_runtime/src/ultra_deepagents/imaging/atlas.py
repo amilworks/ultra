@@ -19,6 +19,7 @@ from ultra_deepagents.imaging.engine_api import XYZ, AtlasPlan, ScalarPlan, Scal
 from ultra_deepagents.imaging.errors import SourceDecodeError, SourceTooLargeError
 from ultra_deepagents.imaging.fusion import composite_channels
 from ultra_deepagents.imaging.pixels import Window, encode_png, value_range
+from ultra_deepagents.imaging.pool import Runner
 
 __all__ = [
     "SCALAR_DECODE_WORK_MAX_BYTES",
@@ -131,7 +132,7 @@ def plan_scalar_mask_native(
     return plan
 
 
-async def _read_planes(runner: Any, depth: int, method: str, *args: Any) -> list[Any]:
+async def _read_planes(runner: Runner, depth: int, method: str, *args: Any) -> list[Any]:
     """What ``method`` gives for every plane, in order. Each worker gets one range of planes: its
     decoder would read them one after another anyway, and one call costs less than many."""
 
@@ -157,7 +158,7 @@ def _split_chunks(depth: int, n: int) -> list[list[int]]:
     return chunks
 
 
-async def assemble_atlas(runner: Any, path: str, view: View) -> bytes:
+async def assemble_atlas(runner: Runner, path: str, view: View) -> bytes:
     """The whole stack as one PNG."""
     plan: AtlasPlan = await runner.call("atlas_plan", path, view)
     windows = await runner.call("atlas_windows", path, plan)
@@ -165,7 +166,7 @@ async def assemble_atlas(runner: Any, path: str, view: View) -> bytes:
     return await asyncio.to_thread(_compose_atlas, cells, plan)
 
 
-async def assemble_scalar_volume(runner: Any, path: str, plan: ScalarPlan) -> ScalarVolume:
+async def assemble_scalar_volume(runner: Runner, path: str, plan: ScalarPlan) -> ScalarVolume:
     """The planned numbers of the whole stack."""
     planes = await _read_planes(runner, plan.size.z, "scalar_planes", path, plan)
     return await asyncio.to_thread(_stack_planes, planes, plan)

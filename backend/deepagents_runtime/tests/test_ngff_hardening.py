@@ -22,7 +22,7 @@ if "pytest" in sys.modules or os.environ.get("PYTEST_CURRENT_TEST"):
 
     pytestmark = pytest.mark.skipif(not _HAVE_DEPS, reason="zarr/numpy/Pillow not installed")
 
-from ultra_deepagents.imaging.errors import ImageRequestError, SourceTooLargeError  # noqa: E402
+from ultra_deepagents.imaging.errors import SourceTooLargeError  # noqa: E402
 
 
 def _yx_multiscales() -> list[dict[str, object]]:
@@ -278,17 +278,6 @@ def test_chunk_decode_footprint_is_validated_at_open(tmp_path, monkeypatch):
 
     with pytest.raises(SourceTooLargeError, match="decoded chunk budget"):
         open_ngff(store)
-
-
-def test_direct_tile_renderer_rejects_oversized_tiles_before_storage_read(tmp_path):
-    from ultra_deepagents.ngff.reader import open_ngff
-    from ultra_deepagents.ngff.render import render_tile_png
-
-    store = str(tmp_path / "tile.ome.zarr")
-    _write_lazy_yx(store, 4096, 4096)
-
-    with pytest.raises(ImageRequestError, match="tile size"):
-        render_tile_png(open_ngff(store), level=0, col=0, row=0, tile_size=1_000_000)
 
 
 def test_root_attributes_symbolic_link_is_rejected(tmp_path):

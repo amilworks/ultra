@@ -10,7 +10,6 @@ import threading
 import time
 
 import pytest
-
 from ultra_deepagents.derivatives.files import FileIdentity
 from ultra_deepagents.imaging import pyramid_cache
 from ultra_deepagents.imaging.constants import is_ultra_owned_pyramid

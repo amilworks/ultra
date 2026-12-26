@@ -1,8 +1,9 @@
 """Images, volumes and videos: what the image service answers, and what the worker derives.
 
-- ``service`` is the HTTP service behind the image routes of the control plane. It gives every
-  read to a ``pool`` of processes, because a decoder does one thing at a time and can crash.
-  Derived pyramids are read from the local copies of ``pyramid_cache``.
+- ``service`` is the HTTP service behind the image routes of the control plane, ``routes`` has
+  the routes and ``web`` what every route needs. Each read goes to a ``pool`` of processes,
+  because a decoder does one thing at a time and can crash. Derived pyramids are read from the
+  local copies of ``pyramid_cache``.
 - ``engine`` decides which reader opens a file: ``native_engine`` (libbioimage), ``bioio_engine``
   (tifffile and bioio), ``hdf5`` or, for tests, ``stub_engine``. ``engine_api`` is what they have
   in common.

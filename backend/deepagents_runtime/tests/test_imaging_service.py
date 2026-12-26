@@ -15,9 +15,17 @@ pytest.importorskip("fastapi")
 pytest.importorskip("PIL")
 np = pytest.importorskip("numpy")
 from fastapi.testclient import TestClient  # noqa: E402
-from ultra_deepagents.imaging.engine_api import XYZ, ScalarPlan, ScalarVolume  # noqa: E402
+from imaging_stand_ins import native_library  # noqa: E402
+from ultra_deepagents.imaging.engine_api import (  # noqa: E402
+    XYZ,
+    ScalarPlan,
+    ScalarVolume,
+    View,
+)
 from ultra_deepagents.imaging.errors import SourceDecodeError  # noqa: E402
+from ultra_deepagents.imaging.native_engine import LibBioImageEngine  # noqa: E402
 from ultra_deepagents.imaging.pool import InlineRunner, bulk_slots  # noqa: E402
+from ultra_deepagents.imaging.routes import raster  # noqa: E402
 from ultra_deepagents.imaging.service import create_app  # noqa: E402
 
 
@@ -43,24 +51,46 @@ def test_tile_returns_png(client):
     assert r.content.startswith(b"\x89PNG\r\n\x1a\n")
 
 
+@pytest.fixture
+def localized(monkeypatch):
+    """The paths for which a route asked the pyramid cache."""
+    paths = []
+
+    async def localize(path):
+        paths.append(path)
+        return path
+
+    monkeypatch.setattr(raster, "localize_pyramid_async", localize)
+    return paths
+
+
 @pytest.mark.parametrize(
-    ("endpoint", "params"),
+    ("route", "params"),
     [
-        ("/tile", {"path": "a.czi", "level": -1}),
-        ("/tile", {"path": "a.czi", "col": -1}),
-        ("/tile", {"path": "a.czi", "row": -1}),
-        ("/tile", {"path": "a.czi", "t": -1}),
-        ("/tile", {"path": "a.czi", "z": -1}),
-        ("/slice", {"path": "a.czi", "level": -1}),
-        ("/slice", {"path": "a.czi", "t": -1}),
-        ("/slice", {"path": "a.czi", "z": -1}),
-        ("/atlas", {"path": "a.czi", "level": -1}),
-        ("/atlas", {"path": "a.czi", "t": -1}),
+        *(
+            (route, {"channels": channels})
+            for route in ("/slice", "/tile")
+            for channels in ("", ",", "-1", "0,0", "bad", "0,1,2,3,4,5,6,7,8", ["0", "1"])
+        ),
+        *(
+            ("/slice", {"channels": "0,1", "channel_colors": colors})
+            for colors in ("", "nope,#00ff00", "#fff,#00ff00", "#ff0000,", "#ff0000")
+        ),
+        ("/tile", {"channel_colors": ["#ff0000", "#00ff00"]}),
+        *(("/tile", {name: -1}) for name in ("level", "col", "row", "t", "z")),
+        *(("/tile", {"size": size}) for size in (0, -1, 1025)),
+        ("/tile", {"z": [0, 1]}),
+        *(("/slice", {name: -1}) for name in ("level", "t", "z")),
+        ("/slice", {"t": [0, 1]}),
+        *(("/atlas", {name: -1}) for name in ("level", "t")),
+        ("/atlas", {"t": [0, 1]}),
+        ("/histogram", {"bins": 4097}),
     ],
 )
-def test_scientific_delivery_rejects_invalid_geometry_before_decode(client, endpoint, params):
-    response = client.get(endpoint, params=params)
+def test_a_wrong_request_costs_neither_a_copy_nor_a_read(client, localized, route, params):
+    response = client.get(route, params={"path": "/cache/derived/a__pyramid.tif", **params})
     assert response.status_code == 422
+    assert localized == []
 
 
 def test_slice_full_resolution_param_is_threaded_through(client):
@@ -112,6 +142,60 @@ def test_viewerinfo_has_tile_scheme(client):
     assert vi["axis_sizes"]["X"] == 2048
     assert vi["reader"] == "libbioimage"
     assert vi["tile_scheme"] is not None and len(vi["tile_scheme"]["levels"]) == 4
+
+
+class _RecordingRunner(InlineRunner):
+    """The stub engine, and what it was asked for."""
+
+    def __init__(self):
+        super().__init__(prefer_real=False)
+        self.calls = {}
+
+    async def call(self, operation, *args, **options):
+        self.calls[operation] = args
+        return await super().call(operation, *args, **options)
+
+
+@pytest.mark.parametrize(
+    ("route", "operation", "selection"),
+    [
+        ("/atlas", "atlas_plan", {"t": 3}),
+        ("/tile", "tile", {"t": 2, "z": 4, "level": 1}),
+        ("/slice", "slice_plane", {"t": 2, "z": 4}),
+    ],
+)
+def test_service_threads_the_whole_selection_to_the_engine(route, operation, selection):
+    runner = _RecordingRunner()
+    response = TestClient(create_app(runner)).get(
+        route,
+        params={
+            "path": "stub://multichannel-2",
+            "channels": "2,0",
+            "channel_colors": "#00ff00,0000FF",
+            **selection,
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    path, view, *_rest = runner.calls[operation]
+    assert path == "stub://multichannel-2"
+    colors = [(0.0, 1.0, 0.0), (0.0, 0.0, 1.0)]
+    assert view == View(channels=[2, 0], colors=colors, **selection)
+
+
+def test_libbio_service_range_checks_explicit_channels_before_pixel_operation(
+    monkeypatch, localized
+):
+    pipelines = native_library(monkeypatch, meta=lambda _path: {"image_num_c": 2}, read=None)
+    runner = InlineRunner(engine=LibBioImageEngine())
+    client = TestClient(create_app(runner))
+
+    response = client.get("/slice", params={"path": "/source.czi", "channels": "259"})
+
+    assert response.status_code == 422
+    assert "out of range" in response.json()["detail"]
+    assert localized == ["/source.czi"]
+    assert pipelines == []
 
 
 def test_scalar_volume_octet_stream_and_headers(client):

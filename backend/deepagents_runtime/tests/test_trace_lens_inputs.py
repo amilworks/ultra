@@ -295,9 +295,8 @@ def test_agent_configuration_is_honest_bounded_and_content_free() -> None:
         subagents=[
             {"name": "code-runner"},
             {"name": "operator-secret-agent"},
-            {"name": "builder"},
+            {"name": "vision-reasoner"},
         ],
-        builder_enabled=True,
         declared_memory_count=3,
         declared_policy_count=1,
         declared_skill_count=1,
@@ -310,7 +309,7 @@ def test_agent_configuration_is_honest_bounded_and_content_free() -> None:
     assert configuration["domain_tool_declaration_count"] == 3
     assert configuration["domain_tool_names"] == ["artifact_manifest", "execute"]
     assert configuration["declared_local_subagent_count"] == 3
-    assert configuration["code_owned_subagent_names"] == ["builder", "code-runner"]
+    assert configuration["code_owned_subagent_names"] == ["code-runner", "vision-reasoner"]
     assert configuration["declared_memory_count"] == 3
     assert configuration["declared_policy_count"] == 1
     assert "operator-secret-agent" not in json.dumps(configuration)
@@ -318,7 +317,6 @@ def test_agent_configuration_is_honest_bounded_and_content_free() -> None:
 
 
 def test_agent_construction_isolates_a_raising_trace_sink(monkeypatch) -> None:
-    monkeypatch.setattr("ultra_deepagents.agent.build_builder_subagent", lambda *_a, **_k: None)
     monkeypatch.setattr(
         "ultra_deepagents.agent.create_deep_agent",
         lambda **_kwargs: "compiled-agent",
@@ -564,8 +562,7 @@ def test_maximum_valid_names_compact_without_losing_logical_input() -> None:
         model_id="provider/" + "m" * 63,
         provider_id="provider_id",
         registered_tools=[{"name": maximum_name("domain", index)} for index in range(80)],
-        subagents=[{"name": "code-runner"}, {"name": "builder"}],
-        builder_enabled=True,
+        subagents=[{"name": "code-runner"}, {"name": "vision-reasoner"}],
         declared_memory_count=3,
         declared_policy_count=1,
         declared_skill_count=1,

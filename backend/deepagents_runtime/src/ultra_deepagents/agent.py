@@ -26,7 +26,6 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.tools import BaseTool
 
 from ultra_deepagents.bisque.tools import build_bisque_tools
-from ultra_deepagents.builder import BUILDER_DELEGATION_GUIDANCE, build_builder_subagent
 from ultra_deepagents.code_execution.docker import (
     DockerSandboxBackend,
     DockerSandboxConfig,
@@ -54,7 +53,6 @@ from ultra_deepagents.multimodal import (
 )
 from ultra_deepagents.notes.access import note_access_from_selection_context
 from ultra_deepagents.notes.tools import (
-    NOTE_TOOL_NAMES,
     NOTES_PROMPT_GUIDANCE,
     build_notes_tools,
     notes_tools_authorized,
@@ -1761,13 +1759,6 @@ def build_system_prompt(
         sections.append(OCR_DELEGATION_GUIDANCE)
     if context is not None and _should_register_qwen_code_runner(context, settings):
         sections.append(QWEN_CODE_DELEGATION_GUIDANCE)
-    # Advertise the Builder's delegation discipline only when it is enabled (and thus
-    # registered): hand heavy/iterative coding to the Builder EARLY with the goal + data
-    # paths instead of debugging inline in the coordinator's own context. Two live traces
-    # motivated this: a 527K-token over-prep run, then a 6.7M-token livelock in which the
-    # coordinator drove 155 inline code-runner calls instead of delegating the loop.
-    if settings.builder_enabled:
-        sections.append(BUILDER_DELEGATION_GUIDANCE)
     # Plugin sections are deterministic for a frozen plugin surface. Per-run
     # identity, resources, and time are appended by middleware instead, so the
     # expensive static prefix remains cacheable and appears exactly once.
@@ -2453,7 +2444,6 @@ def _build_notes_context_agent(
                     provider_id=settings.model_provider_id,
                     registered_tools=note_tools,
                     subagents=[],
-                    builder_enabled=False,
                     declared_memory_count=0,
                     declared_policy_count=0,
                     declared_skill_count=0,
@@ -2672,7 +2662,6 @@ def build_research_agent(
             HarnessPlugin(name="git", order=60, tools=tuple(git_tools)),
         )
     )
-    resolved_tools = list(plugin_registry.freeze().tools)
     vision_tools = (
         build_vision_tools(
             settings,
@@ -2706,7 +2695,6 @@ def build_research_agent(
     # coding delegate (in the 6.7M-token livelock, code-runner owned 69% of the
     # spend — the amnesia has to be fixed where the loop actually runs). One shared
     # instance: the ledger is per-run state and the read path is mtime-cached.
-    ledger_middleware: UltraAttemptLedgerMiddleware | None = None
     if workspace_dir is not None:
         ledger_middleware = UltraAttemptLedgerMiddleware(attempt_ledger_path(Path(workspace_dir)))
         middleware.append(ledger_middleware)
@@ -2714,36 +2702,6 @@ def build_research_agent(
         for subagent in subagents:
             if subagent.get("name") in coding_delegates:
                 subagent.setdefault("middleware", []).append(ledger_middleware)
-    # The Builder: a model-agnostic autonomous-coding sub-coordinator (a full deep agent
-    # with its own GoalLoop + recursion cap) the coordinator delegates a verify-driven
-    # GOAL to, so iterative build/debug loops run in ITS isolated context instead of
-    # accumulating inline in the coordinator.
-    #
-    # CLEANUP CANDIDATE (2026-07-01): DISABLED by default (settings.builder_enabled=False)
-    # after a live A/B on the comp-bio task — it worked but concentrated ~92% of the run's
-    # tokens in its isolated context for little net gain over the plain coordinator +
-    # code-runner path (which the progress-stall guard already protects). This whole
-    # block, build_builder_subagent, BUILDER_DELEGATION_GUIDANCE, and the builder_*
-    # settings are removable if the Builder stays off. Returns None when disabled, so
-    # this is a no-op wire today; kept behind the flag for a future A/B.
-    builder_tools = [
-        tool
-        for tool in resolved_tools
-        if str(getattr(tool, "name", "") or "").strip() not in NOTE_TOOL_NAMES
-    ]
-    builder_subagent = build_builder_subagent(
-        settings,
-        tools=builder_tools,
-        backend=resolved_backend,
-        vision_tools=vision_tools,
-        # The Builder is a pre-compiled CompiledSubAgent, so deepagents does NOT inherit
-        # the coordinator's permissions onto it — pass the same memory denies explicitly
-        # so the Builder lead + its worker cannot write /policies, /skills, /memories.
-        permissions=resolved_permissions,
-        extra_middleware=[ledger_middleware] if ledger_middleware is not None else None,
-    )
-    if builder_subagent is not None:
-        subagents = [*subagents, builder_subagent]
     # map_task: deterministic batched dispatch over the run's subagents. Raw specs
     # are enriched here with the run's resolved model — the same precondition
     # create_deep_agent satisfies before compiling them for the task tool — plus a
@@ -2751,9 +2709,6 @@ def build_research_agent(
     map_model = model or build_chat_model(settings)
     mappable_specs: list[dict[str, Any]] = []
     for spec in subagents:
-        if "runnable" in spec:
-            mappable_specs.append(spec)
-            continue
         enriched = dict(spec)
         enriched.setdefault("model", map_model)
         enriched.setdefault("tools", [])
@@ -2806,7 +2761,6 @@ def build_research_agent(
                     provider_id=settings.model_provider_id,
                     registered_tools=resolved_tools,
                     subagents=subagents,
-                    builder_enabled=settings.builder_enabled,
                     declared_memory_count=sum(
                         path.startswith("/memories/") for path in MEMORY_PATHS
                     ),

@@ -43,23 +43,6 @@ from ultra_deepagents.multimodal import (
 from ultra_deepagents.steering import SteeringInboxMiddleware
 
 
-@pytest.fixture(autouse=True)
-def _stub_builder_for_coordinator_contract_tests(request, monkeypatch):
-    """The Builder registers by default now (the livelock fix), and its inner
-    create_deep_agent is REAL — it cannot wrap the object() fakes these
-    coordinator-contract tests pass as tools/models. Stub it for every test
-    except the builder-behavior tests (named *builder*), which exercise the
-    real registration path on purpose."""
-    if "builder" in request.node.name:
-        yield
-        return
-    monkeypatch.setattr(
-        "ultra_deepagents.agent.build_builder_subagent",
-        lambda *args, **kwargs: None,
-    )
-    yield
-
-
 class ToolCallingFakeOpenAIModel(FakeMessagesListChatModel):
     bound_tool_names: list[list[str]] = Field(default_factory=list)
 
@@ -956,7 +939,6 @@ def test_research_agent_registers_qwen_code_runner_alongside_code_runner(monkeyp
     by_name = {subagent["name"]: subagent for subagent in captured["subagents"]}
     assert "code-runner" in by_name
     assert "qwen-code-runner" in by_name
-    assert "builder" not in by_name
     assert "model" not in by_name["code-runner"]
     assert by_name["qwen-code-runner"]["model"] is qwen_model
     assert "qwen" in by_name["qwen-code-runner"]["description"].lower()
@@ -1000,102 +982,6 @@ def test_research_agent_registers_qwen_code_runner_alongside_code_runner(monkeyp
         "qwen-code-runner",
         "general-purpose",
     ]
-
-
-def test_builder_registration_tracks_builder_enabled(monkeypatch):
-    """Re-enabled after the 6.7M-token livelock trace: when builder_enabled, the
-    factory registers the Builder (isolated-context loop owner) and hands it the
-    coordinator's tools/backend/permissions + the shared attempt-ledger middleware;
-    when disabled it must be absent everywhere."""
-    captured = {}
-    builder_calls = []
-
-    def fake_create_deep_agent(**kwargs):
-        captured.update(kwargs)
-        return "compiled-agent"
-
-    def fake_build_builder_subagent(settings, **kwargs):
-        builder_calls.append(kwargs)
-        if not settings.builder_enabled:
-            return None
-        # CompiledSubAgent is a TypedDict — a real dict, exactly what the
-        # manifest descriptor builder consumes.
-        return {
-            "name": "builder",
-            "description": "autonomous coding sub-coordinator",
-            "runnable": object(),
-        }
-
-    monkeypatch.setattr("ultra_deepagents.agent.create_deep_agent", fake_create_deep_agent)
-    monkeypatch.setattr(
-        "ultra_deepagents.agent.build_builder_subagent",
-        fake_build_builder_subagent,
-    )
-    context = AgentRunContext(
-        assistant_id="ultra-research-agent",
-        org_id="local-org",
-        user_id="user-1",
-        project_id="local-project",
-        thread_id="thread-1",
-        run_id="run-code",
-        goal="Write and test a small simulation script.",
-    )
-
-    settings_on = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-        builder_enabled=True,
-    )
-    build_research_agent(settings_on, model=object(), backend=object(), context=context)
-    registered = [subagent.get("name") for subagent in captured["subagents"]]
-    assert "builder" in registered
-    assert builder_calls, "factory must consult build_builder_subagent"
-    # The security-critical wiring: explicit permissions (CompiledSubAgent does not
-    # inherit the coordinator's denies) and the coordinator's resolved tools/backend.
-    assert "permissions" in builder_calls[-1]
-    assert "backend" in builder_calls[-1]
-    assert "tools" in builder_calls[-1]
-    # The Builder must be advertised to the model via the capability manifest.
-    manifest_tool = next(
-        tool
-        for tool in captured["tools"]
-        if getattr(tool, "name", "") == "tool_capability_manifest"
-    )
-    manifest = json.loads(manifest_tool.invoke({}))
-    assert "builder" in {item["name"] for item in manifest["available_subagents"]}
-
-    captured.clear()
-    builder_calls.clear()
-    settings_off = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-        builder_enabled=False,
-    )
-    build_research_agent(settings_off, model=object(), backend=object(), context=context)
-    registered = [subagent.get("name") for subagent in captured["subagents"]]
-    assert "builder" not in registered
-
-
-def test_system_prompt_advertises_builder_exactly_when_enabled():
-    prompt_on = build_system_prompt(
-        RuntimeSettings(
-            openai_base_url="http://127.0.0.1:8003/v1",
-            openai_model="deepseek_v4",
-            builder_enabled=True,
-        )
-    )
-    prompt_off = build_system_prompt(
-        RuntimeSettings(
-            openai_base_url="http://127.0.0.1:8003/v1",
-            openai_model="deepseek_v4",
-            builder_enabled=False,
-        )
-    )
-
-    assert "DELEGATE IT TO THE BUILDER EARLY" in prompt_on
-    assert "`builder` subagent" in prompt_on
-    assert "DELEGATE IT TO THE BUILDER EARLY" not in prompt_off
-    assert "`builder` subagent" not in prompt_off
 
 
 def test_text_only_system_prompt_guides_inline_plot_captions_and_updates():

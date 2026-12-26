@@ -158,15 +158,6 @@ def test_runtime_settings_progress_stall_guard_env_overrides(monkeypatch):
     assert settings.progress_stall_max_recoveries == 5
 
 
-def test_runtime_settings_builder_disabled_by_default_opt_in(monkeypatch):
-    # Cleanup candidate: OFF by default after a live A/B; opt back in with env=1.
-    monkeypatch.delenv("ULTRA_DEEPAGENTS_BUILDER_ENABLED", raising=False)
-    assert RuntimeSettings.from_env().builder_enabled is False
-
-    monkeypatch.setenv("ULTRA_DEEPAGENTS_BUILDER_ENABLED", "1")
-    assert RuntimeSettings.from_env().builder_enabled is True
-
-
 def test_runtime_settings_default_to_higher_autonomous_continuation_guard(monkeypatch):
     monkeypatch.delenv("ULTRA_DEEPAGENTS_COMPLETION_MAX_CONTINUATIONS", raising=False)
 

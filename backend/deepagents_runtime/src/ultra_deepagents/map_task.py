@@ -86,20 +86,15 @@ def _compile_subagent_graphs(
 ) -> dict[str, Any]:
     """name -> runnable for subagent specs, mirroring the task tool.
 
-    Compiled specs ("runnable" present) are used as-is; raw specs compile
-    through deepagents' own ``create_sub_agent`` so map_task and task can
-    never drift in how a subagent is materialized.
+    Specs compile through deepagents' own ``create_sub_agent`` so map_task and
+    task can never drift in how a subagent is materialized. Callers must pass
+    ENRICHED specs (model + tools present) — the same precondition deepagents'
+    own compile path enforces.
     """
     graphs: dict[str, Any] = {}
     for spec in subagents:
         name = str(spec.get("name") or "").strip()
-        if not name:
-            continue
-        if "runnable" in spec:
-            graphs[name] = spec["runnable"]
-        else:
-            # Callers must pass ENRICHED specs (model + tools present) — the
-            # same precondition deepagents' own compile path enforces.
+        if name:
             graphs[name] = deepagents_subagents.create_sub_agent(spec)
     return graphs
 

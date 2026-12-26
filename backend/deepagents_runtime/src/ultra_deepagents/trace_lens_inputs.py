@@ -33,7 +33,6 @@ _SAFE_MODEL_ID_RE = re.compile(
 _COORDINATOR_NODES = {"agent", "coordinator", "main", "model", "ultra-research-agent"}
 _COORDINATOR_NAMES = {"ultra-research-agent", "main-agent", "coordinator"}
 _CODE_OWNED_SUBAGENT_NAMES = {
-    "builder",
     "code-runner",
     "literature-reviewer",
     "qwen-code-runner",
@@ -375,7 +374,6 @@ def build_agent_configuration(
     provider_id: str,
     registered_tools: Sequence[Any],
     subagents: Sequence[Any],
-    builder_enabled: bool,
     declared_memory_count: int,
     declared_policy_count: int,
     declared_skill_count: int,
@@ -400,7 +398,6 @@ def build_agent_configuration(
         ),
         "declared_local_subagent_count": _bounded_count(len(subagents)),
         "code_owned_subagent_names": code_owned_names[:_MAX_SUBAGENT_NAMES],
-        "builder_configured": bool(builder_enabled),
         "declared_memory_count": _bounded_count(declared_memory_count),
         "declared_policy_count": _bounded_count(declared_policy_count),
         "skill_source_count": _bounded_count(declared_skill_count),

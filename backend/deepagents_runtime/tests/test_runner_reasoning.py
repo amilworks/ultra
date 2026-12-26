@@ -344,8 +344,8 @@ def test_execute_progress_streamer_publishes_threaded_tool_progress():
                     "status": "started",
                     "tool_call_id": "call-exec-1",
                 },
-                "agent_role": "builder",
-                "scope_id": "builder:execute",
+                "agent_role": "code-runner",
+                "scope_id": "code-runner:execute",
             }
         )
         await asyncio.to_thread(
@@ -374,8 +374,8 @@ def test_execute_progress_streamer_publishes_threaded_tool_progress():
     assert event["payload"]["command_preview"] == "python run_full_experiment.py"
     assert event["payload"]["progress_index"] == 3
     assert event["payload"]["suppressed_line_count"] == 2
-    assert event["agent_role"] == "builder"
-    assert event["scope_id"] == "builder:execute"
+    assert event["agent_role"] == "code-runner"
+    assert event["scope_id"] == "code-runner:execute"
 
 
 def test_execute_progress_streamer_redacts_notes_enabled_output():

@@ -1206,7 +1206,8 @@ def test_a_table_is_not_read_from_a_page_that_is_too_large_to_be_drawn(monkeypat
     with fitz.open() as pdf:
         pdf.new_page(width=400, height=400)
         pdf.save(tmp_path / "alloy.pdf")
-    paper_tools.ingest_pdf_file(run, "alloy.pdf", cache_root=tmp_path / "memory" / "papers")
+    papers = tmp_path / "memory" / "papers"
+    paper = paper_tools.ingest_pdf_file(run, "alloy.pdf", cache_root=papers)
     monkeypatch.setattr(paper_tools, "MAX_PAGE_PIXELS", 800 * 800 - 1)
     fake = _FakeModel(_ai(json.dumps(_table())))
     monkeypatch.setattr(vision_client, "build_vision_chat_model", lambda _settings: fake)
@@ -1216,7 +1217,7 @@ def test_a_table_is_not_read_from_a_page_that_is_too_large_to_be_drawn(monkeypat
     (tool,) = [tool for tool in tools if tool.name == "extract_paper_table_evidence"]
     spec = _table_spec(page=1, table_id="table-1", rows=_ROWS, columns=_COLUMNS)
 
-    output = tool.invoke({"paper_id": "alloy", "extraction_spec": spec})
+    output = tool.invoke({"paper_id": paper["paper_id"], "extraction_spec": spec})
 
     assert _failure(output)[0] == "page_too_large"
     assert not fake.calls

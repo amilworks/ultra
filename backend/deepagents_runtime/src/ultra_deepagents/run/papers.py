@@ -14,11 +14,7 @@ from ultra_deepagents.context_tools import (
     stage_uploaded_files,
     uploaded_file_name,
 )
-from ultra_deepagents.papers.tools import (
-    ingest_arxiv_pdf,
-    ingest_pdf_file,
-    paper_id_from_pdf_path,
-)
+from ultra_deepagents.papers.tools import ingest_arxiv_pdf, ingest_pdf_file
 
 logger = logging.getLogger(__name__)
 
@@ -82,14 +78,7 @@ def load_uploads(
                 raise LookupError("missing")
             path = Path(staged["staged_files"][0]["staged_path"])
             if path.suffix.lower() == ".pdf":
-                result = ingest_pdf_file(
-                    context,
-                    path,
-                    paper_id=paper_id_from_pdf_path(path),
-                    cache_root=cache_root,
-                    title=path.name,
-                    source_url=source,
-                )
+                result = ingest_pdf_file(context, path, cache_root=cache_root, source_url=source)
                 papers.append(_ingested_paper(source, result))
         except Exception as exc:
             reason = _log_unread(context, source, exc)

@@ -111,10 +111,8 @@ def ingest_pdf_file(
     context: AgentRunContext,
     source_pdf: str | Path,
     *,
-    paper_id: str = "",
     cache_root: str | Path,
     source_url: str = "",
-    title: str = "",
 ) -> dict[str, Any]:
     """Copy one of the run's PDFs into the paper cache and index its text."""
     files = RunPaths.of_run(context)
@@ -123,13 +121,15 @@ def ingest_pdf_file(
         raise PaperError("not_a_pdf", f"Expected a PDF file, got {source.name!r}.")
     with files.open(source) as stream:
         pdf = _read_bounded_pdf(stream)
+    name = re.sub(r"^(?:file_[A-Za-z0-9]+__)+", "", source.stem)
     return _index_pdf(
         context,
         pdf,
-        paper_id=_safe_paper_id(paper_id or source.stem),
+        # Two PDFs with the same name are two papers.
+        paper_id=_safe_paper_id(f"{name}_{hashlib.sha256(pdf).hexdigest()[:8]}"),
         cache_root=cache_root,
         source_url=source_url,
-        title=title,
+        title=source.name,
     )
 
 
@@ -209,46 +209,59 @@ def _index_pdf(
     title: str,
 ) -> dict[str, Any]:
     sha256 = hashlib.sha256(pdf).hexdigest()
+    text_extraction = _text_extraction()
+    papers = _paper_root(context, cache_root=cache_root)
+    # Other runs of this user may be reading the paper. It stays if it is there already, and gets
+    # its place in one step if not.
+    try:
+        known = _read_json(papers / paper_id / "manifest.json")
+    except (OSError, ValueError):
+        known = {}
+    if (known.get("sha256"), known.get("text_extraction")) == (sha256, text_extraction):
+        return _ingested(known)
+
     pages = _extract_pdf_pages_from_bytes(pdf, source_pdf_sha256=sha256)
     chunks = _chunk_pages(paper_id, pages)
-    extraction_status = "ok" if any(page["text"].strip() for page in pages) else "no_text"
-    extractor_id, extractor_revision = _paper_text_extractor_binding()
     manifest = {
         "paper_id": paper_id,
-        "title": title or paper_id,
+        "title": title,
         "source_url": source_url,
         "sha256": sha256,
         "page_count": len(pages),
         "pages_with_text": sum(1 for page in pages if page["text"].strip()),
         "chunk_count": len(chunks),
-        "extraction_status": extraction_status,
-        "text_extraction": {
-            "schema": PAPER_TEXT_EXTRACTION_SCHEMA,
-            "extractor_id": extractor_id,
-            "extractor_revision": extractor_revision,
-            "page_record_schema": PAPER_PAGE_TEXT_SCHEMA,
-            "chunk_record_schema": PAPER_TEXT_CHUNK_SCHEMA,
-            "span_semantics": "zero-based Unicode code-point offsets; end_char is exclusive",
-        },
+        "extraction_status": "ok" if any(page["text"].strip() for page in pages) else "no_text",
+        "text_extraction": text_extraction,
     }
-    # In one step, because other runs of this user may read or ingest the same paper.
-    papers = _paper_root(context, cache_root=cache_root)
     with RunFolder(papers.parent).replace(f"{papers.name}/{paper_id}") as folder:
         folder.mkdir()
         (folder / "paper.pdf").write_bytes(pdf)
         _write_jsonl(folder / "pages.jsonl", pages)
         _write_jsonl(folder / "chunks.jsonl", chunks)
         _write_json(folder / "manifest.json", manifest)
+    return _ingested(manifest)
 
+
+def _text_extraction() -> dict[str, str]:
+    """How this version extracts the text of a paper, as the paper's manifest says it."""
+    extractor_id, extractor_revision = _paper_text_extractor_binding()
+    return {
+        "schema": PAPER_TEXT_EXTRACTION_SCHEMA,
+        "extractor_id": extractor_id,
+        "extractor_revision": extractor_revision,
+        "page_record_schema": PAPER_PAGE_TEXT_SCHEMA,
+        "chunk_record_schema": PAPER_TEXT_CHUNK_SCHEMA,
+        "span_semantics": "zero-based Unicode code-point offsets; end_char is exclusive",
+    }
+
+
+def _ingested(manifest: dict[str, Any]) -> dict[str, Any]:
+    keys = ("paper_id", "page_count", "chunk_count", "extraction_status", "sha256")
     return {
         "ok": True,
-        "paper_id": paper_id,
-        "page_count": len(pages),
-        "chunk_count": len(chunks),
-        "extraction_status": extraction_status,
-        "sha256": sha256,
-        "text_extractor_id": extractor_id,
-        "text_extractor_revision": extractor_revision,
+        **{key: manifest[key] for key in keys},
+        "text_extractor_id": manifest["text_extraction"]["extractor_id"],
+        "text_extractor_revision": manifest["text_extraction"]["extractor_revision"],
     }
 
 
@@ -620,13 +633,7 @@ class PaperTools:
         failed: list[dict[str, Any]] = []
         for pdf in pdfs:
             try:
-                paper = ingest_pdf_file(
-                    context,
-                    pdf,
-                    paper_id=paper_id_from_pdf_path(pdf),
-                    cache_root=self._cache_root,
-                    title=pdf.name,
-                )
+                paper = ingest_pdf_file(context, pdf, cache_root=self._cache_root)
             except ToolFailure as failure:
                 failed.append({"path": str(pdf), **failure.as_dict()})
             else:
@@ -641,7 +648,7 @@ class PaperTools:
 
     @tool_result
     def paper_manifest(self, runtime: ToolRuntime[AgentRunContext]) -> dict[str, Any]:
-        """List papers already ingested in this run with paper_id, title, page count, and extraction status."""
+        """List the papers this user has ingested, in this run or an earlier one, with paper_id, title, page count, and extraction status. Different papers can have the same title."""
         return paper_manifest_cache(runtime.context, cache_root=self._cache_root)
 
     @tool_result
@@ -752,16 +759,6 @@ def _why_no_pdf(staged: dict[str, Any]) -> str:
     }
     reasons = [f"{reason}: {', '.join(ids)}" for reason, ids in uploads.items() if ids]
     return "; ".join(reasons) or "No upload is selected."
-
-
-def paper_id_from_pdf_path(path: str | Path) -> str:
-    stem = Path(path).stem
-    while True:
-        stripped = re.sub(r"^file_[A-Za-z0-9]+__", "", stem)
-        if stripped == stem:
-            break
-        stem = stripped
-    return _safe_paper_id(stem)
 
 
 def _fitz() -> Any:
@@ -960,17 +957,7 @@ def _verified_cached_page_text(
         )
 
     extractor_id, extractor_revision = _paper_text_extractor_binding()
-    extraction = manifest.get("text_extraction")
-    if not isinstance(extraction, dict) or any(
-        extraction.get(key) != expected
-        for key, expected in {
-            "schema": PAPER_TEXT_EXTRACTION_SCHEMA,
-            "extractor_id": extractor_id,
-            "extractor_revision": extractor_revision,
-            "page_record_schema": PAPER_PAGE_TEXT_SCHEMA,
-            "chunk_record_schema": PAPER_TEXT_CHUNK_SCHEMA,
-        }.items()
-    ):
+    if manifest.get("text_extraction") != _text_extraction():
         _text_fail(
             "paper_text_identity_unavailable",
             "$.paper_id",
@@ -1161,14 +1148,13 @@ def _resolve_cached_paper(
     cache_root: str | Path,
 ) -> tuple[str, Path]:
     safe_paper_id = _safe_paper_id(paper_id)
-    root = _paper_root(context, cache_root=cache_root)
-    for candidate in (safe_paper_id, re.sub(r"\.pdf$", "", safe_paper_id, flags=re.IGNORECASE)):
-        if (root / candidate / "manifest.json").exists():
-            return candidate, root / candidate
-    raise PaperError(
-        "paper_not_ingested",
-        f"There is no ingested paper {paper_id!r}. paper_manifest lists the papers there are.",
-    )
+    paper_dir = _paper_dir(context, safe_paper_id, cache_root=cache_root)
+    if not (paper_dir / "manifest.json").exists():
+        raise PaperError(
+            "paper_not_ingested",
+            f"There is no ingested paper {paper_id!r}. paper_manifest lists the papers there are.",
+        )
+    return safe_paper_id, paper_dir
 
 
 def _safe_paper_id(value: str) -> str:

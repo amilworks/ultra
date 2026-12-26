@@ -4,6 +4,7 @@ import asyncio
 from dataclasses import replace
 from pathlib import Path
 
+import fitz
 import httpx
 import pytest
 from fake_agent import FakeAgent, agent_arguments, text_delta
@@ -308,6 +309,26 @@ def test_an_upload_that_cannot_be_copied_is_told_to_the_model_and_the_others_sta
     assert (warning.run_id, warning.source) == ("run-1", "upload:file-2")
 
 
+def test_two_uploads_with_one_name_are_two_papers_of_the_run(tmp_path: Path) -> None:
+    uploads = tmp_path / "uploads"
+    uploads.mkdir()
+    for file_id, page_count in (("file-1", 1), ("file-2", 2)):
+        with fitz.open() as report:
+            for _ in range(page_count):
+                report.new_page()
+            report.save(uploads / f"{file_id}__report.pdf")
+
+    context = load_uploads(
+        _with_uploads(_context(tmp_path), {"file-1": "report.pdf", "file-2": "report.pdf"}),
+        upload_roots=(uploads,),
+        cache_root=tmp_path / "papers",
+    )
+
+    first, second = context.knowledge_context["ingested_papers"]
+    assert (first["source"], first["page_count"]) == ("upload:file-1", 1)
+    assert (second["source"], second["page_count"]) == ("upload:file-2", 2)
+
+
 def test_preload_uploaded_pdf_papers_ingests_file_ids_and_surfaces_runtime_context(
     monkeypatch, tmp_path: Path
 ) -> None:
@@ -335,23 +356,11 @@ def test_preload_uploaded_pdf_papers_ingests_file_ids_and_surfaces_runtime_conte
             "missing_file_ids": [],
         }
 
-    def fake_ingest(
-        context, source_pdf, *, paper_id, cache_root, title="", source_url="", **_kwargs
-    ):
-        calls.append(
-            (
-                "ingest",
-                context.run_id,
-                Path(source_pdf),
-                paper_id,
-                Path(cache_root),
-                title,
-                source_url,
-            )
-        )
+    def fake_ingest(context, source_pdf, *, cache_root, source_url):
+        calls.append(("ingest", context.run_id, source_pdf, cache_root, source_url))
         return {
             "ok": True,
-            "paper_id": paper_id,
+            "paper_id": "attention_is_all_you_need_1a2b3c4d",
             "page_count": 15,
             "chunk_count": 40,
             "extraction_status": "ok",
@@ -379,20 +388,12 @@ def test_preload_uploaded_pdf_papers_ingests_file_ids_and_surfaces_runtime_conte
 
     assert calls == [
         ("stage", ("file-1",), (tmp_path / "uploads",), ["file-1"]),
-        (
-            "ingest",
-            "run-1",
-            staged_pdf,
-            "attention_is_all_you_need",
-            tmp_path / "papers",
-            "file_abcd1234__attention_is_all_you_need.pdf",
-            "upload:file-1",
-        ),
+        ("ingest", "run-1", staged_pdf, tmp_path / "papers", "upload:file-1"),
     ]
     assert updated is not context
     assert updated.knowledge_context["ingested_papers"] == [
         {
-            "paper_id": "attention_is_all_you_need",
+            "paper_id": "attention_is_all_you_need_1a2b3c4d",
             "source": "upload:file-1",
             "page_count": 15,
             "chunk_count": 40,

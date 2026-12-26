@@ -6,6 +6,7 @@ import io
 import json
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -56,6 +57,12 @@ def _call(name: str, context: AgentRunContext, /, **arguments: Any) -> dict[str,
     folder = Path(context.workspace_root).parent
     tools = build_paper_tools((folder / "uploads",), cache_root=folder / "papers")
     return json.loads(call_tool(tools, name, context, **arguments))
+
+
+def _ingest(context: AgentRunContext, pdf: Path) -> str:
+    """Put a PDF of the run into the paper cache, and return the id of the paper."""
+    papers = Path(context.workspace_root).parent / "papers"
+    return ingest_pdf_file(context, pdf, cache_root=papers)["paper_id"]
 
 
 def _paper_folder(tmp_path: Path, paper_id: str) -> Path:
@@ -155,20 +162,19 @@ def test_ingest_pdf_file_stores_manifest_pages_and_chunks(tmp_path: Path) -> Non
     _write_fixture_pdf(source_pdf)
     context = _context(tmp_path)
 
-    result = ingest_pdf_file(
-        context, source_pdf, paper_id="attention", cache_root=tmp_path / "papers"
-    )
+    result = ingest_pdf_file(context, source_pdf, cache_root=tmp_path / "papers")
 
+    sha256 = hashlib.sha256(source_pdf.read_bytes()).hexdigest()
     assert result["ok"] is True
-    assert result["paper_id"] == "attention"
+    assert result["paper_id"] == f"attention_{sha256[:8]}"
     assert result["page_count"] == 2
-    paper_dir = _paper_folder(tmp_path, "attention")
+    paper_dir = _paper_folder(tmp_path, result["paper_id"])
     assert (paper_dir / "paper.pdf").is_file()
     assert (paper_dir / "manifest.json").is_file()
     assert (paper_dir / "pages.jsonl").is_file()
     assert (paper_dir / "chunks.jsonl").is_file()
     manifest = json.loads((paper_dir / "manifest.json").read_text())
-    assert manifest["sha256"]
+    assert manifest["sha256"] == sha256
     assert manifest["extraction_status"] == "ok"
     assert manifest["page_count"] == 2
     assert "scaled dot-product attention" in (paper_dir / "pages.jsonl").read_text()
@@ -208,10 +214,10 @@ def test_pdf_byte_cap_rejects_before_copy_or_text_extraction(
     context = _context(tmp_path)
 
     with pytest.raises(ValueError, match="64-byte local processing limit"):
-        ingest_pdf_file(context, source_pdf, paper_id="oversized", cache_root=tmp_path / "papers")
+        _ingest(context, source_pdf)
 
     assert extraction_called is False
-    assert not _paper_folder(tmp_path, "oversized").exists()
+    assert not (tmp_path / "papers").exists()
 
 
 def test_bounded_pdf_reader_accepts_exact_limit_and_rejects_one_byte_over(
@@ -260,19 +266,26 @@ def test_a_paper_gets_its_place_only_when_it_is_complete(
             ingest_pdf_file(context, source_pdf, cache_root=papers)
 
     the_disk_is_full_at_the_last_file()
-    assert not _paper_folder(tmp_path, "attention").exists()
+    assert not _paper_folder(tmp_path, "").exists()
     assert paper_manifest_cache(context, cache_root=papers)["papers"] == []
 
-    ingest_pdf_file(context, source_pdf, cache_root=papers)
-    _write_born_digital_table_pdf(source_pdf)
-    the_disk_is_full_at_the_last_file()
+    paper_id = _ingest(context, source_pdf)
+    ask = partial(
+        bind_paper_text_literal_from_cache,
+        context,
+        paper_id=paper_id,
+        page=1,
+        exact_text="softmax(Q",
+        cache_root=papers,
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(paper_tools, "PAPER_TEXT_PIPELINE_REVISION", "ultra-page-text-v2")
+        the_disk_is_full_at_the_last_file()
 
     [paper] = paper_manifest_cache(context, cache_root=papers)["papers"]
-    assert (paper["paper_id"], paper["page_count"]) == ("attention", 2)
-    # The earlier version is whole: a page is only rendered from a PDF that fits its manifest.
-    render_paper_page_from_cache(context, paper_id="attention", page=2, cache_root=papers)
-    pages = read_paper_pages_from_cache(context, paper_id="attention", pages="1", cache_root=papers)
-    assert "scaled dot-product attention" in pages["pages"][0]["text"]
+    assert (paper["paper_id"], paper["page_count"]) == (paper_id, 2)
+    # The earlier version is whole: a literal is only bound in a PDF that fits its text.
+    assert ask()["exact_substring"] == "softmax(Q"
     assert list((papers / ".private").iterdir()) == []
 
 
@@ -364,11 +377,11 @@ def test_search_and_read_paper_cache_are_page_grounded(tmp_path: Path) -> None:
     source_pdf = tmp_path / "workspace" / "attention.pdf"
     _write_fixture_pdf(source_pdf)
     context = _context(tmp_path)
-    ingest_pdf_file(context, source_pdf, paper_id="attention", cache_root=tmp_path / "papers")
+    paper_id = _ingest(context, source_pdf)
 
     search = search_paper_cache(
         context,
-        paper_id="attention",
+        paper_id=paper_id,
         query="softmax scaling",
         max_chunks=3,
         cache_root=tmp_path / "papers",
@@ -380,7 +393,7 @@ def test_search_and_read_paper_cache_are_page_grounded(tmp_path: Path) -> None:
     assert "sqrt(d_k)" in search["matches"][0]["text"]
 
     pages = read_paper_pages_from_cache(
-        context, paper_id="attention", pages="1-2", cache_root=tmp_path / "papers"
+        context, paper_id=paper_id, pages="1-2", cache_root=tmp_path / "papers"
     )
 
     assert pages["ok"] is True
@@ -389,11 +402,11 @@ def test_search_and_read_paper_cache_are_page_grounded(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="out of range"):
         read_paper_pages_from_cache(
-            context, paper_id="attention", pages="3", cache_root=tmp_path / "papers"
+            context, paper_id=paper_id, pages="3", cache_root=tmp_path / "papers"
         )
 
     section = _call(
-        "read_paper_section", context, paper_id="attention", section_query="encoder", max_chunks=1
+        "read_paper_section", context, paper_id=paper_id, section_query="encoder", max_chunks=1
     )
     assert section["section_query"] == "encoder"
     assert [match["page"] for match in section["matches"]] == [2]
@@ -420,9 +433,9 @@ def test_pages_are_numbers_and_ranges_of_the_paper(
     source_pdf = tmp_path / "workspace" / "attention.pdf"
     _write_fixture_pdf(source_pdf)
     context = _context(tmp_path)
-    ingest_pdf_file(context, source_pdf, cache_root=tmp_path / "papers")
+    paper_id = _ingest(context, source_pdf)
 
-    answer = _call("read_paper_pages", context, paper_id="attention", pages=pages)
+    answer = _call("read_paper_pages", context, paper_id=paper_id, pages=pages)
 
     if isinstance(expected, list):
         assert [page["page"] for page in answer["pages"]] == expected
@@ -452,46 +465,120 @@ def test_a_paper_has_to_be_ingested_first(
     )
 
 
-def test_paper_cache_tools_accept_pdf_suffixed_paper_id_alias(tmp_path: Path) -> None:
-    source_pdf = tmp_path / "workspace" / "attention.pdf"
-    _write_fixture_pdf(source_pdf)
+def _run_with_report(tmp_path: Path, number: int, finding: str) -> AgentRunContext:
+    """One of several runs of a user. Each has an upload with the name report.pdf."""
+    upload = tmp_path / "uploads" / f"file-{number}__report.pdf"
+    upload.parent.mkdir(exist_ok=True)
+    with fitz.open() as report:
+        report.new_page().insert_text((48, 72), finding)
+        report.save(upload)
+    return replace(
+        _context(tmp_path),
+        run_id=f"run-{number}",
+        workspace_root=str(tmp_path / f"workspace-{number}"),
+        artifact_root=str(tmp_path / "artifacts" / f"run-{number}"),
+        selected_file_ids=(f"file-{number}",),
+    )
+
+
+def _ingest_upload(run: AgentRunContext) -> str:
+    [paper] = _call("ingest_pdf_resource", run)["ingested"]
+    return paper["paper_id"]
+
+
+@pytest.mark.parametrize("at_once", [1, 2])
+def test_two_files_with_one_name_are_two_papers(tmp_path: Path, at_once: int) -> None:
+    findings = ["The alloy melts.", "The alloy holds."]
+    runs = [_run_with_report(tmp_path, number, text) for number, text in enumerate(findings)]
+
+    def quote(run: AgentRunContext, paper_id: str) -> dict[str, Any]:
+        [page] = _call("read_paper_pages", run, paper_id=paper_id, pages="1")["pages"]
+        [match] = _call("search_paper", run, paper_id=paper_id, query="alloy")["matches"]
+        rendered = _call("render_paper_page", run, paper_id=paper_id, page=1)
+        assert page["source_pdf_sha256"] == rendered["source_pdf_sha256"]
+        return {"read": page["text"], "found": match["text"], "citation": match["citation"]}
+
+    # Every run ingests its file before one of them reads.
+    with ThreadPoolExecutor(at_once) as pool:
+        paper_ids = list(pool.map(_ingest_upload, runs * 3))[-2:]
+        quotes = list(pool.map(quote, runs, paper_ids))
+
+    assert quotes == [
+        {"read": finding, "found": finding, "citation": f"{paper_id}:p1"}
+        for finding, paper_id in zip(findings, paper_ids, strict=True)
+    ]
+    assert all(re.fullmatch("report_[0-9a-f]{8}", paper_id) for paper_id in paper_ids)
+    papers = _call("paper_manifest", runs[0])["papers"]
+    assert [paper["title"] for paper in papers] == ["report.pdf"] * 2
+
+
+def test_an_older_paper_is_found_by_its_id_but_not_by_a_file_name(tmp_path: Path) -> None:
+    older = _run_with_report(tmp_path, 0, "The alloy melts.")
+    newer = _run_with_report(tmp_path, 1, "The alloy holds.")
+    # An id was once only the name of the file.
+    _paper_folder(tmp_path, _ingest_upload(older)).rename(_paper_folder(tmp_path, "report"))
+    _ingest_upload(newer)
+
+    [page] = _call("read_paper_pages", newer, paper_id="report", pages="1")["pages"]
+    failure = _call("read_paper_pages", newer, paper_id="report.pdf", pages="1")
+
+    assert (page["text"], page["citation"]) == ("The alloy melts.", "report:p1")
+    assert failure["error"] == "paper_not_ingested"
+
+
+def test_a_paper_that_is_there_already_stays_as_it_is(tmp_path: Path) -> None:
+    run = _run_with_report(tmp_path, 0, "The alloy melts.")
+    paper_id = _ingest_upload(run)
+    folder = _paper_folder(tmp_path, paper_id).stat()
+
+    assert _ingest_upload(run) == paper_id
+    assert _paper_folder(tmp_path, paper_id).stat().st_ino == folder.st_ino
+
+
+def test_a_paper_is_ingested_again_for_another_extractor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = _run_with_report(tmp_path, 0, "The alloy melts.")
+    with monkeypatch.context() as patch:
+        patch.setattr(paper_tools, "PAPER_TEXT_PIPELINE_REVISION", "ultra-page-text-v0")
+        paper_id = _ingest_upload(run)
+    bind = partial(
+        _call, "bind_paper_text_literal", run, paper_id=paper_id, page=1, exact_text="melts"
+    )
+
+    assert bind()["error"] == "paper_text_identity_unavailable"
+    assert _ingest_upload(run) == paper_id
+    assert bind()["exact_substring"] == "melts"
+
+
+def test_the_name_of_a_pdf_needs_no_latin_letter(tmp_path: Path) -> None:
+    _write_fixture_pdf(tmp_path / "workspace" / "論文.pdf")
     context = _context(tmp_path)
-    ingest_pdf_file(context, source_pdf, paper_id="attention", cache_root=tmp_path / "papers")
 
-    search = search_paper_cache(
-        context, paper_id="attention.pdf", query="softmax", cache_root=tmp_path / "papers"
-    )
-    pages = read_paper_pages_from_cache(
-        context, paper_id="attention.pdf", pages="1", cache_root=tmp_path / "papers"
-    )
-    rendered = render_paper_page_from_cache(
-        context, paper_id="attention.pdf", page=1, cache_root=tmp_path / "papers"
-    )
+    paper = _call("ingest_pdf_resource", context, path_or_uri="論文.pdf")
 
-    assert search["paper_id"] == "attention"
-    assert pages["paper_id"] == "attention"
-    assert pages["pages"][0]["citation"] == "attention:p1"
-    assert rendered["paper_id"] == "attention"
-    assert rendered["relative_path"] == "paper_pages/attention_page_001.png"
+    [listed] = _call("paper_manifest", context)["papers"]
+    assert paper["paper_id"] == listed["paper_id"] == paper["sha256"][:8]
+    assert listed["title"] == "論文.pdf"
 
 
 def test_render_paper_page_writes_downloadable_artifact_candidate(tmp_path: Path) -> None:
     source_pdf = tmp_path / "workspace" / "attention.pdf"
     _write_fixture_pdf(source_pdf)
     context = _context(tmp_path)
-    ingest_pdf_file(context, source_pdf, paper_id="attention", cache_root=tmp_path / "papers")
+    paper_id = _ingest(context, source_pdf)
 
     rendered = render_paper_page_from_cache(
-        context, paper_id="attention", page=2, cache_root=tmp_path / "papers"
+        context, paper_id=paper_id, page=2, cache_root=tmp_path / "papers"
     )
 
     assert rendered["ok"] is True
     assert rendered["page"] == 2
-    assert rendered["relative_path"] == "paper_pages/attention_page_002.png"
+    assert rendered["relative_path"] == f"paper_pages/{paper_id}_page_002.png"
     output_path = Path(context.artifact_root) / rendered["relative_path"]
     assert output_path.is_file()
     assert output_path.read_bytes().startswith(b"\x89PNG")
-    cached_pdf = _paper_folder(tmp_path, "attention") / "paper.pdf"
+    cached_pdf = _paper_folder(tmp_path, paper_id) / "paper.pdf"
     assert rendered["source_pdf_sha256"] == hashlib.sha256(cached_pdf.read_bytes()).hexdigest()
     assert rendered["render_zoom"] == 2.0
     assert rendered["render_width_px"] > 0
@@ -505,21 +592,20 @@ def test_render_paper_page_re_render_preserves_source_lineage_and_binds_pixels(
     source_pdf = tmp_path / "workspace" / "attention.pdf"
     _write_fixture_pdf(source_pdf)
     context = _context(tmp_path)
-    ingested = ingest_pdf_file(
-        context, source_pdf, paper_id="attention", cache_root=tmp_path / "papers"
-    )
+    paper_id = _ingest(context, source_pdf)
 
     first = render_paper_page_from_cache(
-        context, paper_id="attention", page=1, cache_root=tmp_path / "papers"
+        context, paper_id=paper_id, page=1, cache_root=tmp_path / "papers"
     )
     second = render_paper_page_from_cache(
-        context, paper_id="attention", page=2, cache_root=tmp_path / "papers"
+        context, paper_id=paper_id, page=2, cache_root=tmp_path / "papers"
     )
     repeated = render_paper_page_from_cache(
-        context, paper_id="attention", page=1, cache_root=tmp_path / "papers"
+        context, paper_id=paper_id, page=1, cache_root=tmp_path / "papers"
     )
 
-    assert first["source_pdf_sha256"] == second["source_pdf_sha256"] == ingested["sha256"]
+    source_pdf_sha256 = hashlib.sha256(source_pdf.read_bytes()).hexdigest()
+    assert first["source_pdf_sha256"] == second["source_pdf_sha256"] == source_pdf_sha256
     assert (first["render_width_px"], first["render_height_px"]) == (800, 800)
     assert first["rendered_png_sha256"] != second["rendered_png_sha256"]
     assert repeated == first
@@ -532,12 +618,12 @@ def test_a_page_that_the_paper_does_not_have_is_not_rendered(tmp_path: Path, pag
     source_pdf = tmp_path / "workspace" / "attention.pdf"
     _write_fixture_pdf(source_pdf)
     context = _context(tmp_path)
-    ingest_pdf_file(context, source_pdf, cache_root=tmp_path / "papers")
+    paper_id = _ingest(context, source_pdf)
 
-    failure = _call("render_paper_page", context, paper_id="attention", page=page)
+    failure = _call("render_paper_page", context, paper_id=paper_id, page=page)
 
     assert failure["error"] == "page_out_of_range"
-    assert failure["message"] == f"Page {page} out of range for attention with 2 pages."
+    assert failure["message"] == f"Page {page} out of range for {paper_id} with 2 pages."
 
 
 def test_a_page_is_drawn_up_to_a_number_of_pixels(
@@ -546,32 +632,32 @@ def test_a_page_is_drawn_up_to_a_number_of_pixels(
     source_pdf = tmp_path / "workspace" / "attention.pdf"
     _write_fixture_pdf(source_pdf)
     context = _context(tmp_path)
-    ingest_pdf_file(context, source_pdf, cache_root=tmp_path / "papers")
+    paper_id = _ingest(context, source_pdf)
     pixels = 800 * 800  # a page of 400 x 400 points at the zoom of 2
 
     monkeypatch.setattr(paper_tools, "MAX_PAGE_PIXELS", pixels)
-    drawn = _call("render_paper_page", context, paper_id="attention", page=1)
+    drawn = _call("render_paper_page", context, paper_id=paper_id, page=1)
     monkeypatch.setattr(paper_tools, "MAX_PAGE_PIXELS", pixels - 1)
     monkeypatch.delattr(fitz.Page, "get_pixmap")
-    refused = _call("render_paper_page", context, paper_id="attention", page=2)
+    refused = _call("render_paper_page", context, paper_id=paper_id, page=2)
 
     assert drawn["render_width_px"] * drawn["render_height_px"] == pixels
     assert refused["error"] == "page_too_large"
-    assert "Page 2 of attention has 800 x 800 pixels." in refused["message"]
+    assert f"Page 2 of {paper_id} has 800 x 800 pixels." in refused["message"]
 
 
 def test_a_rendered_page_takes_the_place_of_a_link(tmp_path: Path) -> None:
     source_pdf = tmp_path / "workspace" / "attention.pdf"
     _write_fixture_pdf(source_pdf)
     context = _context(tmp_path)
-    ingest_pdf_file(context, source_pdf, cache_root=tmp_path / "papers")
+    paper_id = _ingest(context, source_pdf)
     other = tmp_path / "other.png"
     other.write_bytes(b"not a file of this run")
-    page = Path(context.artifact_root) / "paper_pages" / "attention_page_001.png"
+    page = Path(context.artifact_root) / "paper_pages" / f"{paper_id}_page_001.png"
     page.parent.mkdir(parents=True)
     page.symlink_to(other)
 
-    rendered = _call("render_paper_page", context, paper_id="attention", page=1)
+    rendered = _call("render_paper_page", context, paper_id=paper_id, page=1)
 
     assert rendered["ok"] is True
     assert hashlib.sha256(page.read_bytes()).hexdigest() == rendered["rendered_png_sha256"]
@@ -582,13 +668,13 @@ def test_render_paper_page_rejects_mutated_cached_pdf(tmp_path: Path) -> None:
     source_pdf = tmp_path / "workspace" / "attention.pdf"
     _write_fixture_pdf(source_pdf)
     context = _context(tmp_path)
-    ingest_pdf_file(context, source_pdf, paper_id="attention", cache_root=tmp_path / "papers")
-    cached_pdf = _paper_folder(tmp_path, "attention") / "paper.pdf"
+    paper_id = _ingest(context, source_pdf)
+    cached_pdf = _paper_folder(tmp_path, paper_id) / "paper.pdf"
     cached_pdf.write_bytes(cached_pdf.read_bytes() + b"\n% post-ingestion mutation\n")
 
     with pytest.raises(ValueError, match="no longer matches its ingested SHA-256"):
         render_paper_page_from_cache(
-            context, paper_id="attention", page=1, cache_root=tmp_path / "papers"
+            context, paper_id=paper_id, page=1, cache_root=tmp_path / "papers"
         )
 
 
@@ -596,12 +682,12 @@ def test_a_page_is_not_rendered_when_the_manifest_counts_other_pages(tmp_path: P
     source_pdf = tmp_path / "workspace" / "attention.pdf"
     _write_fixture_pdf(source_pdf)
     context = _context(tmp_path)
-    ingest_pdf_file(context, source_pdf, cache_root=tmp_path / "papers")
-    manifest_path = _paper_folder(tmp_path, "attention") / "manifest.json"
+    paper_id = _ingest(context, source_pdf)
+    manifest_path = _paper_folder(tmp_path, paper_id) / "manifest.json"
     manifest = json.loads(manifest_path.read_text())
     manifest_path.write_text(json.dumps({**manifest, "page_count": 3}))
 
-    failure = _call("render_paper_page", context, paper_id="attention", page=1)
+    failure = _call("render_paper_page", context, paper_id=paper_id, page=1)
 
     assert failure["error"] == "cached_pdf_page_count_mismatch"
 
@@ -613,10 +699,9 @@ def test_image_only_paper_is_renderable_but_not_represented_as_extracted_text(
     _write_image_only_pdf(source_pdf)
     context = _context(tmp_path)
 
-    ingested = ingest_pdf_file(
-        context, source_pdf, paper_id="raster-table", cache_root=tmp_path / "papers"
-    )
-    paper_dir = _paper_folder(tmp_path, "raster-table")
+    ingested = ingest_pdf_file(context, source_pdf, cache_root=tmp_path / "papers")
+    paper_id = ingested["paper_id"]
+    paper_dir = _paper_folder(tmp_path, paper_id)
     manifest = json.loads((paper_dir / "manifest.json").read_text())
     pages = [json.loads(line) for line in (paper_dir / "pages.jsonl").read_text().splitlines()]
 
@@ -631,11 +716,11 @@ def test_image_only_paper_is_renderable_but_not_represented_as_extracted_text(
     assert pages[0]["page_text_sha256"] == hashlib.sha256(b"").hexdigest()
     assert (paper_dir / "chunks.jsonl").read_text() == ""
 
-    search = _call("search_paper", context, paper_id="raster-table", query="Solidus")
+    search = _call("search_paper", context, paper_id=paper_id, query="Solidus")
     assert search["error"] == "paper_has_no_text"
 
     rendered = render_paper_page_from_cache(
-        context, paper_id="raster-table", page=1, cache_root=tmp_path / "papers"
+        context, paper_id=paper_id, page=1, cache_root=tmp_path / "papers"
     )
     page = Path(context.artifact_root) / rendered["relative_path"]
     assert rendered["source_pdf_sha256"] == manifest["sha256"]
@@ -648,13 +733,11 @@ def test_table_1_exact_numeric_literal_binds_to_replayed_page_text_span(
     source_pdf = tmp_path / "workspace" / "synthetic-calphad-tables.pdf"
     _write_born_digital_table_pdf(source_pdf)
     context = _context(tmp_path)
-    ingest_pdf_file(
-        context, source_pdf, paper_id="synthetic-calphad-tables", cache_root=tmp_path / "papers"
-    )
+    paper_id = _ingest(context, source_pdf)
 
     binding = bind_paper_text_literal_from_cache(
         context,
-        paper_id="synthetic-calphad-tables",
+        paper_id=paper_id,
         page=1,
         exact_text="9.1",
         numeric_binding=True,
@@ -669,7 +752,7 @@ def test_table_1_exact_numeric_literal_binds_to_replayed_page_text_span(
     assert binding["numeric_value_decimal"] == "9.1"
     assert binding["end_char"] - binding["start_char"] == len("9.1")
     page = read_paper_pages_from_cache(
-        context, paper_id="synthetic-calphad-tables", pages="1", cache_root=tmp_path / "papers"
+        context, paper_id=paper_id, pages="1", cache_root=tmp_path / "papers"
     )["pages"][0]
     assert page["text"][binding["start_char"] : binding["end_char"]] == "9.1"
     assert binding["page_text_sha256"] == page["page_text_sha256"]
@@ -693,14 +776,12 @@ def test_repeated_table_literal_requires_exact_disambiguation_anchors(tmp_path: 
     source_pdf = tmp_path / "workspace" / "synthetic-calphad-tables.pdf"
     _write_born_digital_table_pdf(source_pdf)
     context = _context(tmp_path)
-    ingest_pdf_file(
-        context, source_pdf, paper_id="synthetic-calphad-tables", cache_root=tmp_path / "papers"
-    )
+    paper_id = _ingest(context, source_pdf)
 
     with pytest.raises(PaperError) as ambiguous:
         bind_paper_text_literal_from_cache(
             context,
-            paper_id="synthetic-calphad-tables",
+            paper_id=paper_id,
             page=1,
             exact_text="9.0",
             numeric_binding=True,
@@ -710,7 +791,7 @@ def test_repeated_table_literal_requires_exact_disambiguation_anchors(tmp_path: 
 
     anchored = bind_paper_text_literal_from_cache(
         context,
-        paper_id="synthetic-calphad-tables",
+        paper_id=paper_id,
         page=1,
         exact_text="9.0",
         numeric_binding=True,
@@ -725,7 +806,7 @@ def test_repeated_table_literal_requires_exact_disambiguation_anchors(tmp_path: 
     with pytest.raises(PaperError) as missing:
         bind_paper_text_literal_from_cache(
             context,
-            paper_id="synthetic-calphad-tables",
+            paper_id=paper_id,
             page=1,
             exact_text="99.9",
             numeric_binding=True,
@@ -739,15 +820,13 @@ def test_exact_literal_replay_and_response_stay_bounded(tmp_path: Path) -> None:
     source_pdf = tmp_path / "workspace" / "synthetic-calphad-tables.pdf"
     _write_born_digital_table_pdf(source_pdf)
     context = _context(tmp_path)
-    ingest_pdf_file(
-        context, source_pdf, paper_id="synthetic-calphad-tables", cache_root=tmp_path / "papers"
-    )
+    paper_id = _ingest(context, source_pdf)
 
     started = time.perf_counter()
     results = [
         bind_paper_text_literal_from_cache(
             context,
-            paper_id="synthetic-calphad-tables",
+            paper_id=paper_id,
             page=1,
             exact_text="9.1",
             numeric_binding=True,
@@ -767,10 +846,8 @@ def test_literal_binding_reextracts_pdf_and_rejects_forged_page_cache(tmp_path: 
     source_pdf = tmp_path / "workspace" / "synthetic-calphad-tables.pdf"
     _write_born_digital_table_pdf(source_pdf)
     context = _context(tmp_path)
-    ingest_pdf_file(
-        context, source_pdf, paper_id="synthetic-calphad-tables", cache_root=tmp_path / "papers"
-    )
-    pages_path = _paper_folder(tmp_path, "synthetic-calphad-tables") / "pages.jsonl"
+    paper_id = _ingest(context, source_pdf)
+    pages_path = _paper_folder(tmp_path, paper_id) / "pages.jsonl"
     pages = [json.loads(line) for line in pages_path.read_text().splitlines()]
     pages[0]["text"] = pages[0]["text"].replace("9.1", "9.9")
     pages[0]["page_text_sha256"] = hashlib.sha256(pages[0]["text"].encode()).hexdigest()
@@ -780,7 +857,7 @@ def test_literal_binding_reextracts_pdf_and_rejects_forged_page_cache(tmp_path: 
     with pytest.raises(PaperError) as caught:
         bind_paper_text_literal_from_cache(
             context,
-            paper_id="synthetic-calphad-tables",
+            paper_id=paper_id,
             page=1,
             exact_text="9.9",
             numeric_binding=True,
@@ -810,14 +887,12 @@ def test_numeric_binding_refuses_ranges_inequalities_uncertainty_and_approximati
     source_pdf = tmp_path / "workspace" / "numeric-ambiguity.pdf"
     _write_numeric_ambiguity_pdf(source_pdf)
     context = _context(tmp_path)
-    ingest_pdf_file(
-        context, source_pdf, paper_id="numeric-ambiguity", cache_root=tmp_path / "papers"
-    )
+    paper_id = _ingest(context, source_pdf)
 
     with pytest.raises(PaperError) as caught:
         bind_paper_text_literal_from_cache(
             context,
-            paper_id="numeric-ambiguity",
+            paper_id=paper_id,
             page=1,
             exact_text=exact_text,
             exact_prefix=exact_prefix,
@@ -839,7 +914,8 @@ def test_the_answers_name_files_as_the_run_knows_them(
 
     uploaded = _call("ingest_pdf_resource", context)
     [staged] = uploaded["staged"]["staged_files"]
-    rendered = _call("render_paper_page", context, paper_id="attention", page=1)
+    paper_id = uploaded["ingested"][0]["paper_id"]
+    rendered = _call("render_paper_page", context, paper_id=paper_id, page=1)
     others = [
         _call("ingest_pdf_resource", context, path_or_uri=staged["staged_path"]),
         _call("ingest_arxiv_paper", context, arxiv_id_or_url="1706.03762"),
@@ -848,7 +924,7 @@ def test_the_answers_name_files_as_the_run_knows_them(
     ]
 
     assert staged["staged_path"] == "/workspace/staged_uploads/file-1/attention.pdf"
-    assert rendered["sandbox_path"] == "/outputs/paper_pages/attention_page_001.png"
+    assert rendered["sandbox_path"] == f"/outputs/paper_pages/{paper_id}_page_001.png"
     assert all(answer["ok"] for answer in others)
     assert tmp_path.name not in json.dumps([uploaded, rendered, others])
 
@@ -860,10 +936,12 @@ def test_ingest_pdf_resource_can_index_selected_uploaded_pdf(tmp_path: Path) -> 
     result = _call("ingest_pdf_resource", context)
 
     assert result["ok"] is True
-    assert result["ingested"][0]["paper_id"] == "attention"
-    manifest = json.loads((_paper_folder(tmp_path, "attention") / "manifest.json").read_text())
-    assert manifest["page_count"] == 2
-    assert manifest["title"] == "file_abcd1234__attention.pdf"
+    [paper] = result["ingested"]
+    assert paper["paper_id"] == f"attention_{paper['sha256'][:8]}"
+    [listed] = _call("paper_manifest", context)["papers"]
+    assert listed["paper_id"] == paper["paper_id"]
+    assert listed["page_count"] == 2
+    assert listed["title"] == "file_abcd1234__attention.pdf"
 
 
 @pytest.mark.parametrize(
@@ -880,7 +958,8 @@ def test_ingest_pdf_resource_can_index_a_pdf_of_the_run(tmp_path: Path, path: st
 
     result = _call("ingest_pdf_resource", _context(tmp_path), path_or_uri=path)
 
-    assert (result["paper_id"], result["page_count"]) == ("attention_v1", 2)
+    assert result["paper_id"] == f"attention_v1_{result['sha256'][:8]}"
+    assert result["page_count"] == 2
 
 
 def _protected_pdf() -> bytes:
@@ -949,7 +1028,8 @@ def test_a_pdf_that_cannot_be_read_does_not_keep_the_others_from_the_model(tmp_p
 
     assert (some["ok"], some["error"]) == (True, "")
     assert (none["ok"], none["error"]) == (False, "no_pdf_ingested")
-    assert [paper["paper_id"] for paper in some["ingested"]] == ["attention"]
+    [paper] = some["ingested"]
+    assert paper["paper_id"].startswith("attention_")
     assert none["ingested"] == []
     assert (
         some["failed"]
@@ -1027,16 +1107,16 @@ def test_paper_cache_can_be_reused_across_followup_run_contexts(tmp_path: Path) 
         artifact_root=str(tmp_path / "artifacts" / "run-2"),
     )
 
-    ingest_pdf_file(first_context, source_pdf, paper_id="attention", cache_root=cache_root)
+    paper_id = ingest_pdf_file(first_context, source_pdf, cache_root=cache_root)["paper_id"]
     search = search_paper_cache(
         second_context,
-        paper_id="attention",
+        paper_id=paper_id,
         query="softmax scaling",
         cache_root=cache_root,
     )
 
     assert search["ok"] is True
-    assert search["matches"][0]["citation"] == "attention:p1"
+    assert search["matches"][0]["citation"] == f"{paper_id}:p1"
 
 
 def test_build_paper_tools_registers_narrow_research_tools() -> None:

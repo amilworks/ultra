@@ -408,7 +408,7 @@
   },
   {
     "name": "paper_manifest",
-    "description": "List papers already ingested in this run with paper_id, title, page count, and extraction status.",
+    "description": "List the papers this user has ingested, in this run or an earlier one, with paper_id, title, page count, and extraction status. Different papers can have the same title.",
     "parameters": {
       "properties": {},
       "type": "object"

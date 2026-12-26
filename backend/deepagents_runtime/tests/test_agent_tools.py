@@ -189,7 +189,6 @@ _VISION_ARGUMENTS: dict[str, dict[str, Any]] = {
     "inspect_images": {"question": "What is it?", "image_paths": ["/workspace/figure.png"]},
     "screen_images": {"question": "Is it a map?", "image_paths": ["/workspace/figure.png"]},
     "extract_paper_table_evidence": {
-        "paper_id": "alloy",
         "extraction_spec": {
             "identity_mode": "generic_unverified",
             "table_id": "table-1",
@@ -230,10 +229,12 @@ def test_the_model_reads_why_the_vision_model_did_not_answer_but_no_address(
         paper.new_page(width=300, height=200).insert_text((20, 40), "Table 1")
         paper.save(tmp_path / "workspace" / "alloy.pdf")
     ingested = call_tool(tools, "ingest_pdf_resource", context, path_or_uri="alloy.pdf")
-    assert json.loads(ingested)["paper_id"] == "alloy"
+    paper_id = json.loads(ingested)["paper_id"]
 
     for name, arguments in _VISION_ARGUMENTS.items():
         requests.clear()
+        if name == "extract_paper_table_evidence":
+            arguments = {**arguments, "paper_id": paper_id}
         text = call_tool(tools, name, context, **arguments)
 
         failure = json.loads(text)

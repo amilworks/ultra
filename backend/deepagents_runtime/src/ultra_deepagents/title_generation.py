@@ -10,6 +10,7 @@ from typing import Any
 
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.model import build_chat_model
+from ultra_deepagents.words import whole_words
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +72,32 @@ _GENERIC_TITLE_WORDS = frozenset(
         "images", "info", "information", "inquiry", "inspection", "overview", "result",
         "results", "review", "summary", "task",
     }
+)
+
+# Titles of frequent subjects: the first one whose words all occur in the text counts.
+_SUBJECT_TITLES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("RareSpot Burrow Quantification", ("rarespot", r"burrow\w*")),
+    ("RareSpot Prairie Dog Analysis", ("rarespot", "prairie dogs?")),
+    (
+        "UNet Segmentation Training",
+        (
+            "(?:nn)?unets?",
+            "segmentations?|mask(?:s|ed|ing)?",
+            "train(?:s|ed|ing)?|weights|curves",
+        ),
+    ),
+    ("UNet Segmentation", ("(?:nn)?unets?", "segmentations?|mask(?:s|ed|ing)?")),
+    (
+        "Attention Paper Comparison",
+        ("arxiv|papers?", "attention", "compare[ds]?|limitations|tables?"),
+    ),
+    ("Attention Paper Review", ("arxiv|papers?", "attention")),
+    ("Matplotlib Function Plot", ("matplotlib", r"(?:sub)?plot\w*|figures?|visualize[ds]?")),
+    ("OME-TIFF Channel Drift", ("ome[- ]tiff?", "channels?", r"drift\w*")),
+    ("OME-TIFF Channel Metadata", ("ome[- ]tiff?", "channels?")),
+    ("Bubble Sort Visualization", (r"bubble sort\w*",)),
+    ("PCA Visualization", ("pca", "iris|plot(?:s|ted|ting)?|tables?")),
+    ("CT Slice Alignment", ("ct", r"align\w*")),
 )
 
 
@@ -297,25 +324,9 @@ async def generate_conversation_title(
 
 def fallback_conversation_title(text: str) -> str:
     normalized = _normalize_text(text)
-    lowered = normalized.lower()
-    if "rarespot" in lowered and "burrow" in lowered:
-        return "RareSpot Burrow Quantification"
-    if "rarespot" in lowered and "prairie dog" in lowered:
-        return "RareSpot Prairie Dog Analysis"
-    if "unet" in lowered and ("segmentation" in lowered or "mask" in lowered):
-        return "UNet Segmentation Training" if _contains_any(lowered, ("train", "weights", "curves")) else "UNet Segmentation"
-    if _contains_any(lowered, ("arxiv", "paper", "papers")) and "attention" in lowered:
-        return "Attention Paper Comparison" if _contains_any(lowered, ("compare", "limitations", "table")) else "Attention Paper Review"
-    if "matplotlib" in lowered and _contains_any(lowered, ("plot", "figure", "visualize")):
-        return "Matplotlib Function Plot"
-    if _contains_any(lowered, ("ome-tiff", "ome tiff", "ome-tif")) and "channel" in lowered:
-        return "OME-TIFF Channel Drift" if "drift" in lowered else "OME-TIFF Channel Metadata"
-    if "bubble sort" in lowered:
-        return "Bubble Sort Visualization"
-    if "pca" in lowered and _contains_any(lowered, ("iris", "plot", "table")):
-        return "PCA Visualization"
-    if "ct" in lowered and _contains_any(lowered, ("slice", "scan", "alignment")):
-        return "CT Slice Alignment"
+    for title, subject in _SUBJECT_TITLES:
+        if all(whole_words(words).search(normalized) for words in subject):
+            return title
     return _keyword_title(normalized)
 
 
@@ -576,7 +587,7 @@ def _display_token(token: str) -> str:
 
 def _keep_token(token: str) -> bool:
     value = token.strip().lower()
-    return len(value) >= 3 and value not in {
+    return (len(value) >= 3 or value in _ACRONYMS) and value not in {
         "the",
         "and",
         "for",
@@ -625,7 +636,3 @@ def _normalize_text(value: str) -> str:
 def _trim(value: str, max_chars: int) -> str:
     text = _normalize_text(value)
     return text if len(text) <= max_chars else f"{text[:max_chars].rstrip()}..."
-
-
-def _contains_any(text: str, terms: tuple[str, ...]) -> bool:
-    return any(term in text for term in terms)

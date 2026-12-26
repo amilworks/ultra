@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
 from fake_agent import TitleModel
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.title_generation import (
@@ -429,3 +430,18 @@ def test_fallback_conversation_title_varies_across_scientific_prompt_shapes():
     assert titles == [expected for _prompt, expected in cases]
     assert len(set(titles)) == len(cases)
     assert all(len(title) <= 52 for title in titles)
+
+
+@pytest.mark.parametrize(
+    ("goal", "title"),
+    [
+        ("Extract the protein alignment from this file", "Extract Protein Alignment From File"),
+        ("Align the CT slices of these two patients", "CT Slice Alignment"),
+        ("Find the tumour in this CT scan", "Find Tumour CT Scan"),
+        ("Where does the UNet mask miss regions of high strain?", "UNet Segmentation"),
+        ("How suitable is PCA for these samples?", "How Suitable PCA These Samples"),
+        ("Plot the PCA of the iris data", "PCA Visualization"),
+    ],
+)
+def test_fallback_titles_take_whole_words(goal, title):
+    assert fallback_conversation_title(goal) == title

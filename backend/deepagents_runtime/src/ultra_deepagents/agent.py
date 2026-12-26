@@ -64,6 +64,7 @@ from ultra_deepagents.todo_reminders import UltraTodoReminderMiddleware
 from ultra_deepagents.trace_lens_inputs import build_agent_configuration
 from ultra_deepagents.training.serving import RunWeights
 from ultra_deepagents.vision import build_vision_tools
+from ultra_deepagents.words import whole_words
 
 _FENCED_CODE_BLOCK_RE = re.compile(r"```.*?```|~~~.*?~~~", re.DOTALL)
 _NEGATED_REQUEST_CLAUSE_RE = re.compile(
@@ -1407,12 +1408,7 @@ def ensure_ultra_harness_profile() -> None:
     _ULTRA_HARNESS_PROFILE_REGISTERED = True
 
 
-def _words(*words: str) -> re.Pattern[str]:
-    """Match whole words: "cell" in "cell_count", but not in "excellent"."""
-    return re.compile(rf"(?<![a-z])(?:{'|'.join(words)})(?![a-z])", re.IGNORECASE)
-
-
-_VISION_WORDS = _words(
+_VISION_WORDS = whole_words(
     r"imag(?:e|es|ing)",
     r"photos?|photographs?|pictures?|screenshots?|snapshots?",
     r"figures?|plot(?:s|ted|ting)?|charts?|diagrams?|overlays?",
@@ -1424,15 +1420,15 @@ _VISION_WORDS = _words(
     r"rarespot|prairie[ -]dogs?|burrows?",
     r"microscop(?:y|e|es|ic)|histolog(?:y|ical)|cells?",
 )
-_PAPER_WORDS = _words(r"tables?|pages?|papers?|pdfs?")
-_CODE_WORDS = _words(
+_PAPER_WORDS = whole_words(r"tables?|pages?|papers?|pdfs?")
+_CODE_WORDS = whole_words(
     r"analy(?:[sz]|tic)\w*|metrics?|statistic\w*",
     r"code[ds]?|scripts?|debug\w*|workflows?",
     r"experiments?|simulat\w*|reproduc(?:e[ds]?|ing|ib\w+)",
     r"model(?:s|l?ed|l?ing)?|train(?:s|ed|ing)?|plot(?:s|ted|ting)?",
 )
 # RareSpot detection is not handed to a coding helper.
-_RARESPOT_WORDS = _words(r"rarespot|prairie[ -]dogs?|burrows?")
+_RARESPOT_WORDS = whole_words(r"rarespot|prairie[ -]dogs?|burrows?")
 
 # Tables that the resource catalog files under "file".
 _SPREADSHEET_SUFFIXES = (".xls", ".xlsx", ".ods", ".parquet")

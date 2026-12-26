@@ -2439,9 +2439,6 @@ GROUP BY 1 ORDER BY 1
 }
 
 func (s *PostgresStore) adminRetentionCohorts(ctx context.Context, rangeStart pgtype.Timestamptz, maxPeriods int) ([]domain.AdminRetentionCohort, error) {
-	if maxPeriods < 1 {
-		maxPeriods = 1
-	}
 	sizeRows, err := s.pool.Query(ctx, `
 SELECT date_trunc('week', created_at AT TIME ZONE 'UTC')::date AS cw, count(*)::int
 FROM control_users WHERE created_at >= $1 GROUP BY 1 ORDER BY 1
@@ -2511,10 +2508,6 @@ GROUP BY 1, 2 ORDER BY 1, 2
 }
 
 func (s *PostgresStore) adminPowerUserCurve(ctx context.Context, now time.Time, windowDays, threshold int) (domain.AdminPowerUserCurve, error) {
-	if windowDays < 1 {
-		windowDays = 28
-	}
-	curve := domain.AdminPowerUserCurve{WindowDays: windowDays, PowerUserThreshold: threshold}
 	since := timestamptz(now.Add(-time.Duration(windowDays) * 24 * time.Hour))
 	rows, err := s.pool.Query(ctx, `
 WITH active_days AS (
@@ -2533,22 +2526,26 @@ SELECT days, count(*)::int FROM active_days GROUP BY days ORDER BY days
 		return domain.AdminPowerUserCurve{}, err
 	}
 	defer rows.Close()
-	counts := make(map[int]int, windowDays)
+	usersByDaysActive := make(map[int]int, windowDays)
 	for rows.Next() {
 		var days, users int
 		if err := rows.Scan(&days, &users); err != nil {
 			return domain.AdminPowerUserCurve{}, err
 		}
-		counts[days] = users
+		usersByDaysActive[days] = users
 	}
 	if err := rows.Err(); err != nil {
 		return domain.AdminPowerUserCurve{}, err
 	}
-	curve.Buckets = make([]domain.AdminPowerUserBucket, 0, windowDays)
-	for d := 1; d <= windowDays; d++ {
-		curve.Buckets = append(curve.Buckets, domain.AdminPowerUserBucket{DaysActive: d, Users: counts[d]})
+	return powerUserCurve(windowDays, threshold, usersByDaysActive), nil
+}
+
+func powerUserCurve(windowDays, threshold int, usersByDaysActive map[int]int) domain.AdminPowerUserCurve {
+	curve := domain.AdminPowerUserCurve{WindowDays: windowDays, PowerUserThreshold: threshold}
+	for days := 1; days <= windowDays; days++ {
+		curve.Buckets = append(curve.Buckets, domain.AdminPowerUserBucket{DaysActive: days, Users: usersByDaysActive[days]})
 	}
-	return curve, nil
+	return curve
 }
 
 func (s *PostgresStore) adminActivationFunnel(ctx context.Context, rangeStart pgtype.Timestamptz) ([]domain.AdminFunnelStage, error) {
@@ -2585,12 +2582,16 @@ SELECT
 	if err != nil {
 		return nil, err
 	}
+	return activationFunnel(signedUp, startedRun, producedOutput, returned), nil
+}
+
+func activationFunnel(signedUp, startedRun, producedOutput, returned int) []domain.AdminFunnelStage {
 	return []domain.AdminFunnelStage{
 		{Stage: "Signed up", Users: signedUp},
 		{Stage: "Started a run", Users: startedRun},
 		{Stage: "Produced an output", Users: producedOutput},
 		{Stage: "Returned and ran again", Users: returned},
-	}, nil
+	}
 }
 
 func (s *PostgresStore) adminTokensByModel(ctx context.Context, rangeStart pgtype.Timestamptz) ([]domain.AdminModelTokens, error) {

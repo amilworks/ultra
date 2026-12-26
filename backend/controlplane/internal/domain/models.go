@@ -1291,3 +1291,15 @@ func IsCanonicalResourceID(value string) bool {
 func Now() time.Time {
 	return time.Now().UTC()
 }
+
+// DayStart is the midnight, in UTC, of the day at falls in.
+func DayStart(at time.Time) time.Time {
+	return at.UTC().Truncate(24 * time.Hour)
+}
+
+// WeekStart is the midnight, in UTC, of the Monday that begins the week at falls in. It
+// agrees with date_trunc('week', ...) of PostgreSQL.
+func WeekStart(at time.Time) time.Time {
+	day := DayStart(at)
+	return day.AddDate(0, 0, -((int(day.Weekday()) + 6) % 7))
+}

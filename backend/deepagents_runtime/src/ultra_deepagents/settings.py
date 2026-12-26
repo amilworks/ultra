@@ -79,6 +79,10 @@ def _folders(value: Any) -> Any:
     return [folder.strip() for folder in value.split(os.pathsep) if folder.strip()]
 
 
+# A path that may begin with "~".
+Folder = Annotated[str, AfterValidator(os.path.expanduser)]
+
+
 class RuntimeSettings(QueueSettings):
     """The settings of the chat worker. The training worker needs some of them too."""
 
@@ -323,19 +327,21 @@ class RuntimeSettings(QueueSettings):
     )
 
     # --- Folders ---
-    workspace_root: str = setting("data/deepagents/workspaces", "ULTRA_DEEPAGENTS_WORKSPACE_ROOT")
+    workspace_root: Folder = setting(
+        "data/deepagents/workspaces", "ULTRA_DEEPAGENTS_WORKSPACE_ROOT"
+    )
     # The working folders of runs hold nothing that people are given. 0 keeps them.
     workspace_retention_seconds: int = setting(
         7 * 24 * 3600, "ULTRA_DEEPAGENTS_WORKSPACE_RETENTION_SECONDS", ge=0
     )
-    memory_root: str = setting("data/deepagents/memory", "ULTRA_DEEPAGENTS_MEMORY_ROOT")
-    artifact_root: str = setting(
+    memory_root: Folder = setting("data/deepagents/memory", "ULTRA_DEEPAGENTS_MEMORY_ROOT")
+    artifact_root: Folder = setting(
         "data/artifacts", "ULTRA_ARTIFACT_ROOT", "ULTRA_CONTROL_ARTIFACT_ROOT", "ARTIFACT_ROOT"
     )
     # Without a value, the skills that come with the package.
-    skills_root: str = setting("", "ULTRA_DEEPAGENTS_SKILLS_ROOT")
+    skills_root: Folder = setting("", "ULTRA_DEEPAGENTS_SKILLS_ROOT")
     # What an organization tells its agents. Without a value, the folder "policies" in memory_root.
-    policies_root: str = setting("", "ULTRA_DEEPAGENTS_POLICIES_ROOT")
+    policies_root: Folder = setting("", "ULTRA_DEEPAGENTS_POLICIES_ROOT")
     # Where uploaded files of all kinds are. Or from older variables, see _fall_back.
     rarespot_upload_roots: Annotated[tuple[str, ...], BeforeValidator(_folders)] = setting(
         ("data/uploads",), "ULTRA_RARESPOT_UPLOAD_ROOTS", "ULTRA_UPLOAD_ROOTS", min_length=1
@@ -344,7 +350,7 @@ class RuntimeSettings(QueueSettings):
     @property
     def paper_library(self) -> Path:
         """The papers that runs have indexed, for later runs: ``<org>/<user>/<paper>`` in here."""
-        return Path(self.memory_root).expanduser() / "papers"
+        return Path(self.memory_root) / "papers"
 
     @model_validator(mode="before")
     @classmethod

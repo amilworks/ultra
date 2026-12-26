@@ -188,11 +188,15 @@ def test_the_folders_of_uploads_can_come_from_older_variables(variables, folders
     assert from_env(**variables).rarespot_upload_roots == folders
 
 
-def test_the_paper_library_is_in_the_memory_folder(monkeypatch):
+def test_a_folder_can_be_in_the_home_folder(monkeypatch):
     monkeypatch.setenv("HOME", "/home/ultra")
+    names = ("workspace_root", "memory_root", "artifact_root", "skills_root", "policies_root")
 
+    settings = RuntimeSettings(**dict.fromkeys(names, "~/srv"))
+
+    assert {getattr(settings, name) for name in names} == {"/home/ultra/srv"}
+    assert settings.paper_library == Path("/home/ultra/srv/papers")
     assert RuntimeSettings(memory_root="/srv").paper_library == Path("/srv/papers")
-    assert RuntimeSettings(memory_root="~/srv").paper_library == Path("/home/ultra/srv/papers")
 
 
 def test_the_hosts_of_repositories_can_be_written_with_commas_or_spaces():

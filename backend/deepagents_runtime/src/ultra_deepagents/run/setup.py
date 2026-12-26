@@ -83,8 +83,8 @@ class Run:
 
 async def make_folders(job: RunJobEnvelope, settings: RuntimeSettings) -> tuple[Path, Path]:
     """The workspace of the run and the folder for its outputs. Those of expired runs go away."""
-    workspaces = Path(settings.workspace_root).expanduser()
-    artifacts = Path(settings.artifact_root).expanduser()
+    workspaces = Path(settings.workspace_root)
+    artifacts = Path(settings.artifact_root)
     try:
         await asyncio.to_thread(
             cleanup_expired_code_workspaces,

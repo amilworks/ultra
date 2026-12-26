@@ -201,7 +201,7 @@ def resolve_skills_root(settings: RuntimeSettings) -> Path | None:
     no middleware instead of advertising an empty skill list.
     """
     if settings.skills_root.strip():
-        root = Path(settings.skills_root).expanduser()
+        root = Path(settings.skills_root)
         if root.is_dir() and any(root.glob("*/SKILL.md")):
             return root
         return None

@@ -78,7 +78,7 @@ def remove_run_folders(run_id: str, *roots: str | Path) -> list[OSError]:
     for root in roots:
         for folder in (Path(root), Path(root) / PRIVATE_FOLDER):
             try:
-                shutil.rmtree(folder.expanduser() / run_id)
+                shutil.rmtree(folder / run_id)
             except FileNotFoundError:
                 continue
             except OSError as error:

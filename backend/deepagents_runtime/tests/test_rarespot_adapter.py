@@ -13,7 +13,6 @@ import base64
 import hashlib
 import json
 import os
-import subprocess
 import threading
 import xml.etree.ElementTree as ET
 from collections import Counter
@@ -841,11 +840,8 @@ def test_build_finetune_command_refuses_scratch_training() -> None:
         build_finetune_command({"weights_uri": "", "data_yaml": "/d.yaml", "run_dir": "/r"})
 
 
-def test_train_raises_the_m3_not_implemented_branch(tmp_path, monkeypatch) -> None:
-    # Neither the compute service nor the legacy ssh executor configured => the
-    # trainer fails cleanly with the reason (never wedges the job).
+def test_train_without_the_compute_service_fails_with_the_reason(tmp_path, monkeypatch) -> None:
     monkeypatch.delenv("ULTRA_COMPUTE_SERVICE_URL", raising=False)
-    monkeypatch.delenv("ULTRA_TRAINING_GPU_SSH_HOST", raising=False)
     adapter = RareSpotAdapter()
     ctx = TrainContext(
         params={
@@ -902,7 +898,7 @@ def test_train_routes_to_compute_service_when_configured(tmp_path, monkeypatch) 
     )
     out = adapter.train(ctx)
     assert out["weights_uri"] == str(best)
-    assert out["gpu_host"] == "compute-service"
+    assert out["hyp_sha256"] == hashlib.sha256(HYP_PATH.read_bytes()).hexdigest()
     assert out["data_manifest_sha256"] == "manifestsha"
     assert out["split"] is None  # params supplied the dataset, not its split
     assert len(fake.calls) == 1
@@ -1003,119 +999,6 @@ def test_hyp_file_matches_the_plan_recipe() -> None:
         "copy_paste",
     }
     assert required <= set(hyp)
-
-
-# ------------------------------------------------------- remote GPU finetune
-
-
-def _train_workdir(tmp_path: Path) -> Path:
-    """A workdir shaped like the assemble step's output plus a stub vendored
-    yolov5 (train.py with the real injection anchor)."""
-    workdir = tmp_path / "job"
-    dataset = workdir / "dataset"
-    (dataset / "images" / "train").mkdir(parents=True)
-    (dataset / "labels" / "train").mkdir(parents=True)
-    (dataset / "data.yaml").write_text("path: x\n", encoding="utf-8")
-    yolov5 = tmp_path / "vendored-yolov5"
-    yolov5.mkdir()
-    (yolov5 / "train.py").write_text("    # freeze loop here\n    # Image size\n", encoding="utf-8")
-    weights = tmp_path / "active.pt"
-    weights.write_bytes(b"fake-checkpoint")
-    return workdir
-
-
-def test_train_assembles_and_runs_the_gpu_recipe(tmp_path, monkeypatch) -> None:
-    workdir = _train_workdir(tmp_path)
-    monkeypatch.setenv("ULTRA_TRAINING_GPU_SSH_HOST", "user@gpu.example.edu")
-    monkeypatch.setenv("ULTRA_TRAINING_GPU_DEVICE", "4")
-
-    recorded: list[list[str]] = []
-
-    def fake_run(command, **kwargs):
-        recorded.append(list(command))
-        if command[0] == "rsync" and command[-1].endswith("runs/finetune"):
-            best = workdir / "runs" / "finetune" / "weights" / "best.pt"
-            best.parent.mkdir(parents=True, exist_ok=True)
-            best.write_bytes(b"trained")
-        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
-
-    monkeypatch.setattr(subprocess, "run", fake_run)
-    adapter = RareSpotAdapter()
-    ctx = TrainContext(
-        params={
-            "weights_uri": str(tmp_path / "active.pt"),
-            "data_yaml": str(workdir / "dataset" / "data.yaml"),
-            "run_dir": str(workdir / "runs"),
-            "yolov5_path": str(tmp_path / "vendored-yolov5"),
-            "new_tile_count": 60,
-        },
-        workdir=workdir,
-    )
-    artifact = adapter.train(ctx)
-
-    assert artifact["weights_uri"] == str(workdir / "runs" / "finetune" / "weights" / "best.pt")
-    assert artifact["hyp_sha256"] == hashlib.sha256(HYP_PATH.read_bytes()).hexdigest()
-    assert artifact["gpu_host"] == "user@gpu.example.edu"
-
-    # Staged copies: warm weights, hyp, and the BN-patched train.py (the
-    # vendored file itself must stay pristine).
-    assert (workdir / "warmstart.pt").read_bytes() == b"fake-checkpoint"
-    assert (workdir / "hyp.yaml").is_file()
-    staged = (workdir / "yolov5" / "train.py").read_text(encoding="utf-8")
-    assert "GoldGate BN-freeze patch" in staged
-    assert "GoldGate" not in (tmp_path / "vendored-yolov5" / "train.py").read_text(encoding="utf-8")
-
-    # The remote sequence: mkdir, push, docker run, pull.
-    assert [c[0] for c in recorded] == ["ssh", "rsync", "ssh", "rsync"]
-    docker = " ".join(recorded[2])
-    assert "--gpus device=4" in docker
-    assert "--shm-size 8g" in docker
-    assert "GIT_PYTHON_REFRESH=quiet" in docker
-    assert "pytorch/pytorch:2.3.1-cuda12.1-cudnn8-runtime" in docker
-    assert "pillow<10" in docker and "tensorboard" in docker
-    assert "DejaVuSans.ttf" in docker  # font pre-seed; check_font's download 404s
-    # The exact plan-6.2 command against container paths.
-    assert "/workspace/yolov5/train.py" in docker
-    assert "/workspace/warmstart.pt" in docker
-    assert "/workspace/dataset/data.container.yaml" in docker
-    assert "--freeze 10" in docker
-    # data.container.yaml written with the container dataset root.
-    container_yaml = (workdir / "dataset" / "data.container.yaml").read_text(encoding="utf-8")
-    assert "path: /workspace/dataset" in container_yaml
-
-
-def test_train_translates_store_weights_to_the_models_mount(tmp_path, monkeypatch) -> None:
-    workdir = _train_workdir(tmp_path)
-    monkeypatch.setenv("ULTRA_TRAINING_GPU_SSH_HOST", "user@gpu.example.edu")
-    # The shared model store's host path is deployment config.
-    monkeypatch.setenv("ULTRA_TRAINING_GPU_MODELS_MOUNT", "/srv/model-store")
-    recorded: list[list[str]] = []
-
-    def fake_run(command, **kwargs):
-        recorded.append(list(command))
-        if command[0] == "rsync" and command[-1].endswith("runs/finetune"):
-            best = workdir / "runs" / "finetune" / "weights" / "best.pt"
-            best.parent.mkdir(parents=True, exist_ok=True)
-            best.write_bytes(b"trained")
-        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
-
-    monkeypatch.setattr(subprocess, "run", fake_run)
-    adapter = RareSpotAdapter()
-    ctx = TrainContext(
-        params={
-            "weights_uri": "/srv/model-store/yolo/RareSpotWeights.pt",
-            "data_yaml": str(workdir / "dataset" / "data.yaml"),
-            "run_dir": str(workdir / "runs"),
-            "yolov5_path": str(tmp_path / "vendored-yolov5"),
-        },
-        workdir=workdir,
-    )
-    adapter.train(ctx)
-    docker = " ".join(recorded[2])
-    # Store weights are served read-only via the /models mount, not rsynced.
-    assert "/models/yolo/RareSpotWeights.pt" in docker
-    assert "-v /srv/model-store:/models:ro" in docker
-    assert not (workdir / "warmstart.pt").exists()
 
 
 @needs_survey_frames

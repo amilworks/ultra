@@ -1,11 +1,11 @@
-"""``rarespot.train`` executor — local GPU finetune (replaces the ssh+rsync recipe).
+"""``rarespot.train`` executor — local GPU finetune.
 
 Runs the EXACT plan-6.2 command from ``build_finetune_command`` as a fresh
-subprocess inside this GPU container: no ssh, no rsync, no nested docker, no
-per-run pip install (the yolov5 fork is BN-patched and the deps are baked into the
-image at build time — see services/compute_service/Dockerfile). Each job is a new
-process group so cancel kills the trainer AND its DataLoader children cleanly, which
-is what makes back-to-back launches reliable.
+subprocess inside this GPU container: no nested docker, no per-run pip install (the
+yolov5 fork is BN-patched and the deps are baked into the image at build time — see
+services/compute_service/Dockerfile). Each job is a new process group so cancel
+kills the trainer AND its DataLoader children cleanly, which is what makes
+back-to-back launches reliable.
 
 The worker assembles the dataset (CPU, model-specific) to a shared path and passes
 it by reference; this executor only does GPU work.

@@ -1,9 +1,9 @@
 # Ultra compute service — GPU node image.
 #
 # One image that IS the GPU runtime: the FastAPI framework runs yolov5 train/val +
-# rarespot detect as fresh subprocesses / in-process, so there is no ssh, no rsync,
-# no nested docker, and no per-run pip install. Everything the executors need is
-# baked at build time (that is what makes back-to-back launches deterministic).
+# rarespot detect as fresh subprocesses / in-process, with no nested docker and no
+# per-run pip install. Everything the executors need is baked at build time (that is
+# what makes back-to-back launches deterministic).
 #
 # Build context = repo root:
 #   docker build -f services/compute_service/Dockerfile -t ultra-compute:<sha> .

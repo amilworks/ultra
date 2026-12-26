@@ -53,7 +53,7 @@ func (deps ServerDeps) handleReviewSuggest(w http.ResponseWriter, r *http.Reques
 }
 
 func trainingComputeConfigured() bool {
-	return os.Getenv("ULTRA_TRAINING_COMPUTE_CONFIGURED") == "true" || os.Getenv("ULTRA_TRAINING_GPU_SSH_HOST") != "" || os.Getenv("ULTRA_COMPUTE_SERVICE_URL") != ""
+	return os.Getenv("ULTRA_TRAINING_COMPUTE_CONFIGURED") == "true" || os.Getenv("ULTRA_COMPUTE_SERVICE_URL") != ""
 }
 
 type goldSourceFileStamp struct {

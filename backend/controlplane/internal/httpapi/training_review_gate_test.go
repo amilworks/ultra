@@ -112,6 +112,27 @@ func TestReviewTrainingRequiresMatchingReceiptAndResetsDelta(t *testing.T) {
 	blocked(true)
 }
 
+func TestOnlyTheComputeServiceCountsAsConfiguredCompute(t *testing.T) {
+	for _, tc := range []struct {
+		name, value string
+		want        bool
+	}{
+		{"ULTRA_TRAINING_COMPUTE_CONFIGURED", "", false},
+		{"ULTRA_TRAINING_COMPUTE_CONFIGURED", "true", true},
+		{"ULTRA_COMPUTE_SERVICE_URL", "http://gpu.example:8030", true},
+		{"ULTRA_TRAINING_GPU_SSH_HOST", "user@gpu.example", false},
+	} {
+		t.Run(tc.name+"="+tc.value, func(t *testing.T) {
+			t.Setenv("ULTRA_TRAINING_COMPUTE_CONFIGURED", "")
+			t.Setenv("ULTRA_COMPUTE_SERVICE_URL", "")
+			t.Setenv(tc.name, tc.value)
+			if got := trainingComputeConfigured(); got != tc.want {
+				t.Fatalf("trainingComputeConfigured() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestReviewFileRejectsContradictoryIdentity(t *testing.T) {
 	src := domain.ResourceRecord{ResourceID: "r", OwnerUserID: "owner", OriginalName: "s.jpg", StoragePath: "a__s.jpg", SHA256: strings.Repeat("a", 64)}
 	for _, bad := range []string{

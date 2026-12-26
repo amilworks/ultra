@@ -16,7 +16,7 @@ The five hooks:
   emits the detection.v1 blob with the five mandatory conventions.
 - ``smoke_test`` — names/nc assertion + one real detect pass (plan 6.2).
 - ``train`` — the M3 command builder (``build_finetune_command``) + BN-freeze
-  patch source; actual GPU execution runs on the GPU-node worker deployment.
+  patch source; the GPU work itself runs on the compute service.
 """
 
 from __future__ import annotations
@@ -29,7 +29,6 @@ import logging
 import math
 import os
 import re
-import shlex
 import shutil
 import ssl
 import subprocess
@@ -531,7 +530,7 @@ def reconcile_class(raw_name: str) -> tuple[str, str]:
 
 def _compute_service_client() -> Any | None:
     """Return a GPU compute-service client if configured (the CPU worker sets
-    ``ULTRA_COMPUTE_SERVICE_URL``), else None (local/legacy path).
+    ``ULTRA_COMPUTE_SERVICE_URL``), else None.
 
     Imported lazily: the compute-service image installs ``ultra_deepagents``
     WITHOUT its agent deps (no httpx), yet imports this adapter for the evaluate
@@ -1347,12 +1346,12 @@ class RareSpotAdapter(ModelAdapter):
             )
 
     def train(self, ctx: TrainContext) -> dict[str, Any]:
-        """Assemble the finetune mix locally, then execute the exact plan-6.2
-        command on the remote GPU node (dockerized, D5) and bring best.pt home.
+        """Assemble the finetune mix locally, run the exact plan-6.2 command
+        on the compute service and bring best.pt home.
 
-        The GPU executor is deployment config: without
-        ``ULTRA_TRAINING_GPU_SSH_HOST`` this deployment cannot train and the
-        job fails cleanly with the reason (the original M3 marker)."""
+        The compute service is deployment config: without
+        ``ULTRA_COMPUTE_SERVICE_URL`` this deployment cannot train and the job
+        fails cleanly with the reason."""
         params = dict(ctx.params or {})
         workdir = ctx.workdir
 
@@ -1377,40 +1376,20 @@ class RareSpotAdapter(ModelAdapter):
 
         hyp_path = Path(str(params.get("hyp_path") or HYP_PATH))
 
-        # GPU execution routing. Preferred: the model-agnostic compute service
-        # (ULTRA_COMPUTE_SERVICE_URL) — a Bearer-authed FastAPI job runner that
-        # replaces ssh+rsync+docker and gives idempotent, cancellable, progress-
-        # reporting launches. Legacy fallback: the direct ssh executor. Neither
-        # configured => fail cleanly with the reason (the original M3 marker).
         service = _compute_service_client()
-        if service is not None:
-            best_path = self._run_finetune_via_service(
-                service, ctx, params, weights_uri=weights_uri, hyp_path=hyp_path
+        if service is None:
+            raise NotImplementedError(
+                "GPU execution requires the compute service (set ULTRA_COMPUTE_SERVICE_URL)"
             )
-            executor_ref = "compute-service"
-        else:
-            gpu_host = _config_value(params.get("gpu_ssh_host"), "ULTRA_TRAINING_GPU_SSH_HOST")
-            if not gpu_host:
-                raise NotImplementedError(
-                    "GPU execution requires the compute service "
-                    "(set ULTRA_COMPUTE_SERVICE_URL) or the legacy ssh executor "
-                    "(set ULTRA_TRAINING_GPU_SSH_HOST)"
-                )
-            best_path = self._run_remote_finetune(
-                workdir=workdir,
-                params=params,
-                weights_uri=weights_uri,
-                gpu_host=gpu_host,
-                hyp_path=hyp_path,
-            )
-            executor_ref = gpu_host
+        best_path = self._run_finetune_via_service(
+            service, ctx, params, weights_uri=weights_uri, hyp_path=hyp_path
+        )
         return {
             "weights_uri": str(best_path),
             "hyp_sha256": _sha256_file(hyp_path),
             "data_manifest_sha256": manifest_sha,
             "new_tile_count": int(params.get("new_tile_count") or 0),
             "split": split,
-            "gpu_host": executor_ref,
         }
 
     def _run_finetune_via_service(
@@ -1434,7 +1413,7 @@ class RareSpotAdapter(ModelAdapter):
         # Stage the warm-start weights onto the shared workdir so the service reads
         # them by path. The default seed weights resolve to the WORKER's checkout
         # (data/models/yolo/RareSpotWeights.pt) which is not present in the service
-        # container; the legacy ssh path copied them into the rsynced workdir too.
+        # container.
         ctx.workdir.mkdir(parents=True, exist_ok=True)
         staged_weights = ctx.workdir / "warmstart.pt"
         staged_hyp = ctx.workdir / "hyp.yaml"
@@ -1629,151 +1608,6 @@ class RareSpotAdapter(ModelAdapter):
         finally:
             shutil.rmtree(staging, ignore_errors=True)
         return str(data_yaml), _sha256_file(manifest_path), len(rows), _split_summary(record)
-
-    def _run_remote_finetune(
-        self,
-        *,
-        workdir: Path,
-        params: dict[str, Any],
-        weights_uri: str,
-        gpu_host: str,
-        hyp_path: Path,
-    ) -> Path:
-        """The validated GPU-node recipe (proven on a V100): a CUDA-12.1 torch
-        runtime image (a driver older than the image's CUDA refuses it —
-        match the image to the node), GIT_PYTHON_REFRESH=quiet (no git binary),
-        tensorboard + Pillow<10 pips (vendored loggers import tensorboard
-        unguarded; Pillow>=10 removed getsize and kills the plot thread), and
-        matplotlib's DejaVuSans as Arial.ttf (check_font's download 404s
-        inside the container). All host-specific values are env-configured."""
-        device = _config_value(params.get("gpu_device"), "ULTRA_TRAINING_GPU_DEVICE") or "0"
-        image = (
-            _config_value(params.get("gpu_image"), "ULTRA_TRAINING_GPU_IMAGE")
-            or "pytorch/pytorch:2.3.1-cuda12.1-cudnn8-runtime"
-        )
-        remote_root = (
-            _config_value(params.get("gpu_remote_root"), "ULTRA_TRAINING_GPU_REMOTE_ROOT")
-            or "/tmp/goldgate-jobs"  # noqa: S108 - overridden per-deployment via env
-        )
-        remote_dir = f"{remote_root.rstrip('/')}/{workdir.name}"
-        # Host dir mounted read-only into the container as /models, for warm
-        # weights that live on a shared store rather than being rsynced.
-        # Deployment config; empty means "only staged local weights".
-        models_mount = _config_value(
-            params.get("gpu_models_mount"), "ULTRA_TRAINING_GPU_MODELS_MOUNT"
-        )
-
-        # Stage a self-contained job dir: patched yolov5 + hyp + warm weights.
-        staged_yolov5 = workdir / "yolov5"
-        if not staged_yolov5.is_dir():
-            source_yolov5 = self._resolve_yolov5_path(params)
-            shutil.copytree(
-                source_yolov5,
-                staged_yolov5,
-                ignore=shutil.ignore_patterns(".git", "__pycache__", "runs", "*.pt"),
-            )
-            _apply_bn_freeze_patch(staged_yolov5 / "train.py")
-        shutil.copy2(hyp_path, workdir / "hyp.yaml")
-
-        weights_path = Path(weights_uri)
-        if weights_path.is_file():
-            shutil.copy2(weights_path, workdir / "warmstart.pt")
-            container_weights = "/workspace/warmstart.pt"
-        elif models_mount and weights_uri.startswith(models_mount.rstrip("/") + "/"):
-            # The shared model store is mounted read-only on the GPU node;
-            # serve the weights in place instead of copying them.
-            container_weights = weights_uri.replace(models_mount.rstrip("/"), "/models", 1)
-        else:
-            raise RuntimeError(f"warm-start weights not reachable: {weights_uri}")
-
-        if not (workdir / "dataset" / "data.yaml").is_file():
-            # The rsync mirrors the WORKDIR; a dataset assembled elsewhere
-            # would silently not exist on the GPU node.
-            raise RuntimeError(
-                "remote finetune requires the assembled dataset under "
-                f"{workdir / 'dataset'} (got data_yaml={params.get('data_yaml')!r})"
-            )
-        container_command = build_finetune_command(
-            {
-                **params,
-                "weights_uri": container_weights,
-                "data_yaml": "/workspace/dataset/data.container.yaml",
-                "run_dir": "/workspace/runs",
-                "yolov5_path": "/workspace/yolov5",
-                "hyp_path": "/workspace/hyp.yaml",
-                "python": "python",
-            }
-        )
-        (workdir / "dataset" / "data.container.yaml").write_text(
-            "path: /workspace/dataset\n"
-            "train: images/train\n"
-            "val: images/val\n"
-            "names:\n  0: prairie_dog\n  1: burrow\nnc: 2\n",
-            encoding="utf-8",
-        )
-
-        pip_deps = (
-            "tensorboard opencv-python-headless pandas matplotlib seaborn scipy tqdm "
-            "pyyaml requests psutil gitpython thop 'pillow<10'"
-        )
-        font_setup = (
-            'mkdir -p /root/.config/Ultralytics && python -c "'
-            "import matplotlib, pathlib, shutil; "
-            "shutil.copy(pathlib.Path(matplotlib.__file__).parent/'mpl-data'/'fonts'/'ttf'/'DejaVuSans.ttf', "
-            "'/root/.config/Ultralytics/Arial.ttf')\""
-        )
-        container_script = (
-            f"pip install --no-cache-dir -q {pip_deps} && {font_setup} && "
-            + " ".join(shlex.quote(part) for part in container_command)
-        )
-        models_mount_arg = (
-            f"-v {shlex.quote(models_mount.rstrip('/'))}:/models:ro " if models_mount else ""
-        )
-        docker_command = (
-            f"docker run --rm --gpus device={device} --shm-size 8g "
-            f"-e GIT_PYTHON_REFRESH=quiet "
-            f"-v {shlex.quote(remote_dir)}:/workspace "
-            f"{models_mount_arg}"
-            f"-w /workspace {shlex.quote(image)} "
-            f"bash -c {shlex.quote(container_script)}"
-        )
-
-        log_path = workdir / "train.remote.log"
-        self._run_logged(
-            ["ssh", "-o", "BatchMode=yes", gpu_host, f"mkdir -p {shlex.quote(remote_dir)}"],
-            log_path,
-        )
-        self._run_logged(
-            ["rsync", "-a", "--delete", f"{workdir}/", f"{gpu_host}:{remote_dir}/"], log_path
-        )
-        self._run_logged(["ssh", "-o", "BatchMode=yes", gpu_host, docker_command], log_path)
-        best_local = workdir / "runs" / "finetune" / "weights" / "best.pt"
-        best_local.parent.mkdir(parents=True, exist_ok=True)
-        self._run_logged(
-            [
-                "rsync",
-                "-a",
-                f"{gpu_host}:{remote_dir}/runs/finetune/",
-                str(workdir / "runs" / "finetune"),
-            ],
-            log_path,
-        )
-        if not best_local.is_file():
-            tail = log_path.read_text(encoding="utf-8", errors="ignore")[-2000:]
-            raise RuntimeError(f"remote finetune produced no best.pt; log tail: {tail}")
-        return best_local
-
-    @staticmethod
-    def _run_logged(command: list[str], log_path: Path) -> None:
-        result = subprocess.run(command, text=True, capture_output=True, check=False)
-        with log_path.open("a", encoding="utf-8") as handle:
-            handle.write(
-                f"$ {' '.join(command[:6])}...\n{result.stdout or ''}{result.stderr or ''}\n"
-            )
-        if result.returncode != 0:
-            tail = (result.stderr or result.stdout or "").strip()[-2000:]
-            raise RuntimeError(f"remote finetune step failed ({command[0]}): {tail}")
-
 
 # ------------------------------------------------------------- tiling helpers
 

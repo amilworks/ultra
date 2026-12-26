@@ -42,3 +42,8 @@ One exception: the WebAssembly modules in `frontend/src/lens/engine/wasm/` are b
 ([why](engine/docs/adr/0009-generated-wasm-is-committed.md)). After a change to the engine,
 `make engine-wasm` (`cargo xtask build-wasm` in `engine/`) builds them again. Commit them with
 the change; CI builds them too and compares every byte.
+
+**Work of others.** The packages in the page get into the list behind Settings, About, Licenses by
+themselves. A license that nobody has looked at yet stops the build. If you copy code, a font, a
+picture or a table into the repository, add its owner and its license to that list: `OTHERS` in
+`frontend/scripts/licenses.mjs`.

@@ -6,6 +6,7 @@ mod check;
 mod contract;
 mod ignored;
 mod layers;
+mod notices;
 mod shipped;
 mod tools;
 mod wasm;

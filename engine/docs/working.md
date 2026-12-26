@@ -96,7 +96,9 @@ a hash map in anything that decides or draws. Time is an argument.
 with a limit. Offsets are added with `checked_add`. Every parser has a test with garbage.
 
 **A dependency needs a reason.** Everything that ships costs download time. Versions live in
-the workspace's `Cargo.toml`. New releases wait a week before they can be used.
+the workspace's `Cargo.toml`. New releases wait a week before they can be used. The licence of
+each has to be in `deny.toml`, and `build-wasm` writes the notices of all into `licenses.txt`,
+which people can read in the app.
 
 **Words.** Modules and types are named after what they are, not after a pattern. Comments
 say why, in short plain sentences, in British spelling. One idea per module.
@@ -156,8 +158,9 @@ say why, in short plain sentences, in British spelling. One idea per module.
 
 ## Recipes
 
-**A new colour map.** Add the table to `lens-core/src/color/tables.rs` with its source, and a
-variant to `ColorMap` in `mod.rs` beside it. The compiler and the tests then ask for the rest:
+**A new colour map.** Add the table to `lens-core/src/color/tables.rs` with its source, whose it is
+and its licence to `NOTICE.txt` beside it, and a variant to `ColorMap` in `mod.rs`. The compiler and
+the tests then ask for the rest:
 `ColorMap::ALL`, the examples in `lens-web-render/tests/protocol.rs`, to be written anew,
 `ColorMapName` in `frontend/src/lens/engine/protocol.ts`, and what people call it in
 `frontend/src/lens/model/colors.ts`. No shader changes: tables are data.

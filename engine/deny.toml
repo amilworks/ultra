@@ -8,7 +8,8 @@
 all-features = true
 
 [licenses]
-# Licences that ask for little more than their notice fit a project under the MIT licence.
+# Licences that ask for little more than their notice fit a project under the MIT licence. The list
+# for the packages of the page is in frontend/scripts/licenses.mjs.
 allow = [
     "Apache-2.0",  # codespan-reporting, spirv, and what wgpu needs for OpenGL on Windows
     "ISC",         # libloading

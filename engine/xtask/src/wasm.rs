@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use crate::{
-    layers, shipped,
+    layers, notices, shipped,
     tools::{self, hex, utf8},
 };
 
@@ -176,6 +176,7 @@ fn build_all(folder: &Path) -> Result<()> {
         }
         Ok(())
     })?;
+    fs::write(folder.join(notices::FILE), notices::text(folder, &rust)?)?;
     ensure!(sources == source_hash()?, "the engine has changed during the build: run it again");
     let manifest = Manifest {
         sources,
@@ -253,6 +254,7 @@ fn source_hash() -> Result<String> {
         "Cargo.lock",
         "rust-toolchain.toml",
         ".cargo/config.toml",
+        "xtask/src/notices.rs",
         "xtask/src/tools.rs",
         "xtask/src/wasm.rs",
     ]
@@ -309,7 +311,7 @@ fn expect_version(compiler: &str, wanted: &str) -> Result<()> {
 
 /// All files below a folder, in order. Hidden ones are not ours: editors and the Finder leave
 /// them behind.
-fn files_in(folder: &Path) -> Result<Vec<PathBuf>> {
+pub(crate) fn files_in(folder: &Path) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     for entry in fs::read_dir(folder).with_context(|| format!("no {}", folder.display()))? {
         let entry = entry?;

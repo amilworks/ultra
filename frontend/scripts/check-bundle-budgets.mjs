@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { FILE as LICENSES } from "./licenses.mjs";
+
 const repoRoot = path.resolve(import.meta.dirname, "..");
 const distAssetsDir = path.join(repoRoot, "dist", "assets");
 const manifestPath = path.join(repoRoot, "dist", ".vite", "manifest.json");
@@ -173,6 +175,12 @@ for (const key of firstChunks) {
   if (named.some((name) => name.endsWith(".wasm"))) {
     failures.push(`${file} must not contain the Lens engine: load it with import() when a page needs it`);
   }
+}
+
+// Settings has a link to it. If it were missing, the server would answer with the app instead.
+const licenses = path.join(repoRoot, "dist", LICENSES);
+if (!fs.existsSync(licenses) || !/^react \d/m.test(fs.readFileSync(licenses, "utf8"))) {
+  failures.push(`dist/${LICENSES} must name the packages in the page: see scripts/licenses.mjs`);
 }
 
 const sortedAssets = [...assets].sort((left, right) => right.size - left.size);

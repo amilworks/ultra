@@ -18,6 +18,13 @@ present sources without a build. CI also builds the modules again and compares e
 works because the same sources give the same bytes on a Mac and on Linux: `xtask` hides the
 computer's folders and the name of its platform from the compiler.
 
+The same command writes `licenses.txt` beside the modules: the packages that are in them, Rust's
+standard library, and the licences and notices of all, each text once. The page puts it behind the
+notices of its own packages and shows both at `/licenses.txt`
+(`frontend/scripts/licenses.mjs`). Cargo says what is in the modules. For the standard library the
+modules themselves do: they name the source files in which they can stop with an error. A package
+that neither Cargo nor Rust's own list knows ends the build.
+
 ## Consequences
 
 - `pnpm dev`, `pnpm test:unit` and the production image need no Rust.

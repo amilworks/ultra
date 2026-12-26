@@ -16,14 +16,14 @@ import secrets
 import subprocess
 import tempfile
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
 from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, urlencode
 
+from ultra_deepagents.config import RuntimeSettings
+from ultra_deepagents.control_plane import ControlPlane, ControlPlaneError, Identity
 from ultra_deepagents.derivatives.errors import (
     PROGRAM_OUTPUT_LIMIT,
     DeterministicDerivativeError,
@@ -326,17 +326,12 @@ def _png_dimensions(data: bytes) -> tuple[int, int]:
     return width, height
 
 
-def _frame_url(
-    control_base_url: str,
-    resource_id: str,
-    recipe: dict[str, Any],
-    source_index: int,
-    render_id: str,
-) -> str:
+def _frame_path(job: dict[str, Any], source_index: int) -> str:
+    recipe = job["recipe"]
     query: dict[str, str] = {
         "axis": "z",
         "full_resolution": "false",
-        "cache_key": f"video-v1:{render_id}",
+        "cache_key": f"video-v1:{job['render_id']}",
     }
     if recipe["mode"] == "z_sweep":
         query.update({"z": str(source_index), "t": str(recipe["fixed_t"])})
@@ -358,45 +353,29 @@ def _frame_url(
             )
             query["scalar_threshold_foreground"] = "above"
     return (
-        control_base_url.rstrip("/")
-        + "/v2/internal/uploads/"
-        + urllib.parse.quote(resource_id, safe="")
-        + "/render-frame?"
-        + urllib.parse.urlencode(query)
+        f"/v2/internal/uploads/{quote(job['resource_id'], safe='')}/render-frame?{urlencode(query)}"
     )
 
 
-def _fetch_frame(
-    url: str, *, worker_token: str, owner_user_id: str, owner_org_id: str, owner_role: str
-) -> bytes:
-    request = urllib.request.Request(
-        url,
-        headers={
-            "Accept": "image/png",
-            "X-Ultra-Worker-Token": worker_token,
-            "X-Ultra-User-Id": owner_user_id,
-            "X-Ultra-Org-Id": owner_org_id,
-            "X-Ultra-Role": owner_role,
-        },
-        method="GET",
-    )
+def _fetch_frame(control: ControlPlane, path: str) -> bytes:
     try:
-        with urllib.request.urlopen(request, timeout=FRAME_TIMEOUT_SECONDS) as response:
-            content_type = response.headers.get_content_type()
-            data = response.read(MAX_FRAME_BYTES + 1)
-    except urllib.error.HTTPError as exc:
-        with suppress(Exception):
-            exc.read(4096)
-        if exc.code == 404:
+        frame, media_type = control.download(
+            path,
+            max_bytes=MAX_FRAME_BYTES,
+            timeout=FRAME_TIMEOUT_SECONDS,
+            headers={"Accept": "image/png"},
+        )
+    except ControlPlaneError as exc:
+        if exc.status == 404:
             raise StaleDerivativeJobError("source_generation_changed") from exc
-        if exc.code in {400, 413, 415, 422}:
+        if exc.status in {400, 413, 415, 422}:
             raise DeterministicDerivativeError("video_frame_request_rejected") from exc
+        if exc.status == 200:  # more bytes than any frame has
+            raise DeterministicDerivativeError("invalid_video_frame") from exc
         raise TransientDerivativeError("video_frame_service_unavailable") from exc
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise TransientDerivativeError("video_frame_service_unavailable") from exc
-    if content_type != "image/png" or len(data) == 0 or len(data) > MAX_FRAME_BYTES:
+    if media_type != "image/png" or not frame:
         raise DeterministicDerivativeError("invalid_video_frame")
-    return data
+    return frame
 
 
 def _manifest_ready(job: dict[str, Any]) -> bool:
@@ -452,22 +431,14 @@ def _manifest_ready(job: dict[str, Any]) -> bool:
 
 def _frame_reader(job: dict[str, Any]) -> Callable[[int], bytes]:
     """How this job gets one PNG frame from the control plane, by its index in the source."""
-    base_url = os.environ.get("ULTRA_CONTROL_BASE_URL", "").strip()
-    worker_token = os.environ.get("ULTRA_CONTROL_WORKER_TOKEN", "").strip()
-    parsed = urllib.parse.urlparse(base_url)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc or not worker_token:
+    settings = RuntimeSettings.from_env()
+    if not settings.control_base_url or not settings.control_worker_token:
         raise TransientDerivativeError("video_frame_service_not_configured")
-
-    def read(source_index: int) -> bytes:
-        return _fetch_frame(
-            _frame_url(base_url, job["resource_id"], job["recipe"], source_index, job["render_id"]),
-            worker_token=worker_token,
-            owner_user_id=job["owner_user_id"],
-            owner_org_id=job["owner_org_id"],
-            owner_role=job["owner_role"],
-        )
-
-    return read
+    owner = Identity(
+        user_id=job["owner_user_id"], org_id=job["owner_org_id"], role=job["owner_role"]
+    )
+    control = ControlPlane(settings.control_base_url, settings.control_worker_token, owner)
+    return lambda source_index: _fetch_frame(control, _frame_path(job, source_index))
 
 
 class _Encoder:

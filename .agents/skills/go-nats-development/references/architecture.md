@@ -98,8 +98,9 @@ may reach, and `callerFromRequest(r).worker`, whether a worker asks. Priority: w
 
 ## Store layer
 
-- Two full implementations, `store/postgres.go` and `store/memory.go`. **Every new
-  store feature is implemented on BOTH.** Each consumer names what it calls:
+- Two full implementations, `PostgresStore` and `MemoryStore`, with a file per subject for
+  each: `runs_postgres.go` and `runs_memory.go`, and so on. **Every new store feature is
+  implemented on BOTH.** Each consumer names what it calls:
   `runcontrol.Store`, `resources.Store`, and `httpapi.Store` (`internal/httpapi/stores.go`,
   made of small interfaces by subject). A new method goes into the interface of its
   subject; the compiler then asks both stores for it, and handlers call `deps.Store.X`.
@@ -165,7 +166,7 @@ data); delta TTL 0 = disabled.
 - IDs: `domain.NewID("prefix")` → `prefix_<32 hex>`. Time: `domain.Now()` = UTC.
 - Run statuses: `queued/running/waiting_for_input/waiting_for_task/succeeded/failed/canceled`;
   terminal check `RunStatus.Finished()`. The terminal set is ALSO written out in SQL
-  (`appendRunEventIfRunActiveSQL` and others in postgres.go, queries.sql) — keep them in sync.
+  (`appendRunEventIfRunActiveSQL` in run_events_postgres.go, others in queries.sql) — keep them in sync.
 - Errors: wrap with `fmt.Errorf("context: %w", err)`; classify with
   `errors.Is/As` against sentinels (`store.ErrNotFound`, `store.ErrConflict`,
   `runcontrol.ErrRunEventPredecessorPending`, `runcontrol.ErrRunEventFanoutUnavailable`).

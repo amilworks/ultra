@@ -212,10 +212,10 @@ func (deps ServerDeps) resourceRecordFromCatalog(root string, resource domain.Re
 func resourceRecordFromCatalogState(resource domain.ResourceRecord, stagedLocally bool) resourceRecord {
 	previewURL := "/v2/uploads/" + url.PathEscape(resource.ResourceID) + "/preview"
 	// Read-time classification repair: chunked/bundle uploads persist an
-	// "application/octet-stream" content type (handlers.go:3819,3944), so a large
-	// CSV/JSON lands with a useless type and a "file" kind. Re-derive both from the
-	// filename extension here (no storage mutation) so the catalog shows correct
-	// icons and the viewer routes the file to the text/data viewer.
+	// "application/octet-stream" content type, so a large CSV/JSON lands with a
+	// useless type and a "file" kind. Re-derive both from the filename extension
+	// here (no storage mutation) so the catalog shows correct icons and the viewer
+	// routes the file to the text/data viewer.
 	contentType := strings.TrimSpace(resource.ContentType)
 	if contentType == "" || contentType == "application/octet-stream" {
 		contentType = contentTypeForUpload(resource.OriginalName, contentType)

@@ -132,7 +132,7 @@ Wiring: `natsBus.SubscribeAllRunEvents(ctx, runService.IngestRunEvent)` in app.g
      waits for it. If the handler fails now, return WITHOUT consuming budget; the
      unacked message redelivers after AckWait and event-id dedup makes it safe.
    Retry logging: first failure, then every 12th attempt (~1/min).
-3. **Service** `IngestRunEvent` (runcontrol/service.go): predecessor gate → append.
+3. **Service** `IngestRunEvent` (runcontrol/ingest.go): predecessor gate → append.
    No batching — one event per store round trip; the consumer is serial per
    partition, so ingest latency IS partition throughput.
 4. **Predecessor gate** `ensureRunEventSourcePredecessor`:

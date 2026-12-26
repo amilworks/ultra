@@ -11,9 +11,9 @@ harness testability.
 Contract highlights:
 - results aggregate IN ORDER; one failed item becomes an error entry, never a
   failed run;
-- full outputs are offloaded to ``<workspace>/map_task/<call>.jsonl`` and only
-  compact previews enter the transcript (the context-economics point of the
-  tool);
+- each call offloads its full outputs to a file of its own in
+  ``<workspace>/map_task/`` and only compact previews enter the transcript (the
+  context-economics point of the tool);
 - concurrency is semaphore-bounded and item counts are capped.
 """
 
@@ -27,11 +27,14 @@ from pathlib import Path
 from typing import Any, cast
 
 from deepagents import SubAgent
-from deepagents.middleware import subagents as deepagents_subagents
+from deepagents.middleware.subagents import create_sub_agent
+from langchain.tools import ToolRuntime
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, Field
+
+from ultra_deepagents.context import AgentRunContext
 
 MAP_TASK_MAX_ITEMS = 64
 MAP_TASK_MAX_CONCURRENCY = 8
@@ -47,12 +50,6 @@ _GENERAL_PURPOSE_PROMPT = (
 )
 _PREVIEW_CHARS = 240
 _RESULT_MARKER = "map_task result"
-
-# Parent-state keys that must not leak into subagent state — mirror the task
-# tool's exclusions, with a defensive fallback if the private name moves.
-_EXCLUDED_STATE_KEYS: frozenset[str] = getattr(
-    deepagents_subagents, "_EXCLUDED_STATE_KEYS", frozenset({"messages", "todos"})
-)
 
 
 class MapTaskSchema(BaseModel):
@@ -88,29 +85,24 @@ def _compile_subagent_graphs(
         "tools": [],
     }
     return {
-        spec["name"]: deepagents_subagents.create_sub_agent(cast(SubAgent, {"model": model} | spec))
+        spec["name"]: create_sub_agent(cast(SubAgent, {"model": model} | spec))
         for spec in (*subagents, general_purpose)
     }
 
 
-def _result_text(result: Any) -> str:
-    if isinstance(result, dict):
-        structured = result.get("structured_response")
-        if structured is not None:
-            try:
-                return json.dumps(structured, ensure_ascii=False, default=str)
-            except (TypeError, ValueError):
-                return str(structured)
-        messages = result.get("messages") or []
-        for message in reversed(messages):
-            content = getattr(message, "content", None)
-            if isinstance(content, str) and content.strip():
-                return content
-    return str(result)
+def _result_text(result: dict[str, Any]) -> str:
+    """What the subagent answered; empty when it ended without an answer."""
+    structured = result.get("structured_response")
+    if structured is not None:
+        return json.dumps(structured, ensure_ascii=False, default=str)
+    for message in reversed(result["messages"]):
+        if isinstance(message, AIMessage) and message.text.strip():
+            return message.text
+    return ""
 
 
-def _safe_call_slug(tool_call_id: str) -> str:
-    slug = re.sub(r"[^A-Za-z0-9_-]", "", str(tool_call_id or ""))[:40]
+def _safe_call_slug(tool_call_id: str | None) -> str:
+    slug = re.sub(r"[^A-Za-z0-9_-]", "", tool_call_id or "")[:40]
     return slug or "call"
 
 
@@ -132,12 +124,13 @@ def build_map_task_tool(
             graphs_cache.update(_compile_subagent_graphs(subagents, model))
         return graphs_cache
 
+    # LangChain hands the runtime in, and keeps it out of the call's trace, by its type.
     async def amap_task(
+        runtime: ToolRuntime[AgentRunContext],
         subagent_type: str,
         items: list[str],
         max_concurrency: int = MAP_TASK_DEFAULT_CONCURRENCY,
         item_timeout_seconds: float = 0.0,
-        runtime: Any = None,
     ) -> str:
         graphs = _graphs()
         if subagent_type not in graphs:
@@ -157,17 +150,12 @@ def build_map_task_tool(
         concurrency = max(1, min(int(max_concurrency or 1), MAP_TASK_MAX_CONCURRENCY))
         timeout = float(item_timeout_seconds or 0.0)
 
-        parent_state = {}
-        state = getattr(runtime, "state", None) or {}
-        parent_state = {
-            key: value for key, value in state.items() if key not in _EXCLUDED_STATE_KEYS
-        }
         graph = graphs[subagent_type]
         semaphore = asyncio.Semaphore(concurrency)
 
         async def dispatch(index: int, description: str) -> dict[str, Any]:
             async with semaphore:
-                subagent_state = {**parent_state, "messages": [HumanMessage(content=description)]}
+                subagent_state = {"messages": [HumanMessage(content=description)]}
                 config = {"configurable": {"ls_agent_type": "subagent"}}
                 try:
                     invocation = graph.ainvoke(subagent_state, config)
@@ -188,7 +176,10 @@ def build_map_task_tool(
                         "status": "error",
                         "error": f"{type(exc).__name__}: {exc}",
                     }
-                return {"index": index, "status": "ok", "text": _result_text(result)}
+                text = _result_text(result)
+                if not text:
+                    return {"index": index, "status": "error", "error": "no answer"}
+                return {"index": index, "status": "ok", "text": text}
 
         results = await asyncio.gather(
             *(dispatch(position + 1, item) for position, item in enumerate(cleaned))
@@ -199,12 +190,11 @@ def build_map_task_tool(
             try:
                 out_dir = Path(workspace_dir) / "map_task"
                 out_dir.mkdir(parents=True, exist_ok=True)
-                call_id = _safe_call_slug(getattr(runtime, "tool_call_id", "") or "")
-                jsonl_path = out_dir / f"{subagent_type}_{call_id}.jsonl"
-                with jsonl_path.open("w", encoding="utf-8") as handle:
+                name = f"{subagent_type}_{_safe_call_slug(runtime.tool_call_id)}.jsonl"
+                with (out_dir / name).open("w", encoding="utf-8") as handle:
                     for entry in results:
                         handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
-                jsonl_note = str(jsonl_path)
+                jsonl_note = f"/workspace/map_task/{name}"
             except OSError:
                 jsonl_note = ""  # offload is best-effort; previews still return
 

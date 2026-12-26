@@ -49,11 +49,10 @@ _DELEGATION_INSTRUCTIONS = {
 }
 _RENDER_PROOF_PROMPT = (
     "An HTML deliverable exists but no passing render proof was found. Load the FINAL "
-    "page file in the sandbox's headless Chromium "
-    "(PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright) with network disabled, and "
-    "require all of: zero console errors, zero page errors, and at least one exercised "
-    "interaction whose effect you assert (for example a control changes a readout or "
-    "canvas pixels). Only when the check passes, save the evidence JSON — at minimum "
+    "page file in the sandbox's headless Chromium (Playwright finds it by itself) with "
+    "network disabled, and require all of: zero console errors, zero page errors, and at "
+    "least one exercised interaction whose effect you assert (for example a control changes a "
+    "readout or canvas pixels). Only when the check passes, save the evidence JSON — at minimum "
     '{"console_errors": [], "page_errors": []} — under diagnostics/report_preview/ in '
     "the workspace (e.g. diagnostics/report_preview/<page>.console.json). If the check "
     "fails, fix the page first; do not write the evidence file for a failing page. "

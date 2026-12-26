@@ -9,12 +9,14 @@ an image asset no guidance names is dead weight nobody uses.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from ultra_deepagents.agent.prompts import SANDBOX_VERIFICATION_TOOLCHAIN_GUIDANCE
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DOCKERFILE = REPO_ROOT / "deploy" / "docker" / "deepagents-sandbox.Dockerfile"
+RUNTIME = REPO_ROOT / "backend" / "deepagents_runtime"
 SKILL = (
     REPO_ROOT
     / "backend"
@@ -55,3 +57,21 @@ def test_skill_and_prompt_teach_every_shipped_asset() -> None:
     assert "FILE CONTENTS" in skill
     # Chart.js pages must know the global shape they get.
     assert "new Chart(ctx, config)" in skill
+
+
+def test_what_a_skill_or_prompt_runs_in_the_sandbox_is_in_the_image() -> None:
+    texts = [*RUNTIME.glob("skills/**/SKILL.md"), *RUNTIME.glob("src/**/prompts.py")]
+    # What lies in /workspace is written by the agent itself.
+    program = re.compile(r"python3? (/(?!workspace/)[\w./-]+\.py)")
+    named = {name for text in texts for name in program.findall(text.read_text())}
+    shipped = re.findall(r"^COPY \S+ (/opt/\S+\.py)$", DOCKERFILE.read_text(), re.MULTILINE)
+
+    assert "/opt/report-preview/render_report.py" in named
+    assert named <= set(shipped)
+
+
+def test_the_browser_is_where_every_user_finds_it() -> None:
+    dockerfile = DOCKERFILE.read_text()
+
+    place = dockerfile.index("ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright")
+    assert place < dockerfile.index("playwright install")

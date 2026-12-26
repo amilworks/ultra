@@ -3,7 +3,7 @@
 
 Produces, under /workspace/diagnostics/report_preview/ (scratch, never
 /outputs — previews are diagnostics, not deliverables):
-  <name>.png           full-page screenshot to inspect with inspect_images
+  <name>.png           full-page screenshot to look at
   <name>.console.json  console messages, page errors, failed/blocked requests
 
 The page renders from file:// with network access DISABLED except same-file

@@ -6,6 +6,7 @@ import math
 import os
 from typing import Any
 
+from ultra_deepagents.imaging.atlas import atlas_layout
 from ultra_deepagents.imaging.errors import ImageRequestError
 from ultra_deepagents.imaging.hdf5.attrs import (
     _compound_row_to_dict,
@@ -49,7 +50,6 @@ from ultra_deepagents.imaging.hdf5.links import (
 from ultra_deepagents.imaging.hdf5.reading import _has_own_values, _read, _shape
 from ultra_deepagents.imaging.hdf5.volume import (
     _VOLUME_KINDS,
-    _atlas_scheme,
     _classify_shallow,
     _component_labels,
     _interpret_volume,
@@ -445,7 +445,7 @@ def dataset_summary(path: str, dataset_path: str, *, file_id: str = "") -> dict[
             slice_axes = ["z", "y", "x"] if pz > 1 else ["z"]
             preview_planes = _build_preview_planes(vol, slice_axes, physical_spacing)
             if volume_eligible and render_policy != "scalar":
-                atlas_scheme = _atlas_scheme(px, py, pz)
+                atlas_scheme = atlas_layout(px, py, pz)
 
         feature_filter = (
             _feature_filter_metadata(registration) if registration is not None else None

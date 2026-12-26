@@ -95,7 +95,7 @@ def test_parse_fusion_gates_and_aligns():
 
 
 def test_parse_fusion_bounds_composite_channel_count():
-    from ultra_deepagents.imaging.constants import MAX_COMPOSITE_CHANNELS
+    from ultra_deepagents.imaging.limits import MAX_COMPOSITE_CHANNELS
 
     sparse_indices = [0, 7, 42, 63, 128, 191, 258, 259]
     channels = ",".join(str(index) for index in sparse_indices)

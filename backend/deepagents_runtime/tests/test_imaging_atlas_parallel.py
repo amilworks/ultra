@@ -18,6 +18,7 @@ from ultra_deepagents.imaging.atlas import (  # noqa: E402
     SCALAR_MASK_NATIVE_POLICY,
     assemble_atlas,
     assemble_scalar_volume,
+    atlas_layout,
     plan_scalar_mask_native,
     plan_scalar_preview,
 )
@@ -35,6 +36,26 @@ def _preview(size, spacing=(1.0, 1.0, 1.0), dtype="float32"):
 def _mask(size, dtype="uint8", **selection):
     selection = {"channel": 0, "t": 0, "source": FileIdentity(1, 2, 3, 4, 5)} | selection
     return plan_scalar_mask_native(XYZ(*size), dtype=dtype, **selection)
+
+
+def test_an_atlas_is_a_nearly_square_grid_of_planes_with_a_bounded_edge():
+    assert atlas_layout(924, 624, 80) == {
+        "slice_count": 80,
+        "columns": 9,
+        "rows": 9,
+        "slice_width": 231,
+        "slice_height": 156,
+        "atlas_width": 9 * 231,
+        "atlas_height": 9 * 156,
+        "downsample": 4,
+        "format": "png",
+    }
+
+
+def test_the_planes_of_a_small_stack_are_not_enlarged_in_its_atlas():
+    layout = atlas_layout(200, 120, 5)
+    assert layout["downsample"] == 1
+    assert (layout["atlas_width"], layout["atlas_height"]) == (3 * 200, 2 * 120)
 
 
 def test_preview_keeps_a_volume_of_usual_size_as_it_is():

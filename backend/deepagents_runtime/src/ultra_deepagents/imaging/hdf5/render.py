@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 from typing import Any
 
+from ultra_deepagents.imaging.atlas import atlas_layout
 from ultra_deepagents.imaging.engine_api import XYZ, ScalarPlan, ScalarVolume, shown_plane
 from ultra_deepagents.imaging.errors import ImageRequestError, SourceDecodeError
 from ultra_deepagents.imaging.hdf5.attrs import _is_integer_dtype, _is_numeric_dtype
@@ -24,7 +25,6 @@ from ultra_deepagents.imaging.hdf5.links import (
 from ultra_deepagents.imaging.hdf5.reading import _shape
 from ultra_deepagents.imaging.hdf5.volume import (
     _atlas_component_index,
-    _atlas_scheme,
     _classify_shallow,
     _global_window,
     _interpret_volume,
@@ -281,7 +281,7 @@ def atlas_png(
     try:
         component = _atlas_component_index(component, vol, kind)
         pz, py, px = vol["pz"], vol["py"], vol["px"]
-        scheme = _atlas_scheme(px, py, pz)
+        scheme = atlas_layout(px, py, pz)
         cols, rows = scheme["columns"], scheme["rows"]
         cell_w, cell_h = scheme["slice_width"], scheme["slice_height"]
         channels = 4 if selected is not None else 3

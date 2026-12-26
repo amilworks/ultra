@@ -19,7 +19,6 @@ TABLE_CHART_MAX_ROWS = 4000  # rows sampled for table preview charts
 HISTOGRAM_MAX_BINS = 256
 DISCRETE_MAX_LABELS = 64  # >this many distinct integers → treat as continuous
 LABEL_MAX_UNIQUE = 256  # unnamed integer volume with ≤this many distinct values → label_volume
-ATLAS_CELL_CAP = 256  # matches viewerinfo.ATLAS_CELL_CAP (kept local to avoid import cost)
 SAMPLE_CORNER = 4  # per-axis size of the sample_values corner block
 SAMPLE_CORNER_AXES = 4  # axes it extends along: the last ones
 MAX_ATTRS = 48  # attributes materialized per node

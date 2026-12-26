@@ -11,9 +11,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from ultra_deepagents.imaging.errors import SourceDecodeError
 from ultra_deepagents.imaging.viewerinfo import (
-    atlas_layout,
     build_acquisition,
-    build_atlas_scheme,
     build_mosaic,
     build_raw_header,
     build_tile_scheme,
@@ -242,37 +240,6 @@ def test_paged_multipage_tiff_is_a_scrubbable_z_stack():
     vi = build_viewer_info(meta)
     assert vi["axis_sizes"]["Z"] == 8 and vi["is_volume"] is True
     assert vi["viewer"]["volume_mode"] == "slice_stack"
-
-
-def test_atlas_layout_near_square_grid_and_bounded_cell():
-    # 924x624 x 80 planes, cap 256: downsample 4 -> 231x156 cell, ceil(sqrt(80))=9 cols.
-    lay = atlas_layout(924, 624, 80, cell_cap=256)
-    assert lay == {
-        "downsample": 4,
-        "cell_w": 231,
-        "cell_h": 156,
-        "columns": 9,
-        "rows": 9,
-        "slice_count": 80,
-    }
-    # A small stack already under the cap is not upsampled (downsample 1).
-    assert atlas_layout(200, 120, 8, cell_cap=256)["downsample"] == 1
-
-
-def test_build_atlas_scheme_matches_frontend_decode_contract():
-    # The atlas image dims MUST equal cols*cell_w x rows*cell_h (what the engine
-    # assembles and the frontend atlasToVolumeTexture decodes).
-    scheme = build_atlas_scheme(
-        {"image_num_x": 924, "image_num_y": 624, "image_num_z": 80}, depth=80
-    )
-    assert scheme["columns"] == 9 and scheme["rows"] == 9
-    assert scheme["slice_width"] == 231 and scheme["slice_height"] == 156
-    assert scheme["atlas_width"] == 231 * 9 and scheme["atlas_height"] == 156 * 9
-    assert scheme["slice_count"] == 80 and scheme["downsample"] == 4
-
-
-def test_build_atlas_scheme_none_for_non_volume():
-    assert build_atlas_scheme({"image_num_x": 512, "image_num_y": 512, "image_num_z": 1}) is None
 
 
 def test_viewer_info_slice_stack_emits_atlas_scheme():

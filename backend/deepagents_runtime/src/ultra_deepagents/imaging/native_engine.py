@@ -17,12 +17,11 @@ from ultra_deepagents.imaging import fusion, pipelines, scalar_semantics, viewer
 from ultra_deepagents.imaging.atlas import (
     SCALAR_DECODE_WORK_MAX_BYTES,
     atlas_cell,
+    atlas_layout,
     plan_atlas,
     plan_scalar_preview,
 )
-from ultra_deepagents.imaging.constants import MAX_VIEWERINFO_SIGNAL_CHANNELS
 from ultra_deepagents.imaging.engine_api import (
-    SCRUB_MAX_DIMENSION,
     XYZ,
     AtlasPlan,
     Engine,
@@ -40,6 +39,7 @@ from ultra_deepagents.imaging.errors import (
     SourceTooLargeError,
     decoding,
 )
+from ultra_deepagents.imaging.limits import MAX_VIEWERINFO_SIGNAL_CHANNELS, SCRUB_MAX_DIMENSION
 from ultra_deepagents.imaging.metadata import (
     channel_count,
     is_photo,
@@ -375,12 +375,10 @@ class LibBioImageEngine(Engine):
     def atlas_plan(self, path: str, view: View) -> AtlasPlan:
         meta = self.meta(path)
         _check_view(meta, view)
-        depth = plane_count(meta)
-        layout = viewerinfo.atlas_layout(
-            whole_number(meta, "image_num_x"), whole_number(meta, "image_num_y"), depth
-        )
+        width, height = whole_number(meta, "image_num_x"), whole_number(meta, "image_num_y")
+        layout = atlas_layout(width, height, plane_count(meta))
         level = _atlas_level(meta, layout["downsample"]) if view.level is None else view.level
-        return plan_atlas(layout, view, depth=depth, level=level)
+        return plan_atlas(layout, view, level)
 
     def atlas_windows(self, path: str, plan: AtlasPlan) -> list[Window]:
         meta = self.meta(path)

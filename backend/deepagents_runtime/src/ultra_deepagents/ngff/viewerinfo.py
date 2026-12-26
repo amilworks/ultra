@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from ultra_deepagents.environment import env_int
-from ultra_deepagents.imaging.constants import MAX_COMPOSITE_CHANNELS, MAX_TILE_EDGE
+from ultra_deepagents.imaging.limits import MAX_COMPOSITE_CHANNELS, MAX_TILE_EDGE
 from ultra_deepagents.imaging.view_facts import (
     ViewFacts,
     assemble_viewer_info,

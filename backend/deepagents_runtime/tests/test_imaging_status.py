@@ -20,8 +20,8 @@ from ultra_deepagents.imaging import (  # noqa: E402
     hdf5,
     scalar_semantics,
 )
-from ultra_deepagents.imaging.constants import MAX_COMPOSITE_CHANNELS, MAX_TILE_EDGE  # noqa: E402
 from ultra_deepagents.imaging.engine import RoutingEngine  # noqa: E402
+from ultra_deepagents.imaging.limits import MAX_COMPOSITE_CHANNELS, MAX_TILE_EDGE  # noqa: E402
 from ultra_deepagents.imaging.native_engine import LibBioImageEngine  # noqa: E402
 from ultra_deepagents.imaging.pool import InlineRunner  # noqa: E402
 from ultra_deepagents.imaging.service import create_app  # noqa: E402

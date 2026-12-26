@@ -25,7 +25,7 @@ from pathlib import Path
 
 from ultra_deepagents.derivatives.files import FileIdentity, fsync_directory, same_open_file
 from ultra_deepagents.environment import env_int
-from ultra_deepagents.imaging.constants import is_ultra_owned_pyramid
+from ultra_deepagents.imaging.derivative_manifest import is_ultra_owned_pyramid
 
 __all__ = ["localize_pyramid", "localize_pyramid_async"]
 

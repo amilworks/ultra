@@ -8,6 +8,7 @@ control plane checks the same before it serves the file (``imageservice_derivati
 from __future__ import annotations
 
 import math
+import os
 import re
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -24,6 +25,9 @@ PRODUCER_REVISION = "ultra-deepagents.image-pyramid-publisher.v1"
 CONVERTER_REVISION = "libbioimage.imgcnv-pyramid.v1"
 MAX_MANIFEST_BYTES = 1 << 20
 MAX_MANIFEST_CHANNELS = 4096
+
+# The local copy of a pyramid and one from before they were named by their digest have none.
+_PYRAMID_NAME = re.compile(r".+__pyramid(\.sha256-[0-9a-f]{64})?\.tif")
 
 
 def _strict_int(value: Any, *, field: str, minimum: int = 0) -> int:
@@ -58,6 +62,13 @@ def manifest_path(target: DerivativeTarget) -> Path:
 
 def artifact_basename(target: DerivativeTarget, sha256: str) -> str:
     return f"{target.resource_id}__pyramid.sha256-{sha256}.tif"
+
+
+def is_ultra_owned_pyramid(path: str) -> bool:
+    """Whether this is a pyramid that was made here. The folder tells it from a TIFF file of a
+    user with such a name, which another reader has to open."""
+    folder, name = os.path.split(os.path.normpath(path))
+    return os.path.basename(folder) == "derived" and _PYRAMID_NAME.fullmatch(name) is not None
 
 
 def artifact_digest(target: DerivativeTarget, basename: Any) -> str:

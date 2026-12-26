@@ -18,6 +18,7 @@ from ultra_deepagents.derivatives.files import FileIdentity
 from ultra_deepagents.imaging.engine_api import XYZ, AtlasPlan, ScalarPlan, ScalarVolume, View
 from ultra_deepagents.imaging.errors import SourceDecodeError, SourceTooLargeError
 from ultra_deepagents.imaging.fusion import composite_channels
+from ultra_deepagents.imaging.limits import ATLAS_CELL_CAP
 from ultra_deepagents.imaging.pixels import Window, encode_png, value_range
 from ultra_deepagents.imaging.pool import Runner
 
@@ -29,6 +30,7 @@ __all__ = [
     "assemble_atlas",
     "assemble_scalar_volume",
     "atlas_cell",
+    "atlas_layout",
     "fit_cell",
     "plan_atlas",
     "plan_scalar_mask_native",
@@ -48,20 +50,40 @@ SCALAR_DECODE_WORK_MAX_BYTES = 512 * 1024 * 1024 + 4 * 1024 * 1024
 _WHITE = (1.0, 1.0, 1.0)
 
 
-def plan_atlas(layout: dict[str, Any], view: View, *, depth: int, level: int) -> AtlasPlan:
-    """The atlas in the ``viewerinfo.atlas_layout`` that the viewer info announces. Without
-    colours it shows one channel."""
+def atlas_layout(width: int, height: int, depth: int) -> dict[str, Any]:
+    """The atlas of a stack as the viewer info announces it: a grid that is nearly square, with
+    the planes from left to right, each reduced to at most ``ATLAS_CELL_CAP`` pixels. The browser
+    cuts the picture by these numbers."""
+    downsample = max(1, math.ceil(max(width, height) / ATLAS_CELL_CAP))
+    cell_width, cell_height = (max(1, round(edge / downsample)) for edge in (width, height))
+    columns = math.ceil(math.sqrt(depth))
+    rows = math.ceil(depth / columns)
+    return {
+        "slice_count": depth,
+        "columns": columns,
+        "rows": rows,
+        "slice_width": cell_width,
+        "slice_height": cell_height,
+        "atlas_width": cell_width * columns,
+        "atlas_height": cell_height * rows,
+        "downsample": downsample,
+        "format": "png",
+    }
+
+
+def plan_atlas(layout: dict[str, Any], view: View, level: int) -> AtlasPlan:
+    """How to draw the atlas of this layout. Without colours it shows one channel."""
     channels = view.channels or [0]
     return AtlasPlan(
         t=view.t or 0,
         level=level,
         channels=channels[:1] if view.colors is None else channels,
         colors=view.colors,
-        depth=depth,
+        depth=layout["slice_count"],
         columns=layout["columns"],
         rows=layout["rows"],
-        cell_width=layout["cell_w"],
-        cell_height=layout["cell_h"],
+        cell_width=layout["slice_width"],
+        cell_height=layout["slice_height"],
     )
 
 

@@ -531,10 +531,7 @@ def test_rgb_photo_keeps_colour_fidelity(engine, tmp_path):
 def test_atlas_matches_the_advertised_scheme(engine, ome_tiff):
     # The frontend decodes the atlas with viewer-info's atlas_scheme; rendering
     # cells at native size mis-tiles the volume and inflates the PNG.
-    from ultra_deepagents.imaging import viewerinfo
-
-    meta = engine.meta(ome_tiff)
-    scheme = viewerinfo.build_atlas_scheme(meta, depth=meta["image_num_z"])
+    scheme = engine.viewer_info(ome_tiff)["viewer"]["atlas_scheme"]
     plan = engine.atlas_plan(ome_tiff, View())
     assert (plan.columns, plan.rows, plan.cell_width, plan.cell_height) == (
         scheme["columns"],

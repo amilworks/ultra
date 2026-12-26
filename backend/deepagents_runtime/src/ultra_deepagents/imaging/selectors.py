@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import re
 
-from ultra_deepagents.imaging.constants import MAX_COMPOSITE_CHANNELS
 from ultra_deepagents.imaging.errors import ImageRequestError
 from ultra_deepagents.imaging.fusion import hex_to_rgb
+from ultra_deepagents.imaging.limits import MAX_COMPOSITE_CHANNELS
 from ultra_deepagents.imaging.pixels import RGB
 
 _INDEX = re.compile(r"[0-9]{1,9}")

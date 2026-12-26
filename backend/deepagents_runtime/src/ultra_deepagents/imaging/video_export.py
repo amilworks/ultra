@@ -41,8 +41,7 @@ from ultra_deepagents.derivatives.files import (
     write_atomic,
 )
 from ultra_deepagents.derivatives.locks import DerivativeTarget, publication_lock, work_lock
-from ultra_deepagents.imaging.constants import MAX_COMPOSITE_CHANNELS
-from ultra_deepagents.imaging.engine_api import SCRUB_MAX_DIMENSION
+from ultra_deepagents.imaging.limits import MAX_COMPOSITE_CHANNELS, SCRUB_MAX_DIMENSION
 from ultra_deepagents.settings import RuntimeSettings
 
 VIDEO_MANIFEST_SCHEMA = "ultra.image-video-export-manifest.v1"

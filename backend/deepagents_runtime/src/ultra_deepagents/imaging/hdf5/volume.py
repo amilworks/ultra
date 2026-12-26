@@ -14,7 +14,6 @@ from ultra_deepagents.imaging.hdf5.attrs import (
     _is_string_dtype,
 )
 from ultra_deepagents.imaging.hdf5.limits import (
-    ATLAS_CELL_CAP,
     LABEL_MAX_UNIQUE,
     PREVIEW_MAX_PLANE,
     PREVIEW_MAX_VOXELS,
@@ -22,6 +21,7 @@ from ultra_deepagents.imaging.hdf5.limits import (
 )
 from ultra_deepagents.imaging.hdf5.links import _remembered
 from ultra_deepagents.imaging.hdf5.reading import _fits, _read, _shape
+from ultra_deepagents.imaging.limits import ATLAS_CELL_CAP
 
 # Volume preview kinds the frontend renders through the slice/atlas/volume surface.
 _VOLUME_KINDS = frozenset({"scalar_volume", "label_volume", "rgb_volume", "vector_volume"})
@@ -217,26 +217,6 @@ def _atlas_component_index(value: Any, vol: dict[str, Any], kind: str) -> int:
     if kind != "vector_volume" and component != 0:
         raise ImageRequestError(f"unsupported: atlas component selection does not apply to {kind}")
     return int(component)
-
-
-def _atlas_scheme(px: int, py: int, pz: int, *, cell_cap: int = ATLAS_CELL_CAP) -> dict[str, Any]:
-    w, h, d = max(1, int(px)), max(1, int(py)), max(1, int(pz))
-    downsample = max(1, math.ceil(max(w, h) / max(1, cell_cap)))
-    cell_w = max(1, round(w / downsample))
-    cell_h = max(1, round(h / downsample))
-    columns = max(1, math.ceil(math.sqrt(d)))
-    rows = max(1, math.ceil(d / columns))
-    return {
-        "slice_count": d,
-        "columns": columns,
-        "rows": rows,
-        "slice_width": cell_w,
-        "slice_height": cell_h,
-        "atlas_width": cell_w * columns,
-        "atlas_height": cell_h * rows,
-        "downsample": downsample,
-        "format": "png",
-    }
 
 
 def _select(vol: dict[str, Any], *, z: Any, y: Any, x: Any, comp: Any) -> tuple[Any, ...]:

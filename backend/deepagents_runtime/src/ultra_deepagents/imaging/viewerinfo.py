@@ -7,12 +7,12 @@ channels and their colors, the distances between pixels, and the tiles of a pyra
 
 from __future__ import annotations
 
-import math
 from typing import Any
 
-from ultra_deepagents.imaging.constants import MAX_TILE_EDGE
+from ultra_deepagents.imaging.atlas import atlas_layout
 from ultra_deepagents.imaging.errors import SourceDecodeError
 from ultra_deepagents.imaging.fusion import convention_channel_color
+from ultra_deepagents.imaging.limits import MAX_TILE_EDGE
 from ultra_deepagents.imaging.metadata import (
     channel_count,
     dtype_name,
@@ -33,16 +33,7 @@ __all__ = [
     "build_viewer_info",
     "build_tile_scheme",
     "build_channels",
-    "atlas_layout",
-    "build_atlas_scheme",
-    "ATLAS_CELL_CAP",
 ]
-
-# Cap on a single atlas cell's largest dimension. The slice_stack 3D volume is
-# assembled from a texture atlas (one cell per z-plane); capping the cell bounds
-# the atlas image and the resulting Data3DTexture (cell_w*cols x cell_h*rows x z).
-# 256 keeps a 100-plane volume well under GPU/canvas limits while staying crisp.
-ATLAS_CELL_CAP = 256
 
 
 def _float(meta: dict[str, Any], key: str, default: float = 0.0) -> float:
@@ -93,64 +84,6 @@ def build_tile_scheme(meta: dict[str, Any]) -> dict[str, Any] | None:
         return None
     tile_size = max(1, min(MAX_TILE_EDGE, _first_int(meta.get("tile_size_x"), 256)))
     return tile_scheme(tile_size, levels)
-
-
-def atlas_layout(
-    width: int, height: int, depth: int, *, cell_cap: int = ATLAS_CELL_CAP
-) -> dict[str, int]:
-    """Compute the texture-atlas grid layout for a z-stack volume.
-
-    The atlas packs ``depth`` z-planes into a ``columns x rows`` grid of
-    ``cell_w x cell_h`` cells. ``columns = ceil(sqrt(depth))`` (a near-square grid)
-    and the cell is downsampled so its largest side is <= ``cell_cap`` (bounding
-    the atlas image and the GPU volume texture). The engine and the viewer-info
-    ``atlas_scheme`` MUST agree on this layout, so both call this one function —
-    the frontend decodes the atlas using exactly these cell/grid dimensions.
-    """
-    w = max(1, int(width))
-    h = max(1, int(height))
-    d = max(1, int(depth))
-    downsample = max(1, math.ceil(max(w, h) / max(1, cell_cap)))
-    cell_w = max(1, round(w / downsample))
-    cell_h = max(1, round(h / downsample))
-    columns = max(1, math.ceil(math.sqrt(d)))
-    rows = max(1, math.ceil(d / columns))
-    return {
-        "downsample": downsample,
-        "cell_w": cell_w,
-        "cell_h": cell_h,
-        "columns": columns,
-        "rows": rows,
-        "slice_count": d,
-    }
-
-
-def build_atlas_scheme(
-    meta: dict[str, Any], *, depth: int | None = None, cell_cap: int = ATLAS_CELL_CAP
-) -> dict[str, Any] | None:
-    """Build the viewer ``atlas_scheme`` for a slice-stack (z-stack) volume.
-
-    Returns ``None`` for non-volumes (z<=1). ``depth`` overrides the z count
-    (callers pass the already-resolved depth, which folds paged z-stacks). The
-    returned dict is the contract the frontend's ``atlasToVolumeTexture`` reads:
-    cell size, grid columns/rows, and the full atlas image dimensions.
-    """
-    x, y = whole_number(meta, "image_num_x"), whole_number(meta, "image_num_y")
-    z = plane_count(meta) if depth is None else depth
-    if x <= 0 or y <= 0 or z <= 1:
-        return None
-    lay = atlas_layout(x, y, z, cell_cap=cell_cap)
-    return {
-        "slice_count": lay["slice_count"],
-        "columns": lay["columns"],
-        "rows": lay["rows"],
-        "slice_width": lay["cell_w"],
-        "slice_height": lay["cell_h"],
-        "atlas_width": lay["cell_w"] * lay["columns"],
-        "atlas_height": lay["cell_h"] * lay["rows"],
-        "downsample": lay["downsample"],
-        "format": "png",
-    }
 
 
 def build_channels(
@@ -457,7 +390,7 @@ def build_viewer_info(
             shown_channels=default_visible_channels(names, colors, c, channel_mode, signal_scores),
             is_photo=photo,
             tile_scheme=build_tile_scheme(meta),
-            atlas_scheme=build_atlas_scheme(meta, depth=z),
+            atlas_scheme=atlas_layout(x, y, z),
             data_semantics=data_semantics,
             scalar_mask_capability=scalar_mask_capability,
             objective=None if objective is None else str(objective),

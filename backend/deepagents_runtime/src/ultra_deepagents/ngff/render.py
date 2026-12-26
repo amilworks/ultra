@@ -14,10 +14,10 @@ from typing import TYPE_CHECKING, cast
 import numpy as np
 
 from ultra_deepagents.environment import env_int
-from ultra_deepagents.imaging.constants import MAX_COMPOSITE_CHANNELS
 from ultra_deepagents.imaging.engine_api import shown_plane
 from ultra_deepagents.imaging.errors import ImageRequestError, SourceTooLargeError
 from ultra_deepagents.imaging.fusion import hex_to_rgb
+from ultra_deepagents.imaging.limits import MAX_COMPOSITE_CHANNELS
 from ultra_deepagents.imaging.pixels import RGB
 from ultra_deepagents.ngff.reader import NgffImage
 

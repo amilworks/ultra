@@ -6,8 +6,8 @@ import json
 from pathlib import Path
 
 import pytest
-from ultra_deepagents.imaging import atlas, constants, engine_api, job, video_export
-from ultra_deepagents.imaging.hdf5 import limits
+from ultra_deepagents.imaging import atlas, job, limits, video_export
+from ultra_deepagents.imaging.hdf5 import limits as hdf5_limits
 
 _SHARED = Path(__file__).parents[2] / "shared"
 
@@ -20,13 +20,13 @@ def test_limits_match_the_shared_file(monkeypatch: pytest.MonkeyPatch) -> None:
     largest_volume = max(4 * atlas.SCALAR_PREVIEW_MAX_VOXELS, atlas.SCALAR_MASK_MAX_BYTES)
     assert largest_volume <= shared.pop("max_scalar_volume_bytes")
     assert shared == {
-        "max_tile_edge": constants.MAX_TILE_EDGE,
-        "max_composite_channels": constants.MAX_COMPOSITE_CHANNELS,
+        "max_tile_edge": limits.MAX_TILE_EDGE,
+        "max_composite_channels": limits.MAX_COMPOSITE_CHANNELS,
         "max_video_frames": video_export.MAX_FRAMES,
         "video_frames_per_second": video_export.FRAMES_PER_SECOND,
-        "max_video_frame_edge": engine_api.SCRUB_MAX_DIMENSION,
+        "max_video_frame_edge": limits.SCRUB_MAX_DIMENSION,
         "max_video_enhancement_length": video_export.MAX_ENHANCEMENT_LENGTH,
-        "max_feature_ids": limits.FEATURE_FILTER_MAX_IDS,
-        "max_feature_ids_bytes": limits.FEATURE_FILTER_MAX_QUERY_BYTES,
+        "max_feature_ids": hdf5_limits.FEATURE_FILTER_MAX_IDS,
+        "max_feature_ids_bytes": hdf5_limits.FEATURE_FILTER_MAX_QUERY_BYTES,
         "bioio_extensions": sorted(f".{extension}" for extension in job._prefer_bioio_extensions()),
     }

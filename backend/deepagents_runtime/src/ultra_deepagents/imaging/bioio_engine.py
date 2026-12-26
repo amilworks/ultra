@@ -25,14 +25,13 @@ from ultra_deepagents.imaging import scalar_semantics, viewerinfo
 from ultra_deepagents.imaging.atlas import (
     SCALAR_DECODE_WORK_MAX_BYTES,
     atlas_cell,
+    atlas_layout,
     fit_cell,
     plan_atlas,
     plan_scalar_mask_native,
     plan_scalar_preview,
 )
-from ultra_deepagents.imaging.constants import MAX_VIEWERINFO_SIGNAL_CHANNELS
 from ultra_deepagents.imaging.engine_api import (
-    SCRUB_MAX_DIMENSION,
     XYZ,
     AtlasPlan,
     Engine,
@@ -52,6 +51,7 @@ from ultra_deepagents.imaging.errors import (
     decoding,
 )
 from ultra_deepagents.imaging.fusion import composite_channels
+from ultra_deepagents.imaging.limits import MAX_VIEWERINFO_SIGNAL_CHANNELS, SCRUB_MAX_DIMENSION
 from ultra_deepagents.imaging.pixels import (
     SIGNAL_SCORE_EDGE,
     Box,
@@ -969,11 +969,11 @@ class BioioEngine(Engine):
         source = self._source(path)
         _require_volume_source(source)
         _check_view(source, view)
-        layout = viewerinfo.atlas_layout(source.x, source.y, source.z)
-        level = _level(source, view, source.level_for(max(layout["cell_w"], layout["cell_h"])))
-        plan = plan_atlas(layout, view, depth=source.z, level=level)
+        layout = atlas_layout(source.x, source.y, source.z)
+        cell_edge = max(layout["slice_width"], layout["slice_height"])
+        plan = plan_atlas(layout, view, _level(source, view, source.level_for(cell_edge)))
         plane_bytes = (
-            math.prod(source.level_shapes[level]) * source.dtype.itemsize * len(plan.channels)
+            math.prod(source.level_shapes[plan.level]) * source.dtype.itemsize * len(plan.channels)
         )
         if plane_bytes > _ATLAS_PLANE_MAX_BYTES:
             raise SourceTooLargeError(

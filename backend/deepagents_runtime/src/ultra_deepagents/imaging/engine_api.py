@@ -18,7 +18,6 @@ from ultra_deepagents.imaging.errors import ImageRequestError
 from ultra_deepagents.imaging.pixels import RGB, Window
 
 __all__ = [
-    "SCRUB_MAX_DIMENSION",
     "XYZ",
     "AtlasPlan",
     "Engine",
@@ -32,9 +31,6 @@ __all__ = [
     "wire_dtype",
 ]
 
-# Long edge in pixels of a picture that is shown only while somebody moves through a stack: still
-# sharp in a usual window, and far less to decode and send than a whole plane.
-SCRUB_MAX_DIMENSION = 1024
 # So many display windows, scores and value profiles does a worker keep.
 _REMEMBERED_FILES = env_int("ULTRA_IMAGE_ENGINE_CACHE_ENTRIES", 256, minimum=1)
 

@@ -19,7 +19,7 @@ from fastapi import FastAPI, Response
 from starlette.concurrency import run_in_threadpool
 
 from ultra_deepagents.environment import env_int
-from ultra_deepagents.imaging.engine_api import SCRUB_MAX_DIMENSION
+from ultra_deepagents.imaging.limits import SCRUB_MAX_DIMENSION
 from ultra_deepagents.imaging.web import (
     Fusion,
     Index,

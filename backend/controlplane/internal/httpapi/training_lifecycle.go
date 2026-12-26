@@ -153,15 +153,7 @@ func (deps ServerDeps) dispatchTrainingJob(w http.ResponseWriter, r *http.Reques
 		writeStoreError(w, err)
 		return domain.TrainingJobRecord{}, false
 	}
-	if err := deps.TrainingJobs.PublishTrainingJob(r.Context(), eventbus.TrainingJob{
-		JobID:       job.JobID,
-		ModelKey:    job.ModelKey,
-		JobType:     job.JobType,
-		GPUPool:     job.GPUPool,
-		OwnerUserID: job.OwnerUserID,
-		OwnerOrgID:  job.OwnerOrgID,
-		Params:      job.Params,
-	}); err != nil {
+	if err := deps.TrainingJobs.PublishTrainingJob(r.Context(), trainingJobMessage(job, "")); err != nil {
 		// A publish error does not prove the message was not stored: the
 		// PubAck can be lost, or the request canceled, after JetStream stored
 		// it, and a worker may already hold the job. Fail the job on a context
@@ -178,6 +170,21 @@ func (deps ServerDeps) dispatchTrainingJob(w http.ResponseWriter, r *http.Reques
 		return domain.TrainingJobRecord{}, false
 	}
 	return job, true
+}
+
+// trainingJobMessage is what a worker gets to know about a job. NATS drops a
+// second message for a job unless it has a dispatch id of its own.
+func trainingJobMessage(job domain.TrainingJobRecord, dispatchID string) eventbus.TrainingJob {
+	return eventbus.TrainingJob{
+		JobID:       job.JobID,
+		DispatchID:  dispatchID,
+		ModelKey:    job.ModelKey,
+		JobType:     job.JobType,
+		GPUPool:     job.GPUPool,
+		OwnerUserID: job.OwnerUserID,
+		OwnerOrgID:  job.OwnerOrgID,
+		Params:      job.Params,
+	}
 }
 
 func trainingJobTerminal(status string) bool {
@@ -198,6 +205,15 @@ func (deps ServerDeps) removeReviewSnapshot(dir string) {
 		return
 	}
 	_ = os.RemoveAll(clean)
+}
+
+// removeSnapshotOfEndedJob: the review snapshot is only the job's input. Once
+// the job's terminal receipt is durable, remove the copied images (they would
+// otherwise outlive the user's resources on the shared uploads volume).
+func (deps ServerDeps) removeSnapshotOfEndedJob(job domain.TrainingJobRecord) {
+	if trainingJobTerminal(job.Status) && job.Params["review_pool_digest"] != nil {
+		deps.removeReviewSnapshot(jsonMapString(job.Params, "frame_source_dir"))
+	}
 }
 
 func trainingDispatchResponse(w http.ResponseWriter, job domain.TrainingJobRecord) {
@@ -1033,12 +1049,7 @@ func (deps ServerDeps) handleUpdateTrainingJobStatusHTTP(w http.ResponseWriter, 
 		writeReviewError(w, err)
 		return
 	}
-	// The review snapshot is only the job's input: once its terminal receipt
-	// is durable, remove the copied images (they would otherwise outlive the
-	// user's resources on the shared uploads volume).
-	if trainingJobTerminal(job.Status) && job.Params["review_pool_digest"] != nil {
-		deps.removeReviewSnapshot(jsonMapString(job.Params, "frame_source_dir"))
-	}
+	deps.removeSnapshotOfEndedJob(job)
 	writeJSON(w, http.StatusOK, job)
 }
 

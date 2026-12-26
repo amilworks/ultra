@@ -218,6 +218,19 @@ type ReleaseTrainingJobLeaseInput struct {
 	LeaseToken string
 }
 
+// RecoverTrainingJobInput asks a store to look after a job that may have lost
+// its message or its worker.
+type RecoverTrainingJobInput struct {
+	JobID string
+	// DispatchID names the message that the caller sends when the job is queued
+	// again.
+	DispatchID string
+	// JobsWaiting says that the queue holds jobs that no worker has fetched yet.
+	// A queued job is then left alone: its turn may still come.
+	JobsWaiting bool
+	Now         time.Time
+}
+
 type TrainingGoldSetRecord struct {
 	GoldSetID        string     `json:"gold_set_id"`
 	ModelKey         string     `json:"model_key"`

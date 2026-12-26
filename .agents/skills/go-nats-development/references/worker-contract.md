@@ -66,6 +66,10 @@ vetoes, and authoritative lease-conflict handling. A transient unavailable lease
 service is different from a confirmed fencing conflict. Never substitute an old
 lease for a failed renewal. Confirm the configured policy for leaseless work.
 
+A run or a training job can have two messages: recovery sends a new one while the
+first may still be redelivered. The lease decides which delivery does the work: a
+worker that is refused the lease must not start the job.
+
 Cancellation includes durable control-plane state and a core-NATS notification.
 The notification can be missed by an offline worker, so status checks on resume
 and during execution remain necessary. Keep terminal-kind sets and shared

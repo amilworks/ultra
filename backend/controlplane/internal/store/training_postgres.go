@@ -515,7 +515,20 @@ FOR UPDATE`, strings.TrimSpace(input.JobID)))
 	if repeated {
 		return existing, nil
 	}
-	now := domain.Now()
+	job, err := setTrainingJobStatusTx(ctx, tx, existing, input, domain.Now())
+	if err != nil {
+		return domain.TrainingJobRecord{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return domain.TrainingJobRecord{}, err
+	}
+	return job, nil
+}
+
+// setTrainingJobStatusTx stores a status that the caller has checked, with
+// everything that follows from it.
+func setTrainingJobStatusTx(ctx context.Context, tx pgx.Tx, existing domain.TrainingJobRecord, input domain.UpdateTrainingJobStatusInput, now time.Time) (domain.TrainingJobRecord, error) {
+	status := input.Status
 	if err := applyTrainingResultTx(ctx, tx, existing, &input, now); err != nil {
 		return domain.TrainingJobRecord{}, err
 	}
@@ -563,13 +576,7 @@ RETURNING `+trainingJobSelectColumns,
 		nullableTimestamptz(completedAt),
 		jsonBytes(outputSummary),
 	))
-	if err != nil {
-		return domain.TrainingJobRecord{}, mapPgError(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return domain.TrainingJobRecord{}, err
-	}
-	return job, nil
+	return job, mapPgError(err)
 }
 
 func (s *PostgresStore) AppendTrainingJobEvent(ctx context.Context, input domain.AppendTrainingJobEventInput) (domain.TrainingJobEventRecord, error) {

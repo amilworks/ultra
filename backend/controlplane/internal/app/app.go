@@ -31,6 +31,7 @@ type Store interface {
 	httpapi.NoteProposalExpiryStore
 	httpapi.RunEventRetentionStore
 	httpapi.BisquePersistentCredentialStore
+	httpapi.TrainingRecoveryStore
 }
 
 type App struct {
@@ -43,10 +44,11 @@ type App struct {
 	// their clients stay.
 	EndStreams func()
 
-	cfg      config.Config
-	files    *resources.Service
-	natsBus  *eventbus.NATSBus // nil without NATS
-	closeFns []func()
+	cfg          config.Config
+	files        *resources.Service
+	trainingJobs eventbus.TrainingJobQueue
+	natsBus      *eventbus.NATSBus // nil without NATS
+	closeFns     []func()
 }
 
 func New(cfg config.Config) (_ *App, err error) {
@@ -91,7 +93,6 @@ func New(cfg config.Config) (_ *App, err error) {
 	}
 
 	var imageJobs eventbus.ImageJobPublisher
-	var trainingJobs eventbus.TrainingJobPublisher
 	var queueDiagnostics eventbus.QueueDiagnosticsProvider
 	runtime := httpapi.RuntimeSummary{
 		AppVersion:              cfg.AppVersion,
@@ -122,7 +123,7 @@ func New(cfg config.Config) (_ *App, err error) {
 		app.Bus = eventbus.NewSplitBus(app.natsBus, localEvents)
 		app.RunEvents = localEvents
 		imageJobs = app.natsBus
-		trainingJobs = app.natsBus
+		app.trainingJobs = app.natsBus
 		queueDiagnostics = app.natsBus
 		runtime.DispatchMode = "nats_jetstream"
 		runtime.JobTransport = "nats_jetstream"
@@ -133,7 +134,7 @@ func New(cfg config.Config) (_ *App, err error) {
 		app.Bus = memBus
 		app.RunEvents = memBus
 		imageJobs = memBus
-		trainingJobs = memBus
+		app.trainingJobs = memBus
 	}
 
 	app.Runs = runcontrol.NewServiceWithOptions(app.Store, app.Bus, runcontrol.ServiceOptions{
@@ -195,7 +196,7 @@ func New(cfg config.Config) (_ *App, err error) {
 		Runtime:             runtime,
 		QueueDiagnostics:    queueDiagnostics,
 		ImageJobs:           imageJobs,
-		TrainingJobs:        trainingJobs,
+		TrainingJobs:        app.trainingJobs,
 		Bisque:              bisqueService,
 		BisqueCredentials:   bisqueCredentialStore,
 		WorkOS:              workOSAuth,
@@ -275,10 +276,15 @@ func (a *App) Start(ctx context.Context) error {
 		// heartbeat looks stale (both need the control plane up to refresh).
 		// Judging them at t=0 spuriously requeues every in-flight run on
 		// every deploy. Two renewal/heartbeat intervals is enough for all
-		// live workers to have re-asserted themselves.
+		// live workers to have re-asserted themselves. Trainers get longer:
+		// they renew only every 100 seconds and have hours of work to lose.
 		first := max(cmp.Or(a.cfg.RunRecoveryFirstPassDelay, 2*time.Minute), interval)
 		background.every(ctx, "run lease recovery", first, interval, func(ctx context.Context) error {
 			return recoverExpiredRunLeases(ctx, a.Runs, a.cfg.RunRecoveryBatchLimit)
+		})
+		first = max(cmp.Or(a.cfg.RunRecoveryFirstPassDelay, 5*time.Minute), interval)
+		background.every(ctx, "training job recovery", first, interval, func(ctx context.Context) error {
+			return httpapi.RecoverTrainingJobs(ctx, a.Store, a.trainingJobs, a.cfg.UploadRoot, a.cfg.RunRecoveryBatchLimit)
 		})
 	}
 
@@ -344,6 +350,7 @@ func natsBusConfig(cfg config.Config) eventbus.NATSConfig {
 		EventPartitions:        cfg.NATSEventPartitions,
 		StreamMaxAge:           cfg.NATSStreamMaxAge,
 		StreamMaxBytes:         cfg.NATSStreamMaxBytes,
+		TrainingWorkerDurable:  cfg.NATSTrainingWorkerDurable,
 		EventIngestConcurrency: cfg.NATSEventIngestConcurrency,
 		IngestErrorClassifier:  classifyRunEventIngestError,
 		ConsumerTargets: []eventbus.QueueConsumerTarget{

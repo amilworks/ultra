@@ -29,6 +29,8 @@ type NATSConfig struct {
 	// defaults). MaxAge is clamped to at least the duplicate window.
 	StreamMaxAge   time.Duration
 	StreamMaxBytes int64
+	// TrainingWorkerDurable is the consumer of the training workers.
+	TrainingWorkerDurable string
 	// EventPartitions is the number of broker-visible run-event partitions.
 	// Each partition gets its own durable push consumer with one in-flight
 	// message, preserving same-partition order across control-plane replicas.

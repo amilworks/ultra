@@ -18,6 +18,8 @@ type trainingJobStore interface {
 	AcquireTrainingJobLease(context.Context, domain.AcquireTrainingJobLeaseInput) (domain.TrainingJobLeaseRecord, domain.TrainingJobRecord, error)
 	RenewTrainingJobLease(context.Context, domain.RenewTrainingJobLeaseInput) (domain.TrainingJobLeaseRecord, error)
 	ReleaseTrainingJobLease(context.Context, domain.ReleaseTrainingJobLeaseInput) error
+	RecoverTrainingJob(context.Context, domain.RecoverTrainingJobInput) (domain.TrainingJobRecord, bool, error)
+	ListTrainingJobEvents(context.Context, string, int) ([]domain.TrainingJobEventRecord, error)
 	CreateTrainingRetrainRequest(context.Context, domain.CreateTrainingRetrainRequestInput) (domain.TrainingRetrainRequestRecord, error)
 	ListTrainingRetrainRequests(context.Context, string, int) ([]domain.TrainingRetrainRequestRecord, error)
 }
@@ -205,5 +207,11 @@ CREATE FUNCTION `+schema+`.clock_timestamp() RETURNS timestamptz LANGUAGE sql AS
 		if left := time.Until(expires); left < 23*time.Hour {
 			t.Errorf("the %s lease expires in %s, measured with the host's clock", step, left)
 		}
+	}
+	// For this database a lease that starts now on the host ended a day ago.
+	old := newTrainingJob(t, s)
+	leaseTrainingJob(t, s, old.JobID, "trainer", domain.Now())
+	if _, changed := recoverTrainingJobAt(t, s, old.JobID, "again", time.Time{}); !changed {
+		t.Error("the recovery measured the lease with the host's clock")
 	}
 }

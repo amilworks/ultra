@@ -26,7 +26,7 @@ ALL wiring/DI happens in `internal/app`. `New(cfg)`: store selection (Postgres i
 `cfg.DatabaseURL` set, else memory), bus selection (NATS → `SplitBus`, else MemoryBus),
 `runcontrol.NewServiceWithOptions`, WorkOS auth, then `httpapi.NewRouter(ServerDeps{...})`.
 `Start(ctx)`: fence backfill, NATS ingest subscribe, and the periodic work (note expiry,
-fence repair, run recovery, retention GC, delta-TTL GC). Periodic work goes through
+fence repair, run and training-job recovery, retention GC, delta-TTL GC). Periodic work goes through
 `loops.every` (background.go), never through a ticker of its own: a pass that fails or
 panics is logged and the next one runs. `Close` waits for all of it and then closes what
 `New` opened, the last thing first; `New` does the same when a later step fails.
@@ -151,7 +151,7 @@ subjects `ultra.runs.jobs` / `ultra.runs.events` / `ultra.runs.cancel` /
 `ultra-control-event-ingest`; worker durable `ultra-deepagents-worker`; partitions 64 (env chain
 `ULTRA_NATS_EVENT_PARTITIONS` → `ULTRA_CONTROL_NATS_EVENT_PARTITIONS` — deliberately
 mirrors the Python worker so one var keeps both sides agreeing); retention 72h/8GiB;
-DB pool max 8; run recovery on (30s interval); retention GC OFF by default (deletes
+DB pool max 8; run and training-job recovery on (30s interval); retention GC OFF by default (deletes
 data); delta TTL 0 = disabled.
 
 ## Domain idioms

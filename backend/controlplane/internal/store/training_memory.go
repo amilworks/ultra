@@ -345,7 +345,13 @@ func (s *MemoryStore) UpdateTrainingJobStatus(ctx context.Context, input domain.
 	if repeated {
 		return cloneTrainingJob(job), nil
 	}
-	now := domain.Now()
+	return s.setTrainingJobStatusLocked(job, input, domain.Now())
+}
+
+// setTrainingJobStatusLocked stores a status that the caller has checked, with
+// everything that follows from it.
+func (s *MemoryStore) setTrainingJobStatusLocked(job domain.TrainingJobRecord, input domain.UpdateTrainingJobStatusInput, now time.Time) (domain.TrainingJobRecord, error) {
+	status := input.Status
 	if err := s.applyTrainingResultLocked(job, &input, now); err != nil {
 		return domain.TrainingJobRecord{}, err
 	}

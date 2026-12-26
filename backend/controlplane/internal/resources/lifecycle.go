@@ -1,4 +1,4 @@
-package httpapi
+package resources
 
 import (
 	"context"
@@ -14,30 +14,34 @@ import (
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
-	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
-	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
 
+// The folders inside the upload folder. The workers know them too.
 const (
-	resourceDerivedDir               = "derived"
-	resourceMetaDir                  = ".meta"
-	resourceLockDir                  = ".locks"
-	resourceTombstoneDir             = ".tombstones"
-	resourceStagingDir               = ".staging"
-	resourcePermanentTombstoneDir    = "permanent"
-	resourceSoftDeleteFenceDir       = "deleted"
-	resourceTerminalCleanupDir       = "cleanup"
-	resourceCatalogReconciliationDir = ".catalog-reconcile"
+	DerivedDir                    = "derived"
+	MetaDir                       = ".meta"
+	resourceLockDir               = ".locks"
+	resourceTombstoneDir          = ".tombstones"
+	resourceStagingDir            = ".staging"
+	resourcePermanentTombstoneDir = "permanent"
+	resourceSoftDeleteFenceDir    = "deleted"
+	resourceTerminalCleanupDir    = "cleanup"
+	BundlesDir                    = "bundles"
+	RecoveryDir                   = ".catalog-reconcile"
 )
 
-var errResourceLifecycleTombstoned = errors.New("resource lifecycle is deletion-fenced")
-var errResourceLifecycleBusy = errors.New("resource lifecycle is busy; retry the request")
+var (
+	// ErrDeleted means that a file is deleted, so that nothing may be written for it.
+	ErrDeleted = errors.New("resource lifecycle is deletion-fenced")
+	// ErrBusy means that another process holds a file; the request can be repeated.
+	ErrBusy = errors.New("resource lifecycle is busy; retry the request")
+)
 
 const resourceLifecycleMutationLockWait = time.Second
-const resourceLifecycleBulkMutationTimeout = 30 * time.Second
 const resourceLifecycleCommitResolutionTimeout = 2 * time.Second
 
-type resourceLifecycleLock struct {
+// Lock is held on one file, across processes, until Release.
+type Lock struct {
 	directory *os.Root
 	file      *os.File
 	name      string
@@ -48,7 +52,7 @@ func resourceLifecycleLockName(resourceID string) string {
 }
 
 func resourceDerivationLockName(resourceID, kind string) (string, error) {
-	if !safeResourceLifecycleID(resourceID) {
+	if !SafeID(resourceID) {
 		return "", errors.New("invalid resource derivation lock target")
 	}
 	switch kind {
@@ -63,7 +67,7 @@ func resourceDeletionIntentName(resourceID string) string {
 	return resourceID + ".delete.json"
 }
 
-func resourceCatalogReconciliationIntentName(resourceID string) string {
+func RecoveryName(resourceID string) string {
 	return resourceID + ".catalog-reconcile.json"
 }
 
@@ -79,11 +83,11 @@ func resourceFilesystemTerminalCleanupName(resourceID string) string {
 	return filepath.Join(resourceTerminalCleanupDir, resourceID)
 }
 
-// safeResourceLifecycleID is deliberately stricter than safeUploadID. Upload
-// IDs are also used as path components by retention cleanup, where filepath's
-// special "." and ".." components must never be accepted as literal IDs.
-func safeResourceLifecycleID(resourceID string) bool {
-	return safeUploadID(resourceID) &&
+// SafeID reports whether an ID can be used as a path component. It is deliberately
+// stricter than the catalog: filepath's special "." and ".." components must never
+// be accepted as literal IDs.
+func SafeID(resourceID string) bool {
+	return domain.IsCanonicalResourceID(resourceID) &&
 		resourceID != "." &&
 		resourceID != ".." &&
 		filepath.Clean(resourceID) == resourceID &&
@@ -91,48 +95,48 @@ func safeResourceLifecycleID(resourceID string) bool {
 }
 
 func resourceBundleRelativeRoot(resourceID string) (string, error) {
-	if !safeResourceLifecycleID(resourceID) {
+	if !SafeID(resourceID) {
 		return "", errors.New("unsafe resource bundle id")
 	}
-	bundleRoot := filepath.Join(bundlesDirName, resourceID)
-	if filepath.Dir(bundleRoot) != bundlesDirName || filepath.Base(bundleRoot) != resourceID {
+	bundleRoot := filepath.Join(BundlesDir, resourceID)
+	if filepath.Dir(bundleRoot) != BundlesDir || filepath.Base(bundleRoot) != resourceID {
 		return "", errors.New("resource bundle target is not an exact bundle child")
 	}
 	return bundleRoot, nil
 }
 
 func resourceStagingRelativeRoot(resourceID string) (string, error) {
-	if !safeResourceLifecycleID(resourceID) {
+	if !SafeID(resourceID) {
 		return "", errors.New("unsafe resource staging id")
 	}
 	return filepath.Join(resourceStagingDir, resourceID), nil
 }
 
-// acquireResourceLifecycleLock obtains the same cross-process advisory lock
+// AcquireLock obtains the same cross-process advisory lock
 // used by strict derivative publication. When requireSource is non-empty the
 // source is checked before opening and again after locking; a publisher waiting
 // behind deletion therefore cannot recreate the resource's namespace.
-func acquireResourceLifecycleLock(
+func AcquireLock(
 	ctx context.Context,
 	root *os.Root,
 	resourceID string,
 	requireSource string,
-) (*resourceLifecycleLock, error) {
+) (*Lock, error) {
 	return acquireResourceLifecycleLockMode(
 		ctx, root, resourceID, requireSource, resourceLifecycleLockName(resourceID), false, false,
 	)
 }
 
-// acquireResourceDerivationLock serializes expensive work across processes.
+// AcquireDerivationLock serializes expensive work across processes.
 // Deletion never waits on this lock; final visibility still requires the
 // lifecycle lock and therefore fails closed after a concurrent deletion.
-func acquireResourceDerivationLock(
+func AcquireDerivationLock(
 	ctx context.Context,
 	root *os.Root,
 	resourceID string,
 	kind string,
 	requireSource string,
-) (*resourceLifecycleLock, error) {
+) (*Lock, error) {
 	lockName, err := resourceDerivationLockName(resourceID, kind)
 	if err != nil {
 		return nil, err
@@ -150,7 +154,7 @@ func acquireResourceDerivationCleanupLock(
 	root *os.Root,
 	resourceID string,
 	kind string,
-) (*resourceLifecycleLock, error) {
+) (*Lock, error) {
 	lockName, err := resourceDerivationLockName(resourceID, kind)
 	if err != nil {
 		return nil, err
@@ -167,7 +171,7 @@ func acquireResourceLifecycleMutationLock(
 	ctx context.Context,
 	root *os.Root,
 	resourceID string,
-) (*resourceLifecycleLock, error) {
+) (*Lock, error) {
 	return acquireResourceLifecycleLockMode(
 		ctx, root, resourceID, "", resourceLifecycleLockName(resourceID), false, true,
 	)
@@ -181,7 +185,7 @@ func acquireResourceLifecycleCleanupLock(
 	root *os.Root,
 	resourceID string,
 	requireSource string,
-) (*resourceLifecycleLock, error) {
+) (*Lock, error) {
 	return acquireResourceLifecycleLockMode(
 		ctx, root, resourceID, requireSource, resourceLifecycleLockName(resourceID), true, true,
 	)
@@ -195,8 +199,8 @@ func acquireResourceLifecycleLockMode(
 	lockName string,
 	allowPermanentTombstone bool,
 	allowDeleteFence bool,
-) (*resourceLifecycleLock, error) {
-	if root == nil || !safeResourceLifecycleID(resourceID) {
+) (*Lock, error) {
+	if root == nil || !SafeID(resourceID) {
 		return nil, errors.New("invalid resource lifecycle lock target")
 	}
 	if err := rejectResourceLifecycleFence(
@@ -293,7 +297,7 @@ func acquireResourceLifecycleLockMode(
 					return nil, fmt.Errorf("resource source disappeared while waiting for lifecycle lock: %w", err)
 				}
 			}
-			return &resourceLifecycleLock{directory: lockDirectory, file: file, name: lockName}, nil
+			return &Lock{directory: lockDirectory, file: file, name: lockName}, nil
 		}
 		_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
 		_ = file.Close()
@@ -326,7 +330,7 @@ func rejectResourceLifecycleFence(
 			return err
 		}
 		if tombstoned {
-			return errResourceLifecycleTombstoned
+			return ErrDeleted
 		}
 	}
 	if !allowDeleteFence {
@@ -335,7 +339,7 @@ func rejectResourceLifecycleFence(
 			return err
 		}
 		if fenced {
-			return errResourceLifecycleTombstoned
+			return ErrDeleted
 		}
 	}
 	return nil
@@ -468,7 +472,7 @@ func scanResourceFilesystemSoftDeleteFenceIDs(
 }
 
 func resourceFilesystemMarkerExists(root *os.Root, resourceID string, name string) (bool, error) {
-	if root == nil || !safeResourceLifecycleID(resourceID) {
+	if root == nil || !SafeID(resourceID) {
 		return false, errors.New("invalid resource filesystem tombstone target")
 	}
 	info, err := root.Lstat(filepath.Join(resourceTombstoneDir, name))
@@ -518,7 +522,7 @@ func ensureResourceFilesystemDeleteFence(root *os.Root, resourceID string) error
 }
 
 func ensureResourceFilesystemMarker(root *os.Root, resourceID string, name string, contents []byte) error {
-	if root == nil || !safeResourceLifecycleID(resourceID) {
+	if root == nil || !SafeID(resourceID) {
 		return errors.New("invalid resource filesystem tombstone target")
 	}
 	markerKind := filepath.Dir(name)
@@ -533,7 +537,7 @@ func ensureResourceFilesystemMarker(root *os.Root, resourceID string, name strin
 	// A durable marker is not sufficient if a newly-created ancestor can be
 	// lost independently. Persist both directory entries before publishing the
 	// marker that authorizes destructive cleanup.
-	if err := syncRootDirectory(root); err != nil {
+	if err := SyncDirectory(root); err != nil {
 		return fmt.Errorf("sync resource tombstone root: %w", err)
 	}
 	if err := syncRootChildDirectory(root, resourceTombstoneDir); err != nil {
@@ -571,7 +575,7 @@ func ensureResourceFilesystemMarker(root *os.Root, resourceID string, name strin
 	if err := file.Close(); err != nil {
 		return fmt.Errorf("close resource filesystem tombstone: %w", err)
 	}
-	if err := syncRootDirectory(tombstoneRoot); err != nil {
+	if err := SyncDirectory(tombstoneRoot); err != nil {
 		return fmt.Errorf("sync resource tombstone directory: %w", err)
 	}
 	created = false
@@ -579,7 +583,7 @@ func ensureResourceFilesystemMarker(root *os.Root, resourceID string, name strin
 }
 
 func removeResourceFilesystemTerminalCleanupMarker(root *os.Root, resourceID string) error {
-	if root == nil || !safeResourceLifecycleID(resourceID) {
+	if root == nil || !SafeID(resourceID) {
 		return errors.New("invalid resource terminal cleanup target")
 	}
 	directory, err := root.OpenRoot(filepath.Join(resourceTombstoneDir, resourceTerminalCleanupDir))
@@ -600,11 +604,11 @@ func removeResourceFilesystemTerminalCleanupMarker(root *os.Root, resourceID str
 	if err := directory.Remove(resourceID); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove resource terminal cleanup marker: %w", err)
 	}
-	return syncRootDirectory(directory)
+	return SyncDirectory(directory)
 }
 
 func removeResourceFilesystemDeleteFence(root *os.Root, resourceID string) error {
-	if root == nil || !safeResourceLifecycleID(resourceID) {
+	if root == nil || !SafeID(resourceID) {
 		return errors.New("invalid resource filesystem delete fence target")
 	}
 	tombstoneRoot, err := root.OpenRoot(filepath.Join(resourceTombstoneDir, resourceSoftDeleteFenceDir))
@@ -629,220 +633,10 @@ func removeResourceFilesystemDeleteFence(root *os.Root, resourceID string) error
 	if err := tombstoneRoot.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove resource filesystem delete fence: %w", err)
 	}
-	if err := syncRootDirectory(tombstoneRoot); err != nil {
+	if err := SyncDirectory(tombstoneRoot); err != nil {
 		return fmt.Errorf("sync resource tombstone directory: %w", err)
 	}
 	return nil
-}
-
-// softDeleteCatalogResourceWithFence makes the restore window a cross-process
-// invariant: once the catalog row is deleted, no publisher can replace its
-// retained source generation. Ownership is checked before publishing the
-// fence, and the state is re-read under the lifecycle lock to close races with
-// concurrent delete/restore requests.
-func softDeleteCatalogResourceWithFence(
-	ctx context.Context,
-	root *os.Root,
-	mutations resourceLifecycleMutationStore,
-	ownerLookup resourceOwnerLookupStore,
-	input domain.ResourceLifecycleMutationInput,
-) (domain.ResourceRecord, domain.ResourceEventRecord, bool, error) {
-	resourceID := strings.TrimSpace(input.ResourceID)
-	userID := strings.TrimSpace(input.OwnerUserID)
-	orgID := strings.TrimSpace(input.OwnerOrgID)
-	if !safeResourceLifecycleID(resourceID) {
-		return domain.ResourceRecord{}, domain.ResourceEventRecord{}, false, store.ErrNotFound
-	}
-	if _, err := ownerLookup.GetResourceForOwner(ctx, resourceID, userID, orgID); err != nil {
-		return domain.ResourceRecord{}, domain.ResourceEventRecord{}, false, err
-	}
-	lockCtx, cancelLock := context.WithTimeout(ctx, resourceLifecycleMutationLockWait)
-	lock, err := acquireResourceLifecycleMutationLock(lockCtx, root, resourceID)
-	cancelLock()
-	if err != nil {
-		if errors.Is(err, errResourceLifecycleTombstoned) {
-			return domain.ResourceRecord{}, domain.ResourceEventRecord{}, false, store.ErrNotFound
-		}
-		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-			return domain.ResourceRecord{}, domain.ResourceEventRecord{}, false, errResourceLifecycleBusy
-		}
-		return domain.ResourceRecord{}, domain.ResourceEventRecord{}, false, err
-	}
-	defer lock.release() //nolint:errcheck // request result is already authoritative
-
-	current, err := ownerLookup.GetResourceForOwner(ctx, resourceID, userID, orgID)
-	if err != nil {
-		return domain.ResourceRecord{}, domain.ResourceEventRecord{}, false, err
-	}
-	switch strings.TrimSpace(current.Status) {
-	case domain.ResourceStatusDeleted:
-		if err := ensureResourceFilesystemDeleteFence(root, resourceID); err != nil {
-			return domain.ResourceRecord{}, domain.ResourceEventRecord{}, false, err
-		}
-		return current, domain.ResourceEventRecord{}, false, nil
-	case domain.ResourceStatusActive:
-		// Continue below.
-	default:
-		return domain.ResourceRecord{}, domain.ResourceEventRecord{}, false, store.ErrNotFound
-	}
-
-	fenceExisted, err := resourceFilesystemSoftDeleteFenced(root, resourceID)
-	if err != nil {
-		return domain.ResourceRecord{}, domain.ResourceEventRecord{}, false, err
-	}
-	if err := ensureResourceFilesystemDeleteFence(root, resourceID); err != nil {
-		return domain.ResourceRecord{}, domain.ResourceEventRecord{}, false, err
-	}
-	result, transitionErr := mutations.SoftDeleteResourceForUserWithEvent(ctx, input)
-	if transitionErr == nil {
-		return result.Resource, result.Event, true, nil
-	}
-
-	// A store error may be an ambiguous commit. Preserve the fence if the row
-	// became deleted; remove only a fence created by this request if the row is
-	// provably still active.
-	resolutionCtx, cancelResolution := context.WithTimeout(
-		context.WithoutCancel(ctx), resourceLifecycleCommitResolutionTimeout,
-	)
-	defer cancelResolution()
-	current, lookupErr := ownerLookup.GetResourceForOwner(
-		resolutionCtx, resourceID, userID, orgID,
-	)
-	if lookupErr == nil {
-		switch strings.TrimSpace(current.Status) {
-		case domain.ResourceStatusDeleted:
-			// This request observed active before issuing the transition, so a
-			// deleted row proves the ambiguous write committed. Report the
-			// transition to the handler so its audit event is not lost.
-			return current, domain.ResourceEventRecord{}, true, nil
-		case domain.ResourceStatusActive:
-			if !fenceExisted {
-				if removeErr := removeResourceFilesystemDeleteFence(root, resourceID); removeErr != nil {
-					return domain.ResourceRecord{}, domain.ResourceEventRecord{}, false, errors.Join(transitionErr, removeErr)
-				}
-			}
-		}
-	}
-	return domain.ResourceRecord{}, domain.ResourceEventRecord{}, false, transitionErr
-}
-
-// restoreCatalogResourceWithFence performs the inverse transition while still
-// holding the publication lock. The row becomes active before the reversible
-// fence is removed, so a publisher can never observe an unfenced deleted row.
-// An active row with a leftover fence is treated as an interrupted restore and
-// reconciled idempotently.
-func restoreCatalogResourceWithFence(
-	ctx context.Context,
-	root *os.Root,
-	mutations resourceLifecycleMutationStore,
-	ownerLookup resourceOwnerLookupStore,
-	input domain.ResourceLifecycleMutationInput,
-) (domain.ResourceRecord, domain.ResourceEventRecord, bool, error) {
-	return restoreCatalogResourceWithFenceMode(
-		ctx, root, mutations, ownerLookup, input, false,
-	)
-}
-
-func restoreCatalogResourceWithFenceMode(
-	ctx context.Context,
-	root *os.Root,
-	mutations resourceLifecycleMutationStore,
-	ownerLookup resourceOwnerLookupStore,
-	input domain.ResourceLifecycleMutationInput,
-	allowActiveNoFence bool,
-) (domain.ResourceRecord, domain.ResourceEventRecord, bool, error) {
-	resourceID := strings.TrimSpace(input.ResourceID)
-	userID := strings.TrimSpace(input.OwnerUserID)
-	orgID := strings.TrimSpace(input.OwnerOrgID)
-	if !safeResourceLifecycleID(resourceID) {
-		return domain.ResourceRecord{}, domain.ResourceEventRecord{}, false, store.ErrNotFound
-	}
-	current, err := ownerLookup.GetResourceForOwner(ctx, resourceID, userID, orgID)
-	if err != nil {
-		return domain.ResourceRecord{}, domain.ResourceEventRecord{}, false, err
-	}
-	if strings.TrimSpace(current.Status) == domain.ResourceStatusActive {
-		fenced, fenceErr := resourceFilesystemSoftDeleteFenced(root, resourceID)
-		if fenceErr != nil {
-			return domain.ResourceRecord{}, domain.ResourceEventRecord{}, false, fenceErr
-		}
-		if !fenced {
-			if allowActiveNoFence {
-				return current, domain.ResourceEventRecord{}, false, nil
-			}
-			return domain.ResourceRecord{}, domain.ResourceEventRecord{}, false, store.ErrNotFound
-		}
-	} else if strings.TrimSpace(current.Status) != domain.ResourceStatusDeleted {
-		return domain.ResourceRecord{}, domain.ResourceEventRecord{}, false, store.ErrNotFound
-	}
-
-	lockCtx, cancelLock := context.WithTimeout(ctx, resourceLifecycleMutationLockWait)
-	lock, err := acquireResourceLifecycleMutationLock(lockCtx, root, resourceID)
-	cancelLock()
-	if err != nil {
-		if errors.Is(err, errResourceLifecycleTombstoned) {
-			return domain.ResourceRecord{}, domain.ResourceEventRecord{}, false, store.ErrNotFound
-		}
-		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-			return domain.ResourceRecord{}, domain.ResourceEventRecord{}, false, errResourceLifecycleBusy
-		}
-		return domain.ResourceRecord{}, domain.ResourceEventRecord{}, false, err
-	}
-	defer lock.release() //nolint:errcheck // request result is already authoritative
-
-	current, err = ownerLookup.GetResourceForOwner(ctx, resourceID, userID, orgID)
-	if err != nil {
-		return domain.ResourceRecord{}, domain.ResourceEventRecord{}, false, err
-	}
-	switch strings.TrimSpace(current.Status) {
-	case domain.ResourceStatusActive:
-		fenced, fenceErr := resourceFilesystemSoftDeleteFenced(root, resourceID)
-		if fenceErr != nil {
-			return domain.ResourceRecord{}, domain.ResourceEventRecord{}, false, fenceErr
-		}
-		if !fenced {
-			if allowActiveNoFence {
-				return current, domain.ResourceEventRecord{}, false, nil
-			}
-			return domain.ResourceRecord{}, domain.ResourceEventRecord{}, false, store.ErrNotFound
-		}
-		if err := removeResourceFilesystemDeleteFence(root, resourceID); err != nil {
-			return domain.ResourceRecord{}, domain.ResourceEventRecord{}, false, err
-		}
-		return current, domain.ResourceEventRecord{}, false, nil
-	case domain.ResourceStatusDeleted:
-		if err := ensureResourceFilesystemDeleteFence(root, resourceID); err != nil {
-			return domain.ResourceRecord{}, domain.ResourceEventRecord{}, false, err
-		}
-	default:
-		return domain.ResourceRecord{}, domain.ResourceEventRecord{}, false, store.ErrNotFound
-	}
-
-	result, transitionErr := mutations.RestoreResourceForUserWithEvent(ctx, input)
-	if transitionErr == nil {
-		if err := removeResourceFilesystemDeleteFence(root, resourceID); err != nil {
-			return domain.ResourceRecord{}, domain.ResourceEventRecord{}, false, err
-		}
-		return result.Resource, result.Event, true, nil
-	}
-
-	resolutionCtx, cancelResolution := context.WithTimeout(
-		context.WithoutCancel(ctx), resourceLifecycleCommitResolutionTimeout,
-	)
-	defer cancelResolution()
-	current, lookupErr := ownerLookup.GetResourceForOwner(
-		resolutionCtx, resourceID, userID, orgID,
-	)
-	if lookupErr == nil && strings.TrimSpace(current.Status) == domain.ResourceStatusActive {
-		if removeErr := removeResourceFilesystemDeleteFence(root, resourceID); removeErr != nil {
-			return domain.ResourceRecord{}, domain.ResourceEventRecord{}, false, errors.Join(transitionErr, removeErr)
-		}
-		// This request observed deleted before issuing the transition, so an
-		// active row proves the ambiguous write committed. Preserve the audit
-		// signal even though the store acknowledgement was lost.
-		return current, domain.ResourceEventRecord{}, true, nil
-	}
-	return domain.ResourceRecord{}, domain.ResourceEventRecord{}, false, transitionErr
 }
 
 func flockContext(ctx context.Context, file *os.File) (bool, error) {
@@ -869,7 +663,7 @@ func flockContext(ctx context.Context, file *os.File) (bool, error) {
 // removePath unlinks the visible lock name while the descriptor remains
 // locked. Existing waiters acquire the old inode and detect that its name has
 // disappeared before retrying; publishers then fail their source recheck.
-func (lock *resourceLifecycleLock) removePath() error {
+func (lock *Lock) removePath() error {
 	if lock == nil || lock.file == nil || lock.directory == nil {
 		return errors.New("resource lifecycle lock is not held")
 	}
@@ -890,10 +684,10 @@ func (lock *resourceLifecycleLock) removePath() error {
 	if err := lock.directory.Remove(lock.name); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return syncRootDirectory(lock.directory)
+	return SyncDirectory(lock.directory)
 }
 
-func (lock *resourceLifecycleLock) release() error {
+func (lock *Lock) Release() error {
 	if lock == nil {
 		return nil
 	}
@@ -938,7 +732,7 @@ func (accounting *reclaimedFileAccounting) add(path string, info os.FileInfo) in
 }
 
 func derivativeNameMatcher(resourceID string) (*regexp.Regexp, error) {
-	if !safeResourceLifecycleID(resourceID) {
+	if !SafeID(resourceID) {
 		return nil, errors.New("unsafe upload id")
 	}
 	pyramidBase := regexp.QuoteMeta(resourceID + "__pyramid")
@@ -969,7 +763,7 @@ func derivativeNameMatcher(resourceID string) (*regexp.Regexp, error) {
 }
 
 func ownedScene3dDerivativeDirectoryName(resourceID, name string) bool {
-	if !safeResourceLifecycleID(resourceID) {
+	if !SafeID(resourceID) {
 		return false
 	}
 	digest := `[0-9a-f]{64}`
@@ -980,7 +774,7 @@ func ownedScene3dDerivativeDirectoryName(resourceID, name string) bool {
 }
 
 func analysisStagingNameMatcher(resourceID string) (*regexp.Regexp, error) {
-	if !safeResourceLifecycleID(resourceID) {
+	if !SafeID(resourceID) {
 		return nil, errors.New("unsafe upload id")
 	}
 	return regexp.Compile(
@@ -989,7 +783,7 @@ func analysisStagingNameMatcher(resourceID string) (*regexp.Regexp, error) {
 }
 
 func legacyTopLevelNiftiSidecarNames(resourceID string, sourceRelative string) []string {
-	if !safeResourceLifecycleID(resourceID) || filepath.Dir(sourceRelative) != "." {
+	if !SafeID(resourceID) || filepath.Dir(sourceRelative) != "." {
 		return nil
 	}
 	base := filepath.Base(sourceRelative)
@@ -1000,7 +794,7 @@ func legacyTopLevelNiftiSidecarNames(resourceID string, sourceRelative string) [
 	return []string{name, name + ".tmp"}
 }
 
-func cleanRootRelativePath(path string) (string, error) {
+func CleanRelativePath(path string) (string, error) {
 	if path == "" || filepath.IsAbs(path) {
 		return "", errors.New("path must be relative to the upload root")
 	}
@@ -1011,27 +805,27 @@ func cleanRootRelativePath(path string) (string, error) {
 	return clean, nil
 }
 
-func relativePathUnderRoot(root, path string) (string, bool) {
-	if !resources.PathIsUnderRoot(root, path) {
+func RelativePath(root, path string) (string, bool) {
+	if !PathIsUnderRoot(root, path) {
 		return "", false
 	}
 	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(path))
 	if err != nil {
 		return "", false
 	}
-	rel, err = cleanRootRelativePath(rel)
+	rel, err = CleanRelativePath(rel)
 	return rel, err == nil
 }
 
-// validateManagedSourcePath rejects symlinked path components before a source
+// ValidateSourcePath rejects symlinked path components before a source
 // is treated as storage owned by the upload root. Missing sources are allowed
 // for idempotent retry after a prior cleanup removed bytes but failed before
 // the catalog tombstone committed.
-func validateManagedSourcePath(root *os.Root, relative string, allowMissing bool) error {
+func ValidateSourcePath(root *os.Root, relative string, allowMissing bool) error {
 	if relative == "" {
 		return errors.New("resource has no managed source locator")
 	}
-	clean, err := cleanRootRelativePath(relative)
+	clean, err := CleanRelativePath(relative)
 	if err != nil {
 		return err
 	}
@@ -1063,7 +857,7 @@ func removeRootEntry(
 	accounting *reclaimedFileAccounting,
 	directorySizeHint int64,
 ) (int64, error) {
-	clean, err := cleanRootRelativePath(name)
+	clean, err := CleanRelativePath(name)
 	if err != nil {
 		return 0, err
 	}
@@ -1102,7 +896,7 @@ func removeRootEntry(
 	return 0, removeErr
 }
 
-func syncRootDirectory(root *os.Root) error {
+func SyncDirectory(root *os.Root) error {
 	directory, err := root.Open(".")
 	if err != nil {
 		return err
@@ -1185,7 +979,7 @@ func removeOwnedAnalysisStagingFiles(
 			return freed, removeErr
 		}
 	}
-	if err := syncRootDirectory(parentRoot); err != nil {
+	if err := SyncDirectory(parentRoot); err != nil {
 		return freed, err
 	}
 	return freed, nil
@@ -1206,7 +1000,7 @@ func scanOwnedDerivativeNamesForResources(root *os.Root, resourceIDs []string) (
 		matchers[resourceID] = matcher
 		owned[resourceID] = nil
 	}
-	derived, err := root.OpenRoot(resourceDerivedDir)
+	derived, err := root.OpenRoot(DerivedDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return owned, nil
@@ -1281,13 +1075,13 @@ func removeResourceDerivationLocks(root *os.Root, resourceID string) error {
 			return removeErr
 		}
 	}
-	return syncRootDirectory(locks)
+	return SyncDirectory(locks)
 }
 
 func preflightResourceNamespace(root *os.Root, sourceRelative string) error {
-	directories := []string{resourceDerivedDir, resourceMetaDir}
-	if strings.HasPrefix(sourceRelative, bundlesDirName+string(filepath.Separator)) {
-		directories = append(directories, bundlesDirName)
+	directories := []string{DerivedDir, MetaDir}
+	if strings.HasPrefix(sourceRelative, BundlesDir+string(filepath.Separator)) {
+		directories = append(directories, BundlesDir)
 	}
 	for _, name := range directories {
 		child, err := root.OpenRoot(name)
@@ -1380,7 +1174,7 @@ func removeOwnedResourceNamespaceCore(
 	var sourceIsBundle bool
 
 	if sourceRelative != "" {
-		sourceRelative, err = cleanRootRelativePath(sourceRelative)
+		sourceRelative, err = CleanRelativePath(sourceRelative)
 		if err != nil {
 			return 0, err
 		}
@@ -1391,7 +1185,7 @@ func removeOwnedResourceNamespaceCore(
 		}
 	}
 
-	derived, openErr := root.OpenRoot(resourceDerivedDir)
+	derived, openErr := root.OpenRoot(DerivedDir)
 	if openErr != nil {
 		if !errors.Is(openErr, os.ErrNotExist) {
 			errs = append(errs, fmt.Errorf("open derivative directory: %w", openErr))
@@ -1410,7 +1204,7 @@ func removeOwnedResourceNamespaceCore(
 		if removeErr != nil {
 			errs = append(errs, fmt.Errorf("remove derivative manifest: %w", removeErr))
 		}
-		if syncErr := syncRootDirectory(derived); syncErr != nil {
+		if syncErr := SyncDirectory(derived); syncErr != nil {
 			errs = append(errs, fmt.Errorf("sync derivative manifest removal: %w", syncErr))
 		}
 		owned := ownedDerivativeNames
@@ -1443,7 +1237,7 @@ func removeOwnedResourceNamespaceCore(
 				}
 			}
 		}
-		if syncErr := syncRootDirectory(derived); syncErr != nil {
+		if syncErr := SyncDirectory(derived); syncErr != nil {
 			errs = append(errs, fmt.Errorf("sync derivative cleanup: %w", syncErr))
 		}
 		if closeErr := derived.Close(); closeErr != nil {
@@ -1471,11 +1265,11 @@ func removeOwnedResourceNamespaceCore(
 		if removeErr != nil {
 			errs = append(errs, fmt.Errorf("remove source: %w", removeErr))
 		}
-		if syncErr := syncRootDirectory(root); syncErr != nil {
+		if syncErr := SyncDirectory(root); syncErr != nil {
 			errs = append(errs, fmt.Errorf("sync upload root after source removal: %w", syncErr))
 		}
 		if sourceIsBundle {
-			if syncErr := syncRootChildDirectory(root, bundlesDirName); syncErr != nil {
+			if syncErr := syncRootChildDirectory(root, BundlesDir); syncErr != nil {
 				errs = append(errs, fmt.Errorf("sync bundle directory after source removal: %w", syncErr))
 			}
 		}
@@ -1486,7 +1280,7 @@ func removeOwnedResourceNamespaceCore(
 	if len(errs) == 0 {
 		removed, removeErr := removeRootEntry(
 			root,
-			filepath.Join(resourceMetaDir, resourceID+".json"),
+			filepath.Join(MetaDir, resourceID+".json"),
 			false,
 			accounting,
 			0,
@@ -1499,7 +1293,7 @@ func removeOwnedResourceNamespaceCore(
 	if len(errs) == 0 {
 		removed, removeErr := removeRootEntry(
 			root,
-			filepath.Join(resourceCatalogReconciliationDir, resourceCatalogReconciliationIntentName(resourceID)),
+			filepath.Join(RecoveryDir, RecoveryName(resourceID)),
 			false,
 			accounting,
 			0,
@@ -1512,7 +1306,7 @@ func removeOwnedResourceNamespaceCore(
 	if len(errs) == 0 {
 		removed, removeErr := removeRootEntry(
 			root,
-			filepath.Join(resourceMetaDir, resourceDeletionIntentName(resourceID)),
+			filepath.Join(MetaDir, resourceDeletionIntentName(resourceID)),
 			false,
 			accounting,
 			0,
@@ -1523,7 +1317,7 @@ func removeOwnedResourceNamespaceCore(
 		}
 	}
 	if len(errs) == 0 {
-		if syncErr := syncRootChildDirectory(root, resourceMetaDir); syncErr != nil {
+		if syncErr := syncRootChildDirectory(root, MetaDir); syncErr != nil {
 			errs = append(errs, fmt.Errorf("sync upload metadata removal: %w", syncErr))
 		}
 	}
@@ -1548,4 +1342,87 @@ func removeOwnedResourceNamespaceCore(
 		}
 	}
 	return freed, errors.Join(errs...)
+}
+
+func RemoveUploadedFile(ctx context.Context, root string, fileID string, sourcePath string) error {
+	if !SafeID(fileID) {
+		return errors.New("unsafe upload id")
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	uploadRoot, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer uploadRoot.Close()
+	sourceRelative := ""
+	if strings.TrimSpace(sourcePath) != "" {
+		var ok bool
+		sourceRelative, ok = RelativePath(root, sourcePath)
+		if !ok {
+			return errors.New("the file is outside the upload folder")
+		}
+	}
+	if err := ValidateSourcePath(uploadRoot, sourceRelative, true); err != nil {
+		return err
+	}
+	lock, err := acquireResourceLifecycleCleanupLock(cleanupCtx, uploadRoot, fileID, "")
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+	if err := ValidateSourcePath(uploadRoot, sourceRelative, true); err != nil {
+		return err
+	}
+	if err := ensureResourceFilesystemTombstone(uploadRoot, fileID); err != nil {
+		return err
+	}
+	if err := removeResourceFilesystemDeleteFence(uploadRoot, fileID); err != nil {
+		return err
+	}
+	if _, err := removeOwnedResourceNamespace(uploadRoot, fileID, sourceRelative); err != nil {
+		return err
+	}
+	return lock.removePath()
+}
+
+func RemovePurgedFile(
+	ctx context.Context,
+	root *os.Root,
+	resourceID string,
+	storageRelative string,
+) error {
+	// A lifecycle conflict does not necessarily mean the bytes are disposable.
+	// During the restore window the reversible delete fence protects the exact
+	// retained generation, and an identical worker replay must not remove it.
+	// Cleanup is safe only after GC has published the permanent purge tombstone.
+	permanentlyTombstoned, err := resourceFilesystemPermanentlyTombstoned(root, resourceID)
+	if err != nil {
+		return err
+	}
+	if !permanentlyTombstoned {
+		return nil
+	}
+	if err := ValidateSourcePath(root, storageRelative, true); err != nil {
+		return err
+	}
+	lock, err := acquireResourceLifecycleCleanupLock(ctx, root, resourceID, "")
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+	permanentlyTombstoned, err = resourceFilesystemPermanentlyTombstoned(root, resourceID)
+	if err != nil {
+		return err
+	}
+	if !permanentlyTombstoned {
+		return nil
+	}
+	if err := ValidateSourcePath(root, storageRelative, true); err != nil {
+		return err
+	}
+	if _, err := removeOwnedResourceNamespace(root, resourceID, storageRelative); err != nil {
+		return err
+	}
+	return lock.removePath()
 }

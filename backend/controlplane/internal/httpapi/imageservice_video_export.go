@@ -23,6 +23,7 @@ import (
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -514,7 +515,7 @@ func validVideoExportManifest(manifest videoExportManifest, record resourceRecor
 }
 
 func (deps ServerDeps) videoExportStatus(root string, record resourceRecord, renderID string) (videoExportResponse, bool) {
-	derived := filepath.Join(root, resourceDerivedDir)
+	derived := filepath.Join(root, resources.DerivedDir)
 	manifestPath := filepath.Join(derived, videoExportManifestName(record.FileID, renderID))
 	var manifest videoExportManifest
 	if readStrictVideoExportJSON(manifestPath, &manifest) == nil && validVideoExportManifest(manifest, record, renderID) {
@@ -625,16 +626,16 @@ func (deps ServerDeps) handleCreateUploadVideoExport(w http.ResponseWriter, r *h
 		return
 	}
 	defer rootHandle.Close()
-	lifecycleLock, err := acquireResourceLifecycleLock(r.Context(), rootHandle, authorization.record.FileID, "")
+	lifecycleLock, err := resources.AcquireLock(r.Context(), rootHandle, authorization.record.FileID, "")
 	if err != nil {
 		writeError(w, http.StatusConflict, errors.New("resource is no longer available for video export"))
 		return
 	}
-	defer lifecycleLock.release()
+	defer lifecycleLock.Release()
 	if deps.answerExistingVideoExport(w, authorization, renderID) { // the worker held the lock until it was done
 		return
 	}
-	derived := filepath.Join(authorization.root, resourceDerivedDir)
+	derived := filepath.Join(authorization.root, resources.DerivedDir)
 	queuedPath := filepath.Join(derived, videoExportMarkerName(authorization.record.FileID, renderID, "queued"))
 	progressPath := filepath.Join(derived, videoExportMarkerName(authorization.record.FileID, renderID, "progress"))
 	for _, state := range []string{"queued", "progress", "failed"} {
@@ -718,7 +719,7 @@ func (deps ServerDeps) handleDownloadUploadVideoExport(w http.ResponseWriter, r 
 		writeError(w, http.StatusUnprocessableEntity, errors.New("invalid video export id"))
 		return
 	}
-	manifestPath := filepath.Join(authorization.root, resourceDerivedDir, videoExportManifestName(authorization.record.FileID, renderID))
+	manifestPath := filepath.Join(authorization.root, resources.DerivedDir, videoExportManifestName(authorization.record.FileID, renderID))
 	var manifest videoExportManifest
 	if readStrictVideoExportJSON(manifestPath, &manifest) != nil || !validVideoExportManifest(manifest, authorization.record, renderID) {
 		writeError(w, http.StatusNotFound, errors.New("video export not found"))
@@ -729,7 +730,7 @@ func (deps ServerDeps) handleDownloadUploadVideoExport(w http.ResponseWriter, r 
 		writeError(w, http.StatusConflict, errors.New("video export source failed integrity verification"))
 		return
 	}
-	artifactPath := filepath.Join(authorization.root, resourceDerivedDir, manifest.Artifact.Basename)
+	artifactPath := filepath.Join(authorization.root, resources.DerivedDir, manifest.Artifact.Basename)
 	info, err := regularFileInfo(artifactPath)
 	if err != nil || info.Size() != manifest.Artifact.SizeBytes || !verifiedFileDigest(artifactPath, manifest.Artifact.SHA256, info) {
 		writeError(w, http.StatusConflict, errors.New("video export failed integrity verification"))

@@ -31,6 +31,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -3345,7 +3346,7 @@ func TestV2ResourceDownloadRejectsCatalogPathOutsideUploadRoot(t *testing.T) {
 		ContentType:  "text/plain",
 		SizeBytes:    int64(len(outsideBytes)),
 		SHA256:       hex.EncodeToString(sum[:]),
-		StorageURI:   fileStorageURI(outsidePath),
+		StorageURI:   resources.StorageURI(outsidePath),
 		StoragePath:  outsidePath,
 		SourceType:   "upload",
 		ResourceKind: "table",
@@ -5473,7 +5474,7 @@ func TestV2UploadRetainsDurableReconciliationIntentOnUnknownCatalogOutcome(t *te
 	for _, path := range []string{
 		source,
 		uploadMetadataPath(uploadRoot, retained.FileID),
-		filepath.Join(uploadRoot, resourceCatalogReconciliationDir, resourceCatalogReconciliationIntentName(retained.FileID)),
+		filepath.Join(uploadRoot, resources.RecoveryDir, resources.RecoveryName(retained.FileID)),
 	} {
 		if _, err := os.Stat(path); err != nil {
 			t.Fatalf("ambiguous catalog outcome did not retain %q: %v", path, err)
@@ -5499,7 +5500,7 @@ func TestV2UploadRetainsDurableReconciliationIntentOnUnknownCatalogOutcome(t *te
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		resource, err = catalog.GetResourceForUser(context.Background(), retained.FileID, "unknown-user", "unknown-org")
-		_, intentErr := os.Stat(filepath.Join(uploadRoot, resourceCatalogReconciliationDir, resourceCatalogReconciliationIntentName(retained.FileID)))
+		_, intentErr := os.Stat(filepath.Join(uploadRoot, resources.RecoveryDir, resources.RecoveryName(retained.FileID)))
 		if err == nil && errors.Is(intentErr, os.ErrNotExist) {
 			break
 		}
@@ -5511,7 +5512,7 @@ func TestV2UploadRetainsDurableReconciliationIntentOnUnknownCatalogOutcome(t *te
 	if _, err := os.Stat(filepath.Join(uploadRoot, resource.StoragePath)); err != nil {
 		t.Fatalf("reconciled catalog row points at removed data: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(uploadRoot, resourceCatalogReconciliationDir, resourceCatalogReconciliationIntentName(retained.FileID))); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(uploadRoot, resources.RecoveryDir, resources.RecoveryName(retained.FileID))); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("reconciliation intent survived successful catalog repair: %v", err)
 	}
 	if writes := catalog.successfulWriteCount(); writes != 1 {
@@ -8487,16 +8488,16 @@ func TestV2ResourceDeleteIsSoftAndRestoreReactivatesCatalogRow(t *testing.T) {
 	if _, err := os.Stat(matches[0]); err != nil {
 		t.Fatalf("soft delete removed the physical blob: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(uploadRoot, resourceTombstoneDir, resourceFilesystemDeleteFenceName(fileID))); err != nil {
+	if _, err := os.Stat(filepath.Join(uploadRoot, ".tombstones", "deleted", fileID)); err != nil {
 		t.Fatalf("soft delete did not publish its reversible filesystem fence: %v", err)
 	}
 	root, err := os.OpenRoot(uploadRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if lock, lockErr := acquireResourceLifecycleLock(context.Background(), root, fileID, filepath.Base(matches[0])); !errors.Is(lockErr, errResourceLifecycleTombstoned) {
+	if lock, lockErr := resources.AcquireLock(context.Background(), root, fileID, filepath.Base(matches[0])); !errors.Is(lockErr, resources.ErrDeleted) {
 		if lock != nil {
-			_ = lock.release()
+			_ = lock.Release()
 		}
 		_ = root.Close()
 		t.Fatalf("replayed producer lock error = %v, want delete-fence rejection", lockErr)
@@ -8544,7 +8545,7 @@ func TestV2ResourceDeleteIsSoftAndRestoreReactivatesCatalogRow(t *testing.T) {
 	if restoreRec.Code != http.StatusOK {
 		t.Fatalf("restore status = %d body=%s", restoreRec.Code, restoreRec.Body.String())
 	}
-	if _, err := os.Stat(filepath.Join(uploadRoot, resourceTombstoneDir, resourceFilesystemDeleteFenceName(fileID))); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(uploadRoot, ".tombstones", "deleted", fileID)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("restore retained reversible filesystem fence: %v", err)
 	}
 	restoredBytes, err := os.ReadFile(matches[0])
@@ -8620,12 +8621,12 @@ func TestV2ResourceLifecycleMutationReturnsRetryableBusyWhilePublisherOwnsFence(
 		if retryAfter := rec.Header().Get("Retry-After"); retryAfter != "1" {
 			t.Fatalf("Retry-After = %q, want 1", retryAfter)
 		}
-		if elapsed > 2*resourceLifecycleMutationLockWait {
-			t.Fatalf("busy lifecycle request took %s, want bounded near %s", elapsed, resourceLifecycleMutationLockWait)
+		if elapsed > 2*time.Second {
+			t.Fatalf("busy lifecycle request took %s, want bounded near a second", elapsed)
 		}
 	}
 
-	publisherLock, err := acquireResourceLifecycleLock(
+	publisherLock, err := resources.AcquireLock(
 		context.Background(),
 		root,
 		fileID,
@@ -8637,21 +8638,25 @@ func TestV2ResourceLifecycleMutationReturnsRetryableBusyWhilePublisherOwnsFence(
 	started := time.Now()
 	busyDelete := request(http.MethodDelete, "/v2/resources/"+fileID)
 	assertRetryableBusy(busyDelete, time.Since(started))
-	if err := publisherLock.release(); err != nil {
+	if err := publisherLock.Release(); err != nil {
 		t.Fatal(err)
 	}
 	if deleted := request(http.MethodDelete, "/v2/resources/"+fileID); deleted.Code != http.StatusOK {
 		t.Fatalf("delete after publisher release = %d body=%s", deleted.Code, deleted.Body.String())
 	}
 
-	mutationLock, err := acquireResourceLifecycleMutationLock(context.Background(), root, fileID)
+	// The fence of the deleted file turns publishers away, so this one still holds the lock from before.
+	mutationLock, err := os.OpenFile(filepath.Join(uploadRoot, ".locks", "."+fileID+"__pyramid.lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(mutationLock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		t.Fatal(err)
 	}
 	started = time.Now()
 	busyRestore := request(http.MethodPost, "/v2/resources/"+fileID+"/restore")
 	assertRetryableBusy(busyRestore, time.Since(started))
-	if err := mutationLock.release(); err != nil {
+	if err := mutationLock.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if restored := request(http.MethodPost, "/v2/resources/"+fileID+"/restore"); restored.Code != http.StatusOK {
@@ -8862,13 +8867,11 @@ func TestV2ResourceBulkDeleteHonorsRequestWideDeadline(t *testing.T) {
 		t.Fatalf("OpenRoot: %v", err)
 	}
 	defer uploadRootHandle.Close()
-	heldLock, err := acquireResourceLifecycleMutationLock(
-		context.Background(), uploadRootHandle, "bulk_deadline_a",
-	)
+	heldLock, err := resources.AcquireLock(context.Background(), uploadRootHandle, "bulk_deadline_a", "")
 	if err != nil {
-		t.Fatalf("acquireResourceLifecycleMutationLock: %v", err)
+		t.Fatalf("AcquireLock: %v", err)
 	}
-	defer heldLock.release() //nolint:errcheck // test cleanup
+	defer heldLock.Release() //nolint:errcheck // test cleanup
 
 	router := NewRouter(ServerDeps{
 		Version:    "test-version",
@@ -13907,7 +13910,7 @@ func TestAdminResourceReconcilerChecksFoldersByTheirManifest(t *testing.T) {
 
 	addFolder := func(resourceID string) string {
 		t.Helper()
-		storagePath := filepath.Join(bundlesDirName, resourceID, "scan.ome.zarr")
+		storagePath := filepath.Join(resources.BundlesDir, resourceID, "scan.ome.zarr")
 		manifest := filepath.Join(uploadRoot, storagePath, filepath.FromSlash(treeManifestPath))
 		if err := os.MkdirAll(filepath.Dir(manifest), 0o755); err != nil {
 			t.Fatalf("create folder %s: %v", resourceID, err)
@@ -13937,7 +13940,7 @@ func TestAdminResourceReconcilerChecksFoldersByTheirManifest(t *testing.T) {
 		t.Fatalf("change manifest: %v", err)
 	}
 	addFolder("folder_gone")
-	if err := os.RemoveAll(filepath.Join(uploadRoot, bundlesDirName, "folder_gone")); err != nil {
+	if err := os.RemoveAll(filepath.Join(uploadRoot, resources.BundlesDir, "folder_gone")); err != nil {
 		t.Fatalf("remove folder: %v", err)
 	}
 

@@ -26,8 +26,6 @@ import (
 // list and stored on the session metadata, so the per-file complete handler and the
 // finalize step agree on the bundle id + on-disk layout.
 
-const bundlesDirName = "bundles"
-
 const (
 	resourceTreeIdentitySchema = "ultra.resource-tree-identity.v1"
 	treeManifestSchema         = "ultra.tree-manifest.v1"
@@ -187,7 +185,7 @@ func asMetaString(v any) string {
 
 // bundleDirPath is the on-disk root of a bundle: {root}/bundles/{id}/{name}.
 func bundleDirPath(root string, b bundleInfo) string {
-	return filepath.Join(root, bundlesDirName, b.ID, b.Name)
+	return filepath.Join(root, resources.BundlesDir, b.ID, b.Name)
 }
 
 // bundleMemberTarget resolves the on-disk destination for a session file that belongs to a
@@ -206,7 +204,7 @@ func bundleMemberTarget(root string, session domain.UploadSessionRecord, file do
 	if !ok {
 		return "", bundleInfo{}, false
 	}
-	bundleRoot := filepath.Join(root, bundlesDirName, b.ID)
+	bundleRoot := filepath.Join(root, resources.BundlesDir, b.ID)
 	dest := filepath.Join(bundleRoot, safeRel)
 	if !resources.PathIsUnderRoot(bundleRoot, dest) {
 		return "", bundleInfo{}, false

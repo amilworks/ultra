@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
 
@@ -202,7 +203,7 @@ func catalogResourceBundleDirectoryPath(resource domain.ResourceRecord) (string,
 		path := filepath.Clean(candidate)
 		resourceDir := filepath.Dir(path)
 		if filepath.Base(resourceDir) != resource.ResourceID ||
-			filepath.Base(filepath.Dir(resourceDir)) != bundlesDirName {
+			filepath.Base(filepath.Dir(resourceDir)) != resources.BundlesDir {
 			continue
 		}
 		info, err := os.Lstat(path)

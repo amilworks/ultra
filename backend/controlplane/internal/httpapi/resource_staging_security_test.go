@@ -12,6 +12,7 @@ import (
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
@@ -261,7 +262,7 @@ func TestCreateRunDropsCallerAuthoredArtifactDescriptorsBeforeDispatch(t *testin
 func TestSelectedAndResolvedResourceProjectionsCarryOnlyCatalogBoundTreeIdentity(t *testing.T) {
 	root := t.TempDir()
 	resourceID := "file-sensor-tree"
-	dir := filepath.Join(root, bundlesDirName, resourceID, "signals.zarr")
+	dir := filepath.Join(root, resources.BundlesDir, resourceID, "signals.zarr")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +281,7 @@ func TestSelectedAndResolvedResourceProjectionsCarryOnlyCatalogBoundTreeIdentity
 		SizeBytes:    4096,
 		SHA256:       digest,
 		StoragePath:  dir,
-		StorageURI:   fileStorageURI(dir),
+		StorageURI:   resources.StorageURI(dir),
 		SourceType:   "upload",
 		ResourceKind: "image",
 	}
@@ -319,14 +320,14 @@ func TestSelectedAndResolvedResourceProjectionsCarryOnlyCatalogBoundTreeIdentity
 	}
 	resource.ResourceID = "file-ordinary"
 	resource.StoragePath = ordinary
-	resource.StorageURI = fileStorageURI(ordinary)
+	resource.StorageURI = resources.StorageURI(ordinary)
 	if tree := projectCatalogTreeIdentity(resource); len(tree) != 0 {
 		t.Fatalf("ordinary file received tree identity: %#v", tree)
 	}
 	if sensor := projectCatalogSensorFormat(resource); len(sensor) != 0 {
 		t.Fatalf("ordinary file received sensor format: %#v", sensor)
 	}
-	symlink := filepath.Join(root, bundlesDirName, "file-linked", "signals.zarr")
+	symlink := filepath.Join(root, resources.BundlesDir, "file-linked", "signals.zarr")
 	if err := os.MkdirAll(filepath.Dir(symlink), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -335,7 +336,7 @@ func TestSelectedAndResolvedResourceProjectionsCarryOnlyCatalogBoundTreeIdentity
 	}
 	resource.ResourceID = "file-linked"
 	resource.StoragePath = symlink
-	resource.StorageURI = fileStorageURI(symlink)
+	resource.StorageURI = resources.StorageURI(symlink)
 	if tree := projectCatalogTreeIdentity(resource); len(tree) != 0 {
 		t.Fatalf("symlink received tree identity: %#v", tree)
 	}
@@ -353,7 +354,7 @@ func TestCatalogSensorFormatRejectsGenericNGFFMalformedAndOversizedAttributes(t 
 	}
 	writeBundle := func(resourceID string, name string, payload []byte) string {
 		t.Helper()
-		dir := filepath.Join(root, bundlesDirName, resourceID, name)
+		dir := filepath.Join(root, resources.BundlesDir, resourceID, name)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -374,7 +375,7 @@ func TestCatalogSensorFormatRejectsGenericNGFFMalformedAndOversizedAttributes(t 
 	} {
 		resource.ResourceID = fixture.id
 		resource.StoragePath = writeBundle(fixture.id, resource.OriginalName, fixture.payload)
-		resource.StorageURI = fileStorageURI(resource.StoragePath)
+		resource.StorageURI = resources.StorageURI(resource.StoragePath)
 		if marker := projectCatalogSensorFormat(resource); len(marker) != 0 {
 			t.Fatalf("fixture %s received sensor marker: %#v", fixture.id, marker)
 		}
@@ -384,7 +385,7 @@ func TestCatalogSensorFormatRejectsGenericNGFFMalformedAndOversizedAttributes(t 
 func TestCatalogSensorFormatDetectsBoundedZarrV3Attributes(t *testing.T) {
 	root := t.TempDir()
 	resourceID := "sensor-v3"
-	dir := filepath.Join(root, bundlesDirName, resourceID, "signals.zarr")
+	dir := filepath.Join(root, resources.BundlesDir, resourceID, "signals.zarr")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -398,7 +399,7 @@ func TestCatalogSensorFormatDetectsBoundedZarrV3Attributes(t *testing.T) {
 	digest := strings.Repeat("c", 64)
 	resource := domain.ResourceRecord{
 		ResourceID: resourceID, OriginalName: "signals.zarr", SHA256: digest,
-		StoragePath: dir, StorageURI: fileStorageURI(dir), SourceType: "upload",
+		StoragePath: dir, StorageURI: resources.StorageURI(dir), SourceType: "upload",
 	}
 	marker := projectCatalogSensorFormat(resource)
 	if marker["sensor_schema"] != sensorSeriesSchema || marker["resource_sha256"] != digest {

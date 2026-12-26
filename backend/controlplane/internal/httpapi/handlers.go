@@ -433,11 +433,6 @@ type resourceEventStore interface {
 	CreateResourceEvent(context.Context, domain.AppendResourceEventInput) (domain.ResourceEventRecord, error)
 }
 
-type resourceLifecycleMutationStore interface {
-	SoftDeleteResourceForUserWithEvent(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
-	RestoreResourceForUserWithEvent(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
-}
-
 type resourceMetadataPatchStore interface {
 	MergeResourceMetadataForUser(context.Context, domain.MergeResourceMetadataInput) (domain.ResourceRecord, error)
 }
@@ -551,6 +546,15 @@ func NewResources(deps ServerDeps) (*resources.Service, error) {
 		return nil, errors.New("the store does not keep files")
 	}
 	return resources.New(root, files), nil
+}
+
+// files returns the service for people's files, or answers that this server has none.
+func (deps ServerDeps) files(w http.ResponseWriter) (*resources.Service, bool) {
+	if deps.resources == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource catalog is not configured"})
+		return nil, false
+	}
+	return deps.resources, true
 }
 
 func NewRouter(deps ServerDeps) http.Handler {
@@ -3796,7 +3800,7 @@ func (deps ServerDeps) handleUploadSessionChunk(w http.ResponseWriter, r *http.R
 		SizeBytes:  size,
 		SHA256:     actualSHA,
 		Status:     "verified",
-		StorageURI: fileStorageURI(target),
+		StorageURI: resources.StorageURI(target),
 		ReceivedAt: now,
 		VerifiedAt: now,
 		Metadata: domain.JSONMap{
@@ -6176,49 +6180,29 @@ func (deps ServerDeps) handlePatchResource(w http.ResponseWriter, r *http.Reques
 }
 
 func (deps ServerDeps) handleDeleteResource(w http.ResponseWriter, r *http.Request) {
+	files, ok := deps.files(w)
+	if !ok {
+		return
+	}
 	root, err := deps.resolvedUploadRoot()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	fileID := chi.URLParam(r, "file_id")
-	principal := deps.principalFromRequest(r, "")
-	mutations, mutationsOK := deps.resourceLifecycleMutationStore()
-	if !mutationsOK {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource lifecycle mutation is not configured"})
-		return
-	}
-	ownerLookup, ownerLookupOK := deps.resourceOwnerLookupStore()
-	if !ownerLookupOK {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource owner lookup is not configured"})
 		return
 	}
 	if err := deps.ensureUploadCatalogMigrated(r.Context(), root); err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	uploadRoot, err := os.OpenRoot(root)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	defer uploadRoot.Close()
-	transitionedAt := domain.Now()
-	_, _, _, err = softDeleteCatalogResourceWithFence(
-		r.Context(),
-		uploadRoot,
-		mutations,
-		ownerLookup,
-		domain.ResourceLifecycleMutationInput{
-			ResourceID:  fileID,
-			OwnerUserID: principal.UserID,
-			OwnerOrgID:  principal.OrgID,
-			ActorUserID: principal.UserID,
-			ActorOrgID:  principal.OrgID,
-			TS:          transitionedAt,
-		},
-	)
-	if err != nil {
+	fileID := chi.URLParam(r, "file_id")
+	principal := deps.principalFromRequest(r, "")
+	if _, _, _, err := files.SoftDelete(r.Context(), domain.ResourceLifecycleMutationInput{
+		ResourceID:  fileID,
+		OwnerUserID: principal.UserID,
+		OwnerOrgID:  principal.OrgID,
+		ActorUserID: principal.UserID,
+		ActorOrgID:  principal.OrgID,
+		TS:          domain.Now(),
+	}); err != nil {
 		writeStoreError(w, err)
 		return
 	}
@@ -6226,51 +6210,28 @@ func (deps ServerDeps) handleDeleteResource(w http.ResponseWriter, r *http.Reque
 }
 
 func (deps ServerDeps) handleRestoreResource(w http.ResponseWriter, r *http.Request) {
+	files, ok := deps.files(w)
+	if !ok {
+		return
+	}
 	root, err := deps.resolvedUploadRoot()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	_, ok := deps.resourceCatalogStore()
-	if !ok {
-		writeStoreError(w, store.ErrNotFound)
-		return
-	}
-	mutations, ok := deps.resourceLifecycleMutationStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource lifecycle mutation is not configured"})
 		return
 	}
 	if err := deps.ensureUploadCatalogMigrated(r.Context(), root); err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	ownerLookup, ok := deps.resourceOwnerLookupStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource owner lookup is not configured"})
-		return
-	}
-	uploadRoot, err := os.OpenRoot(root)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	defer uploadRoot.Close()
 	principal := deps.principalFromRequest(r, "")
-	resource, _, _, err := restoreCatalogResourceWithFence(
-		r.Context(),
-		uploadRoot,
-		mutations,
-		ownerLookup,
-		domain.ResourceLifecycleMutationInput{
-			ResourceID:  chi.URLParam(r, "file_id"),
-			OwnerUserID: principal.UserID,
-			OwnerOrgID:  principal.OrgID,
-			ActorUserID: principal.UserID,
-			ActorOrgID:  principal.OrgID,
-			TS:          domain.Now(),
-		},
-	)
+	resource, _, _, err := files.Restore(r.Context(), domain.ResourceLifecycleMutationInput{
+		ResourceID:  chi.URLParam(r, "file_id"),
+		OwnerUserID: principal.UserID,
+		OwnerOrgID:  principal.OrgID,
+		ActorUserID: principal.UserID,
+		ActorOrgID:  principal.OrgID,
+		TS:          domain.Now(),
+	}, false)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -6278,18 +6239,15 @@ func (deps ServerDeps) handleRestoreResource(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, resourceResponse{Resource: deps.resourceRecordFromCatalog(root, resource)})
 }
 
+// bulkFileChangeTimeout bounds one request that deletes or restores many files.
+const bulkFileChangeTimeout = 30 * time.Second
+
 func (deps ServerDeps) handleBulkDeleteResources(w http.ResponseWriter, r *http.Request) {
-	_, ok := deps.resourceCatalogStore()
+	files, ok := deps.files(w)
 	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource catalog is not configured"})
 		return
 	}
-	mutations, ok := deps.resourceLifecycleMutationStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource lifecycle mutation is not configured"})
-		return
-	}
-	ownerLookup, ok := deps.resourceOwnerLookupStore()
+	owners, ok := deps.Store.(resourceOwnerLookupStore)
 	if !ok {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource owner lookup is not configured"})
 		return
@@ -6299,18 +6257,12 @@ func (deps ServerDeps) handleBulkDeleteResources(w http.ResponseWriter, r *http.
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	operationCtx, cancelOperation := context.WithTimeout(r.Context(), resourceLifecycleBulkMutationTimeout)
+	operationCtx, cancelOperation := context.WithTimeout(r.Context(), bulkFileChangeTimeout)
 	defer cancelOperation()
 	if err := deps.ensureUploadCatalogMigrated(operationCtx, root); err != nil {
 		writeBulkLifecycleStoreError(w, err)
 		return
 	}
-	uploadRoot, err := os.OpenRoot(root)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	defer uploadRoot.Close()
 	var request bulkLifecycleResourcesRequest
 	if !decodeJSON(w, r, &request) {
 		return
@@ -6326,7 +6278,7 @@ func (deps ServerDeps) handleBulkDeleteResources(w http.ResponseWriter, r *http.
 	}
 	principal := deps.principalFromRequest(r, "")
 	for _, resourceID := range resourceIDs {
-		resource, err := ownerLookup.GetResourceForOwner(operationCtx, resourceID, principal.UserID, principal.OrgID)
+		resource, err := owners.GetResourceForOwner(operationCtx, resourceID, principal.UserID, principal.OrgID)
 		if err != nil {
 			writeBulkLifecycleStoreError(w, err)
 			return
@@ -6340,11 +6292,8 @@ func (deps ServerDeps) handleBulkDeleteResources(w http.ResponseWriter, r *http.
 	records := make([]resourceRecord, 0, len(resourceIDs))
 	events := make([]domain.ResourceEventRecord, 0, len(resourceIDs))
 	for _, resourceID := range resourceIDs {
-		record, event, transitioned, err := softDeleteCatalogResourceWithFence(
+		record, event, transitioned, err := files.SoftDelete(
 			operationCtx,
-			uploadRoot,
-			mutations,
-			ownerLookup,
 			domain.ResourceLifecycleMutationInput{
 				ResourceID:  resourceID,
 				OwnerUserID: principal.UserID,
@@ -6379,17 +6328,11 @@ func (deps ServerDeps) handleBulkDeleteResources(w http.ResponseWriter, r *http.
 }
 
 func (deps ServerDeps) handleBulkRestoreResources(w http.ResponseWriter, r *http.Request) {
-	_, ok := deps.resourceCatalogStore()
+	files, ok := deps.files(w)
 	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource catalog is not configured"})
 		return
 	}
-	mutations, ok := deps.resourceLifecycleMutationStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource lifecycle mutation is not configured"})
-		return
-	}
-	ownerLookup, ok := deps.resourceOwnerLookupStore()
+	owners, ok := deps.Store.(resourceOwnerLookupStore)
 	if !ok {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource owner lookup is not configured"})
 		return
@@ -6399,18 +6342,12 @@ func (deps ServerDeps) handleBulkRestoreResources(w http.ResponseWriter, r *http
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	operationCtx, cancelOperation := context.WithTimeout(r.Context(), resourceLifecycleBulkMutationTimeout)
+	operationCtx, cancelOperation := context.WithTimeout(r.Context(), bulkFileChangeTimeout)
 	defer cancelOperation()
 	if err := deps.ensureUploadCatalogMigrated(operationCtx, root); err != nil {
 		writeBulkLifecycleStoreError(w, err)
 		return
 	}
-	uploadRoot, err := os.OpenRoot(root)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	defer uploadRoot.Close()
 	var request bulkLifecycleResourcesRequest
 	if !decodeJSON(w, r, &request) {
 		return
@@ -6426,7 +6363,7 @@ func (deps ServerDeps) handleBulkRestoreResources(w http.ResponseWriter, r *http
 	}
 	principal := deps.principalFromRequest(r, "")
 	for _, resourceID := range resourceIDs {
-		resource, err := ownerLookup.GetResourceForOwner(operationCtx, resourceID, principal.UserID, principal.OrgID)
+		resource, err := owners.GetResourceForOwner(operationCtx, resourceID, principal.UserID, principal.OrgID)
 		if err != nil {
 			writeBulkLifecycleStoreError(w, err)
 			return
@@ -6440,11 +6377,8 @@ func (deps ServerDeps) handleBulkRestoreResources(w http.ResponseWriter, r *http
 	records := make([]resourceRecord, 0, len(resourceIDs))
 	events := make([]domain.ResourceEventRecord, 0, len(resourceIDs))
 	for _, resourceID := range resourceIDs {
-		record, event, transitioned, err := restoreCatalogResourceWithFenceMode(
+		record, event, transitioned, err := files.Restore(
 			operationCtx,
-			uploadRoot,
-			mutations,
-			ownerLookup,
 			domain.ResourceLifecycleMutationInput{
 				ResourceID:  resourceID,
 				OwnerUserID: principal.UserID,
@@ -10199,22 +10133,6 @@ func (deps ServerDeps) resourceCatalogStore() (resourceCatalogStore, bool) {
 	return catalog, ok
 }
 
-func (deps ServerDeps) resourceOwnerLookupStore() (resourceOwnerLookupStore, bool) {
-	if deps.Store == nil {
-		return nil, false
-	}
-	lookup, ok := deps.Store.(resourceOwnerLookupStore)
-	return lookup, ok
-}
-
-func (deps ServerDeps) resourceLifecycleMutationStore() (resourceLifecycleMutationStore, bool) {
-	if deps.Store == nil {
-		return nil, false
-	}
-	mutations, ok := deps.Store.(resourceLifecycleMutationStore)
-	return mutations, ok
-}
-
 func (deps ServerDeps) resourceCollectionStore() (resourceCollectionStore, bool) {
 	if deps.Store == nil {
 		return nil, false
@@ -10357,7 +10275,7 @@ func (deps ServerDeps) reconcileUploadCatalogIntents(ctx context.Context, root s
 		return err
 	}
 	defer uploadRoot.Close()
-	intentRoot, err := uploadRoot.OpenRoot(resourceCatalogReconciliationDir)
+	intentRoot, err := uploadRoot.OpenRoot(resources.RecoveryDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
@@ -10381,14 +10299,14 @@ func (deps ServerDeps) reconcileUploadCatalogIntents(ctx context.Context, root s
 					return fmt.Errorf("invalid catalog reconciliation entry %q", name)
 				}
 				resourceID := strings.TrimSuffix(name, suffix)
-				if !safeResourceLifecycleID(resourceID) || resourceCatalogReconciliationIntentName(resourceID) != name {
+				if !resources.SafeID(resourceID) || resources.RecoveryName(resourceID) != name {
 					return fmt.Errorf("invalid catalog reconciliation resource %q", resourceID)
 				}
 				intent, err := readUploadCatalogReconciliationIntent(root, resourceID)
 				if err != nil {
 					return err
 				}
-				if err := validateManagedSourcePath(uploadRoot, intent.SourceRelative, false); err != nil {
+				if err := resources.ValidateSourcePath(uploadRoot, intent.SourceRelative, false); err != nil {
 					return fmt.Errorf("catalog reconciliation source %q: %w", resourceID, err)
 				}
 				path := filepath.Join(root, intent.SourceRelative)
@@ -10646,7 +10564,7 @@ func (deps ServerDeps) catalogResourceRecordAtPathWithEventMetadata(ctx context.
 		ContentType:  record.ContentType,
 		SizeBytes:    record.SizeBytes,
 		SHA256:       record.SHA256,
-		StorageURI:   fileStorageURI(path),
+		StorageURI:   resources.StorageURI(path),
 		StoragePath:  filepath.Base(path),
 		SourceType:   record.SourceType,
 		ResourceKind: record.ResourceKind,
@@ -10821,10 +10739,6 @@ func parseResourceCreatedAt(value string) time.Time {
 	return parsed.UTC()
 }
 
-func fileStorageURI(path string) string {
-	return (&url.URL{Scheme: "file", Path: filepath.Clean(path)}).String()
-}
-
 func (deps ServerDeps) recordResourceEvent(ctx context.Context, resourceID string, principal requestPrincipal, eventType string, metadata domain.JSONMap) {
 	_, _ = deps.appendResourceEvent(ctx, resourceID, principal, eventType, metadata)
 }
@@ -10953,50 +10867,8 @@ func saveUploadedFile(root string, header *multipart.FileHeader, principal reque
 	}, nil
 }
 
-func removeUploadedFile(ctx context.Context, root string, fileID string, sourcePath string) error {
-	if !safeResourceLifecycleID(fileID) {
-		return errors.New("unsafe upload id")
-	}
-	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
-	defer cancel()
-	uploadRoot, err := os.OpenRoot(root)
-	if err != nil {
-		return err
-	}
-	defer uploadRoot.Close()
-	sourceRelative := ""
-	if strings.TrimSpace(sourcePath) != "" {
-		var ok bool
-		sourceRelative, ok = relativePathUnderRoot(root, sourcePath)
-		if !ok {
-			return errUnsafeArtifactPath
-		}
-	}
-	if err := validateManagedSourcePath(uploadRoot, sourceRelative, true); err != nil {
-		return err
-	}
-	lock, err := acquireResourceLifecycleCleanupLock(cleanupCtx, uploadRoot, fileID, "")
-	if err != nil {
-		return err
-	}
-	defer lock.release()
-	if err := validateManagedSourcePath(uploadRoot, sourceRelative, true); err != nil {
-		return err
-	}
-	if err := ensureResourceFilesystemTombstone(uploadRoot, fileID); err != nil {
-		return err
-	}
-	if err := removeResourceFilesystemDeleteFence(uploadRoot, fileID); err != nil {
-		return err
-	}
-	if _, err := removeOwnedResourceNamespace(uploadRoot, fileID, sourceRelative); err != nil {
-		return err
-	}
-	return lock.removePath()
-}
-
 func rollbackUncatalogedUpload(ctx context.Context, root string, record uploadedFileRecord) error {
-	return removeUploadedFile(ctx, root, record.FileID, filepath.Join(root, record.FileID+"__"+record.OriginalName))
+	return resources.RemoveUploadedFile(ctx, root, record.FileID, filepath.Join(root, record.FileID+"__"+record.OriginalName))
 }
 
 func uploadMetadataPath(root string, fileID string) string {
@@ -11022,7 +10894,7 @@ type uploadCatalogReconciliationIntent struct {
 }
 
 func readUploadCatalogReconciliationIntent(root string, resourceID string) (uploadCatalogReconciliationIntent, error) {
-	if !safeResourceLifecycleID(resourceID) {
+	if !resources.SafeID(resourceID) {
 		return uploadCatalogReconciliationIntent{}, store.ErrNotFound
 	}
 	uploadRoot, err := os.OpenRoot(root)
@@ -11030,7 +10902,7 @@ func readUploadCatalogReconciliationIntent(root string, resourceID string) (uplo
 		return uploadCatalogReconciliationIntent{}, err
 	}
 	defer uploadRoot.Close()
-	intentRoot, err := uploadRoot.OpenRoot(resourceCatalogReconciliationDir)
+	intentRoot, err := uploadRoot.OpenRoot(resources.RecoveryDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return uploadCatalogReconciliationIntent{}, store.ErrNotFound
@@ -11038,7 +10910,7 @@ func readUploadCatalogReconciliationIntent(root string, resourceID string) (uplo
 		return uploadCatalogReconciliationIntent{}, err
 	}
 	defer intentRoot.Close()
-	name := resourceCatalogReconciliationIntentName(resourceID)
+	name := resources.RecoveryName(resourceID)
 	file, err := intentRoot.Open(name)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -11069,7 +10941,7 @@ func readUploadCatalogReconciliationIntent(root string, resourceID string) (uplo
 	if intent.ResourceID != resourceID {
 		return uploadCatalogReconciliationIntent{}, errors.New("catalog reconciliation intent resource mismatch")
 	}
-	intent.SourceRelative, err = cleanRootRelativePath(intent.SourceRelative)
+	intent.SourceRelative, err = resources.CleanRelativePath(intent.SourceRelative)
 	if err != nil {
 		return uploadCatalogReconciliationIntent{}, errors.New("invalid catalog reconciliation source")
 	}
@@ -11079,11 +10951,11 @@ func readUploadCatalogReconciliationIntent(root string, resourceID string) (uplo
 
 func writeUploadCatalogReconciliationIntent(root string, record uploadedFileRecord) error {
 	resourceID := strings.TrimSpace(record.FileID)
-	if !safeResourceLifecycleID(resourceID) {
+	if !resources.SafeID(resourceID) {
 		return errors.New("unsafe catalog reconciliation id")
 	}
 	sourcePath := filepath.Join(root, resourceID+"__"+record.OriginalName)
-	sourceRelative, ok := relativePathUnderRoot(root, sourcePath)
+	sourceRelative, ok := resources.RelativePath(root, sourcePath)
 	if !ok {
 		return errUnsafeArtifactPath
 	}
@@ -11100,15 +10972,15 @@ func writeUploadCatalogReconciliationIntent(root string, record uploadedFileReco
 		return err
 	}
 	defer uploadRoot.Close()
-	if err := uploadRoot.MkdirAll(resourceCatalogReconciliationDir, 0o700); err != nil {
+	if err := uploadRoot.MkdirAll(resources.RecoveryDir, 0o700); err != nil {
 		return err
 	}
-	intentRoot, err := uploadRoot.OpenRoot(resourceCatalogReconciliationDir)
+	intentRoot, err := uploadRoot.OpenRoot(resources.RecoveryDir)
 	if err != nil {
 		return err
 	}
 	defer intentRoot.Close()
-	name := resourceCatalogReconciliationIntentName(resourceID)
+	name := resources.RecoveryName(resourceID)
 	file, err := intentRoot.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		if !errors.Is(err, os.ErrExist) {
@@ -11141,7 +11013,7 @@ func writeUploadCatalogReconciliationIntent(root string, record uploadedFileReco
 	if err := file.Close(); err != nil {
 		return err
 	}
-	if err := syncRootDirectory(intentRoot); err != nil {
+	if err := resources.SyncDirectory(intentRoot); err != nil {
 		return err
 	}
 	created = false
@@ -11149,7 +11021,7 @@ func writeUploadCatalogReconciliationIntent(root string, record uploadedFileReco
 }
 
 func removeUploadCatalogReconciliationIntent(root string, resourceID string) error {
-	if !safeResourceLifecycleID(resourceID) {
+	if !resources.SafeID(resourceID) {
 		return errors.New("unsafe catalog reconciliation id")
 	}
 	uploadRoot, err := os.OpenRoot(root)
@@ -11157,7 +11029,7 @@ func removeUploadCatalogReconciliationIntent(root string, resourceID string) err
 		return err
 	}
 	defer uploadRoot.Close()
-	intentRoot, err := uploadRoot.OpenRoot(resourceCatalogReconciliationDir)
+	intentRoot, err := uploadRoot.OpenRoot(resources.RecoveryDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
@@ -11165,10 +11037,10 @@ func removeUploadCatalogReconciliationIntent(root string, resourceID string) err
 		return err
 	}
 	defer intentRoot.Close()
-	if err := intentRoot.Remove(resourceCatalogReconciliationIntentName(resourceID)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := intentRoot.Remove(resources.RecoveryName(resourceID)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return syncRootDirectory(intentRoot)
+	return resources.SyncDirectory(intentRoot)
 }
 
 func writeUploadMetadataRecord(root string, fileID string, payload uploadMetadataRecord) error {
@@ -11184,10 +11056,10 @@ func writeUploadMetadataRecord(root string, fileID string, payload uploadMetadat
 		return err
 	}
 	defer uploadRoot.Close()
-	if err := uploadRoot.MkdirAll(resourceMetaDir, 0o700); err != nil {
+	if err := uploadRoot.MkdirAll(resources.MetaDir, 0o700); err != nil {
 		return err
 	}
-	metaRoot, err := uploadRoot.OpenRoot(resourceMetaDir)
+	metaRoot, err := uploadRoot.OpenRoot(resources.MetaDir)
 	if err != nil {
 		return err
 	}
@@ -11218,7 +11090,7 @@ func writeUploadMetadataRecord(root string, fileID string, payload uploadMetadat
 		return err
 	}
 	published = true
-	return syncRootDirectory(metaRoot)
+	return resources.SyncDirectory(metaRoot)
 }
 
 func readUploadMetadata(root string, fileID string) uploadMetadataRecord {
@@ -13466,7 +13338,7 @@ func niftiDecompressedSidecarPath(identity niftiDecompressedSidecarIdentity) (st
 		return "", false
 	}
 	name := resourceID + "__nifti.sha256-" + digest + ".nii"
-	return filepath.Join(root, resourceDerivedDir, name), true
+	return filepath.Join(root, resources.DerivedDir, name), true
 }
 
 func readyDecompressedNiftiSidecar(identity niftiDecompressedSidecarIdentity) string {
@@ -13482,7 +13354,7 @@ func readyDecompressedNiftiSidecar(identity niftiDecompressedSidecarIdentity) st
 		return ""
 	}
 	defer uploadRoot.Close()
-	derived, err := uploadRoot.OpenRoot(resourceDerivedDir)
+	derived, err := uploadRoot.OpenRoot(resources.DerivedDir)
 	if err != nil {
 		return ""
 	}
@@ -13511,7 +13383,7 @@ func maybeDecompressNiftiSidecar(
 	if !safeUploadID(resourceID) || !strings.HasSuffix(strings.ToLower(srcPath), ".nii.gz") {
 		return
 	}
-	if _, ok := relativePathUnderRoot(root, srcPath); !ok {
+	if _, ok := resources.RelativePath(root, srcPath); !ok {
 		return
 	}
 	dst, ok := niftiDecompressedSidecarPath(niftiDecompressedSidecarIdentity{
@@ -13555,7 +13427,7 @@ func maybeDecompressNiftiSidecar(
 func buildDecompressedNiftiSidecar(ctx context.Context, srcPath, dst string) (err error) {
 	directoryPath := filepath.Clean(filepath.Dir(dst))
 	rootPath := filepath.Dir(directoryPath)
-	if filepath.Base(directoryPath) != resourceDerivedDir || !filepath.IsAbs(rootPath) {
+	if filepath.Base(directoryPath) != resources.DerivedDir || !filepath.IsAbs(rootPath) {
 		return errors.New("NIfTI sidecar destination is outside the managed derived namespace")
 	}
 	uploadRoot, err := os.OpenRoot(rootPath)
@@ -13563,10 +13435,10 @@ func buildDecompressedNiftiSidecar(ctx context.Context, srcPath, dst string) (er
 		return err
 	}
 	defer uploadRoot.Close()
-	if err := uploadRoot.MkdirAll(resourceDerivedDir, 0o755); err != nil {
+	if err := uploadRoot.MkdirAll(resources.DerivedDir, 0o755); err != nil {
 		return err
 	}
-	directory, err := uploadRoot.OpenRoot(resourceDerivedDir)
+	directory, err := uploadRoot.OpenRoot(resources.DerivedDir)
 	if err != nil {
 		return err
 	}
@@ -13586,11 +13458,11 @@ func buildDecompressedNiftiSidecar(ctx context.Context, srcPath, dst string) (er
 	} else if !errors.Is(statErr, os.ErrNotExist) {
 		return statErr
 	}
-	sourceRelative, ok := relativePathUnderRoot(rootPath, srcPath)
+	sourceRelative, ok := resources.RelativePath(rootPath, srcPath)
 	if !ok {
 		return errors.New("NIfTI source is outside the managed upload root")
 	}
-	if err := validateManagedSourcePath(uploadRoot, sourceRelative, false); err != nil {
+	if err := resources.ValidateSourcePath(uploadRoot, sourceRelative, false); err != nil {
 		return err
 	}
 	in, err := uploadRoot.Open(sourceRelative)
@@ -13651,7 +13523,7 @@ func buildDecompressedNiftiSidecar(ctx context.Context, srcPath, dst string) (er
 	if err := directory.Rename(temporaryName, destinationName); err != nil { // atomic publish
 		return err
 	}
-	if err := syncRootDirectory(directory); err != nil {
+	if err := resources.SyncDirectory(directory); err != nil {
 		return err
 	}
 	committed = true
@@ -14886,7 +14758,7 @@ func toString(value any) string {
 }
 
 func writeStoreError(w http.ResponseWriter, err error) {
-	if errors.Is(err, errResourceLifecycleBusy) {
+	if errors.Is(err, resources.ErrBusy) {
 		w.Header().Set("Retry-After", "1")
 		writeError(w, http.StatusServiceUnavailable, err)
 		return
@@ -14908,7 +14780,7 @@ func writeStoreError(w http.ResponseWriter, err error) {
 
 func writeBulkLifecycleStoreError(w http.ResponseWriter, err error) {
 	if errors.Is(err, context.DeadlineExceeded) {
-		writeStoreError(w, errResourceLifecycleBusy)
+		writeStoreError(w, resources.ErrBusy)
 		return
 	}
 	writeStoreError(w, err)

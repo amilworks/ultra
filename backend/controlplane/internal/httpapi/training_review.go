@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 	"github.com/go-chi/chi/v5"
 )
@@ -143,7 +144,7 @@ func (deps ServerDeps) openReviewSource(ctx context.Context, id string, p reques
 		return nil, r, err
 	}
 	defer owned.Close()
-	if err = validateManagedSourcePath(owned, rel, false); err != nil {
+	if err = resources.ValidateSourcePath(owned, rel, false); err != nil {
 		return nil, r, err
 	}
 	f, err := owned.Open(rel)

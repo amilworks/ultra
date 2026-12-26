@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
@@ -180,7 +181,7 @@ func TestAVideoWhoseJobIsGoneIsReportedAsFailed(t *testing.T) {
 	renderID := create()
 	published := len(control.jobs.jobs)
 	marker := func(state string) string {
-		return filepath.Join(control.root, resourceDerivedDir, videoExportMarkerName(fileID, renderID, state))
+		return filepath.Join(control.root, resources.DerivedDir, videoExportMarkerName(fileID, renderID, state))
 	}
 	setAge := func(state string, age time.Duration) {
 		changed := time.Now().Add(-age)
@@ -397,7 +398,7 @@ func TestDownloadVideoExportRejectsChangedSourceGeneration(t *testing.T) {
 	}
 	artifactBytes := []byte("strict-mp4-artifact")
 	artifactDigest := sha256.Sum256(artifactBytes)
-	derived := filepath.Join(uploadRoot, resourceDerivedDir)
+	derived := filepath.Join(uploadRoot, resources.DerivedDir)
 	if err := os.MkdirAll(derived, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -440,29 +441,5 @@ func TestDownloadVideoExportRejectsChangedSourceGeneration(t *testing.T) {
 	router.ServeHTTP(changedResponse, changedRequest)
 	if changedResponse.Code != http.StatusConflict {
 		t.Fatalf("changed-source download status=%d body=%s", changedResponse.Code, changedResponse.Body.String())
-	}
-}
-
-func TestVideoDerivativeNamesAreOwnedByResource(t *testing.T) {
-	t.Parallel()
-
-	digest := string(bytes.Repeat([]byte{'b'}, 64))
-	matcher, err := derivativeNameMatcher("file_stack")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{
-		"file_stack__video." + digest + ".mp4",
-		"file_stack__video." + digest + ".manifest.json",
-		"file_stack__video." + digest + ".progress.json",
-		".file_stack__video." + digest + ".tmp-abcdef12.mp4",
-		".file_stack__video." + digest + ".queued.json.tmp-abcdef12",
-	} {
-		if !matcher.MatchString(name) {
-			t.Fatalf("video derivative %q is not cleanup-owned", name)
-		}
-	}
-	if matcher.MatchString("file_stack_neighbor__video." + digest + ".mp4") {
-		t.Fatal("matcher claimed a neighboring resource video")
 	}
 }

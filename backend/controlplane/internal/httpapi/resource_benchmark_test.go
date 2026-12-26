@@ -13,6 +13,7 @@ import (
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
@@ -208,7 +209,7 @@ func benchmarkCatalogStore(b *testing.B, root string, records []resourceRecord) 
 			ContentType:  record.ContentType,
 			SizeBytes:    record.SizeBytes,
 			SHA256:       record.SHA256,
-			StorageURI:   fileStorageURI(path),
+			StorageURI:   resources.StorageURI(path),
 			StoragePath:  filepath.Base(path),
 			SourceType:   record.SourceType,
 			ResourceKind: record.ResourceKind,
@@ -238,7 +239,7 @@ func benchmarkCatalogStoreWithCaptions(b *testing.B, root string, records []reso
 			ContentType:  record.ContentType,
 			SizeBytes:    record.SizeBytes,
 			SHA256:       record.SHA256,
-			StorageURI:   fileStorageURI(path),
+			StorageURI:   resources.StorageURI(path),
 			StoragePath:  filepath.Base(path),
 			SourceType:   record.SourceType,
 			ResourceKind: record.ResourceKind,

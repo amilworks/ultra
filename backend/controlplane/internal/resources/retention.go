@@ -1,4 +1,4 @@
-package httpapi
+package resources
 
 import (
 	"context"
@@ -14,31 +14,6 @@ import (
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 )
-
-// RetentionGCStore is the catalog surface the retention GC needs. Claims are
-// atomic, exact, and stale-reclaimable so multiple control-plane replicas cannot
-// delete the same resource or race an undelete.
-type RetentionGCStore interface {
-	ClaimResourcesPastRetention(context.Context, time.Duration, int) ([]domain.ResourceRecord, error)
-	ReleaseResourceRetentionClaim(context.Context, string, time.Time) (bool, error)
-	BlockResourceRetentionClaim(context.Context, string, time.Time) (bool, error)
-	PurgeClaimedResource(context.Context, string, time.Time) (bool, error)
-}
-
-// retentionClaimRenewalStore is implemented by production stores so long
-// filesystem cleanup cannot silently outlive its catalog lease. Test doubles
-// that do not model elapsed claims can continue implementing RetentionGCStore
-// alone.
-type retentionClaimRenewalStore interface {
-	RenewResourceRetentionClaim(context.Context, string, time.Time) (time.Time, bool, error)
-}
-
-// ResourceLifecycleFenceStore supplies a stable, bounded catalog walk for
-// restoring publication fences that predate the filesystem lifecycle contract.
-type ResourceLifecycleFenceStore interface {
-	ListResourceLifecycleFenceCandidates(context.Context, string, int) ([]domain.ResourceRecord, error)
-	GetResourceLifecycleStatus(context.Context, string) (string, bool, error)
-}
 
 const (
 	resourceRetentionClaimLease          = 15 * time.Minute
@@ -64,7 +39,7 @@ type resourceRetentionClaimGuard struct {
 
 func startResourceRetentionClaimGuard(
 	ctx context.Context,
-	store RetentionGCStore,
+	store Store,
 	resourceID string,
 	claimedAt time.Time,
 ) *resourceRetentionClaimGuard {
@@ -79,20 +54,12 @@ func startResourceRetentionClaimGuard(
 
 func startResourceRetentionClaimGuardWithInterval(
 	ctx context.Context,
-	store RetentionGCStore,
+	store Store,
 	resourceID string,
 	claimedAt time.Time,
 	heartbeatInterval time.Duration,
 ) *resourceRetentionClaimGuard {
 	guard := &resourceRetentionClaimGuard{token: claimedAt, done: make(chan struct{})}
-	renewer, ok := store.(retentionClaimRenewalStore)
-	if !ok {
-		close(guard.done)
-		return guard
-	}
-	if heartbeatInterval <= 0 {
-		heartbeatInterval = resourceRetentionClaimHeartbeat
-	}
 	heartbeatCtx, cancel := context.WithCancel(ctx)
 	guard.cancel = cancel
 	go func() {
@@ -107,7 +74,7 @@ func startResourceRetentionClaimGuardWithInterval(
 				guard.mu.Lock()
 				token := guard.token
 				guard.mu.Unlock()
-				renewedAt, renewed, err := renewer.RenewResourceRetentionClaim(
+				renewedAt, renewed, err := store.RenewResourceRetentionClaim(
 					heartbeatCtx,
 					resourceID,
 					token,
@@ -129,71 +96,11 @@ func startResourceRetentionClaimGuardWithInterval(
 }
 
 func (guard *resourceRetentionClaimGuard) stop() (time.Time, bool, error) {
-	if guard == nil {
-		return time.Time{}, true, errors.New("retention claim guard is unavailable")
-	}
-	if guard.cancel != nil {
-		guard.cancel()
-	}
+	guard.cancel()
 	<-guard.done
 	guard.mu.Lock()
 	defer guard.mu.Unlock()
 	return guard.token, guard.lost, guard.err
-}
-
-// RunEventRetentionStore is the surface the run-event delta retention sweep needs.
-type RunEventRetentionStore interface {
-	PruneRunEventDeltas(context.Context, time.Time, []string, int) (int64, error)
-}
-
-// prunableRunEventDeltaKinds are the per-token, text-stream-only event kinds that bloat the
-// control_run_events trace table (a heavy run is ~96% these). They carry no durable meaning beyond
-// the live stream — the final answer lives in control_thread_messages and the structural trace
-// (run.*, tool_call.*, trace.reasoning.*, artifact.*, run.token_usage) is retained — so they are
-// safe to prune for completed runs after a grace TTL.
-var prunableRunEventDeltaKinds = []string{"message.delta", "subagent.message.delta"}
-
-// RunRunEventDeltaRetentionGC periodically prunes per-token delta events for runs that completed
-// more than `retention` ago. It only ever removes prunableRunEventDeltaKinds from TERMINAL runs, so
-// it is safe to run alongside live streaming and reconnect/catch-up (active runs keep their full
-// event prefix). Each tick drains the backlog in batches of `batch` rows to bound lock duration.
-func RunRunEventDeltaRetentionGC(ctx context.Context, store RunEventRetentionStore, retention, interval time.Duration, batch int) {
-	if retention <= 0 {
-		return
-	}
-	if interval <= 0 {
-		interval = time.Hour
-	}
-	if batch <= 0 {
-		batch = 1000
-	}
-	slog.InfoContext(ctx, "run-event delta retention enabled",
-		"retention", retention.String(), "interval", interval.String(), "batch", batch)
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			cutoff := time.Now().Add(-retention)
-			var total int64
-			for {
-				n, err := store.PruneRunEventDeltas(ctx, cutoff, prunableRunEventDeltaKinds, batch)
-				if err != nil {
-					slog.WarnContext(ctx, "run-event delta prune failed", "error", err)
-					break
-				}
-				total += n
-				if n < int64(batch) {
-					break // partial batch => backlog drained for this cycle
-				}
-			}
-			if total > 0 {
-				slog.InfoContext(ctx, "run-event delta prune", "deleted_events", total)
-			}
-		}
-	}
 }
 
 // resourceSourceRelativePath resolves only storage owned by the configured
@@ -207,7 +114,7 @@ func resourceSourceRelativePath(root string, resource domain.ResourceRecord) (st
 		if err != nil || parsed.Scheme != "file" || parsed.Host != "" || parsed.Path == "" {
 			return "", fmt.Errorf("resource storage URI is not managed by the upload root")
 		}
-		if relative, ok := relativePathUnderRoot(root, parsed.Path); ok {
+		if relative, ok := RelativePath(root, parsed.Path); ok {
 			return relative, nil
 		}
 		return "", fmt.Errorf("resource storage URI is outside the upload root")
@@ -226,7 +133,7 @@ func resourceSourceRelativePath(root string, resource domain.ResourceRecord) (st
 		}
 		candidate = filepath.Join(root, clean)
 	}
-	if relative, ok := relativePathUnderRoot(root, candidate); ok {
+	if relative, ok := RelativePath(root, candidate); ok {
 		return relative, nil
 	}
 	return "", fmt.Errorf("resource storage path is outside the upload root")
@@ -262,20 +169,13 @@ func reconcileResourceFilesystemFenceState(root *os.Root, resourceID string, sta
 	}
 }
 
-// ReconcileResourceLifecycleSoftDeleteFences repairs only durable reversible
+// repairFences repairs only durable reversible
 // markers. Unlike the full legacy backfill, this work is proportional to
 // outstanding deletes and is safe to run periodically on every replica. It
 // closes the HA crash boundary where one replica dies between the filesystem
 // marker and catalog transition while another replica keeps serving.
-func ReconcileResourceLifecycleSoftDeleteFences(
-	ctx context.Context,
-	store ResourceLifecycleFenceStore,
-	root string,
-) (int, error) {
-	if store == nil {
-		return 0, errors.New("resource lifecycle fence store is unavailable")
-	}
-	uploadRoot, err := os.OpenRoot(root)
+func (s *Service) repairFences(ctx context.Context) (int, error) {
+	uploadRoot, err := os.OpenRoot(s.root)
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, nil
 	}
@@ -313,13 +213,13 @@ func ReconcileResourceLifecycleSoftDeleteFences(
 			)
 			continue
 		}
-		status, found, stateErr := store.GetResourceLifecycleStatus(ctx, resourceID)
+		status, found, stateErr := s.store.GetResourceLifecycleStatus(ctx, resourceID)
 		if stateErr != nil {
 			reconciliationErrors = append(
 				reconciliationErrors,
 				fmt.Errorf("re-read lifecycle state for soft-delete fence %q: %w", resourceID, stateErr),
 			)
-			if releaseErr := lock.release(); releaseErr != nil {
+			if releaseErr := lock.Release(); releaseErr != nil {
 				reconciliationErrors = append(
 					reconciliationErrors,
 					fmt.Errorf("release failed soft-delete fence lock for %q: %w", resourceID, releaseErr),
@@ -328,7 +228,7 @@ func ReconcileResourceLifecycleSoftDeleteFences(
 			continue
 		}
 		if !found {
-			if releaseErr := lock.release(); releaseErr != nil {
+			if releaseErr := lock.Release(); releaseErr != nil {
 				reconciliationErrors = append(
 					reconciliationErrors,
 					fmt.Errorf("release orphan soft-delete fence lock for %q: %w", resourceID, releaseErr),
@@ -338,7 +238,7 @@ func ReconcileResourceLifecycleSoftDeleteFences(
 		}
 		status = strings.TrimSpace(status)
 		markerErr := reconcileResourceFilesystemFenceState(uploadRoot, resourceID, status)
-		releaseErr := lock.release()
+		releaseErr := lock.Release()
 		if markerErr != nil {
 			reconciliationErrors = append(
 				reconciliationErrors,
@@ -360,17 +260,17 @@ func ReconcileResourceLifecycleSoftDeleteFences(
 
 type resourceTerminalCleanupTarget struct {
 	resourceID    string
-	workLocks     []*resourceLifecycleLock
-	lifecycleLock *resourceLifecycleLock
+	workLocks     []*Lock
+	lifecycleLock *Lock
 }
 
 func releaseResourceTerminalCleanupTarget(target resourceTerminalCleanupTarget) error {
 	var releaseErr error
 	if target.lifecycleLock != nil {
-		releaseErr = target.lifecycleLock.release()
+		releaseErr = target.lifecycleLock.Release()
 	}
 	for index := len(target.workLocks) - 1; index >= 0; index-- {
-		releaseErr = errors.Join(releaseErr, target.workLocks[index].release())
+		releaseErr = errors.Join(releaseErr, target.workLocks[index].Release())
 	}
 	return releaseErr
 }
@@ -394,7 +294,7 @@ func reconcileResourceLifecyclePermanentTombstoneBatch(
 			)
 			continue
 		}
-		var workLocks []*resourceLifecycleLock
+		var workLocks []*Lock
 		workFailed := false
 		for _, kind := range []string{"pyramid", "nifti"} {
 			lockCtx, cancelLock := context.WithTimeout(ctx, resourceTerminalCleanupLockWait)
@@ -414,7 +314,7 @@ func reconcileResourceLifecyclePermanentTombstoneBatch(
 		}
 		if workFailed {
 			for index := len(workLocks) - 1; index >= 0; index-- {
-				_ = workLocks[index].release()
+				_ = workLocks[index].Release()
 			}
 			continue
 		}
@@ -429,7 +329,7 @@ func reconcileResourceLifecyclePermanentTombstoneBatch(
 				fmt.Errorf("acquire terminal lifecycle lock for %q: %w", resourceID, lifecycleErr),
 			)
 			for index := len(workLocks) - 1; index >= 0; index-- {
-				_ = workLocks[index].release()
+				_ = workLocks[index].Release()
 			}
 			continue
 		}
@@ -492,31 +392,71 @@ func reconcileResourceLifecyclePermanentTombstoneBatch(
 	return reconciled, errors.Join(reconciliationErrors...)
 }
 
-// ReconcileResourceLifecyclePermanentTombstones drains one bounded batch of
-// producer work and reclaims stages created after the initial purge inventory.
-// The permanent tombstone remains durable, so every skipped marker is retryable.
-func ReconcileResourceLifecyclePermanentTombstones(
-	ctx context.Context,
-	root string,
-) (int, error) {
-	uploadRoot, err := os.OpenRoot(root)
-	if errors.Is(err, os.ErrNotExist) {
-		return 0, nil
+// RunFenceRepair continuously heals reversible marker/catalog
+// crash boundaries on surviving replicas without repeating the full terminal
+// catalog backfill.
+func (s *Service) RunFenceRepair(ctx context.Context, interval time.Duration) {
+	every(ctx, interval, func() {
+		reconciled, err := s.repairFences(ctx)
+		if err != nil {
+			slog.WarnContext(ctx, "resource lifecycle soft-delete reconciliation failed", "error", err)
+		}
+		if reconciled > 0 {
+			slog.InfoContext(ctx, "resource lifecycle soft-delete fences reconciled", "resources", reconciled)
+		}
+	})
+}
+
+// RunTerminalRepair advances a retained directory cursor by
+// one bounded batch per tick. It is intentionally independent of reversible
+// soft-fence repair so busy terminal producers cannot starve restore safety.
+func (s *Service) RunTerminalRepair(ctx context.Context, interval time.Duration) {
+	repair := terminalRepair{path: s.root}
+	defer repair.reset()
+	every(ctx, interval, func() {
+		reconciled, err := repair.step(ctx)
+		if err != nil {
+			slog.WarnContext(ctx, "resource lifecycle terminal reconciliation failed", "error", err)
+		}
+		if reconciled > 0 {
+			slog.InfoContext(ctx, "resource lifecycle terminal namespaces reconciled", "resources", reconciled)
+		}
+	})
+}
+
+// terminalRepair drains producer work and reclaims stages created after the
+// initial purge inventory, one batch of markers per step. The permanent
+// tombstone remains durable, so every skipped marker is retryable.
+type terminalRepair struct {
+	path    string
+	root    *os.Root
+	scanner *resourceFilesystemMarkerScanner
+}
+
+func (repair *terminalRepair) step(ctx context.Context) (int, error) {
+	if repair.root == nil {
+		root, err := os.OpenRoot(repair.path)
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, nil
+		}
+		if err != nil {
+			return 0, fmt.Errorf("open upload root for terminal repair: %w", err)
+		}
+		repair.root = root
 	}
-	if err != nil {
-		return 0, fmt.Errorf("open upload root for terminal reconciliation: %w", err)
+	if repair.scanner == nil {
+		scanner, err := openResourceFilesystemMarkerScanner(
+			repair.root,
+			filepath.Join(resourceTombstoneDir, resourceTerminalCleanupDir),
+			"terminal cleanup marker",
+		)
+		if err != nil || scanner == nil {
+			repair.reset()
+			return 0, err
+		}
+		repair.scanner = scanner
 	}
-	defer uploadRoot.Close()
-	scanner, err := openResourceFilesystemMarkerScanner(
-		uploadRoot,
-		filepath.Join(resourceTombstoneDir, resourceTerminalCleanupDir),
-		"terminal cleanup marker",
-	)
-	if err != nil || scanner == nil {
-		return 0, err
-	}
-	defer scanner.close() //nolint:errcheck // scanner reads are reported directly
-	resourceIDs, diagnostics, _, scanErr := scanner.next(resourceTerminalCleanupBatch)
+	resourceIDs, diagnostics, exhausted, err := repair.scanner.next(resourceTerminalCleanupBatch)
 	if len(diagnostics) > 0 {
 		slog.WarnContext(
 			ctx,
@@ -525,152 +465,37 @@ func ReconcileResourceLifecyclePermanentTombstones(
 			errors.Join(diagnostics...),
 		)
 	}
-	if scanErr != nil {
-		return 0, scanErr
+	if err != nil {
+		repair.reset()
+		return 0, err
 	}
-	return reconcileResourceLifecyclePermanentTombstoneBatch(ctx, uploadRoot, resourceIDs)
+	reconciled, err := reconcileResourceLifecyclePermanentTombstoneBatch(ctx, repair.root, resourceIDs)
+	if exhausted {
+		repair.reset()
+	}
+	return reconciled, err
 }
 
-// RunResourceLifecycleFenceRepair continuously heals reversible marker/catalog
-// crash boundaries on surviving replicas without repeating the full terminal
-// catalog backfill.
-func RunResourceLifecycleFenceRepair(
-	ctx context.Context,
-	store ResourceLifecycleFenceStore,
-	root string,
-	interval time.Duration,
-) {
-	if interval <= 0 {
-		interval = time.Minute
+func (repair *terminalRepair) reset() {
+	if repair.scanner != nil {
+		_ = repair.scanner.close()
+		repair.scanner = nil
 	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			reconciled, err := ReconcileResourceLifecycleSoftDeleteFences(ctx, store, root)
-			if err != nil {
-				slog.WarnContext(ctx, "resource lifecycle soft-delete reconciliation failed", "error", err)
-			}
-			if reconciled > 0 {
-				slog.InfoContext(ctx, "resource lifecycle soft-delete fences reconciled", "resources", reconciled)
-			}
-		}
+	if repair.root != nil {
+		_ = repair.root.Close()
+		repair.root = nil
 	}
 }
 
-// RunResourceLifecycleTerminalRepair advances a retained directory cursor by
-// one bounded batch per tick. It is intentionally independent of reversible
-// soft-fence repair so busy terminal producers cannot starve restore safety.
-func RunResourceLifecycleTerminalRepair(
-	ctx context.Context,
-	root string,
-	interval time.Duration,
-) {
-	if interval <= 0 {
-		interval = time.Minute
-	}
-	var uploadRoot *os.Root
-	var scanner *resourceFilesystemMarkerScanner
-	reset := func() {
-		if scanner != nil {
-			_ = scanner.close()
-			scanner = nil
-		}
-		if uploadRoot != nil {
-			_ = uploadRoot.Close()
-			uploadRoot = nil
-		}
-	}
-	defer reset()
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			if uploadRoot == nil {
-				opened, err := os.OpenRoot(root)
-				if errors.Is(err, os.ErrNotExist) {
-					continue
-				}
-				if err != nil {
-					slog.WarnContext(ctx, "open upload root for terminal repair", "error", err)
-					continue
-				}
-				uploadRoot = opened
-			}
-			if scanner == nil {
-				opened, err := openResourceFilesystemMarkerScanner(
-					uploadRoot,
-					filepath.Join(resourceTombstoneDir, resourceTerminalCleanupDir),
-					"terminal cleanup marker",
-				)
-				if err != nil {
-					slog.WarnContext(ctx, "resource lifecycle terminal marker scan failed", "error", err)
-					reset()
-					continue
-				}
-				if opened == nil {
-					reset()
-					continue
-				}
-				scanner = opened
-			}
-			resourceIDs, diagnostics, exhausted, scanErr := scanner.next(resourceTerminalCleanupBatch)
-			if len(diagnostics) > 0 {
-				slog.WarnContext(
-					ctx,
-					"resource lifecycle terminal marker diagnostics",
-					"error",
-					errors.Join(diagnostics...),
-				)
-			}
-			if scanErr != nil {
-				slog.WarnContext(ctx, "resource lifecycle terminal marker scan failed", "error", scanErr)
-				reset()
-				continue
-			}
-			reconciled, reconcileErr := reconcileResourceLifecyclePermanentTombstoneBatch(
-				ctx,
-				uploadRoot,
-				resourceIDs,
-			)
-			if reconcileErr != nil {
-				slog.WarnContext(ctx, "resource lifecycle terminal reconciliation failed", "error", reconcileErr)
-			}
-			if reconciled > 0 {
-				slog.InfoContext(ctx, "resource lifecycle terminal namespaces reconciled", "resources", reconciled)
-			}
-			if exhausted {
-				reset()
-			}
-		}
-	}
-}
-
-// ReconcileResourceLifecycleFences backfills the filesystem half of catalog
+// ReconcileFences backfills the filesystem half of catalog
 // deletion state before workers are allowed to publish. It is intentionally
 // idempotent: every process startup may walk the same deleted rows, while the
 // marker creation itself remains exclusive and durable under the shared lock.
-func ReconcileResourceLifecycleFences(
-	ctx context.Context,
-	store ResourceLifecycleFenceStore,
-	root string,
-	batch int,
-) (int, error) {
-	if store == nil {
-		return 0, errors.New("resource lifecycle fence store is unavailable")
-	}
-	if batch <= 0 {
-		batch = resourceLifecycleFenceBackfillBatch
-	}
-	if batch > resourceLifecycleFenceBackfillBatch {
-		batch = resourceLifecycleFenceBackfillBatch
-	}
+func (s *Service) ReconcileFences(ctx context.Context) (int, error) {
+	return s.reconcileFences(ctx, resourceLifecycleFenceBackfillBatch)
+}
+
+func (s *Service) reconcileFences(ctx context.Context, batch int) (int, error) {
 	var uploadRoot *os.Root
 	defer func() {
 		if uploadRoot != nil {
@@ -681,24 +506,24 @@ func ReconcileResourceLifecycleFences(
 		if uploadRoot != nil {
 			return nil
 		}
-		if err := os.MkdirAll(root, 0o755); err != nil {
+		if err := os.MkdirAll(s.root, 0o755); err != nil {
 			return fmt.Errorf("prepare upload root for lifecycle reconciliation: %w", err)
 		}
-		opened, err := os.OpenRoot(root)
+		opened, err := os.OpenRoot(s.root)
 		if err != nil {
 			return fmt.Errorf("open upload root for lifecycle reconciliation: %w", err)
 		}
 		uploadRoot = opened
 		return nil
 	}
-	reconciled, err := ReconcileResourceLifecycleSoftDeleteFences(ctx, store, root)
+	reconciled, err := s.repairFences(ctx)
 	if err != nil {
 		return 0, err
 	}
 
 	afterResourceID := ""
 	for {
-		candidates, listErr := store.ListResourceLifecycleFenceCandidates(ctx, afterResourceID, batch)
+		candidates, listErr := s.store.ListResourceLifecycleFenceCandidates(ctx, afterResourceID, batch)
 		if listErr != nil {
 			return reconciled, fmt.Errorf("list resource lifecycle fence candidates: %w", listErr)
 		}
@@ -727,20 +552,20 @@ func ReconcileResourceLifecycleFences(
 				return reconciled, fmt.Errorf("acquire lifecycle fence backfill lock for %q: %w", resourceID, lockErr)
 			}
 
-			status, found, stateErr := store.GetResourceLifecycleStatus(ctx, resourceID)
+			status, found, stateErr := s.store.GetResourceLifecycleStatus(ctx, resourceID)
 			if stateErr != nil {
-				_ = lock.release()
+				_ = lock.Release()
 				return reconciled, fmt.Errorf("re-read lifecycle state for %q: %w", resourceID, stateErr)
 			}
 			if !found {
-				if releaseErr := lock.release(); releaseErr != nil {
+				if releaseErr := lock.Release(); releaseErr != nil {
 					return reconciled, fmt.Errorf("release lifecycle fence backfill lock for removed %q: %w", resourceID, releaseErr)
 				}
 				continue
 			}
 			status = strings.TrimSpace(status)
 			markerErr := reconcileResourceFilesystemFenceState(uploadRoot, resourceID, status)
-			releaseErr := lock.release()
+			releaseErr := lock.Release()
 			if markerErr != nil {
 				return reconciled, fmt.Errorf("publish lifecycle fence for %q: %w", resourceID, markerErr)
 			}
@@ -757,27 +582,11 @@ func ReconcileResourceLifecycleFences(
 	}
 }
 
-// ReclaimExpiredResources permanently removes resources whose undelete window has elapsed.
+// reclaimBatch permanently removes resources whose undelete window has elapsed.
 // One GC replica first claims each row, then holds the same cross-process lifecycle lock as
 // derivative publishers from filesystem cleanup through conditional catalog purge.
-func ReclaimExpiredResources(ctx context.Context, store RetentionGCStore, root string, batch int) (reclaimed int, bytes int64, err error) {
-	return reclaimExpiredResourcesWithProgress(ctx, store, root, batch, nil)
-}
-
-func reclaimExpiredResourcesWithProgress(
-	ctx context.Context,
-	store RetentionGCStore,
-	root string,
-	batch int,
-	processed *int,
-) (reclaimed int, bytes int64, err error) {
-	if batch <= 0 {
-		batch = resourceRetentionMaxBatch
-	}
-	if batch > resourceRetentionMaxBatch {
-		batch = resourceRetentionMaxBatch
-	}
-	uploadRoot, err := os.OpenRoot(root)
+func (s *Service) reclaimBatch(ctx context.Context, batch int, processed *int) (reclaimed int, bytes int64, err error) {
+	uploadRoot, err := os.OpenRoot(s.root)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -785,7 +594,7 @@ func reclaimExpiredResourcesWithProgress(
 	type cleanupTarget struct {
 		resource       domain.ResourceRecord
 		sourceRelative string
-		lock           *resourceLifecycleLock
+		lock           *Lock
 		claim          *resourceRetentionClaimGuard
 	}
 	releaseTargetClaim := func(target cleanupTarget) {
@@ -797,7 +606,7 @@ func reclaimExpiredResourcesWithProgress(
 		if lost {
 			return
 		}
-		if released, releaseErr := store.ReleaseResourceRetentionClaim(ctx, target.resource.ResourceID, token); releaseErr != nil {
+		if released, releaseErr := s.store.ReleaseResourceRetentionClaim(ctx, target.resource.ResourceID, token); releaseErr != nil {
 			slog.WarnContext(ctx, "retention gc: failed to release resource claim",
 				"resource_id", target.resource.ResourceID, "error", releaseErr)
 		} else if !released {
@@ -808,12 +617,12 @@ func reclaimExpiredResourcesWithProgress(
 	targets := make([]cleanupTarget, 0, batch)
 	for page := 0; page < resourceRetentionClassificationPages && len(targets) < batch; page++ {
 		claimLimit := batch - len(targets)
-		claimed, claimErr := store.ClaimResourcesPastRetention(ctx, resourceRetentionClaimLease, claimLimit)
+		claimed, claimErr := s.store.ClaimResourcesPastRetention(ctx, resourceRetentionClaimLease, claimLimit)
 		if claimErr != nil {
 			for _, target := range targets {
 				releaseTargetClaim(target)
 				_ = target.lock.removePath()
-				_ = target.lock.release()
+				_ = target.lock.Release()
 			}
 			return 0, 0, claimErr
 		}
@@ -824,7 +633,7 @@ func reclaimExpiredResourcesWithProgress(
 		for _, resource := range claimed {
 			claimedAt := resource.UpdatedAt
 			releaseUnmodifiedClaim := func() {
-				if released, releaseErr := store.ReleaseResourceRetentionClaim(ctx, resource.ResourceID, claimedAt); releaseErr != nil {
+				if released, releaseErr := s.store.ReleaseResourceRetentionClaim(ctx, resource.ResourceID, claimedAt); releaseErr != nil {
 					slog.WarnContext(ctx, "retention gc: failed to release resource claim",
 						"resource_id", resource.ResourceID, "error", releaseErr)
 				} else if !released {
@@ -833,7 +642,7 @@ func reclaimExpiredResourcesWithProgress(
 				}
 			}
 			blockClaim := func(reason error) {
-				blocked, blockErr := store.BlockResourceRetentionClaim(ctx, resource.ResourceID, claimedAt)
+				blocked, blockErr := s.store.BlockResourceRetentionClaim(ctx, resource.ResourceID, claimedAt)
 				if blockErr != nil {
 					slog.WarnContext(ctx, "retention gc: failed to block unsafe resource claim",
 						"resource_id", resource.ResourceID, "reason", reason, "error", blockErr)
@@ -848,7 +657,7 @@ func reclaimExpiredResourcesWithProgress(
 					}
 				}
 			}
-			blockClaimWithPermanentFence := func(reason error, lock *resourceLifecycleLock) {
+			blockClaimWithPermanentFence := func(reason error, lock *Lock) {
 				if lock == nil {
 					lockCtx, cancelLock := context.WithTimeout(ctx, resourceRetentionLockWait)
 					var lockErr error
@@ -866,7 +675,7 @@ func reclaimExpiredResourcesWithProgress(
 						"resource_id", resource.ResourceID, "reason", reason, "error", tombstoneErr)
 					releaseUnmodifiedClaim()
 					_ = lock.removePath()
-					_ = lock.release()
+					_ = lock.Release()
 					return
 				}
 				// The permanent marker is durable before the catalog becomes terminal,
@@ -881,7 +690,7 @@ func reclaimExpiredResourcesWithProgress(
 					slog.WarnContext(ctx, "retention gc: failed to remove blocked-resource lifecycle lock",
 						"resource_id", resource.ResourceID, "error", unlinkErr)
 				}
-				if releaseErr := lock.release(); releaseErr != nil {
+				if releaseErr := lock.Release(); releaseErr != nil {
 					slog.WarnContext(ctx, "retention gc: failed to release blocked-resource lifecycle lock",
 						"resource_id", resource.ResourceID, "error", releaseErr)
 				}
@@ -890,14 +699,14 @@ func reclaimExpiredResourcesWithProgress(
 				blockClaim(errors.New("resource id is not canonical"))
 				continue
 			}
-			sourceRelative, sourceErr := resourceSourceRelativePath(root, resource)
+			sourceRelative, sourceErr := resourceSourceRelativePath(s.root, resource)
 			if sourceErr != nil {
 				slog.WarnContext(ctx, "retention gc: resource storage is not locally managed",
 					"resource_id", resource.ResourceID, "error", sourceErr)
 				blockClaimWithPermanentFence(sourceErr, nil)
 				continue
 			}
-			if sourceErr := validateManagedSourcePath(uploadRoot, sourceRelative, true); sourceErr != nil {
+			if sourceErr := ValidateSourcePath(uploadRoot, sourceRelative, true); sourceErr != nil {
 				slog.WarnContext(ctx, "retention gc: resource source is not exclusively managed",
 					"resource_id", resource.ResourceID, "error", sourceErr)
 				blockClaimWithPermanentFence(sourceErr, nil)
@@ -912,7 +721,7 @@ func reclaimExpiredResourcesWithProgress(
 				releaseUnmodifiedClaim()
 				continue
 			}
-			if sourceErr := validateManagedSourcePath(uploadRoot, sourceRelative, true); sourceErr != nil {
+			if sourceErr := ValidateSourcePath(uploadRoot, sourceRelative, true); sourceErr != nil {
 				slog.WarnContext(ctx, "retention gc: resource source changed before cleanup",
 					"resource_id", resource.ResourceID, "error", sourceErr)
 				blockClaimWithPermanentFence(sourceErr, lock)
@@ -924,7 +733,7 @@ func reclaimExpiredResourcesWithProgress(
 				lock:           lock,
 				claim: startResourceRetentionClaimGuard(
 					ctx,
-					store,
+					s.store,
 					resource.ResourceID,
 					claimedAt,
 				),
@@ -939,7 +748,7 @@ func reclaimExpiredResourcesWithProgress(
 		for _, target := range targets {
 			releaseTargetClaim(target)
 			_ = target.lock.removePath()
-			_ = target.lock.release()
+			_ = target.lock.Release()
 		}
 		return 0, 0, ctx.Err()
 	}
@@ -955,7 +764,7 @@ func reclaimExpiredResourcesWithProgress(
 		for _, target := range targets {
 			releaseTargetClaim(target)
 			_ = target.lock.removePath()
-			_ = target.lock.release()
+			_ = target.lock.Release()
 		}
 		return 0, 0, fmt.Errorf("inventory claimed derivative namespaces: %w", inventoryErr)
 	}
@@ -967,7 +776,7 @@ func reclaimExpiredResourcesWithProgress(
 				"resource_id", resource.ResourceID, "error", tombstoneErr)
 			releaseTargetClaim(target)
 			_ = lock.removePath()
-			_ = lock.release()
+			_ = lock.Release()
 			continue
 		}
 		if fenceErr := removeResourceFilesystemDeleteFence(uploadRoot, resource.ResourceID); fenceErr != nil {
@@ -975,7 +784,7 @@ func reclaimExpiredResourcesWithProgress(
 				"resource_id", resource.ResourceID, "error", fenceErr)
 			releaseTargetClaim(target)
 			_ = lock.removePath()
-			_ = lock.release()
+			_ = lock.Release()
 			continue
 		}
 		freed, cleanupErr := removeOwnedResourceNamespaceFromInventory(
@@ -990,7 +799,7 @@ func reclaimExpiredResourcesWithProgress(
 				"resource_id", resource.ResourceID, "error", cleanupErr)
 			releaseTargetClaim(target)
 			_ = lock.removePath()
-			_ = lock.release()
+			_ = lock.Release()
 			continue
 		}
 		claimedAt, claimLost, renewErr := target.claim.stop()
@@ -1002,30 +811,30 @@ func reclaimExpiredResourcesWithProgress(
 			slog.WarnContext(ctx, "retention gc: claim changed during filesystem cleanup",
 				"resource_id", resource.ResourceID)
 			_ = lock.removePath()
-			_ = lock.release()
+			_ = lock.Release()
 			continue
 		}
-		purged, purgeErr := store.PurgeClaimedResource(ctx, resource.ResourceID, claimedAt)
+		purged, purgeErr := s.store.PurgeClaimedResource(ctx, resource.ResourceID, claimedAt)
 		if purgeErr != nil {
 			slog.WarnContext(ctx, "retention gc: failed to purge resource row",
 				"resource_id", resource.ResourceID, "error", purgeErr)
-			_, _ = store.ReleaseResourceRetentionClaim(ctx, resource.ResourceID, claimedAt)
+			_, _ = s.store.ReleaseResourceRetentionClaim(ctx, resource.ResourceID, claimedAt)
 			_ = lock.removePath()
-			_ = lock.release()
+			_ = lock.Release()
 			continue
 		}
 		if !purged {
 			slog.WarnContext(ctx, "retention gc: resource claim changed before purge",
 				"resource_id", resource.ResourceID)
 			_ = lock.removePath()
-			_ = lock.release()
+			_ = lock.Release()
 			continue
 		}
 		if unlinkErr := lock.removePath(); unlinkErr != nil {
 			slog.WarnContext(ctx, "retention gc: purged resource but failed to remove lifecycle lock",
 				"resource_id", resource.ResourceID, "error", unlinkErr)
 		}
-		if releaseErr := lock.release(); releaseErr != nil {
+		if releaseErr := lock.Release(); releaseErr != nil {
 			slog.WarnContext(ctx, "retention gc: failed to release resource lifecycle lock",
 				"resource_id", resource.ResourceID, "error", releaseErr)
 		}
@@ -1040,15 +849,11 @@ func reclaimExpiredResourcesWithProgress(
 	return reclaimed, bytes, nil
 }
 
-func reclaimRetentionBacklog(
-	ctx context.Context,
-	store RetentionGCStore,
-	root string,
-	batch int,
-) (totalResources int, totalBytes int64, err error) {
+// Reclaim permanently removes the resources whose undelete window has elapsed.
+func (s *Service) Reclaim(ctx context.Context, batch int) (totalResources int, totalBytes int64, err error) {
 	for sweepBatch := 0; sweepBatch < resourceRetentionMaxSweepBatches; sweepBatch++ {
 		processed := 0
-		reclaimed, bytes, reclaimErr := reclaimExpiredResourcesWithProgress(ctx, store, root, batch, &processed)
+		reclaimed, bytes, reclaimErr := s.reclaimBatch(ctx, batch, &processed)
 		if reclaimErr != nil {
 			return totalResources, totalBytes, reclaimErr
 		}
@@ -1064,10 +869,10 @@ func reclaimRetentionBacklog(
 	return totalResources, totalBytes, nil
 }
 
-// RunRetentionGC periodically reclaims expired resources until ctx is canceled. Wired from
+// RunRetention periodically reclaims expired resources until ctx is canceled. Wired from
 // the app only when retention GC is explicitly enabled (it permanently deletes data past
 // the undelete window).
-func RunRetentionGC(ctx context.Context, store RetentionGCStore, root string, interval time.Duration, batch int) {
+func (s *Service) RunRetention(ctx context.Context, interval time.Duration, batch int) {
 	if interval <= 0 {
 		interval = time.Hour
 	}
@@ -1079,10 +884,8 @@ func RunRetentionGC(ctx context.Context, store RetentionGCStore, root string, in
 		batch = resourceRetentionMaxBatch
 	}
 	slog.InfoContext(ctx, "retention gc enabled", "interval", interval.String(), "batch", batch)
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	runSweep := func() {
-		totalResources, totalBytes, err := reclaimRetentionBacklog(ctx, store, root, batch)
+	reclaim := func() {
+		totalResources, totalBytes, err := s.Reclaim(ctx, batch)
 		if err != nil {
 			slog.WarnContext(ctx, "retention gc run failed", "error", err)
 		}
@@ -1092,13 +895,6 @@ func RunRetentionGC(ctx context.Context, store RetentionGCStore, root string, in
 	}
 	// Reclaim an existing backlog immediately instead of waiting a full interval
 	// after every process restart.
-	runSweep()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			runSweep()
-		}
-	}
+	reclaim()
+	every(ctx, interval, reclaim)
 }

@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
 
@@ -303,7 +304,7 @@ func TestNiftiDecompressSidecarRejectsSymlinkedDerivedAncestor(t *testing.T) {
 		root: root, resourceID: "file_series_ancestor", sourceSHA256: strings.Repeat("e", 64),
 	}
 	writeUint16Nifti(t, gz, 3, 2, 2, 2, 1, 1, []uint16{1, 2, 3, 4, 5, 6, 7, 8}, true)
-	if err := os.Symlink(external, filepath.Join(root, resourceDerivedDir)); err != nil {
+	if err := os.Symlink(external, filepath.Join(root, resources.DerivedDir)); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
 	dst, ok := niftiDecompressedSidecarPath(identity)
@@ -339,7 +340,7 @@ func TestNiftiDecompressCannotPublishAfterResourceDeletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer uploadRoot.Close()
-	lock, err := acquireResourceLifecycleLock(context.Background(), uploadRoot, resourceID, "")
+	lock, err := resources.AcquireLock(context.Background(), uploadRoot, resourceID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,14 +350,14 @@ func TestNiftiDecompressCannotPublishAfterResourceDeletion(t *testing.T) {
 		t.Fatal("valid sidecar identity was rejected")
 	}
 	if err := uploadRoot.Remove(filepath.Base(source)); err != nil {
-		_ = lock.release()
+		_ = lock.Release()
 		t.Fatal(err)
 	}
-	if err := lock.removePath(); err != nil {
-		_ = lock.release()
+	if err := uploadRoot.Remove(filepath.Join(".locks", "."+resourceID+"__pyramid.lock")); err != nil {
+		_ = lock.Release()
 		t.Fatal(err)
 	}
-	if err := lock.release(); err != nil {
+	if err := lock.Release(); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(5 * time.Second)
@@ -414,32 +415,10 @@ func TestNiftiDecompressionDoesNotBlockDeletionOrPublishLate(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("NIfTI decompression did not start")
 	}
-	uploadRoot, err := os.OpenRoot(rootPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer uploadRoot.Close()
-	lifecycleLock, err := acquireResourceLifecycleCleanupLock(
-		context.Background(), uploadRoot, resourceID, "",
-	)
-	if err != nil {
+	if err := resources.RemoveUploadedFile(context.Background(), rootPath, resourceID, filepath.Join(rootPath, sourceName)); err != nil {
 		t.Fatalf("deletion waited on NIfTI decompression: %v", err)
 	}
-	if err := ensureResourceFilesystemTombstone(uploadRoot, resourceID); err != nil {
-		_ = lifecycleLock.release()
-		t.Fatal(err)
-	}
-	if _, err := removeOwnedResourceNamespace(uploadRoot, resourceID, sourceName); err != nil {
-		_ = lifecycleLock.release()
-		t.Fatal(err)
-	}
-	if err := lifecycleLock.removePath(); err != nil {
-		_ = lifecycleLock.release()
-		t.Fatal(err)
-	}
-	if err := lifecycleLock.release(); err != nil {
-		t.Fatal(err)
-	}
+
 	close(releaseCopy)
 	select {
 	case err := <-result:
@@ -449,7 +428,7 @@ func TestNiftiDecompressionDoesNotBlockDeletionOrPublishLate(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("late NIfTI publisher did not retire")
 	}
-	entries, err := os.ReadDir(filepath.Join(rootPath, resourceDerivedDir))
+	entries, err := os.ReadDir(filepath.Join(rootPath, resources.DerivedDir))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}
@@ -478,7 +457,7 @@ func TestNiftiPublicationRejectsReplacedStageGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stagePath := filepath.Join(rootPath, resourceDerivedDir, stage.name)
+	stagePath := filepath.Join(rootPath, resources.DerivedDir, stage.name)
 	stageInfo, err := os.Stat(stagePath)
 	if err != nil {
 		t.Fatal(err)
@@ -499,7 +478,7 @@ func TestNiftiPublicationRejectsReplacedStageGeneration(t *testing.T) {
 	}
 	for _, path := range []string{
 		stagePath,
-		filepath.Join(rootPath, resourceDerivedDir, destinationName),
+		filepath.Join(rootPath, resources.DerivedDir, destinationName),
 	} {
 		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("replaced stage survived at %q: %v", path, err)
@@ -532,7 +511,7 @@ func TestNiftiPublicationAcceptsOwnedStageRename(t *testing.T) {
 	); err != nil {
 		t.Fatalf("publish untampered NIfTI stage: %v", err)
 	}
-	if info, err := os.Stat(filepath.Join(rootPath, resourceDerivedDir, destinationName)); err != nil || !info.Mode().IsRegular() {
+	if info, err := os.Stat(filepath.Join(rootPath, resources.DerivedDir, destinationName)); err != nil || !info.Mode().IsRegular() {
 		t.Fatalf("published NIfTI sidecar: info=%v err=%v", info, err)
 	}
 }
@@ -555,7 +534,7 @@ func TestNiftiStageBuildRejectsPathReplacementBeforeAdoption(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stagePath := filepath.Join(rootPath, resourceDerivedDir, stageName)
+	stagePath := filepath.Join(rootPath, resources.DerivedDir, stageName)
 
 	_, err = buildDecompressedNiftiStage(
 		context.Background(),
@@ -588,11 +567,11 @@ func TestNiftiDecompressedSidecarDoesNotAliasNestedResource(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	nestedRoot := filepath.Join(root, "analysis", "job")
-	if err := os.MkdirAll(filepath.Join(nestedRoot, resourceDerivedDir), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(nestedRoot, resources.DerivedDir), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	gz := filepath.Join(nestedRoot, "foo.nii.gz")
-	legacyCollision := filepath.Join(nestedRoot, resourceDerivedDir, "foo.nii")
+	legacyCollision := filepath.Join(nestedRoot, resources.DerivedDir, "foo.nii")
 	ownedValues := []uint16{1, 2, 3, 4, 5, 6, 7, 8}
 	otherValues := []uint16{900, 901, 902, 903, 904, 905, 906, 907}
 	writeUint16Nifti(t, gz, 3, 2, 2, 2, 1, 1, ownedValues, true)

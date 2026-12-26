@@ -12,8 +12,9 @@ manifests and executable tests override version snapshots here.
 
 ```
 cmd/ultra-control          → app, config          (main.go; subcommands: serve [default], migrate)
-internal/app               → config, domain, eventbus, httpapi, runcontrol, store
-internal/httpapi           → domain, eventbus, runcontrol, store, chi
+internal/app               → config, domain, eventbus, httpapi, resources, runcontrol, store
+internal/httpapi           → domain, eventbus, resources, runcontrol, store, chi
+internal/resources         → domain, store
 internal/runcontrol        → domain, eventbus, store
 internal/store (+store/sqlc generated) → domain, pgx
 internal/eventbus          → domain only

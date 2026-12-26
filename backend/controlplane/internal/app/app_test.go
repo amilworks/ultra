@@ -142,28 +142,6 @@ func TestNATSBusConfigClassifiesPredecessorPending(t *testing.T) {
 	}
 }
 
-func TestRetentionGCUploadRootResolvesRelativePath(t *testing.T) {
-	tmp := t.TempDir()
-	t.Chdir(tmp)
-
-	got, err := retentionGCUploadRoot("data/uploads/../uploads")
-	if err != nil {
-		t.Fatalf("retentionGCUploadRoot: %v", err)
-	}
-	want := filepath.Join(tmp, "data", "uploads")
-	if got != want {
-		t.Fatalf("root = %q, want %q", got, want)
-	}
-
-	got, err = retentionGCUploadRoot(" ")
-	if err != nil {
-		t.Fatalf("retentionGCUploadRoot default: %v", err)
-	}
-	if got != want {
-		t.Fatalf("default root = %q, want %q", got, want)
-	}
-}
-
 func TestAppStartBackfillsLegacyDeletedResourceFence(t *testing.T) {
 	t.Parallel()
 	uploadRoot := t.TempDir()

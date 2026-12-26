@@ -110,10 +110,9 @@ func uploadIsOver(status string, known bool, pieces string) bool {
 
 // RunUploadSweep sweeps at once and then every interval, until ctx ends.
 func (s *Service) RunUploadSweep(ctx context.Context, interval time.Duration) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
+	sweep := func() {
 		pass, cancel := context.WithTimeout(ctx, sweepMaxTime)
+		defer cancel()
 		removed, err := s.SweepUploads(pass, sweepMaxUploads)
 		if err != nil && pass.Err() == nil {
 			slog.WarnContext(ctx, "sweep of finished uploads failed", "error", err)
@@ -121,11 +120,7 @@ func (s *Service) RunUploadSweep(ctx context.Context, interval time.Duration) {
 		if removed > 0 {
 			slog.InfoContext(ctx, "pieces of finished uploads removed", "uploads", removed)
 		}
-		cancel()
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
 	}
+	sweep()
+	every(ctx, interval, sweep)
 }

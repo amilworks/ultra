@@ -1,6 +1,7 @@
 package resources
 
 import (
+	"net/url"
 	"path/filepath"
 	"strings"
 	"unicode"
@@ -27,4 +28,9 @@ func SafePathToken(value string) string {
 		}
 	}
 	return strings.Trim(builder.String(), ".")
+}
+
+// StorageURI is how the catalog names a file on disk.
+func StorageURI(path string) string {
+	return (&url.URL{Scheme: "file", Path: filepath.Clean(path)}).String()
 }

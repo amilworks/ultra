@@ -23,12 +23,20 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from ultra_deepagents.imaging.derivative_manifest import (
+from ultra_deepagents.derivatives.errors import (
     DeterministicDerivativeError,
     StaleDerivativeJobError,
     TransientDerivativeError,
-    _publication_lock,
 )
+from ultra_deepagents.derivatives.files import (
+    digest_file,
+    encode_record,
+    fsync_directory,
+    parse_strict_json,
+    read_regular,
+    write_atomic,
+)
+from ultra_deepagents.derivatives.locks import DerivativeTarget, publication_lock
 
 VIDEO_MANIFEST_SCHEMA = "ultra.image-video-export-manifest.v1"
 VIDEO_RECIPE_SCHEMA = "ultra.image-video-export-recipe.v1"
@@ -276,65 +284,13 @@ def _validate_job(job: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _regular_source_snapshot(path: Path) -> tuple[int, int, int, int, int]:
+def _write_record(path: Path, record: dict[str, Any]) -> None:
     try:
-        info = path.lstat()
-    except FileNotFoundError as exc:
-        raise StaleDerivativeJobError("source_generation_changed") from exc
-    except OSError as exc:
-        raise TransientDerivativeError("source_unavailable") from exc
-    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
-        raise StaleDerivativeJobError("source_generation_changed")
-    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-
-
-def _verify_source(
-    path: Path, expected_sha256: str, expected_size: int
-) -> tuple[int, int, int, int, int]:
-    before = _regular_source_snapshot(path)
-    if before[2] != expected_size:
-        raise StaleDerivativeJobError("catalog_source_size_mismatch")
-    digest = hashlib.sha256()
-    try:
-        with path.open("rb") as stream:
-            while chunk := stream.read(1024 * 1024):
-                digest.update(chunk)
-    except FileNotFoundError as exc:
-        raise StaleDerivativeJobError("source_generation_changed") from exc
-    except OSError as exc:
-        raise TransientDerivativeError("source_unavailable") from exc
-    after = _regular_source_snapshot(path)
-    if before != after:
-        raise StaleDerivativeJobError("source_generation_changed")
-    if digest.hexdigest() != expected_sha256:
-        raise StaleDerivativeJobError("catalog_source_digest_mismatch")
-    return after
-
-
-def _atomic_json(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    temporary = path.parent / f".{path.name}.tmp-{secrets.token_hex(8)}"
-    data = (
-        json.dumps(payload, allow_nan=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
-        + b"\n"
-    )
-    try:
-        descriptor = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        with os.fdopen(descriptor, "wb") as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-        directory = os.open(path.parent, os.O_RDONLY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_atomic(path, encode_record(record), mode=0o600, infix="tmp-")
+        fsync_directory(path.parent)
     except OSError as exc:
         raise TransientDerivativeError("video_status_publication_failed") from exc
-    finally:
-        with suppress(OSError):
-            temporary.unlink()
 
 
 def _png_dimensions(data: bytes) -> tuple[int, int]:
@@ -420,33 +376,15 @@ def _fetch_frame(
     return data
 
 
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    try:
-        with path.open("rb") as stream:
-            while chunk := stream.read(1024 * 1024):
-                digest.update(chunk)
-    except OSError as exc:
-        raise TransientDerivativeError("video_artifact_unavailable") from exc
-    return digest.hexdigest()
-
-
 def _manifest_ready(job: dict[str, Any]) -> bool:
-    manifest_path: Path = job["manifest_path"]
     try:
-        info = manifest_path.lstat()
-        if (
-            stat.S_ISLNK(info.st_mode)
-            or not stat.S_ISREG(info.st_mode)
-            or not (2 <= info.st_size <= MAX_MARKER_BYTES)
-        ):
-            return False
-        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, json.JSONDecodeError):
+        payload = parse_strict_json(
+            read_regular(job["manifest_path"], label="video manifest", max_bytes=MAX_MARKER_BYTES)
+        )
+    except (OSError, ValueError):
         return False
     if (
-        not isinstance(payload, dict)
-        or payload.get("schema") != VIDEO_MANIFEST_SCHEMA
+        payload.get("schema") != VIDEO_MANIFEST_SCHEMA
         or payload.get("render_id") != job["render_id"]
     ):
         return False
@@ -483,16 +421,14 @@ def _manifest_ready(job: dict[str, Any]) -> bool:
     ):
         return False
     try:
-        output_info = job["output_path"].lstat()
-        if (
-            stat.S_ISLNK(output_info.st_mode)
-            or not stat.S_ISREG(output_info.st_mode)
-            or output_info.st_size != artifact["size_bytes"]
-        ):
-            return False
-        return _sha256_file(job["output_path"]) == artifact["sha256"]
-    except (OSError, TransientDerivativeError):
+        digest, identity = digest_file(job["output_path"], label="video")
+    except (OSError, ValueError):
         return False
+    return digest == artifact["sha256"] and identity.size_bytes == artifact["size_bytes"]
+
+
+def _target(job: dict[str, Any]) -> DerivativeTarget:
+    return DerivativeTarget(job["output_path"].parent.parent, job["resource_id"], job["src_path"])
 
 
 def run_video_export_job(raw_job: dict[str, Any]) -> dict[str, Any]:
@@ -502,16 +438,12 @@ def run_video_export_job(raw_job: dict[str, Any]) -> dict[str, Any]:
     parsed_base = urllib.parse.urlparse(control_base_url)
     if parsed_base.scheme not in {"http", "https"} or not parsed_base.netloc or not worker_token:
         raise TransientDerivativeError("video_frame_service_not_configured")
-    source: Path = job["src_path"]
     output: Path = job["output_path"]
     recipe: dict[str, Any] = job["recipe"]
-    _verify_source(source, job["source_sha256"], job["source_size_bytes"])
-    # Reuse the resource-wide lifecycle lock used by strict pyramid publication.
-    # A dummy __pyramid destination intentionally maps to the same resource lock;
-    # no pyramid artifact is created here.
-    lifecycle_destination = output.parent / f"{job['resource_id']}__pyramid.tif"
-    with _publication_lock(lifecycle_destination, source):
-        _verify_source(source, job["source_sha256"], job["source_size_bytes"])
+    target = _target(job)
+    generation = target.verify_source(job["source_sha256"], job["source_size_bytes"])
+    with publication_lock(target):
+        target.require_unchanged(generation)
         if _manifest_ready(job):
             return {
                 "resource_id": job["resource_id"],
@@ -534,7 +466,7 @@ def run_video_export_job(raw_job: dict[str, Any]) -> dict[str, Any]:
             "frames_completed": 0,
             "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
-        _atomic_json(job["progress_path"], progress)
+        _write_record(job["progress_path"], progress)
         temporary = output.parent / f".{output.stem}.tmp-{secrets.token_hex(8)}.mp4"
         stderr_file = None
         process: subprocess.Popen[bytes] | None = None
@@ -623,7 +555,7 @@ def run_video_export_job(raw_job: dict[str, Any]) -> dict[str, Any]:
                 ):
                     progress["frames_completed"] = completed
                     progress["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-                    _atomic_json(job["progress_path"], progress)
+                    _write_record(job["progress_path"], progress)
                     last_progress = time.monotonic()
             process.stdin.close()
             return_code = process.wait(timeout=300)
@@ -637,17 +569,12 @@ def run_video_export_job(raw_job: dict[str, Any]) -> dict[str, Any]:
                 or temporary_info.st_size <= 0
             ):
                 raise TransientDerivativeError("video_encoding_failed")
-            artifact_sha256 = _sha256_file(temporary)
-            _verify_source(source, job["source_sha256"], job["source_size_bytes"])
+            artifact_sha256, artifact = digest_file(temporary, label="video")
+            target.require_unchanged(generation)
             os.replace(temporary, output)
             with output.open("rb") as artifact_stream:
                 os.fsync(artifact_stream.fileno())
-            directory = os.open(output.parent, os.O_RDONLY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
-            output_info = output.stat()
+            fsync_directory(output.parent)
             manifest = {
                 "schema": VIDEO_MANIFEST_SCHEMA,
                 "render_id": job["render_id"],
@@ -657,7 +584,7 @@ def run_video_export_job(raw_job: dict[str, Any]) -> dict[str, Any]:
                 "artifact": {
                     "basename": output.name,
                     "sha256": artifact_sha256,
-                    "size_bytes": output_info.st_size,
+                    "size_bytes": artifact.size_bytes,
                     "media_type": "video/mp4",
                     "width": width + (width % 2),
                     "height": height + (height % 2),
@@ -665,7 +592,7 @@ def run_video_export_job(raw_job: dict[str, Any]) -> dict[str, Any]:
                     "fps": recipe["fps"],
                 },
             }
-            _atomic_json(job["manifest_path"], manifest)
+            _write_record(job["manifest_path"], manifest)
             for marker in (job["queued_path"], job["progress_path"], job["failed_path"]):
                 with suppress(OSError):
                     marker.unlink()
@@ -709,9 +636,8 @@ def write_video_failure_marker(raw_job: dict[str, Any] | None, code: str) -> str
             "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "code": code if re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code) else "video_export_failed",
         }
-        lifecycle_destination = job["output_path"].parent / f"{job['resource_id']}__pyramid.tif"
-        with _publication_lock(lifecycle_destination, job["src_path"]):
-            _atomic_json(job["failed_path"], marker)
+        with publication_lock(_target(job)):
+            _write_record(job["failed_path"], marker)
             for stale in (job["queued_path"], job["progress_path"]):
                 with suppress(OSError):
                     stale.unlink()

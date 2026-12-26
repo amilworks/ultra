@@ -27,7 +27,7 @@ from test_scene3d_ply import (
     write_ply,
     write_postshot_splats,
 )
-from ultra_deepagents.imaging.derivative_manifest import (
+from ultra_deepagents.derivatives.errors import (
     DeterministicDerivativeError,
     StaleDerivativeJobError,
     TransientDerivativeError,

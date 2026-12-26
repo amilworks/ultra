@@ -16,15 +16,15 @@ from __future__ import annotations
 
 import math
 import os
-import tempfile
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import suppress
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from ultra_deepagents.imaging.derivative_manifest import DeterministicDerivativeError
+from ultra_deepagents.derivatives.errors import DeterministicDerivativeError
+from ultra_deepagents.derivatives.files import write_atomic
 from ultra_deepagents.scene3d import ply
 from ultra_deepagents.scene3d.chunks import CHUNK_NAME, chunk_frame, pack_upc1_chunk
 
@@ -271,21 +271,6 @@ def _levels(source_rows: np.ndarray, rates: tuple[float, ...]) -> np.ndarray:
     return levels
 
 
-def _atomic_write(path: str, payload: bytes) -> None:
-    directory = os.path.dirname(path) or "."
-    descriptor, temporary = tempfile.mkstemp(prefix=f".{os.path.basename(path)}.", dir=directory)
-    try:
-        with os.fdopen(descriptor, "wb") as stream:
-            os.fchmod(stream.fileno(), 0o644)
-            stream.write(payload)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-    finally:
-        with suppress(OSError):
-            os.unlink(temporary)
-
-
 class _ChunkSet:
     """Fixed-capacity per-tier buffers and their emitted manifest entries."""
 
@@ -346,7 +331,7 @@ class _ChunkSet:
         )
         index = len(self.entries)
         name = CHUNK_NAME.format(index=index)
-        _atomic_write(os.path.join(self.directory, name), payload)
+        write_atomic(Path(self.directory) / name, payload)
         self.entries.append(
             {
                 "index": index,

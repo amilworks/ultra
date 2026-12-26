@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from ultra_deepagents.imaging.derivative_manifest import TransientDerivativeError
+from ultra_deepagents.derivatives.errors import TransientDerivativeError
 from ultra_deepagents.scene3d import rad_lod
 
 

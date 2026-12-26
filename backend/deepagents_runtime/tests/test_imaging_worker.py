@@ -21,14 +21,14 @@ from types import SimpleNamespace
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from ultra_deepagents.imaging import bioio_engine, worker
-from ultra_deepagents.imaging import engine as imaging_engine
-from ultra_deepagents.imaging.convert import ConvertResult
-from ultra_deepagents.imaging.derivative_manifest import (
+from ultra_deepagents.derivatives.errors import (
     DeterministicDerivativeError,
     StaleDerivativeJobError,
     TransientDerivativeError,
 )
+from ultra_deepagents.imaging import bioio_engine, worker
+from ultra_deepagents.imaging import engine as imaging_engine
+from ultra_deepagents.imaging.convert import ConvertResult
 from ultra_deepagents.imaging.job import run_derive_pyramid_job
 from ultra_deepagents.imaging.transcode import TranscodeResult
 

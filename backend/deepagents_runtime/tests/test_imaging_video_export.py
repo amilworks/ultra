@@ -8,12 +8,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from ultra_deepagents.imaging import video_export
-from ultra_deepagents.imaging.derivative_manifest import (
+from ultra_deepagents.derivatives.errors import (
     DeterministicDerivativeError,
     StaleDerivativeJobError,
     TransientDerivativeError,
 )
+from ultra_deepagents.imaging import video_export
 from ultra_deepagents.imaging.video_export import run_video_export_job
 from ultra_deepagents.imaging.worker import _extract_supported_payload
 

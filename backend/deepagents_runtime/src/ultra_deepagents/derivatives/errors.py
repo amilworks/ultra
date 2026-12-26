@@ -1,0 +1,50 @@
+"""How a derivative job can fail.
+
+The class tells the worker what to do with the job, the code tells an operator why. A code
+can reach a client, so it never carries a path or the message of a library.
+"""
+
+from __future__ import annotations
+
+import errno
+import re
+
+_TRANSIENT_IO_ERRNOS = frozenset(
+    {
+        errno.EAGAIN,
+        errno.EBUSY,
+        errno.EIO,
+        errno.EMFILE,
+        errno.ENFILE,
+        errno.ENOMEM,
+        errno.ENOSPC,
+        errno.ESTALE,
+        errno.ETIMEDOUT,
+    }
+)
+
+
+class DerivativeJobError(RuntimeError):
+    """Sanitized worker-visible failure with a stable, non-sensitive code."""
+
+    def __init__(self, code: str) -> None:
+        if not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code):
+            raise ValueError("invalid derivative failure code")
+        self.code = code
+        super().__init__(code)
+
+
+class StaleDerivativeJobError(DerivativeJobError):
+    """The queued catalog generation is no longer current; retire without a marker."""
+
+
+class DeterministicDerivativeError(DerivativeJobError):
+    """The same immutable source/spec will fail again; terminate and mark it."""
+
+
+class TransientDerivativeError(DerivativeJobError):
+    """A dependency or temporary runtime condition should be retried."""
+
+
+def is_transient_io_error(exc: BaseException) -> bool:
+    return isinstance(exc, OSError) and exc.errno in _TRANSIENT_IO_ERRNOS

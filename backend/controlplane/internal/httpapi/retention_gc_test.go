@@ -1115,80 +1115,99 @@ func TestRemoveUploadedFileRejectsSymlinkedSource(t *testing.T) {
 	}
 }
 
-func TestGoLifecycleLockContendsWithPythonPublisher(t *testing.T) {
+// The Python image worker and this process must agree on every lock file name.
+func TestGoLocksContendWithPythonWorker(t *testing.T) {
 	t.Parallel()
 	python, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skip("python3 is unavailable")
 	}
-	root := t.TempDir()
-	const resourceID = "file_cross_language"
-	source := filepath.Join(root, resourceID+"__source.tif")
-	if err := os.WriteFile(source, []byte("source"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	uploadRoot, err := os.OpenRoot(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer uploadRoot.Close()
-	lock, err := acquireResourceLifecycleLock(context.Background(), uploadRoot, resourceID, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	lockReleased := false
-	defer func() {
-		if !lockReleased {
-			_ = lock.release()
-		}
-	}()
-
 	_, testFile, _, ok := runtime.Caller(0)
 	if !ok {
 		t.Fatal("resolve test source path")
 	}
 	pythonSource := filepath.Clean(filepath.Join(filepath.Dir(testFile), "..", "..", "..", "deepagents_runtime", "src"))
-	destination := filepath.Join(root, resourceDerivedDir, resourceID+"__pyramid.tif")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	command := exec.CommandContext(ctx, python, "-c", `
+	const resourceID = "file_cross_language"
+	type acquire func(context.Context, *os.Root) (*resourceLifecycleLock, error)
+	locks := map[string]acquire{
+		"publication_lock(target)": func(ctx context.Context, root *os.Root) (*resourceLifecycleLock, error) {
+			return acquireResourceLifecycleLock(ctx, root, resourceID, "")
+		},
+	}
+	for _, kind := range []string{"pyramid", "scene3d"} {
+		locks[fmt.Sprintf("work_lock(target, %q)", kind)] = func(ctx context.Context, root *os.Root) (*resourceLifecycleLock, error) {
+			return acquireResourceDerivationLock(ctx, root, resourceID, kind, "")
+		}
+	}
+	for pythonLock, acquireInGo := range locks {
+		t.Run(pythonLock, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			source := filepath.Join(root, resourceID+"__source.tif")
+			if err := os.WriteFile(source, []byte("source"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			uploadRoot, err := os.OpenRoot(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer uploadRoot.Close()
+			lock, err := acquireInGo(context.Background(), uploadRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lockReleased := false
+			defer func() {
+				if !lockReleased {
+					_ = lock.release()
+				}
+			}()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			command := exec.CommandContext(ctx, python, "-c", `
 import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-from ultra_deepagents.imaging import derivative_manifest
+from ultra_deepagents.derivatives.locks import DerivativeTarget, publication_lock, work_lock
+target = DerivativeTarget(Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]))
 print("ready", flush=True)
-with derivative_manifest._publication_lock(Path(sys.argv[2]), Path(sys.argv[3])):
+with `+pythonLock+`:
     print("acquired", flush=True)
-`, pythonSource, destination, source)
-	stdout, err := command.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var stderr strings.Builder
-	command.Stderr = &stderr
-	if err := command.Start(); err != nil {
-		t.Fatal(err)
-	}
-	waited := make(chan error, 1)
-	go func() { waited <- command.Wait() }()
-	scanner := bufio.NewScanner(stdout)
-	if !scanner.Scan() || scanner.Text() != "ready" {
-		t.Fatalf("python publisher did not become ready: line=%q err=%v stderr=%s", scanner.Text(), scanner.Err(), stderr.String())
-	}
-	select {
-	case err := <-waited:
-		t.Fatalf("python publisher bypassed Go lifecycle lock: %v stderr=%s", err, stderr.String())
-	case <-time.After(150 * time.Millisecond):
-	}
-	if err := lock.release(); err != nil {
-		t.Fatal(err)
-	}
-	lockReleased = true
-	if !scanner.Scan() || scanner.Text() != "acquired" {
-		t.Fatalf("python publisher did not acquire released Go lock: line=%q err=%v stderr=%s", scanner.Text(), scanner.Err(), stderr.String())
-	}
-	if err := <-waited; err != nil {
-		t.Fatalf("python publisher exited with error: %v stderr=%s", err, stderr.String())
+`, pythonSource, root, resourceID, source)
+			stdout, err := command.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stderr strings.Builder
+			command.Stderr = &stderr
+			if err := command.Start(); err != nil {
+				t.Fatal(err)
+			}
+			scanner := bufio.NewScanner(stdout)
+			if !scanner.Scan() || scanner.Text() != "ready" {
+				_ = command.Wait()
+				t.Fatalf("python worker did not become ready: line=%q err=%v stderr=%s", scanner.Text(), scanner.Err(), stderr.String())
+			}
+			acquired := make(chan string, 1)
+			go func() {
+				scanner.Scan()
+				acquired <- scanner.Text()
+			}()
+			select {
+			case line := <-acquired:
+				t.Fatalf("python worker did not wait for the lock that Go holds: line=%q", line)
+			case <-time.After(150 * time.Millisecond):
+			}
+			if err := lock.release(); err != nil {
+				t.Fatal(err)
+			}
+			lockReleased = true
+			line := <-acquired
+			if err := command.Wait(); err != nil || line != "acquired" {
+				t.Fatalf("python worker did not get the lock that Go released: line=%q err=%v stderr=%s", line, err, stderr.String())
+			}
+		})
 	}
 }
 

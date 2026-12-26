@@ -21,12 +21,13 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from ultra_deepagents.imaging.derivative_manifest import (
+from ultra_deepagents.derivatives.errors import (
     DeterministicDerivativeError,
     StaleDerivativeJobError,
     TransientDerivativeError,
-    _publication_lock,
 )
+from ultra_deepagents.derivatives.locks import publication_lock
+from ultra_deepagents.imaging.derivative_manifest import pyramid_target
 from ultra_deepagents.imaging.job import run_derive_pyramid_job
 from ultra_deepagents.imaging.video_export import (
     run_video_export_job,
@@ -230,7 +231,7 @@ def _write_failure_marker(job: dict[str, Any] | None, exc: DeterministicDerivati
         src = (job or {}).get("src_path")
         if not dst or not src:
             return "not_applicable"
-        with _publication_lock(Path(str(dst)), Path(str(src))):
+        with publication_lock(pyramid_target(Path(str(dst)), Path(str(src)))):
             marker = _failure_marker_path(str(dst))
             directory = os.path.dirname(marker)
             os.makedirs(directory, exist_ok=True)

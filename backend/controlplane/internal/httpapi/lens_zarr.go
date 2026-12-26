@@ -96,6 +96,9 @@ func (engine *lensEngine) describeBundle(
 	document.Store = lensStoreAddress(source.digest)
 	document.Ultra.Semantics = semantics
 	document.Ultra.Images = images
+	if len(images) == 0 || images[0].Path != picture.path {
+		document.savedAs = picture.path
+	}
 	return document, nil
 }
 
@@ -166,9 +169,10 @@ func (zarr *lensZarrStore) describe(picture lensZarrGroup) (lensDocument, error)
 			return lensDocument{}, err
 		}
 		if number == 0 {
-			if sampleBytes = array.sampleBytes(); sampleBytes == 0 {
+			if sampleBytes = lensZarrTypes[array.number()]; sampleBytes == 0 {
 				return lensDocument{}, lensUnsupported(lensReasonDataType)
 			}
+			document.picture = array.maskPicture(picture.ome.Multiscales[0].Axes)
 		}
 		smallest = min(smallest, array.volumeBytes(picture.ome.Multiscales[0].Axes, sampleBytes))
 	}
@@ -369,32 +373,52 @@ func (zarr *lensZarrStore) read(path string) (string, error) {
 	return string(text), nil
 }
 
-// lensZarrTypes are the sizes of the samples the reader knows: names of Zarr v3, and those
-// of Zarr v2 without their byte order.
+// lensZarrTypes are the sizes of the samples the reader knows.
 var lensZarrTypes = map[string]int64{
 	"bool": 1, "int8": 1, "int16": 2, "int32": 4, "int64": 8,
 	"uint8": 1, "uint16": 2, "uint32": 4, "uint64": 8,
 	"float16": 2, "float32": 4, "float64": 8,
-	"b1": 1, "i1": 1, "i2": 2, "i4": 4, "i8": 8,
-	"u1": 1, "u2": 2, "u4": 4, "u8": 8,
-	"f2": 2, "f4": 4, "f8": 8,
 }
 
-// sampleBytes is 0 for a type the reader does not know.
-func (array lensZarrArray) sampleBytes() int64 {
+// lensZarrV2Types are the names of these types in Zarr v2, without their byte order.
+var lensZarrV2Types = map[string]string{
+	"b1": "bool", "i1": "int8", "i2": "int16", "i4": "int32", "i8": "int64",
+	"u1": "uint8", "u2": "uint16", "u4": "uint32", "u8": "uint64",
+	"f2": "float16", "f4": "float32", "f8": "float64",
+}
+
+// number is the type of the samples in the words of Zarr v3.
+func (array lensZarrArray) number() string {
 	var name string
 	_ = json.Unmarshal(array.DataType, &name)
 	if name == "" {
 		_ = json.Unmarshal(array.DType, &name)
 	}
-	return lensZarrTypes[strings.TrimLeft(name, "<>|=")]
+	name = strings.TrimLeft(name, "<>|=")
+	return cmp.Or(lensZarrV2Types[name], name)
+}
+
+// maskPicture counts time points and channels like the reader. An axis of unknown meaning is shown as
+// channels.
+func (array lensZarrArray) maskPicture(axes []lensAxis) maskPicture {
+	picture := maskPicture{channels: 1, times: 1, number: array.number()}
+	for i, size := range array.Shape {
+		switch array.meaning(i, axes) {
+		case "space":
+		case "time":
+			picture.times = int(size)
+		default:
+			picture.channels *= int(size)
+		}
+	}
+	return picture
 }
 
 // volumeBytes is the size of the array for one channel and one time point.
 func (array lensZarrArray) volumeBytes(axes []lensAxis, sampleBytes int64) int64 {
 	factors := []int64{sampleBytes}
 	for i, size := range array.Shape {
-		if array.isSpatial(i, axes) {
+		if array.meaning(i, axes) == "space" {
 			factors = append(factors, size)
 		}
 	}
@@ -405,25 +429,27 @@ func (array lensZarrArray) volumeBytes(axes []lensAxis, sampleBytes int64) int64
 	return bytes
 }
 
-// isSpatial tells the axes of space from time and channels. An axis of unknown meaning is
-// shown as channels.
-func (array lensZarrArray) isSpatial(i int, axes []lensAxis) bool {
+// meaning tells the axes of space from time and channels: names come first, because files with right
+// names and wrong types exist. The first versions had neither, and only one order.
+func (array lensZarrArray) meaning(i int, axes []lensAxis) string {
 	var axis lensAxis
-	switch {
+	switch at := 5 - len(array.Shape) + i; {
 	case len(axes) == len(array.Shape):
 		axis = axes[i]
 	case len(array.DimensionNames) == len(array.Shape):
 		axis.Name = array.DimensionNames[i]
-	default:
-		return i >= len(array.Shape)-3
+	case at >= 0:
+		axis.Name = "tczyx"[at : at+1]
 	}
 	switch strings.ToLower(axis.Name) {
 	case "x", "y", "z":
-		return true
-	case "t", "time", "c", "ch", "channel", "channels":
-		return false
+		return "space"
+	case "t", "time":
+		return "time"
+	case "c", "ch", "channel", "channels":
+		return "channel"
 	}
-	return axis.Type == "space"
+	return axis.Type
 }
 
 // lensBareNumber finds what Python writes into JSON although JSON has no word for it. The

@@ -32,10 +32,15 @@ func TestLensExampleOfTheContractIsAsItIsDescribed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, example, _ := strings.Cut(string(contract), "```jsonc\n")
+	checkLensContract(t, "the example in wire.md", []byte(lensTestExample(string(contract), "")), &openapi.LensDocument{})
+}
+
+// lensTestExample is the first example after a text in wire.md, without its comments.
+func lensTestExample(contract, after string) string {
+	_, contract, _ = strings.Cut(contract, after)
+	_, example, _ := strings.Cut(contract, "```jsonc\n")
 	example, _, _ = strings.Cut(example, "```")
-	example = regexp.MustCompile(`(?m)^\s*//.*$`).ReplaceAllString(example, "")
-	checkLensContract(t, "the example in wire.md", []byte(example), &openapi.LensDocument{})
+	return regexp.MustCompile(`(?m)^\s*//.*$`).ReplaceAllString(example, "")
 }
 
 func TestLensAnswersAsItIsDescribed(t *testing.T) {

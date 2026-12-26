@@ -68,6 +68,34 @@ below is `400`.
 }
 ```
 
+One more fact, `masks`, is not for the reader but for the interface:
+
+```jsonc
+{
+  "masks": {
+    // The digest that the catalogue holds of the file. What is saved belongs to it.
+    "source_sha256": "b5bb9d8014a0f9b1d61e21e796d78dccdf1352f23cd32812f4850b878ae4944c",
+    // Whether the caller may change the file.
+    "may_save": true,
+    // Entries of `ultra_viewer_calibration_v1` as they are stored, the previous viewer's among them.
+    "saved": [
+      {
+        "channel": 0, "t": 0, "render_mode": "mask", "revision": 3,
+        "threshold_method": "manual", "threshold_value": 1500, "threshold_foreground": "above",
+        // Otsu's threshold at the time of saving, and which samples it is from.
+        "threshold_provenance": {
+          "method": "otsu-256-v1", "value": 1310, "domain": "raw", "foreground": "above",
+          "channel": 0, "t": 0, "bins": 256,
+          "sample_scope": "volume", "sample_count": 38400, "z_samples": [0, 1, 2, 3, 4, 5, 6, 7],
+          "sampling_algorithm": "scalar-profile-otsu-256-v1", "sampling_strategy": "exact",
+          "source_sha256": "b5bb9d8014a0f9b1d61e21e796d78dccdf1352f23cd32812f4850b878ae4944c"
+        }
+      }
+    ]
+  }
+}
+```
+
 | Field | Meaning |
 |---|---|
 | `metadata` | For Zarr v3 the `zarr.json` of the picture's group and of each array in its `multiscales`. For Zarr v2 the `.zgroup`, `.zattrs` and `.zarray` files. The server finds the arrays through `multiscales[0].datasets[].path` and reads nothing else into the document. If `?semantics=` leads to other levels, the `zarr.json` of the group names those, and is then not the text that lies in the store |
@@ -83,6 +111,8 @@ below is `400`.
 | `no_data` | A stored code, not a physical value. The server sends the one that GDAL writes into a TIFF |
 | `images` | The pictures in a file that holds several. `GET …/lens?image={path}` opens another one |
 | `notes` | Facts the interface discloses, as stable codes. The list is in section 4 |
+| `masks` | Thresholds that are saved with the file, for the picture of this document only. Left out if there are none and the caller may not save any, if the file has no digest, and if the document would be over its limit with them. |
+| `masks.saved` | A threshold is a stored number, and what lies above it is the mask. `render_mode` other than `mask` means that somebody has taken it away. The first picture of a file has entries without `image`; those of another one name its path there. How they are saved is in section 6 |
 | `preparing` | Is there while the server unpacks a series of which the first time points can be shown already: how many `times` those are, and the `progress` of the whole file, from 0 to 1. The document has to be asked for again, about once a second, until this is gone. Only then is it known that the file is not damaged |
 
 A reader ignores a fact that it does not know. One that changes what the numbers mean needs a new
@@ -541,3 +571,52 @@ list that stands for nothing is named in the log at the start.
 
 If the server does not know the format of a file, it reads the file and its copy once, at the
 first request, to compare their digests.
+
+## 6. Saving a threshold
+
+```
+PATCH /v2/resources/{id}
+```
+
+```jsonc
+{
+  "metadata": {
+    "ultra_viewer_calibration_v1": {
+      "version": 1,
+      "source_sha256": "b5bb9d8014a0f9b1d61e21e796d78dccdf1352f23cd32812f4850b878ae4944c",
+      "selections": {
+        // As in `masks.saved`, with `expected_revision` in place of `revision`.
+        "c0:t0": { "channel": 0, "t": 0, "render_mode": "mask", "expected_revision": 3 }
+      }
+    }
+  }
+}
+```
+
+Both viewers read and write it. An entry is about one channel at one time point of one picture. Its key is
+`c{channel}:t{time}` for the first picture of a file, and `c{channel}:t{time}:{image}` for another one,
+whose path is in its field `image`, too. A patch names the entries that it changes, all of the same
+picture, and the others stay as they are.
+
+| Field | Meaning |
+|---|---|
+| `channel`, `t` | Counted from 0, as in the document. What is saved for a time point holds until the next one that has an entry, and the first one holds for those before it, too. The previous viewer shows it at its own time point only |
+| `image` | The path of the picture, as in `images`. Left out for the first one of a file |
+| `render_mode` | `mask`, or `auto` once somebody has taken it away. The previous viewer also saves `intensity` |
+| `threshold_value` | A stored number. For whole numbers the server rounds it down and limits it to the range of the type, from one below its smallest number, so that everything can lie above. For floats it takes the nearest number that the type has |
+| `threshold_method` | `otsu-256-v1` if the value is that of `threshold_provenance`, else `manual` |
+| `threshold_foreground` | Always `above` |
+| `threshold_provenance` | Otsu's threshold at this time point, and which samples it is from. It is there for a threshold that was set by hand, too. `sampling_algorithm` is `scalar-profile-otsu-256-v1` for the samples that both viewers take, and `lens-otsu-256-v1` for those that the engine takes where these would be too much to load |
+| `expected_revision` | Sent only: the `revision` that the caller has seen, 0 if there was none. One more is stored as `revision` |
+
+| Status | Meaning |
+|---|---|
+| `200` | Saved. The resource in the answer has all entries as they are now |
+| `400` | An entry is not valid: an unknown field, a channel, time point or picture that the file does not have, another digest than the file's |
+| `404` | Unknown file, or one of somebody else. Whoever only has a share of it may not change it |
+| `409` | Somebody else has saved this entry meanwhile, or the file was replaced |
+| `422` | Neither the engine nor the previous viewer can show this file as a mask |
+| `503` | The file is being prepared, or too much is in memory. `Retry-After` says when to ask again |
+
+What is saved belongs to the content of a file. Once a file has another digest, its old entries are no
+longer sent, and the next one that is saved takes their place.

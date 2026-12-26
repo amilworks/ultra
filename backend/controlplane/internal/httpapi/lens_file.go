@@ -135,6 +135,10 @@ func (engine *lensEngine) describeFile(
 	if err != nil {
 		return lensDocument{}, err
 	}
+	savedAs := image
+	if picture == file.pictures[0] {
+		savedAs = ""
+	}
 	if len(file.pictures) > 1 {
 		inGroup := make(map[string]string, len(metadata))
 		for path, text := range metadata {
@@ -148,8 +152,11 @@ func (engine *lensEngine) describeFile(
 	if file.job != nil {
 		facts.Preparing = &lensProgress{Progress: file.job.progress(), Times: file.job.times()}
 	}
+	shape := picture.grids[0].shape
 	return lensDocument{
 		Store: lensStoreAddress(file.digest), Image: image, Metadata: metadata, Ultra: &facts,
+		picture: maskPicture{channels: int(shape[1]), times: int(shape[0]), number: picture.number.String()},
+		savedAs: savedAs,
 	}, nil
 }
 

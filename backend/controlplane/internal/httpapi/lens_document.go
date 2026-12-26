@@ -61,6 +61,10 @@ type lensDocument struct {
 	// store are unchanged.
 	Metadata map[string]string `json:"metadata"`
 	Ultra    *lensFacts        `json:"ultra,omitempty"`
+
+	// picture is what a saved threshold has to fit, and savedAs the name that the picture has there.
+	picture maskPicture
+	savedAs string
 }
 
 // lensFacts are those OME-Zarr has no place for. What the file does not say is left out.
@@ -74,6 +78,7 @@ type lensFacts struct {
 	NoData *float64    `json:"no_data,omitempty"`
 	Images []lensImage `json:"images,omitempty"`
 	Notes  []string    `json:"notes,omitempty"`
+	Masks  *lensMasks  `json:"masks,omitempty"`
 	// Preparing is there while the server unpacks a series of which the first time points can be shown.
 	Preparing *lensProgress `json:"preparing,omitempty"`
 }
@@ -135,7 +140,9 @@ func (deps ServerDeps) handleGetUploadLens(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, errors.New("semantics is intensity, labels or rgb"))
 		return
 	}
-	body, err := deps.lensDocumentBody(r.Context(), authorization, query.Get("image"), semantics)
+	resource := authorization.catalogResource
+	maySave := resource != nil && resourceOwnedByPrincipal(*resource, deps.principalFromRequest(r, ""))
+	body, err := deps.lensDocumentBody(r.Context(), authorization, query.Get("image"), semantics, maySave)
 	if err != nil {
 		writeLensDocumentError(w, r, err)
 		return
@@ -145,34 +152,48 @@ func (deps ServerDeps) handleGetUploadLens(w http.ResponseWriter, r *http.Reques
 }
 
 func (deps ServerDeps) lensDocumentBody(
-	ctx context.Context, authorization uploadServingAuthorization, image, semantics string,
+	ctx context.Context, authorization uploadServingAuthorization, image, semantics string, maySave bool,
 ) ([]byte, error) {
 	source, err := deps.openLensSource(authorization)
 	if err != nil {
 		return nil, err
 	}
 	defer source.close()
-	var document lensDocument
-	if source.format == lensFormatOMEZarr {
-		document, err = deps.lens.describeBundle(ctx, source, image, semantics)
-	} else {
-		document, err = deps.lens.describeFile(ctx, source, image, semantics)
-	}
+	document, err := deps.lens.describe(ctx, source, image, semantics)
 	if err != nil {
 		return nil, err
 	}
 	document.Format = "ultra-lens"
 	document.Version = 1
+	document.Ultra.Masks = masksOf(authorization.record, document, maySave)
+	body, err := encodeLensDocument(document)
+	if err == nil && len(body) > lensDocumentBytes && document.Ultra.Masks != nil {
+		// The picture is worth more than what is saved with it.
+		document.Ultra.Masks = nil
+		body, err = encodeLensDocument(document)
+	}
+	if err == nil && len(body) > lensDocumentBytes {
+		err = lensUnreadable(lensReasonTooLarge)
+	}
+	return body, err
+}
+
+// describe says what a picture of a file is, and what its numbers mean.
+func (engine *lensEngine) describe(
+	ctx context.Context, source *lensSource, image, semantics string,
+) (lensDocument, error) {
+	if source.format == lensFormatOMEZarr {
+		return engine.describeBundle(ctx, source, image, semantics)
+	}
+	return engine.describeFile(ctx, source, image, semantics)
+}
+
+func encodeLensDocument(document lensDocument) ([]byte, error) {
 	var body bytes.Buffer
 	encoder := json.NewEncoder(&body)
 	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(document); err != nil {
-		return nil, err
-	}
-	if body.Len() > lensDocumentBytes {
-		return nil, lensUnreadable(lensReasonTooLarge)
-	}
-	return body.Bytes(), nil
+	err := encoder.Encode(document)
+	return body.Bytes(), err
 }
 
 func writeLensDocumentError(w http.ResponseWriter, r *http.Request, err error) {

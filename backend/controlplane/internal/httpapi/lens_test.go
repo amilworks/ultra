@@ -176,6 +176,8 @@ func (server *lensTestServer) documentIn(path string, answer *httptest.ResponseR
 	if err := decoder.Decode(&document); err != nil {
 		server.t.Fatalf("document: %v", err)
 	}
+	// What may be saved with a file depends on who asks and has tests of its own.
+	document.Ultra.Masks = nil
 	return document
 }
 

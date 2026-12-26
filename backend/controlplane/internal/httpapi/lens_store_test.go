@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -515,6 +516,7 @@ func TestLensServesOnlyThoseWhoMayReadTheFile(t *testing.T) {
 	asBob := func(method, path, body string) *httptest.ResponseRecorder {
 		return server.send(httptest.NewRequest(method, path, strings.NewReader(body)), "bob", "org-b")
 	}
+	maySave := regexp.MustCompile(`,?"masks":\{"source_sha256":"[0-9a-f]+","may_save":true,"saved":\[\]\}`)
 	for _, id := range []string{volume, bundle} {
 		address := server.document(id).Store
 		targets := []string{"lens", address + "zarr.json", address + "0/zarr.json"}
@@ -544,7 +546,9 @@ func TestLensServesOnlyThoseWhoMayReadTheFile(t *testing.T) {
 		}
 		for _, target := range targets {
 			got := asBob(http.MethodGet, "/v2/uploads/"+id+"/"+target, "")
-			if want := server.get(id, target); got.Code != http.StatusOK || got.Body.String() != want.Body.String() {
+			// Only the owner learns that he may save something with the file.
+			want := maySave.ReplaceAllString(server.get(id, target).Body.String(), "")
+			if got.Code != http.StatusOK || got.Body.String() != want {
 				t.Errorf("shared %s = %d %s, want what the owner gets", target, got.Code, got.Body)
 			}
 		}

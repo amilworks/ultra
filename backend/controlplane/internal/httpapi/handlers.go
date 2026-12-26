@@ -7492,41 +7492,13 @@ func (deps ServerDeps) handlePatchResource(w http.ResponseWriter, r *http.Reques
 		writeStoreError(w, store.ErrNotFound)
 		return
 	}
-	rawCalibration, calibrationPatch := req.Metadata["ultra_viewer_calibration_v1"]
+	rawCalibration, calibrationPatch := req.Metadata[viewerCalibrationKey]
 	if calibrationPatch {
-		sourcePath, pathErr := resolveCatalogResourcePath(root, resource)
-		if pathErr != nil {
-			writeStoreError(w, pathErr)
+		checked, expectedRevisions, ok := deps.checkCalibration(w, r, root, resource, rawCalibration)
+		if !ok {
 			return
 		}
-		sourceInfo, timeCount, channelCount, _, authorityErr := deps.sourceImageServiceViewerInfo(
-			r.Context(),
-			sourcePath,
-		)
-		if authorityErr != nil {
-			writeImageSourceAuthorityError(w, authorityErr)
-			return
-		}
-		sanitizeScalarMaskCapability(
-			sourceInfo,
-			deps.resourceRecordFromCatalog(root, resource),
-		)
-		if _, capable := jsonObject(sourceInfo["scalar_mask_capability"]); !capable {
-			writeError(w, http.StatusUnprocessableEntity, errors.New("mask calibration is unsupported for this source"))
-			return
-		}
-		sanitized, expectedRevisions, validationErr := validateViewerCalibrationMetadata(
-			rawCalibration,
-			resource.SHA256,
-			timeCount,
-			channelCount,
-			capabilityDtype(sourceInfo),
-		)
-		if validationErr != nil {
-			writeError(w, http.StatusBadRequest, validationErr)
-			return
-		}
-		req.Metadata["ultra_viewer_calibration_v1"] = sanitized
+		req.Metadata[viewerCalibrationKey] = checked
 		req.CalibrationExpectedSourceSHA256 = resource.SHA256
 		req.CalibrationSelectionExpectedRevisions = expectedRevisions
 	}
@@ -7586,7 +7558,7 @@ func (deps ServerDeps) handlePatchResource(w http.ResponseWriter, r *http.Reques
 				"resource.viewer_calibration_updated",
 				domain.JSONMap{
 					"source_sha256": resource.SHA256,
-					"calibration":   req.Metadata["ultra_viewer_calibration_v1"],
+					"calibration":   req.Metadata[viewerCalibrationKey],
 					"updated_at":    now.UTC().Format(time.RFC3339Nano),
 				},
 			); !recorded {

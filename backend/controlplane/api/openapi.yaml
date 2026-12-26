@@ -4182,6 +4182,34 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2ResourceResponse"
+        "400":
+          description: The patch is empty, or a calibration in it does not fit the file
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "404":
+          description: Resource does not exist or does not belong to the current principal
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "409":
+          description: Somebody else has saved this calibration meanwhile, or the file has another content now
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "422":
+          description: The viewers cannot show this file as a mask, or as a calibrated scene
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "503":
+          description: The file is being prepared, or too much is in memory at the moment
+          headers:
+            Retry-After:
+              schema: { type: integer, minimum: 1 }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
     delete:
       operationId: deleteResource
       parameters:
@@ -7731,6 +7759,26 @@ components:
           type: array
           description: Codes for what the interface discloses, such as space:sform.
           items: { type: string }
+        masks:
+          type: object
+          description: >-
+            Thresholds that are saved with the file for this picture. Left out if there are none
+            and the caller may not save any.
+          additionalProperties: false
+          required: [source_sha256, may_save, saved]
+          properties:
+            source_sha256:
+              type: string
+              description: The digest that a threshold has to be saved with.
+            may_save:
+              type: boolean
+              description: Whether the file belongs to the caller.
+            saved:
+              type: array
+              description: >-
+                Entries of ultra_viewer_calibration_v1 as they are stored. Section 6 of
+                engine/docs/wire.md says what they mean.
+              items: { type: object, additionalProperties: true }
         preparing:
           type: object
           description: >-
@@ -7966,6 +8014,8 @@ components:
             selection must include expected_revision. Successful writes replace
             expected_revision with a monotonically increasing revision; stale
             revisions return 409 without overwriting newer calibration state.
+            All selections of one patch are about the same picture of the file.
+            Section 6 of engine/docs/wire.md describes them.
             ultra_scene3d_calibration_v1 similarly requires the active source
             SHA-256, expected_revision, signed up-axis, handedness, unit, and
             units-per-source-unit; it changes view framing and scale only and

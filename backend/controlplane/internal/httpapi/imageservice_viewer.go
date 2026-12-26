@@ -888,7 +888,7 @@ func (deps ServerDeps) handleServeUploadSliceService(w http.ResponseWriter, r *h
 		}
 		threshold, parseErr := strconv.ParseFloat(maskRequest.thresholdRaw, 64)
 		dtype, _ := capability["dtype"].(string)
-		canonical, canonicalOK := canonicalIntegerMaskThreshold(threshold, dtype)
+		canonical, canonicalOK := canonicalMaskThreshold(threshold, dtype)
 		if parseErr != nil || !canonicalOK {
 			writeError(w, http.StatusBadRequest, errors.New("mask slice threshold is invalid for the source dtype"))
 			return
@@ -3111,54 +3111,27 @@ func hasOnlyJSONKeys(object map[string]any, allowed ...string) bool {
 // source-SHA-bound calibration record. Malformed or stale metadata is ignored;
 // no camera, projection, clip, density, or navigation state is accepted here.
 func injectViewerCalibrationDefaults(core map[string]any, record resourceRecord) {
-	if strings.TrimSpace(record.SHA256) == "" || len(record.Metadata) == 0 {
-		return
-	}
 	if _, capable := jsonObject(core["scalar_mask_capability"]); !capable {
-		return
-	}
-	raw, ok := jsonObject(record.Metadata["ultra_viewer_calibration_v1"])
-	if !ok || !hasOnlyJSONKeys(raw, "version", "source_sha256", "selections") {
-		return
-	}
-	version, versionOK := jsonInt(raw["version"])
-	sourceSHA, shaOK := raw["source_sha256"].(string)
-	if !versionOK || version != 1 || !shaOK || sourceSHA == "" || sourceSHA != record.SHA256 {
-		return
-	}
-	selections, selectionsOK := jsonObject(raw["selections"])
-	if !selectionsOK || len(selections) == 0 {
 		return
 	}
 	timeCount, channelCount, _, axesOK := sourceViewerAxes(core)
 	if !axesOK {
 		return
 	}
-	sanitizedSelections := make(map[string]any, len(selections))
-	for key, value := range selections {
-		selection, valid := sanitizeViewerCalibrationSelection(
-			key,
-			value,
-			timeCount,
-			channelCount,
-			sourceSHA,
-			capabilityDtype(core),
-			false,
-		)
-		if !valid {
-			continue
-		}
-		sanitizedSelections[key] = selection
-	}
-	if len(sanitizedSelections) == 0 {
+	picture := maskPicture{channels: channelCount, times: timeCount, number: capabilityDtype(core)}
+	saved := savedCalibrations(record, "", picture)
+	if len(saved) == 0 {
 		return
 	}
-	sanitized := map[string]any{
-		"version":       1,
-		"source_sha256": sourceSHA,
-		"selections":    sanitizedSelections,
+	selections := make(map[string]any, len(saved))
+	for key, entry := range saved {
+		selections[key] = entry
 	}
-	core["viewer_calibrations"] = sanitized
+	core["viewer_calibrations"] = map[string]any{
+		"version":       1,
+		"source_sha256": record.SHA256,
+		"selections":    selections,
+	}
 
 	// Keep the selected default projection rolling-compatible while the frontend
 	// migrates to the complete per-selection map.
@@ -3168,7 +3141,7 @@ func injectViewerCalibrationDefaults(core map[string]any, record resourceRecord)
 	}
 	channelIndex, _ := jsonInt(defaults["volume_channel"])
 	timeIndex, _ := jsonInt(defaults["time_index"])
-	current, currentOK := sanitizedSelections[viewerCalibrationSelectionKey(channelIndex, timeIndex)].(map[string]any)
+	current, currentOK := saved[viewerCalibrationSelectionKey(channelIndex, timeIndex, "")]
 	if !currentOK {
 		return
 	}
@@ -3178,17 +3151,25 @@ func injectViewerCalibrationDefaults(core map[string]any, record resourceRecord)
 	defaults["scalar_threshold_foreground"] = "above"
 }
 
-func viewerCalibrationSelectionKey(channel, timeIndex int) string {
-	return fmt.Sprintf("c%d:t%d", channel, timeIndex)
+// viewerCalibrationKey is where thresholds are saved in the metadata of a resource.
+const viewerCalibrationKey = "ultra_viewer_calibration_v1"
+
+// viewerCalibrationSelectionKey is the name of an entry. The first picture of a file has no name in it, so
+// the previous viewer, which shows no other one, finds its entries.
+func viewerCalibrationSelectionKey(channel, timeIndex int, image string) string {
+	key := fmt.Sprintf("c%d:t%d", channel, timeIndex)
+	if image != "" {
+		key += ":" + image
+	}
+	return key
 }
 
 func sanitizeViewerCalibrationSelection(
 	key string,
 	value any,
-	timeCount int,
-	channelCount int,
+	image string,
+	picture maskPicture,
 	sourceSHA string,
-	dtype string,
 	incoming bool,
 ) (map[string]any, bool) {
 	selection, ok := jsonObject(value)
@@ -3196,6 +3177,7 @@ func sanitizeViewerCalibrationSelection(
 		selection,
 		"channel",
 		"t",
+		"image",
 		"render_mode",
 		"threshold_method",
 		"threshold_value",
@@ -3217,16 +3199,20 @@ func sanitizeViewerCalibrationSelection(
 		revisionField = "expected_revision"
 	}
 	revision, revisionOK := jsonInt(selection[revisionField])
-	if !channelOK || channel < 0 || channel >= channelCount ||
-		!timeOK || timeIndex < 0 || timeIndex >= timeCount ||
-		key != viewerCalibrationSelectionKey(channel, timeIndex) ||
+	named, isNamed := selection["image"].(string)
+	if _, hasImage := selection["image"]; hasImage && (!isNamed || named == "") || named != image {
+		return nil, false
+	}
+	if !channelOK || channel < 0 || channel >= picture.channels ||
+		!timeOK || timeIndex < 0 || timeIndex >= picture.times ||
+		key != viewerCalibrationSelectionKey(channel, timeIndex, image) ||
 		!modeOK || (renderMode != "auto" && renderMode != "intensity" && renderMode != "mask") ||
 		!methodOK || (method != "otsu-256-v1" && method != "manual") ||
 		!foregroundOK || foreground != "above" || !thresholdOK ||
 		!revisionOK || incoming && revision < 0 || !incoming && revision <= 0 {
 		return nil, false
 	}
-	threshold, thresholdOK = canonicalIntegerMaskThreshold(threshold, dtype)
+	threshold, thresholdOK = canonicalMaskThreshold(threshold, picture.number)
 	if !thresholdOK {
 		return nil, false
 	}
@@ -3262,9 +3248,9 @@ func sanitizeViewerCalibrationSelection(
 	zSamples, zSamplesOK := jsonNonNegativeIntSlice(provenance["z_samples"])
 	provenanceSHA, provenanceSHAOK := provenance["source_sha256"].(string)
 	provenanceBins, provenanceBinsOK := jsonInt(provenance["bins"])
-	provenanceValue, provenanceValueOK = canonicalIntegerMaskThreshold(
+	provenanceValue, provenanceValueOK = canonicalMaskThreshold(
 		provenanceValue,
-		dtype,
+		picture.number,
 	)
 	expectedScope := "volume"
 	if samplingStrategy == "stratified-z-spatial" {
@@ -3292,7 +3278,7 @@ func sanitizeViewerCalibrationSelection(
 	if incoming {
 		storedRevision++
 	}
-	return map[string]any{
+	sanitized := map[string]any{
 		"channel":              channel,
 		"t":                    timeIndex,
 		"render_mode":          renderMode,
@@ -3315,15 +3301,19 @@ func sanitizeViewerCalibrationSelection(
 			"source_sha256":      sourceSHA,
 			"bins":               provenanceBins,
 		},
-	}, true
+	}
+	if image != "" {
+		sanitized["image"] = image
+	}
+	return sanitized, true
 }
 
+// validateViewerCalibrationMetadata checks a patch. All of its entries are about one picture.
 func validateViewerCalibrationMetadata(
 	value any,
+	image string,
+	picture maskPicture,
 	sourceSHA string,
-	timeCount int,
-	channelCount int,
-	dtype string,
 ) (map[string]any, map[string]int, error) {
 	raw, ok := jsonObject(value)
 	if !ok || !hasOnlyJSONKeys(raw, "version", "source_sha256", "selections") {
@@ -3345,10 +3335,9 @@ func validateViewerCalibrationMetadata(
 		selection, valid := sanitizeViewerCalibrationSelection(
 			key,
 			value,
-			timeCount,
-			channelCount,
+			image,
+			picture,
 			sourceSHA,
-			dtype,
 			true,
 		)
 		if !valid || !revisionOK {
@@ -3368,24 +3357,6 @@ func capabilityDtype(core map[string]any) string {
 	capability, _ := jsonObject(core["scalar_mask_capability"])
 	dtype, _ := capability["dtype"].(string)
 	return strings.TrimSpace(strings.ToLower(dtype))
-}
-
-func canonicalIntegerMaskThreshold(value float64, dtype string) (float64, bool) {
-	if !numberIsFinite(value) {
-		return 0, false
-	}
-	var minimum, maximum float64
-	switch strings.TrimSpace(strings.ToLower(dtype)) {
-	case "uint8":
-		minimum, maximum = -1, math.MaxUint8
-	case "uint16":
-		minimum, maximum = -1, math.MaxUint16
-	case "int16":
-		minimum, maximum = math.MinInt16-1, math.MaxInt16
-	default:
-		return 0, false
-	}
-	return math.Min(maximum, math.Max(minimum, math.Floor(value))), true
 }
 
 func jsonFiniteFloat(value any) (float64, bool) {

@@ -184,7 +184,7 @@ codeexec-image: ## Build Python sandbox image for execute_python_job (bakes Rare
 		echo "  mkdir -p data/models/yolo && cp /path/to/RareSpotWeights.pt data/models/yolo/"; \
 		exit 1; }
 	@vcs_ref="$${GITHUB_SHA:-$$(git rev-parse HEAD)}"; \
-	docker build --build-arg "VCS_REF=$$vcs_ref" -f deploy/docker/deepagents-sandbox.Dockerfile -t $${CODE_EXECUTION_DOCKER_IMAGE:-bisque-ultra-codeexec:py311} .
+	docker build --build-arg "VCS_REF=$$vcs_ref" -f deploy/docker/deepagents-sandbox.Dockerfile -t $${ULTRA_DEEPAGENTS_SANDBOX_IMAGE:-bisque-ultra-codeexec:py311} .
 	@echo ""
 	@echo "NOTE: workers pin the sandbox tag to an immutable image ID at first use"
 	@echo "(run provenance). Long-running workers keep executing in the PRE-rebuild"

@@ -184,7 +184,7 @@ services:
     build:
       context: .
       dockerfile: deploy/docker/deepagents-sandbox.Dockerfile
-    image: ${ULTRA_SANDBOX_IMAGE:-bisque-ultra-codeexec:py311}
+    image: ${ULTRA_DEEPAGENTS_SANDBOX_IMAGE:-bisque-ultra-codeexec:py311}
     command: ["sh", "-c", "echo 'code-exec sandbox image ready'"]
     restart: "no"
 
@@ -324,7 +324,7 @@ services:
       # workspace + artifact dir BY PATH on the host daemon, so those dirs must sit
       # at the SAME absolute path inside the worker and on the host — hence the
       # ULTRA_DATA_DIR host-bind below (not a named volume).
-      ULTRA_DEEPAGENTS_SANDBOX_IMAGE: ${ULTRA_SANDBOX_IMAGE:-bisque-ultra-codeexec:py311}
+      ULTRA_DEEPAGENTS_SANDBOX_IMAGE: ${ULTRA_DEEPAGENTS_SANDBOX_IMAGE:-bisque-ultra-codeexec:py311}
       ULTRA_DEEPAGENTS_SANDBOX_NETWORK: ${ULTRA_SANDBOX_NETWORK:-none}
       # Aggregate per-worker cap on simultaneous sandbox containers. 0 = unbounded
       # (fine for ONE worker). Set a finite value BEFORE `make scale-workers N=...`

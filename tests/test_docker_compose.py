@@ -72,3 +72,11 @@ def test_every_target_of_the_stack_reads_the_same_settings(tmp_path, settings):
     assert len(commands) == len(targets)
     for command in commands:
         assert command.startswith(f"docker compose --env-file {settings} "), command
+
+
+def test_the_stack_builds_the_sandbox_image_that_its_workers_run():
+    stack = services("docker-compose.yml")
+
+    built = stack["codeexec-sandbox"]["image"]
+    assert stack["worker"]["environment"]["ULTRA_DEEPAGENTS_SANDBOX_IMAGE"] == built
+    assert built == "${ULTRA_DEEPAGENTS_SANDBOX_IMAGE:-bisque-ultra-codeexec:py311}"

@@ -4350,9 +4350,8 @@ func (deps ServerDeps) handleDownloadResource(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	fileID := chi.URLParam(r, "file_id")
 	principal := principalFromRequest(r)
-	resource, err := deps.Store.GetResourceForUser(r.Context(), fileID, principal.UserID, principal.OrgID)
+	resource, err := deps.Store.GetResourceForUser(r.Context(), chi.URLParam(r, "file_id"), principal.UserID, principal.OrgID)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -4362,76 +4361,15 @@ func (deps ServerDeps) handleDownloadResource(w http.ResponseWriter, r *http.Req
 		writeStoreError(w, err)
 		return
 	}
-	file, err := os.Open(path)
+	file, info, err := openLibraryFile(path)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			writeStoreError(w, store.ErrNotFound)
-			return
-		}
-		writeError(w, http.StatusInternalServerError, err)
+		writeStoreError(w, err)
 		return
 	}
 	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	if info.IsDir() {
-		writeStoreError(w, store.ErrNotFound)
-		return
-	}
-	filename := strings.TrimSpace(resource.OriginalName)
-	if filename == "" {
-		filename = strings.TrimSpace(resource.ResourceID)
-	}
-	if filename == "" {
-		filename = "resource"
-	}
-	contentType := strings.TrimSpace(resource.ContentType)
-	if contentType == "" || contentType == "application/octet-stream" {
-		contentType = contentTypeForUpload(filename, contentType)
-	}
-	if contentType == "" {
-		contentType = "application/octet-stream"
-	}
-	w.Header().Set("Content-Type", contentType)
-	// Defense-in-depth: never let the browser sniff a declared text type up into
-	// active content (HTML/SVG), which matters most on the inline path below.
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	// Default to attachment (the Download button). The text/data viewer reads bytes
-	// via fetch()+Range, so disposition is irrelevant to it; ?disposition=inline is
-	// an opt-in for an "open raw" affordance, restricted to safe text-like types so
-	// it can never coax the browser into rendering active content inline.
-	disposition := "attachment"
-	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("disposition")), "inline") && isInlineSafeContentType(contentType) {
-		disposition = "inline"
-	}
-	w.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": filename}))
-	// Let http.ServeContent own Content-Length: it rewrites it to the partial length
-	// on a 206 Range response, so pre-setting the full size here would be wrong for
-	// the bounded head-fetch the viewer relies on.
-	http.ServeContent(w, r, filename, info.ModTime(), file)
-}
-
-// isInlineSafeContentType reports whether a content type is safe to serve with an
-// inline Content-Disposition (plain text / data formats the browser will not treat
-// as active content). HTML/SVG are deliberately excluded.
-func isInlineSafeContentType(contentType string) bool {
-	normalized := strings.ToLower(strings.TrimSpace(contentType))
-	if idx := strings.IndexByte(normalized, ';'); idx >= 0 {
-		normalized = strings.TrimSpace(normalized[:idx])
-	}
-	switch normalized {
-	case "text/plain", "text/csv", "text/tab-separated-values", "text/markdown",
-		"text/yaml", "application/json", "application/xml", "text/xml",
-		"application/x-yaml", "application/yaml", "application/x-ndjson":
-		return true
-	}
-	if strings.HasSuffix(normalized, "+json") || strings.HasSuffix(normalized, "+xml") {
-		return true
-	}
-	return false
+	name := firstNonEmpty(strings.TrimSpace(resource.OriginalName), resource.ResourceID)
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+	serveFile(w, r, file, info, name, resource.ContentType)
 }
 
 func (deps ServerDeps) handleDeleteResource(w http.ResponseWriter, r *http.Request) {
@@ -4596,10 +4534,13 @@ func serveUploadFile(w http.ResponseWriter, r *http.Request, record resourceReco
 		}
 		return
 	}
-	if record.ContentType != "" {
-		w.Header().Set("Content-Type", record.ContentType)
+	file, info, err := openLibraryFile(path)
+	if err != nil {
+		writeStoreError(w, err)
+		return
 	}
-	http.ServeFile(w, r, path)
+	defer file.Close()
+	serveFile(w, r, file, info, record.OriginalName, record.ContentType)
 }
 
 func (deps ServerDeps) serveAuthorizedNiftiScalarVolume(

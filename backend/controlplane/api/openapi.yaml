@@ -3550,10 +3550,6 @@ paths:
       operationId: downloadResource
       parameters:
         - $ref: "#/components/parameters/FileID"
-        - name: disposition
-          in: query
-          description: With inline, the browser shows a text or data file instead of saving it.
-          schema: { type: string, enum: [attachment, inline], default: attachment }
       responses:
         "200":
           description: Original committed resource bytes

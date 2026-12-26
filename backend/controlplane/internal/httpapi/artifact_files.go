@@ -126,10 +126,7 @@ func (deps ServerDeps) serveArtifactRecord(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	defer file.Close()
-	if artifact.MimeType != "" {
-		w.Header().Set("Content-Type", artifact.MimeType)
-	}
-	http.ServeContent(w, r, info.Name(), info.ModTime(), file)
+	serveFile(w, r, file, info, info.Name(), artifact.MimeType)
 }
 
 // removeRunFiles deletes everything that the runs of an erased conversation left below the artifact root: the files of

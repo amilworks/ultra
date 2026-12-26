@@ -3,8 +3,8 @@
 
 CODEX_PYTHON ?= python3
 
-ENV_FILE := $(if $(wildcard .env),.env,.env.example)
 COMPOSE_ENV_FILE := $(if $(wildcard .env.docker),.env.docker,.env.docker.example)
+COMPOSE := docker compose --env-file $(COMPOSE_ENV_FILE)
 DEEPAGENTS_WORKER_LOCK_OUTPUT ?= requirements.worker.lock
 # Python tools run from the repository root, with the runtime's locked `dev` extra.
 RUNTIME_RUN := uv run --project backend/deepagents_runtime --frozen --python 3.11 --extra dev
@@ -25,25 +25,25 @@ help: ## Show this help message
 # the host. Uses .env.docker if present, else .env.docker.example.
 
 up: ## Start the production-parity stack in Docker (mirrors the deployed topology)
-	docker compose --env-file $(COMPOSE_ENV_FILE) up --build
+	$(COMPOSE) up --build
 
 up-detached: ## Start the production-parity stack in the background
-	docker compose --env-file $(COMPOSE_ENV_FILE) up --build -d
+	$(COMPOSE) up --build -d
 
 down: ## Stop the Docker stack (keeps data volumes: Postgres, uploads, JetStream)
-	docker compose down
+	$(COMPOSE) down
 
 down-clean: ## Stop the Docker stack AND delete its data volumes
-	docker compose down -v
+	$(COMPOSE) down -v
 
 logs: ## Tail logs from the Docker stack (CTRL-C to stop tailing)
-	docker compose logs -f
+	$(COMPOSE) logs -f
 
 ps: ## Show status of the Docker stack
-	docker compose ps
+	$(COMPOSE) ps
 
 scale-workers: ## Run N agent workers as a NATS queue group, e.g. make scale-workers N=3 (default 2 = prod-like)
-	docker compose --env-file $(COMPOSE_ENV_FILE) up --build -d --scale worker=$(or $(N),2)
+	$(COMPOSE) up --build -d --scale worker=$(or $(N),2)
 
 install: ## Install the Python runtime's production dependencies
 	uv sync --project backend/deepagents_runtime --frozen --python 3.11
@@ -191,7 +191,7 @@ codeexec-image: ## Build Python sandbox image for execute_python_job (bakes Rare
 	@echo "image until restarted — run 'make roll-workers' now to pick this build up."
 
 roll-workers: ## Restart compose deepagents workers so a rebuilt sandbox image takes effect
-	docker compose restart worker || docker restart ultra-worker-1 ultra-worker-2
+	$(COMPOSE) restart worker || docker restart ultra-worker-1 ultra-worker-2
 
 ocr-golden-eval: ## Score OCR accuracy on synthetic ground-truth fixtures (engine mode; VLM=1 for the Qwen pass)
 	@cd backend/deepagents_runtime && if [ "$${VLM:-0}" = "1" ]; then uv run python scripts/eval_ocr_golden.py --vlm; else uv run python scripts/eval_ocr_golden.py; fi

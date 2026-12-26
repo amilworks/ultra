@@ -36,10 +36,10 @@ ollama pull gpt-oss:20b   # the stack's default model (any OpenAI-compatible mod
 **2. Build and launch the whole stack:**
 
 ```bash
-docker compose up --build      # or: make up   (same thing; auto-loads .env.docker if present)
+docker compose up --build      # or: make up
 ```
 
-This builds and starts seven services — Postgres, NATS (JetStream), the libbioimage **image service** + its convert worker, the Go **control plane**, the Deep Agents **worker**, and the **frontend**. The first build compiles the native imaging engine (libbioimage/`imgcnv`) from source: budget **~10–30 minutes** the first time (fast on native amd64 Linux; emulated on Apple Silicon). Later runs start in seconds.
+This builds and starts Postgres, NATS (JetStream), the libbioimage **image service** + its convert worker, the OME-Zarr service, the Go **control plane**, two Deep Agents **workers**, the training worker, and the **frontend**. The first build compiles the native imaging engine (libbioimage/`imgcnv`) from source: budget **~10–30 minutes** the first time (fast on native amd64 Linux; emulated on Apple Silicon). Later runs start in seconds.
 
 **3. Open the app:** **http://localhost:5174**
 
@@ -60,12 +60,14 @@ ULTRA_MODEL_BASE_URL=http://host.docker.internal:8001/v1 \
 ULTRA_MODEL_NAME=openai/gpt-oss-120b docker compose up
 ```
 
-To set the model, ports, or auth persistently, copy the template and pass it through:
+To set the model, ports, or auth persistently, copy the template. Every `make` target for the stack reads it:
 
 ```bash
 cp .env.docker.example .env.docker     # then edit it
-docker compose --env-file .env.docker up --build
+make up                                # or: docker compose --env-file .env.docker up --build
 ```
+
+The app listens on this machine only. To open it on a phone or another computer, set `ULTRA_BIND_ADDRESS=0.0.0.0` there and use a network where you trust everybody, because the local sign-in asks for no password.
 
 Stop with `make down` (or `docker compose down`); durable state — Postgres, uploaded files, and NATS JetStream — persists across restarts. Use `make down-clean` (`docker compose down -v`) to also wipe it. The defaults reach a host model at `http://host.docker.internal:11434/v1` (`host-gateway` is wired for Linux). BisQue import features are off unless you set `ULTRA_BISQUE_ROOT_URL`.
 

@@ -470,10 +470,23 @@ func TestModelNotesRejectMissingLease(t *testing.T) {
 func TestModelNotesWorkerAuthorityRejectsForgedLeaseIdentity(t *testing.T) {
 	t.Parallel()
 	h := newModelNotesHarness(t, domain.NoteAccessModeSearch)
+	other, err := h.runs.CreateRun(t.Context(), runcontrol.CreateRunRequest{
+		ThreadID: h.run.ThreadID, UserID: "ada", Goal: "another run", Metadata: h.run.Metadata,
+	})
+	if err != nil {
+		t.Fatalf("create run: %v", err)
+	}
+	otherLease, err := h.store.AcquireRunLease(t.Context(), domain.AcquireRunLeaseInput{
+		RunID: other.RunID, WorkerID: h.lease.WorkerID, TTL: time.Minute, Now: domain.Now(),
+	})
+	if err != nil {
+		t.Fatalf("acquire lease: %v", err)
+	}
 	path := "/v2/runs/" + h.run.RunID + "/note-read"
 	cases := []struct {
 		name, token, runID, workerID, leaseToken string
 	}{
+		{"another run of the worker", "worker-secret", other.RunID, otherLease.WorkerID, otherLease.LeaseToken},
 		{"invalid token", "wrong", h.run.RunID, h.lease.WorkerID, h.lease.LeaseToken},
 		{"path header mismatch", "worker-secret", "run_other", h.lease.WorkerID, h.lease.LeaseToken},
 		{"wrong worker", "worker-secret", h.run.RunID, "worker-other", h.lease.LeaseToken},

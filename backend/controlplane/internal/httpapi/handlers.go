@@ -1522,19 +1522,10 @@ func (deps ServerDeps) workerRunPrincipal(r *http.Request) (requestPrincipal, bo
 		return requestPrincipal{}, false
 	}
 	run, err := deps.Store.GetRun(r.Context(), runID)
-	if err != nil || strings.TrimSpace(run.UserID) == "" {
+	if err != nil {
 		return requestPrincipal{}, false
 	}
-	orgID := trustedRunOrgID(run)
-	principalMetadata, _ := jsonMapValue(run.Metadata["principal"])
-	role, _ := safeMetadataString(principalMetadata["role"], 128)
-	if role == "" {
-		role, _ = safeMetadataString(run.Metadata["principal_role"], 128)
-	}
-	if orgID == "" || role == "" {
-		return requestPrincipal{}, false
-	}
-	return requestPrincipal{UserID: strings.TrimSpace(run.UserID), OrgID: orgID, Role: role}, true
+	return runPrincipal(run)
 }
 
 // workerVideoFramePrincipal is the owner the image worker names when it asks for

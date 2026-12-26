@@ -69,37 +69,16 @@ func (deps ServerDeps) authorizeNoteWorkerRequest(w http.ResponseWriter, r *http
 		writeError(w, http.StatusUnauthorized, errors.New("valid worker token required"))
 		return noteWorkerAuthority{}, false
 	}
-	if !isWorkerScopedEndpoint(r) {
-		writeError(w, http.StatusUnauthorized, errors.New("worker credential is not authorized for this endpoint"))
+	run, ok := deps.leasedRun(w, r)
+	if !ok {
 		return noteWorkerAuthority{}, false
 	}
-	pathRunID := strings.TrimSpace(chi.URLParam(r, "run_id"))
-	headerRunID := strings.TrimSpace(r.Header.Get("X-Ultra-Run-Id"))
-	if pathRunID == "" || headerRunID == "" || pathRunID != headerRunID || deps.Store == nil {
+	if chi.URLParam(r, "run_id") != run.RunID {
 		writeError(w, http.StatusUnauthorized, errors.New("active run lease required"))
 		return noteWorkerAuthority{}, false
 	}
-	run, err := deps.Store.GetRun(r.Context(), pathRunID)
-	if err != nil || run.Status != domain.RunStatusRunning || strings.TrimSpace(run.UserID) == "" {
-		writeError(w, http.StatusUnauthorized, errors.New("active run lease required"))
-		return noteWorkerAuthority{}, false
-	}
-	principalMetadata, _ := jsonMapValue(run.Metadata["principal"])
-	role, _ := safeMetadataString(principalMetadata["role"], 128)
-	if trustedRunOrgID(run) == "" || role == "" {
+	if _, ok := runPrincipal(run); !ok {
 		writeError(w, http.StatusUnauthorized, errors.New("trusted run principal required"))
-		return noteWorkerAuthority{}, false
-	}
-	lease, found, err := deps.Store.GetRunLease(r.Context(), run.RunID)
-	if err != nil || !found || !lease.LeaseExpiresAt.After(domain.Now()) {
-		writeError(w, http.StatusUnauthorized, errors.New("active run lease required"))
-		return noteWorkerAuthority{}, false
-	}
-	workerID := strings.TrimSpace(r.Header.Get("X-Ultra-Worker-Id"))
-	leaseToken := strings.TrimSpace(r.Header.Get("X-Ultra-Run-Lease-Token"))
-	if workerID == "" || workerID != lease.WorkerID || leaseToken == "" ||
-		subtle.ConstantTimeCompare([]byte(leaseToken), []byte(lease.LeaseToken)) != 1 {
-		writeError(w, http.StatusUnauthorized, errors.New("active run lease required"))
 		return noteWorkerAuthority{}, false
 	}
 	scope, ok := domain.NoteAccessScopeFromRun(run)

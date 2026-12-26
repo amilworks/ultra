@@ -3380,6 +3380,11 @@ func (deps ServerDeps) handleListResources(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
+	descriptors, err := parseResourceDescriptorFilters(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
 	metadataFilters, err := parseResourceMetadataFilters(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
@@ -3400,7 +3405,7 @@ func (deps ServerDeps) handleListResources(w http.ResponseWriter, r *http.Reques
 		ProjectID:       strings.TrimSpace(r.URL.Query().Get("project_id")),
 		Sharing:         strings.ToLower(strings.TrimSpace(r.URL.Query().Get("sharing"))),
 		Tags:            parseResourceTagFilters(r),
-		Descriptors:     parseResourceDescriptorFilters(r),
+		Descriptors:     descriptors,
 		MetadataFilters: metadataFilters,
 		CreatedAfter:    createdAfter,
 		CreatedBefore:   createdBefore,
@@ -3652,6 +3657,11 @@ func (deps ServerDeps) handleListResourceCollectionResources(w http.ResponseWrit
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
+	descriptors, err := parseResourceDescriptorFilters(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
 	metadataFilters, err := parseResourceMetadataFilters(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
@@ -3673,7 +3683,7 @@ func (deps ServerDeps) handleListResourceCollectionResources(w http.ResponseWrit
 		ProjectID:       strings.TrimSpace(r.URL.Query().Get("project_id")),
 		Sharing:         strings.ToLower(strings.TrimSpace(r.URL.Query().Get("sharing"))),
 		Tags:            parseResourceTagFilters(r),
-		Descriptors:     parseResourceDescriptorFilters(r),
+		Descriptors:     descriptors,
 		MetadataFilters: metadataFilters,
 		CreatedAfter:    createdAfter,
 		CreatedBefore:   createdBefore,
@@ -3738,20 +3748,27 @@ func parseResourceTagFilters(r *http.Request) []string {
 	return uniqueTrimmedStringValues(values)
 }
 
-func parseResourceDescriptorFilters(r *http.Request) []string {
+func parseResourceDescriptorFilters(r *http.Request) ([]string, error) {
 	values := append([]string(nil), r.URL.Query()["descriptor"]...)
 	for _, value := range r.URL.Query()["descriptors"] {
 		for _, part := range strings.Split(value, ",") {
 			values = append(values, part)
 		}
 	}
-	return uniqueTrimmedStringValues(values)
+	descriptors := uniqueTrimmedStringValues(values)
+	if len(descriptors) > store.MaxSearchPredicates {
+		return nil, fmt.Errorf("a search can have at most %d descriptors", store.MaxSearchPredicates)
+	}
+	return descriptors, nil
 }
 
 func parseResourceMetadataFilters(r *http.Request) ([]domain.ResourceMetadataFilter, error) {
 	values := append([]string(nil), r.URL.Query()["metadata_filter"]...)
 	if len(values) == 0 {
 		return nil, nil
+	}
+	if len(values) > store.MaxSearchPredicates {
+		return nil, fmt.Errorf("a search can have at most %d metadata filters", store.MaxSearchPredicates)
 	}
 	filters := make([]domain.ResourceMetadataFilter, 0, len(values))
 	for _, raw := range values {

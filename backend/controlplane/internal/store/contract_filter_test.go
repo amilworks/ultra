@@ -257,8 +257,8 @@ var filterContract = []contractCase{
 
 func TestASearchTakesOnlySoManyProperties(t *testing.T) {
 	t.Parallel()
-	parsed := parseResourceSearchQuery(strings.Repeat("age>60 ", maxSearchPredicates+1) + strings.Repeat("*.nii ", maxSearchPredicates+1))
-	if len(parsed.NumericPredicates) != maxSearchPredicates || len(parsed.TextPredicates) != maxSearchPredicates || parsed.ResidualText != "age>60 *.nii" {
+	parsed := parseResourceSearchQuery(strings.Repeat("age>60 ", MaxSearchPredicates+1) + strings.Repeat("*.nii ", MaxSearchPredicates+1))
+	if len(parsed.NumericPredicates) != MaxSearchPredicates || len(parsed.TextPredicates) != MaxSearchPredicates || parsed.ResidualText != "age>60 *.nii" {
 		t.Fatalf("parsed = %d numbers, %d texts, words %q", len(parsed.NumericPredicates), len(parsed.TextPredicates), parsed.ResidualText)
 	}
 }

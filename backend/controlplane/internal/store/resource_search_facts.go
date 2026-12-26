@@ -35,9 +35,9 @@ type parsedResourceSearchQuery struct {
 	TextPredicates    []resourceSearchTextPredicate
 }
 
-// maxSearchPredicates is more than a person types. Each predicate is a join, and planning many of them takes long, so
-// that the rest of a longer list is only text.
-const maxSearchPredicates = 8
+// MaxSearchPredicates is how many conditions of one kind a search can have, more than a person types. Each one is a
+// join, and planning many of them takes long. The rest of a longer search text is only text, more filters are refused.
+const MaxSearchPredicates = 8
 
 var (
 	resourceSearchNumericPredicateRE = regexp.MustCompile(`(?i)\b([a-z][a-z0-9_.-]*)\s*(>=|<=|>|<|=|:)\s*([+-]?[0-9]+(?:\.[0-9]+)?)\b`)
@@ -51,7 +51,7 @@ func parseResourceSearchQuery(query string) parsedResourceSearchQuery {
 		return parsedResourceSearchQuery{}
 	}
 	remaining := []byte(query)
-	numericMatches := resourceSearchNumericPredicateRE.FindAllStringSubmatchIndex(query, maxSearchPredicates)
+	numericMatches := resourceSearchNumericPredicateRE.FindAllStringSubmatchIndex(query, MaxSearchPredicates)
 	predicates := make([]resourceSearchNumericPredicate, 0, len(numericMatches))
 	for _, match := range numericMatches {
 		key := canonicalResourceSearchFactKey(query[match[2]:match[3]])
@@ -77,7 +77,7 @@ func parseResourceSearchQuery(query string) parsedResourceSearchQuery {
 	textPredicates := make([]resourceSearchTextPredicate, 0, 1)
 	for _, field := range fields {
 		trimmed := strings.Trim(field, " \t\r\n,;")
-		if strings.HasPrefix(trimmed, "*.") && len(trimmed) > 2 && len(textPredicates) < maxSearchPredicates {
+		if strings.HasPrefix(trimmed, "*.") && len(trimmed) > 2 && len(textPredicates) < MaxSearchPredicates {
 			extension := normalizeResourceSearchText(strings.TrimPrefix(trimmed, "*."))
 			if extension != "" {
 				textPredicates = append(textPredicates, resourceSearchTextPredicate{

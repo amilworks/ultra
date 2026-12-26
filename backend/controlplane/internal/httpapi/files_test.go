@@ -31,6 +31,35 @@ func asAda(router http.Handler, method, path, body string) *httptest.ResponseRec
 	return answer
 }
 
+func TestASearchHasAtMostEightConditionsOfAKind(t *testing.T) {
+	t.Parallel()
+	mem := store.NewMemoryStore()
+	router := NewRouter(ServerDeps{Store: mem, UploadRoot: t.TempDir()})
+	folder, err := mem.CreateResourceCollection(t.Context(), domain.CreateResourceCollectionInput{OwnerUserID: "ada", OwnerOrgID: "lab", Name: "Maps"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/v2/resources", "/v2/resource-collections/" + folder.CollectionID + "/resources"} {
+		for condition, refusal := range map[string]string{
+			"&metadata_filter=age:gt:%d": "a search can have at most 8 metadata filters",
+			"&descriptor=word-%d":        "a search can have at most 8 descriptors",
+			"&descriptors=word-%d":       "a search can have at most 8 descriptors",
+		} {
+			query := path + "?limit=1"
+			for number := range 8 {
+				query += fmt.Sprintf(condition, number)
+			}
+			if answer := asAda(router, http.MethodGet, query, ""); answer.Code != http.StatusOK {
+				t.Fatalf("%s = %d %s", query, answer.Code, answer.Body)
+			}
+			query += fmt.Sprintf(condition, 8)
+			if answer := asAda(router, http.MethodGet, query, ""); answer.Code != http.StatusBadRequest || !strings.Contains(answer.Body.String(), refusal) {
+				t.Fatalf("%s = %d %s, want 400 with %q", query, answer.Code, answer.Body, refusal)
+			}
+		}
+	}
+}
+
 // softDelete puts a file into the trash.
 func softDelete(t *testing.T, mem *store.MemoryStore, resourceID, userID, orgID string, at time.Time) {
 	t.Helper()

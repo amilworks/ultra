@@ -719,25 +719,27 @@ paths:
         - name: descriptor
           in: query
           required: false
-          description: Repeated scientific descriptor filters. All supplied descriptors must match resource labels, tags, extracted descriptors, captions, or summaries.
+          description: Repeated scientific descriptor filters. At most eight, and each must be a tag or part of a text that describes the resource, such as its label, descriptors, diagnosis, modality, or species.
           style: form
           explode: true
           schema:
             type: array
+            maxItems: 8
             items: { type: string }
         - name: descriptors
           in: query
           required: false
-          description: Comma-separated scientific descriptor filters. All supplied descriptors must match resource labels, tags, extracted descriptors, captions, or summaries.
+          description: Comma-separated scientific descriptor filters. At most eight, and each must be a tag or part of a text that describes the resource, such as its label, descriptors, diagnosis, modality, or species.
           schema: { type: string }
         - name: metadata_filter
           in: query
           required: false
-          description: Repeated structured metadata filters in path:operator:value form. Supported operators are eq, contains, exists, lt, lte, gt, and gte.
+          description: Repeated structured metadata filters in path:operator:value form. Supported operators are eq, contains, exists, lt, lte, gt, and gte. At most eight.
           style: form
           explode: true
           schema:
             type: array
+            maxItems: 8
             items: { type: string }
         - name: created_after
           in: query
@@ -3396,23 +3398,25 @@ paths:
           schema: { type: string }
         - name: descriptor
           in: query
-          description: Repeated scientific descriptor filters. All supplied descriptors must match resource labels, tags, extracted descriptors, captions, or summaries.
+          description: Repeated scientific descriptor filters. At most eight, and each must be a tag or part of a text that describes the resource, such as its label, descriptors, diagnosis, modality, or species.
           style: form
           explode: true
           schema:
             type: array
+            maxItems: 8
             items: { type: string }
         - name: descriptors
           in: query
-          description: Comma-separated scientific descriptor filters. All supplied descriptors must match resource labels, tags, extracted descriptors, captions, or summaries.
+          description: Comma-separated scientific descriptor filters. At most eight, and each must be a tag or part of a text that describes the resource, such as its label, descriptors, diagnosis, modality, or species.
           schema: { type: string }
         - name: metadata_filter
           in: query
-          description: Repeated structured metadata filters in path:operator:value form. Supported operators are eq, contains, exists, lt, lte, gt, and gte.
+          description: Repeated structured metadata filters in path:operator:value form. Supported operators are eq, contains, exists, lt, lte, gt, and gte. At most eight.
           style: form
           explode: true
           schema:
             type: array
+            maxItems: 8
             items: { type: string }
         - name: created_after
           in: query

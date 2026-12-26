@@ -79,6 +79,33 @@ func TestParseNifti2SpatialGeometry(t *testing.T) {
 	}
 }
 
+func TestGeometryRefusesSizesThatNoFileHas(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		dims   []uint64
+		offset uint64
+		refuse bool
+	}{
+		"a large volume":     {[]uint64{1 << 20, 1 << 20, 1 << 10}, 544, false},
+		"a volume":           {[]uint64{math.MaxInt32, math.MaxInt32, math.MaxInt32}, 544, true},
+		"a series":           {[]uint64{1 << 20, 1 << 20, 1 << 10, 1 << 12}, 544, true},
+		"the voxels' offset": {[]uint64{2, 2, 2}, math.MaxInt64, true},
+	} {
+		file := imagingtest.Nifti2{Dim: make([]int64, len(test.dims))}.Bytes()
+		for axis, length := range test.dims {
+			binary.LittleEndian.PutUint64(file[24+8*axis:], length)
+		}
+		binary.LittleEndian.PutUint64(file[168:], test.offset)
+		header, err := ReadHeader(bytes.NewReader(file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if geometry, err := header.Geometry(); (err != nil) != test.refuse {
+			t.Errorf("%s: %d bytes, error %v", name, geometry.VolumeBytes(), err)
+		}
+	}
+}
+
 func TestReadHeaderReadsNoFurtherThanItsVersion(t *testing.T) {
 	t.Parallel()
 	// The voxels of a NIfTI-1 file can begin at 352, and those of a NIfTI-2 file at 544.

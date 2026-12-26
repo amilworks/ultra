@@ -2,6 +2,7 @@ package nifti
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -37,7 +38,7 @@ type Geometry struct {
 }
 
 // VolumeBytes is the byte length of one 3D scalar volume (one timepoint, one
-// channel). int64 throughout so a 4 GB+ dataset can't overflow the arithmetic.
+// channel).
 func (g Geometry) VolumeBytes() int64 {
 	return int64(g.Width) * int64(g.Height) * int64(g.Depth) * int64(g.BytesPerVoxel)
 }
@@ -74,6 +75,12 @@ func (h Header) Geometry() (Geometry, error) {
 	if err != nil {
 		return Geometry{}, err
 	}
+	timeCount, channelCount := max(length(4), 1), max(length(5), 1)
+	voxelOffset := max(h.VoxOffset, h.Size())
+	// Every size and offset that follows from these numbers fits into an int64.
+	if float64(width)*float64(height)*float64(depth)*float64(timeCount)*float64(channelCount)*float64(bytesPerVoxel)+float64(voxelOffset) > 1<<62 {
+		return Geometry{}, errors.New("the NIfTI header claims more voxels than a file can hold")
+	}
 	affine, affineCode := h.affine()
 	slope, intercept := h.Rescale()
 	return Geometry{
@@ -81,11 +88,11 @@ func (h Header) Geometry() (Geometry, error) {
 		Width:         width,
 		Height:        height,
 		Depth:         depth,
-		TimeCount:     max(length(4), 1),
-		ChannelCount:  max(length(5), 1),
+		TimeCount:     timeCount,
+		ChannelCount:  channelCount,
 		DType:         dtype,
 		BytesPerVoxel: bytesPerVoxel,
-		VoxelOffset:   max(h.VoxOffset, h.Size()),
+		VoxelOffset:   voxelOffset,
 		SpacingX:      h.spacing(1),
 		SpacingY:      h.spacing(2),
 		SpacingZ:      h.spacing(3),

@@ -19,7 +19,6 @@ import (
 type Store interface {
 	CreateThread(context.Context, domain.CreateThreadInput) (domain.ThreadRecord, error)
 	UpdateThreadForUser(context.Context, domain.UpdateThreadInput) (domain.ThreadRecord, error)
-	SoftDeleteThreadForUser(context.Context, string, string, time.Time) (domain.ThreadRecord, error)
 	// Returns artifact storage URIs to unlink after the row deletion commits.
 	HardDeleteThreadForUser(context.Context, string, string) ([]string, error)
 	ApplyGeneratedThreadTitle(context.Context, domain.ApplyGeneratedThreadTitleInput) (domain.ThreadRecord, error)
@@ -30,7 +29,6 @@ type Store interface {
 	ListThreadMessages(context.Context, string) ([]domain.ThreadMessage, error)
 	ListThreadMessagesForUser(context.Context, string, string) ([]domain.ThreadMessage, error)
 	ListThreadMessagePageForUser(context.Context, string, string, string, int) ([]domain.ThreadMessage, bool, error)
-	AppendThreadMessage(context.Context, domain.ThreadMessage) (domain.ThreadMessage, error)
 	CreateRun(context.Context, domain.CreateRunInput) (domain.RunRecord, error)
 	FindRunByIdempotencyKey(context.Context, string, string, string) (domain.RunRecord, bool, error)
 	GetRun(context.Context, string) (domain.RunRecord, error)
@@ -38,7 +36,6 @@ type Store interface {
 	ListRuns(context.Context, string, string, int, int) ([]domain.RunRecord, error)
 	UpdateRunStatus(context.Context, string, domain.RunStatus, string, string) (domain.RunRecord, error)
 	CompleteRun(context.Context, domain.CompleteRunInput) (domain.RunRecord, error)
-	RecordUserTokenUsage(context.Context, domain.RecordUserTokenUsageInput) error
 	RecordRunTokenUsage(context.Context, domain.RecordRunTokenUsageInput) (domain.RunTokenUsageRecord, bool, error)
 	FinalizeRunTokenUsage(context.Context, domain.FinalizeRunTokenUsageInput) (domain.RunTokenUsageSummary, bool, error)
 	CreateRunSteerMessage(context.Context, domain.CreateRunSteerMessageInput) (domain.RunSteerMessageRecord, error)
@@ -59,9 +56,7 @@ type Store interface {
 	ListRunEventsAfter(context.Context, string, int64, int) ([]domain.RunEventRecord, error)
 	ListRunEventsAfterForUser(context.Context, string, string, int64, int) ([]domain.RunEventRecord, error)
 	CreateArtifact(context.Context, domain.CreateArtifactInput) (domain.ArtifactRecord, error)
-	ListRunArtifacts(context.Context, string, int) ([]domain.ArtifactRecord, error)
 	ListRunArtifactsForUser(context.Context, string, string, int) ([]domain.ArtifactRecord, error)
-	GetArtifact(context.Context, string) (domain.ArtifactRecord, error)
 	GetArtifactForUser(context.Context, string, string) (domain.ArtifactRecord, error)
 }
 

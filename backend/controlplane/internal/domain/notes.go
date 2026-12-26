@@ -381,18 +381,6 @@ func (scope NoteAccessScope) Reference(noteID string) (NoteReference, bool) {
 	return NoteReference{}, false
 }
 
-func NoteAccessScopesEqual(a NoteAccessScope, b NoteAccessScope) bool {
-	if a.Mode != b.Mode || a.AllowAppendProposal != b.AllowAppendProposal || len(a.Notes) != len(b.Notes) {
-		return false
-	}
-	for index := range a.Notes {
-		if a.Notes[index] != b.Notes[index] {
-			return false
-		}
-	}
-	return true
-}
-
 // NoteAccessRequestMatchesStoredScope compares a raw create-run capability
 // with the canonical scope sealed into an existing run. An omitted revision is
 // intentionally a wildcard for idempotent replay: the first request resolved

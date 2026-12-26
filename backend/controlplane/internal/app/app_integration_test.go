@@ -487,9 +487,9 @@ func TestAppPostgresAndNATSFlowPersistsMixedToolEventAutonomousRun(t *testing.T)
 	if replayed[0].EventKind != "run.accepted" || replayed[len(replayed)-1].EventKind != "run.completed" {
 		t.Fatalf("mixed replay first/last = %s/%s, want run.accepted/run.completed", replayed[0].EventKind, replayed[len(replayed)-1].EventKind)
 	}
-	artifacts, err := restarted.Store.ListRunArtifacts(ctx, run.RunID, expectedArtifacts+1)
+	artifacts, err := restarted.Store.ListRunArtifactsForUser(ctx, run.RunID, run.UserID, expectedArtifacts+1)
 	if err != nil {
-		t.Fatalf("ListRunArtifacts after restart: %v", err)
+		t.Fatalf("ListRunArtifactsForUser after restart: %v", err)
 	}
 	if got := len(artifacts); got != expectedArtifacts {
 		t.Fatalf("artifacts after restart = %d, want %d", got, expectedArtifacts)

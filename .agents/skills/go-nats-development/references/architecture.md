@@ -18,7 +18,6 @@ internal/runcontrol        → domain, eventbus, store
 internal/store (+store/sqlc generated) → domain, pgx
 internal/eventbus          → domain only
 internal/domain            → stdlib only
-internal/latency           → stdlib only (SLO constants, asserted by tests)
 internal/openapi           → tests only: the contract checks of api/openapi.yaml
 ```
 
@@ -163,8 +162,6 @@ data); delta TTL 0 = disabled.
 
 ## Latency expectations
 
-`internal/latency/targets.go` holds SLO constants (e.g. `CreateRunAcceptedP95 = 200ms`)
-asserted by tests. If your change adds work to a hot path (run create, event ingest,
-event list), check whether a latency test pins it, and benchmark ingest changes
-(`BenchmarkIngestRunEventPostgres` — the consumer is serial per partition, so
-events/sec ≈ 1e9/(ns/op)).
+If your change adds work to a hot path (run create, event ingest, event list),
+benchmark ingest changes (`BenchmarkIngestRunEventPostgres` — the consumer is serial
+per partition, so events/sec ≈ 1e9/(ns/op)).

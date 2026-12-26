@@ -396,57 +396,6 @@ RETURNING user_id, COALESCE(email, ''), COALESCE(display_name, ''), role, status
 	return scanUserAccount(row)
 }
 
-func (s *PostgresStore) RecordUserTokenUsage(ctx context.Context, input domain.RecordUserTokenUsageInput) error {
-	userID := strings.TrimSpace(input.UserID)
-	if userID == "" {
-		return nil
-	}
-	now := input.OccurredAt
-	if now.IsZero() {
-		now = domain.Now()
-	}
-	day := tokenUsageBucketDay(input.Day, now)
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-
-	// Increment the daily bucket and read back its new running total so the
-	// lifetime row can track the peak single-day spend correctly.
-	var newDailyTotal int64
-	if err := tx.QueryRow(ctx, `
-INSERT INTO control_user_token_usage_daily (user_id, day, input_tokens, output_tokens, total_tokens, run_count, updated_at)
-VALUES ($1, $2, $3, $4, $5, 1, $6)
-ON CONFLICT (user_id, day) DO UPDATE SET
-  input_tokens = control_user_token_usage_daily.input_tokens + EXCLUDED.input_tokens,
-  output_tokens = control_user_token_usage_daily.output_tokens + EXCLUDED.output_tokens,
-  total_tokens = control_user_token_usage_daily.total_tokens + EXCLUDED.total_tokens,
-  run_count = control_user_token_usage_daily.run_count + 1,
-  updated_at = EXCLUDED.updated_at
-RETURNING total_tokens`,
-		userID, day, input.InputTokens, input.OutputTokens, input.TotalTokens, now,
-	).Scan(&newDailyTotal); err != nil {
-		return err
-	}
-
-	if _, err := tx.Exec(ctx, `
-INSERT INTO control_user_token_usage_lifetime (user_id, input_tokens, output_tokens, total_tokens, peak_daily_total, last_active_day, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
-ON CONFLICT (user_id) DO UPDATE SET
-  input_tokens = control_user_token_usage_lifetime.input_tokens + EXCLUDED.input_tokens,
-  output_tokens = control_user_token_usage_lifetime.output_tokens + EXCLUDED.output_tokens,
-  total_tokens = control_user_token_usage_lifetime.total_tokens + EXCLUDED.total_tokens,
-  peak_daily_total = GREATEST(control_user_token_usage_lifetime.peak_daily_total, EXCLUDED.peak_daily_total),
-  last_active_day = EXCLUDED.last_active_day,
-  updated_at = EXCLUDED.updated_at`,
-		userID, input.InputTokens, input.OutputTokens, input.TotalTokens, newDailyTotal, day, now,
-	); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
-}
-
 func (s *PostgresStore) RecordRunTokenUsage(ctx context.Context, input domain.RecordRunTokenUsageInput) (domain.RunTokenUsageRecord, bool, error) {
 	runID := strings.TrimSpace(input.RunID)
 	usageEventID := strings.TrimSpace(input.UsageEventID)
@@ -1258,34 +1207,6 @@ WHERE c.contype = 'f'
 		return nil, mapPgError(err)
 	}
 	return storageURIs, nil
-}
-
-func (s *PostgresStore) SoftDeleteThreadForUser(ctx context.Context, threadID string, userID string, deletedAt time.Time) (domain.ThreadRecord, error) {
-	if deletedAt.IsZero() {
-		deletedAt = domain.Now()
-	}
-	rows, err := s.pool.Query(ctx, `
-UPDATE control_threads
-SET status = $3,
-    updated_at = $4
-WHERE thread_id = $1
-  AND user_id = $2
-  AND status <> $3
-RETURNING thread_id, user_id, title, status, created_at, updated_at, latest_run_id, checkpoint_id, summary, metadata`,
-		threadID,
-		userID,
-		string(domain.ThreadStatusDeleted),
-		timestamptz(deletedAt.UTC()),
-	)
-	if err != nil {
-		return domain.ThreadRecord{}, mapPgError(err)
-	}
-	defer rows.Close()
-	thread, err := pgx.CollectOneRow(rows, pgx.RowToStructByName[sqlc.ControlThread])
-	if err != nil {
-		return domain.ThreadRecord{}, mapPgError(err)
-	}
-	return threadFromRow(thread), nil
 }
 
 func (s *PostgresStore) ApplyGeneratedThreadTitle(ctx context.Context, input domain.ApplyGeneratedThreadTitleInput) (domain.ThreadRecord, error) {
@@ -3044,7 +2965,7 @@ func (s *PostgresStore) CreateArtifact(ctx context.Context, input domain.CreateA
 		artifactID = domain.NewID("artifact")
 	}
 	if input.ArtifactID != "" {
-		existing, err := s.GetArtifact(ctx, input.ArtifactID)
+		existing, err := s.getArtifact(ctx, input.ArtifactID)
 		if err == nil {
 			return existing, nil
 		}
@@ -3075,28 +2996,13 @@ func (s *PostgresStore) CreateArtifact(ctx context.Context, input domain.CreateA
 	})
 	if err != nil {
 		if input.ArtifactID != "" {
-			if existing, getErr := s.GetArtifact(ctx, input.ArtifactID); getErr == nil {
+			if existing, getErr := s.getArtifact(ctx, input.ArtifactID); getErr == nil {
 				return existing, nil
 			}
 		}
 		return domain.ArtifactRecord{}, mapPgError(err)
 	}
 	return artifactFromRow(row), nil
-}
-
-func (s *PostgresStore) ListRunArtifacts(ctx context.Context, runID string, limit int) ([]domain.ArtifactRecord, error) {
-	rows, err := s.queries.ListRunArtifacts(ctx, sqlc.ListRunArtifactsParams{
-		RunID: runID,
-		Limit: limit32(limit, 500),
-	})
-	if err != nil {
-		return nil, err
-	}
-	artifacts := make([]domain.ArtifactRecord, 0, len(rows))
-	for _, row := range rows {
-		artifacts = append(artifacts, artifactFromRow(row))
-	}
-	return artifacts, nil
 }
 
 func (s *PostgresStore) ListRunArtifactsForUser(ctx context.Context, runID string, userID string, limit int) ([]domain.ArtifactRecord, error) {
@@ -3118,7 +3024,7 @@ func (s *PostgresStore) ListRunArtifactsForUser(ctx context.Context, runID strin
 	return artifacts, nil
 }
 
-func (s *PostgresStore) GetArtifact(ctx context.Context, artifactID string) (domain.ArtifactRecord, error) {
+func (s *PostgresStore) getArtifact(ctx context.Context, artifactID string) (domain.ArtifactRecord, error) {
 	row, err := s.queries.GetArtifact(ctx, artifactID)
 	if err != nil {
 		return domain.ArtifactRecord{}, mapPgError(err)

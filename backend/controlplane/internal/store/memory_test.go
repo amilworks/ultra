@@ -806,9 +806,9 @@ func TestMemoryStoreThreadRunEventArtifactFlow(t *testing.T) {
 		t.Fatalf("events = %+v, want one run.started", events)
 	}
 
-	artifacts, err := store.ListRunArtifacts(ctx, run.RunID, 10)
+	artifacts, err := store.ListRunArtifactsForUser(ctx, run.RunID, run.UserID, 10)
 	if err != nil {
-		t.Fatalf("ListRunArtifacts: %v", err)
+		t.Fatalf("ListRunArtifactsForUser: %v", err)
 	}
 	if len(artifacts) != 1 || artifacts[0].Path != "outputs/report.md" {
 		t.Fatalf("artifacts = %+v, want report", artifacts)
@@ -3206,15 +3206,6 @@ func TestMemoryStoreTokenUsageUsesOccurredAtWhenDayIsOmitted(t *testing.T) {
 	occurredAt := time.Date(2031, 4, 5, 18, 30, 0, 0, time.FixedZone("PDT", -7*60*60))
 	wantDay := time.Date(2031, 4, 6, 0, 0, 0, 0, time.UTC)
 
-	if err := store.RecordUserTokenUsage(ctx, domain.RecordUserTokenUsageInput{
-		UserID:       "user-token-day",
-		InputTokens:  7,
-		OutputTokens: 3,
-		TotalTokens:  10,
-		OccurredAt:   occurredAt,
-	}); err != nil {
-		t.Fatalf("RecordUserTokenUsage: %v", err)
-	}
 	if _, inserted, err := store.RecordRunTokenUsage(ctx, domain.RecordRunTokenUsageInput{
 		RunID:        "run-token-day",
 		UsageEventID: "usage-token-day",
@@ -3239,8 +3230,8 @@ func TestMemoryStoreTokenUsageUsesOccurredAtWhenDayIsOmitted(t *testing.T) {
 	if !daily[0].Day.Equal(wantDay) {
 		t.Fatalf("daily day = %s, want %s", daily[0].Day.Format(time.RFC3339), wantDay.Format(time.RFC3339))
 	}
-	if daily[0].TotalTokens != 25 {
-		t.Fatalf("daily total = %d, want 25", daily[0].TotalTokens)
+	if daily[0].TotalTokens != 15 {
+		t.Fatalf("daily total = %d, want 15", daily[0].TotalTokens)
 	}
 }
 

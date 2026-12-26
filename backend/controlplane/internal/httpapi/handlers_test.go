@@ -1054,15 +1054,20 @@ func TestV2TokenUsageReturnsAggregatedStatsAndDailySeries(t *testing.T) {
 
 	// One run yesterday, two runs today → today is the peak day and the streak
 	// spans both days.
-	for _, usage := range []domain.RecordUserTokenUsageInput{
-		{UserID: "ada", Day: yesterday, InputTokens: 100, OutputTokens: 20, TotalTokens: 120},
-		{UserID: "ada", Day: today, InputTokens: 200, OutputTokens: 40, TotalTokens: 240},
-		{UserID: "ada", Day: today, InputTokens: 50, OutputTokens: 10, TotalTokens: 60},
+	for index, usage := range []domain.RecordRunTokenUsageInput{
+		{UserID: "ada", OccurredAt: yesterday, InputTokens: 100, OutputTokens: 20, TotalTokens: 120},
+		{UserID: "ada", OccurredAt: today, InputTokens: 200, OutputTokens: 40, TotalTokens: 240},
+		{UserID: "ada", OccurredAt: today, InputTokens: 50, OutputTokens: 10, TotalTokens: 60},
 		// A different user's spend must never leak into ada's totals.
-		{UserID: "grace", Day: today, InputTokens: 9000, OutputTokens: 9000, TotalTokens: 18000},
+		{UserID: "grace", OccurredAt: today, InputTokens: 9000, OutputTokens: 9000, TotalTokens: 18000},
 	} {
-		if err := mem.RecordUserTokenUsage(ctx, usage); err != nil {
-			t.Fatalf("RecordUserTokenUsage: %v", err)
+		usage.RunID = "run-" + strconv.Itoa(index)
+		usage.UsageEventID = "model-call-1"
+		if _, _, err := mem.RecordRunTokenUsage(ctx, usage); err != nil {
+			t.Fatalf("RecordRunTokenUsage: %v", err)
+		}
+		if _, _, err := mem.FinalizeRunTokenUsage(ctx, domain.FinalizeRunTokenUsageInput{RunID: usage.RunID, CompletedAt: usage.OccurredAt}); err != nil {
+			t.Fatalf("FinalizeRunTokenUsage: %v", err)
 		}
 	}
 
@@ -12133,9 +12138,8 @@ func TestBisqueLinkedDetectionIsDurableWithoutSessionCookie(t *testing.T) {
 	if !deps.hasLinkedBisqueSession(context.Background(), linkedReq) {
 		t.Fatalf("linked user must be detected as linked without a session cookie")
 	}
-	metadata := deps.bisqueJobMetadataFromRequest(linkedReq)
-	if metadata["bisque_session_id"] != sessionID {
-		t.Fatalf("job metadata bisque_session_id = %#v, want durable session %q", metadata["bisque_session_id"], sessionID)
+	if got := deps.resolveBisqueSessionForRequest(linkedReq); got != sessionID {
+		t.Fatalf("session for the run = %q, want durable session %q", got, sessionID)
 	}
 
 	// A different user with no linked account gets neither linked status nor a session.
@@ -12144,8 +12148,8 @@ func TestBisqueLinkedDetectionIsDurableWithoutSessionCookie(t *testing.T) {
 	if deps.hasLinkedBisqueSession(context.Background(), otherReq) {
 		t.Fatalf("unlinked user must not be detected as linked")
 	}
-	if _, ok := deps.bisqueJobMetadataFromRequest(otherReq)["bisque_session_id"]; ok {
-		t.Fatalf("unlinked user must not receive a bisque_session_id")
+	if got := deps.resolveBisqueSessionForRequest(otherReq); got != "" {
+		t.Fatalf("session for an unlinked user = %q, want none", got)
 	}
 }
 
@@ -12300,7 +12304,7 @@ func TestPersistentBisqueCredentialsStoreEncryptedPasswordOnly(t *testing.T) {
 	if record.PasswordCiphertext == "" || record.PasswordNonce == "" {
 		t.Fatalf("persisted record must include ciphertext and nonce: %#v", record)
 	}
-	if strings.Contains(record.PasswordCiphertext, "linked-secret") || strings.Contains(prettyJSON(record.Metadata), "linked-secret") {
+	if strings.Contains(record.PasswordCiphertext, "linked-secret") || strings.Contains(fmt.Sprint(record.Metadata), "linked-secret") {
 		t.Fatalf("persisted BisQue credential leaked plaintext secret: %#v", record)
 	}
 
@@ -12517,8 +12521,8 @@ func TestCreateRunPassesBisqueSessionOnlyInTransientJobMetadata(t *testing.T) {
 		if job.Metadata["bisque_session_id"] != sessionID {
 			t.Fatalf("job bisque_session_id = %#v, want transient session id", job.Metadata["bisque_session_id"])
 		}
-		if strings.Contains(prettyJSON(job.Metadata), "linked-secret") {
-			t.Fatalf("job metadata leaked BisQue password: %s", prettyJSON(job.Metadata))
+		if strings.Contains(fmt.Sprint(job.Metadata), "linked-secret") {
+			t.Fatalf("job metadata leaked BisQue password: %#v", job.Metadata)
 		}
 	case <-time.After(time.Second):
 		t.Fatalf("timed out waiting for run job")
@@ -13039,10 +13043,6 @@ func TestOMEMetadataDoesNotFollowEveryClaim(t *testing.T) {
 			t.Errorf("time %d is on page %d", plane, got)
 		}
 	}
-}
-
-func testMinimalTIFFBytes(t *testing.T, width int, height int) []byte {
-	return testGray16TIFFBytes(t, width, height, nil)
 }
 
 func testOmeTIFFStackBytes(t *testing.T, width int, height int, depth int, channels int, channelNames []string, values []uint16) []byte {

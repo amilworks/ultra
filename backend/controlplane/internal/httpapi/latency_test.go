@@ -5,12 +5,11 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
-
-	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/latency"
 )
 
 func TestHealthLatencyBudgetInMemory(t *testing.T) {
 	t.Parallel()
+	const budget = 50 * time.Millisecond
 	router := NewRouter(ServerDeps{Version: "test-version"})
 	req := httptest.NewRequest(http.MethodGet, "/v1/health", nil)
 	start := time.Now()
@@ -20,7 +19,7 @@ func TestHealthLatencyBudgetInMemory(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d", rec.Code)
 	}
-	if elapsed > latency.HealthConfigP95 {
-		t.Fatalf("health elapsed = %s, budget = %s", elapsed, latency.HealthConfigP95)
+	if elapsed > budget {
+		t.Fatalf("health elapsed = %s, budget = %s", elapsed, budget)
 	}
 }

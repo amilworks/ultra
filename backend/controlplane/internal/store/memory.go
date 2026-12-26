@@ -498,23 +498,6 @@ func profileToJSONMap(profile domain.UserProfile) domain.JSONMap {
 	return out
 }
 
-func (s *MemoryStore) RecordUserTokenUsage(ctx context.Context, input domain.RecordUserTokenUsageInput) error {
-	_ = ctx
-	userID := strings.TrimSpace(input.UserID)
-	if userID == "" {
-		return nil
-	}
-	now := input.OccurredAt
-	if now.IsZero() {
-		now = domain.Now()
-	}
-	day := tokenUsageBucketDay(input.Day, now)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.addUserTokenUsageLocked(userID, day, input.InputTokens, input.OutputTokens, input.TotalTokens, 1, now)
-	return nil
-}
-
 func (s *MemoryStore) RecordRunTokenUsage(ctx context.Context, input domain.RecordRunTokenUsageInput) (domain.RunTokenUsageRecord, bool, error) {
 	_ = ctx
 	runID := strings.TrimSpace(input.RunID)
@@ -911,23 +894,6 @@ func (s *MemoryStore) HardDeleteThreadForUser(ctx context.Context, threadID stri
 	// Uploaded files are deliberately untouched: control_resources has no thread
 	// FK and deleting a conversation must not delete the user's data.
 	return storageURIs, nil
-}
-
-func (s *MemoryStore) SoftDeleteThreadForUser(ctx context.Context, threadID string, userID string, deletedAt time.Time) (domain.ThreadRecord, error) {
-	_ = ctx
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	thread, ok := s.threads[threadID]
-	if !ok || thread.UserID != userID || thread.Status == domain.ThreadStatusDeleted {
-		return domain.ThreadRecord{}, ErrNotFound
-	}
-	if deletedAt.IsZero() {
-		deletedAt = domain.Now()
-	}
-	thread.Status = domain.ThreadStatusDeleted
-	thread.UpdatedAt = deletedAt.UTC()
-	s.threads[threadID] = thread
-	return thread, nil
 }
 
 func (s *MemoryStore) ApplyGeneratedThreadTitle(ctx context.Context, input domain.ApplyGeneratedThreadTitleInput) (domain.ThreadRecord, error) {
@@ -2042,22 +2008,6 @@ func (s *MemoryStore) CreateArtifact(ctx context.Context, input domain.CreateArt
 	return artifact, nil
 }
 
-func (s *MemoryStore) ListRunArtifacts(ctx context.Context, runID string, limit int) ([]domain.ArtifactRecord, error) {
-	_ = ctx
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	artifacts := []domain.ArtifactRecord{}
-	for _, artifact := range s.artifacts {
-		if artifact.RunID == runID {
-			artifacts = append(artifacts, artifact)
-		}
-	}
-	sort.Slice(artifacts, func(i, j int) bool {
-		return artifacts[i].CreatedAt.After(artifacts[j].CreatedAt)
-	})
-	return take(artifacts, limit), nil
-}
-
 func (s *MemoryStore) ListRunArtifactsForUser(ctx context.Context, runID string, userID string, limit int) ([]domain.ArtifactRecord, error) {
 	_ = ctx
 	s.mu.RLock()
@@ -2076,17 +2026,6 @@ func (s *MemoryStore) ListRunArtifactsForUser(ctx context.Context, runID string,
 		return artifacts[i].CreatedAt.After(artifacts[j].CreatedAt)
 	})
 	return take(artifacts, limit), nil
-}
-
-func (s *MemoryStore) GetArtifact(ctx context.Context, artifactID string) (domain.ArtifactRecord, error) {
-	_ = ctx
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	artifact, ok := s.artifacts[artifactID]
-	if !ok {
-		return domain.ArtifactRecord{}, ErrNotFound
-	}
-	return artifact, nil
 }
 
 func (s *MemoryStore) GetArtifactForUser(ctx context.Context, artifactID string, userID string) (domain.ArtifactRecord, error) {

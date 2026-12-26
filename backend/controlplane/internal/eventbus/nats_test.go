@@ -113,69 +113,46 @@ func TestImageJobJSONMatchesQueueEnvelope(t *testing.T) {
 	}
 }
 
-func TestRunEventMessageDispositionAcksMalformedPayload(t *testing.T) {
-	t.Parallel()
-	calls := 0
-
-	disposition := runEventMessageDisposition(context.Background(), []byte("not-json"), func(context.Context, domain.AppendRunEventInput) error {
-		calls++
-		return nil
-	})
-
-	if disposition != runEventMessageAck {
-		t.Fatalf("disposition = %v, want ack/drop for malformed payload", disposition)
-	}
-	if calls != 0 {
-		t.Fatalf("handler calls = %d, want 0 for malformed payload", calls)
-	}
-}
-
 func TestRunEventMessageDispositionNaksHandlerError(t *testing.T) {
 	t.Parallel()
 
-	payload, err := json.Marshal(domain.AppendRunEventInput{
+	input := domain.AppendRunEventInput{
 		EventID:   "evt-run-1-1",
 		RunID:     "run-1",
 		ThreadID:  "thread-1",
 		EventKind: "run.completed",
-	})
-	if err != nil {
-		t.Fatalf("Marshal payload: %v", err)
 	}
-	disposition := runEventMessageDisposition(context.Background(), payload, func(context.Context, domain.AppendRunEventInput) error {
+	disposition, err := runEventInputDisposition(context.Background(), input, func(context.Context, domain.AppendRunEventInput) error {
 		return context.DeadlineExceeded
 	})
 
-	if disposition != runEventMessageNak {
-		t.Fatalf("disposition = %v, want nak for handler error", disposition)
+	if disposition != runEventMessageNak || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("disposition = %v err = %v, want nak and the handler's error", disposition, err)
 	}
 }
 
 func TestRunEventMessageDispositionAcksHandledPayload(t *testing.T) {
 	t.Parallel()
 
-	payload, err := json.Marshal(domain.AppendRunEventInput{
+	input := domain.AppendRunEventInput{
 		EventID:   "evt-run-1-1",
 		RunID:     "run-1",
 		ThreadID:  "thread-1",
 		EventKind: "run.completed",
-	})
-	if err != nil {
-		t.Fatalf("Marshal payload: %v", err)
 	}
-	disposition := runEventMessageDisposition(context.Background(), payload, func(context.Context, domain.AppendRunEventInput) error {
+	disposition, err := runEventInputDisposition(context.Background(), input, func(context.Context, domain.AppendRunEventInput) error {
 		return nil
 	})
 
-	if disposition != runEventMessageAck {
-		t.Fatalf("disposition = %v, want ack for handled payload", disposition)
+	if disposition != runEventMessageAck || err != nil {
+		t.Fatalf("disposition = %v err = %v, want ack for handled payload", disposition, err)
 	}
 }
 
 func TestRunEventMessageDispositionSanitizesNULInDisplayText(t *testing.T) {
 	t.Parallel()
 
-	payload, err := json.Marshal(domain.AppendRunEventInput{
+	input := domain.AppendRunEventInput{
 		EventID:   "evt-run-nul-progress",
 		RunID:     "run-nul-progress",
 		ThreadID:  "thread-nul-progress",
@@ -188,18 +165,15 @@ func TestRunEventMessageDispositionSanitizesNULInDisplayText(t *testing.T) {
 				map[string]any{"key\x00suffix": "value\x00suffix"},
 			},
 		},
-	})
-	if err != nil {
-		t.Fatalf("Marshal payload: %v", err)
 	}
 	var handled domain.AppendRunEventInput
-	disposition := runEventMessageDisposition(context.Background(), payload, func(_ context.Context, input domain.AppendRunEventInput) error {
+	disposition, err := runEventInputDisposition(context.Background(), input, func(_ context.Context, input domain.AppendRunEventInput) error {
 		handled = input
 		return nil
 	})
 
-	if disposition != runEventMessageAck {
-		t.Fatalf("disposition = %v, want ack", disposition)
+	if disposition != runEventMessageAck || err != nil {
+		t.Fatalf("disposition = %v err = %v, want ack", disposition, err)
 	}
 	if handled.Message != "/workspace/train.py\\0155:def train():" {
 		t.Fatalf("message = %q, want storage-safe NUL marker", handled.Message)
@@ -236,7 +210,7 @@ func TestRunEventConsumerReplaysExistingEventsWhenCreatedFresh(t *testing.T) {
 	t.Parallel()
 
 	cfg := NATSConfig{EventsSubject: "ultra.test.events"}
-	got := runEventConsumerConfig(cfg, "ultra-control-event-ingest")
+	got := runEventConsumerConfigForSubject(cfg, "ultra-control-event-ingest", cfg.EventsSubject)
 
 	if got.DeliverPolicy != nats.DeliverAllPolicy {
 		t.Fatalf("DeliverPolicy = %v, want DeliverAllPolicy so a fresh control-plane event consumer recovers events published while Go was offline", got.DeliverPolicy)
@@ -872,7 +846,7 @@ func TestNATSRunEventConsumerReconcilesExistingUnsafeDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ConsumerInfo: %v", err)
 	}
-	if !runEventConsumerConfigMatches(info.Config, runEventConsumerConfig(bus.cfg, consumer)) {
+	if !runEventConsumerConfigMatches(info.Config, runEventConsumerConfigForSubject(bus.cfg, consumer, bus.cfg.EventsSubject)) {
 		t.Fatalf("consumer config was not reconciled: %+v", info.Config)
 	}
 }

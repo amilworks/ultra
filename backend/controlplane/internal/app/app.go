@@ -507,14 +507,6 @@ func MigratePostgres(ctx context.Context, cfg config.Config) error {
 	return store.VerifyPostgresSchema(ctx, pool)
 }
 
-func NewHTTPHandler(cfg config.Config) http.Handler {
-	application, err := New(cfg)
-	if err != nil {
-		panic(err)
-	}
-	return application.Handler
-}
-
 func (a *App) Close() {
 	for index := len(a.closeFns) - 1; index >= 0; index-- {
 		a.closeFns[index]()

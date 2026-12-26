@@ -772,10 +772,6 @@ func (b *NATSBus) reconcileRunEventConsumer(ctx context.Context, consumer string
 	return err
 }
 
-func runEventConsumerConfig(cfg NATSConfig, consumer string) nats.ConsumerConfig {
-	return runEventConsumerConfigForSubject(cfg, consumer, runEventBaseSubject(cfg.EventsSubject))
-}
-
 func runEventConsumerConfigForSubject(cfg NATSConfig, consumer string, filterSubject string) nats.ConsumerConfig {
 	return nats.ConsumerConfig{
 		Durable:        consumer,
@@ -814,15 +810,6 @@ func runEventConsumerConfigMatches(existing nats.ConsumerConfig, desired nats.Co
 		existing.FilterSubject == desired.FilterSubject &&
 		existing.ReplayPolicy == desired.ReplayPolicy &&
 		existing.MaxAckPending == desired.MaxAckPending
-}
-
-func runEventMessageDisposition(ctx context.Context, data []byte, handler func(context.Context, domain.AppendRunEventInput) error) runEventMessageAction {
-	var input domain.AppendRunEventInput
-	if err := json.Unmarshal(data, &input); err != nil {
-		return runEventMessageAck
-	}
-	action, _ := runEventInputDisposition(ctx, input, handler)
-	return action
 }
 
 func runEventInputDisposition(ctx context.Context, input domain.AppendRunEventInput, handler func(context.Context, domain.AppendRunEventInput) error) (runEventMessageAction, error) {

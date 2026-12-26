@@ -895,13 +895,19 @@ func TestPostgresStoreRecordsAndReadsTokenUsage(t *testing.T) {
 	day1 := time.Date(2026, 6, 9, 0, 0, 0, 0, time.UTC)
 	day2 := time.Date(2026, 6, 10, 0, 0, 0, 0, time.UTC)
 
-	for _, in := range []domain.RecordUserTokenUsageInput{
-		{UserID: userID, Day: day1, InputTokens: 100, OutputTokens: 20, TotalTokens: 120},
-		{UserID: userID, Day: day2, InputTokens: 200, OutputTokens: 40, TotalTokens: 240},
-		{UserID: userID, Day: day2, InputTokens: 50, OutputTokens: 10, TotalTokens: 60},
+	for index, usage := range []domain.RecordRunTokenUsageInput{
+		{OccurredAt: day1, InputTokens: 100, OutputTokens: 20, TotalTokens: 120},
+		{OccurredAt: day2, InputTokens: 200, OutputTokens: 40, TotalTokens: 240},
+		{OccurredAt: day2, InputTokens: 50, OutputTokens: 10, TotalTokens: 60},
 	} {
-		if err := store.RecordUserTokenUsage(ctx, in); err != nil {
-			t.Fatalf("RecordUserTokenUsage: %v", err)
+		usage.UserID = userID
+		usage.RunID = userID + "-run-" + strconv.Itoa(index)
+		usage.UsageEventID = "model-call-1"
+		if _, _, err := store.RecordRunTokenUsage(ctx, usage); err != nil {
+			t.Fatalf("RecordRunTokenUsage: %v", err)
+		}
+		if _, _, err := store.FinalizeRunTokenUsage(ctx, domain.FinalizeRunTokenUsageInput{RunID: usage.RunID, CompletedAt: usage.OccurredAt}); err != nil {
+			t.Fatalf("FinalizeRunTokenUsage: %v", err)
 		}
 	}
 

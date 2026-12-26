@@ -744,7 +744,6 @@ type AdminDayModelTokens struct {
 // in currency is layered on in the handler from the configured model price map;
 // the store only reports token volumes and run counts.
 type AdminMetrics struct {
-	RangeDays            int
 	NorthStar            AdminNorthStar
 	WAU                  int
 	MAU                  int
@@ -879,17 +878,6 @@ type UserAccount struct {
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 	Metadata    JSONMap   `json:"metadata"`
-}
-
-// RecordUserTokenUsageInput folds one completed run's token spend into the
-// per-user daily and lifetime aggregates.
-type RecordUserTokenUsageInput struct {
-	UserID       string
-	Day          time.Time
-	InputTokens  int64
-	OutputTokens int64
-	TotalTokens  int64
-	OccurredAt   time.Time
 }
 
 // RecordRunTokenUsageInput records one observed model-call usage delta. The
@@ -1139,11 +1127,6 @@ type CreateUserInput struct {
 	Status      string
 	OrgID       string
 	Metadata    JSONMap
-}
-
-type UpdateUserStatusInput struct {
-	UserID string
-	Status string
 }
 
 type CreateOrganizationInput struct {

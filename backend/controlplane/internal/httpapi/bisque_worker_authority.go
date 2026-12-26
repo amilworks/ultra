@@ -113,10 +113,6 @@ func (deps ServerDeps) authorizeBisqueRequest(
 	}, true
 }
 
-func workerRunAllowsBisqueResource(run domain.RunRecord, resource domain.ResourceRecord) bool {
-	return workerRunAllowsBisqueResourceBinding(run, resource.ResourceID, resource.Metadata)
-}
-
 func workerRunAllowsBisqueResourceRecord(run domain.RunRecord, resource resourceRecord) bool {
 	return workerRunAllowsBisqueResourceBinding(run, resource.FileID, resource.Metadata)
 }

@@ -11,75 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const appendRunEvent = `-- name: AppendRunEvent :one
-INSERT INTO control_run_events (
-  event_id, sequence_number, source_sequence, run_id, thread_id, event_kind, event_type,
-  node_name, task_id, checkpoint_id, scope_id, agent_role, level, ts, message, payload
-)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
-RETURNING event_id, sequence_number, source_sequence, run_id, thread_id, event_kind, event_type, node_name, task_id, checkpoint_id, scope_id, agent_role, level, ts, message, payload
-`
-
-type AppendRunEventParams struct {
-	EventID        string             `json:"event_id"`
-	SequenceNumber int64              `json:"sequence_number"`
-	SourceSequence pgtype.Int8        `json:"source_sequence"`
-	RunID          string             `json:"run_id"`
-	ThreadID       pgtype.Text        `json:"thread_id"`
-	EventKind      string             `json:"event_kind"`
-	EventType      pgtype.Text        `json:"event_type"`
-	NodeName       pgtype.Text        `json:"node_name"`
-	TaskID         pgtype.Text        `json:"task_id"`
-	CheckpointID   pgtype.Text        `json:"checkpoint_id"`
-	ScopeID        pgtype.Text        `json:"scope_id"`
-	AgentRole      pgtype.Text        `json:"agent_role"`
-	Level          pgtype.Text        `json:"level"`
-	Ts             pgtype.Timestamptz `json:"ts"`
-	Message        pgtype.Text        `json:"message"`
-	Payload        []byte             `json:"payload"`
-}
-
-func (q *Queries) AppendRunEvent(ctx context.Context, arg AppendRunEventParams) (ControlRunEvent, error) {
-	row := q.db.QueryRow(ctx, appendRunEvent,
-		arg.EventID,
-		arg.SequenceNumber,
-		arg.SourceSequence,
-		arg.RunID,
-		arg.ThreadID,
-		arg.EventKind,
-		arg.EventType,
-		arg.NodeName,
-		arg.TaskID,
-		arg.CheckpointID,
-		arg.ScopeID,
-		arg.AgentRole,
-		arg.Level,
-		arg.Ts,
-		arg.Message,
-		arg.Payload,
-	)
-	var i ControlRunEvent
-	err := row.Scan(
-		&i.EventID,
-		&i.SequenceNumber,
-		&i.SourceSequence,
-		&i.RunID,
-		&i.ThreadID,
-		&i.EventKind,
-		&i.EventType,
-		&i.NodeName,
-		&i.TaskID,
-		&i.CheckpointID,
-		&i.ScopeID,
-		&i.AgentRole,
-		&i.Level,
-		&i.Ts,
-		&i.Message,
-		&i.Payload,
-	)
-	return i, err
-}
-
 const appendUploadSessionEvent = `-- name: AppendUploadSessionEvent :one
 INSERT INTO control_upload_session_events (
   event_id, session_id, actor_user_id, actor_org_id, event_type, ts, metadata
@@ -1026,40 +957,6 @@ func (q *Queries) GetRunEvent(ctx context.Context, eventID string) (ControlRunEv
 	return i, err
 }
 
-const getRunEventBySourceSequence = `-- name: GetRunEventBySourceSequence :one
-SELECT event_id, sequence_number, source_sequence, run_id, thread_id, event_kind, event_type, node_name, task_id, checkpoint_id, scope_id, agent_role, level, ts, message, payload FROM control_run_events
-WHERE run_id = $1 AND source_sequence = $2
-`
-
-type GetRunEventBySourceSequenceParams struct {
-	RunID          string      `json:"run_id"`
-	SourceSequence pgtype.Int8 `json:"source_sequence"`
-}
-
-func (q *Queries) GetRunEventBySourceSequence(ctx context.Context, arg GetRunEventBySourceSequenceParams) (ControlRunEvent, error) {
-	row := q.db.QueryRow(ctx, getRunEventBySourceSequence, arg.RunID, arg.SourceSequence)
-	var i ControlRunEvent
-	err := row.Scan(
-		&i.EventID,
-		&i.SequenceNumber,
-		&i.SourceSequence,
-		&i.RunID,
-		&i.ThreadID,
-		&i.EventKind,
-		&i.EventType,
-		&i.NodeName,
-		&i.TaskID,
-		&i.CheckpointID,
-		&i.ScopeID,
-		&i.AgentRole,
-		&i.Level,
-		&i.Ts,
-		&i.Message,
-		&i.Payload,
-	)
-	return i, err
-}
-
 const getRunForUser = `-- name: GetRunForUser :one
 SELECT run_id, thread_id, user_id, goal, status, workflow_kind, mode, current_node, parent_run_id, planner_version, agent_role, trace_group_id, checkpoint_id, checkpoint_state, budget_state, response_text, error, created_at, updated_at, started_at, completed_at, metadata FROM control_runs WHERE run_id = $1 AND user_id = $2
 `
@@ -1846,54 +1743,6 @@ func (q *Queries) ListResourcesForUser(ctx context.Context, arg ListResourcesFor
 	return items, nil
 }
 
-const listRunArtifacts = `-- name: ListRunArtifacts :many
-SELECT artifact_id, run_id, thread_id, kind, path, source_path, preview_path, title, result_group_id, mime_type, size_bytes, sha256, storage_uri, tool_name, category, created_at, updated_at, metadata FROM control_artifacts WHERE run_id = $1 ORDER BY created_at DESC LIMIT $2
-`
-
-type ListRunArtifactsParams struct {
-	RunID string `json:"run_id"`
-	Limit int32  `json:"limit"`
-}
-
-func (q *Queries) ListRunArtifacts(ctx context.Context, arg ListRunArtifactsParams) ([]ControlArtifact, error) {
-	rows, err := q.db.Query(ctx, listRunArtifacts, arg.RunID, arg.Limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ControlArtifact
-	for rows.Next() {
-		var i ControlArtifact
-		if err := rows.Scan(
-			&i.ArtifactID,
-			&i.RunID,
-			&i.ThreadID,
-			&i.Kind,
-			&i.Path,
-			&i.SourcePath,
-			&i.PreviewPath,
-			&i.Title,
-			&i.ResultGroupID,
-			&i.MimeType,
-			&i.SizeBytes,
-			&i.Sha256,
-			&i.StorageUri,
-			&i.ToolName,
-			&i.Category,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.Metadata,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listRunArtifactsForUser = `-- name: ListRunArtifactsForUser :many
 SELECT a.artifact_id, a.run_id, a.thread_id, a.kind, a.path, a.source_path, a.preview_path, a.title, a.result_group_id, a.mime_type, a.size_bytes, a.sha256, a.storage_uri, a.tool_name, a.category, a.created_at, a.updated_at, a.metadata
 FROM control_artifacts a
@@ -1938,56 +1787,6 @@ func (q *Queries) ListRunArtifactsForUser(ctx context.Context, arg ListRunArtifa
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.Metadata,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listRunEvents = `-- name: ListRunEvents :many
-SELECT event_id, sequence_number, source_sequence, run_id, thread_id, event_kind, event_type, node_name, task_id, checkpoint_id, scope_id, agent_role, level, ts, message, payload
-FROM (
-  SELECT event_id, sequence_number, source_sequence, run_id, thread_id, event_kind, event_type, node_name, task_id, checkpoint_id, scope_id, agent_role, level, ts, message, payload FROM control_run_events WHERE run_id = $1 ORDER BY sequence_number DESC LIMIT $2
-) recent_events
-ORDER BY sequence_number ASC
-`
-
-type ListRunEventsParams struct {
-	RunID string `json:"run_id"`
-	Limit int32  `json:"limit"`
-}
-
-func (q *Queries) ListRunEvents(ctx context.Context, arg ListRunEventsParams) ([]ControlRunEvent, error) {
-	rows, err := q.db.Query(ctx, listRunEvents, arg.RunID, arg.Limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ControlRunEvent
-	for rows.Next() {
-		var i ControlRunEvent
-		if err := rows.Scan(
-			&i.EventID,
-			&i.SequenceNumber,
-			&i.SourceSequence,
-			&i.RunID,
-			&i.ThreadID,
-			&i.EventKind,
-			&i.EventType,
-			&i.NodeName,
-			&i.TaskID,
-			&i.CheckpointID,
-			&i.ScopeID,
-			&i.AgentRole,
-			&i.Level,
-			&i.Ts,
-			&i.Message,
-			&i.Payload,
 		); err != nil {
 			return nil, err
 		}
@@ -2075,63 +1874,6 @@ func (q *Queries) ListRunEventsAfterForUser(ctx context.Context, arg ListRunEven
 		arg.SequenceNumber,
 		arg.Limit,
 	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ControlRunEvent
-	for rows.Next() {
-		var i ControlRunEvent
-		if err := rows.Scan(
-			&i.EventID,
-			&i.SequenceNumber,
-			&i.SourceSequence,
-			&i.RunID,
-			&i.ThreadID,
-			&i.EventKind,
-			&i.EventType,
-			&i.NodeName,
-			&i.TaskID,
-			&i.CheckpointID,
-			&i.ScopeID,
-			&i.AgentRole,
-			&i.Level,
-			&i.Ts,
-			&i.Message,
-			&i.Payload,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listRunEventsForUser = `-- name: ListRunEventsForUser :many
-SELECT event_id, sequence_number, source_sequence, run_id, thread_id, event_kind, event_type, node_name, task_id, checkpoint_id, scope_id, agent_role, level, ts, message, payload
-FROM (
-  SELECT e.event_id, e.sequence_number, e.source_sequence, e.run_id, e.thread_id, e.event_kind, e.event_type, e.node_name, e.task_id, e.checkpoint_id, e.scope_id, e.agent_role, e.level, e.ts, e.message, e.payload
-  FROM control_run_events e
-  JOIN control_runs r ON r.run_id = e.run_id
-  WHERE e.run_id = $1
-    AND r.user_id = $2
-  ORDER BY e.sequence_number DESC
-  LIMIT $3
-) recent_events
-ORDER BY sequence_number ASC
-`
-
-type ListRunEventsForUserParams struct {
-	RunID  string `json:"run_id"`
-	UserID string `json:"user_id"`
-	Limit  int32  `json:"limit"`
-}
-
-func (q *Queries) ListRunEventsForUser(ctx context.Context, arg ListRunEventsForUserParams) ([]ControlRunEvent, error) {
-	rows, err := q.db.Query(ctx, listRunEventsForUser, arg.RunID, arg.UserID, arg.Limit)
 	if err != nil {
 		return nil, err
 	}
@@ -2567,17 +2309,6 @@ func (q *Queries) ListUploadSessionFiles(ctx context.Context, sessionID string) 
 		return nil, err
 	}
 	return items, nil
-}
-
-const nextRunEventSequence = `-- name: NextRunEventSequence :one
-SELECT COALESCE(MAX(sequence_number), 0) + 1 AS next_sequence FROM control_run_events WHERE run_id = $1
-`
-
-func (q *Queries) NextRunEventSequence(ctx context.Context, runID string) (int32, error) {
-	row := q.db.QueryRow(ctx, nextRunEventSequence, runID)
-	var next_sequence int32
-	err := row.Scan(&next_sequence)
-	return next_sequence, err
 }
 
 const resourceStorageStats = `-- name: ResourceStorageStats :one

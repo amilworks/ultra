@@ -1273,9 +1273,9 @@ func TestServiceIngestRunEventUpdatesLifecycleAndArtifacts(t *testing.T) {
 	if updated.Status != domain.RunStatusSucceeded || updated.ResponseText != "done" {
 		t.Fatalf("updated run = %+v, want succeeded with response text", updated)
 	}
-	artifacts, err := mem.ListRunArtifacts(ctx, run.RunID, 10)
+	artifacts, err := mem.ListRunArtifactsForUser(ctx, run.RunID, run.UserID, 10)
 	if err != nil {
-		t.Fatalf("ListRunArtifacts: %v", err)
+		t.Fatalf("ListRunArtifactsForUser: %v", err)
 	}
 	if len(artifacts) != 1 || artifacts[0].Path != "outputs/report.md" {
 		t.Fatalf("artifacts = %+v, want ingested artifact", artifacts)
@@ -2058,9 +2058,9 @@ func TestServiceIngestRunEventIsIdempotentForDuplicateWorkerEvents(t *testing.T)
 	if artifactEvents != 1 {
 		t.Fatalf("artifact event count = %d, want 1; events=%+v", artifactEvents, events)
 	}
-	artifacts, err := mem.ListRunArtifacts(ctx, run.RunID, 20)
+	artifacts, err := mem.ListRunArtifactsForUser(ctx, run.RunID, run.UserID, 20)
 	if err != nil {
-		t.Fatalf("ListRunArtifacts: %v", err)
+		t.Fatalf("ListRunArtifactsForUser: %v", err)
 	}
 	if len(artifacts) != 1 || artifacts[0].ArtifactID != "artifact-python" {
 		t.Fatalf("artifacts = %+v, want one Python artifact", artifacts)
@@ -2118,9 +2118,9 @@ func TestServiceIngestDuplicateArtifactEventWithoutArtifactIDCreatesOneArtifact(
 		t.Fatalf("IngestRunEvent duplicate: %v", err)
 	}
 
-	artifacts, err := mem.ListRunArtifacts(ctx, run.RunID, 20)
+	artifacts, err := mem.ListRunArtifactsForUser(ctx, run.RunID, run.UserID, 20)
 	if err != nil {
-		t.Fatalf("ListRunArtifacts: %v", err)
+		t.Fatalf("ListRunArtifactsForUser: %v", err)
 	}
 	if len(artifacts) != 1 {
 		t.Fatalf("artifacts = %+v, want one artifact after duplicate event replay", artifacts)
@@ -2386,9 +2386,9 @@ func TestServiceIngestDuplicateArtifactEventDoesNotTrustMutatedReplay(t *testing
 		t.Fatalf("IngestRunEvent duplicate artifact replay: %v", err)
 	}
 
-	artifacts, err := mem.ListRunArtifacts(ctx, run.RunID, 10)
+	artifacts, err := mem.ListRunArtifactsForUser(ctx, run.RunID, run.UserID, 10)
 	if err != nil {
-		t.Fatalf("ListRunArtifacts: %v", err)
+		t.Fatalf("ListRunArtifactsForUser: %v", err)
 	}
 	if len(artifacts) != 1 {
 		t.Fatalf("artifact count = %d, want only stored artifact; artifacts=%+v", len(artifacts), artifacts)
@@ -2877,7 +2877,7 @@ func TestServiceCreateRunRecoversExistingRunAfterStoreIdempotencyConflict(t *tes
 
 func TestServiceCompletedRunPersistsAssistantBeforeTerminalStatusVisible(t *testing.T) {
 	ctx := context.Background()
-	mem := &blockingAppendThreadMessageStore{
+	mem := &blockingCompleteRunStore{
 		MemoryStore: store.NewMemoryStore(),
 		started:     make(chan struct{}),
 		release:     make(chan struct{}),
@@ -3310,9 +3310,9 @@ func TestServiceControlPlaneSoakHighVolumeToolEventsRemainReplayable(t *testing.
 	if storedRun.ResponseText != "Final coordinator answer from the tool-heavy run." {
 		t.Fatalf("response text = %q, want final coordinator answer only", storedRun.ResponseText)
 	}
-	artifacts, err := mem.ListRunArtifacts(ctx, run.RunID, expectedArtifacts+1)
+	artifacts, err := mem.ListRunArtifactsForUser(ctx, run.RunID, run.UserID, expectedArtifacts+1)
 	if err != nil {
-		t.Fatalf("ListRunArtifacts: %v", err)
+		t.Fatalf("ListRunArtifactsForUser: %v", err)
 	}
 	if got := len(artifacts); got != expectedArtifacts {
 		t.Fatalf("artifacts = %d, want %d", got, expectedArtifacts)
@@ -4503,26 +4503,14 @@ func (s *conflictingIdempotencyStore) CreateRun(ctx context.Context, input domai
 	return domain.RunRecord{}, store.ErrConflict
 }
 
-type blockingAppendThreadMessageStore struct {
+type blockingCompleteRunStore struct {
 	*store.MemoryStore
 	once    sync.Once
 	started chan struct{}
 	release chan struct{}
 }
 
-func (s *blockingAppendThreadMessageStore) AppendThreadMessage(ctx context.Context, message domain.ThreadMessage) (domain.ThreadMessage, error) {
-	if strings.EqualFold(strings.TrimSpace(message.Role), "assistant") {
-		s.once.Do(func() { close(s.started) })
-		select {
-		case <-s.release:
-		case <-ctx.Done():
-			return domain.ThreadMessage{}, ctx.Err()
-		}
-	}
-	return s.MemoryStore.AppendThreadMessage(ctx, message)
-}
-
-func (s *blockingAppendThreadMessageStore) CompleteRun(ctx context.Context, input domain.CompleteRunInput) (domain.RunRecord, error) {
+func (s *blockingCompleteRunStore) CompleteRun(ctx context.Context, input domain.CompleteRunInput) (domain.RunRecord, error) {
 	if strings.TrimSpace(input.ResponseText) != "" {
 		s.once.Do(func() { close(s.started) })
 		select {

@@ -4,31 +4,18 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
-	"time"
+	"testing/synctest"
 
 	"github.com/getkin/kin-openapi/openapi3"
 
-	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
 
 // The person and the tools read what is wrong with BisQue; the addresses stay in the log.
 func TestAFailureOfBisqueIsAnsweredWithItsReason(t *testing.T) {
 	logged := captureLog(t)
-	mem, root := store.NewMemoryStore(), t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "scan.png"), []byte("scan"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := mem.UpsertResource(t.Context(), domain.UpsertResourceInput{
-		ResourceID: "scan", OriginalName: "scan.png", StoragePath: "scan.png", SourceType: "upload",
-		OwnerUserID: "ada", OwnerOrgID: "lab", Status: domain.ResourceStatusActive,
-	}); err != nil {
-		t.Fatal(err)
-	}
 	const image = `{"resources":["/data_service/00-image"]}`
 	bodies := map[string]string{
 		"/v2/auth/login":                 `{"username":"ada","password":"test"}`,
@@ -43,46 +30,50 @@ func TestAFailureOfBisqueIsAnsweredWithItsReason(t *testing.T) {
 		"/v2/bisque/push":                `{"file_ids":["scan"]}`,
 		"/v2/bisque/datasets":            `{"name":"Scans","resource_uris":["/data_service/00-image"]}`,
 	}
-	routerFor := func(bisque *httptest.Server, timeout time.Duration) http.Handler {
-		return NewRouter(ServerDeps{Store: mem, UploadRoot: root, BisqueCredentials: NewBisqueCredentialStore(), Bisque: NewBisqueService(BisqueServiceConfig{
-			RootURL: bisque.URL, HTTPClient: &http.Client{Timeout: timeout}, DevUsername: "ada", DevPassword: "test",
-		})})
+	routerFor := func(t *testing.T, bisque *BisqueService) http.Handler {
+		mem, root := libraryWithScan(t, []byte("scan"))
+		return NewRouter(ServerDeps{Store: mem, UploadRoot: root, BisqueCredentials: NewBisqueCredentialStore(), Bisque: bisque})
+	}
+	check := func(t *testing.T, name string, bisque *BisqueService, want, cause string) {
+		router := routerFor(t, bisque)
+		for route, body := range bodies {
+			logged.take()
+			answer := asAda(router, http.MethodPost, route, body)
+			if answer.Code != http.StatusBadGateway || strings.TrimSpace(answer.Body.String()) != want {
+				t.Errorf("%s with BisQue %s = %d %s, want 502 %s", route, name, answer.Code, answer.Body, want)
+			}
+			if lines := logged.take(); !strings.Contains(lines, cause) {
+				t.Errorf("%s with BisQue %s: the log says %s, want %q in it", route, name, lines, cause)
+			}
+		}
 	}
 	for name, test := range map[string]struct {
-		bisque  http.HandlerFunc // nothing when it is stopped
-		timeout time.Duration
-		answer  string
-		logged  string
+		bisque http.HandlerFunc // nothing when it is stopped
+		answer string
+		logged string
 	}{
 		"stopped": {answer: `{"error":"BisQue is not reachable"}`, logged: "connection refused"},
-		"slow": {func(_ http.ResponseWriter, r *http.Request) {
-			_, _ = io.Copy(io.Discard, r.Body)
-			<-r.Context().Done()
-		}, 50 * time.Millisecond, `{"error":"BisQue timed out"}`, "Client.Timeout exceeded"},
 		"breaking off": {func(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.Copy(io.Discard, r.Body)
 			w.Header().Set("Content-Length", "100")
 			_, _ = io.WriteString(w, "<resource")
-		}, 0, `{"error":"BisQue stopped answering"}`, "unexpected EOF"},
-		"refusing": {http.NotFound, 0, `{"error":"BisQue upstream returned 404 Not Found","upstream_status":404}`, "404 Not Found"},
+		}, `{"error":"BisQue stopped answering"}`, "unexpected EOF"},
+		"refusing": {http.NotFound, `{"error":"BisQue upstream returned 404 Not Found","upstream_status":404}`, "404 Not Found"},
 	} {
 		bisque := httptest.NewServer(test.bisque)
 		if test.bisque == nil {
 			bisque.Close()
 		}
-		router := routerFor(bisque, test.timeout)
-		for route, body := range bodies {
-			logged.take()
-			answer := asAda(router, http.MethodPost, route, body)
-			if answer.Code != http.StatusBadGateway || strings.TrimSpace(answer.Body.String()) != test.answer {
-				t.Errorf("%s with BisQue %s = %d %s, want 502 %s", route, name, answer.Code, answer.Body, test.answer)
-			}
-			if lines := logged.take(); !strings.Contains(lines, test.logged) {
-				t.Errorf("%s with BisQue %s: the log says %s, want %q in it", route, name, lines, test.logged)
-			}
-		}
+		check(t, name, bisqueAt(bisque), test.answer, test.logged)
 		bisque.Close()
 	}
+	synctest.Test(t, func(t *testing.T) {
+		silent := bisqueInMemory(t, "HTTP/1.1", func(_ http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			<-r.Context().Done()
+		})
+		check(t, "silent", silent, `{"error":"BisQue timed out"}`, "i/o timeout")
+	})
 
 	signIn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
@@ -90,7 +81,7 @@ func TestAFailureOfBisqueIsAnsweredWithItsReason(t *testing.T) {
 	}))
 	defer signIn.Close()
 	for route, asked := range map[string]string{"/v2/bisque/download": "metadata", "/v2/bisque/upload": "upload", "/v2/bisque/datasets": "dataset"} {
-		answer := asAda(routerFor(signIn, 0), http.MethodPost, route, bodies[route])
+		answer := asAda(routerFor(t, bisqueAt(signIn)), http.MethodPost, route, bodies[route])
 		want := `{"error":"BisQue ` + asked + ` response did not include a resource"}`
 		if answer.Code != http.StatusBadGateway || strings.TrimSpace(answer.Body.String()) != want {
 			t.Errorf("%s with a page for the answer = %d %s, want 502 %s", route, answer.Code, answer.Body, want)

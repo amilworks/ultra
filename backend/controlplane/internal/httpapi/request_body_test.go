@@ -86,6 +86,7 @@ var readsRequestBody = map[string]string{
 	"decodeStrictVideoExportRequest": "a lower limit",
 	"handleUploadFiles":              "the limit for files in one request",
 	"handleUploadSessionChunk":       "the announced size of the file",
+	"RoundTrip":                      "it sends the request, to BisQue",
 }
 
 func TestHandlersReadTheBodyThroughDecodeJSON(t *testing.T) {

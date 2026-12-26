@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -419,10 +420,8 @@ func NewBisqueService(config BisqueServiceConfig) *BisqueService {
 			allowed = append(allowed, parsed)
 		}
 	}
-	client := config.HTTPClient
-	if client == nil {
-		client = http.DefaultClient
-	}
+	client := *cmp.Or(config.HTTPClient, http.DefaultClient)
+	client.Transport = bisqueTransport{cmp.Or(client.Transport, http.DefaultTransport)}
 	maxImportSize := config.MaxImportSize
 	if maxImportSize <= 0 {
 		maxImportSize = 512 << 20
@@ -433,7 +432,7 @@ func NewBisqueService(config BisqueServiceConfig) *BisqueService {
 		allowedRoots:  allowed,
 		username:      strings.TrimSpace(config.DevUsername),
 		password:      config.DevPassword,
-		client:        client,
+		client:        &client,
 		uploadRoot:    strings.TrimSpace(config.UploadRoot),
 		maxImportSize: maxImportSize,
 	}

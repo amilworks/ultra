@@ -390,6 +390,10 @@ def profile_scalar_volume(
         if returned_bytes > MAX_PROFILE_DECODED_BYTES or read_count > MAX_PROFILE_READS:
             raise SourceTooLargeError("scalar profile exceeded its bounded read envelope")
     values = np.concatenate(chunks)
+    if values.dtype.kind == "f":
+        values = values[np.isfinite(values)]
+        if values.size == 0:
+            raise ImageRequestError("the volume contains no finite values")
     if values.size > MAX_PROFILE_SAMPLES:
         indices = np.linspace(0, values.size - 1, MAX_PROFILE_SAMPLES, dtype="int64")
         values = values[indices]

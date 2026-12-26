@@ -767,10 +767,7 @@ class LibBioImageEngine(_Hdf5EngineMixin):
         windows = []
         for chunks in per_channel:
             values = np.concatenate(chunks) if chunks else np.zeros(1, dtype="float32")
-            lo, hi = (float(v) for v in np.percentile(values, (1.0, 99.0)))
-            if not hi > lo:
-                hi = lo + 1.0
-            windows.append((lo, hi))
+            windows.append(_robust_window(values, np))
         return windows
 
     def _resize_cell(self, cell, cell_w, cell_h):

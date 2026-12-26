@@ -22,6 +22,7 @@ import os
 from typing import Any
 
 from ultra_deepagents.imaging.errors import ImageRequestError, SourceTooLargeError
+from ultra_deepagents.imaging.pixels import value_range
 
 __all__ = [
     "SCALAR_MASK_MAX_GRID_CROSSINGS",
@@ -464,6 +465,7 @@ def build_scalar_volume_dict(planes: list, channel: int, plan: dict) -> dict:
         ):
             raise ValueError("scalar plane shape/dtype does not match the validated plan")
     vol = np.ascontiguousarray(np.stack(planes, axis=0), dtype=expected_dtype)
+    raw_min, raw_max = value_range(vol)
     provenance_keys = (
         "t",
         "source_width",
@@ -482,8 +484,8 @@ def build_scalar_volume_dict(planes: list, channel: int, plan: dict) -> dict:
         "depth": int(vol.shape[0]),
         "dtype": str(plan["dtype"]).strip().lower(),
         "bytes_per_voxel": expected_dtype.itemsize,
-        "raw_min": float(vol.min()) if vol.size else 0.0,
-        "raw_max": float(vol.max()) if vol.size else 1.0,
+        "raw_min": raw_min,
+        "raw_max": raw_max,
         "channel": int(channel),
         "scl_slope": 1.0,
         "scl_inter": 0.0,

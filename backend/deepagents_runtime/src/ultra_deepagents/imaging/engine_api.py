@@ -237,9 +237,10 @@ class ImageEngine(Protocol):
 
 def _robust_window(values, np) -> tuple[float, float]:
     """A robust [p1, p99] intensity window for a 1-D value array — the same
-    convention the atlas/fusion paths use. Guarantees hi > lo so the mapping never
-    divides by zero on a constant region."""
-    if getattr(values, "size", 0) == 0:
+    convention the atlas/fusion paths use. Missing (NaN) and infinite values do not count.
+    Guarantees hi > lo so the mapping never divides by zero on a constant region."""
+    values = values[np.isfinite(values)]
+    if values.size == 0:
         return (0.0, 1.0)
     lo, hi = (float(v) for v in np.percentile(values, (1.0, 99.0)))
     if not hi > lo:
@@ -254,12 +255,14 @@ def _window_to_uint8(arr, windows, np):
     The window is supplied by the caller (one GLOBAL window per image), so EVERY tile
     of an image maps identically — this is what kills the per-tile contrast stretch
     (the checkerboard) that libbioimage's ``-depth 8,D,U`` produces on tiled reads.
-    Pure + unit-tested. Preserves the input rank (2-D stays 2-D)."""
+    A missing value (NaN) is black. Pure + unit-tested. Preserves the input rank (2-D
+    stays 2-D)."""
     single = arr.ndim == 2
     a = arr[np.newaxis, ...] if single else arr
     out = np.empty(a.shape, dtype="uint8")
     for c in range(a.shape[0]):
         lo, hi = windows[c] if c < len(windows) else (windows[-1] if windows else (0.0, 1.0))
         scale = 255.0 / max(float(hi) - float(lo), 1e-6)
-        out[c] = np.clip((a[c].astype("float32") - float(lo)) * scale, 0.0, 255.0).astype("uint8")
+        scaled = (a[c].astype("float32") - float(lo)) * scale
+        out[c] = np.fmin(np.fmax(scaled, 0.0), 255.0).astype("uint8")
     return out[0] if single else out

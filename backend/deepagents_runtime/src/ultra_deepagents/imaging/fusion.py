@@ -11,6 +11,7 @@ with its lookup-table color, and sums the tinted channels — the standard addit
 fluorescence overlay. Kept as a pure numpy function so it is unit-testable apart
 from the libbioimage decode path.
 """
+
 from __future__ import annotations
 
 from typing import Any
@@ -45,7 +46,8 @@ def composite_channels(
     Each channel ``c`` is windowed to [0, 1] — using ``windows[c]`` when given,
     otherwise its own ``percentile`` range so a dim channel stays visible and a
     hot pixel doesn't blow it out — then tinted by ``colors[c]`` (r,g,b in 0..1)
-    and summed. Saturating sums clip to white, matching additive fluorescence.
+    and summed. Saturating sums clip to white, matching additive fluorescence, and
+    a missing value (NaN) adds no light.
     """
     a = arr
     if a.ndim == 2:
@@ -72,7 +74,7 @@ def composite_channels(
         span = hi - lo
         if span <= 0:
             span = 1.0
-        norm = np.clip((plane - lo) / span, 0.0, 1.0)
+        norm = np.fmin(np.fmax((plane - lo) / span, 0.0), 1.0)
         out[..., 0] += norm * float(color[0])
         out[..., 1] += norm * float(color[1])
         out[..., 2] += norm * float(color[2])

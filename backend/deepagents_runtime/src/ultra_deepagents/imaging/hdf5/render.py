@@ -34,6 +34,7 @@ from ultra_deepagents.imaging.hdf5.volume import (
     _sample_statistics,
     _strided_sample,
 )
+from ultra_deepagents.imaging.pixels import value_range
 
 
 def _window_to_uint8(plane, lo: float, hi: float):
@@ -41,7 +42,7 @@ def _window_to_uint8(plane, lo: float, hi: float):
 
     scale = 255.0 / max(float(hi) - float(lo), 1e-6)
     a = np.asarray(plane, dtype="float32")
-    return np.clip((a - float(lo)) * scale, 0.0, 255.0).astype("uint8")
+    return np.fmin(np.fmax((a - float(lo)) * scale, 0.0), 255.0).astype("uint8")
 
 
 def _label_to_rgb(plane):
@@ -73,9 +74,9 @@ def _rgb_to_uint8(plane):
     out = np.empty(a.shape, dtype="uint8")
     for c in range(a.shape[-1]):
         ch = a[..., c].astype("float32")
-        lo, hi = float(ch.min()), float(ch.max())
+        lo, hi = value_range(ch)
         scale = 255.0 / max(hi - lo, 1e-6)
-        out[..., c] = np.clip((ch - lo) * scale, 0.0, 255.0).astype("uint8")
+        out[..., c] = np.fmin(np.fmax((ch - lo) * scale, 0.0), 255.0).astype("uint8")
     return out
 
 
@@ -378,8 +379,7 @@ def scalar_volume(path: str, dataset_path: str, *, channel: int = 0) -> dict[str
         arr = _read_preview_volume(dset, vol, channel)
         if arr.ndim != 3:
             arr = np.atleast_3d(arr)
-        raw_min = float(arr.min()) if arr.size else 0.0
-        raw_max = float(arr.max()) if arr.size else 1.0
+        raw_min, raw_max = value_range(arr)
         if not raw_max > raw_min:
             raw_max = raw_min + 1.0
         return {

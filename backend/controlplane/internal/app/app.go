@@ -328,14 +328,6 @@ func (a *App) ingestRunEvent(ctx context.Context, input domain.AppendRunEventInp
 	})
 }
 
-// Close stops the background work, waits for what it has in hand and gives back what New
-// opened, the last thing first.
-func (a *App) Close() {
-	for index := len(a.closeFns) - 1; index >= 0; index-- {
-		a.closeFns[index]()
-	}
-}
-
 func natsBusConfig(cfg config.Config) eventbus.NATSConfig {
 	return eventbus.NATSConfig{
 		URL:                   cfg.NATSURL,
@@ -473,24 +465,11 @@ func applyStatementTimeout(poolConfig *pgxpool.Config, timeout time.Duration) {
 // MigratePostgres applies the schema. It checks the settings of the server first: a deploy
 // migrates before it replaces the running server, so a wrong setting stops it in time.
 func MigratePostgres(ctx context.Context, cfg config.Config) error {
-	if err := cfg.Validate(); err != nil {
-		return err
-	}
-	if strings.TrimSpace(cfg.DatabaseURL) == "" {
-		return fmt.Errorf("ULTRA_CONTROL_DATABASE_URL or RUN_STORE_PATH is required to migrate the control-plane Postgres schema")
-	}
-	poolConfig, err := postgresPoolConfig(cfg)
-	if err != nil {
-		return err
-	}
-	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
+	pool, err := connectPostgres(ctx, cfg)
 	if err != nil {
 		return err
 	}
 	defer pool.Close()
-	if err := pingPostgres(ctx, pool); err != nil {
-		return err
-	}
 	if err := store.ApplyPostgresSchema(ctx, pool); err != nil {
 		return err
 	}
@@ -498,4 +477,52 @@ func MigratePostgres(ctx context.Context, cfg config.Config) error {
 		return err
 	}
 	return store.VerifyPostgresSchema(ctx, pool)
+}
+
+// ScanUploads enters the files of the upload folder that the database lacks.
+func ScanUploads(ctx context.Context, cfg config.Config) (resources.ScanCounts, error) {
+	pool, err := connectPostgres(ctx, cfg)
+	if err != nil {
+		return resources.ScanCounts{}, err
+	}
+	defer pool.Close()
+	if err := store.VerifyPostgresSchema(ctx, pool); err != nil {
+		return resources.ScanCounts{}, err
+	}
+	files, err := httpapi.NewResources(httpapi.ServerDeps{Store: store.NewPostgresStore(pool), UploadRoot: cfg.UploadRoot})
+	if err != nil {
+		return resources.ScanCounts{}, err
+	}
+	return files.Scan(ctx)
+}
+
+// connectPostgres opens the database for a command of an operator.
+func connectPostgres(ctx context.Context, cfg config.Config) (*pgxpool.Pool, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(cfg.DatabaseURL) == "" {
+		return nil, errors.New("ULTRA_CONTROL_DATABASE_URL or RUN_STORE_PATH is required for this command")
+	}
+	poolConfig, err := postgresPoolConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
+	if err != nil {
+		return nil, err
+	}
+	if err := pingPostgres(ctx, pool); err != nil {
+		pool.Close()
+		return nil, err
+	}
+	return pool, nil
+}
+
+// Close stops the background work, waits for what it has in hand and gives back what New
+// opened, the last thing first.
+func (a *App) Close() {
+	for index := len(a.closeFns) - 1; index >= 0; index-- {
+		a.closeFns[index]()
+	}
 }

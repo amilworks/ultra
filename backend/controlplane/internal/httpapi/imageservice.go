@@ -626,10 +626,6 @@ func (deps ServerDeps) authorizeUploadServingRequest(w http.ResponseWriter, r *h
 	}
 	principal := deps.principalFromRequest(r, "")
 	fileID := chi.URLParam(r, "file_id")
-	if err := deps.ensureUploadCatalogMigrated(r.Context(), root); err != nil {
-		writeStoreError(w, err)
-		return uploadServingAuthorization{}, false
-	}
 	resource, err := deps.Store.GetResourceForUser(r.Context(), fileID, principal.UserID, principal.OrgID)
 	if err != nil {
 		writeStoreError(w, err)

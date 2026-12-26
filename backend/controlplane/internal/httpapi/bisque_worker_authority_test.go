@@ -105,11 +105,6 @@ func TestWorkerBisqueMutationRequiresRunCapabilityAndReplaysReceipt(t *testing.T
 	if err := os.WriteFile(selectedPath, selectedContent, 0o600); err != nil {
 		t.Fatalf("write selected resource: %v", err)
 	}
-	if err := writeUploadMetadataRecord(uploadRoot, selectedID, uploadMetadataRecord{Principal: principalRecord{
-		UserID: "scientist-1", OrgID: "materials-lab", Role: "researcher",
-	}}); err != nil {
-		t.Fatalf("write selected resource metadata: %v", err)
-	}
 	selectedDigest := sha256.Sum256(selectedContent)
 	if _, err := memory.UpsertResource(ctx, domain.UpsertResourceInput{
 		ResourceID: selectedID, OriginalName: selectedName, ContentType: "text/plain",
@@ -126,11 +121,6 @@ func TestWorkerBisqueMutationRequiresRunCapabilityAndReplaysReceipt(t *testing.T
 	unselectedPath := filepath.Join(uploadRoot, unselectedID+"__"+unselectedName)
 	if err := os.WriteFile(unselectedPath, unselectedContent, 0o600); err != nil {
 		t.Fatalf("write unselected resource: %v", err)
-	}
-	if err := writeUploadMetadataRecord(uploadRoot, unselectedID, uploadMetadataRecord{Principal: principalRecord{
-		UserID: "scientist-1", OrgID: "materials-lab", Role: "researcher",
-	}}); err != nil {
-		t.Fatalf("write unselected resource metadata: %v", err)
 	}
 	unselectedDigest := sha256.Sum256(unselectedContent)
 	if _, err := memory.UpsertResource(ctx, domain.UpsertResourceInput{

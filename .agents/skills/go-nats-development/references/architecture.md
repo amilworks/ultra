@@ -11,7 +11,7 @@ manifests and executable tests override version snapshots here.
 ## Package map & dependency direction
 
 ```
-cmd/ultra-control          → app, config          (main.go; subcommands: serve [default], migrate)
+cmd/ultra-control          → app, config          (main.go; subcommands: serve [default], migrate, scan-uploads)
 internal/app               → config, domain, eventbus, httpapi, resources, runcontrol, store
 internal/httpapi           → domain, eventbus, resources, runcontrol, store, chi
 internal/resources         → domain, store

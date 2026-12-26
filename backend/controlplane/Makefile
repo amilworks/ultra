@@ -1,4 +1,4 @@
-.PHONY: test lint integration soak run migrate tidy generate
+.PHONY: test lint integration soak run migrate scan-uploads tidy generate
 
 generate:
 	go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 generate
@@ -27,6 +27,9 @@ run:
 
 migrate:
 	go run ./cmd/ultra-control migrate
+
+scan-uploads:
+	go run ./cmd/ultra-control scan-uploads
 
 tidy:
 	go mod tidy

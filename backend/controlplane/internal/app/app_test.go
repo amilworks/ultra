@@ -309,7 +309,7 @@ func TestSettingsThatCannotBeReadStopServeAndMigrate(t *testing.T) {
 	}
 }
 
-func TestMigratePostgresRequiresDatabaseURL(t *testing.T) {
+func TestCommandsRequireDatabaseURL(t *testing.T) {
 	t.Parallel()
 
 	err := MigratePostgres(context.Background(), config.Config{})
@@ -319,6 +319,9 @@ func TestMigratePostgresRequiresDatabaseURL(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "ULTRA_CONTROL_DATABASE_URL") {
 		t.Fatalf("MigratePostgres() error = %q, want database URL guidance", err)
+	}
+	if _, err := ScanUploads(context.Background(), config.Config{}); err == nil || !strings.Contains(err.Error(), "ULTRA_CONTROL_DATABASE_URL") {
+		t.Fatalf("ScanUploads() error = %v, want database URL guidance", err)
 	}
 }
 

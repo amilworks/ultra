@@ -985,7 +985,7 @@ func TestReclaimExpiredResourcesDeletesStrictDerivativeNamespace(t *testing.T) {
 	if _, err := os.Stat(outside); err != nil {
 		t.Fatalf("symlink target or malicious-manifest target was deleted: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(root, MetaDir, resourceID+".json")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(root, metaDir, resourceID+".json")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("metadata survived cleanup: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, resourceLockDir, resourceLifecycleLockName(resourceID))); !errors.Is(err, os.ErrNotExist) {
@@ -1012,7 +1012,7 @@ func pathsInDir(directory string, names []string) []string {
 
 func writeOwnerRecord(t *testing.T, root, resourceID string) string {
 	t.Helper()
-	path := filepath.Join(root, MetaDir, resourceID+".json")
+	path := filepath.Join(root, metaDir, resourceID+".json")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -1623,7 +1623,7 @@ func TestReclaimPartialCleanupKeepsPurgingFence(t *testing.T) {
 	if err := os.WriteFile(source, []byte("source"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(root, MetaDir, resourceID+".json"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(root, metaDir, resourceID+".json"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := mem.UpsertResource(ctx, domain.UpsertResourceInput{

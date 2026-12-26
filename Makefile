@@ -1,4 +1,4 @@
-.PHONY: help install dev dev-stack run run-reload run-frontend restart-dev stop-dev status-dev restart-control-stack stop-control-stack status-control-stack deploy-control-stack release-artifact test test-chat-stack verify-integration postgres-up postgres-init postgres-down postgres-logs postgres-psql postgres-reset control-migrate lint format type-check quality clean codeexec-image roll-workers ocr-golden-eval frontend-lint frontend-type-check frontend-test-unit frontend-test-smoke frontend-quality frontend-autonomy-test control-test control-lint control-integration control-soak control-run control-tidy control-generate deepagents-worker-lock deepagents-worker-lock-check deepagents-worker-env-check deepagents-test deepagents-worker-test deepagents-autonomy-test deepagents-smoke autonomy-live-smoke delegation-live-smoke rigor-live-smoke episodic-live-smoke autonomy-gate up up-detached down down-clean logs ps scale-workers
+.PHONY: help install dev dev-stack run run-reload run-frontend restart-dev stop-dev status-dev restart-control-stack stop-control-stack status-control-stack deploy-control-stack release-artifact test test-chat-stack verify-integration postgres-up postgres-init postgres-down postgres-logs postgres-psql postgres-reset control-migrate control-scan-uploads lint format type-check quality clean codeexec-image roll-workers ocr-golden-eval frontend-lint frontend-type-check frontend-test-unit frontend-test-smoke frontend-quality frontend-autonomy-test control-test control-lint control-integration control-soak control-run control-tidy control-generate deepagents-worker-lock deepagents-worker-lock-check deepagents-worker-env-check deepagents-test deepagents-worker-test deepagents-autonomy-test deepagents-smoke autonomy-live-smoke delegation-live-smoke rigor-live-smoke episodic-live-smoke autonomy-gate up up-detached down down-clean logs ps scale-workers
 .PHONY: codex-verify
 
 CODEX_PYTHON ?= python3
@@ -127,6 +127,9 @@ postgres-reset: ## Drop local Postgres data volume directory
 
 control-migrate: ## Apply the Go control-plane Postgres schema
 	cd backend/controlplane && go run ./cmd/ultra-control migrate
+
+control-scan-uploads: ## Enter files of the upload folder that the Go control-plane database lacks
+	cd backend/controlplane && go run ./cmd/ultra-control scan-uploads
 
 lint: ## Show what Ruff finds in the Python code
 	$(RUNTIME_RUN) ruff check

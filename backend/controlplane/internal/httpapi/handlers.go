@@ -364,19 +364,6 @@ type localBootstrapAccount struct {
 	Metadata    domain.JSONMap
 }
 
-type uploadCatalogMigrationState struct {
-	mu        sync.Mutex
-	done      bool
-	migration *uploadCatalogMigrationAttempt
-}
-
-type uploadCatalogMigrationAttempt struct {
-	done chan struct{}
-	err  error
-}
-
-var uploadCatalogMigrations sync.Map
-
 const (
 	adminStaleRunThreshold         = 5 * time.Minute
 	adminWorkerStaleThreshold      = 3 * time.Minute
@@ -2562,15 +2549,6 @@ func (deps ServerDeps) handleRunResourceSearch(w http.ResponseWriter, r *http.Re
 	if !resolved {
 		return
 	}
-	root, err := deps.resolvedUploadRoot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	if err := deps.ensureUploadCatalogMigrated(r.Context(), root); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
 	var req runResourceSearchRequest
 	if !decodeOptionalJSON(w, r, &req) {
 		return
@@ -2614,15 +2592,6 @@ func (deps ServerDeps) handleRunResourceResolve(w http.ResponseWriter, r *http.R
 	runID := strings.TrimSpace(chi.URLParam(r, "run_id"))
 	run, resolved := deps.runForWorkerOrUser(w, r, runID)
 	if !resolved {
-		return
-	}
-	root, err := deps.resolvedUploadRoot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	if err := deps.ensureUploadCatalogMigrated(r.Context(), root); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
 	var req runResourceResolveRequest
@@ -4209,10 +4178,6 @@ func (deps ServerDeps) handleListResources(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	principal := deps.principalFromRequest(r, "")
-	if err := deps.ensureUploadCatalogMigrated(r.Context(), root); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
 	page, err := deps.Store.ListResourcesForUser(r.Context(), domain.ResourceListInput{
 		UserID:          principal.UserID,
 		OrgID:           principal.OrgID,
@@ -4489,15 +4454,6 @@ func (deps ServerDeps) handleRevokeResourceCollectionShareGrant(w http.ResponseW
 }
 
 func (deps ServerDeps) handleCreateResourceCollectionShareGrants(w http.ResponseWriter, r *http.Request) {
-	root, err := deps.resolvedUploadRoot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	if err := deps.ensureUploadCatalogMigrated(r.Context(), root); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
 	var request createResourceShareGrantRequest
 	if !decodeJSON(w, r, &request) {
 		return
@@ -4514,15 +4470,6 @@ func (deps ServerDeps) handleCreateResourceCollectionShareGrants(w http.Response
 }
 
 func (deps ServerDeps) handleAddResourcesToCollection(w http.ResponseWriter, r *http.Request) {
-	root, err := deps.resolvedUploadRoot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	if err := deps.ensureUploadCatalogMigrated(r.Context(), root); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
 	var req addResourcesToCollectionRequest
 	if !decodeJSON(w, r, &req) {
 		return
@@ -4561,15 +4508,6 @@ func (deps ServerDeps) handleAddResourcesToCollection(w http.ResponseWriter, r *
 }
 
 func (deps ServerDeps) handleRemoveResourceFromCollection(w http.ResponseWriter, r *http.Request) {
-	root, err := deps.resolvedUploadRoot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	if err := deps.ensureUploadCatalogMigrated(r.Context(), root); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
 	collectionID := strings.TrimSpace(chi.URLParam(r, "collection_id"))
 	resourceID := strings.TrimSpace(chi.URLParam(r, "file_id"))
 	if collectionID == "" || resourceID == "" {
@@ -4610,10 +4548,6 @@ func (deps ServerDeps) handleRemoveResourceFromCollection(w http.ResponseWriter,
 func (deps ServerDeps) handleListResourceCollectionResources(w http.ResponseWriter, r *http.Request) {
 	root, err := deps.resolvedUploadRoot()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	if err := deps.ensureUploadCatalogMigrated(r.Context(), root); err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
@@ -4910,10 +4844,6 @@ func (deps ServerDeps) handleDownloadResourceCollection(w http.ResponseWriter, r
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	if err := deps.ensureUploadCatalogMigrated(r.Context(), root); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
 	principal := deps.principalFromRequest(r, "")
 	collection, members, err := deps.resources.Select(r.Context(), resources.Owner(principal), chi.URLParam(r, "collection_id"))
 	if err != nil {
@@ -5023,10 +4953,6 @@ func (deps ServerDeps) handleDownloadResource(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	if err := deps.ensureUploadCatalogMigrated(r.Context(), root); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
 	fileID := chi.URLParam(r, "file_id")
 	principal := deps.principalFromRequest(r, "")
 	resource, err := deps.Store.GetResourceForUser(r.Context(), fileID, principal.UserID, principal.OrgID)
@@ -5114,10 +5040,6 @@ func isInlineSafeContentType(contentType string) bool {
 func (deps ServerDeps) handlePatchResource(w http.ResponseWriter, r *http.Request) {
 	root, err := deps.resolvedUploadRoot()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	if err := deps.ensureUploadCatalogMigrated(r.Context(), root); err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
@@ -5334,11 +5256,7 @@ func (deps ServerDeps) setFileStatus(w http.ResponseWriter, r *http.Request, fil
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), fileStatusTimeout)
 	defer cancel()
-	err = deps.ensureUploadCatalogMigrated(ctx, root)
-	var change resources.StatusChange
-	if err == nil {
-		change, err = deps.resources.SetStatus(ctx, resources.Owner(deps.principalFromRequest(r, "")), fileIDs, status, source)
-	}
+	change, err := deps.resources.SetStatus(ctx, resources.Owner(deps.principalFromRequest(r, "")), fileIDs, status, source)
 	if errors.Is(err, context.DeadlineExceeded) {
 		err = resources.ErrBusy
 	}
@@ -8224,236 +8142,6 @@ func (deps ServerDeps) resolvedUploadRoot() (string, error) {
 	return filepath.Abs(filepath.Clean(root))
 }
 
-func (deps ServerDeps) ensureUploadCatalogMigrated(ctx context.Context, root string) error {
-	stateValue, _ := uploadCatalogMigrations.LoadOrStore(root, &uploadCatalogMigrationState{})
-	state := stateValue.(*uploadCatalogMigrationState)
-	state.mu.Lock()
-	if state.done {
-		state.mu.Unlock()
-		return nil
-	}
-	attempt := state.migration
-	if attempt == nil {
-		attempt = &uploadCatalogMigrationAttempt{done: make(chan struct{})}
-		state.migration = attempt
-		go deps.runUploadCatalogMigration(root, state, attempt)
-	}
-	state.mu.Unlock()
-
-	// The process-wide migration itself is detached and bounded, but every
-	// caller—including the request that starts it—waits with its own context.
-	// A canceled HTTP request therefore cannot pin a handler for the migration's
-	// five-minute safety window, while the shared work continues for later calls.
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-attempt.done:
-		return attempt.err
-	}
-}
-
-func (deps ServerDeps) runUploadCatalogMigration(
-	root string,
-	state *uploadCatalogMigrationState,
-	attempt *uploadCatalogMigrationAttempt,
-) {
-	migrateCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	err := deps.migrateUploadCatalog(migrateCtx, root)
-	cancel()
-	state.mu.Lock()
-	attempt.err = err
-	if state.migration == attempt {
-		state.migration = nil
-		state.done = err == nil
-	}
-	close(attempt.done)
-	state.mu.Unlock()
-}
-
-func (deps ServerDeps) migrateUploadCatalog(ctx context.Context, root string) error {
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-
-	type uploadCatalogOwnerKey struct {
-		userID string
-		orgID  string
-	}
-	type uploadCatalogCandidate struct {
-		fileID string
-		path   string
-	}
-	candidates := make([]uploadCatalogCandidate, 0, len(entries))
-	idsByOwner := map[uploadCatalogOwnerKey][]string{}
-	for _, entry := range entries {
-		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
-			continue
-		}
-		path := filepath.Clean(filepath.Join(root, entry.Name()))
-		if !resources.PathIsUnderRoot(root, path) {
-			continue
-		}
-		fileID, _ := uploadNameParts(entry.Name())
-		if !safeUploadID(fileID) {
-			continue
-		}
-		metadata := readUploadMetadata(root, fileID)
-		if userID := strings.TrimSpace(metadata.Principal.UserID); userID != "" {
-			key := uploadCatalogOwnerKey{userID: userID, orgID: strings.TrimSpace(metadata.Principal.OrgID)}
-			idsByOwner[key] = append(idsByOwner[key], fileID)
-		}
-		candidates = append(candidates, uploadCatalogCandidate{fileID: fileID, path: path})
-	}
-
-	existingByFileID := map[string]bool{}
-	for key, resourceIDs := range idsByOwner {
-		existing, err := deps.Store.ListResourceIDsForOwner(ctx, key.userID, key.orgID, resourceIDs)
-		if err != nil {
-			return err
-		}
-		for resourceID := range existing {
-			existingByFileID[resourceID] = true
-		}
-	}
-
-	for _, candidate := range candidates {
-		if existingByFileID[candidate.fileID] {
-			continue
-		}
-		record, err := uploadResourceFromPathWithDeps(deps, root, candidate.path)
-		if err != nil {
-			continue
-		}
-		if err := deps.catalogResourceRecordAtPathWithEventMetadata(ctx, root, candidate.path, record, "resource.migrated", nil); err != nil {
-			if !errors.Is(err, store.ErrConflict) {
-				return err
-			}
-			slog.WarnContext(ctx, "skipped a file the catalog already knows differently", "resource_id", candidate.fileID, "error", err)
-		}
-	}
-	return nil
-}
-
-type catalogWriteOutcomeUnknownError struct {
-	err error
-}
-
-func (err *catalogWriteOutcomeUnknownError) Error() string {
-	return "resource catalog write outcome is unknown: " + err.err.Error()
-}
-
-func (err *catalogWriteOutcomeUnknownError) Unwrap() error {
-	return err.err
-}
-
-func resourceMatchesCatalogInput(resource domain.ResourceRecord, input domain.UpsertResourceInput) bool {
-	return resource.ResourceID == strings.TrimSpace(input.ResourceID) &&
-		resource.OwnerUserID == strings.TrimSpace(input.OwnerUserID) &&
-		resource.OwnerOrgID == strings.TrimSpace(input.OwnerOrgID) &&
-		resource.OriginalName == strings.TrimSpace(input.OriginalName) &&
-		resource.ContentType == strings.TrimSpace(input.ContentType) &&
-		resource.SizeBytes == input.SizeBytes &&
-		resource.SHA256 == strings.TrimSpace(input.SHA256) &&
-		resource.StorageURI == strings.TrimSpace(input.StorageURI) &&
-		resource.StoragePath == strings.TrimSpace(input.StoragePath) &&
-		resource.SourceType == strings.TrimSpace(input.SourceType) &&
-		resource.ResourceKind == strings.TrimSpace(input.ResourceKind) &&
-		resource.SourceURI == strings.TrimSpace(input.SourceURI) &&
-		resource.ProjectID == strings.TrimSpace(input.ProjectID) &&
-		strings.TrimSpace(resource.Status) == domain.ResourceStatusActive
-}
-
-func (deps ServerDeps) reconcileCatalogWrite(
-	ctx context.Context,
-	input domain.UpsertResourceInput,
-	writeErr error,
-) (domain.ResourceRecord, error) {
-	resource, lookupErr := deps.Store.GetResourceForUser(
-		ctx,
-		strings.TrimSpace(input.ResourceID),
-		strings.TrimSpace(input.OwnerUserID),
-		strings.TrimSpace(input.OwnerOrgID),
-	)
-	if lookupErr == nil {
-		if resourceMatchesCatalogInput(resource, input) {
-			return resource, nil
-		}
-		return domain.ResourceRecord{}, &catalogWriteOutcomeUnknownError{
-			err: errors.Join(writeErr, errors.New("catalog contains a different resource identity")),
-		}
-	}
-	if errors.Is(lookupErr, store.ErrNotFound) {
-		return domain.ResourceRecord{}, writeErr
-	}
-	return domain.ResourceRecord{}, &catalogWriteOutcomeUnknownError{err: errors.Join(writeErr, lookupErr)}
-}
-
-func (deps ServerDeps) catalogResourceRecordAtPathWithEventMetadata(ctx context.Context, root string, path string, record resourceRecord, eventType string, eventMetadata domain.JSONMap) error {
-	record.Principal = normalizedResourcePrincipal(record.Principal)
-	path = filepath.Clean(path)
-	if !resources.PathIsUnderRoot(root, path) {
-		return errUnsafeArtifactPath
-	}
-	if _, err := os.Stat(path); err != nil {
-		return err
-	}
-	createdAt := parseResourceCreatedAt(record.CreatedAt)
-	input := domain.UpsertResourceInput{
-		ResourceID:   record.FileID,
-		OriginalName: record.OriginalName,
-		ContentType:  record.ContentType,
-		SizeBytes:    record.SizeBytes,
-		SHA256:       record.SHA256,
-		StorageURI:   resources.StorageURI(path),
-		StoragePath:  filepath.Base(path),
-		SourceType:   record.SourceType,
-		ResourceKind: record.ResourceKind,
-		SourceURI:    record.SourceURI,
-		ProjectID:    record.ProjectID,
-		OwnerUserID:  record.Principal.UserID,
-		OwnerOrgID:   record.Principal.OrgID,
-		OwnerRole:    record.Principal.Role,
-		Status:       "active",
-		CreatedAt:    createdAt,
-		UpdatedAt:    domain.Now(),
-		Tags:         record.Tags,
-		Metadata:     uploadCatalogMetadataForPath(path, record),
-	}
-	resource, err := deps.Store.UpsertResource(ctx, input)
-	if err != nil {
-		resource, err = deps.reconcileCatalogWrite(ctx, input, err)
-		if err != nil {
-			return err
-		}
-	}
-	deps.recordResourceEvent(ctx, resource.ResourceID, requestPrincipal{
-		UserID: record.Principal.UserID,
-		OrgID:  record.Principal.OrgID,
-		Role:   record.Principal.Role,
-	}, eventType, catalogResourceEventMetadata(record, eventMetadata))
-	// Convert-on-upload: kick off a tiled-pyramid derivation so the Scientific
-	// Viewer can serve bounded tiles for large images (best-effort).
-	deps.maybeEnqueuePyramidDerivation(ctx, root, record, path, eventType)
-	return nil
-}
-
-func uploadCatalogMetadataForPath(path string, record resourceRecord) domain.JSONMap {
-	metadata := domain.JSONMap{
-		"source": "upload_store",
-	}
-	if header := uploadImageHeaderMetadataForPath(path, record); len(header) > 0 {
-		metadata["image_header"] = header
-	}
-	if exif := tiffmeta.EXIF(path, record.ContentType); len(exif) > 0 {
-		metadata["exif"] = domain.JSONMap(exif)
-	}
-	return metadata
-}
-
 func uploadImageHeaderMetadataForPath(path string, record resourceRecord) domain.JSONMap {
 	if isNiftiUpload(record.OriginalName, record.ContentType) {
 		geom, err := nifti.ReadGeometry(path)
@@ -8528,51 +8216,6 @@ func intsAsJSONNumbers(values []int) []any {
 		out = append(out, float64(value))
 	}
 	return out
-}
-
-func catalogResourceEventMetadata(record resourceRecord, extra domain.JSONMap) domain.JSONMap {
-	metadata := domain.JSONMap{
-		"source_type":   record.SourceType,
-		"resource_kind": record.ResourceKind,
-		"original_name": record.OriginalName,
-		"size_bytes":    record.SizeBytes,
-		"sha256":        record.SHA256,
-	}
-	if strings.TrimSpace(record.SourceURI) != "" {
-		metadata["source_uri"] = record.SourceURI
-	}
-	if strings.TrimSpace(record.ProjectID) != "" {
-		metadata["project_id"] = record.ProjectID
-	}
-	for key, value := range extra {
-		metadata[key] = value
-	}
-	return metadata
-}
-
-func normalizedResourcePrincipal(principal principalRecord) principalRecord {
-	principal.UserID = strings.TrimSpace(principal.UserID)
-	principal.OrgID = strings.TrimSpace(principal.OrgID)
-	principal.Role = strings.TrimSpace(principal.Role)
-	if principal.UserID == "" {
-		principal.UserID = "local-user"
-	}
-	if principal.Role == "" {
-		principal.Role = "researcher"
-	}
-	return principal
-}
-
-func parseResourceCreatedAt(value string) time.Time {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return domain.Now()
-	}
-	parsed, err := time.Parse(time.RFC3339Nano, value)
-	if err != nil {
-		return domain.Now()
-	}
-	return parsed.UTC()
 }
 
 func (deps ServerDeps) recordResourceEvent(ctx context.Context, resourceID string, principal requestPrincipal, eventType string, metadata domain.JSONMap) {
@@ -8653,65 +8296,11 @@ func uploadMetadataPath(root string, fileID string) string {
 	return filepath.Join(root, ".meta", fileID+".json")
 }
 
-func writeUploadMetadata(root string, fileID string, principal requestPrincipal) error {
-	return writeUploadMetadataRecord(root, fileID, uploadMetadataRecord{Principal: principal.record()})
-}
-
 type uploadMetadataRecord struct {
 	Principal  principalRecord `json:"principal"`
 	SourceURI  string          `json:"source_uri,omitempty"`
 	SourceType string          `json:"source_type,omitempty"`
 	ProjectID  string          `json:"project_id,omitempty"`
-}
-
-func writeUploadMetadataRecord(root string, fileID string, payload uploadMetadataRecord) error {
-	if !safeUploadID(fileID) {
-		return errors.New("unsafe upload metadata id")
-	}
-	data, err := json.MarshalIndent(payload, "", "  ")
-	if err != nil {
-		return err
-	}
-	uploadRoot, err := os.OpenRoot(root)
-	if err != nil {
-		return err
-	}
-	defer uploadRoot.Close()
-	if err := uploadRoot.MkdirAll(resources.MetaDir, 0o700); err != nil {
-		return err
-	}
-	metaRoot, err := uploadRoot.OpenRoot(resources.MetaDir)
-	if err != nil {
-		return err
-	}
-	defer metaRoot.Close()
-	name := fileID + ".json"
-	temporary := "." + name + ".tmp-" + resources.SafePathToken(domain.NewID("meta"))
-	file, err := metaRoot.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
-	}
-	published := false
-	defer func() {
-		_ = file.Close()
-		if !published {
-			_ = metaRoot.Remove(temporary)
-		}
-	}()
-	if _, err := file.Write(append(data, '\n')); err != nil {
-		return err
-	}
-	if err := file.Sync(); err != nil {
-		return err
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	if err := metaRoot.Rename(temporary, name); err != nil {
-		return err
-	}
-	published = true
-	return resources.SyncDirectory(metaRoot)
 }
 
 func readUploadMetadata(root string, fileID string) uploadMetadataRecord {
@@ -8771,9 +8360,6 @@ func listUploadResourceEntriesWithDeps(deps ServerDeps, root string) ([]uploadRe
 }
 
 func (deps ServerDeps) findUploadResourceForRequest(ctx context.Context, root string, principal requestPrincipal, fileID string) (resourceRecord, string, error) {
-	if err := deps.ensureUploadCatalogMigrated(ctx, root); err != nil {
-		return resourceRecord{}, "", err
-	}
 	resource, err := deps.Store.GetResourceForUser(ctx, fileID, principal.UserID, principal.OrgID)
 	if err != nil {
 		return resourceRecord{}, "", err

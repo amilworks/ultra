@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
+	"os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -39,6 +40,26 @@ func putFile(t *testing.T, mem *store.MemoryStore, id string) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// catalogOf returns a store with the files of an upload folder. They belong to the user of a server without accounts.
+func catalogOf(t *testing.T, root string) *store.MemoryStore {
+	t.Helper()
+	mem := store.NewMemoryStore()
+	files, err := listUploadResourceEntriesWithDeps(ServerDeps{}, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		if _, err := mem.UpsertResource(t.Context(), domain.UpsertResourceInput{
+			ResourceID: file.FileID, OriginalName: file.OriginalName, ContentType: file.ContentType, ResourceKind: file.ResourceKind,
+			SizeBytes: file.SizeBytes, SHA256: file.SHA256, StoragePath: filepath.Base(file.Path), SourceType: "upload",
+			OwnerUserID: "local-user", Status: domain.ResourceStatusActive,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return mem
 }
 
 func TestAFileKeepsWhatItsSenderSays(t *testing.T) {
@@ -112,6 +133,49 @@ func TestAFileKeepsWhatItsSenderSays(t *testing.T) {
 		if worker != workerRunAllowsBisqueResourceRecord(run, resourceRecordFromCatalogState(stored, true)) {
 			t.Fatalf("sent by the worker: %v, metadata %v", worker, stored.Metadata)
 		}
+	}
+}
+
+// A request never reads the upload folder. What the catalog lacks there is entered when an operator asks for it.
+func TestOnlyTheScanEntersFilesOfTheUploadFolder(t *testing.T) {
+	t.Parallel()
+	deps := ServerDeps{Store: store.NewMemoryStore(), UploadRoot: t.TempDir()}
+	router := NewRouter(deps)
+	if err := errors.Join(
+		os.WriteFile(filepath.Join(deps.UploadRoot, "old__cells.png"), testPNGBytes(t, 3, 2), 0o600),
+		os.Mkdir(filepath.Join(deps.UploadRoot, ".meta"), 0o700),
+		os.WriteFile(filepath.Join(deps.UploadRoot, ".meta", "old.json"), []byte(`{"principal":{"user_id":"ada","org_id":"lab"}}`), 0o600),
+	); err != nil {
+		t.Fatal(err)
+	}
+	list := func() resourcesResponse {
+		t.Helper()
+		answer := asAda(router, http.MethodGet, "/v2/resources", "")
+		var listed resourcesResponse
+		if err := json.Unmarshal(answer.Body.Bytes(), &listed); err != nil || answer.Code != http.StatusOK {
+			t.Fatalf("list = %d %s", answer.Code, answer.Body)
+		}
+		return listed
+	}
+	if listed := list(); len(listed.Resources) != 0 {
+		t.Fatalf("a request entered %+v", listed.Resources)
+	}
+	if answer := asAda(router, http.MethodGet, "/v2/resources/old/download", ""); answer.Code != http.StatusNotFound {
+		t.Fatalf("download = %d, want 404", answer.Code)
+	}
+	files, err := NewResources(deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counts, err := files.Scan(t.Context()); err != nil || counts != (resources.ScanCounts{Entered: 1}) {
+		t.Fatalf("scan = %+v, %v", counts, err)
+	}
+	listed := list()
+	if len(listed.Resources) != 1 || listed.Resources[0].ResourceKind != "image" || listed.Resources[0].ContentType != "image/png" {
+		t.Fatalf("after the scan: %+v, want the image", listed.Resources)
+	}
+	if answer := asAda(router, http.MethodGet, "/v2/resources/old/download", ""); answer.Code != http.StatusOK || answer.Body.Len() != len(testPNGBytes(t, 3, 2)) {
+		t.Fatalf("download after the scan = %d", answer.Code)
 	}
 }
 

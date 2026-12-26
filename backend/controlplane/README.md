@@ -46,6 +46,8 @@ ULTRA_CONTROL_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:55432/b
 
 `ultra-control migrate` applies the schema and records its version; `ultra-control serve` refuses a database with an older version. Run `make control-migrate` during deploys before starting `ultra-control`. The schema owns first-class admin users and organizations (`control_users`, `control_organizations`) and worker fleet heartbeats (`control_worker_heartbeats`) so local admin account management and autonomous-worker operations stay aligned with a future WorkOS-backed identity boundary.
 
+A file that is in the upload folder but not in the database is not shown to anybody. At its start and every minute the server finishes the uploads that were interrupted; each of them has a recovery file, and the server looks at nothing else. To enter older files, for example after an older copy of the database was restored, run `make control-scan-uploads` (`ultra-control scan-uploads`) with the server's `ULTRA_CONTROL_DATABASE_URL` and `ULTRA_CONTROL_UPLOAD_ROOT`, as the user that the server runs as. It reads the whole folder, may run while the server is running, and may be repeated. It enters files whose owner is recorded in the folder `.meta`, prints how many it entered, knew and left out, and logs the reason for each file that it left out. Folders such as OME-Zarr images are not entered.
+
 ## NATS Integration
 
 ```bash

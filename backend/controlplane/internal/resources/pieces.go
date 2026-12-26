@@ -193,7 +193,7 @@ func (s *Service) sweepStaged() error {
 			continue
 		}
 		resourceID, _, _ := strings.Cut(file.Name(), "__")
-		if _, err := os.Lstat(filepath.Join(s.root, RecoveryDir, RecoveryName(resourceID))); errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Lstat(filepath.Join(s.root, adoption{ResourceID: resourceID}.note())); errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, os.Remove(filepath.Join(folder, file.Name())))
 		}
 	}

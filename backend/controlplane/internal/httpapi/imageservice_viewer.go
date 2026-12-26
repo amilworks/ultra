@@ -2605,12 +2605,6 @@ func mergePyramidTileScheme(core, pyramid map[string]any) {
 
 // --- convert-on-upload: auto-derive a tiled pyramid for new image resources ---
 
-// isPyramidTriggerEvent reports whether a catalog event represents new image
-// bytes arriving (upload or import), as opposed to a re-catalog/share/rename.
-func isPyramidTriggerEvent(eventType string) bool {
-	return eventType == "resource.uploaded" || eventType == "resource.imported"
-}
-
 // hasPyramidMicroscopyExtension matches non-TIFF microscopy container formats
 // that are N-D and benefit from a pre-built tiled pyramid.
 func hasPyramidMicroscopyExtension(name string) bool {
@@ -2716,17 +2710,6 @@ func (t *derivationThrottle) reserve(fileID string, now time.Time) bool {
 }
 
 var pyramidDerivationThrottle = newDerivationThrottle(derivationThrottleWindow)
-
-// maybeEnqueuePyramidDerivation best-effort enqueues an image.derive_pyramid job
-// for a freshly uploaded/imported image (the prewarm path). Gated on the upload
-// trigger event; the actual durability comes from ensurePyramidDerivation, which
-// also self-heals at view time if this enqueue is lost.
-func (deps ServerDeps) maybeEnqueuePyramidDerivation(ctx context.Context, root string, record resourceRecord, path, eventType string) {
-	if !isPyramidTriggerEvent(eventType) {
-		return
-	}
-	deps.ensurePyramidDerivation(ctx, root, record, path, "upload")
-}
 
 // ensurePyramidDerivation guarantees a pyramid-eligible image gets its derived
 // tiled pyramid enqueued at least once, healing a publish that was lost (NATS

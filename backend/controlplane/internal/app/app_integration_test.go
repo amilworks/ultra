@@ -1,9 +1,15 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"image"
+	"image/png"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -12,6 +18,7 @@ import (
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/config"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/testdb"
@@ -94,6 +101,39 @@ func TestNewClosesTheDatabasePoolWhenALaterStepFails(t *testing.T) {
 
 // The NATS server has room for a small stream next to the one of a running control plane.
 const testStreamMaxBytes = 64 << 20
+
+func TestScanUploadsEntersAFileOfAnOlderVersion(t *testing.T) {
+	ctx := context.Background()
+	cfg := config.Config{DatabaseURL: testdb.DatabaseURL(t), UploadRoot: t.TempDir()}
+	if err := MigratePostgres(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	fileID := domain.NewID("file")
+	var picture bytes.Buffer
+	if err := errors.Join(
+		png.Encode(&picture, image.NewGray(image.Rect(0, 0, 2, 1))),
+		os.WriteFile(filepath.Join(cfg.UploadRoot, fileID+"__cells.png"), picture.Bytes(), 0o600),
+		os.Mkdir(filepath.Join(cfg.UploadRoot, ".meta"), 0o700),
+		os.WriteFile(filepath.Join(cfg.UploadRoot, ".meta", fileID+".json"), []byte(`{"principal":{"user_id":"`+fileID+`"}}`), 0o600),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if counts, err := ScanUploads(ctx, cfg); err != nil || counts != (resources.ScanCounts{Entered: 1}) {
+		t.Fatalf("scan = %+v, %v, want one file entered", counts, err)
+	}
+	if counts, err := ScanUploads(ctx, cfg); err != nil || counts != (resources.ScanCounts{Known: 1}) {
+		t.Fatalf("second scan = %+v, %v, want one known file", counts, err)
+	}
+	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	file, err := store.NewPostgresStore(pool).GetResourceForOwner(ctx, fileID, fileID, "")
+	if err != nil || file.ResourceKind != "image" || !strings.Contains(fmt.Sprint(file.Metadata["image_header"]), "width:2") {
+		t.Fatalf("row = %+v, %v, want an image with its size", file, err)
+	}
+}
 
 func TestAppPostgresAndNATSFlowPersistsWorkerEventsAcrossRestart(t *testing.T) {
 	databaseURL := testdb.DatabaseURL(t)

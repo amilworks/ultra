@@ -20,7 +20,7 @@ import (
 // The folders inside the upload folder. The workers know them too.
 const (
 	DerivedDir                    = "derived"
-	MetaDir                       = ".meta"
+	metaDir                       = ".meta"
 	resourceLockDir               = ".locks"
 	resourceTombstoneDir          = ".tombstones"
 	resourceStagingDir            = ".staging"
@@ -28,7 +28,7 @@ const (
 	resourceSoftDeleteFenceDir    = "deleted"
 	resourceTerminalCleanupDir    = "cleanup"
 	BundlesDir                    = "bundles"
-	RecoveryDir                   = ".catalog-reconcile"
+	recoveryDir                   = ".catalog-reconcile"
 )
 
 var (
@@ -71,7 +71,7 @@ func resourceDeletionIntentName(resourceID string) string {
 	return resourceID + ".delete.json"
 }
 
-func RecoveryName(resourceID string) string {
+func recoveryName(resourceID string) string {
 	return resourceID + ".catalog-reconcile.json"
 }
 
@@ -804,7 +804,7 @@ func legacyTopLevelNiftiSidecarNames(resourceID string, sourceRelative string) [
 	return []string{name, name + ".tmp"}
 }
 
-func CleanRelativePath(path string) (string, error) {
+func cleanRelativePath(path string) (string, error) {
 	if path == "" || filepath.IsAbs(path) {
 		return "", errors.New("path must be relative to the upload root")
 	}
@@ -823,7 +823,7 @@ func RelativePath(root, path string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	rel, err = CleanRelativePath(rel)
+	rel, err = cleanRelativePath(rel)
 	return rel, err == nil
 }
 
@@ -835,7 +835,7 @@ func ValidateSourcePath(root *os.Root, relative string, allowMissing bool) error
 	if relative == "" {
 		return errors.New("resource has no managed source locator")
 	}
-	clean, err := CleanRelativePath(relative)
+	clean, err := cleanRelativePath(relative)
 	if err != nil {
 		return err
 	}
@@ -867,7 +867,7 @@ func removeRootEntry(
 	accounting *reclaimedFileAccounting,
 	directorySizeHint int64,
 ) (int64, error) {
-	clean, err := CleanRelativePath(name)
+	clean, err := cleanRelativePath(name)
 	if err != nil {
 		return 0, err
 	}
@@ -1089,7 +1089,7 @@ func removeResourceDerivationLocks(root *os.Root, resourceID string) error {
 }
 
 func preflightResourceNamespace(root *os.Root, sourceRelative string) error {
-	directories := []string{DerivedDir, MetaDir}
+	directories := []string{DerivedDir, metaDir}
 	if strings.HasPrefix(sourceRelative, BundlesDir+string(filepath.Separator)) {
 		directories = append(directories, BundlesDir)
 	}
@@ -1184,7 +1184,7 @@ func removeOwnedResourceNamespaceCore(
 	var sourceIsBundle bool
 
 	if sourceRelative != "" {
-		sourceRelative, err = CleanRelativePath(sourceRelative)
+		sourceRelative, err = cleanRelativePath(sourceRelative)
 		if err != nil {
 			return 0, err
 		}
@@ -1290,7 +1290,7 @@ func removeOwnedResourceNamespaceCore(
 	if len(errs) == 0 {
 		removed, removeErr := removeRootEntry(
 			root,
-			filepath.Join(MetaDir, resourceID+".json"),
+			filepath.Join(metaDir, resourceID+".json"),
 			false,
 			accounting,
 			0,
@@ -1303,7 +1303,7 @@ func removeOwnedResourceNamespaceCore(
 	if len(errs) == 0 {
 		removed, removeErr := removeRootEntry(
 			root,
-			filepath.Join(RecoveryDir, RecoveryName(resourceID)),
+			adoption{ResourceID: resourceID}.note(),
 			false,
 			accounting,
 			0,
@@ -1316,7 +1316,7 @@ func removeOwnedResourceNamespaceCore(
 	if len(errs) == 0 {
 		removed, removeErr := removeRootEntry(
 			root,
-			filepath.Join(MetaDir, resourceDeletionIntentName(resourceID)),
+			filepath.Join(metaDir, resourceDeletionIntentName(resourceID)),
 			false,
 			accounting,
 			0,
@@ -1327,7 +1327,7 @@ func removeOwnedResourceNamespaceCore(
 		}
 	}
 	if len(errs) == 0 {
-		if syncErr := syncRootChildDirectory(root, MetaDir); syncErr != nil {
+		if syncErr := syncRootChildDirectory(root, metaDir); syncErr != nil {
 			errs = append(errs, fmt.Errorf("sync upload metadata removal: %w", syncErr))
 		}
 	}

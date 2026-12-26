@@ -182,6 +182,7 @@ func TestValidateAllowsProductionWithPostgresAndNATS(t *testing.T) {
 		DatabaseURL:          "postgresql://postgres:postgres@127.0.0.1:55432/ultra",
 		NATSURL:              "nats://127.0.0.1:4222",
 		AuthProvider:         "workos",
+		WorkerToken:          "worker-token-test",
 		WorkOSClientID:       "client_test",
 		WorkOSAPIKey:         "sk_test",
 		WorkOSRedirectURI:    "https://ultra.example.org/v2/auth/workos/callback",
@@ -207,6 +208,7 @@ func TestValidateRequiresWorkOSInProduction(t *testing.T) {
 	text := err.Error()
 	for _, want := range []string{
 		"ULTRA_CONTROL_AUTH_PROVIDER=workos",
+		"ULTRA_CONTROL_WORKER_TOKEN",
 		"ULTRA_CONTROL_WORKOS_CLIENT_ID",
 		"ULTRA_CONTROL_WORKOS_API_KEY",
 		"ULTRA_CONTROL_WORKOS_REDIRECT_URI",
@@ -242,6 +244,7 @@ func TestValidateRequiresSecretEncryptionKeyWhenBisqueIsConfiguredInProduction(t
 		NATSURL:              "nats://127.0.0.1:4222",
 		BisqueRootURL:        "https://bisque.example.org",
 		AuthProvider:         "workos",
+		WorkerToken:          "worker-token-test",
 		WorkOSClientID:       "client_test",
 		WorkOSAPIKey:         "sk_test",
 		WorkOSRedirectURI:    "https://ultra.example.org/v2/auth/workos/callback",

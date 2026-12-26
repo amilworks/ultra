@@ -207,6 +207,10 @@ func (c Config) Validate() error {
 		missing = append(missing, "ULTRA_CONTROL_AUTH_PROVIDER=workos")
 	}
 	if !devAuthAllowed {
+		// Where WorkOS signs people in, workers have nothing but their token.
+		if strings.TrimSpace(c.WorkerToken) == "" {
+			missing = append(missing, "ULTRA_CONTROL_WORKER_TOKEN")
+		}
 		if strings.TrimSpace(c.WorkOSClientID) == "" {
 			missing = append(missing, "ULTRA_CONTROL_WORKOS_CLIENT_ID")
 		}

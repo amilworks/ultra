@@ -1,8 +1,12 @@
 package httpapi
 
 import (
+	"cmp"
 	"context"
+	"maps"
+	"math"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -11,7 +15,10 @@ import (
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
 )
 
-const adminWorkerStaleThreshold = 3 * time.Minute
+const (
+	adminWorkerStaleThreshold = 3 * time.Minute
+	maxAdminIssues            = 500 // the most that one request can ask for
+)
 
 type adminPlatformKPIs struct {
 	TotalUsers                 int     `json:"total_users"`
@@ -140,7 +147,7 @@ type adminIssueRecord struct {
 	UploadID       string         `json:"upload_id,omitempty"`
 	ConversationID string         `json:"conversation_id,omitempty"`
 	Message        string         `json:"message"`
-	OccurredAt     string         `json:"occurred_at"`
+	OccurredAt     time.Time      `json:"occurred_at"`
 	Metadata       domain.JSONMap `json:"metadata"`
 }
 
@@ -215,7 +222,7 @@ func (deps ServerDeps) handleAdminOverview(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	topUsers := take(data.Users, clampLimit(parseLimitParam(r, "top_users", 8), 500))
-	recentIssues := take(data.Issues, clampLimit(parseLimitParam(r, "issue_limit", 12), 500))
+	recentIssues := take(data.Issues, clampLimit(parseLimitParam(r, "issue_limit", 12), maxAdminIssues))
 	writeJSON(w, http.StatusOK, adminOverviewResponse{
 		GeneratedAt:      data.GeneratedAt,
 		Runtime:          deps.adminRuntimeSummary(),
@@ -371,6 +378,8 @@ func (deps ServerDeps) adminRuntimeSummary() RuntimeSummary {
 	return runtime
 }
 
+// adminSnapshot is what the admin screens show of the whole platform. The store does the
+// counting, so no total depends on how long a list may get.
 type adminSnapshot struct {
 	GeneratedAt      string
 	KPIs             adminPlatformKPIs
@@ -381,148 +390,242 @@ type adminSnapshot struct {
 	Workers          []adminWorkerRecord
 	Users            []adminUserSummary
 	ResourceProjects []adminResourceOwnerSummary
-	Issues           []adminIssueRecord
+	Issues           []adminIssueRecord // the latest first; of the failed runs only the last maxAdminIssues
+	IssueCount       int                // all of them
 }
 
-type adminActivityWindow struct {
-	label  string
-	window string
-	since  *time.Time
-}
-
-type adminActivityCounter struct {
-	label             string
-	window            string
-	messages          int
-	userMessages      int
-	assistantMessages int
-	toolCalls         int
-	runs              int
-	failedRuns        int
-	artifacts         int
-	activeUsers       map[string]bool
-}
-
-type adminActivityAccumulator struct {
-	windows  []adminActivityWindow
-	counters []*adminActivityCounter
-}
-
-func newAdminActivityAccumulator(now time.Time) *adminActivityAccumulator {
-	daily := now.Add(-24 * time.Hour)
-	weekly := now.Add(-7 * 24 * time.Hour)
-	monthly := now.Add(-30 * 24 * time.Hour)
-	windows := []adminActivityWindow{
-		{label: "Daily", window: "24h", since: &daily},
-		{label: "Weekly", window: "7d", since: &weekly},
-		{label: "Monthly", window: "30d", since: &monthly},
-		{label: "Total", window: "all"},
+func (deps ServerDeps) loadAdminSnapshot(ctx context.Context) (adminSnapshot, error) {
+	if deps.adminSnapshots == nil {
+		return deps.computeAdminSnapshot(ctx)
 	}
-	counters := make([]*adminActivityCounter, 0, len(windows))
-	for _, window := range windows {
-		counters = append(counters, &adminActivityCounter{
-			label:       window.label,
-			window:      window.window,
-			activeUsers: map[string]bool{},
-		})
+	// Concurrent admin requests share one computation; a stampede of
+	// dashboard tabs costs one snapshot. The shared call is detached from
+	// the first caller's context so its cancellation does not fail the rest.
+	result, err, _ := deps.adminSnapshots.Do("admin_snapshot", func() (any, error) {
+		computeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		return deps.computeAdminSnapshot(computeCtx)
+	})
+	if err != nil {
+		return adminSnapshot{}, err
 	}
-	return &adminActivityAccumulator{windows: windows, counters: counters}
+	return result.(adminSnapshot), nil
 }
 
-func (a *adminActivityAccumulator) addRun(ts time.Time, userID string, status domain.RunStatus) {
-	for _, counter := range a.matchingCounters(ts) {
-		counter.runs++
-		if status == domain.RunStatusFailed {
-			counter.failedRuns++
+func (deps ServerDeps) computeAdminSnapshot(ctx context.Context) (adminSnapshot, error) {
+	now := domain.Now()
+	files, err := deps.Store.AdminResourceStats(ctx)
+	if err != nil {
+		return adminSnapshot{}, err
+	}
+	users, err := deps.adminUsers(ctx, now, files.Users)
+	if err != nil {
+		return adminSnapshot{}, err
+	}
+	usage, err := deps.adminUsageByHour(ctx, now, users)
+	if err != nil {
+		return adminSnapshot{}, err
+	}
+	issues, stalledRuns, err := deps.adminIssues(ctx, now)
+	if err != nil {
+		return adminSnapshot{}, err
+	}
+	tools, err := deps.Store.AdminToolUsage(ctx, now.Add(-7*24*time.Hour))
+	if err != nil {
+		return adminSnapshot{}, err
+	}
+	uploadSessions, err := deps.Store.UploadSessionOperationalMetrics(ctx)
+	if err != nil {
+		return adminSnapshot{}, err
+	}
+	workers, err := deps.Store.ListWorkerHeartbeats(ctx, 250)
+	if err != nil {
+		return adminSnapshot{}, err
+	}
+	issueCount := stalledRuns
+	for _, user := range users {
+		issueCount += user.runs.Failed.Total
+	}
+	return adminSnapshot{
+		GeneratedAt:      now.UTC().Format(time.RFC3339Nano),
+		KPIs:             adminKPIs(now, users, files, stalledRuns),
+		UploadSessions:   uploadSessions,
+		Activity:         adminActivity(users),
+		UsageLast24h:     usage,
+		ToolUsage7d:      adminToolUsageRecords(tools),
+		Workers:          adminWorkerRecords(workers, now),
+		Users:            adminUserSummaries(users),
+		ResourceProjects: resourceOwnerSummaries(files.Projects),
+		Issues:           issues,
+		IssueCount:       issueCount,
+	}, nil
+}
+
+// adminUserStats is the account of a user and what the store counted for them. Whoever
+// works without an account, as in development, has only the counts.
+type adminUserStats struct {
+	account  domain.UserAccount
+	threads  domain.AdminUserThreadStats
+	runs     domain.AdminUserRunStats
+	messages domain.AdminUserMessageStats
+	events   domain.AdminUserEventStats
+	files    domain.AdminResourceOwnerStats
+}
+
+// adminUsers brings together what the store knows about each user.
+func (deps ServerDeps) adminUsers(ctx context.Context, now time.Time, files []domain.AdminResourceOwnerStats) ([]*adminUserStats, error) {
+	day, week, month := now.Add(-24*time.Hour), now.Add(-7*24*time.Hour), now.Add(-30*24*time.Hour)
+	accounts, err := deps.Store.ListUsers(ctx, math.MaxInt32, "")
+	if err != nil {
+		return nil, err
+	}
+	threads, err := deps.Store.AdminUserThreadStats(ctx, day, week, month)
+	if err != nil {
+		return nil, err
+	}
+	runs, err := deps.Store.AdminUserRunStats(ctx, day, week, month)
+	if err != nil {
+		return nil, err
+	}
+	messages, err := deps.Store.AdminUserMessageStats(ctx, day, week, month)
+	if err != nil {
+		return nil, err
+	}
+	events, err := deps.Store.AdminUserEventStats(ctx, day, week, month)
+	if err != nil {
+		return nil, err
+	}
+
+	users := map[string]*adminUserStats{}
+	user := func(id string) *adminUserStats {
+		if users[id] == nil {
+			users[id] = &adminUserStats{account: domain.UserAccount{UserID: id}}
 		}
-		counter.addActiveUser(userID)
+		return users[id]
 	}
+	for _, account := range accounts {
+		user(account.UserID).account = account
+	}
+	for _, stats := range threads {
+		user(stats.UserID).threads = stats
+	}
+	for _, stats := range runs {
+		user(stats.UserID).runs = stats
+	}
+	for _, stats := range messages {
+		user(stats.UserID).messages = stats
+	}
+	for _, stats := range events {
+		user(stats.UserID).events = stats
+	}
+	for _, stats := range files {
+		user(stats.Owner).files = stats
+	}
+	return slices.Collect(maps.Values(users)), nil
 }
 
-// addUserMessageStats and addUserEventStats fold pre-aggregated per-user
-// window counts into the accumulator. They depend on the counter order
-// established in newAdminActivityAccumulator: Daily, Weekly, Monthly, Total.
-func (a *adminActivityAccumulator) addUserMessageStats(stat domain.AdminUserMessageStats) {
-	buckets := []struct {
-		index             int
-		messages          int
-		userMessages      int
-		assistantMessages int
+func adminKPIs(now time.Time, users []*adminUserStats, files domain.AdminResourceStats, stalledRuns int) adminPlatformKPIs {
+	kpis := adminPlatformKPIs{
+		TotalUsers:         len(users),
+		StaleRunningRuns:   stalledRuns,
+		TotalUploads:       files.ActiveResources,
+		SoftDeletedUploads: files.SoftDeletedResources,
+		TotalStorageBytes:  files.ActiveBytes,
+	}
+	succeeded24h := 0
+	for _, user := range users {
+		if user.threads.Threads.Last24h > 0 || user.messages.Messages.Last24h > 0 || user.runs.LastActivityAt.After(now.Add(-24*time.Hour)) {
+			kpis.ActiveUsers24h++
+		}
+		kpis.TotalConversations += user.threads.Threads.Total
+		kpis.ConversationsStarted24h += user.threads.Threads.Last24h
+		kpis.TotalMessages += user.messages.Messages.Total
+		kpis.MessagesLast24h += user.messages.Messages.Last24h
+		kpis.UserMessagesLast24h += user.messages.UserMessages.Last24h
+		kpis.AssistantMessagesLast24h += user.messages.AssistantMessages.Last24h
+		kpis.TotalRuns += user.runs.Runs.Total
+		kpis.RunsLast24h += user.runs.Runs.Last24h
+		kpis.RunningRuns += user.runs.Unfinished
+		kpis.FailedRuns24h += user.runs.Failed.Last24h
+		succeeded24h += user.runs.Succeeded.Last24h
+	}
+	if kpis.RunsLast24h > 0 {
+		kpis.SuccessRateLast24h = float64(succeeded24h) / float64(kpis.RunsLast24h)
+	}
+	if kpis.TotalConversations > 0 {
+		kpis.AvgMessagesPerConversation = float64(kpis.TotalMessages) / float64(kpis.TotalConversations)
+	}
+	return kpis
+}
+
+// adminActivity adds up what all users did in the last day, week and month, and in all.
+func adminActivity(users []*adminUserStats) []adminActivityPeriod {
+	periods := []adminActivityPeriod{}
+	for _, window := range []struct {
+		label, name string
+		of          func(domain.AdminWindowCounts) int
 	}{
-		{0, stat.Messages.Last24h, stat.UserMessages.Last24h, stat.AssistantMessages.Last24h},
-		{1, stat.Messages.Last7d, stat.UserMessages.Last7d, stat.AssistantMessages.Last7d},
-		{2, stat.Messages.Last30d, stat.UserMessages.Last30d, stat.AssistantMessages.Last30d},
-		{3, stat.Messages.Total, stat.UserMessages.Total, stat.AssistantMessages.Total},
-	}
-	for _, bucket := range buckets {
-		counter := a.counters[bucket.index]
-		counter.messages += bucket.messages
-		counter.userMessages += bucket.userMessages
-		counter.assistantMessages += bucket.assistantMessages
-		if bucket.messages > 0 {
-			counter.addActiveUser(stat.UserID)
+		{"Daily", "24h", func(counts domain.AdminWindowCounts) int { return counts.Last24h }},
+		{"Weekly", "7d", func(counts domain.AdminWindowCounts) int { return counts.Last7d }},
+		{"Monthly", "30d", func(counts domain.AdminWindowCounts) int { return counts.Last30d }},
+		{"Total", "all", func(counts domain.AdminWindowCounts) int { return counts.Total }},
+	} {
+		period := adminActivityPeriod{Label: window.label, Window: window.name}
+		for _, user := range users {
+			messages, runs := window.of(user.messages.Messages), window.of(user.runs.Runs)
+			toolCalls, artifacts := window.of(user.events.ToolCalls), window.of(user.events.Artifacts)
+			if messages+runs+toolCalls+artifacts > 0 {
+				period.ActiveUsers++
+			}
+			period.Messages += messages
+			period.UserMessages += window.of(user.messages.UserMessages)
+			period.AssistantMessages += window.of(user.messages.AssistantMessages)
+			period.ToolCalls += toolCalls
+			period.Runs += runs
+			period.FailedRuns += window.of(user.runs.Failed)
+			period.Artifacts += artifacts
 		}
-	}
-}
-
-func (a *adminActivityAccumulator) addUserEventStats(stat domain.AdminUserEventStats) {
-	buckets := []struct {
-		index     int
-		toolCalls int
-		artifacts int
-	}{
-		{0, stat.ToolCalls.Last24h, stat.Artifacts.Last24h},
-		{1, stat.ToolCalls.Last7d, stat.Artifacts.Last7d},
-		{2, stat.ToolCalls.Last30d, stat.Artifacts.Last30d},
-		{3, stat.ToolCalls.Total, stat.Artifacts.Total},
-	}
-	for _, bucket := range buckets {
-		counter := a.counters[bucket.index]
-		counter.toolCalls += bucket.toolCalls
-		counter.artifacts += bucket.artifacts
-		if bucket.toolCalls > 0 || bucket.artifacts > 0 {
-			counter.addActiveUser(stat.UserID)
-		}
-	}
-}
-
-func (a *adminActivityAccumulator) matchingCounters(ts time.Time) []*adminActivityCounter {
-	if ts.IsZero() {
-		return a.counters
-	}
-	matches := make([]*adminActivityCounter, 0, len(a.counters))
-	for index, window := range a.windows {
-		if window.since == nil || !ts.Before(*window.since) {
-			matches = append(matches, a.counters[index])
-		}
-	}
-	return matches
-}
-
-func (counter *adminActivityCounter) addActiveUser(userID string) {
-	userID = strings.TrimSpace(userID)
-	if userID != "" {
-		counter.activeUsers[userID] = true
-	}
-}
-
-func (a *adminActivityAccumulator) periods() []adminActivityPeriod {
-	periods := make([]adminActivityPeriod, 0, len(a.counters))
-	for _, counter := range a.counters {
-		periods = append(periods, adminActivityPeriod{
-			Label:             counter.label,
-			Window:            counter.window,
-			Messages:          counter.messages,
-			UserMessages:      counter.userMessages,
-			AssistantMessages: counter.assistantMessages,
-			ToolCalls:         counter.toolCalls,
-			ActiveUsers:       len(counter.activeUsers),
-			Runs:              counter.runs,
-			FailedRuns:        counter.failedRuns,
-			Artifacts:         counter.artifacts,
-		})
+		periods = append(periods, period)
 	}
 	return periods
+}
+
+// adminUserSummaries lists the users with the most runs first. The id decides between equal
+// numbers, so that the list does not change from one request to the next.
+func adminUserSummaries(users []*adminUserStats) []adminUserSummary {
+	summaries := make([]adminUserSummary, 0, len(users))
+	for _, user := range users {
+		summaries = append(summaries, user.summary())
+	}
+	slices.SortFunc(summaries, func(a, b adminUserSummary) int {
+		return cmp.Or(cmp.Compare(b.RunsTotal, a.RunsTotal), cmp.Compare(a.UserID, b.UserID))
+	})
+	return summaries
+}
+
+func (user *adminUserStats) summary() adminUserSummary {
+	lastActivity := user.threads.LastActivityAt
+	if user.runs.LastActivityAt.After(lastActivity) {
+		lastActivity = user.runs.LastActivityAt
+	}
+	return adminUserSummary{
+		UserID:         user.account.UserID,
+		Email:          user.account.Email,
+		DisplayName:    user.account.DisplayName,
+		Role:           user.account.Role,
+		Status:         user.account.Status,
+		OrgID:          user.account.OrgID,
+		CreatedAt:      timePtrString(&user.account.CreatedAt),
+		Conversations:  user.threads.Threads.Total,
+		Messages:       user.messages.Messages.Total,
+		RunsTotal:      user.runs.Runs.Total,
+		RunsRunning:    user.runs.Unfinished,
+		RunsFailed:     user.runs.Failed.Total,
+		RunsSucceeded:  user.runs.Succeeded.Total,
+		Uploads:        user.files.Uploads,
+		StorageBytes:   user.files.StorageBytes,
+		LastActivityAt: stringPtr(timePtrString(&lastActivity)),
+	}
 }
 
 // adminUsageHours counts hour by hour: the current one and the 23 before it.
@@ -548,265 +651,105 @@ func (h *adminUsageHours) at(ts time.Time) *adminUsageBucket {
 	return &h.buckets[i]
 }
 
-func (deps ServerDeps) loadAdminSnapshot(ctx context.Context) (adminSnapshot, error) {
-	if deps.adminSnapshots == nil {
-		return deps.computeAdminSnapshot(ctx)
-	}
-	// Concurrent admin requests share one computation; a stampede of
-	// dashboard tabs costs one snapshot. The shared call is detached from
-	// the first caller's context so its cancellation does not fail the rest.
-	result, err, _ := deps.adminSnapshots.Do("admin_snapshot", func() (any, error) {
-		computeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		defer cancel()
-		return deps.computeAdminSnapshot(computeCtx)
-	})
-	if err != nil {
-		return adminSnapshot{}, err
-	}
-	return result.(adminSnapshot), nil
-}
-
-func (deps ServerDeps) computeAdminSnapshot(ctx context.Context) (adminSnapshot, error) {
-	now := domain.Now()
-	since := now.Add(-24 * time.Hour)
-	since7d := now.Add(-7 * 24 * time.Hour)
-	since30d := now.Add(-30 * 24 * time.Hour)
-	activity := newAdminActivityAccumulator(now)
-	threadPage, err := deps.Store.ListThreads(ctx, 10000, 0, "")
-	if err != nil {
-		return adminSnapshot{}, err
-	}
-	threads := threadPage.Threads
-	runs, err := deps.Store.ListRuns(ctx, domain.RunListInput{Limit: 10000})
-	if err != nil {
-		return adminSnapshot{}, err
-	}
-	resourceStats, err := deps.Store.AdminResourceStats(ctx)
-	if err != nil {
-		return adminSnapshot{}, err
-	}
-	messageStats, err := deps.Store.AdminUserMessageStats(ctx, since, since7d, since30d)
-	if err != nil {
-		return adminSnapshot{}, err
-	}
-	eventStats, err := deps.Store.AdminUserEventStats(ctx, since, since7d, since30d)
-	if err != nil {
-		return adminSnapshot{}, err
-	}
+func (deps ServerDeps) adminUsageByHour(ctx context.Context, now time.Time, users []*adminUserStats) ([]adminUsageBucket, error) {
 	hours := newAdminUsageHours(now)
-	uploadsByHour, err := deps.Store.AdminUploadsByHour(ctx, hours.first)
+	runs, err := deps.Store.AdminRunsByHour(ctx, hours.first)
 	if err != nil {
-		return adminSnapshot{}, err
+		return nil, err
 	}
-	for _, uploads := range uploadsByHour {
-		if hour := hours.at(uploads.Hour); hour != nil {
-			hour.Uploads = uploads.Count
+	uploads, err := deps.Store.AdminUploadsByHour(ctx, hours.first)
+	if err != nil {
+		return nil, err
+	}
+	for _, began := range runs {
+		if hour := hours.at(began.Hour); hour != nil {
+			hour.RunsTotal, hour.RunsSucceeded, hour.RunsFailed = began.Runs, began.Succeeded, began.Failed
 		}
 	}
-	toolUsage, err := deps.Store.AdminToolUsage(ctx, since7d)
-	if err != nil {
-		return adminSnapshot{}, err
+	for _, arrived := range uploads {
+		if hour := hours.at(arrived.Hour); hour != nil {
+			hour.Uploads = arrived.Count
+		}
 	}
-	uploadSessionMetrics, err := deps.Store.UploadSessionOperationalMetrics(ctx)
-	if err != nil {
-		return adminSnapshot{}, err
-	}
-	heartbeats, err := deps.Store.ListWorkerHeartbeats(ctx, 250)
-	if err != nil {
-		return adminSnapshot{}, err
-	}
-	workers := adminWorkerRecords(heartbeats, now)
-
-	users := map[string]*adminUserSummary{}
-	accounts, err := deps.Store.ListUsers(ctx, 10000, "")
-	if err != nil {
-		return adminSnapshot{}, err
-	}
-	for _, record := range accounts {
-		summary := adminUser(users, record.UserID)
-		applyAccountToAdminUser(summary, record)
-		if hour := hours.at(record.CreatedAt); hour != nil {
+	for _, user := range users {
+		if hour := hours.at(user.account.CreatedAt); hour != nil {
 			hour.NewUsers++
 		}
 	}
-	userSeen24h := map[string]bool{}
-	totalMessages := 0
-	messages24h := 0
-	userMessages24h := 0
-	assistantMessages24h := 0
-	conversationsStarted24h := 0
-	for _, thread := range threads {
-		user := adminUser(users, thread.UserID)
-		user.Conversations++
-		updateLastActivity(user, thread.UpdatedAt)
-		if thread.CreatedAt.After(since) {
-			conversationsStarted24h++
-			userSeen24h[user.UserID] = true
-		}
-	}
-	for _, stat := range messageStats {
-		user := adminUser(users, stat.UserID)
-		user.Messages += stat.Messages.Total
-		totalMessages += stat.Messages.Total
-		messages24h += stat.Messages.Last24h
-		userMessages24h += stat.UserMessages.Last24h
-		assistantMessages24h += stat.AssistantMessages.Last24h
-		if stat.Messages.Last24h > 0 {
-			userSeen24h[user.UserID] = true
-		}
-		activity.addUserMessageStats(stat)
-	}
-	for _, stat := range eventStats {
-		adminUser(users, stat.UserID)
-		activity.addUserEventStats(stat)
-	}
+	return hours.buckets[:], nil
+}
 
-	runs24h := 0
-	runsSucceeded24h := 0
-	runsFailed24h := 0
-	runningRuns := 0
-	staleRunningRuns := 0
-	issues := []adminIssueRecord{}
-	for _, run := range runs {
-		user := adminUser(users, run.UserID)
-		user.RunsTotal++
-		updateLastActivity(user, run.UpdatedAt)
-		activity.addRun(run.CreatedAt, user.UserID, run.Status)
-		if run.UpdatedAt.After(since) {
-			userSeen24h[user.UserID] = true
+// adminIssues lists all stalled runs and the last runs that failed, the latest first. It
+// also says how many of them are stalled.
+func (deps ServerDeps) adminIssues(ctx context.Context, now time.Time) (issues []adminIssueRecord, stalledRuns int, err error) {
+	unfinished, err := deps.Store.ListRuns(ctx, domain.RunListInput{Unfinished: true, Limit: math.MaxInt32})
+	if err != nil {
+		return nil, 0, err
+	}
+	issues = []adminIssueRecord{}
+	for _, run := range unfinished {
+		diagnostic, err := deps.adminRunStaleCheck(ctx, run, now)
+		if err != nil {
+			return nil, 0, err
 		}
-		switch run.Status {
-		case domain.RunStatusRunning, domain.RunStatusQueued, domain.RunStatusWaitingForInput, domain.RunStatusWaitingForTask:
-			diagnostic, err := deps.adminRunStaleCheck(ctx, run, now)
-			if err != nil {
-				return adminSnapshot{}, err
-			}
-			user.RunsRunning++
-			runningRuns++
-			if diagnostic.Stale {
-				staleRunningRuns++
-				leaseWorkerID, leaseExpiresAt, _ := leaseTimeFields(diagnostic.Lease)
-				issues = append(issues, adminIssueRecord{
-					IssueType:      "stalled_run",
-					Severity:       "high",
-					UserID:         run.UserID,
-					RunID:          run.RunID,
-					ConversationID: run.ThreadID,
-					Message:        firstNonEmpty(diagnostic.StaleReason, "Run has not emitted worker progress recently."),
-					OccurredAt:     diagnostic.LastActivityAt.UTC().Format(time.RFC3339Nano),
-					Metadata: domain.JSONMap{
-						"status":                    string(run.Status),
-						"last_event_kind":           valueOrEmpty(diagnostic.LastEventKind),
-						"last_event_at":             timePtrString(diagnostic.LastEventAt),
-						"last_event_sequence":       int64PtrValue(diagnostic.LastEventSequence),
-						"last_activity_age_seconds": diagnostic.LastActivityAgeSeconds,
-						"stale_after_seconds":       adminStaleRunThreshold.Seconds(),
-						"lease_worker_id":           valueOrEmpty(leaseWorkerID),
-						"lease_expires_at":          valueOrEmpty(leaseExpiresAt),
-						"lease_active":              diagnostic.LeaseActive,
-						"lease_expired":             diagnostic.LeaseExpired,
-					},
-				})
-			}
-		case domain.RunStatusFailed:
-			user.RunsFailed++
-		case domain.RunStatusSucceeded:
-			user.RunsSucceeded++
-		}
-		if run.CreatedAt.After(since) {
-			runs24h++
-			if run.Status == domain.RunStatusSucceeded {
-				runsSucceeded24h++
-			}
-			if run.Status == domain.RunStatusFailed {
-				runsFailed24h++
-			}
-		}
-		if hour := hours.at(run.CreatedAt); hour != nil {
-			hour.RunsTotal++
-			switch run.Status {
-			case domain.RunStatusSucceeded:
-				hour.RunsSucceeded++
-			case domain.RunStatusFailed:
-				hour.RunsFailed++
-			}
-		}
-		if run.Status == domain.RunStatusFailed {
-			issues = append(issues, adminIssueRecord{
-				IssueType:      "failed_run",
-				Severity:       "high",
-				UserID:         run.UserID,
-				RunID:          run.RunID,
-				ConversationID: run.ThreadID,
-				Message:        firstNonEmpty(run.Error, "Run failed."),
-				OccurredAt:     run.UpdatedAt.UTC().Format(time.RFC3339Nano),
-				Metadata:       domain.JSONMap{"status": string(run.Status)},
-			})
+		if diagnostic.Stale {
+			issues = append(issues, stalledRunIssue(run, diagnostic))
 		}
 	}
+	stalledRuns = len(issues)
+	failed, err := deps.Store.ListRuns(ctx, domain.RunListInput{Status: string(domain.RunStatusFailed), Limit: maxAdminIssues})
+	if err != nil {
+		return nil, 0, err
+	}
+	for _, run := range failed {
+		issues = append(issues, adminIssueRecord{
+			IssueType:      "failed_run",
+			Severity:       "high",
+			UserID:         run.UserID,
+			RunID:          run.RunID,
+			ConversationID: run.ThreadID,
+			Message:        firstNonEmpty(run.Error, "Run failed."),
+			OccurredAt:     run.UpdatedAt.UTC(),
+			Metadata:       domain.JSONMap{"status": string(run.Status)},
+		})
+	}
+	slices.SortStableFunc(issues, func(a, b adminIssueRecord) int { return b.OccurredAt.Compare(a.OccurredAt) })
+	return issues, stalledRuns, nil
+}
 
-	for _, owner := range resourceStats.Users {
-		user := adminUser(users, owner.Owner)
-		user.Uploads += owner.Uploads
-		user.StorageBytes += owner.StorageBytes
+func stalledRunIssue(run domain.RunRecord, diagnostic adminRunDiagnostic) adminIssueRecord {
+	leaseWorkerID, leaseExpiresAt, _ := leaseTimeFields(diagnostic.Lease)
+	return adminIssueRecord{
+		IssueType:      "stalled_run",
+		Severity:       "high",
+		UserID:         run.UserID,
+		RunID:          run.RunID,
+		ConversationID: run.ThreadID,
+		Message:        firstNonEmpty(diagnostic.StaleReason, "Run has not emitted worker progress recently."),
+		OccurredAt:     diagnostic.LastActivityAt.UTC(),
+		Metadata: domain.JSONMap{
+			"status":                    string(run.Status),
+			"last_event_kind":           valueOrEmpty(diagnostic.LastEventKind),
+			"last_event_at":             timePtrString(diagnostic.LastEventAt),
+			"last_event_sequence":       int64PtrValue(diagnostic.LastEventSequence),
+			"last_activity_age_seconds": diagnostic.LastActivityAgeSeconds,
+			"stale_after_seconds":       adminStaleRunThreshold.Seconds(),
+			"lease_worker_id":           valueOrEmpty(leaseWorkerID),
+			"lease_expires_at":          valueOrEmpty(leaseExpiresAt),
+			"lease_active":              diagnostic.LeaseActive,
+			"lease_expired":             diagnostic.LeaseExpired,
+		},
 	}
-	resourceProjects := resourceOwnerSummaries(resourceStats.Projects)
-	userList := make([]adminUserSummary, 0, len(users))
-	for _, user := range users {
-		userList = append(userList, *user)
-	}
-	sort.Slice(userList, func(i, j int) bool {
-		return userList[i].RunsTotal > userList[j].RunsTotal
-	})
-	issueList := issues
-	sort.Slice(issueList, func(i, j int) bool {
-		return issueList[i].OccurredAt > issueList[j].OccurredAt
-	})
-	toolList := make([]adminToolUsageRecord, 0, len(toolUsage))
-	for _, tool := range toolUsage {
-		toolList = append(toolList, adminToolUsageRecord{
+}
+
+func adminToolUsageRecords(tools []domain.AdminToolUsage) []adminToolUsageRecord {
+	records := make([]adminToolUsageRecord, 0, len(tools))
+	for _, tool := range tools {
+		records = append(records, adminToolUsageRecord{
 			ToolName: tool.ToolName, Count: tool.Runs, Succeeded: tool.Succeeded, Failed: tool.Failed,
 		})
 	}
-	successRate := 0.0
-	if runs24h > 0 {
-		successRate = float64(runsSucceeded24h) / float64(runs24h)
-	}
-	avgMessages := 0.0
-	if len(threads) > 0 {
-		avgMessages = float64(totalMessages) / float64(len(threads))
-	}
-	return adminSnapshot{
-		GeneratedAt: now.UTC().Format(time.RFC3339Nano),
-		KPIs: adminPlatformKPIs{
-			TotalUsers:                 len(users),
-			ActiveUsers24h:             len(userSeen24h),
-			TotalConversations:         len(threads),
-			ConversationsStarted24h:    conversationsStarted24h,
-			TotalMessages:              totalMessages,
-			MessagesLast24h:            messages24h,
-			UserMessagesLast24h:        userMessages24h,
-			AssistantMessagesLast24h:   assistantMessages24h,
-			TotalRuns:                  len(runs),
-			RunsLast24h:                runs24h,
-			SuccessRateLast24h:         successRate,
-			RunningRuns:                runningRuns,
-			StaleRunningRuns:           staleRunningRuns,
-			FailedRuns24h:              runsFailed24h,
-			TotalUploads:               resourceStats.ActiveResources,
-			SoftDeletedUploads:         resourceStats.SoftDeletedResources,
-			TotalStorageBytes:          resourceStats.ActiveBytes,
-			AvgMessagesPerConversation: avgMessages,
-		},
-		UploadSessions:   uploadSessionMetrics,
-		Activity:         activity.periods(),
-		UsageLast24h:     hours.buckets[:],
-		ToolUsage7d:      toolList,
-		Workers:          workers,
-		Users:            userList,
-		ResourceProjects: resourceProjects,
-		Issues:           issueList,
-	}, nil
+	return records
 }
 
 func resourceOwnerSummaries(owners []domain.AdminResourceOwnerStats) []adminResourceOwnerSummary {
@@ -862,10 +805,8 @@ func adminWorkerRecords(workers []domain.WorkerHeartbeatRecord, now time.Time) [
 	return records
 }
 
-// adminRunStaleCheck computes the lease and staleness portion of the run
-// diagnostic from the run's latest event only. The admin snapshot uses it
-// for watchable (non-terminal) runs, where staleness matters, instead of
-// fetching every event of every run.
+// adminRunStaleCheck is the part of the run diagnostic that says whether an unfinished run
+// is stale. It needs only the latest event, not all of them.
 func (deps ServerDeps) adminRunStaleCheck(ctx context.Context, run domain.RunRecord, now time.Time) (adminRunDiagnostic, error) {
 	events, err := deps.Store.ListRunEvents(ctx, run.RunID, 1)
 	if err != nil {
@@ -914,42 +855,4 @@ func int64PtrValue(value *int64) int64 {
 		return 0
 	}
 	return *value
-}
-
-func adminUser(users map[string]*adminUserSummary, userID string) *adminUserSummary {
-	userID = strings.TrimSpace(userID)
-	if userID == "" {
-		userID = "local-user"
-	}
-	if existing := users[userID]; existing != nil {
-		return existing
-	}
-	user := &adminUserSummary{UserID: userID}
-	users[userID] = user
-	return user
-}
-
-func applyAccountToAdminUser(user *adminUserSummary, account domain.UserAccount) {
-	user.Email = account.Email
-	user.DisplayName = account.DisplayName
-	user.Role = account.Role
-	user.Status = account.Status
-	user.OrgID = account.OrgID
-	if !account.CreatedAt.IsZero() {
-		user.CreatedAt = account.CreatedAt.UTC().Format(time.RFC3339Nano)
-	}
-}
-
-func updateLastActivity(user *adminUserSummary, ts time.Time) {
-	if ts.IsZero() {
-		return
-	}
-	if user.LastActivityAt != nil {
-		parsed, err := time.Parse(time.RFC3339Nano, *user.LastActivityAt)
-		if err == nil && !ts.After(parsed) {
-			return
-		}
-	}
-	formatted := ts.UTC().Format(time.RFC3339Nano)
-	user.LastActivityAt = &formatted
 }

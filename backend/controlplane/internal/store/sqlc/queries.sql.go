@@ -1203,16 +1203,18 @@ const listRuns = `-- name: ListRuns :many
 SELECT run_id, thread_id, user_id, goal, status, workflow_kind, mode, current_node, parent_run_id, planner_version, agent_role, trace_group_id, checkpoint_id, checkpoint_state, budget_state, response_text, error, created_at, updated_at, started_at, completed_at, metadata FROM control_runs
 WHERE ($1::text = '' OR user_id = $1)
   AND ($2::text = '' OR status = $2)
-  AND ($3::text = ''
-    OR strpos(lower(goal), lower($3)) > 0
-    OR strpos(lower(run_id), lower($3)) > 0)
+  AND (NOT $3::boolean OR status NOT IN ('succeeded', 'failed', 'canceled'))
+  AND ($4::text = ''
+    OR strpos(lower(goal), lower($4)) > 0
+    OR strpos(lower(run_id), lower($4)) > 0)
 ORDER BY updated_at DESC, run_id ASC
-LIMIT $5 OFFSET $4
+LIMIT $6 OFFSET $5
 `
 
 type ListRunsParams struct {
 	UserID     string `json:"user_id"`
 	Status     string `json:"status"`
+	Unfinished bool   `json:"unfinished"`
 	Query      string `json:"query"`
 	PageOffset int32  `json:"page_offset"`
 	PageLimit  int32  `json:"page_limit"`
@@ -1222,6 +1224,7 @@ func (q *Queries) ListRuns(ctx context.Context, arg ListRunsParams) ([]ControlRu
 	rows, err := q.db.Query(ctx, listRuns,
 		arg.UserID,
 		arg.Status,
+		arg.Unfinished,
 		arg.Query,
 		arg.PageOffset,
 		arg.PageLimit,

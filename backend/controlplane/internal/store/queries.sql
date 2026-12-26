@@ -121,6 +121,7 @@ RETURNING *;
 SELECT * FROM control_runs
 WHERE (sqlc.arg(user_id)::text = '' OR user_id = sqlc.arg(user_id))
   AND (sqlc.arg(status)::text = '' OR status = sqlc.arg(status))
+  AND (NOT sqlc.arg(unfinished)::boolean OR status NOT IN ('succeeded', 'failed', 'canceled'))
   AND (sqlc.arg(query)::text = ''
     OR strpos(lower(goal), lower(sqlc.arg(query))) > 0
     OR strpos(lower(run_id), lower(sqlc.arg(query))) > 0)

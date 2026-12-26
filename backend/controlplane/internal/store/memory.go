@@ -1101,6 +1101,9 @@ func (s *MemoryStore) ListRuns(ctx context.Context, input domain.RunListInput) (
 		if input.Status != "" && string(run.Status) != input.Status {
 			continue
 		}
+		if input.Unfinished && run.Status.Finished() {
+			continue
+		}
 		if !strings.Contains(strings.ToLower(run.Goal), query) && !strings.Contains(strings.ToLower(run.RunID), query) {
 			continue
 		}

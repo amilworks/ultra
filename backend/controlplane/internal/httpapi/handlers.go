@@ -5053,7 +5053,7 @@ func (deps ServerDeps) handleAdminIssues(w http.ResponseWriter, r *http.Request)
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, adminIssueListResponse{Count: len(data.Issues), Issues: take(data.Issues, clampLimit(parseLimit(r, 25), 500))})
+	writeJSON(w, http.StatusOK, adminIssueListResponse{Count: data.IssueCount, Issues: take(data.Issues, clampLimit(parseLimit(r, 25), maxAdminIssues))})
 }
 
 func (deps ServerDeps) handleAdminCancelRun(w http.ResponseWriter, r *http.Request) {

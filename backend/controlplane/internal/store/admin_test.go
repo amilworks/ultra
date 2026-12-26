@@ -16,6 +16,7 @@ import (
 type adminTestStore interface {
 	CreateUser(context.Context, domain.CreateUserInput) (domain.UserAccount, error)
 	CreateThread(context.Context, domain.CreateThreadInput) (domain.ThreadRecord, error)
+	GetThread(context.Context, string) (domain.ThreadRecord, error)
 	AppendThreadMessage(context.Context, domain.ThreadMessage) (domain.ThreadMessage, error)
 	CreateRun(context.Context, domain.CreateRunInput) (domain.RunRecord, error)
 	UpdateRunStatus(ctx context.Context, runID string, status domain.RunStatus, responseText, runError string) (domain.RunRecord, error)
@@ -27,7 +28,10 @@ type adminTestStore interface {
 	ListRuns(context.Context, domain.RunListInput) ([]domain.RunRecord, error)
 	AdminUserMessageStats(ctx context.Context, since24h, since7d, since30d time.Time) ([]domain.AdminUserMessageStats, error)
 	AdminUserEventStats(ctx context.Context, since24h, since7d, since30d time.Time) ([]domain.AdminUserEventStats, error)
+	AdminUserThreadStats(ctx context.Context, since24h, since7d, since30d time.Time) ([]domain.AdminUserThreadStats, error)
+	AdminUserRunStats(ctx context.Context, since24h, since7d, since30d time.Time) ([]domain.AdminUserRunStats, error)
 	AdminResourceStats(context.Context) (domain.AdminResourceStats, error)
+	AdminRunsByHour(ctx context.Context, since time.Time) ([]domain.AdminHourRuns, error)
 	AdminUploadsByHour(ctx context.Context, since time.Time) ([]domain.AdminHourCount, error)
 	AdminToolUsage(ctx context.Context, since time.Time) ([]domain.AdminToolUsage, error)
 	AdminMetrics(context.Context, domain.AdminMetricsParams) (domain.AdminMetrics, error)
@@ -40,6 +44,10 @@ func TestAdminStatsAreTheSameInBothStores(t *testing.T) {
 			user := mem.users[userID]
 			user.CreatedAt = at
 			mem.users[userID] = user
+		}, func(threadID string, at time.Time) {
+			thread := mem.threads[threadID]
+			thread.CreatedAt = at
+			mem.threads[threadID] = thread
 		}, func(runID string, at time.Time) {
 			run := mem.runs[runID]
 			run.CreatedAt = at
@@ -60,11 +68,12 @@ func TestAdminStatsAreTheSameInBothStores(t *testing.T) {
 		}
 		testAdminStats(t, NewPostgresStore(db),
 			setCreated(`UPDATE control_users SET created_at = $2 WHERE user_id = $1`),
+			setCreated(`UPDATE control_threads SET created_at = $2 WHERE thread_id = $1`),
 			setCreated(`UPDATE control_runs SET created_at = $2 WHERE run_id = $1`))
 	})
 }
 
-func testAdminStats(t *testing.T, store adminTestStore, setUserCreated, setRunCreated func(id string, at time.Time)) {
+func testAdminStats(t *testing.T, store adminTestStore, setUserCreated, setThreadCreated, setRunCreated func(id string, at time.Time)) {
 	ctx := context.Background()
 	at := func(month time.Month, day, hour int) time.Time {
 		return time.Date(2026, month, day, hour, 0, 0, 0, time.UTC)
@@ -77,7 +86,7 @@ func testAdminStats(t *testing.T, store adminTestStore, setUserCreated, setRunCr
 		}
 	}
 
-	threads := map[string]string{}
+	threads, lastRun := map[string]string{}, map[string]time.Time{}
 	for user, signedUp := range map[string]time.Time{
 		"ada": at(time.June, 2, 9),
 		"ben": at(time.June, 16, 9),
@@ -149,8 +158,9 @@ func testAdminStats(t *testing.T, store adminTestStore, setUserCreated, setRunCr
 			})
 			must(err)
 		}
-		_, err = store.UpdateRunStatus(ctx, run.RunID, seed.status, "", "")
+		run, err = store.UpdateRunStatus(ctx, run.RunID, seed.status, "", "")
 		must(err)
+		lastRun[seed.user] = run.UpdatedAt
 	}
 	for _, resource := range []domain.UpsertResourceInput{
 		{ResourceID: "a", OwnerUserID: "ada", OwnerOrgID: "lab", ProjectID: "cells", SizeBytes: 1000, CreatedAt: at(time.June, 24, 9)},
@@ -239,6 +249,71 @@ func testAdminStats(t *testing.T, store adminTestStore, setUserCreated, setRunCr
 			{Day: june(24), Model: "large", InputTokens: 115, OutputTokens: 5, TotalTokens: 120},
 		},
 	})
+
+	// The counts of chats and runs, with somebody who has a run in every status.
+	thread, err := store.CreateThread(ctx, domain.CreateThreadInput{UserID: "eve"})
+	must(err)
+	threads["eve"] = thread.ThreadID
+	var unfinished []string
+	for _, status := range []domain.RunStatus{
+		domain.RunStatusQueued, domain.RunStatusRunning, domain.RunStatusWaitingForInput, domain.RunStatusWaitingForTask,
+		domain.RunStatusSucceeded, domain.RunStatusFailed, domain.RunStatusCanceled,
+	} {
+		run, err := store.CreateRun(ctx, domain.CreateRunInput{ThreadID: thread.ThreadID, UserID: "eve", Goal: "count"})
+		must(err)
+		run, err = store.UpdateRunStatus(ctx, run.RunID, status, "", "")
+		must(err)
+		setRunCreated(run.RunID, at(time.June, 24, 10))
+		lastRun["eve"] = run.UpdatedAt
+		if !status.Finished() {
+			unfinished = append([]string{run.RunID}, unfinished...)
+		}
+	}
+	wantThreads := []domain.AdminUserThreadStats{}
+	for _, began := range []struct {
+		user   string
+		at     time.Time
+		counts domain.AdminWindowCounts
+	}{
+		{"ada", at(time.June, 10, 9), month},
+		{"ben", at(time.June, 24, 9), day},
+		{"cyd", at(time.June, 20, 9), domain.AdminWindowCounts{Total: 1, Last7d: 1, Last30d: 1}},
+		{"dan", at(time.January, 10, 9), domain.AdminWindowCounts{Total: 1}},
+		{"eve", at(time.June, 24, 10), day},
+	} {
+		setThreadCreated(threads[began.user], began.at)
+		thread, err := store.GetThread(ctx, threads[began.user])
+		must(err)
+		wantThreads = append(wantThreads, domain.AdminUserThreadStats{UserID: began.user, Threads: began.counts, LastActivityAt: thread.UpdatedAt})
+	}
+	threadStats, err := store.AdminUserThreadStats(ctx, since24h, since7d, since30d)
+	slices.SortFunc(threadStats, func(a, b domain.AdminUserThreadStats) int { return cmp.Compare(a.UserID, b.UserID) })
+	check("threads", threadStats, err, wantThreads)
+
+	runStats, err := store.AdminUserRunStats(ctx, since24h, since7d, since30d)
+	slices.SortFunc(runStats, func(a, b domain.AdminUserRunStats) int { return cmp.Compare(a.UserID, b.UserID) })
+	twoRuns := domain.AdminWindowCounts{Total: 2, Last24h: 1, Last7d: 1, Last30d: 2}
+	check("runs", runStats, err, []domain.AdminUserRunStats{
+		{UserID: "ada", Runs: twoRuns, Succeeded: twoRuns, LastActivityAt: lastRun["ada"]},
+		{UserID: "ben", Runs: twoRuns, Succeeded: day, Failed: month, LastActivityAt: lastRun["ben"]},
+		{UserID: "dan", Runs: domain.AdminWindowCounts{Total: 3, Last7d: 1, Last30d: 2}, Succeeded: domain.AdminWindowCounts{Total: 2, Last30d: 1},
+			Failed: domain.AdminWindowCounts{Total: 1, Last7d: 1, Last30d: 1}, LastActivityAt: lastRun["dan"]},
+		{UserID: "eve", Runs: domain.AdminWindowCounts{Total: 7, Last24h: 7, Last7d: 7, Last30d: 7}, Succeeded: day, Failed: day,
+			Unfinished: 4, LastActivityAt: lastRun["eve"]},
+	})
+
+	runsByHour, err := store.AdminRunsByHour(ctx, now.Add(-23*time.Hour))
+	check("runs by hour", runsByHour, err, []domain.AdminHourRuns{
+		{Hour: at(time.June, 24, 9), Runs: 2, Succeeded: 2},
+		{Hour: at(time.June, 24, 10), Runs: 7, Succeeded: 1, Failed: 1},
+	})
+
+	var listed []string
+	runs, err := store.ListRuns(ctx, domain.RunListInput{Unfinished: true})
+	for _, run := range runs {
+		listed = append(listed, run.RunID)
+	}
+	check("unfinished runs, the last first", listed, err, unfinished)
 }
 
 func TestListRunsLooksForTheUserAndTheTextInAllRuns(t *testing.T) {

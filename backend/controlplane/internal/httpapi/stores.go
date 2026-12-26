@@ -168,7 +168,10 @@ type trainingStore interface {
 type adminStore interface {
 	AdminUserMessageStats(ctx context.Context, since24h, since7d, since30d time.Time) ([]domain.AdminUserMessageStats, error)
 	AdminUserEventStats(ctx context.Context, since24h, since7d, since30d time.Time) ([]domain.AdminUserEventStats, error)
+	AdminUserThreadStats(ctx context.Context, since24h, since7d, since30d time.Time) ([]domain.AdminUserThreadStats, error)
+	AdminUserRunStats(ctx context.Context, since24h, since7d, since30d time.Time) ([]domain.AdminUserRunStats, error)
 	AdminResourceStats(ctx context.Context) (domain.AdminResourceStats, error)
+	AdminRunsByHour(ctx context.Context, since time.Time) ([]domain.AdminHourRuns, error)
 	AdminUploadsByHour(ctx context.Context, since time.Time) ([]domain.AdminHourCount, error)
 	AdminToolUsage(ctx context.Context, since time.Time) ([]domain.AdminToolUsage, error)
 	AdminMetrics(ctx context.Context, params domain.AdminMetricsParams) (domain.AdminMetrics, error)

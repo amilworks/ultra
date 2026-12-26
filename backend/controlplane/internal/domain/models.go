@@ -617,6 +617,23 @@ type AdminUserEventStats struct {
 	Artifacts AdminWindowCounts
 }
 
+// AdminUserThreadStats counts one user's conversations by when they began.
+type AdminUserThreadStats struct {
+	UserID         string
+	Threads        AdminWindowCounts
+	LastActivityAt time.Time
+}
+
+// AdminUserRunStats counts one user's runs by when they began, in all and by how they ended.
+type AdminUserRunStats struct {
+	UserID         string
+	Runs           AdminWindowCounts
+	Succeeded      AdminWindowCounts
+	Failed         AdminWindowCounts
+	Unfinished     int
+	LastActivityAt time.Time
+}
+
 // AdminResourceOwnerStats is one owner's (user/org/project) resource usage.
 type AdminResourceOwnerStats struct {
 	Owner        string
@@ -639,6 +656,14 @@ type AdminResourceStats struct {
 type AdminHourCount struct {
 	Hour  time.Time
 	Count int
+}
+
+// AdminHourRuns counts the runs that began in the hour at Hour, and how they ended.
+type AdminHourRuns struct {
+	Hour      time.Time
+	Runs      int
+	Succeeded int
+	Failed    int
 }
 
 // AdminToolUsage counts the runs that called a tool, and how these runs ended.
@@ -1207,11 +1232,12 @@ type CreateRunInput struct {
 
 // RunListInput selects runs, the latest change first. An empty field selects them all.
 type RunListInput struct {
-	UserID string
-	Status string
-	Query  string // a part of the goal or of the run id, in upper or lower case
-	Limit  int
-	Offset int
+	UserID     string
+	Status     string
+	Unfinished bool   // only runs that have not ended
+	Query      string // a part of the goal or of the run id, in upper or lower case
+	Limit      int
+	Offset     int
 }
 
 type CompleteRunInput struct {

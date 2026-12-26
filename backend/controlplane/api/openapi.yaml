@@ -4357,14 +4357,17 @@ paths:
         - name: user_id
           in: query
           required: false
+          description: The owner. A conversation of somebody else is then not found.
           schema: { type: string }
       responses:
-        "501":
-          description: Admin conversation deletion is not configured in the Go control plane yet
+        "200":
+          description: The conversation, its runs and the files of its results are gone for good
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/V2NotConfiguredResponse"
+                $ref: "#/components/schemas/V2AdminConversationActionResponse"
+        "404":
+          description: Conversation not found
   /v2/training/models:
     get:
       operationId: listV2TrainingModels
@@ -5820,6 +5823,13 @@ components:
         previous_status: { type: string }
         status: { type: string }
         updated: { type: boolean }
+    V2AdminConversationActionResponse:
+      type: object
+      required: [conversation_id, user_id, deleted]
+      properties:
+        conversation_id: { type: string }
+        user_id: { type: string }
+        deleted: { type: boolean }
     V2TrainingModelRecord:
       type: object
       required: [key, name, framework, task_type, description, supports_training, supports_finetune, supports_inference, dimensions, default_config]

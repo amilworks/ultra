@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"archive/zip"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -696,7 +697,7 @@ func NewRouter(deps ServerDeps) http.Handler {
 				r.Get("/admin/issues", deps.handleAdminIssues)
 				r.Post("/admin/runs/{run_id}/cancel", deps.handleAdminCancelRun)
 				r.Post("/admin/runs/{run_id}/requeue", deps.handleAdminRequeueRun)
-				r.Delete("/admin/conversations/{conversation_id}", deps.handleNotConfigured("admin conversation deletion is not configured in the Go control plane yet"))
+				r.Delete("/admin/conversations/{conversation_id}", deps.handleAdminDeleteConversation)
 			})
 			r.Get("/training/models", deps.handleTrainingModels)
 			r.Post("/training/models/{model_key}/review/suggest", deps.handleReviewSuggest)
@@ -2469,6 +2470,12 @@ type adminRunActionResponse struct {
 	Updated        bool   `json:"updated"`
 }
 
+type adminConversationActionResponse struct {
+	ConversationID string `json:"conversation_id"`
+	UserID         string `json:"user_id"`
+	Deleted        bool   `json:"deleted"`
+}
+
 type trainingModelRecord struct {
 	Key               string         `json:"key"`
 	Name              string         `json:"name"`
@@ -3079,22 +3086,30 @@ func (deps ServerDeps) handleDeleteThread(w http.ResponseWriter, r *http.Request
 		return
 	}
 	principal := deps.principalFromRequest(r, "")
-	// True erasure, not concealment. This used to soft delete, which removed no
-	// rows and left the whole transcript readable in metadata.frontend_state
-	// while the dialog told the user it had been removed from storage.
-	storageURIs, err := deps.Store.HardDeleteThreadForUser(r.Context(), chi.URLParam(r, "thread_id"), principal.UserID)
-	if err != nil {
+	if err := deps.eraseThread(r.Context(), chi.URLParam(r, "thread_id"), principal.UserID); err != nil {
 		writeStoreError(w, err)
 		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// eraseThread removes a conversation of this owner for good: its rows, everything
+// derived from them, and the files of its artifacts.
+//
+// True erasure, not concealment. This used to soft delete, which removed no
+// rows and left the whole transcript readable in metadata.frontend_state
+// while the dialog told the user it had been removed from storage.
+func (deps ServerDeps) eraseThread(ctx context.Context, threadID string, ownerID string) error {
+	storageURIs, err := deps.Store.HardDeleteThreadForUser(ctx, threadID, ownerID)
+	if err != nil {
+		return err
 	}
 	// Blobs are unlinked after the row deletion has committed, and failures are
 	// logged rather than surfaced: the conversation is already gone, and a
 	// blob-store hiccup must not tell the user their delete failed. Orphaned
 	// bytes are a storage-reclamation problem, not a correctness one.
-	if len(storageURIs) > 0 {
-		deps.deleteArtifactBlobs(r.Context(), storageURIs)
-	}
-	w.WriteHeader(http.StatusNoContent)
+	deps.deleteArtifactBlobs(ctx, storageURIs)
+	return nil
 }
 
 func (deps ServerDeps) handleListThreadMessages(w http.ResponseWriter, r *http.Request) {
@@ -7557,6 +7572,32 @@ func (deps ServerDeps) handleAdminRequeueRun(w http.ResponseWriter, r *http.Requ
 		PreviousStatus: string(before.Status),
 		Status:         string(after.Status),
 		Updated:        true,
+	})
+}
+
+// handleAdminDeleteConversation erases a chat as its owner could. An action on a run
+// leaves a run event behind, an erasure leaves nothing: the log keeps who did it.
+func (deps ServerDeps) handleAdminDeleteConversation(w http.ResponseWriter, r *http.Request) {
+	if !deps.ready(w) {
+		return
+	}
+	thread, err := deps.Store.GetThread(r.Context(), chi.URLParam(r, "conversation_id"))
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	ownerID := cmp.Or(strings.TrimSpace(r.URL.Query().Get("user_id")), thread.UserID)
+	if err := deps.eraseThread(r.Context(), thread.ThreadID, ownerID); err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	slog.InfoContext(r.Context(), "conversation deleted by an admin",
+		"conversation_id", thread.ThreadID, "user_id", ownerID,
+		"admin_user_id", deps.principalFromRequest(r, "").UserID)
+	writeJSON(w, http.StatusOK, adminConversationActionResponse{
+		ConversationID: thread.ThreadID,
+		UserID:         ownerID,
+		Deleted:        true,
 	})
 }
 

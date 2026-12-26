@@ -473,7 +473,7 @@ function RunDetail({
             variant="outline"
             disabled={deleting}
             question="Delete this chat?"
-            consequence={`Its messages, results and files leave ${run.user_id}’s account. You can’t undo this.`}
+            consequence={`Its messages and results leave ${run.user_id}’s account. Uploaded files stay. You can’t undo this.`}
             confirmLabel="Delete chat"
             onConfirm={() => onDeleteConversation(run.conversation_id ?? "", run.user_id ?? "")}
           >

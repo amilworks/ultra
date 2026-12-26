@@ -10,6 +10,7 @@ makes the viewer use the bounded DeepZoom tile path. Pure functions, unit-tested
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 from typing import Any
 
 from ultra_deepagents.imaging.constants import MAX_TILE_EDGE
@@ -464,6 +465,14 @@ def default_visible_channels(
     return chosen if chosen else [0]
 
 
+def units_mode(units: Iterable[str]) -> str:
+    """ "physical" if all axes share a length unit, "voxel" if none has one, else "mixed"."""
+    distinct = set(units)
+    if distinct <= {"voxel", "pixel"}:
+        return "voxel"
+    return "physical" if len(distinct) == 1 else "mixed"
+
+
 def build_viewer_info(
     meta: dict[str, Any],
     signal_scores: list[float] | None = None,
@@ -603,14 +612,6 @@ def build_viewer_info(
         return "um" if f"pixel_resolution_{axis}" in meta else "voxel"
 
     spacing_units = {axis: _axis_unit(axis) for axis in ("x", "y", "z")}
-    unit_values = list(spacing_units.values())
-    if all(unit == "um" for unit in unit_values):
-        units_mode = "physical"
-    elif len(set(unit_values)) == 1 and unit_values[0] in {"voxel", "pixel"}:
-        units_mode = "voxel"
-    else:
-        units_mode = "mixed"
-
     phys = {
         "x": x,
         "y": y,
@@ -624,7 +625,7 @@ def build_viewer_info(
         "channel_names": names,
         "display_channels": visible_channels,
         "channel_colors": colors,
-        "units": units_mode,
+        "units": units_mode(spacing_units.values()),
     }
     display_defaults = {
         "enhancement": "d",

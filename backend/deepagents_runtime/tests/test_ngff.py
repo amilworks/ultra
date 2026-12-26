@@ -213,6 +213,45 @@ def test_reader_composes_dataset_then_global_transforms_and_exposes_units(tmp_pa
     assert viewer["phys"]["pixel_units"][:2] == ["nanometer", "micrometer"]
 
 
+@pytest.mark.parametrize(
+    ("units", "sent", "mode"),
+    [
+        (("nanometer", "micrometer", "micrometer"), None, "mixed"),
+        (("micrometer", "micrometer", "micrometer"), None, "physical"),
+        ((None, "micrometer", "micrometer"), ("voxel", "micrometer", "micrometer"), "mixed"),
+        ((None, None, None), ("voxel", "voxel", "voxel"), "voxel"),
+    ],
+)
+def test_viewer_info_names_the_unit_of_every_axis(tmp_path, units, sent, mode):
+    from ultra_deepagents.ngff.reader import open_ngff
+    from ultra_deepagents.ngff.viewerinfo import build_ngff_viewer_info
+
+    path = str(tmp_path / "volume.ome.zarr")
+    group = zarr.open_group(path, mode="w", zarr_format=2)
+    group.create_array("0", shape=(4, 8, 8), chunks=(4, 8, 8), dtype="uint8")
+    group.attrs["multiscales"] = [
+        {
+            "version": "0.4",
+            "axes": [
+                {"name": name, "type": "space", **({"unit": unit} if unit else {})}
+                for name, unit in zip("zyx", units, strict=True)
+            ],
+            "datasets": [
+                {
+                    "path": "0",
+                    "coordinateTransformations": [{"type": "scale", "scale": [300, 0.25, 0.25]}],
+                }
+            ],
+        }
+    ]
+
+    info = build_ngff_viewer_info(open_ngff(path))
+    assert info["decodable"] is True and info["preview_supported"] is True
+    assert info["metadata"]["physical_spacing"] == {"x": 0.25, "y": 0.25, "z": 300.0}
+    assert info["metadata"]["spacing_units"] == dict(zip("zyx", sent or units, strict=True))
+    assert info["phys"]["units"] == mode
+
+
 def test_reader_rejects_unsupported_order_or_dimension(tmp_path):
     from ultra_deepagents.ngff.reader import NgffError, open_ngff
 

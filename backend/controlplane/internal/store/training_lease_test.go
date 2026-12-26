@@ -19,6 +19,7 @@ type trainingJobStore interface {
 	RenewTrainingJobLease(context.Context, domain.RenewTrainingJobLeaseInput) (domain.TrainingJobLeaseRecord, error)
 	ReleaseTrainingJobLease(context.Context, domain.ReleaseTrainingJobLeaseInput) error
 	RecoverTrainingJob(context.Context, domain.RecoverTrainingJobInput) (domain.TrainingJobRecord, bool, error)
+	AppendTrainingJobEvent(context.Context, domain.AppendTrainingJobEventInput) (domain.TrainingJobEventRecord, error)
 	ListTrainingJobEvents(context.Context, string, int) ([]domain.TrainingJobEventRecord, error)
 	ListTrainingRetrainRequests(context.Context, string, int) ([]domain.TrainingRetrainRequestRecord, error)
 }

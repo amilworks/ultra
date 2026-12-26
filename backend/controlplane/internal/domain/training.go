@@ -190,7 +190,6 @@ type TrainingJobEventRecord struct {
 type AppendTrainingJobEventInput struct {
 	EventID     string
 	JobID       string
-	Sequence    int64
 	EventType   string
 	ActorUserID string
 	ActorOrgID  string

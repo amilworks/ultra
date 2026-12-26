@@ -320,12 +320,6 @@ const trainingRetrainRequestSelectColumns = `request_id, model_key, COALESCE(tra
        COALESCE(benchmark_report_artifact_id, ''), COALESCE(requested_by_user_id, ''),
        created_at, started_at, finished_at`
 
-// trainingRowQuerier lets the job-event append run on the pool or inside a
-// transaction with one implementation (both satisfy QueryRow).
-type trainingRowQuerier interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
-
 func (s *PostgresStore) CreateTrainingJob(ctx context.Context, input domain.CreateTrainingJobInput) (domain.TrainingJobRecord, error) {
 	modelKey := strings.TrimSpace(input.ModelKey)
 	if modelKey == "" {
@@ -399,7 +393,7 @@ RETURNING `+trainingJobSelectColumns,
 		return domain.TrainingJobRecord{}, mapPgError(err)
 	}
 
-	if _, err := appendTrainingJobEventRow(ctx, tx, domain.AppendTrainingJobEventInput{
+	if _, err := appendTrainingJobEventTx(ctx, tx, domain.AppendTrainingJobEventInput{
 		JobID:       job.JobID,
 		EventType:   "training.job.created",
 		ActorUserID: createdByUserID,
@@ -479,6 +473,17 @@ LIMIT $3`,
 	return records, nil
 }
 
+// lockTrainingJobTx reads a job. Until the transaction ends nobody else changes
+// the job, takes or renews its lease, or writes its next event.
+func lockTrainingJobTx(ctx context.Context, tx pgx.Tx, jobID string) (domain.TrainingJobRecord, error) {
+	job, err := scanTrainingJobRow(tx.QueryRow(ctx, `
+SELECT `+trainingJobSelectColumns+`
+FROM control_training_jobs
+WHERE job_id = $1
+FOR UPDATE`, strings.TrimSpace(jobID)))
+	return job, mapPgError(err)
+}
+
 func (s *PostgresStore) UpdateTrainingJobStatus(ctx context.Context, input domain.UpdateTrainingJobStatusInput) (domain.TrainingJobRecord, error) {
 	status := strings.ToLower(strings.TrimSpace(input.Status))
 	if !validTrainingJobStatus(status) {
@@ -490,13 +495,9 @@ func (s *PostgresStore) UpdateTrainingJobStatus(ctx context.Context, input domai
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	existing, err := scanTrainingJobRow(tx.QueryRow(ctx, `
-SELECT `+trainingJobSelectColumns+`
-FROM control_training_jobs
-WHERE job_id = $1
-FOR UPDATE`, strings.TrimSpace(input.JobID)))
+	existing, err := lockTrainingJobTx(ctx, tx, input.JobID)
 	if err != nil {
-		return domain.TrainingJobRecord{}, mapPgError(err)
+		return domain.TrainingJobRecord{}, err
 	}
 	lease, err := trainingJobLeaseTx(ctx, tx, existing.JobID)
 	if err != nil {
@@ -575,7 +576,23 @@ RETURNING `+trainingJobSelectColumns,
 }
 
 func (s *PostgresStore) AppendTrainingJobEvent(ctx context.Context, input domain.AppendTrainingJobEventInput) (domain.TrainingJobEventRecord, error) {
-	return appendTrainingJobEventRow(ctx, s.pool, input)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return domain.TrainingJobEventRecord{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := lockTrainingJobTx(ctx, tx, input.JobID); err != nil {
+		return domain.TrainingJobEventRecord{}, err
+	}
+	event, err := appendTrainingJobEventTx(ctx, tx, input)
+	if err != nil {
+		return domain.TrainingJobEventRecord{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return domain.TrainingJobEventRecord{}, err
+	}
+	return event, nil
 }
 
 func (s *PostgresStore) ListTrainingJobEvents(ctx context.Context, jobID string, limit int) ([]domain.TrainingJobEventRecord, error) {
@@ -640,13 +657,9 @@ func (s *PostgresStore) AcquireTrainingJobLease(ctx context.Context, input domai
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	job, err := scanTrainingJobRow(tx.QueryRow(ctx, `
-SELECT `+trainingJobSelectColumns+`
-FROM control_training_jobs
-WHERE job_id = $1
-FOR UPDATE`, strings.TrimSpace(input.JobID)))
+	job, err := lockTrainingJobTx(ctx, tx, input.JobID)
 	if err != nil {
-		return domain.TrainingJobLeaseRecord{}, domain.TrainingJobRecord{}, mapPgError(err)
+		return domain.TrainingJobLeaseRecord{}, domain.TrainingJobRecord{}, err
 	}
 	if trainingJobStatusIsTerminal(job.Status) {
 		return domain.TrainingJobLeaseRecord{}, domain.TrainingJobRecord{}, ErrConflict
@@ -693,7 +706,7 @@ RETURNING `+trainingJobSelectColumns,
 	if err != nil {
 		return domain.TrainingJobLeaseRecord{}, domain.TrainingJobRecord{}, mapPgError(err)
 	}
-	if _, err := appendTrainingJobEventRow(ctx, tx, domain.AppendTrainingJobEventInput{
+	if _, err := appendTrainingJobEventTx(ctx, tx, domain.AppendTrainingJobEventInput{
 		JobID:     job.JobID,
 		EventType: "training.job.leased",
 		TS:        now,
@@ -1483,7 +1496,9 @@ WHERE model_key = $1`, strings.TrimSpace(modelKey)).Scan(
 	return record, nil
 }
 
-func appendTrainingJobEventRow(ctx context.Context, q trainingRowQuerier, input domain.AppendTrainingJobEventInput) (domain.TrainingJobEventRecord, error) {
+// appendTrainingJobEventTx gives the event the next number of its job. The
+// caller has locked the job, so that no other event gets the same one.
+func appendTrainingJobEventTx(ctx context.Context, tx pgx.Tx, input domain.AppendTrainingJobEventInput) (domain.TrainingJobEventRecord, error) {
 	eventID := strings.TrimSpace(input.EventID)
 	if eventID == "" {
 		eventID = domain.NewID("training_job_event")
@@ -1492,20 +1507,18 @@ func appendTrainingJobEventRow(ctx context.Context, q trainingRowQuerier, input 
 	if ts.IsZero() {
 		ts = domain.Now()
 	}
-	event, err := scanTrainingJobEventRow(q.QueryRow(ctx, `
+	event, err := scanTrainingJobEventRow(tx.QueryRow(ctx, `
 INSERT INTO control_training_job_events (
   event_id, job_id, sequence, event_type, actor_user_id, actor_org_id, ts, message, metadata
 )
 VALUES (
-  $1, $2,
-  CASE WHEN $3::bigint > 0 THEN $3::bigint ELSE (SELECT COALESCE(MAX(sequence), 0) + 1 FROM control_training_job_events WHERE job_id = $2) END,
-  $4, NULLIF($5, ''), NULLIF($6, ''), $7, NULLIF($8, ''), $9
+  $1, $2, (SELECT COALESCE(MAX(sequence), 0) + 1 FROM control_training_job_events WHERE job_id = $2),
+  $3, NULLIF($4, ''), NULLIF($5, ''), $6, NULLIF($7, ''), $8
 )
 RETURNING event_id, job_id, sequence, event_type, COALESCE(actor_user_id, ''),
           COALESCE(actor_org_id, ''), ts, COALESCE(message, ''), metadata`,
 		eventID,
 		strings.TrimSpace(input.JobID),
-		input.Sequence,
 		strings.TrimSpace(input.EventType),
 		strings.TrimSpace(input.ActorUserID),
 		strings.TrimSpace(input.ActorOrgID),

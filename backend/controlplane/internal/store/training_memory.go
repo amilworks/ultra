@@ -523,10 +523,6 @@ func (s *MemoryStore) appendTrainingJobEventLocked(input domain.AppendTrainingJo
 			return domain.TrainingJobEventRecord{}, ErrConflict
 		}
 	}
-	sequence := input.Sequence
-	if sequence <= 0 {
-		sequence = int64(len(s.training.jobEvents[jobID]) + 1)
-	}
 	ts := input.TS
 	if ts.IsZero() {
 		ts = domain.Now()
@@ -534,7 +530,7 @@ func (s *MemoryStore) appendTrainingJobEventLocked(input domain.AppendTrainingJo
 	record := domain.TrainingJobEventRecord{
 		EventID:     eventID,
 		JobID:       jobID,
-		Sequence:    sequence,
+		Sequence:    int64(len(s.training.jobEvents[jobID]) + 1),
 		EventType:   strings.TrimSpace(input.EventType),
 		ActorUserID: strings.TrimSpace(input.ActorUserID),
 		ActorOrgID:  strings.TrimSpace(input.ActorOrgID),

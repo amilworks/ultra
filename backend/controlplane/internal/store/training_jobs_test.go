@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -186,69 +187,42 @@ func TestTrainingJobStatusTransitionsStampTimestamps(t *testing.T) {
 	}
 }
 
-func TestTrainingJobEventAutoSequencing(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	memory := NewMemoryStore()
-	job, err := memory.CreateTrainingJob(ctx, domain.CreateTrainingJobInput{
-		ModelKey: TrainingSeedModelKey,
-		JobType:  "training.assemble",
-	})
-	if err != nil {
-		t.Fatalf("CreateTrainingJob: %v", err)
-	}
-
-	if _, err := memory.AppendTrainingJobEvent(ctx, domain.AppendTrainingJobEventInput{
-		JobID:     "missing",
-		EventType: "training.job.progressed",
-	}); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("append to missing job: err = %v, want ErrNotFound", err)
-	}
-
-	second, err := memory.AppendTrainingJobEvent(ctx, domain.AppendTrainingJobEventInput{
-		JobID:     job.JobID,
-		EventType: "training.job.progressed",
-		Message:   "tiles staged",
-		Metadata:  domain.JSONMap{"staged": float64(128)},
-	})
-	if err != nil || second.Sequence != 2 {
-		t.Fatalf("auto sequence after create = %d (err %v), want 2", second.Sequence, err)
-	}
-	third, err := memory.AppendTrainingJobEvent(ctx, domain.AppendTrainingJobEventInput{
-		JobID:     job.JobID,
-		EventType: "training.job.progressed",
-	})
-	if err != nil || third.Sequence != 3 {
-		t.Fatalf("auto sequence = %d (err %v), want 3", third.Sequence, err)
-	}
-	explicit, err := memory.AppendTrainingJobEvent(ctx, domain.AppendTrainingJobEventInput{
-		JobID:     job.JobID,
-		Sequence:  10,
-		EventType: "training.job.progressed",
-	})
-	if err != nil || explicit.Sequence != 10 {
-		t.Fatalf("explicit sequence = %d (err %v), want 10", explicit.Sequence, err)
-	}
-	if _, err := memory.AppendTrainingJobEvent(ctx, domain.AppendTrainingJobEventInput{
-		EventID:   second.EventID,
-		JobID:     job.JobID,
-		EventType: "training.job.progressed",
-	}); !errors.Is(err, ErrConflict) {
-		t.Fatalf("duplicate event id: err = %v, want ErrConflict", err)
-	}
-
-	events, err := memory.ListTrainingJobEvents(ctx, job.JobID, 0)
-	if err != nil || len(events) != 4 {
-		t.Fatalf("ListTrainingJobEvents = %d (err %v), want 4", len(events), err)
-	}
-	for i := 1; i < len(events); i++ {
-		if events[i-1].Sequence >= events[i].Sequence {
-			t.Fatalf("events must be sequence ASC: %d then %d", events[i-1].Sequence, events[i].Sequence)
+func TestEventsOfATrainingJobAreNumberedOneByOne(t *testing.T) {
+	onBothStores(t, func(t *testing.T, s trainingJobStore) {
+		ctx, job := context.Background(), newTrainingJob(t, s)
+		report := func(jobID, eventID string) error {
+			_, err := s.AppendTrainingJobEvent(ctx, domain.AppendTrainingJobEventInput{JobID: jobID, EventID: eventID, EventType: "training.progress"})
+			return err
 		}
-	}
-	if limited, err := memory.ListTrainingJobEvents(ctx, job.JobID, 2); err != nil || len(limited) != 2 || limited[0].Sequence != 1 {
-		t.Fatalf("limit 2 = %+v (err %v), want first two sequences", limited, err)
-	}
+		if err := report("no-such-job", ""); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("event of an unknown job: %v, want not found", err)
+		}
+		const atOnce = 20
+		var reports sync.WaitGroup
+		for range atOnce {
+			reports.Go(func() {
+				if err := report(job.JobID, ""); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		reports.Wait()
+		events, err := s.ListTrainingJobEvents(ctx, job.JobID, 0)
+		if err != nil || len(events) != 1+atOnce {
+			t.Fatalf("%d events (err %v), want the creation and %d reports", len(events), err, atOnce)
+		}
+		for i, event := range events {
+			if event.Sequence != int64(i+1) {
+				t.Fatalf("event %d has the number %d", i+1, event.Sequence)
+			}
+		}
+		if err := report(job.JobID, events[1].EventID); !errors.Is(err, ErrConflict) {
+			t.Fatalf("a second event with the same id: %v, want a conflict", err)
+		}
+		if first, err := s.ListTrainingJobEvents(ctx, job.JobID, 2); err != nil || len(first) != 2 || first[1].Sequence != 2 {
+			t.Fatalf("limit 2 = %+v (err %v), want the first two", first, err)
+		}
+	})
 }
 
 func TestTrainingJobLeaseLifecycle(t *testing.T) {

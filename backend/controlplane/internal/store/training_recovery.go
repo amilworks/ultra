@@ -107,7 +107,7 @@ WHERE job_id = $1 AND event_type = 'training.job.leased'`, job.JobID).Scan(&star
 	if _, err := tx.Exec(ctx, `DELETE FROM control_training_job_leases WHERE job_id = $1`, job.JobID); err != nil {
 		return domain.TrainingJobRecord{}, false, mapPgError(err)
 	}
-	if _, err := appendTrainingJobEventRow(ctx, tx, event); err != nil {
+	if _, err := appendTrainingJobEventTx(ctx, tx, event); err != nil {
 		return domain.TrainingJobRecord{}, false, err
 	}
 	if err := tx.Commit(ctx); err != nil {

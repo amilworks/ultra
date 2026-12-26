@@ -23,8 +23,8 @@ uses, and how the code is cut.
 
 ## 2. The screen
 
-The frame is the one every viewer has: the file's name with its size, the views and Full
-screen beside them, the stage, and the panel. From 1080 wide the panel stands beside the
+The frame is the one every viewer has: the file's name with its size, the views, Full screen
+and the menu beside them, the stage, and the panel. From 1080 wide the panel stands beside the
 stage. Below that it stands under the stage and scrolls by itself. The stage keeps three
 fifths of the height, so the picture stays in sight while something is set, and a finger
 always finds the panel. In a window that is lower than 480 and at least one and a half times as
@@ -313,6 +313,10 @@ not there for a store, which is a folder. "Show as channels" is there for a colo
 are stains. The menu stands where it was asked for,
 also if it was open in another place, and under a finger always inside the window.
 
+A button with three dots at the end of the toolbar, "More actions", opens it as well, for everybody
+who does not think of a right click. "Copy position and value" is not there then, because nobody has
+pressed a place. The button is not there while Metadata covers the picture.
+
 - "Copy position and value" writes one line with all digits, and with the samples counted
   from 0: `x 512, y 300, z 42, t 11 (from 0) · 128.0, 75.0, 42.0 µm · GFP (c 1) 412`.
 - A picture is copied and saved as it is on the stage, with its scale, letters, names,
@@ -493,10 +497,12 @@ threshold that is saved with the file.
 LensViewer.tsx  What the workspace mounts: the frame, the views, the keys
 shell/          The parts of the screen
   context.ts      What every part may use: the open file, where menus open, how to speak
-  Toolbar.tsx     The views, "Hide panel", Full screen
+  Toolbar.tsx     The views, "Hide panel", Full screen, the button for the menu
   stage/          The pictures: tiles, pointer, what is written over them
   panel/          The controls for the data
-  Menu.tsx        The menu of the stage
+  Offers.tsx      What the menu offers
+  Menu.tsx        The menu where the picture is pressed
+  MenuButton.tsx  The same under its button
   KeysDialog.tsx  The list of keys
   Metadata.tsx    What the file says about itself, and its notes
   StageProblem.tsx  The words in place of the stage

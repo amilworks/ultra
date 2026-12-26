@@ -16,6 +16,7 @@ import {
   type FileLike,
 } from "../testing";
 import { Menu, type MenuProps } from "./Menu";
+import { MenuButton } from "./MenuButton";
 import { pictureOf, type StagePicture } from "./picture";
 import { pixelOf } from "./stage/listeners";
 
@@ -427,4 +428,26 @@ describe("saving", () => {
     choose("Download original");
     expect(downloadFromUrl).toHaveBeenCalledExactlyOnceWith("/files/scan/download", "scan.nii.gz");
   });
+});
+
+it("from the button in the toolbar takes the picture of the stage, too", () => {
+  const { session } = sessionFor(SCAN);
+  const offered = {
+    name: "scan.nii.gz",
+    downloadUrl: null,
+    fullscreen: { isOn: false, toggle: vi.fn(), leave: vi.fn() },
+    onKeys: vi.fn(),
+    onUsePrevious: null,
+    onClosed: vi.fn(),
+  };
+  const screenOf = (
+    <>
+      <MenuButton {...offered} />
+      <div className="lens-stage" data-testid="stage" />
+    </>
+  );
+  renderInLens(screenOf, session, { picture: "1" });
+  fireEvent.pointerDown(screen.getByRole("button", { name: "More actions" }), { button: 0 });
+  choose("Save picture");
+  expect(pictureOf).toHaveBeenCalledExactlyOnceWith(session, screen.getByTestId("stage"), "1");
 });

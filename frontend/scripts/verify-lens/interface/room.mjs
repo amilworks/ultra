@@ -130,6 +130,17 @@ const layerFaults = (layer) => {
   });
 };
 
+/** The buttons that stand in one line with the first one, from left to right. Runs in the page. */
+const lineOf = (toolbar) => {
+  const buttons = [...toolbar.querySelectorAll("button")];
+  const { top, bottom } = buttons[0].getBoundingClientRect();
+  const isBeside = (button) => {
+    const box = button.getBoundingClientRect();
+    return box.width > 0 && Math.abs(box.top + box.bottom - top - bottom) < 2;
+  };
+  return buttons.filter(isBeside).map((button) => window.eyes.nameOf(button));
+};
+
 /** What can be scrolled sideways. Runs in the page. */
 const sidewaysFaults = () => {
   const viewer = document.querySelector(".viewer-workspace");
@@ -224,6 +235,26 @@ export const ROOM = [
     isOnce: true,
     ...PHONE,
     run: (visitor) => expectRoom(visitor, 44),
+  },
+  {
+    name: "on every phone the views and the buttons beside them stand in one line",
+    isOnce: true,
+    ...PHONE,
+    async run(visitor) {
+      const { page } = visitor;
+      await goTo(visitor, HEAD);
+      const find = async () => [
+        ...(await page.locator(".viewer-surface-toolbar").evaluate(lineOf)),
+        ...(await page.evaluate(controlFaults, 44)),
+        ...(await page.evaluate(sidewaysFaults)),
+      ];
+      const all = ["2D", "Slices", "Volume", "Metadata", "Full screen", "More actions"];
+      for (const width of [360, 375, 390, 412, 440]) {
+        await page.setViewportSize({ width, height: 700 });
+        const isRight = (found) => found.join() === all.join();
+        assert.deepEqual(await until(visitor, find, isRight), all, `${width} px`);
+      }
+    },
   },
   {
     name: "above a narrow row of slices the zoom leaves every name in sight",

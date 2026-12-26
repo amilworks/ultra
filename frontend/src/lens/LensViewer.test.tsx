@@ -742,6 +742,71 @@ describe("the menu", () => {
   });
 });
 
+describe("the button for the menu", () => {
+  const button = () => screen.getByRole("button", { name: "More actions" });
+  const offers = () =>
+    [...screen.getByRole("menu").querySelectorAll('[role^="menuitem"]')].map(
+      ({ textContent }) => textContent,
+    );
+  const close = async () => {
+    press("Escape");
+    await settled();
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  };
+
+  it("opens what a right click opens, but is about no place in the data", async () => {
+    await mountOpen();
+    report(SCAN);
+    fireEvent.contextMenu(screen.getByRole("application"), { clientX: 300, clientY: 300 });
+    const all = offers();
+    expect(all).toContain("Copy position and value");
+    await close();
+    fireEvent.pointerDown(button(), { button: 0 });
+    expect(offers()).toEqual(all.filter((offer) => offer !== "Copy position and value"));
+  });
+
+  it("gives the keys to the picture after a click, and to the button after a key", async () => {
+    await mountOpen();
+    fireEvent.pointerDown(button(), { button: 0 });
+    byPointer();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Fit image to view" }));
+    await settled();
+    expect(screen.getByRole("application")).toHaveFocus();
+    focusOn(button());
+    byKeyboard();
+    press("Enter");
+    expect(offers()).not.toEqual([]);
+    await close();
+    expect(button()).toHaveFocus();
+  });
+
+  it("opens the list of keys, and then gives the focus back", async () => {
+    await mountOpen();
+    focusOn(button());
+    byKeyboard();
+    press("Enter");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Keys" }));
+    await settled();
+    const list = screen.getByRole("dialog", { name: "Keys" });
+    expect(list).toContainElement(document.activeElement as HTMLElement);
+    fireEvent.click(within(list).getByRole("button", { name: "Close" }));
+    await settled();
+    expect(button()).toHaveFocus();
+  });
+
+  it("is there with a file whose picture can be seen", async () => {
+    const { change } = mount();
+    expect(screen.queryByRole("button", { name: "More actions" })).not.toBeInTheDocument();
+    await answer(SCAN);
+    choose("Metadata");
+    expect(screen.queryByRole("button", { name: "More actions" })).not.toBeInTheDocument();
+    choose("2D");
+    expect(button().closest("[inert]")).toBeNull();
+    change({ fileId: "next" });
+    expect(button().closest("[inert]")).not.toBeNull();
+  });
+});
+
 describe("full screen", () => {
   it("has the name of the file, and gives the room of the panel to the picture", async () => {
     await mountOpen();

@@ -15,7 +15,9 @@ import { useFading, useFullscreen, useIsPhone } from "./shell/fullscreen";
 import { useKeys } from "./shell/keys";
 import { KeysDialog } from "./shell/KeysDialog";
 import { Menu } from "./shell/Menu";
+import { MenuButton } from "./shell/MenuButton";
 import { Metadata } from "./shell/Metadata";
+import type { Offered } from "./shell/Offers";
 import { Panel } from "./shell/panel/Panel";
 import { createSpeech, Spoken } from "./shell/Spoken";
 import { Stage } from "./shell/stage/Stage";
@@ -158,6 +160,10 @@ export function LensViewer(props: LensViewerProps) {
   // Nearly every file has one. Its place is kept, so that the words do not move when it comes.
   const keepsPlace = session === null && isWaiting && !isAlone;
   const downloadUrl = fileId === null || isFolder ? null : apiClient.resourceDownloadUrl(fileId);
+  const offered: Offered = { name, downloadUrl, fullscreen, onKeys: showKeys, onUsePrevious };
+  const onMenuClosed = () => {
+    if (shell && session) focusStage(shell, session);
+  };
   return (
     <LensProvider value={last && { ...last, controller, portal: shell, say }}>
       <section
@@ -176,10 +182,11 @@ export function LensViewer(props: LensViewerProps) {
             context={context}
             fullscreen={fullscreen}
             isPhone={isPhone}
-            isPanelCovered={tab === "metadata"}
+            isCovered={tab === "metadata"}
             isPanelHidden={isPanelHidden}
             onPanelHidden={setPanelHidden}
             onTabPressed={onTabPressed}
+            menu={session ? <MenuButton {...offered} onClosed={onMenuClosed} /> : null}
           />
           <TabsContent
             ref={setPanes}
@@ -191,15 +198,7 @@ export function LensViewer(props: LensViewerProps) {
             data-view={tab || undefined}
             aria-busy={isWaiting}
           >
-            <Menu
-              session={open}
-              name={name}
-              downloadUrl={downloadUrl}
-              fullscreen={fullscreen}
-              onKeys={showKeys}
-              onUsePrevious={onUsePrevious}
-              onClosed={() => shell && session && focusStage(shell, session)}
-            >
+            <Menu {...offered} session={open} onClosed={onMenuClosed}>
               <Stage host={host} status={status} session={session} showsPanel={showsPanel} />
             </Menu>
             {showsPanel ? <Panel isWaiting={isWaiting} /> : null}

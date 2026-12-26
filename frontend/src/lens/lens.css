@@ -81,7 +81,7 @@
   left: -1px;
 }
 
-/* Where the name does not stand before them, the views and this button part. */
+/* Where the name does not stand before them, the views and the buttons part. */
 .lens-shell[data-viewer-fullscreen="true"] .viewer-fullscreen-toggle {
   margin-left: auto;
 }
@@ -89,6 +89,11 @@
 @media (max-width: 719.98px) {
   .viewer-panes.lens-panes {
     gap: var(--space-8);
+  }
+
+  /* The name is not there, so everything stands in one line in full screen, too. */
+  .viewer-shell.lens-shell[data-viewer-fullscreen="true"] .viewer-surface-toolbar {
+    display: flex;
   }
 }
 

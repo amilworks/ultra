@@ -59,11 +59,11 @@ One centred column, `frame-chat` wide, with the `Composer` pinned under it. Ther
 
 ## Lens
 
-- **Header:** the file’s name is the title, cut in the middle. Its type and size are the context. `Tabs` drawn as a `segment` change the view, and Full screen is beside them.
+- **Header:** the file’s name is the title, cut in the middle. Its type and size are the context. `Tabs` drawn as a `segment` change the view. Full screen is beside them, and after it the button for the menu, which a right click on the picture opens too.
 - **Content:** the stage, on `viewer-bg`, fills the rest of the screen. Zoom is over the picture at the top right, on a `Readout`. The scale is at the bottom left, on the same `glass`. A volume stands on `viewer-volume`, dark in both themes.
 - **Controls for the data**, such as channels, slices and contrast, sit beside the stage in a panel `frame-list` wide, and under it below 1080. They use `Slider`, `Switch` and `Select`, never glass.
 
-**On a phone** the stage runs edge to edge. The view control and Full screen share one row under the top bar. With four small pictures on the stage, the scale stands under the name of the third, because a flat slice lies in the middle of it.
+**On a phone** the stage runs edge to edge. The view control, Full screen and the menu share one row under the top bar. With four small pictures on the stage, the scale stands under the name of the third, because a flat slice lies in the middle of it.
 
 ## Settings
 

@@ -4,8 +4,9 @@ The control plane trusts the ``?path=`` it hands the ngff-service, but the *cont
 store are attacker-influenced: a user can upload a crafted OME-Zarr. Every case here is a
 store that a hostile or broken writer could produce. Two classes:
 
-  * ``reject`` — the reader MUST fail closed with a clear ``NgffError`` (surfaced as HTTP
-    422), never crash the worker, hang, read out of bounds, or silently misinterpret.
+  * ``reject`` — the reader MUST refuse with a typed error (see ``imaging/errors.py``,
+    surfaced as HTTP 422), never crash the worker, hang, read out of bounds, or silently
+    misinterpret.
   * ``probe`` — behaviour is not obviously specified; the harness records what actually
     happens (used for the security-relevant dtype and symlink cases).
 

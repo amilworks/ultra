@@ -26,7 +26,12 @@ from typing import Any
 
 import numpy as np
 from PIL import Image
-from ultra_deepagents.ngff.reader import NgffError, is_ome_zarr, open_ngff, process_plane_cache_info
+from ultra_deepagents.imaging.errors import (
+    ImageRequestError,
+    SourceDecodeError,
+    SourceTooLargeError,
+)
+from ultra_deepagents.ngff.reader import is_ome_zarr, open_ngff, process_plane_cache_info
 from ultra_deepagents.ngff.render import render_slice_png, render_thumbnail_png, render_tile_png
 from ultra_deepagents.ngff.viewerinfo import build_ngff_viewer_info
 
@@ -131,7 +136,7 @@ def exercise_valid(spec: StoreSpec, path: str) -> dict[str, Any]:
         try:
             render_slice_png(img, level=smallest, channels=[c])  # out of range
             failures.append("out-of-range channel index did not raise")
-        except NgffError:
+        except ImageRequestError:
             pass
 
     # tiles when a pyramid is advertised
@@ -150,7 +155,7 @@ def exercise_valid(spec: StoreSpec, path: str) -> dict[str, Any]:
         try:
             render_slice_png(img, **kwargs)  # type: ignore[arg-type]
             failures.append(f"invalid render args {kwargs} did not raise")
-        except NgffError:
+        except ImageRequestError:
             pass
 
     return {
@@ -189,12 +194,10 @@ def exercise_adversarial(case: Any) -> dict[str, Any]:
             try:
                 img = open_ngff(case.path)
                 build_ngff_viewer_info(img)  # some checks live here
-            except NgffError as exc:
-                raised = str(exc)
-            except ValueError as exc:
+            except (SourceDecodeError, SourceTooLargeError) as exc:
                 raised = str(exc)
             if raised is None:
-                result.update(status="FAIL", detail="expected NgffError, none raised")
+                result.update(status="FAIL", detail="expected a refusal, none raised")
             elif (
                 case.expect_error_substr and case.expect_error_substr.lower() not in raised.lower()
             ):
@@ -223,7 +226,7 @@ def _probe_behaviour(case: Any) -> dict[str, Any]:
                 "detail": f"opened dtype={img.dtype}, rendered {len(png)}B PNG, "
                 f"intensity={vi['metadata']['intensity_range']['status']}",
             }
-        except (NgffError, ValueError, TypeError) as exc:
+        except SourceDecodeError as exc:
             return {
                 "status": "PROBE",
                 "detail": f"rejected: {type(exc).__name__}: {str(exc)[:140]}",
@@ -269,7 +272,7 @@ def exercise_scale(spec: StoreSpec, path: str) -> dict[str, Any]:
     thumb_bounded_reject = False
     try:
         tthumb = _timed(lambda: render_thumbnail_png(img, max_size=128))
-    except NgffError:
+    except SourceTooLargeError:
         tthumb, thumb_bounded_reject = None, True
     ttile = None
     if vi["backend_mode"] == "pyramid":
@@ -329,14 +332,15 @@ def _subprocess_slice_peak(path: str) -> tuple[float | None, float | None, bool]
     code = (
         "import os,sys,time,resource\n"
         "sys.path[:0]=[os.environ['PP_SRC'],os.environ['PP_TOOLS']]\n"
-        "from ultra_deepagents.ngff.reader import open_ngff, NgffError\n"
+        "from ultra_deepagents.imaging.errors import SourceTooLargeError\n"
+        "from ultra_deepagents.ngff.reader import open_ngff\n"
         "from ultra_deepagents.ngff.render import render_slice_png\n"
         "img=open_ngff(sys.argv[1])\n"
         "rejected=0\n"
         "t=time.perf_counter()\n"
         "try:\n"
         "    render_slice_png(img, level=0, max_dim=1024)\n"
-        "except NgffError:\n"
+        "except SourceTooLargeError:\n"
         "    rejected=1\n"
         "ms=(time.perf_counter()-t)*1000\n"
         "rss=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss\n"

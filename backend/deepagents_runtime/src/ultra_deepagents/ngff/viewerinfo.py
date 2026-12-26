@@ -12,6 +12,7 @@ import os
 from typing import Any
 
 from ultra_deepagents.imaging.constants import MAX_COMPOSITE_CHANNELS, MAX_TILE_EDGE
+from ultra_deepagents.imaging.errors import SourceDecodeError
 from ultra_deepagents.ngff.reader import NgffImage
 
 __all__ = ["build_ngff_viewer_info", "build_ngff_tile_scheme"]
@@ -72,7 +73,7 @@ def build_ngff_tile_scheme(img: NgffImage) -> dict[str, Any] | None:
 def build_ngff_viewer_info(img: NgffImage) -> dict[str, Any]:
     t, c, z, y, x = img.num_t, img.num_c, img.num_z, img.num_y, img.num_x
     if x <= 0 or y <= 0:
-        raise ValueError(f"OME-Zarr reports no pixel geometry ({x}x{y}); cannot decode")
+        raise SourceDecodeError(f"OME-Zarr reports no pixel geometry ({x}x{y}); cannot decode")
 
     names = [ch.label for ch in img.channels[:c]] or ["Channel"]
     color_hexes = ["#" + ch.color.upper() for ch in img.channels[:c]] or ["#FFFFFF"]

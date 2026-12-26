@@ -41,6 +41,13 @@ from ultra_deepagents.imaging.constants import (
     MAX_VIEWERINFO_SIGNAL_CHANNELS,
     is_ultra_owned_pyramid,
 )
+from ultra_deepagents.imaging.errors import (
+    EmptyRegionError,
+    ImageRequestError,
+    SourceDecodeError,
+    SourceTooLargeError,
+    decoding,
+)
 
 __all__ = [
     "ImageEngine",
@@ -64,31 +71,35 @@ class _Hdf5EngineMixin:
 
     def _maybe_hdf5_viewer_info(self, path: str, name: str | None = None) -> dict[str, Any] | None:
         basename = name or os.path.basename(path)
-        if hdf5.is_hdf5_data_file(basename):
+        if not hdf5.is_hdf5_data_file(basename):
+            return None
+        with decoding(path):
             return hdf5.build_hdf5_viewer_info(path, original_name=basename)
-        return None
 
     def _maybe_hdf5_thumbnail(self, path: str, max_size: int) -> bytes | None:
-        if hdf5.is_hdf5_data_file(os.path.basename(path)):
+        if not hdf5.is_hdf5_data_file(os.path.basename(path)):
+            return None
+        with decoding(path):
             return hdf5.thumbnail_png(path, max_size=max_size)
-        return None
 
     def _maybe_hdf5_slice(self, path: str, z: Any) -> bytes | None:
         if not hdf5.is_hdf5_data_file(os.path.basename(path)):
             return None
-        dataset = hdf5.default_dataset_path(path)
-        if not dataset:
-            raise hdf5.Hdf5Error("no renderable dataset in HDF5 file (unsupported for preview)")
-        index = None if z is None else int(z)
-        return hdf5.slice_png(path, dataset, axis="z", index=index)
+        with decoding(path):
+            dataset = hdf5.default_dataset_path(path)
+            if not dataset:
+                raise ImageRequestError("no renderable dataset in HDF5 file")
+            return hdf5.slice_png(path, dataset, axis="z", index=None if z is None else int(z))
 
     def hdf5_dataset_summary(
         self, path: str, dataset_path: str, *, file_id: str = ""
     ) -> dict[str, Any]:
-        return hdf5.dataset_summary(path, dataset_path, file_id=file_id)
+        with decoding(path):
+            return hdf5.dataset_summary(path, dataset_path, file_id=file_id)
 
     def hdf5_materials_dashboard(self, path: str, *, file_id: str = "") -> dict[str, Any]:
-        return hdf5.materials_dashboard(path, file_id=file_id)
+        with decoding(path):
+            return hdf5.materials_dashboard(path, file_id=file_id)
 
     def hdf5_slice_png(
         self,
@@ -100,34 +111,41 @@ class _Hdf5EngineMixin:
         component: int = 0,
         feature_ids: str | None = None,
     ) -> bytes:
-        return hdf5.slice_png(
-            path,
-            dataset_path,
-            axis=axis,
-            index=index,
-            component=component,
-            feature_ids=feature_ids,
-        )
+        with decoding(path):
+            return hdf5.slice_png(
+                path,
+                dataset_path,
+                axis=axis,
+                index=index,
+                component=component,
+                feature_ids=feature_ids,
+            )
 
     def hdf5_atlas_png(self, path: str, dataset_path: str, **kwargs: Any) -> bytes:
-        return hdf5.atlas_png(path, dataset_path, **kwargs)
+        with decoding(path):
+            return hdf5.atlas_png(path, dataset_path, **kwargs)
 
     def hdf5_scalar_volume(
         self, path: str, dataset_path: str, *, channel: int = 0
     ) -> dict[str, Any]:
-        return hdf5.scalar_volume(path, dataset_path, channel=channel)
+        with decoding(path):
+            return hdf5.scalar_volume(path, dataset_path, channel=channel)
 
     def hdf5_histogram(
         self, path: str, dataset_path: str, *, component: int = 0, bins: int = 24, file_id: str = ""
     ) -> dict[str, Any]:
-        return hdf5.dataset_histogram(
-            path, dataset_path, component=component, bins=bins, file_id=file_id
-        )
+        with decoding(path):
+            return hdf5.dataset_histogram(
+                path, dataset_path, component=component, bins=bins, file_id=file_id
+            )
 
     def hdf5_table(
         self, path: str, dataset_path: str, *, offset: int = 0, limit: int = 12, file_id: str = ""
     ) -> dict[str, Any]:
-        return hdf5.table_preview(path, dataset_path, offset=offset, limit=limit, file_id=file_id)
+        with decoding(path):
+            return hdf5.table_preview(
+                path, dataset_path, offset=offset, limit=limit, file_id=file_id
+            )
 
 
 def _engine_cache_entries() -> int:
@@ -171,11 +189,11 @@ _NATIVE_SEMANTIC_SOURCE_WORK_MAX_BYTES = 512 * 1024 * 1024 + 4 * 1024 * 1024
 
 def _exact_semantic_index(value: Any, field: str) -> int:
     if isinstance(value, bool):
-        raise ValueError(f"{field} index must be an integer")
+        raise ImageRequestError(f"{field} index must be an integer")
     try:
         return operator.index(value)
     except TypeError as exc:
-        raise ValueError(f"{field} index must be an integer") from exc
+        raise ImageRequestError(f"{field} index must be an integer") from exc
 
 
 def _native_scene_count(meta: dict[str, Any]) -> int:
@@ -192,7 +210,9 @@ def _native_axis_count(meta: dict[str, Any], field: str) -> int:
 def _validate_native_axis(value: Any, field: str, count: int) -> int:
     index = _exact_semantic_index(value, field)
     if index < 0 or index >= count:
-        raise ValueError(f"{field} index {index} is out of range for {field.upper()}={count}")
+        raise ImageRequestError(
+            f"{field} index {index} is out of range for {field.upper()}={count}"
+        )
     return index
 
 
@@ -208,14 +228,18 @@ def _native_level_plane_bytes(meta: dict[str, Any], level: int, channels: int = 
 
 def _require_native_volume_source(meta: dict[str, Any]) -> None:
     if _native_scene_count(meta) != 1:
-        raise ValueError("multiple scenes require an explicit scene identity for volume preview")
+        raise ImageRequestError(
+            "multiple scenes require an explicit scene identity for volume preview"
+        )
     plane_bytes = _native_level_plane_bytes(meta, 0)
     if plane_bytes > _NATIVE_SEMANTIC_SOURCE_PLANE_MAX_BYTES:
-        raise ValueError(
+        raise SourceTooLargeError(
             "source plane input exceeds the bounded native semantic limit; preview is unsupported"
         )
     if plane_bytes * _native_axis_count(meta, "z") > _NATIVE_SEMANTIC_SOURCE_WORK_MAX_BYTES:
-        raise ValueError("native semantic source work exceeds the bounded per-channel limit")
+        raise SourceTooLargeError(
+            "native semantic source work exceeds the bounded per-channel limit"
+        )
 
 
 # --- Persistent viewer-info sidecar cache -----------------------------------
@@ -417,7 +441,12 @@ class LibBioImageEngine(_Hdf5EngineMixin):
 
     # -- public API -----------------------------------------------------------------
     def meta(self, path: str) -> dict[str, Any]:
-        return dict(self._bim.meta(path, self._cache))
+        with decoding(path):
+            return dict(self._bim.meta(path, self._cache))
+
+    def _read(self, path: str, pipeline: str):
+        with decoding(path):
+            return self._bim.read(path, pipeline, self._cache)
 
     def _bounded_default_channels(self, path: str, channels: Sequence[int] | None):
         """Cap omitted scientific selections before constructing a pixel-read pipeline.
@@ -428,11 +457,11 @@ class LibBioImageEngine(_Hdf5EngineMixin):
         """
         if channels is not None:
             if len(channels) > MAX_COMPOSITE_CHANNELS:
-                raise ValueError(
+                raise ImageRequestError(
                     f"channel selection supports at most {MAX_COMPOSITE_CHANNELS} channels"
                 )
             return channels
-        meta = self._bim.meta(path, self._cache)
+        meta = self.meta(path)
         if int(meta.get("image_num_c", 1) or 1) <= 1:
             return None
         if self._is_display_photo(path):
@@ -448,7 +477,7 @@ class LibBioImageEngine(_Hdf5EngineMixin):
         checkerboards a tiled scalar image. Best-effort: a meta failure is treated as
         scalar (the safe, windowed path)."""
         try:
-            meta = self._bim.meta(path, self._cache)
+            meta = self.meta(path)
         except Exception:  # noqa: BLE001
             return False
         pf = str(meta.get("image_pixel_format", "")).lower()
@@ -494,7 +523,7 @@ class LibBioImageEngine(_Hdf5EngineMixin):
         if cached is not None:
             return cached
         try:
-            level = _histogram_level_for_meta(dict(self._bim.meta(path, self._cache)))
+            level = _histogram_level_for_meta(self.meta(path))
         except Exception:  # noqa: BLE001 - bounded fallback, mirrors histogram()
             level = 2
         pipeline = pipelines.build(
@@ -502,7 +531,7 @@ class LibBioImageEngine(_Hdf5EngineMixin):
             pipelines.remap(channels) if channels else None,
             pipelines.depth(32, "D", "F"),
         )
-        arr = self._bim.read(path, pipeline, self._cache)
+        arr = self._read(path, pipeline)
         if arr.ndim == 2:
             arr = arr[np.newaxis, ...]
         windows = [_robust_window(arr[c].ravel(), np) for c in range(arr.shape[0])]
@@ -522,11 +551,11 @@ class LibBioImageEngine(_Hdf5EngineMixin):
         channels=None,
         colors=None,
     ) -> bytes:
-        meta = dict(self._bim.meta(path, self._cache))
+        meta = self.meta(path)
         time_index = _validate_native_axis(t, "time", _native_axis_count(meta, "time"))
         depth_index = _validate_native_axis(z, "z", _native_axis_count(meta, "z"))
         if time_index != 0 or depth_index != 0:
-            raise ValueError(
+            raise ImageRequestError(
                 "native embedded tile decoder cannot truthfully select nonzero time/z planes"
             )
         channels = self._bounded_default_channels(path, channels)
@@ -570,7 +599,7 @@ class LibBioImageEngine(_Hdf5EngineMixin):
                     out_depth=self._display_out_depth(path),
                 ),
             )
-        except ValueError as exc:
+        except EmptyRegionError as exc:
             # Level-0 fallback for planar multi-page SubIFD pyramids (LIF -> bioio ->
             # OME-TIFF -> imgcnv): the engine's embedded -tile AND -tile-roi readers
             # both return an empty (0,0,0) region for the BASE level of that layout
@@ -578,7 +607,7 @@ class LibBioImageEngine(_Hdf5EngineMixin):
             # against the real engine on the affected prod pyramids. Serve the tile by
             # decoding the native plane and cropping. Genuine out-of-grid tiles and
             # non-level-0 errors keep the original empty-region error.
-            if level != 0 or "empty region" not in str(exc):
+            if level != 0:
                 raise
             return self._tile_base_fallback(
                 path,
@@ -611,7 +640,7 @@ class LibBioImageEngine(_Hdf5EngineMixin):
         or an over-budget plane, so real edge tiles stay 422."""
         np = self._np
         try:
-            meta = self._bim.meta(path, self._cache)
+            meta = self.meta(path)
             width = int(meta.get("image_num_x") or 0)
             height = int(meta.get("image_num_y") or 0)
             num_c = int(meta.get("image_num_c") or 1)
@@ -628,11 +657,7 @@ class LibBioImageEngine(_Hdf5EngineMixin):
         x2, y2 = min(x1 + tile_size, width), min(y1 + tile_size, height)
 
         def _plane(out_depth: str):
-            arr = self._bim.read(
-                path,
-                pipelines.slice_plane(out_depth=out_depth, channels=channels),
-                self._cache,
-            )
+            arr = self._read(path, pipelines.slice_plane(out_depth=out_depth, channels=channels))
             if 0 in getattr(arr, "shape", ()):
                 raise original  # native plane ALSO empty: nothing more we can do
             crop = np.ascontiguousarray(arr[..., y1:y2, x1:x2])
@@ -686,8 +711,8 @@ class LibBioImageEngine(_Hdf5EngineMixin):
                 scalar_threshold_foreground=scalar_threshold_foreground,
             )
         if str(scalar_render_mode).strip().lower() == "mask":
-            raise ValueError("unsupported mask slice for this source decoder")
-        meta = self._bim.meta(path, self._cache)
+            raise ImageRequestError("unsupported mask slice for this source decoder")
+        meta = self.meta(path)
         channels = self._bounded_default_channels(path, channels)
         paged = z is not None and t is None and viewerinfo.paged_depth(meta)
         # A transient z-scrub frame (full_resolution=False) only needs to fill the
@@ -758,7 +783,7 @@ class LibBioImageEngine(_Hdf5EngineMixin):
         channels = self._bounded_default_channels(path, channels)
         if level is None:
             try:
-                level = _thumbnail_level_for_meta(dict(self._bim.meta(path, self._cache)), max_size)
+                level = _thumbnail_level_for_meta(self.meta(path), max_size)
             except Exception:  # noqa: BLE001 - metadata failure falls back to direct thumbnail behavior
                 level = None
         # A thumbnail of a valid image always has content, so an empty (0,0,0) region is
@@ -768,8 +793,8 @@ class LibBioImageEngine(_Hdf5EngineMixin):
         # level so a bad level selection also self-heals — otherwise one decode glitch
         # leaves a broken thumbnail in the Resources grid.
         attempts = [level, level, None] if level is not None else [None, None]
-        last_exc: ValueError | None = None
-        for lv in attempts:
+        while True:
+            lv = attempts.pop(0)
             try:
                 if colors:
                     return self._render_fused(
@@ -793,11 +818,9 @@ class LibBioImageEngine(_Hdf5EngineMixin):
                         out_depth=self._display_out_depth(path),
                     ),
                 )
-            except ValueError as exc:
-                if "empty region" not in str(exc):
+            except EmptyRegionError:
+                if not attempts:
                     raise
-                last_exc = exc
-        raise last_exc  # all attempts came back empty
 
     def atlas(
         self,
@@ -852,7 +875,7 @@ class LibBioImageEngine(_Hdf5EngineMixin):
     def atlas_plan(self, path, *, channels=None, colors=None, level=None, t=0) -> dict:
         """Layout + channel/level decisions for an atlas — the serializable plan the
         parallel orchestrator fans out from (one engine.meta read; no decode)."""
-        meta = dict(self._bim.meta(path, self._cache))
+        meta = self.meta(path)
         time_index = _validate_native_axis(t, "time", _native_axis_count(meta, "time"))
         paged = bool(viewerinfo.paged_depth(meta))
         depth = viewerinfo.paged_depth(meta) or int(meta.get("image_num_z", 1) or 1)
@@ -939,7 +962,7 @@ class LibBioImageEngine(_Hdf5EngineMixin):
                 channels=channels,
                 out_depth=pipelines.DEPTH_SCALAR_F32,
             )
-        arr = self._bim.read(path, pipeline, self._cache)
+        arr = self._read(path, pipeline)
         if arr.ndim == 2:
             arr = arr[np.newaxis, ...]
         return np.ascontiguousarray(arr, dtype="float32")
@@ -979,13 +1002,13 @@ class LibBioImageEngine(_Hdf5EngineMixin):
             return semantic_tiff.histogram(path, bins=bins, channels=channels, t=t, scope=scope)
         normalized_scope = str(scope).strip().lower()
         if normalized_scope not in {"display", "volume"}:
-            raise ValueError("unsupported histogram scope")
+            raise ImageRequestError("unsupported histogram scope")
         np = self._np
         from ultra_deepagents.imaging import scalar_semantics
 
-        meta = dict(self._bim.meta(path, self._cache))
+        meta = self.meta(path)
         if _native_scene_count(meta) != 1:
-            raise ValueError(
+            raise ImageRequestError(
                 "multiple scenes require an explicit scene identity for histogram preview"
             )
         channel_count = _native_axis_count(meta, "channel")
@@ -1003,7 +1026,7 @@ class LibBioImageEngine(_Hdf5EngineMixin):
                 for channel in channels
             ]
             if len(set(selected_channels)) != len(selected_channels):
-                raise ValueError("duplicate channel indices are not allowed")
+                raise ImageRequestError("duplicate channel indices are not allowed")
         pages = int(viewerinfo.paged_depth(meta) or 0)
         depth = pages or _native_axis_count(meta, "z")
         if normalized_scope == "display":
@@ -1011,7 +1034,9 @@ class LibBioImageEngine(_Hdf5EngineMixin):
             level = _histogram_level_for_meta(meta)
             delivered_bytes = _native_level_plane_bytes(meta, level or 0, len(selected_channels))
             if delivered_bytes > scalar_semantics.MAX_PROFILE_DECODE_WORK_BYTES:
-                raise ValueError("display histogram decode work exceeds its bounded envelope")
+                raise SourceTooLargeError(
+                    "display histogram decode work exceeds its bounded envelope"
+                )
             samples: list[tuple[int, Any]] = []
             for channel_index in selected_channels:
                 pipeline = (
@@ -1033,13 +1058,13 @@ class LibBioImageEngine(_Hdf5EngineMixin):
                     )
                 )
                 plane = np.asarray(
-                    self._bim.read(path, pipeline, self._cache),
+                    self._read(path, pipeline),
                     dtype="float32",
                 )
                 if plane.ndim == 3 and plane.shape[0] == 1:
                     plane = plane[0]
                 if plane.ndim != 2:
-                    raise ValueError(
+                    raise SourceDecodeError(
                         "native display histogram plane has unexpected channel geometry"
                     )
                 samples.append((channel_index, plane))
@@ -1058,7 +1083,7 @@ class LibBioImageEngine(_Hdf5EngineMixin):
         # Native histograms require a min/max pass and a binning pass. Admit the
         # complete two-pass float32 work before the first plane is decoded.
         if source_samples * 4 * 2 > _NATIVE_SEMANTIC_SOURCE_WORK_MAX_BYTES:
-            raise ValueError("histogram source work exceeds the exact native envelope")
+            raise SourceTooLargeError("histogram source work exceeds the exact native envelope")
 
         def read_plane(channel: int, z: int):
             pipeline = (
@@ -1074,13 +1099,13 @@ class LibBioImageEngine(_Hdf5EngineMixin):
                     channel=channel,
                 )
             )
-            plane = np.asarray(self._bim.read(path, pipeline, self._cache), dtype="float32")
+            plane = np.asarray(self._read(path, pipeline), dtype="float32")
             if plane.ndim == 3 and plane.shape[0] == 1:
                 plane = plane[0]
             if plane.ndim != 2:
-                raise ValueError("native histogram plane has unexpected channel geometry")
+                raise SourceDecodeError("native histogram plane has unexpected channel geometry")
             if plane.nbytes > _NATIVE_SEMANTIC_SOURCE_PLANE_MAX_BYTES:
-                raise ValueError("native histogram plane exceeds the exact read envelope")
+                raise SourceDecodeError("native histogram plane exceeds the exact read envelope")
             return plane
 
         entries: list[dict[str, Any]] = []
@@ -1099,7 +1124,7 @@ class LibBioImageEngine(_Hdf5EngineMixin):
                 maximum = max(maximum, float(finite.max()))
                 sample_count += int(finite.size)
             if sample_count <= 0 or not math.isfinite(minimum) or not math.isfinite(maximum):
-                raise ValueError("native histogram source contains no finite samples")
+                raise ImageRequestError("native histogram source contains no finite samples")
             edges = (
                 np.linspace(minimum - 0.5, maximum + 0.5, int(bins) + 1)
                 if maximum <= minimum
@@ -1182,7 +1207,7 @@ class LibBioImageEngine(_Hdf5EngineMixin):
         cached = read_viewerinfo_sidecar(path)
         if cached is not None:
             return cached
-        meta = dict(self._bim.meta(path, self._cache))
+        meta = self.meta(path)
         info = viewerinfo.build_viewer_info(
             meta, signal_scores=self._channel_signal_scores(path, meta)
         )
@@ -1237,7 +1262,7 @@ class LibBioImageEngine(_Hdf5EngineMixin):
                 pipeline = pipelines.slice_plane(
                     z=mid, channels=chans, out_depth=pipelines.DEPTH_SCALAR_F32
                 )
-            arr = np.asarray(self._bim.read(path, pipeline, self._cache), dtype="float32")
+            arr = np.asarray(self._read(path, pipeline), dtype="float32")
             if arr.ndim == 2:  # single plane came back without a channel axis
                 arr = arr[None]
             scores: list[float] = []
@@ -1282,14 +1307,16 @@ class LibBioImageEngine(_Hdf5EngineMixin):
         """Depth + addressing for a scalar volume (one engine.meta read; no decode)."""
         sampling_mode = str(sampling or "box").strip().lower()
         if sampling_mode not in {"box", "nearest"}:
-            raise ValueError("unsupported scalar volume sampling")
+            raise ImageRequestError("unsupported scalar volume sampling")
         if semantic_tiff := self._tiff_scalar_engine(path):
             return semantic_tiff.scalar_plan(path, channel=channel, t=t, sampling=sampling_mode)
         if sampling_mode == "nearest":
-            raise ValueError("unsupported nearest scalar sampling: exact Mask source required")
+            raise ImageRequestError(
+                "unsupported nearest scalar sampling: exact Mask source required"
+            )
         from ultra_deepagents.imaging.atlas import plan_scalar_preview
 
-        meta = dict(self._bim.meta(path, self._cache))
+        meta = self.meta(path)
         _require_native_volume_source(meta)
         pages = viewerinfo.paged_depth(meta)  # paged z-stack -> planes are pages
         depth = pages or int(meta.get("image_num_z", 1) or 1)
@@ -1377,18 +1404,18 @@ class LibBioImageEngine(_Hdf5EngineMixin):
                     pipeline = pipelines.scalar_volume_plane(
                         source_z, t=(t or None), channel=channel
                     )
-                arr = self._bim.read(path, pipeline, self._cache)
+                arr = self._read(path, pipeline)
                 if arr.ndim == 3:
                     arr = arr[0]
                 plane_array = np.asarray(arr, dtype="float32")
                 if plane_array.shape != expected_shape:
-                    raise ValueError(
+                    raise SourceDecodeError(
                         "cannot decode native scalar plane with the advertised source geometry"
                     )
                 np.add(accumulator, plane_array, out=accumulator)
                 source_count += 1
             if source_count <= 0:
-                raise ValueError("cannot decode native scalar preview with an empty z bin")
+                raise SourceDecodeError("cannot decode native scalar preview with an empty z bin")
             plane = accumulator if source_count == 1 else accumulator / float(source_count)
             if factor_x > 1 or factor_y > 1:
                 plane = np.asarray(
@@ -1407,7 +1434,7 @@ class LibBioImageEngine(_Hdf5EngineMixin):
 
     # -- internals ------------------------------------------------------------------
     def _render(self, path: str, pipeline: str) -> bytes:
-        arr = self._bim.read(path, pipeline, self._cache)
+        arr = self._read(path, pipeline)
         return self._encode_png(arr)
 
     def _render_windowed(self, path: str, pipeline: str, windows) -> bytes:
@@ -1415,19 +1442,18 @@ class LibBioImageEngine(_Hdf5EngineMixin):
         # per-channel window -> 8-bit, so every tile of a scalar image maps identically.
         # This replaces imgcnv's per-tile -depth 8,D,U, which auto-scales each tile to
         # its own range and checkerboards the image.
-        arr = self._bim.read(path, pipeline, self._cache)
+        arr = self._read(path, pipeline)
         return self._encode_png(_window_to_uint8(arr, windows, self._np))
 
     def _render_fused(self, path: str, pipeline: str, colors) -> bytes:
         # Read the selected channels as raw float (the pipeline carries
         # -depth 32,D,F) and additively composite them with their LUT colors,
         # each channel windowed on its own robust percentile range.
-        arr = self._bim.read(path, pipeline, self._cache)
-        # Same empty-region guard as _encode_png: surfaces the (catchable, 422-mapped)
-        # ValueError instead of a cryptic fusion/Pillow error — and lets tile()'s
-        # level-0 base fallback engage for fused reads too.
+        arr = self._read(path, pipeline)
+        # Same empty-region guard as _encode_png: no cryptic fusion/Pillow error, and
+        # tile()'s level-0 base fallback engages for fused reads too.
         if 0 in getattr(arr, "shape", ()):
-            raise ValueError(
+            raise EmptyRegionError(
                 f"engine returned an empty region (shape {getattr(arr, 'shape', None)})"
             )
         rgb = fusion.composite_channels(arr, colors, np=self._np)
@@ -1442,7 +1468,9 @@ class LibBioImageEngine(_Hdf5EngineMixin):
         # axis; surface a clear error instead of a cryptic Pillow type error.
         # (Found via real-engine validation: a level-0 tile past the grid edge.)
         if 0 in getattr(a, "shape", ()):
-            raise ValueError(f"engine returned an empty region (shape {getattr(a, 'shape', None)})")
+            raise EmptyRegionError(
+                f"engine returned an empty region (shape {getattr(a, 'shape', None)})"
+            )
         if a.ndim == 3:  # (C, H, W) -> (H, W, C)
             a = np.transpose(a, (1, 2, 0))
             if a.shape[2] == 1:
@@ -1450,7 +1478,7 @@ class LibBioImageEngine(_Hdf5EngineMixin):
             elif a.shape[2] > 4:  # keep first three channels for display
                 a = a[:, :, :3]
         elif a.ndim != 2:
-            raise ValueError(f"cannot encode array with ndim={a.ndim}")
+            raise SourceDecodeError(f"cannot encode array with ndim={a.ndim}")
         if a.dtype != np.uint8:  # display pipelines emit 8-bit; guard anyway
             mx = float(a.max()) or 1.0
             a = (a.astype("float32") / mx * 255.0).clip(0, 255).astype("uint8")
@@ -1599,7 +1627,9 @@ class StubEngine(_Hdf5EngineMixin):
 
     def scalar_volume(self, path, *, channel=0, t=0, sampling="box") -> dict[str, Any]:
         if str(sampling or "box").strip().lower() == "nearest":
-            raise ValueError("unsupported nearest scalar sampling: exact Mask source required")
+            raise ImageRequestError(
+                "unsupported nearest scalar sampling: exact Mask source required"
+            )
         seed = _seed(path, "vol", channel, t)
         w = h = 16
         d = 1 + seed % 8
@@ -1780,7 +1810,7 @@ class Hdf5OnlyEngine(_Hdf5EngineMixin):
     )
 
     def _refuse(self):
-        raise ValueError(self._REFUSAL)
+        raise SourceDecodeError(self._REFUSAL)
 
     def meta(self, path: str) -> dict[str, Any]:
         return self._refuse()

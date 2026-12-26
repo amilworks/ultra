@@ -28,6 +28,13 @@ from typing import Any, cast
 
 import numpy as np
 
+from ultra_deepagents.imaging.errors import (
+    ImageRequestError,
+    SourceDecodeError,
+    SourceTooLargeError,
+    decoding,
+)
+
 __all__ = ["NgffError", "NgffLevel", "NgffChannel", "NgffImage", "open_ngff", "is_ome_zarr"]
 
 # Canonical dimension order Ultra's viewer-info uses.
@@ -102,7 +109,7 @@ _MAX_METADATA_JSON_DEPTH = int(os.environ.get("ULTRA_NGFF_MAX_METADATA_DEPTH", "
 _RENDERABLE_DTYPE_KINDS = frozenset("biuf")
 
 
-class NgffError(RuntimeError):
+class NgffError(SourceDecodeError):
     """The store is not a readable OME-Zarr (missing/invalid NGFF metadata)."""
 
 
@@ -254,19 +261,21 @@ class NgffImage:
 
     def _validated_level(self, level: int) -> int:
         if isinstance(level, (bool, np.bool_)) or not isinstance(level, (int, np.integer)):
-            raise NgffError("multiscale level must be an integer")
+            raise ImageRequestError("multiscale level must be an integer")
         value = int(level)
         if value < 0 or value >= len(self.levels):
-            raise NgffError(f"multiscale level {value} is outside [0, {len(self.levels) - 1}]")
+            raise ImageRequestError(
+                f"multiscale level {value} is outside [0, {len(self.levels) - 1}]"
+            )
         return value
 
     @staticmethod
     def _validated_axis_index(axis: str, value: int, size: int) -> int:
         if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
-            raise NgffError(f"{axis} index must be an integer")
+            raise ImageRequestError(f"{axis} index must be an integer")
         index = int(value)
         if index < 0 or index >= size:
-            raise NgffError(f"{axis} index {index} is outside [0, {size - 1}]")
+            raise ImageRequestError(f"{axis} index {index} is outside [0, {size - 1}]")
         return index
 
     def _spatial_axis_order(self) -> tuple[str, str]:
@@ -308,14 +317,14 @@ class NgffImage:
         height, width = self.level_yx(level)
         elements = height * width
         if elements > _MAX_PLANE_READ_ELEMENTS:
-            raise NgffError(
+            raise SourceTooLargeError(
                 f"plane {width}x{height} at level {level} exceeds the "
                 f"{_MAX_PLANE_READ_ELEMENTS}-element full-plane read budget; request a "
                 "coarser multiscale level or use the tile path"
             )
         source_bytes = elements * int(self.dtype.itemsize)
         if source_bytes > _MAX_PLANE_READ_BYTES:
-            raise NgffError(
+            raise SourceTooLargeError(
                 f"plane {width}x{height} at level {level} requires {source_bytes} source "
                 f"bytes, exceeding the {_MAX_PLANE_READ_BYTES}-byte source-byte budget; "
                 "request a coarser multiscale level or use the tile path"
@@ -377,7 +386,7 @@ class NgffImage:
                 axis_range = range(index // chunk_size, index // chunk_size + 1)
             chunk_count *= len(axis_range)
             if chunk_count > _MAX_CHUNK_FILES_PER_READ:
-                raise NgffError(
+                raise SourceTooLargeError(
                     f"pixel read spans {chunk_count} chunk files, exceeding the "
                     f"{_MAX_CHUNK_FILES_PER_READ}-file chunk-file budget; use a coarser "
                     "multiscale level or a larger source chunk layout"
@@ -471,10 +480,7 @@ class NgffImage:
             level=level, t=int(t), c=int(c), z=int(z)
         )
         idx = self._index_tuple(level, t=t, c=c, z=z)
-        plane = _as_2d_yx(
-            np.asarray(self.levels[level].array[idx]),
-            stored_spatial_order=self._spatial_axis_order(),
-        )
+        plane = self._read_yx(level, idx)
         after_signature = self._plane_dependency_signature(
             level=level, t=int(t), c=int(c), z=int(z)
         )
@@ -538,7 +544,7 @@ class NgffImage:
                 axis_range = range(index // chunk_size, index // chunk_size + 1)
             dependency_count *= len(axis_range)
             if dependency_count > _MAX_CHUNK_FILES_PER_READ:
-                raise NgffError(
+                raise SourceTooLargeError(
                     f"pixel read spans {dependency_count} chunk files, exceeding the "
                     f"{_MAX_CHUNK_FILES_PER_READ}-file chunk-file budget; use a coarser "
                     "multiscale level or a larger source chunk layout"
@@ -644,10 +650,12 @@ class NgffImage:
             isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer))
             for _, value in bounds
         ):
-            raise NgffError("region bounds must be integers")
+            raise ImageRequestError("region bounds must be integers")
         y0, y1, x0, x1 = int(y0), int(y1), int(x0), int(x1)
         if not (0 <= y0 < y1 <= h and 0 <= x0 < x1 <= w):
-            raise NgffError(f"region [{y0}:{y1}, {x0}:{x1}] is outside level geometry ({h}, {w})")
+            raise ImageRequestError(
+                f"region [{y0}:{y1}, {x0}:{x1}] is outside level geometry ({h}, {w})"
+            )
         idx = self._index_tuple(level, t=t, c=c, z=z, y=slice(y0, y1), x=slice(x0, x1))
         self._validate_local_chunk_files(
             level=level,
@@ -657,10 +665,12 @@ class NgffImage:
             y_range=(y0, y1),
             x_range=(x0, x1),
         )
-        return _as_2d_yx(
-            np.asarray(self.levels[level].array[idx]),
-            stored_spatial_order=self._spatial_axis_order(),
-        )
+        return self._read_yx(level, idx)
+
+    def _read_yx(self, level: int, index: tuple[Any, ...]) -> np.ndarray:
+        with decoding(self.path):
+            pixels = np.asarray(self.levels[level].array[index])
+        return _as_2d_yx(pixels, stored_spatial_order=self._spatial_axis_order())
 
     def level_yx(self, level: int) -> tuple[int, int]:
         """(height, width) of a multiscale level."""
@@ -1352,7 +1362,7 @@ def open_ngff(path: str, *, multiscale: int | str | None = None) -> NgffImage:
     except Exception as exc:  # noqa: BLE001
         raise NgffError(f"zarr is not installed: {exc!r}") from exc
 
-    if not os.path.isdir(path):
+    if not stat.S_ISDIR(os.stat(path).st_mode):
         raise NgffError(f"not a directory: {path!r}")
     attrs = _read_attrs(path)
     multiscales, container_version, nested_ome = _ngff_metadata(attrs)
@@ -1424,7 +1434,7 @@ def open_ngff(path: str, *, multiscale: int | str | None = None) -> NgffImage:
         ):
             decoded_chunk_bytes = math.prod(chunk_shape) * int(current_dtype.itemsize)
             if decoded_chunk_bytes > _MAX_CHUNK_DECODED_BYTES:
-                raise NgffError(
+                raise SourceTooLargeError(
                     f"multiscale level {dpath!r} declares {decoded_chunk_bytes} decoded bytes "
                     f"per chunk (chunks={chunk_shape}, dtype={current_dtype}), exceeding the "
                     f"{_MAX_CHUNK_DECODED_BYTES}-byte decoded chunk budget"

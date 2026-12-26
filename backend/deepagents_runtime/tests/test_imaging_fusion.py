@@ -65,17 +65,17 @@ def test_convention_channel_colors_distinct():
     assert colors[0][2] > colors[0][0]
 
 
-def test_parse_fusion_request_gates_and_aligns():
-    from ultra_deepagents.imaging.service import _parse_fusion_request
+def test_parse_fusion_gates_and_aligns():
+    from ultra_deepagents.imaging.selectors import parse_fusion
 
     # An explicit single-channel LUT is scientific identity and must not be discarded.
-    remap, colors = _parse_fusion_request("0", "#ff0000")
+    remap, colors = parse_fusion("0", "#ff0000")
     assert remap == [1]
     assert colors == [fusion.parse_hex_color("#ff0000")]
 
     # Colors already arrive in selected-channel order; sparse absolute channel
     # indices must not index into the compact color list a second time.
-    remap, colors = _parse_fusion_request(
+    remap, colors = parse_fusion(
         "1,3,5",
         "#ff0000,#00ff00,#0000ff",
     )
@@ -87,21 +87,19 @@ def test_parse_fusion_request_gates_and_aligns():
     ]
 
     # Colors absent -> no fusion even with multiple channels.
-    remap, colors = _parse_fusion_request("0,1", None)
+    remap, colors = parse_fusion("0,1", None)
     assert remap == [1, 2]
     assert colors is None
 
 
-def test_parse_fusion_request_bounds_composite_channel_count():
-    from ultra_deepagents.imaging.service import (
-        MAX_COMPOSITE_CHANNELS,
-        _parse_fusion_request,
-    )
+def test_parse_fusion_bounds_composite_channel_count():
+    from ultra_deepagents.imaging.constants import MAX_COMPOSITE_CHANNELS
+    from ultra_deepagents.imaging.selectors import parse_fusion
 
     sparse_indices = [0, 7, 42, 63, 128, 191, 258, 259]
     channels = ",".join(str(index) for index in sparse_indices)
     colors = ",".join("#ffffff" for _index in range(MAX_COMPOSITE_CHANNELS))
-    remap, selected_colors = _parse_fusion_request(channels, colors)
+    remap, selected_colors = parse_fusion(channels, colors)
     assert remap == [index + 1 for index in sparse_indices]
     assert selected_colors is not None
     assert len(selected_colors) == MAX_COMPOSITE_CHANNELS
@@ -113,15 +111,15 @@ def test_parse_fusion_request_bounds_composite_channel_count():
             ValueError,
             match=rf"channel selection supports at most {MAX_COMPOSITE_CHANNELS}",
         ):
-            _parse_fusion_request(too_many_channels, requested_colors)
+            parse_fusion(too_many_channels, requested_colors)
 
 
 @pytest.mark.parametrize("channels", ["", ",", "0,", ",0", "-1", "0,0", "abc", "0,1.5"])
-def test_parse_fusion_request_rejects_malformed_explicit_selection(channels):
-    from ultra_deepagents.imaging.service import _parse_fusion_request
+def test_parse_fusion_rejects_malformed_explicit_selection(channels):
+    from ultra_deepagents.imaging.selectors import parse_fusion
 
     with pytest.raises(ValueError, match="channel selection"):
-        _parse_fusion_request(channels, None)
+        parse_fusion(channels, None)
 
 
 @pytest.mark.parametrize(
@@ -131,11 +129,11 @@ def test_parse_fusion_request_rejects_malformed_explicit_selection(channels):
         "#ff0000,#00ff00,#0000ff,#ffffff",
     ],
 )
-def test_parse_fusion_request_rejects_mismatched_selected_color_count(channel_colors):
-    from ultra_deepagents.imaging.service import _parse_fusion_request
+def test_parse_fusion_rejects_mismatched_selected_color_count(channel_colors):
+    from ultra_deepagents.imaging.selectors import parse_fusion
 
     with pytest.raises(ValueError, match="channel colors.*selected channel count"):
-        _parse_fusion_request("1,3,5", channel_colors)
+        parse_fusion("1,3,5", channel_colors)
 
 
 @pytest.mark.parametrize(

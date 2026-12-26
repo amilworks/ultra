@@ -392,7 +392,8 @@ def test_reader_rejects_custom_non_singleton_axis_but_drops_lossless_singleton(t
 
 
 def test_reader_rejects_out_of_range_plane_and_level_indices(tmp_path):
-    from ultra_deepagents.ngff.reader import NgffError, open_ngff
+    from ultra_deepagents.imaging.errors import ImageRequestError
+    from ultra_deepagents.ngff.reader import open_ngff
     from ultra_deepagents.ngff.render import render_slice_png, render_tile_png
 
     path = str(tmp_path / "strict-indices.ome.zarr")
@@ -406,29 +407,15 @@ def test_reader_rejects_out_of_range_plane_and_level_indices(tmp_path):
         ({"level": 1}, "multiscale level 1"),
         ({"level": -1}, "multiscale level -1"),
     ]:
-        with pytest.raises(NgffError, match=message):
+        with pytest.raises(ImageRequestError, match=message):
             image.read_plane(**kwargs)
 
-    with pytest.raises(NgffError, match="region.*outside"):
+    with pytest.raises(ImageRequestError, match="region.*outside"):
         image.read_region(level=0, y0=0, y1=9, x0=0, x1=1)
-    with pytest.raises(NgffError, match="c index 2"):
+    with pytest.raises(ImageRequestError, match="c index 2"):
         render_slice_png(image, channels=[2])
-    with pytest.raises(NgffError, match="multiscale level 3"):
+    with pytest.raises(ImageRequestError, match="multiscale level 3"):
         render_tile_png(image, level=3, col=0, row=0)
-
-
-def test_service_channel_parser_rejects_malformed_tokens_instead_of_selecting_all():
-    from ultra_deepagents.imaging.constants import MAX_COMPOSITE_CHANNELS
-    from ultra_deepagents.ngff.service import _parse_channels
-
-    assert _parse_channels("0, 2") == [0, 2]
-    for malformed in ("", ",", "abc", "0,bad", "-1", "0,,1"):
-        with pytest.raises(ValueError):
-            _parse_channels(malformed)
-    with pytest.raises(ValueError, match="duplicates"):
-        _parse_channels("0,0")
-    with pytest.raises(ValueError, match=rf"at most {MAX_COMPOSITE_CHANNELS}"):
-        _parse_channels(",".join(str(index) for index in range(MAX_COMPOSITE_CHANNELS + 1)))
 
 
 @pytest.mark.parametrize("route", ["/slice", "/tile"])

@@ -53,7 +53,9 @@ def _strict_string(value: Any, *, field: str) -> str:
     return value
 
 
-def _exact_dict(value: Any, expected: set[str], *, code: str = "invalid_video_recipe") -> dict[str, Any]:
+def _exact_dict(
+    value: Any, expected: set[str], *, code: str = "invalid_video_recipe"
+) -> dict[str, Any]:
     if not isinstance(value, dict) or set(value) != expected:
         raise DeterministicDerivativeError(code)
     return dict(value)
@@ -115,7 +117,10 @@ def _recipe_in_canonical_order(recipe: dict[str, Any]) -> dict[str, Any]:
 
 def _validate_recipe(recipe: dict[str, Any], render_id: str, resource_id: str) -> dict[str, Any]:
     ordered = _recipe_in_canonical_order(recipe)
-    if ordered["schema"] != VIDEO_RECIPE_SCHEMA or ordered["renderer_revision"] != VIDEO_RENDERER_REVISION:
+    if (
+        ordered["schema"] != VIDEO_RECIPE_SCHEMA
+        or ordered["renderer_revision"] != VIDEO_RENDERER_REVISION
+    ):
         raise DeterministicDerivativeError("unsupported_video_recipe")
     if ordered["resource_id"] != resource_id:
         raise DeterministicDerivativeError("invalid_video_recipe")
@@ -126,7 +131,10 @@ def _validate_recipe(recipe: dict[str, Any], render_id: str, resource_id: str) -
     axes = ordered["axes"]
     for axis in ("T", "C", "Z"):
         _strict_int(axes[axis], minimum=1, field=f"axes.{axis}")
-    if ordered["mode"] not in {"z_sweep", "time_series"} or ordered["profile"] not in {"preview", "complete"}:
+    if ordered["mode"] not in {"z_sweep", "time_series"} or ordered["profile"] not in {
+        "preview",
+        "complete",
+    }:
         raise DeterministicDerivativeError("invalid_video_recipe")
     if _strict_int(ordered["fps"], minimum=1, field="fps") != 24:
         raise DeterministicDerivativeError("unsupported_video_recipe")
@@ -150,12 +158,16 @@ def _validate_recipe(recipe: dict[str, Any], render_id: str, resource_id: str) -
     if not isinstance(channels, list) or not (1 <= len(channels) <= 8):
         raise DeterministicDerivativeError("invalid_video_recipe")
     normalized_channels = [_strict_int(value, field="channels") for value in channels]
-    if len(set(normalized_channels)) != len(normalized_channels) or any(value >= axes["C"] for value in normalized_channels):
+    if len(set(normalized_channels)) != len(normalized_channels) or any(
+        value >= axes["C"] for value in normalized_channels
+    ):
         raise DeterministicDerivativeError("invalid_video_recipe")
     colors = ordered["channel_colors"]
     if not isinstance(colors, list) or (colors and len(colors) != len(normalized_channels)):
         raise DeterministicDerivativeError("invalid_video_recipe")
-    if any(not isinstance(value, str) or _HEX_COLOR_RE.fullmatch(value) is None for value in colors):
+    if any(
+        not isinstance(value, str) or _HEX_COLOR_RE.fullmatch(value) is None for value in colors
+    ):
         raise DeterministicDerivativeError("invalid_video_recipe")
     if not isinstance(ordered["strict_scalar_slice"], bool):
         raise DeterministicDerivativeError("invalid_video_recipe")
@@ -173,7 +185,11 @@ def _validate_recipe(recipe: dict[str, Any], render_id: str, resource_id: str) -
     threshold = ordered["scalar_threshold_value"]
     foreground = ordered["scalar_threshold_foreground"]
     if mode == "mask":
-        if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not float("-inf") < float(threshold) < float("inf"):
+        if (
+            isinstance(threshold, bool)
+            or not isinstance(threshold, (int, float))
+            or not float("-inf") < float(threshold) < float("inf")
+        ):
             raise DeterministicDerivativeError("invalid_video_recipe")
         if foreground != "above" or ordered["strict_scalar_slice"]:
             raise DeterministicDerivativeError("invalid_video_recipe")
@@ -203,7 +219,11 @@ def _validate_job(job: dict[str, Any]) -> dict[str, Any]:
         "owner_org_id",
         "force_id",
     }
-    if not isinstance(job, dict) or not set(job).issubset(expected) or not expected.difference({"force_id"}).issubset(job):
+    if (
+        not isinstance(job, dict)
+        or not set(job).issubset(expected)
+        or not expected.difference({"force_id"}).issubset(job)
+    ):
         raise DeterministicDerivativeError("invalid_video_job")
     resource_id = _strict_string(job["resource_id"], field="resource_id")
     render_id = _strict_string(job["render_id"], field="render_id")
@@ -268,7 +288,9 @@ def _regular_source_snapshot(path: Path) -> tuple[int, int, int, int, int]:
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
-def _verify_source(path: Path, expected_sha256: str, expected_size: int) -> tuple[int, int, int, int, int]:
+def _verify_source(
+    path: Path, expected_sha256: str, expected_size: int
+) -> tuple[int, int, int, int, int]:
     before = _regular_source_snapshot(path)
     if before[2] != expected_size:
         raise StaleDerivativeJobError("catalog_source_size_mismatch")
@@ -292,7 +314,10 @@ def _verify_source(path: Path, expected_sha256: str, expected_size: int) -> tupl
 def _atomic_json(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     temporary = path.parent / f".{path.name}.tmp-{secrets.token_hex(8)}"
-    data = json.dumps(payload, allow_nan=False, separators=(",", ":"), sort_keys=True).encode("utf-8") + b"\n"
+    data = (
+        json.dumps(payload, allow_nan=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
+        + b"\n"
+    )
     try:
         descriptor = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         with os.fdopen(descriptor, "wb") as stream:
@@ -322,8 +347,18 @@ def _png_dimensions(data: bytes) -> tuple[int, int]:
     return width, height
 
 
-def _frame_url(control_base_url: str, resource_id: str, recipe: dict[str, Any], source_index: int, render_id: str) -> str:
-    query: dict[str, str] = {"axis": "z", "full_resolution": "false", "cache_key": f"video-v1:{render_id}"}
+def _frame_url(
+    control_base_url: str,
+    resource_id: str,
+    recipe: dict[str, Any],
+    source_index: int,
+    render_id: str,
+) -> str:
+    query: dict[str, str] = {
+        "axis": "z",
+        "full_resolution": "false",
+        "cache_key": f"video-v1:{render_id}",
+    }
     if recipe["mode"] == "z_sweep":
         query.update({"z": str(source_index), "t": str(recipe["fixed_t"])})
     else:
@@ -339,7 +374,9 @@ def _frame_url(control_base_url: str, resource_id: str, recipe: dict[str, Any], 
             query["channel_colors"] = ",".join(recipe["channel_colors"])
         query["scalar_render_mode"] = recipe["scalar_render_mode"]
         if recipe["scalar_render_mode"] == "mask":
-            query["scalar_threshold_value"] = format(float(recipe["scalar_threshold_value"]), ".17g")
+            query["scalar_threshold_value"] = format(
+                float(recipe["scalar_threshold_value"]), ".17g"
+            )
             query["scalar_threshold_foreground"] = "above"
     return (
         control_base_url.rstrip("/")
@@ -350,7 +387,9 @@ def _frame_url(control_base_url: str, resource_id: str, recipe: dict[str, Any], 
     )
 
 
-def _fetch_frame(url: str, *, worker_token: str, owner_user_id: str, owner_org_id: str, owner_role: str) -> bytes:
+def _fetch_frame(
+    url: str, *, worker_token: str, owner_user_id: str, owner_org_id: str, owner_role: str
+) -> bytes:
     request = urllib.request.Request(
         url,
         headers={
@@ -371,7 +410,7 @@ def _fetch_frame(url: str, *, worker_token: str, owner_user_id: str, owner_org_i
             exc.read(4096)
         if exc.code == 404:
             raise StaleDerivativeJobError("source_generation_changed") from exc
-        if exc.code in {400, 415, 422}:
+        if exc.code in {400, 413, 415, 422}:
             raise DeterministicDerivativeError("video_frame_request_rejected") from exc
         raise TransientDerivativeError("video_frame_service_unavailable") from exc
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
@@ -396,12 +435,20 @@ def _manifest_ready(job: dict[str, Any]) -> bool:
     manifest_path: Path = job["manifest_path"]
     try:
         info = manifest_path.lstat()
-        if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode) or not (2 <= info.st_size <= MAX_MARKER_BYTES):
+        if (
+            stat.S_ISLNK(info.st_mode)
+            or not stat.S_ISREG(info.st_mode)
+            or not (2 <= info.st_size <= MAX_MARKER_BYTES)
+        ):
             return False
         payload = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, ValueError, json.JSONDecodeError):
         return False
-    if not isinstance(payload, dict) or payload.get("schema") != VIDEO_MANIFEST_SCHEMA or payload.get("render_id") != job["render_id"]:
+    if (
+        not isinstance(payload, dict)
+        or payload.get("schema") != VIDEO_MANIFEST_SCHEMA
+        or payload.get("render_id") != job["render_id"]
+    ):
         return False
     source = payload.get("source")
     artifact = payload.get("artifact")
@@ -411,7 +458,16 @@ def _manifest_ready(job: dict[str, Any]) -> bool:
         or payload.get("recipe") != job["recipe"]
         or not isinstance(artifact, dict)
         or set(artifact)
-        != {"basename", "sha256", "size_bytes", "media_type", "width", "height", "frame_count", "fps"}
+        != {
+            "basename",
+            "sha256",
+            "size_bytes",
+            "media_type",
+            "width",
+            "height",
+            "frame_count",
+            "fps",
+        }
         or artifact.get("basename") != job["output_path"].name
         or artifact.get("media_type") != "video/mp4"
         or artifact.get("frame_count") != len(job["recipe"]["frame_indices"])
@@ -457,7 +513,11 @@ def run_video_export_job(raw_job: dict[str, Any]) -> dict[str, Any]:
     with _publication_lock(lifecycle_destination, source):
         _verify_source(source, job["source_sha256"], job["source_size_bytes"])
         if _manifest_ready(job):
-            return {"resource_id": job["resource_id"], "render_id": job["render_id"], "status": "ready"}
+            return {
+                "resource_id": job["resource_id"],
+                "render_id": job["render_id"],
+                "status": "ready",
+            }
         output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         for marker in (job["queued_path"], job["progress_path"], job["failed_path"]):
             with suppress(OSError):
@@ -540,7 +600,9 @@ def run_video_export_job(raw_job: dict[str, Any]) -> dict[str, Any]:
             last_progress = time.monotonic()
             for completed, source_index in enumerate(recipe["frame_indices"], start=1):
                 frame = _fetch_frame(
-                    _frame_url(control_base_url, job["resource_id"], recipe, source_index, job["render_id"]),
+                    _frame_url(
+                        control_base_url, job["resource_id"], recipe, source_index, job["render_id"]
+                    ),
                     worker_token=worker_token,
                     owner_user_id=job["owner_user_id"],
                     owner_org_id=job["owner_org_id"],
@@ -555,7 +617,10 @@ def run_video_export_job(raw_job: dict[str, Any]) -> dict[str, Any]:
                     process.stdin.write(frame)
                 except (BrokenPipeError, OSError) as exc:
                     raise TransientDerivativeError("video_encoding_failed") from exc
-                if completed == len(recipe["frame_indices"]) or time.monotonic() - last_progress >= 1:
+                if (
+                    completed == len(recipe["frame_indices"])
+                    or time.monotonic() - last_progress >= 1
+                ):
                     progress["frames_completed"] = completed
                     progress["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
                     _atomic_json(job["progress_path"], progress)
@@ -566,7 +631,11 @@ def run_video_export_job(raw_job: dict[str, Any]) -> dict[str, Any]:
                 raise TransientDerivativeError("video_encoding_failed")
             process = None
             temporary_info = temporary.lstat()
-            if stat.S_ISLNK(temporary_info.st_mode) or not stat.S_ISREG(temporary_info.st_mode) or temporary_info.st_size <= 0:
+            if (
+                stat.S_ISLNK(temporary_info.st_mode)
+                or not stat.S_ISREG(temporary_info.st_mode)
+                or temporary_info.st_size <= 0
+            ):
                 raise TransientDerivativeError("video_encoding_failed")
             artifact_sha256 = _sha256_file(temporary)
             _verify_source(source, job["source_sha256"], job["source_size_bytes"])
@@ -600,7 +669,11 @@ def run_video_export_job(raw_job: dict[str, Any]) -> dict[str, Any]:
             for marker in (job["queued_path"], job["progress_path"], job["failed_path"]):
                 with suppress(OSError):
                     marker.unlink()
-            return {"resource_id": job["resource_id"], "render_id": job["render_id"], "status": "ready"}
+            return {
+                "resource_id": job["resource_id"],
+                "render_id": job["render_id"],
+                "status": "ready",
+            }
         finally:
             if process is not None:
                 with suppress(Exception):

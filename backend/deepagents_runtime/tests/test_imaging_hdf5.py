@@ -22,6 +22,11 @@ h5py = pytest.importorskip("h5py")
 pytest.importorskip("PIL")
 
 from ultra_deepagents.imaging import hdf5  # noqa: E402
+from ultra_deepagents.imaging.errors import (  # noqa: E402
+    DatasetNotFoundError,
+    ImageRequestError,
+    SourceDecodeError,
+)
 
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
@@ -446,11 +451,11 @@ def test_summary_series_and_string(general_h5):
 
 
 def test_summary_unknown_dataset_raises_not_found(general_h5):
-    with pytest.raises(hdf5.Hdf5DatasetNotFound):
+    with pytest.raises(DatasetNotFoundError):
         hdf5.dataset_summary(general_h5, "/nope/missing")
-    with pytest.raises(hdf5.Hdf5DatasetNotFound):
+    with pytest.raises(DatasetNotFoundError):
         hdf5.dataset_summary(general_h5, "")  # empty dataset_path
-    with pytest.raises(hdf5.Hdf5DatasetNotFound):
+    with pytest.raises(DatasetNotFoundError):
         hdf5.dataset_summary(general_h5, "/volume")  # a group, not a dataset
 
 
@@ -498,7 +503,7 @@ def test_vector_slice_rejects_component_before_plane_read(general_h5, monkeypatc
         raise AssertionError("invalid component reached the HDF5 plane read")
 
     monkeypatch.setattr(hdf5, "_read_preview_plane", fail_read)
-    with pytest.raises(hdf5.Hdf5Error, match="component"):
+    with pytest.raises(ImageRequestError, match="component"):
         hdf5.slice_png(general_h5, "/volume/euler", axis="z", index=3, component=component)
 
 
@@ -552,10 +557,8 @@ def test_default_dataset_path_corrupt_file_maps_to_decode_class(tmp_path):
     path = str(tmp_path / "not-really.h5")
     with open(path, "wb") as f:
         f.write(b"junk that is not HDF5")
-    with pytest.raises(hdf5.Hdf5Error) as excinfo:
+    with pytest.raises(SourceDecodeError):
         hdf5.default_dataset_path(path)
-    # "unsupported" is a service _DECODE_ERROR_MARKERS token -> 422, not 500.
-    assert "unsupported" in str(excinfo.value)
 
 
 def test_viewer_info_top_level_axis_sizes(general_h5, dream3d_h5):
@@ -594,9 +597,8 @@ def test_thumbnail_png_no_renderable_dataset_raises(tmp_path):
     with h5py.File(path, "w") as f:
         comp_dt = np.dtype([("id", "i4"), ("size", "f4")])
         f.create_dataset("table", data=np.zeros(10, dtype=comp_dt))
-    with pytest.raises(hdf5.Hdf5Error) as excinfo:
+    with pytest.raises(ImageRequestError):
         hdf5.thumbnail_png(path)
-    assert "unsupported" in str(excinfo.value)  # -> 422 through the service mapping
 
 
 def test_atlas_png_matches_scheme(general_h5):
@@ -622,7 +624,7 @@ def test_vector_atlas_renders_the_requested_component(general_h5):
 
 @pytest.mark.parametrize("component", [-1, 3, 1.5, True])
 def test_vector_atlas_rejects_invalid_component(general_h5, component):
-    with pytest.raises(hdf5.Hdf5Error, match="component"):
+    with pytest.raises(ImageRequestError, match="component"):
         hdf5.atlas_png(general_h5, "/volume/euler", component=component)
 
 
@@ -676,7 +678,7 @@ def test_large_ipf_atlas_resizes_without_inventing_orientation_colors(tmp_path):
     ["", "0", "-1", "+1", "1,,2", "1 2", "4294967296", "1,"],
 )
 def test_feature_filter_rejects_malformed_or_nonpositive_ids(feature_filter_h5, raw):
-    with pytest.raises(hdf5.Hdf5Error):
+    with pytest.raises(ImageRequestError):
         hdf5.atlas_png(
             feature_filter_h5,
             "/DataContainers/Image/CellData/IPFColor",
@@ -685,7 +687,7 @@ def test_feature_filter_rejects_malformed_or_nonpositive_ids(feature_filter_h5, 
 
 
 def test_feature_filter_rejects_more_than_64_unique_ids(feature_filter_h5):
-    with pytest.raises(hdf5.Hdf5Error, match="at most 64"):
+    with pytest.raises(ImageRequestError, match="at most 64"):
         hdf5.atlas_png(
             feature_filter_h5,
             "/DataContainers/Image/CellData/IPFColor",
@@ -771,7 +773,7 @@ def test_feature_filter_fails_closed_for_soft_linked_identity(tmp_path):
     summary = hdf5.dataset_summary(path, "/DataContainers/Image/CellData/IPFColor")
     assert "feature_filter" not in summary["capabilities"]
     assert summary["feature_filter"] is None
-    with pytest.raises(hdf5.Hdf5Error, match="hard-linked"):
+    with pytest.raises(ImageRequestError, match="hard-linked"):
         hdf5.atlas_png(path, "/DataContainers/Image/CellData/IPFColor", feature_ids="1")
 
 
@@ -781,7 +783,7 @@ def test_feature_filter_rejects_distinct_feature_and_grain_identities(feature_fi
         cell.create_dataset("GrainIds", data=np.asarray(cell["FeatureIds"]))
     summary = hdf5.dataset_summary(feature_filter_h5, "/DataContainers/Image/CellData/IPFColor")
     assert summary["feature_filter"] is None
-    with pytest.raises(hdf5.Hdf5Error, match="ambiguous"):
+    with pytest.raises(ImageRequestError, match="ambiguous"):
         hdf5.atlas_png(
             feature_filter_h5,
             "/DataContainers/Image/CellData/IPFColor",
@@ -975,7 +977,7 @@ def test_dataset_summary_rejects_cross_container_hard_link_geometry_alias(tmp_pa
         assert summary["measurement_policy"] == "pixel-only"
         assert summary["feature_filter"] is None
         assert "feature_filter" not in summary["capabilities"]
-        with pytest.raises(hdf5.Hdf5Error, match="ownership"):
+        with pytest.raises(ImageRequestError, match="ownership"):
             hdf5.atlas_png(
                 path,
                 f"/DataContainers/{container_name}/CellData/FeatureIds",
@@ -1006,7 +1008,7 @@ def test_feature_filter_rejects_cross_container_aliased_target_map(tmp_path):
         summary = hdf5.dataset_summary(path, dataset_path)
         assert summary["feature_filter"] is None
         assert "feature_filter" not in summary["capabilities"]
-        with pytest.raises(hdf5.Hdf5Error, match="ownership"):
+        with pytest.raises(ImageRequestError, match="ownership"):
             hdf5.atlas_png(path, dataset_path, feature_ids="1")
 
 
@@ -1180,22 +1182,20 @@ def test_scalar_volume_headers_and_size(general_h5):
 
 @pytest.mark.parametrize("channel", [-1, 1, 1.5, True])
 def test_scalar_volume_rejects_nonexact_or_out_of_range_channel(general_h5, channel):
-    with pytest.raises((ValueError, hdf5.Hdf5Error), match="channel|component|integer|range"):
+    with pytest.raises((ValueError, ImageRequestError), match="channel|component|integer|range"):
         hdf5.scalar_volume(general_h5, "/volume/ct", channel=channel)
 
 
 def test_slice_and_scalar_volume_not_found(general_h5):
-    with pytest.raises(hdf5.Hdf5DatasetNotFound):
+    with pytest.raises(DatasetNotFoundError):
         hdf5.slice_png(general_h5, "/missing")
-    with pytest.raises(hdf5.Hdf5DatasetNotFound):
+    with pytest.raises(DatasetNotFoundError):
         hdf5.scalar_volume(general_h5, "/missing")
 
 
 def test_non_numeric_slice_is_unsupported(general_h5):
-    # A string dataset cannot be rendered; the message carries the 422-mapped marker.
-    with pytest.raises(hdf5.Hdf5Error) as exc:
+    with pytest.raises(ImageRequestError, match="not numeric"):
         hdf5.slice_png(general_h5, "/strings")
-    assert "unsupported" in str(exc.value)
 
 
 # ---------------------------------------------------------------------------
@@ -1239,7 +1239,7 @@ def test_histogram_rejects_vector_component_before_sample_read(general_h5, monke
         raise AssertionError("invalid component reached the HDF5 sample read")
 
     monkeypatch.setattr(hdf5, "_strided_sample", fail_read)
-    with pytest.raises(hdf5.Hdf5Error, match="component"):
+    with pytest.raises(ImageRequestError, match="component"):
         hdf5.dataset_histogram(general_h5, "/volume/euler", component=component, bins=16)
 
 
@@ -1253,7 +1253,7 @@ def test_histogram_fails_closed_when_volume_kind_is_unavailable(general_h5, monk
         ),
     )
 
-    with pytest.raises(hdf5.Hdf5Error, match="preview kind.*unavailable"):
+    with pytest.raises(ImageRequestError, match="preview kind.*unavailable"):
         hdf5.dataset_histogram(general_h5, "/volume/euler", component=0, bins=16)
 
 
@@ -1474,7 +1474,7 @@ def test_untrusted_links_are_never_dereferenced(tmp_path):
         "/DataContainers/Image/CellData/ExternalSecret",
         "/DataContainers/Image/CellData/FeatureIds",
     ):
-        with pytest.raises(hdf5.Hdf5DatasetNotFound):
+        with pytest.raises(DatasetNotFoundError):
             hdf5.dataset_summary(source, linked_path)
 
     # An INTERNAL soft link (NeXus-style, staying inside this file) resolves to its
@@ -1777,7 +1777,7 @@ def test_dream3d_phase_names_are_deduplicated_stored_metadata(dream3d_real_layou
 
 
 def test_dashboard_on_non_dream3d_raises(general_h5):
-    with pytest.raises(hdf5.Hdf5DatasetNotFound):
+    with pytest.raises(DatasetNotFoundError):
         hdf5.materials_dashboard(general_h5)
 
 

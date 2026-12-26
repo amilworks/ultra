@@ -36,11 +36,16 @@ import os
 import re
 from typing import Any
 
+from ultra_deepagents.imaging.errors import (
+    DatasetNotFoundError,
+    ImageRequestError,
+    SourceDecodeError,
+    decoding,
+)
+
 __all__ = [
     "HDF5_DATA_EXTS",
     "is_hdf5_data_file",
-    "Hdf5Error",
-    "Hdf5DatasetNotFound",
     "build_hdf5_viewer_info",
     "dataset_summary",
     "default_dataset_path",
@@ -149,16 +154,6 @@ _LABEL_NAME_HINTS = (
     "regionids",
     "parentids",
 )
-
-
-class Hdf5Error(ValueError):
-    """A recoverable HDF5-reader error. Subclasses ValueError so the service's
-    existing ``@app.exception_handler(ValueError)`` can map decode-class messages to
-    422 (the message carries a ``_DECODE_ERROR_MARKERS`` token like ``unsupported``)."""
-
-
-class Hdf5DatasetNotFound(Hdf5Error):  # noqa: N818 - stable public exception name
-    """Requested ``dataset_path`` (or materials schema) is absent — mapped to 404."""
 
 
 # ---------------------------------------------------------------------------
@@ -790,7 +785,7 @@ def _encode_png(arr) -> bytes:
 
     a = np.asarray(arr)
     if 0 in a.shape:
-        raise Hdf5Error("cannot encode an empty region")
+        raise SourceDecodeError("cannot encode an empty region")
     if a.dtype != np.uint8:
         a = a.astype("uint8")
     mode = "L" if a.ndim == 2 else ("RGBA" if a.shape[-1] == 4 else "RGB")
@@ -805,7 +800,7 @@ def _resize_nearest(array: Any, height: int, width: int):
 
     source = np.asarray(array)
     if source.ndim < 2 or source.shape[0] <= 0 or source.shape[1] <= 0:
-        raise Hdf5Error("cannot resize an empty feature preview")
+        raise SourceDecodeError("cannot resize an empty feature preview")
     height, width = max(1, int(height)), max(1, int(width))
     if source.shape[:2] == (height, width):
         return np.ascontiguousarray(source)
@@ -830,7 +825,7 @@ def _feature_mask_rgba(image: Any, identities: Any, selected: tuple[int, ...]):
     rgb = rgb[..., :3]
     ids = np.asarray(identities)
     if ids.shape != rgb.shape[:2]:
-        raise Hdf5Error("unsupported: FeatureIds and target delivery grids do not match")
+        raise ImageRequestError("unsupported: FeatureIds and target delivery grids do not match")
     mask = np.isin(ids, np.asarray(selected, dtype="uint64"))
     rgba = np.zeros((*rgb.shape[:2], 4), dtype="uint8")
     rgba[mask, :3] = rgb[mask]
@@ -891,7 +886,7 @@ def _read_preview_plane(
             slab = dset[iz, :, :, :3] if rgb else dset[iz, :, :, comp]
             arr = slab[::sy, ::sx, :] if rgb else slab[::sy, ::sx]
     else:  # pragma: no cover - defensive
-        raise Hdf5Error("unsupported dataset layout for slicing")
+        raise ImageRequestError("unsupported dataset layout for slicing")
     return np.ascontiguousarray(arr)
 
 
@@ -903,13 +898,15 @@ def _read_preview_volume(dset: Any, vol: dict[str, Any], comp: int):
     layout = vol["layout"]
     sz, sy, sx = vol["sz"], vol["sy"], vol["sx"]
     if isinstance(comp, bool):
-        raise Hdf5Error("scalar volume channel must be an integer")
+        raise ImageRequestError("scalar volume channel must be an integer")
     try:
         comp = operator.index(comp)
     except TypeError as exc:
-        raise Hdf5Error("scalar volume channel must be an integer") from exc
+        raise ImageRequestError("scalar volume channel must be an integer") from exc
     if comp < 0 or comp >= int(vol["comp"]):
-        raise Hdf5Error(f"scalar volume channel {comp} is out of range for C={int(vol['comp'])}")
+        raise ImageRequestError(
+            f"scalar volume channel {comp} is out of range for C={int(vol['comp'])}"
+        )
     if layout == "zyx":
         arr = dset[::sz, ::sy, ::sx]
     elif layout == "zyxc":
@@ -919,7 +916,7 @@ def _read_preview_volume(dset: Any, vol: dict[str, Any], comp: int):
     elif layout == "hwc":
         arr = dset[::sy, ::sx, comp][np.newaxis, ...]
     else:  # pragma: no cover
-        raise Hdf5Error("unsupported dataset layout for scalar volume")
+        raise ImageRequestError("unsupported dataset layout for scalar volume")
     return np.ascontiguousarray(arr, dtype="float32")
 
 
@@ -931,18 +928,18 @@ def _atlas_component_index(value: Any, vol: dict[str, Any], kind: str) -> int:
     component for those kinds would claim to change data while doing nothing.
     """
     if isinstance(value, bool):
-        raise Hdf5Error("unsupported: atlas component must be an integer")
+        raise ImageRequestError("unsupported: atlas component must be an integer")
     try:
         component = operator.index(value)
     except TypeError as exc:
-        raise Hdf5Error("unsupported: atlas component must be an integer") from exc
+        raise ImageRequestError("unsupported: atlas component must be an integer") from exc
     component_count = int(vol["comp"])
     if component < 0 or component >= component_count:
-        raise Hdf5Error(
+        raise ImageRequestError(
             f"unsupported: atlas component {component} is out of range for C={component_count}"
         )
     if kind != "vector_volume" and component != 0:
-        raise Hdf5Error(f"unsupported: atlas component selection does not apply to {kind}")
+        raise ImageRequestError(f"unsupported: atlas component selection does not apply to {kind}")
     return int(component)
 
 
@@ -1498,17 +1495,19 @@ def _feature_filter_ids(raw: str | None) -> tuple[int, ...] | None:
         or len(text.encode("utf-8")) > FEATURE_FILTER_MAX_QUERY_BYTES
         or re.fullmatch(r"[0-9]+(?:,[0-9]+)*", text) is None
     ):
-        raise Hdf5Error(
+        raise ImageRequestError(
             "unsupported: feature_ids must be a comma-separated list of positive uint32 values"
         )
     values: set[int] = set()
     for token in text.split(","):
         value = int(token, 10)
         if value <= 0 or value > FEATURE_ID_UINT32_MAX:
-            raise Hdf5Error("unsupported: feature_ids must contain only positive uint32 values")
+            raise ImageRequestError(
+                "unsupported: feature_ids must contain only positive uint32 values"
+            )
         values.add(value)
     if len(values) > FEATURE_FILTER_MAX_IDS:
-        raise Hdf5Error(
+        raise ImageRequestError(
             f"unsupported: feature_ids supports at most {FEATURE_FILTER_MAX_IDS} unique values"
         )
     return tuple(sorted(values))
@@ -1614,41 +1613,45 @@ def _resolve_feature_registration(
     cell_data_path, _, target_name = normalized_path.rpartition("/")
     cell_data_path = cell_data_path or "/"
     if not target_name or not _is_cell_data_group_path(cell_data_path):
-        raise Hdf5Error("unsupported: feature filtering requires a selected DREAM.3D CellData map")
+        raise ImageRequestError(
+            "unsupported: feature filtering requires a selected DREAM.3D CellData map"
+        )
     geometry = _dataset_local_geometry(h5, normalized_path, target=target)
     if geometry is None:
-        raise Hdf5Error(
+        raise ImageRequestError(
             "unsupported: feature filtering requires exact direct hard-linked ownership"
         )
     cell_group = _direct_hard_object_at_path(h5, cell_data_path)
     if not _is_group(cell_group):
-        raise Hdf5Error("unsupported: DREAM.3D CellData must be direct hard linked")
+        raise ImageRequestError("unsupported: DREAM.3D CellData must be direct hard linked")
     dimensions = geometry["dimensions"]
     try:
         xyz = tuple(int(value) for value in dimensions[:3])
         if any(float(dimensions[index]) != xyz[index] or xyz[index] <= 0 for index in range(3)):
             raise ValueError
     except (TypeError, ValueError, OverflowError) as exc:
-        raise Hdf5Error("unsupported: invalid DREAM.3D geometry dimensions") from exc
+        raise ImageRequestError("unsupported: invalid DREAM.3D geometry dimensions") from exc
     expected_zyx = (xyz[2], xyz[1], xyz[0])
 
     direct_target = _direct_hard_child(cell_group, target_name)
     if not _is_dataset(direct_target):
-        raise Hdf5Error("unsupported: selected CellData map must be direct hard linked")
+        raise ImageRequestError("unsupported: selected CellData map must be direct hard linked")
     if target is not None and _object_address(direct_target) != _object_address(target):
-        raise Hdf5Error("unsupported: selected CellData identity is ambiguous")
+        raise ImageRequestError("unsupported: selected CellData identity is ambiguous")
     target = direct_target
 
     target_shape = _native_zyx_shape(target)
     if target_shape != expected_zyx:
-        raise Hdf5Error("unsupported: selected CellData map does not match native geometry ZYX")
+        raise ImageRequestError(
+            "unsupported: selected CellData map does not match native geometry ZYX"
+        )
     target_volume = _interpret_volume(
         tuple(int(v) for v in target.shape),
         target.dtype,
         exact_zyx=expected_zyx,
     )
     if target_volume is None or target_volume.get("layout") not in {"zyx", "zyxc"}:
-        raise Hdf5Error("unsupported: selected CellData map has no exact ZYX volume layout")
+        raise ImageRequestError("unsupported: selected CellData map has no exact ZYX volume layout")
     target_kind = (
         target_kind or _classify_shallow(target_name, target.dtype, tuple(target.shape)) or ""
     )
@@ -1661,7 +1664,7 @@ def _resolve_feature_registration(
         or (target_role == "ipf_colors" and dtype_kind in {"i", "u"} and components in {3, 4})
     )
     if not role_is_exact:
-        raise Hdf5Error(
+        raise ImageRequestError(
             "unsupported: selected CellData map is not FeatureIds, Euler angles, or IPF colors"
         )
 
@@ -1670,16 +1673,16 @@ def _resolve_feature_registration(
     feature_ids = _direct_hard_child(cell_group, "FeatureIds") if feature_ids_present else None
     grain_ids = _direct_hard_child(cell_group, "GrainIds") if grain_ids_present else None
     if feature_ids_present and not _is_dataset(feature_ids):
-        raise Hdf5Error("unsupported: FeatureIds must be a direct hard-linked dataset")
+        raise ImageRequestError("unsupported: FeatureIds must be a direct hard-linked dataset")
     if feature_ids_present and grain_ids_present:
         if not _is_dataset(grain_ids) or _object_address(feature_ids) != _object_address(grain_ids):
-            raise Hdf5Error("unsupported: FeatureIds and GrainIds identities are ambiguous")
+            raise ImageRequestError("unsupported: FeatureIds and GrainIds identities are ambiguous")
     identity_name = "FeatureIds" if feature_ids_present else "GrainIds"
     identity = feature_ids if feature_ids_present else grain_ids
     if not _is_dataset(identity):
-        raise Hdf5Error("unsupported: no direct hard-linked FeatureIds identity volume")
+        raise ImageRequestError("unsupported: no direct hard-linked FeatureIds identity volume")
     if not _hard_links_scoped_to_parent(identity, cell_group):
-        raise Hdf5Error("unsupported: FeatureIds hard-linked ownership is ambiguous")
+        raise ImageRequestError("unsupported: FeatureIds hard-linked ownership is ambiguous")
     identity_shape = tuple(int(value) for value in identity.shape)
     identity_zyx = _native_zyx_shape(identity)
     identity_volume = _interpret_volume(identity_shape, identity.dtype, exact_zyx=expected_zyx)
@@ -1690,10 +1693,12 @@ def _resolve_feature_registration(
         or identity_volume.get("layout") not in {"zyx", "zyxc"}
         or int(identity_volume.get("comp", 0)) != 1
     ):
-        raise Hdf5Error("unsupported: FeatureIds must be a co-registered integer ZYX volume")
+        raise ImageRequestError(
+            "unsupported: FeatureIds must be a co-registered integer ZYX volume"
+        )
     stride = (target_volume["sz"], target_volume["sy"], target_volume["sx"])
     if stride != (identity_volume["sz"], identity_volume["sy"], identity_volume["sx"]):
-        raise Hdf5Error("unsupported: target and FeatureIds preview grids do not match")
+        raise ImageRequestError("unsupported: target and FeatureIds preview grids do not match")
 
     source_path = f"{cell_data_path.rstrip('/')}/{identity_name}"
     return {
@@ -2273,28 +2278,23 @@ def _unsupported_hdf5(reason: str) -> dict[str, Any]:
 # Dataset resolution
 # ---------------------------------------------------------------------------
 def _open(path: str):
-    # The h5py import lives inside the try so an environment without h5py
-    # degrades to the same 422 "unsupported" class as a corrupt file, instead
-    # of a 500 with a traceback.
-    try:
-        import h5py
+    with decoding(path):
+        import h5py  # without it, HDF5 is one more format that nothing here can read
 
         # locking=False: files sit on NFS, where HDF5's default file lock can
         # hang the open indefinitely (uninterruptible D-state). Opens are always
         # read-only here, so the lock (which coordinates writers) is unnecessary.
         return h5py.File(path, "r", locking=False)
-    except Exception as exc:  # noqa: BLE001
-        raise Hdf5Error(f"could not open HDF5 file (unsupported or corrupt): {exc}") from exc
 
 
 def _resolve_dataset(h5: Any, dataset_path: str):
     if not dataset_path or not str(dataset_path).strip():
-        raise Hdf5DatasetNotFound("dataset not found: empty dataset_path")
+        raise DatasetNotFoundError("dataset not found: empty dataset_path")
     obj = _hard_object_at_path(h5, str(dataset_path).strip())
     if obj is None:
-        raise Hdf5DatasetNotFound(f"dataset not found: {dataset_path}")
+        raise DatasetNotFoundError(f"dataset not found: {dataset_path}")
     if not _is_dataset(obj):
-        raise Hdf5DatasetNotFound(f"path is a group, not a dataset: {dataset_path}")
+        raise DatasetNotFoundError(f"path is a group, not a dataset: {dataset_path}")
     return obj
 
 
@@ -2329,7 +2329,7 @@ def dataset_summary(path: str, dataset_path: str, *, file_id: str = "") -> dict[
                     target=dset,
                     target_kind=shallow,
                 )
-            except Hdf5Error:
+            except ImageRequestError:
                 registration = None
         if registration is not None:
             vol = registration["target_volume"]
@@ -2699,8 +2699,8 @@ def _compound_row_to_dict(dt: Any, row: Any) -> dict[str, Any]:
 # Slice / atlas / scalar-volume (image + binary)
 # ---------------------------------------------------------------------------
 def _volume_context(path: str, dataset_path: str):
-    """Open + resolve + interpret a dataset for a preview render. Raises 422-class
-    ``Hdf5Error`` if the dataset is not a renderable volume."""
+    """Open + resolve + interpret a dataset for a preview render. Raises
+    :class:`ImageRequestError` if the dataset is not a renderable volume."""
     h5 = _open(path)
     try:
         dset = _resolve_dataset(h5, dataset_path)
@@ -2708,7 +2708,7 @@ def _volume_context(path: str, dataset_path: str):
         shape = tuple(int(s) for s in dset.shape)
         name = dataset_path.rsplit("/", 1)[-1] or dataset_path
         if not _is_numeric_dtype(dt):
-            raise Hdf5Error(
+            raise ImageRequestError(
                 "unsupported: dataset is not numeric and cannot be rendered as an image"
             )
         shallow = _classify_shallow(name, dt, shape)
@@ -2726,11 +2726,13 @@ def _volume_context(path: str, dataset_path: str):
                     "ipf_colors": "rgb_volume",
                 }[registration["target_role"]]
                 return h5, dset, dt, registration["target_volume"], exact_kind
-            except Hdf5Error:
+            except ImageRequestError:
                 pass
         vol = _interpret_volume(shape, dt)
         if vol is None:
-            raise Hdf5Error("unsupported: dataset shape cannot be rendered as a preview volume")
+            raise ImageRequestError(
+                "unsupported: dataset shape cannot be rendered as a preview volume"
+            )
         # Refine kind for label detection (small integer sample).
         integer_unique = None
         if _is_integer_dtype(dt):
@@ -2778,15 +2780,14 @@ def default_dataset_path(path: str) -> str | None:
 
 def thumbnail_png(path: str, *, max_size: int = 512) -> bytes:
     """Grid thumbnail for an HDF5-data file: the default dataset's mid-Z preview
-    slice, bounded to ``max_size`` on the long edge. Raises :class:`Hdf5Error`
-    (a 422 through the service's decode-marker mapping) when the file holds no
-    renderable dataset (tables/scalars only), so the grid falls back to its
-    icon without counting a server fault."""
+    slice, bounded to ``max_size`` on the long edge. Raises
+    :class:`ImageRequestError` when the file holds no renderable dataset
+    (tables/scalars only), so the grid falls back to its icon."""
     from PIL import Image
 
     dataset_path = default_dataset_path(path)
     if not dataset_path:
-        raise Hdf5Error("no renderable dataset in HDF5 file (unsupported for preview)")
+        raise ImageRequestError("no renderable dataset in HDF5 file (unsupported for preview)")
     png = slice_png(path, dataset_path)
     img = Image.open(io.BytesIO(png))
     img.load()
@@ -2959,7 +2960,7 @@ def _validate_feature_identity_values(values: Any) -> tuple[int, int]:
     minimum = int(array.min())
     maximum = int(array.max())
     if minimum < 0 or maximum > FEATURE_ID_UINT32_MAX:
-        raise Hdf5Error("unsupported: FeatureIds contains values outside uint32")
+        raise ImageRequestError("unsupported: FeatureIds contains values outside uint32")
     return minimum, maximum
 
 
@@ -3022,22 +3023,24 @@ def dataset_histogram(
         shape = tuple(int(s) for s in dset.shape)
         name = dataset_path.rsplit("/", 1)[-1] or dataset_path
         if not _is_numeric_dtype(dt):
-            raise Hdf5Error("unsupported: cannot histogram a non-numeric dataset")
+            raise ImageRequestError("unsupported: cannot histogram a non-numeric dataset")
         vol = _interpret_volume(shape, dt) if len(shape) >= 2 else None
         shallow = _classify_shallow(name, dt, shape)
         if vol is not None:
             if shallow is None:
-                raise Hdf5Error("unsupported: dataset preview kind is unavailable")
+                raise ImageRequestError("unsupported: dataset preview kind is unavailable")
             component = _atlas_component_index(component, vol, shallow)
         else:
             if isinstance(component, bool):
-                raise Hdf5Error("unsupported: histogram component must be an integer")
+                raise ImageRequestError("unsupported: histogram component must be an integer")
             try:
                 component = operator.index(component)
             except TypeError as exc:
-                raise Hdf5Error("unsupported: histogram component must be an integer") from exc
+                raise ImageRequestError(
+                    "unsupported: histogram component must be an integer"
+                ) from exc
             if component != 0:
-                raise Hdf5Error(
+                raise ImageRequestError(
                     "unsupported: histogram component selection requires a vector dataset"
                 )
         sample = _strided_sample(dset, vol, component, SAMPLE_MAX_VALUES)
@@ -3151,7 +3154,7 @@ def table_preview(
             )
             preview_kind = "table"
         else:
-            raise Hdf5Error("unsupported: dataset is not tabular")
+            raise ImageRequestError("unsupported: dataset is not tabular")
 
         return {
             "file_id": file_id,
@@ -3342,7 +3345,7 @@ def materials_dashboard(path: str, *, file_id: str = "") -> dict[str, Any]:
     try:
         probe = _materials_probe(h5)
         if not probe["detected"]:
-            raise Hdf5DatasetNotFound("materials dashboard is only available for DREAM.3D files")
+            raise DatasetNotFoundError("materials dashboard is only available for DREAM.3D files")
 
         geometry = probe["geometry"]
         spacing_note = None

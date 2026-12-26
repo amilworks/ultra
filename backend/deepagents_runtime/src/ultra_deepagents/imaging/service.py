@@ -24,13 +24,17 @@ import threading
 from contextlib import contextmanager, suppress
 from typing import Any, cast
 
-from ultra_deepagents.imaging.constants import (
-    MAX_COMPOSITE_CHANNELS,
-    MAX_TILE_EDGE,
-    is_ultra_owned_pyramid,
+from ultra_deepagents.imaging.constants import is_ultra_owned_pyramid
+from ultra_deepagents.imaging.errors import ImageRequestError, SourceTooLargeError
+from ultra_deepagents.imaging.selectors import (
+    check_indices,
+    check_thumbnail_size,
+    check_tile_size,
+    parse_channels,
+    parse_fusion,
 )
 
-__all__ = ["MAX_COMPOSITE_CHANNELS", "create_app"]
+__all__ = ["create_app"]
 
 _PNG = "image/png"
 _SCALAR_VOLUME_MAX_BYTES = 256 * 1024 * 1024
@@ -54,15 +58,13 @@ class _WeightedByteBudget:
     """Fail-fast process-local admission for large scalar response residency."""
 
     def __init__(self, capacity: int) -> None:
-        self._capacity = capacity
+        self.capacity = capacity
         self._used = 0
         self._lock = asyncio.Lock()
 
     async def try_acquire(self, weight: int) -> bool:
-        if weight <= 0 or weight > self._capacity:
-            return False
         async with self._lock:
-            if self._used + weight > self._capacity:
+            if self._used + weight > self.capacity:
                 return False
             self._used += weight
             return True
@@ -427,147 +429,44 @@ async def _localize_pyramid_async(path: str) -> str:
     return str(await run_in_threadpool(localize_pyramid, path))
 
 
-def _parse_fusion_request(channels: str | None, channel_colors: str | None):
-    """Parse the multi-channel fusion query params shared by the image endpoints.
-
-    ``channels`` is a comma list of 0-based channel indices (the engine's -remap
-    is 1-based, so they are shifted). ``channel_colors`` is a comma list of hex LUT
-    colors already projected into the same selected-channel order.
-
-    Additive fusion is enabled ONLY for genuine multi-channel composites (2+
-    selected channels with at least one color): single-channel and grayscale
-    views keep the fast native display path. Composite channel/color cardinality
-    must match exactly. Returns (remap_channels_1based | None, selected_colors | None).
-    """
-    from ultra_deepagents.imaging import fusion
-
-    requested: list[int] | None = None
-    if channels is not None:
-        parts = channels.split(",")
-        if not parts or any(not part.strip() for part in parts):
-            raise ValueError("channel selection must be a comma-separated integer list")
-        try:
-            requested = [int(part.strip()) for part in parts]
-        except ValueError as exc:
-            raise ValueError("channel selection must contain only integers") from exc
-        if any(channel < 0 for channel in requested):
-            raise ValueError("channel selection indices must be nonnegative")
-        if len(set(requested)) != len(requested):
-            raise ValueError("channel selection must not contain duplicates")
-        if len(requested) > MAX_COMPOSITE_CHANNELS:
-            raise ValueError(
-                f"channel selection supports at most {MAX_COMPOSITE_CHANNELS} channels"
-            )
-    selected_colors: list | None = None
-    if channel_colors is not None:
-        color_parts = channel_colors.split(",")
-        if requested is None or any(not part.strip() for part in color_parts):
-            raise ValueError("channel colors require an explicit channel selection")
-        normalized_colors = [part.strip().removeprefix("#") for part in color_parts]
-        if any(
-            len(color) != 6 or any(character not in "0123456789abcdefABCDEF" for character in color)
-            for color in normalized_colors
-        ):
-            raise ValueError("channel colors must be six-digit hexadecimal colors")
-        selected_colors = [fusion.parse_hex_color(color) for color in normalized_colors]
-        if any(color is None for color in selected_colors):
-            raise ValueError("channel colors must be valid hexadecimal colors")
-
-    remap = [c + 1 for c in requested] if requested else None
-    if (
-        requested is not None
-        and selected_colors is not None
-        and len(selected_colors) != len(requested)
-    ):
-        raise ValueError("channel colors must match the selected channel count")
-    fuse = (
-        requested is not None
-        and len(requested) >= 1
-        and selected_colors is not None
-        and any(color is not None for color in selected_colors)
-    )
-    if not fuse:
-        return remap, None
-    return remap, selected_colors
-
-
-def _reject_repeated_selectors(request: Any, selectors: tuple[str, ...]) -> None:
-    """Reject repeated scientific selectors before localization or decoder work.
-
-    FastAPI otherwise keeps one value for scalar query parameters, which would make
-    ``t=0&t=1`` or two channel lists silently ambiguous.
-    """
-    query = request.query_params
-    for selector in selectors:
-        if len(query.getlist(selector)) > 1:
-            raise ValueError(f"repeated {selector} selector is not allowed")
-
-
-def _validate_tile_size(size: int) -> int:
-    if isinstance(size, bool) or size <= 0 or size > MAX_TILE_EDGE:
-        raise ValueError(f"tile size must be between 1 and {MAX_TILE_EDGE} pixels")
-    return size
-
-
-async def _validate_channel_range(runner: Any, path: str, remap: list[int] | None) -> None:
-    if remap is None:
+async def _check_channels(runner: Any, path: str, channels: list[int] | None) -> None:
+    if channels is None:
         return
     meta = await runner.call("meta", path)
-    channel_count = int(meta.get("image_num_c", 1) or 1)
-    if any(channel < 1 or channel > channel_count for channel in remap):
-        raise ValueError(f"channel selection is out of range for source C={channel_count}")
+    count = int(meta.get("image_num_c", 1) or 1)
+    if max(channels) > count:
+        raise ImageRequestError(f"channel selection is out of range for source C={count}")
 
 
-def _parse_histogram_channels(
-    *,
-    channel: int | None,
-    channels: str | None,
-    scope: str,
-) -> list[int]:
+def _histogram_channels(channel: int | None, channels: str | None, scope: str) -> list[int]:
     if channel is not None and channels is not None:
-        raise ValueError("histogram channel selectors are ambiguous")
-    if channels is not None:
-        parts = channels.split(",")
-        if not parts or any(part.strip() == "" for part in parts):
-            raise ValueError("histogram channels must be a comma-separated integer list")
-        try:
-            selected = [int(part) for part in parts]
-        except ValueError as exc:
-            raise ValueError("histogram channels must be integers") from exc
-    else:
-        selected = [0 if channel is None else int(channel)]
-    if any(value < 0 for value in selected):
-        raise ValueError("histogram channel indices must be nonnegative")
-    if len(set(selected)) != len(selected):
-        raise ValueError("duplicate histogram channel indices are not allowed")
+        raise ImageRequestError("histogram channel selectors are ambiguous")
+    check_indices(channel=channel)
+    selected = parse_channels(channels) or [channel or 0]
     if scope == "volume" and len(selected) != 1:
-        raise ValueError("volume histogram requires exactly one channel")
-    return selected
+        raise ImageRequestError("volume histogram requires exactly one channel")
+    return [index + 1 for index in selected]
 
 
 def create_app(runner: Any = None, *, prefer_real: bool = True):
     try:
-        from fastapi import FastAPI, HTTPException, Request, Response
+        from fastapi import HTTPException, Response
+
+        from ultra_deepagents.imaging.web import image_app
     except Exception as exc:  # pragma: no cover - exercised only without fastapi
         raise RuntimeError(
             "image service requires fastapi/uvicorn (install the 'imaging' extra)"
         ) from exc
-    # Endpoint annotations are postponed by ``from __future__ import annotations``;
-    # expose the lazily imported request type so FastAPI can resolve it without making
-    # FastAPI/Starlette an import-time dependency of this module.
-    globals()["Request"] = Request
 
     if runner is None:
         from ultra_deepagents.imaging.pool import ImagePool
 
         runner = ImagePool(prefer_real=prefer_real)
 
-    app = FastAPI(title="Ultra Image Service", version="0.1.0")
+    app = image_app("Ultra Image Service")
     app.state.runner = runner
     scalar_volume_budget = _WeightedByteBudget(_scalar_volume_inflight_budget_bytes())
     app.state.scalar_volume_budget = scalar_volume_budget
-
-    from fastapi.responses import JSONResponse
 
     class _ScalarBudgetResponse(Response):
         def __init__(self, *, budget: _WeightedByteBudget, weight: int, **kwargs: Any) -> None:
@@ -581,47 +480,12 @@ def create_app(runner: Any = None, *, prefer_real: bool = True):
             finally:
                 await self._budget.release(self._weight)
 
-    # The engine raises ValueError for inputs it cannot decode or render — most often a
-    # malformed/unsupported file that libbioimage reads as a 0-sized region (after the
-    # engine's own transient-retry). That is a property of the FILE, not a server fault,
-    # so map it to 422 instead of a 500: the client shows a clean "preview unavailable"
-    # and monitoring doesn't count an undecodable upload as a server error. Genuine bugs
-    # (any other exception) keep the default 500.
-    decode_error_markers = (
-        "empty region",
-        "cannot encode",
-        "cannot decode",
-        "unsupported",
-        "out of range",
-        "channel selection",
-        "channel colors",
-        "tile size",
-        "duplicate channel",
-        "repeated",
-        "multiple scenes",
-        "source plane input",
-        "source generation",
-        "decode work does not match",
-        "read count does not match",
-    )
-
-    @app.exception_handler(ValueError)
-    async def _engine_value_error(_request, exc: ValueError) -> Any:
-        message = str(exc)
-        if any(marker in message.lower() for marker in decode_error_markers):
-            return JSONResponse(
-                status_code=422,
-                content={"error": "image could not be decoded or rendered", "detail": message},
-            )
-        return JSONResponse(status_code=500, content={"error": "internal error", "detail": message})
-
     @app.get("/healthz")
     async def healthz() -> dict[str, Any]:
         return {"status": "ok", "workers": runner.workers}
 
     @app.get("/tile")
     async def tile(
-        request: Request,
         path: str,
         level: int = 0,
         col: int = 0,
@@ -632,19 +496,11 @@ def create_app(runner: Any = None, *, prefer_real: bool = True):
         channels: str | None = None,
         channel_colors: str | None = None,
     ):
-        _reject_repeated_selectors(
-            request,
-            ("level", "col", "row", "size", "t", "z", "channels", "channel_colors"),
-        )
-        if min(level, col, row, t, z) < 0:
-            raise HTTPException(
-                status_code=422,
-                detail="tile level, coordinates, time, and z must be nonnegative",
-            )
-        size = _validate_tile_size(size)
-        remap, fuse_colors = _parse_fusion_request(channels, channel_colors)
+        check_indices(level=level, col=col, row=row, t=t, z=z)
+        check_tile_size(size)
+        remap, fuse_colors = parse_fusion(channels, channel_colors)
         path = await _localize_pyramid_async(path)
-        await _validate_channel_range(runner, path, remap)
+        await _check_channels(runner, path, remap)
         png = await runner.call(
             "tile",
             path,
@@ -661,7 +517,6 @@ def create_app(runner: Any = None, *, prefer_real: bool = True):
 
     @app.get("/slice")
     async def slice_plane(
-        request: Request,
         path: str,
         z: int | None = None,
         t: int | None = None,
@@ -673,28 +528,10 @@ def create_app(runner: Any = None, *, prefer_real: bool = True):
         scalar_threshold_value: float | None = None,
         scalar_threshold_foreground: str = "above",
     ):
-        _reject_repeated_selectors(
-            request,
-            (
-                "z",
-                "t",
-                "level",
-                "channels",
-                "channel_colors",
-                "full_resolution",
-                "scalar_render_mode",
-                "scalar_threshold_value",
-                "scalar_threshold_foreground",
-            ),
-        )
-        if any(value is not None and value < 0 for value in (z, t, level)):
-            raise HTTPException(
-                status_code=422,
-                detail="slice level, time, and z must be nonnegative",
-            )
-        remap, fuse_colors = _parse_fusion_request(channels, channel_colors)
+        check_indices(z=z, t=t, level=level)
+        remap, fuse_colors = parse_fusion(channels, channel_colors)
         path = await _localize_pyramid_async(path)
-        await _validate_channel_range(runner, path, remap)
+        await _check_channels(runner, path, remap)
         # full_resolution=False (transient z-scrub frame) lets the engine pick a
         # bounded pyramid level; the settled view (True) reads the native plane so
         # pixel measurements stay exact. An explicit level always wins.
@@ -722,9 +559,11 @@ def create_app(runner: Any = None, *, prefer_real: bool = True):
         channels: str | None = None,
         channel_colors: str | None = None,
     ):
-        remap, fuse_colors = _parse_fusion_request(channels, channel_colors)
+        check_indices(z=z, level=level)
+        check_thumbnail_size(max_size)
+        remap, fuse_colors = parse_fusion(channels, channel_colors)
         path = await _localize_pyramid_async(path)
-        await _validate_channel_range(runner, path, remap)
+        await _check_channels(runner, path, remap)
         png = await runner.call(
             "thumbnail",
             path,
@@ -738,22 +577,16 @@ def create_app(runner: Any = None, *, prefer_real: bool = True):
 
     @app.get("/atlas")
     async def atlas(
-        request: Request,
         path: str,
         level: int | None = None,
         t: int = 0,
         channels: str | None = None,
         channel_colors: str | None = None,
     ):
-        _reject_repeated_selectors(request, ("level", "t", "channels", "channel_colors"))
-        if (level is not None and level < 0) or t < 0:
-            raise HTTPException(
-                status_code=422,
-                detail="atlas level and time must be nonnegative",
-            )
-        remap, fuse_colors = _parse_fusion_request(channels, channel_colors)
+        check_indices(level=level, t=t)
+        remap, fuse_colors = parse_fusion(channels, channel_colors)
         path = await _localize_pyramid_async(path)
-        await _validate_channel_range(runner, path, remap)
+        await _check_channels(runner, path, remap)
         if getattr(runner, "workers", 1) > 1:
             # Multiple worker processes: fan the per-plane reads out across the pool
             # (the binding's global lock serializes them within one worker, so this is
@@ -786,19 +619,15 @@ def create_app(runner: Any = None, *, prefer_real: bool = True):
     ) -> dict[str, Any]:
         normalized_scope = str(scope).strip().lower()
         if normalized_scope not in {"display", "volume"}:
-            raise ValueError("unsupported histogram scope")
-        selected = _parse_histogram_channels(
-            channel=channel,
-            channels=channels,
-            scope=normalized_scope,
-        )
+            raise ImageRequestError("unsupported histogram scope")
+        selected = _histogram_channels(channel, channels, normalized_scope)
         return cast(
             dict[str, Any],
             await runner.call(
                 "histogram",
                 await _localize_pyramid_async(path),
                 bins=bins,
-                channels=[value + 1 for value in selected],
+                channels=selected,
                 t=t,
                 scope=normalized_scope,
             ),
@@ -822,10 +651,7 @@ def create_app(runner: Any = None, *, prefer_real: bool = True):
         # ffmpeg runs as a bounded subprocess, off the libbioimage decode pool.
         from ultra_deepagents.imaging import video
 
-        try:
-            png = await video.extract_poster(path, time_seconds=t, max_size=max_size)
-        except video.VideoError as exc:
-            return Response(content=str(exc), media_type="text/plain", status_code=415)
+        png = await video.extract_poster(path, time_seconds=t, max_size=max_size)
         return Response(
             content=png, media_type=_PNG, headers={"Cache-Control": "private, max-age=3600"}
         )
@@ -841,6 +667,11 @@ def create_app(runner: Any = None, *, prefer_real: bool = True):
         plan = await runner.call("scalar_plan", path, channel=channel, t=t, sampling=sampling)
         output_bytes = validate_scalar_plan(plan)
         resident_bytes = output_bytes * _SCALAR_VOLUME_RESIDENT_MULTIPLIER
+        if resident_bytes > scalar_volume_budget.capacity:
+            raise SourceTooLargeError(
+                f"scalar volume needs {resident_bytes} bytes of memory; the service may use "
+                f"{scalar_volume_budget.capacity} for all volumes"
+            )
         if not await scalar_volume_budget.try_acquire(resident_bytes):
             raise HTTPException(
                 status_code=503,
@@ -882,30 +713,15 @@ def create_app(runner: Any = None, *, prefer_real: bool = True):
     # These serve the frontend HDF5 explorer (frontend/src/components/viewer/hdf5).
     # The Go control plane resolves file_id -> path + forwards dataset_path (+ the
     # per-endpoint params). Response shapes are the frozen FE wire contract
-    # (frontend/src/types.ts Hdf5* types). An unknown dataset -> 404; a non-numeric/
-    # non-tabular/unsupported dataset -> 422 (via the ValueError handler above; the
-    # reader raises messages carrying an "unsupported" marker). Heavy reads run in the
-    # pool (runner.call), bounded + downsampled inside imaging/hdf5.py.
-    from ultra_deepagents.imaging.hdf5 import Hdf5DatasetNotFound
-
-    def _not_found(exc: Exception):
-        return JSONResponse(
-            status_code=404, content={"error": "dataset not found", "detail": str(exc)}
-        )
-
+    # (frontend/src/types.ts Hdf5* types). Heavy reads run in the pool (runner.call), bounded +
+    # downsampled inside imaging/hdf5.py.
     @app.get("/hdf5/dataset")
     async def hdf5_dataset(path: str, dataset_path: str, file_id: str = ""):
-        try:
-            return await runner.call("hdf5_dataset_summary", path, dataset_path, file_id=file_id)
-        except Hdf5DatasetNotFound as exc:
-            return _not_found(exc)
+        return await runner.call("hdf5_dataset_summary", path, dataset_path, file_id=file_id)
 
     @app.get("/hdf5/materials/dashboard")
     async def hdf5_materials_dashboard(path: str, file_id: str = ""):
-        try:
-            return await runner.call("hdf5_materials_dashboard", path, file_id=file_id)
-        except Hdf5DatasetNotFound as exc:
-            return _not_found(exc)
+        return await runner.call("hdf5_materials_dashboard", path, file_id=file_id)
 
     @app.get("/hdf5/preview/slice")
     async def hdf5_slice(
@@ -916,18 +732,15 @@ def create_app(runner: Any = None, *, prefer_real: bool = True):
         component: int = 0,
         feature_ids: str | None = None,
     ):
-        try:
-            png = await runner.call(
-                "hdf5_slice_png",
-                path,
-                dataset_path,
-                axis=axis,
-                index=index,
-                component=component,
-                feature_ids=feature_ids,
-            )
-        except Hdf5DatasetNotFound as exc:
-            return _not_found(exc)
+        png = await runner.call(
+            "hdf5_slice_png",
+            path,
+            dataset_path,
+            axis=axis,
+            index=index,
+            component=component,
+            feature_ids=feature_ids,
+        )
         return Response(
             content=png, media_type=_PNG, headers={"Cache-Control": "private, max-age=3600"}
         )
@@ -943,26 +756,20 @@ def create_app(runner: Any = None, *, prefer_real: bool = True):
         component: int = 0,
         feature_ids: str | None = None,
     ):
-        try:
-            png = await runner.call(
-                "hdf5_atlas_png",
-                path,
-                dataset_path,
-                component=component,
-                feature_ids=feature_ids,
-            )
-        except Hdf5DatasetNotFound as exc:
-            return _not_found(exc)
+        png = await runner.call(
+            "hdf5_atlas_png",
+            path,
+            dataset_path,
+            component=component,
+            feature_ids=feature_ids,
+        )
         return Response(
             content=png, media_type=_PNG, headers={"Cache-Control": "private, max-age=3600"}
         )
 
     @app.get("/hdf5/preview/scalar-volume")
     async def hdf5_scalar_volume(path: str, dataset_path: str, channel: int = 0):
-        try:
-            vol = await runner.call("hdf5_scalar_volume", path, dataset_path, channel=channel)
-        except Hdf5DatasetNotFound as exc:
-            return _not_found(exc)
+        vol = await runner.call("hdf5_scalar_volume", path, dataset_path, channel=channel)
         data, headers = _scalar_volume_envelope(vol)
         return Response(content=data, media_type="application/octet-stream", headers=headers)
 
@@ -970,32 +777,26 @@ def create_app(runner: Any = None, *, prefer_real: bool = True):
     async def hdf5_histogram(
         path: str, dataset_path: str, component: int = 0, bins: int = 24, file_id: str = ""
     ):
-        try:
-            return await runner.call(
-                "hdf5_histogram",
-                path,
-                dataset_path,
-                component=component,
-                bins=bins,
-                file_id=file_id,
-            )
-        except Hdf5DatasetNotFound as exc:
-            return _not_found(exc)
+        return await runner.call(
+            "hdf5_histogram",
+            path,
+            dataset_path,
+            component=component,
+            bins=bins,
+            file_id=file_id,
+        )
 
     @app.get("/hdf5/preview/table")
     async def hdf5_table(
         path: str, dataset_path: str, offset: int = 0, limit: int = 12, file_id: str = ""
     ):
-        try:
-            return await runner.call(
-                "hdf5_table",
-                path,
-                dataset_path,
-                offset=offset,
-                limit=limit,
-                file_id=file_id,
-            )
-        except Hdf5DatasetNotFound as exc:
-            return _not_found(exc)
+        return await runner.call(
+            "hdf5_table",
+            path,
+            dataset_path,
+            offset=offset,
+            limit=limit,
+            file_id=file_id,
+        )
 
     return app

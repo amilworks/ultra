@@ -21,6 +21,7 @@ from ultra_deepagents.imaging.engine import (
     LibBioImageEngine,
     StubEngine,
 )
+from ultra_deepagents.imaging.errors import EmptyRegionError, SourceDecodeError
 from ultra_deepagents.imaging.job import run_derive_pyramid_job
 
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
@@ -406,7 +407,7 @@ def test_thumbnail_retries_transient_empty_region():
     def render(self, path, pipeline):
         calls["n"] += 1
         if calls["n"] == 1:
-            raise ValueError(_EMPTY_REGION)
+            raise EmptyRegionError(_EMPTY_REGION)
         return _PNG_MAGIC
 
     engine = _engine_with_render(_HUGE_META, render)
@@ -420,7 +421,7 @@ def test_thumbnail_drops_level_on_final_attempt():
     def render(self, path, pipeline):
         pipelines_seen.append(pipeline)
         if len(pipelines_seen) < 3:  # both computed-level attempts come back empty
-            raise ValueError(_EMPTY_REGION)
+            raise EmptyRegionError(_EMPTY_REGION)
         return _PNG_MAGIC
 
     engine = _engine_with_render(_HUGE_META, render)
@@ -435,10 +436,10 @@ def test_thumbnail_raises_when_region_stays_empty():
 
     def render(self, path, pipeline):
         calls["n"] += 1
-        raise ValueError(_EMPTY_REGION)
+        raise EmptyRegionError(_EMPTY_REGION)
 
     engine = _engine_with_render(_HUGE_META, render)
-    with pytest.raises(ValueError, match="empty region"):
+    with pytest.raises(EmptyRegionError):
         engine.thumbnail("/huge.tif", max_size=512)
     assert calls["n"] == 3  # exhausts [level, level, None] then surfaces
 
@@ -448,7 +449,7 @@ def test_thumbnail_does_not_retry_unrelated_value_error():
 
     def render(self, path, pipeline):
         calls["n"] += 1
-        raise ValueError("cannot encode array with ndim=5")
+        raise SourceDecodeError("cannot encode array with ndim=5")
 
     engine = _engine_with_render(_HUGE_META, render)
     with pytest.raises(ValueError, match="ndim=5"):
@@ -536,7 +537,7 @@ def test_libbioimage_slice_scrub_reads_bounded_level_but_settled_reads_native():
 
 
 def test_atlas_plan_tolerates_none_colors():
-    # _parse_fusion_request can yield None for a selected channel with no LUT color;
+    # parse_fusion can yield None for a selected channel with no LUT color;
     # atlas_plan must preserve None (composite_channels skips it), not tuple(None).
     import numpy as np
 
@@ -770,7 +771,7 @@ def test_tile_level0_out_of_grid_keeps_empty_region_error():
     np = pytest.importorskip("numpy")
     plane = np.zeros((600, 600), dtype="uint8")
     engine = _fallback_engine(width=600, height=600, plane=plane)
-    with pytest.raises(ValueError, match="empty region"):
+    with pytest.raises(EmptyRegionError):
         engine.tile("/planar.tif", level=0, col=2, row=0, tile_size=512)  # x1=1024 >= 600
 
 
@@ -778,7 +779,7 @@ def test_tile_nonzero_level_empty_region_is_not_fallback():
     np = pytest.importorskip("numpy")
     plane = np.zeros((600, 600), dtype="uint8")
     engine = _fallback_engine(width=600, height=600, plane=plane)
-    with pytest.raises(ValueError, match="empty region"):
+    with pytest.raises(EmptyRegionError):
         engine.tile("/planar.tif", level=1, col=0, row=0, tile_size=512)
 
 
@@ -786,7 +787,7 @@ def test_tile_level0_fallback_respects_pixel_budget():
     np = pytest.importorskip("numpy")
     plane = np.zeros((4, 4), dtype="uint8")  # would "work", but the plane claims gigapixel
     engine = _fallback_engine(width=100_000, height=100_000, plane=plane)
-    with pytest.raises(ValueError, match="empty region"):
+    with pytest.raises(EmptyRegionError):
         engine.tile("/giga.tif", level=0, col=0, row=0, tile_size=512)
 
 

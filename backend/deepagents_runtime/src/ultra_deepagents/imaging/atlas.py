@@ -21,6 +21,8 @@ import operator
 import os
 from typing import Any
 
+from ultra_deepagents.imaging.errors import ImageRequestError, SourceTooLargeError
+
 __all__ = [
     "SCALAR_MASK_MAX_GRID_CROSSINGS",
     "SCALAR_MASK_MAX_BYTES",
@@ -90,7 +92,7 @@ def plan_scalar_preview(
             break
         candidates = over_dimension or [i for i, value in enumerate(grid) if value > 1]
         if not candidates:
-            raise ValueError("scalar preview geometry cannot satisfy the bounded policy")
+            raise SourceTooLargeError("scalar preview geometry cannot satisfy the bounded policy")
         axis = min(candidates, key=lambda i: (physical[i] * factors[i], -grid[i], i))
         factors[axis] *= 2
 
@@ -183,7 +185,7 @@ def validate_scalar_plan(plan: dict) -> int:
     if sampling not in {"box", "nearest"}:
         raise ValueError("scalar volume sampling is unsupported")
     if sampling == "nearest" and policy != SCALAR_MASK_NATIVE_POLICY:
-        raise ValueError("unsupported nearest scalar sampling: exact Mask plan required")
+        raise ImageRequestError("unsupported nearest scalar sampling: exact Mask plan required")
     if policy == SCALAR_MASK_NATIVE_POLICY and sampling != "nearest":
         raise ValueError("exact Mask plans require nearest scalar sampling")
     if policy == SCALAR_MASK_NATIVE_POLICY:
@@ -197,30 +199,29 @@ def validate_scalar_plan(plan: dict) -> int:
             _scalar_plan_integer(plan, "downsample_y"),
             _scalar_plan_integer(plan, "downsample_z"),
         )
-        if (
-            (source_width, source_height, source_depth) != (width, height, depth)
-            or factors != (1, 1, 1)
+        if (source_width, source_height, source_depth) != (width, height, depth) or factors != (
+            1,
+            1,
+            1,
         ):
             raise ValueError("scalar mask plan must preserve the native source grid")
         if max(width, height, depth) > SCALAR_MASK_MAX_DIMENSION:
-            raise ValueError("scalar mask plan is exceeding the native texture dimension limit")
-        if width + height + depth > SCALAR_MASK_MAX_GRID_CROSSINGS:
-            raise ValueError(
-                "scalar mask plan is exceeding the exact DDA crossing limit"
+            raise SourceTooLargeError(
+                "scalar mask plan is exceeding the native texture dimension limit"
             )
+        if width + height + depth > SCALAR_MASK_MAX_GRID_CROSSINGS:
+            raise SourceTooLargeError("scalar mask plan is exceeding the exact DDA crossing limit")
     else:
         if max(width, height, depth) > SCALAR_PREVIEW_MAX_DIMENSION:
-            raise ValueError("scalar volume plan is exceeding the preview dimension limit")
+            raise SourceTooLargeError("scalar volume plan is exceeding the preview dimension limit")
         if width * height * depth > SCALAR_PREVIEW_MAX_VOXELS:
-            raise ValueError("scalar volume plan is exceeding the preview voxel limit")
+            raise SourceTooLargeError("scalar volume plan is exceeding the preview voxel limit")
     output_limit = (
-        SCALAR_MASK_MAX_BYTES
-        if policy == SCALAR_MASK_NATIVE_POLICY
-        else SCALAR_VOLUME_MAX_BYTES
+        SCALAR_MASK_MAX_BYTES if policy == SCALAR_MASK_NATIVE_POLICY else SCALAR_VOLUME_MAX_BYTES
     )
     if output_bytes <= 0 or output_bytes > output_limit:
         label = "exact Mask" if policy == SCALAR_MASK_NATIVE_POLICY else "scalar volume"
-        raise ValueError(
+        raise SourceTooLargeError(
             f"{label} plan requires {output_bytes} bytes, exceeding the {output_limit} byte limit"
         )
     return output_bytes
@@ -241,9 +242,7 @@ def validate_scalar_source_generation(value: Any) -> tuple[int, int, int, int, i
         try:
             parsed.append(operator.index(raw))
         except TypeError as exc:
-            raise ValueError(
-                f"exact Mask source generation {field} must be an integer"
-            ) from exc
+            raise ValueError(f"exact Mask source generation {field} must be an integer") from exc
     generation = tuple(parsed)
     if generation[0] != SCALAR_SOURCE_GENERATION_VERSION:
         raise ValueError("exact Mask source generation version is unsupported")
@@ -276,9 +275,9 @@ def validate_scalar_decoder_admission(plan: dict) -> int:
     if admitted_bytes != _scalar_plan_integer(plan, "bytes_per_voxel"):
         raise ValueError("exact Mask decoder admission byte width does not match its plan")
     if work_bytes <= 0 or work_bytes > SCALAR_DECODE_WORK_MAX_BYTES:
-        raise ValueError("exact Mask decoder admission exceeds its work envelope")
+        raise SourceTooLargeError("exact Mask decoder admission exceeds its work envelope")
     if read_count <= 0 or read_count > SCALAR_DECODE_MAX_READS:
-        raise ValueError("exact Mask decoder admission exceeds its read envelope")
+        raise SourceTooLargeError("exact Mask decoder admission exceeds its read envelope")
     return work_bytes
 
 
@@ -409,10 +408,7 @@ async def assemble_scalar_volume(
         or plan_sampling != requested_sampling
     ):
         raise ValueError("scalar volume plan selection does not match its request")
-    exact_mask = (
-        str(plan.get("preview_policy", "")).strip().lower()
-        == SCALAR_MASK_NATIVE_POLICY
-    )
+    exact_mask = str(plan.get("preview_policy", "")).strip().lower() == SCALAR_MASK_NATIVE_POLICY
     if exact_mask:
         validate_scalar_decoder_admission(plan)
     depth = plan["depth"]

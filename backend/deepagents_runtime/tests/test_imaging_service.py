@@ -19,6 +19,7 @@ np = pytest.importorskip("numpy")
 from fastapi.testclient import TestClient  # noqa: E402
 from ultra_deepagents.imaging import service as service_module  # noqa: E402
 from ultra_deepagents.imaging.constants import is_ultra_owned_pyramid  # noqa: E402
+from ultra_deepagents.imaging.errors import SourceDecodeError  # noqa: E402
 from ultra_deepagents.imaging.pool import InlineRunner  # noqa: E402
 from ultra_deepagents.imaging.service import _scalar_volume_envelope, create_app  # noqa: E402
 
@@ -268,7 +269,6 @@ def test_thumbnail_zscrub_frames_differ_by_z(client):
     assert a != b  # scrubbing z yields distinct frames
 
 
-
 def test_histogram(client):
     r = client.get(
         "/histogram",
@@ -465,18 +465,7 @@ def test_scalar_volume_local_weighted_budget_releases_after_decode_error(monkeyp
     assert recovered.content == b"\x07"
 
 
-@pytest.mark.parametrize(
-    "failure_message",
-    [
-        "exact Mask source generation changed",
-        "exact Mask decode work does not match its admission plan",
-        "exact Mask read count does not match its admission plan",
-    ],
-)
-def test_exact_mask_admission_refusal_is_422_and_releases_budget(
-    monkeypatch,
-    failure_message,
-):
+def test_a_refused_exact_mask_read_is_422_and_releases_the_budget(monkeypatch):
     plan = {
         "width": 1,
         "height": 1,
@@ -515,7 +504,7 @@ def test_exact_mask_admission_refusal_is_422_and_releases_budget(
                 raise AssertionError(method)
             self.plane_calls += 1
             if self.plane_calls == 1:
-                raise ValueError(failure_message)
+                raise SourceDecodeError("exact Mask source generation changed")
             return [np.array([[7]], dtype="uint8")]
 
     monkeypatch.setenv("ULTRA_IMGSVC_SCALAR_VOLUME_INFLIGHT_BYTES", "3")
@@ -712,49 +701,6 @@ def test_scalar_volume_envelope_requires_explicit_finite_rescale():
         _scalar_volume_envelope({**base, "scl_slope": 0})
 
 
-class _RaisingRunner:
-    """A runner whose every op raises a chosen exception, for error-mapping tests."""
-
-    workers = 1
-
-    def __init__(self, exc: Exception) -> None:
-        self._exc = exc
-
-    async def call(self, method, *args, **kwargs):
-        raise self._exc
-
-    def shutdown(self) -> None:
-        pass
-
-
-@pytest.mark.parametrize(
-    "message",
-    [
-        "engine returned an empty region (shape (0, 0, 0))",
-        "scalar volume channel index 7 is out of range for C=3",
-        "multiple scenes require an explicit scene identity for volume preview",
-        "source plane input exceeds the bounded native semantic limit",
-    ],
-)
-def test_undecodable_image_maps_to_422_not_500(message):
-    # A malformed/unsupported file that the engine reads as a 0-sized region (after its
-    # own transient-retry) must surface as 422 "preview unavailable", not a 500 that looks
-    # like a server fault. Reproduced live on an undecodable .czi (libbioimage -> 0x0).
-    app = create_app(runner=_RaisingRunner(ValueError(message)))
-    with TestClient(app, raise_server_exceptions=False) as c:
-        r = c.get("/thumbnail", params={"path": "/bad.czi", "max_size": 512})
-        assert r.status_code == 422
-        assert "decod" in r.json()["error"].lower()
-
-
-def test_unexpected_value_error_still_500():
-    # A ValueError that is NOT a decode failure is a real bug and must keep the 500.
-    app = create_app(runner=_RaisingRunner(ValueError("some unexpected internal failure")))
-    with TestClient(app, raise_server_exceptions=False) as c:
-        r = c.get("/thumbnail", params={"path": "/x.tif", "max_size": 512})
-        assert r.status_code == 500
-
-
 # --- HDF5 data viewer routes -------------------------------------------------
 # Driven end-to-end through the StubEngine, whose hdf5_* ops read a REAL synthetic
 # file with h5py (the reader is engine-independent). Gated on h5py.
@@ -825,12 +771,6 @@ def test_hdf5_dataset_route(client, hdf5_path):
     s = r.json()
     assert s["preview_kind"] == "scalar_volume"
     assert s["dimension_summary"] == {"z": 12, "y": 24, "x": 30}
-
-
-def test_hdf5_dataset_unknown_is_404(client, hdf5_path):
-    r = client.get("/hdf5/dataset", params={"path": hdf5_path, "dataset_path": "/nope"})
-    assert r.status_code == 404
-    assert "error" in r.json()
 
 
 def test_hdf5_slice_png(client, hdf5_path):

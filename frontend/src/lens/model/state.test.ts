@@ -38,6 +38,7 @@ import {
   stepTime,
   tidyChannels,
   toggleChannel,
+  type Cover,
   type Edit,
   type LensState,
   type Spot,
@@ -86,8 +87,8 @@ describe("nothing changes that nobody touched", () => {
     ["the one whose contrast is set is switched off", toggleChannel(2), ["shown", "active"]],
     ["another one has its contrast set", chooseActive(1), ["active"]],
     ["the list of all channels is opened", tidyChannels(), ["tried"]],
-    ["another view is chosen", chooseView("volume"), ["view", "showsMetadata"]],
-    ["the same view is chosen", chooseView("slices"), ["showsMetadata"]],
+    ["another view is chosen", chooseView("volume"), ["view", "cover"]],
+    ["the same view is chosen", chooseView("slices"), ["cover"]],
     ["another direction is chosen", chooseDirection(0), ["across"]],
     ["a channel has another contrast", setWindow(1, WINDOW), ["channels"]],
     ["the point is put somewhere", putPoint([1, 2, 3]), ["point"]],
@@ -130,14 +131,22 @@ describe("the views", () => {
     expect(after(flat, chooseView("slices")).view).toBe("2d");
     expect(after(flat, chooseView("volume")).view).toBe("2d");
     expect(after(flat, chooseDirection(0)).across).toBe(2);
-    expect(after(flat, chooseView("metadata")).showsMetadata).toBe(true);
+    expect(after(flat, chooseView("metadata")).cover).toBe("metadata");
   });
 
-  it("come back from behind the metadata as they were", () => {
-    const state = after(CELLS, chooseView("slices"), chooseView("metadata"));
-    expect(state).toMatchObject({ view: "slices", showsMetadata: true });
-    for (const like of [CELLS, PHOTO]) {
-      expect(after(like, chooseView("metadata"), chooseView("2d")).showsMetadata).toBe(false);
+  it("have the data among them only if there is more in the file than pictures", () => {
+    expect(after(CELLS, chooseView("data")).cover).toBeNull();
+    expect(after({ ...CELLS, hasMore: true }, chooseView("data")).cover).toBe("data");
+  });
+
+  it("come back from behind what covers them as they were", () => {
+    for (const cover of ["data", "metadata"] as const) {
+      const state = after({ ...CELLS, hasMore: true }, chooseView("slices"), chooseView(cover));
+      expect(state).toMatchObject({ view: "slices", cover });
+      for (const like of [CELLS, PHOTO]) {
+        const shown = after({ ...like, hasMore: true }, chooseView(cover), chooseView("2d"));
+        expect(shown.cover).toBeNull();
+      }
     }
   });
 });
@@ -384,9 +393,15 @@ describe("files with their samples at the same places", () => {
     expect(next({ ...CELLS, times: 2 }, CELLS, [setTime(7)]).time).toBe(1);
   });
 
-  it("go on showing what they say about themselves", () => {
-    const before = { state: after(CELLS, chooseView("metadata")), file: fileLike(CELLS) };
-    expect(continueFrom(before)(after(OTHER), fileLike(OTHER)).showsMetadata).toBe(true);
+  it("go on showing what they say about themselves, and their data if they have any", () => {
+    const coverOf = (cover: Cover, next: FileLike) => {
+      const like = { ...CELLS, hasMore: true };
+      const before = { state: after(like, chooseView(cover)), file: fileLike(like) };
+      return continueFrom(before)(after(next), fileLike(next)).cover;
+    };
+    expect(coverOf("metadata", OTHER)).toBe("metadata");
+    expect(coverOf("data", { ...OTHER, hasMore: true })).toBe("data");
+    expect(coverOf("data", OTHER)).toBeNull();
   });
 
   it("share nothing if their samples are elsewhere", () => {

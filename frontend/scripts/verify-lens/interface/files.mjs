@@ -451,10 +451,24 @@ export const RECORDING = {
   channels: [{}, {}, {}],
 };
 
+/** The structure of a metal, in an HDF5 file. It holds more than pictures: what that is, the mock
+ * server says, which knows a file by this name. */
+export const METAL = fileOf({
+  id: "file_hdf5_dream3d",
+  name: "metal.dream3d",
+  format: "hdf5",
+  size: [24, 18, 10],
+  steps: [1, 1, 1],
+  unit: null,
+  positionText: (position) => `${position.join(", ")} voxels`,
+  channels: [{ window: WINDOW }],
+  codeAt: ([x, y, z]) => STEP * (20 + ((5 * x + 3 * y + 13 * z) % 220)),
+});
+
 export const FILES = [
   ...[CELLS, YEAST, MITOSIS, HEAD, PLAIN, PHOTO, DARK, HEIGHTS],
   ...[HOLLOW, UNSTAINED, MASKS, NUCLEI, STORE, TISSUE, SCREEN, PLATE, DOSES, DEEP, BRANCH],
-  RECORDING,
+  ...[RECORDING, METAL],
 ];
 
 /** As the server lists them. */

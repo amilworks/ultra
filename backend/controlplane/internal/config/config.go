@@ -162,7 +162,7 @@ func Load() Config {
 		WorkerToken:            envString("ULTRA_CONTROL_WORKER_TOKEN", ""),
 		LensEngineEnabled:      envBool("ULTRA_CONTROL_LENS_ENGINE_ENABLED", false),
 		LensEngineFormats: envStringListOr("ULTRA_CONTROL_LENS_ENGINE_FORMATS",
-			"ome-zarr", "nifti", "freesurfer", "tiff", "png", "jpeg", "czi", "lsm", "nd2", "lif", "video", "converted"),
+			"ome-zarr", "nifti", "freesurfer", "tiff", "png", "jpeg", "czi", "lsm", "nd2", "lif", "ims", "hdf5", "video", "converted"),
 	}
 }
 

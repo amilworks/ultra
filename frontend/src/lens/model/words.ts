@@ -327,8 +327,8 @@ const NOTES: Record<string, string> = {
   "planes:elsewhere": "Some planes are in other files. They are shown as 0.",
   "planes:missing": "The file does not say where some planes are. They are shown as 0.",
   "pages:ignored":
-    "Some pages of the file cannot be read, are too large, or only say where others are " +
-    "transparent. They were left out.",
+    "Some pages or pictures of the file were left out. They cannot be read, are too large or too " +
+    "many, or only say where others are transparent.",
   "photometric:palette-ignored": "The file has colors for its values, which are not used here.",
   "channel:alpha-ignored": "The file says how opaque each pixel is, which is not shown.",
   "orientation:ignored":

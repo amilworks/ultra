@@ -37,12 +37,13 @@ func (picture *lensPicture) across() (levels []lensLevel) {
 		return nil
 	}
 	// To read a few samples of each row takes as long as to read whole rows. What is packed can
-	// only be unpacked in whole strips or tiles, with all the channels that are in them.
+	// only be unpacked in whole blocks, with all the channels and planes that are in them.
 	block, most := lensBlock{width: base[4], height: 1}, int64(lensMaxVolumeBytes)
 	if picture.packed != nil {
 		block, most = *picture.packed, lensMaxUnpackedBytes
-		channels := max(block.bytes/(block.width*block.height*sample), 1)
-		bytes = bytes / shown * lensCeil(shown, channels) * channels
+		channels := max(block.bytes/(block.width*block.height*block.depth*sample), 1)
+		planes := lensCeil(base[2], block.depth) * block.depth
+		bytes = lensCeil(shown, channels) * channels * planes * base[3] * base[4] * sample
 	}
 	for _, flat := range [...]struct {
 		path  string

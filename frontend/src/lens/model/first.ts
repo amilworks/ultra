@@ -39,7 +39,7 @@ export const firstState = (file: LensFile): LensState => {
   );
   return {
     view: "2d",
-    showsMetadata: false,
+    cover: null,
     across: firstDirection(file),
     time: info.initialTime,
     point: info.initialIndex,

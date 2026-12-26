@@ -382,6 +382,10 @@ func TestLensRecognisesAFileByItsNameOrType(t *testing.T) {
 		{"a.nii", "", lensFormatNIfTI}, {"a.dscalar.nii", "", ""}, {"a.gif", "image/gif", ""}, {"png", "", ""},
 		{"a.czi", "", lensFormatCZI}, {"A.ND2 ", "application/octet-stream", lensFormatND2}, {"a.lif", "", lensFormatLIF},
 		{"a.lsm", "image/tiff", lensFormatLSM}, {"a.lif_15", "", ""}, {"a.oib", "", ""},
+		{"a.h5", "", lensFormatHDF5}, {"a.HDF5 ", "application/x-hdf5", lensFormatHDF5}, {"a.Dream3D", "", lensFormatHDF5},
+		{"a.hdf", "", lensFormatHDF5}, {"a.he5", "", lensFormatHDF5}, {"a.h5ebsd", "", lensFormatHDF5}, {"a.nxs", "", lensFormatHDF5},
+		{"a.h5_2", "", lensFormatHDF5}, {"a.h5_v2.tif", "", lensFormatTIFF}, {"a.h5_v2", "", ""}, {"h5", "application/x-hdf5", ""},
+		{"a.h5ad", "", ""}, {"a.loom", "", ""}, {"a.ims", "", lensFormatIMS}, {"A.IMS ", "application/x-hdf5", lensFormatIMS},
 	} {
 		record := resourceRecord{OriginalName: test.name, ContentType: test.kind, SHA256: digest}
 		if got := lensFormatOf(record, "/data/"+digest); got != test.want {

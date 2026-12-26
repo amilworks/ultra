@@ -244,7 +244,7 @@ func TestLensPicturesOfAFileGetHelp(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer file.close()
-	picture, _, err := file.locate("")
+	picture, err := file.picture(t.Context(), 0)
 	if err != nil {
 		t.Fatal(err)
 	}

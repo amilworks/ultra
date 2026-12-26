@@ -78,7 +78,7 @@ const send = (response, type, body, cache = "no-store") =>
 const answerFor = async ({ file, part, request, response }, changes) => {
   if (part === "viewer") {
     const info = await fetch(new URL(request.url, mock)).then((answer) => answer.json());
-    const lens = { supported: true, format: "ome-zarr" };
+    const lens = { supported: true, format: file.format ?? "ome-zarr" };
     send(response, "application/json", JSON.stringify({ ...info, lens, ...changes }));
   } else if (part === "lens") {
     const { searchParams } = new URL(request.url, "http://localhost");

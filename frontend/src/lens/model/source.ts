@@ -45,6 +45,8 @@ export interface LensFile {
   flat: Axis | null;
   /** Whether lengths have a meaning beyond the number of samples. */
   isCalibrated: boolean;
+  /** Whether there is more in the file than pictures, such as tables. The workspace shows that. */
+  hasMore: boolean;
 }
 
 const PLANES: LensFile["directions"] = [
@@ -75,11 +77,19 @@ const hasWindows = ({ semantics, voxel, times }: SourceInfo, [, , planes]: Vec3)
   semantics === "intensity" ||
   (semantics === "rgb" && (voxel !== "u8" || planes > 1 || times > 1));
 
+/** What the engine does not know about a file. */
+export interface About {
+  /** The plate that it is a field of. */
+  plate?: Plate | null;
+  /** Whether the server or somebody has said what the numbers are. */
+  isSaid?: boolean;
+  /** Whether there is more in it than pictures. */
+  hasMore?: boolean;
+}
+
 export const describeFile = (
   opened: Opened,
-  plate: Plate | null = null,
-  /** Whether the server or somebody has said what the numbers are. */
-  isSaid = false,
+  { plate = null, isSaid = false, hasMore = false }: About = {},
 ): LensFile => {
   const { info, units, notes } = opened;
   const { size } = info.levels[0].geometry;
@@ -103,6 +113,7 @@ export const describeFile = (
     hasDepth: flat === null,
     flat,
     isCalibrated: units.length !== "px" && units.length !== "voxels",
+    hasMore,
   };
 };
 

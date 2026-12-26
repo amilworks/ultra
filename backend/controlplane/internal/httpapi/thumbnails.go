@@ -517,7 +517,10 @@ func (deps ServerDeps) fileThumbnail(ctx context.Context, record resourceRecord,
 			return nil, err
 		}
 		defer file.close()
-		picture := file.picture(0)
+		picture, err := file.picture(ctx, 0)
+		if err != nil {
+			return nil, err
+		}
 		return deps.lens.withProcessor(ctx, lensThumbnailWork, func(ctx context.Context) ([]byte, error) {
 			return picture.thumbnailPNG(ctx, picture.firstAxis(), lensAsStored)
 		})

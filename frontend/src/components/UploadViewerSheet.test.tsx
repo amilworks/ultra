@@ -6,6 +6,7 @@ import type { UploadedFileRecord, UploadViewerInfo } from "@/types";
 
 import type { LensViewerProps } from "../lens/LensViewer";
 import { preferences, setPreferences } from "../lens/preferences";
+import type { Hdf5ContentsProps as Hdf5Contents } from "./viewer/hdf5/Hdf5Overview";
 import {
   mergeViewerCalibrations,
   normalizeSurface,
@@ -36,11 +37,35 @@ vi.mock("./viewer/ImageViewerShell", () => ({
   },
 }));
 
+/** What the contents of an HDF5 file throw when they are next on the page. */
+let dataError: Error | null = null;
+
+vi.mock("./viewer/hdf5/Hdf5Overview", () => {
+  const Contents = ({ showsMaps, ...datasets }: Partial<Hdf5Contents>) => {
+    if (dataError) throw dataError;
+    return (
+      <>
+        <p>{showsMaps === false ? "Without maps" : "With maps"}</p>
+        <p>{datasets.selectedDatasetPath ?? "Nothing selected"}</p>
+        <button onClick={() => datasets.onSelectedDatasetPathChange?.("/Table")}>Table</button>
+      </>
+    );
+  };
+  return {
+    Hdf5Contents: Contents,
+    Hdf5ViewerShell: (datasets: Partial<Hdf5Contents>) => (
+      <section aria-label="HDF5 viewer">
+        <Contents {...datasets} />
+      </section>
+    ),
+  };
+});
+
 /** What Lens throws when it is next on the page. */
 let lensError: Error | null = null;
 
 vi.mock("../lens/LensViewer", () => ({
-  LensViewer: ({ fileId, row, isFolder, context, ...on }: LensViewerProps) => {
+  LensViewer: ({ fileId, row, isFolder, context, data, ...on }: LensViewerProps) => {
     const { onOpened, onRefused, onNoGpu, onUsePrevious, previousName = "the previous viewer" } = on;
     if (lensError) throw lensError;
     return (
@@ -48,6 +73,7 @@ vi.mock("../lens/LensViewer", () => ({
         {fileId}
         <p>{context}</p>
         <p>{isFolder ? "A folder" : "One file"}</p>
+        {data ? <div role="group" aria-label="Data">{data}</div> : null}
         <button onClick={() => fileId && onOpened(fileId, [512, 512, 40], null)}>
           Finish opening
         </button>
@@ -545,6 +571,7 @@ describe("UploadViewerWorkspace with Lens", () => {
     setPreferences({ usesPrevious: false });
     lensError = null;
     shellError = null;
+    dataError = null;
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -833,6 +860,64 @@ describe("UploadViewerWorkspace with Lens", () => {
       await player();
       show("film.mp4");
       expect((await lens()).dataset.row).toBe("file_scan file_film");
+    });
+  });
+
+  describe("and an HDF5 file", () => {
+    const grains: UploadedFileRecord = { ...scan, file_id: "file_h5", original_name: "grains.h5" };
+    const openGrains = (lens: UploadViewerInfo["lens"]) =>
+      workspace([grains, scan], async (id) =>
+        id === "file_scan"
+          ? infoAbout(scan)
+          : infoAbout(grains, { kind: "hdf5", hdf5: {} as UploadViewerInfo["hdf5"], lens })
+      );
+    const pictures = { supported: true, format: "hdf5" };
+    const data = () => screen.findByRole("group", { name: "Data" });
+    const hdf5Viewer = () => screen.findByRole("region", { name: "HDF5 viewer" });
+
+    it("shows its pictures there, and all else that is in it as its data", async () => {
+      openGrains(pictures);
+      expect(await lens()).toHaveTextContent("file_h5");
+      expect(await screen.findByText("Without maps")).toBeInTheDocument();
+      expect(await data()).toHaveTextContent("Without maps");
+      fireEvent.mouseDown(screen.getByRole("tab", { name: "scan.tif" }));
+      await waitFor(() => expect(screen.queryByRole("group", { name: "Data" })).toBeNull());
+      expect(await lens()).toHaveTextContent("file_scan");
+    });
+
+    it("stays in the previous viewer if it has no pictures, or if they cannot be read", async () => {
+      openGrains({ supported: false, reason: "format" });
+      expect(await hdf5Viewer()).toHaveTextContent("With maps");
+      expect(wayBack()).not.toBeInTheDocument();
+    });
+
+    it("goes there if Lens refuses it after all", async () => {
+      openGrains(pictures);
+      await data();
+      press("Refuse");
+      expect(await hdf5Viewer()).toBeInTheDocument();
+    });
+
+    it("keeps the dataset that was chosen when somebody goes from one viewer to the other", async () => {
+      openGrains(pictures);
+      expect(await data()).toHaveTextContent("Nothing selected");
+      press("Table");
+      expect(await data()).toHaveTextContent("/Table");
+      press("Use the previous viewer");
+      expect(await hdf5Viewer()).toHaveTextContent("/Table");
+      press("Use the new viewer");
+      expect(await data()).toHaveTextContent("/Table");
+    });
+
+    it("goes on showing its pictures when its data cannot be shown", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      dataError = new Error("undefined is not a function");
+      openGrains(pictures);
+      expect(await screen.findByRole("alert")).toHaveTextContent("The data couldn’t be shown");
+      expect(await lens()).toHaveTextContent("file_h5");
+      dataError = null;
+      press("Try again");
+      expect(await data()).toHaveTextContent("Without maps");
     });
   });
 

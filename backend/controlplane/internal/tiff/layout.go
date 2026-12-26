@@ -100,10 +100,10 @@ func (layout *layout) area() float64 {
 func (layout *layout) notes() []string {
 	var notes []string
 	if layout.perPixel > layout.channels {
-		notes = append(notes, noteAlpha)
+		notes = append(notes, NoteAlpha)
 	}
 	if layout.isTurned {
-		notes = append(notes, noteTurned)
+		notes = append(notes, NoteTurned)
 	}
 	return notes
 }

@@ -24,8 +24,8 @@ const (
 	lensMaxCoarseBytes = 512 << 20
 	// lensMaxBlockBytes is the most that a strip or tile may have if it is packed. It is unpacked
 	// as a whole, and lensPartsBytes has to have room for a few of them. All those together that
-	// a few rows of a computed level need may have as much, or they would be unpacked again for
-	// the next rows.
+	// a chunk or a few rows of a computed level need may have as much, or they would be unpacked
+	// again for the next one.
 	lensMaxBlockBytes = lensPartsBytes / 3
 	// lensMaxWorkBytes is the most memory that a chunk of a computed level may need, so that two
 	// can be made at the same time.
@@ -81,22 +81,35 @@ func (picture *lensPicture) check() error {
 	return nil
 }
 
-// canUnpack reports whether the strips or tiles that a few rows of a computed level need can be
-// kept until the next rows are made. If a plane is a single strip, those are whole planes.
+// canUnpack reports whether the blocks that a chunk or a few rows of a computed level need can be kept
+// until the next ones are made. If a plane is a single strip, those are whole planes. And if a block
+// has many planes, there are many for each of them.
 func (picture *lensPicture) canUnpack() bool {
-	return picture.packed == nil || !slices.ContainsFunc(picture.computed(coarse.Average), func(level lensLevel) bool {
-		return picture.blocks(level)*picture.packed.bytes > lensMaxBlockBytes
-	})
+	if picture.packed == nil {
+		return true
+	}
+	isTooMuch := func(blocks int64) bool { return blocks > lensMaxBlockBytes/picture.packed.bytes }
+	return !isTooMuch(picture.blocksOf(picture.grids[0].chunk, picture.grids[0].chunk)) &&
+		!slices.ContainsFunc(picture.computed(coarse.Average), func(level lensLevel) bool {
+			return isTooMuch(picture.blocks(level))
+		})
 }
 
-// blocks is the most strips or tiles of level 0 that the bands next to each other in a chunk need.
+// blocks is the most blocks of level 0 that the bands next to each other in a chunk need.
 func (picture *lensPicture) blocks(level lensLevel) int64 {
-	base, block := picture.grids[0].shape, picture.packed
 	_, rows, _ := picture.bandSize(level)
-	across := level.chunk[4] * level.factor[0]
-	return lensTouched(across, across, block.width, base[4]) *
-		lensTouched(level.factor[1], rows*level.factor[1], block.height, base[3]) *
-		min(level.factor[2], base[2])
+	step := [5]int64{1, 1, level.factor[2], level.factor[1], level.chunk[4] * level.factor[0]}
+	size := step
+	size[3] *= rows
+	return picture.blocksOf(step, size)
+}
+
+// blocksOf is the most blocks of level 0 that have a part of a box, if it begins at a multiple of step.
+func (picture *lensPicture) blocksOf(step, size [5]int64) int64 {
+	base, block := picture.grids[0].shape, picture.packed
+	return lensTouched(step[2], size[2], block.depth, base[2]) *
+		lensTouched(step[3], size[3], block.height, base[3]) *
+		lensTouched(step[4], size[4], block.width, base[4])
 }
 
 // lensTouched is the most blocks of an axis that have a part of a range, if the range begins at a
@@ -123,10 +136,13 @@ func (picture *lensPicture) levels(rule coarse.Rule) []lensLevel {
 	}
 	levels := []lensLevel{finest}
 	for i, grid := range picture.grids[1:] {
-		levels = append(levels, lensLevel{
-			lensGrid: grid, path: strconv.Itoa(i + 1), stored: i + 1,
-			scale: lensStoredScale(finest.shape, grid.shape, levels[i].scale),
-		})
+		level := lensLevel{lensGrid: grid, path: strconv.Itoa(i + 1), stored: i + 1}
+		if picture.scales != nil {
+			level.scale = picture.scales[i+1]
+		} else {
+			level.scale = lensStoredScale(finest.shape, grid.shape, levels[i].scale)
+		}
+		levels = append(levels, level)
 	}
 	return levels
 }

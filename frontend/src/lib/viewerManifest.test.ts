@@ -565,6 +565,66 @@ describe("normalizeUploadViewerInfo Lens support", () => {
   });
 });
 
+describe("normalizeUploadViewerInfo HDF5 file", () => {
+  const infoAbout = (answer: object) =>
+    normalizeUploadViewerInfo({ kind: "hdf5", file_id: "file-grains", original_name: "grains.dream3d", ...answer });
+
+  it("says whether Lens can show its pictures", () => {
+    const lens = { supported: true, format: "hdf5" };
+    expect(infoAbout({ lens }).lens).toMatchObject(lens);
+    expect(infoAbout({ lens: { supported: false, reason: "format" } }).lens).toMatchObject({
+      supported: false,
+      reason: "format",
+    });
+    expect(infoAbout({}).lens).toBeUndefined();
+  });
+
+  it("says what the server found in it about materials, from which the maps and charts follow", () => {
+    const materials = {
+      detected: true,
+      schema: "dream3d",
+      capabilities: ["maps", "grain_metrics"],
+      roles: { feature_ids: "/DataContainers/Image/CellData/FeatureIds" },
+      phase_names: ["Primary"],
+      phase_names_source: "stored_metadata",
+      phase_names_provenance: "Read from the file.",
+      feature_count: 77,
+      grain_count: 77,
+      declared_feature_tuple_count: 78,
+      referenced_positive_feature_count: 77,
+      feature_id_scan_complete: true,
+      feature_id_consistency: true,
+      feature_zero_reserved: true,
+      recommended_view: "materials",
+    };
+    expect(infoAbout({ hdf5: { materials } }).hdf5?.materials).toEqual(materials);
+  });
+
+  it("claims nothing about materials that the server has not said", () => {
+    const materialsOf = (materials: unknown) => infoAbout({ hdf5: { materials } }).hdf5?.materials;
+    for (const nothing of [undefined, null, {}, "dream3d"]) {
+      expect(materialsOf(nothing)).toBeNull();
+    }
+    expect(materialsOf({ detected: "yes", schema: "other", capabilities: "maps" })).toEqual({
+      detected: false,
+      schema: null,
+      capabilities: [],
+      roles: {},
+      phase_names: [],
+      phase_names_source: null,
+      phase_names_provenance: null,
+      feature_count: null,
+      grain_count: null,
+      declared_feature_tuple_count: null,
+      referenced_positive_feature_count: null,
+      feature_id_scan_complete: false,
+      feature_id_consistency: null,
+      feature_zero_reserved: null,
+      recommended_view: "explorer",
+    });
+  });
+});
+
 describe("normalizeUploadViewerInfo HDF5 geometry", () => {
   it("preserves geometry-consistency evidence", () => {
     const viewer = normalizeUploadViewerInfo({

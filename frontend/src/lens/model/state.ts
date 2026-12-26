@@ -28,6 +28,9 @@ import {
 /** The ways to look at the data. */
 export type LensView = "2d" | "slices" | "volume";
 
+/** What can cover the pictures: what else is in the file, or what the file says about itself. */
+export type Cover = "data" | "metadata";
+
 /** How a channel looks, whether it is part of the picture or not. */
 export interface ChannelLook {
   /** The values shown darkest and brightest. `null` as long as nothing is known about them. */
@@ -79,8 +82,8 @@ export interface MeasuredLine {
 
 export interface LensState {
   view: LensView;
-  /** Whether what the file says about itself covers the picture. */
-  showsMetadata: boolean;
+  /** What covers the pictures. `null` while they can be seen. */
+  cover: Cover | null;
   /** The axis across the slice in 2D. */
   across: Axis;
   time: number;
@@ -141,11 +144,12 @@ export const all =
 // --- Where one looks ---
 
 export const chooseView =
-  (view: LensView | "metadata"): Edit =>
-  (state, { hasDepth }) => {
-    if (view === "metadata") return { ...state, showsMetadata: true };
+  (view: LensView | Cover): Edit =>
+  (state, { hasDepth, hasMore }) => {
+    if (view === "metadata") return { ...state, cover: view };
+    if (view === "data") return hasMore ? { ...state, cover: view } : state;
     if (view !== "2d" && !hasDepth) return state;
-    return { ...state, view, showsMetadata: false };
+    return { ...state, view, cover: null };
   };
 
 /** Shows the slices across an axis in 2D. */
@@ -366,10 +370,12 @@ export const continueFrom =
   (before: { state: LensState; file: LensFile }): Edit =>
   (state, file) => {
     if (!isSameGrid(before.file, file)) return state;
-    const { view, showsMetadata, across, point, isPointSet, volume } = before.state;
+    const { view, cover, across, point, isPointSet, volume } = before.state;
     const time = before.file.opened.info.times > 1 ? before.state.time : state.time;
-    const seen = { ...state, view, showsMetadata, across, point, isPointSet };
-    return all(setTime(time), setVolume({ cut: volume.cut }))(seen, file);
+    const seen = { ...state, view, cover: null, across, point, isPointSet };
+    // Not every file has more than pictures.
+    const covering = cover === null ? [] : [chooseView(cover)];
+    return all(setTime(time), setVolume({ cut: volume.cut }), ...covering)(seen, file);
   };
 
 /** The next picture of a plate is seen as the last one: with its channels, their colors and

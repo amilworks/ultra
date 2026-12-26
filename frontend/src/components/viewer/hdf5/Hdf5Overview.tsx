@@ -24,19 +24,36 @@ import { formatCount, formatSummaryToken } from "./formatters";
 
 import "./hdf5-viewer.css";
 
-type Hdf5ViewerShellProps = {
-  viewerInfo: UploadViewerInfo;
-  /** The short line that stands beside the file's name. */
-  fileContext?: string | null;
+type Hdf5File = NonNullable<UploadViewerInfo["hdf5"]>;
+
+export type Hdf5ContentsProps = {
+  fileId: string;
+  hdf5: Hdf5File;
   apiClient: ApiClient;
   selectedDatasetPath: string | null;
   onSelectedDatasetPathChange: (path: string) => void;
   selectedDatasetSummary: Hdf5DatasetSummary | null;
   cacheDatasetSummary: (summary: Hdf5DatasetSummary) => void;
   onUseDatasetInChat?: (fileId: string, datasetPaths: string[]) => void;
+  /** Whether the maps have a section of their own. The new viewer shows them as its pictures. */
+  showsMaps: boolean;
+};
+
+type Hdf5ViewerShellProps = Omit<Hdf5ContentsProps, "fileId" | "hdf5" | "showsMaps"> & {
+  viewerInfo: UploadViewerInfo;
+  /** The short line that stands beside the file's name. */
+  fileContext?: string | null;
 };
 
 type MaterialsSection = "maps" | "grains" | "orientation" | "synthetic" | "explorer";
+
+/** `needs` is what the server says a file has to have. It may have that without a chart of it, which is known
+ * once the `charts` have come. */
+const CHART_SECTIONS = [
+  { value: "grains", label: "Grains", needs: "grain_metrics", charts: "grain_charts" },
+  { value: "orientation", label: "Orientation", needs: "orientation", charts: "orientation_charts" },
+  { value: "synthetic", label: "Synthetic stats", needs: "synthetic_stats", charts: "synthetic_stats" },
+] as const;
 
 type DatasetLoadState = {
   key: string;
@@ -55,7 +72,7 @@ const currentFullscreenElement = (): Element | null =>
   (document as unknown as { webkitFullscreenElement?: Element | null }).webkitFullscreenElement ??
   null;
 
-const findFirstDatasetPath = (nodes: NonNullable<UploadViewerInfo["hdf5"]>["tree"]): string | null => {
+const findFirstDatasetPath = (nodes: Hdf5File["tree"]): string | null => {
   for (const node of nodes) {
     if (node.node_type === "dataset") {
       return node.path;
@@ -79,7 +96,7 @@ function Hdf5ExplorerPanel({
   onRetry,
 }: {
   apiClient: ApiClient;
-  hdf5: NonNullable<UploadViewerInfo["hdf5"]>;
+  hdf5: Hdf5File;
   activeDatasetPath: string | null;
   onSelectedDatasetPathChange: (path: string) => void;
   selectedDatasetSummary: Hdf5DatasetSummary | null;
@@ -109,23 +126,23 @@ function Hdf5ExplorerPanel({
   );
 }
 
-export function Hdf5ViewerShell({
-  viewerInfo,
-  fileContext,
+/** What is in the file: its datasets, and maps and charts of them if it comes from materials
+ * science. */
+export function Hdf5Contents({
+  fileId,
+  hdf5,
   apiClient,
   selectedDatasetPath,
   onSelectedDatasetPathChange,
   selectedDatasetSummary,
   cacheDatasetSummary,
   onUseDatasetInChat,
-}: Hdf5ViewerShellProps) {
-  const hdf5 = viewerInfo.hdf5;
-  const preferredDatasetPath = useMemo(() => {
-    if (!hdf5) {
-      return null;
-    }
-    return hdf5.default_dataset_path ?? findFirstDatasetPath(hdf5.tree);
-  }, [hdf5]);
+  showsMaps,
+}: Hdf5ContentsProps) {
+  const preferredDatasetPath = useMemo(
+    () => hdf5.default_dataset_path ?? findFirstDatasetPath(hdf5.tree),
+    [hdf5]
+  );
   const activeDatasetPath = selectedDatasetPath ?? preferredDatasetPath;
   const [datasetLoadState, setDatasetLoadState] = useState<DatasetLoadState>({
     key: "",
@@ -143,11 +160,255 @@ export function Hdf5ViewerShell({
   } | null>(null);
   const mountedRef = useRef(true);
 
-  const materials = hdf5?.materials;
-  const hasMaterialsDashboard = Boolean(materials?.detected);
-  const [activeSection, setActiveSection] = useState<MaterialsSection>(
-    hasMaterialsDashboard && materials?.recommended_view === "materials" ? "maps" : "explorer"
+  const materials = hdf5.materials;
+  const hasMaps = Boolean(materials?.detected && showsMaps);
+  const announcedSections = materials?.detected
+    ? CHART_SECTIONS.filter(({ needs }) => materials.capabilities.includes(needs))
+    : [];
+  const hasMaterialsDashboard = hasMaps || announcedSections.length > 0;
+  const [chosenSection, setChosenSection] = useState<MaterialsSection | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!selectedDatasetPath && preferredDatasetPath) {
+      onSelectedDatasetPathChange(preferredDatasetPath);
+    }
+  }, [onSelectedDatasetPathChange, preferredDatasetPath, selectedDatasetPath]);
+
+  const datasetLoadKey =
+    hdf5.enabled && hdf5.supported && activeDatasetPath && !selectedDatasetSummary
+      ? [fileId, activeDatasetPath].join("\u0000")
+      : "";
+  const loadingPath =
+    datasetLoadKey && datasetLoadState.key !== datasetLoadKey ? activeDatasetPath : null;
+  const loadError = datasetLoadState.key === datasetLoadKey ? datasetLoadState.error : null;
+  const retryDataset = () => setDatasetLoadState({ key: "", error: null });
+
+  const materialsDashboardKey = hasMaterialsDashboard ? fileId : "";
+  const currentMaterialsDashboardState =
+    materialsDashboardState.key === materialsDashboardKey
+      ? materialsDashboardState
+      : {
+          key: materialsDashboardKey,
+          status: "idle" as const,
+          dashboard: null,
+          error: null,
+        };
+  const materialsDashboard = currentMaterialsDashboardState.dashboard;
+  const materialsDashboardError = currentMaterialsDashboardState.error;
+  const dashboardSections = [
+    ...(hasMaps ? [{ value: "maps", label: "Maps" } as const] : []),
+    ...announcedSections.filter(
+      ({ charts }) => !materialsDashboard || materialsDashboard[charts].length > 0
+    ),
+  ];
+  const isThere = (section: MaterialsSection) =>
+    section === "explorer" || dashboardSections.some(({ value }) => value === section);
+  const firstSection =
+    materials?.recommended_view === "materials" ? dashboardSections[0]?.value : undefined;
+  const activeSection =
+    chosenSection && isThere(chosenSection) ? chosenSection : (firstSection ?? "explorer");
+  const materialsDashboardLoading =
+    currentMaterialsDashboardState.status === "loading" ||
+    (currentMaterialsDashboardState.status === "idle" &&
+      Boolean(materialsDashboardKey) &&
+      activeSection !== "explorer");
+
+  useEffect(() => {
+    if (!datasetLoadKey || datasetLoadState.key === datasetLoadKey) {
+      return;
+    }
+    let cancelled = false;
+    const [, requestedDatasetPath] = datasetLoadKey.split("\u0000");
+    apiClient
+      .getHdf5DatasetSummary(fileId, requestedDatasetPath ?? "")
+      .then((summary) => {
+        if (cancelled) {
+          return;
+        }
+        cacheDatasetSummary(summary);
+        setDatasetLoadState({ key: datasetLoadKey, error: null });
+      })
+      .catch((error: unknown) => {
+        if (cancelled) {
+          return;
+        }
+        setDatasetLoadState({
+          key: datasetLoadKey,
+          error: error instanceof Error ? error.message : "The dataset summary could not be read.",
+        });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    apiClient,
+    cacheDatasetSummary,
+    datasetLoadKey,
+    datasetLoadState.key,
+    fileId,
+  ]);
+
+  useEffect(() => {
+    if (
+      activeSection === "explorer" ||
+      !materialsDashboardKey ||
+      (materialsDashboardState.key === materialsDashboardKey &&
+        materialsDashboardState.status !== "idle") ||
+      materialsRequestRef.current?.key === materialsDashboardKey
+    ) {
+      return;
+    }
+    setMaterialsDashboardState({
+      key: materialsDashboardKey,
+      status: "loading",
+      dashboard: null,
+      error: null,
+    });
+    const request = apiClient.getHdf5MaterialsDashboard(fileId);
+    materialsRequestRef.current = { key: materialsDashboardKey, request };
+    void request
+      .then((payload) => {
+        if (!mountedRef.current) {
+          return;
+        }
+        setMaterialsDashboardState({
+          key: materialsDashboardKey,
+          status: "success",
+          dashboard: payload,
+          error: null,
+        });
+      })
+      .catch((error: unknown) => {
+        if (!mountedRef.current) {
+          return;
+        }
+        setMaterialsDashboardState({
+          key: materialsDashboardKey,
+          status: "error",
+          dashboard: null,
+          error: error instanceof Error ? error.message : "The materials dashboard could not be read.",
+        });
+      })
+      .finally(() => {
+        if (materialsRequestRef.current?.key === materialsDashboardKey) {
+          materialsRequestRef.current = null;
+        }
+      });
+  }, [
+    activeSection,
+    apiClient,
+    materialsDashboardKey,
+    materialsDashboardState.key,
+    materialsDashboardState.status,
+    fileId,
+  ]);
+
+  const openDatasetInExplorer = (path: string) => {
+    onSelectedDatasetPathChange(path);
+    setChosenSection("explorer");
+  };
+  const retryMaterialsDashboard = () => {
+    setMaterialsDashboardState({
+      key: "",
+      status: "idle",
+      dashboard: null,
+      error: null,
+    });
+  };
+  const renderMaterialsSection = (section: Exclude<MaterialsSection, "explorer">) => {
+    if (materialsDashboardLoading) {
+      return <Loading label="Loading the materials dashboard" />;
+    }
+    if (materialsDashboardError) {
+      return (
+        <Problem
+          className="viewer-problem"
+          title="The materials dashboard couldn’t be loaded"
+          details={materialsDashboardError}
+          actions={
+            <Button type="button" variant="outline" onClick={retryMaterialsDashboard}>
+              Try again
+            </Button>
+          }
+        >
+          The datasets are still there under Explorer.
+        </Problem>
+      );
+    }
+    if (!materialsDashboard) {
+      return <EmptyState title="Materials dashboard unavailable" />;
+    }
+    return (
+      <MaterialsHdf5Dashboard
+        apiClient={apiClient}
+        dashboard={materialsDashboard}
+        section={section}
+        selectedDatasetPath={activeDatasetPath}
+        onSelectedDatasetPathChange={onSelectedDatasetPathChange}
+        onOpenDatasetInExplorer={openDatasetInExplorer}
+        selectedDatasetSummary={selectedDatasetSummary}
+        selectedDatasetError={loadError}
+        onRetrySelectedDataset={retryDataset}
+        onUseDatasetInChat={onUseDatasetInChat}
+      />
+    );
+  };
+
+  const explorer = (
+    <Hdf5ExplorerPanel
+      apiClient={apiClient}
+      hdf5={hdf5}
+      activeDatasetPath={activeDatasetPath}
+      onSelectedDatasetPathChange={onSelectedDatasetPathChange}
+      selectedDatasetSummary={selectedDatasetSummary}
+      loadingPath={loadingPath}
+      loadError={loadError}
+      onRetry={retryDataset}
+    />
   );
+
+  return (
+    <div className="viewer-hdf-shell">
+      {hdf5.error ? <Notice title="Viewer status:">{hdf5.error}</Notice> : null}
+      {dashboardSections.length > 0 ? (
+        <Tabs
+          value={activeSection}
+          onValueChange={(value) => setChosenSection(value as MaterialsSection)}
+          className="viewer-hdf-sections"
+        >
+          <TabsList aria-label="Sections">
+            {dashboardSections.map(({ value, label }) => (
+              <TabsTrigger key={value} value={value}>
+                {label}
+              </TabsTrigger>
+            ))}
+            <TabsTrigger value="explorer">Explorer</TabsTrigger>
+          </TabsList>
+          {dashboardSections.map(({ value }) => (
+            <TabsContent key={value} value={value} className="viewer-hdf-page" tabIndex={-1}>
+              {renderMaterialsSection(value)}
+            </TabsContent>
+          ))}
+          <TabsContent value="explorer" className="viewer-hdf-page" tabIndex={-1}>
+            {explorer}
+          </TabsContent>
+        </Tabs>
+      ) : (
+        <div className="viewer-hdf-page">{explorer}</div>
+      )}
+    </div>
+  );
+}
+
+export function Hdf5ViewerShell({ viewerInfo, fileContext, ...contents }: Hdf5ViewerShellProps) {
+  const hdf5 = viewerInfo.hdf5;
   const shellRef = useRef<HTMLElement | null>(null);
   const [overlayContainer, setOverlayContainer] = useState<HTMLElement | null>(null);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
@@ -158,11 +419,7 @@ export function Hdf5ViewerShell({
   const isFullscreen = nativeFullscreen || cssFullscreen;
 
   useEffect(() => {
-    mountedRef.current = true;
     setOverlayContainer(shellRef.current);
-    return () => {
-      mountedRef.current = false;
-    };
   }, []);
 
   useEffect(() => {
@@ -274,129 +531,6 @@ export function Hdf5ViewerShell({
     };
   }, [cssFullscreen, restoreFullscreenFocus]);
 
-  useEffect(() => {
-    if (!selectedDatasetPath && preferredDatasetPath) {
-      onSelectedDatasetPathChange(preferredDatasetPath);
-    }
-  }, [onSelectedDatasetPathChange, preferredDatasetPath, selectedDatasetPath]);
-
-  const datasetLoadKey =
-    hdf5?.enabled && hdf5.supported && activeDatasetPath && !selectedDatasetSummary
-      ? [viewerInfo.file_id, activeDatasetPath].join("\u0000")
-      : "";
-  const loadingPath =
-    datasetLoadKey && datasetLoadState.key !== datasetLoadKey ? activeDatasetPath : null;
-  const loadError = datasetLoadState.key === datasetLoadKey ? datasetLoadState.error : null;
-  const retryDataset = () => setDatasetLoadState({ key: "", error: null });
-
-  const materialsDashboardKey = hasMaterialsDashboard ? viewerInfo.file_id : "";
-  const currentMaterialsDashboardState =
-    materialsDashboardState.key === materialsDashboardKey
-      ? materialsDashboardState
-      : {
-          key: materialsDashboardKey,
-          status: "idle" as const,
-          dashboard: null,
-          error: null,
-        };
-  const materialsDashboard = currentMaterialsDashboardState.dashboard;
-  const materialsDashboardError = currentMaterialsDashboardState.error;
-  const materialsDashboardLoading =
-    currentMaterialsDashboardState.status === "loading" ||
-    (currentMaterialsDashboardState.status === "idle" &&
-      Boolean(materialsDashboardKey) &&
-      activeSection !== "explorer");
-
-  useEffect(() => {
-    if (!datasetLoadKey || datasetLoadState.key === datasetLoadKey) {
-      return;
-    }
-    let cancelled = false;
-    const [, requestedDatasetPath] = datasetLoadKey.split("\u0000");
-    apiClient
-      .getHdf5DatasetSummary(viewerInfo.file_id, requestedDatasetPath ?? "")
-      .then((summary) => {
-        if (cancelled) {
-          return;
-        }
-        cacheDatasetSummary(summary);
-        setDatasetLoadState({ key: datasetLoadKey, error: null });
-      })
-      .catch((error: unknown) => {
-        if (cancelled) {
-          return;
-        }
-        setDatasetLoadState({
-          key: datasetLoadKey,
-          error: error instanceof Error ? error.message : "The dataset summary could not be read.",
-        });
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    apiClient,
-    cacheDatasetSummary,
-    datasetLoadKey,
-    datasetLoadState.key,
-    viewerInfo.file_id,
-  ]);
-
-  useEffect(() => {
-    if (
-      activeSection === "explorer" ||
-      !materialsDashboardKey ||
-      (materialsDashboardState.key === materialsDashboardKey &&
-        materialsDashboardState.status !== "idle") ||
-      materialsRequestRef.current?.key === materialsDashboardKey
-    ) {
-      return;
-    }
-    setMaterialsDashboardState({
-      key: materialsDashboardKey,
-      status: "loading",
-      dashboard: null,
-      error: null,
-    });
-    const request = apiClient.getHdf5MaterialsDashboard(viewerInfo.file_id);
-    materialsRequestRef.current = { key: materialsDashboardKey, request };
-    void request
-      .then((payload) => {
-        if (!mountedRef.current) {
-          return;
-        }
-        setMaterialsDashboardState({
-          key: materialsDashboardKey,
-          status: "success",
-          dashboard: payload,
-          error: null,
-        });
-      })
-      .catch((error: unknown) => {
-        if (!mountedRef.current) {
-          return;
-        }
-        setMaterialsDashboardState({
-          key: materialsDashboardKey,
-          status: "error",
-          dashboard: null,
-          error: error instanceof Error ? error.message : "The materials dashboard could not be read.",
-        });
-      })
-      .finally(() => {
-        if (materialsRequestRef.current?.key === materialsDashboardKey) {
-          materialsRequestRef.current = null;
-        }
-      });
-  }, [
-    activeSection,
-    apiClient,
-    materialsDashboardKey,
-    materialsDashboardState.key,
-    materialsDashboardState.status,
-    viewerInfo.file_id,
-  ]);
-
   if (!hdf5) {
     return (
       <div className="viewer-panes">
@@ -405,6 +539,7 @@ export function Hdf5ViewerShell({
     );
   }
 
+  const materials = hdf5.materials;
   const geometry = hdf5.summary.geometry;
   const geometrySummary = geometry?.dimensions?.length
     ? geometry.dimensions.join(" × ")
@@ -427,69 +562,6 @@ export function Hdf5ViewerShell({
         }
       : null,
   ].filter((fact) => fact !== null);
-  const openDatasetInExplorer = (path: string) => {
-    onSelectedDatasetPathChange(path);
-    setActiveSection("explorer");
-  };
-  const retryMaterialsDashboard = () => {
-    setMaterialsDashboardState({
-      key: "",
-      status: "idle",
-      dashboard: null,
-      error: null,
-    });
-  };
-  const renderMaterialsSection = (section: Exclude<MaterialsSection, "explorer">) => {
-    if (materialsDashboardLoading) {
-      return <Loading label="Loading the materials dashboard" />;
-    }
-    if (materialsDashboardError) {
-      return (
-        <Problem
-          className="viewer-problem"
-          title="The materials dashboard couldn’t be loaded"
-          details={materialsDashboardError}
-          actions={
-            <Button type="button" variant="outline" onClick={retryMaterialsDashboard}>
-              Try again
-            </Button>
-          }
-        >
-          The datasets are still there under Explorer.
-        </Problem>
-      );
-    }
-    if (!materialsDashboard) {
-      return <EmptyState title="Materials dashboard unavailable" />;
-    }
-    return (
-      <MaterialsHdf5Dashboard
-        apiClient={apiClient}
-        dashboard={materialsDashboard}
-        section={section}
-        selectedDatasetPath={activeDatasetPath}
-        onSelectedDatasetPathChange={onSelectedDatasetPathChange}
-        onOpenDatasetInExplorer={openDatasetInExplorer}
-        selectedDatasetSummary={selectedDatasetSummary}
-        selectedDatasetError={loadError}
-        onRetrySelectedDataset={retryDataset}
-        onUseDatasetInChat={onUseDatasetInChat}
-      />
-    );
-  };
-
-  const explorer = (
-    <Hdf5ExplorerPanel
-      apiClient={apiClient}
-      hdf5={hdf5}
-      activeDatasetPath={activeDatasetPath}
-      onSelectedDatasetPathChange={onSelectedDatasetPathChange}
-      selectedDatasetSummary={selectedDatasetSummary}
-      loadingPath={loadingPath}
-      loadError={loadError}
-      onRetry={retryDataset}
-    />
-  );
   const fullscreenLabel = isFullscreen ? "Exit full screen" : "Full screen";
   const FullscreenIcon = isFullscreen ? Minimize2 : Maximize2;
 
@@ -546,40 +618,7 @@ export function Hdf5ViewerShell({
         </div>
 
         <div className="viewer-panes">
-          <div className="viewer-hdf-shell">
-            {hdf5.error ? <Notice title="Viewer status:">{hdf5.error}</Notice> : null}
-            {hasMaterialsDashboard ? (
-              <Tabs
-                value={activeSection}
-                onValueChange={(value) => setActiveSection(value as MaterialsSection)}
-                className="viewer-hdf-sections"
-              >
-                <TabsList aria-label="Sections">
-                  <TabsTrigger value="maps">Maps</TabsTrigger>
-                  {materials?.capabilities.includes("grain_metrics") ? (
-                    <TabsTrigger value="grains">Grains</TabsTrigger>
-                  ) : null}
-                  {materials?.capabilities.includes("orientation") ? (
-                    <TabsTrigger value="orientation">Orientation</TabsTrigger>
-                  ) : null}
-                  {materials?.capabilities.includes("synthetic_stats") ? (
-                    <TabsTrigger value="synthetic">Synthetic stats</TabsTrigger>
-                  ) : null}
-                  <TabsTrigger value="explorer">Explorer</TabsTrigger>
-                </TabsList>
-                {(["maps", "grains", "orientation", "synthetic"] as const).map((section) => (
-                  <TabsContent key={section} value={section} className="viewer-hdf-page" tabIndex={-1}>
-                    {renderMaterialsSection(section)}
-                  </TabsContent>
-                ))}
-                <TabsContent value="explorer" className="viewer-hdf-page" tabIndex={-1}>
-                  {explorer}
-                </TabsContent>
-              </Tabs>
-            ) : (
-              <div className="viewer-hdf-page">{explorer}</div>
-            )}
-          </div>
+          <Hdf5Contents fileId={viewerInfo.file_id} hdf5={hdf5} showsMaps {...contents} />
         </div>
       </Hdf5OverlayContainerProvider>
     </section>

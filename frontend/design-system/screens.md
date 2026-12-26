@@ -64,7 +64,7 @@ One centred column, `frame-chat` wide, with the `Composer` pinned under it. Ther
 - **Controls for the data**, such as channels, slices and contrast, sit beside the stage in a panel `frame-list` wide, and under it below 1080. They use `Slider`, `Switch` and `Select`, never glass.
 - **The wells of a plate** are the first group there. They are round and lie as on the plate, at most 28 apart, in `fill-3` where there is a picture, as a dot in `fill-2` where there is none, and the open one in `text-main`. Under forced colours one with a picture is a ring, and the open one is filled with `Highlight`. The names of its row and column are in `text-main` too, the others in `text-muted`. Color stays with the data.
 
-**On a phone** the stage runs edge to edge. The view control, Full screen and the menu share one row under the top bar. With four small pictures on the stage, the scale stands under the name of the third, because a flat slice lies in the middle of it. The wells of a plate are smaller than 44 there. The field with the name and the two buttons above them do the same.
+**On a phone** the stage runs edge to edge. The view control, Full screen and the menu share one row under the top bar. Beside five views there is room for one button only: the menu, which has Full screen too, and in full screen the way out. With four small pictures on the stage, the scale stands under the name of the third, because a flat slice lies in the middle of it. The wells of a plate are smaller than 44 there. The field with the name and the two buttons above them do the same.
 
 ## Settings
 

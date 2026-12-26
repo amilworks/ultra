@@ -63,7 +63,7 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .viewer-panes.lens-panes:has(> .lens-metadata) {
+  .viewer-panes.lens-panes:has(> .lens-cover:not([inert])) {
     overflow: clip;
   }
 }
@@ -163,26 +163,42 @@
   }
 }
 
-/* What the file says about itself covers the picture and the panel, which stay as they are. */
+/* What else is in the file, or what it says about itself, covers the picture and the panel, which
+   stay as they are. */
 .lens-panes {
   position: relative;
 }
 
-.lens-panes:has(> .lens-metadata) > :not(.lens-metadata) {
+.lens-panes:has(> .lens-cover:not([inert])) > :not(.lens-cover) {
   visibility: hidden;
 }
 
-.lens-metadata {
+.lens-cover {
   position: absolute;
   inset: 0;
 }
 
-.lens-metadata:focus-visible {
+.lens-cover:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: -2px;
 }
 
-/* Its words stand on the edge of the page's column. The focus ring stands beside them. */
+/* While the pictures are seen, the data stays as it was left. */
+.lens-cover[inert] {
+  visibility: hidden;
+}
+
+.lens-data {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+}
+
+/* In full screen it begins where the name of the file does, as Metadata does. */
+.lens-shell[data-viewer-fullscreen="true"] .lens-data > .viewer-hdf-shell {
+  --viewer-hdf-inset: var(--space-16);
+}
+
+/* The words of Metadata stand on the edge of the page's column. The focus ring stands beside them. */
 @media (min-width: 720px) {
   .lens-shell:not([data-viewer-fullscreen]) .lens-metadata {
     inset-inline: calc(-1 * var(--space-4));

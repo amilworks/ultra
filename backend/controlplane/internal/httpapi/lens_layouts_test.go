@@ -132,6 +132,17 @@ func TestLensGoesThroughFewFilesAtOnce(t *testing.T) {
 	})
 }
 
+// The files come from anybody. A mistake in a reader must not end the answer to somebody.
+func TestLensAnswersWhenAReaderCrashes(t *testing.T) {
+	layouts := newLensLayouts(lensTIFFPlanes)
+	content, err := layouts.find(t.Context(), "a", false, func(context.Context) (*tiff.File, error) {
+		panic("this is wrong")
+	})
+	if err == nil || content != nil {
+		t.Errorf("a crash gives %v and %v", content, err)
+	}
+}
+
 func TestLensForgetsWhatWentWrong(t *testing.T) {
 	layouts := newLensLayouts(lensTIFFPlanes)
 	broken := errors.New("broken")
@@ -217,12 +228,12 @@ func lensTestDescribedOnce[Picture any](
 
 func TestLensCountsWhatADescriptionTakes(t *testing.T) {
 	const levels, channels = 5, 100
-	picture := &lensPicture{grids: make([]lensGrid, levels)}
+	picture := &lensPicture{grids: make([]lensGrid, levels), scales: make([][3]float64, levels)}
 	picture.facts.Channels = make([]lensChannel, channels)
 	var takes int64
 	for what, bytes := range map[string]int{
 		"itself":   int(unsafe.Sizeof(*picture)),
-		"levels":   levels * int(unsafe.Sizeof(picture.grids[0])),
+		"levels":   levels * int(unsafe.Sizeof(picture.grids[0])+unsafe.Sizeof(picture.scales[0])),
 		"channels": channels * int(unsafe.Sizeof(picture.facts.Channels[0])+unsafe.Sizeof([2]float64{})),
 	} {
 		t.Logf("%s: %d bytes", what, bytes)

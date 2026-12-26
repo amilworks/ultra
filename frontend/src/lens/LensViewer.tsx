@@ -1,6 +1,13 @@
 /** Shows a file with the Lens engine. The workspace mounts it and gives it one file after the
  * other. */
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { focusCameFromKeyboard } from "@/lib/focusSource";
 import type { ApiClient } from "@/lib/api";
@@ -12,7 +19,7 @@ import { placeName } from "./model/plate";
 import type { MaskMessage } from "./model/savedMasks";
 import { axesOf, hasPanel } from "./model/source";
 import type { Course } from "./model/course";
-import { chooseView, type LensState, type LensView } from "./model/state";
+import { chooseView, type Cover, type LensState, type LensView } from "./model/state";
 import { courseNow } from "./session/commands";
 import { LensController, type Status } from "./session/controller";
 import type { Memory } from "./session/memory";
@@ -49,6 +56,8 @@ export interface LensViewerProps {
   apiClient: ApiClient;
   /** What was set for each file. It outlives the viewer. */
   memory: Memory;
+  /** Shows what else is in the file than pictures, such as its tables. `null` if there is nothing. */
+  data?: ReactNode;
   /** A file is open. `samples` says how many it has along each of its axes. */
   onOpened: (fileId: string, samples: number[], place: string | null) => void;
   /** This viewer cannot show the file, perhaps because its content is broken. */
@@ -66,10 +75,8 @@ export interface LensViewerProps {
 const NOTHING: Store<LensState | null> = createStore<LensState | null>(null);
 
 /** What a tab of the toolbar stands for. */
-const tabOf = (state: LensState | null): LensView | "metadata" | "" => {
-  if (!state) return "";
-  return state.showsMetadata ? "metadata" : state.view;
-};
+const tabOf = (state: LensState | null): LensView | Cover | "" =>
+  state ? (state.cover ?? state.view) : "";
 
 /** Of what somebody wants a video. */
 interface Filmed {
@@ -80,8 +87,9 @@ interface Filmed {
 }
 
 export function LensViewer(props: LensViewerProps) {
-  const { fileId, row, name, isFolder, context, apiClient, memory } = props;
+  const { fileId, row, name, isFolder, context, apiClient, memory, data = null } = props;
   const { onOpened, onRefused, onNoGpu, onUsePrevious, previousName, onMasksSaved } = props;
+  const hasMore = data !== null;
   const [controller] = useState(() => new LensController(memory));
   const [speech] = useState(createSpeech);
   const [shell, setShell] = useState<HTMLElement | null>(null);
@@ -160,10 +168,11 @@ export function LensViewer(props: LensViewerProps) {
       const saved = resource.metadata?.ultra_viewer_calibration_v1;
       onSaved(fileId, normalizeViewerCalibrations(saved, message.source_sha256));
     };
-    controller.open({ key: fileId, name, row, ...apiClient.lensDocument(fileId), saveMasks });
+    const { url, headers } = apiClient.lensDocument(fileId);
+    controller.open({ key: fileId, name, row, hasMore, url, headers, saveMasks });
   });
   // Another row alone opens nothing.
-  useLayoutEffect(() => openFile(), [controller, apiClient, fileId]);
+  useLayoutEffect(() => openFile(), [controller, apiClient, fileId, hasMore]);
 
   useEffect(() => {
     if (!shell || !session) return;
@@ -185,10 +194,16 @@ export function LensViewer(props: LensViewerProps) {
   }, [fullscreen.isOn]);
 
   const showKeys = () => setShowsKeys(true);
-  const open = isWaiting ? null : session;
+  // Not the one before either, when the next one has just been chosen.
+  const open = last?.key === fileId && !isWaiting ? session : null;
+  const showsData = open !== null && tab === "data";
+  /** The file whose data somebody has looked at. While its pictures are seen, that stays as it
+   * was left. */
+  const [dataOf, setDataOf] = useState<string | null>(null);
+  if (showsData && dataOf !== fileId) setDataOf(fileId);
   const { say } = speech;
   const onStep = (step: Step, isHeld: boolean): string | null => {
-    if (!last || (isWaiting && !isStepping) || last.session.state.get().showsMetadata) return null;
+    if (!last || (isWaiting && !isStepping) || last.session.state.get().cover) return null;
     // Held, a key waits for each picture, so that all of them are seen.
     if (isHeld && !controller.isThere) return null;
     const { picture, session } = last;
@@ -213,7 +228,7 @@ export function LensViewer(props: LensViewerProps) {
     if (shell && session && isFocusNowhere(shell)) focusStage(shell, session);
   };
 
-  const onTab = (value: string) => session?.apply(chooseView(value as LensView | "metadata"));
+  const onTab = (value: string) => session?.apply(chooseView(value as LensView | Cover));
   /** After a view was chosen with the pointer, the keys belong to the picture. */
   const onTabPressed = () => {
     if (shell && session && !focusCameFromKeyboard()) focusStage(shell, session);
@@ -263,7 +278,7 @@ export function LensViewer(props: LensViewerProps) {
             context={context}
             fullscreen={fullscreen}
             isPhone={isPhone}
-            isCovered={tab === "metadata"}
+            isCovered={tab === "data" || tab === "metadata"}
             isPanelHidden={isPanelHidden}
             onPanelHidden={setPanelHidden}
             onTabPressed={onTabPressed}
@@ -289,6 +304,17 @@ export function LensViewer(props: LensViewerProps) {
               />
             </Menu>
             {showsPanel ? <Panel isWaiting={isWaiting} isStepping={isStepping} /> : null}
+            {hasMore && fileId !== null && dataOf === fileId ? (
+              <div
+                className="lens-cover lens-data"
+                role="group"
+                aria-label="Data"
+                tabIndex={-1}
+                inert={!showsData}
+              >
+                {data}
+              </div>
+            ) : null}
             {tab === "metadata" && open ? <Metadata name={name} /> : null}
             {status.kind === "problem" ? (
               <StageProblem

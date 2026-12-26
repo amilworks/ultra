@@ -1,6 +1,10 @@
 package tiff
 
-import "testing"
+import (
+	"fmt"
+	"math"
+	"testing"
+)
 
 func TestUnitsAreKnownByAllTheirNames(t *testing.T) {
 	for name, want := range map[string]string{
@@ -48,9 +52,21 @@ func TestDistancesHaveUnitsOrAreProportions(t *testing.T) {
 		"another unit":              {[3]float64{1, 1, 2}, in("furlong", "furlong", "furlong"), nil, false},
 		"another unit along z": {[3]float64{1, 1, 2}, in("um", "um", "furlong"),
 			&Spacing{[3]float64{1, 1, 0}, in("micrometer", "micrometer", "")}, false},
+		"no length that there is": {[3]float64{1, 1e300, 1e-300}, in("um", "um", "um"),
+			&Spacing{[3]float64{1, 0, 0}, in("micrometer", "", "")}, true},
 	} {
 		spacing, isWhole := NewSpacing(test.steps, test.units)
 		is(t, name, spacing, test.want)
 		is(t, name+": whether that is all", isWhole, test.isWhole)
+	}
+}
+
+// From steps between these limits everything can be computed that somebody wants to know.
+func TestNumbersThatCanBeSteps(t *testing.T) {
+	for number, want := range map[float64]bool{
+		1: true, 1e-15: true, 1e15: true, 0.99e-15: false, 1.01e15: false, 0: false, -1: false,
+		math.Inf(1): false, math.NaN(): false, math.SmallestNonzeroFloat64: false, math.MaxFloat64: false,
+	} {
+		is(t, fmt.Sprintf("that %g can be a step", number), IsStep(number), want)
 	}
 }

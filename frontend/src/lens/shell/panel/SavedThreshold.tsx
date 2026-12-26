@@ -23,9 +23,9 @@ const isInSight = (
   { state, isClosed }: LensSession,
   channel: number,
 ): boolean => {
-  const { active, showsMetadata } = state.get();
+  const { active, cover } = state.get();
   // Without a mask or without a panel the part is not on the page.
-  return part !== null && !isClosed && !showsMetadata && active === channel;
+  return part !== null && !isClosed && !cover && active === channel;
 };
 
 export function SavedThreshold({ channel }: { channel: number }) {

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 import { expectCount } from "../browsers.mjs";
 import { goTo, until } from "./app.mjs";
-import { CELLS, HEAD, SCREEN } from "./files.mjs";
+import { CELLS, HEAD, METAL, SCREEN } from "./files.mjs";
 import { chooseView, inPixel, openLow, pointAt, type, unfold } from "./hands.mjs";
 import { expectWords, stageOn } from "./screen.mjs";
 import { loseChannels } from "./server.mjs";
@@ -160,7 +160,16 @@ const VIEWS = {
   "2D": ".viewer-scale-bar",
   Slices: ".lens-label >> nth=2",
   Volume: ".lens-axes",
+  Data: ".lens-data .viewer-hdf-stage",
   Metadata: ".lens-metadata",
+};
+
+/** Beside five views a phone has no room for the button, but the menu has it, too. */
+const fillScreen = async (page) => {
+  const button = page.getByRole("button", { name: "Full screen" });
+  if (await button.isVisible()) return button.click();
+  await page.getByRole("button", { name: "More actions" }).click();
+  return page.getByRole("menuitem", { name: "Full screen" }).click();
 };
 
 /** Looks at everything in all views of files with long names and many numbers. */
@@ -176,13 +185,14 @@ const expectRoom = async (visitor, finger = 0) => {
   ];
   const expectNoFaults = async (where) =>
     assert.deepEqual(await until(visitor, find, (all) => all.length === 0), [], where);
-  for (const files of [[SCREEN, CELLS], [HEAD]]) {
+  for (const files of [[SCREEN, CELLS], [HEAD], [METAL]]) {
     await goTo(visitor, ...files);
     // The last numbers are the longest ones.
     const [{ size, times }] = files;
     await type(visitor, "Slice", size[2]);
     if (times > 1) await type(visitor, "Time", times);
     for (const [view, last] of Object.entries(VIEWS)) {
+      if (view === "Data" && files[0] !== METAL) continue;
       await chooseView(visitor, view);
       await page.locator(last).waitFor();
       await unfold(visitor);
@@ -190,7 +200,7 @@ const expectRoom = async (visitor, finger = 0) => {
     }
     for (const view of ["Slices", "2D"]) {
       await chooseView(visitor, view);
-      if (view === "Slices") await page.getByRole("button", { name: "Full screen" }).click();
+      if (view === "Slices") await fillScreen(page);
       await page.locator('.lens-shell[data-viewer-fullscreen="true"]').waitFor();
       await page.locator(VIEWS[view]).waitFor();
       await expectNoFaults(`${files[0].name}, ${view} in full screen`);
@@ -244,18 +254,26 @@ export const ROOM = [
     ...PHONE,
     async run(visitor) {
       const { page } = visitor;
-      await goTo(visitor, HEAD);
       const find = async () => [
         ...(await page.locator(".viewer-surface-toolbar").evaluate(lineOf)),
         ...(await page.evaluate(controlFaults, 44)),
         ...(await page.evaluate(sidewaysFaults)),
       ];
-      const all = ["2D", "Slices", "Volume", "Metadata", "Full screen", "More actions"];
-      for (const width of [360, 375, 390, 412, 440]) {
-        await page.setViewportSize({ width, height: 700 });
-        const isRight = (found) => found.join() === all.join();
-        assert.deepEqual(await until(visitor, find, isRight), all, `${width} px`);
-      }
+      const expectLine = async (all) => {
+        for (const width of [360, 375, 390, 412, 440]) {
+          await page.setViewportSize({ width, height: 700 });
+          const isRight = (found) => found.join() === all.join();
+          assert.deepEqual(await until(visitor, find, isRight), all, `${width} px`);
+        }
+      };
+      await goTo(visitor, HEAD);
+      await expectLine(["2D", "Slices", "Volume", "Metadata", "Full screen", "More actions"]);
+      // Beside five views there is room for one button.
+      await goTo(visitor, METAL);
+      const views = ["2D", "Slices", "Volume", "Data", "Metadata"];
+      await expectLine([...views, "More actions"]);
+      await fillScreen(page);
+      await expectLine([...views, "Exit full screen"]);
     },
   },
   {

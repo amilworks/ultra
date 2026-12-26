@@ -24,11 +24,11 @@ const (
 	// noteScale: the file says what its samples stand for, but in a way that is not read, such as
 	// a curve or square roots. The samples are shown as they are stored.
 	noteScale = "values:calibration-ignored"
-	// noteAlpha: the last sample of each pixel, which is its opacity, is left out.
-	noteAlpha = "channel:alpha-ignored"
+	// NoteAlpha: the last sample of each pixel, which is its opacity, is left out.
+	NoteAlpha = "channel:alpha-ignored"
 	// NoteDistances: the file gives distances that are not read: on a map, in a unit that is not known,
 	// or those of a print.
 	NoteDistances = "space:ignored"
-	// noteTurned: the picture is meant to be mirrored or turned, and is shown as it is stored.
-	noteTurned = "orientation:ignored"
+	// NoteTurned: the picture is meant to be mirrored or turned, and is shown as it is stored.
+	NoteTurned = "orientation:ignored"
 )

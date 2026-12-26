@@ -68,14 +68,14 @@ func unit(names map[string]string, name string) string {
 var pixelUnits = []string{"pixel", "pixels", "voxel", "voxels", "px"}
 
 // NewSpacing puts distances along x, y and z together, with units by any of their names. Those that
-// are not positive or have no known unit are left out, and spacing is nil if none is left. isWhole is
+// cannot be one or have no known unit are left out, and spacing is nil if none is left. isWhole is
 // false if a distance was left out because nobody knows its unit.
 func NewSpacing(steps [3]float64, units [3]string) (spacing *Spacing, isWhole bool) {
 	var lengths, proportions Spacing
 	isWhole = true
 	for axis, step := range steps {
 		proportions.Step[axis] = 1
-		if !isPositive(step) {
+		if !IsStep(step) {
 			continue
 		}
 		if unit := unit(lengthUnits, units[axis]); unit != "" {
@@ -96,13 +96,18 @@ func NewSpacing(steps [3]float64, units [3]string) (spacing *Spacing, isWhole bo
 	return nil, isWhole
 }
 
-func interval(step float64, name string) *Interval {
-	if unit := unit(timeUnits, name); unit != "" && isPositive(step) {
+// NewInterval returns the time between two time points, with a unit by any of its names. It is nil if the
+// number cannot be one, or if nobody knows the unit.
+func NewInterval(step float64, name string) *Interval {
+	if unit := unit(timeUnits, name); unit != "" && IsStep(step) {
 		return &Interval{Step: step, Unit: unit}
 	}
 	return nil
 }
 
-func isPositive(number float64) bool { return number > 0 && !math.IsInf(number, 1) }
+// IsStep reports whether a number can be how far samples or time points lie apart, in any unit. The limits are
+// far from everything that anybody measures, and nothing that is computed from a few steps between them is too
+// large for a number.
+func IsStep(number float64) bool { return number >= 1e-15 && number <= 1e15 }
 
 func isFinite(number float64) bool { return !math.IsNaN(number) && !math.IsInf(number, 0) }

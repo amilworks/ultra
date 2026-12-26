@@ -73,6 +73,10 @@ func lensTestFiles(t *testing.T) map[string][]byte {
 		"scan.nii":      volume.write(t, 1),
 		"scan2.nii":     volume.write(t, 2),
 		"scan.nii.gz":   lensTestGzip(t, volume.write(t, 1)),
+		"cells.dream3d": lensTestHDF5(t, "cells"),
+		"stack.h5":      lensTestHDF5(t, "stack"),
+		"views.h5":      lensTestHDF5(t, "views"),
+		"cells.ims":     lensTestHDF5(t, "imaris"),
 	}
 }
 
@@ -81,7 +85,9 @@ func TestLensRefusesADamagedFileOrShowsAllOfIt(t *testing.T) {
 	if text := os.Getenv("LENS_TEST_ROUNDS"); text != "" {
 		rounds, _ = strconv.Atoi(text)
 	}
-	formats := withLensTestFormats(lensFormatNIfTI, lensFormatTIFF, lensFormatPNG, lensFormatJPEG)
+	formats := withLensTestFormats(
+		lensFormatNIfTI, lensFormatTIFF, lensFormatPNG, lensFormatJPEG, lensFormatHDF5, lensFormatIMS,
+	)
 	for name, whole := range lensTestFiles(t) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

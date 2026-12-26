@@ -30,6 +30,10 @@ const (
 	lensFormatLSM = "lsm"
 	lensFormatND2 = "nd2"
 	lensFormatLIF = "lif"
+	// lensFormatIMS is for the files of Imaris, a program for microscopy.
+	lensFormatIMS = "ims"
+	// lensFormatHDF5 is for files that hold arrays, of which some may be volumes or pictures.
+	lensFormatHDF5 = "hdf5"
 	// lensFormatVideo stands for MP4, MOV, WebM, Matroska and AVI.
 	lensFormatVideo = "video"
 	// lensFormatConverted stands for the copies that the platform makes. They are shown in place of
@@ -41,7 +45,8 @@ const (
 // lensFormats are all of them. The settings open them all as long as nobody changes the list.
 var lensFormats = []string{
 	lensFormatOMEZarr, lensFormatNIfTI, lensFormatFreeSurfer, lensFormatTIFF, lensFormatPNG, lensFormatJPEG,
-	lensFormatCZI, lensFormatLSM, lensFormatND2, lensFormatLIF, lensFormatVideo, lensFormatConverted,
+	lensFormatCZI, lensFormatLSM, lensFormatND2, lensFormatLIF, lensFormatIMS, lensFormatHDF5,
+	lensFormatVideo, lensFormatConverted,
 }
 
 // lensSignatures are how the files begin that often have the name of another format.
@@ -87,9 +92,15 @@ func (deps ServerDeps) lensSupport(record resourceRecord, path string) lensSuppo
 	source, err := deps.lensSourceOf(record, path)
 	support := lensSupport{Supported: true}
 	if err == nil {
-		if support.Format = source.format; source.format == lensFormatVideo {
+		switch support.Format = source.format; source.format {
+		case lensFormatVideo:
 			support.HasSound, err = deps.lens.lookAtVideo(source, lensVideoPatience)
-		} else {
+		case lensFormatHDF5:
+			// Only what is in the file tells whether there is anything to see. It is read in a moment, and
+			// kept for the requests that follow. So it does not end with this one.
+			err = deps.lens.checkHDF5(context.Background(), source)
+			source.close()
+		default:
 			source.close()
 		}
 	}
@@ -167,7 +178,7 @@ func (deps ServerDeps) lensFormat(source *lensSource) (string, error) {
 
 func isLensMicroscope(format string) bool {
 	switch format {
-	case lensFormatCZI, lensFormatLSM, lensFormatND2, lensFormatLIF:
+	case lensFormatCZI, lensFormatLSM, lensFormatND2, lensFormatLIF, lensFormatIMS:
 		return true
 	}
 	return false
@@ -215,8 +226,12 @@ func lensFormatOf(record resourceRecord, path string) string {
 		return lensFormatND2
 	case ".lif":
 		return lensFormatLIF
+	case ".ims":
+		return lensFormatIMS
 	}
 	switch {
+	case lensHDF5Name.MatchString(name):
+		return lensFormatHDF5
 	case isCiftiName(name):
 	case isNiftiUpload(name, kind):
 		return lensFormatNIfTI

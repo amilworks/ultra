@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { compare } from "../pictures.mjs";
 import { fromPng } from "../png.mjs";
 import { expectSoon, goTo, heldBack } from "./app.mjs";
-import { CELLS, HEAD, HOLLOW, PHOTO, PLAIN, UNSTAINED } from "./files.mjs";
+import { CELLS, HEAD, HOLLOW, METAL, PHOTO, PLAIN, UNSTAINED } from "./files.mjs";
 import {
   chooseFile,
   chooseView,
@@ -13,6 +13,7 @@ import {
   pointAt,
   pointAway,
   type,
+  viewsOn,
 } from "./hands.mjs";
 import { expectSight, linesIn, stageOn } from "./screen.mjs";
 import { firstSight, zoomed } from "./sight.mjs";
@@ -128,6 +129,38 @@ export const OPENING = [
       await expectSight(visitor, `${this.name}, as channels`, sight);
       await page.getByRole("checkbox", { name: "Green" }).click();
       await expectSight(visitor, `${this.name}, without green`, { ...sight, shown: [0, 2] });
+    },
+  },
+  {
+    name: "an HDF5 file has its pictures here, and the rest of what is in it under Data",
+    isOnce: true,
+    async run(visitor) {
+      const { page } = visitor;
+      const viewNames = () => viewsOn(visitor).getByRole("tab").allTextContents();
+      const expectViews = (names) => expectSoon(visitor, viewNames, names);
+      const asked = new Set();
+      page.on("request", (request) => asked.add(new URL(request.url()).pathname));
+      const isRead = () => [...asked].some((path) => path.includes("/hdf5/"));
+      const sight = await open(visitor, this.name, METAL, CELLS);
+      await expectViews(["2D", "Slices", "Volume", "Data", "Metadata"]);
+      assert.equal(isRead(), false, "the datasets are read before anybody wants to see them");
+      await chooseView(visitor, "Data");
+      const data = page.getByRole("group", { name: "Data", exact: true });
+      await data.getByRole("option", { name: /^GoodVoxels/ }).click();
+      const chosen = data.getByRole("heading", { name: "GoodVoxels" });
+      await chosen.waitFor();
+      assert.equal(isRead(), true);
+      assert.equal(await page.locator(".lens-stage").isVisible(), false, "the picture is seen, too");
+      // The picture is as it was, and so are the data afterwards.
+      await chooseView(visitor, "2D");
+      await expectSight(visitor, `${this.name}, again`, sight);
+      assert.equal(await data.isVisible(), false, "the data are still there");
+      await chooseView(visitor, "Data");
+      await chosen.waitFor();
+      // Another file has none.
+      await chooseFile(visitor, CELLS);
+      await expectViews(["2D", "Slices", "Volume", "Metadata"]);
+      await expectSight(visitor, `${this.name}, another file`, firstSight(CELLS));
     },
   },
   {

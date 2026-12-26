@@ -66,7 +66,7 @@ export class Player {
     const course = this.playing.get();
     if (course === null) return;
     const state = this.state.get();
-    const isInSight = !state.showsMetadata && coursesIn(this.file, state).includes(course);
+    const isInSight = !state.cover && coursesIn(this.file, state).includes(course);
     if (!isInSight || stepIn(state, course) !== this.asked) this.stop();
   }
 

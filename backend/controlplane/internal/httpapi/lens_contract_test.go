@@ -71,6 +71,7 @@ func TestLensAnswersAsItIsDescribed(t *testing.T) {
 		"a stack of Zeiss": server.upload("stack.lsm", lsm),
 		"positions":        server.upload("positions.nd2", lensTestMicroscope(t, "positions.nd2")),
 		"a folder":         server.upload("pictures.lif", lensTestMicroscope(t, "pictures.lif")),
+		"arrays":           server.upload("arrays.h5", lensTestHDF5(t, "arrays")),
 		"a store":          server.uploadBundle("scan.ome.zarr", lensTestStore()),
 		"a plate":          server.uploadBundle("plate.ome.zarr", lensTestPlate("0.5")),
 	} {

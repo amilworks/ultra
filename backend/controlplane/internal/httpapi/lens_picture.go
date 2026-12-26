@@ -33,14 +33,20 @@ type lensPicture struct {
 	order  binary.ByteOrder
 	// grids are the levels in the file, finest first.
 	grids []lensGrid
+	// scales are how many samples of level 0 one of each level in the file covers. It is nil if only their
+	// sizes tell.
+	scales [][3]float64
 	// isAveraged means that the coarser levels in the file are known to be averages.
 	isAveraged bool
 	// isReducible means that the server can compute coarser levels, see check.
 	isReducible bool
-	// packed is how level 0 is cut, if it can only be unpacked strip by strip or tile by tile.
+	// packed is how level 0 is cut, if it can only be unpacked block by block.
 	packed *lensBlock
 	// together is how many channels share a chunk: the three of a colour, else one.
 	together int64
+	// open finds out what is only needed of the picture that somebody looks at, before anything else is
+	// done with that. It is nil if everything is known.
+	open func(context.Context) error
 	// read fills a buffer with a box of samples of a level in the file, without gaps.
 	read func(ctx context.Context, level int, first, size [5]int64, into []byte) error
 	// has reports whether the file contains a plane. It is nil if nothing can be missing.
@@ -57,8 +63,8 @@ type lensPicture struct {
 // lensGrid is a level in the file, and how it is cut into chunks.
 type lensGrid struct{ shape, chunk [5]int64 }
 
-// lensBlock is a strip or a tile.
-type lensBlock struct{ width, height, bytes int64 }
+// lensBlock is a strip or a tile. In an HDF5 file it can have several planes.
+type lensBlock struct{ width, height, depth, bytes int64 }
 
 // setSpacing says how far samples lie apart, which is nil if nobody knows. Along an axis for which the
 // file gives no distance they are taken to be as close as along the finest other one. The reader does

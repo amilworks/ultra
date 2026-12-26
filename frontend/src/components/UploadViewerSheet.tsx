@@ -12,9 +12,11 @@ import {
 import { Download, ExternalLink, StepForward } from "lucide-react";
 import { flushSync } from "react-dom";
 
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { ScreenHeader, ScreenToolbar } from "@/components/layout/ScreenHeader";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
+import { Loading } from "@/components/ui/loading";
 import { MiddleTruncate } from "@/components/ui/middle-truncate";
 import { Notice } from "@/components/ui/notice";
 import { Problem } from "@/components/ui/problem";
@@ -31,6 +33,7 @@ import { retryDynamicImport } from "@/lib/lazy-retry";
 import { promptPart } from "@/lib/promptPart";
 import { cn } from "@/lib/utils";
 import { isDirectoryBundleName } from "@/lib/specialFormats";
+import { isChunkLoadError } from "@/lib/client-diagnostics";
 import { classifyTextResource } from "@/lib/textFormat";
 import { ApiError, type ApiClient } from "../lib/api";
 import { prepareModules } from "../lens/engine/modules";
@@ -65,6 +68,12 @@ const LazyImageViewerShell = lazy(() =>
 const LazyHdf5ViewerShell = lazy(() =>
   import("./viewer/hdf5/Hdf5Overview").then((module) => ({
     default: module.Hdf5ViewerShell,
+  }))
+);
+
+const LazyHdf5Contents = lazy(() =>
+  import("./viewer/hdf5/Hdf5Overview").then((module) => ({
+    default: module.Hdf5Contents,
   }))
 );
 
@@ -625,7 +634,7 @@ export function UploadViewerWorkspace({
       selectedViewerInfo?.lens?.supported &&
       hasGpu &&
       !refusal &&
-      !(isHdf5Viewer || isCiftiViewer || isScene3dViewer)
+      !(isCiftiViewer || isScene3dViewer)
   );
   // The image engine recognized the file but cannot decode it (kind:"unsupported" /
   // decodable:false — e.g. a Leica .lif), so the previous viewer has no picture to wait for.
@@ -779,6 +788,58 @@ export function UploadViewerWorkspace({
 
   const onUsePrevious = canUsePrevious ? leaveLens : null;
   const previousName = selectedFileIsVideo ? "the player" : "the previous viewer";
+
+  /** Which dataset of an HDF5 file is open. The new viewer and the previous one share it. */
+  const selectedDataset = {
+    selectedDatasetPath,
+    onSelectedDatasetPathChange: (path: string) => {
+      if (selectedFileId) {
+        setViewerHdf5SelectedDatasetById((previous) => ({ ...previous, [selectedFileId]: path }));
+      }
+    },
+    selectedDatasetSummary,
+    cacheDatasetSummary,
+  };
+
+  /** What an HDF5 file holds beside its pictures. */
+  const renderHdf5Data = ({ file_id: fileId, hdf5 }: UploadViewerInfo): ReactNode =>
+    hdf5 ? (
+      <ErrorBoundary
+        key={fileId}
+        source="viewer"
+        fallback={({ error, reset }) => (
+          <Problem
+            className="viewer-problem"
+            title="The data couldn’t be shown"
+            actions={
+              <Button
+                type="button"
+                variant="outline"
+                onClick={(event) => {
+                  keepFocusNear(event.currentTarget);
+                  // A browser does not ask again for code that it could not load.
+                  if (isChunkLoadError(error)) window.location.reload();
+                  else reset();
+                }}
+              >
+                Try again
+              </Button>
+            }
+          />
+        )}
+      >
+        <Suspense fallback={<Loading label="Loading the data" />}>
+          <LazyHdf5Contents
+            fileId={fileId}
+            hdf5={hdf5}
+            apiClient={apiClient}
+            showsMaps={false}
+            {...selectedDataset}
+          />
+        </Suspense>
+      </ErrorBoundary>
+    ) : null;
+
   const renderViewer = (): ReactNode => {
     if (!selectedFile || !selectedFileId) {
       return (
@@ -872,6 +933,7 @@ export function UploadViewerWorkspace({
           context={fileContext}
           apiClient={apiClient}
           memory={presentMemory()}
+          data={isHdf5Viewer ? renderHdf5Data(selectedViewerInfo) : null}
           onOpened={(fileId, samples, place) =>
             setOpenedById((previous) => ({ ...previous, [fileId]: { samples, place } }))
           }
@@ -933,15 +995,7 @@ export function UploadViewerWorkspace({
             viewerInfo={selectedViewerInfo}
             fileContext={fileContext}
             apiClient={apiClient}
-            selectedDatasetPath={selectedDatasetPath}
-            onSelectedDatasetPathChange={(path) =>
-              setViewerHdf5SelectedDatasetById((previous) => ({
-                ...previous,
-                [selectedFileId]: path,
-              }))
-            }
-            selectedDatasetSummary={selectedDatasetSummary}
-            cacheDatasetSummary={cacheDatasetSummary}
+            {...selectedDataset}
           />
         ) : isCiftiViewer ? (
           <LazyCiftiViewerShell

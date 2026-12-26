@@ -8,6 +8,7 @@ rather than errors.
 
 from __future__ import annotations
 
+import gzip
 import io
 import json
 import os
@@ -509,6 +510,24 @@ def test_default_dataset_path_prefers_materials_recommendation(general_h5, dream
     recommended = hdf5.default_dataset_path(dream3d_h5)
     assert recommended is not None
     assert "CellData" in recommended
+
+
+@pytest.mark.parametrize("name", ["cells", "marks", "stack"])
+def test_default_dataset_is_the_one_lens_begins_with(tmp_path, name):
+    """The control plane chooses what Lens shows by the same rules (internal/hdf5/pictures). Its
+    test files say in an attribute which array is first. Tables that look a little like pictures
+    are a deliberate difference, and are in its other files."""
+    testdata = os.path.join(
+        os.path.dirname(__file__), "..", "..", "controlplane", "internal", "hdf5", "pictures", "testdata"
+    )
+    with gzip.open(os.path.join(testdata, f"{name}.h5.gz")) as packed:
+        content = packed.read()
+    path = str(tmp_path / f"{name}.h5")
+    with open(path, "wb") as fh:
+        fh.write(content)
+    with h5py.File(path, "r") as f:
+        first = f.attrs["first"]
+    assert hdf5.default_dataset_path(path) == first
 
 
 def test_default_dataset_path_is_memoized(general_h5, monkeypatch):

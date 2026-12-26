@@ -77,7 +77,7 @@ func TestLensOffersOnlyLevelsThatItCanCompute(t *testing.T) {
 		for _, together := range []int64{1, 3} {
 			for _, shape := range lensTestShapes(number, together) {
 				picture := &lensPicture{number: number, together: together, spacing: [3]float64{1, 1, 1}}
-				picture.grids = []lensGrid{{shape, picture.finestChunk(shape, lensBlock{256, 256, 1 << 16})}}
+				picture.grids = []lensGrid{{shape, picture.finestChunk(shape, lensBlock{256, 256, 1, 1 << 16})}}
 				if err := picture.check(); err != nil {
 					t.Fatalf("%v %v: %v", shape, number, err)
 				}
@@ -213,7 +213,7 @@ func TestLensKnowsHowManySamplesALevelCovers(t *testing.T) {
 func TestLensRefusesPicturesWithoutASmallLevel(t *testing.T) {
 	const format = `the Lens engine does not show the file: format`
 	const noCoarse = `the Lens engine does not show the file: no_coarse_level`
-	tiles := &lensBlock{256, 256, 256 * 256}
+	tiles := &lensBlock{256, 256, 1, 256 * 256}
 	for name, test := range map[string]struct {
 		shape    [5]int64
 		coarsest [3]int64 // z y x of a coarser level in the file, if it has any
@@ -237,7 +237,7 @@ func TestLensRefusesPicturesWithoutASmallLevel(t *testing.T) {
 			[5]int64{1, 1, 1 << 24, 1 << 24, 1 << 24}, [3]int64{}, nil, noCoarse},
 	} {
 		picture := &lensPicture{number: samples.Uint8, together: 1, spacing: [3]float64{1, 1, 1}, packed: test.packed}
-		picture.grids = []lensGrid{{test.shape, test.shape}}
+		picture.grids = []lensGrid{{test.shape, picture.finestChunk(test.shape, *tiles)}}
 		if test.coarsest != ([3]int64{}) {
 			shape := [5]int64{test.shape[0], test.shape[1], test.coarsest[0], test.coarsest[1], test.coarsest[2]}
 			picture.grids = append(picture.grids, lensGrid{shape, shape})
@@ -255,15 +255,22 @@ func TestLensRefusesPicturesWithoutASmallLevel(t *testing.T) {
 // For the next few rows of a level mostly the same strips or tiles are needed. If they are not kept until
 // then, each of them is unpacked many times, and the first picture takes minutes.
 func TestLensRefusesStacksThatItWouldUnpackAgainAndAgain(t *testing.T) {
-	shape := [5]int64{1, 1, 32, 4096, 4096}
+	wide, high := [5]int64{1, 1, 32, 4096, 4096}, [5]int64{1, 1, 2000, 512, 512}
 	for name, test := range map[string]struct {
+		shape [5]int64
 		block lensBlock
 		can   bool
 	}{
-		"tiles":               {lensBlock{512, 512, 512 * 512 * 2}, true},
-		"short strips":        {lensBlock{4096, 8, 4096 * 8 * 2}, true},
-		"a strip for a plane": {lensBlock{4096, 4096, 4096 * 4096 * 2}, false},
+		"tiles":               {wide, lensBlock{512, 512, 1, 512 * 512 * 2}, true},
+		"short strips":        {wide, lensBlock{4096, 8, 1, 4096 * 8 * 2}, true},
+		"a strip for a plane": {wide, lensBlock{4096, 4096, 1, 4096 * 4096 * 2}, false},
+		"a block for all":     {wide, lensBlock{4096, 4096, 32, 4096 * 4096 * 32 * 2}, false},
+		"cubes":               {high, lensBlock{64, 64, 64, 64 * 64 * 64 * 2}, true},
+		"columns":             {high, lensBlock{16, 16, 2000, 16 * 16 * 2000 * 2}, false},
+		"columns in a small volume": {
+			[5]int64{1, 1, 128, 128, 128}, lensBlock{16, 16, 50000, 16 * 16 * 50000 * 2}, false},
 	} {
+		shape := test.shape
 		picture := &lensPicture{number: samples.Uint16, together: 1, spacing: [3]float64{1, 1, 1}, packed: &test.block}
 		picture.grids = []lensGrid{{shape, picture.finestChunk(shape, test.block)}}
 		if err := picture.check(); (err == nil) != test.can {
@@ -294,7 +301,9 @@ func TestLensCountsTheBlocksThatALevelNeeds(t *testing.T) {
 	}
 
 	// And for pictures: what the bands beside each other read.
-	for _, block := range []lensBlock{{256, 256, 0}, {1500, 7, 0}, {300, 5000, 0}, {17, 90, 0}} {
+	for _, block := range []lensBlock{
+		{256, 256, 1, 1}, {1500, 7, 1, 1}, {300, 5000, 1, 1}, {17, 90, 1, 1}, {64, 64, 16, 1}, {90, 17, 5, 1}, {200, 300, 50, 1},
+	} {
 		picture := &lensPicture{number: samples.Uint16, together: 1, spacing: [3]float64{1, 1, 1}, packed: &block}
 		picture.grids = []lensGrid{{shape: [5]int64{1, 1, 37, 1300, 1500}, chunk: [5]int64{1, 1, 1, 500, 500}}}
 		for _, level := range picture.computed(coarse.Average) {
@@ -312,7 +321,7 @@ func TestLensCountsTheBlocksThatALevelNeeds(t *testing.T) {
 						needed[row] = map[[3]int64]bool{}
 					}
 					from, count := band.first, band.covered
-					for z := range count[2] {
+					for z := from[2] / block.depth; z*block.depth < from[2]+count[2]; z++ {
 						for y := from[3] / block.height; y*block.height < from[3]+count[3]; y++ {
 							for x := from[4] / block.width; x*block.width < from[4]+count[4]; x++ {
 								needed[row][[3]int64{z, y, x}] = true

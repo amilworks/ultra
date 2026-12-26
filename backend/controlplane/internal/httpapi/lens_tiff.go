@@ -148,7 +148,7 @@ func lensTIFFPicture(inFile *tiff.Picture) (*lensPicture, error) {
 	for i, level := range inFile.Levels[:min(len(inFile.Levels), lensMaxLevels)] {
 		shape := inFile.Size
 		shape[3], shape[4] = level.Height, level.Width
-		block := lensBlock{level.BlockWidth, level.BlockHeight, level.BlockBytes}
+		block := lensBlock{level.BlockWidth, level.BlockHeight, 1, level.BlockBytes}
 		picture.grids = append(picture.grids, lensGrid{shape, picture.finestChunk(shape, block)})
 		if level.IsPacked && level.BlockBytes > lensMaxBlockBytes {
 			return nil, lensUnsupported(lensReasonNoCoarseLevel)

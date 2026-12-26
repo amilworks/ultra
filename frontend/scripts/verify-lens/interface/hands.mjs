@@ -82,7 +82,11 @@ export const watchTimes = () => {
   new MutationObserver(look).observe(slider, { attributeFilter: ["aria-valuenow"] });
 };
 
-export const chooseView = ({ page }, name) => page.getByRole("tab", { name, exact: true }).click();
+/** The views of the file, and not what there is to choose in one of them. */
+export const viewsOn = ({ page }) => page.getByRole("tablist", { name: "View", exact: true });
+
+export const chooseView = (visitor, name) =>
+  viewsOn(visitor).getByRole("tab", { name, exact: true }).click();
 
 /** Goes to another of the files that are open. */
 export const chooseFile = ({ page }, { name }) => page.getByRole("tab", { name }).click();

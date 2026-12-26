@@ -1,4 +1,4 @@
-import type { Hdf5ViewerTreeNode, UploadViewerInfo } from "@/types";
+import type { Hdf5MaterialsPayload, Hdf5ViewerTreeNode, UploadViewerInfo } from "@/types";
 
 type ViewerAxis = "z" | "y" | "x";
 type UnknownRecord = Record<string, unknown>;
@@ -1023,6 +1023,51 @@ const normalizeViewerCapabilities = (value: unknown, fallback: string[]): string
   return Array.from(new Set(fallback.map((item) => String(item).trim()).filter(Boolean)));
 };
 
+/** Whether the Lens engine can show the file. A server without the engine says nothing about it. */
+const normalizeLensSupport = (raw: unknown): UploadViewerInfo["lens"] => {
+  const { supported, format, reason, has_sound } = toRecord(raw);
+  if (typeof supported !== "boolean") {
+    return undefined;
+  }
+  return {
+    supported,
+    format: typeof format === "string" ? format : undefined,
+    reason: typeof reason === "string" ? reason : undefined,
+    has_sound: has_sound === true || undefined,
+  };
+};
+
+/** What the server found in a file of materials science. `null` if it says nothing about that. */
+const normalizeHdf5Materials = (raw: unknown): Hdf5MaterialsPayload | null => {
+  const materials = toRecord(raw);
+  if (Object.keys(materials).length === 0) {
+    return null;
+  }
+  const textOf = (value: unknown) => (value == null ? null : String(value));
+  const countOf = (value: unknown) => (value == null ? null : clampNonNegativeInt(value, 0));
+  const flagOf = (value: unknown) => (typeof value === "boolean" ? value : null);
+  const listOf = (value: unknown) => (Array.isArray(value) ? value.map((item) => String(item)) : []);
+  return {
+    detected: materials.detected === true,
+    schema: materials.schema === "dream3d" ? "dream3d" : null,
+    capabilities: listOf(materials.capabilities),
+    roles: Object.fromEntries(
+      Object.entries(toRecord(materials.roles)).map(([role, path]) => [role, String(path)])
+    ),
+    phase_names: listOf(materials.phase_names),
+    phase_names_source: textOf(materials.phase_names_source),
+    phase_names_provenance: textOf(materials.phase_names_provenance),
+    feature_count: countOf(materials.feature_count),
+    grain_count: countOf(materials.grain_count),
+    declared_feature_tuple_count: countOf(materials.declared_feature_tuple_count),
+    referenced_positive_feature_count: countOf(materials.referenced_positive_feature_count),
+    feature_id_scan_complete: materials.feature_id_scan_complete === true,
+    feature_id_consistency: flagOf(materials.feature_id_consistency),
+    feature_zero_reserved: flagOf(materials.feature_zero_reserved),
+    recommended_view: materials.recommended_view === "materials" ? "materials" : "explorer",
+  };
+};
+
 const normalizeHdf5ViewerInfo = (source: UnknownRecord): UploadViewerInfo => {
   const metadataSource = toRecord(source.metadata);
   const viewerSource = toRecord(source.viewer);
@@ -1155,6 +1200,7 @@ const normalizeHdf5ViewerInfo = (source: UnknownRecord): UploadViewerInfo => {
 
   return {
     kind: "hdf5",
+    lens: normalizeLensSupport(source.lens),
     file_id: fileId,
     original_name: originalName,
     modality,
@@ -1345,6 +1391,7 @@ const normalizeHdf5ViewerInfo = (source: UnknownRecord): UploadViewerInfo => {
         hdf5Source.selected_dataset_path == null ? null : String(hdf5Source.selected_dataset_path),
       default_dataset_path:
         hdf5Source.default_dataset_path == null ? null : String(hdf5Source.default_dataset_path),
+      materials: normalizeHdf5Materials(hdf5Source.materials),
     },
   };
 };
@@ -1471,20 +1518,6 @@ const normalizeScene3dViewerInfo = (source: UnknownRecord): UploadViewerInfo => 
         download: String(urls.download ?? `/v2/resources/${seg}/download`),
       },
     },
-  };
-};
-
-/** Whether the Lens engine can show the file. A server without the engine says nothing about it. */
-const normalizeLensSupport = (raw: unknown): UploadViewerInfo["lens"] => {
-  const { supported, format, reason, has_sound } = toRecord(raw);
-  if (typeof supported !== "boolean") {
-    return undefined;
-  }
-  return {
-    supported,
-    format: typeof format === "string" ? format : undefined,
-    reason: typeof reason === "string" ? reason : undefined,
-    has_sound: has_sound === true || undefined,
   };
 };
 

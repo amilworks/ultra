@@ -39,6 +39,8 @@ export interface FileLike {
   notes?: string[];
   /** The plate that it is a field of. */
   plate?: Plate;
+  /** Whether there is more in it than pictures, which the engine does not know. */
+  hasMore?: boolean;
 }
 
 /** What the server says about such a file: `engine/docs/wire.md`, section 1. */
@@ -116,7 +118,8 @@ export const openedLike = (like: FileLike): Opened => {
   return opened;
 };
 
-export const fileLike = (like: FileLike): LensFile => describeFile(openedLike(like), like.plate);
+export const fileLike = (like: FileLike): LensFile =>
+  describeFile(openedLike(like), like);
 
 /** A CT scan with thick slices. */
 export const SCAN: FileLike = {

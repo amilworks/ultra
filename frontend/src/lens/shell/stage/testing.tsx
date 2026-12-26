@@ -60,7 +60,7 @@ export const showStage = (
     act(() => session.onReport({ ...report, viewports, ...more }));
   };
   draw();
-  const status: Status = { kind: "open", session, picture };
+  const status: Status = { kind: "open", key: "file", session, picture };
   const stage = (more: Partial<StageProps> = {}) => (
     <Stage host={null} status={status} session={session} showsPanel {...props} {...more} />
   );

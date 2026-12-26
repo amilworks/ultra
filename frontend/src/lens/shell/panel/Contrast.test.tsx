@@ -613,7 +613,7 @@ describe("the colours of labels", () => {
     choose("Colors", "Magma");
     expect(setMeaning.mock.calls).toEqual([["intensity"]]);
     const { session } = sessionFor({ ...ORGANS, semantics: "intensity" });
-    controller.status.set({ kind: "open", session, picture: "" });
+    controller.status.set({ kind: "open", key: "file", session, picture: "" });
     expect(session.state.get().channels[0].color).toEqual({ map: "magma" });
   });
 
@@ -644,7 +644,7 @@ describe("the colours of labels", () => {
     choose("Colors", "Magma");
     controller.status.set({ kind: "opening" });
     const { session } = sessionFor(SCAN);
-    controller.status.set({ kind: "open", session, picture: "" });
+    controller.status.set({ kind: "open", key: "file", session, picture: "" });
     expect(session.state.get().channels[0].color).toEqual({ map: "gray" });
   });
 });

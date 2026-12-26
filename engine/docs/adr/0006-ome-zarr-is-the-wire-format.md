@@ -15,9 +15,10 @@ The browser gets one kind of data: chunks of an OME-Zarr store, as defined in
 `docs/wire.md`. OME-Zarr stores are served as they are. Other formats are *presented* as
 OME-Zarr:
 
-1. NIfTI, the volumes of FreeSurfer, TIFF, OME-TIFF, PNG, JPEG and the files of common microscopes by
-   the control plane, which reads them when it is asked. [Decision 13](0013-levels-on-demand.md) says
-   how, and [decision 20](0020-files-of-microscopes.md) which microscopes.
+1. NIfTI, the volumes of FreeSurfer, TIFF, OME-TIFF, PNG, JPEG, the files of common microscopes and
+   HDF5 by the control plane, which reads them when it is asked. [Decision 13](0013-levels-on-demand.md)
+   says how, [decision 20](0020-files-of-microscopes.md) which microscopes, and
+   [decision 21](0021-pictures-in-hdf5.md) what of an HDF5 file.
 2. Files of other microscopes and large images through the converted copy that the platform
    makes of them anyway.
 

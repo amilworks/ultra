@@ -326,7 +326,7 @@ func TestLensRefusesACopyWithChannelsOfAFileWithDepth(t *testing.T) {
 // Planes that lie far apart are not averaged, so few of them are unpacked at once. If the file says that
 // they lie closer than the copy does, the levels need more than there is room for.
 func TestLensChecksACopyWithTheDistancesOfTheFile(t *testing.T) {
-	plane := lensBlock{4096, 4096, 4096 * 4096 * 2}
+	plane := lensBlock{4096, 4096, 1, 4096 * 4096 * 2}
 	picture := &lensPicture{number: samples.Uint16, together: 1, spacing: [3]float64{1, 1, 40}, packed: &plane}
 	picture.grids = []lensGrid{{[5]int64{1, 1, 32, 4096, 4096}, [5]int64{1, 1, 1, 512, 512}}}
 	if err := picture.check(); err != nil {

@@ -3,12 +3,12 @@ import { isInLayerOverViewer, isTypingTarget } from "@/components/viewer/fullscr
 import { focusCameFromKeyboard } from "@/lib/focusSource";
 import type { LensSession } from "../session/session";
 
-/** Gives the focus to what the stage shows: to the tile that had it last, or to what the file
- * says about itself while that covers the pictures. */
+/** Gives the focus to what the stage shows: to the tile that had it last, or to what covers the
+ * pictures. */
 export const focusStage = (viewer: HTMLElement, session: LensSession): void => {
   const tile = session.activeTile();
   const place =
-    viewer.querySelector<HTMLElement>(".lens-metadata") ??
+    viewer.querySelector<HTMLElement>(".lens-cover:not([inert])") ??
     viewer.querySelector<HTMLElement>(`[data-tile="${tile?.id}"]`) ??
     // The stage has no size yet.
     viewer.querySelector<HTMLElement>(".lens-panes");

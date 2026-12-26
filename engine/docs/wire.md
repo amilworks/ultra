@@ -148,7 +148,7 @@ If the picture is one of several in a file, the interface goes back to the one f
 | Reason with `415` | |
 |---|---|
 | `disabled` | This format, the engine as a whole, or the cache a packed volume needs is switched off on this server |
-| `format` | This kind of file is not presented yet. Also a store from the time before uploads had a digest, a NIfTI header whose samples are in a second file, a FreeSurfer file with values on a surface, a TIFF or the file of a microscope with a compression that the server does not read, an LSM file of 4 GiB or more, a file that has the name of a TIFF, LSM, PNG or JPEG and begins like none of them, and a picture with more than 4096 channels or more than 16,777,216 samples along an axis |
+| `format` | This kind of file is not presented yet. Also a store from the time before uploads had a digest, a NIfTI header whose samples are in a second file, a FreeSurfer file with values on a surface, a TIFF or the file of a microscope with a compression that the server does not read, an LSM file of 4 GiB or more, a file that has the name of a TIFF, LSM, PNG or JPEG and begins like none of them, an HDF5 file without a picture or whose first picture is packed in a way that the server does not read, and a picture with more than 4096 channels or more than 16,777,216 samples along an axis |
 | `data_type` | Samples such as complex numbers, tensors in a FreeSurfer file, or numbers of 12 bits in a TIFF |
 | `no_coarse_level` | The file has no level that is small enough to begin with, and is too large for one to be computed, or for its decoder. The limits are in section 3 |
 
@@ -311,7 +311,8 @@ the platform keeps in it (`.ultra/tree-manifest.json`).
 | TIFF, OME-TIFF | The same, unpacked from strips and tiles, with the levels that the file has |
 | PNG, JPEG | The same. The file is decoded as a whole |
 | Files of microscopes: CZI, LSM, ND2, LIF | The same as a TIFF. A plane is put together from the pieces that the file has of it, such as the tiles of a mosaic |
-| Files that the platform converted: those of other microscopes, each that the server refuses of the four kinds above or of TIFF, PNG and JPEG, and photos of more than 192 MiB | The copy, which is a TIFF. What is known about the original goes before what the copy says |
+| HDF5, and the files of Imaris (`.ims`), which are HDF5 inside | The same. Each array that looks like a picture is one, and those that belong to one recording are put together, see below |
+| Files that the platform converted: those of other microscopes, each that the server refuses of CZI, LSM, ND2, LIF, Imaris, TIFF, PNG and JPEG, and photos of more than 192 MiB | The copy, which is a TIFF. What is known about the original goes before what the copy says |
 | Everything else | `415` |
 
 Chunks are not compressed: they have the codec `bytes` and nothing else. The three channels of
@@ -384,9 +385,10 @@ in another way than the picture, or that has other channels, is left out, with t
   8, or 512 × 512 if there is only one plane. It has at most 1 MiB. Each axis is cut into as few
   parts as that allows, and these are as equal as they can be; only the last one may be shorter.
   The samples are little-endian.
-- Each computed level states its scale and its translation, `spacing · (factor − 1) / 2`. For the
-  levels of a TIFF the server has only their sizes. It takes the whole number of samples that a
-  sample most likely covers, and leaves the translation out.
+- Each computed level states its scale and its translation, `spacing · (factor − 1) / 2`. So do the
+  levels in the files of Imaris and BigDataViewer, which are averages. For the levels of a TIFF the
+  server has only their sizes. It takes the whole number of samples that a sample most likely
+  covers, and leaves the translation out.
 - Samples with the no-data code, NaN and infinite numbers do not count. A block with values in
   less than half of its samples has none either.
 - Whole numbers of 64 bits are averaged as floating-point numbers of 64 bits, so above 2^53 an
@@ -399,10 +401,10 @@ What is above one of these limits is `415` with `no_coarse_level`, unless there 
 
 | What | At most |
 |---|---|
-| A volume, which is one channel at one time point, for its levels to be computed | 4 GiB, and 1 GiB for a packed TIFF. A volume that is packed with gzip is unpacked into the derivative cache, and may have 4 GiB as well |
+| A volume, which is one channel at one time point, for its levels to be computed | 4 GiB, and 1 GiB for a packed TIFF or HDF5 array. A volume that is packed with gzip is unpacked into the derivative cache, and may have 4 GiB as well |
 | The smallest level in a file | 512 MiB |
-| A strip or tile that can only be unpacked as a whole | 128 MiB |
-| All strips and tiles together from which a few rows of a computed level are made. For a stack with one strip per page those are several whole pages | 128 MiB, because they would be unpacked again for the next rows |
+| A strip or tile that can only be unpacked as a whole. The pieces of an HDF5 array can hold several planes, which count as well | 128 MiB |
+| All strips, tiles or pieces together from which a few rows of a computed level are made. For a stack with one strip per page those are several whole pages. For an HDF5 array the same holds for a chunk of level 0 | 128 MiB, because they would be unpacked again for the next rows |
 | A PNG or JPEG when it is decoded | 320 MiB, and 448 MiB for all that its decoder needs. So a grey one with 8 bits may have 335 million pixels. A JPEG in colour may have 104 million if four of them share a colour, and 78 million if none do. If it is progressive, it may have 44 and 26 million. A PNG in colour may have 67 million, and 33 million with 16 bits. If it is turned by its Exif data, a grey one may have 234 million, and a PNG in colour 58 million, or 29 million with 16 bits |
 
 If a TIFF holds several pictures and the first or the largest one is above a limit, the whole file
@@ -639,6 +641,95 @@ the interface shows the plain player.
   for these. If that is about one picture in a LIF file, it is left out with the note `pages:ignored`,
   unless it is the largest one.
 
+### Facts from HDF5
+
+HDF5 is a box for arrays with names, in groups like folders. Mostly nothing says which of them are
+pictures, so the server goes by their shapes and names. The rules are close to those of the previous
+viewer (`imaging/hdf5.py`), so both begin with the same picture. Tables, which that one draws as
+well, are none here:
+
+- **Imaris and BigDataViewer** cut a recording into many arrays, see the next part.
+- **DREAM.3D**, a program for the structure of materials, writes the grid of its samples down
+  (`_SIMPL_GEOMETRY`). The pictures are the arrays for its cells, with one or several numbers in
+  each. Of several grids the largest one with such arrays counts. Colours of an inverse pole figure
+  are shown first, else the grains, a confidence, the quality of the pattern, or the first array.
+  The spacing of the grid is used without a unit, because the file gives none.
+- **Maps of diffraction cameras** (EBSD) from EDAX and Oxford Instruments are lists with one to four
+  numbers for each point. How long the rows are and how far the points lie apart, in micrometres, is
+  in the group `Header` beside the group `Data`. The maps are shown before the other arrays in the
+  file, and first the one with the quality of the patterns or the contrast of the bands. If the
+  points are no rectangle, as in a hexagonal grid, the lists are no pictures. Nor are those in files
+  of Bruker, where the points can be in any order.
+- **Any other file** has a picture in each array of numbers with 2 axes that is at least 64 long and
+  wide and not more than 8 times as long as wide; with 3 axes, `z y x`, or `y x c` if the last one
+  has 3 or 4 and the others more; and with 4 axes, `z y x c`, if the last one has at most 4. What
+  has more axes is not shown, because nobody knows what they are. An edge is at least 8 long. The
+  array with the most numbers is shown first.
+- **Names for the axes** go before that. If each axis has one, and they are `t` or `time`, `c`,
+  `channel` or `channels`, `z`, `y` and `x`, an array may have them in any order and be of any size.
+  Without `y` and `x`, or if a name is there twice or is another one, none of them counts. The names
+  are in `DIMENSION_LABELS`, which is a part of HDF5, or in `axistags`, which ilastik and vigra
+  write. The latter also have the step along each axis, and `axis_units` has the units. Without a
+  unit the steps only say how the axes compare. `element_size_um` goes before them, and has the
+  steps along `z`, `y` and `x` in micrometres, whether there are names or not.
+- **The marks of "HDF5 Image and Palette"** go before that: they make an array of any size a
+  picture, say which axis is the channels (`INTERLACE_MODE`), and have a palette. One that is meant
+  to be mirrored or turned has the note `orientation:ignored`.
+
+And of each array:
+
+- Three channels of 8 or 16 bits without a sign are colours. A fourth is left out, with the note
+  `channel:alpha-ignored`. If the file calls the axis channels, only three of 8 bits are colours,
+  and all others are shown as channels: those of microscopes mostly have more bits. Angles of Euler
+  and quaternions have the names of their parts as channels.
+- Numbers are labels if the file calls them so, by names for its values, as true and false, or with
+  the `display_mode` that ilastik has for `random-colortable` and `binary-mask`, or if a word in the
+  name of the array is usual for them or ends like that, as in `FeatureIds`, `Phases` or `cellmask`.
+  The previous viewer looks for these words inside others as well, and takes lipids for ids. Whole
+  numbers of 16 bits and more are labels as well if there are few different ones in the middle of
+  the array and most have a neighbour that is equal. Those with 8 bits are not looked at: a photo
+  can have areas like that.
+- What the numbers are measured in is sent if an attribute with the name `unit` or `units` says it.
+- Floating-point numbers of 16 bits are sent with 32 bits, and numbers in the order of other
+  computers are turned round.
+- Pieces can be packed with deflate, SZIP, LZF, LZ4, Zstandard and Blosc, as numbers with few bits
+  (`scaleoffset`), and with their bytes or their bits sorted (`shuffle`, bitshuffle). Their
+  checksums are compared (`fletcher32`). An array that is packed in another way, such as with Blosc2
+  or ZFP, or whose numbers are in other arrays or files, is left out with the note `pages:ignored`,
+  unless it is the first one. The note is also there if a file has more than 512 pictures, and if it
+  has more than 4,000 objects, or 512 in a group: nobody looks for pictures behind those.
+
+There can be hundreds of arrays, so the list of the pictures is made from what the file says about
+them. An array itself is looked into when somebody opens it, and only the first one before `/viewer`
+answers. So a damaged one can be in the list. It is `422` with `damaged` when somebody asks for it.
+
+There is no converted copy of an HDF5 file, but there is one of an Imaris file. The tables of single
+cells, `.h5ad` and `.loom`, are left to the previous viewer.
+
+### Facts from Imaris and BigDataViewer
+
+Both write HDF5 files for large recordings, and BigDataViewer, a part of Fiji, does so for many
+light-sheet microscopes. Each channel or view has an array of its own at each time point, and that
+in several sizes. The names of the groups say which there are. The server puts them together, and
+looks at an array when somebody wants to see a part of it: there can be thousands. The levels are
+those in the file.
+
+- An array that is not there has the samples 0. Imaris leaves out a channel without samples, and
+  BigDataViewer a view that was not recorded. One that has other numbers than the first or is too
+  small is `422`, and so are only the chunks with its samples.
+- A recording of Imaris is one picture. Its arrays can be larger than the image, which says its own
+  size. Channels have the names and colours of the file, and the range that they are shown with,
+  unless that has all the numbers that there can be. The distances come from the ends of the image,
+  and the time between two time points from the first and the last. If a file has several images,
+  only the first is shown, with the note `pages:ignored`. If its channels have different numbers, it
+  is refused.
+- In a file of BigDataViewer each view is a picture. A view can be a channel, an angle or a place.
+  Which it is, and how far the samples lie apart, is only in the `.xml` file beside it, which the
+  server does not have. The time points are those in the file, in the order of their numbers. Whole
+  numbers of 16 bits have no sign, even if the type says so, unless the file gives them one in
+  `dataType`: that is how older versions of the program write and read them. A view without samples
+  at the first time point is left out, with the note `pages:ignored`.
+
 ### Converted copies
 
 The platform writes a manifest next to each copy, with the digests of both files, the shape,
@@ -646,9 +737,10 @@ the number type, the names of the channels and the distances. A copy is used onl
 digests are right and it has the shape and the number type of the original. The files of `.czi`,
 `.nd2`, `.lif`, `.dv` and `.r3d` also have to be converted by the reader made for them.
 
-The copy is also shown in place of a TIFF, PNG, JPEG or the file of a microscope that is refused. If
-there is none, or it is refused too, the answer says why the file is. If the file is damaged, the copy
-has the note `file:damaged`, because the program that writes it may have filled up what is missing.
+The copy is also shown in place of a TIFF, PNG, JPEG, Imaris file or the file of a microscope that
+is refused. If there is none, or it is refused too, the answer says why the file is. If the file is
+damaged, the copy has the note `file:damaged`, because the program that writes it may have filled up
+what is missing.
 
 A PNG or JPEG of more than 192 MiB, when it is decoded, is shown through its copy as well if it has
 one with the same shape and number type. Of two such photos only one fits into the cache, so the
@@ -694,10 +786,10 @@ these are left out until the manifest has the right ones. The levels of a copy a
 | `metadata:ignored` | The description in a TIFF contradicts its pages, or has an axis that is not read. It was left out, as a whole or in part. Or the description of a CZI file cannot be read at all |
 | `planes:elsewhere` | Some planes of a TIFF are in other files. They are shown as 0 |
 | `planes:missing` | The description in a TIFF does not say where some planes are. They are shown as 0 |
-| `pages:ignored` | Some pages of a TIFF cannot be read, are too large, or only say where others are transparent, and were left out. Or pictures in the file of a microscope cannot be read, or are too large |
+| `pages:ignored` | Some pages of a TIFF cannot be read, are too large, or only say where others are transparent, and were left out. Or pictures in the file of a microscope or in an HDF5 file cannot be read, are too large, or are too many |
 | `photometric:palette-ignored` | The numbers in a TIFF are shown, and not the colours that its palettes have for them |
-| `channel:alpha-ignored` | How opaque the pixels of a TIFF are was left out |
-| `orientation:ignored` | A TIFF is meant to be turned or mirrored, and is shown as it is stored |
+| `channel:alpha-ignored` | How opaque the pixels of a TIFF or of an HDF5 array are was left out |
+| `orientation:ignored` | A TIFF or an HDF5 array is meant to be turned or mirrored, and is shown as it is stored |
 | `alpha:over-white` | Where a PNG is transparent, white is shown |
 | `file:converted` | The platform's copy is shown, not the file itself. The stored numbers are the same |
 | `file:damaged` | The file itself is damaged. Parts of it may be missing in the copy that is shown |
@@ -716,12 +808,15 @@ The reader adds the ones it finds itself. An unknown code is shown as it is.
 
 with `disabled` or `format`, the reasons of the `415` answer that the name and the type of the
 file, its first bytes and a copy tell. So the document can still refuse a file for which `/viewer`
-said yes. `format` is `ome-zarr`, `nifti`, `freesurfer`, `tiff`, `png`, `jpeg`, `czi`, `lsm`, `nd2`,
-`lif`, `video` or `converted`. A video also has `has_sound`, if there is something to hear: the engine is silent, so
-the interface begins with the plain player then. A name
-does not tell it, because it can be wrong or changed. A store is a folder, which
-`GET /v2/resources/{id}/download` sends as one ZIP file, so there the interface says "Download as
-zip". Without the field, with `false`, or after such a refusal the interface opens the previous viewer.
+said yes. Only an HDF5 file is looked through at once, because its name does not tell whether there is
+a picture in it. Its reason can also be another one from the lists in section 1. `format` is
+`ome-zarr`, `nifti`, `freesurfer`, `tiff`, `png`, `jpeg`, `czi`, `lsm`, `nd2`, `lif`, `ims`, `hdf5`,
+`video` or `converted`. A video also has `has_sound`, if there is something to hear: the engine is
+silent, so the interface begins with the plain player then. A name does not tell it, because it can be
+wrong or changed. A store is a folder, which `GET /v2/resources/{id}/download` sends as one ZIP file,
+so there the interface says "Download as zip". Without the field, with `false`, or after such a refusal
+the interface opens the previous viewer. An HDF5 file has more in it than pictures, and the interface
+shows the rest beside them with the parts of the previous viewer.
 
 If the engine opens files of this kind and the previous viewer fails, `/viewer` answers `200` with
 that viewer's "unsupported" description plus this field, instead of an error. The `message` in it
@@ -733,14 +828,14 @@ Two settings of the control plane decide:
 | Setting | Meaning | Default |
 |---|---|---|
 | `ULTRA_CONTROL_LENS_ENGINE_ENABLED` | The engine as a whole | `false` |
-| `ULTRA_CONTROL_LENS_ENGINE_FORMATS` | Formats it opens, separated by commas | `ome-zarr,nifti,freesurfer,tiff,png,jpeg,czi,lsm,nd2,lif,video,converted` |
+| `ULTRA_CONTROL_LENS_ENGINE_FORMATS` | Formats it opens, separated by commas | `ome-zarr,nifti,freesurfer,tiff,png,jpeg,czi,lsm,nd2,lif,ims,hdf5,video,converted` |
 
-Taking a format out of the list is the way back if something is wrong with it. Pages that show
-such a file at that time learn it with the next chunk that they ask for (`superseded`), and the
-document then leads them to the previous viewer, or in the case of `czi`, `lsm`, `nd2` and `lif` to the
-converted copy if there is one. `converted` stands for all copies: of files that the server does not
-read itself, and of those in the other formats that it refuses. A name in the list that stands for
-nothing is named in the log at the start.
+Taking a format out of the list is the way back if something is wrong with it. Pages that show such
+a file at that time learn it with the next chunk that they ask for (`superseded`), and the document
+then leads them to the previous viewer, or in the case of `czi`, `lsm`, `nd2`, `lif` and `ims` to
+the converted copy if there is one. `converted` stands for all copies: of files that the server does
+not read itself, and of those in the other formats that it refuses. A name in the list that stands
+for nothing is named in the log at the start.
 
 If the server does not know the format of a file, it reads the file and its copy once, at the
 first request, to compare their digests.

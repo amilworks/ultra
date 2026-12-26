@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tip } from "@/components/ui/tooltip";
 import { ViewerFullscreenName } from "@/components/viewer/ViewerFrame";
+import { cn } from "@/lib/utils";
 import { hasPanel, type LensFile } from "../model/source";
 import type { Fullscreen } from "./fullscreen";
 
@@ -16,7 +17,7 @@ interface ToolbarProps {
   context: string | null;
   fullscreen: Fullscreen;
   isPhone: boolean;
-  /** Metadata covers the picture and the panel. */
+  /** Data or Metadata covers the picture and the panel. */
   isCovered: boolean;
   isPanelHidden: boolean;
   onPanelHidden: (isHidden: boolean) => void;
@@ -25,11 +26,13 @@ interface ToolbarProps {
   menu: ReactNode;
 }
 
-const VIEWS = [
-  { value: "2d", label: "2D", needsDepth: false },
-  { value: "slices", label: "Slices", needsDepth: true },
-  { value: "volume", label: "Volume", needsDepth: true },
-  { value: "metadata", label: "Metadata", needsDepth: false },
+/** `needs` is what a file must have. */
+const VIEWS: { value: string; label: string; needs?: "hasDepth" | "hasMore" }[] = [
+  { value: "2d", label: "2D" },
+  { value: "slices", label: "Slices", needs: "hasDepth" },
+  { value: "volume", label: "Volume", needs: "hasDepth" },
+  { value: "data", label: "Data", needs: "hasMore" },
+  { value: "metadata", label: "Metadata" },
 ];
 
 export function Toolbar(props: ToolbarProps) {
@@ -39,7 +42,10 @@ export function Toolbar(props: ToolbarProps) {
   const panelLabel = isPanelHidden ? "Show panel" : "Hide panel";
   // On a phone the picture is alone with the views.
   const isRoomy = fullscreen.isOn && !props.isPhone;
-  const views = VIEWS.filter(({ needsDepth }) => file?.hasDepth || !needsDepth);
+  const views = VIEWS.filter(({ needs }) => !needs || file?.[needs]);
+  // Beside five of them a phone has room for one button only. That is the menu, which has Full
+  // screen, too, and in full screen it is the way out.
+  const isCrowded = views.length > 4;
   // What cannot be used for a while keeps its room, so that the views do not move away from the
   // pointer.
   const visibility = props.isCovered ? "hidden" : undefined;
@@ -89,7 +95,10 @@ export function Toolbar(props: ToolbarProps) {
             type="button"
             variant="ghost"
             size="icon"
-            className="viewer-fullscreen-toggle"
+            className={cn(
+              "viewer-fullscreen-toggle",
+              isCrowded && !fullscreen.isOn && "max-[441px]:hidden",
+            )}
             aria-label={fullscreenLabel}
             aria-keyshortcuts="f"
             onClick={fullscreen.toggle}
@@ -100,7 +109,14 @@ export function Toolbar(props: ToolbarProps) {
       ) : null}
       {menu ? (
         // A window is only narrower than any phone if the page is enlarged to 400 %.
-        <div className="max-[359px]:hidden" style={{ visibility }} inert={isWaiting}>
+        <div
+          className={cn(
+            "max-[359px]:hidden",
+            isCrowded && (fullscreen.isOn ? "max-[441px]:hidden" : "max-[441px]:ml-auto"),
+          )}
+          style={{ visibility }}
+          inert={isWaiting}
+        >
           {menu}
         </div>
       ) : null}

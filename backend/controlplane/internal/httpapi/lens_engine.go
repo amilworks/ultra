@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/bytecache"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/hdf5/pictures"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/microscope"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/tiff"
 	"golang.org/x/sync/semaphore"
@@ -50,7 +51,8 @@ type lensEngine struct {
 	// processors do the work of the presented files, and finishing counts the work that nobody waits
 	// for. parts is what they made. layouts say where the samples are in the TIFF files that were
 	// read last, microscopes the same of the files that a microscope wrote, and videos where the
-	// pictures are in those.
+	// pictures are in those. arrays are lists of what can be shown of HDF5 files, and openArrays are
+	// those of them that somebody has looked at.
 	processors, finishing *semaphore.Weighted
 	// computing counts the chunks of coarser levels that are being computed, which can take many
 	// seconds each. They leave a processor to the parts of level 0, if there is more than one.
@@ -61,6 +63,8 @@ type lensEngine struct {
 	parts       *bytecache.Cache[lensPartKey]
 	layouts     *lensLayouts[tiff.File]
 	microscopes *lensLayouts[lensPictureList[microscope.Picture]]
+	arrays      *lensLayouts[lensPictureList[pictures.Picture]]
+	openArrays  *lensLayouts[pictures.Array]
 	videos      *lensLayouts[lensVideo]
 	// rasterWork counts the bytes that the decoders of PNG and JPEG use while they work, and
 	// smallRasterWork those of the decoders that need little.
@@ -86,6 +90,8 @@ func newLensEngine() *lensEngine {
 		parts:               bytecache.New[lensPartKey](lensPartsBytes),
 		layouts:             newLensLayouts(lensTIFFPlanes),
 		microscopes:         newLensLayouts(lensMicroscopePlanes),
+		arrays:              newLensLayouts(lensArraysPlanes),
+		openArrays:          newLensLayouts(lensOpenArrayPlanes),
 		videos:              newLensLayouts(lensVideoPlanes),
 		rasterWork:          semaphore.NewWeighted(lensRasterWorkBytes),
 		smallRasterWork:     semaphore.NewWeighted(lensSmallRasterWorkBytes),
@@ -186,7 +192,7 @@ func lensRecovered(ctx context.Context, work func() error) (err error) {
 
 // lensPartKey names something that was decoded or computed from a version of a file: a chunk of a
 // coarser level by its path, a strip or tile of a TIFF by its place, all of a PNG or JPEG, or a small
-// picture. The list of an uploaded store has the path that it has there. A piece from the file of a
+// picture. The list of an uploaded store has the path that it has there. A piece from an HDF5 file or that of a
 // microscope has its place behind lensPiece.
 type lensPartKey struct {
 	version string

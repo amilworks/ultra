@@ -59,7 +59,7 @@ func (parser *parser) readImageJ(description entry, pages []page) ([]*stack, err
 	if err := parser.imageJSpacing(made, facts, pages[0].directory); err != nil {
 		return nil, err
 	}
-	made.interval = interval(facts.number("finterval"), cmp.Or(facts["tunit"], "sec"))
+	made.interval = NewInterval(facts.number("finterval"), cmp.Or(facts["tunit"], "sec"))
 	if made.scale, err = facts.scale(pages[0].layout.number); err != nil {
 		made.note(noteScale)
 	}
@@ -139,7 +139,7 @@ const maxTogether = 7
 func (parser *parser) imageJDepth(stack *stack, facts imageJFacts, at int64) error {
 	size, stride, channels := &stack.size, &stack.planes.stride, stack.size[1]
 	if channels <= maxTogether || channels != facts.count("images") || size[0]*size[2] != 1 ||
-		!isPositive(math.Abs(facts.number("spacing"))) || (facts["mode"] != "" && facts["mode"] != "grayscale") {
+		!IsStep(math.Abs(facts.number("spacing"))) || (facts["mode"] != "" && facts["mode"] != "grayscale") {
 		return nil
 	}
 	parts, err := parser.imageJParts(at, channels)

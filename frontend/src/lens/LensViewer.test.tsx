@@ -113,6 +113,7 @@ const choose = (view: string) => {
   fireEvent.mouseDown(tab);
   fireEvent.click(tab);
 };
+const views = () => screen.getAllByRole("tab").map((tab) => tab.textContent);
 const panel = () => screen.queryByRole("complementary", { name: "Controls" });
 const measuring = () => screen.getByRole("switch", { name: "Measure" });
 
@@ -153,12 +154,7 @@ describe("a file", () => {
   it("opens, and the workspace learns how many samples it has", async () => {
     const { props } = await mountOpen();
     expect(props.onOpened).toHaveBeenCalledExactlyOnceWith("scan", [512, 512, 40], null);
-    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
-      "2D",
-      "Slices",
-      "Volume",
-      "Metadata",
-    ]);
+    expect(views()).toEqual(["2D", "Slices", "Volume", "Metadata"]);
   });
 
   it("that is called like labels is looked at before anything of it is seen", async () => {
@@ -175,8 +171,26 @@ describe("a file", () => {
   it("without depth has two views, and one that is a flat colour picture no panel", async () => {
     const { props } = await mountOpen(PHOTO);
     expect(props.onOpened).toHaveBeenCalledWith("scan", [1600, 900], null);
-    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["2D", "Metadata"]);
+    expect(views()).toEqual(["2D", "Metadata"]);
     expect(panel()).not.toBeInTheDocument();
+  });
+
+  it("with more in it than pictures has a view for that, which stays as it was left", async () => {
+    await mountOpen(SCAN, { data: <input aria-label="Filter" /> });
+    expect(views()).toEqual(["2D", "Slices", "Volume", "Data", "Metadata"]);
+    const data = (hidden = false) => screen.queryByRole("group", { name: "Data", hidden });
+    // It may be slow to load, so it waits until somebody wants to see it.
+    expect(data(true)).not.toBeInTheDocument();
+    choose("Data");
+    expect(data()).not.toHaveAttribute("inert");
+    const filter = screen.getByRole("textbox", { name: "Filter" });
+    fireEvent.change(filter, { target: { value: "grains" } });
+    choose("Slices");
+    expect(data(true)).toHaveAttribute("inert");
+    choose("Data");
+    expect(data()).not.toHaveAttribute("inert");
+    expect(screen.getByRole("textbox", { name: "Filter" })).toBe(filter);
+    expect(filter).toHaveValue("grains");
   });
 
   it("starts one engine, also when React runs effects twice", async () => {
@@ -458,6 +472,21 @@ describe("between two files", () => {
     expect(screen.queryByRole("group", { name: "Metadata" })).not.toBeInTheDocument();
   });
 
+  it("nothing shows the data of the one before, and then its own is shown if it has any", async () => {
+    const data = () => screen.queryByRole("group", { name: "Data", hidden: true });
+    const { change } = await mountOpen(SCAN, { data: "Tables of the first" });
+    choose("Data");
+    expect(data()).toHaveTextContent("Tables of the first");
+    change({ fileId: "second", data: "Tables of the second" });
+    expect(data()).not.toBeInTheDocument();
+    await answer(SCAN);
+    expect(data()).toHaveTextContent("Tables of the second");
+    change({ fileId: "third", data: null });
+    await answer(SCAN);
+    expect(data()).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "2D" })).toHaveAttribute("aria-selected", "true");
+  });
+
   it("none is open while nobody knows which one is next", async () => {
     const { props, change } = await mountOpen();
     change({ fileId: null });
@@ -576,12 +605,16 @@ describe("the focus", () => {
   });
 
   it("goes to the picture after a view was chosen with the pointer", async () => {
-    await mountOpen();
+    await mountOpen(SCAN, { data: "Tables" });
     byPointer();
     choose("Slices");
     expect(screen.getAllByRole("application")[0]).toHaveFocus();
-    choose("Metadata");
-    expect(screen.getByRole("group", { name: "Metadata" })).toHaveFocus();
+    for (const cover of ["Data", "Metadata"]) {
+      choose(cover);
+      expect(screen.getByRole("group", { name: cover })).toHaveFocus();
+    }
+    choose("Slices");
+    expect(screen.getAllByRole("application")[0]).toHaveFocus();
   });
 
   it("comes back to the picture after a click beside the controls", async () => {
@@ -740,9 +773,9 @@ describe("a key", () => {
     expect(screen.getByText("Full screen is off")).toBeInTheDocument();
   });
 
-  it("for the pictures rests while Metadata covers them, the others do not", async () => {
-    await mountOpen();
-    choose("Metadata");
+  it.each(["Data", "Metadata"])("for the pictures rests under %s, the others do not", async (cover) => {
+    await mountOpen(SCAN, { data: "Tables" });
+    choose(cover);
     press("m");
     press("ArrowUp");
     expect(screen.queryByText("Slice 22 of 40")).not.toBeInTheDocument();
@@ -1033,10 +1066,10 @@ describe("full screen", () => {
     expect(panel()).toBeInTheDocument();
   });
 
-  it("offers no way to hide a panel that Metadata covers", async () => {
-    await mountOpen();
+  it.each(["Data", "Metadata"])("offers no way to hide a panel that %s covers", async (cover) => {
+    await mountOpen(SCAN, { data: "Tables" });
     press("f");
-    choose("Metadata");
+    choose(cover);
     expect(screen.queryByRole("button", { name: "Hide panel" })).not.toBeInTheDocument();
     choose("2D");
     expect(screen.getByRole("button", { name: "Hide panel" })).toBeInTheDocument();

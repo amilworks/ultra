@@ -52,7 +52,7 @@ func (parser *parser) readFluoView(header entry, pages []page) ([]*stack, error)
 		planes, _ = product(planes, axis.count)
 		switch place {
 		case 0:
-			between = interval(axis.step, axis.unit)
+			between = NewInterval(axis.step, axis.unit)
 		case 2:
 			steps[2], units[2] = axis.step, axis.unit
 		}

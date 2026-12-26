@@ -43,6 +43,7 @@ the design system. On a phone the stage runs from edge to edge.
 | **2D** | One slice. For data with depth, across any of the three axes | Always. Every file opens here |
 | **Slices** | Three slices through one point, and the volume beside them where there is room | With at least 2 samples along every axis |
 | **Volume** | The data as a body | As Slices |
+| **Data** | What else is in the file, such as its tables | If it holds more than pictures, as an HDF5 file does |
 | **Metadata** | What the file says about itself | Always |
 
 The views share the point, the time, the channels and the contrast. All slices share one
@@ -65,11 +66,16 @@ opens, never from `/viewer`, and it holds the notes about the file (section 6). 
 the file does not give is a `?` there, and not what the picture is drawn with. The levels are
 called "Levels for viewing", because the server makes them for a file that has none.
 
-**Full screen** keeps the toolbar with the file's name, the stage and the panel. A button
-in the toolbar, "Hide panel", gives the panel's room to the stage. It is not there while
-Metadata covers the panel. On a phone there is neither the name nor the panel: the picture is
-alone with the views. With a mouse the zoom control fades after a while; on a touch screen it
-stays.
+**Data** covers both as well. The workspace fills it, and Lens gives it the place (`data` in
+`LensViewer.tsx`). For an HDF5 file it is the list of its datasets with a preview of each, and the
+charts of one from materials science, with the parts of the previous viewer. The maps of such a
+file have no section there, because they are its pictures. Nothing of it is loaded before it is
+opened for the first time. After that it stays as it was left while the pictures are seen.
+
+**Full screen** keeps the toolbar with the file's name, the stage and the panel. A button in the
+toolbar, "Hide panel", gives the panel's room to the stage. It is not there while Data or Metadata
+covers the panel. On a phone there is neither the name nor the panel: the picture is alone with the
+views. With a mouse the zoom control fades after a while; on a touch screen it stays.
 
 **Before the first file** it is not known whether there will be a panel. Its place is kept, so that
 the words of section 6 do not move when it comes. So that no edge jumps where there is none, the

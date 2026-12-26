@@ -72,7 +72,12 @@ export function Metadata({ name }: { name: string }) {
     ].filter((text) => typeof text === "string"),
   }));
   return (
-    <ViewerMetadata className="lens-metadata" role="group" aria-label="Metadata" tabIndex={0}>
+    <ViewerMetadata
+      className="lens-cover lens-metadata"
+      role="group"
+      aria-label="Metadata"
+      tabIndex={0}
+    >
       <ViewerMetadataGroup title="File">
         <ViewerMetadataFacts
           rows={[

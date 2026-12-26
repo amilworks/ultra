@@ -106,7 +106,7 @@ it("knows what a file holds", () => {
 describe("a file may turn out to hold labels", () => {
   const LIKE: FileLike = { size: [8, 8, 1] };
   const mayBe = (change: Partial<FileLike> = {}, isSaid = false) =>
-    describeFile(openedLike({ ...LIKE, ...change }), null, isSaid).mayBeLabels;
+    describeFile(openedLike({ ...LIKE, ...change }), { isSaid }).mayBeLabels;
 
   it.each(["uint8", "uint16", "int16", "int32"])("if a single channel is %s", (dataType) => {
     expect(mayBe({ dataType })).toBe(true);

@@ -33,9 +33,9 @@ const keepsKeys = (target: Element, viewer: Element | null): boolean =>
 /** Returns what the viewer does when a key is pressed. */
 export const useKeys = (keysFor: KeysFor) => {
   const { viewer, session, isWaiting, fullscreen, onHelp, onStep, say } = keysFor;
-  /** The file whose pictures can be seen. While what it says about itself covers them, the keys
-   * for them rest. */
-  const inSight = () => (session?.state.get().showsMetadata ? null : session);
+  /** The file whose pictures can be seen. While something covers them, the keys for them
+   * rest. */
+  const inSight = () => (session?.state.get().cover ? null : session);
   /** The key that was pressed last, if that has done something here. */
   const used = useRef<string | null>(null);
 

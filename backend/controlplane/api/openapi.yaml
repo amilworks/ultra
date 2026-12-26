@@ -7660,17 +7660,20 @@ components:
       type: object
       description: >-
         Whether the Lens engine opens the file, as far as its name, its type, its first bytes and a
-        converted copy tell. Otherwise the previous viewer opens it.
+        converted copy tell. An HDF5 file is looked through for something that can be shown. Otherwise
+        the previous viewer opens it.
       additionalProperties: false
       required: [supported]
       properties:
         supported: { type: boolean }
         reason:
           type: string
-          description: Either disabled or format. Left out if the engine opens the file.
+          description: >-
+            Either disabled or format, and of an HDF5 file any reason of a refusal. Left out if the
+            engine opens the file.
         format:
           type: string
-          enum: [ome-zarr, nifti, freesurfer, tiff, png, jpeg, czi, lsm, nd2, lif, video, converted]
+          enum: [ome-zarr, nifti, freesurfer, tiff, png, jpeg, czi, lsm, nd2, lif, ims, hdf5, video, converted]
           description: What the engine opens the file as. Left out if it does not.
         has_sound:
           type: boolean

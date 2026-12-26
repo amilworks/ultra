@@ -193,18 +193,18 @@ func (parser *parser) lsmInterval(header *lsmHeader, times int64) (*Interval, er
 	asked := math.Float64frombits(binary.LittleEndian.Uint64(header[112:]))
 	stamps := int64(uint32(header.whole(132)))
 	if stamps == 0 {
-		return interval(asked, "s"), nil
+		return NewInterval(asked, "s"), nil
 	}
 	raw, err := parser.bytes(stamps, 8+8*times)
 	if err != nil {
 		return nil, err
 	}
 	if count := int64(binary.LittleEndian.Uint32(raw[4:])); count != times {
-		return interval(asked, "s"), nil
+		return NewInterval(asked, "s"), nil
 	}
 	first := math.Float64frombits(binary.LittleEndian.Uint64(raw[8:]))
 	last := math.Float64frombits(binary.LittleEndian.Uint64(raw[8*times:]))
-	return interval((last-first)/float64(times-1), "s"), nil
+	return NewInterval((last-first)/float64(times-1), "s"), nil
 }
 
 // lsmChannels reads the names and the colours of the channels. It returns nil if the file does not have

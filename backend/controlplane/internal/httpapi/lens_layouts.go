@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/hdf5/pictures"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/microscope"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/tiff"
 	"golang.org/x/sync/semaphore"
@@ -75,6 +76,15 @@ func lensMicroscopePlanes(list *lensPictureList[microscope.Picture]) (planes int
 	return planes
 }
 
+func lensArraysPlanes(list *lensPictureList[pictures.Picture]) (planes int64) {
+	for i, picture := range list.pictures {
+		planes += lensAsPlanes(list.inFile[i].Memory() + picture.weight())
+	}
+	return planes
+}
+
+func lensOpenArrayPlanes(array *pictures.Array) int64 { return lensAsPlanes(array.Memory()) }
+
 // find returns what is known about a file, or reads it. To go through thousands of planes takes a
 // while, and every chunk needs what is found there. So one does it for all who ask at the same
 // time, and ends it even if nobody waits any more: the next request needs it again. A small picture
@@ -96,7 +106,11 @@ func (layouts *lensLayouts[File]) find(
 			return nil, err
 		}
 		defer layouts.slots.Release(1)
-		content, err := read(ctx)
+		var content *File
+		err := lensRecovered(ctx, func() (err error) {
+			content, err = read(ctx)
+			return err
+		})
 		if err == nil && !isForList {
 			layouts.put(version, content)
 		}

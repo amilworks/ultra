@@ -284,38 +284,56 @@ func TestLensSaysWhatIsWrongWithTheFileOfAMicroscope(t *testing.T) {
 // if somebody switches a format off.
 func TestLensShowsTheCopyOfAFileOnlyIfItHasTo(t *testing.T) {
 	info, copied, _ := lensTestCopy(t)
-	recording, ofCopy := lensTestMicroscope(t, "positions.nd2"), []string{"file:converted", "scene:2/3"}
-	for name, test := range map[string]struct {
-		formats []string
-		content []byte
-		hasCopy bool
-		format  string // in the answer of the viewer
-		notes   []string
-	}{
-		"a file that is read":        {lensFormats, recording, true, lensFormatND2, nil},
-		"without a copy":             {lensFormats, recording, false, lensFormatND2, nil},
-		"a file that is not read":    {lensFormats, []byte("what a microscope wrote"), true, lensFormatND2, ofCopy},
-		"half of a file":             {lensFormats, recording[:len(recording)/2], true, lensFormatND2, append(ofCopy[:2:2], "file:damaged")},
-		"switched off":               {[]string{lensFormatConverted}, recording, true, lensFormatConverted, ofCopy},
-		"switched off, without copy": {[]string{lensFormatConverted}, recording, false, "", nil},
-		"both switched off":          {[]string{lensFormatTIFF}, recording, true, "", nil},
+	ofCopy := []string{"file:converted", "scene:2/3"}
+	ofDamaged := append(ofCopy[:2:2], "file:damaged")
+	for format, recording := range map[string][]byte{
+		lensFormatND2: lensTestMicroscope(t, "positions.nd2"),
+		lensFormatIMS: lensTestHDF5(t, "imaris"),
 	} {
-		server := newLensTestServer(t, withLensTestFormats(test.formats...))
-		id := server.upload("cells.nd2", test.content)
-		if test.hasCopy {
-			server.copied(id, "bioio", "uint16", info, copied)
+		for name, test := range map[string]struct {
+			formats []string
+			content []byte
+			hasCopy bool
+			format  string // in the answer of the viewer
+			notes   []string
+		}{
+			"a file that is read":        {lensFormats, recording, true, format, nil},
+			"without a copy":             {lensFormats, recording, false, format, nil},
+			"a file that is not read":    {lensFormats, []byte("what a microscope wrote"), true, format, ofCopy},
+			"half of a file":             {lensFormats, recording[:len(recording)/2], true, format, ofDamaged},
+			"switched off":               {[]string{lensFormatConverted}, recording, true, lensFormatConverted, ofCopy},
+			"switched off, without copy": {[]string{lensFormatConverted}, recording, false, "", nil},
+			"both switched off":          {[]string{lensFormatTIFF}, recording, true, "", nil},
+		} {
+			name = format + ", " + name
+			server := newLensTestServer(t, withLensTestFormats(test.formats...))
+			id := server.upload("cells."+format, test.content)
+			if test.hasCopy {
+				server.copied(id, "bioio", "uint16", info, copied)
+			}
+			_, descriptor := server.viewer(id)
+			want := lensTestDisabled
+			if test.format != "" {
+				want = fmt.Sprintf(`{"supported": true, "format": %q}`, test.format)
+			}
+			checkLensJSON(t, name, lensTestJSON(t, descriptor["lens"]), want)
+			if test.format == "" {
+				continue
+			}
+			if notes := server.document(id).Ultra.Notes; !slices.Equal(notes, test.notes) {
+				t.Errorf("%s: the notes are %q, not %q", name, notes, test.notes)
+			}
 		}
-		_, descriptor := server.viewer(id)
-		want := lensTestDisabled
-		if test.format != "" {
-			want = fmt.Sprintf(`{"supported": true, "format": %q}`, test.format)
-		}
-		checkLensJSON(t, name, lensTestJSON(t, descriptor["lens"]), want)
-		if test.format == "" {
-			continue
-		}
-		if notes := server.document(id).Ultra.Notes; !slices.Equal(notes, test.notes) {
-			t.Errorf("%s: the notes are %q, not %q", name, notes, test.notes)
-		}
+	}
+
+	// The list of what is in a file can be in order although the samples cannot be found.
+	server := newLensTestServer(t, withLensTestFormats(lensFormats...))
+	id := server.upload("brain.ims", bytes.ReplaceAll(lensTestHDF5(t, "imaris"), []byte("TREE\x01"), []byte("tree\x01")))
+	if got, want := server.answer(id, "lens"), `422 {"error":"lens_unreadable","reason":"damaged"}`; got != want {
+		t.Errorf("without a copy a file with damaged samples gives %s, want %s", got, want)
+	}
+	server.copied(id, "imgcnv", "uint16", info, copied)
+	if notes := server.document(id).Ultra.Notes; !slices.Equal(notes, ofDamaged) {
+		t.Errorf("the copy of a file with damaged samples has the notes %q, not %q", notes, ofDamaged)
 	}
 }

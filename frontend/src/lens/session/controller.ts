@@ -61,6 +61,8 @@ export interface FileRequest {
   headers: Record<string, string>;
   /** Saves what is said about masks with the file. */
   saveMasks?: MaskStore["save"];
+  /** Whether there is more in the file than pictures. */
+  hasMore?: boolean;
 }
 
 /** Why there is no picture at all. */
@@ -78,8 +80,9 @@ export type Status =
   /** `preparing` is there while the server unpacks the file: how far it is, or `null` if it
    * does not say so. */
   | { kind: "opening"; isSameFile?: true; preparing?: { progress: number | null } }
-  /** `picture` is the path of the one that is open, in a store that holds several. */
-  | { kind: "open"; session: LensSession; picture: string }
+  /** `key` names the file. `picture` is the path of the one that is open, in a store that holds
+   * several. */
+  | { kind: "open"; key: string; session: LensSession; picture: string }
   | { kind: "problem"; problem: StageProblem }
   /** This viewer cannot show the file, or cannot show anything in this browser. */
   | { kind: "refused"; isDamaged: boolean };
@@ -563,7 +566,8 @@ export class LensController {
       // If the file was open as something else, the stage may still keep the picture from before.
       seat.engine.close({ keepsPicture: this.step !== null });
       const { plate, semantics } = factsOf(document).ultra ?? {};
-      const file = describeFile(await seat.engine.open(document), plate, semantics !== undefined);
+      const about = { plate, isSaid: semantics !== undefined, hasMore: request.hasMore };
+      const file = describeFile(await seat.engine.open(document), about);
       signal.throwIfAborted();
       return file;
     };
@@ -716,7 +720,7 @@ export class LensController {
     const arrive = () => {
       this.tellCommon(shown);
       this.plate = file.plate;
-      this.status.set({ kind: "open", session, picture: isOneOfSeveral ? image : "" });
+      this.status.set({ kind: "open", key, session, picture: isOneOfSeveral ? image : "" });
       // Whoever has heard that has made room for the panel of the file, or taken it back.
       this.watch?.measure();
     };

@@ -34,7 +34,7 @@ describe("a file is first seen", () => {
 
   it("as one whole slice, with nothing cut away, no cross and no line", () => {
     const state = first(CELLS);
-    expect(state).toMatchObject({ showsMetadata: false, thickness: 0, isPointSet: false });
+    expect(state).toMatchObject({ cover: null, thickness: 0, isPointSet: false });
     expect(state).toMatchObject({ isMeasuring: false, line: null });
     expect(state.volume.cut).toEqual([
       [0, 1023],

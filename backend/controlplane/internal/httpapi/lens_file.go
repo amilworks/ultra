@@ -77,6 +77,10 @@ func (engine *lensEngine) openFormat(ctx context.Context, source *lensSource) (*
 		return engine.openRaster(ctx, source)
 	case lensFormatCZI, lensFormatND2, lensFormatLIF:
 		return engine.openMicroscope(ctx, source)
+	case lensFormatHDF5:
+		return engine.openHDF5(ctx, source)
+	case lensFormatIMS:
+		return engine.openImaris(ctx, source)
 	case lensFormatVideo:
 		return engine.openVideo(ctx, source)
 	case lensFormatConverted:
@@ -88,9 +92,9 @@ func (engine *lensEngine) openFormat(ctx context.Context, source *lensSource) (*
 	return nil, lensUnsupported(lensReasonFormat)
 }
 
-// locate finds the picture a path in the store leads to, and the rest of the path. A file with
-// a single picture has it at the top, one with several has them in groups with numbers.
-func (file *lensFile) locate(path string) (*lensPicture, string, error) {
+// locate opens the picture a path in the store leads to, and returns the rest of the path. A file
+// with a single picture has it at the top, one with several has them in groups with numbers.
+func (file *lensFile) locate(ctx context.Context, path string) (*lensPicture, string, error) {
 	number := 0
 	if len(file.pictures) > 1 {
 		name, rest, isInside := strings.Cut(path, "/")
@@ -102,17 +106,23 @@ func (file *lensFile) locate(path string) (*lensPicture, string, error) {
 		}
 		path = rest
 	}
-	return file.picture(number), path, nil
+	picture, err := file.picture(ctx, number)
+	return picture, path, err
 }
 
-// picture is one of the pictures, ready to be read.
-func (file *lensFile) picture(number int) *lensPicture {
+// picture opens one of the pictures. The first one is seen before anybody has chosen another.
+func (file *lensFile) picture(ctx context.Context, number int) (*lensPicture, error) {
 	picture := file.pictures[number]
 	if file.readable != nil {
 		picture = file.readable(number)
 	}
 	picture.helper = file.helper
-	return picture
+	if picture.open != nil {
+		if err := picture.open(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return picture, nil
 }
 
 // describeFile waits a moment for an uncompressed copy, because most are written faster than
@@ -136,9 +146,12 @@ func (engine *lensEngine) describeFile(
 	if image == "" && len(file.pictures) > 1 {
 		image = "0"
 	}
-	picture, rest, err := file.locate(image)
-	if err != nil || rest != "" {
-		return lensDocument{}, errLensPath
+	picture, rest, err := file.locate(ctx, image)
+	if err == nil && rest != "" {
+		err = errLensPath
+	}
+	if err != nil {
+		return lensDocument{}, err
 	}
 	facts := picture.facts
 	if facts.Name == "" {
@@ -228,7 +241,7 @@ func (engine *lensEngine) readFileObject(
 	if path == lensGroupFile && len(file.pictures) > 1 {
 		return lensCollection, nil, caching, nil
 	}
-	picture, inPicture, err := file.locate(path)
+	picture, inPicture, err := file.locate(ctx, path)
 	if err != nil {
 		return "", nil, "", err
 	}

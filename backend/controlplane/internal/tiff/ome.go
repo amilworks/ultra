@@ -110,7 +110,7 @@ func (reader *omeReader) pixels(image *omeImage) {
 		[3]float64{reader.distance("PhysicalSizeX"), reader.distance("PhysicalSizeY"), reader.distance("PhysicalSizeZ")},
 		[3]string{reader.unit("PhysicalSizeX", "\u00b5m"), reader.unit("PhysicalSizeY", "\u00b5m"), reader.unit("PhysicalSizeZ", "\u00b5m")},
 	)
-	image.interval = interval(reader.distance("TimeIncrement"), reader.unit("TimeIncrement", "s"))
+	image.interval = NewInterval(reader.distance("TimeIncrement"), reader.unit("TimeIncrement", "s"))
 	for reader.child(3) {
 		switch reader.name() {
 		case "Channel":

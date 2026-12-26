@@ -22,8 +22,8 @@ import (
 )
 
 // lensTestLayouts are files whose samples lie in all the ways that are read: strips and tiles, packed
-// or not, numbers of all kinds in both orders, colours beside each other and apart, series, and planes
-// that are not there.
+// or not, numbers of all kinds in both orders, colours beside each other and apart, series, mosaics,
+// blocks of several planes, and planes that are not there.
 func lensTestLayouts(t *testing.T) map[string][]byte {
 	t.Helper()
 	names, err := filepath.Glob("../tiff/testdata/*.tif")
@@ -39,6 +39,12 @@ func lensTestLayouts(t *testing.T) map[string][]byte {
 	stack := testOmeTIFFStackBytes(t, 5, 4, 3, 1, []string{"a"}, make([]uint16, 5*4*3))
 	entry := []byte(`<TiffData IFD="1" FirstT="0" FirstZ="1" FirstC="0" PlaneCount="1"/>`)
 	files["a plane is missing.ome.tif"] = bytes.Replace(stack, entry, bytes.Repeat([]byte(" "), len(entry)), 1)
+	for _, name := range []string{"tiles.czi", "zstd-u1.czi", "positions.nd2", "pictures.lif"} {
+		files[name] = lensTestMicroscope(t, name)
+	}
+	for _, name := range []string{"arrays", "gaps", "imaris", "views"} {
+		files[name+".h5"] = lensTestHDF5(t, name)
+	}
 	for _, name := range names {
 		if files[filepath.Base(name)], err = os.ReadFile(name); err != nil {
 			t.Fatal(err)
@@ -65,12 +71,20 @@ func TestLensFlatChunksHaveTheSamplesOfLevel0(t *testing.T) {
 			source.format = lensFormatNIfTI
 		case ".mgh":
 			source.format = lensFormatFreeSurfer
+		case ".czi", ".nd2", ".lif":
+			source.format = filepath.Ext(name)[1:]
+		case ".h5":
+			source.format = lensFormatHDF5
 		}
 		file, err := server.engine.openFile(t.Context(), source)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		for i, picture := range file.pictures {
+		for i := range file.pictures {
+			picture, err := file.picture(t.Context(), i)
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
 			read := func(level lensLevel) []byte {
 				all := make([]byte, lensBoxSize(level.shape)*picture.number.Bytes())
 				for index := range lensTestIndices(level.shape, level.chunk) {
@@ -117,14 +131,17 @@ func TestLensOffersFlatChunksWhereTheyPay(t *testing.T) {
 		"narrower than a chunk is deep":  {[5]int64{1, 1, 3000, 9000, 5}, samples.Uint8, 1, nil, "across/x 5 across/y 8"},
 		"4 GiB":                          {[5]int64{1, 1, 512, 2048, 2048}, samples.Uint16, 1, nil, "across/x 8 across/y 8"},
 		"more than 4 GiB":                {[5]int64{1, 1, 513, 2048, 2048}, samples.Uint16, 1, nil, "across/y 8"},
-		"strips, together 64 MiB":        {[5]int64{1, 1, 32, 1024, 1024}, samples.Uint16, 1, &lensBlock{1024, 16, 1 << 15}, "across/x 64 across/y 8"},
-		"strips, together more":          {[5]int64{1, 1, 33, 1024, 1024}, samples.Uint16, 1, &lensBlock{1024, 16, 1 << 15}, "across/y 8"},
-		"strips as high as their images": {[5]int64{1, 1, 33, 1024, 1024}, samples.Uint16, 1, &lensBlock{1024, 1024, 1 << 21}, ""},
-		"strips of 100 rows":             {[5]int64{1, 3, 300, 1024, 1024}, samples.Uint8, 3, &lensBlock{1024, 100, 3 * 1024 * 100}, "across/y 25"},
-		"strips of 257 rows":             {[5]int64{1, 1, 300, 1024, 1024}, samples.Uint16, 1, &lensBlock{1024, 257, 1 << 20}, ""},
-		"tiles of a small stack":         {[5]int64{1, 1, 32, 1024, 1024}, samples.Uint16, 1, &lensBlock{256, 256, 1 << 17}, "across/x 16 across/y 16"},
-		"tiles, 192 MiB for a slice":     {[5]int64{1, 1, 384, 1024, 1024}, samples.Uint16, 1, &lensBlock{256, 256, 1 << 17}, "across/x 64 across/y 64"},
-		"tiles, more than 192 MiB":       {[5]int64{1, 1, 385, 1024, 1024}, samples.Uint16, 1, &lensBlock{256, 256, 1 << 17}, ""},
+		"strips, together 64 MiB":        {[5]int64{1, 1, 32, 1024, 1024}, samples.Uint16, 1, &lensBlock{1024, 16, 1, 1 << 15}, "across/x 64 across/y 8"},
+		"strips, together more":          {[5]int64{1, 1, 33, 1024, 1024}, samples.Uint16, 1, &lensBlock{1024, 16, 1, 1 << 15}, "across/y 8"},
+		"strips as high as their images": {[5]int64{1, 1, 33, 1024, 1024}, samples.Uint16, 1, &lensBlock{1024, 1024, 1, 1 << 21}, ""},
+		"strips of 100 rows":             {[5]int64{1, 3, 300, 1024, 1024}, samples.Uint8, 3, &lensBlock{1024, 100, 1, 3 * 1024 * 100}, "across/y 25"},
+		"strips of 257 rows":             {[5]int64{1, 1, 300, 1024, 1024}, samples.Uint16, 1, &lensBlock{1024, 257, 1, 1 << 20}, ""},
+		"tiles of a small stack":         {[5]int64{1, 1, 32, 1024, 1024}, samples.Uint16, 1, &lensBlock{256, 256, 1, 1 << 17}, "across/x 16 across/y 16"},
+		"tiles, 192 MiB for a slice":     {[5]int64{1, 1, 384, 1024, 1024}, samples.Uint16, 1, &lensBlock{256, 256, 1, 1 << 17}, "across/x 64 across/y 64"},
+		"tiles, more than 192 MiB":       {[5]int64{1, 1, 385, 1024, 1024}, samples.Uint16, 1, &lensBlock{256, 256, 1, 1 << 17}, ""},
+		"cubes":                          {stack, samples.Uint16, 1, &lensBlock{64, 64, 64, 1 << 19}, "across/x 16 across/y 16"},
+		"cubes of three channels":        {[5]int64{1, 3, 300, 1024, 1024}, samples.Uint8, 1, &lensBlock{64, 64, 64, 3 << 18}, "across/x 16 across/y 16"},
+		"deeper blocks than the picture": {stack, samples.Uint16, 1, &lensBlock{128, 128, 1024, 1 << 25}, ""},
 	} {
 		picture := &lensPicture{number: test.number, together: test.together, packed: test.packed}
 		picture.grids = []lensGrid{{shape: test.shape}}
@@ -155,7 +172,7 @@ func TestLensUnpacksLittleForWhoeverGoesThroughAStack(t *testing.T) {
 		"twenty channels in every strip": {40, 512, 512, 8, 20},
 	} {
 		picture := &lensPicture{number: samples.Uint16, together: 1, packed: &lensBlock{
-			test.width, test.height, 2 * test.width * test.height * test.channels,
+			test.width, test.height, 1, 2 * test.width * test.height * test.channels,
 		}}
 		picture.grids = []lensGrid{{shape: [5]int64{1, test.channels, test.planes, test.size, test.size}}}
 		for _, level := range picture.across() {

@@ -14528,28 +14528,66 @@ func contentTypeForUpload(originalName string, hint string) string {
 }
 
 func resourceKindForContent(originalName string, contentType string) string {
+	kind, _ := uploadContent(originalName, contentType)
+	return kind
+}
+
+// uploadContent says what kind of resource a file is, by its name and media type. known is false when neither tells,
+// as for most microscope formats.
+func uploadContent(originalName string, contentType string) (kind string, known bool) {
 	switch {
 	case detectSpecialFormatByName(originalName) != nil:
 		// OME-Zarr (and other registry special formats) render as images.
 		if sf := detectSpecialFormatByName(originalName); sf.ResourceKind != "" {
-			return sf.ResourceKind
+			return sf.ResourceKind, true
 		}
-		return "image"
+		return "image", true
 	case isTIFFUpload(originalName, contentType):
-		return "image"
+		return "image", true
 	case strings.HasPrefix(contentType, "image/"):
-		return "image"
+		return "image", true
 	case strings.HasPrefix(contentType, "video/"):
-		return "video"
+		return "video", true
 	case isTabularUpload(originalName, contentType):
-		return "table"
+		return "table", true
 	case isBinaryDocumentUpload(originalName, contentType):
-		return "document"
+		return "document", true
 	case isTextDocumentUpload(originalName, contentType):
-		return "document"
+		return "document", true
 	default:
-		return "file"
+		return "file", isVideoUpload(originalName, contentType) || isPlainFileUpload(originalName, contentType)
 	}
+}
+
+// mayHoldImage reports whether it is worth trying to convert a file that no reader could open. Drawings (SVG) are
+// images without pixels.
+func mayHoldImage(originalName string, contentType string) bool {
+	kind, known := uploadContent(originalName, contentType)
+	return !known || kind == "image" && !strings.HasPrefix(contentType, "image/svg")
+}
+
+// isPlainFileUpload reports whether the file holds something that only other programs open: a spreadsheet, packed
+// files, sound, a mesh or a font.
+func isPlainFileUpload(originalName string, contentType string) bool {
+	normalizedType := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
+	switch normalizedType {
+	case "application/vnd.ms-excel", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+		"application/zip", "application/gzip", "application/x-gzip", "application/x-tar", "application/x-bzip2",
+		"application/x-xz", "application/zstd", "application/x-7z-compressed", "application/vnd.rar":
+		return true
+	}
+	if family, _, _ := strings.Cut(normalizedType, "/"); family == "audio" || family == "model" || family == "font" {
+		return true
+	}
+	switch strings.ToLower(filepath.Ext(strings.TrimSpace(originalName))) {
+	case ".xls", ".xlsx", ".ods",
+		".zip", ".gz", ".tgz", ".tar", ".bz2", ".xz", ".zst", ".7z", ".rar",
+		".mp3", ".wav", ".flac", ".ogg", ".m4a", ".aac", ".opus", ".aif", ".aiff",
+		".stl", ".obj", ".ply", ".glb", ".gltf", ".3mf", ".fbx",
+		".ttf", ".otf", ".woff", ".woff2":
+		return true
+	}
+	return false
 }
 
 func isBinaryDocumentUpload(originalName string, contentType string) bool {

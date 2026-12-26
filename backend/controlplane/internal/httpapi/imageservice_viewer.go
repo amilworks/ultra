@@ -593,7 +593,9 @@ func (deps ServerDeps) handleGetUploadViewerService(w http.ResponseWriter, r *ht
 			// (bypassing the extension allowlist — the engine already recognized but
 			// couldn't decode this image, e.g. a series-suffixed ".lif_15" name), and
 			// meanwhile show a calm "preview unavailable" card.
-			deps.enqueuePyramidDerivation(r.Context(), root, record, path, "transcode")
+			if mayHoldImage(record.OriginalName, record.ContentType) {
+				deps.enqueuePyramidDerivation(r.Context(), root, record, path, "transcode")
+			}
 			deps.writeUnsupportedFormatViewer(w, record)
 			return
 		}

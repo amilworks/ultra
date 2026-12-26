@@ -215,10 +215,8 @@ func (deps ServerDeps) handleDispatchTrainingSync(w http.ResponseWriter, r *http
 	var request struct {
 		ReviewPool bool `json:"review_pool"`
 	}
-	if r.Body != nil && r.ContentLength != 0 {
-		if !decodeJSON(w, r, &request) {
-			return
-		}
+	if !decodeOptionalJSON(w, r, &request) {
+		return
 	}
 	params := domain.JSONMap{"purpose": "sync"}
 	if request.ReviewPool {
@@ -337,10 +335,8 @@ func (deps ServerDeps) handleDispatchTrainingBenchmark(w http.ResponseWriter, r 
 	var request struct {
 		VersionID string `json:"version_id"`
 	}
-	if r.Body != nil && r.ContentLength != 0 {
-		if !decodeJSON(w, r, &request) {
-			return
-		}
+	if !decodeOptionalJSON(w, r, &request) {
+		return
 	}
 	gold, err := training.GetCurrentTrainingGoldSet(r.Context(), modelKey)
 	if err != nil {
@@ -414,10 +410,8 @@ func (deps ServerDeps) handleDispatchTrainingRetrain(w http.ResponseWriter, r *h
 		Note       string `json:"note"`
 		ReviewPool bool   `json:"review_pool"`
 	}
-	if r.Body != nil && r.ContentLength != 0 {
-		if !decodeJSON(w, r, &request) {
-			return
-		}
+	if !decodeOptionalJSON(w, r, &request) {
+		return
 	}
 	if request.ReviewPool {
 		if deps.workerRequestAuth(r) != workerAuthAbsent {
@@ -593,10 +587,8 @@ func (deps ServerDeps) handleRejectTrainingModelVersion(w http.ResponseWriter, r
 	var request struct {
 		Reason string `json:"reason"`
 	}
-	if r.Body != nil && r.ContentLength != 0 {
-		if !decodeJSON(w, r, &request) {
-			return
-		}
+	if !decodeOptionalJSON(w, r, &request) {
+		return
 	}
 	version, err := training.GetTrainingModelVersion(r.Context(), versionID)
 	if err != nil {
@@ -637,10 +629,8 @@ func (deps ServerDeps) handlePromoteTrainingModelVersionReal(w http.ResponseWrit
 		Note           string `json:"note"`
 		OverrideReason string `json:"override_reason"`
 	}
-	if r.Body != nil && r.ContentLength != 0 {
-		if !decodeJSON(w, r, &request) {
-			return
-		}
+	if !decodeOptionalJSON(w, r, &request) {
+		return
 	}
 	principal := deps.principalFromRequest(r, "")
 	version, err := training.PromoteTrainingModelVersion(r.Context(), domain.PromoteTrainingModelVersionInput{
@@ -705,10 +695,8 @@ func (deps ServerDeps) handleRollbackTrainingModelVersionReal(w http.ResponseWri
 		TargetVersionID string `json:"target_version_id"`
 		Note            string `json:"note"`
 	}
-	if r.Body != nil && r.ContentLength != 0 {
-		if !decodeJSON(w, r, &request) {
-			return
-		}
+	if !decodeOptionalJSON(w, r, &request) {
+		return
 	}
 	principal := deps.principalFromRequest(r, "")
 	version, err := training.RollbackTrainingModelVersion(r.Context(), domain.RollbackTrainingModelVersionInput{

@@ -513,7 +513,7 @@ func (deps ServerDeps) handleCommitNoteAppendProposal(w http.ResponseWriter, r *
 		return
 	}
 	var req commitNoteProposalRequest
-	if r.Body != nil && r.ContentLength != 0 && !decodeJSON(w, r, &req) {
+	if !decodeOptionalJSON(w, r, &req) {
 		return
 	}
 	if req.BodyMarkdown != nil && (strings.TrimSpace(*req.BodyMarkdown) == "" || len(*req.BodyMarkdown) > maxModelNoteAppendBodyBytes) {

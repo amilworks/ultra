@@ -844,8 +844,7 @@ func (deps ServerDeps) handleAccountRequest(w http.ResponseWriter, r *http.Reque
 		Email       string `json:"email"`
 		Affiliation string `json:"affiliation"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-		writeError(w, http.StatusBadRequest, errors.New("invalid account request payload"))
+	if !decodeJSON(w, r, &payload) {
 		return
 	}
 	name := strings.TrimSpace(payload.Name)
@@ -904,13 +903,12 @@ func (deps ServerDeps) handleAccountRequest(w http.ResponseWriter, r *http.Reque
 
 func handleAuthLogin(deps ServerDeps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Username string `json:"username"`
+			Password string `json:"password"`
+		}
 		if deps.WorkOS.Enabled() {
-			var payload struct {
-				Username string `json:"username"`
-				Password string `json:"password"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil && !errors.Is(err, io.EOF) {
-				writeError(w, http.StatusBadRequest, errors.New("invalid login payload"))
+			if !decodeOptionalJSON(w, r, &payload) {
 				return
 			}
 			if strings.TrimSpace(payload.Username) != "" || strings.TrimSpace(payload.Password) != "" {
@@ -920,12 +918,7 @@ func handleAuthLogin(deps ServerDeps) http.HandlerFunc {
 			deps.WorkOS.handleLogin(w, r)
 			return
 		}
-		var payload struct {
-			Username string `json:"username"`
-			Password string `json:"password"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-			writeError(w, http.StatusBadRequest, errors.New("invalid login payload"))
+		if !decodeJSON(w, r, &payload) {
 			return
 		}
 		username := strings.TrimSpace(payload.Username)
@@ -2612,8 +2605,7 @@ func (deps ServerDeps) handleUpdateCurrentUser(w http.ResponseWriter, r *http.Re
 	}
 	principal := deps.principalFromRequest(r, "")
 	var req updateProfileRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
-		writeError(w, http.StatusBadRequest, err)
+	if !decodeOptionalJSON(w, r, &req) {
 		return
 	}
 	ctx := r.Context()
@@ -2699,12 +2691,8 @@ func (deps ServerDeps) handleEpisodicSearch(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var req episodicSearchRequest
-	if r.Body != nil {
-		// An empty body is valid (recency-only search); ignore decode EOF.
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
-			writeError(w, http.StatusBadRequest, fmt.Errorf("invalid request body: %w", err))
-			return
-		}
+	if !decodeOptionalJSON(w, r, &req) { // no body: a search by recency only
+		return
 	}
 	opts := domain.RunHistorySearchOptions{
 		Query:        strings.TrimSpace(req.Query),
@@ -2760,11 +2748,8 @@ func (deps ServerDeps) handleRunResourceSearch(w http.ResponseWriter, r *http.Re
 		return
 	}
 	var req runResourceSearchRequest
-	if r.Body != nil {
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
-			writeError(w, http.StatusBadRequest, fmt.Errorf("invalid request body: %w", err))
-			return
-		}
+	if !decodeOptionalJSON(w, r, &req) {
+		return
 	}
 	limit := req.Limit
 	if limit <= 0 {
@@ -2822,11 +2807,8 @@ func (deps ServerDeps) handleRunResourceResolve(w http.ResponseWriter, r *http.R
 		return
 	}
 	var req runResourceResolveRequest
-	if r.Body != nil {
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
-			writeError(w, http.StatusBadRequest, fmt.Errorf("invalid request body: %w", err))
-			return
-		}
+	if !decodeOptionalJSON(w, r, &req) {
+		return
 	}
 	orgID := trustedRunOrgID(run)
 	resources := []runResourceHit{}
@@ -6144,8 +6126,7 @@ func (deps ServerDeps) handleCreateResourceShareGrant(w http.ResponseWriter, r *
 		return
 	}
 	var request createResourceShareGrantRequest
-	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+	if !decodeJSON(w, r, &request) {
 		return
 	}
 	role := strings.TrimSpace(request.Role)
@@ -7361,8 +7342,7 @@ func (deps ServerDeps) handleAdminCreateOrganization(w http.ResponseWriter, r *h
 		return
 	}
 	var req adminCreateOrganizationRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 	if strings.TrimSpace(req.Name) == "" && strings.TrimSpace(req.OrgID) == "" {
@@ -7396,8 +7376,7 @@ func (deps ServerDeps) handleAdminCreateUser(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	var req adminCreateUserRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 	if strings.TrimSpace(req.Email) == "" && strings.TrimSpace(req.UserID) == "" {
@@ -7439,8 +7418,7 @@ func (deps ServerDeps) handleAdminUpdateUserStatus(w http.ResponseWriter, r *htt
 		return
 	}
 	var req adminUpdateUserStatusRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 	status := normalizeAccountStatus(req.Status)
@@ -7552,10 +7530,8 @@ func (deps ServerDeps) handleAdminRequeueRun(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	var req cancelRunRequest
-	if r.Body != nil && r.ContentLength != 0 {
-		if !decodeJSON(w, r, &req) {
-			return
-		}
+	if !decodeOptionalJSON(w, r, &req) {
+		return
 	}
 	runID := chi.URLParam(r, "run_id")
 	before, err := deps.Store.GetRun(r.Context(), runID)
@@ -8514,10 +8490,8 @@ func (deps ServerDeps) handleCancelRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req cancelRunRequest
-	if r.Body != nil && r.ContentLength != 0 {
-		if !decodeJSON(w, r, &req) {
-			return
-		}
+	if !decodeOptionalJSON(w, r, &req) {
+		return
 	}
 	runID := chi.URLParam(r, "run_id")
 	principal := deps.principalFromRequest(r, "")
@@ -8658,10 +8632,8 @@ func (deps ServerDeps) handleAckRunSteerMessage(w http.ResponseWriter, r *http.R
 		return
 	}
 	var req ackRunSteerRequest
-	if r.Body != nil && r.ContentLength != 0 {
-		if !decodeJSON(w, r, &req) {
-			return
-		}
+	if !decodeOptionalJSON(w, r, &req) {
+		return
 	}
 	record, err := deps.Runs.AckRunSteerMessage(r.Context(), runcontrol.AckRunSteerRequest{
 		RunID:    chi.URLParam(r, "run_id"),
@@ -11505,6 +11477,8 @@ func (deps ServerDeps) ready(w http.ResponseWriter) bool {
 	return true
 }
 
+// decodeJSON reads the one JSON value of a request into target. When it cannot,
+// it answers the request and returns false.
 func decodeJSON(w http.ResponseWriter, r *http.Request, target any) bool {
 	defer r.Body.Close()
 	reader := http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
@@ -11529,6 +11503,12 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, target any) bool {
 		return false
 	}
 	return true
+}
+
+// decodeOptionalJSON is decodeJSON for a route that works without a body too;
+// target then stays as it is.
+func decodeOptionalJSON(w http.ResponseWriter, r *http.Request, target any) bool {
+	return r.ContentLength == 0 || decodeJSON(w, r, target)
 }
 
 func parseLimit(r *http.Request, fallback int) int {

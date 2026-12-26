@@ -42,7 +42,8 @@ is the logging convention everywhere — no logger injection, no metrics library
   store/runs not configured). Path params: `chi.URLParam(r, "run_id")`, already decoded
   by `decodePathParameters`; one that contains a slash is refused before the handler (400).
 - Decode: `decodeJSON(w, r, &target)` — MaxBytesReader 16MiB, rejects trailing JSON,
-  413/400 written for you, returns bool.
+  413/400 written for you, returns bool; `decodeOptionalJSON` where a body is optional.
+  A test refuses handlers that read `r.Body` themselves.
 - Errors: `writeError(w, status, err)` → `{"error": "..."}`;
   `writeStoreError(w, err)` maps `store.ErrNotFound`→404, `store.ErrConflict`→409, else 500.
   Success: `writeJSON(w, http.StatusOK, v)`.

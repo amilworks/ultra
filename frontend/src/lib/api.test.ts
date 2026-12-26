@@ -1513,6 +1513,28 @@ describe("ApiClient V2 chat bridge", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it("pauses an upload that was paused in another window", async () => {
+    const file = new File([new Uint8Array([1, 2, 3])], "paused-elsewhere.nii");
+    const session = { session_id: "upload_session_elsewhere", status: "active", total_bytes: 3 };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes("/chunks/")) {
+        return new Response(JSON.stringify({ error: "upload session is paused" }), { status: 409 });
+      }
+      const [sent] = (JSON.parse(String(init?.body)) as { files: Array<{ file_token: string }> }).files;
+      const files = [{ file_token: sent.file_token, original_name: file.name, size_bytes: 3, status: "pending" }];
+      return new Response(JSON.stringify({ session, files, chunks: [] }), { status: 201 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const seen: string[] = [];
+    const client = new ApiClient({ baseUrl: "https://ultra.example.org" });
+    const upload = client.uploadFiles([file], { onProgress: (event) => seen.push(event.status) });
+
+    await expect(upload).rejects.toBeInstanceOf(UploadPausedError);
+    expect(seen[seen.length - 1]).toBe("paused");
+    expect(seen).not.toContain("failed");
+  });
+
   it("stops scheduling chunks when an upload session is paused locally", async () => {
     const chunkSize = 8 * 1024 * 1024;
     const firstChunk = new Uint8Array(chunkSize);

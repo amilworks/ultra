@@ -1621,10 +1621,11 @@ const isRetryableUploadChunkError = (error: unknown): boolean => {
   return error instanceof TypeError;
 };
 
+// Somebody paused this upload in another window, and the server refuses its next piece.
 const isUploadSessionPausedConflict = (error: unknown): boolean =>
   error instanceof ApiError &&
   error.status === 409 &&
-  /upload session is paused/i.test(error.message);
+  (error.detail as { error?: unknown } | null)?.error === "upload session is paused";
 
 const isUploadSessionPaused = (
   options: UploadFilesOptions,

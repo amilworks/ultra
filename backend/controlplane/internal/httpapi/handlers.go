@@ -5918,8 +5918,8 @@ func (deps ServerDeps) handleAdminOverview(w http.ResponseWriter, r *http.Reques
 		writeStoreError(w, err)
 		return
 	}
-	topUsers := take(data.Users, parseLimitParam(r, "top_users", 8))
-	recentIssues := take(data.Issues, parseLimitParam(r, "issue_limit", 12))
+	topUsers := take(data.Users, clampLimit(parseLimitParam(r, "top_users", 8), 500))
+	recentIssues := take(data.Issues, clampLimit(parseLimitParam(r, "issue_limit", 12), 500))
 	writeJSON(w, http.StatusOK, adminOverviewResponse{
 		GeneratedAt:      data.GeneratedAt,
 		Runtime:          deps.adminRuntimeSummary(),
@@ -5934,7 +5934,7 @@ func (deps ServerDeps) handleAdminOverview(w http.ResponseWriter, r *http.Reques
 		ToolUsage7d:      data.ToolUsage7d,
 		Workers:          data.Workers,
 		TopUsers:         topUsers,
-		ResourceProjects: take(data.ResourceProjects, parseLimitParam(r, "resource_project_limit", 12)),
+		ResourceProjects: take(data.ResourceProjects, clampLimit(parseLimitParam(r, "resource_project_limit", 12), 500)),
 		RecentIssues:     recentIssues,
 	})
 }
@@ -6278,14 +6278,14 @@ func (deps ServerDeps) handleAdminUsers(w http.ResponseWriter, r *http.Request) 
 		}
 		users = append(users, user)
 	}
-	writeJSON(w, http.StatusOK, adminUserListResponse{Count: len(users), Users: take(users, parseLimit(r, 250))})
+	writeJSON(w, http.StatusOK, adminUserListResponse{Count: len(users), Users: take(users, clampLimit(parseLimit(r, 250), 1000))})
 }
 
 func (deps ServerDeps) handleAdminOrganizations(w http.ResponseWriter, r *http.Request) {
 	if !deps.ready(w) {
 		return
 	}
-	records, err := deps.Store.ListOrganizations(r.Context(), parseLimit(r, 250), r.URL.Query().Get("q"))
+	records, err := deps.Store.ListOrganizations(r.Context(), clampLimit(parseLimit(r, 250), 1000), r.URL.Query().Get("q"))
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -6423,7 +6423,7 @@ func (deps ServerDeps) handleAdminRuns(w http.ResponseWriter, r *http.Request) {
 		UserID: strings.TrimSpace(params.Get("user_id")),
 		Status: strings.TrimSpace(params.Get("status")),
 		Query:  strings.TrimSpace(params.Get("q")),
-		Limit:  parseLimit(r, 200),
+		Limit:  clampLimit(parseLimit(r, 200), 1000),
 		Offset: parseOffset(r),
 	})
 	if err != nil {
@@ -6451,7 +6451,7 @@ func (deps ServerDeps) handleAdminIssues(w http.ResponseWriter, r *http.Request)
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, adminIssueListResponse{Count: len(data.Issues), Issues: take(data.Issues, parseLimit(r, 25))})
+	writeJSON(w, http.StatusOK, adminIssueListResponse{Count: len(data.Issues), Issues: take(data.Issues, clampLimit(parseLimit(r, 25), 500))})
 }
 
 func (deps ServerDeps) handleAdminCancelRun(w http.ResponseWriter, r *http.Request) {
@@ -7895,7 +7895,7 @@ func (deps ServerDeps) handleListRunArtifacts(w http.ResponseWriter, r *http.Req
 	}
 	runID := chi.URLParam(r, "run_id")
 	principal := deps.principalFromRequest(r, "")
-	artifacts, err := deps.Store.ListRunArtifactsForUser(r.Context(), runID, principal.UserID, parseLimit(r, 500))
+	artifacts, err := deps.Store.ListRunArtifactsForUser(r.Context(), runID, principal.UserID, clampLimit(parseLimit(r, 500), 1000))
 	if err != nil {
 		writeStoreError(w, err)
 		return

@@ -224,7 +224,7 @@ def test_the_training_worker_finishes_the_job_in_hand_when_it_is_stopped() -> No
 
     assert (process.returncode, out) == (0, "trained\nack\n"), err
     statuses = control.sent("PATCH", "/v2/training/jobs/job-1/status")
-    assert [body["status"] for body in statuses] == ["running", "succeeded"]
+    assert [body["status"] for body in statuses] == ["succeeded"]
 
 
 def worker_that_waits_for_jobs() -> None:

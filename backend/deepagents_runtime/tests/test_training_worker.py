@@ -1,9 +1,8 @@
 """GoldGate training worker unit tests — no network, no torch, no NATS.
 
-Covers: envelope parse/validation, the OS-thread lease+ack keepalive (renewal,
-in_progress scheduling, the 409 kill flag), the adapter registry, the five
-phase branches through a fake control client, gold content-hash determinism,
-and the generic fail-closed freeze defenses.
+Covers: envelope parse/validation, what the control plane is told, the adapter
+registry, the five phase branches through a fake control client, gold
+content-hash determinism, and the generic fail-closed freeze defenses.
 """
 
 from __future__ import annotations
@@ -11,9 +10,12 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import time
+from typing import Any
 
 import pytest
 from ultra_deepagents.config import RuntimeSettings
+from ultra_deepagents.control_plane import Conflict, ControlPlane, Refused, Unavailable
 from ultra_deepagents.training.adapters import (
     ADAPTERS,
     MaterializeContext,
@@ -22,17 +24,8 @@ from ultra_deepagents.training.adapters import (
     TrainContext,
     get_adapter,
 )
-from ultra_deepagents.training.control_client import (
-    TrainingControlClient,
-    TrainingJobLease,
-    TrainingLeaseConflict,
-    TrainingLeaseUnavailable,
-)
+from ultra_deepagents.training.control_client import TrainingControlClient
 from ultra_deepagents.training.envelope import TrainingJobEnvelope
-from ultra_deepagents.training.keepalive import (
-    TrainingLeaseKeepalive,
-    training_keepalive_interval,
-)
 from ultra_deepagents.training.manifests import RARESPOT_MANIFEST
 from ultra_deepagents.training.rarespot import evaluate as evaluate_module
 from ultra_deepagents.training.worker import (
@@ -42,6 +35,7 @@ from ultra_deepagents.training.worker import (
     compute_gold_content_hash,
     run_generic_leakage_defenses,
 )
+from worker_stand_ins import ControlPlane as ControlPlaneStandIn
 
 
 def _runtime_settings(**overrides) -> RuntimeSettings:
@@ -95,11 +89,6 @@ def test_envelope_parses_full_payload() -> None:
     assert job.owner_org_id == "agent-org"
     assert job.params == {"frame_source_dir": "/data/frames"}
     assert job.metadata == {"origin": "test"}
-    assert job.principal_headers() == {
-        "X-Ultra-User-Id": "agent-user",
-        "X-Ultra-Org-Id": "agent-org",
-        "X-Ultra-Role": "researcher",
-    }
 
 
 def test_envelope_requires_identity_and_phase() -> None:
@@ -121,125 +110,6 @@ def test_envelope_is_tolerant_of_wrong_typed_optional_fields() -> None:
     assert job.metadata == {}
     assert job.owner_user_id == "local-user"
     assert job.owner_org_id == "local-org"
-
-
-def test_worker_token_rides_principal_headers() -> None:
-    job = TrainingJobEnvelope.from_dict(_job_payload())
-    settings = _runtime_settings(control_worker_token="secret-token")
-    assert job.principal_headers(settings)["X-Ultra-Worker-Token"] == "secret-token"
-
-
-# ------------------------------------------------------------------ keepalive
-
-
-class FakeLeaseClient:
-    def __init__(self, conflict_on_renewal: int | None = None) -> None:
-        self.renewals = 0
-        self.released: list[str] = []
-        self._conflict_on_renewal = conflict_on_renewal
-
-    def renew_lease(self, lease: TrainingJobLease, *, ttl_seconds: float) -> TrainingJobLease:
-        self.renewals += 1
-        if self._conflict_on_renewal is not None and self.renewals >= self._conflict_on_renewal:
-            raise TrainingLeaseConflict("lease handed to another worker")
-        return TrainingJobLease(
-            job_id=lease.job_id,
-            worker_id=lease.worker_id,
-            lease_token=f"token-{self.renewals}",
-        )
-
-    def release_lease(self, lease: TrainingJobLease) -> None:
-        self.released.append(lease.lease_token)
-
-
-class FakeMessage:
-    def __init__(self) -> None:
-        self.in_progress_count = 0
-
-    async def in_progress(self) -> None:
-        self.in_progress_count += 1
-
-
-def test_keepalive_interval_is_a_third_of_ttl() -> None:
-    assert training_keepalive_interval(600.0) == pytest.approx(200.0)
-    assert training_keepalive_interval(0.0) == pytest.approx(0.1)
-
-
-def test_keepalive_renews_lease_and_schedules_in_progress_from_os_thread() -> None:
-    async def scenario():
-        client = FakeLeaseClient()
-        message = FakeMessage()
-        lease = TrainingJobLease(job_id="job-1", worker_id="w-1", lease_token="token-0")
-        keepalive = TrainingLeaseKeepalive(
-            lease,
-            client,
-            loop=asyncio.get_running_loop(),
-            ttl_seconds=1.0,
-            message=message,
-            interval_seconds=0.05,
-        )
-        keepalive.start()
-        await asyncio.sleep(0.4)
-        keepalive.stop()
-        return client, message, keepalive
-
-    client, message, keepalive = asyncio.run(scenario())
-    assert client.renewals >= 2
-    assert message.in_progress_count >= 1
-    # The rotating token was picked up by the sole renewer.
-    assert keepalive.current_lease().lease_token == f"token-{client.renewals}"
-    assert keepalive.lost is False
-
-
-def test_keepalive_409_sets_killed_flag_and_fires_on_lost() -> None:
-    async def scenario():
-        lost = asyncio.Event()
-        client = FakeLeaseClient(conflict_on_renewal=1)
-        lease = TrainingJobLease(job_id="job-2", worker_id="w-1", lease_token="token-0")
-        keepalive = TrainingLeaseKeepalive(
-            lease,
-            client,
-            loop=asyncio.get_running_loop(),
-            ttl_seconds=1.0,
-            interval_seconds=0.02,
-            on_lost=lost.set,
-        )
-        keepalive.start()
-        await asyncio.wait_for(lost.wait(), timeout=2.0)
-        keepalive.stop()
-        return client, keepalive
-
-    client, keepalive = asyncio.run(scenario())
-    assert keepalive.lost is True
-    assert client.renewals == 1
-
-
-def test_keepalive_survives_transient_renewal_errors() -> None:
-    class FlakyClient(FakeLeaseClient):
-        def renew_lease(self, lease, *, ttl_seconds):
-            self.renewals += 1
-            if self.renewals == 1:
-                raise OSError("control plane unreachable")
-            return super().renew_lease(lease, ttl_seconds=ttl_seconds)
-
-    async def scenario():
-        client = FlakyClient()
-        lease = TrainingJobLease(job_id="job-3", worker_id="w-1", lease_token="token-0")
-        keepalive = TrainingLeaseKeepalive(
-            lease,
-            client,
-            loop=asyncio.get_running_loop(),
-            ttl_seconds=1.0,
-            interval_seconds=0.03,
-        )
-        keepalive.start()
-        await asyncio.sleep(0.25)
-        keepalive.stop()
-        return client, keepalive
-
-    client, keepalive = asyncio.run(scenario())
-    assert client.renewals >= 2
-    assert keepalive.lost is False
 
 
 # ------------------------------------------------------------------- registry
@@ -296,46 +166,42 @@ class FakeAck:
 class FakeControlClient:
     def __init__(self, *, lease_error: Exception | None = None) -> None:
         self.lease_error = lease_error
-        self.acquired: list[str] = []
-        self.released: list[str] = []
+        self.leases: list[str] = []
         self.statuses: list[tuple[str, str]] = []
         self.events: list[str] = []
         self.model_status_payloads: list[dict] = []
         self.gold_payloads: list[dict] = []
         self.benchmark_payloads: list[dict] = []
-        self.registered_versions: list[tuple[str, dict]] = []
+        self.registered_versions: list[dict] = []
 
-    def acquire_lease(self, job_id: str, *, ttl_seconds: float) -> TrainingJobLease:
+    def acquire_lease(self) -> None:
         if self.lease_error is not None:
             raise self.lease_error
-        self.acquired.append(job_id)
-        return TrainingJobLease(job_id=job_id, worker_id="w-test", lease_token="token-0")
+        self.leases.append("acquired")
 
-    def renew_lease(self, lease: TrainingJobLease, *, ttl_seconds: float) -> TrainingJobLease:
-        return lease
+    def renew_lease(self) -> None:
+        self.leases.append("renewed")
 
-    def release_lease(self, lease: TrainingJobLease) -> None:
-        self.released.append(lease.lease_token)
+    def release_lease(self) -> None:
+        self.leases.append("released")
 
-    def append_event(self, job_id: str, **kwargs) -> None:
-        self.events.append(str(kwargs.get("event_type")))
+    def append_event(self, event_type: str, message: str, metadata=None) -> None:
+        self.events.append(event_type)
 
-    def update_job_status(
-        self, job_id: str, *, status: str, error: str = "", output_summary=None
-    ) -> None:
+    def finish_job(self, status: str, *, error: str = "", output_summary=None) -> None:
         self.statuses.append((status, error))
 
-    def upsert_model_status(self, job_id: str, payload: dict) -> None:
+    def upsert_model_status(self, payload: dict) -> None:
         self.model_status_payloads.append(payload)
 
-    def finalize_gold_set(self, job_id: str, payload: dict) -> None:
+    def finalize_gold_set(self, payload: dict) -> None:
         self.gold_payloads.append(payload)
 
-    def insert_benchmark_run(self, job_id: str, payload: dict) -> None:
+    def insert_benchmark_run(self, payload: dict) -> None:
         self.benchmark_payloads.append(payload)
 
-    def register_model_version(self, model_key: str, payload: dict) -> None:
-        self.registered_versions.append((model_key, payload))
+    def register_model_version(self, payload: dict) -> None:
+        self.registered_versions.append(payload)
 
 
 async def _no_heartbeat(*_args, **_kwargs) -> None:
@@ -418,7 +284,7 @@ def test_unknown_model_key_fails_terminally_before_lease() -> None:
     worker = _worker(client)
     message = FakeAck(_job_payload(model_key="no_such_model"))
     asyncio.run(worker._process_message(message))
-    assert client.acquired == []  # hard-fail BEFORE leasing
+    assert client.leases == []  # hard-fail BEFORE leasing
     assert client.statuses[0][0] == "failed"
     assert "no adapter registered" in client.statuses[0][1]
     assert client.events == ["training.job.adapter_missing"]
@@ -436,7 +302,7 @@ def test_malformed_payload_is_terminated_not_redelivered() -> None:
 
 
 def test_lease_conflict_naks_for_redelivery() -> None:
-    client = FakeControlClient(lease_error=TrainingLeaseConflict("held elsewhere"))
+    client = FakeControlClient(lease_error=Conflict(409, "held elsewhere"))
     worker = _worker(client, ack_wait_seconds=120.0, redelivery_delay_seconds=1.0)
     message = FakeAck(_job_payload())
     asyncio.run(worker._process_message(message))
@@ -450,7 +316,7 @@ def test_lease_conflict_naks_for_redelivery() -> None:
 
 
 def test_lease_unavailable_naks_with_short_delay() -> None:
-    client = FakeControlClient(lease_error=TrainingLeaseUnavailable("control plane down"))
+    client = FakeControlClient(lease_error=Unavailable(None, "control plane down"))
     worker = _worker(client, ack_wait_seconds=120.0, redelivery_delay_seconds=1.0)
     message = FakeAck(_job_payload())
     asyncio.run(worker._process_message(message))
@@ -467,12 +333,10 @@ def test_finetune_not_implemented_fails_cleanly_with_reason(monkeypatch) -> None
     worker = _worker(client)
     message = FakeAck(_job_payload(job_type="training.finetune"))
     asyncio.run(worker._process_message(message))
-    assert client.statuses[0] == ("running", "")
-    status, error = client.statuses[-1]
+    [(status, error)] = client.statuses
     assert status == "failed"
     assert "GPU-node worker deployment" in error
-    assert client.acquired == ["training_job_1"]
-    assert client.released == ["token-0"]
+    assert client.leases == ["acquired", "released"]
     assert message.acked == 1
 
 
@@ -499,8 +363,7 @@ def test_candidate_provenance_records_the_fine_tune_split(monkeypatch, tmp_path)
     worker = _worker(client, workdir_root=str(tmp_path))
     asyncio.run(worker._process_message(FakeAck(_job_payload(job_type="training.assemble"))))
     assert client.statuses[-1] == ("succeeded", "")
-    [(model_key, payload)] = client.registered_versions
-    assert model_key == "yolov5_rarespot"
+    [payload] = client.registered_versions
     assert payload["provenance"]["data_manifest_sha256"] == "b" * 64
     assert payload["provenance"]["split"] == SplitTrainer.split
 
@@ -707,62 +570,136 @@ def test_worker_settings_env_defaults(monkeypatch) -> None:
     assert settings.durable == "ultra-training-worker-test"
 
 
-def test_control_client_lease_urls_and_conflict(monkeypatch) -> None:
-    calls: list[tuple[str, str, dict]] = []
+# ------------------------------------------------- what the control plane is told
 
-    def fake_request(self, url, method, payload, *, timeout=None):
-        calls.append((method, url, payload))
-        return {"job_id": "j1", "worker_id": "w", "lease_token": "t-1"}
 
-    monkeypatch.setattr(TrainingControlClient, "_request", fake_request)
-    client = TrainingControlClient(_runtime_settings(), worker_id="w")
-    lease = client.acquire_lease("j 1", ttl_seconds=60)
-    assert lease is not None and lease.lease_token == "t-1"
-    method, url, payload = calls[0]
-    assert method == "POST"
-    assert url == "https://control.example.test/v2/training/jobs/j%201/lease"
-    assert payload == {"worker_id": "w", "ttl_seconds": 60}
+JOB_PATH = "/v2/training/jobs/training_job_1"
+VERSIONS_PATH = "/v2/training/models/yolov5_rarespot/versions"
+UNAVAILABLE = (503, {"error": "the store is not ready"})
 
-    client.update_job_status("j1", status="running")
-    assert calls[-1][0] == "PATCH"
-    assert calls[-1][1].endswith("/v2/training/jobs/j1/status")
-    client.finalize_gold_set("j1", {"status": "frozen"})
-    assert calls[-1][1].endswith("/v2/training/jobs/j1/gold-result")
-    client.insert_benchmark_run("j1", {})
-    assert calls[-1][1].endswith("/v2/training/jobs/j1/benchmark-result")
-    client.upsert_model_status("j1", {})
-    assert calls[-1][1].endswith("/v2/training/jobs/j1/status-result")
-    client.register_model_version("yolov5_rarespot", {})
-    assert calls[-1][1].endswith("/v2/training/models/yolov5_rarespot/versions")
+
+def _client(control: ControlPlaneStandIn, **settings) -> TrainingControlClient:
+    return TrainingControlClient(
+        _runtime_settings(control_base_url=control.url, **settings),
+        TrainingJobEnvelope.from_dict(_job_payload()),
+        worker_id="worker-1",
+        lease_ttl_seconds=600.0,
+    )
+
+
+@pytest.fixture
+def pauses(monkeypatch) -> list[float]:
+    waited: list[float] = []
+    monkeypatch.setattr(time, "sleep", waited.append)
+    return waited
+
+
+def test_every_request_names_the_owner_of_the_job_and_then_the_lease() -> None:
+    with ControlPlaneStandIn() as control:
+        client = _client(control, control_worker_token="token-1")
+        client.acquire_lease()
+        client.renew_lease()
+        client.finish_job("succeeded", output_summary={"items": 2})
+        client.release_lease()
+
+    assert [(r.method, r.path, r.body) for r in control.requests] == [
+        ("POST", f"{JOB_PATH}/lease", {"worker_id": "worker-1", "ttl_seconds": 600.0}),
+        ("PATCH", f"{JOB_PATH}/lease", {"lease_token": "lease-1", "ttl_seconds": 600.0}),
+        (
+            "PATCH",
+            f"{JOB_PATH}/status",
+            {"status": "succeeded", "error": "", "output_summary": {"items": 2}},
+        ),
+        ("DELETE", f"{JOB_PATH}/lease", {"lease_token": "lease-1"}),
+    ]
+    for request in control.requests:
+        assert request.headers["X-Ultra-User-Id"] == "agent-user"
+        assert request.headers["X-Ultra-Org-Id"] == "agent-org"
+        assert request.headers["X-Ultra-Role"] == "researcher"
+        assert request.headers["X-Ultra-Worker-Token"] == "token-1"
+    leases = [request.headers["X-Ultra-Training-Lease"] for request in control.requests]
+    assert leases == [None, "lease-1", "lease-1", "lease-1"]
+
+
+@pytest.mark.parametrize(
+    ("send", "path"),
+    [
+        (lambda client: client.finish_job("succeeded"), f"{JOB_PATH}/status"),
+        (lambda client: client.upsert_model_status({"n": 1}), f"{JOB_PATH}/status-result"),
+        (lambda client: client.insert_benchmark_run({"n": 1}), f"{JOB_PATH}/benchmark-result"),
+        (lambda client: client.finalize_gold_set({"n": 1}), f"{JOB_PATH}/gold-result"),
+        (lambda client: client.register_model_version({"n": 1}), VERSIONS_PATH),
+    ],
+)
+def test_a_result_is_sent_until_it_arrives(send, path: str, pauses: list[float]) -> None:
+    method = "PATCH" if path.endswith("/status") else "POST"
+    with ControlPlaneStandIn() as control:
+        control.plan(method, path, UNAVAILABLE, (500, {"error": "internal error"}))
+        send(_client(control))
+
+    first, *others = control.sent(method, path)
+    assert others == [first, first]
+    assert pauses == [2.0, 4.0]
+
+
+def test_a_result_that_is_refused_is_not_sent_again(pauses: list[float]) -> None:
+    with ControlPlaneStandIn() as control:
+        control.plan("POST", f"{JOB_PATH}/gold-result", (400, {"error": "no such status"}))
+        with pytest.raises(Refused, match="no such status"):
+            _client(control).finalize_gold_set({})
+
+    assert len(control.requests) == 1
+
+
+def test_a_report_of_progress_is_sent_once_and_never_fails(pauses: list[float]) -> None:
+    with ControlPlaneStandIn() as control:
+        control.plan("POST", f"{JOB_PATH}/events", UNAVAILABLE)
+        _client(control).append_event("training.progress", "epoch 1/30", {"completed": 1})
+
+    assert control.sent("POST", f"{JOB_PATH}/events") == [
+        {
+            "event_type": "training.progress",
+            "message": "epoch 1/30",
+            "metadata": {"completed": 1},
+        }
+    ]
+
+
+def test_a_job_that_runs_again_registers_the_same_version() -> None:
+    with ControlPlaneStandIn() as control:
+        client = _client(control)
+        client.register_model_version({"weights_uri": "/runs/best.pt"})
+        control.plan("POST", VERSIONS_PATH, (409, {"error": "already exists"}))
+        client.register_model_version({"weights_uri": "/runs/best.pt"})
+        control.plan("POST", VERSIONS_PATH, (409, {"error": "no lineage exists for model x"}))
+        with pytest.raises(Conflict, match="no lineage"):
+            client.register_model_version({"weights_uri": "/runs/best.pt"})
+
+    assert (
+        control.sent("POST", VERSIONS_PATH)
+        == [{"version_id": "version_1", "weights_uri": "/runs/best.pt"}] * 3
+    )
+
+
+def test_only_results_may_take_long(monkeypatch) -> None:
+    timeouts: dict[str, float] = {}
+
+    def request(self, method: str, path: str, body: Any = None, *, timeout: float, headers=None):
+        timeouts[path.rpartition("/")[2]] = timeout
+        return {"lease_token": "lease-1"}
+
+    monkeypatch.setattr(ControlPlane, "request", request)
+    with ControlPlaneStandIn() as control:
+        client = _client(control, control_status_timeout_seconds=2.0)
+    client.acquire_lease()
+    client.append_event("training.progress", "epoch 1/30")
+    client.finish_job("succeeded")
+    client.finalize_gold_set({})
+
+    assert timeouts == {"lease": 2.0, "events": 2.0, "status": 30.0, "gold-result": 30.0}
 
 
 # --------------------------------------------------------------- RareSpot review
-
-
-def test_lease_header_is_per_client(monkeypatch) -> None:
-    a = TrainingControlClient(_runtime_settings(), worker_id="w")
-    b = TrainingControlClient(_runtime_settings(), worker_id="w")
-    monkeypatch.setattr(a, "_lease_request", lambda *_: {"lease_token": "tok-a"})
-    a.acquire_lease("job", ttl_seconds=30.0)
-    assert a._headers()["X-Ultra-Training-Lease"] == "tok-a"
-    assert "X-Ultra-Training-Lease" not in b._headers()
-
-
-def test_terminal_status_receipts_get_the_result_writer_timeout(monkeypatch) -> None:
-    timeouts: list[tuple[str, float | None]] = []
-
-    def fake_request(self, url, method, payload, *, timeout=None):
-        timeouts.append((payload["status"], timeout))
-        return {}
-
-    monkeypatch.setattr(TrainingControlClient, "_request", fake_request)
-    client = TrainingControlClient(
-        _runtime_settings(control_status_timeout_seconds=2.0), worker_id="w"
-    )
-    for status in ("running", "succeeded", "failed", "canceled"):
-        client.update_job_status("j1", status=status)
-    assert timeouts[0] == ("running", None)
-    assert all(timeout is not None and timeout >= 30.0 for _, timeout in timeouts[1:])
 
 
 class FakeReviewTrainer(FakeGoldAdapter):

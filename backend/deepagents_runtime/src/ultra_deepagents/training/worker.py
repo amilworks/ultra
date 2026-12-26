@@ -6,10 +6,9 @@ Takes jobs from the NATS queue and holds the lease of each while it works on it:
   benchmark, gold_freeze}``; each resolves the adapter from the registry by the
   envelope's ``model_key`` and hard-fails (``no adapter registered``) BEFORE
   leasing work it can't do. No model-named branches, ever.
-- **OS-thread lease+ack keepalive** (keepalive.py, ported from nats_worker's
-  ``_LeaseKeepalive``): lease renewal AND ``message.in_progress()`` fire from a
-  wall-clock thread immune to event-loop stalls — mandatory for multi-hour
-  runs.
+- **OS-thread lease+ack keepalive** (``LeaseKeepalive``): lease renewal AND
+  ``message.in_progress()`` fire from a wall-clock thread immune to event-loop
+  stalls — mandatory for multi-hour runs.
 - **Every processor step offloads via ``asyncio.to_thread``** — never a raw
   blocking call on the loop (belt-and-suspenders next to the keepalive).
 - **SIGTERM drains until idle**: the worker takes no more jobs, in-flight jobs
@@ -41,6 +40,7 @@ import nats
 from nats.js.api import AckPolicy, ConsumerConfig
 
 from ultra_deepagents.config import RuntimeSettings
+from ultra_deepagents.control_plane import Conflict, ControlPlaneError
 from ultra_deepagents.nats_worker import (
     WorkerHeartbeatFunc,
     fetch_job_messages,
@@ -53,17 +53,10 @@ from ultra_deepagents.training.adapters import (
     TrainContext,
     get_adapter,
 )
-from ultra_deepagents.training.control_client import (
-    TrainingControlClient,
-    TrainingLeaseConflict,
-    TrainingLeaseUnavailable,
-)
+from ultra_deepagents.training.control_client import TrainingControlClient
 from ultra_deepagents.training.envelope import TrainingJobEnvelope
-from ultra_deepagents.training.keepalive import (
-    TrainingLeaseKeepalive,
-    training_keepalive_interval,
-)
 from ultra_deepagents.training.manifests import MANIFESTS, ModelManifest
+from ultra_deepagents.worker.lease import LeaseKeepalive, renewal_interval
 from ultra_deepagents.worker.loop import hang_up
 from ultra_deepagents.worker.process import run_worker
 
@@ -329,7 +322,7 @@ class TrainingJobProcessor:
                 "review_pool_digest": job.params["review_pool_digest"],
                 "independent_groups": manifest["independent_groups"],
             }
-        await asyncio.to_thread(self._client.upsert_model_status, job.job_id, status_payload)
+        await asyncio.to_thread(self._client.upsert_model_status, status_payload)
         return {
             "terminal_status": "succeeded",
             "item_count": len(items),
@@ -485,7 +478,7 @@ class TrainingJobProcessor:
             "failure_reasons": violations,
             "items": items,
         }
-        await asyncio.to_thread(self._client.finalize_gold_set, job.job_id, result_payload)
+        await asyncio.to_thread(self._client.finalize_gold_set, result_payload)
         summary: dict[str, Any] = {
             "gold_status": gold_status,
             "content_hash": content_hash,
@@ -533,7 +526,7 @@ class TrainingJobProcessor:
             "metrics": metrics,
             "report_uri": str(params.get("report_uri") or ""),
         }
-        await asyncio.to_thread(self._client.insert_benchmark_run, job.job_id, run_payload)
+        await asyncio.to_thread(self._client.insert_benchmark_run, run_payload)
         return {
             "terminal_status": "succeeded",
             "metric_schema": run_payload["metric_schema"],
@@ -546,8 +539,7 @@ class TrainingJobProcessor:
     async def _train_phase(self, job: TrainingJobEnvelope, adapter: ModelAdapter) -> dict[str, Any]:
         # Forward compute-service progress (epoch N/M + best mAP) to the control
         # plane as training.progress events so the Training page shows live
-        # progress. Runs on the compute client's poll thread; best-effort — a
-        # progress-report failure must never fail the training job.
+        # progress. Runs on the compute client's poll thread.
         def _emit_progress(progress: dict[str, Any]) -> None:
             completed = int(progress.get("completed") or 0)
             total = int(progress.get("total") or 0)
@@ -558,17 +550,11 @@ class TrainingJobProcessor:
                     metadata["map50"] = metrics["map50"]
                 if metrics.get("map50_95") is not None:
                     metadata["map50_95"] = metrics["map50_95"]
-            try:
-                self._client.append_event(
-                    job.job_id,
-                    event_type="training.progress",
-                    message=str(
-                        progress.get("message") or (f"{completed}/{total}" if total else "training")
-                    ),
-                    metadata=metadata,
-                )
-            except Exception:  # noqa: BLE001
-                logger.debug("training progress event failed", exc_info=True)
+            self._client.append_event(
+                "training.progress",
+                str(progress.get("message") or (f"{completed}/{total}" if total else "training")),
+                metadata,
+            )
 
         ctx = TrainContext(
             params=dict(job.params),
@@ -614,7 +600,6 @@ class TrainingJobProcessor:
             await asyncio.to_thread(adapter.smoke_test, weights_uri, gold_sample, job_id=job.job_id)
         await asyncio.to_thread(
             self._client.register_model_version,
-            job.model_key,
             {
                 "status": "candidate",
                 "weights_uri": weights_uri,
@@ -748,8 +733,9 @@ class NATSTrainingWorker:
     def _default_client_factory(self, job: TrainingJobEnvelope) -> TrainingControlClient:
         return TrainingControlClient(
             self.settings.runtime,
+            job,
             worker_id=self.settings.worker_id,
-            principal_headers=job.principal_headers(self.settings.runtime),
+            lease_ttl_seconds=self.settings.lease_ttl_seconds,
         )
 
     async def run_forever(self) -> None:
@@ -832,10 +818,6 @@ class NATSTrainingWorker:
 
     async def _process_message(self, message: Any) -> None:
         should_ack = True
-        keepalive: TrainingLeaseKeepalive | None = None
-        lease = None
-        client: Any = None
-        processor: TrainingJobProcessor | None = None
         try:
             payload = json.loads(message.data.decode("utf-8"))
             job = TrainingJobEnvelope.from_dict(payload)
@@ -857,30 +839,24 @@ class NATSTrainingWorker:
                 "No adapter for training job; failing terminally.",
                 extra={"job_id": job.job_id, "model_key": job.model_key},
             )
+            await asyncio.to_thread(
+                client.append_event,
+                "training.job.adapter_missing",
+                str(exc),
+                {
+                    "model_key": job.model_key,
+                    "job_type": job.job_type,
+                    "worker_id": self.settings.worker_id,
+                },
+            )
             with contextlib.suppress(Exception):
-                await asyncio.to_thread(
-                    client.append_event,
-                    job.job_id,
-                    event_type="training.job.adapter_missing",
-                    message=str(exc),
-                    metadata={
-                        "model_key": job.model_key,
-                        "job_type": job.job_type,
-                        "worker_id": self.settings.worker_id,
-                    },
-                )
-            with contextlib.suppress(Exception):
-                await asyncio.to_thread(
-                    client.update_job_status, job.job_id, status="failed", error=str(exc)
-                )
+                await asyncio.to_thread(client.finish_job, "failed", error=str(exc))
             await _terminate_message(message)
             return
 
         try:
-            lease = await asyncio.to_thread(
-                client.acquire_lease, job.job_id, ttl_seconds=self.settings.lease_ttl_seconds
-            )
-        except TrainingLeaseConflict:
+            await asyncio.to_thread(client.acquire_lease)
+        except Conflict:
             # Another worker (or a crashed worker's not-yet-expired lease)
             # holds the job. Retrying every redelivery_delay would burn
             # MaxDeliver in minutes while a stale lease can persist for the
@@ -896,7 +872,7 @@ class NATSTrainingWorker:
                 ),
             )
             return
-        except TrainingLeaseUnavailable:
+        except ControlPlaneError:
             # Control-plane hiccup (down, timing out, 5xx). This path MUST log:
             # a silent NAK loop here is indistinguishable from a dead worker.
             logger.warning(
@@ -908,32 +884,24 @@ class NATSTrainingWorker:
             return
 
         current_task = asyncio.current_task()
-        lease_lost = False
+        assert current_task is not None
+        loop = asyncio.get_running_loop()
 
-        def mark_lease_lost() -> None:
-            nonlocal lease_lost
-            lease_lost = True
-            if current_task is not None and not current_task.done():
-                current_task.cancel()
+        def extend_ack() -> None:
+            asyncio.run_coroutine_threadsafe(message.in_progress(), loop)
 
-        if lease is not None:
-            keepalive = TrainingLeaseKeepalive(
-                lease,
-                client,
-                loop=asyncio.get_running_loop(),
-                ttl_seconds=self.settings.lease_ttl_seconds,
-                message=message,
-                # The tick serves TWO deadlines: lease renewal (TTL) and the
-                # in_progress() ack extension (AckWait). Derive it from the
-                # tighter of the two — TTL/3 alone would let a short AckWait
-                # lapse between ticks and redeliver a live job.
-                interval_seconds=training_keepalive_interval(
-                    min(self.settings.lease_ttl_seconds, self.settings.ack_wait_seconds)
-                ),
-                on_lost=mark_lease_lost,
-            )
-            keepalive.start()
-
+        # The tick serves TWO deadlines: lease renewal (TTL) and the
+        # in_progress() ack extension (AckWait). Derive it from the tighter of
+        # the two.
+        keepalive = LeaseKeepalive(
+            job.job_id,
+            client.renew_lease,
+            every=renewal_interval(
+                min(self.settings.lease_ttl_seconds, self.settings.ack_wait_seconds)
+            ),
+            on_lost=current_task.cancel,
+            each_time=extend_ack,
+        )
         processor = self._processor_factory(self.settings, client)
         await self._post_worker_heartbeat("busy", current_run_id=job.job_id, job_type=job.job_type)
         try:
@@ -943,18 +911,13 @@ class NATSTrainingWorker:
                 job.job_type,
                 job.model_key,
             )
-            await asyncio.to_thread(client.update_job_status, job.job_id, status="running")
             summary = dict(await processor.process(job, adapter) or {})
             terminal_status = str(summary.pop("terminal_status", "succeeded"))
             if terminal_status not in TERMINAL_TRAINING_JOB_STATUSES:
                 terminal_status = "succeeded"
             error_text = str(summary.get("error") or "") if terminal_status == "failed" else ""
             await asyncio.to_thread(
-                client.update_job_status,
-                job.job_id,
-                status=terminal_status,
-                error=error_text,
-                output_summary=summary,
+                client.finish_job, terminal_status, error=error_text, output_summary=summary
             )
             logger.info(
                 "Training job %s (%s) finished: %s%s",
@@ -964,7 +927,7 @@ class NATSTrainingWorker:
                 f" ({error_text})" if error_text else "",
             )
         except asyncio.CancelledError:
-            if lease_lost or (keepalive is not None and keepalive.lost):
+            if keepalive.lost:
                 # Authoritative hand-off: another worker owns the job now.
                 should_ack = False
                 await _nak_message(message, delay_seconds=self.settings.redelivery_delay_seconds)
@@ -983,24 +946,16 @@ class NATSTrainingWorker:
             )
             try:
                 await asyncio.to_thread(
-                    client.update_job_status,
-                    job.job_id,
-                    status="failed",
-                    error=str(exc) or exc.__class__.__name__,
+                    client.finish_job, "failed", error=str(exc) or exc.__class__.__name__
                 )
             except Exception:
                 should_ack = False
                 await _nak_message(message)
                 raise
         finally:
-            if keepalive is not None:
-                await asyncio.to_thread(keepalive.stop)
-            if processor is not None:
-                await asyncio.to_thread(processor.terminate_children)
-            release_lease = keepalive.current_lease() if keepalive is not None else lease
-            if release_lease is not None:
-                with contextlib.suppress(Exception):
-                    await asyncio.to_thread(client.release_lease, release_lease)
+            await keepalive.stop()
+            await asyncio.to_thread(processor.terminate_children)
+            await asyncio.to_thread(client.release_lease)
             await self._post_worker_heartbeat("idle")
         if should_ack:
             await _ack_message(message)

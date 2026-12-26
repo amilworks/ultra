@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -591,6 +592,23 @@ def test_a_run_goes_on_when_the_clean_up_and_the_profile_fail(
         ("Expired workspaces could not be removed.", "run-1"),
         ("The user's profile could not be written to memory.", "run-1"),
     ]
+
+
+def test_a_run_removes_what_a_killed_worker_left_in_the_cache_of_papers(tmp_path: Path):
+    papers = tmp_path / "memory" / "papers"
+    left_over = papers / ".private" / "left-over"
+    being_added = papers / ".private" / "being-added"
+    paper = papers / "org" / "researcher-1" / "1706.03762"
+    for folder in (left_over, being_added, paper):
+        folder.mkdir(parents=True)
+    for old in (left_over, paper):
+        os.utime(old, (0, 0))
+
+    asyncio.run(_run_fake_job(tmp_path, memory_root=str(tmp_path / "memory")))
+
+    assert not left_over.exists()
+    assert being_added.exists()
+    assert paper.exists()
 
 
 def test_run_job_streams_deepagents_v3_raw_protocol_messages(tmp_path: Path):

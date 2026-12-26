@@ -107,6 +107,7 @@ async def run_job(
     on_event_emission_ready: Callable[[], None] | None = None,
 ) -> str:
     workspace_root = Path(settings.workspace_root).expanduser()
+    paper_cache = Path(settings.memory_root).expanduser() / "papers"
     effective_messages, quarantined_history_message_count = starting_messages(job)
     workspace_dir = workspace_root / job.run_id
     artifact_dir = Path(settings.artifact_root).expanduser() / job.run_id
@@ -117,7 +118,7 @@ async def run_job(
             await asyncio.to_thread(
                 cleanup_expired_code_workspaces,
                 root_dir=workspace_root,
-                other_roots=(artifact_dir.parent,),
+                other_roots=(artifact_dir.parent, paper_cache),
                 retention_seconds=settings.workspace_retention_seconds,
             )
         except Exception:
@@ -212,7 +213,6 @@ async def run_job(
             settings.sandbox_image,
         )
         if not notes_content_boundary:  # no tool of a Notes run reads papers or files
-            paper_cache = Path(settings.memory_root).expanduser() / "papers"
             context = await asyncio.to_thread(
                 load_arxiv_papers,
                 context,

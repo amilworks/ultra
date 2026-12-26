@@ -630,6 +630,12 @@ paths:
               schema:
                 type: string
                 format: binary
+        "400":
+          description: The collection has more than 10,000 resources
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/V2APIErrorResponse"
         "404":
           description: Collection not found or not visible to the caller
   /v2/resource-collections/{collection_id}/resources:

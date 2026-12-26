@@ -921,36 +921,21 @@ func (deps ServerDeps) handleBisquePush(w http.ResponseWriter, r *http.Request) 
 	}
 
 	for _, collectionID := range collectionIDs {
-		collections, ok := deps.resourceCollectionStore()
+		files, ok := deps.files(w)
 		if !ok {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource collections are not configured"})
 			return
 		}
-		collection, err := collections.GetResourceCollectionForUser(r.Context(), collectionID, principal.UserID, principal.OrgID)
+		collection, members, err := files.Select(r.Context(), resources.Owner(principal), collectionID)
 		if err != nil {
 			writeStoreError(w, err)
 			return
 		}
-		page, err := collections.ListResourcesForCollectionForUser(r.Context(), domain.ResourceCollectionResourceListInput{
-			CollectionID: collectionID,
-			UserID:       principal.UserID,
-			OrgID:        principal.OrgID,
-			Limit:        uploadSessionMaxFilesPerBatch,
-		})
-		if err != nil {
-			writeStoreError(w, err)
-			return
-		}
-		if page.TotalCount > len(page.Resources) {
-			writeError(w, http.StatusBadRequest, fmt.Errorf("folder %q contains too many resources to push in one request", collection.Name))
-			return
-		}
-		if len(page.Resources) == 0 {
+		if len(members) == 0 {
 			writeError(w, http.StatusBadRequest, fmt.Errorf("folder %q has no resources to push", collection.Name))
 			return
 		}
-		memberIDs := make([]string, 0, len(page.Resources))
-		for _, resource := range page.Resources {
+		memberIDs := make([]string, 0, len(members))
+		for _, resource := range members {
 			memberIDs = append(memberIDs, resource.ResourceID)
 		}
 		memberUploads, err := deps.pushBisqueFiles(r.Context(), root, principal, memberIDs, credentials)

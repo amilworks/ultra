@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
 
@@ -290,5 +291,43 @@ func TestFilesAndFoldersAreSharedByTheSameRules(t *testing.T) {
 	grants, err := mem.ListResourceShareGrantsForResource(t.Context(), domain.ListResourceShareGrantsInput{ResourceID: "file_b", OwnerUserID: "ada", OwnerOrgID: "lab"})
 	if answer.Code != http.StatusNotFound || err != nil || len(grants) != 2 {
 		t.Fatalf("with a deleted file = %d %s, grants of the other = %+v, %v, want 404 and no new grant", answer.Code, answer.Body.String(), grants, err)
+	}
+}
+
+func TestAFolderIsTakenCompletelyOrNotAtAll(t *testing.T) {
+	t.Parallel()
+	mem := store.NewMemoryStore()
+	router := NewRouter(ServerDeps{Store: mem, UploadRoot: t.TempDir(), Bisque: NewBisqueService(BisqueServiceConfig{
+		RootURL: "http://127.0.0.1:1", DevUsername: "ada", DevPassword: "test",
+	})})
+	folder, err := mem.CreateResourceCollection(t.Context(), domain.CreateResourceCollectionInput{OwnerUserID: "ada", OwnerOrgID: "lab", Name: "Maps"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := make([]string, resources.MaxFiles+1)
+	for index := range ids {
+		ids[index] = fmt.Sprintf("file_%d", index)
+		putFile(t, mem, ids[index])
+	}
+	add := func(ids []string) {
+		if _, err := mem.AddResourcesToCollection(t.Context(), domain.AddResourcesToCollectionInput{
+			CollectionID: folder.CollectionID, OwnerUserID: "ada", OwnerOrgID: "lab", ResourceIDs: ids,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	download := "/v2/resource-collections/" + folder.CollectionID + "/download"
+	add(ids[:resources.MaxFiles])
+	if answer := asAda(router, http.MethodGet, download, ""); answer.Code != http.StatusOK {
+		t.Fatalf("a folder of the largest size = %d %s", answer.Code, answer.Body.String())
+	}
+	add(ids[resources.MaxFiles:])
+	for _, answer := range []*httptest.ResponseRecorder{
+		asAda(router, http.MethodGet, download, ""),
+		asAda(router, http.MethodPost, "/v2/bisque/push", `{"collection_ids":["`+folder.CollectionID+`"]}`),
+	} {
+		if answer.Code != http.StatusBadRequest || !strings.Contains(answer.Body.String(), "too many resources for one request: 10001, the limit is 10000") {
+			t.Fatalf("a larger folder = %d %.300s, want a refusal", answer.Code, answer.Body.String())
+		}
 	}
 }

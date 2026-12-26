@@ -5355,9 +5355,8 @@ func (deps ServerDeps) handleDownloadResourceCollection(w http.ResponseWriter, r
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	collections, ok := deps.resourceCollectionStore()
+	files, ok := deps.files(w)
 	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource collections are not configured"})
 		return
 	}
 	catalog, ok := deps.resourceCatalogStore()
@@ -5370,18 +5369,7 @@ func (deps ServerDeps) handleDownloadResourceCollection(w http.ResponseWriter, r
 		return
 	}
 	principal := deps.principalFromRequest(r, "")
-	collectionID := strings.TrimSpace(chi.URLParam(r, "collection_id"))
-	collection, err := collections.GetResourceCollectionForUser(r.Context(), collectionID, principal.UserID, principal.OrgID)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	members, err := collections.ListResourcesForCollectionForUser(r.Context(), domain.ResourceCollectionResourceListInput{
-		CollectionID: collection.CollectionID,
-		UserID:       principal.UserID,
-		OrgID:        principal.OrgID,
-		Limit:        uploadSessionMaxFilesPerBatch,
-	})
+	collection, members, err := files.Select(r.Context(), resources.Owner(principal), chi.URLParam(r, "collection_id"))
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -5412,7 +5400,7 @@ func (deps ServerDeps) handleDownloadResourceCollection(w http.ResponseWriter, r
 	}
 
 	skipped := 0
-	for _, member := range members.Resources {
+	for _, member := range members {
 		resource, memberErr := catalog.GetResourceForUser(r.Context(), member.ResourceID, principal.UserID, principal.OrgID)
 		if memberErr != nil {
 			skipped++

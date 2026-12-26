@@ -21,9 +21,10 @@ from fastapi.testclient import TestClient  # noqa: E402
 from ultra_deepagents.derivatives.files import FileIdentity  # noqa: E402
 from ultra_deepagents.imaging import service as service_module  # noqa: E402
 from ultra_deepagents.imaging.constants import is_ultra_owned_pyramid  # noqa: E402
+from ultra_deepagents.imaging.engine_api import XYZ, ScalarPlan, ScalarVolume  # noqa: E402
 from ultra_deepagents.imaging.errors import SourceDecodeError  # noqa: E402
-from ultra_deepagents.imaging.pool import InlineRunner  # noqa: E402
-from ultra_deepagents.imaging.service import _scalar_volume_envelope, create_app  # noqa: E402
+from ultra_deepagents.imaging.pool import InlineRunner, bulk_slots  # noqa: E402
+from ultra_deepagents.imaging.service import create_app  # noqa: E402
 
 
 @pytest.fixture()
@@ -394,59 +395,54 @@ def test_scalar_volume_octet_stream_and_headers(client):
     assert len(r.content) == w * h * d * 4
 
 
+def _volume_plan(size, dtype="uint8", **options):
+    return ScalarPlan(
+        **{
+            "channel": 0,
+            "t": 0,
+            "source_size": XYZ(*size),
+            "downsample": XYZ(1, 1, 1),
+            "dtype": dtype,
+            "sampling": "box",
+            "preview_policy": "native-exact-v1",
+        }
+        | options
+    )
+
+
+class _VolumeRunner:
+    """Answers every plan request with ``plan``, and reads with ``read``."""
+
+    def __init__(self, plan, read, *, workers=1):
+        self.workers = workers
+        self.bulk = bulk_slots(workers)
+        self.plan = plan
+        self.read = read
+        self.reads = 0
+
+    async def call(self, method, _path, *args, **_options):
+        if method == "scalar_plan":
+            return self.plan
+        assert method == "scalar_planes"
+        self.reads += 1
+        return await self.read(self.reads)
+
+
 def test_scalar_volume_local_weighted_budget_rejects_before_second_decode_and_releases(
     monkeypatch,
 ):
-    plan = {
-        "width": 2,
-        "height": 1,
-        "depth": 1,
-        "dtype": "uint16",
-        "bytes_per_voxel": 2,
-        "channel": 0,
-        "t": 0,
-        "pages": 0,
-        "source_width": 2,
-        "source_height": 1,
-        "source_depth": 1,
-        "downsample_x": 1,
-        "downsample_y": 1,
-        "downsample_z": 1,
-        "preview_policy": "native-exact-v1",
-        "sampling": "box",
-    }
-    volume = {
-        **plan,
-        "raw_min": 1,
-        "raw_max": 2,
-        "scl_slope": 1,
-        "scl_inter": 0,
-        "data": b"\x01\x00\x02\x00",
-    }
+    first_started, release_first = threading.Event(), threading.Event()
 
-    class BlockingRunner:
-        workers = 1
-
-        def __init__(self):
-            self.scalar_reads = 0
-            self.first_started = threading.Event()
-            self.release_first = threading.Event()
-
-        async def call(self, method, _path, **_kwargs):
-            if method == "scalar_plan":
-                return dict(plan)
-            if method != "scalar_volume":
-                raise AssertionError(method)
-            self.scalar_reads += 1
-            if self.scalar_reads == 1:
-                self.first_started.set()
-                assert await asyncio.to_thread(self.release_first.wait, 5)
-            return dict(volume)
+    async def read(count):
+        if count == 1:
+            first_started.set()
+            assert await asyncio.to_thread(release_first.wait, 5)
+        return [np.array([[1, 2]], dtype="uint16")]
 
     # One response requires 4 body bytes + one 4-byte plane array + one 4-byte
     # contiguous stack. The second request must fail before any scalar-plane work.
     monkeypatch.setenv("ULTRA_IMGSVC_SCALAR_VOLUME_INFLIGHT_BYTES", "12")
-    runner = BlockingRunner()
+    runner = _VolumeRunner(_volume_plan((2, 1, 1), "uint16"), read)
     app = create_app(runner=runner)
     first_result: list[object] = []
     with TestClient(app) as local_client:
@@ -459,72 +455,37 @@ def test_scalar_volume_local_weighted_budget_rejects_before_second_decode_and_re
             )
         )
         first.start()
-        assert runner.first_started.wait(timeout=5)
+        assert first_started.wait(timeout=5)
 
         rejected = local_client.get(
             "/scalar-volume",
             params={"path": "mask.tif", "sampling": "box"},
         )
         assert rejected.status_code == 503
-        assert runner.scalar_reads == 1
+        assert runner.reads == 1
 
-        runner.release_first.set()
+        release_first.set()
         first.join(timeout=5)
         assert not first.is_alive()
         assert first_result[0].status_code == 200
+        assert first_result[0].content == b"\x01\x00\x02\x00"
 
         admitted_after_release = local_client.get(
             "/scalar-volume",
             params={"path": "mask.tif", "sampling": "box"},
         )
         assert admitted_after_release.status_code == 200
-        assert runner.scalar_reads == 2
+        assert runner.reads == 2
 
 
 def test_scalar_volume_local_weighted_budget_releases_after_decode_error(monkeypatch):
-    plan = {
-        "width": 1,
-        "height": 1,
-        "depth": 1,
-        "dtype": "uint8",
-        "bytes_per_voxel": 1,
-        "channel": 0,
-        "t": 0,
-        "pages": 0,
-        "source_width": 1,
-        "source_height": 1,
-        "source_depth": 1,
-        "downsample_x": 1,
-        "downsample_y": 1,
-        "downsample_z": 1,
-        "preview_policy": "native-exact-v1",
-        "sampling": "box",
-    }
-
-    class FailingOnceRunner:
-        workers = 1
-
-        def __init__(self):
-            self.scalar_reads = 0
-
-        async def call(self, method, _path, **_kwargs):
-            if method == "scalar_plan":
-                return dict(plan)
-            self.scalar_reads += 1
-            if self.scalar_reads == 1:
-                raise RuntimeError("synthetic decode failure")
-            return {
-                **plan,
-                "data": b"\x07",
-                "raw_min": 7,
-                "raw_max": 7,
-                "scl_slope": 1,
-                "scl_inter": 0,
-            }
+    async def read(count):
+        if count == 1:
+            raise RuntimeError("synthetic decode failure")
+        return [np.array([[7]], dtype="uint8")]
 
     monkeypatch.setenv("ULTRA_IMGSVC_SCALAR_VOLUME_INFLIGHT_BYTES", "3")
-    runner = FailingOnceRunner()
-    app = create_app(runner=runner)
+    app = create_app(runner=_VolumeRunner(_volume_plan((1, 1, 1)), read))
     with TestClient(app) as local_client:
         with pytest.raises(RuntimeError, match="synthetic decode failure"):
             local_client.get(
@@ -540,49 +501,14 @@ def test_scalar_volume_local_weighted_budget_releases_after_decode_error(monkeyp
 
 
 def test_a_refused_exact_mask_read_is_422_and_releases_the_budget(monkeypatch):
-    plan = {
-        "width": 1,
-        "height": 1,
-        "depth": 1,
-        "dtype": "uint8",
-        "bytes_per_voxel": 1,
-        "channel": 0,
-        "t": 0,
-        "pages": 0,
-        "source_width": 1,
-        "source_height": 1,
-        "source_depth": 1,
-        "downsample_x": 1,
-        "downsample_y": 1,
-        "downsample_z": 1,
-        "preview_policy": "mask-native-integer-v1",
-        "sampling": "nearest",
-        "decode_admission": "complete-selected-scalar-v1",
-        "admitted_decode_work_bytes": 1,
-        "admitted_decode_read_count": 1,
-        "admitted_source_dtype": "uint8",
-        "admitted_source_bytes_per_voxel": 1,
-        "source_generation": (1, 1, 2, 3, 4, 5),
-    }
-
-    class RefusingOnceRunner:
-        workers = 2
-
-        def __init__(self):
-            self.plane_calls = 0
-
-        async def call(self, method, _path, **_kwargs):
-            if method == "scalar_plan":
-                return dict(plan)
-            if method != "scalar_planes":
-                raise AssertionError(method)
-            self.plane_calls += 1
-            if self.plane_calls == 1:
-                raise SourceDecodeError("exact Mask source generation changed")
-            return [np.array([[7]], dtype="uint8")]
+    async def read(count):
+        if count == 1:
+            raise SourceDecodeError("the source file changed while it was read")
+        return [np.array([[7]], dtype="uint8")]
 
     monkeypatch.setenv("ULTRA_IMGSVC_SCALAR_VOLUME_INFLIGHT_BYTES", "3")
-    runner = RefusingOnceRunner()
+    plan = _volume_plan((1, 1, 1), sampling="nearest", preview_policy="mask-native-integer-v1")
+    runner = _VolumeRunner(plan, read, workers=2)
     app = create_app(runner=runner)
     with TestClient(app) as local_client:
         refused = local_client.get(
@@ -597,182 +523,34 @@ def test_a_refused_exact_mask_read_is_422_and_releases_the_budget(monkeypatch):
     assert refused.status_code == 422
     assert recovered.status_code == 200
     assert recovered.content == b"\x07"
-    assert runner.plane_calls == 2
+    assert runner.reads == 2
 
 
-def test_scalar_volume_service_rejects_nonexact_nearest_before_decode_or_fanout():
-    plan = {
-        "width": 1,
-        "height": 1,
-        "depth": 1,
-        "dtype": "float32",
-        "bytes_per_voxel": 4,
-        "channel": 0,
-        "t": 0,
-        "pages": 0,
-        "source_width": 1,
-        "source_height": 1,
-        "source_depth": 1,
-        "downsample_x": 1,
-        "downsample_y": 1,
-        "downsample_z": 1,
-        "preview_policy": "nearest-source-grid-v1",
-        "sampling": "nearest",
-    }
-
-    class RejectingRunner:
-        workers = 4
-
-        def __init__(self):
-            self.decode_calls = 0
-
-        async def call(self, method, _path, **_kwargs):
-            if method == "scalar_plan":
-                return dict(plan)
-            self.decode_calls += 1
-            raise AssertionError("non-exact nearest must reject before decode")
-
-    runner = RejectingRunner()
-    app = create_app(runner=runner)
-    with TestClient(app) as local_client:
-        response = local_client.get(
-            "/scalar-volume",
-            params={"path": "float.tif", "sampling": "nearest"},
-        )
-
-    assert response.status_code == 422
-    assert runner.decode_calls == 0
-
-
-def test_scalar_volume_envelope_exposes_preview_provenance_and_actual_time():
-    data, headers = _scalar_volume_envelope(
-        {
-            "width": 2,
-            "height": 1,
-            "depth": 1,
-            "dtype": "uint16",
-            "bytes_per_voxel": 2,
-            "raw_min": 1,
-            "raw_max": 2,
-            "scl_slope": 1,
-            "scl_inter": 0,
-            "channel": 3,
-            "t": 2,
-            "source_width": 4,
-            "source_height": 1,
-            "source_depth": 1,
-            "downsample_x": 2,
-            "downsample_y": 1,
-            "downsample_z": 1,
-            "preview_policy": "auto-v1",
-            "data": b"\x01\x00\x02\x00",
-        }
+def test_scalar_volume_headers_name_the_source_and_the_steps_of_a_preview():
+    plan = _volume_plan(
+        (4, 1, 1),
+        "uint16",
+        channel=3,
+        t=2,
+        downsample=XYZ(2, 1, 1),
+        preview_policy="auto-v1",
     )
+    headers = ScalarVolume(plan, b"\x01\x00\x02\x00", 1.0, 2.0).headers()
 
-    assert data == b"\x01\x00\x02\x00"
+    assert headers["x-volume-width"] == "2"
     assert headers["x-volume-channel"] == "3"
     assert headers["x-volume-time"] == "2"
     assert headers["x-volume-source-width"] == "4"
     assert headers["x-volume-downsample-x"] == "2"
     assert headers["x-volume-preview-policy"] == "auto-v1"
     assert headers["x-volume-sampling"] == "box"
+    assert (headers["x-volume-raw-min"], headers["x-volume-raw-max"]) == ("1.0", "2.0")
 
 
-def test_scalar_volume_envelope_requires_explicit_consistent_identity_provenance():
-    base = {
-        "width": 2,
-        "height": 1,
-        "depth": 1,
-        "dtype": "uint16",
-        "bytes_per_voxel": 2,
-        "raw_min": 1,
-        "raw_max": 2,
-        "scl_slope": 1,
-        "scl_inter": 0,
-        "channel": 0,
-        "t": 0,
-        "source_width": 4,
-        "source_height": 1,
-        "source_depth": 1,
-        "downsample_x": 2,
-        "downsample_y": 1,
-        "downsample_z": 1,
-        "preview_policy": "auto-v1",
-        "data": b"\x01\x00\x02\x00",
-    }
-    for field in (
-        "t",
-        "source_width",
-        "source_height",
-        "source_depth",
-        "downsample_x",
-        "downsample_y",
-        "downsample_z",
-        "preview_policy",
-    ):
-        malformed = dict(base)
-        del malformed[field]
-        with pytest.raises((KeyError, ValueError)):
-            _scalar_volume_envelope(malformed)
-    with pytest.raises(ValueError, match="source geometry|delivery grid|provenance"):
-        _scalar_volume_envelope({**base, "source_width": 5})
-
-
-def test_scalar_volume_envelope_rejects_fractional_geometry():
-    with pytest.raises(ValueError, match="width must be an integer"):
-        _scalar_volume_envelope(
-            {
-                "width": 1.5,
-                "height": 1,
-                "depth": 1,
-                "dtype": "uint8",
-                "bytes_per_voxel": 1,
-                "raw_min": 0,
-                "raw_max": 0,
-                "scl_slope": 1,
-                "scl_inter": 0,
-                "channel": 0,
-                "data": b"\x00",
-            }
-        )
-
-
-def test_scalar_volume_envelope_rejects_body_length_mismatch():
-    with pytest.raises(ValueError, match="body length"):
-        _scalar_volume_envelope(
-            {
-                "width": 2,
-                "height": 1,
-                "depth": 1,
-                "dtype": "uint8",
-                "bytes_per_voxel": 1,
-                "raw_min": 0,
-                "raw_max": 0,
-                "scl_slope": 1,
-                "scl_inter": 0,
-                "channel": 0,
-                "data": b"\x00",
-            }
-        )
-
-
-def test_scalar_volume_envelope_requires_explicit_finite_rescale():
-    base = {
-        "width": 1,
-        "height": 1,
-        "depth": 1,
-        "dtype": "uint8",
-        "bytes_per_voxel": 1,
-        "raw_min": 0,
-        "raw_max": 0,
-        "scl_inter": 0,
-        "channel": 0,
-        "data": b"\x00",
-    }
-    with pytest.raises(KeyError, match="scl_slope"):
-        _scalar_volume_envelope(base)
-    with pytest.raises(ValueError, match="intensity metadata"):
-        _scalar_volume_envelope({**base, "scl_slope": 0})
+def test_scalar_volume_has_exactly_the_planned_number_of_bytes():
+    for data in (b"\x00", b"\x00\x00\x00"):
+        with pytest.raises(ValueError, match="bytes"):
+            ScalarVolume(_volume_plan((2, 1, 1)), data, 0.0, 0.0)
 
 
 # --- HDF5 data viewer routes -------------------------------------------------

@@ -17,11 +17,12 @@ from imaging_stand_ins import native_library  # noqa: E402
 from ultra_deepagents.imaging import (  # noqa: E402
     atlas,
     bioio_engine,
-    engine,
     hdf5,
     scalar_semantics,
 )
 from ultra_deepagents.imaging.constants import MAX_COMPOSITE_CHANNELS, MAX_TILE_EDGE  # noqa: E402
+from ultra_deepagents.imaging.engine import RoutingEngine  # noqa: E402
+from ultra_deepagents.imaging.native_engine import LibBioImageEngine  # noqa: E402
 from ultra_deepagents.imaging.pool import InlineRunner  # noqa: E402
 from ultra_deepagents.imaging.service import create_app  # noqa: E402
 from ultra_deepagents.ngff import reader, render  # noqa: E402
@@ -139,9 +140,14 @@ def files(tmp_path_factory):
     return root
 
 
+def _image_service():
+    engine = bioio_engine.BioioEngine()
+    return create_app(InlineRunner(engine=RoutingEngine(engine, engine)))
+
+
 @pytest.fixture(scope="module")
 def services():
-    image = create_app(InlineRunner(engine=bioio_engine.BioioEngine()))
+    image = _image_service()
     with (
         TestClient(image, raise_server_exceptions=False) as image_client,
         TestClient(ngff_service.create_app(), raise_server_exceptions=False) as ngff_client,
@@ -176,6 +182,18 @@ def test_a_request_that_does_not_fit_the_image_is_422(ask, service, route, param
 
 
 @pytest.mark.parametrize(
+    ("route", "params"),
+    [(route, {}) for route in ("/tile", "/atlas", "/histogram", "/scalar-volume")]
+    + [(route, {"channels": "0"}) for route in ("/slice", "/thumbnail")]
+    + [("/slice", {"scalar_render_mode": "mask", "scalar_threshold_value": 3})],
+)
+def test_an_hdf5_file_is_not_shown_as_an_image(ask, route, params):
+    response = ask("image", route, "data.h5", **params)
+    assert response.status_code == 422, response.text
+    assert response.json()["error"] == "the request does not fit this image"
+
+
+@pytest.mark.parametrize(
     ("service", "route"),
     [("image", route) for route in [*IMAGE_ROUTES, *HDF5_ROUTES]]
     + [("ngff", route) for route in NGFF_ROUTES],
@@ -189,7 +207,7 @@ def test_a_repeated_selector_is_422(services, service, route):
 @pytest.mark.parametrize(
     ("service", "route", "name"),
     [("image", route, name) for route in IMAGE_ROUTES for name in ("damaged.tif", "notes.xyz")]
-    + [("image", route, "damaged.h5") for route in [*PICTURES, *HDF5_ROUTES]]
+    + [("image", route, "damaged.h5") for route in ["/slice", "/thumbnail", *HDF5_ROUTES]]
     + [("image", "/hdf5/materials/dashboard", "damaged.h5")]
     + [("ngff", route, "plain.zarr") for route in NGFF_ROUTES]
     + [("ngff", route, "damaged.ome.zarr") for route in NGFF_ROUTES[:3]],
@@ -223,16 +241,17 @@ def test_a_view_that_the_dataset_cannot_give_is_422(ask, view, dataset_path):
 @pytest.mark.parametrize(
     ("service", "route", "params", "module", "limit", "status"),
     [
-        ("image", "/atlas", {}, bioio_engine, "_ATLAS_SOURCE_PLANE_MAX_BYTES", 413),
-        ("image", "/scalar-volume", {}, bioio_engine, "_SCALAR_SOURCE_WORK_MAX_BYTES", 413),
-        ("image", "/scalar-volume", {}, atlas, "SCALAR_VOLUME_MAX_BYTES", 413),
-        ("image", "/histogram", {"scope": "volume"}, scalar_semantics, "MAX_PROFILE_READS", 413),
+        ("image", "/atlas", {}, bioio_engine, "_ATLAS_PLANE_MAX_BYTES", 413),
+        ("image", "/scalar-volume", {}, bioio_engine, "SCALAR_DECODE_WORK_MAX_BYTES", 413),
+        ("image", "/scalar-volume", {}, bioio_engine, "_VOLUME_CHUNK_MAX_BYTES", 413),
+        ("image", "/scalar-volume", {"sampling": "nearest"}, atlas, "SCALAR_MASK_MAX_BYTES", 413),
+        ("image", "/histogram", {"scope": "volume"}, scalar_semantics, "MAX_ADMITTED_READS", 413),
         (
             "image",
             "/slice",
             {"scalar_render_mode": "mask", "scalar_threshold_value": 3, "channels": "0"},
             bioio_engine,
-            "_SCALAR_SOURCE_WORK_MAX_BYTES",
+            "SCALAR_DECODE_WORK_MAX_BYTES",
             413,
         ),
         ("ngff", "/slice", {}, render, "_MAX_FULL_RENDER_WORKING_BYTES", 413),
@@ -273,8 +292,7 @@ def test_an_hdf5_view_over_a_limit_is_too_large(ask, monkeypatch, route, status)
 
 def test_a_volume_that_can_never_fit_the_memory_budget_is_not_called_busy(files, monkeypatch):
     monkeypatch.setenv("ULTRA_IMGSVC_SCALAR_VOLUME_INFLIGHT_BYTES", "1000")
-    app = create_app(InlineRunner(engine=bioio_engine.BioioEngine()))
-    with TestClient(app) as client:
+    with TestClient(_image_service()) as client:
         response = client.get("/scalar-volume", params={"path": str(files / "stack.ome.tif")})
     assert response.status_code == 413
 
@@ -316,7 +334,7 @@ def test_what_the_native_decoder_raises_is_a_damaged_file(monkeypatch, route):
         raise RuntimeError("imgcnv: decoder failed")
 
     native_library(monkeypatch, meta=fail, read=fail)
-    app = create_app(InlineRunner(engine=engine.LibBioImageEngine()))
+    app = create_app(InlineRunner(engine=RoutingEngine(LibBioImageEngine(), None)))
     with TestClient(app, raise_server_exceptions=False) as client:
         response = client.get(route, params={"path": "/scan.czi"})
     assert response.status_code == 422, response.text

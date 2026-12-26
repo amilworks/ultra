@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 import pytest
-from ultra_deepagents.imaging import atlas, constants, job, service, video_export
+from ultra_deepagents.imaging import atlas, constants, job, video_export
 from ultra_deepagents.imaging.hdf5 import limits
 
 _SHARED = Path(__file__).parents[2] / "shared"
@@ -35,11 +35,12 @@ def test_limits_match_the_shared_file(monkeypatch: pytest.MonkeyPatch) -> None:
     del shared["_comment"]
     frames = shared.pop("max_video_frames")
     assert _renders_a_video_of(frames) and not _renders_a_video_of(frames + 1)
-    assert atlas.SCALAR_VOLUME_MAX_BYTES == service._SCALAR_VOLUME_MAX_BYTES
+    # What bounds a volume here is its voxels, of four bytes at most, or the bytes of a mask.
+    largest_volume = max(4 * atlas.SCALAR_PREVIEW_MAX_VOXELS, atlas.SCALAR_MASK_MAX_BYTES)
+    assert largest_volume <= shared.pop("max_scalar_volume_bytes")
     assert shared == {
         "max_tile_edge": constants.MAX_TILE_EDGE,
         "max_composite_channels": constants.MAX_COMPOSITE_CHANNELS,
-        "max_scalar_volume_bytes": service._SCALAR_VOLUME_MAX_BYTES,
         "max_feature_ids": limits.FEATURE_FILTER_MAX_IDS,
         "max_feature_ids_bytes": limits.FEATURE_FILTER_MAX_QUERY_BYTES,
         "bioio_extensions": sorted(f".{extension}" for extension in job._prefer_bioio_extensions()),

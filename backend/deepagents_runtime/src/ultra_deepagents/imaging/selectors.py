@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import re
 
-from ultra_deepagents.imaging import fusion
 from ultra_deepagents.imaging.constants import MAX_COMPOSITE_CHANNELS, MAX_TILE_EDGE
 from ultra_deepagents.imaging.errors import ImageRequestError
+from ultra_deepagents.imaging.fusion import hex_to_rgb
+from ultra_deepagents.imaging.pixels import RGB
 
 _INDEX = re.compile(r"[0-9]{1,9}")
 _HEX_COLOR = re.compile(r"#?([0-9A-Fa-f]{6})")
@@ -47,17 +48,11 @@ def parse_channel_colors(text: str | None, channels: list[int] | None) -> list[s
 
 def parse_fusion(
     channels: str | None, channel_colors: str | None
-) -> tuple[list[int] | None, list[tuple[float, float, float] | None] | None]:
-    """The channels as the engines count them (from one) and the colours as RGB fractions.
-
-    An explicit colour is part of what a view shows, so it is kept for a single channel too.
-    """
+) -> tuple[list[int] | None, list[RGB] | None]:
+    """The channels, and the colour of each. A colour counts for a single channel, too."""
     selected = parse_channels(channels)
     colors = parse_channel_colors(channel_colors, selected)
-    return (
-        None if selected is None else [index + 1 for index in selected],
-        None if colors is None else [fusion.parse_hex_color(color) for color in colors],
-    )
+    return selected, None if colors is None else [hex_to_rgb(color) for color in colors]
 
 
 def check_indices(**selectors: int | None) -> None:

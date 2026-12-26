@@ -13,6 +13,7 @@ pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 from imaging_stand_ins import native_library  # noqa: E402
 from PIL import Image  # noqa: E402
+from ultra_deepagents.imaging.engine import RoutingEngine  # noqa: E402
 from ultra_deepagents.imaging.native_engine import LibBioImageEngine  # noqa: E402
 from ultra_deepagents.imaging.pool import InlineRunner  # noqa: E402
 from ultra_deepagents.imaging.service import create_app  # noqa: E402
@@ -30,7 +31,7 @@ def _page(_path, pipeline):
 def ask(monkeypatch):
     def get(route, *, meta=PAGES, read=_page, **params):
         native_library(monkeypatch, meta=lambda _path: meta, read=read)
-        app = create_app(InlineRunner(engine=LibBioImageEngine()))
+        app = create_app(InlineRunner(engine=RoutingEngine(LibBioImageEngine(), None)))
         with TestClient(app, raise_server_exceptions=False) as client:
             return client.get(route, params={"path": "/scan.czi", **params})
 

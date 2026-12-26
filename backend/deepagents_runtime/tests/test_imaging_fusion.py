@@ -2,15 +2,22 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from imaging_stand_ins import native_library
 from ultra_deepagents.imaging import fusion
+from ultra_deepagents.imaging.engine_api import View
+from ultra_deepagents.imaging.native_engine import LibBioImageEngine
+from ultra_deepagents.imaging.pool import InlineRunner
 
 
-def test_parse_hex_color():
-    assert fusion.parse_hex_color("#1e90ff") == pytest.approx((30 / 255, 144 / 255, 255 / 255))
-    assert fusion.parse_hex_color("00ff66") == pytest.approx((0.0, 1.0, 102 / 255))
-    assert fusion.parse_hex_color("#0f0") == pytest.approx((0.0, 1.0, 0.0))
-    assert fusion.parse_hex_color("nope") is None
-    assert fusion.parse_hex_color("") is None
+def test_hex_to_rgb():
+    assert fusion.hex_to_rgb("#1e90ff") == pytest.approx((30 / 255, 144 / 255, 255 / 255))
+    assert fusion.hex_to_rgb("00FF66") == pytest.approx((0.0, 1.0, 102 / 255))
+
+
+@pytest.mark.parametrize("color", ["", "nope", "#0f0", "#1e90ff80", "1e90fg", "#+1+2+3", " 1e90f"])
+def test_hex_to_rgb_rejects_everything_else(color):
+    with pytest.raises(ValueError):
+        fusion.hex_to_rgb(color)
 
 
 def test_composite_channels_additive_blend():
@@ -21,9 +28,9 @@ def test_composite_channels_additive_blend():
     arr[0, 0, 1] = 100.0  # both     -> blue + green = cyan
     arr[1, 0, 1] = 100.0  # both
     arr[1, 0, 2] = 100.0  # ch1 only -> green
-    blue = fusion.parse_hex_color("#0000ff")
-    green = fusion.parse_hex_color("#00ff00")
-    rgb = fusion.composite_channels(arr, [blue, green], np=np)
+    blue = fusion.hex_to_rgb("#0000ff")
+    green = fusion.hex_to_rgb("#00ff00")
+    rgb = fusion.composite_channels(arr, [blue, green])
     assert rgb.shape == (1, 3, 3)
     assert rgb.dtype == np.uint8
     # left pixel: ch0 max only -> pure blue
@@ -41,9 +48,9 @@ def test_composite_channels_windows_each_channel_independently():
     dim = np.linspace(0, 10, 100, dtype="float32").reshape(1, 10, 10)
     bright = np.linspace(0, 1000, 100, dtype="float32").reshape(1, 10, 10)
     arr = np.concatenate([dim, bright], axis=0)
-    red = fusion.parse_hex_color("#ff0000")
-    green = fusion.parse_hex_color("#00ff00")
-    rgb = fusion.composite_channels(arr, [red, green], np=np)
+    red = fusion.hex_to_rgb("#ff0000")
+    green = fusion.hex_to_rgb("#00ff00")
+    rgb = fusion.composite_channels(arr, [red, green])
     # The dim channel's brightest voxel should light its red channel strongly
     # (per-channel window), not stay near-black.
     assert rgb[..., 0].max() > 200
@@ -54,7 +61,7 @@ def test_composite_channels_explicit_window_overrides_percentile():
     arr = np.ones((1, 2, 2), dtype="float32") * 50.0
     white = (1.0, 1.0, 1.0)
     # Window [0,100]: value 50 -> 0.5 -> ~128.
-    rgb = fusion.composite_channels(arr, [white], np=np, windows=[(0.0, 100.0)])
+    rgb = fusion.composite_channels(arr, [white], windows=[(0.0, 100.0)])
     assert abs(int(rgb[0, 0, 0]) - 128) <= 1
 
 
@@ -69,26 +76,26 @@ def test_parse_fusion_gates_and_aligns():
     from ultra_deepagents.imaging.selectors import parse_fusion
 
     # An explicit single-channel LUT is scientific identity and must not be discarded.
-    remap, colors = parse_fusion("0", "#ff0000")
-    assert remap == [1]
-    assert colors == [fusion.parse_hex_color("#ff0000")]
+    selected, colors = parse_fusion("0", "#ff0000")
+    assert selected == [0]
+    assert colors == [fusion.hex_to_rgb("#ff0000")]
 
     # Colors already arrive in selected-channel order; sparse absolute channel
     # indices must not index into the compact color list a second time.
-    remap, colors = parse_fusion(
+    selected, colors = parse_fusion(
         "1,3,5",
         "#ff0000,#00ff00,#0000ff",
     )
-    assert remap == [2, 4, 6]
+    assert selected == [1, 3, 5]
     assert colors == [
-        fusion.parse_hex_color("#ff0000"),
-        fusion.parse_hex_color("#00ff00"),
-        fusion.parse_hex_color("#0000ff"),
+        fusion.hex_to_rgb("#ff0000"),
+        fusion.hex_to_rgb("#00ff00"),
+        fusion.hex_to_rgb("#0000ff"),
     ]
 
     # Colors absent -> no fusion even with multiple channels.
-    remap, colors = parse_fusion("0,1", None)
-    assert remap == [1, 2]
+    selected, colors = parse_fusion("0,1", None)
+    assert selected == [0, 1]
     assert colors is None
 
 
@@ -99,8 +106,8 @@ def test_parse_fusion_bounds_composite_channel_count():
     sparse_indices = [0, 7, 42, 63, 128, 191, 258, 259]
     channels = ",".join(str(index) for index in sparse_indices)
     colors = ",".join("#ffffff" for _index in range(MAX_COMPOSITE_CHANNELS))
-    remap, selected_colors = parse_fusion(channels, colors)
-    assert remap == [index + 1 for index in sparse_indices]
+    selected, selected_colors = parse_fusion(channels, colors)
+    assert selected == sparse_indices
     assert selected_colors is not None
     assert len(selected_colors) == MAX_COMPOSITE_CHANNELS
 
@@ -144,7 +151,6 @@ def test_service_rejects_invalid_channel_colors_before_localization(monkeypatch,
     pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
     from ultra_deepagents.imaging import service as imaging_service
-    from ultra_deepagents.imaging.pool import InlineRunner
 
     localization_calls: list[str] = []
 
@@ -171,7 +177,6 @@ def test_service_rejects_invalid_channel_colors_before_localization(monkeypatch,
 def test_service_threads_channels_and_colors():
     pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
-    from ultra_deepagents.imaging.pool import InlineRunner
     from ultra_deepagents.imaging.service import create_app
 
     app = create_app(InlineRunner(prefer_real=False))
@@ -207,7 +212,6 @@ def test_service_rejects_over_limit_before_localization(monkeypatch, route, incl
     pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
     from ultra_deepagents.imaging import service as imaging_service
-    from ultra_deepagents.imaging.pool import InlineRunner
 
     localization_calls: list[str] = []
 
@@ -282,7 +286,6 @@ def test_service_rejects_repeated_scientific_selectors_before_localization(
     pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
     from ultra_deepagents.imaging import service as imaging_service
-    from ultra_deepagents.imaging.pool import InlineRunner
 
     localized: list[str] = []
 
@@ -300,128 +303,46 @@ def test_service_rejects_repeated_scientific_selectors_before_localization(
     assert localized == []
 
 
-@pytest.mark.parametrize("workers", [1, 2])
-def test_service_threads_atlas_time_through_sequential_and_parallel_paths(monkeypatch, workers):
+class _RecordingRunner(InlineRunner):
+    """The stub engine, and what it was asked for."""
+
+    def __init__(self):
+        super().__init__(prefer_real=False)
+        self.calls = {}
+
+    async def call(self, operation, *args, **options):
+        self.calls[operation] = args
+        return await super().call(operation, *args, **options)
+
+
+@pytest.mark.parametrize(
+    ("route", "operation", "selection"),
+    [
+        ("/atlas", "atlas_plan", {"t": 3}),
+        ("/tile", "tile", {"t": 2, "z": 4, "level": 1}),
+        ("/slice", "slice_plane", {"t": 2, "z": 4}),
+    ],
+)
+def test_service_threads_the_whole_selection_to_the_engine(route, operation, selection):
     pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
-    from ultra_deepagents.imaging import atlas as atlas_module
-    from ultra_deepagents.imaging import service as imaging_service
+    from ultra_deepagents.imaging.service import create_app
 
-    calls: list[tuple[str, dict]] = []
-
-    class RecordingRunner:
-        def __init__(self):
-            self.workers = workers
-
-        async def call(self, operation, *_args, **kwargs):
-            calls.append((operation, kwargs))
-            if operation == "meta":
-                return {"image_num_c": 8}
-            if operation == "atlas":
-                return b"\x89PNG\r\n\x1a\n"
-            raise AssertionError(operation)
-
-    async def fake_assemble(_runner, _path, **kwargs):
-        calls.append(("assemble_atlas", kwargs))
-        return b"\x89PNG\r\n\x1a\n"
-
-    monkeypatch.setattr(atlas_module, "assemble_atlas", fake_assemble)
-    client = TestClient(imaging_service.create_app(RecordingRunner()))
-
-    response = client.get(
-        "/atlas",
+    runner = _RecordingRunner()
+    response = TestClient(create_app(runner)).get(
+        route,
         params={
-            "path": "/source.tif",
-            "t": "3",
-            "channels": "5",
+            "path": "stub://multichannel-2",
+            "channels": "2",
             "channel_colors": "#00ff00",
+            **selection,
         },
     )
 
-    assert response.status_code == 200
-    operation = "atlas" if workers == 1 else "assemble_atlas"
-    forwarded = next(kwargs for name, kwargs in calls if name == operation)
-    assert forwarded["t"] == 3
-    assert forwarded["channels"] == [6]
-    assert forwarded["colors"] == [fusion.parse_hex_color("#00ff00")]
-
-
-def test_service_threads_native_tile_time_and_z_identity():
-    pytest.importorskip("fastapi")
-    from fastapi.testclient import TestClient
-    from ultra_deepagents.imaging import service as imaging_service
-
-    calls: list[tuple[str, dict]] = []
-
-    class RecordingRunner:
-        workers = 1
-
-        async def call(self, operation, *_args, **kwargs):
-            calls.append((operation, kwargs))
-            if operation == "meta":
-                return {"image_num_c": 8}
-            if operation == "tile":
-                return b"\x89PNG\r\n\x1a\n"
-            raise AssertionError(operation)
-
-    client = TestClient(imaging_service.create_app(RecordingRunner()))
-    response = client.get(
-        "/tile",
-        params={
-            "path": "/source.tif",
-            "t": "2",
-            "z": "4",
-            "channels": "5",
-            "channel_colors": "#0000ff",
-        },
-    )
-
-    assert response.status_code == 200
-    forwarded = next(kwargs for name, kwargs in calls if name == "tile")
-    assert forwarded["t"] == 2
-    assert forwarded["z"] == 4
-    assert forwarded["channels"] == [6]
-    assert forwarded["colors"] == [fusion.parse_hex_color("#0000ff")]
-
-
-def test_decoder_default_channel_policy_is_bounded_and_preserves_native_rgb():
-    from ultra_deepagents.imaging.bioio_engine import _zero_based
-    from ultra_deepagents.imaging.native_engine import LibBioImageEngine
-
-    assert _zero_based(None, 260) == list(range(260))
-    with pytest.raises(ValueError, match="at most 8 channels"):
-        _zero_based(list(range(1, 10)), 260)
-
-    class FakeBinding:
-        metadata = {
-            "image_num_c": 260,
-            "image_pixel_depth": 16,
-            "image_pixel_format": "unsigned integer",
-        }
-
-        @classmethod
-        def meta(cls, _path, _cache):
-            return cls.metadata
-
-    engine = LibBioImageEngine.__new__(LibBioImageEngine)
-    engine._bim = FakeBinding
-    engine._cache = object()
-    assert engine._bounded_default_channels("hyperspectral.tif", None) == [1]
-
-    FakeBinding.metadata = {
-        "image_num_c": 1,
-        "image_pixel_depth": 16,
-        "image_pixel_format": "unsigned integer",
-    }
-    assert engine._bounded_default_channels("single-channel.tif", None) is None
-
-    FakeBinding.metadata = {
-        "image_num_c": 3,
-        "image_pixel_depth": 8,
-        "image_pixel_format": "unsigned integer",
-        "image_mode": "RGB",
-    }
-    assert engine._bounded_default_channels("photo.tif", None) is None
+    assert response.status_code == 200, response.text
+    path, view, *_rest = runner.calls[operation]
+    assert path == "stub://multichannel-2"
+    assert view == View(channels=[2], colors=[(0.0, 1.0, 0.0)], **selection)
 
 
 @pytest.mark.parametrize("size", [0, -1, 1025])
@@ -429,7 +350,6 @@ def test_libbio_service_rejects_unbounded_tile_size_before_localization(monkeypa
     pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
     from ultra_deepagents.imaging import service as imaging_service
-    from ultra_deepagents.imaging.pool import InlineRunner
 
     localization_calls: list[str] = []
 
@@ -451,31 +371,20 @@ def test_libbio_service_range_checks_explicit_channels_before_pixel_operation(mo
     from fastapi.testclient import TestClient
     from ultra_deepagents.imaging import service as imaging_service
 
-    operations: list[str] = []
-
-    class RecordingRunner:
-        workers = 1
-
-        async def call(self, operation, *_args, **_kwargs):
-            operations.append(operation)
-            if operation == "meta":
-                return {"image_num_c": 2}
-            raise AssertionError("pixel operation must not run for an out-of-range channel")
-
+    pipelines = native_library(monkeypatch, meta=lambda _path: {"image_num_c": 2}, read=None)
     localized: list[str] = []
 
     async def record_localization(path: str) -> str:
         localized.append(path)
-        return "/localized/source.tif"
+        return "/localized/source.czi"
 
     monkeypatch.setattr(imaging_service, "_localize_pyramid_async", record_localization)
-    client = TestClient(imaging_service.create_app(RecordingRunner()))
+    runner = InlineRunner(engine=LibBioImageEngine())
+    client = TestClient(imaging_service.create_app(runner))
 
-    response = client.get(
-        "/slice",
-        params={"path": "/source.tif", "channels": "259"},
-    )
+    response = client.get("/slice", params={"path": "/source.czi", "channels": "259"})
 
     assert response.status_code == 422
-    assert localized == ["/source.tif"]
-    assert operations == ["meta"]
+    assert "out of range" in response.json()["detail"]
+    assert localized == ["/source.czi"]
+    assert pipelines == []

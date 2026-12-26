@@ -1223,19 +1223,13 @@ def test_scalar_volume_headers_and_size(general_h5):
     s = hdf5.dataset_summary(general_h5, "/volume/ct")
     vol = hdf5.scalar_volume(general_h5, "/volume/ct")
     # dims agree with the summary axis_sizes / preview grid.
-    assert vol["width"] == s["axis_sizes"]["X"]
-    assert vol["height"] == s["axis_sizes"]["Y"]
-    assert vol["depth"] == s["axis_sizes"]["Z"]
-    assert vol["dtype"] == "float32" and vol["bytes_per_voxel"] == 4
-    assert len(vol["data"]) == vol["width"] * vol["height"] * vol["depth"] * 4
-    assert vol["raw_max"] > vol["raw_min"]
-    assert (vol["source_width"], vol["source_height"], vol["source_depth"]) == (
-        50,
-        40,
-        20,
-    )
-    assert (vol["downsample_x"], vol["downsample_y"], vol["downsample_z"]) == (1, 1, 1)
-    assert vol["t"] == 0 and vol["preview_policy"] == "stride-v1"
+    assert vol.plan.size == tuple(s["axis_sizes"][axis] for axis in "XYZ") == (50, 40, 20)
+    assert vol.plan.dtype == "float32"
+    assert len(vol.data) == 50 * 40 * 20 * 4
+    assert vol.raw_max > vol.raw_min
+    assert vol.plan.source_size == (50, 40, 20)
+    assert vol.plan.downsample == (1, 1, 1)
+    assert vol.plan.t == 0 and vol.plan.preview_policy == "stride-v1"
 
 
 @pytest.mark.parametrize("channel", [-1, 1, 1.5, True])
@@ -2064,7 +2058,7 @@ def test_a_map_onto_datasets_of_the_same_file_is_shown(values_elsewhere_h5):
     assert (summary["preview_kind"], summary["shape"]) == ("scalar_volume", [80, 50])
     with h5py.File(values_elsewhere_h5) as f:
         own = f["own"][()]
-    pixels = hdf5.scalar_volume(values_elsewhere_h5, "/map")["data"]
+    pixels = hdf5.scalar_volume(values_elsewhere_h5, "/map").data
     assert pixels == np.concatenate([own, own]).tobytes()
     # The largest dataset that can be shown is the one a thumbnail shows.
     assert hdf5.default_dataset_path(values_elsewhere_h5) == "/map"

@@ -1,176 +1,160 @@
-"""Which image engine a worker process gets.
-
-The user-facing fallback ladder is
-
-- :class:`~ultra_deepagents.imaging.native_engine.LibBioImageEngine`: the real engine over
-  ``libbioimage``, which needs ``libimgcnv.so`` and the ``libbioimage`` wheel;
-- :class:`~ultra_deepagents.imaging.bioio_engine.BioioEngine`: a real tifffile/bioio decoder
-  when the native binding is unavailable;
-- :class:`Hdf5OnlyEngine`: a final honest fallback that serves HDF5 through h5py and refuses
-  raster formats it cannot decode.
-
-Only tests select :class:`~ultra_deepagents.imaging.stub_engine.StubEngine`, whose pictures are
-made up.
-"""
+"""Which reader opens which file."""
 
 from __future__ import annotations
 
+import logging
+import os
+from collections.abc import Callable, Sequence
 from typing import Any
 
-from ultra_deepagents.imaging.engine_api import EngineUnavailable, ImageEngine, _Hdf5EngineMixin
-from ultra_deepagents.imaging.errors import SourceDecodeError
+from ultra_deepagents.imaging import hdf5
+from ultra_deepagents.imaging.bioio_engine import BioioEngine, is_tiff
+from ultra_deepagents.imaging.constants import is_ultra_owned_pyramid
+from ultra_deepagents.imaging.engine_api import (
+    AtlasPlan,
+    Engine,
+    EngineUnavailable,
+    ScalarPlan,
+    View,
+)
+from ultra_deepagents.imaging.errors import ImageRequestError, SourceDecodeError, decoding
 from ultra_deepagents.imaging.native_engine import LibBioImageEngine
+from ultra_deepagents.imaging.pixels import Window
 from ultra_deepagents.imaging.stub_engine import StubEngine
 
-__all__ = ["Hdf5OnlyEngine", "build_engine"]
+__all__ = ["RoutingEngine", "build_engine"]
+
+logger = logging.getLogger(__name__)
 
 
-class Hdf5OnlyEngine(_Hdf5EngineMixin):
-    """Serve HDF5 data for real and refuse raster requests honestly.
+class RoutingEngine(Engine):
+    """Gives every file to the reader for it.
 
-    This is the last user-facing fallback when neither native libbioimage nor the
-    Python raster decoder is available. ``StubEngine`` deliberately fabricates
-    deterministic pixels and is therefore only selected explicitly by tests.
+    HDF5 data files are read with h5py. The TIFF files of users go to ``tiff``, because
+    libbioimage can mix up the planes, times and channels of a stack. Only their tiles and
+    atlases come from ``raster``: they are asked for until the pyramid of the file is ready, which
+    ``raster`` reads as well, and so the brightness does not change then. All other files go to
+    ``raster``. A reader that is not installed is None.
     """
 
-    _REFUSAL = (
-        "unsupported format: this image service is running in hdf5-only mode "
-        "(no raster decoder is available)"
-    )
+    def __init__(self, raster: Engine | None, tiff: Engine | None) -> None:
+        self._raster = raster
+        self._tiff = tiff
 
-    def _refuse(self):
-        raise SourceDecodeError(self._REFUSAL)
+    def _for_grid(self, path: str) -> Engine:
+        if _is_hdf5(path):
+            raise ImageRequestError("an HDF5 file is shown one dataset at a time")
+        return _installed_for(path, self._raster)
 
-    def meta(self, path: str) -> dict[str, Any]:
-        return self._refuse()
+    def _for_planes(self, path: str) -> Engine:
+        if is_tiff(path) and not is_ultra_owned_pyramid(path):
+            return _installed_for(path, self._tiff)
+        return self._for_grid(path)
 
-    def tile(
-        self,
-        path,
-        *,
-        level=0,
-        col=0,
-        row=0,
-        tile_size=512,
-        t=0,
-        z=0,
-        channels=None,
-        colors=None,
-    ) -> bytes:
-        return self._refuse()
+    def hdf5(self, operation: str, path: str, *args: Any, **options: Any) -> Any:
+        """One of the functions of the HDF5 viewer."""
+        with decoding(path):
+            return getattr(hdf5, operation)(path, *args, **options)
+
+    def viewer_info(self, path: str, name: str | None = None) -> dict[str, Any]:
+        """``name`` is the name that the file had when it was uploaded. The stored file can have
+        lost the extension that tells an HDF5 file from an image."""
+        name = name or os.path.basename(path)
+        if _is_hdf5(name):
+            info: dict[str, Any] = self.hdf5("build_hdf5_viewer_info", path, original_name=name)
+            return info
+        return self._for_planes(path).viewer_info(path)
 
     def slice_plane(
         self,
-        path,
+        path: str,
+        view: View,
         *,
-        z=None,
-        t=None,
-        level=None,
-        channels=None,
-        colors=None,
-        full_resolution=True,
-        scalar_render_mode="intensity",
-        scalar_threshold_value=None,
-        scalar_threshold_foreground="above",
+        full_resolution: bool = True,
+        mask_above: float | None = None,
     ) -> bytes:
-        hdf5_png = self._maybe_hdf5_slice(path, z)
-        return hdf5_png if hdf5_png is not None else self._refuse()
+        if not _is_hdf5(path):
+            return self._for_planes(path).slice_plane(
+                path, view, full_resolution=full_resolution, mask_above=mask_above
+            )
+        _refuse_channels(view)
+        if mask_above is not None:
+            raise ImageRequestError("unsupported mask slice for this source decoder")
+        dataset = self.hdf5("default_dataset_path", path)
+        if not dataset:
+            raise ImageRequestError("no renderable dataset in HDF5 file")
+        plane: bytes = self.hdf5("slice_png", path, dataset, axis="z", index=view.z)
+        return plane
 
-    def thumbnail(
-        self,
-        path,
-        *,
-        max_size=256,
-        z=None,
-        t=None,
-        level=None,
-        channels=None,
-        colors=None,
-    ) -> bytes:
-        hdf5_png = self._maybe_hdf5_thumbnail(path, max_size)
-        return hdf5_png if hdf5_png is not None else self._refuse()
+    def thumbnail(self, path: str, view: View, *, max_size: int) -> bytes:
+        if not _is_hdf5(path):
+            return self._for_planes(path).thumbnail(path, view, max_size=max_size)
+        _refuse_channels(view)
+        thumbnail: bytes = self.hdf5("thumbnail_png", path, max_size=max_size)
+        return thumbnail
 
-    def atlas(
-        self,
-        path,
-        *,
-        level=None,
-        channels=None,
-        colors=None,
-        t=0,
-    ) -> bytes:
-        return self._refuse()
+    def display_histogram(
+        self, path: str, *, channels: list[int], t: int, bins: int
+    ) -> dict[str, Any]:
+        return self._for_planes(path).display_histogram(path, channels=channels, t=t, bins=bins)
 
-    def atlas_plan(self, path, *, channels=None, colors=None, level=None, t=0) -> dict[str, Any]:
-        return self._refuse()
+    def volume_histogram(self, path: str, *, channel: int, t: int, bins: int) -> dict[str, Any]:
+        return self._for_planes(path).volume_histogram(path, channel=channel, t=t, bins=bins)
 
-    def atlas_windows(self, path, *, depth, level, channels, paged, t=0):
-        return self._refuse()
+    def scalar_plan(self, path: str, *, channel: int, t: int, sampling: str) -> ScalarPlan:
+        return self._for_planes(path).scalar_plan(path, channel=channel, t=t, sampling=sampling)
 
-    def atlas_cell(self, path, *, z, level, channels, colors, windows, cell_w, cell_h, paged, t=0):
-        return self._refuse()
+    def scalar_planes(self, path: str, plan: ScalarPlan, zs: Sequence[int]) -> list[Any]:
+        return self._for_planes(path).scalar_planes(path, plan, zs)
+
+    def tile(self, path: str, view: View, *, col: int, row: int, size: int) -> bytes:
+        return self._for_grid(path).tile(path, view, col=col, row=row, size=size)
+
+    def atlas_plan(self, path: str, view: View) -> AtlasPlan:
+        return self._for_grid(path).atlas_plan(path, view)
+
+    def atlas_windows(self, path: str, plan: AtlasPlan) -> list[Window]:
+        return self._for_grid(path).atlas_windows(path, plan)
 
     def atlas_cells(
-        self, path, *, zs, level, channels, colors, windows, cell_w, cell_h, paged, t=0
-    ):
-        return self._refuse()
-
-    def scalar_plan(self, path, *, channel=0, t=0, sampling="box") -> dict[str, Any]:
-        return self._refuse()
-
-    def scalar_planes(
-        self,
-        path,
-        *,
-        zs,
-        channel,
-        t,
-        pages,
-        sampling="box",
-        plan=None,
-    ):
-        return self._refuse()
-
-    def histogram(self, path, *, bins=256, channels=None, t=0, scope="volume") -> dict[str, Any]:
-        return self._refuse()
-
-    def viewer_info(self, path, name=None) -> dict[str, Any]:
-        hdf5_info = self._maybe_hdf5_viewer_info(path, name)
-        return hdf5_info if hdf5_info is not None else self._refuse()
-
-    def scalar_volume(self, path, *, channel=0, t=0, sampling="box") -> dict[str, Any]:
-        return self._refuse()
+        self, path: str, plan: AtlasPlan, windows: Sequence[Window], zs: Sequence[int]
+    ) -> list[Any]:
+        return self._for_grid(path).atlas_cells(path, plan, windows, zs)
 
 
-def build_engine(
-    *, prefer_real: bool = True, cache_size: int = 4, hdf5_only: bool = False
-) -> ImageEngine:
-    """Construct the highest-fidelity available image engine.
+def _is_hdf5(name: str) -> bool:
+    """By the name alone: images (.ims) and other data (.mat, .nc) can be HDF5 inside, too."""
+    return hdf5.is_hdf5_data_file(os.path.basename(name))
 
-    The user-facing fallback ladder is native libbioimage, then the real Python
-    decoder, then HDF5-only refusal. The pixel-fabricating stub remains an
-    explicit tests-only opt-out.
-    """
-    import logging
 
-    log = logging.getLogger(__name__)
-    if hdf5_only:
-        log.info("imaging: using Hdf5OnlyEngine (rasters refused as unsupported)")
-        return Hdf5OnlyEngine()
+def _refuse_channels(view: View) -> None:
+    if view.channels is not None:
+        raise ImageRequestError("the channels of an HDF5 file are chosen for one dataset at a time")
+
+
+def _installed_for(path: str, reader: Engine | None) -> Engine:
+    if reader is None:
+        raise SourceDecodeError(
+            f"unsupported format: no reader for {os.path.basename(path)} is installed"
+        )
+    return reader
+
+
+def build_engine(*, prefer_real: bool = True, cache_size: int = 4) -> RoutingEngine:
+    """All readers that are installed here. ``prefer_real=False`` is for tests: it makes up the
+    pictures of images."""
     if not prefer_real:
-        return StubEngine()
-    try:
-        engine = LibBioImageEngine(cache_size=cache_size)
-        log.info("imaging: using LibBioImageEngine")
-        return engine
-    except EngineUnavailable as exc:
-        log.warning("imaging: libbioimage unavailable (%s); trying BioioEngine", exc)
-    try:
-        from ultra_deepagents.imaging.bioio_engine import BioioEngine
+        stub = StubEngine()
+        return RoutingEngine(stub, stub)
+    tiff = _build(BioioEngine, cache_size)
+    return RoutingEngine(_build(LibBioImageEngine, cache_size) or tiff, tiff)
 
-        engine = BioioEngine(cache_size=cache_size)
-        log.info("imaging: using BioioEngine")
-        return engine
-    except Exception as exc:  # noqa: BLE001 - any dependency failure drops one tier
-        log.warning("imaging: BioioEngine unavailable (%s); serving HDF5 only", exc)
-    return Hdf5OnlyEngine()
+
+def _build(reader: Callable[..., Engine], cache_size: int) -> Engine | None:
+    try:
+        engine = reader(cache_size=cache_size)
+    except EngineUnavailable as exc:
+        logger.warning("imaging: %s", exc)
+        return None
+    logger.info("imaging: using %s", type(engine).__name__)
+    return engine

@@ -8,14 +8,12 @@ same result.  It never profiles a display pyramid or a rendered PNG.
 from __future__ import annotations
 
 import math
-import os
+from collections.abc import Callable, Iterable
 from typing import Any
 
-from ultra_deepagents.imaging.errors import (
-    ImageRequestError,
-    SourceDecodeError,
-    SourceTooLargeError,
-)
+import numpy as np
+
+from ultra_deepagents.imaging.errors import ImageRequestError, SourceTooLargeError
 
 PROFILE_ALGORITHM = "scalar-profile-otsu-256-v1"
 MAX_PROFILE_Z_PLANES = 32
@@ -24,6 +22,23 @@ MAX_PROFILE_DECODE_WORK_BYTES = 128 * 1024 * 1024
 MAX_PROFILE_SAMPLES = 1_048_576
 MAX_PROFILE_SPATIAL_REGIONS = 5
 MAX_PROFILE_READS = MAX_PROFILE_Z_PLANES * MAX_PROFILE_SPATIAL_REGIONS
+MAX_ADMITTED_READS = 4096
+
+
+def admit_reads(source: Any, reads: Iterable[dict[str, Any]], *, label: str, limit: int) -> int:
+    """How many bytes the decoder has to unpack for these reads; more than ``limit`` is refused.
+
+    A compressed chunk is unpacked as a whole for every read that touches it, so the work can be
+    far larger than the pixels that come out of it.
+    """
+    work = 0
+    for count, read in enumerate(reads, start=1):
+        if count > MAX_ADMITTED_READS:
+            raise SourceTooLargeError(f"{label} needs more than {MAX_ADMITTED_READS} reads")
+        work += source.estimate_read_work(**read)
+        if work > limit:
+            raise SourceTooLargeError(f"{label} decode work is more than {limit} bytes")
+    return work
 
 
 def _stratified_indices(size: int, count: int) -> list[int]:
@@ -53,19 +68,15 @@ def profile_z_indices(size: int, count: int = MAX_PROFILE_Z_PLANES) -> list[int]
 
 
 def _plane_sample_regions(
-    source: Any,
-    *,
-    byte_budget: int,
-    itemsize: int,
+    source: Any, *, byte_budget: int
 ) -> list[tuple[int, int, int, int] | None]:
-    max_voxels = max(1, byte_budget // itemsize)
-    total = int(source.x) * int(source.y)
-    if total <= max_voxels:
+    max_voxels = max(1, byte_budget // source.dtype.itemsize)
+    if source.x * source.y <= max_voxels:
         return [None]
 
     crop_voxels = max(1, max_voxels // MAX_PROFILE_SPATIAL_REGIONS)
-    crop_w = max(1, min(int(source.x), int(math.sqrt(crop_voxels))))
-    crop_h = max(1, min(int(source.y), crop_voxels // crop_w))
+    crop_w = max(1, min(source.x, int(math.sqrt(crop_voxels))))
+    crop_h = max(1, min(source.y, crop_voxels // crop_w))
     # The exact centre is load-bearing: a compact object centered in a mostly
     # empty field must be represented. Four quarter-strata retain broad coverage.
     anchors = (
@@ -83,59 +94,21 @@ def _plane_sample_regions(
     return regions
 
 
-def profile_decode_plan(
-    source: Any,
-) -> tuple[list[int], list[tuple[int, int, int, int] | None]]:
-    """Return the bounded source-read plan shared by admission and profiling."""
-    import numpy as np
-
-    z_indices = profile_z_indices(int(source.z), MAX_PROFILE_Z_PLANES)
-    per_plane_budget = max(1, MAX_PROFILE_DECODED_BYTES // len(z_indices))
-    itemsize = max(1, int(np.dtype(source.dtype).itemsize))
-    regions = _plane_sample_regions(
-        source,
-        byte_budget=per_plane_budget,
-        itemsize=itemsize,
-    )
-    if len(z_indices) * len(regions) > MAX_PROFILE_READS:
-        raise SourceTooLargeError("scalar profile exceeds its bounded read envelope")
-    return z_indices, regions
-
-
-def _bounded_plane_sample(
-    source: Any,
-    *,
-    t: int,
-    c: int,
-    z: int,
-    byte_budget: int,
-    regions: list[tuple[int, int, int, int] | None],
-) -> tuple[Any, int, int]:
-    import numpy as np
-
-    samples = []
-    decoded = 0
-    read_count = 0
-    for region in regions:
-        kwargs: dict[str, Any] = {"t": t, "c": c, "z": z, "level": 0}
-        if region is not None:
-            kwargs["box"] = region
-        array = np.asarray(source.read(**kwargs))
-        returned_bytes = int(array.nbytes)
-        if returned_bytes > byte_budget:
-            raise ValueError("decoder returned an oversized scalar profile region")
-        samples.append(array.reshape(-1))
-        decoded += returned_bytes
-        read_count += 1
-    if decoded > byte_budget:
-        raise ValueError("decoder returned more scalar profile bytes than requested")
-    return np.concatenate(samples), decoded, read_count
+def plan_profile(source: Any, *, channel: int, t: int) -> tuple[list[dict[str, Any]], int]:
+    """The reads that represent a whole stack, and the bytes that have to be unpacked for them."""
+    z_indices = profile_z_indices(source.z)
+    regions = _plane_sample_regions(source, byte_budget=MAX_PROFILE_DECODED_BYTES // len(z_indices))
+    reads = [
+        {"t": t, "c": channel, "z": z, "level": 0, "box": region}
+        for z in z_indices
+        for region in regions
+    ]
+    work = admit_reads(source, reads, label="scalar histogram", limit=MAX_PROFILE_DECODE_WORK_BYTES)
+    return reads, work
 
 
 def imagej_otsu_first_max(counts: Any) -> int:
     """Return ImageJ/Fiji's Otsu threshold bin with first-maximum tie semantics."""
-    import numpy as np
-
     histogram = np.asarray(counts, dtype="float64")
     if histogram.ndim != 1 or histogram.size == 0 or float(histogram.sum()) <= 0:
         return 0
@@ -165,8 +138,6 @@ def imagej_otsu_first_max(counts: Any) -> int:
 
 
 def _histogram(samples: Any, dtype: Any, bins: int) -> tuple[Any, Any, float]:
-    import numpy as np
-
     values = np.asarray(samples)
     source_dtype = np.dtype(dtype)
     minimum = float(np.min(values))
@@ -201,8 +172,6 @@ def display_histogram(
     recommendation. Common edges let the control plane combine selected
     channels without silently adding incompatible bins.
     """
-    import numpy as np
-
     if not samples or isinstance(bins, bool) or int(bins) <= 0:
         raise ImageRequestError("display histogram selection is empty or invalid")
     finite_samples: list[tuple[int, Any]] = []
@@ -261,8 +230,6 @@ def strict_above_threshold(edges: Any, threshold_index: int, dtype: Any) -> floa
     Float32 samples begin at the smallest representable value greater than or
     equal to that edge, so the comparison threshold is its predecessor.
     """
-    import numpy as np
-
     source_dtype = np.dtype(dtype)
     upper_edge = float(edges[min(int(threshold_index) + 1, len(edges) - 1)])
     if source_dtype.kind in {"u", "i"}:
@@ -278,8 +245,6 @@ def strict_above_threshold(edges: Any, threshold_index: int, dtype: Any) -> floa
 
 def mask_membership_dtype(dtype: Any) -> str | None:
     """Return the exact client/server mask dtype, or None for lossy delivery."""
-    import numpy as np
-
     source_dtype = np.dtype(dtype)
     return {
         ("u", 1): "uint8",
@@ -290,8 +255,6 @@ def mask_membership_dtype(dtype: Any) -> str | None:
 
 def canonical_mask_threshold(value: float, dtype: Any) -> float:
     """Canonicalize once to the comparison domain shared by CPU and GLSL."""
-    import numpy as np
-
     source_dtype = np.dtype(dtype)
     dtype_name = mask_membership_dtype(source_dtype)
     threshold = float(value)
@@ -310,8 +273,6 @@ def canonical_mask_threshold(value: float, dtype: Any) -> float:
 
 def _probability_mask_suggestion(samples: Any, threshold: float) -> bool:
     """Conservative mask heuristic; never interprets integer values as labels."""
-    import numpy as np
-
     values = np.asarray(samples, dtype="float64")
     minimum = float(values.min())
     maximum = float(values.max())
@@ -339,57 +300,82 @@ def _probability_mask_suggestion(samples: Any, threshold: float) -> bool:
     )
 
 
-def profile_scalar_volume(
-    source: Any,
-    path: str,
+def _volume_answer(
     *,
+    dtype: Any,
     channel: int,
     t: int,
-    bins: int = 256,
+    counts: Any,
+    edges: Any,
+    minimum: float,
+    maximum: float,
+    threshold: float,
+    z_samples: list[int],
+    exact: bool,
+    algorithm: str,
+    reads: dict[str, int],
+    basis: str,
+    kind: str = "intensity",
+    strength: str = "unknown",
 ) -> dict[str, Any]:
-    """Profile one exact C/T selection under fixed decode and sample budgets."""
-    import numpy as np
+    """The histogram of one channel at one time, with the threshold that it suggests and what the
+    values seem to mean."""
+    sample_count = int(counts.sum())
+    threshold_record = {
+        "method": "otsu-256-v1",
+        "value": float(threshold),
+        "domain": "raw",
+        "foreground": "above",
+        "sample_scope": "volume" if exact else "stratified_z",
+        "sample_count": sample_count,
+        "z_samples": z_samples,
+        "channel": channel,
+        "t": t,
+        "sampling_algorithm": algorithm,
+    }
+    return {
+        "bins": len(counts),
+        "dtype": str(np.dtype(dtype)),
+        "channels": [
+            {
+                "index": channel,
+                "counts": [int(value) for value in counts],
+                "edges": [float(value) for value in edges],
+                "min": minimum,
+                "max": maximum,
+            }
+        ],
+        "channel": channel,
+        "t": t,
+        "scope": "volume",
+        "sample_count": sample_count,
+        "sampling": {
+            "algorithm": algorithm,
+            "scope": "volume",
+            "strategy": "exact" if exact else "stratified-z-spatial",
+            "sample_count": sample_count,
+            "z_samples": z_samples,
+            **reads,
+        },
+        "threshold": threshold_record,
+        "data_semantics": {
+            "kind": kind,
+            "basis": basis,
+            "strength": strength,
+            "supported_modes": ["intensity"] if kind == "intensity" else ["intensity", "mask"],
+            "recommended_view": (
+                "mask" if kind == "binary_mask" and strength == "exact" else "intensity"
+            ),
+            "threshold": threshold_record,
+        },
+    }
 
-    z_indices, regions = profile_decode_plan(source)
-    per_plane_budget = max(1, MAX_PROFILE_DECODED_BYTES // len(z_indices))
-    decoded_chunk_bytes = getattr(source, "max_decoded_chunk_bytes", None)
-    if (
-        isinstance(decoded_chunk_bytes, bool)
-        or not isinstance(decoded_chunk_bytes, int)
-        or decoded_chunk_bytes <= 0
-    ):
-        raise SourceDecodeError("scalar profile decoded chunk geometry is unavailable")
-    estimate_read_work = getattr(source, "estimate_read_work", None)
-    if not callable(estimate_read_work):
-        raise SourceDecodeError("scalar profile decoded chunk geometry is unavailable")
-    planned_work: list[int] = []
-    for z in z_indices:
-        for region in regions:
-            work = estimate_read_work(t=t, c=channel, z=z, level=0, box=region)
-            if isinstance(work, bool) or not isinstance(work, int) or work <= 0:
-                raise SourceDecodeError("scalar profile decoded chunk geometry is invalid")
-            planned_work.append(work)
-    admitted_decode_work_bytes = sum(planned_work)
-    if admitted_decode_work_bytes > MAX_PROFILE_DECODE_WORK_BYTES:
-        raise SourceTooLargeError("scalar profile decode work exceeds its bounded envelope")
-    chunks = []
-    returned_bytes = 0
-    read_count = 0
-    for z in z_indices:
-        chunk, returned, reads = _bounded_plane_sample(
-            source,
-            t=t,
-            c=channel,
-            z=z,
-            byte_budget=per_plane_budget,
-            regions=regions,
-        )
-        chunks.append(chunk)
-        returned_bytes += returned
-        read_count += reads
-        if returned_bytes > MAX_PROFILE_DECODED_BYTES or read_count > MAX_PROFILE_READS:
-            raise SourceTooLargeError("scalar profile exceeded its bounded read envelope")
-    values = np.concatenate(chunks)
+
+def profile_scalar_volume(source: Any, *, channel: int, t: int, bins: int) -> dict[str, Any]:
+    """Profile one exact C/T selection under fixed decode and sample budgets."""
+    reads, decode_work = plan_profile(source, channel=channel, t=t)
+    values = np.concatenate([np.asarray(source.read(**read)).reshape(-1) for read in reads])
+    returned_bytes = values.nbytes
     if values.dtype.kind == "f":
         values = values[np.isfinite(values)]
         if values.size == 0:
@@ -397,102 +383,76 @@ def profile_scalar_volume(
     if values.size > MAX_PROFILE_SAMPLES:
         indices = np.linspace(0, values.size - 1, MAX_PROFILE_SAMPLES, dtype="int64")
         values = values[indices]
-    exact = (
-        len(z_indices) == int(source.z)
-        and int(source.x) * int(source.y) * int(source.z) <= MAX_PROFILE_SAMPLES
-        and returned_bytes <= MAX_PROFILE_DECODED_BYTES
-    )
-    counts, edges, threshold_value = _histogram(values, source.dtype, int(bins))
-    unique = np.unique(values)
-    is_two_code = unique.size == 2
-    membership_dtype = mask_membership_dtype(source.dtype)
-    if membership_dtype is not None and exact and is_two_code:
-        kind = "binary_mask"
-        strength = "exact"
-    elif membership_dtype is not None and is_two_code:
-        kind = "binary_mask"
-        strength = "suggested"
-    elif membership_dtype is not None and _probability_mask_suggestion(values, threshold_value):
-        kind = "probability_mask"
-        strength = "suggested"
-    else:
-        kind = "intensity"
-        strength = "unknown"
-    sample_scope = "volume" if exact else "stratified_z"
-    threshold = {
-        "method": "otsu-256-v1",
-        "value": float(threshold_value),
-        "domain": "raw",
-        "foreground": "above",
-        "sample_scope": sample_scope,
-        "sample_count": int(values.size),
-        "z_samples": z_indices,
-        "channel": int(channel),
-        "t": int(t),
-        "sampling_algorithm": PROFILE_ALGORITHM,
-    }
-    mask_capable = kind != "intensity"
-    auto_mask = kind == "binary_mask" and strength == "exact"
-    semantics = {
-        "kind": kind,
-        "basis": "bounded_scalar_profile",
-        "strength": strength,
-        "supported_modes": ["intensity", "mask"] if mask_capable else ["intensity"],
-        "recommended_view": "mask" if auto_mask else "intensity",
-        "threshold": threshold,
-    }
-    return {
-        "bins": int(bins),
-        "dtype": str(np.dtype(source.dtype)),
-        "channels": [
-            {
-                "index": int(channel),
-                "counts": [int(value) for value in counts],
-                "edges": [float(value) for value in edges],
-                "min": float(values.min()),
-                "max": float(values.max()),
-            }
-        ],
-        "channel": int(channel),
-        "t": int(t),
-        "scope": "volume",
-        "sample_count": int(values.size),
-        "sampling": {
-            "algorithm": PROFILE_ALGORITHM,
-            "scope": "volume",
-            "strategy": "exact" if exact else "stratified-z-spatial",
-            "sample_count": int(values.size),
-            "returned_bytes": int(returned_bytes),
-            "read_count": int(read_count),
+    z_samples = sorted({read["z"] for read in reads})
+    exact = len(z_samples) == source.z and source.x * source.y * source.z <= MAX_PROFILE_SAMPLES
+    counts, edges, threshold = _histogram(values, source.dtype, bins)
+    kind, strength = "intensity", "unknown"
+    if mask_membership_dtype(source.dtype) is not None:
+        if np.unique(values).size == 2:
+            kind, strength = "binary_mask", "exact" if exact else "suggested"
+        elif _probability_mask_suggestion(values, threshold):
+            kind, strength = "probability_mask", "suggested"
+    return _volume_answer(
+        dtype=source.dtype,
+        channel=channel,
+        t=t,
+        counts=counts,
+        edges=edges,
+        minimum=float(values.min()),
+        maximum=float(values.max()),
+        threshold=threshold,
+        z_samples=z_samples,
+        exact=exact,
+        algorithm=PROFILE_ALGORITHM,
+        reads={
+            "returned_bytes": returned_bytes,
+            "read_count": len(reads),
             "max_reads": MAX_PROFILE_READS,
             "max_returned_bytes": MAX_PROFILE_DECODED_BYTES,
-            "declared_max_decoded_chunk_bytes": decoded_chunk_bytes,
-            "admitted_decode_work_bytes": int(admitted_decode_work_bytes),
+            "declared_max_decoded_chunk_bytes": source.max_decoded_chunk_bytes,
+            "admitted_decode_work_bytes": decode_work,
             "max_decode_work_bytes": MAX_PROFILE_DECODE_WORK_BYTES,
-            "z_samples": z_indices,
         },
-        "threshold": threshold,
-        "data_semantics": semantics,
-    }
+        basis="bounded_scalar_profile",
+        kind=kind,
+        strength=strength,
+    )
 
 
-def profile_cache_key(path: str, channel: int, t: int, bins: int) -> tuple[Any, ...]:
-    try:
-        stat = os.stat(path)
-        identity = (
-            stat.st_mtime_ns,
-            stat.st_ctime_ns,
-            stat.st_size,
-            getattr(stat, "st_ino", 0),
-            getattr(stat, "st_dev", 0),
-        )
-    except OSError:
-        identity = (0, 0, 0, 0, 0)
-    return (
-        str(path),
-        identity,
-        int(channel),
-        int(t),
-        PROFILE_ALGORITHM,
-        int(bins),
+def exact_volume_histogram(
+    planes: Callable[[], Iterable[Any]], *, depth: int, channel: int, t: int, bins: int
+) -> dict[str, Any]:
+    """The histogram of every value of a stack. ``planes`` gives them in float32, one plane at a
+    time, and is asked twice: for the range, and then for the counts."""
+    minimum, maximum = math.inf, -math.inf
+    for plane in planes():
+        finite = plane[np.isfinite(plane)]
+        if finite.size:
+            minimum = min(minimum, float(finite.min()))
+            maximum = max(maximum, float(finite.max()))
+    if maximum < minimum:
+        raise ImageRequestError("the volume contains no finite values")
+    edges = (
+        np.linspace(minimum, maximum, bins + 1)
+        if maximum > minimum
+        else np.linspace(minimum - 0.5, maximum + 0.5, bins + 1)
+    )
+    counts = np.zeros(bins, dtype="int64")
+    for plane in planes():
+        counts += np.histogram(plane[np.isfinite(plane)], bins=edges)[0]
+    threshold = strict_above_threshold(edges, imagej_otsu_first_max(counts), "float32")
+    return _volume_answer(
+        dtype="float32",
+        channel=channel,
+        t=t,
+        counts=counts,
+        edges=edges,
+        minimum=minimum,
+        maximum=maximum,
+        threshold=threshold,
+        z_samples=list(range(depth)),
+        exact=True,
+        algorithm="native-exact-planes-v1",
+        reads={"read_count": 2 * depth, "returned_bytes": 2 * 4 * int(counts.sum())},
+        basis="exact_volume_histogram",
     )

@@ -49,18 +49,11 @@ _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 def _resolve_meta_fn() -> Callable[[str], dict[str, Any]] | None:
-    """Return the real engine's ``meta`` if the native lib is present, else None."""
+    """Return the ``meta`` of libbioimage if the library is installed, else None."""
     try:
-        from ultra_deepagents.imaging.engine import build_engine
         from ultra_deepagents.imaging.native_engine import LibBioImageEngine
 
-        engine = build_engine(prefer_real=True)
-        if isinstance(engine, LibBioImageEngine):
-
-            def resolved(path: str) -> dict[str, Any]:
-                return dict(engine.meta(path))
-
-            return resolved
+        return LibBioImageEngine().meta
     except Exception:
         logger.warning("imaging worker: real engine unavailable; pyramid metadata will be skipped")
     return None

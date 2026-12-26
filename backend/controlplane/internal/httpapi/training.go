@@ -139,6 +139,9 @@ func (deps ServerDeps) writeTrainingModelStatus(w http.ResponseWriter, r *http.R
 		status.RetrainGateCounts = domain.JSONMap{}
 		status.RetrainGateReasons = []string{"Check the BisQue dataset first."}
 	} else if trainedSinceSync(status) {
+		// Nothing is known to be new before the next sync.
+		status.PerClassNewObjects = domain.JSONMap{}
+		status.RetrainGateCounts = domain.JSONMap{}
 		status.RetrainGate = false
 		status.RetrainGateReasons = []string{"Check the BisQue dataset again first. The model has been trained since the last check."}
 	}

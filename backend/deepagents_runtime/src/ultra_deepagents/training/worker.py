@@ -252,18 +252,14 @@ class TrainingJobProcessor:
             ).items():
                 per_class[str(name)] = per_class.get(str(name), 0) + int(count)
                 total_objects += int(count)
-        # Gate A counts skeleton: the control plane evaluates the policy row +
-        # the fixed active-passes-gold precondition against these (plan 7.1).
+        # The whole data set: the control plane knows what the last training used
+        # of it, and evaluates the policy row + the fixed active-passes-gold
+        # precondition against the rest (plan 7.1).
         status_payload = {
             "model_key": job.model_key,
             "reviewed_images": len(items),
-            "per_class_new_objects": per_class,
+            "class_counts": per_class,
             "unsupported_class_counts": dict(manifest.get("unsupported_class_counts") or {}),
-            "retrain_gate_counts": {
-                "reviewed_images": len(items),
-                "total_objects": total_objects,
-                "per_class": per_class,
-            },
         }
         if job.params.get("review_pool_digest"):
             # Private receipts live with the job. Only the owner-scoped projection
@@ -283,7 +279,7 @@ class TrainingJobProcessor:
             "skipped_objects": sum(
                 i["label_stats"].get("skipped_box_count", 0) for i in items if "label_stats" in i
             ),
-            "per_class_new_objects": per_class,
+            "per_class": per_class,
             "unsupported_class_counts": dict(manifest.get("unsupported_class_counts") or {}),
         }
 

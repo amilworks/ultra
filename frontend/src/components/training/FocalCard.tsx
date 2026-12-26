@@ -45,11 +45,7 @@ function TrainingNeeds({ status, goldOk }: { status: TrainingModelStatus; goldOk
   const push = (label: string, have: number, needed: number) =>
     rows.push({ label, have, needed: Number.isFinite(needed) ? needed : null });
 
-  push(
-    "Reviewed images",
-    Number(counts.reviewed_images ?? status.reviewed_images ?? 0),
-    Number(thresholds.min_reviewed),
-  );
+  push("New reviewed images", Number(counts.reviewed_images ?? 0), Number(thresholds.min_reviewed));
   push("New labels", Number(counts.total_objects ?? 0), Number(thresholds.min_new_objects));
   const perClassNeeded = thresholds.min_per_class_objects;
   if (perClassNeeded && typeof perClassNeeded === "object") {

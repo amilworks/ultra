@@ -634,6 +634,14 @@ describe("binding constraint + digest", () => {
     expect(constraint).toEqual({ label: "new labeled objects", have: 40, needed: 200 });
   });
 
+  it("counts the images that are new, never the whole data set", () => {
+    const thresholds = { min_reviewed: 50 } as never;
+    const some = status({ reviewed_images: 130, retrain_gate_counts: { reviewed_images: 30 }, retrain_gate_thresholds: thresholds });
+    expect(deriveBindingConstraint(some)).toEqual({ label: "new reviewed images", have: 30, needed: 50 });
+    const unknown = status({ reviewed_images: 130, retrain_gate_counts: {}, retrain_gate_thresholds: thresholds });
+    expect(deriveBindingConstraint(unknown)).toEqual({ label: "new reviewed images", have: 0, needed: 50 });
+  });
+
   it("returns null when thresholds are absent (the FE never hardcodes them)", () => {
     expect(deriveBindingConstraint(status())).toBeNull();
   });

@@ -534,11 +534,7 @@ def test_sync_phase_upserts_model_status_counts(monkeypatch) -> None:
     payload = client.model_status_payloads[0]
     assert payload["model_key"] == "yolov5_rarespot"
     assert payload["reviewed_images"] == 2
-    assert payload["retrain_gate_counts"] == {
-        "reviewed_images": 2,
-        "total_objects": 5,
-        "per_class": {"burrow": 3, "prairie_dog": 2},
-    }
+    assert payload["class_counts"] == {"burrow": 3, "prairie_dog": 2}
     assert client.statuses[-1][0] == "succeeded"
 
 

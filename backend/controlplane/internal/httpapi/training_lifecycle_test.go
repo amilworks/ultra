@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -164,14 +165,20 @@ func freezeGoldViaAPI(t *testing.T, router http.Handler, modelKey string, heldOu
 // seeded policy.
 func syncEnoughLabels(t *testing.T, router http.Handler) {
 	t.Helper()
+	syncLabels(t, router, 80, 60, 340)
+}
+
+// syncLabels walks a sync of a data set that holds this much.
+func syncLabels(t *testing.T, router http.Handler, images, dogs, burrows int) {
+	t.Helper()
 	rec, dispatch := doJSON(t, router, http.MethodPost, "/v2/training/models/yolov5_rarespot/sync", nil)
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("sync dispatch = %d body=%s", rec.Code, rec.Body)
 	}
 	jobID, _ := dispatch["job_id"].(string)
 	rec, _ = doJSON(t, asTrainingWorker(t, router, jobID), http.MethodPost, "/v2/training/jobs/"+jobID+"/status-result", map[string]any{
-		"reviewed_images":     80,
-		"retrain_gate_counts": map[string]any{"reviewed_images": 80, "total_objects": 400, "per_class": map[string]any{"prairie_dog": 60, "burrow": 340}},
+		"reviewed_images": images,
+		"class_counts":    map[string]any{"prairie_dog": dogs, "burrow": burrows},
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status-result = %d body=%s", rec.Code, rec.Body)
@@ -839,6 +846,78 @@ func TestTheNextTrainingWaits(t *testing.T) {
 	refused("Check the BisQue dataset again first.")
 	syncEnoughLabels(t, router)
 	refused("the debounce requires 3")
+}
+
+// noDebounce lets a training follow the last one without a wait.
+type noDebounce struct{ *store.MemoryStore }
+
+func (s noDebounce) GetTrainingGatePolicy(ctx context.Context, modelKey string) (domain.TrainingGatePolicyRecord, error) {
+	policy, err := s.MemoryStore.GetTrainingGatePolicy(ctx, modelKey)
+	policy.MinDays = 0
+	return policy, err
+}
+
+func TestTheRetrainGateCountsWhatTheLastTrainingHasNotUsed(t *testing.T) {
+	t.Parallel()
+	mem, bus := store.NewMemoryStore(), eventbus.NewMemoryBus()
+	router := NewRouter(ServerDeps{Store: noDebounce{mem}, Runs: runcontrol.NewService(mem, bus), TrainingJobs: bus})
+	goldSetID, goldHash := freezeGoldViaAPI(t, router, store.TrainingSeedModelKey, "populated")
+	postBenchmarkResult(t, router, store.TrainingSeedModelKey, store.TrainingSeedVersionID, goldSetID, goldHash, passingDetectionMetrics(0.83))
+	model := "/v2/training/models/" + store.TrainingSeedModelKey
+
+	type counts struct{ images, dogs, burrows int }
+	synced := func(when string, held, fresh counts, ready bool) {
+		t.Helper()
+		syncLabels(t, router, held.images, held.dogs, held.burrows)
+		_, status := doJSON(t, router, http.MethodGet, model+"/status", nil)
+		perClass := map[string]any{"prairie_dog": float64(fresh.dogs), "burrow": float64(fresh.burrows)}
+		for key, want := range map[string]any{
+			"retrain_gate":          ready,
+			"retrain_gate_counts":   map[string]any{"reviewed_images": float64(fresh.images), "total_objects": float64(fresh.dogs + fresh.burrows), "per_class": perClass},
+			"per_class_new_objects": perClass,
+			"reviewed_images":       float64(held.images),
+			"class_counts":          map[string]any{"prairie_dog": float64(held.dogs), "burrow": float64(held.burrows)},
+		} {
+			if !reflect.DeepEqual(status[key], want) {
+				t.Errorf("%s %s = %v, want %v", when, key, status[key], want)
+			}
+		}
+	}
+	finish := func(jobID, status string) {
+		t.Helper()
+		if rec, _ := doJSON(t, asTrainingWorker(t, router, jobID), http.MethodPatch, "/v2/training/jobs/"+jobID+"/status", map[string]any{"status": status}); rec.Code != http.StatusOK {
+			t.Fatalf("job status = %d body=%s", rec.Code, rec.Body)
+		}
+	}
+	train := func(end string) {
+		t.Helper()
+		rec, job := doJSON(t, router, http.MethodPost, model+"/retrain-request", nil)
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("retrain dispatch = %d body=%s", rec.Code, rec.Body)
+		}
+		finish(job["job_id"].(string), end)
+	}
+
+	synced("before the first training", counts{80, 60, 340}, counts{80, 60, 340}, true)
+	train("failed")
+	synced("after one that failed", counts{80, 60, 340}, counts{80, 60, 340}, true)
+	train("succeeded")
+	if _, status := doJSON(t, router, http.MethodGet, model+"/status", nil); fmt.Sprint(status["retrain_gate_counts"], status["per_class_new_objects"]) != "map[] map[]" {
+		t.Errorf("before the next sync %v and %v are new, want nothing", status["retrain_gate_counts"], status["per_class_new_objects"])
+	}
+	synced("with the images of the last training", counts{80, 60, 340}, counts{0, 0, 0}, false)
+	own, err := mem.CreateTrainingJob(t.Context(), domain.CreateTrainingJobInput{
+		ModelKey: store.TrainingSeedModelKey, JobType: "training.sync",
+		RetrainRequest: &domain.TrainingRetrainRequestInput{GatingSummary: domain.JSONMap{"source": "review", "counts": domain.JSONMap{"reviewed_images": 129}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish(own.JobID, "succeeded")
+	synced("one image short, and after a training with somebody's own reviews", counts{129, 80, 520}, counts{49, 20, 180}, false)
+	synced("with enough new images", counts{130, 80, 520}, counts{50, 20, 180}, true)
+	train("succeeded")
+	synced("with fewer images and more burrows", counts{120, 70, 530}, counts{0, 0, 10}, false)
 }
 
 // quickTrainingWorker ends a job before the request for it is answered.

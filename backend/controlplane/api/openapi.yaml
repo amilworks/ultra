@@ -5139,17 +5139,10 @@ paths:
                 dataset_name: { type: string }
                 dataset_id: { type: string }
                 model_health: { type: string }
-                reviewed_images: { type: integer, format: int64 }
+                reviewed_images: { type: integer, format: int64, description: Images in the whole data set }
                 unreviewed_images: { type: integer, format: int64 }
-                class_counts: { $ref: "#/components/schemas/JsonObject" }
-                per_class_new_objects: { $ref: "#/components/schemas/JsonObject" }
+                class_counts: { type: object, additionalProperties: { type: integer, format: int64 }, description: Objects of each class in the whole data set }
                 unsupported_class_counts: { $ref: "#/components/schemas/JsonObject" }
-                retrain_gate_counts:
-                  type: object
-                  properties:
-                    reviewed_images: { type: integer, format: int64 }
-                    total_objects: { type: integer, format: int64 }
-                    per_class: { type: object, additionalProperties: { type: integer, format: int64 } }
       responses:
         "200":
           description: The model's status after the sync. A job has one result, so a repeat changes nothing and gets this answer again, also after the job has ended.
@@ -6075,14 +6068,14 @@ components:
         serves_promoted_versions: { type: boolean, description: Whether detection runs use the promoted version; false while ULTRA_RARESPOT_SERVING_RESOLVER is off }
         reviewed_images: { type: integer }
         unreviewed_images: { type: integer }
-        class_counts: { $ref: "#/components/schemas/JsonObject" }
-        per_class_new_objects: { $ref: "#/components/schemas/JsonObject" }
+        class_counts: { type: object, additionalProperties: { type: integer }, description: Objects of each class in the whole data set }
+        per_class_new_objects: { type: object, additionalProperties: { type: integer }, description: Those that the last training has not used }
         unsupported_class_counts: { $ref: "#/components/schemas/JsonObject" }
         retrain_gate: { type: boolean }
         retrain_gate_reasons:
           type: array
           items: { type: string }
-        retrain_gate_counts: { $ref: "#/components/schemas/JsonObject" }
+        retrain_gate_counts: { type: object, additionalProperties: true, description: "What the last training has not used: reviewed_images, total_objects and per_class" }
         retrain_gate_thresholds: { $ref: "#/components/schemas/JsonObject" }
     V2PrairieRetrainListResponse:
       type: object

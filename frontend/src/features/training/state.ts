@@ -494,7 +494,7 @@ export type BindingConstraint = {
 };
 
 const THRESHOLD_LABELS: Record<string, string> = {
-  min_reviewed: "reviewed images",
+  min_reviewed: "new reviewed images",
   min_new_objects: "new labeled objects",
 };
 
@@ -505,7 +505,7 @@ export const deriveBindingConstraint = (status: TrainingModelStatus): BindingCon
 
   const minReviewed = Number(thresholds.min_reviewed);
   if (Number.isFinite(minReviewed)) {
-    const have = Number(counts.reviewed_images ?? status.reviewed_images ?? 0);
+    const have = Number(counts.reviewed_images ?? 0);
     if (have < minReviewed) {
       candidates.push({ label: THRESHOLD_LABELS.min_reviewed, have, needed: minReviewed });
     }

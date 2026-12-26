@@ -391,9 +391,14 @@ func (deps ServerDeps) handleDispatchTrainingRetrain(w http.ResponseWriter, r *h
 			params[key] = value
 		}
 	}
+	// The training uses the whole data set, and the next sync counts from there.
+	source, counts := "bisque", domain.JSONMap{"reviewed_images": status.ReviewedImages, "per_class": status.ClassCounts}
+	if request.ReviewPool {
+		source, counts = "review", status.RetrainGateCounts
+	}
 	job, ok := deps.dispatchTrainingJob(w, r, modelKey, "training.assemble", params, &domain.TrainingRetrainRequestInput{
 		Note:          request.Note,
-		GatingSummary: domain.JSONMap{"source": map[bool]string{true: "review", false: "bisque"}[request.ReviewPool], "counts": status.RetrainGateCounts, "thresholds": status.RetrainGateThresholds},
+		GatingSummary: domain.JSONMap{"source": source, "counts": counts, "thresholds": status.RetrainGateThresholds},
 	})
 	if !ok {
 		return
@@ -1088,22 +1093,40 @@ func (deps ServerDeps) handleTrainingGoldResult(w http.ResponseWriter, r *http.R
 	writeJSON(w, http.StatusOK, receipt)
 }
 
-// trainingSyncResult is the worker's flat contract: status fields at the top
-// level plus the Gate A counts under retrain_gate_counts.
+// trainingSyncResult is what the worker found in the whole data set. What is new
+// in it follows from what the last training used.
 type trainingSyncResult struct {
-	DatasetName            string         `json:"dataset_name"`
-	DatasetID              string         `json:"dataset_id"`
-	ModelHealth            string         `json:"model_health"`
-	ReviewedImages         int64          `json:"reviewed_images"`
-	UnreviewedImages       int64          `json:"unreviewed_images"`
-	ClassCounts            domain.JSONMap `json:"class_counts"`
-	PerClassNewObjects     domain.JSONMap `json:"per_class_new_objects"`
-	UnsupportedClassCounts domain.JSONMap `json:"unsupported_class_counts"`
-	RetrainGateCounts      struct {
-		ReviewedImages int64            `json:"reviewed_images"`
-		TotalObjects   int64            `json:"total_objects"`
-		PerClass       map[string]int64 `json:"per_class"`
-	} `json:"retrain_gate_counts"`
+	DatasetName            string           `json:"dataset_name"`
+	DatasetID              string           `json:"dataset_id"`
+	ModelHealth            string           `json:"model_health"`
+	ReviewedImages         int64            `json:"reviewed_images"`
+	UnreviewedImages       int64            `json:"unreviewed_images"`
+	ClassCounts            map[string]int64 `json:"class_counts"`
+	UnsupportedClassCounts domain.JSONMap   `json:"unsupported_class_counts"`
+}
+
+// trainedCounts is what the data set held when a training was requested.
+type trainedCounts struct {
+	ReviewedImages int64            `json:"reviewed_images"`
+	PerClass       map[string]int64 `json:"per_class"`
+}
+
+// lastTrainedCounts are those of the last training with the data set that went
+// well. The list also has the trainings with people's own reviews.
+func lastTrainedCounts(ctx context.Context, training trainingStore, modelKey string) (trainedCounts, error) {
+	var counts trainedCounts
+	requests, err := training.ListTrainingRetrainRequests(ctx, modelKey, 1000)
+	if err != nil {
+		return counts, err
+	}
+	for _, request := range requests {
+		if request.Status == "completed" && request.GatingSummary["source"] != "review" {
+			raw, _ := json.Marshal(request.GatingSummary["counts"])
+			err = json.Unmarshal(raw, &counts)
+			break
+		}
+	}
+	return counts, err
 }
 
 func (deps ServerDeps) handleTrainingStatusResult(w http.ResponseWriter, r *http.Request) {
@@ -1162,15 +1185,27 @@ func judgeTrainingSync(ctx context.Context, training trainingStore, modelKey str
 	}
 	record.ReviewedImages = result.ReviewedImages
 	record.UnreviewedImages = result.UnreviewedImages
-	record.ClassCounts = result.ClassCounts
-	record.PerClassNewObjects = result.PerClassNewObjects
 	record.UnsupportedClassCounts = result.UnsupportedClassCounts
 	now := time.Now().UTC()
 	record.LastSyncAt = &now
+
+	trained, err := lastTrainedCounts(ctx, training, modelKey)
+	if err != nil {
+		return domain.TrainingModelStatusRecord{}, err
+	}
+	newImages := max(0, result.ReviewedImages-trained.ReviewedImages)
+	newObjects, newPerClass := int64(0), map[string]int64{}
+	record.ClassCounts, record.PerClassNewObjects = domain.JSONMap{}, domain.JSONMap{}
+	for name, count := range result.ClassCounts {
+		newPerClass[name] = max(0, count-trained.PerClass[name])
+		newObjects += newPerClass[name]
+		record.ClassCounts[name] = count
+		record.PerClassNewObjects[name] = newPerClass[name]
+	}
 	record.RetrainGateCounts = domain.JSONMap{
-		"reviewed_images": result.RetrainGateCounts.ReviewedImages,
-		"total_objects":   result.RetrainGateCounts.TotalObjects,
-		"per_class":       result.RetrainGateCounts.PerClass,
+		"reviewed_images": newImages,
+		"total_objects":   newObjects,
+		"per_class":       newPerClass,
 	}
 
 	daysSinceLastTrain := float64(-1)
@@ -1200,9 +1235,9 @@ func judgeTrainingSync(ctx context.Context, training trainingStore, modelKey str
 			MinReviewed: policyRecord.MinReviewed, MinNewObjects: policyRecord.MinNewObjects,
 			MinPerClassObjects: perClassPolicy, MinDays: policyRecord.MinDays,
 		}, gateengine.GateACounts{
-			ReviewedImagesSinceActive: result.RetrainGateCounts.ReviewedImages,
-			NewTotalObjects:           result.RetrainGateCounts.TotalObjects,
-			NewPerClassObjects:        result.RetrainGateCounts.PerClass,
+			ReviewedImagesSinceActive: newImages,
+			NewTotalObjects:           newObjects,
+			NewPerClassObjects:        newPerClass,
 			DaysSinceLastTrain:        daysSinceLastTrain,
 			ActivePassesGold:          activePassesGold,
 		})

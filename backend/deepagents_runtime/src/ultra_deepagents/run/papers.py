@@ -78,7 +78,7 @@ def load_uploads(
                 raise LookupError("missing")
             path = Path(staged["staged_files"][0]["staged_path"])
             if path.suffix.lower() == ".pdf":
-                result = ingest_pdf_file(context, path, cache_root=cache_root, source_url=source)
+                result = ingest_pdf_file(context, path, cache_root=cache_root)
                 papers.append(_ingested_paper(source, result))
         except Exception as exc:
             reason = _log_unread(context, source, exc)

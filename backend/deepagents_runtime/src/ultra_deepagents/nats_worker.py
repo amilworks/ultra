@@ -24,6 +24,7 @@ from ultra_deepagents.code_execution.cleanup import (
 )
 from ultra_deepagents.context_tools import clear_steer_file_authorizations
 from ultra_deepagents.control_plane import Conflict, ControlPlaneError, Unavailable, is_temporary
+from ultra_deepagents.papers.cleanup import remove_papers_of_deleted_uploads
 from ultra_deepagents.run.errors import CheckpointReconciliationPendingError
 from ultra_deepagents.run.job import run_job
 from ultra_deepagents.run.request import reads_notes
@@ -52,6 +53,8 @@ from ultra_deepagents.worker.process import run_worker
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
+
+_PAPER_SWEEP_SECONDS = 3600.0
 
 # The run is over, and its job needs no work.
 _OVER = FINISHED_STATUSES | {CONTROL_PLANE_RUN_NOT_FOUND_STATUS}
@@ -228,9 +231,10 @@ class NATSDeepAgentsWorker:
         self._checkpointer_init_lock = asyncio.Lock()
 
     async def run_forever(self) -> None:
-        """Take jobs until cancelled. Beside that, remove what crashed workers have left."""
+        """Take jobs until cancelled. Beside that, remove what crashed workers have left, and the
+        papers of deleted uploads."""
         await self._reap_sandbox_containers_once()
-        chores = []
+        chores = [asyncio.create_task(self._paper_sweep_loop())]
         if self.settings.sandbox_reaper_interval_seconds > 0:
             chores.append(asyncio.create_task(self._sandbox_reaper_loop()))
         if self.settings.checkpointer_enabled and self.settings.checkpoint_retention_seconds > 0:
@@ -268,6 +272,23 @@ class NATSDeepAgentsWorker:
                 "Reaped orphaned sandbox containers.",
                 extra={"reaped": len(reaped)},
             )
+
+    async def _paper_sweep_loop(self) -> None:
+        """Let papers leave the library with their upload, at the start and once an hour."""
+        while True:
+            try:
+                removed = await asyncio.to_thread(
+                    remove_papers_of_deleted_uploads,
+                    self.settings.paper_library,
+                    self.settings.rarespot_upload_roots,
+                )
+                if removed:
+                    logger.info(
+                        "Papers left the library with their uploads.", extra={"papers": removed}
+                    )
+            except Exception:
+                logger.warning("The paper library could not be swept.", exc_info=True)
+            await asyncio.sleep(_PAPER_SWEEP_SECONDS)
 
     async def _checkpoint_gc_loop(self) -> None:
         """Reap old terminal rows when immediate checkpoint cleanup failed."""

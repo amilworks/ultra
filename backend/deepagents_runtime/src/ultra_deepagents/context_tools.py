@@ -120,7 +120,7 @@ def stage_uploaded_files(
             "rejected_file_ids": [],
         }
 
-    roots = _resolved_upload_roots(upload_roots)
+    roots = resolved_upload_roots(upload_roots)
     staged_files: list[dict[str, Any]] = []
     missing: list[str] = []
     for file_id in requested:
@@ -163,7 +163,7 @@ def stage_catalog_resources(
     the safe id charset before it reaches any filesystem glob — defense-in-depth so
     the worker enforces its own invariant rather than trusting the upstream id shape.
     """
-    roots = _resolved_upload_roots(upload_roots)
+    roots = resolved_upload_roots(upload_roots)
     staged: list[dict[str, Any]] = []
     unavailable: list[dict[str, Any]] = []
     for resource in resources:
@@ -197,6 +197,16 @@ def stage_catalog_resources(
         "staged_resources": staged,
         "unavailable": unavailable,
     }
+
+
+def staged_upload_id(context: AgentRunContext, file: Path) -> str:
+    """The id of the upload that a file of the run was copied from. Empty for any other file."""
+    workspace = RunFolder(context.workspace_root).path
+    if file.is_relative_to(workspace):
+        match file.relative_to(workspace).parts:
+            case ("staged_uploads" | "staged_resources", upload_id, _, *_):
+                return upload_id
+    return ""
 
 
 def stage_git_repo(
@@ -745,7 +755,7 @@ def _parse_upload_file_ids(value: str) -> list[str]:
     return [stripped]
 
 
-def _resolved_upload_roots(upload_roots: Iterable[str | Path]) -> tuple[Path, ...]:
+def resolved_upload_roots(upload_roots: Iterable[str | Path]) -> tuple[Path, ...]:
     roots: list[Path] = []
     repo_root = Path(__file__).resolve().parents[4]
     for raw in upload_roots:

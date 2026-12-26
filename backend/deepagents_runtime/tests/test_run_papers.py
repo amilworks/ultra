@@ -356,8 +356,8 @@ def test_preload_uploaded_pdf_papers_ingests_file_ids_and_surfaces_runtime_conte
             "missing_file_ids": [],
         }
 
-    def fake_ingest(context, source_pdf, *, cache_root, source_url):
-        calls.append(("ingest", context.run_id, source_pdf, cache_root, source_url))
+    def fake_ingest(context, source_pdf, *, cache_root):
+        calls.append(("ingest", context.run_id, source_pdf, cache_root))
         return {
             "ok": True,
             "paper_id": "attention_is_all_you_need_1a2b3c4d",
@@ -388,7 +388,7 @@ def test_preload_uploaded_pdf_papers_ingests_file_ids_and_surfaces_runtime_conte
 
     assert calls == [
         ("stage", ("file-1",), (tmp_path / "uploads",), ["file-1"]),
-        ("ingest", "run-1", staged_pdf, tmp_path / "papers", "upload:file-1"),
+        ("ingest", "run-1", staged_pdf, tmp_path / "papers"),
     ]
     assert updated is not context
     assert updated.knowledge_context["ingested_papers"] == [

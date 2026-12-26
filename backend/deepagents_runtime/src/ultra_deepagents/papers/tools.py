@@ -17,7 +17,11 @@ from langchain.tools import ToolRuntime
 from langchain_core.tools import BaseTool, StructuredTool
 
 from ultra_deepagents.context import AgentRunContext
-from ultra_deepagents.context_tools import _public_stage_result, stage_uploaded_files
+from ultra_deepagents.context_tools import (
+    _public_stage_result,
+    stage_uploaded_files,
+    staged_upload_id,
+)
 from ultra_deepagents.papers.table_evidence import (
     PaperTableEvidenceValidationError,
     parse_exact_numeric_literal,
@@ -112,7 +116,6 @@ def ingest_pdf_file(
     source_pdf: str | Path,
     *,
     cache_root: str | Path,
-    source_url: str = "",
 ) -> dict[str, Any]:
     """Copy one of the run's PDFs into the paper cache and index its text."""
     files = RunPaths.of_run(context)
@@ -122,13 +125,14 @@ def ingest_pdf_file(
     with files.open(source) as stream:
         pdf = _read_bounded_pdf(stream)
     name = re.sub(r"^(?:file_[A-Za-z0-9]+__)+", "", source.stem)
+    upload_id = staged_upload_id(context, source)
     return _index_pdf(
         context,
         pdf,
         # Two PDFs with the same name are two papers.
         paper_id=_safe_paper_id(f"{name}_{hashlib.sha256(pdf).hexdigest()[:8]}"),
         cache_root=cache_root,
-        source_url=source_url,
+        source_url=f"upload:{upload_id}" if upload_id else "",
         title=source.name,
     )
 
@@ -200,9 +204,14 @@ def _index_pdf(
     text_extraction = _text_extraction()
     papers = _paper_root(context, cache_root=cache_root)
     # Other runs of this user may be reading the paper. It stays if it is there already, and gets
-    # its place in one step if not.
+    # its place in one step if not. The same PDF from another upload takes its place: a paper goes
+    # with the upload that it names (see ``cleanup``), which has to be the one in use.
     known, cached_pdf = _cached_paper(papers / paper_id)
-    if cached_pdf == pdf and known.get("text_extraction") == text_extraction:
+    if (
+        cached_pdf == pdf
+        and known.get("text_extraction") == text_extraction
+        and source_url in ("", known.get("source_url"))
+    ):
         return _ingested(known)
 
     sha256 = hashlib.sha256(pdf).hexdigest()

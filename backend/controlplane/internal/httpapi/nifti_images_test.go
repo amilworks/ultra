@@ -4,14 +4,19 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"image/color"
 	"image/png"
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
 
@@ -952,4 +957,283 @@ func testNifti1Float32Bytes(t *testing.T, width int, height int, depth int, valu
 		binary.LittleEndian.PutUint32(output[voxOffset+index*4:voxOffset+index*4+4], math.Float32bits(value))
 	}
 	return output
+}
+
+func TestNiftiScalarVolumeCatalogBoundsPrecedeStorageResolution(t *testing.T) {
+	for _, configured := range []bool{false, true} {
+		configured := configured
+		t.Run(fmt.Sprintf("image_service_configured_%t", configured), func(t *testing.T) {
+			imageServiceCalls := 0
+			imageService := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				imageServiceCalls++
+				http.Error(w, "scalar volume must not reach image service", http.StatusInternalServerError)
+			}))
+			defer imageService.Close()
+
+			mem := store.NewMemoryStore()
+			root := t.TempDir()
+			imageServiceURL := ""
+			if configured {
+				imageServiceURL = imageService.URL
+			}
+			router := NewRouter(ServerDeps{
+				Version:         "test-version",
+				Runs:            runcontrol.NewService(mem, eventbus.NewMemoryBus()),
+				Store:           mem,
+				UploadRoot:      root,
+				ImageServiceURL: imageServiceURL,
+			})
+			fileID := uploadNamedFileForProxyTest(
+				t,
+				router,
+				"series.nii",
+				testNifti1Uint16TimeBytes(t, 2, 1, 1, 2, []uint16{10, 20, 30, 40}),
+			)
+			setAuthoritativeImageAxesForTest(t, mem, fileID, 2, 1, 1)
+			if err := os.Remove(uploadedSourcePathForTest(t, root, fileID)); err != nil {
+				t.Fatalf("remove uploaded source: %v", err)
+			}
+
+			for _, rawQuery := range []string{"t=2", "channel=1"} {
+				req := httptest.NewRequest(
+					http.MethodGet,
+					"/v2/uploads/"+fileID+"/scalar-volume?"+rawQuery,
+					nil,
+				)
+				setProxyOwnerHeaders(req)
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, req)
+				if rec.Code != http.StatusBadRequest {
+					t.Fatalf("authorized %s status = %d body=%s, want 400 before storage", rawQuery, rec.Code, rec.Body.String())
+				}
+			}
+
+			unauthorized := httptest.NewRequest(
+				http.MethodGet,
+				"/v2/uploads/"+fileID+"/scalar-volume?t=2",
+				nil,
+			)
+			unauthorized.Header.Set("X-Ultra-User-Id", "other-researcher")
+			unauthorized.Header.Set("X-Ultra-Org-Id", "smithsonian")
+			unauthorizedRec := httptest.NewRecorder()
+			router.ServeHTTP(unauthorizedRec, unauthorized)
+			if unauthorizedRec.Code != http.StatusNotFound {
+				t.Fatalf("unauthorized out-of-range status = %d body=%s, want hidden 404", unauthorizedRec.Code, unauthorizedRec.Body.String())
+			}
+
+			valid := httptest.NewRequest(
+				http.MethodGet,
+				"/v2/uploads/"+fileID+"/scalar-volume?t=1",
+				nil,
+			)
+			setProxyOwnerHeaders(valid)
+			validRec := httptest.NewRecorder()
+			router.ServeHTTP(validRec, valid)
+			if validRec.Code != http.StatusNotFound {
+				t.Fatalf("authorized valid missing-storage status = %d body=%s, want 404", validRec.Code, validRec.Body.String())
+			}
+			if imageServiceCalls != 0 {
+				t.Fatalf("image service calls = %d, want zero for native NIfTI", imageServiceCalls)
+			}
+		})
+	}
+}
+
+func TestV2UploadScalarVolumeForwardsHeaders(t *testing.T) {
+	t.Parallel()
+
+	raw := bytes.Repeat([]byte{1, 2, 3, 4}, 8)
+	var viewerPath, scalarPath, scalarChannel, scalarTime, scalarSampling string
+	imageSvc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/viewerinfo":
+			viewerPath = r.URL.Query().Get("path")
+			writeJSON(w, http.StatusOK, map[string]any{
+				"axis_sizes": map[string]any{"T": 2, "C": 3, "Z": 8},
+			})
+		case "/scalar-volume":
+			scalarPath = r.URL.Query().Get("path")
+			scalarChannel = r.URL.Query().Get("channel")
+			scalarTime = r.URL.Query().Get("t")
+			scalarSampling = r.URL.Query().Get("sampling")
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("x-volume-width", "2")
+			w.Header().Set("x-volume-height", "2")
+			w.Header().Set("x-volume-depth", "8")
+			w.Header().Set("x-volume-dtype", "float32")
+			w.Header().Set("x-volume-bytes-per-voxel", "4")
+			_, _ = w.Write(raw)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer imageSvc.Close()
+
+	mem := store.NewMemoryStore()
+	uploadRoot := t.TempDir()
+	router := NewRouter(ServerDeps{
+		Version:         "test-version",
+		Runs:            runcontrol.NewService(mem, eventbus.NewMemoryBus()),
+		Store:           mem,
+		UploadRoot:      uploadRoot,
+		ImageServiceURL: imageSvc.URL,
+	})
+	fileID := uploadNamedFileForProxyTest(t, router, "vol.tif", testPNGBytes(t, 4, 4))
+	derivedDir := filepath.Join(uploadRoot, "derived")
+	if err := os.MkdirAll(derivedDir, 0o755); err != nil {
+		t.Fatalf("create derived dir: %v", err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(derivedDir, derivedPyramidName(fileID)),
+		[]byte("display derivative"),
+		0o644,
+	); err != nil {
+		t.Fatalf("create derived pyramid fixture: %v", err)
+	}
+
+	req := httptest.NewRequest(
+		http.MethodGet,
+		"/v2/uploads/"+fileID+"/scalar-volume?channel=2&t=1&sampling=nearest",
+		nil,
+	)
+	setProxyOwnerHeaders(req)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("scalar-volume status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("x-volume-dtype") != "float32" || rec.Header().Get("x-volume-depth") != "8" {
+		t.Fatalf("x-volume-* headers not forwarded: %v", rec.Header())
+	}
+	if !bytes.Equal(rec.Body.Bytes(), raw) {
+		t.Fatalf("scalar-volume body not proxied")
+	}
+	if scalarPath == "" || scalarPath != viewerPath {
+		t.Fatalf(
+			"scalar-volume path = %q, viewer-info source path = %q",
+			scalarPath,
+			viewerPath,
+		)
+	}
+	if strings.Contains(scalarPath, "__pyramid") {
+		t.Fatalf("scalar-volume used display derivative %q instead of source", scalarPath)
+	}
+	if scalarChannel != "2" || scalarTime != "1" {
+		t.Fatalf(
+			"scalar-volume selection channel=%q t=%q, want channel=2 t=1",
+			scalarChannel,
+			scalarTime,
+		)
+	}
+	if scalarSampling != "nearest" {
+		t.Fatalf("scalar-volume sampling = %q, want nearest", scalarSampling)
+	}
+}
+
+func TestV2UploadScalarVolumeRejectsAmbiguousOrOutOfRangeIndices(t *testing.T) {
+	t.Parallel()
+
+	scalarRequests := 0
+	imageSvc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/viewerinfo":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"axis_sizes": map[string]any{"T": 2, "C": 3, "Z": 8},
+			})
+		case "/scalar-volume":
+			scalarRequests++
+			http.Error(w, "must not reach scalar decoder", http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer imageSvc.Close()
+
+	mem := store.NewMemoryStore()
+	router := NewRouter(ServerDeps{
+		Version:         "test-version",
+		Runs:            runcontrol.NewService(mem, eventbus.NewMemoryBus()),
+		Store:           mem,
+		UploadRoot:      t.TempDir(),
+		ImageServiceURL: imageSvc.URL,
+	})
+	fileID := uploadNamedFileForProxyTest(t, router, "vol.ome.tiff", testPNGBytes(t, 4, 4))
+
+	for _, rawQuery := range []string{
+		"channel=-1",
+		"channel=1.5",
+		"channel=1&channel=2",
+		"channel=1&c=1",
+		"channel=3",
+		"t=2",
+		"time=1&timepoint=1",
+		"t=",
+	} {
+		t.Run(rawQuery, func(t *testing.T) {
+			req := httptest.NewRequest(
+				http.MethodGet,
+				"/v2/uploads/"+fileID+"/scalar-volume?"+rawQuery,
+				nil,
+			)
+			setProxyOwnerHeaders(req)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf(
+					"query %q status = %d body=%s, want 400",
+					rawQuery,
+					rec.Code,
+					rec.Body.String(),
+				)
+			}
+		})
+	}
+	if scalarRequests != 0 {
+		t.Fatalf("invalid selections reached scalar decoder %d times", scalarRequests)
+	}
+}
+
+func TestConfiguredNiftiScalarVolumeRejectsMalformedSelectorsBeforeDecode(t *testing.T) {
+	t.Parallel()
+
+	scalarRequests := 0
+	imageSvc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		scalarRequests++
+		http.Error(w, "NIfTI must use the native loader", http.StatusInternalServerError)
+	}))
+	defer imageSvc.Close()
+
+	mem := store.NewMemoryStore()
+	router := NewRouter(ServerDeps{
+		Version:         "test-version",
+		Runs:            runcontrol.NewService(mem, eventbus.NewMemoryBus()),
+		Store:           mem,
+		UploadRoot:      t.TempDir(),
+		ImageServiceURL: imageSvc.URL,
+	})
+	fileID := uploadNamedFileForProxyTest(
+		t,
+		router,
+		"volume.nii",
+		testNifti1Uint16Bytes(t, 2, 2, 2, []uint16{1, 2, 3, 4, 5, 6, 7, 8}),
+	)
+
+	for _, rawQuery := range []string{
+		"channel=-1", "channel=1.5", "channel=0&channel=0", "channel=0&c=0",
+		"channel=0,1", "channels=0", "channel=1", "t=1", "t=", "time=0&timepoint=0",
+		"sampling=linear", "sampling=box&sampling=box",
+	} {
+		t.Run(rawQuery, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/v2/uploads/"+fileID+"/scalar-volume?"+rawQuery, nil)
+			setProxyOwnerHeaders(req)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("query %q status=%d body=%s, want 400", rawQuery, rec.Code, rec.Body.String())
+			}
+		})
+	}
+	if scalarRequests != 0 {
+		t.Fatalf("configured NIfTI selectors reached image service %d times", scalarRequests)
+	}
 }

@@ -39,6 +39,12 @@ def test_this_machine_is_not_another_host():
             socket.create_connection(address).close()
 
 
+def test_the_app_that_runs_on_this_machine_is_refused():
+    for port in (4222, 8000):  # its queue and its control plane
+        with pytest.raises(ConnectionRefusedError, match="have not started this server"):
+            socket.create_connection(("127.0.0.1", port))
+
+
 def test_a_server_that_is_away_has_a_reserved_name():
     with pytest.raises(OSError, match="do not connect to control.test"):
         socket.create_connection(("control.test", 80))

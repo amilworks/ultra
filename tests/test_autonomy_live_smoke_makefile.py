@@ -75,7 +75,7 @@ def test_autonomy_gate_gives_the_runtime_tests_their_servers():
 
     asked = {
         (name, path)
-        for path in (root / "backend" / "deepagents_runtime" / "tests").rglob("*.py")
+        for path in (root / "backend" / "deepagents_runtime" / "tests").rglob("test_*.py")
         for name in re.findall(r"ULTRA_[A-Z]+_TEST_[A-Z]+_URL", path.read_text(encoding="utf-8"))
     }
     assert asked

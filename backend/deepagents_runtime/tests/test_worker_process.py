@@ -271,7 +271,7 @@ def test_a_worker_that_waits_for_jobs_ends_at_once() -> None:
         # Longer than one request waits, so that each worker has seen one expire.
         await asyncio.sleep(3)
 
-    async def scenario() -> dict[str, tuple[float, int, str]]:
+    async def scenario(control: ControlPlane) -> dict[str, tuple[float, int, str]]:
         nc = await nats.connect(url)
         js = nc.jetstream()
         await js.add_stream(name=stream, subjects=[f"{stream}.>"], storage="memory")
@@ -281,6 +281,7 @@ def test_a_worker_that_waits_for_jobs_ends_at_once() -> None:
                 WORKER_MODULE=module,
                 OPENAI_BASE_URL="http://model.test/v1",
                 OPENAI_MODEL="model",
+                ULTRA_CONTROL_BASE_URL=control.url,
                 ULTRA_DEEPAGENTS_CHECKPOINTER_ENABLED="false",
                 ULTRA_CONTROL_NATS_URL=url,
                 ULTRA_CONTROL_NATS_STREAM=stream,
@@ -307,7 +308,10 @@ def test_a_worker_that_waits_for_jobs_ends_at_once() -> None:
             await nc.close()
         return ends
 
-    for module, (seconds, code, err) in asyncio.run(scenario()).items():
+    with ControlPlane() as control:
+        ends = asyncio.run(scenario(control))
+
+    for module, (seconds, code, err) in ends.items():
         assert code == 0, err
         assert seconds < 2, f"{module} took {seconds:.1f} s"
         records = [json.loads(line) for line in err.splitlines()]

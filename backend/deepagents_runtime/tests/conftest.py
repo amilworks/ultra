@@ -1,12 +1,13 @@
-"""Keeps the tests on this machine and out of the repository.
+"""Keeps the tests on this machine, away from the app that runs on it, and out of the repository.
 
-`docker` is a stand-in without a daemon, other hosts are refused, and files with a relative
-path land in the test's temporary folder.
+`docker` is a stand-in without a daemon, a test reaches only the servers that it starts itself, and
+files with a relative path land in its temporary folder.
 """
 
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 import re
 import shutil
@@ -14,6 +15,7 @@ import socket
 import subprocess
 from collections.abc import Iterator
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -25,6 +27,11 @@ os.environ["PATH"] = os.pathsep.join([str(Path(__file__).parent / "stand_ins"), 
 for name in list(os.environ):
     if re.fullmatch(r"(ULTRA|ARTIFACT|UPLOAD|SESSION|RUN_STORE)_\w*(ROOTS?|DIR|PATH)", name):
         del os.environ[name]
+
+# The servers of a test get a port from the system, and these are higher. A lower one belongs to
+# something that was there before, such as the control plane and the queue of the running app.
+_FIRST_FREE_PORT = 32768
+_GIVEN_QUEUE = urlsplit(os.getenv("ULTRA_DEEPAGENTS_TEST_NATS_URL", "")).port
 
 _refused_hosts: list[str] = []
 _getaddrinfo = socket.getaddrinfo
@@ -42,6 +49,14 @@ def _refuse_other_hosts(host: str | bytes | None) -> None:
     raise socket.gaierror(socket.EAI_NONAME, f"the tests do not connect to {name}")
 
 
+def _refuse_other_servers(address: tuple) -> None:
+    host, port = address[:2]
+    _refuse_other_hosts(host)
+    if port < _FIRST_FREE_PORT and port != _GIVEN_QUEUE:
+        # As if nobody was there. The defaults of the settings lead here.
+        raise ConnectionRefusedError(errno.ECONNREFUSED, "the tests have not started this server")
+
+
 def _local_getaddrinfo(host, *args, **kwargs):
     _refuse_other_hosts(host)
     return _getaddrinfo(host, *args, **kwargs)
@@ -49,13 +64,13 @@ def _local_getaddrinfo(host, *args, **kwargs):
 
 def _local_connect(self, address):
     if self.family in (socket.AF_INET, socket.AF_INET6):
-        _refuse_other_hosts(address[0])
+        _refuse_other_servers(address)
     return _connect(self, address)
 
 
 def _local_connect_ex(self, address):
     if self.family in (socket.AF_INET, socket.AF_INET6):
-        _refuse_other_hosts(address[0])
+        _refuse_other_servers(address)
     return _connect_ex(self, address)
 
 

@@ -206,11 +206,12 @@ process_folder() {
 }
 
 # Stop those of the given processes that run from this checkout, and no others. A worktree
-# inside it is a checkout of its own.
+# inside it is a checkout of its own. A worker gives back its runs first: only what still runs
+# after about 30 seconds is killed.
 kill_repo_processes() {
   local label="$1"
   shift
-  local root pid cwd matched_pids
+  local root pid cwd matched_pids checks_left
   root="$(cd "$ROOT" && pwd -P)"
   matched_pids=""
   for pid in "$@"; do
@@ -228,11 +229,16 @@ kill_repo_processes() {
   fi
   log "Stopping $label process(es): $matched_pids"
   kill $matched_pids >/dev/null 2>&1 || true
-  sleep 1
+  checks_left=150
   for pid in $matched_pids; do
-    if kill -0 "$pid" >/dev/null 2>&1; then
-      kill -9 "$pid" >/dev/null 2>&1 || true
-    fi
+    while kill -0 "$pid" >/dev/null 2>&1; do
+      if [ "$checks_left" -eq 0 ]; then
+        kill -9 "$pid" >/dev/null 2>&1 || true
+        break
+      fi
+      checks_left=$((checks_left - 1))
+      sleep 0.2
+    done
   done
 }
 

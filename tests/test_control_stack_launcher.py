@@ -2,15 +2,31 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+
+# Listens on a port, and ends some seconds after it was asked to.
+LISTENER = """
+import signal, socket, sys, time
+
+def stop(*_):
+    time.sleep(float(sys.argv[2]))
+    sys.exit()
+
+signal.signal(signal.SIGTERM, stop)
+server = socket.create_server(("127.0.0.1", int(sys.argv[1])))
+while True:
+    signal.pause()
+"""
 
 
 class Launcher:
@@ -28,12 +44,13 @@ class Launcher:
         self.programs.mkdir()
         self.state = self.repository / ".tmp" / "control-stack"
         self.state.mkdir(parents=True)
-        for name, body in {
-            "curl": f'echo "$2" >>"{self.requests}"; echo "{{}}"',
-            **dict.fromkeys(("go", "pnpm", "screen"), "exit 0"),
-        }.items():
-            (self.programs / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
-            (self.programs / name).chmod(0o755)
+        self.replace("curl", f'echo "$2" >>"{self.requests}"; echo "{{}}"')
+        for name in ("go", "pnpm", "screen"):
+            self.replace(name, "exit 0")
+
+    def replace(self, program: str, body: str) -> None:
+        (self.programs / program).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        (self.programs / program).chmod(0o755)
 
     def run(self, command: str, settings: str) -> subprocess.CompletedProcess[str]:
         (self.repository / ".env").write_text(settings, encoding="utf-8")
@@ -70,10 +87,12 @@ def listen():
     """Start programs that listen on a port; the test sees whether they survive."""
     started = []
 
-    def start(port: int, folder: Path) -> subprocess.Popen[bytes]:
+    def start(port: int, folder: Path, stops_after: float = 0) -> subprocess.Popen[bytes]:
         folder.mkdir(parents=True, exist_ok=True)
-        command = [sys.executable, "-m", "http.server", str(port), "--bind", "127.0.0.1"]
-        process = subprocess.Popen(command, cwd=folder, stderr=subprocess.DEVNULL)
+        command = [sys.executable, "-c", LISTENER, str(port), str(stops_after)]
+        process = subprocess.Popen(command, cwd=folder)
+        # A process that has ended still exists for the launcher until somebody waits for it.
+        threading.Thread(target=process.wait, daemon=True).start()
         started.append(process)
         for _ in range(100):
             try:
@@ -134,8 +153,23 @@ def test_stop_ends_what_an_earlier_start_left_on_the_ports(launcher, listen):
     result = launcher.run("stop", f"ULTRA_CONTROL_HTTP_ADDR=127.0.0.1:{api}\nFRONTEND_PORT={web}\n")
 
     assert result.returncode == 0, result.stderr
-    assert control.wait(timeout=5) != 0
-    assert frontend.wait(timeout=5) != 0
+    assert control.wait(timeout=5) == 0
+    assert frontend.wait(timeout=5) == 0
+
+
+@pytest.mark.parametrize(("stops_after", "end"), [(2, 0), (600, -signal.SIGKILL)])
+def test_stop_waits_for_a_worker_but_not_for_ever(launcher, listen, stops_after, end):
+    worker = listen(free_port(), launcher.repository, stops_after)
+    (launcher.state / "deepagents-worker.pid").write_text(f"{worker.pid}\n", encoding="utf-8")
+    if stops_after > 30:
+        launcher.replace("sleep", "exit 0")  # the 30 seconds pass at once
+
+    result = launcher.run(
+        "stop", f"ULTRA_CONTROL_HTTP_ADDR=127.0.0.1:{free_port()}\nFRONTEND_PORT={free_port()}\n"
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert worker.wait(timeout=5) == end
 
 
 def test_stop_believes_a_pid_file_only_about_a_process_of_this_checkout(launcher, listen, tmp_path):
@@ -157,17 +191,14 @@ def test_stop_believes_a_pid_file_only_about_a_process_of_this_checkout(launcher
     )
 
     assert result.returncode == 0, result.stderr
-    assert worker.wait(timeout=5) != 0
+    assert worker.wait(timeout=5) == 0
     assert [process.poll() for process in others] == [None, None]
     assert not any(file.exists() for file in pid_files)
 
 
 def test_stop_goes_on_when_a_process_ends_while_it_looks(launcher):
     gone = 2**22 + 1  # above every process ID of Linux and macOS
-    (launcher.programs / "ps").write_text(
-        f"#!/bin/sh\necho '{gone} python -m ultra_deepagents.nats_worker'\n", encoding="utf-8"
-    )
-    (launcher.programs / "ps").chmod(0o755)
+    launcher.replace("ps", f"echo '{gone} python -m ultra_deepagents.nats_worker'")
 
     result = launcher.run(
         "stop", f"ULTRA_CONTROL_HTTP_ADDR=127.0.0.1:{free_port()}\nFRONTEND_PORT={free_port()}\n"

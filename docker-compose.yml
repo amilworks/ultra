@@ -34,6 +34,9 @@ services:
   postgres:
     image: postgres:18-alpine
     restart: unless-stopped
+    # A stop writes what is still in memory to disk. Cut short, the next start has to
+    # recover the database first.
+    stop_grace_period: 100s
     command:
       - postgres
       - -c
@@ -121,6 +124,8 @@ services:
     platform: linux/amd64
     restart: unless-stopped
     command: ["python", "-m", "ultra_deepagents.image_convert_worker"]
+    # A worker that stops gives back its jobs first.
+    stop_grace_period: 30s
     mem_limit: ${ULTRA_IMAGE_CONVERT_MEM_LIMIT:-12g}
     environment:
       ULTRA_CONTROL_NATS_URL: nats://${ULTRA_NATS_TOKEN:-local-dev-nats-token}@nats:4222
@@ -293,6 +298,9 @@ services:
       dockerfile: Dockerfile.worker
     image: ultra-worker:local
     restart: unless-stopped
+    # A worker that stops gives back its runs and removes their sandbox containers.
+    # Docker's default 10 s can cut that short, and a run then waits for its lease to end.
+    stop_grace_period: 30s
     environment:
       OPENAI_BASE_URL: ${ULTRA_MODEL_BASE_URL:-http://host.docker.internal:11434/v1}
       OPENAI_MODEL: ${ULTRA_MODEL_NAME:-gpt-oss:20b}
@@ -399,21 +407,18 @@ services:
     # SIGTERM drains: the worker stops fetching and lets running jobs finish.
     # Ten minutes covers a review score or check; Docker's default 10 s would
     # kill them.
-    stop_grace_period: 10m
+    stop_grace_period: 600s
     environment:
       # No model credentials: this worker never calls an LLM.
       ULTRA_CONTROL_BASE_URL: http://control-plane:8000
       ULTRA_CONTROL_WORKER_TOKEN: ${ULTRA_WORKER_TOKEN:-local-dev-worker-token}
       ULTRA_TRAINING_NATS_URL: nats://${ULTRA_NATS_TOKEN:-local-dev-nats-token}@nats:4222
       # Two slots, so suggestions and checks still run while a fine-tune waits on
-      # the GPU service. An existing durable keeps its old max_ack_pending until
-      # it is recreated.
+      # the GPU service.
       ULTRA_TRAINING_WORKER_MAX_CONCURRENCY: ${ULTRA_TRAINING_WORKER_MAX_CONCURRENCY:-2}
-      # A killed worker's lease holds its job until this TTL lapses, and each
-      # redelivery before then is a lease conflict retried one ack wait (300 s)
-      # later. At 10 minutes the job resumes within about 15 minutes, on its
-      # second or third redelivery of max_deliver 20. The keepalive renews the
-      # lease every 100 s (ack wait / 3).
+      # The worker renews the lease of its job every 60 s. The job of a worker that
+      # was killed is queued again 15 minutes after the lease has run out: with
+      # 10 minutes here, about 25 minutes after the last renewal.
       ULTRA_TRAINING_CONTROL_LEASE_TTL_SECONDS: ${ULTRA_TRAINING_CONTROL_LEASE_TTL_SECONDS:-600}
       ULTRA_TRAINING_FRAME_SOURCE: ${ULTRA_TRAINING_FRAME_SOURCE:-}
       ULTRA_TRAINING_FRAME_SOURCE_DIR: ${ULTRA_TRAINING_FRAME_SOURCE_DIR:-}

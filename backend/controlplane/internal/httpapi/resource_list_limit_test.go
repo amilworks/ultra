@@ -8,9 +8,9 @@ import (
 )
 
 // TestResourceListLimitIsCapped pins the contract behind the resource-management
-// list endpoints (resources, collections, collection-resources, dataset snapshots,
-// share grants): a client-supplied limit is bounded so ?limit=10000000 cannot turn
-// into an unbounded SQL scan + JSON serialization (limit32 in the store is a
+// list endpoints (resources, collections, collection-resources, share grants):
+// a client-supplied limit is bounded so ?limit=10000000 cannot turn into an
+// unbounded SQL scan + JSON serialization (limit32 in the store is a
 // default-filler, not a cap, so the cap must be applied at the handler). The
 // handlers compose clampLimit(parseLimit(r, 200), 1000); this verifies that
 // composition caps oversized values, passes in-range values, and defaults when absent.

@@ -2,17 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { ApiClient } from "@/lib/api";
 import {
-  createDatasetSnapshotShareGrant,
   createResourceCollectionShareGrants,
   createBulkResourceTags,
   createBulkResourceShareGrants,
   createResourceShareGrant,
   deleteResourceCollection,
-  deleteDatasetSnapshot,
   deleteBulkResources,
-  loadDatasetSnapshotEvents,
-  loadDatasetSnapshotShareGrants,
-  loadDatasetSnapshots,
   loadComposerResources,
   loadDataAgentJobs,
   loadLibraryResources,
@@ -23,10 +18,8 @@ import {
   renameResource,
   renameResourceCollection,
   restoreBulkResources,
-  restoreDatasetSnapshot,
   restoreResourceCollection,
   restoreResource,
-  revokeDatasetSnapshotShareGrant,
   revokeResourceShareGrant,
   startResourceDataAgentJob,
 } from "./client";
@@ -203,41 +196,14 @@ describe("resource slice client", () => {
     });
   });
 
-  it("starts a dataset snapshot Data Agent job with a normalized snapshot name", async () => {
+  it("starts a Data Agent job from normalized resource query filters", async () => {
     const apiClient = {
-      createDataAgentJob: vi.fn().mockResolvedValue({ job: { job_id: "job_snapshot" }, events: [] }),
+      createDataAgentJob: vi.fn().mockResolvedValue({ job: { job_id: "job_query" }, events: [] }),
     } as unknown as ApiClient;
 
     await startResourceDataAgentJob(apiClient, {
-      jobType: "create_dataset_snapshot",
-      resourceIds: [" file_a ", "file_b"],
-      snapshotName: " NPH training cohort v1 ",
-    });
-
-    expect(apiClient.createDataAgentJob).toHaveBeenCalledWith({
-      job_type: "create_dataset_snapshot",
-      resource_ids: ["file_a", "file_b"],
-      source_collection_id: undefined,
-      project_id: undefined,
-      input_selector: {
-        snapshot_name: "NPH training cohort v1",
-      },
-      metadata: {
-        selected_resource_count: 2,
-        source: "resources_data_agent_launcher",
-      },
-    });
-  });
-
-  it("starts a dataset snapshot Data Agent job from normalized resource query filters", async () => {
-    const apiClient = {
-      createDataAgentJob: vi.fn().mockResolvedValue({ job: { job_id: "job_query_snapshot" }, events: [] }),
-    } as unknown as ApiClient;
-
-    await startResourceDataAgentJob(apiClient, {
-      jobType: "create_dataset_snapshot",
+      jobType: "extract_metadata",
       resourceIds: [],
-      snapshotName: " NPH under 70 query cohort ",
       resourceQuery: {
         query: " NPH ",
         kind: "file",
@@ -255,7 +221,7 @@ describe("resource slice client", () => {
     });
 
     expect(apiClient.createDataAgentJob).toHaveBeenCalledWith({
-      job_type: "create_dataset_snapshot",
+      job_type: "extract_metadata",
       resource_ids: undefined,
       source_collection_id: undefined,
       project_id: undefined,
@@ -270,9 +236,7 @@ describe("resource slice client", () => {
         created_after: "2026-06-02",
         created_before: "2026-06-04",
       },
-      input_selector: {
-        snapshot_name: "NPH under 70 query cohort",
-      },
+      input_selector: undefined,
       metadata: {
         query_result_count: 2,
         selected_resource_count: 0,
@@ -464,130 +428,6 @@ describe("resource slice client", () => {
         },
       }
     );
-  });
-
-  it("normalizes dataset snapshot share helper calls", async () => {
-    const apiClient = {
-      listDatasetSnapshotShareGrants: vi.fn().mockResolvedValue({ count: 0, grants: [] }),
-      createDatasetSnapshotShareGrant: vi.fn().mockResolvedValue({
-        grant: {
-          grant_id: "dataset_snapshot_grant_bob",
-          snapshot_id: "dataset_snapshot_nph_v1",
-          role: "read",
-          status: "active",
-        },
-      }),
-      revokeDatasetSnapshotShareGrant: vi.fn().mockResolvedValue({
-        grant: {
-          grant_id: "dataset_snapshot_grant_bob",
-          snapshot_id: "dataset_snapshot_nph_v1",
-          role: "read",
-          status: "revoked",
-        },
-      }),
-    } as unknown as ApiClient;
-
-    await loadDatasetSnapshotShareGrants(apiClient, " dataset_snapshot_nph_v1 ", {
-      limit: 25,
-      status: "active",
-    });
-    await createDatasetSnapshotShareGrant(apiClient, " dataset_snapshot_nph_v1 ", {
-      granteeUserId: " bob ",
-      granteeOrgId: " org-b ",
-      metadata: { reason: "cohort review" },
-    });
-    await revokeDatasetSnapshotShareGrant(
-      apiClient,
-      " dataset_snapshot_nph_v1 ",
-      " dataset_snapshot_grant_bob "
-    );
-
-    expect(apiClient.listDatasetSnapshotShareGrants).toHaveBeenCalledWith(
-      "dataset_snapshot_nph_v1",
-      {
-        limit: 25,
-        status: "active",
-      }
-    );
-    expect(apiClient.createDatasetSnapshotShareGrant).toHaveBeenCalledWith(
-      "dataset_snapshot_nph_v1",
-      {
-        grantee_user_id: "bob",
-        grantee_org_id: "org-b",
-        role: "read",
-        metadata: {
-          reason: "cohort review",
-          source: "resources_dataset_share_panel",
-        },
-      }
-    );
-    expect(apiClient.revokeDatasetSnapshotShareGrant).toHaveBeenCalledWith(
-      "dataset_snapshot_nph_v1",
-      "dataset_snapshot_grant_bob"
-    );
-  });
-
-  it("normalizes dataset snapshot event helper calls", async () => {
-    const apiClient = {
-      listDatasetSnapshotEvents: vi.fn().mockResolvedValue({
-        snapshot_id: "dataset_snapshot_nph_v1",
-        count: 0,
-        total_count: 0,
-        limit: 50,
-        offset: 0,
-        events: [],
-      }),
-    } as unknown as ApiClient;
-
-    await loadDatasetSnapshotEvents(apiClient, " dataset_snapshot_nph_v1 ", {
-      limit: 50,
-      eventType: "dataset_snapshot.shared",
-      actorUserId: " user_qa ",
-    });
-
-    expect(apiClient.listDatasetSnapshotEvents).toHaveBeenCalledWith(
-      "dataset_snapshot_nph_v1",
-      {
-        limit: 50,
-        eventType: "dataset_snapshot.shared",
-        actorUserId: "user_qa",
-      }
-    );
-  });
-
-  it("loads deleted dataset snapshots and normalizes dataset lifecycle helper calls", async () => {
-    const apiClient = {
-      listDatasetSnapshots: vi.fn().mockResolvedValue({
-        count: 1,
-        snapshots: [{ snapshot_id: "dataset_snapshot_deleted_nph", status: "deleted" }],
-      }),
-      deleteDatasetSnapshot: vi.fn().mockResolvedValue({
-        snapshot: { snapshot_id: "dataset_snapshot_deleted_nph", status: "deleted" },
-        resources: [],
-      }),
-      restoreDatasetSnapshot: vi.fn().mockResolvedValue({
-        snapshot: { snapshot_id: "dataset_snapshot_deleted_nph", status: "active" },
-        resources: [],
-      }),
-    } as unknown as ApiClient;
-
-    await loadDatasetSnapshots(apiClient, {
-      limit: 25,
-      offset: 5,
-      projectId: " nph-study ",
-      status: "deleted",
-    });
-    await deleteDatasetSnapshot(apiClient, " dataset_snapshot_deleted_nph ");
-    await restoreDatasetSnapshot(apiClient, " dataset_snapshot_deleted_nph ");
-
-    expect(apiClient.listDatasetSnapshots).toHaveBeenCalledWith({
-      limit: 25,
-      offset: 5,
-      projectId: "nph-study",
-      status: "deleted",
-    });
-    expect(apiClient.deleteDatasetSnapshot).toHaveBeenCalledWith("dataset_snapshot_deleted_nph");
-    expect(apiClient.restoreDatasetSnapshot).toHaveBeenCalledWith("dataset_snapshot_deleted_nph");
   });
 
   it("normalizes bulk resource tag helper calls", async () => {

@@ -2730,7 +2730,7 @@ describe("ResourceBrowser", () => {
     ).toEqual(["Restore", "Clear"]);
   });
 
-  it("keeps dataset snapshot controls out of the core resource browser", () => {
+  it("offers only new folder, trash and clear for a selection", () => {
     const onCreateCollectionFromSelection = vi.fn().mockResolvedValue(undefined);
     const onDeleteSelectedResources = vi.fn().mockResolvedValue(undefined);
     render(

@@ -927,51 +927,7 @@ export type ResourceCollectionRemoveResourcesResponse = {
   memberships: ResourceCollectionMembershipRecord[];
 };
 
-export type DatasetSnapshotRecord = {
-  snapshot_id: string;
-  owner_user_id: string;
-  owner_org_id?: string | null;
-  owner_role?: string | null;
-  project_id?: string | null;
-  source_collection_id?: string | null;
-  name: string;
-  description?: string | null;
-  status: "active" | "deleted" | string;
-  resource_count: number;
-  total_bytes: number;
-  created_by_user_id?: string | null;
-  created_at: string;
-  metadata?: Record<string, unknown> | null;
-};
-
-export type DatasetSnapshotResourceRecord = {
-  snapshot_id: string;
-  resource_id: string;
-  position: number;
-  original_name: string;
-  content_type?: string | null;
-  size_bytes: number;
-  sha256?: string | null;
-  source_type: "upload" | "bisque_import" | string;
-  resource_kind: "image" | "video" | "table" | "document" | "file" | string;
-  storage_uri?: string | null;
-  source_uri?: string | null;
-  project_id?: string | null;
-  resource_created_at?: string | null;
-  metadata?: Record<string, unknown> | null;
-};
-
-export type DatasetSnapshotCreateRequest = {
-  name: string;
-  description?: string | null;
-  source_collection_id?: string | null;
-  resource_ids?: string[];
-  resource_query?: DatasetSnapshotResourceQuery | null;
-  project_id?: string | null;
-  metadata?: Record<string, unknown> | null;
-};
-
-export type DatasetSnapshotResourceQuery = {
+export type ResourceQuery = {
   q?: string;
   kind?: string;
   source?: string;
@@ -983,68 +939,6 @@ export type DatasetSnapshotResourceQuery = {
   created_after?: string;
   created_before?: string;
   processing_status?: string;
-};
-
-export type DatasetSnapshotResponse = {
-  snapshot: DatasetSnapshotRecord;
-  resources: DatasetSnapshotResourceRecord[];
-};
-
-export type DatasetSnapshotListResponse = {
-  count: number;
-  snapshots: DatasetSnapshotRecord[];
-};
-
-export type DatasetSnapshotEventRecord = {
-  event_id: string;
-  snapshot_id: string;
-  actor_user_id?: string | null;
-  actor_org_id?: string | null;
-  event_type: string;
-  ts: string;
-  metadata?: Record<string, unknown> | null;
-};
-
-export type DatasetSnapshotEventListResponse = {
-  snapshot_id: string;
-  count: number;
-  total_count: number;
-  limit: number;
-  offset: number;
-  events: DatasetSnapshotEventRecord[];
-};
-
-export type DatasetSnapshotShareGrantRecord = {
-  grant_id: string;
-  snapshot_id: string;
-  owner_user_id: string;
-  owner_org_id?: string | null;
-  owner_role?: string | null;
-  grantee_user_id?: string | null;
-  grantee_org_id?: string | null;
-  role: "read" | string;
-  status: "active" | "revoked" | string;
-  created_by_user_id?: string | null;
-  created_at: string;
-  updated_at: string;
-  revoked_at?: string | null;
-  metadata?: Record<string, unknown> | null;
-};
-
-export type DatasetSnapshotShareGrantCreateRequest = {
-  grantee_user_id?: string | null;
-  grantee_org_id?: string | null;
-  role?: "read" | string;
-  metadata?: Record<string, unknown> | null;
-};
-
-export type DatasetSnapshotShareGrantResponse = {
-  grant: DatasetSnapshotShareGrantRecord;
-};
-
-export type DatasetSnapshotShareGrantListResponse = {
-  count: number;
-  grants: DatasetSnapshotShareGrantRecord[];
 };
 
 export type DataAgentJobRecord = {
@@ -1060,7 +954,6 @@ export type DataAgentJobRecord = {
     | "deduplicate_resources"
     | "quality_check_resources"
     | "batch_tag_resources"
-    | "create_dataset_snapshot"
     | string;
   status: "queued" | "running" | "succeeded" | "failed" | "canceled" | string;
   resource_count: number;
@@ -1097,12 +990,11 @@ export type DataAgentJobCreateRequest = {
     | "deduplicate_resources"
     | "quality_check_resources"
     | "batch_tag_resources"
-    | "create_dataset_snapshot"
     | string;
   resource_ids?: string[];
   source_collection_id?: string | null;
   project_id?: string | null;
-  resource_query?: DatasetSnapshotResourceQuery | null;
+  resource_query?: ResourceQuery | null;
   input_selector?: Record<string, unknown> | null;
   metadata?: Record<string, unknown> | null;
 };

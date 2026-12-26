@@ -811,196 +811,6 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2ResourceCollectionRemoveResourcesResponse"
-  /v2/dataset-snapshots:
-    get:
-      operationId: listV2DatasetSnapshots
-      parameters:
-        - name: limit
-          in: query
-          required: false
-          schema: { type: integer, default: 200 }
-        - name: offset
-          in: query
-          required: false
-          schema: { type: integer, default: 0 }
-        - name: q
-          in: query
-          required: false
-          schema: { type: string }
-        - name: project_id
-          in: query
-          required: false
-          schema: { type: string }
-        - name: source_collection_id
-          in: query
-          required: false
-          schema: { type: string }
-        - name: status
-          in: query
-          required: false
-          schema:
-            type: string
-            enum: [active, deleted]
-            default: active
-      responses:
-        "200":
-          description: Immutable dataset snapshots visible to the current user
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2DatasetSnapshotsResponse"
-    post:
-      operationId: createV2DatasetSnapshot
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/V2DatasetSnapshotCreateRequest"
-      responses:
-        "201":
-          description: Created immutable dataset snapshot
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2DatasetSnapshotResponse"
-  /v2/dataset-snapshots/{snapshot_id}:
-    get:
-      operationId: getV2DatasetSnapshot
-      parameters:
-        - name: snapshot_id
-          in: path
-          required: true
-          schema: { type: string }
-      responses:
-        "200":
-          description: Immutable dataset snapshot manifest
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2DatasetSnapshotResponse"
-    delete:
-      operationId: deleteV2DatasetSnapshot
-      parameters:
-        - name: snapshot_id
-          in: path
-          required: true
-          schema: { type: string }
-      responses:
-        "200":
-          description: Soft-deleted immutable dataset snapshot manifest
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2DatasetSnapshotResponse"
-  /v2/dataset-snapshots/{snapshot_id}/restore:
-    post:
-      operationId: restoreV2DatasetSnapshot
-      parameters:
-        - name: snapshot_id
-          in: path
-          required: true
-          schema: { type: string }
-      responses:
-        "200":
-          description: Restored immutable dataset snapshot manifest
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2DatasetSnapshotResponse"
-  /v2/dataset-snapshots/{snapshot_id}/events:
-    get:
-      operationId: listV2DatasetSnapshotEvents
-      parameters:
-        - name: snapshot_id
-          in: path
-          required: true
-          schema: { type: string }
-        - name: limit
-          in: query
-          required: false
-          schema: { type: integer, default: 200 }
-        - name: offset
-          in: query
-          required: false
-          schema: { type: integer, default: 0 }
-        - name: event_type
-          in: query
-          required: false
-          schema: { type: string }
-        - name: actor_user_id
-          in: query
-          required: false
-          schema: { type: string }
-      responses:
-        "200":
-          description: Dataset snapshot audit events visible to the current user
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2DatasetSnapshotEventsResponse"
-  /v2/dataset-snapshots/{snapshot_id}/shares:
-    get:
-      operationId: listV2DatasetSnapshotShareGrants
-      parameters:
-        - name: snapshot_id
-          in: path
-          required: true
-          schema: { type: string }
-        - name: limit
-          in: query
-          required: false
-          schema: { type: integer, default: 200 }
-        - name: status
-          in: query
-          required: false
-          schema: { type: string }
-      responses:
-        "200":
-          description: Dataset snapshot share grants owned by the current user
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2DatasetSnapshotShareGrantsResponse"
-    post:
-      operationId: createV2DatasetSnapshotShareGrant
-      parameters:
-        - name: snapshot_id
-          in: path
-          required: true
-          schema: { type: string }
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/V2DatasetSnapshotShareGrantCreateRequest"
-      responses:
-        "201":
-          description: Created dataset snapshot share grant
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2DatasetSnapshotShareGrantResponse"
-  /v2/dataset-snapshots/{snapshot_id}/shares/{grant_id}:
-    delete:
-      operationId: revokeV2DatasetSnapshotShareGrant
-      parameters:
-        - name: snapshot_id
-          in: path
-          required: true
-          schema: { type: string }
-        - name: grant_id
-          in: path
-          required: true
-          schema: { type: string }
-      responses:
-        "200":
-          description: Revoked dataset snapshot share grant
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2DatasetSnapshotShareGrantResponse"
   /v2/data-agent/jobs:
     post:
       operationId: createV2DataAgentJob
@@ -7921,63 +7731,7 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/V2ResourceCollectionMembershipRecord"
-    V2DatasetSnapshotRecord:
-      type: object
-      required: [snapshot_id, owner_user_id, name, status, resource_count, total_bytes, created_at, metadata]
-      properties:
-        snapshot_id: { type: string }
-        owner_user_id: { type: string }
-        owner_org_id: { type: string, nullable: true }
-        owner_role: { type: string, nullable: true }
-        project_id: { type: string, nullable: true }
-        source_collection_id: { type: string, nullable: true }
-        name: { type: string }
-        description: { type: string, nullable: true }
-        status: { type: string }
-        resource_count: { type: integer }
-        total_bytes: { type: integer, format: int64 }
-        created_by_user_id: { type: string, nullable: true }
-        created_at: { type: string }
-        metadata:
-          type: object
-          additionalProperties: true
-    V2DatasetSnapshotResourceRecord:
-      type: object
-      required: [snapshot_id, resource_id, position, original_name, size_bytes, source_type, resource_kind, metadata]
-      properties:
-        snapshot_id: { type: string }
-        resource_id: { type: string }
-        position: { type: integer, format: int64 }
-        original_name: { type: string }
-        content_type: { type: string, nullable: true }
-        size_bytes: { type: integer, format: int64 }
-        sha256: { type: string, nullable: true }
-        source_type: { type: string }
-        resource_kind: { type: string }
-        storage_uri: { type: string, nullable: true }
-        source_uri: { type: string, nullable: true }
-        project_id: { type: string, nullable: true }
-        resource_created_at: { type: string, nullable: true }
-        metadata:
-          type: object
-          additionalProperties: true
-    V2DatasetSnapshotCreateRequest:
-      type: object
-      required: [name]
-      properties:
-        name: { type: string }
-        description: { type: string, nullable: true }
-        source_collection_id: { type: string, nullable: true }
-        resource_ids:
-          type: array
-          items: { type: string }
-        resource_query:
-          $ref: "#/components/schemas/V2DatasetSnapshotResourceQuery"
-        project_id: { type: string, nullable: true }
-        metadata:
-          type: object
-          additionalProperties: true
-    V2DatasetSnapshotResourceQuery:
+    V2ResourceQuery:
       type: object
       properties:
         q: { type: string }
@@ -8013,95 +7767,6 @@ components:
         value:
           type: string
           description: Comparison value. Optional for the exists operator.
-    V2DatasetSnapshotResponse:
-      type: object
-      required: [snapshot, resources]
-      properties:
-        snapshot:
-          $ref: "#/components/schemas/V2DatasetSnapshotRecord"
-        resources:
-          type: array
-          items:
-            $ref: "#/components/schemas/V2DatasetSnapshotResourceRecord"
-    V2DatasetSnapshotsResponse:
-      type: object
-      required: [count, snapshots]
-      properties:
-        count: { type: integer }
-        snapshots:
-          type: array
-          items:
-            $ref: "#/components/schemas/V2DatasetSnapshotRecord"
-    V2DatasetSnapshotEventRecord:
-      type: object
-      required: [event_id, snapshot_id, event_type, ts, metadata]
-      properties:
-        event_id: { type: string }
-        snapshot_id: { type: string }
-        actor_user_id: { type: string, nullable: true }
-        actor_org_id: { type: string, nullable: true }
-        event_type: { type: string }
-        ts: { type: string }
-        metadata:
-          type: object
-          additionalProperties: true
-    V2DatasetSnapshotEventsResponse:
-      type: object
-      required: [snapshot_id, count, total_count, limit, offset, events]
-      properties:
-        snapshot_id: { type: string }
-        count: { type: integer }
-        total_count: { type: integer }
-        limit: { type: integer }
-        offset: { type: integer }
-        events:
-          type: array
-          items:
-            $ref: "#/components/schemas/V2DatasetSnapshotEventRecord"
-    V2DatasetSnapshotShareGrantRecord:
-      type: object
-      required: [grant_id, snapshot_id, owner_user_id, role, status, created_at, updated_at, metadata]
-      properties:
-        grant_id: { type: string }
-        snapshot_id: { type: string }
-        owner_user_id: { type: string }
-        owner_org_id: { type: string, nullable: true }
-        owner_role: { type: string, nullable: true }
-        grantee_user_id: { type: string, nullable: true }
-        grantee_org_id: { type: string, nullable: true }
-        role: { type: string }
-        status: { type: string }
-        created_by_user_id: { type: string, nullable: true }
-        created_at: { type: string }
-        updated_at: { type: string }
-        revoked_at: { type: string, nullable: true }
-        metadata:
-          type: object
-          additionalProperties: true
-    V2DatasetSnapshotShareGrantCreateRequest:
-      type: object
-      properties:
-        grantee_user_id: { type: string, nullable: true }
-        grantee_org_id: { type: string, nullable: true }
-        role: { type: string, default: read }
-        metadata:
-          type: object
-          additionalProperties: true
-    V2DatasetSnapshotShareGrantResponse:
-      type: object
-      required: [grant]
-      properties:
-        grant:
-          $ref: "#/components/schemas/V2DatasetSnapshotShareGrantRecord"
-    V2DatasetSnapshotShareGrantsResponse:
-      type: object
-      required: [count, grants]
-      properties:
-        count: { type: integer }
-        grants:
-          type: array
-          items:
-            $ref: "#/components/schemas/V2DatasetSnapshotShareGrantRecord"
     V2DataAgentJobRecord:
       type: object
       required: [job_id, owner_user_id, job_type, status, resource_count, progress_completed, progress_total, created_at, updated_at, input_selector, output_summary, metadata]
@@ -8113,7 +7778,7 @@ components:
         project_id: { type: string, nullable: true }
         job_type:
           type: string
-          enum: [caption_resources, extract_metadata, organize_resources, deduplicate_resources, quality_check_resources, batch_tag_resources, create_dataset_snapshot]
+          enum: [caption_resources, extract_metadata, organize_resources, deduplicate_resources, quality_check_resources, batch_tag_resources]
         status:
           type: string
           enum: [queued, running, succeeded, failed, canceled]
@@ -8156,14 +7821,14 @@ components:
       properties:
         job_type:
           type: string
-          enum: [caption_resources, extract_metadata, organize_resources, deduplicate_resources, quality_check_resources, batch_tag_resources, create_dataset_snapshot]
+          enum: [caption_resources, extract_metadata, organize_resources, deduplicate_resources, quality_check_resources, batch_tag_resources]
         resource_ids:
           type: array
           items: { type: string }
         source_collection_id: { type: string, nullable: true }
         project_id: { type: string, nullable: true }
         resource_query:
-          $ref: "#/components/schemas/V2DatasetSnapshotResourceQuery"
+          $ref: "#/components/schemas/V2ResourceQuery"
         input_selector:
           type: object
           additionalProperties: true

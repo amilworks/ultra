@@ -31,7 +31,6 @@ type DataAgentWorkerStore interface {
 	ListResourcesForUser(context.Context, domain.ResourceListInput) (domain.ResourceListPage, error)
 	ListResourcesForCollectionForUser(context.Context, domain.ResourceCollectionResourceListInput) (domain.ResourceListPage, error)
 	BulkTagResourcesForUser(context.Context, domain.BulkTagResourcesInput) (domain.BulkTagResourcesResult, error)
-	CreateDatasetSnapshot(context.Context, domain.CreateDatasetSnapshotInput) (domain.DatasetSnapshotRecord, []domain.DatasetSnapshotResourceRecord, error)
 	MergeResourceMetadataForUser(context.Context, domain.MergeResourceMetadataInput) (domain.ResourceRecord, error)
 	CreateResourceEvent(context.Context, domain.AppendResourceEventInput) (domain.ResourceEventRecord, error)
 	UpsertWorkerHeartbeat(context.Context, domain.UpsertWorkerHeartbeatInput) (domain.WorkerHeartbeatRecord, error)
@@ -196,8 +195,6 @@ func (w *DataAgentWorker) RunJob(ctx context.Context, envelope eventbus.DataAgen
 	switch normalizedDataAgentJobType(leasedJob.JobType) {
 	case "batch_tag_resources":
 		result, resources, err = w.processBatchTagResources(ctx, envelope, leasedJob, resources, reportProgress)
-	case "create_dataset_snapshot":
-		result, resources, err = w.processCreateDatasetSnapshot(ctx, envelope, leasedJob, resources, reportProgress)
 	default:
 		result, err = w.processor.ProcessDataAgentJob(ctx, work)
 	}
@@ -354,118 +351,6 @@ func (w *DataAgentWorker) processBatchTagResources(
 	}, tagged.Resources, nil
 }
 
-func (w *DataAgentWorker) processCreateDatasetSnapshot(
-	ctx context.Context,
-	envelope eventbus.DataAgentJob,
-	job domain.DataAgentJobRecord,
-	resources []domain.ResourceRecord,
-	reportProgress func(context.Context, int, string, domain.JSONMap) error,
-) (DataAgentJobResult, []domain.ResourceRecord, error) {
-	resourceQuery := dataAgentJobResourceQuery(envelope, job)
-	sourceCollectionID := dataAgentJobString(envelope, job, "source_collection_id", "collection_id")
-	if len(resources) == 0 && sourceCollectionID == "" && resourceQuery == nil {
-		return DataAgentJobResult{}, resources, errors.New("create_dataset_snapshot requires resources, source collection, or resource query")
-	}
-	resourceIDs := make([]string, 0, len(resources))
-	for _, resource := range resources {
-		resourceIDs = append(resourceIDs, resource.ResourceID)
-	}
-	ts := w.now()
-	name := dataAgentJobString(envelope, job, "snapshot_name", "name", "dataset_name")
-	if name == "" {
-		name = "Data Agent dataset " + ts.UTC().Format("2006-01-02 15:04")
-	}
-	description := dataAgentJobString(envelope, job, "description", "snapshot_description", "dataset_description")
-	metadata := cloneWorkerJSONMap(job.Metadata)
-	for key, value := range cloneWorkerJSONMap(envelope.Metadata) {
-		if _, exists := metadata[key]; !exists {
-			metadata[key] = value
-		}
-	}
-	metadata["job_id"] = job.JobID
-	metadata["job_type"] = "create_dataset_snapshot"
-	metadata["worker_id"] = w.workerID
-	if len(resourceIDs) > 0 {
-		metadata["resource_count"] = len(resourceIDs)
-	}
-	if sourceCollectionID != "" {
-		metadata["source_collection_id"] = sourceCollectionID
-	}
-	if resourceQuery != nil {
-		metadata["resource_query"] = dataAgentDatasetSnapshotResourceQueryMetadata(resourceQuery)
-	}
-	snapshot, entries, err := w.store.CreateDatasetSnapshot(ctx, domain.CreateDatasetSnapshotInput{
-		OwnerUserID:        job.OwnerUserID,
-		OwnerOrgID:         job.OwnerOrgID,
-		OwnerRole:          job.OwnerRole,
-		ProjectID:          strings.TrimSpace(job.ProjectID),
-		SourceCollectionID: sourceCollectionID,
-		Name:               name,
-		Description:        description,
-		ResourceIDs:        resourceIDs,
-		ResourceQuery:      resourceQuery,
-		CreatedByUserID:    job.OwnerUserID,
-		CreatedAt:          ts,
-		Metadata:           metadata,
-	})
-	if err != nil {
-		return DataAgentJobResult{}, resources, err
-	}
-	snapshotResourceIDs := dataAgentSnapshotResourceIDs(entries)
-	for index, entry := range entries {
-		if reportProgress != nil {
-			if err := reportProgress(ctx, index+1, "Snapshotted "+entry.OriginalName+".", domain.JSONMap{
-				"resource_id":   entry.ResourceID,
-				"snapshot_id":   snapshot.SnapshotID,
-				"snapshot_name": snapshot.Name,
-			}); err != nil {
-				return DataAgentJobResult{}, resources, err
-			}
-		}
-		if _, err := w.store.CreateResourceEvent(ctx, domain.AppendResourceEventInput{
-			ResourceID:  entry.ResourceID,
-			ActorUserID: job.OwnerUserID,
-			ActorOrgID:  job.OwnerOrgID,
-			EventType:   "resource.dataset_snapshotted",
-			TS:          ts,
-			Metadata: domain.JSONMap{
-				"snapshot_id":          snapshot.SnapshotID,
-				"snapshot_name":        snapshot.Name,
-				"source_collection_id": snapshot.SourceCollectionID,
-				"job_id":               job.JobID,
-				"job_type":             "create_dataset_snapshot",
-				"worker_id":            w.workerID,
-			},
-		}); err != nil {
-			return DataAgentJobResult{}, resources, fmt.Errorf("record dataset snapshot resource event %s: %w", entry.ResourceID, err)
-		}
-	}
-	summary := domain.JSONMap{
-		"summary_kind":          "dataset_snapshot",
-		"summary":               fmt.Sprintf("Created dataset snapshot %q with %d resources.", snapshot.Name, snapshot.ResourceCount),
-		"job_type":              "create_dataset_snapshot",
-		"snapshot_id":           snapshot.SnapshotID,
-		"snapshot_name":         snapshot.Name,
-		"source_collection_id":  snapshot.SourceCollectionID,
-		"resource_count":        snapshot.ResourceCount,
-		"total_size_bytes":      snapshot.TotalBytes,
-		"snapshot_created_at":   snapshot.CreatedAt.UTC().Format(time.RFC3339Nano),
-		"snapshot_resource_ids": snapshotResourceIDs,
-		"resources":             dataAgentDatasetSnapshotResourceSummaries(entries),
-	}
-	if resourceQuery != nil {
-		summary["resource_query"] = dataAgentDatasetSnapshotResourceQueryMetadata(resourceQuery)
-	}
-	return DataAgentJobResult{
-		Message:       "Data Agent dataset snapshot created.",
-		OutputSummary: summary,
-		Metadata: domain.JSONMap{
-			"processor":   "create_dataset_snapshot",
-			"snapshot_id": snapshot.SnapshotID,
-		},
-	}, resources, nil
-}
-
 func (w *DataAgentWorker) RunLoop(ctx context.Context, jobs <-chan eventbus.DataAgentJob) {
 	for {
 		select {
@@ -556,7 +441,7 @@ func (w *DataAgentWorker) listResourceQueryPage(
 	ctx context.Context,
 	job domain.DataAgentJobRecord,
 	sourceCollectionID string,
-	query *domain.DatasetSnapshotResourceQuery,
+	query *domain.ResourceQuery,
 	limit int,
 	offset int,
 ) (domain.ResourceListPage, error) {
@@ -814,32 +699,6 @@ func dataAgentResourceSummaries(resources []domain.ResourceRecord) []domain.JSON
 	return resourceSummaries
 }
 
-func dataAgentDatasetSnapshotResourceSummaries(entries []domain.DatasetSnapshotResourceRecord) []domain.JSONMap {
-	resourceSummaries := make([]domain.JSONMap, 0, len(entries))
-	for _, entry := range entries {
-		resourceSummaries = append(resourceSummaries, domain.JSONMap{
-			"resource_id":   entry.ResourceID,
-			"original_name": entry.OriginalName,
-			"resource_kind": entry.ResourceKind,
-			"source_type":   entry.SourceType,
-			"content_type":  entry.ContentType,
-			"size_bytes":    entry.SizeBytes,
-			"sha256":        entry.SHA256,
-			"project_id":    entry.ProjectID,
-			"position":      entry.Position,
-		})
-	}
-	return resourceSummaries
-}
-
-func dataAgentSnapshotResourceIDs(entries []domain.DatasetSnapshotResourceRecord) []string {
-	resourceIDs := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		resourceIDs = append(resourceIDs, entry.ResourceID)
-	}
-	return resourceIDs
-}
-
 func dataAgentTemplateSummary(jobType string, resources []domain.ResourceRecord, resourceSummaries []domain.JSONMap) domain.JSONMap {
 	normalizedJobType := normalizedDataAgentJobType(jobType)
 	if normalizedJobType == "" {
@@ -1092,12 +951,12 @@ func dataAgentJobTags(envelope eventbus.DataAgentJob, job domain.DataAgentJobRec
 	return nil
 }
 
-func dataAgentJobResourceQuery(envelope eventbus.DataAgentJob, job domain.DataAgentJobRecord) *domain.DatasetSnapshotResourceQuery {
+func dataAgentJobResourceQuery(envelope eventbus.DataAgentJob, job domain.DataAgentJobRecord) *domain.ResourceQuery {
 	for _, value := range []any{
 		envelope.InputSelector["resource_query"],
 		job.InputSelector["resource_query"],
 	} {
-		query := dataAgentDatasetSnapshotResourceQuery(value)
+		query := dataAgentResourceQuery(value)
 		if query != nil {
 			return query
 		}
@@ -1105,12 +964,12 @@ func dataAgentJobResourceQuery(envelope eventbus.DataAgentJob, job domain.DataAg
 	return nil
 }
 
-func dataAgentDatasetSnapshotResourceQuery(value any) *domain.DatasetSnapshotResourceQuery {
+func dataAgentResourceQuery(value any) *domain.ResourceQuery {
 	queryMap, ok := workerJSONMap(value)
 	if !ok {
 		return nil
 	}
-	query := domain.DatasetSnapshotResourceQuery{
+	query := domain.ResourceQuery{
 		Query:            dataAgentStringValue(queryMap["q"]),
 		Kind:             dataAgentStringValue(queryMap["kind"]),
 		Source:           dataAgentStringValue(queryMap["source"]),
@@ -1182,55 +1041,6 @@ func dataAgentResourceMetadataFilters(value any) []domain.ResourceMetadataFilter
 		})
 	}
 	return filters
-}
-
-func dataAgentDatasetSnapshotResourceQueryMetadata(query *domain.DatasetSnapshotResourceQuery) domain.JSONMap {
-	if query == nil {
-		return nil
-	}
-	metadata := domain.JSONMap{}
-	if strings.TrimSpace(query.Query) != "" {
-		metadata["q"] = strings.TrimSpace(query.Query)
-	}
-	if strings.TrimSpace(query.Kind) != "" {
-		metadata["kind"] = strings.TrimSpace(query.Kind)
-	}
-	if strings.TrimSpace(query.Source) != "" {
-		metadata["source"] = strings.TrimSpace(query.Source)
-	}
-	if strings.TrimSpace(query.ProjectID) != "" {
-		metadata["project_id"] = strings.TrimSpace(query.ProjectID)
-	}
-	if strings.TrimSpace(query.Sharing) != "" {
-		metadata["sharing"] = strings.TrimSpace(query.Sharing)
-	}
-	if len(query.Tags) > 0 {
-		metadata["tags"] = append([]string(nil), query.Tags...)
-	}
-	if len(query.Descriptors) > 0 {
-		metadata["descriptors"] = append([]string(nil), query.Descriptors...)
-	}
-	if len(query.MetadataFilters) > 0 {
-		filters := make([]domain.JSONMap, 0, len(query.MetadataFilters))
-		for _, filter := range query.MetadataFilters {
-			filters = append(filters, domain.JSONMap{
-				"path":     filter.Path,
-				"operator": filter.Operator,
-				"value":    filter.Value,
-			})
-		}
-		metadata["metadata_filters"] = filters
-	}
-	if !query.CreatedAfter.IsZero() {
-		metadata["created_after"] = query.CreatedAfter.UTC().Format(time.RFC3339Nano)
-	}
-	if !query.CreatedBefore.IsZero() {
-		metadata["created_before"] = query.CreatedBefore.UTC().Format(time.RFC3339Nano)
-	}
-	if strings.TrimSpace(query.ProcessingStatus) != "" {
-		metadata["processing_status"] = strings.TrimSpace(query.ProcessingStatus)
-	}
-	return metadata
 }
 
 func dataAgentJobString(envelope eventbus.DataAgentJob, job domain.DataAgentJobRecord, keys ...string) string {

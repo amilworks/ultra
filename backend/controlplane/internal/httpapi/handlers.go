@@ -438,14 +438,6 @@ type resourceCollectionStore interface {
 	ListResourcesForCollectionForUser(context.Context, domain.ResourceCollectionResourceListInput) (domain.ResourceListPage, error)
 }
 
-type datasetSnapshotStore interface {
-	CreateDatasetSnapshot(context.Context, domain.CreateDatasetSnapshotInput) (domain.DatasetSnapshotRecord, []domain.DatasetSnapshotResourceRecord, error)
-	GetDatasetSnapshotForUser(context.Context, string, string, string) (domain.DatasetSnapshotRecord, []domain.DatasetSnapshotResourceRecord, error)
-	ListDatasetSnapshotsForUser(context.Context, domain.DatasetSnapshotListInput) (domain.DatasetSnapshotListPage, error)
-	SoftDeleteDatasetSnapshotForUser(context.Context, string, string, string, time.Time) (domain.DatasetSnapshotRecord, []domain.DatasetSnapshotResourceRecord, error)
-	RestoreDatasetSnapshotForUser(context.Context, string, string, string, time.Time) (domain.DatasetSnapshotRecord, []domain.DatasetSnapshotResourceRecord, error)
-}
-
 type dataAgentJobStore interface {
 	CreateDataAgentJob(context.Context, domain.CreateDataAgentJobInput) (domain.DataAgentJobRecord, error)
 	GetDataAgentJobForUser(context.Context, string, string, string) (domain.DataAgentJobRecord, error)
@@ -507,16 +499,6 @@ type resourceCollectionShareGrantStore interface {
 	CreateResourceCollectionShareGrant(context.Context, domain.CreateResourceCollectionShareGrantInput) (domain.CreateResourceCollectionShareGrantResult, error)
 	ListResourceCollectionShareGrantsForCollection(ctx context.Context, collectionID string, ownerUserID string, ownerOrgID string) ([]domain.ResourceCollectionShareGrantRecord, error)
 	RevokeResourceCollectionShareGrant(ctx context.Context, collectionID string, grantID string, ownerUserID string, ownerOrgID string, revokedAt time.Time) (domain.ResourceCollectionShareGrantRecord, error)
-}
-
-type datasetSnapshotShareGrantStore interface {
-	CreateDatasetSnapshotShareGrant(context.Context, domain.CreateDatasetSnapshotShareGrantInput) (domain.DatasetSnapshotShareGrantRecord, error)
-	ListDatasetSnapshotShareGrants(context.Context, domain.ListDatasetSnapshotShareGrantsInput) ([]domain.DatasetSnapshotShareGrantRecord, error)
-	RevokeDatasetSnapshotShareGrant(context.Context, domain.RevokeDatasetSnapshotShareGrantInput) (domain.DatasetSnapshotShareGrantRecord, error)
-}
-
-type datasetSnapshotEventStore interface {
-	ListDatasetSnapshotEventsForUser(context.Context, domain.DatasetSnapshotEventListInput) (domain.DatasetSnapshotEventListPage, error)
 }
 
 type resourceDedupeStore interface {
@@ -756,15 +738,6 @@ func NewRouter(deps ServerDeps) http.Handler {
 			r.Get("/resource-collections/{collection_id}/resources", deps.handleListResourceCollectionResources)
 			r.Get("/resource-collections/{collection_id}/download", deps.handleDownloadResourceCollection)
 			r.Delete("/resource-collections/{collection_id}/resources/{file_id}", deps.handleRemoveResourceFromCollection)
-			r.Post("/dataset-snapshots", deps.handleCreateDatasetSnapshot)
-			r.Get("/dataset-snapshots", deps.handleListDatasetSnapshots)
-			r.Delete("/dataset-snapshots/{snapshot_id}", deps.handleDeleteDatasetSnapshot)
-			r.Post("/dataset-snapshots/{snapshot_id}/restore", deps.handleRestoreDatasetSnapshot)
-			r.Get("/dataset-snapshots/{snapshot_id}/shares", deps.handleListDatasetSnapshotShareGrants)
-			r.Post("/dataset-snapshots/{snapshot_id}/shares", deps.handleCreateDatasetSnapshotShareGrant)
-			r.Delete("/dataset-snapshots/{snapshot_id}/shares/{grant_id}", deps.handleRevokeDatasetSnapshotShareGrant)
-			r.Get("/dataset-snapshots/{snapshot_id}/events", deps.handleListDatasetSnapshotEvents)
-			r.Get("/dataset-snapshots/{snapshot_id}", deps.handleGetDatasetSnapshot)
 			r.Post("/data-agent/jobs", deps.handleCreateDataAgentJob)
 			r.Get("/data-agent/jobs", deps.handleListDataAgentJobs)
 			r.Get("/data-agent/jobs/{job_id}", deps.handleGetDataAgentJob)
@@ -2383,17 +2356,7 @@ type removeResourcesFromCollectionResponse struct {
 	Memberships  []domain.ResourceCollectionMembershipRecord `json:"memberships"`
 }
 
-type createDatasetSnapshotRequest struct {
-	Name               string                               `json:"name"`
-	Description        string                               `json:"description"`
-	SourceCollectionID string                               `json:"source_collection_id"`
-	ResourceIDs        []string                             `json:"resource_ids"`
-	ResourceQuery      *datasetSnapshotResourceQueryRequest `json:"resource_query"`
-	ProjectID          string                               `json:"project_id"`
-	Metadata           domain.JSONMap                       `json:"metadata"`
-}
-
-type datasetSnapshotResourceQueryRequest struct {
+type resourceQueryRequest struct {
 	Query            string                          `json:"q"`
 	Kind             string                          `json:"kind"`
 	Source           string                          `json:"source"`
@@ -2407,42 +2370,14 @@ type datasetSnapshotResourceQueryRequest struct {
 	ProcessingStatus string                          `json:"processing_status"`
 }
 
-type datasetSnapshotResponse struct {
-	Snapshot  domain.DatasetSnapshotRecord           `json:"snapshot"`
-	Resources []domain.DatasetSnapshotResourceRecord `json:"resources"`
-}
-
-type datasetSnapshotsResponse struct {
-	Count     int                            `json:"count"`
-	Snapshots []domain.DatasetSnapshotRecord `json:"snapshots"`
-}
-
-type datasetSnapshotEventsResponse struct {
-	SnapshotID string                              `json:"snapshot_id"`
-	Count      int                                 `json:"count"`
-	TotalCount int                                 `json:"total_count"`
-	Limit      int                                 `json:"limit"`
-	Offset     int                                 `json:"offset"`
-	Events     []domain.DatasetSnapshotEventRecord `json:"events"`
-}
-
-type datasetSnapshotShareGrantResponse struct {
-	Grant domain.DatasetSnapshotShareGrantRecord `json:"grant"`
-}
-
-type datasetSnapshotShareGrantsResponse struct {
-	Count  int                                      `json:"count"`
-	Grants []domain.DatasetSnapshotShareGrantRecord `json:"grants"`
-}
-
 type createDataAgentJobRequest struct {
-	JobType            string                               `json:"job_type"`
-	ResourceIDs        []string                             `json:"resource_ids"`
-	SourceCollectionID string                               `json:"source_collection_id"`
-	ProjectID          string                               `json:"project_id"`
-	ResourceQuery      *datasetSnapshotResourceQueryRequest `json:"resource_query"`
-	InputSelector      domain.JSONMap                       `json:"input_selector"`
-	Metadata           domain.JSONMap                       `json:"metadata"`
+	JobType            string                `json:"job_type"`
+	ResourceIDs        []string              `json:"resource_ids"`
+	SourceCollectionID string                `json:"source_collection_id"`
+	ProjectID          string                `json:"project_id"`
+	ResourceQuery      *resourceQueryRequest `json:"resource_query"`
+	InputSelector      domain.JSONMap        `json:"input_selector"`
+	Metadata           domain.JSONMap        `json:"metadata"`
 }
 
 type updateDataAgentJobStatusRequest struct {
@@ -5825,337 +5760,6 @@ func (deps ServerDeps) handleListResourceCollectionResources(w http.ResponseWrit
 	writeJSON(w, http.StatusOK, resourcesResponse{Count: page.TotalCount, Resources: records})
 }
 
-func (deps ServerDeps) handleCreateDatasetSnapshot(w http.ResponseWriter, r *http.Request) {
-	snapshots, ok := deps.datasetSnapshotStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "dataset snapshots are not configured"})
-		return
-	}
-	var req createDatasetSnapshotRequest
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	name := strings.TrimSpace(req.Name)
-	if name == "" {
-		writeError(w, http.StatusBadRequest, errors.New("snapshot name is required"))
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	sourceCollectionID := strings.TrimSpace(req.SourceCollectionID)
-	resourceIDs := uniqueTrimmedStringValues(req.ResourceIDs)
-	resourceQuery := datasetSnapshotResourceQueryFromRequest(req.ResourceQuery)
-	if len(resourceIDs) == 0 && sourceCollectionID != "" && resourceQuery == nil {
-		collections, ok := deps.resourceCollectionStore()
-		if !ok {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource collections are not configured"})
-			return
-		}
-		page, err := collections.ListResourcesForCollectionForUser(r.Context(), domain.ResourceCollectionResourceListInput{
-			CollectionID: sourceCollectionID,
-			UserID:       principal.UserID,
-			OrgID:        principal.OrgID,
-			Limit:        uploadSessionMaxFilesPerBatch,
-		})
-		if err != nil {
-			writeStoreError(w, err)
-			return
-		}
-		if page.TotalCount > len(page.Resources) {
-			writeError(w, http.StatusBadRequest, errors.New("source collection contains too many resources to snapshot in one request"))
-			return
-		}
-		resourceIDs = make([]string, 0, len(page.Resources))
-		for _, resource := range page.Resources {
-			resourceIDs = append(resourceIDs, resource.ResourceID)
-		}
-	}
-	if len(resourceIDs) == 0 && sourceCollectionID == "" && resourceQuery == nil {
-		writeError(w, http.StatusBadRequest, errors.New("resource_ids, source_collection_id, or resource_query is required"))
-		return
-	}
-	projectID := strings.TrimSpace(req.ProjectID)
-	if projectID == "" && resourceQuery != nil {
-		projectID = strings.TrimSpace(resourceQuery.ProjectID)
-	}
-	snapshot, entries, err := snapshots.CreateDatasetSnapshot(r.Context(), domain.CreateDatasetSnapshotInput{
-		OwnerUserID:        principal.UserID,
-		OwnerOrgID:         principal.OrgID,
-		OwnerRole:          principal.Role,
-		ProjectID:          projectID,
-		SourceCollectionID: sourceCollectionID,
-		Name:               name,
-		Description:        strings.TrimSpace(req.Description),
-		ResourceIDs:        resourceIDs,
-		ResourceQuery:      resourceQuery,
-		CreatedByUserID:    principal.UserID,
-		CreatedAt:          domain.Now(),
-		Metadata:           mapOrEmptyJSON(req.Metadata),
-	})
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	for _, entry := range entries {
-		deps.recordResourceEvent(r.Context(), entry.ResourceID, principal, "resource.dataset_snapshotted", domain.JSONMap{
-			"snapshot_id":          snapshot.SnapshotID,
-			"snapshot_name":        snapshot.Name,
-			"source_collection_id": snapshot.SourceCollectionID,
-		})
-	}
-	writeJSON(w, http.StatusCreated, datasetSnapshotResponse{Snapshot: snapshot, Resources: entries})
-}
-
-func (deps ServerDeps) handleListDatasetSnapshots(w http.ResponseWriter, r *http.Request) {
-	snapshots, ok := deps.datasetSnapshotStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "dataset snapshots are not configured"})
-		return
-	}
-	status, err := parseResourceLifecycleStatus(r)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err)
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	page, err := snapshots.ListDatasetSnapshotsForUser(r.Context(), domain.DatasetSnapshotListInput{
-		UserID:             principal.UserID,
-		OrgID:              principal.OrgID,
-		Query:              strings.TrimSpace(r.URL.Query().Get("q")),
-		ProjectID:          strings.TrimSpace(r.URL.Query().Get("project_id")),
-		SourceCollectionID: strings.TrimSpace(r.URL.Query().Get("source_collection_id")),
-		Status:             status,
-		Limit:              clampLimit(parseLimit(r, 200), 1000),
-		Offset:             parseOffset(r),
-	})
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, datasetSnapshotsResponse{Count: page.TotalCount, Snapshots: page.Snapshots})
-}
-
-func (deps ServerDeps) handleDeleteDatasetSnapshot(w http.ResponseWriter, r *http.Request) {
-	snapshots, ok := deps.datasetSnapshotStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "dataset snapshots are not configured"})
-		return
-	}
-	snapshotID := strings.TrimSpace(chi.URLParam(r, "snapshot_id"))
-	if snapshotID == "" {
-		writeError(w, http.StatusBadRequest, errors.New("dataset snapshot id is required"))
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	deletedAt := domain.Now()
-	snapshot, entries, err := snapshots.SoftDeleteDatasetSnapshotForUser(r.Context(), snapshotID, principal.UserID, principal.OrgID, deletedAt)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	for _, entry := range entries {
-		deps.recordResourceEvent(r.Context(), entry.ResourceID, principal, "resource.dataset_snapshot_deleted", domain.JSONMap{
-			"snapshot_id":          snapshot.SnapshotID,
-			"snapshot_name":        snapshot.Name,
-			"project_id":           snapshot.ProjectID,
-			"source_collection_id": snapshot.SourceCollectionID,
-			"deleted_at":           deletedAt.UTC().Format(time.RFC3339Nano),
-			"resource_count":       snapshot.ResourceCount,
-			"audited_count":        len(entries),
-			"source":               "dataset_snapshot_lifecycle",
-		})
-	}
-	writeJSON(w, http.StatusOK, datasetSnapshotResponse{Snapshot: snapshot, Resources: entries})
-}
-
-func (deps ServerDeps) handleRestoreDatasetSnapshot(w http.ResponseWriter, r *http.Request) {
-	snapshots, ok := deps.datasetSnapshotStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "dataset snapshots are not configured"})
-		return
-	}
-	snapshotID := strings.TrimSpace(chi.URLParam(r, "snapshot_id"))
-	if snapshotID == "" {
-		writeError(w, http.StatusBadRequest, errors.New("dataset snapshot id is required"))
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	restoredAt := domain.Now()
-	snapshot, entries, err := snapshots.RestoreDatasetSnapshotForUser(r.Context(), snapshotID, principal.UserID, principal.OrgID, restoredAt)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	for _, entry := range entries {
-		deps.recordResourceEvent(r.Context(), entry.ResourceID, principal, "resource.dataset_snapshot_restored", domain.JSONMap{
-			"snapshot_id":          snapshot.SnapshotID,
-			"snapshot_name":        snapshot.Name,
-			"project_id":           snapshot.ProjectID,
-			"source_collection_id": snapshot.SourceCollectionID,
-			"restored_at":          restoredAt.UTC().Format(time.RFC3339Nano),
-			"resource_count":       snapshot.ResourceCount,
-			"audited_count":        len(entries),
-			"source":               "dataset_snapshot_lifecycle",
-		})
-	}
-	writeJSON(w, http.StatusOK, datasetSnapshotResponse{Snapshot: snapshot, Resources: entries})
-}
-
-func (deps ServerDeps) handleGetDatasetSnapshot(w http.ResponseWriter, r *http.Request) {
-	snapshots, ok := deps.datasetSnapshotStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "dataset snapshots are not configured"})
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	snapshot, entries, err := snapshots.GetDatasetSnapshotForUser(r.Context(), chi.URLParam(r, "snapshot_id"), principal.UserID, principal.OrgID)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, datasetSnapshotResponse{Snapshot: snapshot, Resources: entries})
-}
-
-func (deps ServerDeps) handleListDatasetSnapshotEvents(w http.ResponseWriter, r *http.Request) {
-	events, ok := deps.Store.(datasetSnapshotEventStore)
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "dataset snapshot events are not configured"})
-		return
-	}
-	snapshotID := strings.TrimSpace(chi.URLParam(r, "snapshot_id"))
-	if snapshotID == "" {
-		writeError(w, http.StatusBadRequest, errors.New("dataset snapshot id is required"))
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	limit := clampLimit(parseLimit(r, 200), 1000)
-	offset := parseOffset(r)
-	page, err := events.ListDatasetSnapshotEventsForUser(r.Context(), domain.DatasetSnapshotEventListInput{
-		SnapshotID:  snapshotID,
-		UserID:      principal.UserID,
-		OrgID:       principal.OrgID,
-		EventType:   strings.TrimSpace(r.URL.Query().Get("event_type")),
-		ActorUserID: strings.TrimSpace(r.URL.Query().Get("actor_user_id")),
-		Limit:       limit,
-		Offset:      offset,
-	})
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, datasetSnapshotEventsResponse{
-		SnapshotID: snapshotID,
-		Count:      len(page.Events),
-		TotalCount: page.TotalCount,
-		Limit:      page.Limit,
-		Offset:     page.Offset,
-		Events:     page.Events,
-	})
-}
-
-func (deps ServerDeps) handleCreateDatasetSnapshotShareGrant(w http.ResponseWriter, r *http.Request) {
-	shareGrants, ok := deps.Store.(datasetSnapshotShareGrantStore)
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "dataset snapshot sharing is not configured"})
-		return
-	}
-	var request createResourceShareGrantRequest
-	if !decodeJSON(w, r, &request) {
-		return
-	}
-	snapshotID := strings.TrimSpace(chi.URLParam(r, "snapshot_id"))
-	if snapshotID == "" {
-		writeError(w, http.StatusBadRequest, errors.New("dataset snapshot id is required"))
-		return
-	}
-	role := strings.TrimSpace(request.Role)
-	if role == "" {
-		role = "read"
-	}
-	if role != "read" {
-		writeError(w, http.StatusBadRequest, fmt.Errorf("unsupported dataset snapshot share role %q", role))
-		return
-	}
-	granteeUserID := strings.TrimSpace(request.GranteeUserID)
-	granteeOrgID := strings.TrimSpace(request.GranteeOrgID)
-	if granteeUserID == "" && granteeOrgID == "" {
-		writeError(w, http.StatusBadRequest, errors.New("grantee_user_id or grantee_org_id is required"))
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	grant, err := shareGrants.CreateDatasetSnapshotShareGrant(r.Context(), domain.CreateDatasetSnapshotShareGrantInput{
-		SnapshotID:      snapshotID,
-		OwnerUserID:     principal.UserID,
-		OwnerOrgID:      principal.OrgID,
-		OwnerRole:       principal.Role,
-		GranteeUserID:   granteeUserID,
-		GranteeOrgID:    granteeOrgID,
-		Role:            role,
-		Status:          "active",
-		CreatedByUserID: principal.UserID,
-		CreatedAt:       domain.Now(),
-		Metadata:        request.Metadata,
-	})
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, datasetSnapshotShareGrantResponse{Grant: grant})
-}
-
-func (deps ServerDeps) handleListDatasetSnapshotShareGrants(w http.ResponseWriter, r *http.Request) {
-	shareGrants, ok := deps.Store.(datasetSnapshotShareGrantStore)
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "dataset snapshot sharing is not configured"})
-		return
-	}
-	snapshotID := strings.TrimSpace(chi.URLParam(r, "snapshot_id"))
-	if snapshotID == "" {
-		writeError(w, http.StatusBadRequest, errors.New("dataset snapshot id is required"))
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	grants, err := shareGrants.ListDatasetSnapshotShareGrants(r.Context(), domain.ListDatasetSnapshotShareGrantsInput{
-		SnapshotID:  snapshotID,
-		OwnerUserID: principal.UserID,
-		OwnerOrgID:  principal.OrgID,
-		Status:      strings.TrimSpace(r.URL.Query().Get("status")),
-		Limit:       clampLimit(parseLimit(r, 200), 1000),
-	})
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, datasetSnapshotShareGrantsResponse{Count: len(grants), Grants: grants})
-}
-
-func (deps ServerDeps) handleRevokeDatasetSnapshotShareGrant(w http.ResponseWriter, r *http.Request) {
-	shareGrants, ok := deps.Store.(datasetSnapshotShareGrantStore)
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "dataset snapshot sharing is not configured"})
-		return
-	}
-	snapshotID := strings.TrimSpace(chi.URLParam(r, "snapshot_id"))
-	grantID := strings.TrimSpace(chi.URLParam(r, "grant_id"))
-	if snapshotID == "" || grantID == "" {
-		writeError(w, http.StatusBadRequest, errors.New("dataset snapshot id and grant id are required"))
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	grant, err := shareGrants.RevokeDatasetSnapshotShareGrant(r.Context(), domain.RevokeDatasetSnapshotShareGrantInput{
-		SnapshotID:      snapshotID,
-		GrantID:         grantID,
-		OwnerUserID:     principal.UserID,
-		OwnerOrgID:      principal.OrgID,
-		RevokedByUserID: principal.UserID,
-		RevokedAt:       domain.Now(),
-	})
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, datasetSnapshotShareGrantResponse{Grant: grant})
-}
-
 func (deps ServerDeps) handleCreateDataAgentJob(w http.ResponseWriter, r *http.Request) {
 	jobs, ok := deps.dataAgentJobStore()
 	if !ok {
@@ -6183,7 +5787,7 @@ func (deps ServerDeps) handleCreateDataAgentJob(w http.ResponseWriter, r *http.R
 	principal := deps.principalFromRequest(r, "")
 	sourceCollectionID := strings.TrimSpace(req.SourceCollectionID)
 	resourceIDs := uniqueTrimmedStringValues(req.ResourceIDs)
-	resourceQuery := datasetSnapshotResourceQueryFromRequest(req.ResourceQuery)
+	resourceQuery := resourceQueryFromRequest(req.ResourceQuery)
 	if len(resourceIDs) == 0 && sourceCollectionID != "" && resourceQuery == nil {
 		collections, ok := deps.resourceCollectionStore()
 		if !ok {
@@ -6233,7 +5837,7 @@ func (deps ServerDeps) handleCreateDataAgentJob(w http.ResponseWriter, r *http.R
 		inputSelector["source_collection_id"] = sourceCollectionID
 	}
 	if resourceQuery != nil {
-		inputSelector["resource_query"] = datasetSnapshotResourceQuerySelector(resourceQuery)
+		inputSelector["resource_query"] = resourceQuerySelector(resourceQuery)
 	}
 	job, err := jobs.CreateDataAgentJob(r.Context(), domain.CreateDataAgentJobInput{
 		OwnerUserID:     principal.UserID,
@@ -6272,7 +5876,7 @@ func (deps ServerDeps) handleCreateDataAgentJob(w http.ResponseWriter, r *http.R
 	writeJSON(w, http.StatusAccepted, dataAgentJobResponse{Job: job, Events: events})
 }
 
-func (deps ServerDeps) countDataAgentQueryResources(ctx context.Context, principal requestPrincipal, sourceCollectionID string, query *domain.DatasetSnapshotResourceQuery) (int, error) {
+func (deps ServerDeps) countDataAgentQueryResources(ctx context.Context, principal requestPrincipal, sourceCollectionID string, query *domain.ResourceQuery) (int, error) {
 	if query == nil {
 		return 0, nil
 	}
@@ -6675,10 +6279,10 @@ func normalizeResourceCollectionType(value string) (string, error) {
 func normalizeDataAgentJobType(value string) (string, error) {
 	value = strings.ToLower(strings.TrimSpace(value))
 	switch value {
-	case "caption_resources", "extract_metadata", "organize_resources", "deduplicate_resources", "quality_check_resources", "batch_tag_resources", "create_dataset_snapshot":
+	case "caption_resources", "extract_metadata", "organize_resources", "deduplicate_resources", "quality_check_resources", "batch_tag_resources":
 		return value, nil
 	default:
-		return "", errors.New("job_type must be caption_resources, extract_metadata, organize_resources, deduplicate_resources, quality_check_resources, batch_tag_resources, or create_dataset_snapshot")
+		return "", errors.New("job_type must be caption_resources, extract_metadata, organize_resources, deduplicate_resources, quality_check_resources, or batch_tag_resources")
 	}
 }
 
@@ -6880,7 +6484,7 @@ func validateResourceMetadataFilter(path string, operator string, value string) 
 	return nil
 }
 
-func datasetSnapshotResourceQueryFromRequest(req *datasetSnapshotResourceQueryRequest) *domain.DatasetSnapshotResourceQuery {
+func resourceQueryFromRequest(req *resourceQueryRequest) *domain.ResourceQuery {
 	if req == nil {
 		return nil
 	}
@@ -6898,7 +6502,7 @@ func datasetSnapshotResourceQueryFromRequest(req *datasetSnapshotResourceQueryRe
 	if query == "" && kind == "" && source == "" && projectID == "" && sharing == "" && len(tags) == 0 && len(descriptors) == 0 && len(metadataFilters) == 0 && createdAfter.IsZero() && createdBefore.IsZero() && processingStatus == "" {
 		return nil
 	}
-	return &domain.DatasetSnapshotResourceQuery{
+	return &domain.ResourceQuery{
 		Query:            query,
 		Kind:             kind,
 		Source:           source,
@@ -6943,7 +6547,7 @@ func normalizeResourceMetadataFilters(filters []domain.ResourceMetadataFilter) [
 	return out
 }
 
-func datasetSnapshotResourceQuerySelector(query *domain.DatasetSnapshotResourceQuery) domain.JSONMap {
+func resourceQuerySelector(query *domain.ResourceQuery) domain.JSONMap {
 	if query == nil {
 		return nil
 	}
@@ -12084,14 +11688,6 @@ func (deps ServerDeps) resourceCollectionStore() (resourceCollectionStore, bool)
 	}
 	collections, ok := deps.Store.(resourceCollectionStore)
 	return collections, ok
-}
-
-func (deps ServerDeps) datasetSnapshotStore() (datasetSnapshotStore, bool) {
-	if deps.Store == nil {
-		return nil, false
-	}
-	snapshots, ok := deps.Store.(datasetSnapshotStore)
-	return snapshots, ok
 }
 
 func (deps ServerDeps) dataAgentJobStore() (dataAgentJobStore, bool) {

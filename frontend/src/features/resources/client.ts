@@ -27,11 +27,6 @@ import type {
   DataAgentJobCreateRequest,
   DataAgentJobListResponse,
   DataAgentJobResponse,
-  DatasetSnapshotEventListResponse,
-  DatasetSnapshotListResponse,
-  DatasetSnapshotResponse,
-  DatasetSnapshotShareGrantListResponse,
-  DatasetSnapshotShareGrantResponse,
   ResourceCollectionListResponse,
   ResourceCollectionRemoveResourcesResponse,
   ResourceCollectionResponse,
@@ -70,16 +65,7 @@ export type DataAgentJobQuery = {
   projectId?: string;
 };
 
-export type DatasetSnapshotQuery = {
-  limit?: number;
-  offset?: number;
-  query?: string;
-  projectId?: string;
-  sourceCollectionId?: string;
-  status?: ResourceStatusFilter | string;
-};
-
-export type ResourceDatasetSnapshotQuery = {
+export type ResourceSelectionQuery = {
   query?: string;
   kind?: ResourceKindFilter;
   source?: ResourceSourceFilter;
@@ -98,11 +84,10 @@ export type ResourceDataAgentJobLaunchRequest = {
   jobType: DataAgentJobCreateRequest["job_type"];
   resourceIds?: string[];
   sourceCollectionId?: string | null;
-  resourceQuery?: ResourceDatasetSnapshotQuery | null;
+  resourceQuery?: ResourceSelectionQuery | null;
   projectId?: string | null;
   inputSelector?: Record<string, unknown> | null;
   tags?: string[];
-  snapshotName?: string | null;
   metadata?: Record<string, unknown> | null;
 };
 
@@ -278,76 +263,6 @@ export const createResourceCollectionShareGrants = (
   });
 };
 
-export const loadDatasetSnapshotShareGrants = (
-  apiClient: ApiClient,
-  snapshotId: string,
-  query: { limit?: number; status?: string } = {}
-): Promise<DatasetSnapshotShareGrantListResponse> =>
-  apiClient.listDatasetSnapshotShareGrants(snapshotId.trim(), {
-    limit: query.limit ?? 200,
-    status: query.status,
-  });
-
-export const loadDatasetSnapshotEvents = (
-  apiClient: ApiClient,
-  snapshotId: string,
-  query: { limit?: number; offset?: number; eventType?: string; actorUserId?: string } = {}
-): Promise<DatasetSnapshotEventListResponse> =>
-  apiClient.listDatasetSnapshotEvents(snapshotId.trim(), {
-    limit: query.limit ?? 50,
-    offset: query.offset,
-    eventType: String(query.eventType ?? "").trim() || undefined,
-    actorUserId: String(query.actorUserId ?? "").trim() || undefined,
-  });
-
-export const loadDatasetSnapshots = (
-  apiClient: ApiClient,
-  query: DatasetSnapshotQuery = {}
-): Promise<DatasetSnapshotListResponse> =>
-  apiClient.listDatasetSnapshots({
-    limit: query.limit,
-    offset: query.offset,
-    query: String(query.query ?? "").trim() || undefined,
-    projectId: String(query.projectId ?? "").trim() || undefined,
-    sourceCollectionId: String(query.sourceCollectionId ?? "").trim() || undefined,
-    status: String(query.status ?? "").trim() || undefined,
-  });
-
-export const deleteDatasetSnapshot = (
-  apiClient: ApiClient,
-  snapshotId: string
-): Promise<DatasetSnapshotResponse> => apiClient.deleteDatasetSnapshot(snapshotId.trim());
-
-export const restoreDatasetSnapshot = (
-  apiClient: ApiClient,
-  snapshotId: string
-): Promise<DatasetSnapshotResponse> => apiClient.restoreDatasetSnapshot(snapshotId.trim());
-
-export const createDatasetSnapshotShareGrant = (
-  apiClient: ApiClient,
-  snapshotId: string,
-  request: ResourceShareGrantDraft
-): Promise<DatasetSnapshotShareGrantResponse> => {
-  const granteeUserId = String(request.granteeUserId ?? "").trim();
-  const granteeOrgId = String(request.granteeOrgId ?? "").trim();
-  return apiClient.createDatasetSnapshotShareGrant(snapshotId.trim(), {
-    grantee_user_id: granteeUserId || undefined,
-    grantee_org_id: granteeOrgId || undefined,
-    role: request.role ?? "read",
-    metadata: {
-      ...(request.metadata ?? {}),
-      source: "resources_dataset_share_panel",
-    },
-  });
-};
-
-export const revokeDatasetSnapshotShareGrant = (
-  apiClient: ApiClient,
-  snapshotId: string,
-  grantId: string
-): Promise<DatasetSnapshotShareGrantResponse> =>
-  apiClient.revokeDatasetSnapshotShareGrant(snapshotId.trim(), grantId.trim());
-
 export const createBulkResourceTags = (
   apiClient: ApiClient,
   resourceIds: string[],
@@ -434,7 +349,6 @@ export const startResourceDataAgentJob = (
   const sourceCollectionId = String(request.sourceCollectionId ?? "").trim() || undefined;
   const projectId = String(request.projectId ?? "").trim() || undefined;
   const tags = uniqueTrimmedStrings(request.tags);
-  const snapshotName = String(request.snapshotName ?? "").trim();
   const resourceQueryTags = uniqueTrimmedStrings(request.resourceQuery?.tags);
   const resourceQueryDescriptors = uniqueTrimmedStrings(request.resourceQuery?.descriptors);
   const resourceQueryMetadataFilters = (request.resourceQuery?.metadataFilters ?? [])
@@ -489,7 +403,6 @@ export const startResourceDataAgentJob = (
   const inputSelector = {
     ...(request.inputSelector ?? {}),
     ...(tags.length > 0 ? { tags } : {}),
-    ...(snapshotName.length > 0 ? { snapshot_name: snapshotName } : {}),
   };
   return apiClient.createDataAgentJob({
     job_type: request.jobType,

@@ -821,68 +821,6 @@ CREATE TABLE IF NOT EXISTS control_resource_collection_members (
   PRIMARY KEY (collection_id, resource_id)
 );
 
-CREATE TABLE IF NOT EXISTS control_dataset_snapshots (
-  snapshot_id text PRIMARY KEY,
-  owner_user_id text NOT NULL,
-  owner_org_id text,
-  owner_role text,
-  project_id text,
-  source_collection_id text REFERENCES control_resource_collections(collection_id) ON DELETE SET NULL,
-  name text NOT NULL,
-  description text,
-  status text NOT NULL DEFAULT 'active',
-  resource_count bigint NOT NULL DEFAULT 0,
-  total_bytes bigint NOT NULL DEFAULT 0,
-  created_by_user_id text,
-  created_at timestamptz NOT NULL,
-  metadata jsonb NOT NULL DEFAULT '{}'
-);
-
-CREATE TABLE IF NOT EXISTS control_dataset_snapshot_resources (
-  snapshot_id text NOT NULL REFERENCES control_dataset_snapshots(snapshot_id) ON DELETE CASCADE,
-  resource_id text NOT NULL,
-  position bigint NOT NULL,
-  original_name text NOT NULL,
-  content_type text,
-  size_bytes bigint NOT NULL DEFAULT 0,
-  sha256 text,
-  source_type text NOT NULL DEFAULT 'upload',
-  resource_kind text NOT NULL DEFAULT 'file',
-  storage_uri text,
-  source_uri text,
-  project_id text,
-  resource_created_at timestamptz,
-  metadata jsonb NOT NULL DEFAULT '{}',
-  PRIMARY KEY (snapshot_id, resource_id)
-);
-
-CREATE TABLE IF NOT EXISTS control_dataset_snapshot_share_grants (
-  grant_id text PRIMARY KEY,
-  snapshot_id text NOT NULL REFERENCES control_dataset_snapshots(snapshot_id) ON DELETE CASCADE,
-  owner_user_id text NOT NULL,
-  owner_org_id text,
-  owner_role text,
-  grantee_user_id text,
-  grantee_org_id text,
-  role text NOT NULL DEFAULT 'read',
-  status text NOT NULL DEFAULT 'active',
-  created_by_user_id text,
-  created_at timestamptz NOT NULL,
-  updated_at timestamptz NOT NULL,
-  revoked_at timestamptz,
-  metadata jsonb NOT NULL DEFAULT '{}'
-);
-
-CREATE TABLE IF NOT EXISTS control_dataset_snapshot_events (
-  event_id text PRIMARY KEY,
-  snapshot_id text NOT NULL REFERENCES control_dataset_snapshots(snapshot_id) ON DELETE CASCADE,
-  actor_user_id text,
-  actor_org_id text,
-  event_type text NOT NULL,
-  ts timestamptz NOT NULL,
-  metadata jsonb NOT NULL DEFAULT '{}'
-);
-
 CREATE TABLE IF NOT EXISTS control_data_agent_jobs (
   job_id text PRIMARY KEY,
   owner_user_id text NOT NULL,
@@ -1121,15 +1059,6 @@ CREATE INDEX IF NOT EXISTS control_resource_collection_share_grants_grantee_user
 CREATE INDEX IF NOT EXISTS control_resource_collection_share_grants_grantee_org_idx ON control_resource_collection_share_grants(grantee_org_id, status);
 CREATE INDEX IF NOT EXISTS control_resource_collection_members_resource_idx ON control_resource_collection_members(resource_id);
 CREATE INDEX IF NOT EXISTS control_resource_collection_members_position_idx ON control_resource_collection_members(collection_id, position, added_at);
-CREATE INDEX IF NOT EXISTS control_dataset_snapshots_owner_status_idx ON control_dataset_snapshots(owner_user_id, owner_org_id, status, created_at DESC);
-CREATE INDEX IF NOT EXISTS control_dataset_snapshots_collection_idx ON control_dataset_snapshots(source_collection_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS control_dataset_snapshot_resources_position_idx ON control_dataset_snapshot_resources(snapshot_id, position);
-CREATE INDEX IF NOT EXISTS control_dataset_snapshot_resources_resource_idx ON control_dataset_snapshot_resources(resource_id);
-CREATE INDEX IF NOT EXISTS control_dataset_snapshot_share_grants_snapshot_status_idx ON control_dataset_snapshot_share_grants(snapshot_id, status);
-CREATE INDEX IF NOT EXISTS control_dataset_snapshot_share_grants_grantee_user_idx ON control_dataset_snapshot_share_grants(grantee_user_id, status);
-CREATE INDEX IF NOT EXISTS control_dataset_snapshot_share_grants_grantee_org_idx ON control_dataset_snapshot_share_grants(grantee_org_id, status);
-CREATE INDEX IF NOT EXISTS control_dataset_snapshot_events_snapshot_ts_idx ON control_dataset_snapshot_events(snapshot_id, ts DESC);
-CREATE INDEX IF NOT EXISTS control_dataset_snapshot_events_type_ts_idx ON control_dataset_snapshot_events(event_type, ts DESC);
 CREATE INDEX IF NOT EXISTS control_data_agent_jobs_owner_status_idx ON control_data_agent_jobs(owner_user_id, owner_org_id, status, updated_at DESC);
 CREATE INDEX IF NOT EXISTS control_data_agent_jobs_type_idx ON control_data_agent_jobs(job_type, status, updated_at DESC);
 CREATE INDEX IF NOT EXISTS control_data_agent_jobs_project_idx ON control_data_agent_jobs(project_id, status, updated_at DESC);

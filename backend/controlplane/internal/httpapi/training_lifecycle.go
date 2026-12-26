@@ -233,9 +233,10 @@ func (deps ServerDeps) handleCreateTrainingGoldSetDraft(w http.ResponseWriter, r
 }
 
 // handleFreezeTrainingGoldSet: the async worker-executed freeze (section 4.6).
-// Go validates (draft status, BENCHMARK capability, operator confirm), flips
-// to 'freezing', and dispatches training.gold_freeze; the worker runs the
-// Python leakage hooks fail-closed and reports back; Go finalizes.
+// The store takes the training.gold_freeze job only for a draft or a failed set
+// and moves the set to 'freezing' with it; the worker runs the Python leakage
+// hooks fail-closed and reports back; Go finalizes. A job that ends any other way
+// leaves the set 'failed', and it can be frozen again.
 func (deps ServerDeps) handleFreezeTrainingGoldSet(w http.ResponseWriter, r *http.Request) {
 	modelKey := strings.TrimSpace(chi.URLParam(r, "model_key"))
 	goldSetID := strings.TrimSpace(chi.URLParam(r, "gold_set_id"))
@@ -252,24 +253,10 @@ func (deps ServerDeps) handleFreezeTrainingGoldSet(w http.ResponseWriter, r *htt
 		writeError(w, http.StatusConflict, errors.New("Connect an independent test survey and a verified training inventory first."))
 		return
 	}
-	if goldSet.Status != "draft" && goldSet.Status != "failed" {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "gold set is not freezable from status " + goldSet.Status})
-		return
-	}
-	if _, err := deps.Store.UpdateTrainingGoldSetState(r.Context(), domain.UpdateTrainingGoldSetStateInput{
-		GoldSetID: goldSetID, Status: "freezing",
-	}); err != nil {
-		writeStoreError(w, err)
-		return
-	}
 	job, ok := deps.dispatchTrainingJob(w, r, modelKey, "training.gold_freeze", domain.JSONMap{
 		"gold_set_id": goldSetID,
 	}, nil)
 	if !ok {
-		// Roll the state back so the operator can retry.
-		_, _ = deps.Store.UpdateTrainingGoldSetState(r.Context(), domain.UpdateTrainingGoldSetStateInput{
-			GoldSetID: goldSetID, Status: "failed",
-		})
 		return
 	}
 	trainingDispatchResponse(w, job)

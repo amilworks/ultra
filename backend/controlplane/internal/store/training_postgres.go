@@ -345,6 +345,13 @@ func (s *PostgresStore) CreateTrainingJob(ctx context.Context, input domain.Crea
 				return errReviewJobBusy
 			}
 		}
+		if jobType == "training.gold_freeze" {
+			// The set is being frozen for as long as the job is open.
+			goldSetID, _ := input.Params["gold_set_id"].(string)
+			if _, err := updateTrainingGoldSetStateTx(ctx, tx, domain.UpdateTrainingGoldSetStateInput{GoldSetID: goldSetID, Status: "freezing"}); err != nil {
+				return err
+			}
+		}
 		job, err = scanTrainingJobRow(tx.QueryRow(ctx, `
 INSERT INTO control_training_jobs (
   job_id, model_key, job_type, status, gpu_pool, params, progress_completed, progress_total,
@@ -746,18 +753,6 @@ LIMIT $2`, strings.TrimSpace(modelKey), limit32(limit, 200))
 		return nil, mapPgError(err)
 	}
 	return records, nil
-}
-
-func (s *PostgresStore) UpdateTrainingGoldSetState(ctx context.Context, input domain.UpdateTrainingGoldSetStateInput) (domain.TrainingGoldSetRecord, error) {
-	var record domain.TrainingGoldSetRecord
-	err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
-		record, err = updateTrainingGoldSetStateTx(ctx, tx, input)
-		return err
-	})
-	if err != nil {
-		return domain.TrainingGoldSetRecord{}, err
-	}
-	return record, nil
 }
 
 func updateTrainingGoldSetStateTx(ctx context.Context, tx pgx.Tx, input domain.UpdateTrainingGoldSetStateInput) (domain.TrainingGoldSetRecord, error) {

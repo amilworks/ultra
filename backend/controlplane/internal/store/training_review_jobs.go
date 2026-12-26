@@ -243,7 +243,7 @@ func (s *MemoryStore) applyTrainingResultLocked(j domain.TrainingJobRecord, in *
 	for _, f := range updates {
 		s.training.reviewFrames[f.FrameID] = cloneReview(f)
 	}
-	if j.JobType == "training.gold_freeze" && (in.Status == "failed" || in.Status == "canceled") {
+	if j.JobType == "training.gold_freeze" && trainingJobStatusIsTerminal(in.Status) {
 		id, _ := j.Params["gold_set_id"].(string)
 		if g, ok := s.training.goldSets[id]; ok && g.Status == "freezing" && g.ModelKey == j.ModelKey {
 			g.Status = "failed"
@@ -296,7 +296,7 @@ func applyTrainingResultTx(ctx context.Context, tx pgx.Tx, j domain.TrainingJobR
 			return err
 		}
 	}
-	if j.JobType == "training.gold_freeze" && (in.Status == "failed" || in.Status == "canceled") {
+	if j.JobType == "training.gold_freeze" && trainingJobStatusIsTerminal(in.Status) {
 		if _, err = tx.Exec(ctx, `UPDATE control_training_gold_sets SET status='failed', provenance=jsonb_build_object('worker_failure',$3::text) WHERE gold_set_id=$1 AND model_key=$2 AND status='freezing'`, j.Params["gold_set_id"], j.ModelKey, in.Error); err != nil {
 			return err
 		}

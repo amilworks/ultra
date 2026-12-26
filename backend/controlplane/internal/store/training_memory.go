@@ -266,6 +266,15 @@ func (s *MemoryStore) CreateTrainingJob(ctx context.Context, input domain.Create
 			}
 		}
 	}
+	if jobType == "training.gold_freeze" {
+		// The set is being frozen for as long as the job is open.
+		goldSetID, _ := input.Params["gold_set_id"].(string)
+		set, err := s.nextTrainingGoldSetLocked(domain.UpdateTrainingGoldSetStateInput{GoldSetID: goldSetID, Status: "freezing"})
+		if err != nil {
+			return domain.TrainingJobRecord{}, err
+		}
+		s.training.goldSets[set.GoldSetID] = set
+	}
 	job := domain.TrainingJobRecord{
 		JobID:           jobID,
 		ModelKey:        modelKey,
@@ -589,18 +598,6 @@ func (s *MemoryStore) ListTrainingGoldSets(ctx context.Context, modelKey string,
 	}
 	sort.Slice(records, func(i, j int) bool { return records[i].Version > records[j].Version })
 	return take(records, limit), nil
-}
-
-func (s *MemoryStore) UpdateTrainingGoldSetState(ctx context.Context, input domain.UpdateTrainingGoldSetStateInput) (domain.TrainingGoldSetRecord, error) {
-	_ = ctx
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	record, err := s.nextTrainingGoldSetLocked(input)
-	if err != nil {
-		return domain.TrainingGoldSetRecord{}, err
-	}
-	s.training.goldSets[record.GoldSetID] = record
-	return cloneTrainingGoldSet(record), nil
 }
 
 func (s *MemoryStore) nextTrainingGoldSetLocked(input domain.UpdateTrainingGoldSetStateInput) (domain.TrainingGoldSetRecord, error) {
@@ -1006,8 +1003,8 @@ func validTrainingModelVersionStatus(status string) bool {
 }
 
 // trainingGoldSetTransitionAllowed encodes the gold-set lifecycle:
-// draft→freezing→frozen|failed, failed→freezing (retry), frozen→retired.
-// Once frozen, ONLY →retired is allowed — frozen gold sets are immutable.
+// draft→freezing→frozen|failed, failed→freezing (retry). Frozen gold sets are
+// immutable.
 func trainingGoldSetTransitionAllowed(from string, to string) bool {
 	switch from {
 	case "draft":
@@ -1016,8 +1013,6 @@ func trainingGoldSetTransitionAllowed(from string, to string) bool {
 		return to == "frozen" || to == "failed"
 	case "failed":
 		return to == "freezing"
-	case "frozen":
-		return to == "retired"
 	default:
 		return false
 	}

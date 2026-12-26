@@ -329,7 +329,7 @@ func TestTrainingPromoteVetoOverrideAndRollback(t *testing.T) {
 // transaction defends against a stale-passing candidate after gold changed.
 func TestTrainingStaleGoldHashCannotPromote(t *testing.T) {
 	t.Parallel()
-	router, mem, _ := newTrainingTestRouter(t)
+	router, _, _ := newTrainingTestRouter(t)
 	goldSetID, goldHash := freezeGoldViaAPI(t, router, "yolov5_rarespot", "populated")
 	postBenchmarkResult(t, router, "yolov5_rarespot", "yolov5_rarespot-v0", goldSetID, goldHash, passingDetectionMetrics(0.83))
 	rec, _ := doJSON(t, router, http.MethodPost, "/v2/training/models/yolov5_rarespot/versions", map[string]any{
@@ -340,11 +340,8 @@ func TestTrainingStaleGoldHashCannotPromote(t *testing.T) {
 	}
 	postBenchmarkResult(t, router, "yolov5_rarespot", "yolov5_rarespot-v1", goldSetID, goldHash, passingDetectionMetrics(0.84))
 
-	// Gold v2 freezes AFTER the candidate's passing benchmark: retire v1 gold
-	// and freeze a new one with a different hash.
-	if _, err := mem.UpdateTrainingGoldSetState(t.Context(), domain.UpdateTrainingGoldSetStateInput{GoldSetID: goldSetID, Status: "retired"}); err != nil {
-		t.Fatalf("retire gold: %v", err)
-	}
+	// Gold v2, with a different hash, freezes AFTER the candidate's passing
+	// benchmark.
 	_, _ = freezeGoldViaAPI(t, router, "yolov5_rarespot", "populated")
 
 	rec, veto := doJSON(t, router, http.MethodPost, "/v2/training/model-versions/yolov5_rarespot-v1/promote", nil)

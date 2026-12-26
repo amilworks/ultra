@@ -290,21 +290,21 @@ func TestTrainingGoldSetFreezeLifecycle(t *testing.T) {
 		t.Fatalf("freeze of a missing gold set: err = %v, want ErrNotFound", err)
 	}
 
+	end := func(goldSetID, status, contentHash string) error {
+		result := goldFreeze(goldSetID, contentHash)
+		result.GoldFreeze.State.Status = status
+		_, err := storeTrainingResult(t, memory, TrainingSeedModelKey, result)
+		return err
+	}
+
 	// draft can only move to freezing.
-	for _, illegal := range []string{"frozen", "retired", "failed"} {
-		if _, err := memory.UpdateTrainingGoldSetState(ctx, domain.UpdateTrainingGoldSetStateInput{
-			GoldSetID: draft.GoldSetID,
-			Status:    illegal,
-		}); !errors.Is(err, ErrConflict) {
+	for _, illegal := range []string{"frozen", "failed"} {
+		if err := end(draft.GoldSetID, illegal, "hash-v0"); !errors.Is(err, ErrConflict) {
 			t.Fatalf("draft->%s: err = %v, want ErrConflict", illegal, err)
 		}
 	}
-	freezing, err := memory.UpdateTrainingGoldSetState(ctx, domain.UpdateTrainingGoldSetStateInput{
-		GoldSetID: draft.GoldSetID,
-		Status:    "freezing",
-	})
-	if err != nil || freezing.Status != "freezing" {
-		t.Fatalf("draft->freezing = %+v (err %v)", freezing, err)
+	if _, err := startGoldFreeze(memory, draft); err != nil {
+		t.Fatalf("draft->freezing: %v", err)
 	}
 	// freezing still blocks a second open gold set.
 	if _, err := memory.CreateTrainingGoldSetDraft(ctx, domain.CreateTrainingGoldSetInput{
@@ -325,14 +325,12 @@ func TestTrainingGoldSetFreezeLifecycle(t *testing.T) {
 		t.Fatalf("frozen gold set must carry hash/count/frozen_at/facts: %+v (err %v)", frozen, err)
 	}
 
-	// Frozen is immutable: no transitions except ->retired.
-	for _, illegal := range []string{"freezing", "failed"} {
-		if _, err := memory.UpdateTrainingGoldSetState(ctx, domain.UpdateTrainingGoldSetStateInput{
-			GoldSetID: draft.GoldSetID,
-			Status:    illegal,
-		}); !errors.Is(err, ErrConflict) {
-			t.Fatalf("frozen->%s: err = %v, want ErrConflict", illegal, err)
-		}
+	// Frozen is immutable.
+	if _, err := startGoldFreeze(memory, frozen); !errors.Is(err, ErrConflict) {
+		t.Fatalf("frozen->freezing: err = %v, want ErrConflict", err)
+	}
+	if err := end(frozen.GoldSetID, "failed", ""); !errors.Is(err, ErrConflict) {
+		t.Fatalf("frozen->failed: err = %v, want ErrConflict", err)
 	}
 
 	current, err := memory.GetCurrentTrainingGoldSet(ctx, TrainingSeedModelKey)
@@ -348,39 +346,24 @@ func TestTrainingGoldSetFreezeLifecycle(t *testing.T) {
 	if err != nil || second.Version != 2 {
 		t.Fatalf("second draft = %+v (err %v), want version 2", second, err)
 	}
-	if _, err := memory.UpdateTrainingGoldSetState(ctx, domain.UpdateTrainingGoldSetStateInput{
-		GoldSetID: second.GoldSetID, Status: "freezing",
-	}); err != nil {
+	if _, err := startGoldFreeze(memory, second); err != nil {
 		t.Fatalf("v2 draft->freezing: %v", err)
 	}
-	if _, err := memory.UpdateTrainingGoldSetState(ctx, domain.UpdateTrainingGoldSetStateInput{
-		GoldSetID: second.GoldSetID, Status: "failed",
-	}); err != nil {
+	if err := end(second.GoldSetID, "failed", ""); err != nil {
 		t.Fatalf("v2 freezing->failed: %v", err)
 	}
-	if _, err := memory.UpdateTrainingGoldSetState(ctx, domain.UpdateTrainingGoldSetStateInput{
-		GoldSetID: second.GoldSetID, Status: "freezing",
-	}); err != nil {
+	if _, err := startGoldFreeze(memory, second); err != nil {
 		t.Fatalf("v2 failed->freezing retry: %v", err)
 	}
-	if _, err := memory.UpdateTrainingGoldSetState(ctx, domain.UpdateTrainingGoldSetStateInput{
-		GoldSetID: second.GoldSetID, Status: "frozen", ContentHash: "hash-v1",
-	}); !errors.Is(err, ErrConflict) {
+	if err := end(second.GoldSetID, "frozen", "hash-v1"); !errors.Is(err, ErrConflict) {
 		t.Fatalf("content hash reuse: err = %v, want ErrConflict", err)
 	}
-	if _, err := memory.UpdateTrainingGoldSetState(ctx, domain.UpdateTrainingGoldSetStateInput{
-		GoldSetID: second.GoldSetID, Status: "frozen", ContentHash: "hash-v2", ItemCount: 1,
-	}); err != nil {
+	if err := end(second.GoldSetID, "frozen", "hash-v2"); err != nil {
 		t.Fatalf("v2 freezing->frozen: %v", err)
 	}
 	current, err = memory.GetCurrentTrainingGoldSet(ctx, TrainingSeedModelKey)
 	if err != nil || current.GoldSetID != second.GoldSetID {
 		t.Fatalf("current must be the newest frozen version: %+v (err %v)", current, err)
-	}
-	if _, err := memory.UpdateTrainingGoldSetState(ctx, domain.UpdateTrainingGoldSetStateInput{
-		GoldSetID: draft.GoldSetID, Status: "retired",
-	}); err != nil {
-		t.Fatalf("frozen->retired: %v", err)
 	}
 
 	sets, err := memory.ListTrainingGoldSets(ctx, TrainingSeedModelKey, 0)

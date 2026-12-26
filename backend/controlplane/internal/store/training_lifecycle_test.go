@@ -29,6 +29,7 @@ type lifecycleContractStore interface {
 	ListTrainingGoldItems(context.Context, string, int, int) ([]domain.TrainingGoldItemRecord, error)
 	InsertTrainingCanaryObservation(context.Context, domain.InsertTrainingCanaryObservationInput) (domain.TrainingCanaryObservationRecord, error)
 	CountTrainingTrialRuns(context.Context, string) (int, error)
+	ListTrainingJobs(context.Context, string, string, int) ([]domain.TrainingJobRecord, error)
 }
 
 func TestMemoryTrainingLifecycleContract(t *testing.T) {
@@ -393,7 +394,7 @@ func trainingLifecycleContract(t *testing.T, s lifecycleContractStore, seed func
 		model := newModel(t)
 		gold, err := s.CreateTrainingGoldSetDraft(ctx, domain.CreateTrainingGoldSetInput{ModelKey: model})
 		if err == nil {
-			_, err = s.UpdateTrainingGoldSetState(ctx, domain.UpdateTrainingGoldSetStateInput{GoldSetID: gold.GoldSetID, Status: "freezing"})
+			_, err = startGoldFreeze(s, gold)
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -459,6 +460,53 @@ func trainingLifecycleContract(t *testing.T, s lifecycleContractStore, seed func
 		}
 	})
 
+	t.Run("a gold set is being frozen for as long as its job is open", func(t *testing.T) {
+		model := newModel(t)
+		gold, err := s.CreateTrainingGoldSetDraft(ctx, domain.CreateTrainingGoldSetInput{ModelKey: model})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := func(when, status string, jobs int) {
+			t.Helper()
+			set, err := s.GetTrainingGoldSet(ctx, gold.GoldSetID)
+			all, listErr := s.ListTrainingJobs(ctx, model, "", 0)
+			if err := errors.Join(err, listErr); err != nil || set.Status != status || len(all) != jobs {
+				t.Fatalf("%s the set is %q and has %d jobs (err %v), want %q and %d", when, set.Status, len(all), err, status, jobs)
+			}
+		}
+		first, err := startGoldFreeze(s, gold)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want("with its job", "freezing", 1)
+		if _, err := startGoldFreeze(s, gold); !errors.Is(err, ErrConflict) {
+			t.Fatalf("a second freeze: err = %v, want ErrConflict", err)
+		}
+		want("after a second request", "freezing", 1)
+		if _, err := s.UpdateTrainingJobStatus(ctx, domain.UpdateTrainingJobStatusInput{JobID: first.JobID, Status: "failed"}); err != nil {
+			t.Fatal(err)
+		}
+		want("after the job", "failed", 1)
+		if _, err := s.CreateTrainingJob(ctx, domain.CreateTrainingJobInput{JobID: first.JobID, ModelKey: model, JobType: first.JobType, Params: first.Params}); !errors.Is(err, ErrConflict) {
+			t.Fatalf("a job that exists: err = %v, want ErrConflict", err)
+		}
+		want("after a job that could not be stored", "failed", 1)
+		if _, err := startGoldFreeze(s, domain.TrainingGoldSetRecord{GoldSetID: "unknown", ModelKey: model}); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("an unknown set: err = %v, want ErrNotFound", err)
+		}
+		want("after a request for an unknown set", "failed", 1)
+		second, err := startGoldFreeze(s, gold)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want("after another try", "freezing", 2)
+		lease := leaseTrainingJob(t, s, second.JobID, "trainer", time.Time{})
+		if _, err := s.UpdateTrainingJobStatus(ctx, domain.UpdateTrainingJobStatusInput{JobID: second.JobID, LeaseToken: lease.LeaseToken, Status: "succeeded"}); err != nil {
+			t.Fatal(err)
+		}
+		want("after a job without a result", "failed", 2)
+	})
+
 	t.Run("a gold set is frozen once and as a whole", func(t *testing.T) {
 		model := newModel(t)
 		gold, err := s.CreateTrainingGoldSetDraft(ctx, domain.CreateTrainingGoldSetInput{ModelKey: model})
@@ -480,7 +528,7 @@ func trainingLifecycleContract(t *testing.T, s lifecycleContractStore, seed func
 		var started atomic.Int32
 		for range 10 {
 			starts.Go(func() {
-				_, err := s.UpdateTrainingGoldSetState(ctx, domain.UpdateTrainingGoldSetStateInput{GoldSetID: gold.GoldSetID, Status: "freezing"})
+				_, err := startGoldFreeze(s, gold)
 				if err == nil {
 					started.Add(1)
 				} else if !errors.Is(err, ErrConflict) {

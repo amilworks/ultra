@@ -39,7 +39,9 @@ def test_autonomy_gate_includes_deterministic_deepagents_autonomy_quality_checks
     )[0]
     for expected in [
         "tests/test_live_trace.py",
+        "tests/test_run_job*.py",
         "tests/test_run_papers.py",
+        "tests/test_run_usage.py",
     ]:
         assert expected in target
 

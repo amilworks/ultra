@@ -289,7 +289,9 @@ deepagents-worker-test: ## Run Deep Agents worker transport, lease, redelivery, 
 deepagents-autonomy-test: ## Run deterministic Deep Agents autonomy quality and routing tests
 	cd backend/deepagents_runtime && uv run --frozen --python 3.11 --extra dev pytest -q \
 		tests/test_live_trace.py \
-		tests/test_run_papers.py
+		tests/test_run_job*.py \
+		tests/test_run_papers.py \
+		tests/test_run_usage.py
 
 deepagents-smoke: ## Probe the configured Python Deep Agents vLLM model endpoint
 	OPENAI_BASE_URL=$${OPENAI_BASE_URL:-http://127.0.0.1:8003/v1} OPENAI_MODEL=$${OPENAI_MODEL:-deepseek_v4} \

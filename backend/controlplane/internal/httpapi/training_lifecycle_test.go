@@ -699,6 +699,27 @@ func TestTrainingBenchmarkDispatchCarriesWorkerContractParams(t *testing.T) {
 	}
 }
 
+func TestABenchmarkTakesOnlyAVersionOfItsModel(t *testing.T) {
+	t.Parallel()
+	router, mem, bus := newTrainingTestRouter(t)
+	freezeGoldViaAPI(t, router, "yolov5_rarespot", "populated")
+	mem.SeedTrainingModel(
+		domain.TrainingModelRecord{ModelKey: "megaseg"},
+		domain.TrainingDomainRecord{},
+		domain.TrainingLineageRecord{},
+		domain.TrainingModelVersionRecord{VersionID: "megaseg-v0", ModelKey: "megaseg", Status: "active", WeightsURI: "store:/megaseg/v0.pt"},
+		domain.TrainingModelStatusRecord{}, domain.TrainingGatePolicyRecord{}, nil,
+	)
+	sent := len(bus.TrainingJobs())
+	rec, answer := doJSON(t, router, http.MethodPost, "/v2/training/models/yolov5_rarespot/benchmark/run", map[string]any{"version_id": "megaseg-v0"})
+	if rec.Code != http.StatusBadRequest || answer["error"] != "version does not belong to this model" {
+		t.Fatalf("benchmark of another model's version = %d body=%s", rec.Code, rec.Body)
+	}
+	if jobs := bus.TrainingJobs(); len(jobs) != sent {
+		t.Fatalf("a benchmark was sent: %+v", jobs[sent:])
+	}
+}
+
 func TestTrainingRetrainDispatchCarriesWarmStartWeights(t *testing.T) {
 	t.Parallel()
 	router, _, bus := newTrainingTestRouter(t)

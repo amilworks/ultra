@@ -314,6 +314,10 @@ func (deps ServerDeps) handleDispatchTrainingBenchmark(w http.ResponseWriter, r 
 		writeStoreError(w, err)
 		return
 	}
+	if version.ModelKey != modelKey {
+		writeError(w, http.StatusBadRequest, errors.New("version does not belong to this model"))
+		return
+	}
 	if strings.TrimSpace(version.WeightsURI) == "" {
 		writeJSON(w, http.StatusConflict, map[string]any{
 			"error": "version " + versionID + " has no weights_uri to benchmark",

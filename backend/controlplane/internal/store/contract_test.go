@@ -312,6 +312,18 @@ func (c contract) newFolder(owner someone, input domain.CreateResourceCollection
 	return folder
 }
 
+// newSubfolder and deleteFolder return the error: whether they succeed is what the cases are about.
+func (c contract) newSubfolder(owner someone, parentID string) (domain.ResourceCollectionRecord, error) {
+	return c.store.CreateResourceCollection(c.Context(), domain.CreateResourceCollectionInput{
+		OwnerUserID: owner.userID, OwnerOrgID: owner.orgID, Name: "Slides", ParentCollectionID: parentID,
+	})
+}
+
+func (c contract) deleteFolder(folder domain.ResourceCollectionRecord) error {
+	_, err := c.store.SoftDeleteResourceCollectionForUser(c.Context(), folder.CollectionID, folder.OwnerUserID, folder.OwnerOrgID, time.Time{})
+	return err
+}
+
 func (c contract) addFiles(folder domain.ResourceCollectionRecord, files ...string) domain.AddResourcesToCollectionResult {
 	c.Helper()
 	result, err := c.store.AddResourcesToCollection(c.Context(), domain.AddResourcesToCollectionInput{

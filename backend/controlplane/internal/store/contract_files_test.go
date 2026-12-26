@@ -592,31 +592,51 @@ var folderContract = []contractCase{
 		if child.ParentCollectionID != parent.CollectionID {
 			c.Fatalf("subfolder = %+v", child)
 		}
-		remove := func(folder domain.ResourceCollectionRecord, by someone) error {
-			_, err := c.store.SoftDeleteResourceCollectionForUser(c.Context(), folder.CollectionID, by.userID, by.orgID, time.Time{})
-			return err
-		}
-		c.refuses(remove(parent, stranger), ErrNotFound)
-		c.refuses(remove(parent, owner), ErrConflict)
-		c.must(remove(child, owner))
-		c.must(remove(parent, owner))
-		c.refuses(remove(parent, owner), ErrNotFound)
+		_, err := c.store.SoftDeleteResourceCollectionForUser(c.Context(), parent.CollectionID, stranger.userID, stranger.orgID, time.Time{})
+		c.refuses(err, ErrNotFound)
+		c.refuses(c.deleteFolder(parent), ErrConflict)
+		c.must(c.deleteFolder(child))
+		c.must(c.deleteFolder(parent))
+		c.refuses(c.deleteFolder(parent), ErrNotFound)
 		c.lists(c.folders(owner, domain.ResourceCollectionListInput{}))
 
-		restored, err := c.store.RestoreResourceCollectionForUser(c.Context(), parent.CollectionID, owner.userID, owner.orgID, time.Time{})
-		c.must(err)
-		if restored.Status != "active" {
-			c.Fatalf("restored folder = %+v", restored)
+		for index, folder := range []domain.ResourceCollectionRecord{child, parent} {
+			restored, err := c.store.RestoreResourceCollectionForUser(
+				c.Context(), folder.CollectionID, owner.userID, owner.orgID, time.Now().Add(time.Duration(index)*time.Second))
+			c.must(err)
+			if restored.Status != "active" || restored.ParentCollectionID != folder.ParentCollectionID {
+				c.Fatalf("restored folder = %+v, was %+v", restored, folder)
+			}
 		}
-		c.lists(c.folders(owner, domain.ResourceCollectionListInput{}), parent.CollectionID)
+		c.lists(c.folders(owner, domain.ResourceCollectionListInput{}), parent.CollectionID, child.CollectionID)
 	}},
 
 	{"a folder needs its parent", func(c contract) {
 		owner := newSomeone()
-		_, err := c.store.CreateResourceCollection(c.Context(), domain.CreateResourceCollectionInput{
-			OwnerUserID: owner.userID, OwnerOrgID: owner.orgID, Name: "Slides", ParentCollectionID: domain.NewID("collection"),
-		})
-		c.refuses(err, ErrNotFound)
+		deleted := c.newFolder(owner, domain.CreateResourceCollectionInput{})
+		c.must(c.deleteFolder(deleted))
+		for _, parentID := range []string{domain.NewID("collection"), deleted.CollectionID} {
+			_, err := c.newSubfolder(owner, parentID)
+			c.refuses(err, ErrNotFound)
+		}
+	}},
+
+	{"nothing is put into a folder at the moment it is deleted", func(c contract) {
+		owner := newSomeone()
+		for range 25 {
+			parent := c.newFolder(owner, domain.CreateResourceCollectionInput{})
+			var created, deleted error
+			c.atOnce(
+				func() error { _, created = c.newSubfolder(owner, parent.CollectionID); return nil },
+				func() error { deleted = c.deleteFolder(parent); return nil },
+			)
+			if created == nil {
+				c.refuses(deleted, ErrConflict)
+			} else {
+				c.refuses(created, ErrNotFound)
+				c.must(deleted)
+			}
+		}
 	}},
 
 	{"folders of the same moment are listed by id", func(c contract) {

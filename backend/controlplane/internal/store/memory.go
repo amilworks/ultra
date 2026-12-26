@@ -2497,14 +2497,12 @@ func (s *MemoryStore) CreateResourceCollection(ctx context.Context, input domain
 	if collectionID == "" {
 		collectionID = domain.NewID("collection")
 	}
+	parentCollectionID := strings.TrimSpace(input.ParentCollectionID)
+	if parentCollectionID != "" && s.collections[parentCollectionID].Status != "active" {
+		return domain.ResourceCollectionRecord{}, ErrNotFound
+	}
 	if _, exists := s.collections[collectionID]; exists {
 		return domain.ResourceCollectionRecord{}, ErrConflict
-	}
-	parentCollectionID := strings.TrimSpace(input.ParentCollectionID)
-	if parentCollectionID != "" {
-		if _, exists := s.collections[parentCollectionID]; !exists {
-			return domain.ResourceCollectionRecord{}, ErrNotFound
-		}
 	}
 	now := domain.Now()
 	createdAt := input.CreatedAt

@@ -4035,43 +4035,52 @@ func (s *PostgresStore) CreateResourceCollection(ctx context.Context, input doma
 	if status == "" {
 		status = "active"
 	}
-	now := domain.Now()
 	createdAt := input.CreatedAt
 	if createdAt.IsZero() {
-		createdAt = now
+		createdAt = domain.Now()
 	}
 	updatedAt := input.UpdatedAt
 	if updatedAt.IsZero() {
 		updatedAt = createdAt
 	}
-	row := s.pool.QueryRow(ctx, `
-INSERT INTO control_resource_collections (
+	parentID := strings.TrimSpace(input.ParentCollectionID)
+	var collection domain.ResourceCollectionRecord
+	err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
+		if parentID != "" {
+			// The foreign key is content with a deleted folder: it keeps its row.
+			if err := tx.QueryRow(ctx, `
+SELECT collection_id FROM control_resource_collections
+WHERE collection_id = $1 AND status = 'active'
+FOR SHARE`, parentID).Scan(&parentID); err != nil {
+				return err
+			}
+		}
+		collection, err = scanCollection(tx.QueryRow(ctx, `
+INSERT INTO control_resource_collections AS c (
   collection_id, owner_user_id, owner_org_id, owner_role, project_id, parent_collection_id,
   name, description, collection_type, status, created_at, updated_at, metadata
 )
 VALUES ($1, $2, NULLIF($3, ''), NULLIF($4, ''), NULLIF($5, ''), NULLIF($6, ''),
         $7, NULLIF($8, ''), $9, $10, $11, $12, $13)
-RETURNING collection_id, owner_user_id, COALESCE(owner_org_id, ''), COALESCE(owner_role, ''),
-          COALESCE(project_id, ''), COALESCE(parent_collection_id, ''), name,
-          COALESCE(description, ''), collection_type, status, 0::bigint,
-          created_at, updated_at, metadata`,
-		collectionID,
-		ownerUserID,
-		strings.TrimSpace(input.OwnerOrgID),
-		strings.TrimSpace(input.OwnerRole),
-		strings.TrimSpace(input.ProjectID),
-		strings.TrimSpace(input.ParentCollectionID),
-		strings.TrimSpace(input.Name),
-		strings.TrimSpace(input.Description),
-		collectionType,
-		status,
-		createdAt.UTC(),
-		updatedAt.UTC(),
-		jsonBytes(input.Metadata),
-	)
-	collection, err := scanCollection(row)
+RETURNING `+collectionColumns,
+			collectionID,
+			ownerUserID,
+			strings.TrimSpace(input.OwnerOrgID),
+			strings.TrimSpace(input.OwnerRole),
+			strings.TrimSpace(input.ProjectID),
+			parentID,
+			strings.TrimSpace(input.Name),
+			strings.TrimSpace(input.Description),
+			collectionType,
+			status,
+			createdAt.UTC(),
+			updatedAt.UTC(),
+			jsonBytes(input.Metadata),
+		))
+		return err
+	})
 	if err != nil {
-		return domain.ResourceCollectionRecord{}, mapPgError(err)
+		return domain.ResourceCollectionRecord{}, err
 	}
 	return collection, nil
 }
@@ -4258,49 +4267,36 @@ func (s *PostgresStore) SoftDeleteResourceCollectionForUser(ctx context.Context,
 	if deletedAt.IsZero() {
 		deletedAt = domain.Now()
 	}
-	// Block deleting a folder that still has active subfolders: children keep
-	// pointing at the deleted parent and become unreachable in nested browsing.
-	// To anybody but its owner the folder does not exist.
-	var hasActiveChildren bool
-	if err := s.pool.QueryRow(ctx, `
-	SELECT EXISTS(
-	  SELECT 1
-	  FROM control_resource_collections child
-	  JOIN control_resource_collections c ON c.collection_id = child.parent_collection_id
-	  WHERE child.parent_collection_id = $1 AND child.status = 'active'
-	    AND c.owner_user_id = $2
-	    AND (COALESCE(c.owner_org_id, '') = '' OR c.owner_org_id = $3)
-	)`, strings.TrimSpace(collectionID), strings.TrimSpace(userID), strings.TrimSpace(orgID)).Scan(&hasActiveChildren); err != nil {
-		return domain.ResourceCollectionRecord{}, mapPgError(err)
-	}
-	if hasActiveChildren {
-		return domain.ResourceCollectionRecord{}, fmt.Errorf("%w: collection has active subfolders", ErrConflict)
-	}
-	collection, err := scanCollection(s.pool.QueryRow(ctx, `
-	UPDATE control_resource_collections c
-	SET status = 'deleted',
-	    updated_at = $4
-	WHERE c.collection_id = $1
-	  AND c.owner_user_id = $2
-	  AND (COALESCE(c.owner_org_id, '') = '' OR c.owner_org_id = $3)
-	  AND c.status <> 'deleted'
-	RETURNING c.collection_id, c.owner_user_id, COALESCE(c.owner_org_id, ''), COALESCE(c.owner_role, ''),
-	          COALESCE(c.project_id, ''), COALESCE(c.parent_collection_id, ''), c.name,
-	          COALESCE(c.description, ''), c.collection_type, c.status,
-	          (
-	            SELECT COUNT(m.resource_id) FILTER (WHERE r.status = 'active')::bigint
-	            FROM control_resource_collection_members m
-	            LEFT JOIN control_resources r ON r.resource_id = m.resource_id
-	            WHERE m.collection_id = c.collection_id
-	          ) AS resource_count,
-	          c.created_at, c.updated_at, c.metadata`,
-		strings.TrimSpace(collectionID),
-		strings.TrimSpace(userID),
-		strings.TrimSpace(orgID),
-		deletedAt.UTC(),
-	))
+	var collection domain.ResourceCollectionRecord
+	err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
+		collection, err = lockCollectionTx(ctx, tx, collectionID, userID, orgID)
+		if err != nil {
+			return err
+		}
+		if collection.Status == "deleted" {
+			return ErrNotFound
+		}
+		// Block deleting a folder that still has active subfolders: children keep
+		// pointing at the deleted parent and become unreachable in nested browsing.
+		var hasActiveChildren bool
+		if err := tx.QueryRow(ctx, `
+SELECT EXISTS (
+  SELECT 1 FROM control_resource_collections WHERE parent_collection_id = $1 AND status = 'active'
+)`, collection.CollectionID).Scan(&hasActiveChildren); err != nil {
+			return err
+		}
+		if hasActiveChildren {
+			return fmt.Errorf("%w: collection has active subfolders", ErrConflict)
+		}
+		collection, err = scanCollection(tx.QueryRow(ctx, `
+UPDATE control_resource_collections AS c
+SET status = 'deleted', updated_at = $2
+WHERE c.collection_id = $1
+RETURNING `+collectionColumns, collection.CollectionID, deletedAt.UTC()))
+		return err
+	})
 	if err != nil {
-		return domain.ResourceCollectionRecord{}, mapPgError(err)
+		return domain.ResourceCollectionRecord{}, err
 	}
 	return collection, nil
 }

@@ -643,6 +643,23 @@ def _shape(dset: Any) -> tuple[int, ...]:
     return tuple(dset.shape or ())
 
 
+def _has_own_values(dset: Any) -> bool:
+    """Whether the values of a dataset are in its file.
+
+    HDF5 can also keep them in external raw files, or map a virtual dataset onto datasets of
+    any file. Of those, only a map onto plain datasets of the same file counts.
+    """
+    if dset.external:
+        return False
+    if not dset.is_virtual:
+        return True
+    sources = {(source.file_name, source.dset_name) for source in dset.virtual_sources()}
+    if any(file_name != "." for file_name, _name in sources):
+        return False
+    datasets = [_hard_object_at_path(dset.file, name) for _file_name, name in sources]
+    return all(_is_dataset(own) and not (own.external or own.is_virtual) for own in datasets)
+
+
 def _fits(dset: Any, selection: tuple[int | slice, ...]) -> bool:
     """Whether one read of a selection stays within the limits above.
 
@@ -667,6 +684,8 @@ def _read(dset: Any, selection: tuple[int | slice, ...] = ()) -> Any:
     """Read part of a dataset; axes that the selection leaves out are read whole."""
     if dset.shape is None:
         raise SourceDecodeError(f"{dset.name} has no values")
+    if not _has_own_values(dset):
+        raise SourceDecodeError(f"the values of {dset.name} are not in this file")
     selection += (slice(None),) * (len(dset.shape) - len(selection))
     if not _fits(dset, selection):
         raise SourceTooLargeError(f"{dset.name} is too large to be read for a preview")
@@ -2061,7 +2080,9 @@ def _walk_tree(h5: Any) -> tuple[list[dict[str, Any]], dict[str, int], bool, int
                 shape = _shape(obj)
             except Exception:  # noqa: BLE001
                 dt, shape = None, ()
-            kind = _classify_shallow(name, dt, shape) if dt is not None else None
+            kind = None
+            if dt is not None and _has_own_values(obj):
+                kind = _classify_shallow(name, dt, shape)
             token = kind or "metadata"
             dataset_kinds[token] = dataset_kinds.get(token, 0) + 1
             if kind in _VOLUME_KINDS and shape:
@@ -2317,7 +2338,8 @@ def dataset_summary(path: str, dataset_path: str, *, file_id: str = "") -> dict[
             itemsize = 0
         estimated_bytes = itemsize * element_count if itemsize else None
 
-        shallow = _classify_shallow(name, dt, shape)
+        own_values = _has_own_values(dset)
+        shallow = _classify_shallow(name, dt, shape) if own_values else None
         registration = None
         role_hint = _semantic_role(name, shallow or "")
         if role_hint in {"feature_ids", "euler_angles", "ipf_colors"}:
@@ -2378,8 +2400,8 @@ def dataset_summary(path: str, dataset_path: str, *, file_id: str = "") -> dict[
                 volume_reason = "2-D dataset — no volume axis"
             else:
                 volume_reason = "Dataset has no renderable volume axis"
-        elif not is_volume_kind:
-            volume_reason = None
+        elif not own_values:
+            volume_reason = "The values of this dataset are in another file"
 
         semantic_role = _semantic_role(name, preview_kind or "") if is_volume_kind else None
         render_policy = _render_policy(preview_kind)

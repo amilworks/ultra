@@ -1907,3 +1907,69 @@ def test_a_dataset_without_values_is_described(make_h5):
         hdf5.table_preview(path, "/data")
     (node,) = hdf5.build_hdf5_viewer_info(path)["hdf5"]["tree"]
     assert (node["shape"], node["dtype"]) == ([], "float32")
+
+
+# ---------------------------------------------------------------------------
+# Datasets whose values are not in the file
+# ---------------------------------------------------------------------------
+@pytest.fixture()
+def values_elsewhere_h5(tmp_path):
+    """One plain dataset, and others that keep their values somewhere else."""
+    values = np.random.default_rng(6).random((40, 50)).astype("f4")
+    (tmp_path / "raw.bin").write_bytes(values.tobytes())
+    with h5py.File(tmp_path / "other.h5", "w") as other:
+        other["values"] = values
+    path = str(tmp_path / "file.h5")
+
+    def virtual(source):
+        layout = h5py.VirtualLayout(shape=(80, 50), dtype="f4")
+        layout[:40] = layout[40:] = source
+        return layout
+
+    with h5py.File(path, "w") as f:
+        f["own"] = values
+        f.create_dataset(
+            "raw", shape=(40, 50), dtype="f4", external=[(tmp_path / "raw.bin", 0, values.nbytes)]
+        )
+        f.create_virtual_dataset("map", virtual(h5py.VirtualSource(f["own"])))
+        f["link"] = h5py.ExternalLink("other.h5", "/values")
+        for name, file_name, dataset in [
+            ("map_of_other_file", "other.h5", "values"),
+            ("map_of_raw", ".", "raw"),
+            ("map_of_map", ".", "map"),
+            ("map_of_link", ".", "link"),
+        ]:
+            source = h5py.VirtualSource(file_name, dataset, shape=(40, 50))
+            f.create_virtual_dataset(name, virtual(source))
+    return path
+
+
+@pytest.mark.parametrize(
+    "name", ["raw", "map_of_other_file", "map_of_raw", "map_of_map", "map_of_link"]
+)
+def test_a_dataset_with_values_in_another_file_is_listed_without_a_preview(
+    values_elsewhere_h5, name
+):
+    for view in (hdf5.slice_png, hdf5.atlas_png, hdf5.scalar_volume, hdf5.table_preview):
+        with pytest.raises(SourceDecodeError, match="not in this file"):
+            view(values_elsewhere_h5, f"/{name}")
+    assert hdf5.dataset_histogram(values_elsewhere_h5, f"/{name}")["sample_count"] == 0
+    summary = hdf5.dataset_summary(values_elsewhere_h5, f"/{name}")
+    assert summary["dtype"] == "float32"
+    assert summary["preview_kind"] is summary["sample_values"] is None
+    assert summary["sample_statistics"]["sample_count"] == 0
+    assert summary["volume_reason"] == "The values of this dataset are in another file"
+    tree = hdf5.build_hdf5_viewer_info(values_elsewhere_h5)["hdf5"]["tree"]
+    assert {node["name"]: node["preview_kind"] for node in tree}[name] is None
+
+
+def test_a_map_onto_datasets_of_the_same_file_is_shown(values_elsewhere_h5):
+    summary = hdf5.dataset_summary(values_elsewhere_h5, "/map")
+    assert (summary["preview_kind"], summary["shape"]) == ("scalar_volume", [80, 50])
+    with h5py.File(values_elsewhere_h5) as f:
+        own = f["own"][()]
+    pixels = hdf5.scalar_volume(values_elsewhere_h5, "/map")["data"]
+    assert pixels == np.concatenate([own, own]).tobytes()
+    # The largest dataset that can be shown is the one a thumbnail shows.
+    assert hdf5.default_dataset_path(values_elsewhere_h5) == "/map"
+    assert hdf5.thumbnail_png(values_elsewhere_h5).startswith(_PNG_MAGIC)

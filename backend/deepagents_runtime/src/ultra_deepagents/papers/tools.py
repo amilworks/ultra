@@ -141,22 +141,11 @@ def ingest_arxiv_pdf(
 ) -> dict[str, Any]:
     arxiv_id = normalize_arxiv_id(arxiv_id_or_url)
     paper_id = _safe_paper_id(f"arxiv_{arxiv_id}")
-    paper_dir = _paper_dir(context, paper_id, cache_root=cache_root)
-    if (paper_dir / "manifest.json").exists():
-        manifest = _read_json(paper_dir / "manifest.json")
-        return {
-            "ok": True,
-            "paper_id": paper_id,
-            "cached": True,
-            "page_count": manifest.get("page_count", 0),
-            "chunk_count": manifest.get("chunk_count", 0),
-            "extraction_status": manifest.get("extraction_status", "unknown"),
-        }
-
     url = f"https://arxiv.org/pdf/{arxiv_id}.pdf"
+    _, cached_pdf = _cached_paper(_paper_dir(context, paper_id, cache_root=cache_root))
     return _index_pdf(
         context,
-        _download_arxiv_pdf(url),
+        cached_pdf or _download_arxiv_pdf(url),
         paper_id=paper_id,
         cache_root=cache_root,
         source_url=url,
@@ -208,18 +197,15 @@ def _index_pdf(
     source_url: str,
     title: str,
 ) -> dict[str, Any]:
-    sha256 = hashlib.sha256(pdf).hexdigest()
     text_extraction = _text_extraction()
     papers = _paper_root(context, cache_root=cache_root)
     # Other runs of this user may be reading the paper. It stays if it is there already, and gets
     # its place in one step if not.
-    try:
-        known = _read_json(papers / paper_id / "manifest.json")
-    except (OSError, ValueError):
-        known = {}
-    if (known.get("sha256"), known.get("text_extraction")) == (sha256, text_extraction):
+    known, cached_pdf = _cached_paper(papers / paper_id)
+    if cached_pdf == pdf and known.get("text_extraction") == text_extraction:
         return _ingested(known)
 
+    sha256 = hashlib.sha256(pdf).hexdigest()
     pages = _extract_pdf_pages_from_bytes(pdf, source_pdf_sha256=sha256)
     chunks = _chunk_pages(paper_id, pages)
     manifest = {
@@ -240,6 +226,18 @@ def _index_pdf(
         _write_jsonl(folder / "chunks.jsonl", chunks)
         _write_json(folder / "manifest.json", manifest)
     return _ingested(manifest)
+
+
+def _cached_paper(paper_dir: Path) -> tuple[dict[str, Any], bytes | None]:
+    """The manifest and the PDF of a paper, if the PDF is still the one that was ingested."""
+    try:
+        manifest = _read_json(paper_dir / "manifest.json")
+        pdf = _read_bounded_pdf_bytes(paper_dir / "paper.pdf")
+    except (OSError, ValueError):
+        return {}, None
+    if hashlib.sha256(pdf).hexdigest() != manifest.get("sha256"):
+        return {}, None
+    return manifest, pdf
 
 
 def _text_extraction() -> dict[str, str]:

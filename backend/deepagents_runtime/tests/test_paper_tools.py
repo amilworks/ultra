@@ -5,7 +5,9 @@ import hashlib
 import io
 import json
 import re
+import shutil
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from functools import partial
@@ -318,14 +320,7 @@ def test_an_arxiv_paper_is_downloaded_once(tmp_path: Path, monkeypatch: pytest.M
     assert asked == ["https://arxiv.org/pdf/1706.03762.pdf"]
     assert first["paper_id"] == "arxiv_1706.03762"
     assert first["sha256"] == hashlib.sha256(pdf.read_bytes()).hexdigest()
-    assert second == {
-        "ok": True,
-        "cached": True,
-        "paper_id": "arxiv_1706.03762",
-        "page_count": 2,
-        "chunk_count": 2,
-        "extraction_status": "ok",
-    }
+    assert second == first
 
 
 def test_an_arxiv_pdf_over_the_limit_leaves_nothing_behind(
@@ -486,6 +481,10 @@ def _ingest_upload(run: AgentRunContext) -> str:
     return paper["paper_id"]
 
 
+def _ingest_from_arxiv(run: AgentRunContext) -> str:
+    return _call("ingest_arxiv_paper", run, arxiv_id_or_url="1706.03762")["paper_id"]
+
+
 @pytest.mark.parametrize("at_once", [1, 2])
 def test_two_files_with_one_name_are_two_papers(tmp_path: Path, at_once: int) -> None:
     findings = ["The alloy melts.", "The alloy holds."]
@@ -526,6 +525,20 @@ def test_an_older_paper_is_found_by_its_id_but_not_by_a_file_name(tmp_path: Path
     assert failure["error"] == "paper_not_ingested"
 
 
+def test_two_papers_whose_hashes_begin_alike_are_not_mistaken(tmp_path: Path) -> None:
+    runs = [
+        _run_with_report(tmp_path, number, finding)
+        for number, finding in enumerate(["The alloy melts.", "The alloy holds."])
+    ]
+    first, second = map(_ingest_upload, runs)
+    shutil.rmtree(_paper_folder(tmp_path, second))
+    _paper_folder(tmp_path, first).rename(_paper_folder(tmp_path, second))
+
+    assert _ingest_upload(runs[1]) == second
+    [page] = _call("read_paper_pages", runs[1], paper_id=second, pages="1")["pages"]
+    assert page["text"] == "The alloy holds."
+
+
 def test_a_paper_that_is_there_already_stays_as_it_is(tmp_path: Path) -> None:
     run = _run_with_report(tmp_path, 0, "The alloy melts.")
     paper_id = _ingest_upload(run)
@@ -535,20 +548,46 @@ def test_a_paper_that_is_there_already_stays_as_it_is(tmp_path: Path) -> None:
     assert _paper_folder(tmp_path, paper_id).stat().st_ino == folder.st_ino
 
 
-def test_a_paper_is_ingested_again_for_another_extractor(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(("ingest", "downloads"), [(_ingest_upload, 0), (_ingest_from_arxiv, 1)])
+def test_the_text_of_a_paper_is_extracted_again_for_another_extractor(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ingest: Callable[[AgentRunContext], str],
+    downloads: int,
 ) -> None:
     run = _run_with_report(tmp_path, 0, "The alloy melts.")
+    report = (tmp_path / "uploads" / "file-0__report.pdf").read_bytes()
+    asked = _answer_for_arxiv(monkeypatch, httpx.Response(200, content=report))
     with monkeypatch.context() as patch:
         patch.setattr(paper_tools, "PAPER_TEXT_PIPELINE_REVISION", "ultra-page-text-v0")
-        paper_id = _ingest_upload(run)
+        paper_id = ingest(run)
     bind = partial(
         _call, "bind_paper_text_literal", run, paper_id=paper_id, page=1, exact_text="melts"
     )
 
     assert bind()["error"] == "paper_text_identity_unavailable"
-    assert _ingest_upload(run) == paper_id
+    assert ingest(run) == paper_id
     assert bind()["exact_substring"] == "melts"
+    assert len(asked) == downloads
+
+
+@pytest.mark.parametrize(("ingest", "downloads"), [(_ingest_upload, 0), (_ingest_from_arxiv, 2)])
+def test_a_paper_whose_pdf_is_damaged_in_the_cache_is_ingested_again(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ingest: Callable[[AgentRunContext], str],
+    downloads: int,
+) -> None:
+    run = _run_with_report(tmp_path, 0, "The alloy melts.")
+    report = (tmp_path / "uploads" / "file-0__report.pdf").read_bytes()
+    asked = _answer_for_arxiv(monkeypatch, httpx.Response(200, content=report))
+    cached_pdf = _paper_folder(tmp_path, ingest(run)) / "paper.pdf"
+    cached_pdf.write_bytes(report[:100])
+
+    ingest(run)
+
+    assert cached_pdf.read_bytes() == report
+    assert len(asked) == downloads
 
 
 def test_the_name_of_a_pdf_needs_no_latin_letter(tmp_path: Path) -> None:

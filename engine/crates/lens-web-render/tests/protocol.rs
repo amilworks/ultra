@@ -182,6 +182,7 @@ fn report() -> Report {
         ignored: vec![Ignored::Time],
         loading: 1,
         problem: Some(Failure::Server),
+        keeps_picture: false,
     }
 }
 

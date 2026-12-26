@@ -470,6 +470,7 @@ impl Planner {
             ignored: ignored.clone(),
             loading: self.loader.active(),
             problem: self.loader.problem(&wishes.list),
+            keeps_picture: false,
         };
         plan
     }

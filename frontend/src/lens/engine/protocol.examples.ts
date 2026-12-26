@@ -243,6 +243,7 @@ export const tick: Whole<P.TickMessage> = {
         "kind": "time"
       }
     ],
+    "keepsPicture": false,
     "loading": 1,
     "problem": "server",
     "shown": {

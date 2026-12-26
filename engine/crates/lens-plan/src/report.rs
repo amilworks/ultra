@@ -40,6 +40,9 @@ pub struct Report {
     pub loading: usize,
     /// The most serious reason why something in sight does not arrive.
     pub problem: Option<Failure>,
+    /// Whether the canvas still has the picture of a source that was left, and nothing of this
+    /// one. Whoever draws fills this in.
+    pub keeps_picture: bool,
 }
 
 /// How far the picture in a viewport is.

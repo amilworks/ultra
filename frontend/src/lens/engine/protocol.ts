@@ -302,6 +302,9 @@ export interface Report {
   loading: number;
   /** The most serious reason why something in sight does not arrive. */
   problem: Failure | null;
+  /** Whether the canvas still has the picture of a source that was left, and nothing of this
+   * one. */
+  keepsPicture: boolean;
 }
 
 export type ViewportState =
@@ -523,8 +526,9 @@ export type RenderCommand =
     }
   /** `file` is the number under which the data workers know it. */
   | { kind: "open"; file: number; info: SourceInfo }
-  /** Empties the canvas. */
-  | { kind: "close" }
+  /** Empties the canvas. A picture that is kept stays until there is one of the next file, and for
+   * a quarter of a second at most. */
+  | { kind: "close"; keepsPicture: boolean }
   | { kind: "view"; view: View }
   | { kind: "stage"; stage: Stage }
   | { kind: "gesture"; viewport: number; gesture: Gesture }

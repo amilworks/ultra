@@ -263,6 +263,23 @@ describe("a file", () => {
     await expect(next).resolves.toBe(opened);
   });
 
+  it("can leave its picture on the canvas until the next one is there", async () => {
+    const world = build();
+    await settle();
+    await show(world);
+    const closings = () => world.latest().all("close").map(({ keepsPicture }) => keepsPicture);
+    world.engine.close({ keepsPicture: true });
+    expect(closings()).toEqual([true]);
+    // Somebody goes on before it is open. The renderer knows how long it has kept the picture.
+    world.engine.open(document_).catch(() => undefined);
+    world.engine.close({ keepsPicture: true });
+    expect(closings()).toEqual([true, true]);
+    // There is no other file, but the picture has to go.
+    world.engine.close();
+    world.engine.close();
+    expect(closings()).toEqual([true, true, false]);
+  });
+
   it("may be one that cannot be shown", async () => {
     const world = build();
     await settle();

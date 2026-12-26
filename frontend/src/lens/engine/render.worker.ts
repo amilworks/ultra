@@ -254,7 +254,8 @@ const obey = (engine: LensRenderer, command: RenderCommand) => {
       hasView = false;
       // Nobody waits any more.
       capture = null;
-      engine.closeSource();
+      if (command.keepsPicture) engine.leaveSource();
+      else engine.closeSource();
       break;
     case "open":
       file = command.file;

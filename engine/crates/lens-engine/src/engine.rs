@@ -89,6 +89,19 @@ pub struct Tick {
 /// Milliseconds per tick for copying bricks to the GPU.
 const UPLOAD_MS: f64 = 3.0;
 
+/// So long the canvas keeps the picture of a source that was left. If it stayed for longer, it would
+/// be taken for the picture that somebody waits for.
+const HOLD_MS: f64 = 250.0;
+
+/// While the canvas keeps the picture of a source that was left.
+#[derive(Debug)]
+struct Hold {
+    until: f64,
+    /// Whether the host has said what it wants to see of the next source. Before that, the engine
+    /// draws something that suits any source.
+    has_view: bool,
+}
+
 /// The engine. See the [crate] documentation.
 #[derive(Debug)]
 pub struct Engine {
@@ -114,6 +127,7 @@ pub struct Engine {
     unproven: bool,
     /// When to plan again although nothing has happened.
     plan_at: Option<f64>,
+    hold: Option<Hold>,
     /// What the last plan says.
     planned: Report,
     /// What the host was told last.
@@ -143,6 +157,7 @@ impl Engine {
             held_up: false,
             unproven: false,
             plan_at: None,
+            hold: None,
             planned: Report::default(),
             told: Report::default(),
             brick: Vec::new(),
@@ -157,6 +172,26 @@ impl Engine {
 
     /// Forgets the source, with its view and its cameras, and empties the viewports.
     pub fn close(&mut self) {
+        self.hold = None;
+        self.forget();
+    }
+
+    /// Forgets the source like [`Self::close`], but its picture stays on the canvas until there is
+    /// something to see of the next one in every viewport, and for a quarter of a second at most.
+    /// This is for a host that goes from one picture of a file to the next.
+    pub fn leave(&mut self) {
+        // Whoever goes on before the next picture is there does not keep the first one for longer.
+        let until = self.hold.as_ref().map(|hold| hold.until);
+        let until = until.unwrap_or_else(|| self.clock.now() + HOLD_MS);
+        self.hold = Some(Hold { until, has_view: false });
+        self.forget();
+    }
+
+    /// Lets the source go, with everything that was asked for it and the view of it.
+    fn forget(&mut self) {
+        if let Some(hold) = &mut self.hold {
+            hold.has_view = false;
+        }
         // These are the requests of the planner.
         self.cancelled.extend(self.jobs.drain().map(|(id, _)| id));
         self.cancelled.sort_unstable();
@@ -170,18 +205,21 @@ impl Engine {
     }
 
     /// Closes the source and shows another one. Until [`Self::set_view`] is called, a view is
-    /// shown that suits any source.
+    /// shown that suits any source. A picture that was kept by [`Self::leave`] stays.
     ///
     /// # Errors
     /// When the description contradicts itself. The engine then shows nothing.
     pub fn open(&mut self, source: SourceInfo) -> Result<(), SourceError> {
-        self.close();
+        self.forget();
         self.planner.open(source).map(|_| ())
     }
 
     /// Changes what is shown.
     pub fn set_view(&mut self, view: &View) {
         self.planner.set_view(view);
+        if let Some(hold) = &mut self.hold {
+            hold.has_view = self.planner.source().is_some();
+        }
         self.changed = true;
     }
 
@@ -296,6 +334,15 @@ impl Engine {
                 viewport.state = State::Loading;
             }
         }
+        if let Some(hold) = &self.hold {
+            let is_drawn = |viewport: &ViewportReport| viewport.state != State::Loading;
+            let is_there = hold.has_view && report.viewports.iter().all(is_drawn);
+            tick.show = is_there || hold.until <= now;
+            if tick.show {
+                self.hold = None;
+            }
+        }
+        report.keeps_picture = self.hold.is_some();
         if report != self.told {
             self.told = report.clone();
             tick.report = Some(report);
@@ -305,7 +352,8 @@ impl Engine {
             || !self.arrived.is_empty()
             || self.stopwatch.is_running()
             || is_checking;
-        let times = [self.pacing.wake(now), self.plan_at, soon.then_some(now)];
+        let held_until = self.hold.as_ref().map(|hold| hold.until);
+        let times = [self.pacing.wake(now), self.plan_at, held_until, soon.then_some(now)];
         tick.wake = times.into_iter().flatten().reduce(f64::min);
         tick
     }

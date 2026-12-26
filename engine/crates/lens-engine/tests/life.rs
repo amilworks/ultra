@@ -516,6 +516,71 @@ fn a_closed_source_leaves_empty_viewports() {
     assert!(host.report.viewports.iter().all(|v| v.exact && v.state == State::Complete));
 }
 
+/// Somebody goes from one picture of a file to the next, and wants to compare them.
+#[test]
+fn the_picture_of_a_source_that_was_left_stays_until_the_next_one_is_there() {
+    let mut host = Host::new(1);
+    host.rest();
+    host.engine.leave();
+    assert!(!host.tick().show, "it stays on the canvas");
+    let gone = Report { keeps_picture: true, ..Report::default() };
+    assert_eq!(host.report, gone, "but the host hears that the source is gone");
+    host.engine.open(host.phantom.info.clone()).unwrap();
+    // The engine has a view of its own for every source. The host has not asked for that.
+    for _ in 0..5 {
+        assert!(!host.tick().show);
+    }
+    host.engine.set_view(&plain(&host.phantom));
+    loop {
+        let tick = host.tick();
+        let is_there = host.report.viewports.iter().all(|v| v.state != State::Loading);
+        assert_eq!((tick.show, host.report.keeps_picture), (is_there, !is_there));
+        if is_there {
+            break;
+        }
+    }
+    host.rest();
+    assert!(host.report.viewports.iter().all(|v| v.exact));
+}
+
+#[test]
+fn the_picture_of_a_source_that_was_left_goes_after_a_quarter_of_a_second() {
+    let mut host = Host::new(1);
+    host.rest();
+    host.delay = 1000; // Nothing of the next source arrives.
+    let start = host.now();
+    // Whoever goes on quickly does not see it for longer.
+    for _ in 0..4 {
+        host.engine.leave();
+        host.engine.open(host.phantom.info.clone()).unwrap();
+        host.engine.set_view(&plain(&host.phantom));
+        assert!(!host.tick().show);
+    }
+    let shown = loop {
+        let tick = host.tick();
+        if tick.show {
+            break host.now();
+        }
+        assert!(host.report.keeps_picture);
+        assert!(tick.wake.is_some_and(|at| at <= start + 270.0), "nothing else may wake it");
+    };
+    // The host may have waited for that, because it cannot know how busy the engine is.
+    assert!(!host.report.keeps_picture);
+    assert!((250.0..=270.0).contains(&(shown - start)), "after {} ms", shown - start);
+}
+
+/// Another file follows. Nothing of the one before may be seen under its name.
+#[test]
+fn a_source_that_is_closed_after_it_was_left_leaves_empty_viewports() {
+    let mut host = Host::new(1);
+    host.rest();
+    host.engine.leave();
+    assert!(!host.tick().show);
+    host.engine.close();
+    assert!(host.tick().show, "the canvas is emptied at once");
+    assert_eq!(host.report, Report::default());
+}
+
 /// A canvas may be larger than the GPU can draw, on a wall of screens.
 #[test]
 fn a_canvas_that_is_too_large_gets_fewer_pixels() {

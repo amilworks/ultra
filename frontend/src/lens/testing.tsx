@@ -230,6 +230,7 @@ export const reportOn = (session: LensSession, change: Partial<Report> = {}): Re
     ignored: [],
     loading: 0,
     problem: null,
+    keepsPicture: false,
     ...change,
   };
 };

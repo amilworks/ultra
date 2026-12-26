@@ -45,6 +45,7 @@ const standIn = () => {
     },
     openSource: note("openSource"),
     closeSource: note("closeSource"),
+    leaveSource: note("leaveSource"),
     setView: note("setView"),
     setStage: note("setStage"),
     gesture: note("gesture"),
@@ -242,7 +243,7 @@ describe("the render worker", () => {
     expect(posted).toEqual([]);
     say(firstView);
     await tick({ report: complete });
-    say({ kind: "close" });
+    say({ kind: "close", keepsPicture: false });
     await tick({ report: loading });
     // The engine forgets one that comes while the next file opens.
     say(firstView);
@@ -250,6 +251,17 @@ describe("the render worker", () => {
     await tick({ report: complete });
     expect(posted).toEqual([{ kind: "report", file: 3, report: complete }]);
     expect(engine.calls.map(([name]) => name)).toContain("closeSource");
+  });
+
+  it("empties the canvas after a file, or leaves its picture there", async () => {
+    const { engine, say, tick } = await startWithGpu();
+    for (const keepsPicture of [true, false]) {
+      say(openFile);
+      say({ kind: "close", keepsPicture });
+      await tick({});
+    }
+    const told = engine.calls.map(([name]) => String(name)).filter((name) => /Source$/.test(name));
+    expect(told).toEqual(["openSource", "leaveSource", "openSource", "closeSource"]);
   });
 
   it("reports also what the engine has said before the view, or about the last file", async () => {
@@ -625,7 +637,7 @@ describe("a picture to save", () => {
     await frame();
     expect(answersOf(posted)).toEqual([none(5), none(6), none(7)]);
     // Nobody waits for a picture of a file that was closed.
-    say({ kind: "close" });
+    say({ kind: "close", keepsPicture: false });
     engine.calls.length = 0;
     await tick({ report: { ...complete } });
     expect(count(engine, "capture")).toBe(0);

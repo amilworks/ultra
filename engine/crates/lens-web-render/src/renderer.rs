@@ -126,6 +126,15 @@ impl LensRenderer {
         self.engine.close();
     }
 
+    /// Forgets the source. Its picture stays on the canvas until there is one of the next source,
+    /// and for a quarter of a second at most.
+    #[wasm_bindgen(js_name = leaveSource)]
+    pub fn leave_source(&mut self) {
+        self.engine.leave();
+        // What the canvas does not show yet is not to be kept.
+        self.behind = false;
+    }
+
     /// Shows another source, given as JSON of the type `SourceInfo`.
     ///
     /// # Errors

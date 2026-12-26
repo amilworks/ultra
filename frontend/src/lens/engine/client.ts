@@ -124,6 +124,8 @@ export class LensEngine {
   private previous: HTMLElement | null = null;
 
   private file: { number: number; document: LensDocument; opened: Opened | null } | null = null;
+  /** Whether the canvas may still have the picture of the file before. */
+  private keepsPicture = false;
   private opening: Waiting | null = null;
   private view: View | null = null;
   private stage: Stage | null = null;
@@ -162,7 +164,8 @@ export class LensEngine {
    * it cannot be shown. */
   open(document: LensDocument): Promise<Opened> {
     if (this.over) return Promise.reject(this.over);
-    this.close();
+    // Without a file, the canvas may have a picture that was kept until this one is there.
+    this.close({ keepsPicture: !this.file });
     const opened = new Promise<Opened>((resolve, reject) => {
       this.opening = { resolve: resolve as Waiting["resolve"], reject };
     });
@@ -171,8 +174,10 @@ export class LensEngine {
     return opened;
   }
 
-  /** Forgets the file and empties the viewports at once. */
-  close(): void {
+  /** Forgets the file and empties the viewports at once. If the next one is another picture of the
+   * same file, the present one can stay on the canvas until that is there. After a quarter of a
+   * second it goes in any case. */
+  close({ keepsPicture = false }: { keepsPicture?: boolean } = {}): void {
     this.opening?.reject(superseded());
     this.opening = null;
     this.rejectAll(this.questions);
@@ -180,9 +185,11 @@ export class LensEngine {
     this.expectAnother();
     this.cameras.clear();
     this.view = null;
-    if (!this.file) return;
+    // The canvas is empty, or keeps what it has.
+    if (!this.file && (keepsPicture || !this.keepsPicture)) return;
     this.file = null;
-    this.tell({ kind: "close" });
+    this.keepsPicture = keepsPicture;
+    this.tell({ kind: "close", keepsPicture });
     for (const thread of this.data) thread.post({ kind: "close" });
   }
 

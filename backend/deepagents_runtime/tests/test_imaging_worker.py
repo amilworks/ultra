@@ -448,9 +448,9 @@ def test_failure_marker_io_failure_is_naked_not_terminated(monkeypatch, tmp_path
         ),
     )
     monkeypatch.setattr(
-        worker.tempfile,
-        "mkstemp",
-        lambda **_kwargs: (_ for _ in ()).throw(OSError("disk temporarily unavailable")),
+        worker,
+        "write_atomic",
+        lambda *_args: (_ for _ in ()).throw(OSError("disk temporarily unavailable")),
     )
 
     msg = Message(job, attempt=5)

@@ -70,17 +70,17 @@ func (deps ServerDeps) checkViewerCalibration(w http.ResponseWriter, r *http.Req
 		writeStoreError(w, err)
 		return false
 	}
-	info, timeCount, channelCount, _, err := deps.sourceImageServiceViewerInfo(r.Context(), path)
+	info, _, _, _, err := deps.sourceImageServiceViewerInfo(r.Context(), path)
 	if err != nil {
 		writeImageSourceAuthorityError(w, r, err)
 		return false
 	}
-	sanitizeScalarMaskCapability(info, deps.resourceRecordFromCatalog(root, resource))
-	if _, capable := jsonObject(info["scalar_mask_capability"]); !capable {
+	source, maskable := maskSourceOf(info, deps.resourceRecordFromCatalog(root, resource))
+	if !maskable {
 		writeError(w, http.StatusUnprocessableEntity, errors.New("mask calibration is unsupported for this source"))
 		return false
 	}
-	checked, revisions, err := validateViewerCalibrationMetadata(calibration, resource.SHA256, timeCount, channelCount, capabilityDtype(info))
+	checked, revisions, err := validateViewerCalibrationMetadata(calibration, source)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return false

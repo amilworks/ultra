@@ -1627,7 +1627,7 @@ func TestParseMaskSliceRequestRejectsNonCanonicalOrAmbiguousSelectors(t *testing
 		nil,
 	)
 	parsed, err := parseMaskSliceRequest(valid)
-	if err != nil || !parsed.enabled || parsed.thresholdRaw != "120.5" {
+	if err != nil || !parsed.enabled || parsed.threshold != 120.5 {
 		t.Fatalf("valid mask selectors parsed as (%+v, %v)", parsed, err)
 	}
 	intensity := httptest.NewRequest(
@@ -2377,21 +2377,14 @@ func TestV2UploadDisplayHistogramPreservesExactScientificSelection(t *testing.T)
 					gotTime,
 				)
 			}
-			var response map[string]any
+			var response uploadHistogramResponse
 			if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 				t.Fatal(err)
 			}
-			channels, channelsOK := jsonNonNegativeIntSlice(response["channels"])
-			histogram, histogramOK := jsonObject(response["histogram"])
-			histogramChannels, histogramChannelsOK := jsonNonNegativeIntSlice(
-				histogram["channel_indices"],
-			)
-			timeIndex, timeOK := jsonInt(histogram["time_index"])
-			if !channelsOK || !histogramOK || !histogramChannelsOK ||
-				!slices.Equal(channels, []int{0, 2}) ||
-				!slices.Equal(histogramChannels, []int{0, 2}) ||
-				!timeOK || timeIndex != 1 {
-				t.Fatalf("display histogram lost exact identity: %#v", response)
+			if !slices.Equal(response.Channels, []int{0, 2}) ||
+				!slices.Equal(response.Histogram.ChannelIndices, []int{0, 2}) ||
+				response.Histogram.TimeIndex != 1 {
+				t.Fatalf("display histogram lost exact identity: %+v", response)
 			}
 		})
 	}
@@ -2443,6 +2436,12 @@ func TestMapImageServiceDisplayHistogramRejectsIdentityMismatch(t *testing.T) {
 			}
 		})
 	}
+	core := valid()
+	withoutEachKey(core, func(key string) {
+		if _, err := mapImageServiceDisplayHistogram(core, "file", 2, []int{0, 2}, 1); err == nil {
+			t.Errorf("accepted a histogram without %s", key)
+		}
+	})
 }
 
 func TestParseExactHistogramChannelRejectsRepeatedLegacySelector(t *testing.T) {
@@ -2525,6 +2524,13 @@ func TestMapImageServiceHistogramRejectsMalformedScientificEvidence(t *testing.T
 			}
 		})
 	}
+
+	core := valid()
+	withoutEachKey(core, func(key string) {
+		if _, err := mapImageServiceHistogram(core, "file", "source-sha", 0, 2, 2); err == nil {
+			t.Errorf("accepted evidence without %s", key)
+		}
+	})
 
 	stratified := valid()
 	stratified["sampling"].(map[string]any)["strategy"] = "stratified-z-spatial"

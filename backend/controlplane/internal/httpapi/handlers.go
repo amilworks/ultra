@@ -1260,25 +1260,6 @@ type uploadSessionFileCompleteResponse struct {
 	Resource uploadedFileRecord             `json:"resource"`
 }
 
-type uploadHistogramResponse struct {
-	FileID      string                 `json:"file_id"`
-	Bins        int                    `json:"bins"`
-	DType       string                 `json:"dtype"`
-	Channels    []int                  `json:"channels"`
-	Source      string                 `json:"source"`
-	SampleCount int                    `json:"sample_count"`
-	Histogram   uploadHistogramPayload `json:"histogram"`
-}
-
-type uploadHistogramPayload struct {
-	Bins           []int     `json:"bins"`
-	Edges          []float64 `json:"edges"`
-	Min            float64   `json:"min"`
-	Max            float64   `json:"max"`
-	ChannelIndices []int     `json:"channel_indices"`
-	TimeIndex      int       `json:"time_index"`
-}
-
 type resourceRecord struct {
 	FileID               string                      `json:"file_id"`
 	OriginalName         string                      `json:"original_name"`

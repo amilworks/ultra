@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -841,6 +842,54 @@ func TestNiftiViewerManifestEmitsOrientationAndRescale(t *testing.T) {
 	}
 	if !sliceContains(resp.Viewer.DisplayCapabilities, "orientation_markers") {
 		t.Fatalf("missing orientation_markers capability: %v", resp.Viewer.DisplayCapabilities)
+	}
+}
+
+// A volume that is larger than all volumes in flight may be together never fits. The header says so before a voxel is
+// read: one of these files ends after its header.
+func TestAVolumeAboveTheBudgetIsShownAsSlicesOnly(t *testing.T) {
+	control := newImagingTest(t, "", "")
+	header := buildNiftiTestHeader(niftiTestHeader{})
+	const width, height = 4096, 2048
+	depth := scalarVolumeInFlightBudget.maxBytes/(width*height*2) + 1
+	for index, dimension := range []uint16{width, height, uint16(depth)} {
+		binary.LittleEndian.PutUint16(header[42+index*2:], dimension)
+	}
+	get := func(fileID, route string) *httptest.ResponseRecorder {
+		return getAsOwner(t, control.router, "/v2/uploads/"+fileID+route, nil)
+	}
+
+	answer := get(uploadNamedFileForProxyTest(t, control.router, "header.nii", header), "/scalar-volume")
+	if answer.Code != http.StatusRequestEntityTooLarge || answer.Header().Get("Retry-After") != "" {
+		t.Errorf("scalar volume: status = %d, Retry-After = %q, body = %s", answer.Code, answer.Header().Get("Retry-After"), answer.Body)
+	}
+
+	fileID := uploadNamedFileForProxyTest(t, control.router, "large.nii", header)
+	if err := os.Truncate(uploadedSourcePathForTest(t, control.root, fileID), 352+width*height*2*depth); err != nil {
+		t.Fatal(err)
+	}
+	answer = get(fileID, "/viewer")
+	var descriptor struct {
+		ServiceURLs map[string]string `json:"service_urls"`
+		Metadata    struct {
+			Warnings []string `json:"warnings"`
+		} `json:"metadata"`
+		Viewer struct {
+			ServiceURLs       map[string]string `json:"service_urls"`
+			DefaultSurface    string            `json:"default_surface"`
+			AvailableSurfaces []string          `json:"available_surfaces"`
+		} `json:"viewer"`
+	}
+	if err := json.Unmarshal(answer.Body.Bytes(), &descriptor); err != nil || answer.Code != http.StatusOK {
+		t.Fatalf("viewer: status = %d, body = %s", answer.Code, answer.Body)
+	}
+	if descriptor.ServiceURLs["scalar_volume"]+descriptor.Viewer.ServiceURLs["scalar_volume"] != "" ||
+		!slices.Equal(descriptor.Viewer.AvailableSurfaces, []string{"2d", "mpr", "metadata"}) ||
+		descriptor.Viewer.DefaultSurface != "2d" || len(descriptor.Metadata.Warnings) != 1 {
+		t.Errorf("the viewer offers a volume that is never sent: %+v", descriptor)
+	}
+	if answer := get(fileID, "/slice?axis=z&z=3"); answer.Code != http.StatusOK {
+		t.Errorf("slice: status = %d, body = %s", answer.Code, answer.Body)
 	}
 }
 

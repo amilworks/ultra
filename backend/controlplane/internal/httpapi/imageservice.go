@@ -428,10 +428,13 @@ var (
 	errScalarVolumeTooLarge = errors.New("this volume is too large to be shown in 3D")
 )
 
-// admitScalarVolume reserves the bytes of a volume until release is called. Waiting does not help a volume that is
-// larger than the whole budget, so that is another error.
+// scalarVolumeFits reports whether a volume can be sent when no other is on its way.
+func scalarVolumeFits(size int64) bool { return size <= scalarVolumeInFlightBudget.maxBytes }
+
+// admitScalarVolume reserves the bytes of a volume until release is called. Waiting does not help a volume that never
+// fits, so that is another error.
 func admitScalarVolume(size int64) (release func(), err error) {
-	if size > scalarVolumeInFlightBudget.maxBytes {
+	if !scalarVolumeFits(size) {
 		return nil, errScalarVolumeTooLarge
 	}
 	if !scalarVolumeInFlightBudget.tryAcquire(size) {

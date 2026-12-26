@@ -6946,22 +6946,17 @@ func (deps ServerDeps) serveAuthorizedNiftiScalarVolume(
 		resourceID:   authorization.record.FileID,
 		sourceSHA256: authorization.record.SHA256,
 	}
+	release, err := admitScalarVolume(geometry.volumeBytes())
+	if err != nil {
+		writeImageServiceError(w, r, err)
+		return
+	}
+	defer release()
 	volume, err := loadNiftiScalarVolumeAt(path, selection.time, selection.channel, sidecarIdentity)
 	if err != nil {
 		writeError(w, http.StatusUnsupportedMediaType, err)
 		return
 	}
-	volumeBytes := int64(len(volume.Data))
-	if !scalarVolumeInFlightBudget.tryAcquire(volumeBytes) {
-		w.Header().Set("Retry-After", "1")
-		writeError(
-			w,
-			http.StatusServiceUnavailable,
-			errors.New("scalar volume in-flight byte budget is exhausted"),
-		)
-		return
-	}
-	defer scalarVolumeInFlightBudget.release(volumeBytes)
 	maybeDecompressNiftiSidecar(
 		authorization.root,
 		authorization.record.FileID,
@@ -7335,6 +7330,12 @@ func (deps ServerDeps) writeNiftiUploadViewer(w http.ResponseWriter, root string
 		"slice":         "/v2/uploads/" + fileIDSegment + "/slice",
 		"scalar_volume": "/v2/uploads/" + fileIDSegment + "/scalar-volume",
 	}
+	surfaces, defaultSurface, warnings := []string{"2d", "mpr", "volume", "metadata"}, "volume", volume.Warnings
+	if !scalarVolumeFits(int64(len(volume.Data))) {
+		delete(serviceURLs, "scalar_volume")
+		surfaces, defaultSurface = []string{"2d", "mpr", "metadata"}, "2d"
+		warnings = append(warnings, "This volume is too large for the 3D view. Its slices are shown.")
+	}
 	spacing := map[string]float64{
 		"x": volume.SpacingX,
 		"y": volume.SpacingY,
@@ -7409,7 +7410,7 @@ func (deps ServerDeps) writeNiftiUploadViewer(w http.ResponseWriter, root string
 			"affine":                   affineRows,
 			"orientation_code":         orientationCode,
 			"scene_count":              1,
-			"warnings":                 volume.Warnings,
+			"warnings":                 warnings,
 			"content_type":             record.ContentType,
 			"size_bytes":               record.SizeBytes,
 			"sha256":                   record.SHA256,
@@ -7418,8 +7419,8 @@ func (deps ServerDeps) writeNiftiUploadViewer(w http.ResponseWriter, root string
 			"status":                "ready",
 			"warmup_mode":           "lazy",
 			"backend_mode":          "scalar",
-			"default_surface":       "volume",
-			"available_surfaces":    []string{"2d", "mpr", "volume", "metadata"},
+			"default_surface":       defaultSurface,
+			"available_surfaces":    surfaces,
 			"default_axis":          "z",
 			"slice_axes":            []string{"z", "y", "x"},
 			"orientation":           orientation,

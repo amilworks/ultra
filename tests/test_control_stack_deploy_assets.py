@@ -461,11 +461,17 @@ def test_systemd_units_run_go_control_and_deepagents_workers() -> None:
     assert "EnvironmentFile=/etc/ultra/ultra-backend.env" in deepagents
 
 
-def test_caddy_template_routes_the_app_to_the_control_plane() -> None:
+def test_web_servers_pass_the_addresses_of_the_api_to_the_control_plane() -> None:
+    api = read_repo_file("backend/controlplane/api/openapi.yaml")
     caddy = read_repo_file("deploy/caddy/Caddyfile.single-host.template")
-    assert "@api path /v1/* /v2/* /v3/* /docs* /openapi.json" in caddy
-    assert "handle @api" in caddy
-    assert "reverse_proxy 127.0.0.1:8000" in caddy
+    nginx = read_repo_file("frontend/Dockerfile")
+    vite = read_repo_file("frontend/vite.config.ts")
+
+    versions = sorted(set(re.findall(r"^  /(\w+)/", api, re.MULTILINE)))
+    assert re.findall(r"@api path (.+)", caddy) == [" ".join(f"/{v}/*" for v in versions)]
+    assert "handle @api {\n        reverse_proxy 127.0.0.1:8000 {" in caddy
+    assert re.findall(r"location (.+) \{\n +proxy_pass", nginx) == [f"~ ^/({'|'.join(versions)})/"]
+    assert re.findall(r'"/(\w+)": \{\n +target: apiProxyTarget', vite) == versions
 
 
 def test_staging_env_example_documents_required_control_stack_settings() -> None:

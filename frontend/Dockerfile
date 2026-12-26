@@ -59,7 +59,7 @@ server {
   # API -> Go control plane (service name on the compose network). Streaming-
   # friendly so chat token streams and long uploads are not buffered/timed out,
   # matching the production proxy's unbuffered streaming.
-  location ~ ^/(v1|v2|v3)/ {
+  location ~ ^/(v1|v2)/ {
     proxy_pass http://control-plane:8000;
     proxy_http_version 1.1;
     proxy_set_header Host $host;
@@ -70,16 +70,6 @@ server {
     proxy_cache off;
     proxy_read_timeout 3600s;
     proxy_send_timeout 3600s;
-  }
-
-  # The production edge also proxies the API docs surfaces to the control plane.
-  location = /openapi.json {
-    proxy_pass http://control-plane:8000;
-    proxy_set_header Host $host;
-  }
-  location /docs {
-    proxy_pass http://control-plane:8000;
-    proxy_set_header Host $host;
   }
 
   # Cache contract, identical to production: hashed /assets/* are immutable; the

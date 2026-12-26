@@ -604,10 +604,7 @@ def _find_artifact_descriptor(
 
 def _artifact_source_path(context: AgentRunContext, descriptor: dict[str, Any]) -> Path | None:
     artifact_store_root = Path(context.artifact_root).expanduser().resolve().parent
-    candidates = [
-        _file_uri_path(str(descriptor.get("storage_uri") or "")),
-        str(descriptor.get("source_path") or ""),
-    ]
+    candidates = [str(descriptor.get("source_path") or "")]
     run_id = str(descriptor.get("run_id") or "").strip()
     relative_path = str(descriptor.get("path") or descriptor.get("relative_path") or "").strip()
     if run_id and relative_path and not relative_path.startswith("/"):
@@ -619,12 +616,6 @@ def _artifact_source_path(context: AgentRunContext, descriptor: dict[str, Any]) 
         if _is_under(path, artifact_store_root):
             return path
     return None
-
-
-def _file_uri_path(uri: str) -> str:
-    if not uri.startswith("file://"):
-        return ""
-    return uri.removeprefix("file://")
 
 
 def _is_under(path: Path, root: Path) -> bool:

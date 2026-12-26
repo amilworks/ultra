@@ -507,8 +507,8 @@ def _prior_artifact_id(context: AgentRunContext, path: str) -> str:
         if descriptor.get("type") != "artifact":
             continue
         names = {
-            str(descriptor[key]).removeprefix("file://")
-            for key in ("artifact_id", "path", "source_path", "storage_uri")
+            str(descriptor[key])
+            for key in ("artifact_id", "path", "source_path")
             if descriptor.get(key)
         }
         if forms & names:

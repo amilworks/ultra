@@ -762,14 +762,20 @@ def test_ingest_pdf_resource_can_index_selected_uploaded_pdf(tmp_path: Path) -> 
 
 
 @pytest.mark.parametrize(
-    "path", ["/workspace/attention.pdf", "attention.pdf", "file:///workspace/attention.pdf"]
+    "path",
+    [
+        "/workspace/attention v1.pdf",
+        "attention v1.pdf",
+        "file:///workspace/attention v1.pdf",
+        "file:///workspace/attention%20v1.pdf",
+    ],
 )
 def test_ingest_pdf_resource_can_index_a_pdf_of_the_run(tmp_path: Path, path: str) -> None:
-    _write_fixture_pdf(tmp_path / "workspace" / "attention.pdf")
+    _write_fixture_pdf(tmp_path / "workspace" / "attention v1.pdf")
 
     result = _call("ingest_pdf_resource", _context(tmp_path), path_or_uri=path)
 
-    assert (result["paper_id"], result["page_count"]) == ("attention", 2)
+    assert (result["paper_id"], result["page_count"]) == ("attention_v1", 2)
 
 
 def _protected_pdf() -> bytes:

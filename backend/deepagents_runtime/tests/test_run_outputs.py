@@ -10,6 +10,7 @@ import struct
 import zlib
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 import pytest
 from PIL import Image
@@ -68,6 +69,15 @@ def test_an_artifact_is_described_by_the_bytes_that_are_kept(run: Path) -> None:
     assert copy.read_bytes() == source.read_bytes() == picture
     assert (copy.stat().st_mode & 0o777, copy.stat().st_mtime) == (0o755, 2_000)
     assert collected["table.csv"]["size_bytes"] == 4
+
+
+def test_the_address_of_an_artifact_can_be_read_whatever_its_name_is(run: Path) -> None:
+    name = "50% of #1, what?.csv"
+    _file(run / "outputs" / name)
+
+    address = urlsplit(_collect(run)[name]["storage_uri"])
+
+    assert (address.scheme, unquote(address.path)) == ("file", str(run / "outputs" / name))
 
 
 def test_equal_files_are_announced_once(run: Path) -> None:

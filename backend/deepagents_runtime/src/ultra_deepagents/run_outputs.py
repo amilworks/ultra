@@ -253,7 +253,7 @@ def _artifact_event(
         "kind": kind,
         "relative_path": name,
         "source_path": str(path),
-        "storage_uri": f"file://{path}",
+        "storage_uri": path.as_uri(),
         "mime_type": mime_type,
         "size_bytes": contents.size,
         "sha256": contents.sha256,

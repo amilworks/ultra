@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, BinaryIO, NoReturn
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import httpx
 from langchain.tools import ToolRuntime
@@ -595,7 +595,8 @@ class PaperTools:
                 "Only arXiv links may be fetched from the network; use ingest_arxiv_paper.",
             )
         if path and not path.startswith("file_"):
-            path = path.removeprefix("file://")
+            if path.startswith("file://"):
+                path = unquote(path.removeprefix("file://"))
             return ingest_pdf_file(context, path, cache_root=self._cache_root)
 
         staged = stage_uploaded_files(

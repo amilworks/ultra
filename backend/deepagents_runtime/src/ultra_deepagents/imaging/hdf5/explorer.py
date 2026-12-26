@@ -471,7 +471,8 @@ def dataset_summary(path: str, dataset_path: str, *, file_id: str = "") -> dict[
 
         # sample_values: a tiny corner excerpt (JSON-safe).
         sample_values = _sample_values_excerpt(dset, dt, shape)
-        sample_shape = list(np.asarray(sample_values).shape) if sample_values is not None else []
+        # As objects, because the lists of a variable-length type differ in length.
+        sample_shape = list(np.asarray(sample_values, dtype=object).shape)
 
         summary: dict[str, Any] = {
             "file_id": file_id,

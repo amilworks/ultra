@@ -206,8 +206,8 @@ def dream3d_real_layout_h5(tmp_path):
 
 def _assert_json(obj):
     """Every response is cast directly by the FE (no normalizer), so it must be strict
-    JSON — no NaN/Inf/bytes/numpy scalars leaking through."""
-    json.dumps(obj, allow_nan=False)
+    JSON — no NaN/Inf/bytes/numpy scalars leaking through, and text that UTF-8 can hold."""
+    json.dumps(obj, allow_nan=False, ensure_ascii=False).encode()
 
 
 # ---------------------------------------------------------------------------
@@ -1338,6 +1338,58 @@ def test_table_compound_pagination_and_charts(general_h5):
             assert chart["x_key"] in row and chart["y_key"] in row
         if chart["kind"] == "scatter":
             assert chart["y_key"] == "value"
+
+
+def test_table_with_several_axes_keeps_every_value_in_its_column(make_h5):
+    point = np.dtype([("x", "f4"), ("label", "S3")])
+    records = np.zeros((2, 3), [("id", "i4"), ("name", "S4"), ("box", "f4", 2), ("point", point)])
+    records["id"] = [[1, 2, 3], [4, 5, 6]]
+    records["name"] = [[b"a", b"b", b"c"], [b"d", b"e", b"f"]]
+    records["box"] = [[[0, 1], [2, 3], [4, 5]], [[6, 7], [8, 9], [np.nan, 11]]]
+    records["point"]["label"] = b"p"
+    path = make_h5(records=records)
+
+    first, last = hdf5.table_preview(path, "/records")["rows"]
+    assert (first["id"], first["name"]) == ([1, 2, 3], ["a", "b", "c"])
+    assert last["box"] == [[6.0, 7.0], [8.0, 9.0], [None, 11.0]]
+    assert last["point"] == [[0.0, "p"]] * 3
+    assert last["row_index"] == 1
+    _assert_json([first, last])
+
+    sample = hdf5.dataset_summary(path, "/records")["sample_values"]
+    assert sample[0]["name"] == ["a", "b", "c"]
+    _assert_json(sample)
+
+
+def test_table_of_texts_with_several_axes(make_h5):
+    names = np.array([["a", "b"], ["c", "\u00b5"]], dtype=object)
+    path = make_h5(names={"data": names, "dtype": h5py.string_dtype()})
+    assert [row["value"] for row in hdf5.table_preview(path, "/names")["rows"]] == names.tolist()
+
+
+def test_lists_of_different_lengths_have_a_summary(tmp_path):
+    path = str(tmp_path / "lists.h5")
+    with h5py.File(path, "w") as f:
+        lists = f.create_dataset("lists", (3,), dtype=h5py.vlen_dtype("i4"))
+        for index in range(3):
+            lists[index] = np.arange(index + 1)
+
+    summary = hdf5.dataset_summary(path, "/lists")
+    assert (summary["sample_values"], summary["sample_shape"]) == ([[0], [0, 1], [0, 1, 2]], [3])
+    assert hdf5.table_preview(path, "/lists")["rows"][1]["value"] == [0, 1]
+
+
+def test_attributes_that_are_not_utf8_do_not_hide_the_dataset(make_h5):
+    """Old programs write a unit like this in Latin-1."""
+    path = make_h5(volume=np.zeros((2, 3, 4), "f4"))
+    with h5py.File(path, "a") as f:
+        for item in (f, f["volume"]):
+            item.attrs.create("units", b"\xb5m", dtype=h5py.string_dtype())
+
+    summary = hdf5.dataset_summary(path, "/volume")
+    assert summary["attributes"]["units"] == "\ufffdm"
+    _assert_json(summary)
+    _assert_json(hdf5.build_hdf5_viewer_info(path))
 
 
 def test_table_pagination_offset_echo(general_h5):

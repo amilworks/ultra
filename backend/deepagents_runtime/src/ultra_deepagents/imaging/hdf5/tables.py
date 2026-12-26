@@ -290,8 +290,7 @@ def _string_table(dset, shape, offset, limit):
     if total_rows:
         block = _read(dset, (slice(lo, hi),))
         for i, v in enumerate(block):
-            text = v.decode("utf-8", "replace") if isinstance(v, bytes) else str(v)
-            rows.append({"value": text, "row_index": lo + i})
+            rows.append({"value": _to_jsonable(v), "row_index": lo + i})
     columns = [{"key": "value", "label": "Value", "dtype": "string", "numeric": False}]
     return columns, rows, total_rows, 1, []
 

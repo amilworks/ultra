@@ -17,7 +17,7 @@ from ultra_deepagents.imaging.hdf5.limits import (
 def _to_jsonable(value: Any, *, _depth: int = 0) -> Any:
     """Coerce an h5py/numpy value into something ``json.dumps`` accepts.
 
-    Handles numpy scalars/arrays, bytes (utf-8, replacement on error), non-finite
+    Handles numpy scalars/arrays, text (utf-8, replacement on error), non-finite
     floats (→ None, since JSON has no NaN/Inf), and nested lists/tuples. Bounded in
     depth so a pathological object attribute can't recurse forever.
     """
@@ -25,25 +25,18 @@ def _to_jsonable(value: Any, *, _depth: int = 0) -> Any:
 
     if _depth > 6:
         return str(value)
-    if value is None:
-        return None
-    if isinstance(value, (bool, int, str)):
+    if value is None or isinstance(value, (bool, int)):
         return value
-    if isinstance(value, float):
-        return value if math.isfinite(value) else None
+    if isinstance(value, (float, np.floating)):
+        return _num(value)
+    if isinstance(value, str):  # h5py keeps the bytes that are not UTF-8 as lone surrogates
+        value = value.encode("utf-8", "surrogateescape")
     if isinstance(value, bytes):
         return value.decode("utf-8", "replace")
-    if isinstance(value, np.generic):
-        item = value.item()
-        if isinstance(item, float) and not math.isfinite(item):
-            return None
-        if isinstance(item, bytes):
-            return item.decode("utf-8", "replace")
-        return item
+    if isinstance(value, np.generic):  # a record with fields becomes a tuple here
+        return _to_jsonable(value.item(), _depth=_depth + 1)
     if isinstance(value, np.ndarray):
-        if value.ndim == 0:
-            return _to_jsonable(value.item(), _depth=_depth + 1)
-        return [_to_jsonable(v, _depth=_depth + 1) for v in value.tolist()]
+        return _to_jsonable(value.tolist(), _depth=_depth)
     if isinstance(value, (list, tuple)):
         return [_to_jsonable(v, _depth=_depth + 1) for v in value]
     if isinstance(value, dict):
@@ -66,10 +59,11 @@ def _fmt_num(v: float) -> str:
 
 
 def _compound_row_to_dict(dt: Any, row: Any) -> dict[str, Any]:
+    """The value of each field; a list if the row has several records (a table with more axes)."""
     out: dict[str, Any] = {}
-    for i, fname in enumerate(dt.names):
+    for fname in dt.names:
         try:
-            out[str(fname)] = _to_jsonable(row[i])
+            out[str(fname)] = _to_jsonable(row[fname])
         except Exception:  # noqa: BLE001
             out[str(fname)] = None
     return out

@@ -395,3 +395,7 @@ make verify-integration
 Then point your browser at [http://localhost:5174](http://localhost:5174).
 
 The rest of this README exists to make that path legible, not longer.
+
+## License
+
+BisQue Ultra is published under the [MIT License](LICENSE). The folder `third_party/yolov5` is a modified copy of YOLOv5 v7.0 by Ultralytics, under the GNU General Public License v3.0. Its [UPSTREAM.md](third_party/yolov5/UPSTREAM.md) names the source and every change.

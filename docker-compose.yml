@@ -137,9 +137,9 @@ services:
   # OME-Zarr (NGFF) native serving — a stateless sibling to image-service, purpose-built
   # for chunked multiscale zarr (blosc/zstd decode releases the GIL → thread-scalable; no
   # Java/libbioimage, ~480MB). The control plane routes .ome.zarr resources here; it serves
-  # only the visible tiles/chunks so a 1 TB store is never fully read. Scale horizontally on
-  # the 128-core serving tier (docker compose up --scale ngff-service=N behind a local LB, or
-  # systemd ngff-service@.service replicas) — it is stateless and shares the upload volume.
+  # only the visible tiles/chunks so a 1 TB store is never fully read. It is stateless and
+  # shares the upload volume; ULTRA_NGFF_WORKERS sets its processes. Servers run it with
+  # deploy/systemd/ultra-ngff.service.
   ngff-service:
     build:
       context: backend/deepagents_runtime

@@ -24,6 +24,8 @@ with the repository [working agreement](../../AGENTS.md).
 ## Sources of truth
 
 - Runtime package: `src/ultra_deepagents/`.
+- One chat run: `src/ultra_deepagents/run/job.py` has it from its first step to its last event, and the docstring of `run/__init__.py` says which module does which part. The docstrings of `agent/__init__.py` and `imaging/__init__.py` do the same for what the agent gets and for images.
+- Every request to the control plane goes through `src/ultra_deepagents/control_plane.py`. What a run's own code can change is read and written through `run_folders.py`.
 - Queue workers: `src/ultra_deepagents/worker/` (loop, lease, heartbeat, process) for all of them; `nats_worker.py`, `run_control.py` and `run_events.py` for chat runs.
 - Run event construction/shape: `src/ultra_deepagents/run/events.py`; Go consumers live under `backend/controlplane/internal/runcontrol` and `internal/domain`.
 - Configuration: `src/ultra_deepagents/settings.py` plus matching Go/deployment environment consumers.

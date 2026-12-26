@@ -6708,7 +6708,7 @@ func (deps ServerDeps) handleServeUpload(w http.ResponseWriter, r *http.Request)
 		if err := serveNiftiSliceAsPNG(w, path, r, niftiDecompressedSidecarIdentity{
 			root: root, resourceID: record.FileID, sourceSHA256: record.SHA256,
 		}); err != nil {
-			writeError(w, http.StatusUnsupportedMediaType, err)
+			writeImageError(w, r, err)
 		}
 		return
 	}
@@ -6770,7 +6770,7 @@ func (deps ServerDeps) serveAuthorizedNiftiScalarVolume(
 	}
 	geometry, err := readNiftiHeaderGeometry(path)
 	if err != nil {
-		writeError(w, http.StatusUnsupportedMediaType, err)
+		writeImageError(w, r, err)
 		return
 	}
 	if !catalogBounds {
@@ -6796,7 +6796,7 @@ func (deps ServerDeps) serveAuthorizedNiftiScalarVolume(
 	defer release()
 	volume, err := loadNiftiScalarVolumeAt(path, selection.time, selection.channel, sidecarIdentity)
 	if err != nil {
-		writeError(w, http.StatusUnsupportedMediaType, err)
+		writeImageError(w, r, err)
 		return
 	}
 	maybeDecompressNiftiSidecar(
@@ -6851,12 +6851,12 @@ func (deps ServerDeps) handleGetUploadHistogram(w http.ResponseWriter, r *http.R
 			root: root, resourceID: record.FileID, sourceSHA256: record.SHA256,
 		})
 		if err != nil {
-			writeError(w, http.StatusUnsupportedMediaType, err)
+			writeImageError(w, r, err)
 			return
 		}
 		result, err := histogramForNiftiScalarVolume(volume, binCount)
 		if err != nil {
-			writeError(w, http.StatusUnsupportedMediaType, err)
+			writeImageError(w, r, err)
 			return
 		}
 		result.FileID = record.FileID
@@ -6878,7 +6878,7 @@ func (deps ServerDeps) handleGetUploadHistogram(w http.ResponseWriter, r *http.R
 	timeIndex := parseUploadHistogramTimeIndex(r)
 	result, err := histogramForUploadImage(img, binCount, channelIndices, channelsRequested, timeIndex)
 	if err != nil {
-		writeError(w, http.StatusUnsupportedMediaType, err)
+		writeImageError(w, r, err)
 		return
 	}
 	result.FileID = record.FileID
@@ -6897,7 +6897,7 @@ func (deps ServerDeps) handleGetUploadViewer(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if isNiftiUpload(record.OriginalName, record.ContentType) {
-		deps.writeNiftiUploadViewer(w, root, record, path)
+		deps.writeNiftiUploadViewer(w, r, root, record, path)
 		return
 	}
 	// The same 3D-scene arm as handleGetUploadViewerService. This path runs when
@@ -7134,7 +7134,7 @@ func (deps ServerDeps) writeOMETiffUploadViewer(w http.ResponseWriter, record re
 	})
 }
 
-func (deps ServerDeps) writeNiftiUploadViewer(w http.ResponseWriter, root string, record resourceRecord, path string) {
+func (deps ServerDeps) writeNiftiUploadViewer(w http.ResponseWriter, r *http.Request, root string, record resourceRecord, path string) {
 	// CIFTI (.dtseries.nii et al.) is a NIfTI-2 container whose data is a
 	// grayordinate/parcel matrix, not a spatial volume. Route it to the CIFTI
 	// viewer (carpet + connectivity) instead of the slice loader. See cifti.go.
@@ -7147,7 +7147,7 @@ func (deps ServerDeps) writeNiftiUploadViewer(w http.ResponseWriter, root string
 	}
 	volume, err := loadNiftiScalarVolumeAt(path, 0, 0, sidecarIdentity)
 	if err != nil {
-		writeError(w, http.StatusUnsupportedMediaType, err)
+		writeImageError(w, r, err)
 		return
 	}
 	// Warm the random-access sidecar for 4D series so the first time-scrub is

@@ -899,7 +899,7 @@ func (deps ServerDeps) resolveCiftiRequest(w http.ResponseWriter, r *http.Reques
 	}
 	meta, err := parseCiftiMeta(path)
 	if err != nil {
-		writeError(w, http.StatusUnsupportedMediaType, err)
+		writeImageError(w, r, err)
 		return resourceRecord{}, "", ciftiMeta{}, false
 	}
 	return record, path, meta, true
@@ -914,13 +914,13 @@ func (deps ServerDeps) handleGetUploadCiftiCarpet(w http.ResponseWriter, r *http
 	maxCols := int(clampInt64(parseInt64Query(r, "max_cols", ciftiCarpetMaxCols), 8, ciftiCarpetMaxCols))
 	mat, err := openCiftiMatrix(path, meta)
 	if err != nil {
-		writeError(w, http.StatusUnsupportedMediaType, err)
+		writeImageError(w, r, err)
 		return
 	}
 	defer mat.close()
 	payload, err := buildCarpet(mat, meta, maxRows, maxCols)
 	if err != nil {
-		writeError(w, http.StatusUnsupportedMediaType, err)
+		writeImageError(w, r, err)
 		return
 	}
 	payload["cifti_type"] = meta.label
@@ -935,13 +935,13 @@ func (deps ServerDeps) handleGetUploadCiftiConnectivity(w http.ResponseWriter, r
 	nodes := int(clampInt64(parseInt64Query(r, "nodes", ciftiConnMaxNodes), 8, ciftiConnMaxNodes))
 	mat, err := openCiftiMatrix(path, meta)
 	if err != nil {
-		writeError(w, http.StatusUnsupportedMediaType, err)
+		writeImageError(w, r, err)
 		return
 	}
 	defer mat.close()
 	payload, err := buildConnectivity(mat, meta, nodes)
 	if err != nil {
-		writeError(w, http.StatusUnsupportedMediaType, err)
+		writeImageError(w, r, err)
 		return
 	}
 	payload["cifti_type"] = meta.label

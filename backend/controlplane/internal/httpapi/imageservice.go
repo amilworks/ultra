@@ -3,6 +3,7 @@ package httpapi
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -444,6 +445,7 @@ func writeImageError(w http.ResponseWriter, r *http.Request, err error) {
 func imageErrorStatus(w http.ResponseWriter, r *http.Request, err error) int {
 	status := http.StatusUnsupportedMediaType
 	var service *imageServiceError
+	var file *fs.PathError
 	switch {
 	case errors.Is(err, errImagesBusy):
 		status = http.StatusServiceUnavailable
@@ -458,6 +460,8 @@ func imageErrorStatus(w http.ResponseWriter, r *http.Request, err error) int {
 		if service.retryAfter != "" {
 			w.Header().Set("Retry-After", service.retryAfter)
 		}
+	case errors.As(err, &file): // the disk failed, not the format
+		status = http.StatusInternalServerError
 	}
 	if status < http.StatusInternalServerError { // guardResponseWriter logs the others
 		slog.WarnContext(r.Context(), "an image request was refused", "status", status, "error", err)

@@ -517,7 +517,7 @@ func (deps ServerDeps) handleGetUploadViewerService(w http.ResponseWriter, r *ht
 	}
 	// NIfTI keeps the dedicated, volume-specialized medical viewer.
 	if isNiftiUpload(record.OriginalName, record.ContentType) {
-		deps.writeNiftiUploadViewer(w, root, record, path)
+		deps.writeNiftiUploadViewer(w, r, root, record, path)
 		return
 	}
 	// 3D scenes (Gaussian splats / point clouds) are served from a derived, chunked
@@ -698,7 +698,7 @@ func (deps ServerDeps) handleServeUploadSliceService(w http.ResponseWriter, r *h
 		if !catalogBounds {
 			geometry, geometryErr := readNiftiHeaderGeometry(path)
 			if geometryErr != nil {
-				writeError(w, http.StatusUnsupportedMediaType, geometryErr)
+				writeImageError(w, r, geometryErr)
 				return
 			}
 			if boundsErr := validateNiftiMPRBounds(
@@ -716,7 +716,7 @@ func (deps ServerDeps) handleServeUploadSliceService(w http.ResponseWriter, r *h
 		if err := serveNiftiSliceAsPNG(w, path, r, niftiDecompressedSidecarIdentity{
 			root: authorization.root, resourceID: record.FileID, sourceSHA256: record.SHA256,
 		}); err != nil {
-			writeError(w, http.StatusUnsupportedMediaType, err)
+			writeImageError(w, r, err)
 		}
 		return
 	}

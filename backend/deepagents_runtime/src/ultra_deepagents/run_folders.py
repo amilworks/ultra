@@ -20,8 +20,9 @@ import stat
 import tempfile
 import uuid
 from collections.abc import Callable, Iterator
+from io import BufferedReader
 from pathlib import Path, PurePosixPath
-from typing import BinaryIO, NamedTuple
+from typing import NamedTuple
 
 from ultra_deepagents.safe_storage import open_directory_chain_no_follow
 
@@ -38,7 +39,7 @@ class Found(NamedTuple):
     """What a folder holds, as names relative to the run's folder, sorted folder by folder."""
 
     files: list[str]
-    # Links, pipes and the like, and folders that cannot be read. ``RunFolder.open`` refuses them.
+    # Links, pipes and the like, folders that cannot be read, and names that are no text.
     others: list[str]
 
 
@@ -52,12 +53,12 @@ class RunFolder:
         # Unlike Path.resolve, this does not raise for links that lead in a circle.
         self.path = Path(os.path.realpath(path))
 
-    def open(self, name: str) -> BinaryIO:
+    def open(self, name: str) -> BufferedReader:
         """Open a regular file to read it. Raises OSError for everything else."""
         folders, leaf = _split(name)
         # O_NONBLOCK: opening a pipe would wait for somebody to write to it.
         flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
-        with _errors_about(name):
+        with errors_about(name):
             with open_directory_chain_no_follow(self.path, folders) as folder:
                 descriptor = os.open(leaf, flags, dir_fd=folder)
             mode = os.fstat(descriptor).st_mode
@@ -93,7 +94,9 @@ class RunFolder:
                 ):
                     for entry in entries:
                         path = (*parts, entry.name)
-                        if entry.is_dir(follow_symlinks=False):
+                        if not _is_text(entry.name):
+                            others.append(path)
+                        elif entry.is_dir(follow_symlinks=False):
                             if recursive and enter(entry.name):
                                 unread.append(path)
                         elif entry.is_file(follow_symlinks=False):
@@ -119,7 +122,7 @@ class RunFolder:
 
         What has this name is replaced. A link is replaced itself, not what it leads to.
         """
-        with _errors_about(name), self._folder_of(name) as (folder, leaf):
+        with errors_about(name), self._folder_of(name) as (folder, leaf):
             for tries_left in reversed(range(_TRIES_TO_REPLACE)):
                 try:
                     os.rename(new, leaf, dst_dir_fd=folder)
@@ -134,7 +137,7 @@ class RunFolder:
 
     def write(self, name: str, data: bytes) -> Path:
         """Write a file, in place of what has this name."""
-        with _errors_about(name), self.private() as private:
+        with errors_about(name), self.private() as private:
             new = private / "new"
             new.write_bytes(data)
             return self.put(new, name)
@@ -143,7 +146,7 @@ class RunFolder:
         """Write a file that nothing replaces. Raises FileExistsError if its name is taken, unless
         by a file with the same bytes."""
         with (
-            _errors_about(name),
+            errors_about(name),
             self.private() as private,
             self._folder_of(name) as (folder, leaf),
         ):
@@ -177,6 +180,26 @@ class RunFolder:
             yield folder, leaf
 
 
+@contextlib.contextmanager
+def errors_about(name: str) -> Iterator[None]:
+    """Let an error name the file as the run knows it, and no path on this host."""
+    try:
+        yield
+    except OSError as error:
+        # copytree has no single reason. It lists every file with its paths.
+        reason = error.strerror or "Not everything could be copied"
+        raise OSError(error.errno or errno.EIO, reason, name) from error
+
+
+def copy_open_file(source: BufferedReader, path: Path) -> None:
+    """Copy a file with its time and its permissions."""
+    with path.open("wb") as copy:
+        shutil.copyfileobj(source, copy)
+    status = os.fstat(source.fileno())
+    path.chmod(status.st_mode & 0o777 | 0o600)
+    os.utime(path, ns=(status.st_atime_ns, status.st_mtime_ns))
+
+
 def private_run_folder(workspace: str | Path) -> Path:
     """Where the worker keeps its own files about a run, which the run's code must not change."""
     path = Path(workspace)
@@ -198,10 +221,6 @@ def _split(name: str) -> tuple[tuple[str, ...], str]:
     return path.parts[:-1], path.name
 
 
-@contextlib.contextmanager
-def _errors_about(name: str) -> Iterator[None]:
-    """Let an error name the file as the run knows it, and no path on this host."""
-    try:
-        yield
-    except OSError as error:
-        raise OSError(error.errno, error.strerror, name) from None
+def _is_text(name: str) -> bool:
+    # Python keeps the bytes of a name that are no UTF-8 as characters that nothing else accepts.
+    return name.encode(errors="ignore").decode() == name

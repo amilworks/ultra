@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import threading
@@ -135,6 +136,23 @@ def test_a_scan_names_the_folders_it_could_not_read(run: RunFolder) -> None:
     may_read_everything = os.geteuid() == 0
     assert found.files == (["closed/a.txt"] if may_read_everything else [])
     assert found.others == ([] if may_read_everything else ["closed"]) + ["/".join(["d"] * 65)]
+
+
+def test_a_scan_sets_apart_a_name_that_is_no_text(run: RunFolder, monkeypatch) -> None:
+    class Entry:  # not every file system accepts such a file
+        name = os.fsdecode(b"caf\xe9.txt")
+
+        def is_dir(self, *, follow_symlinks: bool) -> bool:
+            return False
+
+        def is_file(self, *, follow_symlinks: bool) -> bool:
+            return True
+
+    monkeypatch.setattr(os, "scandir", lambda _folder: contextlib.nullcontext([Entry()]))
+    found = run.scan()
+    monkeypatch.undo()
+
+    assert found == Found([], [Entry.name])
 
 
 @pytest.mark.parametrize("in_the_way", [None, _file, *IN_PLACE_OF_A_FILE])

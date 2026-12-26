@@ -109,8 +109,8 @@ func (deps ServerDeps) resourceThumbnailCapability(
 		return resourceThumbnail{isThere: true, interaction: "z_scrub"}
 	}
 	format := lensFormatOf(record, path)
-	if format == "" && deps.opensCopy(root, record, path) ||
-		format != "" && deps.LensEngineEnabled && deps.opensLensFormat(format) {
+	if format != "" && deps.LensEngineEnabled && deps.opensLensFormat(format) ||
+		(format == "" || isLensMicroscope(format)) && deps.opensCopy(root, record, path) {
 		return drawn // That goes by the name. If the file cannot be drawn after all, the page shows an icon.
 	}
 	return resourceThumbnail{}
@@ -517,7 +517,7 @@ func (deps ServerDeps) fileThumbnail(ctx context.Context, record resourceRecord,
 			return nil, err
 		}
 		defer file.close()
-		picture := file.pictures[0]
+		picture := file.picture(0)
 		return deps.lens.withProcessor(ctx, lensThumbnailWork, func(ctx context.Context) ([]byte, error) {
 			return picture.thumbnailPNG(ctx, picture.firstAxis(), lensAsStored)
 		})

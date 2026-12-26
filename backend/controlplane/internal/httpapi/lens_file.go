@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -32,7 +33,12 @@ type lensFile struct {
 	// is kept of them goes by, see lensVersion.
 	digest, version string
 	pictures        []*lensPicture
-	close           func() error
+	// readable returns one of the pictures so that it can be read from the open file. If it is there, other
+	// requests use the pictures themselves as well, and nobody changes them.
+	readable func(number int) *lensPicture
+	// helper is the one that all of them get, see lensPicture.
+	helper func(bytes int64) (release func())
+	close  func() error
 	// job is writing the uncompressed copy that is shown. It is nil if the copy is whole, or if there
 	// is none.
 	job *lensUnpackJob
@@ -57,9 +63,7 @@ func (engine *lensEngine) openFile(ctx context.Context, source *lensSource) (*le
 		facts := &file.pictures[0].facts
 		facts.Notes = append(facts.Notes, "file:damaged")
 	}
-	for _, picture := range file.pictures {
-		picture.helper = engine.helper
-	}
+	file.helper = engine.helper
 	return file, nil
 }
 
@@ -67,10 +71,12 @@ func (engine *lensEngine) openFormat(ctx context.Context, source *lensSource) (*
 	switch source.format {
 	case lensFormatNIfTI, lensFormatFreeSurfer:
 		return engine.openVolumeFile(source)
-	case lensFormatTIFF:
+	case lensFormatTIFF, lensFormatLSM:
 		return engine.openTIFF(ctx, source)
 	case lensFormatPNG, lensFormatJPEG:
 		return engine.openRaster(ctx, source)
+	case lensFormatCZI, lensFormatND2, lensFormatLIF:
+		return engine.openMicroscope(ctx, source)
 	case lensFormatVideo:
 		return engine.openVideo(ctx, source)
 	case lensFormatConverted:
@@ -85,16 +91,28 @@ func (engine *lensEngine) openFormat(ctx context.Context, source *lensSource) (*
 // locate finds the picture a path in the store leads to, and the rest of the path. A file with
 // a single picture has it at the top, one with several has them in groups with numbers.
 func (file *lensFile) locate(path string) (*lensPicture, string, error) {
-	if len(file.pictures) == 1 {
-		return file.pictures[0], path, nil
+	number := 0
+	if len(file.pictures) > 1 {
+		name, rest, isInside := strings.Cut(path, "/")
+		var err error
+		number, err = strconv.Atoi(name)
+		if err != nil || strconv.Itoa(number) != name || number < 0 || number >= len(file.pictures) ||
+			isInside && rest == "" {
+			return nil, "", errLensPath
+		}
+		path = rest
 	}
-	name, rest, isInside := strings.Cut(path, "/")
-	number, err := strconv.Atoi(name)
-	if err != nil || strconv.Itoa(number) != name || number < 0 || number >= len(file.pictures) ||
-		isInside && rest == "" {
-		return nil, "", errLensPath
+	return file.picture(number), path, nil
+}
+
+// picture is one of the pictures, ready to be read.
+func (file *lensFile) picture(number int) *lensPicture {
+	picture := file.pictures[number]
+	if file.readable != nil {
+		picture = file.readable(number)
 	}
-	return file.pictures[number], rest, nil
+	picture.helper = file.helper
+	return picture
 }
 
 // describeFile waits a moment for an uncompressed copy, because most are written faster than
@@ -132,7 +150,7 @@ func (engine *lensEngine) describeFile(
 	}
 	rule := lensRuleFor(facts.Semantics)
 	if rule == coarse.MostFrequent && picture.hasLevels(rule) && !picture.isAveraged {
-		facts.Notes = append(facts.Notes, lensNoteUnknownLevels)
+		facts.Notes = append(slices.Clip(facts.Notes), lensNoteUnknownLevels) // Others may use the same ones.
 	}
 	if facts.Video == nil && !picture.hasLevels(rule) && len(picture.computed(rule)) > 0 {
 		facts.ComputedFrom = 1
@@ -146,8 +164,8 @@ func (engine *lensEngine) describeFile(
 		return lensDocument{}, err
 	}
 	savedAs := image
-	if picture == file.pictures[0] {
-		savedAs = ""
+	if image == "0" {
+		savedAs = "" // It is what the file shows first.
 	}
 	if len(file.pictures) > 1 {
 		inGroup := make(map[string]string, len(metadata))

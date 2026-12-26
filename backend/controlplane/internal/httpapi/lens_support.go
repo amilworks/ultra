@@ -25,18 +25,23 @@ const (
 	lensFormatTIFF       = "tiff"
 	lensFormatPNG        = "png"
 	lensFormatJPEG       = "jpeg"
+	// The files of microscopes from Zeiss, Nikon and Leica. LSM is what Zeiss had before CZI, and a TIFF.
+	lensFormatCZI = "czi"
+	lensFormatLSM = "lsm"
+	lensFormatND2 = "nd2"
+	lensFormatLIF = "lif"
 	// lensFormatVideo stands for MP4, MOV, WebM, Matroska and AVI.
 	lensFormatVideo = "video"
 	// lensFormatConverted stands for the copies that the platform makes. They are shown in place of
-	// files that the engine does not read, such as those from the makers of microscopes, and of
-	// those in the formats above that it refuses.
+	// files that the engine does not read, such as those of other microscopes, and of those in the
+	// formats above that it refuses.
 	lensFormatConverted = "converted"
 )
 
 // lensFormats are all of them. The settings open them all as long as nobody changes the list.
 var lensFormats = []string{
 	lensFormatOMEZarr, lensFormatNIfTI, lensFormatFreeSurfer, lensFormatTIFF, lensFormatPNG, lensFormatJPEG,
-	lensFormatVideo, lensFormatConverted,
+	lensFormatCZI, lensFormatLSM, lensFormatND2, lensFormatLIF, lensFormatVideo, lensFormatConverted,
 }
 
 // lensSignatures are how the files begin that often have the name of another format.
@@ -125,23 +130,31 @@ func (deps ServerDeps) firstPictureOfStore(ctx context.Context, record resourceR
 // lensFormat names the format the engine opens an upload as. The error is a lensRefusal if it does not.
 // It goes by the name and the type of the file. Pictures often have the name of another format, so
 // whether one is a TIFF, a PNG or a JPEG its first bytes decide. Only if none of that means anything to it
-// does it look for a copy, for which both files are read once, to compare their digests.
+// does it look for a copy, for which both files are read once, to compare their digests. It also does if
+// the file is one of a microscope and its format is switched off: all of these have a copy, and were shown
+// through it before.
 func (deps ServerDeps) lensFormat(source *lensSource) (string, error) {
 	path := source.filePath()
-	format := lensFormatOf(source.record, path)
-	switch format {
-	case lensFormatTIFF, lensFormatPNG, lensFormatJPEG:
-		format = source.look(format)
+	named := lensFormatOf(source.record, path)
+	format := named
+	switch named {
+	case lensFormatTIFF, lensFormatPNG, lensFormatJPEG, lensFormatLSM:
+		format = source.look(named)
 	}
-	if format == "" {
+	if named == lensFormatLSM && format == lensFormatTIFF {
+		format = named // These files are TIFFs.
+	}
+	if format == "" || isLensMicroscope(format) && !deps.opensLensFormat(format) {
 		hasCopy, err := lensHasCopy(source.uploadRoot, source.record, path)
 		if err != nil {
 			return "", err
 		}
-		if !hasCopy {
+		switch {
+		case hasCopy:
+			format = lensFormatConverted
+		case format == "":
 			return "", lensUnsupported(lensReasonFormat)
 		}
-		format = lensFormatConverted
 	}
 	// A packed volume is read from its unpacked copy.
 	isPacked := format == lensFormatNIfTI && isGzipPath(path) ||
@@ -150,6 +163,14 @@ func (deps ServerDeps) lensFormat(source *lensSource) (string, error) {
 		return "", lensUnsupported(lensReasonDisabled)
 	}
 	return format, nil
+}
+
+func isLensMicroscope(format string) bool {
+	switch format {
+	case lensFormatCZI, lensFormatLSM, lensFormatND2, lensFormatLIF:
+		return true
+	}
+	return false
 }
 
 func (deps ServerDeps) opensLensFormat(format string) bool {
@@ -185,6 +206,16 @@ func lensFormatOf(record resourceRecord, path string) string {
 		return ""
 	}
 	name, kind := record.OriginalName, record.ContentType
+	switch strings.ToLower(filepath.Ext(strings.TrimSpace(name))) { // Browsers know no types for these.
+	case ".czi":
+		return lensFormatCZI
+	case ".lsm":
+		return lensFormatLSM
+	case ".nd2":
+		return lensFormatND2
+	case ".lif":
+		return lensFormatLIF
+	}
 	switch {
 	case isCiftiName(name):
 	case isNiftiUpload(name, kind):

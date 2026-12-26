@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/bytecache"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/microscope"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/tiff"
 	"golang.org/x/sync/semaphore"
 )
@@ -47,18 +48,20 @@ type lensEngine struct {
 	patience     time.Duration
 	sendPatience time.Duration
 	// processors do the work of the presented files, and finishing counts the work that nobody waits
-	// for. parts is what they made, and layouts and videos say where the samples and the
-	// pictures are in the TIFF files and in the videos that were read last.
+	// for. parts is what they made. layouts say where the samples are in the TIFF files that were
+	// read last, microscopes the same of the files that a microscope wrote, and videos where the
+	// pictures are in those.
 	processors, finishing *semaphore.Weighted
 	// computing counts the chunks of coarser levels that are being computed, which can take many
 	// seconds each. They leave a processor to the parts of level 0, if there is more than one.
 	computing *semaphore.Weighted
 	// flat counts the flat chunks that are being cut from packed files. Hardly anything else takes a
 	// processor for as long, so they leave half of them to others.
-	flat    *semaphore.Weighted
-	parts   *bytecache.Cache[lensPartKey]
-	layouts *lensLayouts[tiff.File]
-	videos  *lensLayouts[lensVideo]
+	flat        *semaphore.Weighted
+	parts       *bytecache.Cache[lensPartKey]
+	layouts     *lensLayouts[tiff.File]
+	microscopes *lensLayouts[lensPictureList[microscope.Picture]]
+	videos      *lensLayouts[lensVideo]
 	// rasterWork counts the bytes that the decoders of PNG and JPEG use while they work, and
 	// smallRasterWork those of the decoders that need little.
 	rasterWork, smallRasterWork *semaphore.Weighted
@@ -82,6 +85,7 @@ func newLensEngine() *lensEngine {
 		finishing:           semaphore.NewWeighted(lensFinishedAtOnce),
 		parts:               bytecache.New[lensPartKey](lensPartsBytes),
 		layouts:             newLensLayouts(lensTIFFPlanes),
+		microscopes:         newLensLayouts(lensMicroscopePlanes),
 		videos:              newLensLayouts(lensVideoPlanes),
 		rasterWork:          semaphore.NewWeighted(lensRasterWorkBytes),
 		smallRasterWork:     semaphore.NewWeighted(lensSmallRasterWorkBytes),
@@ -182,15 +186,20 @@ func lensRecovered(ctx context.Context, work func() error) (err error) {
 
 // lensPartKey names something that was decoded or computed from a version of a file: a chunk of a
 // coarser level by its path, a strip or tile of a TIFF by its place, all of a PNG or JPEG, or a small
-// picture. The list of an uploaded store has the path that it has there.
+// picture. The list of an uploaded store has the path that it has there. A piece from the file of a
+// microscope has its place behind lensPiece.
 type lensPartKey struct {
 	version string
 	path    string
 	block   tiff.BlockKey
 }
 
-// lensDecoded is the path for all samples of a file. No chunk has it.
-const lensDecoded = "decoded"
+// lensDecoded is the path for all samples of a file, and those of its pieces begin with lensPiece. No
+// chunk has such a path.
+const (
+	lensDecoded = "decoded"
+	lensPiece   = "piece/"
+)
 
 // kept looks a part up, or has it computed and keeps it for the next request. It does not return
 // before compute has, so compute can read from the file that this request has opened. While compute

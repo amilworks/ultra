@@ -57,7 +57,7 @@ func TestViewerSaysWhetherTheLensEngineOpensTheFile(t *testing.T) {
 		"brain.nii.gz":      lensTestAsNifti,
 		"rest.dtseries.nii": lensTestNoFormat,
 		"cloud.ply":         lensTestNoFormat,
-		"microscope.czi":    lensTestNoFormat,
+		"microscope.czi":    lensTestDisabled,
 		"packed.ome.zarr":   lensTestNoFormat,
 		"bundle":            lensTestAsStore,
 	}
@@ -354,8 +354,8 @@ func TestLensCallsABrokenPictureDamagedWhateverItsNameSays(t *testing.T) {
 func TestLensDoesNotCallAFileOfAnotherKindDamaged(t *testing.T) {
 	info, copied, _ := lensTestCopy(t)
 	server := newLensTestServer(t,
-		withLensTestFormats(lensFormatTIFF, lensFormatPNG, lensFormatJPEG, lensFormatConverted))
-	for _, name := range []string{"scan.tif", "scan.png", "scan.jpg"} {
+		withLensTestFormats(lensFormatTIFF, lensFormatPNG, lensFormatJPEG, lensFormatLSM, lensFormatConverted))
+	for _, name := range []string{"scan.tif", "scan.png", "scan.jpg", "scan.lsm"} {
 		id := server.upload(name, []byte("GIF89a, or so"))
 		_, descriptor := server.viewer(id)
 		checkLensJSON(t, name, lensTestJSON(t, descriptor["lens"]), lensTestNoFormat)
@@ -380,6 +380,8 @@ func TestLensRecognisesAFileByItsNameOrType(t *testing.T) {
 		{"a.jpg", "", lensFormatJPEG}, {"a.jpeg", "", lensFormatJPEG}, {"a", " Image/JPEG", lensFormatJPEG},
 		{"a.tif", "", lensFormatTIFF}, {"a.tiff", "", lensFormatTIFF}, {"a", "image/tiff", lensFormatTIFF},
 		{"a.nii", "", lensFormatNIfTI}, {"a.dscalar.nii", "", ""}, {"a.gif", "image/gif", ""}, {"png", "", ""},
+		{"a.czi", "", lensFormatCZI}, {"A.ND2 ", "application/octet-stream", lensFormatND2}, {"a.lif", "", lensFormatLIF},
+		{"a.lsm", "image/tiff", lensFormatLSM}, {"a.lif_15", "", ""}, {"a.oib", "", ""},
 	} {
 		record := resourceRecord{OriginalName: test.name, ContentType: test.kind, SHA256: digest}
 		if got := lensFormatOf(record, "/data/"+digest); got != test.want {

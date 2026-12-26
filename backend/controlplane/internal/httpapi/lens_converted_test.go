@@ -60,7 +60,7 @@ func lensTestCopy(t *testing.T) (info map[string]any, tiff []byte, values []uint
 
 func TestLensShowsTheCopyOfAFileFromAMicroscope(t *testing.T) {
 	info, tiff, values := lensTestCopy(t)
-	server := newLensTestServer(t, withLensTestFormats(lensFormatConverted))
+	server := newLensTestServer(t, withLensTestFormats(lensFormatND2, lensFormatConverted))
 	id := server.upload("cells.nd2", []byte("what a microscope wrote"))
 	if got := server.answer(id, "lens"); got != `415 {"error":"lens_unsupported","reason":"format"}` {
 		t.Fatalf("without a copy: %s", got)
@@ -144,7 +144,7 @@ func TestLensShowsOnlyACopyThatHoldsTheFile(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			info, tiff, _ := lensTestCopy(t)
-			server := newLensTestServer(t, withLensTestFormats(lensFormatConverted))
+			server := newLensTestServer(t, withLensTestFormats(lensFormatND2, lensFormatConverted))
 			id := server.upload("cells.nd2", []byte("what a microscope wrote"))
 			change(server, id, info, tiff)
 			if got := server.answer(id, "lens"); got != `415 {"error":"lens_unsupported","reason":"format"}` {

@@ -1,6 +1,6 @@
 # 13. The server computes what a file lacks when it is asked for
 
-Accepted, 2026-12-22
+Accepted, 2026-12-22. [Decision 20](0020-files-of-microscopes.md) adds the files of common microscopes.
 
 ## Context
 

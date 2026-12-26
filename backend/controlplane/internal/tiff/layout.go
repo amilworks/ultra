@@ -172,6 +172,9 @@ func (parser *parser) layout(directory directory) (layout, error) {
 		photometric: tags.number(tagPhotometric, blackIsZero),
 		isTurned:    tags.number(tagOrientation, 1) != 1,
 	}
+	if parser.file.isLSM {
+		layout.photometric = blackIsZero
+	}
 	layout.isMask = !parser.file.hasNoMasks &&
 		(layout.photometric == mask || tags.number(tagSubfileType, 0)&4 != 0)
 	layout.isPlanar = layout.perPixel > 1 && tags.number(tagPlanar, 1) == 2
@@ -236,9 +239,13 @@ func (layout *layout) checkTables(tags *tagReader) trouble {
 
 // checkSamples finds out which samples a page has, and whether they can be read.
 func (layout *layout) checkSamples(tags *tagReader) trouble {
+	file := tags.parser.file
 	bits, haveSameBits := tags.same(tagBits, 1, layout.perPixel)
+	if !haveSameBits && file.isLSM {
+		bits, haveSameBits = tags.misplacedBits()
+	}
 	usual := int64(1)
-	if bits == 32 && tags.parser.file.hidesFloats {
+	if bits == 32 && (file.hidesFloats || file.isLSM) {
 		usual = 3
 	}
 	format, haveSameFormat := tags.same(tagFormat, usual, layout.perPixel)
@@ -262,7 +269,7 @@ func (layout *layout) checkSamples(tags *tagReader) trouble {
 	if _, ok := tags.directory.find(tagMetaMorph); ok {
 		return trouble{ErrUnsupported, "MetaMorph stack"}
 	}
-	if _, ok := tags.directory.find(tagLSM); ok {
+	if _, ok := tags.directory.find(tagLSM); ok && !file.isLSM {
 		return trouble{ErrUnsupported, "LSM file"}
 	}
 	if tags.number(tagFillOrder, 1) != 1 {

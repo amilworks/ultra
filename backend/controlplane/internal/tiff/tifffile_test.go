@@ -52,6 +52,7 @@ var written = map[string]struct {
 	"imagej-display":       {number: samples.Uint16, levels: [][5]int64{{1, 4, 2, 7, 5}}},
 	"palettes":             {number: samples.Uint8, levels: [][5]int64{{1, 2, 2, 7, 5}}},
 	"fluoview":             {number: samples.Uint16, levels: [][5]int64{{1, 2, 3, 7, 5}}},
+	"lsm":                  {number: samples.Uint16, levels: [][5]int64{{2, 2, 3, 7, 5}}},
 	"shaped":               {number: samples.Uint8, levels: [][5]int64{{1, 2, 3, 7, 5}}},
 	"shaped-f2-first-page": {number: samples.Float32, levels: [][5]int64{{1, 2, 3, 7, 5}}, count: fewDigits},
 	"levels":               {number: samples.Uint16, levels: [][5]int64{{1, 2, 1, 20, 36}, {1, 2, 1, 10, 18}, {1, 2, 1, 5, 9}}},

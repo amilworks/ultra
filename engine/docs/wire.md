@@ -148,7 +148,7 @@ If the picture is one of several in a file, the interface goes back to the one f
 | Reason with `415` | |
 |---|---|
 | `disabled` | This format, the engine as a whole, or the cache a packed volume needs is switched off on this server |
-| `format` | This kind of file is not presented yet. Also a store from the time before uploads had a digest, a NIfTI header whose samples are in a second file, a FreeSurfer file with values on a surface, a TIFF with a compression that the server does not read, an LSM file, a file that has the name of a TIFF, PNG or JPEG and begins like none of them, and a picture with more than 4096 channels or more than 16,777,216 samples along an axis |
+| `format` | This kind of file is not presented yet. Also a store from the time before uploads had a digest, a NIfTI header whose samples are in a second file, a FreeSurfer file with values on a surface, a TIFF or the file of a microscope with a compression that the server does not read, an LSM file of 4 GiB or more, a file that has the name of a TIFF, LSM, PNG or JPEG and begins like none of them, and a picture with more than 4096 channels or more than 16,777,216 samples along an axis |
 | `data_type` | Samples such as complex numbers, tensors in a FreeSurfer file, or numbers of 12 bits in a TIFF |
 | `no_coarse_level` | The file has no level that is small enough to begin with, and is too large for one to be computed, or for its decoder. The limits are in section 3 |
 
@@ -310,7 +310,8 @@ the platform keeps in it (`.ultra/tree-manifest.json`).
 | NIfTI, and the volumes of FreeSurfer, `.mgh` and `.mgz` | Zarr v3 with the dimensions `t c z y x`. Level 0 consists of byte ranges of the file, or of an uncompressed copy in the derivative cache if it is packed with gzip |
 | TIFF, OME-TIFF | The same, unpacked from strips and tiles, with the levels that the file has |
 | PNG, JPEG | The same. The file is decoded as a whole |
-| Files that the platform converted: vendor formats, every TIFF, PNG or JPEG that the server refuses, and photos of more than 192 MiB | The copy, which is a TIFF. What is known about the original goes before what the copy says |
+| Files of microscopes: CZI, LSM, ND2, LIF | The same as a TIFF. A plane is put together from the pieces that the file has of it, such as the tiles of a mosaic |
+| Files that the platform converted: those of other microscopes, each that the server refuses of the four kinds above or of TIFF, PNG and JPEG, and photos of more than 192 MiB | The copy, which is a TIFF. What is known about the original goes before what the copy says |
 | Everything else | `415` |
 
 Chunks are not compressed: they have the codec `bytes` and nothing else. The three channels of
@@ -614,6 +615,30 @@ browser plays those. The server makes their chunks as those of every other file,
 Whether the browser of the user has a decoder for `codec` only this browser knows. If it has none,
 the interface shows the plain player.
 
+### Facts from microscopes
+
+- Whatever lies apart is a picture of its own, with the name that the file has for it: the positions of
+  the stage in an ND2 file, the scenes, views, rotations, illuminations, phases and blocks of a CZI file,
+  the images of a LIF file with the folders that they are in, and the positions of an LSM file. The tiles
+  of a scan are put together only in a CZI file. LIF and LSM do not say well enough how they lie, so
+  there each is a picture.
+- Of tiles that lie on each other the one with the highest number is on top, as in the programs of Zeiss.
+  Where no tile is, the samples are 0.
+- A coarser level of a CZI file is used if it has all of the picture. It has picked samples and no
+  averages, so `multiscales[].type` does not say how it was made.
+- Planes that a file counts and does not have are absent, which happens if a recording was stopped.
+- Channels have the names and colours of the file, but no `window`. These programs store how a channel
+  was shown last, and the browser finds a range that fits what is in it.
+- The distances are those that were measured. An ND2 file says whether its pixels were calibrated. If
+  they were not, there is no distance.
+- An LSM file is a TIFF with a header of its own. Without that name it is opened as a TIFF, and shown in
+  the same way.
+- What the server does not read has the reason `format`: pieces that are packed as JPEG, JPEG XR or LZW,
+  as many scans of slides are, a CZI file in several parts, an ND2 file of a version before 3, one with
+  lossy frames or from a camera for colours, and any axis that is not known. The converted copy is shown
+  for these. If that is about one picture in a LIF file, it is left out with the note `pages:ignored`,
+  unless it is the largest one.
+
 ### Converted copies
 
 The platform writes a manifest next to each copy, with the digests of both files, the shape,
@@ -621,9 +646,9 @@ the number type, the names of the channels and the distances. A copy is used onl
 digests are right and it has the shape and the number type of the original. The files of `.czi`,
 `.nd2`, `.lif`, `.dv` and `.r3d` also have to be converted by the reader made for them.
 
-The copy is also shown in place of a TIFF, PNG or JPEG that is refused. If there is none, or it is
-refused too, the answer says why the file is. If the file is damaged, the copy has the note
-`file:damaged`, because the program that writes it may have filled up what is missing.
+The copy is also shown in place of a TIFF, PNG, JPEG or the file of a microscope that is refused. If
+there is none, or it is refused too, the answer says why the file is. If the file is damaged, the copy
+has the note `file:damaged`, because the program that writes it may have filled up what is missing.
 
 A PNG or JPEG of more than 192 MiB, when it is decoded, is shown through its copy as well if it has
 one with the same shape and number type. Of two such photos only one fits into the cache, so the
@@ -666,10 +691,10 @@ these are left out until the manifest has the right ones. The levels of a copy a
 | `level:ignored:{n}` | Level `n` is missing or does not match level 0. Loading is slower without it |
 | `levels:averages` | The coarser levels are averages. Averages of labels are no labels, so only level 0 is used |
 | `space:assumed:{axis}` | The file gives no unit for the distance along `z`, `y` or `x`. If that distance is 1, the samples are drawn as close as along the finest other axis. Any other number is taken in the unit of the others. The interface reads and measures no length along this axis |
-| `metadata:ignored` | The description in a TIFF contradicts its pages, or has an axis that is not read. It was left out, as a whole or in part |
+| `metadata:ignored` | The description in a TIFF contradicts its pages, or has an axis that is not read. It was left out, as a whole or in part. Or the description of a CZI file cannot be read at all |
 | `planes:elsewhere` | Some planes of a TIFF are in other files. They are shown as 0 |
 | `planes:missing` | The description in a TIFF does not say where some planes are. They are shown as 0 |
-| `pages:ignored` | Some pages of a TIFF cannot be read, are too large, or only say where others are transparent, and were left out |
+| `pages:ignored` | Some pages of a TIFF cannot be read, are too large, or only say where others are transparent, and were left out. Or pictures in the file of a microscope cannot be read, or are too large |
 | `photometric:palette-ignored` | The numbers in a TIFF are shown, and not the colours that its palettes have for them |
 | `channel:alpha-ignored` | How opaque the pixels of a TIFF are was left out |
 | `orientation:ignored` | A TIFF is meant to be turned or mirrored, and is shown as it is stored |
@@ -691,8 +716,8 @@ The reader adds the ones it finds itself. An unknown code is shown as it is.
 
 with `disabled` or `format`, the reasons of the `415` answer that the name and the type of the
 file, its first bytes and a copy tell. So the document can still refuse a file for which `/viewer`
-said yes. `format` is `ome-zarr`, `nifti`, `freesurfer`, `tiff`, `png`, `jpeg`, `video` or
-`converted`. A video also has `has_sound`, if there is something to hear: the engine is silent, so
+said yes. `format` is `ome-zarr`, `nifti`, `freesurfer`, `tiff`, `png`, `jpeg`, `czi`, `lsm`, `nd2`,
+`lif`, `video` or `converted`. A video also has `has_sound`, if there is something to hear: the engine is silent, so
 the interface begins with the plain player then. A name
 does not tell it, because it can be wrong or changed. A store is a folder, which
 `GET /v2/resources/{id}/download` sends as one ZIP file, so there the interface says "Download as
@@ -708,13 +733,14 @@ Two settings of the control plane decide:
 | Setting | Meaning | Default |
 |---|---|---|
 | `ULTRA_CONTROL_LENS_ENGINE_ENABLED` | The engine as a whole | `false` |
-| `ULTRA_CONTROL_LENS_ENGINE_FORMATS` | Formats it opens, separated by commas | `ome-zarr,nifti,freesurfer,tiff,png,jpeg,video,converted` |
+| `ULTRA_CONTROL_LENS_ENGINE_FORMATS` | Formats it opens, separated by commas | `ome-zarr,nifti,freesurfer,tiff,png,jpeg,czi,lsm,nd2,lif,video,converted` |
 
 Taking a format out of the list is the way back if something is wrong with it. Pages that show
 such a file at that time learn it with the next chunk that they ask for (`superseded`), and the
-document then leads them to the previous viewer. `converted` stands for all copies: of files that
-the server does not read itself, and of those in the other formats that it refuses. A name in the
-list that stands for nothing is named in the log at the start.
+document then leads them to the previous viewer, or in the case of `czi`, `lsm`, `nd2` and `lif` to the
+converted copy if there is one. `converted` stands for all copies: of files that the server does not
+read itself, and of those in the other formats that it refuses. A name in the list that stands for
+nothing is named in the log at the start.
 
 If the server does not know the format of a file, it reads the file and its copy once, at the
 first request, to compare their digests.

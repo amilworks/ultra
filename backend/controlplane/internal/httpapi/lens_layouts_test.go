@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"unsafe"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/tiff"
 )
@@ -139,5 +142,93 @@ func TestLensForgetsWhatWentWrong(t *testing.T) {
 		if !errors.Is(err, want) {
 			t.Errorf("error = %v, want %v", err, want)
 		}
+	}
+}
+
+// To describe thousands of pictures again for each chunk would take longer than to read the chunk. All requests
+// use the same descriptions, also those that run at the same time.
+func TestLensDescribesTheFileOfAMicroscopeOnce(t *testing.T) {
+	server := newLensTestServer(t, withLensTestFormats(lensFormats...))
+	id := server.upload("positions.nd2", lensTestMicroscope(t, "positions.nd2"))
+	lensTestDescribedOnce(t, server, id, server.document(id), server.engine.microscopes)
+	list := server.engine.microscopes.kept[0].content
+	var want int64
+	for i, picture := range list.pictures {
+		want += list.inFile[i].Pieces() + 4 + picture.weight()/256
+	}
+	if got := lensMicroscopePlanes(list); got != want || got < 6*int64(len(list.pictures)) {
+		t.Errorf("a list of %d pictures counts as %d planes, not %d", len(list.pictures), got, want)
+	}
+}
+
+func lensTestDescribedOnce[Picture any](
+	t *testing.T, server *lensTestServer, id string, document lensDocument, layouts *lensLayouts[lensPictureList[Picture]],
+) {
+	t.Helper()
+	list := layouts.kept[0].content
+	var before []lensPicture
+	for _, picture := range list.pictures {
+		before = append(before, *picture)
+	}
+	chunk := func(image int) string {
+		_, levels := server.levels(server.picture(id, fmt.Sprintf("lens?image=%d", image)))
+		return levels[0].path + "/c/0/0/0/0/0"
+	}
+	var requests sync.WaitGroup
+	for image := range min(len(list.pictures), 8) {
+		requests.Go(func() { server.object(id, document, chunk(image)) })
+		requests.Go(func() { server.picture(id, fmt.Sprintf("lens?image=%d&semantics=labels", image)) })
+	}
+	requests.Wait()
+	if layouts.kept[0].content != list {
+		t.Error("the file has been described again")
+	}
+	for i, picture := range list.pictures {
+		if !reflect.DeepEqual(*picture, before[i]) { // It has no functions, which would never be equal.
+			t.Errorf("a request has changed what the others use: %+v, before %+v", *picture, before[i])
+		}
+	}
+
+	path := chunk(0)
+	taken := func() int64 {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		for range 10 {
+			server.object(id, document, path)
+		}
+		runtime.ReadMemStats(&after)
+		return int64(after.TotalAlloc-before.TotalAlloc) / 10
+	}
+	few := taken()
+	const times = 1000
+	list.pictures, list.inFile = slices.Repeat(list.pictures, times), slices.Repeat(list.inFile, times)
+	if many := taken(); many > 2*few {
+		t.Errorf("a chunk of a file with few pictures takes %d bytes, and of one with %d %d", few, len(list.pictures), many)
+	}
+	list.pictures, list.inFile = list.pictures[:len(before)], list.inFile[:len(before)]
+
+	// If nothing can be shown, the reason is kept in the same place.
+	layouts.kept[0].content = &lensPictureList[Picture]{refusal: lensUnsupported(lensReasonNoCoarseLevel)}
+	if got, want := server.answer(id, "lens"), `415 {"error":"lens_unsupported","reason":"no_coarse_level"}`; got != want {
+		t.Errorf("a file with nothing to show gives %s, want %s", got, want)
+	}
+	layouts.kept[0].content = list
+}
+
+func TestLensCountsWhatADescriptionTakes(t *testing.T) {
+	const levels, channels = 5, 100
+	picture := &lensPicture{grids: make([]lensGrid, levels)}
+	picture.facts.Channels = make([]lensChannel, channels)
+	var takes int64
+	for what, bytes := range map[string]int{
+		"itself":   int(unsafe.Sizeof(*picture)),
+		"levels":   levels * int(unsafe.Sizeof(picture.grids[0])),
+		"channels": channels * int(unsafe.Sizeof(picture.facts.Channels[0])+unsafe.Sizeof([2]float64{})),
+	} {
+		t.Logf("%s: %d bytes", what, bytes)
+		takes += int64(bytes)
+	}
+	if got := picture.weight(); got < takes || got > 3*takes/2 {
+		t.Errorf("a description of %d bytes counts as %d", takes, got)
 	}
 }

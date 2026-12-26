@@ -98,7 +98,10 @@ func (reader *reader) list(source samplesOf, first, count int64) ([]block, error
 			block.area.height = min(layout.blockHeight, layout.height-block.area.y)
 		}
 		block.length = layout.storedRow() * block.area.height
-		if layout.isPacked() {
+		if layout.isPacked() && reader.parser.file.isLSM {
+			// The file says how long it is when it is unpacked. LZW makes nothing twice as long.
+			block.length = min(2*block.length, size-offsets[i])
+		} else if layout.isPacked() {
 			block.length = lengths[i]
 		} else if lengths[i] != 0 && lengths[i] < block.length {
 			return nil, damaged("a strip or tile is too short")

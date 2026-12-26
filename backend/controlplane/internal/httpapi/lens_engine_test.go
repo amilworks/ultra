@@ -244,7 +244,11 @@ func TestLensPicturesOfAFileGetHelp(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer file.close()
-	release := file.pictures[0].helper(1)
+	picture, _, err := file.locate("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := picture.helper(1)
 	if release == nil {
 		t.Fatal("nobody helps, although all processors are free")
 	}

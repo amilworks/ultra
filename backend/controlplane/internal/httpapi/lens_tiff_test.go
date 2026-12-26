@@ -532,15 +532,18 @@ func TestLensClosesTheFilesItOpened(t *testing.T) {
 		}
 		return number
 	}
-	server := newLensTestServer(t, withLensTestFormats(lensFormatTIFF, lensFormatPNG, lensFormatConverted))
+	server := newLensTestServer(t,
+		withLensTestFormats(lensFormatTIFF, lensFormatPNG, lensFormatCZI, lensFormatConverted))
 	id := server.upload("scan.tif", lensTestTIFF(newLensTestPage(60, 50)))
 	photo := server.upload("figure.png", testPNGBytes(t, 60, 50))
+	tiles := server.upload("tiles.czi", lensTestMicroscope(t, "tiles.czi"))
+	cut := server.upload("cut.czi", lensTestMicroscope(t, "tiles.czi")[:900])
 	broken := server.upload("broken.tif", []byte("II*\x00\xff\xff\xff\xff and no more"))
 	switchedOff := server.upload("photo.tif", testJPEGBytes(t, 60, 50))
 	other := server.upload("cells.nd2", []byte("what a microscope wrote"))
 	info, copied, _ := lensTestCopy(t)
 	server.copied(other, "bioio", "float32", info, copied)
-	document, figure := server.document(id), server.document(photo)
+	document, figure, mosaic := server.document(id), server.document(photo), server.document(tiles)
 	for name, ask := range map[string]func(){
 		"a document":                    func() { server.document(id) },
 		"a chunk":                       func() { server.object(id, document, "0/c/0/0/0/0/0") },
@@ -550,6 +553,8 @@ func TestLensClosesTheFilesItOpened(t *testing.T) {
 		"a format that is switched off": func() { server.get(switchedOff, "lens") },
 		"another copy":                  func() { server.get(other, "lens") },
 		"a chunk of a figure":           func() { server.object(photo, figure, "0/c/0/0/0/0/0") },
+		"a chunk of tiles":              func() { server.object(tiles, mosaic, "0/c/0/0/0/0/0") },
+		"tiles without end":             func() { server.get(cut, "lens") },
 	} {
 		before := highest()
 		for range 50 {

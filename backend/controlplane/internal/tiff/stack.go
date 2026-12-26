@@ -105,13 +105,14 @@ func (parser *parser) described(pages []page) (_ []*stack, isWrong bool, _ error
 		return nil, false, err
 	}
 	descriptions := directory.descriptions()
-	header, _ := directory.find(tagFluoView)
+	fluoView, _ := directory.find(tagFluoView)
+	lsm, _ := directory.find(tagLSM)
 	for _, form := range [...]struct {
 		read func(entry, []page) ([]*stack, error)
 		from []entry
 	}{
 		{parser.readOME, descriptions}, {parser.readImageJ, descriptions}, {parser.readShaped, descriptions},
-		{parser.readFluoView, []entry{header}},
+		{parser.readFluoView, []entry{fluoView}}, {parser.readLSM, []entry{lsm}},
 	} {
 		for _, description := range form.from {
 			stacks, err := form.read(description, pages)

@@ -54,6 +54,8 @@ type File struct {
 	// hasNoMasks means that the mark of a mask stands for something else in this file. Its first page is
 	// marked as one too, and there is none before it of which it could be the mask.
 	hasNoMasks bool
+	// isLSM means that the file is one of those that lsm.go is about.
+	isLSM bool
 	// isOnlyDescribed means that nobody looks at how the samples are packed, or reads them.
 	isOnlyDescribed bool
 	// zstd has decoders that are not in use. Each holds on to the strip or tile that it has unpacked
@@ -143,9 +145,17 @@ func open(ctx context.Context, source io.ReaderAt, file *File) (*File, error) {
 	if file.hidesFloats, err = parser.isByIndicaLabs(first); err != nil {
 		return nil, err
 	}
+	if file.isLSM, err = parser.isLSM(first); err != nil {
+		return nil, err
+	}
 	pages, err := parser.pages(first)
 	if err != nil {
 		return nil, err
+	}
+	if file.isLSM {
+		if pages = withoutPreviews(pages); len(pages) == 0 {
+			return nil, damaged("it has nothing but previews")
+		}
 	}
 	if file.Pictures, err = parser.pictures(pages); err != nil {
 		return nil, err

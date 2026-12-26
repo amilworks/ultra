@@ -10,7 +10,7 @@ from io import BytesIO
 import imagecodecs
 import numpy as np
 from PIL import Image
-from tifffile import TiffWriter, imwrite
+from tifffile import TiffFile, TiffWriter, imwrite
 
 
 def numbers(dtype, t=1, c=1, z=1, y=7, x=5):
@@ -153,6 +153,56 @@ def fluoview(*axes):
 header = fluoview((b'X ', 5, 0, 0.25, b'\xb5m'), (b'Y ', 7, 0, 0.5, b'\xb5m'),
                   (b'Z ', 3, -9, 0.7, b'\xb5m'), (b'Ch', 2, 0, 0, b'  '))
 save('fluoview', numbers('u2', c=2, z=3)[0], extratags=[(34361, 'B', len(header), header, True)])
+
+def place_of(file, page, tag):
+    """Where the directory of a page has the value of a tag, or its place."""
+    at, = struct.unpack_from('<I', file, 4)
+    while True:
+        count, = struct.unpack_from('<H', file, at)
+        if page == 0:
+            return next(at + 2 + 12 * i + 8 for i in range(count) if struct.unpack_from('<H', file, at + 2 + 12 * i)[0] == tag)
+        at, = struct.unpack_from('<I', file, at + 2 + 12 * count)
+        page -= 1
+
+
+# A file as the LSM microscopes of Zeiss wrote it. Behind every page is a preview, packed strips are said to be
+# as long as what is in them, and the bits of the two channels stand at the end of the file.
+data = numbers('u2', t=2, c=2, z=3).transpose(0, 2, 1, 3, 4)
+names = b''.join(struct.pack('<I', len(name)) + name for name in (b'Ch1-T1\0', b'Ch2\0'))
+behind = {
+    'bits': struct.pack('<HH', 16, 16),
+    'channels': struct.pack('<IiiIIi', 32 + len(names), 2, 2, 24, 32, 0) + bytes((255, 0, 0, 0, 0, 255, 0, 0)) + names,
+    'times': struct.pack('<iidd', 24, 2, 10, 12.5),
+}
+header = bytearray(272)
+struct.pack_into('<IIiiiiii', header, 0, 0x0400494C, len(header), 5, 7, 3, 2, 2, 3)
+struct.pack_into('<ddd', header, 40, 0.25e-6, 0.5e-6, 2e-6)
+struct.pack_into('<H', header, 88, 6)  # slices, again and again
+extra = [(34412, 'B', len(header), bytes(header), True)]
+with TiffWriter('lsm.tif') as file:
+    for page in data.reshape(6, 2, 7, 5):
+        file.write(page, photometric='minisblack', planarconfig='separate', compression='lzw', predictor=2,
+                   metadata=None, extratags=extra)
+        file.write(np.full((3, 4, 6), 9, 'u1'), photometric='rgb', planarconfig='separate', subfiletype=1, metadata=None)
+        extra = ()
+with open('lsm.tif', 'rb') as file:
+    changed = bytearray(file.read())
+places = {}
+for name, content in behind.items():
+    places[name] = len(changed)
+    changed += content
+for page in range(0, 12, 2):
+    struct.pack_into('<I', changed, place_of(changed, page, 258), places['bits'])
+    struct.pack_into('<HH', changed, place_of(changed, page, 279), 70, 70)
+header, = struct.unpack_from('<I', changed, place_of(changed, 0, 34412))
+struct.pack_into('<I', changed, header + 108, places['channels'])
+struct.pack_into('<I', changed, header + 132, places['times'])
+with open('lsm.tif', 'wb') as file:
+    file.write(changed)
+with TiffFile('lsm.tif') as file:
+    assert file.is_lsm and np.array_equal(file.asarray(), data), 'tifffile reads other samples'
+    assert file.lsm_metadata['ChannelColors']['ColorNames'] == ['Ch1-T1', 'Ch2'], 'tifffile reads other names'
+    assert list(file.lsm_metadata['TimeStamps']) == [10, 12.5], 'tifffile reads other times'
 
 # JPEG, with numbers that change slowly. Coarser colours need whole tiles, or they mix with what
 # lies behind the edge.

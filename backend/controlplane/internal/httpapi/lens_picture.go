@@ -112,6 +112,12 @@ func (picture *lensPicture) finestChunk(shape [5]int64, block lensBlock) [5]int6
 	}
 }
 
+// weight is about how many bytes a description takes, without the names in it, which the reader keeps too.
+func (picture *lensPicture) weight() int64 {
+	const itself, level, channel = 500, 150, 120
+	return itself + level*int64(len(picture.grids)) + channel*int64(len(picture.facts.Channels))
+}
+
 // tile is the size of the tiles that flat pictures are cut into.
 func (picture *lensPicture) tile() (width, height int64) {
 	width, height = lensTileEdge, lensTileEdge

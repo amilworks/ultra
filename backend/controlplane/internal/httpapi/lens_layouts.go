@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/microscope"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/tiff"
 	"golang.org/x/sync/semaphore"
 	"golang.org/x/sync/singleflight"
@@ -45,6 +46,31 @@ func newLensLayouts[File any](planes func(*File) int64) *lensLayouts[File] {
 func lensTIFFPlanes(content *tiff.File) (planes int64) {
 	for _, picture := range content.Pictures {
 		planes += picture.Size[0] * picture.Size[1] * picture.Size[2] * int64(len(picture.Levels))
+	}
+	return planes
+}
+
+// lensPictureList is what is kept of a file that can have thousands of pictures: each as its reader knows it, and as
+// the engine describes it. To describe them all again for every chunk would take longer than to read the
+// chunk. Many requests use the same list, so nobody changes anything in it.
+type lensPictureList[Picture any] struct {
+	inFile   []*Picture
+	pictures []*lensPicture
+	// refusal is why the file is not shown. Then there are no pictures.
+	refusal error
+}
+
+func (list *lensPictureList[Picture]) add(inFile *Picture, picture *lensPicture) {
+	list.inFile, list.pictures = append(list.inFile, inFile), append(list.pictures, picture)
+}
+
+// lensAsPlanes counts 256 bytes as one plane. What is known of any picture takes about four of them.
+func lensAsPlanes(bytes int64) int64 { return 4 + bytes/256 }
+
+// lensMicroscopePlanes counts the pieces of planes, because each of them has a place of its own.
+func lensMicroscopePlanes(list *lensPictureList[microscope.Picture]) (planes int64) {
+	for i, picture := range list.pictures {
+		planes += list.inFile[i].Pieces() + lensAsPlanes(picture.weight())
 	}
 	return planes
 }

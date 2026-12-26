@@ -11,9 +11,9 @@ import (
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/tiff"
 )
 
-// lensSmallestBlock is how many bytes a strip or tile must have to be kept. To keep track of one takes
-// about 300 more, which nobody counts. From this size on that is less than a tenth. A file can have
-// millions of smaller ones, and they are unpacked again within microseconds.
+// lensSmallestBlock is how many bytes a strip, a tile or a piece must have to be kept. To keep track of
+// one takes about 300 more, which nobody counts. From this size on that is less than a tenth. A file can
+// have millions of smaller ones, and they are unpacked again within microseconds.
 const lensSmallestBlock = 4 << 10
 
 // lensBlocks are the decoded strips and tiles of one file.
@@ -39,16 +39,7 @@ func (engine *lensEngine) openTIFF(ctx context.Context, source *lensSource) (*le
 	version := lensVersion(source.digest, info, false)
 	read := func(ctx context.Context) (*tiff.File, error) { return tiff.Open(ctx, file, info.Size()) }
 	content, err := engine.layouts.find(ctx, version, source.isForList, read)
-	strips, end := version, file.Close
-	if source.isForList {
-		// They are of no use once the small picture is drawn, and those of a long list would push out everything
-		// that is kept for the people who look at pictures. One of them may be looking at this file.
-		strips += ":list"
-		end = func() error {
-			engine.parts.Drop(func(key lensPartKey) bool { return key.version == strips })
-			return file.Close()
-		}
-	}
+	strips, end := engine.partsOf(source, version, file)
 	var pictures []*lensPicture
 	if err == nil {
 		pictures, err = engine.tiffPictures(file, strips, content)
@@ -58,6 +49,20 @@ func (engine *lensEngine) openTIFF(ctx context.Context, source *lensSource) (*le
 		return nil, lensTIFFError(err)
 	}
 	return &lensFile{digest: source.digest, version: version, pictures: pictures, close: end}, nil
+}
+
+// partsOf says by what version the unpacked parts of a file are kept, and how to close it.
+func (engine *lensEngine) partsOf(source *lensSource, version string, file io.Closer) (string, func() error) {
+	if !source.isForList {
+		return version, file.Close
+	}
+	// They are of no use once the small picture is drawn, and those of a long list would push out everything
+	// that is kept for the people who look at pictures. One of them may be looking at this file.
+	version += ":list"
+	return version, func() error {
+		engine.parts.Drop(func(key lensPartKey) bool { return key.version == version })
+		return file.Close()
+	}
 }
 
 // describeTIFF finds out what a file says about its pictures, even if nobody here can unpack them. There

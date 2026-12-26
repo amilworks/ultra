@@ -53,6 +53,10 @@ func TestLensAnswersAsItIsDescribed(t *testing.T) {
 	displayed := newLensTestPage(40, 30)
 	displayed.texts = map[int]string{270: "ImageJ=1.54f\nmin=20.0\nmax=180.0\ncf=0\nc0=-10.0\nc1=0.5\nvunit=mV\n", 42113: "7"}
 	volume := server.upload("scan.nii", lensTestSeries(t))
+	lsm, err := os.ReadFile("../tiff/testdata/lsm.tif")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for name, id := range map[string]string{
 		"a volume":         volume,
 		"a stack":          server.upload("stack.ome.tif", lensTestUploads(t)["stack.ome.tif"]),
@@ -63,6 +67,10 @@ func TestLensAnswersAsItIsDescribed(t *testing.T) {
 		"an uneven video":  server.upload("film.mp4", lensTestVideo(t, "uneven.mp4")),
 		"stills":           server.upload("film.avi", lensTestVideo(t, "jpeg.avi")),
 		"a copy":           cells,
+		"tiles":            server.upload("tiles.czi", lensTestMicroscope(t, "tiles.czi")),
+		"a stack of Zeiss": server.upload("stack.lsm", lsm),
+		"positions":        server.upload("positions.nd2", lensTestMicroscope(t, "positions.nd2")),
+		"a folder":         server.upload("pictures.lif", lensTestMicroscope(t, "pictures.lif")),
 		"a store":          server.uploadBundle("scan.ome.zarr", lensTestStore()),
 		"a plate":          server.uploadBundle("plate.ome.zarr", lensTestPlate("0.5")),
 	} {

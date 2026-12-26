@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"reflect"
 	"sort"
 	"strconv"
@@ -1572,58 +1571,25 @@ func TestPostgresStoreRetentionBlockedRowsAreDurableAndVisible(t *testing.T) {
 	}
 }
 
-func TestRetentionMigrationRollbackAndReapplyPreservesPurgeTombstones(t *testing.T) {
+func TestPostgresSchemaReapplyPreservesPurgeTombstones(t *testing.T) {
 	ctx := context.Background()
 	pool := testdb.Pool(t)
-	up, err := os.ReadFile("../../migrations/000013_resource_retention_claim_indexes.up.sql")
-	if err != nil {
+	if err := ApplyPostgresSchema(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
-	down, err := os.ReadFile("../../migrations/000013_resource_retention_claim_indexes.down.sql")
-	if err != nil {
+	resourceID := "file_irreversible_" + domain.NewID("test")
+	if _, err := pool.Exec(ctx, `INSERT INTO control_resource_purge_tombstones (resource_id, purged_at) VALUES ($1, now())`, resourceID); err != nil {
 		t.Fatal(err)
 	}
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	schemaName := "retention_rollback_" + strconv.FormatInt(time.Now().UnixNano(), 36)
-	if _, err := tx.Exec(ctx, "CREATE SCHEMA "+schemaName); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, "SET LOCAL search_path TO "+schemaName); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, `CREATE TABLE control_resources (
-		resource_id text PRIMARY KEY,
-		status text NOT NULL,
-		size_bytes bigint NOT NULL DEFAULT 0,
-		storage_uri text,
-		storage_path text,
-		retention_expires_at timestamptz,
-		updated_at timestamptz NOT NULL
-	)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, string(up)); err != nil {
-		t.Fatalf("apply up migration: %v", err)
-	}
-	if _, err := tx.Exec(ctx, `INSERT INTO control_resource_purge_tombstones (resource_id, purged_at) VALUES ('file_irreversible', now())`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, string(down)); err != nil {
-		t.Fatalf("apply down migration: %v", err)
-	}
-	if _, err := tx.Exec(ctx, string(up)); err != nil {
-		t.Fatalf("reapply up migration: %v", err)
+	if err := ApplyPostgresSchema(ctx, pool); err != nil {
+		t.Fatalf("reapply schema: %v", err)
 	}
 	var count int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM control_resource_purge_tombstones WHERE resource_id = 'file_irreversible'`).Scan(&count); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM control_resource_purge_tombstones WHERE resource_id = $1`, resourceID).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
 	if count != 1 {
-		t.Fatalf("purge tombstones after down/reapply = %d, want 1", count)
+		t.Fatalf("purge tombstones after reapply = %d, want 1", count)
 	}
 }
 

@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -26,6 +28,17 @@ func TestApplyPostgresSchemaExecutesCurrentControlSchema(t *testing.T) {
 	}
 	if !strings.Contains(execer.sql, "control_runs_idempotency_unique_idx") {
 		t.Fatalf("ApplyPostgresSchema() SQL missing control_runs idempotency unique index")
+	}
+}
+
+// The version is only worth something when it moves with the file.
+func TestSchemaVersionMovesWithTheSchema(t *testing.T) {
+	t.Parallel()
+
+	const version, digest = 1, "aae532cc3696676c70f0a345077d32fa62e9523b061aab7ded310d17f38444f8"
+	got := fmt.Sprintf("%x", sha256.Sum256([]byte(postgresControlSchemaSQL)))
+	if SchemaVersion != version || got != digest {
+		t.Fatalf("schema.sql or SchemaVersion has changed: raise SchemaVersion, then record it here with digest %s", got)
 	}
 }
 

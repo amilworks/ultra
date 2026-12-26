@@ -70,6 +70,7 @@ func TestVerifyPostgresSchemaWrapsDatabaseErrors(t *testing.T) {
 	}
 }
 
+// fakeSchemaQuerier is a database that has never recorded a schema version.
 type fakeSchemaQuerier struct {
 	presentTables        []string
 	checkpointRunCascade bool
@@ -77,6 +78,9 @@ type fakeSchemaQuerier struct {
 }
 
 func (q fakeSchemaQuerier) QueryRow(_ context.Context, query string, _ ...any) pgx.Row {
+	if strings.Contains(query, "control_schema_version") && q.err == nil {
+		return fakeSchemaRow{err: pgx.ErrNoRows}
+	}
 	return fakeSchemaRow{
 		presentTables:        q.presentTables,
 		checkpointRunCascade: q.checkpointRunCascade,

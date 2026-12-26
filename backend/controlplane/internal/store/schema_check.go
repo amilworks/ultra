@@ -2,11 +2,14 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type schemaQuerier interface {
@@ -74,7 +77,33 @@ var requiredPostgresControlTables = []string{
 	"control_training_review_receipts",
 }
 
+// VerifyPostgresSchema refuses a database that is older than this program. A
+// newer one is fine, so that an earlier release starts again after a rollback.
 func VerifyPostgresSchema(ctx context.Context, db schemaQuerier) error {
+	version, recorded, err := recordedSchemaVersion(ctx, db)
+	if err != nil {
+		return fmt.Errorf("verify postgres schema: %w", err)
+	}
+	if !recorded {
+		slog.Warn("the database has no recorded schema version; run `ultra-control migrate` to record it")
+		return verifyPostgresTables(ctx, db)
+	}
+	if version < SchemaVersion {
+		return fmt.Errorf("the database has schema version %d and this program needs version %d: run `ultra-control migrate`, then start again", version, SchemaVersion)
+	}
+	return nil
+}
+
+func recordedSchemaVersion(ctx context.Context, db schemaQuerier) (version int, recorded bool, err error) {
+	err = db.QueryRow(ctx, "SELECT version FROM control_schema_version").Scan(&version)
+	var pgErr *pgconn.PgError
+	if errors.Is(err, pgx.ErrNoRows) || (errors.As(err, &pgErr) && pgErr.Code == "42P01") { // undefined_table
+		return 0, false, nil
+	}
+	return version, err == nil, err
+}
+
+func verifyPostgresTables(ctx context.Context, db schemaQuerier) error {
 	var presentTables []string
 	err := db.QueryRow(ctx, `
 SELECT COALESCE(array_agg(table_name::text ORDER BY table_name), ARRAY[]::text[])
@@ -98,7 +127,7 @@ WHERE table_schema = 'public'
 	}
 	if len(missing) > 0 {
 		slices.Sort(missing)
-		return fmt.Errorf("postgres control schema is not ready; apply migrations before starting: missing tables %s", strings.Join(missing, ", "))
+		return fmt.Errorf("postgres control schema is not ready; run `ultra-control migrate` before starting: missing tables %s", strings.Join(missing, ", "))
 	}
 
 	var checkpointRunCascade bool
@@ -124,7 +153,7 @@ SELECT EXISTS (
 		return fmt.Errorf("verify postgres checkpoint ownership: %w", err)
 	}
 	if !checkpointRunCascade {
-		return fmt.Errorf("postgres control schema is not ready; apply migrations before starting: deepagents_checkpoint_threads must reference control_runs(run_id) ON DELETE CASCADE")
+		return fmt.Errorf("postgres control schema is not ready; run `ultra-control migrate` before starting: deepagents_checkpoint_threads must reference control_runs(run_id) ON DELETE CASCADE")
 	}
 	return nil
 }

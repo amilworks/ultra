@@ -1,5 +1,11 @@
 CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
 
+-- One row: the highest schema version that `ultra-control migrate` has applied.
+CREATE TABLE IF NOT EXISTS control_schema_version (
+  only_row boolean PRIMARY KEY DEFAULT true CHECK (only_row),
+  version integer NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS control_threads (
   thread_id text PRIMARY KEY,
   user_id text NOT NULL,

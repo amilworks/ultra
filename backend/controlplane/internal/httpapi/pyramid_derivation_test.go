@@ -115,6 +115,9 @@ func TestV2PreferredBioioViewerUsesManifestAuthorityWithoutSourceViewerInfo(t *t
 		"x": "um", "y": "um", "z": "um",
 	}
 	derivedInfo["display_defaults"] = map[string]any{"channels": []any{1, 0}}
+	derivedInfo["phys"] = map[string]any{"channel_colors": []any{
+		map[string]any{"index": 0, "hex": "#0000ff"}, map[string]any{"index": 1, "hex": "#00ff00"},
+	}}
 	derivedInfo["metadata"].(map[string]any)["reader"] = "libbioimage"
 	var sourceViewerInfoCalls, derivativeViewerInfoCalls int
 	imageSvc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -204,6 +207,13 @@ func TestV2PreferredBioioViewerUsesManifestAuthorityWithoutSourceViewerInfo(t *t
 	}
 	if !slices.Equal(phys["channel_names"].([]any), []any{"DAPI", "FITC"}) {
 		t.Fatalf("preferred reader phys channel_names = %#v", phys["channel_names"])
+	}
+	var colors []string
+	for _, color := range phys["channel_colors"].([]any) {
+		colors = append(colors, color.(map[string]any)["hex"].(string))
+	}
+	if !slices.Equal(colors, []string{"#0000ff", "#00ff00"}) {
+		t.Fatalf("preferred reader phys channel_colors = %#v", phys["channel_colors"])
 	}
 	if !slices.Equal(phys["pixel_size"].([]any), []any{0.11, 0.22, 1.7, float64(1)}) {
 		t.Fatalf("preferred reader phys pixel_size = %#v", phys["pixel_size"])

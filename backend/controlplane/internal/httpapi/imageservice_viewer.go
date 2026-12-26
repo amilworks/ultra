@@ -161,11 +161,15 @@ func preferredReaderViewerInfo(manifest derivativeManifest, delivery map[string]
 		"z": semantics.Spacing.Z.Value,
 	}
 	displayChannels := []int(nil)
+	channelColors := []any{}
 	if phys, ok := jsonObject(delivery["phys"]); ok {
 		displayChannels = preferredReaderDisplayChannels(
 			phys["display_channels"],
 			semantics.AxisSizes.C,
 		)
+		if colors, ok := phys["channel_colors"].([]any); ok && len(colors) == semantics.AxisSizes.C {
+			channelColors = colors
+		}
 	}
 	if len(displayChannels) == 0 {
 		if defaults, ok := jsonObject(delivery["display_defaults"]); ok {
@@ -189,6 +193,7 @@ func preferredReaderViewerInfo(manifest derivativeManifest, delivery map[string]
 		"pixel_size":       []float64{semantics.Spacing.X.Value, semantics.Spacing.Y.Value, semantics.Spacing.Z.Value, 1},
 		"pixel_units":      []string{semantics.Spacing.X.Unit, semantics.Spacing.Y.Unit, semantics.Spacing.Z.Unit, "frame"},
 		"channel_names":    channelNames,
+		"channel_colors":   channelColors,
 		"display_channels": displayChannels,
 	}
 	if pixelDepth, pixelFormat, ok := preferredReaderDType(semantics.DType); ok {

@@ -1847,9 +1847,13 @@ func (deps ServerDeps) handleRunResourceResolve(w http.ResponseWriter, r *http.R
 		}
 		seen[id] = true
 		resource, err := deps.Store.GetResourceForUser(r.Context(), id, run.UserID, orgID)
-		if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
 			missing = append(missing, id)
 			continue
+		}
+		if err != nil {
+			writeStoreError(w, err)
+			return
 		}
 		resources = append(resources, runResourceHitFromRecord(resource, deps.PublicURL))
 	}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import json
 import logging
@@ -99,6 +100,20 @@ def tool_result(method: Callable[Concatenate[Any, _P], Any]) -> Callable[Concate
 
 def _as_text(value: Any) -> str:
     return json.dumps(value, indent=2, sort_keys=True, default=str)
+
+
+def string_list(value: Iterable[Any] | str | None, *, separator: str = "") -> list[str]:
+    """The items of a list, which the model may also write as one item or as a JSON array.
+
+    With ``separator``, a text such as ``a, b`` is a list too.
+    """
+    if isinstance(value, str):
+        text = value.strip()
+        value = text.split(separator) if separator else [text]
+        if text.startswith("["):
+            with contextlib.suppress(json.JSONDecodeError):
+                value = json.loads(text)
+    return [item for item in (str(item).strip() for item in value or ()) if item]
 
 
 class RunPaths:

@@ -19,7 +19,7 @@ from langchain_core.tools import BaseTool, StructuredTool
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.control_plane import ControlPlane, ControlPlaneError
-from ultra_deepagents.tool_support import RunPaths, ToolFailure, tool_result
+from ultra_deepagents.tool_support import RunPaths, ToolFailure, string_list, tool_result
 
 _UPLOAD = "bisque.upload"
 _CREATE_DATASET = "bisque.create_dataset"
@@ -85,7 +85,7 @@ class BisqueTools:
             query=query.strip(),
             tag_order=tag_order.strip(),
             name_contains=name_contains.strip(),
-            extensions=_string_list(extensions),
+            extensions=string_list(extensions),
             metadata_filters=_metadata_filter_list(metadata_filters),
             scope=scope.strip(),
             sort=sort.strip(),
@@ -180,7 +180,7 @@ class BisqueTools:
         resource_uris: list[str] | str | None = None,
     ) -> dict[str, Any]:
         """Download BisQue resources into the local upload store and return file_ids for analysis."""
-        wanted = _string_list([resource_uri, *_string_list(resource_uris)])
+        wanted = string_list([resource_uri, *string_list(resource_uris)])
         resources = list(dict.fromkeys(wanted)) or list(runtime.context.selected_resource_uris)
         if not resources:
             raise ToolFailure("no_resources")
@@ -280,8 +280,8 @@ class BisqueTools:
         _require_grant(runtime.context, _UPLOAD)
         return self._push(
             runtime.context,
-            file_ids=_string_list(file_ids) or list(runtime.context.selected_file_ids),
-            artifact_ids=_string_list(artifact_ids),
+            file_ids=string_list(file_ids) or list(runtime.context.selected_file_ids),
+            artifact_ids=string_list(artifact_ids),
         )
 
     @tool_result
@@ -302,7 +302,7 @@ class BisqueTools:
         context = runtime.context
         _require_grant(context, _UPLOAD)
         run_paths = RunPaths.of_run(context)
-        files, artifact_ids, missing = _upload_targets(context, run_paths, _string_list(paths))
+        files, artifact_ids, missing = _upload_targets(context, run_paths, string_list(paths))
         if not files and not artifact_ids:
             raise ToolFailure(
                 "no_resolvable_paths",
@@ -363,7 +363,7 @@ class BisqueTools:
         """
         _require_grant(runtime.context, _CREATE_DATASET)
         name = _required(name, "dataset_name_required")
-        members = _string_list(resource_uris)
+        members = string_list(resource_uris)
         if not members:
             raise ToolFailure("no_member_resource_uris")
         body = {"name": name, "resource_uris": members}
@@ -535,24 +535,6 @@ def _pushed(answer: dict[str, Any], via: str) -> list[dict[str, Any]]:
         for upload in answer["uploads"]
         if upload["resource_uri"]
     ]
-
-
-def _string_list(value: list[str] | str | None) -> list[str]:
-    if value is None:
-        return []
-    if isinstance(value, str):
-        text = value.strip()
-        if not text:
-            return []
-        if text.startswith("["):
-            try:
-                parsed = json.loads(text)
-                if isinstance(parsed, list):
-                    return [str(item).strip() for item in parsed if str(item).strip()]
-            except json.JSONDecodeError:
-                pass
-        return [text]
-    return [str(item).strip() for item in value if str(item).strip()]
 
 
 def _metadata_filter_list(

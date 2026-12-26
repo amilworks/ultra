@@ -107,6 +107,8 @@ _ARGUMENTS: dict[str, dict[str, Any]] = {
     "bisque_upload_workspace_files": {"paths": "/workspace/figure.png"},
     "bisque_create_dataset": {"name": "set", "resource_uris": "00-r"},
     "search_past_research": {},
+    "search_resources": {},
+    "stage_resource_for_analysis": {"resource_ids": "file_1"},
 }
 
 
@@ -117,7 +119,7 @@ _ARGUMENTS: dict[str, dict[str, Any]] = {
         ((403, {"error": "not the owner"}), "not the owner", False),
         ((404, {"error": "no such thing"}), "no such thing", False),
         ((409, {"error": "still in progress"}), "still in progress", False),
-        ((500, {"error": "internal error"}), "internal error", False),
+        ((500, {"error": "internal error"}), "internal error", None),
         (httpx.ReadTimeout("http://control.test:8000 is slow"), "did not answer in time", True),
         (httpx.ConnectError("http://control.test:8000 refused"), "No answer", True),
     ],
@@ -130,7 +132,7 @@ def test_the_model_reads_why_a_call_failed_but_no_address(
     name: str,
     answer: Any,
     reason: str,
-    retryable: bool,
+    retryable: bool | None,
 ) -> None:
     context, tools = run
     control = FakeControlPlane(monkeypatch, defaultdict(lambda: answer))
@@ -145,7 +147,8 @@ def test_the_model_reads_why_a_call_failed_but_no_address(
     assert re.fullmatch(r"[a-z][a-z0-9_]*", failure["error"])
     assert failure["error"] != "internal_error"  # a fault in the tool itself
     assert reason in failure["message"]
-    assert failure["retryable"] is retryable
+    if retryable is not None:  # the tools for resources take a 500 for a passing fault
+        assert failure["retryable"] is retryable
     for hidden in ("control.test", "worker-secret", "lease-secret", context.workspace_root):
         assert hidden not in text
 

@@ -18,7 +18,7 @@ from ultra_deepagents.control_plane import (
     TimedOut,
     Unavailable,
 )
-from ultra_deepagents.tool_support import RunPaths, ToolFailure, tool_result
+from ultra_deepagents.tool_support import RunPaths, ToolFailure, string_list, tool_result
 
 
 class _Tools:
@@ -132,6 +132,28 @@ def folders(tmp_path: Path) -> Path:
 
 def _paths(folders: Path) -> RunPaths:
     return RunPaths(folders / "workspace", folders / "outputs", [folders / "uploads"])
+
+
+@pytest.mark.parametrize(
+    ("value", "items"),
+    [
+        (None, []),
+        ("", []),
+        (" a ", ["a"]),
+        ("a, b", ["a, b"]),
+        (["a", " ", " b ", 3], ["a", "b", "3"]),
+        ('["a", " ", "b"]', ["a", "b"]),
+        ("[a, b", ["[a, b"]),
+    ],
+)
+def test_a_list_may_come_as_one_item_or_as_json(value, items: list[str]) -> None:
+    assert string_list(value) == items
+
+
+def test_a_list_may_be_separated() -> None:
+    assert string_list("a, b,, c ", separator=",") == ["a", "b", "c"]
+    assert string_list('["a", "b"]', separator=",") == ["a", "b"]
+    assert string_list(["a, b"], separator=",") == ["a, b"]
 
 
 def _write(file: Path, text: str = "content") -> Path:

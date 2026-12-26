@@ -2868,9 +2868,7 @@ def _safe_notes_trace_metadata(
         return safe
 
     if tool_name == "propose_note_append":
-        revision = _safe_notes_trace_int(
-            source.get("expected_revision", source.get("base_revision"))
-        )
+        revision = _safe_notes_trace_int(source.get("expected_revision"))
         if revision is not None:
             safe["expected_revision"] = revision
         if status == "completed":

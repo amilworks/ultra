@@ -1341,6 +1341,16 @@ def test_notes_tool_events_redact_private_inputs_and_outputs():
         assert private_value not in serialized
 
 
+def test_the_trace_shows_only_the_revision_that_the_tool_takes():
+    note = {"note_id": "note-private"}
+    events = _tool_events(
+        tool_started("propose_note_append", "call-1", note | {"base_revision": 3}),
+        tool_started("propose_note_append", "call-2", note | {"expected_revision": 4}),
+    )
+
+    assert [event["payload"].get("expected_revision") for event in events] == [None, 4]
+
+
 def test_notes_enabled_run_redacts_every_non_notes_tool_event():
     sentinel = "NOTE_SENTINEL_COPIED_INTO_EXECUTE"
     events = _tool_events(

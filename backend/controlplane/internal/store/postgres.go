@@ -3216,13 +3216,14 @@ func (s *PostgresStore) ListResourcesForUser(ctx context.Context, input domain.R
 	}, input)
 }
 
-func (s *PostgresStore) ListResources(ctx context.Context, limit int, offset int) ([]domain.ResourceRecord, error) {
+// ListResources pages through the files of everybody by id, so that none is missed while others come and go.
+func (s *PostgresStore) ListResources(ctx context.Context, afterResourceID string, limit int) ([]domain.ResourceRecord, error) {
 	rows, err := s.queries.ListResources(ctx, sqlc.ListResourcesParams{
-		Limit:  limit32(limit, resourceScanPageSize),
-		Offset: offset32(offset),
+		AfterResourceID: afterResourceID,
+		PageLimit:       limit32(limit, resourceScanPageSize),
 	})
 	if err != nil {
-		return nil, err
+		return nil, mapPgError(err)
 	}
 	resources := make([]domain.ResourceRecord, 0, len(rows))
 	for _, row := range rows {

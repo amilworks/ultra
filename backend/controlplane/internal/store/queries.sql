@@ -209,8 +209,9 @@ WHERE resource_id = $1
 -- name: ListResources :many
 SELECT *
 FROM control_resources
-ORDER BY created_at DESC, resource_id ASC
-LIMIT $1 OFFSET $2;
+WHERE resource_id > sqlc.arg(after_resource_id)::text
+ORDER BY resource_id
+LIMIT sqlc.arg(page_limit);
 
 -- name: ListResourceLifecycleFenceCandidates :many
 SELECT *

@@ -1082,17 +1082,18 @@ func (q *Queries) ListResourceLifecycleFenceCandidates(ctx context.Context, arg 
 const listResources = `-- name: ListResources :many
 SELECT resource_id, owner_user_id, owner_org_id, owner_role, original_name, content_type, size_bytes, sha256, storage_uri, storage_path, source_type, resource_kind, source_uri, project_id, status, created_at, updated_at, deleted_at, retention_expires_at, metadata
 FROM control_resources
-ORDER BY created_at DESC, resource_id ASC
-LIMIT $1 OFFSET $2
+WHERE resource_id > $1::text
+ORDER BY resource_id
+LIMIT $2
 `
 
 type ListResourcesParams struct {
-	Limit  int32 `json:"limit"`
-	Offset int32 `json:"offset"`
+	AfterResourceID string `json:"after_resource_id"`
+	PageLimit       int32  `json:"page_limit"`
 }
 
 func (q *Queries) ListResources(ctx context.Context, arg ListResourcesParams) ([]ControlResource, error) {
-	rows, err := q.db.Query(ctx, listResources, arg.Limit, arg.Offset)
+	rows, err := q.db.Query(ctx, listResources, arg.AfterResourceID, arg.PageLimit)
 	if err != nil {
 		return nil, err
 	}

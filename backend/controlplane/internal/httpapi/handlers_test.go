@@ -6352,7 +6352,7 @@ func TestV2UploadSessionCompleteFileConcurrentDoesNotDuplicate(t *testing.T) {
 	}
 
 	// The catalog must hold exactly one resource — no duplicate / orphaned entry.
-	records, err := mem.ListResources(context.Background(), 100, 0)
+	records, err := mem.ListResources(context.Background(), "", 100)
 	if err != nil {
 		t.Fatalf("ListResources: %v", err)
 	}
@@ -7191,9 +7191,9 @@ func (s *countingUploadStore) UpsertUploadSessionFile(ctx context.Context, input
 	return s.MemoryStore.UpsertUploadSessionFile(ctx, input)
 }
 
-func (s *countingUploadStore) ListResources(ctx context.Context, limit int, offset int) ([]domain.ResourceRecord, error) {
+func (s *countingUploadStore) ListResources(ctx context.Context, afterResourceID string, limit int) ([]domain.ResourceRecord, error) {
 	s.listResourcesCalls++
-	return s.MemoryStore.ListResources(ctx, limit, offset)
+	return s.MemoryStore.ListResources(ctx, afterResourceID, limit)
 }
 
 func (s *countingUploadStore) ListUploadSessionFiles(ctx context.Context, sessionID string) ([]domain.UploadSessionFileRecord, error) {

@@ -436,6 +436,28 @@ var fileContract = []contractCase{
 		c.lists(idsOf(listed, grantID), ids[:resourcePageSize]...)
 	}},
 
+	{"every file is on one page although others are added", func(c contract) {
+		owner := newSomeone()
+		var ids, listed []string
+		for range 5 {
+			ids = append(ids, c.newFile(owner, domain.UpsertResourceInput{}).ResourceID)
+		}
+		for after := ""; ; after = listed[len(listed)-1] {
+			page, err := c.store.ListResources(c.Context(), after, 3)
+			c.must(err)
+			if len(page) == 0 {
+				break
+			}
+			for _, file := range page {
+				listed = append(listed, file.ResourceID)
+			}
+			if len(listed) < 12 {
+				c.newFile(owner, domain.UpsertResourceInput{})
+			}
+		}
+		c.listsByID(only(listed, ids), ids)
+	}},
+
 	{"files that are gone or going are paged by id", func(c contract) {
 		owner := newSomeone()
 		prefix := domain.NewID("zzzz_file")
@@ -448,7 +470,7 @@ var fileContract = []contractCase{
 			})
 			c.must(err)
 		}
-		c.newFile(owner, domain.UpsertResourceInput{ResourceID: prefix + "z"})
+		kept := c.newFile(owner, domain.UpsertResourceInput{ResourceID: prefix + "z"})
 		var paged []string
 		for after := prefix; ; after = paged[len(paged)-1] {
 			page, err := c.store.ListResourceLifecycleFenceCandidates(c.Context(), after, 1)
@@ -458,7 +480,7 @@ var fileContract = []contractCase{
 			}
 			paged = append(paged, page[0].ResourceID)
 		}
-		c.lists(only(paged, ids), ids...)
+		c.lists(only(paged, append([]string{kept.ResourceID}, ids...)), ids...)
 		if status, found, err := c.store.GetResourceLifecycleStatus(c.Context(), prefix+"missing"); err != nil || found || status != "" {
 			c.Fatalf("status of an unknown file = %q, %v, %v", status, found, err)
 		}

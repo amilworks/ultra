@@ -108,6 +108,7 @@ type contractStore interface {
 	ListResourceEvents(context.Context, string, int) ([]domain.ResourceEventRecord, error)
 	ListResourceLifecycleFenceCandidates(context.Context, string, int) ([]domain.ResourceRecord, error)
 	ListResourceShareGrantsForResource(context.Context, domain.ListResourceShareGrantsInput) ([]domain.ResourceShareGrantRecord, error)
+	ListResources(context.Context, string, int) ([]domain.ResourceRecord, error)
 	ListResourcesForCollectionForUser(context.Context, domain.ResourceCollectionResourceListInput) (domain.ResourceListPage, error)
 	ListResourcesForUser(context.Context, domain.ResourceListInput) (domain.ResourceListPage, error)
 	ListRunArtifactsForUser(context.Context, string, string, int) ([]domain.ArtifactRecord, error)

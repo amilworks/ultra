@@ -115,7 +115,7 @@ func TestReuploadOfActiveFileDedups(t *testing.T) {
 		t.Fatalf("re-complete returned resource %s, want the original %s (dedup)", redone.Resource.FileID, resID)
 	}
 
-	records, err := mem.ListResources(context.Background(), 100, 0)
+	records, err := mem.ListResources(context.Background(), "", 100)
 	if err != nil {
 		t.Fatalf("ListResources: %v", err)
 	}

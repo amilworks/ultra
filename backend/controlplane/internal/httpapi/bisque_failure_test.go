@@ -126,7 +126,7 @@ func TestAnImportThatBisqueBreaksOffLeavesNothing(t *testing.T) {
 	if answer.Code != http.StatusBadGateway || strings.TrimSpace(answer.Body.String()) != `{"error":"BisQue stopped answering"}` {
 		t.Errorf("answer = %d %s", answer.Code, answer.Body)
 	}
-	if kept, err := mem.ListResources(t.Context(), 10, 0); err != nil || len(kept) != 0 {
+	if kept, err := mem.ListResources(t.Context(), "", 10); err != nil || len(kept) != 0 {
 		t.Errorf("kept %+v, %v, want nothing", kept, err)
 	}
 }

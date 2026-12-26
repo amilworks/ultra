@@ -4688,8 +4688,8 @@ func (deps ServerDeps) handleAdminReconcileResources(w http.ResponseWriter, r *h
 	}
 	const pageSize = 1000
 	var resources []domain.ResourceRecord
-	for {
-		page, err := deps.Store.ListResources(r.Context(), pageSize, len(resources))
+	for after := ""; ; after = resources[len(resources)-1].ResourceID {
+		page, err := deps.Store.ListResources(r.Context(), after, pageSize)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err)
 			return

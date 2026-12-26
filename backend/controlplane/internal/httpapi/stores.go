@@ -50,7 +50,7 @@ type accountStore interface {
 type fileStore interface {
 	GetResourceForUser(ctx context.Context, resourceID, userID, orgID string) (domain.ResourceRecord, error)
 	GetResourceForOwner(ctx context.Context, resourceID, userID, orgID string) (domain.ResourceRecord, error)
-	ListResources(ctx context.Context, limit, offset int) ([]domain.ResourceRecord, error)
+	ListResources(ctx context.Context, afterResourceID string, limit int) ([]domain.ResourceRecord, error)
 	ListResourcesForUser(context.Context, domain.ResourceListInput) (domain.ResourceListPage, error)
 	UpdateResourceForUser(context.Context, domain.UpdateResourceInput) (domain.ResourceRecord, error)
 	ListResourceShareGrantsForResource(context.Context, domain.ListResourceShareGrantsInput) ([]domain.ResourceShareGrantRecord, error)

@@ -7,6 +7,8 @@
 - ``engine`` decides which reader opens a file: ``native_engine`` (libbioimage), ``bioio_engine``
   (tifffile and bioio), ``hdf5`` or, for tests, ``stub_engine``. ``engine_api`` is what they have
   in common.
+- ``view_facts`` is the description of an image that the viewer gets, whatever reader it is from.
+  ``viewerinfo`` takes the facts from the metadata of a file.
 - ``worker`` runs the jobs. ``job`` makes tiled pyramids, ``pyramid_publication`` checks them and
   makes them visible, and ``derivative_manifest`` is what the control plane reads about them.
   ``video_export`` renders videos.

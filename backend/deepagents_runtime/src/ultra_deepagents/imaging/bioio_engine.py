@@ -806,7 +806,6 @@ class BioioEngine(Engine):
             "image_dimensions": "TCZYX",
             "source_dimension_order": source.source_order,
             "image_num_scenes": source.scene_count,
-            "volume_preview_supported": source.scene_count == 1,
             "image_num_x": source.x,
             "image_num_y": source.y,
             "image_num_z": source.z,
@@ -853,8 +852,7 @@ class BioioEngine(Engine):
         file with several, :meth:`viewer_info` only tells what is in it."""
         source = self._source(path)
         info = viewerinfo.build_viewer_info(
-            {**self.meta(path), "image_num_scenes": 1, "volume_preview_supported": True},
-            reader=source.reader,
+            {**self.meta(path), "image_num_scenes": 1}, reader=source.reader
         )
         scene: dict[str, Any] = {"scene_count": source.scene_count, "selected_scene_index": 0}
         if source.selected_scene_id is not None:

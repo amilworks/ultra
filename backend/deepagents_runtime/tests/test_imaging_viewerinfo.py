@@ -189,6 +189,30 @@ def test_viewer_info_multichannel_zstack_defaults_to_composite_channels():
 
 
 @pytest.mark.parametrize(
+    ("written", "shown"),
+    [
+        ("0,0.5,1", "#0080ff"),
+        ("0,128,255", "#0080ff"),
+        ("255", "#ff0000"),
+        ("300,-5,0", "#ff0000"),
+        *((other, "#1e90ff") for other in ("", "red", "0,x,1", "nan,0,0", "inf,0,0")),
+    ],
+)
+def test_a_channel_has_the_color_of_the_file_or_else_the_usual_one(written, shown):
+    info = build_viewer_info(
+        {
+            "image_num_x": 8,
+            "image_num_y": 8,
+            "image_num_c": 2,
+            "channels/channel:0/color": written,
+        }
+    )
+
+    color = {"index": 0, "hex": shown, "rgb": list(bytes.fromhex(shown[1:]))}
+    assert info["channel_colors"][0] == info["phys"]["channel_colors"][0] == color
+
+
+@pytest.mark.parametrize(
     "meta",
     [
         {"image_num_x": 0, "image_num_y": 0, "format": "TIFF"},  # both zero

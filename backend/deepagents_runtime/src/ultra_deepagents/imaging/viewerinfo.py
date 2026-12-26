@@ -1,20 +1,24 @@
-"""Map a libbioimage metadata dict into the viewer-info our frontend consumes.
+"""The viewer info of a file from its metadata.
 
-`bim.meta()` returns a flat dict (see the engine-understanding doc). This module
-turns it into the structured fields the Scientific Viewer needs to choose a
-render mode: ``axis_sizes``, channels, physical spacing, dtype, and — critically
-— a ``tile_scheme`` (built from the pyramid's resolution levels) which is what
-makes the viewer use the bounded DeepZoom tile path. Pure functions, unit-tested.
+libbioimage gives the metadata as one flat dictionary, and the TIFF reader writes the same one.
+Here it becomes what the viewer needs to choose how it shows the file: the size of the axes, the
+channels and their colors, the distances between pixels, and the tiles of a pyramid.
 """
 
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable
 from typing import Any
 
 from ultra_deepagents.imaging.constants import MAX_TILE_EDGE
 from ultra_deepagents.imaging.errors import SourceDecodeError
+from ultra_deepagents.imaging.fusion import convention_channel_color
+from ultra_deepagents.imaging.view_facts import (
+    ViewFacts,
+    assemble_viewer_info,
+    channel_color,
+    tile_scheme,
+)
 
 __all__ = [
     "build_viewer_info",
@@ -106,18 +110,18 @@ def _first_int(raw: Any, default: int) -> int:
     return default
 
 
-def _parse_color(raw: Any) -> dict[str, Any] | None:
-    parts = [p.strip() for p in str(raw or "").split(",") if p.strip()]
+def _parse_color(raw: Any) -> str | None:
+    """A color that libbioimage gives as "red,green,blue", from 0 to 1 or to 255, in hex digits."""
+    parts = [part.strip() for part in str(raw or "").split(",") if part.strip()]
     try:
-        vals = [float(p) for p in parts[:3]]
-    except ValueError:
+        values = [float(part) for part in parts[:3]]
+        if not values:
+            return None
+        scale = 255.0 if max(values) <= 1.0 else 1.0
+        rgb = [max(0, min(255, round(value * scale))) for value in values]
+    except (ValueError, OverflowError):
         return None
-    if not vals:
-        return None
-    scale = 255.0 if max(vals) <= 1.0 else 1.0
-    rgb = [max(0, min(255, int(round(v * scale)))) for v in vals]
-    rgb = (rgb + [0, 0, 0])[:3]
-    return {"hex": f"#{rgb[0]:02x}{rgb[1]:02x}{rgb[2]:02x}", "rgb": rgb}
+    return "#" + bytes((rgb + [0, 0])[:3]).hex()
 
 
 def paged_depth(meta: dict[str, Any]) -> int:
@@ -138,38 +142,22 @@ def paged_depth(meta: dict[str, Any]) -> int:
     return 0
 
 
-def build_tile_scheme(meta: dict[str, Any], tile_size_default: int = 256) -> dict[str, Any] | None:
-    """Build the viewer ``tile_scheme`` from a pyramid's resolution levels.
-
-    Returns None for non-pyramidal sources (single level), so the viewer falls
-    back to the direct/slice path.
-    """
-    x = _int(meta, "image_num_x")
-    y = _int(meta, "image_num_y")
+def build_tile_scheme(meta: dict[str, Any]) -> dict[str, Any] | None:
+    """The tiles of the levels of a pyramid. Without levels there are none, and the viewer reads
+    whole planes."""
+    width, height = _int(meta, "image_num_x"), _int(meta, "image_num_y")
     levels_n = _resolution_level_count(meta)
-    scales = _resolution_scales(meta, levels_n)
-    if x <= 0 or y <= 0 or levels_n <= 1 or len(scales) <= 1:
+    if width <= 0 or height <= 0 or levels_n <= 1:
         return None
-    tile_size = max(1, min(MAX_TILE_EDGE, _first_int(meta.get("tile_size_x"), tile_size_default)))
-    levels: list[dict[str, Any]] = []
-    for i, scale in enumerate(scales):
-        if scale <= 0:
-            continue
-        w = max(1, round(x * scale))
-        h = max(1, round(y * scale))
-        levels.append(
-            {
-                "level": i,
-                "width": w,
-                "height": h,
-                "columns": (w + tile_size - 1) // tile_size,
-                "rows": (h + tile_size - 1) // tile_size,
-                "downsample": max(1, round(1.0 / scale)),
-            }
-        )
+    levels = [
+        (level, max(1, round(width * scale)), max(1, round(height * scale)), 1.0 / scale)
+        for level, scale in enumerate(_resolution_scales(meta, levels_n))
+        if scale > 0
+    ]
     if len(levels) <= 1:
         return None
-    return {"tile_size": tile_size, "format": "png", "levels": levels}
+    tile_size = max(1, min(MAX_TILE_EDGE, _first_int(meta.get("tile_size_x"), 256)))
+    return tile_scheme(tile_size, levels)
 
 
 def atlas_layout(
@@ -231,34 +219,22 @@ def build_atlas_scheme(
     }
 
 
-def _convention_color_dict(index: int) -> dict[str, Any]:
-    from ultra_deepagents.imaging import fusion
-
-    rgb01 = fusion.convention_channel_color(index)
-    rgb = [max(0, min(255, int(round(component * 255)))) for component in rgb01]
-    return {"hex": f"#{rgb[0]:02x}{rgb[1]:02x}{rgb[2]:02x}", "rgb": rgb}
-
-
 def build_channels(
     meta: dict[str, Any], channel_count: int
 ) -> tuple[list[str], list[dict[str, Any]]]:
+    """The names and the colors of the channels.
+
+    Several channels without colors are fluorescence. They get the usual ones (DAPI is blue, then
+    green, red, magenta, ...), because an overlay of white channels shows nothing. A single
+    channel stays gray.
+    """
     names: list[str] = []
     colors: list[dict[str, Any]] = []
-    for i in range(max(channel_count, 0)):
-        name = meta.get(f"channels/channel:{i}/name")
-        names.append(str(name) if name else f"Channel {i}")
-        parsed = _parse_color(meta.get(f"channels/channel:{i}/color"))
-        if parsed is None:
-            # A multi-channel source with no LUT color is fluorescence: assign a
-            # convention color (DAPI->blue, then green/red/magenta/...) so the
-            # composite isn't a stack of identical white channels. Single-channel
-            # stays white (grayscale).
-            parsed = (
-                _convention_color_dict(i)
-                if channel_count > 1
-                else {"hex": "#ffffff", "rgb": [255, 255, 255]}
-            )
-        colors.append({"index": i, **parsed})
+    for index in range(channel_count):
+        names.append(str(meta.get(f"channels/channel:{index}/name") or f"Channel {index}"))
+        usual = convention_channel_color(index) if channel_count > 1 else "#ffffff"
+        color = _parse_color(meta.get(f"channels/channel:{index}/color")) or usual
+        colors.append(channel_color(index, color))
     return names, colors
 
 
@@ -465,12 +441,24 @@ def default_visible_channels(
     return chosen if chosen else [0]
 
 
-def units_mode(units: Iterable[str]) -> str:
-    """ "physical" if all axes share a length unit, "voxel" if none has one, else "mixed"."""
-    distinct = set(units)
-    if distinct <= {"voxel", "pixel"}:
-        return "voxel"
-    return "physical" if len(distinct) == 1 else "mixed"
+# What the names of the formats of microscopes and slide scanners contain.
+_MICROSCOPES = ("czi", "fluoview", "lsm", "nd2", "ome", "lif", "oib", "scn", "svs", "ndpi", "vsi")
+
+
+def _is_photo(meta: dict[str, Any], dtype: str, channel_names: list[str]) -> bool:
+    """Whether the channels are the colors of one picture: a photo, an orthomosaic, a slide.
+
+    The color space or the names of the channels tell, not their number: three or four channels
+    of a microscope are measurements. The fourth one of a photo is its transparency.
+    """
+    color_space = str(meta.get("image_mode") or meta.get("ColorProfile/color_space") or "")
+    named = [name.strip().lower() for name in channel_names[:3]] == ["red", "green", "blue"]
+    return (
+        dtype.startswith("uint")
+        and _int(meta, "image_pixel_depth", 8) <= 8
+        and len(channel_names) in (3, 4)
+        and (color_space.strip().lower().startswith("rgb") or named)
+    )
 
 
 def build_viewer_info(
@@ -480,130 +468,38 @@ def build_viewer_info(
     data_semantics: dict[str, Any] | None = None,
     scalar_mask_capability: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Map a libbioimage-shaped ``meta`` dict to the viewer-info structure.
+    """The viewer info of a file from its metadata, which has the names that libbioimage uses.
 
-    ``signal_scores`` (optional, per-channel spatial-structure 0..1) is supplied by
-    the engine for multichannel files so the default channel selection prefers real
-    imagery over noise/segmentation channels (see :func:`default_visible_channels`).
+    ``signal_scores`` (per channel, from 0 to 1) let the viewer open with real imagery instead of
+    noise or segmentation channels, see :func:`default_visible_channels`.
 
-    ``reader`` names the library that actually decoded the file — the native
-    default, or "tifffile"/"bioio" when the pure-Python engine served it. It is
-    surfaced in the viewer's metadata panel, so it must not claim a decoder that
-    did not do the work.
+    ``reader`` names the library that decoded the file. The viewer shows it in the metadata
+    panel, so it must not claim a decoder that did not do the work.
     """
-    x = _int(meta, "image_num_x")
-    y = _int(meta, "image_num_y")
-    # Fail closed on degenerate geometry. libbioimage will sometimes OPEN a malformed
-    # or unsupported-but-recognized container yet report a 0-sized canvas. Without this
-    # guard build_viewer_info would emit a 0x0 viewer that the frontend renders as a
-    # blank canvas with no error (a C2 "blank canvas" failure).
+    x, y = _int(meta, "image_num_x"), _int(meta, "image_num_y")
+    # libbioimage opens some damaged files and then reports no pixels. The viewer would show an
+    # empty canvas without an error.
     if x <= 0 or y <= 0:
         raise SourceDecodeError(f"image reports no pixel geometry ({x}x{y}); cannot decode")
-    z = _int(meta, "image_num_z", 1)
+    z = paged_depth(meta) or _int(meta, "image_num_z", 1)
     c = _int(meta, "image_num_c", 1)
     t = _int(meta, "image_num_t", 1)
-    # A paged z-stack (plain multi-page TIFF, etc.) reports planes as pages with
-    # image_num_z=1 — surface them as the scrubbable z depth.
-    pages_as_depth = paged_depth(meta)
-    if pages_as_depth:
-        z = pages_as_depth
-    depth = _int(meta, "image_pixel_depth", 8)
-    pixel_format_raw = str(meta.get("image_pixel_format", "unsigned integer"))
-    pf_lower = pixel_format_raw.lower()
-    if "float" in pf_lower:
-        pixel_format = "f"
-    elif "unsigned" in pf_lower:
-        pixel_format = "u"
-    elif "signed" in pf_lower:
-        pixel_format = "s"
-    else:
-        pixel_format = "u"
-    fmt = str(meta.get("format", ""))
+    pixel_depth = _int(meta, "image_pixel_depth", 8)
+    dtype = _dtype_name(str(meta.get("image_pixel_format", "unsigned integer")), pixel_depth)
+    file_format = str(meta.get("format", ""))
     names, colors = build_channels(meta, c)
-    spacing = {
-        "x": _float(meta, "pixel_resolution_x", 1.0),
-        "y": _float(meta, "pixel_resolution_y", 1.0),
-        "z": _float(meta, "pixel_resolution_z", 1.0),
-    }
-    objective = meta.get("objectives/objective:0/name") or meta.get(
-        "objectives/objective:0/magnification"
-    )
-    fmt_lower = fmt.lower()
-    # An RGB(A) photo (incl. geospatial orthomosaics) is color data, NOT fluorescence
-    # microscopy: classify by colorspace/channel-color like BisQue, not by a hardcoded
-    # 3-channel assumption. Recognize an 8-bit unsigned image whose colorspace is RGB/
-    # RGBA OR whose first three channels are named Red/Green/Blue (a 4th Alpha band is
-    # transparency, not a science channel). Real fluorescence (>8-bit, >4 channels, or
-    # non-RGB names like DAPI/FITC) is excluded and stays microscopy/composite.
-    color_mode = (
-        str(meta.get("image_mode") or meta.get("ColorProfile/color_space") or "").strip().lower()
-    )
-    rgb_named = [n.strip().lower() for n in names[:3]] == ["red", "green", "blue"]
-    photo_like = (
-        pixel_format == "u"
-        and depth <= 8
-        and c in (3, 4)
-        and (color_mode.startswith("rgb") or rgb_named)
-    )
-    microscopy_format = any(
-        k in fmt_lower
-        for k in ("czi", "fluoview", "lsm", "nd2", "ome", "lif", "oib", "scn", "svs", "ndpi", "vsi")
-    )
-    # A single-plane, single-time RGB(A) photo. A Z or T stack stays on the
-    # selector-aware scientific path so neither controlled axis can be flattened.
-    # Keep modality/channel_mode/render_policy consistent by gating all three here.
-    is_photo = photo_like and z <= 1 and t <= 1
-    if "dicom" in fmt_lower or "nifti" in fmt_lower:
+    scene_count = max(1, _int(meta, "image_num_scenes", 1))
+    # A stack of photos keeps the viewer that can move along z and t.
+    is_photo = z <= 1 and t <= 1 and _is_photo(meta, dtype, names)
+    if any(name in file_format.lower() for name in ("dicom", "nifti")):
         modality = "medical"
     elif is_photo:
         modality = "image"
-    elif z > 1 or microscopy_format or (c > 1 and not is_photo):
+    elif z > 1 or c > 1 or any(name in file_format.lower() for name in _MICROSCOPES):
         modality = "microscopy"
     else:
         modality = "image"
-    reported_dims = str(meta.get("image_dimensions", "XYCZT"))
-    dims = "TCZYX"
-    source_dims = str(meta.get("source_dimension_order", reported_dims))
-    scene_count = max(1, _int(meta, "image_num_scenes", 1))
-    multi_scene = scene_count > 1
-    volume_preview_supported = bool(meta.get("volume_preview_supported", True)) and scene_count == 1
-    dtype = _dtype_name(pixel_format_raw, depth)
-    tile_scheme = None if multi_scene else build_tile_scheme(meta)
-    is_volume = z > 1 and not multi_scene
-    can_preview_volume = is_volume and volume_preview_supported
-    has_tiles = tile_scheme is not None
-    backend_mode = "none" if multi_scene else ("pyramid" if has_tiles else "direct")
-    # Medical volumes (DICOM/NIfTI) use the clinical scalar contract. Microscopy
-    # remains a slice_stack for its 2D Z scrub while the Volume surface can load
-    # source-authoritative per-channel scalar grids.
-    if not can_preview_volume:
-        volume_mode = "none"
-    elif modality == "medical":
-        volume_mode = "scalar"
-    else:
-        volume_mode = "slice_stack"
-    delivery_mode = "none" if multi_scene else ("deferred_multiscale" if has_tiles else "direct")
-    # An RGB(A) photo renders its native colors directly (no per-channel LUT fuse),
-    # so it is a single display surface, not a composite of science channels.
-    channel_mode = (
-        "single" if multi_scene else ("composite" if (c > 1 and not is_photo) else "single")
-    )
-    visible_channels = default_visible_channels(names, colors, c, channel_mode, signal_scores)
-    # Photos use the display (full-colour) render path; scalar science data uses the
-    # window/level intensity path. This drives the viewer to a plain zoomable image
-    # instead of the composite channel-pills + window/level controls.
-    render_policy = "metadata" if multi_scene else ("display" if is_photo else "scalar")
-    # Every true 3D image can use the shared scalar-volume/WebGL surface. Medical
-    # volumes additionally expose MPR; non-medical microscopy remains slice_stack
-    # so its existing 2D Z-scrub contract is unchanged.
-    volume_surfaces = []
-    if can_preview_volume:
-        volume_surfaces = (
-            ["mpr", "volume"]
-            if modality == "medical" or scalar_mask_capability is not None
-            else ["volume"]
-        )
-    available_surfaces = ["metadata"] if multi_scene else ["2d", "metadata"] + volume_surfaces
+    channel_mode = "composite" if c > 1 and not is_photo and scene_count == 1 else "single"
 
     def _axis_unit(axis: str) -> str:
         raw = str(meta.get(f"pixel_resolution_unit_{axis}", "") or "").strip()
@@ -612,174 +508,48 @@ def build_viewer_info(
         return "um" if f"pixel_resolution_{axis}" in meta else "voxel"
 
     spacing_units = {axis: _axis_unit(axis) for axis in ("x", "y", "z")}
-    phys = {
-        "x": x,
-        "y": y,
-        "z": z,
-        "t": t,
-        "ch": c,
-        "pixel_depth": depth,
-        "pixel_format": pixel_format,
-        "pixel_size": [spacing["x"], spacing["y"], spacing["z"], 1.0],
-        "pixel_units": [spacing_units["x"], spacing_units["y"], spacing_units["z"], "frame"],
-        "channel_names": names,
-        "display_channels": visible_channels,
-        "channel_colors": colors,
-        "units": units_mode(spacing_units.values()),
+    objective = meta.get("objectives/objective:0/name") or meta.get(
+        "objectives/objective:0/magnification"
+    )
+    selected_scene = {
+        key: meta[key]
+        for key in ("selected_scene_index", "selected_scene_id")
+        if meta.get(key) is not None
     }
-    display_defaults = {
-        "enhancement": "d",
-        "negative": False,
-        "rotate": 0,
-        "fusion_method": "m",
-        "channel_mode": channel_mode,
-        "channels": visible_channels,
-        "time_index": 0,
-        "z_index": z // 2,
-        "volume_channel": visible_channels[0],
+    details = {
+        "acquisition": build_acquisition(meta),
+        "header": build_raw_header(meta),
+        "mosaic": build_mosaic(meta),
     }
-    scalar_semantics = None
-    if c == 1 and z > 1 and render_policy == "scalar":
-        scalar_semantics = data_semantics or {
-            "kind": "intensity",
-            "basis": "authoritative",
-            "strength": "unknown",
-            "supported_modes": ["intensity"],
-            "recommended_view": "intensity",
-        }
-        threshold = scalar_semantics.get("threshold")
-        display_defaults.update(
-            {
-                "scalar_render_mode": "auto",
-                "scalar_threshold_method": "otsu-256-v1",
-                "scalar_threshold_value": (
-                    threshold.get("value") if isinstance(threshold, dict) else None
-                ),
-                "scalar_threshold_foreground": "above",
-            }
-        )
-    metadata = {
-        "reader": reader,
-        "dims_order": dims,
-        "array_dtype": dtype,
-        # The REAL container format (e.g. "OME-TIFF"/"BigTIFF"), distinct from the
-        # reader. The viewer's Format row should show this, not "libbioimage".
-        "format": fmt,
-        "physical_spacing": spacing,
-        "spacing_units": spacing_units,
-        "scene_count": scene_count,
-        "source_dims_order": source_dims,
-        "warnings": [],
-    }
-    selected_scene_index = meta.get("selected_scene_index")
-    selected_scene_id = meta.get("selected_scene_id")
-    if selected_scene_index is not None:
-        metadata["selected_scene_index"] = selected_scene_index
-    if selected_scene_id is not None:
-        metadata["selected_scene_id"] = selected_scene_id
-    if multi_scene:
-        metadata["limitation"] = (
-            "Multiple scenes require an explicit scene identity; pixel preview is unavailable."
-        )
-    acquisition = build_acquisition(meta)
-    if acquisition:
-        metadata["acquisition"] = acquisition
-    raw_header = build_raw_header(meta)
-    if raw_header:
-        metadata["header"] = raw_header
-    mosaic = build_mosaic(meta)
-    if mosaic:
-        metadata["mosaic"] = mosaic
-    if names and modality == "microscopy":
-        metadata["microscopy"] = {
-            "channel_names": names,
-            "objective": str(objective) if objective is not None else None,
-            "dimensions_present": dims,
-        }
-    viewer: dict[str, Any] = {
-        "status": "ready",
-        "warmup_mode": "lazy",
-        "backend_mode": backend_mode,
-        "default_surface": "metadata" if multi_scene else "2d",
-        "available_surfaces": available_surfaces,
-        "channel_mode": channel_mode,
-        "volume_mode": volume_mode,
-        "render_policy": render_policy,
-        "delivery_mode": delivery_mode,
-        "first_paint_mode": "webgl",
-        "texture_policy": "linear",
-        "display_capabilities": [
-            "slice_navigation",
-            "intensity_window",
-            *(
-                ["channel_visibility", "channel_color", "channel_lut_transport"]
-                if c > 1 and not multi_scene
-                else []
+    limitation = "Multiple scenes require an explicit scene identity; pixel preview is unavailable."
+    return assemble_viewer_info(
+        ViewFacts(
+            reader=reader,
+            format=file_format,
+            modality=modality,
+            dims_order="TCZYX",
+            source_dims_order=str(
+                meta.get("source_dimension_order", meta.get("image_dimensions", "XYCZT"))
             ),
-        ],
-        "asset_preparation": {
-            "status": "unsupported" if multi_scene else "ready",
-            "native_supported": not multi_scene,
-            "tile_pyramid": "ready" if has_tiles else "none",
-            "volume_representation": volume_mode,
-        },
-    }
-    if not multi_scene:
-        viewer["default_axis"] = "z"
-        viewer["slice_axes"] = ["z"]
-    if has_tiles:
-        viewer["tile_scheme"] = tile_scheme
-    # Keep an authoritative atlas layout as a bounded compatibility fallback for
-    # slice_stack clients. The high-quality viewer prefers per-channel scalar
-    # grids, but any atlas consumer must still decode the exact assembled cells.
-    if volume_mode == "slice_stack":
-        atlas_scheme = build_atlas_scheme(meta, depth=z)
-        if atlas_scheme is not None:
-            viewer["atlas_scheme"] = atlas_scheme
-
-    result = {
-        "kind": "unsupported" if multi_scene else "image",
-        "decodable": not multi_scene,
-        "preview_supported": not multi_scene,
-        "modality": modality,
-        "backend_mode": backend_mode,
-        "dims_order": dims,
-        "axis_sizes": {"T": t, "C": c, "Z": z, "Y": y, "X": x},
-        "selected_indices": {"T": 0, "C": 0, "Z": z // 2},
-        "is_volume": is_volume,
-        "is_timeseries": t > 1 and not multi_scene,
-        "is_multichannel": c > 1 and not multi_scene,
-        "phys": phys,
-        "display_defaults": display_defaults,
-        "metadata": metadata,
-        "viewer": viewer,
-        # top-level conveniences for tests + the Go proxy
-        "dtype": dtype,
-        "pixel_depth": depth,
-        "pixel_format": pixel_format,
-        "physical_spacing": spacing,
-        "channel_names": names,
-        "channel_colors": colors,
-        "objective": str(objective) if objective is not None else None,
-        "format": fmt,
-        "reader": reader,
-        "tile_scheme": tile_scheme,
-        "scene_count": scene_count,
-        "source_dims_order": source_dims,
-        **(
-            {"selected_scene_index": selected_scene_index}
-            if selected_scene_index is not None
-            else {}
-        ),
-        **({"selected_scene_id": selected_scene_id} if selected_scene_id is not None else {}),
-    }
-    if scalar_semantics is not None:
-        result["data_semantics"] = scalar_semantics
-    if scalar_mask_capability is not None and not multi_scene and render_policy == "scalar":
-        capability = dict(scalar_mask_capability)
-        capability["surfaces"] = [
-            surface for surface in available_surfaces if surface in {"2d", "mpr", "volume"}
-        ]
-        if capability["surfaces"]:
-            result["scalar_mask_capability"] = capability
-    return result
+            axis_sizes={"T": t, "C": c, "Z": z, "Y": y, "X": x},
+            dtype=dtype,
+            pixel_depth=pixel_depth,
+            spacing={axis: _float(meta, f"pixel_resolution_{axis}", 1.0) for axis in "xyz"},
+            spacing_units=spacing_units,
+            pixel_units=[*spacing_units.values(), "frame"],
+            channel_names=names,
+            channel_colors=colors,
+            channel_mode=channel_mode,
+            shown_channels=default_visible_channels(names, colors, c, channel_mode, signal_scores),
+            is_photo=is_photo,
+            tile_scheme=build_tile_scheme(meta),
+            atlas_scheme=build_atlas_scheme(meta, depth=z),
+            data_semantics=data_semantics,
+            scalar_mask_capability=scalar_mask_capability,
+            objective=None if objective is None else str(objective),
+            scene_count=scene_count,
+            selected_scene=selected_scene,
+            limitation=limitation if scene_count > 1 else "",
+            metadata={name: found for name, found in details.items() if found},
+        )
+    )

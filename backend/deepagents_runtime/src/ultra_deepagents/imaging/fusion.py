@@ -51,5 +51,5 @@ def composite_channels(
 CONVENTION_CHANNEL_HEX = ["#1e90ff", "#00ff66", "#ff3b3b", "#ff00ff", "#ffd400", "#00e5ff"]
 
 
-def convention_channel_color(index: int) -> RGB:
-    return hex_to_rgb(CONVENTION_CHANNEL_HEX[index % len(CONVENTION_CHANNEL_HEX)])
+def convention_channel_color(index: int) -> str:
+    return CONVENTION_CHANNEL_HEX[index % len(CONVENTION_CHANNEL_HEX)]

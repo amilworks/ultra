@@ -63,7 +63,7 @@ def test_composite_channels_explicit_window_overrides_percentile():
 
 
 def test_convention_channel_colors_distinct():
-    colors = [fusion.convention_channel_color(i) for i in range(3)]
+    colors = [fusion.hex_to_rgb(fusion.convention_channel_color(i)) for i in range(3)]
     assert len(set(colors)) == 3
     # First channel (DAPI-like) leans blue.
     assert colors[0][2] > colors[0][0]

@@ -9,8 +9,7 @@ on:
     paths:
       - "backend/controlplane/**"
       - "backend/deepagents_runtime/**"
-      - "backend/deepagents_runtime/tests/test_live_trace.py"
-      - "backend/deepagents_runtime/tests/test_runner_paper_preload.py"
+      - "backend/shared/**"
       - "deploy/caddy/**"
       - "deploy/env/ultra-backend.env.example"
       - "deploy/systemd/ultra-control.service"
@@ -30,8 +29,7 @@ on:
     paths:
       - "backend/controlplane/**"
       - "backend/deepagents_runtime/**"
-      - "backend/deepagents_runtime/tests/test_live_trace.py"
-      - "backend/deepagents_runtime/tests/test_runner_paper_preload.py"
+      - "backend/shared/**"
       - "deploy/caddy/**"
       - "deploy/env/ultra-backend.env.example"
       - "deploy/systemd/ultra-control.service"

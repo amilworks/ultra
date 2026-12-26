@@ -1,7 +1,14 @@
-.PHONY: test lint integration soak run migrate scan-uploads tidy generate
+.PHONY: test lint integration soak run migrate scan-uploads tidy generate generate-check
+
+# sqlc needs a newer Go than the control plane: with "auto", go fetches it.
+SQLC := GOTOOLCHAIN=auto go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1
 
 generate:
-	go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 generate
+	$(SQLC) generate
+
+# Shows what differs, and fails, when the generated queries do not match their sources.
+generate-check:
+	$(SQLC) diff
 
 # -count=1: some tests read files outside this module, and the test cache does not see those change.
 test:

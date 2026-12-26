@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import mimetypes
-import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -12,55 +11,6 @@ from langchain.tools import ToolRuntime, tool
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.context_tools import artifact_source_path
-
-_BISQUE_UPLOAD_VERB = (
-    r"(?:upload(?:s|ed|ing)?|push(?:es|ed|ing)?|publish(?:es|ed|ing)?|"
-    r"send(?:s|ing)?|sent|cop(?:y|ies|ied|ying))"
-)
-_BISQUE_DATASET_VERB = (
-    r"(?:creat(?:e|es|ed|ing)|mak(?:e|es|ing)|made|"
-    r"group(?:s|ed|ing)?|organiz(?:e|es|ed|ing))"
-)
-_BISQUE_NEGATION = r"(?:do\s+not|don't|never|without|cannot|can't|shouldn't|mustn't)"
-_BISQUE_REMOTE_DESTINATION = (
-    r"(?:(?:(?:my|the|our|your|their|a|an)\s+)?(?:linked\s+)?"
-    r"bisque(?:\s+(?:account|server|instance))?|"
-    r"(?:(?:my|the|our|your|their|a|an)\s+)?(?:linked\s+)?"
-    r"(?:account|server|instance)\s+(?:in|on)\s+bisque)"
-)
-_BISQUE_UPLOAD_INTENT = re.compile(
-    rf"\b{_BISQUE_UPLOAD_VERB}\b[^.!?,;\n]{{0,96}}"
-    rf"\b(?:to|into|onto|on|in|via|using)\s+{_BISQUE_REMOTE_DESTINATION}\b|"
-    rf"\b{_BISQUE_REMOTE_DESTINATION}\b\s*[:;,-]?\s*\b{_BISQUE_UPLOAD_VERB}\b",
-    re.IGNORECASE,
-)
-_BISQUE_UPLOAD_DENIAL = re.compile(
-    rf"\b{_BISQUE_NEGATION}\b[^.!?\n]{{0,48}}\b{_BISQUE_UPLOAD_VERB}\b|"
-    rf"\b{_BISQUE_UPLOAD_VERB}\b[^.!?\n]{{0,32}}\b(?:not|nothing|no\s+files?)\b",
-    re.IGNORECASE,
-)
-_BISQUE_DATASET_INTENT = re.compile(
-    rf"\b{_BISQUE_DATASET_VERB}\b[^.!?,;\n]{{0,96}}(?:"
-    rf"\b{_BISQUE_REMOTE_DESTINATION}\s+dataset\b|"
-    rf"\bdataset\b[^.!?,;\n]{{0,32}}\b(?:in|on|into|within|under)\s+"
-    rf"{_BISQUE_REMOTE_DESTINATION}\b)",
-    re.IGNORECASE,
-)
-_BISQUE_DATASET_DENIAL = re.compile(
-    rf"\b{_BISQUE_NEGATION}\b[^.!?\n]{{0,48}}\b{_BISQUE_DATASET_VERB}\b"
-    rf"[^.!?\n]{{0,48}}\bdataset\b|"
-    rf"\b{_BISQUE_DATASET_VERB}\b[^.!?\n]{{0,32}}\b(?:no|not)\b"
-    rf"[^.!?\n]{{0,32}}\bdataset\b|"
-    rf"\b{_BISQUE_DATASET_VERB}\b[^.!?\n]{{0,32}}\blocal\b"
-    rf"[^.!?\n]{{0,32}}\bdataset\b",
-    re.IGNORECASE,
-)
-_BISQUE_NON_CONSENT = re.compile(
-    r"\b(?:if\s+(?:i|we)|explain\s+how|how\s+(?:do|can|could|would)|"
-    r"can\s+(?:ultra|you)|could\s+(?:ultra|you)|would\s+(?:ultra|you)|"
-    r"did(?:\s+not|n't)\s+ask)\b",
-    re.IGNORECASE,
-)
 
 
 def _bisque_mutation_authorized(context: AgentRunContext | None, action: str) -> bool:
@@ -73,19 +23,6 @@ def _bisque_mutation_authorized(context: AgentRunContext | None, action: str) ->
         "create_dataset": "bisque.create_dataset",
     }.get(action)
     return bool(required and required in tuple(context.remote_mutation_intents))
-
-
-def bisque_mutation_goal_authorized(goal: str, action: str) -> bool:
-    """Accept only an explicit verb plus a BisQue remote destination in this turn."""
-
-    goal = str(goal or "").strip()
-    if _BISQUE_NON_CONSENT.search(goal):
-        return False
-    if action == "upload":
-        return not _BISQUE_UPLOAD_DENIAL.search(goal) and bool(_BISQUE_UPLOAD_INTENT.search(goal))
-    if action == "create_dataset":
-        return not _BISQUE_DATASET_DENIAL.search(goal) and bool(_BISQUE_DATASET_INTENT.search(goal))
-    return False
 
 
 def _blocked_bisque_mutation(action: str) -> str:

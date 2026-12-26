@@ -5,7 +5,7 @@ exact PDF, rendered page, observation-region, model-input, independently pinned
 deployment attestation, endpoint-reported model identity, and raw model response.
 It records a closed scientific extraction specification, cell-level visual
 locations, and optional born-digital text comparisons, then seals the normalized
-envelope with a canonical SHA-256. Legacy v1 artifacts remain readable.
+envelope with a canonical SHA-256.
 
 This module is validation only.  It does not render PDFs, invoke Qwen, perform OCR,
 verify that declared hashes correspond to bytes held elsewhere, or enforce
@@ -16,7 +16,7 @@ The required prompt-injection metadata is deliberately labelled ``metadata_only`
 the caller must enforce the data/instruction boundary in its prompt and inference
 runtime.
 
-The v1 cell schema intentionally has no structured uncertainty field.  Literal
+The cell schema intentionally has no structured uncertainty field.  Literal
 uncertainty text can be retained in ``text``, but an uncertainty value cannot be
 added unless a future schema defines how it is observed and provenance-bound.
 """
@@ -31,12 +31,11 @@ import math
 import re
 import unicodedata
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from enum import Enum
 from typing import Any, NoReturn, cast
 
-PAPER_TABLE_EVIDENCE_SCHEMA_V1 = "ultra.paper-table-evidence.v1"
 PAPER_TABLE_EVIDENCE_SCHEMA = "ultra.paper-table-evidence.v2"
 CANONICAL_JSON_PROFILE = "ultra.canonical-json.v1"
 
@@ -152,17 +151,15 @@ class SourceBinding:
     pdf_sha256: str
     page: int
     render: RenderBinding
-    region: RegionBinding | None = None
+    region: RegionBinding
 
     def as_dict(self) -> dict[str, Any]:
-        result: dict[str, Any] = {
+        return {
             "pdf_sha256": self.pdf_sha256,
             "page": self.page,
             "render": self.render.as_dict(),
+            "region": self.region.as_dict(),
         }
-        if self.region is not None:
-            result["region"] = self.region.as_dict()
-        return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,36 +170,30 @@ class QwenInferenceBinding:
     prompt_sha256: str
     config_sha256: str
     raw_response_sha256: str
-    deployment_attestation_sha256: str | None = None
-    attestation_authority: str | None = None
-    response_model_id: str | None = None
-    response_system_fingerprint: str | None = None
-    model_input_sha256: str | None = None
-    model_input_width_px: int | None = None
-    model_input_height_px: int | None = None
+    deployment_attestation_sha256: str
+    attestation_authority: str
+    response_model_id: str
+    response_system_fingerprint: str | None
+    model_input_sha256: str
+    model_input_width_px: int
+    model_input_height_px: int
 
     def as_dict(self) -> dict[str, Any]:
-        result: dict[str, Any] = {
+        return {
             "model_id": self.model_id,
             "model_revision": self.model_revision,
             "runtime_identity": self.runtime_identity,
             "prompt_sha256": self.prompt_sha256,
             "config_sha256": self.config_sha256,
             "raw_response_sha256": self.raw_response_sha256,
+            "deployment_attestation_sha256": self.deployment_attestation_sha256,
+            "attestation_authority": self.attestation_authority,
+            "response_model_id": self.response_model_id,
+            "response_system_fingerprint": self.response_system_fingerprint,
+            "model_input_sha256": self.model_input_sha256,
+            "model_input_width_px": self.model_input_width_px,
+            "model_input_height_px": self.model_input_height_px,
         }
-        if self.deployment_attestation_sha256 is not None:
-            result.update(
-                {
-                    "deployment_attestation_sha256": self.deployment_attestation_sha256,
-                    "attestation_authority": self.attestation_authority,
-                    "response_model_id": self.response_model_id,
-                    "response_system_fingerprint": self.response_system_fingerprint,
-                    "model_input_sha256": self.model_input_sha256,
-                    "model_input_width_px": self.model_input_width_px,
-                    "model_input_height_px": self.model_input_height_px,
-                }
-            )
-        return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -380,37 +371,6 @@ class TableGrid:
         }
 
 
-@dataclass(frozen=True, slots=True)
-class PaperTableEvidence:
-    schema: str
-    source: SourceBinding
-    inference: QwenInferenceBinding
-    extraction_spec: ExtractionSpecBinding | None
-    table: TableGrid
-    prompt_injection_neutrality: PromptInjectionNeutrality
-    born_digital_cross_check: BornDigitalCrossCheck | None
-    evidence_sha256: str
-
-    def unsigned_dict(self) -> dict[str, Any]:
-        payload: dict[str, Any] = {
-            "schema": self.schema,
-            "source": self.source.as_dict(),
-            "inference": self.inference.as_dict(),
-            "table": self.table.as_dict(),
-            "prompt_injection_neutrality": self.prompt_injection_neutrality.as_dict(),
-        }
-        if self.extraction_spec is not None:
-            payload["extraction_spec"] = self.extraction_spec.as_dict()
-        if self.born_digital_cross_check is not None:
-            payload["born_digital_cross_check"] = self.born_digital_cross_check.as_dict()
-        return payload
-
-    def as_dict(self) -> dict[str, Any]:
-        payload = self.unsigned_dict()
-        payload["evidence_sha256"] = self.evidence_sha256
-        return payload
-
-
 def _fail(code: str, path: str, message: str) -> NoReturn:
     raise PaperTableEvidenceValidationError(code, path, message)
 
@@ -444,7 +404,7 @@ def _require_exact_keys(
         _fail(
             "unsupported_uncertainty",
             f"{path}.uncertainty",
-            "v1 cannot represent a structured uncertainty without observed provenance",
+            "the schema cannot represent a structured uncertainty without observed provenance",
         )
     if missing:
         _fail("missing_keys", path, f"missing required keys: {', '.join(missing)}")
@@ -590,12 +550,9 @@ def _numeric_literal_from_observed_text(value: str, path: str) -> Decimal:
     return parse_exact_numeric_literal(value, path)
 
 
-def _parse_source(value: Any, *, schema: str) -> SourceBinding:
+def _parse_source(value: Any) -> SourceBinding:
     source = _mapping(value, "$.source")
-    source_keys = {"pdf_sha256", "page", "render"}
-    if schema == PAPER_TABLE_EVIDENCE_SCHEMA:
-        source_keys.add("region")
-    _require_exact_keys(source, "$.source", required=source_keys)
+    _require_exact_keys(source, "$.source", required={"pdf_sha256", "page", "render", "region"})
     render_raw = _mapping(source["render"], "$.source.render")
     _require_exact_keys(
         render_raw,
@@ -625,45 +582,43 @@ def _parse_source(value: Any, *, schema: str) -> SourceBinding:
         height_px=height,
         zoom=zoom,
     )
-    region: RegionBinding | None = None
-    if schema == PAPER_TABLE_EVIDENCE_SCHEMA:
-        region_raw = _mapping(source["region"], "$.source.region")
-        _require_exact_keys(
-            region_raw,
+    region_raw = _mapping(source["region"], "$.source.region")
+    _require_exact_keys(
+        region_raw,
+        "$.source.region",
+        required={"bbox_px", "png_sha256", "width_px", "height_px"},
+    )
+    region_bbox = _bbox(
+        region_raw["bbox_px"],
+        "$.source.region.bbox_px",
+        width_px=width,
+        height_px=height,
+    )
+    assert region_bbox is not None
+    region_width = _positive_int(
+        region_raw["width_px"],
+        "$.source.region.width_px",
+        maximum=MAX_RENDER_DIMENSION_PX,
+    )
+    region_height = _positive_int(
+        region_raw["height_px"],
+        "$.source.region.height_px",
+        maximum=MAX_RENDER_DIMENSION_PX,
+    )
+    if region_width != region_bbox.x1 - region_bbox.x0 or (
+        region_height != region_bbox.y1 - region_bbox.y0
+    ):
+        _fail(
+            "region_dimension_mismatch",
             "$.source.region",
-            required={"bbox_px", "png_sha256", "width_px", "height_px"},
+            "declared region dimensions must exactly equal its full-render bbox",
         )
-        region_bbox = _bbox(
-            region_raw["bbox_px"],
-            "$.source.region.bbox_px",
-            width_px=width,
-            height_px=height,
-        )
-        assert region_bbox is not None
-        region_width = _positive_int(
-            region_raw["width_px"],
-            "$.source.region.width_px",
-            maximum=MAX_RENDER_DIMENSION_PX,
-        )
-        region_height = _positive_int(
-            region_raw["height_px"],
-            "$.source.region.height_px",
-            maximum=MAX_RENDER_DIMENSION_PX,
-        )
-        if region_width != region_bbox.x1 - region_bbox.x0 or (
-            region_height != region_bbox.y1 - region_bbox.y0
-        ):
-            _fail(
-                "region_dimension_mismatch",
-                "$.source.region",
-                "declared region dimensions must exactly equal its full-render bbox",
-            )
-        region = RegionBinding(
-            bbox_px=region_bbox,
-            png_sha256=_sha256(region_raw["png_sha256"], "$.source.region.png_sha256"),
-            width_px=region_width,
-            height_px=region_height,
-        )
+    region = RegionBinding(
+        bbox_px=region_bbox,
+        png_sha256=_sha256(region_raw["png_sha256"], "$.source.region.png_sha256"),
+        width_px=region_width,
+        height_px=region_height,
+    )
     return SourceBinding(
         pdf_sha256=_sha256(source["pdf_sha256"], "$.source.pdf_sha256"),
         page=_positive_int(source["page"], "$.source.page", maximum=10_000_000),
@@ -672,37 +627,40 @@ def _parse_source(value: Any, *, schema: str) -> SourceBinding:
     )
 
 
-def _parse_inference(value: Any, *, schema: str) -> QwenInferenceBinding:
+def _parse_inference(value: Any) -> QwenInferenceBinding:
     inference = _mapping(value, "$.inference")
-    required = {
-        "model_id",
-        "model_revision",
-        "runtime_identity",
-        "prompt_sha256",
-        "config_sha256",
-        "raw_response_sha256",
-    }
-    if schema == PAPER_TABLE_EVIDENCE_SCHEMA:
-        required.update(
-            {
-                "deployment_attestation_sha256",
-                "attestation_authority",
-                "response_model_id",
-                "response_system_fingerprint",
-                "model_input_sha256",
-                "model_input_width_px",
-                "model_input_height_px",
-            }
-        )
     _require_exact_keys(
         inference,
         "$.inference",
-        required=required,
+        required={
+            "model_id",
+            "model_revision",
+            "runtime_identity",
+            "prompt_sha256",
+            "config_sha256",
+            "raw_response_sha256",
+            "deployment_attestation_sha256",
+            "attestation_authority",
+            "response_model_id",
+            "response_system_fingerprint",
+            "model_input_sha256",
+            "model_input_width_px",
+            "model_input_height_px",
+        },
     )
     model_id = _text(inference["model_id"], "$.inference.model_id", maximum=256)
     if _QWEN_MODEL_RE.search(model_id) is None:
         _fail("non_qwen_model", "$.inference.model_id", "model ID must identify a Qwen model")
-    result = QwenInferenceBinding(
+    response_model_id = _text(
+        inference["response_model_id"], "$.inference.response_model_id", maximum=256
+    )
+    if response_model_id != model_id:
+        _fail(
+            "response_model_identity_mismatch",
+            "$.inference.response_model_id",
+            "endpoint-reported model identity must equal the attested model ID",
+        )
+    return QwenInferenceBinding(
         model_id=model_id,
         model_revision=_immutable_revision(
             inference["model_revision"], "$.inference.model_revision"
@@ -715,48 +673,33 @@ def _parse_inference(value: Any, *, schema: str) -> QwenInferenceBinding:
         raw_response_sha256=_sha256(
             inference["raw_response_sha256"], "$.inference.raw_response_sha256"
         ),
-    )
-    if schema == PAPER_TABLE_EVIDENCE_SCHEMA:
-        response_model_id = _text(
-            inference["response_model_id"], "$.inference.response_model_id", maximum=256
-        )
-        if response_model_id != model_id:
-            _fail(
-                "response_model_identity_mismatch",
-                "$.inference.response_model_id",
-                "endpoint-reported model identity must equal the attested model ID",
-            )
-        fingerprint = _optional_text(
+        deployment_attestation_sha256=_sha256(
+            inference["deployment_attestation_sha256"],
+            "$.inference.deployment_attestation_sha256",
+        ),
+        attestation_authority=_identifier(
+            inference["attestation_authority"], "$.inference.attestation_authority"
+        ),
+        response_model_id=response_model_id,
+        response_system_fingerprint=_optional_text(
             inference["response_system_fingerprint"],
             "$.inference.response_system_fingerprint",
             maximum=256,
-        )
-        result = replace(
-            result,
-            deployment_attestation_sha256=_sha256(
-                inference["deployment_attestation_sha256"],
-                "$.inference.deployment_attestation_sha256",
-            ),
-            attestation_authority=_identifier(
-                inference["attestation_authority"], "$.inference.attestation_authority"
-            ),
-            response_model_id=response_model_id,
-            response_system_fingerprint=fingerprint,
-            model_input_sha256=_sha256(
-                inference["model_input_sha256"], "$.inference.model_input_sha256"
-            ),
-            model_input_width_px=_positive_int(
-                inference["model_input_width_px"],
-                "$.inference.model_input_width_px",
-                maximum=MAX_RENDER_DIMENSION_PX,
-            ),
-            model_input_height_px=_positive_int(
-                inference["model_input_height_px"],
-                "$.inference.model_input_height_px",
-                maximum=MAX_RENDER_DIMENSION_PX,
-            ),
-        )
-    return result
+        ),
+        model_input_sha256=_sha256(
+            inference["model_input_sha256"], "$.inference.model_input_sha256"
+        ),
+        model_input_width_px=_positive_int(
+            inference["model_input_width_px"],
+            "$.inference.model_input_width_px",
+            maximum=MAX_RENDER_DIMENSION_PX,
+        ),
+        model_input_height_px=_positive_int(
+            inference["model_input_height_px"],
+            "$.inference.model_input_height_px",
+            maximum=MAX_RENDER_DIMENSION_PX,
+        ),
+    )
 
 
 def _parse_axis_bounds(value: Any, path: str, *, maximum: int) -> AxisBounds:
@@ -982,7 +925,7 @@ def _parse_cell(
     rows: Mapping[str, int],
     columns: Mapping[str, tuple[int, TableColumn]],
     render: RenderBinding,
-    region: RegionBinding | None,
+    region: RegionBinding,
 ) -> TableCell:
     cell = _mapping(value, path)
     _require_exact_keys(
@@ -1017,7 +960,7 @@ def _parse_cell(
         width_px=render.width_px,
         height_px=render.height_px,
     )
-    if bbox is not None and region is not None:
+    if bbox is not None:
         rb = region.bbox_px
         if bbox.x0 < rb.x0 or bbox.y0 < rb.y0 or bbox.x1 > rb.x1 or bbox.y1 > rb.y1:
             _fail(
@@ -1100,7 +1043,7 @@ def _parse_table(
     value: Any,
     *,
     render: RenderBinding,
-    region: RegionBinding | None = None,
+    region: RegionBinding,
 ) -> TableGrid:
     table = _mapping(value, "$.table")
     _require_exact_keys(table, "$.table", required={"table_id", "rows", "columns", "cells"})
@@ -1379,10 +1322,7 @@ def _validate_cell_geometry(
                 )
             previous_center = center
 
-    if source.region is None or inference.model_input_width_px is None:
-        return
     scale_x = inference.model_input_width_px / source.region.width_px
-    assert inference.model_input_height_px is not None
     scale_y = inference.model_input_height_px / source.region.height_px
     for cell in located:
         assert cell.bbox_px is not None
@@ -1449,7 +1389,6 @@ def _validate_extraction_semantics(
                 "$.table.columns",
                 "model header IDs/labels/units do not exactly match the closed extraction request",
             )
-    assert source.region is not None
     requested_region = spec.source_region_px or PixelBBox(
         x0=0.0,
         y0=0.0,
@@ -1462,8 +1401,6 @@ def _validate_extraction_semantics(
             "$.source.region.bbox_px",
             "observation region must exactly equal the requested full-page region or crop",
         )
-    assert inference.model_input_width_px is not None
-    assert inference.model_input_height_px is not None
     if (
         inference.model_input_width_px > source.region.width_px
         or inference.model_input_height_px > source.region.height_px
@@ -1643,46 +1580,28 @@ def canonical_json_bytes(value: Any) -> bytes:
         )
 
 
-def _canonical_sha256(value: Any) -> str:
-    return hashlib.sha256(canonical_json_bytes(value)).hexdigest()
+def seal_paper_table_evidence(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Validate an unsealed closed-schema payload and append its canonical digest."""
 
-
-def _parse_payload(
-    payload: Mapping[str, Any],
-    *,
-    sealed: bool,
-) -> tuple[PaperTableEvidence, str | None]:
-    schema = payload.get("schema")
-    if schema not in {PAPER_TABLE_EVIDENCE_SCHEMA_V1, PAPER_TABLE_EVIDENCE_SCHEMA}:
-        _fail(
-            "unsupported_schema",
-            "$.schema",
-            f"expected {PAPER_TABLE_EVIDENCE_SCHEMA_V1!r} or {PAPER_TABLE_EVIDENCE_SCHEMA!r}",
-        )
-    required = {
-        "schema",
-        "source",
-        "inference",
-        "table",
-        "prompt_injection_neutrality",
-    }
-    if schema == PAPER_TABLE_EVIDENCE_SCHEMA:
-        required.add("extraction_spec")
-    if sealed:
-        required.add("evidence_sha256")
+    _mapping(payload, "$")
+    if payload.get("schema") != PAPER_TABLE_EVIDENCE_SCHEMA:
+        _fail("unsupported_schema", "$.schema", f"expected {PAPER_TABLE_EVIDENCE_SCHEMA!r}")
     _require_exact_keys(
         payload,
         "$",
-        required=required,
+        required={
+            "schema",
+            "source",
+            "inference",
+            "extraction_spec",
+            "table",
+            "prompt_injection_neutrality",
+        },
         optional={"born_digital_cross_check"},
     )
-    source = _parse_source(payload["source"], schema=cast(str, schema))
-    inference = _parse_inference(payload["inference"], schema=cast(str, schema))
-    extraction_spec = (
-        _parse_extraction_spec(payload["extraction_spec"], render=source.render)
-        if schema == PAPER_TABLE_EVIDENCE_SCHEMA
-        else None
-    )
+    source = _parse_source(payload["source"])
+    inference = _parse_inference(payload["inference"])
+    extraction_spec = _parse_extraction_spec(payload["extraction_spec"], render=source.render)
     table = _parse_table(payload["table"], render=source.render, region=source.region)
     prompt_metadata = _parse_prompt_injection_neutrality(payload["prompt_injection_neutrality"])
     cross_check = (
@@ -1691,45 +1610,22 @@ def _parse_payload(
         else None
     )
     _validate_cross_check_semantics(table, cross_check)
-    if extraction_spec is not None:
-        _validate_extraction_semantics(
-            extraction_spec,
-            source=source,
-            inference=inference,
-            table=table,
-        )
-        _validate_cell_geometry(table, source=source, inference=inference)
-    declared_digest = _sha256(payload["evidence_sha256"], "$.evidence_sha256") if sealed else None
-    provisional = PaperTableEvidence(
-        schema=cast(str, schema),
+    _validate_extraction_semantics(
+        extraction_spec,
         source=source,
         inference=inference,
-        extraction_spec=extraction_spec,
         table=table,
-        prompt_injection_neutrality=prompt_metadata,
-        born_digital_cross_check=cross_check,
-        evidence_sha256="",
     )
-    computed_digest = _canonical_sha256(provisional.unsigned_dict())
-    return replace(provisional, evidence_sha256=computed_digest), declared_digest
-
-
-def seal_paper_table_evidence(payload: Mapping[str, Any]) -> dict[str, Any]:
-    """Validate an unsealed closed-schema payload and append its canonical digest."""
-
-    evidence, _ = _parse_payload(_mapping(payload, "$"), sealed=False)
-    return evidence.as_dict()
-
-
-def validate_paper_table_evidence(payload: Mapping[str, Any]) -> PaperTableEvidence:
-    """Validate a sealed v1 payload and return an immutable normalized representation."""
-
-    evidence, declared_digest = _parse_payload(_mapping(payload, "$"), sealed=True)
-    assert declared_digest is not None
-    if not hmac.compare_digest(declared_digest, evidence.evidence_sha256):
-        _fail(
-            "evidence_sha256_mismatch",
-            "$.evidence_sha256",
-            "digest does not match the normalized unsigned evidence envelope",
-        )
+    _validate_cell_geometry(table, source=source, inference=inference)
+    evidence: dict[str, Any] = {
+        "schema": PAPER_TABLE_EVIDENCE_SCHEMA,
+        "source": source.as_dict(),
+        "inference": inference.as_dict(),
+        "extraction_spec": extraction_spec.as_dict(),
+        "table": table.as_dict(),
+        "prompt_injection_neutrality": prompt_metadata.as_dict(),
+    }
+    if cross_check is not None:
+        evidence["born_digital_cross_check"] = cross_check.as_dict()
+    evidence["evidence_sha256"] = hashlib.sha256(canonical_json_bytes(evidence)).hexdigest()
     return evidence

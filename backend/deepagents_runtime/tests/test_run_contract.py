@@ -48,11 +48,20 @@ def test_every_event_kind_written_out_in_the_code_is_in_the_list():
     assert kinds <= set(EventKind)
 
 
-def test_queue_names(monkeypatch):
+@pytest.fixture
+def settings(monkeypatch) -> RuntimeSettings:
+    """What a worker goes by when nobody has set anything."""
     for name in list(os.environ):
         if name.startswith("ULTRA_"):
             monkeypatch.delenv(name)
-    settings = RuntimeSettings.from_env()
+    return RuntimeSettings.from_env()
+
+
+def test_control_plane_port(settings):
+    assert settings.control_base_url == f"http://127.0.0.1:{_CONTRACT['control_plane_port']}"
+
+
+def test_queue_names(settings):
     training = TrainingWorkerSettings.from_env(settings)
     assert _CONTRACT["queue"] == {
         "stream": settings.nats_stream,

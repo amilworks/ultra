@@ -186,7 +186,7 @@ class RuntimeSettings:
     worker_id: str = "ultra-deepagents-worker"
     worker_kind: str = "deepagents"
     worker_heartbeat_interval_seconds: float = 30.0
-    control_base_url: str = "http://127.0.0.1:8088"
+    control_base_url: str = "http://127.0.0.1:8000"
     control_worker_token: str = ""
     control_status_timeout_seconds: float = 2.0
     control_status_poll_interval_seconds: float = 30.0
@@ -442,7 +442,7 @@ class RuntimeSettings:
             ),
             control_base_url=os.getenv(
                 "ULTRA_CONTROL_BASE_URL",
-                "http://127.0.0.1:8088",
+                "http://127.0.0.1:8000",
             ).rstrip("/"),
             control_worker_token=os.getenv("ULTRA_CONTROL_WORKER_TOKEN", "").strip(),
             control_database_url=os.getenv("ULTRA_CONTROL_DATABASE_URL", "").strip(),

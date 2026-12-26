@@ -51,14 +51,14 @@ const fakeApi = (currentStatus: () => ReturnType<typeof status>) => ({
   syncTrainingModel: vi.fn(),
   getTrainingJobProgress: vi.fn(),
 });
-const renderDashboard = (api: ReturnType<typeof fakeApi>) =>
+const renderDashboard = (api: ReturnType<typeof fakeApi>, isAdmin = true) =>
   render(
     <TrainingDashboard
       apiClient={api as unknown as ApiClient}
       resources={[]}
       resourcesLoading={false}
       resourcesError={null}
-      isAdmin={false}
+      isAdmin={isAdmin}
       ownerScope="v1:account:a"
     />,
   );
@@ -238,6 +238,33 @@ describe("training dashboard versions tab", () => {
       selectTab("Training & versions");
       await waitFor(() => expect(screen.queryByText(/ran on PyTorch/)).not.toBeInTheDocument());
       expect(screen.getByRole("button", { name: promote })).toBeInTheDocument();
+    });
+
+    it.each([
+      ["Start live trial", /^An admin can try it on a small share of live requests/, "candidate", {}],
+      ["Use it for everyone", "An admin can now switch everyone to it.", "canary", {}],
+      [
+        "Switch everyone anyway",
+        /An admin can still switch everyone to it/,
+        "canary",
+        { gold: { freeze_state: "frozen", held_out_state: "pending_new_survey" } },
+      ],
+      ["Roll back", "Only an admin can roll back.", "retired", {}],
+    ])("offers “%s” to an admin and tells others who decides", async (button, words, stage, extra) => {
+      const versions = [version("v3", stage, { metadata: { guardrails: { passed: true, reasons: [] } } }), active];
+      const canary = { runs_observed: 20, min_soak_runs: 20, min_soak_hours: 0, soak_started_at: "2026-01-01T00:00:00Z" };
+      const now = () => ({ ...status(50), canary: stage === "canary" ? canary : null, ...extra });
+
+      renderDashboard(withVersions(now, versions));
+      selectTab("Training & versions");
+      expect(await screen.findByRole("button", { name: button })).toBeEnabled();
+      expect(screen.queryByText(words)).not.toBeInTheDocument();
+      cleanup();
+
+      renderDashboard(withVersions(now, versions), false);
+      selectTab("Training & versions");
+      expect(await screen.findByText(words)).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: button })).not.toBeInTheDocument();
     });
 
     it("says where runs keep to the built-in model that new versions aren’t used yet", async () => {

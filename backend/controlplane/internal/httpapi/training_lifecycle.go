@@ -484,6 +484,26 @@ func (deps ServerDeps) handleDispatchTrainingRetrain(w http.ResponseWriter, r *h
 	trainingDispatchResponse(w, job)
 }
 
+// mayDecideOnVersions reports whether the caller may decide which versions of a
+// model there are and which one answers everybody's runs. As on the admin pages,
+// that takes an admin once WorkOS signs people in.
+func (deps ServerDeps) mayDecideOnVersions(r *http.Request) bool {
+	return !deps.WorkOS.Enabled() || isWorkOSAdmin(r)
+}
+
+// requireModelAdmin guards the routes that decide it. The training worker passes
+// on the one it calls: it registers the versions it trained.
+func (deps ServerDeps) requireModelAdmin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		worker := isWorkerScopedEndpoint(r) && deps.workerRequestAuth(r) == workerAuthValid
+		if !worker && !deps.mayDecideOnVersions(r) {
+			writeError(w, http.StatusForbidden, errors.New("admin role required"))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // handleRegisterTrainingModelVersion: external checkpoint registration
 // (section 3.6) - the route whose absence made benchmark-only onboarding
 // depend on hand INSERTs. The version starts life guilty: candidate,
@@ -596,6 +616,11 @@ func (deps ServerDeps) handleRejectTrainingModelVersion(w http.ResponseWriter, r
 	}
 	if version.Status != "candidate" && version.Status != "canary" {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "only candidate or canary versions can be dismissed (status " + version.Status + ")"})
+		return
+	}
+	// Setting a canary aside ends its live trial.
+	if version.Status == "canary" && !deps.mayDecideOnVersions(r) {
+		writeError(w, http.StatusForbidden, errors.New("admin role required"))
 		return
 	}
 	updated, err := training.UpdateTrainingModelVersion(r.Context(), domain.UpdateTrainingModelVersionInput{

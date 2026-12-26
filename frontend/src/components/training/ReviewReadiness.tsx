@@ -80,7 +80,7 @@ export function ReviewReadiness({
   } else if (status.retrain_gate) {
     title = "Ready to train a new version";
     text =
-      "RareSpot learns from a copy of your checked images. You compare the results before deciding whether to switch.";
+      "RareSpot learns from a copy of your checked images. You can compare the results before an admin decides whether to switch.";
     action = onTrain;
     label = "Train a new version";
   } else if (enough) {

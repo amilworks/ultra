@@ -94,6 +94,7 @@ function TrainingNeeds({ status, goldOk }: { status: TrainingModelStatus; goldOk
 export function FocalCard({
   state,
   status,
+  isAdmin,
   busy,
   onFreezeGold,
   onRunBaseline,
@@ -106,6 +107,8 @@ export function FocalCard({
 }: {
   state: TrainingPhaseState;
   status: TrainingModelStatus;
+  /** Only an admin decides which version answers everybody's requests. */
+  isAdmin: boolean;
   /** Another action is on its way, so none of these can start. */
   busy: boolean;
   onFreezeGold: () => void;
@@ -138,6 +141,7 @@ export function FocalCard({
         guardrails={(state.candidate.metadata?.guardrails ?? {}) as GateGuardrailsWire}
         testSet={testSet}
         heldOutPending={gold?.held_out_state === "pending_new_survey"}
+        isAdmin={isAdmin}
         busy={busy}
         onPromote={onPromoteCanary}
         onDismiss={onDismissCandidate}
@@ -209,6 +213,7 @@ export function FocalCard({
     case "canary-soaking": {
       const canary = status.canary;
       const guardrails = (state.canary?.metadata?.guardrails ?? null) as GateGuardrailsWire | null;
+      const trialDone = state.primary === "promote-active";
       title = state.servesBuiltInOnly ? "The live trial is waiting" : "Live trial in progress";
       body = state.servesBuiltInOnly ? (
         "New versions aren’t used on this server yet. Detection still runs on the model Ultra came with."
@@ -221,10 +226,11 @@ export function FocalCard({
             The current one answers the rest.
           </p>
           {canary?.drift_note ? <p>{canary.drift_note}</p> : null}
+          {trialDone && !isAdmin ? <p>An admin can now switch everyone to it.</p> : null}
         </>
       );
       running = !state.servesBuiltInOnly;
-      if (state.primary === "promote-active") actions = primary("Use it for everyone", onPromoteActive);
+      if (trialDone && isAdmin) actions = primary("Use it for everyone", onPromoteActive);
       extra = (
         <>
           {canary ? (
@@ -240,20 +246,25 @@ export function FocalCard({
               max={canary.min_soak_runs}
             />
           ) : null}
-          {state.primary === "promote-active" || state.requiresOverride ? (
+          {trialDone || state.requiresOverride ? (
             <TorchCaveat version={state.canary} status={status} />
           ) : null}
           {state.requiresOverride ? (
             <>
               <Caveat title="Not checked on a new survey">
-                There are no labeled images yet from a survey this model hasn’t seen. You can still switch everyone
-                to it, and your reason is recorded.
+                {`There are no labeled images yet from a survey this model hasn’t seen. ${
+                  isAdmin
+                    ? "You can still switch everyone to it, and your reason is recorded."
+                    : "An admin can still switch everyone to it, and gives a reason that is recorded."
+                }`}
               </Caveat>
-              <div>
-                <Button variant="outline" disabled={busy} onClick={onOverridePromote}>
-                  Switch everyone anyway
-                </Button>
-              </div>
+              {isAdmin ? (
+                <div>
+                  <Button variant="outline" disabled={busy} onClick={onOverridePromote}>
+                    Switch everyone anyway
+                  </Button>
+                </div>
+              ) : null}
             </>
           ) : null}
           {guardrails?.benchmarked_at ? <Provenance guardrails={guardrails} testSet={testSet} /> : null}
@@ -274,7 +285,7 @@ export function FocalCard({
       const constraint = deriveBindingConstraint(status);
       if (state.phaseClass !== "rest") {
         title = "Ready to train a new version";
-        body = "There are enough new images. You compare the result before deciding whether to switch.";
+        body = "There are enough new images. You can compare the result before an admin decides whether to switch.";
         if (state.primary === "request-retrain") actions = primary("Train a new version", onRequestRetrain);
       } else if (state.goldUnknown) {
         title = "No test images yet";

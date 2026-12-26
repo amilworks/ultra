@@ -720,7 +720,7 @@ func NewRouter(deps ServerDeps) http.Handler {
 			r.Post("/training/models/{model_key}/gold-sets/{gold_set_id}/freeze", deps.handleFreezeTrainingGoldSet)
 			r.Post("/training/models/{model_key}/benchmark/run", deps.handleDispatchTrainingBenchmark)
 			r.Post("/training/models/{model_key}/retrain-request", deps.handleDispatchTrainingRetrain)
-			r.Post("/training/models/{model_key}/versions", deps.handleRegisterTrainingModelVersion)
+			r.With(deps.requireModelAdmin).Post("/training/models/{model_key}/versions", deps.handleRegisterTrainingModelVersion)
 			r.Post("/training/model-versions/{version_id}/reject", deps.handleRejectTrainingModelVersion)
 			r.Post("/training/jobs/{job_id}/lease", deps.handleAcquireTrainingJobLease)
 			r.Patch("/training/jobs/{job_id}/lease", deps.handleRenewTrainingJobLease)
@@ -738,8 +738,8 @@ func NewRouter(deps ServerDeps) http.Handler {
 			r.Get("/training/domains", deps.handleTrainingDomains)
 			r.Get("/training/domains/{domain_id}/lineages", deps.handleTrainingLineages)
 			r.Get("/training/lineages/{lineage_id}/versions", deps.handleTrainingVersions)
-			r.Post("/training/model-versions/{version_id}/promote", deps.handlePromoteTrainingModelVersionReal)
-			r.Post("/training/model-versions/{version_id}/rollback", deps.handleRollbackTrainingModelVersionReal)
+			r.With(deps.requireModelAdmin).Post("/training/model-versions/{version_id}/promote", deps.handlePromoteTrainingModelVersionReal)
+			r.With(deps.requireModelAdmin).Post("/training/model-versions/{version_id}/rollback", deps.handleRollbackTrainingModelVersionReal)
 		})
 	})
 	return r
@@ -1354,10 +1354,14 @@ func (deps ServerDeps) requireTrainingWorker(next http.Handler) http.Handler {
 	})
 }
 
+func isWorkOSAdmin(r *http.Request) bool {
+	snapshot, ok := workOSSnapshotFromContext(r.Context())
+	return ok && strings.EqualFold(snapshot.Principal.Role, "admin")
+}
+
 func (deps ServerDeps) requireWorkOSAdmin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		snapshot, ok := workOSSnapshotFromContext(r.Context())
-		if !ok || !strings.EqualFold(snapshot.Principal.Role, "admin") {
+		if !isWorkOSAdmin(r) {
 			writeError(w, http.StatusForbidden, errors.New("admin role required"))
 			return
 		}

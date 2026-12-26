@@ -12,7 +12,7 @@ export function HowItWorks({ reviewPool = false }: { reviewPool?: boolean }) {
       <li>Every new version is compared with the current one on the same set of test images, which never changes.</li>
       <li>A version that does worse on any check isn’t used. The current one stays.</li>
       <li>A version that passes first answers 1 in 10 live requests.</li>
-      <li>After that trial you can switch everyone to it. You can go back to the version before at any time.</li>
+      <li>After that trial an admin can switch everyone to it, and can go back to the version before at any time.</li>
     </ol>
   );
 }

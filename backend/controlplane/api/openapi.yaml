@@ -4659,6 +4659,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/V2TrainingModelVersionRecord" }
+        "403": { description: "With WorkOS sign-in only an admin or the training worker registers a version" }
   /v2/training/model-versions/{version_id}/reject:
     post:
       operationId: rejectV2TrainingModelVersion
@@ -4681,6 +4682,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/V2TrainingModelVersionRecord" }
+        "403": { description: "With WorkOS sign-in only an admin ends a live trial" }
   /v2/training/models/{model_key}/resolve:
     get:
       operationId: resolveV2TrainingServingWeights
@@ -5119,6 +5121,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/V2TrainingModelVersionRecord" }
+        "403": { description: "With WorkOS sign-in only an admin promotes a version" }
         "404": { description: Version not found }
         "409": { description: "The version cannot be promoted; reasons lists the failed checks" }
   /v2/training/model-versions/{version_id}/rollback:
@@ -5144,6 +5147,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/V2TrainingModelVersionRecord" }
+        "403": { description: "With WorkOS sign-in only an admin rolls back" }
         "404": { description: "Version not found, or there is none to go back to" }
         "409": { description: The version is not the active one }
 components:

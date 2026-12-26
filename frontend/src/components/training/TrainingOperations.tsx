@@ -89,7 +89,6 @@ export function TrainingOperations({
   toolbar,
   onReview,
 }: TrainingOperationsProps) {
-  void isAdmin; // accepted per the App.tsx contract; the page renders identically
   const [modelKey, setModelKey] = useState(DEFAULT_MODEL_KEY);
   const personal = reviewPool && modelKey === DEFAULT_MODEL_KEY;
   const [syncJob, setSyncJob] = useState<TrainingJobProgress | null>(null);
@@ -394,6 +393,7 @@ export function TrainingOperations({
           <FocalCard
             state={state}
             status={status}
+            isAdmin={isAdmin}
             busy={busy}
             onFreezeGold={() => ask("freeze")}
             onRunBaseline={() =>
@@ -481,11 +481,13 @@ export function TrainingOperations({
       <section className="grid gap-1" aria-label="Versions">
         <div className="flex min-h-(--control) items-center justify-between gap-3">
           <h2 className="text-heading text-foreground">Versions</h2>
-          {retiredVersion ? (
+          {!retiredVersion ? null : isAdmin ? (
             <Button variant="ghost" className="-mr-3" disabled={busy} onClick={() => ask("rollback")}>
               Roll back
             </Button>
-          ) : null}
+          ) : (
+            <p className="text-small text-muted-foreground">Only an admin can roll back.</p>
+          )}
         </div>
         {versions.length ? (
           <VersionTable versions={versions} state={state} activatedAt={status.active_version_activated_at} />

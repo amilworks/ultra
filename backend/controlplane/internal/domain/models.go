@@ -57,6 +57,12 @@ type ThreadRecord struct {
 	Metadata     JSONMap      `json:"metadata"`
 }
 
+// ErasedThread says whose files a deleted conversation leaves on disk.
+type ErasedThread struct {
+	RunIDs       []string
+	ArtifactURIs []string // of all artifacts that have one
+}
+
 type ThreadListPage struct {
 	Threads    []ThreadRecord
 	TotalCount int

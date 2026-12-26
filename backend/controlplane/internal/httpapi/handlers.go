@@ -15,7 +15,6 @@ import (
 	_ "image/jpeg"
 	"image/png"
 	"io"
-	"io/fs"
 	"log/slog"
 	"math"
 	"mime"
@@ -2312,21 +2311,17 @@ func (deps ServerDeps) handleDeleteThread(w http.ResponseWriter, r *http.Request
 }
 
 // eraseThread removes a conversation of this owner for good: its rows, everything
-// derived from them, and the files of its artifacts.
+// derived from them, and the files of its runs.
 //
 // True erasure, not concealment. This used to soft delete, which removed no
 // rows and left the whole transcript readable in metadata.frontend_state
 // while the dialog told the user it had been removed from storage.
 func (deps ServerDeps) eraseThread(ctx context.Context, threadID string, ownerID string) error {
-	storageURIs, err := deps.Store.HardDeleteThreadForUser(ctx, threadID, ownerID)
+	erased, err := deps.Store.HardDeleteThreadForUser(ctx, threadID, ownerID)
 	if err != nil {
 		return err
 	}
-	// Blobs are unlinked after the row deletion has committed, and failures are
-	// logged rather than surfaced: the conversation is already gone, and a
-	// blob-store hiccup must not tell the user their delete failed. Orphaned
-	// bytes are a storage-reclamation problem, not a correctness one.
-	deps.deleteArtifactBlobs(ctx, storageURIs)
+	deps.removeRunFiles(ctx, erased)
 	return nil
 }
 
@@ -7382,26 +7377,6 @@ func (deps ServerDeps) handleDownloadArtifact(w http.ResponseWriter, r *http.Req
 	deps.serveArtifactRecord(w, r, artifact)
 }
 
-func (deps ServerDeps) serveArtifactRecord(w http.ResponseWriter, r *http.Request, artifact domain.ArtifactRecord) {
-	path, err := resolveArtifactDownloadPath(deps.ArtifactRoot, artifact)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err)
-		return
-	}
-	if _, err := os.Stat(path); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			writeError(w, http.StatusNotFound, err)
-			return
-		}
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	if artifact.MimeType != "" {
-		w.Header().Set("Content-Type", artifact.MimeType)
-	}
-	http.ServeFile(w, r, path)
-}
-
 func artifactPathMatches(artifact domain.ArtifactRecord, raw string) bool {
 	clean := strings.TrimSpace(raw)
 	if clean == "" {
@@ -7424,130 +7399,6 @@ func artifactPathMatches(artifact domain.ArtifactRecord, raw string) bool {
 		}
 	}
 	return false
-}
-
-func resolveArtifactDownloadPath(artifactRoot string, artifact domain.ArtifactRecord) (string, error) {
-	root, err := filepath.Abs(filepath.Clean(artifactRoot))
-	if err != nil {
-		return "", err
-	}
-	candidates := []string{}
-	if storagePath := fileStoragePath(artifact.StorageURI); storagePath != "" {
-		candidates = append(candidates, storagePath)
-	}
-	if artifact.SourcePath != "" {
-		candidates = append(candidates, artifact.SourcePath)
-	}
-	if artifact.Path != "" {
-		candidates = append(candidates, artifact.Path)
-	}
-	if len(candidates) == 0 {
-		return "", errors.New("artifact does not reference a downloadable file")
-	}
-	var unsafeErr error
-	for _, candidate := range candidates {
-		resolved, err := resolveArtifactPathCandidate(root, artifact.RunID, candidate)
-		if err == nil {
-			return resolved, nil
-		}
-		if errors.Is(err, errUnsafeArtifactPath) {
-			unsafeErr = err
-		}
-	}
-	if unsafeErr != nil {
-		return "", unsafeErr
-	}
-	return "", errors.New("artifact path could not be resolved under artifact root")
-}
-
-var errUnsafeArtifactPath = errors.New("artifact path escapes artifact root")
-
-// deleteArtifactBlobs unlinks the files behind a deleted conversation's
-// artifacts. The rows go with the cascade; the bytes have to be removed here or
-// a "permanent" delete leaves the user's figures on disk.
-//
-// Every path is re-validated against ArtifactRoot before a single unlink. These
-// URIs come out of the database, and a value that had ever been poisoned would
-// otherwise turn conversation deletion into an arbitrary-file-delete primitive;
-// resources.PathIsUnderRoot is the same containment gate the download path uses. Non-file
-// URIs are skipped rather than guessed at — a future object-store backend needs
-// its own deliberate implementation, not a filepath heuristic.
-//
-// Best-effort by design, and called only after the row deletion has committed:
-// the conversation is already gone, so a failure here is reclaimable storage,
-// not a failed delete. Never surface it to the caller.
-func (deps ServerDeps) deleteArtifactBlobs(ctx context.Context, storageURIs []string) {
-	root := strings.TrimSpace(deps.ArtifactRoot)
-	if root == "" {
-		return
-	}
-	seen := make(map[string]struct{}, len(storageURIs))
-	removed, skipped, failed := 0, 0, 0
-	for _, uri := range storageURIs {
-		path := fileStoragePath(uri)
-		if path == "" {
-			skipped++
-			continue
-		}
-		resolved := filepath.Clean(path)
-		if !resources.PathIsUnderRoot(root, resolved) {
-			// Outside the root we own: refuse, and say so — this is the shape a
-			// poisoned storage_uri would take.
-			slog.WarnContext(ctx, "refusing to unlink artifact outside artifact root",
-				"path", resolved, "artifact_root", root)
-			skipped++
-			continue
-		}
-		if _, dup := seen[resolved]; dup {
-			continue
-		}
-		seen[resolved] = struct{}{}
-		if err := os.Remove(resolved); err != nil {
-			if !errors.Is(err, fs.ErrNotExist) {
-				failed++
-				slog.WarnContext(ctx, "artifact blob unlink failed", "path", resolved, "error", err)
-			}
-			continue
-		}
-		removed++
-	}
-	if removed > 0 || failed > 0 || skipped > 0 {
-		slog.InfoContext(ctx, "artifact blobs cleaned after conversation delete",
-			"removed", removed, "skipped", skipped, "failed", failed)
-	}
-}
-
-func fileStoragePath(storageURI string) string {
-	raw := strings.TrimSpace(storageURI)
-	if raw == "" || !strings.HasPrefix(raw, "file://") {
-		return ""
-	}
-	parsed, err := url.Parse(raw)
-	if err != nil {
-		return ""
-	}
-	return parsed.Path
-}
-
-func resolveArtifactPathCandidate(root string, runID string, candidate string) (string, error) {
-	raw := strings.TrimSpace(candidate)
-	if raw == "" {
-		return "", errors.New("empty artifact path")
-	}
-	var resolved string
-	if filepath.IsAbs(raw) {
-		resolved = filepath.Clean(raw)
-	} else {
-		clean := filepath.Clean(raw)
-		if clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
-			return "", errUnsafeArtifactPath
-		}
-		resolved = filepath.Join(root, runID, clean)
-	}
-	if !resources.PathIsUnderRoot(root, resolved) {
-		return "", errUnsafeArtifactPath
-	}
-	return resolved, nil
 }
 
 func uploadSessionSourceURI(sessionID string, fileToken string) string {
@@ -8294,8 +8145,6 @@ func decodeUploadPreviewImage(path string, transform uploadPreviewTransform, req
 	return decodeUploadImage(path, page)
 }
 
-// decodeUploadImage decodes a picture, or one page of a TIFF file, if its pixels fit beside those that are in use. The
-// caller releases them when it is done.
 func decodeUploadImage(path string, page int) (image.Image, func(), error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -8304,6 +8153,12 @@ func decodeUploadImage(path string, page int) (image.Image, func(), error) {
 	defer func() {
 		_ = file.Close()
 	}()
+	return decodeOpenImage(file, page)
+}
+
+// decodeOpenImage decodes a picture, or one page of a TIFF file, if its pixels fit beside those that are in use. The
+// caller releases them when it is done.
+func decodeOpenImage(file *os.File, page int) (image.Image, func(), error) {
 	config, decode, err := openUploadImage(file, page)
 	if err != nil {
 		return nil, nil, fmt.Errorf("image could not be decoded: %w", err)

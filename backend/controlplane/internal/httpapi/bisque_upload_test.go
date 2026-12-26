@@ -112,7 +112,7 @@ func TestBisqueGetsNoFileThatChangesWhileItIsSent(t *testing.T) {
 	if err := os.WriteFile(path, []byte("as checked"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	target, err := checkBisqueTarget("resource", "file_1", "scan.png", path, "", 0)
+	target, err := checkBisqueTarget("resource", "file_1", "scan.png", func() (*os.File, error) { return os.Open(path) }, "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func TestAFileForBisqueIsReadWhileItIsSent(t *testing.T) {
 
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	target, err := checkBisqueTarget("resource", "file_1", "scan.tif", path, "", size)
+	target, err := checkBisqueTarget("resource", "file_1", "scan.tif", func() (*os.File, error) { return os.Open(path) }, "", size)
 	if err != nil {
 		t.Fatal(err)
 	}

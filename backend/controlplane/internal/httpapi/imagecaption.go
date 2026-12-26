@@ -108,19 +108,14 @@ func captionCacheKey(path string, info os.FileInfo) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// captionForFile returns the cached caption, or generates+caches one. Returns
-// ("", nil) when captioning is disabled or the file can't be read — never an error
-// the caller must surface (degrade gracefully).
-func (c *imageCaptioner) captionForFile(ctx context.Context, path string) (string, error) {
+// captionForFile returns the cached caption of a figure, or generates+caches one.
+// Returns ("", nil) when captioning is disabled.
+func (c *imageCaptioner) captionForFile(ctx context.Context, runID string, figure *os.File, info os.FileInfo) (string, error) {
 	if c == nil || !c.enabled {
 		return "", nil
 	}
-	info, err := os.Stat(path)
-	if err != nil || info.IsDir() {
-		return "", nil
-	}
-	key := captionCacheKey(path, info)
-	cacheFile := filepath.Join(c.cacheDir, key+".txt")
+	key := captionCacheKey(figure.Name(), info)
+	cacheFile := filepath.Join(c.cacheDir, runID, key+".txt")
 	if b, err := os.ReadFile(cacheFile); err == nil {
 		return strings.TrimSpace(string(b)), nil
 	}
@@ -136,7 +131,7 @@ func (c *imageCaptioner) captionForFile(ctx context.Context, path string) (strin
 		case <-ctx.Done():
 			return "", ctx.Err()
 		}
-		b64, perr := prepareCaptionImageBase64(path, c.maxEdge)
+		b64, perr := prepareCaptionImageBase64(figure, info.Size(), c.maxEdge)
 		if perr != nil {
 			return "", perr
 		}
@@ -146,7 +141,7 @@ func (c *imageCaptioner) captionForFile(ctx context.Context, path string) (strin
 		}
 		caption = strings.TrimSpace(caption)
 		if caption != "" {
-			_ = os.MkdirAll(c.cacheDir, 0o755)
+			_ = os.MkdirAll(filepath.Dir(cacheFile), 0o755)
 			tmp := cacheFile + ".tmp"
 			if werr := os.WriteFile(tmp, []byte(caption), 0o644); werr == nil {
 				_ = os.Rename(tmp, cacheFile)
@@ -161,25 +156,25 @@ func (c *imageCaptioner) captionForFile(ctx context.Context, path string) (strin
 	return caption, nil
 }
 
+// forget removes the captions of a run whose conversation was deleted.
+func (c *imageCaptioner) forget(runID string) error {
+	if c == nil || c.cacheDir == "" {
+		return nil
+	}
+	return removeRunFolder(c.cacheDir, runID)
+}
+
 // prepareCaptionImageBase64 decodes an image, downscales its long edge to <= maxEdge
 // (so a large figure never balloons the VLM request), and JPEG-encodes it.
-func prepareCaptionImageBase64(path string, maxEdge int) (string, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return "", err
-	}
-	if info.Size() > 64<<20 { // never decode a pathologically large file just to caption it
+func prepareCaptionImageBase64(figure *os.File, size int64, maxEdge int) (string, error) {
+	if size > 64<<20 { // never decode a pathologically large file just to caption it
 		return "", errors.New("image too large to caption")
 	}
-	f, err := os.Open(path)
+	img, release, err := decodeOpenImage(figure, 0)
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
-	img, _, err := image.Decode(f)
-	if err != nil {
-		return "", err
-	}
+	defer release()
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
 	if w <= 0 || h <= 0 {
@@ -325,12 +320,13 @@ func (deps ServerDeps) handleRunArtifactCaption(w http.ResponseWriter, r *http.R
 		if !artifactPathMatches(artifact, path) {
 			continue
 		}
-		resolved, rerr := resolveArtifactDownloadPath(deps.ArtifactRoot, artifact)
-		if rerr != nil {
+		figure, info, ferr := openArtifactFile(deps.ArtifactRoot, artifact)
+		if ferr != nil {
 			writeJSON(w, http.StatusOK, runArtifactCaptionResponse{Caption: "", Enabled: true})
 			return
 		}
-		caption, cerr := deps.captioner.captionForFile(r.Context(), resolved)
+		defer figure.Close()
+		caption, cerr := deps.captioner.captionForFile(r.Context(), runID, figure, info)
 		if cerr != nil {
 			// VLM unreachable / decode failed: degrade to no caption, never error out.
 			writeJSON(w, http.StatusOK, runArtifactCaptionResponse{Caption: "", Enabled: true})

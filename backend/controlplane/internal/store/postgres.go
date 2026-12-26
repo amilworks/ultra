@@ -1021,11 +1021,11 @@ SET title = COALESCE(NULLIF($3, ''), title),
 //  1. control_run_token_usage and control_run_token_usage_finalized key on
 //     run_id with NO foreign key, so they would survive as orphans. They are
 //     deleted here by run id, collected before the parent row goes.
-//  2. Artifact blobs live outside Postgres behind control_artifacts.storage_uri.
-//     The rows cascade; the bytes do not. The URIs are returned so the caller
-//     can unlink them after the transaction commits — deliberately outside the
-//     tx, because a blob-store failure must not roll back a deletion the user
-//     has already been told is permanent.
+//  2. The files of the runs are not in Postgres. The rows go with the cascade,
+//     the bytes do not. The runs and the addresses of their artifacts are
+//     returned so that the caller can delete the files after the transaction
+//     commits: a problem with the disk must not roll back a deletion that the
+//     user has already been told is permanent.
 //
 // Deliberately NOT touched: control_resources. Uploaded files are independent of
 // conversations by design (no thread FK) and have their own hard-delete path in
@@ -1036,14 +1036,14 @@ SET title = COALESCE(NULLIF($3, ''), title),
 // The worker also deletes them on terminal acknowledgement and bounds abandoned
 // rows with retention GC; the FK is the final erasure and anti-resurrection
 // boundary for an explicitly hard-deleted conversation.
-func (s *PostgresStore) HardDeleteThreadForUser(ctx context.Context, threadID string, userID string) ([]string, error) {
+func (s *PostgresStore) HardDeleteThreadForUser(ctx context.Context, threadID string, userID string) (domain.ErasedThread, error) {
 	threadID = strings.TrimSpace(threadID)
 	userID = strings.TrimSpace(userID)
 	if threadID == "" || userID == "" {
-		return nil, ErrNotFound
+		return domain.ErasedThread{}, ErrNotFound
 	}
 
-	var storageURIs []string
+	var erased domain.ErasedThread
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
 		// Ownership is asserted here, before anything is removed, so a mismatched
 		// user can never cause a partial delete.
@@ -1061,10 +1061,11 @@ func (s *PostgresStore) HardDeleteThreadForUser(ctx context.Context, threadID st
 		if err != nil {
 			return err
 		}
+		erased.RunIDs = runIDs
 		blobRows, _ := tx.Query(ctx, `
 SELECT btrim(storage_uri) FROM control_artifacts
 WHERE (thread_id = $1 OR run_id = ANY($2)) AND btrim(storage_uri) <> ''`, threadID, runIDs)
-		storageURIs, err = pgx.CollectRows(blobRows, pgx.RowTo[string])
+		erased.ArtifactURIs, err = pgx.CollectRows(blobRows, pgx.RowTo[string])
 		if err != nil {
 			return err
 		}
@@ -1134,9 +1135,9 @@ WHERE c.contype = 'f'
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return domain.ErasedThread{}, err
 	}
-	return storageURIs, nil
+	return erased, nil
 }
 
 func (s *PostgresStore) ApplyGeneratedThreadTitle(ctx context.Context, input domain.ApplyGeneratedThreadTitleInput) (domain.ThreadRecord, error) {

@@ -165,7 +165,7 @@ func (deps ServerDeps) handleBisquePush(w http.ResponseWriter, r *http.Request) 
 type bisqueTarget struct {
 	bisqueMutationUploadTarget
 	id   string
-	path string
+	open func() (*os.File, error)
 }
 
 // prepareBisqueTargets checks all that a request sends before BisQue gets the first of it: who may read it, whether the
@@ -185,7 +185,8 @@ func (deps ServerDeps) prepareBisqueTargets(ctx context.Context, authority bisqu
 		if authority.Worker && !workerRunAllowsBisqueResourceRecord(authority.Run, file) {
 			return nil, bisqueTargetError{id: id, err: store.ErrNotFound}
 		}
-		target, err := checkBisqueTarget("resource", id, file.OriginalName, path, file.SHA256, file.SizeBytes)
+		open := func() (*os.File, error) { return os.Open(path) }
+		target, err := checkBisqueTarget("resource", id, file.OriginalName, open, file.SHA256, file.SizeBytes)
 		if err != nil {
 			return nil, err
 		}
@@ -199,11 +200,11 @@ func (deps ServerDeps) prepareBisqueTargets(ctx context.Context, authority bisqu
 		if authority.Worker && !workerRunAllowsBisqueArtifact(authority.Run, artifact) {
 			return nil, bisqueTargetError{id: id, err: store.ErrNotFound}
 		}
-		path, err := resolveArtifactDownloadPath(deps.ArtifactRoot, artifact)
-		if err != nil {
-			return nil, bisqueClientError(err.Error())
+		open := func() (*os.File, error) {
+			file, _, err := openArtifactFile(deps.ArtifactRoot, artifact)
+			return file, err
 		}
-		target, err := checkBisqueTarget("artifact", id, artifactName(artifact, path), path, artifact.SHA256, artifact.SizeBytes)
+		target, err := checkBisqueTarget("artifact", id, artifactName(artifact), open, artifact.SHA256, artifact.SizeBytes)
 		if err != nil {
 			return nil, err
 		}
@@ -213,8 +214,8 @@ func (deps ServerDeps) prepareBisqueTargets(ctx context.Context, authority bisqu
 }
 
 // checkBisqueTarget compares the content of a file with its recorded digest and size, if it has them.
-func checkBisqueTarget(kind, id, name, path, recordedSHA256 string, recordedSize int64) (bisqueTarget, error) {
-	file, err := os.Open(path)
+func checkBisqueTarget(kind, id, name string, open func() (*os.File, error), recordedSHA256 string, recordedSize int64) (bisqueTarget, error) {
+	file, err := open()
 	if err != nil {
 		return bisqueTarget{}, bisqueTargetError{id: id, name: name, err: store.ErrNotFound}
 	}
@@ -237,7 +238,7 @@ func checkBisqueTarget(kind, id, name, path, recordedSHA256 string, recordedSize
 	return bisqueTarget{
 		bisqueMutationUploadTarget: bisqueMutationUploadTarget{Kind: kind, Name: resources.SafeFilename(name), SHA256: digest, SizeBytes: size},
 		id:                         id,
-		path:                       path,
+		open:                       open,
 	}, nil
 }
 
@@ -316,7 +317,7 @@ func newBisqueFileForm(target bisqueTarget) (*bisqueFileForm, error) {
 	}
 	form := &bisqueFileForm{contentType: writer.FormDataContentType(), length: int64(frame.Len()) + target.SizeBytes}
 	form.open = func() (io.ReadCloser, error) {
-		file, err := os.Open(target.path)
+		file, err := target.open()
 		if err != nil {
 			return nil, bisqueTargetError{id: target.id, name: target.Name, err: store.ErrNotFound}
 		}

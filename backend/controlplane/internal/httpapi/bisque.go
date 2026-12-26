@@ -1797,13 +1797,12 @@ func pathBaseFromURL(raw string) string {
 	return strings.Trim(strings.TrimSpace(filepath.Base(parsed.Path)), "/")
 }
 
-func artifactName(artifact domain.ArtifactRecord, resolvedPath string) string {
+func artifactName(artifact domain.ArtifactRecord) string {
 	for _, candidate := range []string{
 		artifact.Path,
 		artifact.SourcePath,
 		artifact.PreviewPath,
 		fileStoragePath(artifact.StorageURI),
-		resolvedPath,
 		artifact.Title,
 		artifact.ArtifactID,
 	} {

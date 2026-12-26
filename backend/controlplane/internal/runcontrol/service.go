@@ -20,8 +20,8 @@ import (
 type Store interface {
 	CreateThread(context.Context, domain.CreateThreadInput) (domain.ThreadRecord, error)
 	UpdateThreadForUser(context.Context, domain.UpdateThreadInput) (domain.ThreadRecord, error)
-	// Returns artifact storage URIs to unlink after the row deletion commits.
-	HardDeleteThreadForUser(context.Context, string, string) ([]string, error)
+	// Says whose files are left on disk, for the caller to delete.
+	HardDeleteThreadForUser(context.Context, string, string) (domain.ErasedThread, error)
 	ApplyGeneratedThreadTitle(context.Context, domain.ApplyGeneratedThreadTitleInput) (domain.ThreadRecord, error)
 	GetThread(context.Context, string) (domain.ThreadRecord, error)
 	GetThreadForUser(context.Context, string, string) (domain.ThreadRecord, error)

@@ -156,10 +156,11 @@ var threadContract = []contractCase{
 		_, err = c.store.GetThreadForUser(c.Context(), thread.ThreadID, userID)
 		c.must(err)
 
-		// The bytes of an artifact are not in the store: the caller removes them.
-		stored, err := c.store.HardDeleteThreadForUser(c.Context(), thread.ThreadID, userID)
+		// The files of the runs are not in the store: the caller removes them.
+		erased, err := c.store.HardDeleteThreadForUser(c.Context(), thread.ThreadID, userID)
 		c.must(err)
-		c.lists(stored, artifact.StorageURI)
+		c.lists(erased.RunIDs, run.RunID)
+		c.lists(erased.ArtifactURIs, artifact.StorageURI)
 
 		_, err = c.store.GetThread(c.Context(), thread.ThreadID)
 		c.refuses(err, ErrNotFound)

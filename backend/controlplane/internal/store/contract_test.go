@@ -99,7 +99,7 @@ type contractStore interface {
 	GetUserByID(context.Context, string) (domain.UserAccount, bool, error)
 	GetUserTokenUsageStats(context.Context, string) (domain.UserTokenUsageStats, error)
 	GetWorkerHeartbeat(context.Context, string) (domain.WorkerHeartbeatRecord, bool, error)
-	HardDeleteThreadForUser(context.Context, string, string) ([]string, error)
+	HardDeleteThreadForUser(context.Context, string, string) (domain.ErasedThread, error)
 	ListOrganizations(context.Context, int, string) ([]domain.Organization, error)
 	ListResourceCollectionShareGrantsForCollection(context.Context, string, string, string) ([]domain.ResourceCollectionShareGrantRecord, error)
 	ListResourceCollectionsForUser(context.Context, domain.ResourceCollectionListInput) (domain.ResourceCollectionListPage, error)

@@ -2,8 +2,8 @@
 //!
 //! Many files name their channels, but give them no colours. Some of these names are colours,
 //! because a program calls a channel after its look-up table, and others say that light went
-//! through the sample. Only a whole name counts. A dye or a wavelength has no colour of its own:
-//! people paint it as they like.
+//! through the sample. Only a whole name counts, but a few phrases for this light count wherever
+//! they stand. A dye or a wavelength has no colour of its own: people paint it as they like.
 
 use crate::{
     color::{PURE_COLORS, Rgb},
@@ -25,24 +25,58 @@ const COLORS: [(&str, Rgb); 10] = [
 ];
 
 /// The words that names of transmitted light are made of, and whether one of them is enough.
-const TRANSMITTED: [(&str, bool); 16] = [
+const TRANSMITTED: [(&str, bool); 34] = [
     ("bf", true),
     ("bright", true),
+    ("ch", false),
+    ("channel", false),
     ("contrast", false),
+    ("detector", false),
+    ("diascopic", true),
     ("dic", true),
+    ("digital", false),
     ("esid", true),
     ("field", false),
+    ("halogen", false),
+    ("hoffman", true),
+    ("illumination", false),
+    ("image", false),
+    ("imc", false),
+    ("ir", false),
+    ("lamp", false),
+    ("led", false),
     ("light", false),
+    ("nomarski", true),
+    ("oblique", true),
     ("ph", true),
     ("phase", true),
+    ("plasdic", true),
     ("pmt", false),
+    ("pol", false),
     ("td", true),
     ("tl", true),
     ("tpmt", true),
     ("trans", true),
     ("transmission", true),
-    ("transmitted", true),
+    ("varel", true),
+    ("whitelight", true),
 ];
+
+/// These say it wherever they stand in a name, as in "Brightfield CP" or "Digital Phase
+/// Contrast". No stain is called after them.
+const PHRASES: [&str; 7] = [
+    "brightfield",
+    "gradientcontrast",
+    "interferencecontrast",
+    "modulationcontrast",
+    "phasecontrast",
+    "reliefcontrast",
+    "transmitted",
+];
+
+/// Short names that say it only if they are written like this: the detector for transmitted light
+/// in older microscopes of Zeiss, and phase contrast. CHD4 and PHC1 are proteins.
+const WRITTEN_SO: [&str; 2] = ["ChD", "PhC"];
 
 /// A longer name is a sentence, or somebody means harm.
 const LONGEST: usize = 64;
@@ -170,11 +204,13 @@ fn plain_color(name: &str) -> Option<Rgb> {
 }
 
 fn is_word_for_light(name: &str) -> bool {
+    if name.len() > LONGEST {
+        return false;
+    }
+    let words = words_of(name);
     // With a small p and a large H it is a marker of dividing cells, or how acid something is.
-    name.len() <= LONGEST
-        && !name.contains("pH")
-        && !is_stain(name)
-        && is_made_of_words(&words_of(name), false)
+    let may_be = !name.contains("pH") && !is_stain(name);
+    PHRASES.iter().any(|phrase| words.contains(phrase)) || may_be && is_made_of_words(&words, false)
 }
 
 /// Whether "Ph" with a number is a stain. PH3 marks dividing cells, and with a wavelength it is
@@ -208,7 +244,13 @@ fn words_of(name: &str) -> String {
         let number = if is_magnification(part) { &part[..part.len() - 1] } else { part };
         let word = number.trim_matches(is_digit);
         let is_track = word.eq_ignore_ascii_case("t") && word.len() < part.len();
-        if is_track { "" } else { word }
+        if is_track {
+            ""
+        } else if WRITTEN_SO.contains(&word) {
+            "tl"
+        } else {
+            word
+        }
     });
     words.collect::<String>().to_ascii_lowercase()
 }
@@ -333,10 +375,83 @@ mod tests {
                       Transferrin|trans-Golgi|tdTomato|tdT|tdT-1|TDP-43|TLR4|TL1A|BFP|Dicer|\
                       pH|pH 1|pH3|pHrodo|PHH3|PH3| PH3 |ph 3|Ph-3|PH3 1|PH3-488|PH3 (488)|\
                       02-PH3|T1 PH3|Ph488|PH-647|PH_594|G1 phase|Brightness|\
-                      Bright red|GFP bright|DAPI|H33342|Channel 0|561|Red|Light gray|TL-IMC|\
+                      Bright red|GFP bright|DAPI|H33342|Channel 0|561|Red|Light gray|\
                       Gray--FLUO--CY5|TL-1A--FLUO--GFP|BF é|é";
         for name in others.split('|') {
             assert!(!is_transmitted(name), "{name:?}");
+        }
+    }
+
+    /// The words are those of the programs that come with microscopes, and of the people who name
+    /// channels in them.
+    #[test]
+    fn light_through_the_sample_is_known_by_the_names_that_microscopes_give_it() {
+        for (program, names) in [
+            (
+                "Zeiss",
+                "T-PMT|T-PMT-T1|T-PMT1-T2|ChD|ChD-T1|ESID-T1|Bright_1|TL Brightfield|TL DIC|\
+                 TL Phase Contrast|TL Lamp|TL LED|PlasDIC|TL PlasDIC|VAREL|Varel contrast|\
+                 Oblique|TL Oblique|Phase Gradient Contrast|Hoffman Modulation Contrast",
+            ),
+            (
+                "Leica",
+                "PMT Trans|TL-BF|TL-DIC|TL-PH|TL-IMC|TL-POL|Gray--TL-BF--EMP_BF|Gray--TL-IMC|\
+                 Transmitted light detector|Integrated Modulation Contrast",
+            ),
+            ("Nikon", "TD|TD1|DIC|Ph|Phase|TRANS|Diascopic|Brightfield"),
+            ("Evident", "TD1|DIC-TD1|Relief contrast|Transmission|PH|Bright field"),
+            ("Andor", "Transmitted|BF-TL|TL-Brightfield"),
+            (
+                "Micro-Manager",
+                "White light|WhiteLight|white_light|WhiteLight_1|PhC|IR-DIC|Transmitted_LED|\
+                 BF_LED|TL Halogen|Brightfield_Cam1|BF image|DIC channel|ch00_BF|BF_ch01|\
+                 Ch1 BF|Nomarski|Differential Interference Contrast",
+            ),
+            (
+                "Revvity",
+                "Digital Phase Contrast|Digital Phase|Brightfield CP|Brightfield High|\
+                 Brightfield Low",
+            ),
+            ("Molecular Devices", "TL-20|TL10|TL 25|TRANS DIC|Trans-BF|Transmitted Light 10x"),
+            ("others", "High Contrast Bright Field|Color Bright Field|Oblique illumination"),
+        ] {
+            for name in names.split('|') {
+                assert!(is_transmitted(name), "{program}: {name:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn lasers_dyes_and_proteins_are_not_taken_for_light_through_the_sample() {
+        for (what, names) in [
+            (
+                "light that is not there without a sample",
+                "White light laser|WhiteLight Laser 488|WLL|WLL 561|LED|LED 488|Lamp 488|Halogen|\
+                 Laser 640|HeNe633|DPSS 561|Diode 405|LightSheet|Darkfield|Dark field|DF|\
+                 Polarized light|Interference reflection|Oblique plane GFP",
+            ),
+            (
+                "dyes",
+                "DiA|DiI|DiO|DiD|DiR|Coomassie Brilliant Blue|Brilliant Violet 421|Light Green|\
+                 Bright yellow|Bodipy|Hoechst|MitoTracker|SiR-actin|TdTomato",
+            ),
+            (
+                "proteins and cells",
+                "Dia|DIA1|mDia1|DIAPH1|CHD|Chd|CHD1|CHD4|Chd7|CHD-T1|DPC4|PHC1|Phc1|PHC2|PGC1|\
+                 5hmC|HMC|TLN1|TLR9|LAMP1|Lamp1|LEDGF|POL2|Pol II|POLR2A|POLE3|IMC|Imc1|\
+                 Interferon|IFN gamma|Kappa light chain|Neurofilament light|Transgelin|\
+                 Transducin|CBF|CBFB|BFP2|DICER1|IRBP|IRF3|ChR2|ChAT|TdT|White matter",
+            ),
+            (
+                "words that say nothing",
+                "Image|Image 1|Channel 1|Ch1|ch00|Detector 2|Digital|Gradient|Relief|RC|PC|IR|\
+                 Illumination|Modulation|Contrast agent|Field potential|S phase|M-phase|\
+                 Phase separated|low pH|High|Low|Camera|LED channel|IMC image",
+            ),
+        ] {
+            for name in names.split('|') {
+                assert!(!is_transmitted(name), "{what}: {name:?}");
+            }
         }
     }
 

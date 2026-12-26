@@ -985,6 +985,10 @@ func handleAuthGuest(deps ServerDeps) http.HandlerFunc {
 }
 
 func (deps ServerDeps) handleAccountRequest(w http.ResponseWriter, r *http.Request) {
+	if deps.WorkOS.Enabled() {
+		writeError(w, http.StatusForbidden, errors.New("account requests are disabled when WorkOS auth is enabled"))
+		return
+	}
 	accounts, ok := deps.Store.(accountStore)
 	if !ok {
 		writeJSON(w, http.StatusNotImplemented, map[string]any{

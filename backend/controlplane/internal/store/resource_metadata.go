@@ -70,7 +70,7 @@ func mergeViewerCalibrationMetadata(existing any, patch any) any {
 
 func validateViewerCalibrationPrecondition(
 	resource domain.ResourceRecord,
-	input domain.MergeResourceMetadataInput,
+	input domain.UpdateResourceInput,
 ) error {
 	if input.SelectionExpectedRevisions == nil {
 		return nil
@@ -128,7 +128,7 @@ func validateViewerCalibrationPrecondition(
 
 func validateScene3dCalibrationPrecondition(
 	resource domain.ResourceRecord,
-	input domain.MergeResourceMetadataInput,
+	input domain.UpdateResourceInput,
 ) error {
 	if input.Scene3dExpectedRevision == nil {
 		return nil

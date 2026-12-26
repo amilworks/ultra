@@ -2398,54 +2398,6 @@ func resourceUpsertMayUpdateActiveOwner(existing, candidate domain.ResourceRecor
 		existing.OwnerOrgID == candidate.OwnerOrgID
 }
 
-func (s *MemoryStore) MergeResourceMetadataForUser(ctx context.Context, input domain.MergeResourceMetadataInput) (domain.ResourceRecord, error) {
-	_ = ctx
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	resourceID := strings.TrimSpace(input.ResourceID)
-	resource, ok := s.resources[resourceID]
-	if !ok || !resourceVisibleToOwner(resource, input.UserID, input.OrgID) {
-		return domain.ResourceRecord{}, ErrNotFound
-	}
-	if err := validateViewerCalibrationPrecondition(resource, input); err != nil {
-		return domain.ResourceRecord{}, err
-	}
-	if err := validateScene3dCalibrationPrecondition(resource, input); err != nil {
-		return domain.ResourceRecord{}, err
-	}
-	updatedAt := input.UpdatedAt
-	if updatedAt.IsZero() {
-		updatedAt = domain.Now()
-	}
-	resource.Metadata = mergeResourceMetadata(resource.Metadata, input.Patch)
-	resource.UpdatedAt = updatedAt.UTC()
-	s.resources[resource.ResourceID] = resource
-	return resource, nil
-}
-
-func (s *MemoryStore) RenameResourceForUser(ctx context.Context, input domain.RenameResourceInput) (domain.ResourceRecord, error) {
-	_ = ctx
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	resourceID := strings.TrimSpace(input.ResourceID)
-	resource, ok := s.resources[resourceID]
-	if !ok || !resourceVisibleToOwner(resource, input.UserID, input.OrgID) || strings.TrimSpace(resource.Status) != "active" {
-		return domain.ResourceRecord{}, ErrNotFound
-	}
-	name := strings.TrimSpace(input.OriginalName)
-	if name == "" {
-		return domain.ResourceRecord{}, ErrNotFound
-	}
-	updatedAt := input.UpdatedAt
-	if updatedAt.IsZero() {
-		updatedAt = domain.Now()
-	}
-	resource.OriginalName = name
-	resource.UpdatedAt = updatedAt.UTC()
-	s.resources[resource.ResourceID] = resource
-	return resourceWithNormalizedTags(resource), nil
-}
-
 func (s *MemoryStore) GetResourceForUser(ctx context.Context, resourceID string, userID string, orgID string) (domain.ResourceRecord, error) {
 	_ = ctx
 	s.mu.RLock()

@@ -129,7 +129,6 @@ type contractStore interface {
 	MarkPendingRunSteerMessagesMissed(context.Context, string, time.Time) ([]domain.RunSteerMessageRecord, error)
 	MarkRunDispatched(context.Context, string, time.Time) (domain.RunRecord, error)
 	MarkRunSteerMessageApplied(context.Context, string, string, time.Time) (domain.RunSteerMessageRecord, bool, error)
-	MergeResourceMetadataForUser(context.Context, domain.MergeResourceMetadataInput) (domain.ResourceRecord, error)
 	OpenRunSteerBarrier(context.Context, string) error
 	PruneRunEventDeltas(context.Context, time.Time, []string, int) (int64, error)
 	PurgeClaimedResource(context.Context, string, time.Time) (bool, error)
@@ -137,7 +136,6 @@ type contractStore interface {
 	ReleaseResourceRetentionClaim(context.Context, string, time.Time) (bool, error)
 	ReleaseRunLease(context.Context, domain.ReleaseRunLeaseInput) error
 	RemoveResourcesFromCollection(context.Context, domain.RemoveResourcesFromCollectionInput) (domain.RemoveResourcesFromCollectionResult, error)
-	RenameResourceForUser(context.Context, domain.RenameResourceInput) (domain.ResourceRecord, error)
 	RenewResourceRetentionClaim(context.Context, string, time.Time) (time.Time, bool, error)
 	RenewRunLease(context.Context, domain.RenewRunLeaseInput) (domain.RunLeaseRecord, error)
 	ResourceStorageStats(context.Context) (domain.ResourceStorageStats, error)
@@ -149,6 +147,7 @@ type contractStore interface {
 	SearchRunHistoryForUser(context.Context, string, domain.RunHistorySearchOptions) ([]domain.RunHistoryHit, error)
 	SoftDeleteResourceCollectionForUser(context.Context, string, string, string, time.Time) (domain.ResourceCollectionRecord, error)
 	SoftDeleteResourceForUserWithEvent(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
+	UpdateResourceForUser(context.Context, domain.UpdateResourceInput) (domain.ResourceRecord, error)
 	UpdateRunStatus(context.Context, string, domain.RunStatus, string, string) (domain.RunRecord, error)
 	UpdateUploadSession(context.Context, domain.UpdateUploadSessionInput) (domain.UploadSessionRecord, error)
 	UpdateUserProfile(context.Context, domain.UpdateUserProfileInput) (domain.UserAccount, error)

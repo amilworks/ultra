@@ -24,6 +24,7 @@ type resourceStore interface {
 	AdoptResource(context.Context, domain.AdoptResourceInput) (domain.AdoptResourceResult, error)
 	CheckResourceLimits(context.Context, []domain.ResourceLimit, domain.ResourceRequest) error
 	GetResourceForOwner(context.Context, string, string, string) (domain.ResourceRecord, error)
+	UpdateResourceForUser(context.Context, domain.UpdateResourceInput) (domain.ResourceRecord, error)
 	SoftDeleteResourceForUser(context.Context, string, string, string, time.Time) (domain.ResourceRecord, error)
 	RestoreResourceForUserWithEvent(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
 	ListResourceEvents(context.Context, string, int) ([]domain.ResourceEventRecord, error)
@@ -448,6 +449,73 @@ func TestAFileRemembersWhoCouldReadIt(t *testing.T) {
 				event.Metadata["collection_share_grant_id"] != folderGrant.GrantID) {
 				t.Fatalf("step %d: event = %+v, want the folder and why", step, event)
 			}
+		}
+	})
+}
+
+func TestAnUpdatedFileRemembersWhatChanged(t *testing.T) {
+	eachResourceStore(t, func(t *testing.T, store resourceStore) {
+		ctx, ann := t.Context(), domain.NewID("ann")
+		file := newFile(ann, "a scene of "+ann)
+		file.Resource.Metadata = domain.JSONMap{"site": "A", "cohort": "NPH", "tags": []string{"raw"}}
+		if _, err := store.AdoptResource(ctx, file); err != nil {
+			t.Fatal(err)
+		}
+		id, revision, at := file.Resource.ResourceID, 0, domain.Now().Add(time.Hour).Truncate(time.Microsecond)
+		update := domain.UpdateResourceInput{
+			ResourceID: id, UserID: ann, OrgID: "lab", OriginalName: " scene.ply ", Source: "test", UpdatedAt: at,
+			Patch: domain.JSONMap{"site": "B", "tags": []string{"checked"}}, ExpectedSourceSHA256: file.Resource.SHA256,
+			Scene3dExpectedRevision: &revision, SelectionExpectedRevisions: map[string]int{"c0:t0": revision},
+		}
+		maps.Copy(update.Patch, scene3dCalibrationPatch(file.Resource.SHA256, 1, 0.5))
+		maps.Copy(update.Patch, viewerCalibrationPatch(file.Resource.SHA256, 1, 100))
+
+		if _, err := store.UpdateResourceForUser(ctx, update); err != nil {
+			t.Fatal(err)
+		}
+		asUpdated := func(after string) {
+			t.Helper()
+			got, err := store.GetResourceForOwner(ctx, id, ann, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.OriginalName != "scene.ply" || got.Metadata["site"] != "B" || got.Metadata["cohort"] != "NPH" ||
+				got.Metadata["ultra_scene3d_calibration_v1"] == nil || !slices.Equal(got.Tags, []string{"checked"}) || !got.UpdatedAt.Equal(at) {
+				t.Fatalf("file after %s = %+v", after, got)
+			}
+			want := []string{
+				"resource.metadata_updated", "resource.renamed", "resource.scene3d_calibration_updated", "resource.uploaded",
+				"resource.viewer_calibration_updated",
+			}
+			if events := eventTypes(t, store, id); !slices.Equal(events, want) {
+				t.Fatalf("events after %s = %v, want %v", after, events, want)
+			}
+		}
+		asUpdated("the update")
+
+		if same, err := store.UpdateResourceForUser(ctx, domain.UpdateResourceInput{ResourceID: id, UserID: ann, OriginalName: "scene.ply"}); err != nil || same.OriginalName != "scene.ply" {
+			t.Fatalf("an update without a change = %+v, %v", same, err)
+		}
+		asUpdated("an update without a change")
+		if _, err := store.UpdateResourceForUser(ctx, update); !errors.Is(err, ErrConflict) {
+			t.Fatalf("a calibration of an old revision = %v, want a conflict", err)
+		}
+		if _, err := store.UpdateResourceForUser(ctx, domain.UpdateResourceInput{ResourceID: id, UserID: "bob", OriginalName: "mine.ply"}); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("an update by somebody else = %v, want not found", err)
+		}
+		if _, ok := store.(*PostgresStore); ok {
+			// The database cannot store a zero byte, so the event is refused and the name with it.
+			if _, err := store.UpdateResourceForUser(ctx, domain.UpdateResourceInput{ResourceID: id, UserID: ann, OriginalName: "lost.ply", Source: "\x00"}); err == nil {
+				t.Fatal("an event with a zero byte was stored")
+			}
+		}
+		asUpdated("the refused updates")
+
+		if _, err := store.SoftDeleteResourceForUser(ctx, id, ann, "", at); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.UpdateResourceForUser(ctx, domain.UpdateResourceInput{ResourceID: id, UserID: ann, OriginalName: "late.ply"}); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("an update of a deleted file = %v, want not found", err)
 		}
 	})
 }

@@ -36,7 +36,6 @@ import (
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/cifti"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/nifti"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/rasterhead"
-	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/scene3d"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/tiffmeta"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
@@ -1319,14 +1318,6 @@ type resourcesResponse struct {
 
 type resourceResponse struct {
 	Resource resourceRecord `json:"resource"`
-}
-
-type patchResourceRequest struct {
-	OriginalName                          string         `json:"original_name"`
-	Metadata                              domain.JSONMap `json:"metadata"`
-	CalibrationExpectedSourceSHA256       string         `json:"-"`
-	CalibrationSelectionExpectedRevisions map[string]int `json:"-"`
-	Scene3dCalibrationExpectedRevision    *int           `json:"-"`
 }
 
 type bulkLifecycleResourcesRequest struct {
@@ -4158,17 +4149,6 @@ func resourceOwnedByPrincipal(resource domain.ResourceRecord, principal requestP
 	return ownerOrg == "" || ownerOrg == strings.TrimSpace(principal.OrgID)
 }
 
-func sortedJSONMapKeys(value domain.JSONMap) []string {
-	keys := make([]string, 0, len(value))
-	for key := range value {
-		if trimmed := strings.TrimSpace(key); trimmed != "" {
-			keys = append(keys, trimmed)
-		}
-	}
-	sort.Strings(keys)
-	return keys
-}
-
 func (deps ServerDeps) handleGetResource(w http.ResponseWriter, r *http.Request) {
 	root, err := deps.resolvedUploadRoot()
 	if err != nil {
@@ -4452,179 +4432,6 @@ func isInlineSafeContentType(contentType string) bool {
 		return true
 	}
 	return false
-}
-
-func (deps ServerDeps) handlePatchResource(w http.ResponseWriter, r *http.Request) {
-	root, err := deps.resolvedUploadRoot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	var req patchResourceRequest
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	renamedOriginalName := strings.TrimSpace(req.OriginalName)
-	if len(req.Metadata) == 0 && renamedOriginalName == "" {
-		writeError(w, http.StatusBadRequest, errors.New("resource name or metadata patch is required"))
-		return
-	}
-	fileID := chi.URLParam(r, "file_id")
-	principal := principalFromRequest(r)
-	resource, err := deps.Store.GetResourceForUser(r.Context(), fileID, principal.UserID, principal.OrgID)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	if !resourceOwnedByPrincipal(resource, principal) {
-		writeStoreError(w, store.ErrNotFound)
-		return
-	}
-	rawCalibration, calibrationPatch := req.Metadata["ultra_viewer_calibration_v1"]
-	if calibrationPatch {
-		sourcePath, pathErr := resolveCatalogResourcePath(root, resource)
-		if pathErr != nil {
-			writeStoreError(w, pathErr)
-			return
-		}
-		sourceInfo, timeCount, channelCount, _, authorityErr := deps.sourceImageServiceViewerInfo(
-			r.Context(),
-			sourcePath,
-		)
-		if authorityErr != nil {
-			writeImageSourceAuthorityError(w, r, authorityErr)
-			return
-		}
-		sanitizeScalarMaskCapability(
-			sourceInfo,
-			deps.resourceRecordFromCatalog(root, resource),
-		)
-		if _, capable := jsonObject(sourceInfo["scalar_mask_capability"]); !capable {
-			writeError(w, http.StatusUnprocessableEntity, errors.New("mask calibration is unsupported for this source"))
-			return
-		}
-		sanitized, expectedRevisions, validationErr := validateViewerCalibrationMetadata(
-			rawCalibration,
-			resource.SHA256,
-			timeCount,
-			channelCount,
-			capabilityDtype(sourceInfo),
-		)
-		if validationErr != nil {
-			writeError(w, http.StatusBadRequest, validationErr)
-			return
-		}
-		req.Metadata["ultra_viewer_calibration_v1"] = sanitized
-		req.CalibrationExpectedSourceSHA256 = resource.SHA256
-		req.CalibrationSelectionExpectedRevisions = expectedRevisions
-	}
-	rawSceneCalibration, sceneCalibrationPatch := req.Metadata["ultra_scene3d_calibration_v1"]
-	if sceneCalibrationPatch {
-		sourcePath, pathErr := resolveCatalogResourcePath(root, resource)
-		if pathErr != nil {
-			writeStoreError(w, pathErr)
-			return
-		}
-		record := deps.resourceRecordFromCatalog(root, resource)
-		info, isScene := scene3d.Peek(record.OriginalName, sourcePath)
-		if !isScene || !scene3dCanDerive(record, info) {
-			writeError(w, http.StatusUnprocessableEntity, errors.New("3D scene calibration is unsupported for this source"))
-			return
-		}
-		sanitized, expectedRevision, validationErr := validateScene3dCalibrationMetadata(
-			rawSceneCalibration,
-			resource.SHA256,
-		)
-		if validationErr != nil {
-			writeError(w, http.StatusBadRequest, validationErr)
-			return
-		}
-		req.Metadata["ultra_scene3d_calibration_v1"] = sanitized
-		req.CalibrationExpectedSourceSHA256 = resource.SHA256
-		req.Scene3dCalibrationExpectedRevision = &expectedRevision
-	}
-	now := domain.Now()
-	updated := resource
-	if len(req.Metadata) > 0 {
-		metadataKeys := sortedJSONMapKeys(req.Metadata)
-		updated, err = deps.Store.MergeResourceMetadataForUser(r.Context(), domain.MergeResourceMetadataInput{
-			ResourceID:                 fileID,
-			UserID:                     principal.UserID,
-			OrgID:                      principal.OrgID,
-			Patch:                      req.Metadata,
-			ExpectedSourceSHA256:       req.CalibrationExpectedSourceSHA256,
-			SelectionExpectedRevisions: req.CalibrationSelectionExpectedRevisions,
-			Scene3dExpectedRevision:    req.Scene3dCalibrationExpectedRevision,
-			UpdatedAt:                  now,
-		})
-		if err != nil {
-			writeStoreError(w, err)
-			return
-		}
-		if calibrationPatch {
-			if _, recorded := deps.appendResourceEvent(
-				r.Context(),
-				updated.ResourceID,
-				principal,
-				"resource.viewer_calibration_updated",
-				domain.JSONMap{
-					"source_sha256": resource.SHA256,
-					"calibration":   req.Metadata["ultra_viewer_calibration_v1"],
-					"updated_at":    now.UTC().Format(time.RFC3339Nano),
-				},
-			); !recorded {
-				writeError(
-					w,
-					http.StatusInternalServerError,
-					errors.New("viewer calibration persisted but its audit event could not be recorded"),
-				)
-				return
-			}
-		}
-		if sceneCalibrationPatch {
-			if _, recorded := deps.appendResourceEvent(
-				r.Context(),
-				updated.ResourceID,
-				principal,
-				"resource.scene3d_calibration_updated",
-				domain.JSONMap{
-					"source_sha256": resource.SHA256,
-					"calibration":   req.Metadata["ultra_scene3d_calibration_v1"],
-					"updated_at":    now.UTC().Format(time.RFC3339Nano),
-				},
-			); !recorded {
-				writeError(w, http.StatusInternalServerError, errors.New("3D scene calibration persisted but its audit event could not be recorded"))
-				return
-			}
-		}
-		deps.recordResourceEvent(r.Context(), updated.ResourceID, principal, "resource.metadata_updated", domain.JSONMap{
-			"metadata_keys":      metadataKeys,
-			"metadata_key_count": len(metadataKeys),
-			"source":             "resource_patch",
-			"updated_at":         now.UTC().Format(time.RFC3339Nano),
-		})
-	}
-	if renamedOriginalName != "" && renamedOriginalName != updated.OriginalName {
-		previousName := updated.OriginalName
-		updated, err = deps.Store.RenameResourceForUser(r.Context(), domain.RenameResourceInput{
-			ResourceID:   fileID,
-			UserID:       principal.UserID,
-			OrgID:        principal.OrgID,
-			OriginalName: renamedOriginalName,
-			UpdatedAt:    now,
-		})
-		if err != nil {
-			writeStoreError(w, err)
-			return
-		}
-		deps.recordResourceEvent(r.Context(), updated.ResourceID, principal, "resource.renamed", domain.JSONMap{
-			"previous_name": previousName,
-			"name":          updated.OriginalName,
-			"source":        "resource_patch",
-			"updated_at":    now.UTC().Format(time.RFC3339Nano),
-		})
-	}
-	writeJSON(w, http.StatusOK, resourceResponse{Resource: deps.resourceRecordFromCatalog(root, updated)})
 }
 
 func (deps ServerDeps) handleDeleteResource(w http.ResponseWriter, r *http.Request) {
@@ -7470,24 +7277,13 @@ func intsAsJSONNumbers(values []int) []any {
 }
 
 func (deps ServerDeps) recordResourceEvent(ctx context.Context, resourceID string, principal requestPrincipal, eventType string, metadata domain.JSONMap) {
-	_, _ = deps.appendResourceEvent(ctx, resourceID, principal, eventType, metadata)
-}
-
-func (deps ServerDeps) appendResourceEvent(ctx context.Context, resourceID string, principal requestPrincipal, eventType string, metadata domain.JSONMap) (domain.ResourceEventRecord, bool) {
-	if strings.TrimSpace(resourceID) == "" || strings.TrimSpace(eventType) == "" {
-		return domain.ResourceEventRecord{}, false
-	}
-	event, err := deps.Store.CreateResourceEvent(ctx, domain.AppendResourceEventInput{
+	_, _ = deps.Store.CreateResourceEvent(ctx, domain.AppendResourceEventInput{
 		ResourceID:  resourceID,
 		ActorUserID: principal.UserID,
 		ActorOrgID:  principal.OrgID,
 		EventType:   eventType,
 		Metadata:    metadata,
 	})
-	if err != nil {
-		return domain.ResourceEventRecord{}, false
-	}
-	return event, true
 }
 
 func (deps ServerDeps) recordUploadSessionEvent(ctx context.Context, session domain.UploadSessionRecord, principal requestPrincipal, eventType string, metadata domain.JSONMap) {

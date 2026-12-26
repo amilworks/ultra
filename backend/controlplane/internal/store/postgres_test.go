@@ -95,9 +95,9 @@ func TestPostgresViewerCalibrationCASAllowsExactlyOneConcurrentWriter(t *testing
 		go func() {
 			ready.Done()
 			<-start
-			_, err := store.MergeResourceMetadataForUser(
+			_, err := store.UpdateResourceForUser(
 				ctx,
-				domain.MergeResourceMetadataInput{
+				domain.UpdateResourceInput{
 					ResourceID:                 resourceID,
 					UserID:                     ownerUserID,
 					OrgID:                      "org-viewer-cas",

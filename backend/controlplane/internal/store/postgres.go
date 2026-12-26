@@ -27,17 +27,6 @@ func (s *PostgresStore) inTx(ctx context.Context, change func(tx pgx.Tx) error) 
 	return mapPgError(pgx.BeginFunc(ctx, s.pool, change))
 }
 
-type scanner interface {
-	Scan(dest ...any) error
-}
-
-// queryRecords returns the records that a query finds, read by scan.
-func queryRecords[T any](ctx context.Context, db sqlc.DBTX, scan func(scanner) (T, error), sql string, args ...any) ([]T, error) {
-	rows, _ := db.Query(ctx, sql, args...) // rows gives the error again
-	records, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (T, error) { return scan(row) })
-	return records, mapPgError(err)
-}
-
 const resourceLifecycleAdvisorySeed int64 = 0x554c545241
 
 func lockResourceLifecycleTx(ctx context.Context, tx pgx.Tx, resourceID string) error {
@@ -3754,93 +3743,6 @@ func (s *PostgresStore) upsertResourceTx(ctx context.Context, tx pgx.Tx, input d
 	return resource, nil
 }
 
-func (s *PostgresStore) MergeResourceMetadataForUser(ctx context.Context, input domain.MergeResourceMetadataInput) (domain.ResourceRecord, error) {
-	resourceID := strings.TrimSpace(input.ResourceID)
-	userID := strings.TrimSpace(input.UserID)
-	orgID := strings.TrimSpace(input.OrgID)
-	var resource domain.ResourceRecord
-	err := s.inTx(ctx, func(tx pgx.Tx) error {
-		selected, err := scanControlResourceRow(tx.QueryRow(ctx, `
-SELECT resource_id, owner_user_id, owner_org_id, owner_role, original_name, content_type, size_bytes, sha256,
-       storage_uri, storage_path, source_type, resource_kind, source_uri, project_id, status, created_at,
-       updated_at, deleted_at, retention_expires_at, metadata
-FROM control_resources
-WHERE resource_id = $1
-  AND owner_user_id = $2
-  AND (COALESCE(owner_org_id, '') = '' OR owner_org_id = $3)
-FOR UPDATE`, resourceID, userID, orgID))
-		if err != nil {
-			return err
-		}
-		resource = resourceFromRow(selected)
-		if err := validateViewerCalibrationPrecondition(resource, input); err != nil {
-			return err
-		}
-		if err := validateScene3dCalibrationPrecondition(resource, input); err != nil {
-			return err
-		}
-		updatedAt := input.UpdatedAt
-		if updatedAt.IsZero() {
-			updatedAt = domain.Now()
-		}
-		metadata := mergeResourceMetadata(resource.Metadata, input.Patch)
-		updated, err := scanControlResourceRow(tx.QueryRow(ctx, `
-UPDATE control_resources
-SET metadata = $2,
-    updated_at = $3
-WHERE resource_id = $1
-RETURNING resource_id, owner_user_id, owner_org_id, owner_role, original_name, content_type, size_bytes, sha256,
-          storage_uri, storage_path, source_type, resource_kind, source_uri, project_id, status, created_at,
-          updated_at, deleted_at, retention_expires_at, metadata`, resourceID, jsonBytes(metadata), timestamptz(updatedAt)))
-		if err != nil {
-			return err
-		}
-		resource = resourceFromRow(updated)
-		return upsertResourceSearchDocumentTx(ctx, tx, resource)
-	})
-	if err != nil {
-		return domain.ResourceRecord{}, err
-	}
-	return resource, nil
-}
-
-func (s *PostgresStore) RenameResourceForUser(ctx context.Context, input domain.RenameResourceInput) (domain.ResourceRecord, error) {
-	resourceID := strings.TrimSpace(input.ResourceID)
-	userID := strings.TrimSpace(input.UserID)
-	orgID := strings.TrimSpace(input.OrgID)
-	name := strings.TrimSpace(input.OriginalName)
-	if name == "" {
-		return domain.ResourceRecord{}, ErrNotFound
-	}
-	updatedAt := input.UpdatedAt
-	if updatedAt.IsZero() {
-		updatedAt = domain.Now()
-	}
-	var resource domain.ResourceRecord
-	err := s.inTx(ctx, func(tx pgx.Tx) error {
-		updated, err := scanControlResourceRow(tx.QueryRow(ctx, `
-UPDATE control_resources
-SET original_name = $4,
-    updated_at = $5
-WHERE resource_id = $1
-  AND owner_user_id = $2
-  AND (COALESCE(owner_org_id, '') = '' OR owner_org_id = $3)
-  AND status = 'active'
-RETURNING resource_id, owner_user_id, owner_org_id, owner_role, original_name, content_type, size_bytes, sha256,
-          storage_uri, storage_path, source_type, resource_kind, source_uri, project_id, status, created_at,
-          updated_at, deleted_at, retention_expires_at, metadata`, resourceID, userID, orgID, name, timestamptz(updatedAt)))
-		if err != nil {
-			return err
-		}
-		resource = resourceFromRow(updated)
-		return upsertResourceSearchDocumentTx(ctx, tx, resource)
-	})
-	if err != nil {
-		return domain.ResourceRecord{}, err
-	}
-	return resource, nil
-}
-
 func (s *PostgresStore) GetResourceForUser(ctx context.Context, resourceID string, userID string, orgID string) (domain.ResourceRecord, error) {
 	return scanResource(s.pool.QueryRow(ctx, `
 SELECT `+resourceColumns+`
@@ -5335,6 +5237,17 @@ func scanResourceGrant(row scanner) (domain.ResourceShareGrantRecord, error) {
 	grant.RevokedAt = timeValue(revokedAt)
 	grant.Metadata = jsonMap(metadata)
 	return grant, nil
+}
+
+type scanner interface {
+	Scan(dest ...any) error
+}
+
+// queryRecords returns the records that a query finds, read by scan.
+func queryRecords[T any](ctx context.Context, db sqlc.DBTX, scan func(scanner) (T, error), sql string, args ...any) ([]T, error) {
+	rows, _ := db.Query(ctx, sql, args...) // rows gives the error again
+	records, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (T, error) { return scan(row) })
+	return records, mapPgError(err)
 }
 
 func scanOrganization(row scanner) (domain.Organization, error) {

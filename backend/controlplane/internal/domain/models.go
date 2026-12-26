@@ -285,23 +285,19 @@ type ResourceLifecycleMutationResult struct {
 	Event    ResourceEventRecord
 }
 
-type MergeResourceMetadataInput struct {
+// UpdateResourceInput changes the name and the metadata of a file. The expectations belong to the calibrations in the
+// patch: the file and the revision that they were made for.
+type UpdateResourceInput struct {
 	ResourceID                 string
 	UserID                     string
 	OrgID                      string
-	Patch                      JSONMap
+	OriginalName               string  // empty if the name stays
+	Patch                      JSONMap // merged into the metadata
 	ExpectedSourceSHA256       string
 	SelectionExpectedRevisions map[string]int
 	Scene3dExpectedRevision    *int
+	Source                     string // what asks for the update, for the history of the file
 	UpdatedAt                  time.Time
-}
-
-type RenameResourceInput struct {
-	ResourceID   string
-	UserID       string
-	OrgID        string
-	OriginalName string
-	UpdatedAt    time.Time
 }
 
 type ResourceEventRecord struct {

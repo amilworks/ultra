@@ -103,7 +103,7 @@ func setAuthoritativeImageAxesForTest(
 	depth int,
 ) {
 	t.Helper()
-	_, err := mem.MergeResourceMetadataForUser(context.Background(), domain.MergeResourceMetadataInput{
+	_, err := mem.UpdateResourceForUser(context.Background(), domain.UpdateResourceInput{
 		ResourceID: fileID,
 		UserID:     "field-researcher",
 		OrgID:      "smithsonian",

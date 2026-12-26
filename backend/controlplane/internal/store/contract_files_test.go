@@ -261,19 +261,15 @@ var fileContract = []contractCase{
 		inOrg := c.newFile(owner, domain.UpsertResourceInput{})
 		others := c.newFile(stranger, domain.UpsertResourceInput{})
 		for _, orgID := range []string{owner.orgID, ""} {
-			renamed, err := c.store.RenameResourceForUser(c.Context(), domain.RenameResourceInput{
-				ResourceID: file.ResourceID, UserID: owner.userID, OrgID: orgID, OriginalName: "renamed.tif",
+			updated, err := c.store.UpdateResourceForUser(c.Context(), domain.UpdateResourceInput{
+				ResourceID: file.ResourceID, UserID: owner.userID, OrgID: orgID, OriginalName: "renamed.tif", Patch: domain.JSONMap{"label": "NPH"},
 			})
 			c.must(err)
-			merged, err := c.store.MergeResourceMetadataForUser(c.Context(), domain.MergeResourceMetadataInput{
-				ResourceID: file.ResourceID, UserID: owner.userID, OrgID: orgID, Patch: domain.JSONMap{"label": "NPH"},
-			})
-			c.must(err)
-			if renamed.OriginalName != "renamed.tif" || merged.Metadata["label"] != "NPH" {
-				c.Fatalf("file = %+v, then %+v", renamed, merged)
+			if updated.OriginalName != "renamed.tif" || updated.Metadata["label"] != "NPH" {
+				c.Fatalf("file = %+v", updated)
 			}
 		}
-		_, err := c.store.RenameResourceForUser(c.Context(), domain.RenameResourceInput{
+		_, err := c.store.UpdateResourceForUser(c.Context(), domain.UpdateResourceInput{
 			ResourceID: inOrg.ResourceID, UserID: owner.userID, OrgID: stranger.orgID, OriginalName: "renamed.tif",
 		})
 		c.refuses(err, ErrNotFound)

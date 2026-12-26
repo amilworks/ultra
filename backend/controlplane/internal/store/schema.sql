@@ -970,8 +970,15 @@ CREATE TABLE IF NOT EXISTS control_bisque_credentials (
   UNIQUE(user_id, org_id, root_url)
 );
 
+-- No query needs these.
 DROP INDEX IF EXISTS control_run_events_run_sequence_idx;
 DROP INDEX IF EXISTS control_run_events_run_event_idx;
+DROP INDEX IF EXISTS control_resources_source_uri_idx;
+DROP INDEX IF EXISTS control_resource_search_documents_vector_idx;
+DROP INDEX IF EXISTS control_resource_search_documents_owner_status_idx;
+DROP INDEX IF EXISTS control_resource_search_documents_project_status_idx;
+DROP INDEX IF EXISTS control_resource_events_ts_idx;
+DROP INDEX IF EXISTS control_resource_events_type_ts_idx;
 
 CREATE INDEX IF NOT EXISTS control_thread_messages_thread_created_idx ON control_thread_messages(thread_id, created_at);
 CREATE INDEX IF NOT EXISTS control_runs_user_status_updated_idx ON control_runs(user_id, status, updated_at DESC);
@@ -1037,19 +1044,13 @@ CREATE INDEX IF NOT EXISTS control_resources_lifecycle_fence_idx
   ON control_resources((resource_id COLLATE "C"))
   WHERE status IN ('deleted', 'purging', 'retention_blocked');
 CREATE INDEX IF NOT EXISTS control_resources_sha_idx ON control_resources(sha256);
-CREATE INDEX IF NOT EXISTS control_resources_source_uri_idx ON control_resources(source_uri);
 CREATE INDEX IF NOT EXISTS control_resources_tag_keys_idx ON control_resources USING GIN ((metadata->'tag_keys'));
-CREATE INDEX IF NOT EXISTS control_resource_search_documents_vector_idx ON control_resource_search_documents USING GIN (search_vector);
-CREATE INDEX IF NOT EXISTS control_resource_search_documents_owner_status_idx ON control_resource_search_documents(owner_user_id, owner_org_id, status, updated_at DESC);
-CREATE INDEX IF NOT EXISTS control_resource_search_documents_project_status_idx ON control_resource_search_documents(project_id, status, updated_at DESC);
 CREATE INDEX IF NOT EXISTS control_resource_search_facts_resource_idx ON control_resource_search_facts(resource_id);
 CREATE INDEX IF NOT EXISTS control_resource_search_facts_number_idx ON control_resource_search_facts(fact_key, fact_number, resource_id) WHERE fact_number IS NOT NULL;
 CREATE INDEX IF NOT EXISTS control_resource_search_facts_text_idx ON control_resource_search_facts(fact_key, fact_text, resource_id) WHERE fact_text <> '';
 CREATE INDEX IF NOT EXISTS control_resource_search_facts_owner_number_idx ON control_resource_search_facts(owner_user_id, owner_org_id, status, fact_key, fact_number, resource_id) WHERE fact_number IS NOT NULL;
 CREATE INDEX IF NOT EXISTS control_resource_search_facts_owner_text_idx ON control_resource_search_facts(owner_user_id, owner_org_id, status, fact_key, fact_text, resource_id) WHERE fact_text <> '';
 CREATE INDEX IF NOT EXISTS control_resource_events_resource_ts_idx ON control_resource_events(resource_id, ts DESC);
-CREATE INDEX IF NOT EXISTS control_resource_events_ts_idx ON control_resource_events(ts DESC, event_id ASC);
-CREATE INDEX IF NOT EXISTS control_resource_events_type_ts_idx ON control_resource_events(event_type, ts DESC);
 CREATE INDEX IF NOT EXISTS control_resource_share_grants_resource_status_idx ON control_resource_share_grants(resource_id, status);
 CREATE INDEX IF NOT EXISTS control_resource_share_grants_grantee_user_idx ON control_resource_share_grants(grantee_user_id, status);
 CREATE INDEX IF NOT EXISTS control_resource_share_grants_grantee_org_idx ON control_resource_share_grants(grantee_org_id, status);

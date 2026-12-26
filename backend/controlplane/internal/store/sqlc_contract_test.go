@@ -320,8 +320,6 @@ func TestSchemaHasTheResourceSearchTables(t *testing.T) {
 	for _, want := range []string{
 		"CREATE TABLE IF NOT EXISTS control_resource_search_documents",
 		"search_vector tsvector NOT NULL",
-		"control_resource_search_documents_vector_idx",
-		"control_resource_search_documents_owner_status_idx",
 		"CREATE TABLE IF NOT EXISTS control_resource_search_facts",
 		"fact_number double precision",
 		"control_resource_search_facts_number_idx",

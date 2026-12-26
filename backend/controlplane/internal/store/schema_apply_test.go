@@ -35,7 +35,7 @@ func TestApplyPostgresSchemaExecutesCurrentControlSchema(t *testing.T) {
 func TestSchemaVersionMovesWithTheSchema(t *testing.T) {
 	t.Parallel()
 
-	const version, digest = 5, "45c99ccb1738bf437994f265ab1d9de19a33c07437b7912e6b7cd5a87a7b71f5"
+	const version, digest = 6, "2130d86f23b3311df35ec4750f07aac54667590a4d28f473508a633ed5ecf4be"
 	got := fmt.Sprintf("%x", sha256.Sum256([]byte(postgresControlSchemaSQL)))
 	if SchemaVersion != version || got != digest {
 		t.Fatalf("schema.sql or SchemaVersion has changed: raise SchemaVersion, then record it here with digest %s", got)
@@ -52,6 +52,12 @@ func TestApplyPostgresSchemaDropsRedundantHotPathIndexes(t *testing.T) {
 	for _, indexName := range []string{
 		"control_run_events_run_sequence_idx",
 		"control_run_events_run_event_idx",
+		"control_resources_source_uri_idx",
+		"control_resource_search_documents_vector_idx",
+		"control_resource_search_documents_owner_status_idx",
+		"control_resource_search_documents_project_status_idx",
+		"control_resource_events_ts_idx",
+		"control_resource_events_type_ts_idx",
 	} {
 		if !strings.Contains(execer.sql, "DROP INDEX IF EXISTS "+indexName) {
 			t.Fatalf("ApplyPostgresSchema() SQL missing redundant index drop for %s", indexName)

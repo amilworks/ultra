@@ -217,6 +217,37 @@ def test_thinking_fallback_disables_thinking_on_deepseek_payloads():
         reset_thinking_fallback()
 
 
+def test_thinking_fallback_contextvar_survives_child_tasks_and_resets():
+    """The run arms the fallback between two turns and the next turn's child
+    tasks / to_thread hops must observe it (contextvar propagation), while a
+    fresh run's reset must clear it."""
+    import asyncio
+
+    from ultra_deepagents.model import (
+        arm_thinking_fallback,
+        reset_thinking_fallback,
+        thinking_fallback_armed,
+    )
+
+    async def scenario() -> tuple[bool, bool, bool]:
+        reset_thinking_fallback()
+        before = thinking_fallback_armed()
+        arm_thinking_fallback()
+
+        async def child() -> bool:
+            return thinking_fallback_armed()
+
+        in_child_task = await asyncio.create_task(child())
+        in_thread = await asyncio.to_thread(thinking_fallback_armed)
+        reset_thinking_fallback()
+        return before, in_child_task and in_thread, thinking_fallback_armed()
+
+    before, propagated, after_reset = asyncio.run(scenario())
+    assert before is False
+    assert propagated is True
+    assert after_reset is False
+
+
 def test_thinking_fallback_merges_existing_extra_body_and_skips_other_models():
     from ultra_deepagents.model import arm_thinking_fallback, reset_thinking_fallback
 

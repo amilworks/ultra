@@ -6,7 +6,17 @@ from typing import Any
 
 from langchain_core.messages import AIMessage
 
-from ultra_deepagents.run.messages import is_assistant_message, text_of
+from ultra_deepagents.run.messages import (
+    is_assistant_message,
+    is_tool_message,
+    is_user_message,
+    message_text,
+    text_of,
+)
+
+# A call of one of these does not end an answer. A model marks its todos as done after it has
+# written its report, and what it writes after that is only a short closing remark.
+BOOKKEEPING_TOOLS = frozenset({"write_todos"})
 
 
 def namespace_of(event: dict[str, Any]) -> list[str]:
@@ -30,8 +40,6 @@ def subagent_of(event: dict[str, Any], subagent_names: dict[str, str]) -> str:
 
 
 def new_text(event: dict[str, Any]) -> str:
-    if event["method"] != "messages":
-        return ""
     chunk, _metadata = event["params"]["data"]
     if isinstance(chunk, dict):
         return text_of(chunk["delta"]) if chunk["event"] == "content-block-delta" else ""
@@ -45,18 +53,12 @@ def is_context_summary(event: dict[str, Any]) -> bool:
     return bool(metadata.get("lc_source") == "summarization")
 
 
-def state_of(event: dict[str, Any]) -> dict[str, Any] | None:
-    return event["params"]["data"] if event["method"] == "values" else None
-
-
 def finished_model_call(event: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]] | None:
     """``(finish, metadata)`` of the event that ends a model call, else None.
 
     ``finish`` carries the call's token usage and its finish reason, ``metadata``
     is LangGraph's (``ls_model_name``, ``langgraph_checkpoint_ns``, ...).
     """
-    if event["method"] != "messages":
-        return None
     chunk, metadata = event["params"]["data"]
     if isinstance(chunk, dict) and chunk["event"] == "message-finish":
         return chunk, metadata
@@ -86,6 +88,46 @@ def finish_reason_of_state(state: dict[str, Any]) -> str:
             return finish_reason_of(response_metadata)
         return ""
     return ""
+
+
+def closing_text_of(state: dict[str, Any] | None) -> str:
+    """What the coordinator wrote after its last real tool call.
+
+    That can be more than its last message: a report, then the todos marked as done, then a
+    closing remark.
+    """
+    if not isinstance(state, dict):
+        return ""
+    messages = state.get("messages")
+    if not isinstance(messages, list | tuple):
+        return ""
+    last_user_index = _last_user_message_index(messages)
+    candidate_messages = messages[last_user_index + 1 :] if last_user_index >= 0 else messages
+    segments: list[str] = []
+    for message in reversed(candidate_messages):
+        if is_assistant_message(message):
+            text = message_text(message)
+            if text.strip():
+                segments.append(text)
+            continue
+        if is_tool_message(message) and _tool_message_name(message) in BOOKKEEPING_TOOLS:
+            continue
+        if segments:
+            break
+    return "\n\n".join(reversed(segments))
+
+
+def _last_user_message_index(messages: list[Any] | tuple[Any, ...]) -> int:
+    for index in range(len(messages) - 1, -1, -1):
+        if is_user_message(messages[index]):
+            return index
+    return -1
+
+
+def _tool_message_name(message: Any) -> str:
+    if isinstance(message, dict):
+        return str(message.get("name") or "")
+    return str(getattr(message, "name", "") or "")
 
 
 def first_text(*values: Any) -> str:

@@ -47,8 +47,6 @@ def tool_event_of(
 
     ``image_digest`` is the image in which the sandbox runs the commands of this run.
     """
-    if event["method"] != "tools":
-        return None
     data = event["params"]["data"]
     status = _STATUS_BY_EVENT.get(data["event"])
     if status is None:
@@ -165,55 +163,3 @@ def with_subagent(
         "agent_role": subagent_name,
         "payload": {**event["payload"], **scope},
     }
-
-
-def tool_name_of(tool_event: dict[str, Any]) -> str:
-    payload = tool_event.get("payload")
-    if isinstance(payload, dict):
-        return str(payload.get("tool_name") or "")
-    return ""
-
-
-def track_active_call(
-    active_tool_calls: dict[str, int],
-    tool_event: dict[str, Any],
-) -> None:
-    payload = tool_event.get("payload")
-    if not isinstance(payload, dict):
-        return
-    tool_name = str(payload.get("tool_name") or "").strip()
-    call_id = str(payload.get("tool_call_id") or "").strip()
-    key = call_id or (f"anonymous:{tool_name}" if tool_name else "")
-    if not key:
-        return
-    status = str(payload.get("status") or "").strip().lower()
-    if status == "started":
-        active_tool_calls[key] = active_tool_calls.get(key, 0) + 1
-        return
-    if status not in {"completed", "failed", "error", "canceled"}:
-        return
-    remaining = active_tool_calls.get(key, 0) - 1
-    if remaining > 0:
-        active_tool_calls[key] = remaining
-    else:
-        active_tool_calls.pop(key, None)
-
-
-def any_active(active_tool_calls: dict[str, int]) -> bool:
-    return any(count > 0 for count in active_tool_calls.values())
-
-
-def track_delegation(evidence: dict[str, int], tool_event: dict[str, Any]) -> None:
-    payload = tool_event.get("payload")
-    if not isinstance(payload, dict):
-        return
-    if str(payload.get("tool_name") or "").strip() != "task":
-        return
-    status = str(payload.get("status") or "").strip().lower()
-    task_failed_semantically = payload.get("delegation_failure") is True
-    if status == "started":
-        evidence["task_started"] = evidence.get("task_started", 0) + 1
-    elif status == "completed" and not task_failed_semantically:
-        evidence["task_completed"] = evidence.get("task_completed", 0) + 1
-    elif status in {"failed", "error"} or task_failed_semantically:
-        evidence["task_failed"] = evidence.get("task_failed", 0) + 1

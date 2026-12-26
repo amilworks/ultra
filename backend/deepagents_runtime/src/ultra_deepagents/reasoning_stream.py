@@ -12,8 +12,8 @@ that translation, independent of stream protocol, so the worker taps
 from __future__ import annotations
 
 import asyncio
+import math
 import re
-import time
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -22,13 +22,13 @@ from uuid import UUID
 
 from langchain_core.callbacks import AsyncCallbackHandler
 
+from ultra_deepagents.run.errors import ModelTurnError
 from ultra_deepagents.run.events import RunEmitter, reasoning_delta
 
 # Coalesce per-token thinking into at most a few trace events per second so
 # the UI shows live progress without per-token event-ingest pressure.
 REASONING_FLUSH_MAX_CHARS = 160
 REASONING_FLUSH_MAX_SECONDS = 0.4
-REASONING_ACTIVITY_SIGNAL_MIN_SECONDS = 0.25
 
 # A continuously streaming provider is alive from the transport watchdog's
 # perspective even when generation has collapsed into a punctuation/token
@@ -71,25 +71,27 @@ class ReasoningDegenerationVerdict:
     token_diversity: float
 
 
-class ReasoningDegenerationError(RuntimeError):
+class ReasoningDegenerationError(ModelTurnError, RuntimeError):
     """A model turn is producing sustained malformed/repetitive output.
 
-    The runner fills the attempt-local fields before bounded recovery, just as
-    it does for a dead-open model stream.  No raw model text is carried in the
-    exception or its durable diagnostic event.
+    No raw model text is carried in the exception or its durable diagnostic event.
     """
 
-    def __init__(
-        self,
-        verdict: ReasoningDegenerationVerdict,
-        *,
-        observed_chars: int,
-    ) -> None:
+    scope = "reasoning_quality"
+
+    def __init__(self, verdict: ReasoningDegenerationVerdict, *, observed_chars: int) -> None:
         super().__init__("Deep Agents model output entered a malformed repetitive generation loop.")
         self.verdict = verdict
-        self.partial_result: Any | None = None
-        self.reasoning_chars = max(0, int(observed_chars))
-        self.active_tool_call = False
+        self.observed_chars = observed_chars
+        self.details = {
+            "quality_signal": verdict.signal,
+            "quality_window_char_count": verdict.window_chars,
+            "quality_dashlike_count": verdict.dashlike_count,
+            "quality_dashlike_ratio": round(verdict.dashlike_ratio, 6),
+            "quality_replacement_char_count": verdict.replacement_char_count,
+            "quality_max_repeated_trigram": verdict.max_repeated_trigram,
+            "quality_token_diversity": round(verdict.token_diversity, 6),
+        }
 
 
 def _reasoning_window_metrics(window: str) -> tuple[int, float, int, int, float]:
@@ -298,42 +300,9 @@ class ReasoningEventStreamer(AsyncCallbackHandler):
         # attempt.  Keep buffers per callback run id so overlapping callbacks
         # can never splice two model streams into one displayed thought.
         self._buffers: dict[Any, _ReasoningRoundBuffer] = {}
-        self._observed_chars = 0
-        self._last_observed_monotonic = 0.0
-        self._last_activity_signal_monotonic = 0.0
-        self._activity_version = 0
-        self._activity_event = asyncio.Event()
-
-    @property
-    def observed_chars(self) -> int:
-        """Total coordinator reasoning characters observed during this attempt."""
-
-        return self._observed_chars
-
-    @property
-    def last_observed_monotonic(self) -> float:
-        """Monotonic timestamp of the latest coordinator reasoning chunk."""
-
-        return self._last_observed_monotonic
-
-    @property
-    def activity_version(self) -> int:
-        return self._activity_version
-
-    async def wait_for_activity_after(self, version: int) -> int:
-        """Wait until reasoning activity advances beyond ``version``.
-
-        The version check around ``Event.clear`` prevents a token arriving in
-        that narrow window from being lost. Signals are rate-limited, while
-        ``last_observed_monotonic`` still records every raw chunk.
-        """
-
-        while self._activity_version <= version:
-            self._activity_event.clear()
-            if self._activity_version > version:
-                break
-            await self._activity_event.wait()
-        return self._activity_version
+        # What this turn has thought so far, and when the last piece came.
+        self.observed_chars = 0
+        self.last_thought_at = -math.inf
 
     async def on_chat_model_start(
         self,
@@ -365,24 +334,16 @@ class ReasoningEventStreamer(AsyncCallbackHandler):
         state = self._buffers.setdefault(run_id, _ReasoningRoundBuffer())
         reasoning = _chunk_reasoning_delta(chunk)
         if reasoning:
-            now = time.monotonic()
-            self._last_observed_monotonic = now
-            if (
-                self._activity_version == 0
-                or now - self._last_activity_signal_monotonic
-                >= REASONING_ACTIVITY_SIGNAL_MIN_SECONDS
-            ):
-                self._last_activity_signal_monotonic = now
-                self._activity_version += 1
-                self._activity_event.set()
+            now = asyncio.get_running_loop().time()
+            self.last_thought_at = now
             if state.chars == 0:
                 state.deadline = now + REASONING_FLUSH_MAX_SECONDS
             if not self._redacted:
                 state.parts.append(reasoning)
             state.chars += len(reasoning)
-            self._observed_chars += len(reasoning)
+            self.observed_chars += len(reasoning)
             state.round_open = True
-            if state.chars >= REASONING_FLUSH_MAX_CHARS or time.monotonic() >= state.deadline:
+            if state.chars >= REASONING_FLUSH_MAX_CHARS or now >= state.deadline:
                 await self._flush(run_id)
             return
         if token and state.round_open:

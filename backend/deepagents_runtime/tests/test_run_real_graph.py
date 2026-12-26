@@ -1,39 +1,27 @@
-"""The runner on a real compiled graph.
+"""Turns of a real compiled graph.
 
-The other runner tests script the stream; these fail when LangGraph changes it.
+The other tests of a run script the stream; these fail when LangGraph changes it.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
 from deepagents import create_deep_agent
-from fake_agent import ScriptedModel
+from fake_agent import Published, ScriptedModel, run_of
 from langchain.agents import create_agent
 from langchain_core.messages import AIMessage
 from langchain_core.tools import tool
-from ultra_deepagents import runner
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.map_task import build_map_task_tool
-from ultra_deepagents.progress_guard import ProgressStallDetector
+from ultra_deepagents.run import turn as turn_module
 from ultra_deepagents.run.errors import AgentProgressStalledError
-from ultra_deepagents.run.events import RunEventSequencer
-from ultra_deepagents.runner import _stream_agent_attempt
+from ultra_deepagents.run.events import PublishEvent
+from ultra_deepagents.run.turn import TurnResult, take_turn
 
-
-def _context() -> AgentRunContext:
-    return AgentRunContext(
-        assistant_id="assistant-1",
-        org_id="org-1",
-        user_id="user-1",
-        project_id="project-1",
-        thread_id="thread-1",
-        run_id="run-1",
-        goal="Measure the sample.",
-    )
+REQUEST = [{"role": "user", "content": "Measure the samples."}]
 
 
 def _call(name: str, call_id: str, **args: Any) -> dict[str, Any]:
@@ -54,7 +42,7 @@ def measure(length: int) -> str:
 def killed_sandboxes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """The runs whose sandbox containers were removed."""
     run_ids: list[str] = []
-    monkeypatch.setattr(runner, "kill_sandbox_containers_for_run", run_ids.append)
+    monkeypatch.setattr(turn_module, "kill_sandbox_containers_for_run", run_ids.append)
     return run_ids
 
 
@@ -73,25 +61,14 @@ def test_events_of_a_compiled_agent_become_run_events(killed_sandboxes):
         tools=[measure],
         name="ultra-research-agent",
     )
-    events: list[dict[str, Any]] = []
+    events = Published()
 
-    async def publish(event: dict[str, Any]) -> None:
-        events.append(event)
-
-    result = asyncio.run(
-        _stream_agent_attempt(
-            agent,
-            messages=[{"role": "user", "content": "Measure the sample."}],
-            context=_context(),
-            sequencer=RunEventSequencer("run-1"),
-            publish_event=publish,
-        )
-    )
+    result = asyncio.run(take_turn(run_of(agent, events), REQUEST))
 
     assert result.final_text == "The sample is 42 nm long."
     assert result.streamed_text == "The sample is 42 nm long."
     assert (result.usage.input_tokens, result.usage.output_tokens) == (30, 12)
-    assert [event["event_kind"] for event in events] == [
+    assert events.kinds == [
         "tool_call.started",
         "tool_call.completed",
         "tool_call.started",
@@ -147,20 +124,9 @@ def test_events_of_subagents_carry_the_name_of_the_subagent(tmp_path):
         context_schema=AgentRunContext,
         name="ultra-research-agent",
     )
-    events: list[dict[str, Any]] = []
+    events = Published()
 
-    async def publish(event: dict[str, Any]) -> None:
-        events.append(event)
-
-    asyncio.run(
-        _stream_agent_attempt(
-            agent,
-            messages=[{"role": "user", "content": "Measure the samples."}],
-            context=_context(),
-            sequencer=RunEventSequencer("run-1"),
-            publish_event=publish,
-        )
-    )
+    asyncio.run(take_turn(run_of(agent, events), REQUEST))
 
     assert [
         (event["event_kind"], event["agent_role"])
@@ -209,17 +175,9 @@ class _LongWatch:
             name="ultra-research-agent",
         )
 
-    async def turn(
-        self, publish: Callable[[dict[str, Any]], Awaitable[None]], *, stall_threshold: int = 0
-    ) -> None:
-        await _stream_agent_attempt(
-            self._agent,
-            messages=[{"role": "user", "content": "Watch the reaction."}],
-            context=_context(),
-            sequencer=RunEventSequencer("run-1"),
-            publish_event=publish,
-            progress_detector=ProgressStallDetector(stall_threshold),
-        )
+    async def turn(self, publish: PublishEvent, *, stall_threshold: int = 0) -> TurnResult:
+        run = run_of(self._agent, publish, progress_stall_threshold=stall_threshold)
+        return await take_turn(run, REQUEST)
 
     async def assert_stopped(self) -> None:
         steps = self.steps
@@ -231,16 +189,13 @@ class _LongWatch:
 def test_stall_guard_stops_the_other_tools_of_the_turn(killed_sandboxes):
     watch = _LongWatch()
 
-    async def publish(_event: dict[str, Any]) -> None:
-        pass
-
     async def scenario() -> None:
-        with pytest.raises(AgentProgressStalledError):
-            await watch.turn(publish, stall_threshold=1)
+        result = await watch.turn(Published(), stall_threshold=1)
+        assert isinstance(result.error, AgentProgressStalledError)
         await watch.assert_stopped()
 
     asyncio.run(scenario())
-    assert killed_sandboxes == ["run-1"]
+    assert killed_sandboxes == ["run"]
 
 
 def test_failed_turn_stops_its_tools():

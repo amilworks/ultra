@@ -1,9 +1,10 @@
 """Stand-ins for the agent graph and for its model.
 
 ``FakeAgent`` has the call shape of the compiled graph and plays one scripted
-turn per call. The functions below build the events of LangGraph's v3 stream,
-the only protocol the runner reads. ``ScriptedModel`` plays answers into a real
-graph, for tests that need LangGraph itself.
+turn per call; ``run_of`` makes a run with it. The functions below build the
+events of LangGraph's v3 stream, the only protocol that a run reads.
+``ScriptedModel`` plays answers into a real graph, for tests that need LangGraph
+itself.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator, Callable, Iterable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
@@ -23,6 +25,10 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from ultra_deepagents.agent import build_research_agent
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
+from ultra_deepagents.progress_guard import AttemptLedger, ProgressStallDetector
+from ultra_deepagents.run.events import PublishEvent, RunEmitter, RunEventSequencer
+from ultra_deepagents.run.setup import Run
+from ultra_deepagents.schemas import RunJobEnvelope
 
 Event = dict[str, Any]
 
@@ -126,6 +132,51 @@ class FakeAgent:
 
     async def aget_state(self, _config: dict[str, Any]) -> SimpleNamespace:
         return SimpleNamespace(next=self._pending)
+
+
+class Published(list[Event]):
+    """Takes the events that a run publishes."""
+
+    async def __call__(self, event: Event) -> None:
+        self.append(event)
+
+    @property
+    def kinds(self) -> list[str]:
+        return [event["event_kind"] for event in self]
+
+
+def run_of(
+    agent: Any,
+    publish: PublishEvent,
+    *,
+    context: AgentRunContext = BARE_RUN,
+    reads_notes: bool = False,
+    agent_configuration: dict[str, Any] | None = None,
+    **values: Any,
+) -> Run:
+    """A run that is ready for its first turn, with these values in its settings."""
+    settings = RuntimeSettings(
+        openai_base_url="http://model.test/v1", openai_model="deepseek_v4", **values
+    )
+    return Run(
+        job=RunJobEnvelope(
+            run_id=context.run_id,
+            thread_id=context.thread_id,
+            user_id=context.user_id,
+            goal=context.goal,
+        ),
+        settings=settings,
+        context=context,
+        emit=RunEmitter(context, RunEventSequencer(context.run_id), publish),
+        agent=agent,
+        config={"callbacks": []},
+        reads_notes=reads_notes,
+        steering=None,
+        stall_detector=ProgressStallDetector(settings.progress_stall_threshold),
+        ledger=AttemptLedger(Path("/no such folder/attempt_ledger.jsonl")),
+        image_digest="",
+        agent_configuration=agent_configuration or {},
+    )
 
 
 async def _play(events: Iterable[Event]) -> AsyncIterator[Event]:

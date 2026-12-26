@@ -89,15 +89,8 @@ def _present_artifact_kinds(artifact_events: list[dict[str, Any]]) -> set[str]:
     return present
 
 
-def missing_answer(
-    job: RunJobEnvelope,
-    attempt_result: TurnResult,
-) -> list[str]:
-    if not needs_answer(job):
-        return []
-    if attempt_result.final_text.strip() or attempt_result.text_after_tools.strip():
-        return []
-    return ["response"]
+def missing_answer(job: RunJobEnvelope, turn: TurnResult) -> list[str]:
+    return ["response"] if needs_answer(job) and not turn.has_answer else []
 
 
 def missing_render_proof(
@@ -134,17 +127,11 @@ def _html_artifact_paths(artifact_events: list[dict[str, Any]]) -> list[str]:
     return paths
 
 
-def missing_delegation_evidence(attempt_result: TurnResult) -> list[str]:
-    response_text = attempt_result.written_text
-    if not response_text.strip():
+def missing_delegation_evidence(turn: TurnResult) -> list[str]:
+    """An answer must not claim the work of a subagent when none did its work."""
+    if not turn.delegation_failed or not _DELEGATED_CLAIM_RE.search(turn.written_text):
         return []
-    task_failed = int(attempt_result.delegation.get("task_failed", 0))
-    task_completed = int(attempt_result.delegation.get("task_completed", 0))
-    if task_failed <= 0 or task_completed > 0:
-        return []
-    if not _DELEGATED_CLAIM_RE.search(response_text):
-        return []
-    if _DELEGATION_FALLBACK_RE.search(response_text):
+    if _DELEGATION_FALLBACK_RE.search(turn.written_text):
         return []
     return ["delegation:failed_task_fallback"]
 

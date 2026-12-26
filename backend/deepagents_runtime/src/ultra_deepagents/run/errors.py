@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import Any
 
 from ultra_deepagents.progress_guard import ProgressStallVerdict
-
-if TYPE_CHECKING:
-    from ultra_deepagents.run.turn import TurnResult
 
 
 class CheckpointReconciliationPendingError(RuntimeError):
@@ -23,17 +20,27 @@ class AgentEmptyResponseError(RuntimeError):
         )
 
 
-class AgentStreamIdleTimeoutError(TimeoutError):
-    def __init__(self, timeout_seconds: float, *, idle_scope: str = "stream") -> None:
+class TurnError(Exception):
+    """Ended a turn early. The run can go on with another one while it has retries left."""
+
+
+class ModelTurnError(TurnError):
+    """The model, not the work of the agent, ended the turn."""
+
+    # What the trace calls the place of the failure, and what it says about it. Never raw text.
+    scope: str
+    details: dict[str, Any]
+
+
+class AgentStreamIdleTimeoutError(ModelTurnError, TimeoutError):
+    def __init__(self, timeout_seconds: float, *, scope: str = "stream") -> None:
         super().__init__(
             f"Deep Agents stream produced no events for {timeout_seconds:g}s "
             "while waiting for the model."
         )
         self.timeout_seconds = timeout_seconds
-        self.idle_scope = idle_scope
-        self.partial_result: TurnResult | None = None
-        self.reasoning_chars = 0
-        self.active_tool_call = False
+        self.scope = scope
+        self.details = {"timeout_seconds": timeout_seconds}
 
 
 class ModelStreamDisconnectedError(AgentStreamIdleTimeoutError):
@@ -49,28 +56,25 @@ class ModelStreamDisconnectedError(AgentStreamIdleTimeoutError):
     """
 
     def __init__(self) -> None:
-        super().__init__(0.0, idle_scope="model_disconnect")
+        super().__init__(0.0, scope="model_disconnect")
 
 
-class ModelProtocolLeakError(RuntimeError):
+class ModelProtocolLeakError(ModelTurnError, RuntimeError):
     """Provider control syntax escaped its parser as assistant-visible text."""
+
+    scope = "model_protocol"
 
     def __init__(self, *, protocol: str, signal: str) -> None:
         super().__init__(
             "Deep Agents model output contained malformed internal tool protocol text."
         )
-        self.protocol = protocol
-        self.signal = signal
-        self.partial_result: TurnResult | None = None
-        self.reasoning_chars = 0
-        self.active_tool_call = False
+        self.details = {"quality_signal": signal, "protocol": protocol}
 
 
-class AgentProgressStalledError(RuntimeError):
+class AgentProgressStalledError(TurnError, RuntimeError):
     """Within-turn livelock: consecutive sandbox executes repeated already-seen
-    commands with unchanged output (see progress_guard). Carries the partial
-    attempt result so the recovery arm keeps everything produced so far — the
-    guard ends the TURN, never the run."""
+    commands with unchanged output (see progress_guard). The guard ends the TURN,
+    never the run, which keeps everything that the turn produced."""
 
     def __init__(self, verdict: ProgressStallVerdict) -> None:
         super().__init__(
@@ -78,6 +82,3 @@ class AgentProgressStalledError(RuntimeError):
             "executions repeated earlier commands with unchanged output."
         )
         self.verdict = verdict
-        self.partial_result: TurnResult | None = None
-        self.reasoning_chars = 0
-        self.active_tool_call = False

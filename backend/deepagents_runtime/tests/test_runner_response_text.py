@@ -27,8 +27,9 @@ from langchain_core.messages import (
     ToolMessage,
 )
 from ultra_deepagents.config import RuntimeSettings
-from ultra_deepagents.run.answer import answer_of_state, choose_answer
-from ultra_deepagents.run.stream_events import new_text
+from ultra_deepagents.run.answer import choose_answer
+from ultra_deepagents.run.stream_events import closing_text_of, new_text
+from ultra_deepagents.run.turn import TurnResult
 from ultra_deepagents.runner import run_job
 from ultra_deepagents.schemas import RunJobEnvelope
 
@@ -47,7 +48,7 @@ def test_final_state_joins_report_and_coda_across_write_todos_dicts():
             {"role": "assistant", "content": CODA},
         ]
     }
-    assert answer_of_state(state) == f"{REPORT}\n\n{CODA}"
+    assert closing_text_of(state) == f"{REPORT}\n\n{CODA}"
 
 
 def test_final_state_joins_report_and_coda_across_write_todos_langchain():
@@ -61,7 +62,7 @@ def test_final_state_joins_report_and_coda_across_write_todos_langchain():
             AIMessage(content=CODA),
         ]
     }
-    assert answer_of_state(state) == f"{REPORT}\n\n{CODA}"
+    assert closing_text_of(state) == f"{REPORT}\n\n{CODA}"
 
 
 def test_final_state_stops_at_substantive_tool_boundary():
@@ -73,7 +74,7 @@ def test_final_state_stops_at_substantive_tool_boundary():
             {"role": "assistant", "content": CODA},
         ]
     }
-    assert answer_of_state(state) == CODA
+    assert closing_text_of(state) == CODA
 
 
 def test_final_state_single_assistant_message_unchanged():
@@ -83,7 +84,7 @@ def test_final_state_single_assistant_message_unchanged():
             {"role": "assistant", "content": "Hi there."},
         ]
     }
-    assert answer_of_state(state) == "Hi there."
+    assert closing_text_of(state) == "Hi there."
 
 
 def test_final_state_trailing_bookkeeping_without_coda_keeps_report():
@@ -94,12 +95,12 @@ def test_final_state_trailing_bookkeeping_without_coda_keeps_report():
             {"role": "tool", "name": "write_todos", "content": "Updated todo list"},
         ]
     }
-    assert answer_of_state(state) == REPORT
+    assert closing_text_of(state) == REPORT
 
 
 def test_final_state_empty_returns_empty():
-    assert answer_of_state(None) == ""
-    assert answer_of_state({"messages": []}) == ""
+    assert closing_text_of(None) == ""
+    assert closing_text_of({"messages": []}) == ""
 
 
 def test_only_whole_assistant_messages_are_published_as_text():
@@ -117,20 +118,24 @@ def test_only_whole_assistant_messages_are_published_as_text():
 
 def test_choose_response_prefers_fuller_post_tool_when_final_is_short_suffix():
     chosen = choose_answer(
-        final_text=CODA,
-        streamed_text=f"early narration {REPORT} {CODA}",
-        text_after_tools=f"{REPORT}\n\n{CODA}",
-        artifact_events=[],
+        TurnResult(
+            final_text=CODA,
+            streamed_text=f"early narration {REPORT} {CODA}",
+            text_after_tools=f"{REPORT}\n\n{CODA}",
+        ),
+        [],
     )
     assert chosen == f"{REPORT}\n\n{CODA}"
 
 
 def test_choose_response_keeps_final_when_not_a_suffix():
     chosen = choose_answer(
-        final_text="A distinct final answer.",
-        streamed_text="something else entirely that is much longer",
-        text_after_tools="something else entirely that is much longer",
-        artifact_events=[],
+        TurnResult(
+            final_text="A distinct final answer.",
+            streamed_text="something else entirely that is much longer",
+            text_after_tools="something else entirely that is much longer",
+        ),
+        [],
     )
     assert chosen == "A distinct final answer."
 
@@ -138,27 +143,19 @@ def test_choose_response_keeps_final_when_not_a_suffix():
 def test_choose_response_keeps_final_when_comparable_length():
     final = f"{REPORT}\n\n{CODA}"
     chosen = choose_answer(
-        final_text=final,
-        streamed_text=final,
-        text_after_tools=f"{REPORT} {CODA}",
-        artifact_events=[],
+        TurnResult(final_text=final, streamed_text=final, text_after_tools=f"{REPORT} {CODA}"), []
     )
     assert chosen == final
 
 
 def test_choose_response_empty_final_falls_back_in_priority_order():
     chosen = choose_answer(
-        final_text="  ",
-        streamed_text="full stream",
-        text_after_tools="post tool text",
-        artifact_events=[],
+        TurnResult(final_text="  ", streamed_text="full stream", text_after_tools="post tool text"),
+        [],
     )
     assert chosen == "post tool text"
     chosen = choose_answer(
-        final_text="",
-        streamed_text="full stream",
-        text_after_tools="",
-        artifact_events=[],
+        TurnResult(final_text="", streamed_text="full stream", text_after_tools=""), []
     )
     assert chosen == "full stream"
 

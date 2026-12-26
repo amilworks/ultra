@@ -5,9 +5,13 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
-from typing import Any
+from typing import Any, Self
 
-from ultra_deepagents.code_execution.progress import ExecuteProgressEvent
+from ultra_deepagents.code_execution.progress import (
+    ExecuteProgressEvent,
+    reset_execute_progress_sink,
+    set_execute_progress_sink,
+)
 from ultra_deepagents.run import events
 from ultra_deepagents.run.events import RunEmitter
 from ultra_deepagents.run.payloads import shortened
@@ -16,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 
 class CommandProgress:
-    """Publishes sandbox stdout/stderr progress from execute worker threads.
+    """Publishes what the sandbox prints, from the start to the end of the ``with`` block.
 
     Docker execution runs below LangGraph's tool stream, usually inside
     ``asyncio.to_thread``. The backend can see partial stdout before the tool
@@ -32,7 +36,15 @@ class CommandProgress:
         # The start of the command that runs now: the sandbox does not know its call.
         self._started: dict[str, Any] | None = None
 
-    def emit_sync(self, progress: ExecuteProgressEvent) -> None:
+    def __enter__(self) -> Self:
+        self._token = set_execute_progress_sink(self._emit_sync)
+        return self
+
+    def __exit__(self, *_error: object) -> None:
+        reset_execute_progress_sink(self._token)
+        self._closed = True
+
+    def _emit_sync(self, progress: ExecuteProgressEvent) -> None:
         if self._closed:
             return
         future = asyncio.run_coroutine_threadsafe(self._publish(progress), self._loop)
@@ -40,9 +52,6 @@ class CommandProgress:
             future.result(timeout=2)
         except Exception:
             logger.warning("Execute progress publish is late; the command goes on.", exc_info=True)
-
-    async def aclose(self) -> None:
-        self._closed = True
 
     def bind_tool_event(self, tool_event: dict[str, Any]) -> None:
         payload = tool_event["payload"]

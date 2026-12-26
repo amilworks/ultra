@@ -683,7 +683,7 @@ def test_model_output_idle_watchdog_does_not_cut_off_active_tool():
 
     result = asyncio.run(scenario())
 
-    assert result.streamed_response_text == "The computed answer is 42."
+    assert result.streamed_text == "The computed answer is 42."
     assert [
         event["event_kind"]
         for event in published
@@ -756,7 +756,7 @@ def test_model_output_idle_watchdog_tracks_continuing_raw_reasoning():
 
     result = asyncio.run(scenario())
 
-    assert result.streamed_response_text == "Reasoning completed safely."
+    assert result.streamed_text == "Reasoning completed safely."
     assert any(event.get("event_kind") == "trace.reasoning.delta" for event in published)
 
 
@@ -787,7 +787,7 @@ def test_summary_of_the_context_is_activity_but_no_answer():
 
     result = asyncio.run(scenario())
 
-    assert result.streamed_response_text == "The computed answer is 42."
+    assert result.streamed_text == "The computed answer is 42."
     assert [event["event_kind"] for event in published] == [
         "tool_call.started",
         "tool_call.completed",

@@ -2139,7 +2139,7 @@ def test_run_job_ignores_leading_whitespace_and_falls_back_to_saved_outputs(tmp_
 
 
 def test_link_response_artifact_paths_uses_unique_download_ids():
-    from ultra_deepagents.runner import _link_response_artifact_paths
+    from ultra_deepagents.run.answer import link_artifact_paths
 
     response = (
         "Download `/outputs/results/report.md` and `predictions.jsonl`; "
@@ -2162,7 +2162,7 @@ def test_link_response_artifact_paths_uses_unique_download_ids():
         {"payload": {"artifact_id": "artifact-run-report-3", "path": "third/report.md"}},
     ]
 
-    assert _link_response_artifact_paths(response, artifacts) == (
+    assert link_artifact_paths(response, artifacts) == (
         "Download [`/outputs/results/report.md`]"
         "(/v2/artifacts/artifact-run-report/download) and "
         "[`predictions.jsonl`](/v2/artifacts/artifact-run-predictions/download); "
@@ -5509,12 +5509,12 @@ def test_worker_drops_a_job_that_no_try_can_run(payload: bytes):
 
 
 def _attempt(text: str):
-    from ultra_deepagents.runner import AgentAttemptResult
+    from ultra_deepagents.run.turn import TurnResult
 
-    return AgentAttemptResult(
-        final_response_text=text,
-        streamed_response_text="",
-        post_tool_streamed_response_text="",
+    return TurnResult(
+        final_text=text,
+        streamed_text="",
+        text_after_tools="",
     )
 
 
@@ -5558,12 +5558,12 @@ def _context_for_job(job: RunJobEnvelope, tmp_path: Path):
 
 
 def test_missing_rigor_contract_kinds_flags_absent_markers(tmp_path: Path):
-    from ultra_deepagents.runner import _missing_rigor_contract_kinds
+    from ultra_deepagents.run.results_contract import missing_rigor_kinds
 
     job = _study_job({"id": "pro_mode"})
     context = _context_for_job(job, tmp_path)
 
-    missing = _missing_rigor_contract_kinds(context, job, _attempt("Only A=1.5 is chaotic. Done."))
+    missing = missing_rigor_kinds(context, job, _attempt("Only A=1.5 is chaotic. Done."))
     assert missing == [
         "rigor:uncertainty",
         "rigor:sampling",
@@ -5579,11 +5579,11 @@ def test_missing_rigor_contract_kinds_flags_absent_markers(tmp_path: Path):
         "only when |lambda| > 3× spread and an independent Poincare discriminator "
         "agrees; otherwise label the row marginal.\n\nLimitations: finite observation time."
     )
-    assert _missing_rigor_contract_kinds(context, job, satisfied) == []
+    assert missing_rigor_kinds(context, job, satisfied) == []
 
 
 def test_missing_rigor_contract_kinds_rejects_keyword_only_rigor(tmp_path: Path):
-    from ultra_deepagents.runner import _missing_rigor_contract_kinds
+    from ultra_deepagents.run.results_contract import missing_rigor_kinds
 
     job = _study_job({"id": "pro_mode"})
     context = _context_for_job(job, tmp_path)
@@ -5593,7 +5593,7 @@ def test_missing_rigor_contract_kinds_rejects_keyword_only_rigor(tmp_path: Path)
         "use the 3× spread threshold. Poincare section. Limitations: finite time."
     )
 
-    assert _missing_rigor_contract_kinds(context, job, keyword_only) == [
+    assert missing_rigor_kinds(context, job, keyword_only) == [
         "rigor:sampling",
         "rigor:step_size",
         "rigor:decision_rule",
@@ -5602,7 +5602,7 @@ def test_missing_rigor_contract_kinds_rejects_keyword_only_rigor(tmp_path: Path)
 
 
 def test_missing_rigor_contract_kinds_accepts_structured_quantitative_summary(tmp_path: Path):
-    from ultra_deepagents.runner import _missing_rigor_contract_kinds
+    from ultra_deepagents.run.results_contract import missing_rigor_kinds
 
     job = _study_job({"id": "pro_mode"})
     context = _context_for_job(job, tmp_path)
@@ -5618,7 +5618,7 @@ def test_missing_rigor_contract_kinds_accepts_structured_quantitative_summary(tm
     artifact_events = [{"payload": {"kind": "table", "path": "outputs/metrics.csv"}}]
 
     assert (
-        _missing_rigor_contract_kinds(
+        missing_rigor_kinds(
             context,
             job,
             structured,
@@ -5629,7 +5629,7 @@ def test_missing_rigor_contract_kinds_accepts_structured_quantitative_summary(tm
 
 
 def test_missing_rigor_contract_kinds_accepts_markdown_sampling_table(tmp_path: Path):
-    from ultra_deepagents.runner import _missing_rigor_contract_kinds
+    from ultra_deepagents.run.results_contract import missing_rigor_kinds
 
     job = _study_job({"id": "pro_mode"})
     context = _context_for_job(job, tmp_path)
@@ -5648,7 +5648,7 @@ def test_missing_rigor_contract_kinds_accepts_markdown_sampling_table(tmp_path: 
     artifact_events = [{"payload": {"kind": "table", "path": "metrics.csv"}}]
 
     assert (
-        _missing_rigor_contract_kinds(
+        missing_rigor_kinds(
             context,
             job,
             answer,
@@ -5659,7 +5659,7 @@ def test_missing_rigor_contract_kinds_accepts_markdown_sampling_table(tmp_path: 
 
 
 def test_missing_rigor_contract_kinds_requires_artifact_references(tmp_path: Path):
-    from ultra_deepagents.runner import _missing_rigor_contract_kinds
+    from ultra_deepagents.run.results_contract import missing_rigor_kinds
 
     job = _study_job({"id": "pro_mode"})
     context = _context_for_job(job, tmp_path)
@@ -5671,16 +5671,16 @@ def test_missing_rigor_contract_kinds_requires_artifact_references(tmp_path: Pat
         "agrees; otherwise label the row marginal.\n\nLimitations: finite observation time."
     )
 
-    assert _missing_rigor_contract_kinds(
+    assert missing_rigor_kinds(
         context,
         job,
         answer,
         artifact_events=artifact_events,
     ) == ["rigor:artifact_references"]
 
-    referenced = _attempt(answer.final_response_text + "\n\nArtifacts: /outputs/metrics.csv")
+    referenced = _attempt(answer.final_text + "\n\nArtifacts: /outputs/metrics.csv")
     assert (
-        _missing_rigor_contract_kinds(
+        missing_rigor_kinds(
             context,
             job,
             referenced,
@@ -5691,13 +5691,13 @@ def test_missing_rigor_contract_kinds_requires_artifact_references(tmp_path: Pat
 
 
 def test_missing_rigor_contract_kinds_gates_on_intelligence_and_goal(tmp_path: Path):
-    from ultra_deepagents.runner import _missing_rigor_contract_kinds
+    from ultra_deepagents.run.results_contract import missing_rigor_kinds
 
     bare_answer = _attempt("Only A=1.5 is chaotic.")
 
     high_job = _study_job()
     high_context = _context_for_job(high_job, tmp_path)
-    assert _missing_rigor_contract_kinds(high_context, high_job, bare_answer) == []
+    assert missing_rigor_kinds(high_context, high_job, bare_answer) == []
 
     chat_job = RunJobEnvelope(
         run_id="run-chat",
@@ -5708,7 +5708,7 @@ def test_missing_rigor_contract_kinds_gates_on_intelligence_and_goal(tmp_path: P
         workflow_hint={"id": "pro_mode"},
     )
     chat_context = _context_for_job(chat_job, tmp_path)
-    assert _missing_rigor_contract_kinds(chat_context, chat_job, bare_answer) == []
+    assert missing_rigor_kinds(chat_context, chat_job, bare_answer) == []
 
     code_debug_job = RunJobEnvelope(
         run_id="run-code-debug",
@@ -5719,7 +5719,7 @@ def test_missing_rigor_contract_kinds_gates_on_intelligence_and_goal(tmp_path: P
         workflow_hint={"id": "pro_mode"},
     )
     code_debug_context = _context_for_job(code_debug_job, tmp_path)
-    assert _missing_rigor_contract_kinds(code_debug_context, code_debug_job, bare_answer) == []
+    assert missing_rigor_kinds(code_debug_context, code_debug_job, bare_answer) == []
 
     diagram_review_job = RunJobEnvelope(
         run_id="run-dynamics-diagram-review",
@@ -5736,7 +5736,7 @@ def test_missing_rigor_contract_kinds_gates_on_intelligence_and_goal(tmp_path: P
     )
     diagram_review_context = _context_for_job(diagram_review_job, tmp_path)
     assert (
-        _missing_rigor_contract_kinds(
+        missing_rigor_kinds(
             diagram_review_context,
             diagram_review_job,
             bare_answer,
@@ -5769,7 +5769,7 @@ def test_missing_rigor_contract_kinds_gates_on_intelligence_and_goal(tmp_path: P
         workflow_hint={"id": "pro_mode"},
     )
     nph_context = _context_for_job(nph_job, tmp_path)
-    assert _missing_rigor_contract_kinds(nph_context, nph_job, bare_answer) == []
+    assert missing_rigor_kinds(nph_context, nph_job, bare_answer) == []
 
     dynamics_job = RunJobEnvelope(
         run_id="run-dynamics-base-goal",
@@ -5788,7 +5788,7 @@ def test_missing_rigor_contract_kinds_gates_on_intelligence_and_goal(tmp_path: P
         workflow_hint={"id": "pro_mode"},
     )
     dynamics_context = _context_for_job(dynamics_job, tmp_path)
-    assert _missing_rigor_contract_kinds(dynamics_context, dynamics_job, bare_answer) == [
+    assert missing_rigor_kinds(dynamics_context, dynamics_job, bare_answer) == [
         "rigor:uncertainty",
         "rigor:sampling",
         "rigor:step_size",
@@ -5799,7 +5799,7 @@ def test_missing_rigor_contract_kinds_gates_on_intelligence_and_goal(tmp_path: P
 
     pro_job = _study_job({"id": "pro_mode"})
     pro_context = _context_for_job(pro_job, tmp_path)
-    assert _missing_rigor_contract_kinds(pro_context, pro_job, _attempt("")) == []
+    assert missing_rigor_kinds(pro_context, pro_job, _attempt("")) == []
 
 
 @pytest.mark.parametrize(
@@ -5854,7 +5854,7 @@ def test_missing_rigor_contract_kinds_rejects_coordinated_foreign_segments(
     tmp_path: Path,
     goal: str,
 ):
-    from ultra_deepagents.runner import _missing_rigor_contract_kinds
+    from ultra_deepagents.run.results_contract import missing_rigor_kinds
 
     job = RunJobEnvelope(
         run_id="run-coordinated-foreign-segment",
@@ -5866,7 +5866,7 @@ def test_missing_rigor_contract_kinds_rejects_coordinated_foreign_segments(
     )
     context = _context_for_job(job, tmp_path)
 
-    assert _missing_rigor_contract_kinds(context, job, _attempt("Only one result.")) == []
+    assert missing_rigor_kinds(context, job, _attempt("Only one result.")) == []
 
 
 @pytest.mark.parametrize(
@@ -5914,7 +5914,7 @@ def test_missing_rigor_contract_kinds_accepts_coordinated_dynamics_evidence(
     tmp_path: Path,
     goal: str,
 ):
-    from ultra_deepagents.runner import _missing_rigor_contract_kinds
+    from ultra_deepagents.run.results_contract import missing_rigor_kinds
 
     job = RunJobEnvelope(
         run_id="run-coordinated-dynamics-evidence",
@@ -5926,7 +5926,7 @@ def test_missing_rigor_contract_kinds_accepts_coordinated_dynamics_evidence(
     )
     context = _context_for_job(job, tmp_path)
 
-    assert _missing_rigor_contract_kinds(context, job, _attempt("Only one result.")) == [
+    assert missing_rigor_kinds(context, job, _attempt("Only one result.")) == [
         "rigor:uncertainty",
         "rigor:sampling",
         "rigor:step_size",
@@ -5937,7 +5937,7 @@ def test_missing_rigor_contract_kinds_accepts_coordinated_dynamics_evidence(
 
 
 def test_requested_artifacts_ignore_code_blocks_and_negated_plot_requests():
-    from ultra_deepagents.runner import _requested_artifact_kinds
+    from ultra_deepagents.run.completion import requested_artifact_kinds
 
     prompt = """Pro mode debug request. Analyze this Python function for correctness.
 Do not run a numerical experiment and do not create plots or CSVs.
@@ -5950,35 +5950,35 @@ def normalize_rows(rows):
 
 Please answer with findings and a corrected implementation."""
 
-    assert _requested_artifact_kinds(prompt) == []
+    assert requested_artifact_kinds(prompt) == []
 
 
 def test_requested_artifacts_do_not_treat_inference_inputs_or_tool_names_as_outputs():
-    from ultra_deepagents.runner import _requested_artifact_kinds
+    from ultra_deepagents.run.completion import requested_artifact_kinds
 
     prompt = """Run bulk inference using the attached user-trained YOLO model checkpoint.
 Provide a report, predictions, summary, verification, and annotated-image archive as durable
 outputs. Delegate implementation review to qwen-code-runner if available, but continue locally
 if that tool is unavailable. Do not copy the input checkpoint into the outputs."""
 
-    assert _requested_artifact_kinds(prompt) == []
+    assert requested_artifact_kinds(prompt) == []
 
 
 def test_requested_artifacts_require_direct_durable_code_and_model_requests():
-    from ultra_deepagents.runner import _requested_artifact_kinds
+    from ultra_deepagents.run.completion import requested_artifact_kinds
 
     prompt = (
         "Train a UNet, save the training code, and return the trained model weights "
         "as durable outputs."
     )
 
-    assert _requested_artifact_kinds(prompt) == ["code", "model"]
+    assert requested_artifact_kinds(prompt) == ["code", "model"]
 
 
 def test_completion_continuation_prompt_renders_rigor_requirements():
-    from ultra_deepagents.runner import _completion_continuation_prompt
+    from ultra_deepagents.run.prompts import completion_prompt
 
-    rigor_only = _completion_continuation_prompt(
+    rigor_only = completion_prompt(
         missing_kinds=["rigor:uncertainty", "rigor:limitations", "rigor:step_size"],
         artifact_events=[],
     )
@@ -5988,7 +5988,7 @@ def test_completion_continuation_prompt_renders_rigor_requirements():
     assert "step size" in rigor_only
     assert "missing requested durable outputs" not in rigor_only
 
-    mixed = _completion_continuation_prompt(
+    mixed = completion_prompt(
         missing_kinds=["figure", "rigor:decision_rule"],
         artifact_events=[],
     )

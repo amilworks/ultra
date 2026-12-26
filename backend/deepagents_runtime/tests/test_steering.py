@@ -18,11 +18,8 @@ from typing import Any
 import pytest
 from langgraph.graph.message import add_messages
 from ultra_deepagents.config import RuntimeSettings
-from ultra_deepagents.runner import (
-    _effective_job_messages,
-    _run_request_text,
-    _steer_barrier_continuation,
-)
+from ultra_deepagents.run.request import request_text, starting_messages
+from ultra_deepagents.runner import _steer_barrier_continuation
 from ultra_deepagents.schemas import RunJobEnvelope
 from ultra_deepagents.steering import (
     STEER_CONTENT_PREFIX,
@@ -185,13 +182,13 @@ class TestSeedNormalization:
                 },
             ]
         )
-        messages, _ = _effective_job_messages(job)
+        messages, _ = starting_messages(job)
         assert "id" not in messages[0]  # ordinary rows untouched
         assert messages[1]["id"] == "msg_steer"
         # Seeded copies speak with the same framed voice as live injections.
         assert messages[1]["content"] == steer_agent_content("Label the axes.")
         # Re-normalizing never double-frames.
-        again, _ = _effective_job_messages(self.make_job(messages))
+        again, _ = starting_messages(self.make_job(messages))
         assert again[1]["content"] == messages[1]["content"]
 
     def test_request_classification_skips_steers_but_keeps_their_demands(self) -> None:
@@ -210,7 +207,7 @@ class TestSeedNormalization:
                 },
             ]
         )
-        text = _run_request_text(job)
+        text = request_text(job)
         assert "Plot the data as a figure." in text
         assert "Also save it as a CSV." in text
 
@@ -231,7 +228,7 @@ class TestSeedNormalization:
                 {"role": "user", "content": "Now just summarize the findings."},
             ]
         )
-        text = _run_request_text(job)
+        text = request_text(job)
         assert "Now just summarize the findings." in text
         assert "Make a 3D model" not in text
 
@@ -246,7 +243,7 @@ class TestBarrierContinuation:
     ) -> bool:
         from ultra_deepagents.context import AgentRunContext
         from ultra_deepagents.run.events import RunEventSequencer
-        from ultra_deepagents.runner import AgentAttemptResult
+        from ultra_deepagents.run.turn import TurnResult
 
         events: list[dict[str, Any]] = []
 
@@ -265,10 +262,10 @@ class TestBarrierContinuation:
                     openai_model="test-model",
                 ),
                 messages=messages,
-                attempt_result=AgentAttemptResult(
-                    final_response_text="The answer.",
-                    streamed_response_text="",
-                    post_tool_streamed_response_text="",
+                attempt_result=TurnResult(
+                    final_text="The answer.",
+                    streamed_text="",
+                    text_after_tools="",
                 ),
                 artifact_events=[],
                 context=context,
@@ -316,21 +313,21 @@ class TestBarrierContinuation:
     def test_prior_answer_is_kept_for_stitching(self) -> None:
         # The continuation's reply is usually just the steer delta; the
         # published answer must keep the pre-steer response.
-        from ultra_deepagents.runner import _stitch_continuation_answers
+        from ultra_deepagents.run.answer import stitch_answers
 
         inbox = FakeInbox([], barrier=[steer("steer_a", "msg_a", "Add a title.")])
         messages = [{"role": "user", "content": "original"}]
         parts: list[str] = []
         assert self.run_barrier(inbox, messages, prior_answer_parts=parts) is True
         assert parts == ["The answer."]
-        stitched = _stitch_continuation_answers(parts, "Done — added the title.")
+        stitched = stitch_answers(parts, "Done — added the title.")
         assert stitched == "The answer.\n\nDone — added the title."
         # A model that re-emitted the full answer wins without duplication.
         assert (
-            _stitch_continuation_answers(parts, "The answer. And the title.")
+            stitch_answers(parts, "The answer. And the title.")
             == "The answer. And the title."
         )
-        assert _stitch_continuation_answers([], "unchanged") == "unchanged"
+        assert stitch_answers([], "unchanged") == "unchanged"
 
 
 class TestInboxGating:
@@ -594,7 +591,7 @@ class TestSteerAttachments:
                     },
                 ],
             )
-            normalized, _ = _effective_job_messages(job)
+            normalized, _ = starting_messages(job)
             seeded = normalized[-1]
             assert seeded["id"] == "msg_a"
             assert seeded["content"].startswith(STEER_CONTENT_PREFIX)

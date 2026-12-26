@@ -88,8 +88,8 @@ def test_events_of_a_compiled_agent_become_run_events(killed_sandboxes):
         )
     )
 
-    assert result.final_response_text == "The sample is 42 nm long."
-    assert result.streamed_response_text == "The sample is 42 nm long."
+    assert result.final_text == "The sample is 42 nm long."
+    assert result.streamed_text == "The sample is 42 nm long."
     assert result.usage == {"input_tokens": 30, "output_tokens": 12, "total_tokens": 42}
     assert [event["event_kind"] for event in events] == [
         "tool_call.started",

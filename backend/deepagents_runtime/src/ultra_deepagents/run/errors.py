@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from ultra_deepagents.progress_guard import ProgressStallVerdict
 
 if TYPE_CHECKING:
-    from ultra_deepagents.runner import AgentAttemptResult
+    from ultra_deepagents.run.turn import TurnResult
 
 
 class CheckpointReconciliationPendingError(RuntimeError):
@@ -31,7 +31,7 @@ class AgentStreamIdleTimeoutError(TimeoutError):
         )
         self.timeout_seconds = timeout_seconds
         self.idle_scope = idle_scope
-        self.partial_result: AgentAttemptResult | None = None
+        self.partial_result: TurnResult | None = None
         self.reasoning_chars = 0
         self.active_tool_call = False
 
@@ -61,7 +61,7 @@ class ModelProtocolLeakError(RuntimeError):
         )
         self.protocol = protocol
         self.signal = signal
-        self.partial_result: AgentAttemptResult | None = None
+        self.partial_result: TurnResult | None = None
         self.reasoning_chars = 0
         self.active_tool_call = False
 
@@ -78,6 +78,6 @@ class AgentProgressStalledError(RuntimeError):
             "executions repeated earlier commands with unchanged output."
         )
         self.verdict = verdict
-        self.partial_result: AgentAttemptResult | None = None
+        self.partial_result: TurnResult | None = None
         self.reasoning_chars = 0
         self.active_tool_call = False

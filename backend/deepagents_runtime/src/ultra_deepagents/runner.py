@@ -5,7 +5,6 @@ import hashlib
 import logging
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +12,6 @@ from openai import APIConnectionError
 
 from ultra_deepagents.agent import build_research_agent
 from ultra_deepagents.agent.backends import resolve_user_memory_root
-from ultra_deepagents.agent.rigor import is_rigor_intelligence, looks_dynamical_system_rigor_goal
 from ultra_deepagents.checkpointing import (
     CheckpointRunState,
     CheckpointStateUnavailableError,
@@ -31,9 +29,6 @@ from ultra_deepagents.code_execution.progress import (
 )
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
-from ultra_deepagents.context_tools import (
-    authorize_steer_files,
-)
 from ultra_deepagents.model import (
     arm_thinking_fallback,
     build_chat_model,
@@ -44,7 +39,6 @@ from ultra_deepagents.notes.access import note_access_from_selection_context
 from ultra_deepagents.progress_guard import (
     AttemptLedger,
     ProgressStallDetector,
-    ProgressStallVerdict,
     attempt_ledger_path,
 )
 from ultra_deepagents.prompt_trace import PromptTrace
@@ -53,7 +47,21 @@ from ultra_deepagents.reasoning_stream import (
     ReasoningEventStreamer,
     ReasoningQualityGuard,
 )
+from ultra_deepagents.run.answer import (
+    BOOKKEEPING_TOOLS,
+    answer_of_state,
+    choose_answer,
+    link_artifact_paths,
+    stitch_answers,
+)
 from ultra_deepagents.run.command_progress import CommandProgress
+from ultra_deepagents.run.completion import (
+    artifact_signature_of,
+    missing_answer,
+    missing_artifacts,
+    missing_delegation_evidence,
+    missing_render_proof,
+)
 from ultra_deepagents.run.errors import (
     AgentEmptyResponseError,
     AgentProgressStalledError,
@@ -71,15 +79,19 @@ from ultra_deepagents.run.events import (
     normalize_run_failed,
     normalize_token_usage,
 )
-from ultra_deepagents.run.messages import (
-    is_assistant_message,
-    is_tool_message,
-    is_user_message,
-    message_text,
-    text_of,
-)
 from ultra_deepagents.run.papers import load_arxiv_papers, load_uploads
-from ultra_deepagents.run.protocol_guard import DEEPSEEK_DSML_MARKERS, ProtocolLeakGuard
+from ultra_deepagents.run.prompts import (
+    completion_prompt,
+    degeneration_prompt,
+    disconnect_prompt,
+    idle_prompt,
+    protocol_leak_prompt,
+    stall_exhausted_notice,
+    stall_prompt,
+)
+from ultra_deepagents.run.protocol_guard import ProtocolLeakGuard
+from ultra_deepagents.run.request import needs_answer, starting_messages
+from ultra_deepagents.run.results_contract import missing_rigor_kinds
 from ultra_deepagents.run.stream_events import (
     finish_reason_of,
     finish_reason_of_state,
@@ -103,14 +115,12 @@ from ultra_deepagents.run.tool_events import (
     with_tool_scope,
     with_usage_scope,
 )
+from ultra_deepagents.run.turn import TurnResult, empty_usage
 from ultra_deepagents.run_contract import EventKind
-from ultra_deepagents.run_outputs import collect_output_artifacts, has_render_proof
+from ultra_deepagents.run_outputs import collect_output_artifacts
 from ultra_deepagents.schemas import RunJobEnvelope
 from ultra_deepagents.steering import (
-    STEER_CONTENT_PREFIX,
     build_steering_inbox,
-    steer_agent_content,
-    steer_file_ids,
     steer_ids_in_messages,
     steer_injection_content,
     steer_message_id,
@@ -123,7 +133,6 @@ from ultra_deepagents.trace_lens_inputs import (
     TraceLensInputCallback,
     attach_trace_lens_metadata,
 )
-from ultra_deepagents.words import request_classification_text
 
 logger = logging.getLogger(__name__)
 
@@ -134,30 +143,6 @@ async def _close_execute_progress_context(
 ) -> None:
     reset_execute_progress_sink(token)
     await streamer.aclose()
-
-
-def _empty_token_usage() -> dict[str, int]:
-    return {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
-
-
-@dataclass(frozen=True)
-class AgentAttemptResult:
-    final_response_text: str = ""
-    streamed_response_text: str = ""
-    post_tool_streamed_response_text: str = ""
-    usage: dict[str, int] = field(default_factory=_empty_token_usage)
-    model: str = ""
-    delegation: dict[str, int] = field(default_factory=dict)
-
-    @property
-    def written_text(self) -> str:
-        """All that the model wrote for the user in this attempt."""
-        texts = (
-            self.final_response_text,
-            self.post_tool_streamed_response_text,
-            self.streamed_response_text,
-        )
-        return "\n".join(text for text in texts if text)
 
 
 async def run_job(
@@ -177,7 +162,7 @@ async def run_job(
     on_event_emission_ready: Callable[[], None] | None = None,
 ) -> str:
     workspace_root = Path(settings.workspace_root).expanduser()
-    effective_messages, quarantined_history_message_count = _effective_job_messages(job)
+    effective_messages, quarantined_history_message_count = starting_messages(job)
     workspace_dir = workspace_root / job.run_id
     artifact_dir = Path(settings.artifact_root).expanduser() / job.run_id
     # Opportunistically reclaim expired scratch workspaces before creating this
@@ -429,7 +414,7 @@ async def run_job(
                 )
             )
         artifact_events: list[dict[str, Any]] = []
-        attempt_result = AgentAttemptResult()
+        attempt_result = TurnResult()
         completion_continuations_used = 0
         model_stream_recoveries_used = 0
         model_protocol_recoveries_used = 0
@@ -488,7 +473,7 @@ async def run_job(
                 ReasoningDegenerationError,
                 ModelProtocolLeakError,
             ) as exc:
-                attempt_result = exc.partial_result or AgentAttemptResult()
+                attempt_result = exc.partial_result or TurnResult()
                 # A canceled model turn has already consumed its checkpoint
                 # resume opportunity.  The recovery prompt below must be sent
                 # as fresh input; leaving this true would pass payload=None and
@@ -500,9 +485,9 @@ async def run_job(
                 if attempt_result.model and not run_usage_model:
                     run_usage_model = attempt_result.model
                 visible_response_observed = bool(
-                    attempt_result.final_response_text.strip()
-                    or attempt_result.streamed_response_text.strip()
-                    or attempt_result.post_tool_streamed_response_text.strip()
+                    attempt_result.final_text.strip()
+                    or attempt_result.streamed_text.strip()
+                    or attempt_result.text_after_tools.strip()
                 )
                 reasoning_degenerated = isinstance(exc, ReasoningDegenerationError)
                 protocol_leaked = isinstance(exc, ModelProtocolLeakError)
@@ -593,35 +578,35 @@ async def run_job(
                     artifact_dir,
                     answer_text=attempt_result.written_text,
                 )
-                current_response_text = _choose_response_text(
-                    final_response_text=attempt_result.final_response_text,
-                    streamed_response_text=attempt_result.streamed_response_text,
-                    post_tool_streamed_response_text=attempt_result.post_tool_streamed_response_text,
+                current_response_text = choose_answer(
+                    final_text=attempt_result.final_text,
+                    streamed_text=attempt_result.streamed_text,
+                    text_after_tools=attempt_result.text_after_tools,
                     artifact_events=artifact_events,
                 )
                 if protocol_leaked:
-                    recovery_prompt = _model_protocol_recovery_prompt(
+                    recovery_prompt = protocol_leak_prompt(
                         artifact_events=artifact_events,
                     )
                     recovery_reason = "model_protocol_leak"
                     recovery_node_name = "model_protocol_recovery"
                     recovery_index = model_protocol_recoveries_used
                 elif reasoning_degenerated:
-                    recovery_prompt = _reasoning_degeneration_recovery_prompt(
+                    recovery_prompt = degeneration_prompt(
                         artifact_events=artifact_events,
                     )
                     recovery_reason = "reasoning_degeneration"
                     recovery_node_name = "reasoning_degeneration"
                     recovery_index = model_stream_recoveries_used
                 elif exc.idle_scope == "model_disconnect":
-                    recovery_prompt = _model_stream_disconnect_recovery_prompt(
+                    recovery_prompt = disconnect_prompt(
                         artifact_events=artifact_events,
                     )
                     recovery_reason = "model_stream_disconnect"
                     recovery_node_name = "model_stream_recovery"
                     recovery_index = model_stream_recoveries_used
                 else:
-                    recovery_prompt = _model_stream_idle_recovery_prompt(
+                    recovery_prompt = idle_prompt(
                         timeout_seconds=exc.timeout_seconds,
                         artifact_events=artifact_events,
                     )
@@ -662,10 +647,7 @@ async def run_job(
                 )
                 if current_response_text.strip() and not protocol_leaked:
                     messages.append({"role": "assistant", "content": current_response_text})
-                    if (
-                        attempt_result.final_response_text.strip()
-                        or attempt_result.post_tool_streamed_response_text.strip()
-                    ):
+                    if attempt_result.final_text.strip() or attempt_result.text_after_tools.strip():
                         continuation_answer_parts.append(current_response_text)
                 messages.append({"role": "user", "content": recovery_prompt})
                 continue
@@ -675,7 +657,7 @@ async def run_job(
                 # everything produced so far and either re-prompt (capped) or fall
                 # through to finalize honestly with the partial results — never fail
                 # the run for stalling.
-                attempt_result = exc.partial_result or AgentAttemptResult()
+                attempt_result = exc.partial_result or TurnResult()
                 resume_from_checkpoint = False
                 artifact_events = await asyncio.to_thread(
                     collect_output_artifacts,
@@ -686,9 +668,9 @@ async def run_job(
                 )
                 exhausted = progress_stall_recoveries_used >= settings.progress_stall_max_recoveries
                 stall_notice = (
-                    _progress_stall_exhausted_notice(exc.verdict)
+                    stall_exhausted_notice(exc.verdict)
                     if exhausted
-                    else _progress_stall_recovery_prompt(
+                    else stall_prompt(
                         verdict=exc.verdict,
                         artifact_events=artifact_events,
                     )
@@ -732,12 +714,10 @@ async def run_job(
                     run_usage["total_tokens"] += int(attempt_result.usage.get("total_tokens", 0))
                     if attempt_result.model and not run_usage_model:
                         run_usage_model = attempt_result.model
-                    current_response_text = _choose_response_text(
-                        final_response_text=attempt_result.final_response_text,
-                        streamed_response_text=attempt_result.streamed_response_text,
-                        post_tool_streamed_response_text=(
-                            attempt_result.post_tool_streamed_response_text
-                        ),
+                    current_response_text = choose_answer(
+                        final_text=attempt_result.final_text,
+                        streamed_text=attempt_result.streamed_text,
+                        text_after_tools=(attempt_result.text_after_tools),
                         artifact_events=artifact_events,
                     )
                     if current_response_text.strip():
@@ -761,17 +741,17 @@ async def run_job(
                 answer_text=attempt_result.written_text,
             )
             missing_kinds = [
-                *_missing_requested_artifact_kinds(job, artifact_events),
-                *_missing_requested_response_kinds(job, attempt_result),
+                *missing_artifacts(job, artifact_events),
+                *missing_answer(job, attempt_result),
                 *await asyncio.to_thread(
-                    _missing_render_proof_kinds,
+                    missing_render_proof,
                     settings,
                     artifact_events,
                     workspace_dir=workspace_dir,
                     artifact_dir=artifact_dir,
                 ),
-                *_missing_delegation_evidence_kinds(attempt_result),
-                *_missing_rigor_contract_kinds(
+                *missing_delegation_evidence(attempt_result),
+                *missing_rigor_kinds(
                     context,
                     job,
                     attempt_result,
@@ -808,7 +788,7 @@ async def run_job(
             # the plots but the presence check does not recognize the format). Stop
             # rather than burn continuations re-sending an ever-growing context to
             # re-issue an unsatisfiable demand (the PDF-figure completion-loop bug).
-            artifact_signature = _artifact_signature(artifact_events)
+            artifact_signature = artifact_signature_of(artifact_events)
             if (
                 previous_missing_kinds is not None
                 and set(missing_kinds) == previous_missing_kinds
@@ -832,13 +812,13 @@ async def run_job(
             previous_missing_kinds = set(missing_kinds)
             previous_artifact_signature = artifact_signature
 
-            current_response_text = _choose_response_text(
-                final_response_text=attempt_result.final_response_text,
-                streamed_response_text=attempt_result.streamed_response_text,
-                post_tool_streamed_response_text=attempt_result.post_tool_streamed_response_text,
+            current_response_text = choose_answer(
+                final_text=attempt_result.final_text,
+                streamed_text=attempt_result.streamed_text,
+                text_after_tools=attempt_result.text_after_tools,
                 artifact_events=artifact_events,
             )
-            continuation_prompt = _completion_continuation_prompt(
+            continuation_prompt = completion_prompt(
                 missing_kinds=missing_kinds,
                 artifact_events=artifact_events,
             )
@@ -870,25 +850,22 @@ async def run_job(
                 # final/post-tool text, current_response_text is the artifact
                 # fallback or raw streamed narration, and the guard is asking
                 # for the real response precisely because this one is missing.
-                if (
-                    attempt_result.final_response_text.strip()
-                    or attempt_result.post_tool_streamed_response_text.strip()
-                ):
+                if attempt_result.final_text.strip() or attempt_result.text_after_tools.strip():
                     continuation_answer_parts.append(current_response_text)
             messages.append({"role": "user", "content": continuation_prompt})
             completion_continuations_used += 1
 
-        response_text = _choose_response_text(
-            final_response_text=attempt_result.final_response_text,
-            streamed_response_text=attempt_result.streamed_response_text,
-            post_tool_streamed_response_text=attempt_result.post_tool_streamed_response_text,
+        response_text = choose_answer(
+            final_text=attempt_result.final_text,
+            streamed_text=attempt_result.streamed_text,
+            text_after_tools=attempt_result.text_after_tools,
             artifact_events=artifact_events,
         )
-        response_text = _stitch_continuation_answers(continuation_answer_parts, response_text)
-        response_text = _link_response_artifact_paths(response_text, artifact_events)
+        response_text = stitch_answers(continuation_answer_parts, response_text)
+        response_text = link_artifact_paths(response_text, artifact_events)
         for artifact_event in artifact_events:
             await publish_event(sequencer.stamp(artifact_event))
-        if _requires_user_visible_response(job) and not response_text.strip():
+        if needs_answer(job) and not response_text.strip():
             raise AgentEmptyResponseError()
     except CheckpointReconciliationPendingError:
         # The completed graph is authoritative even when its terminal event has
@@ -948,31 +925,12 @@ def _cancel_title_task(task: asyncio.Task | None) -> None:
 _STEER_BARRIER_MAX_ROUNDS = 3
 
 
-def _stitch_continuation_answers(parts: list[str], final_text: str) -> str:
-    """Publish the FULL answer after continuation attempts.
-
-    A continuation — steer barrier or completion guard — typically replies
-    with an incremental addendum; the durable response must keep every
-    earlier answer part it does not already contain (a model that re-emitted
-    the whole thing wins).
-    """
-    if not parts:
-        return final_text
-    stitched: list[str] = []
-    for part in parts:
-        text = part.strip()
-        if text and text not in final_text:
-            stitched.append(text)
-    stitched.append(final_text)
-    return "\n\n".join(piece for piece in stitched if piece)
-
-
 async def _steer_barrier_continuation(
     steering_inbox: Any | None,
     *,
     settings: RuntimeSettings,
     messages: list[dict[str, Any]],
-    attempt_result: AgentAttemptResult,
+    attempt_result: TurnResult,
     artifact_events: list[dict[str, Any]],
     context: AgentRunContext,
     sequencer: RunEventSequencer,
@@ -1036,10 +994,10 @@ async def _steer_barrier_continuation(
             ).to_dict()
         )
     )
-    current_response_text = _choose_response_text(
-        final_response_text=attempt_result.final_response_text,
-        streamed_response_text=attempt_result.streamed_response_text,
-        post_tool_streamed_response_text=attempt_result.post_tool_streamed_response_text,
+    current_response_text = choose_answer(
+        final_text=attempt_result.final_text,
+        streamed_text=attempt_result.streamed_text,
+        text_after_tools=attempt_result.text_after_tools,
         artifact_events=artifact_events,
     )
     if current_response_text.strip():
@@ -1084,7 +1042,7 @@ async def _stream_agent_attempt(
     primary_provider_id: str = "",
     trace_lens_inputs_enabled: bool = False,
     trace_surface: dict[str, Any] | None = None,
-) -> AgentAttemptResult:
+) -> TurnResult:
     response_parts: list[str] = []
     post_tool_response_parts: list[str] = []
     final_state: dict[str, Any] | None = None
@@ -1133,7 +1091,7 @@ async def _stream_agent_attempt(
     has_streamed_text = False
     saw_tool_event = False
     subagent_names: dict[str, str] = {}
-    attempt_usage = _empty_token_usage()
+    attempt_usage = empty_usage()
     attempt_model = ""
     attempt_finish_reason = ""
     delegation_evidence: dict[str, int] = {}
@@ -1151,13 +1109,13 @@ async def _stream_agent_attempt(
     explicit_model_output_activity_at = 0.0
     active_tool_calls: dict[str, int] = {}
 
-    def attempt_result(final_response_text: str) -> AgentAttemptResult:
-        streamed_response_text = "".join(response_parts)
-        return AgentAttemptResult(
-            final_response_text=final_response_text,
-            streamed_response_text=streamed_response_text,
-            post_tool_streamed_response_text=(
-                "".join(post_tool_response_parts) if saw_tool_event else streamed_response_text
+    def attempt_result(final_text: str) -> TurnResult:
+        streamed_text = "".join(response_parts)
+        return TurnResult(
+            final_text=final_text,
+            streamed_text=streamed_text,
+            text_after_tools=(
+                "".join(post_tool_response_parts) if saw_tool_event else streamed_text
             ),
             usage=attempt_usage,
             model=attempt_model,
@@ -1173,9 +1131,7 @@ async def _stream_agent_attempt(
         """Hand over what the turn produced, and the workspace, to the next turn."""
         # Leaked protocol text can be the final answer of the state: leave it out.
         leaked = isinstance(error, ModelProtocolLeakError)
-        error.partial_result = attempt_result(
-            "" if leaked else _response_text_from_final_state(final_state)
-        )
+        error.partial_result = attempt_result("" if leaked else answer_of_state(final_state))
         error.reasoning_chars = max(error.reasoning_chars, reasoning_streamer.observed_chars)
         error.active_tool_call = any_active(active_tool_calls)
         if error.active_tool_call:
@@ -1301,7 +1257,7 @@ async def _stream_agent_attempt(
                     saw_tool_event = True
                     # A bookkeeping call (marking todos done after writing the report)
                     # must not wipe answer text the model already streamed.
-                    if tool_name_of(tool_event) not in _BOOKKEEPING_TOOL_NAMES:
+                    if tool_name_of(tool_event) not in BOOKKEEPING_TOOLS:
                         post_tool_response_parts = []
                     if progress_detector is not None:
                         observation = progress_detector.observe(tool_event)
@@ -1363,8 +1319,8 @@ async def _stream_agent_attempt(
             response_parts.append(trailing_text)
             post_tool_response_parts.append(trailing_text)
             await publish_event(sequencer.stamp(normalize_message_delta(context, trailing_text)))
-        final_response_text = _response_text_from_final_state(final_state)
-        visible_protocol_guard.validate(final_response_text)
+        final_text = answer_of_state(final_state)
+        visible_protocol_guard.validate(final_text)
     except APIConnectionError as exc:
         # A dropped connection takes the recovery of one that went silent.
         disconnected = ModelStreamDisconnectedError()
@@ -1385,8 +1341,8 @@ async def _stream_agent_attempt(
         if trace_input_callback is not None:
             trace_input_callback.clear()
 
-    result = attempt_result(final_response_text)
-    if not result.final_response_text.strip() and not result.streamed_response_text.strip():
+    result = attempt_result(final_text)
+    if not result.final_text.strip() and not result.streamed_text.strip():
         await publish_event(
             sequencer.stamp(
                 _empty_model_terminal_trace(
@@ -1604,942 +1560,6 @@ def _format_profile_markdown(profile: dict[str, Any]) -> str:
     return header + "\n\n" + "\n\n".join(sections) + "\n"
 
 
-# Tools whose calls are pure bookkeeping and never invalidate answer text the
-# model has already written. A trailing call to one of these (e.g. marking the
-# todo list complete after writing the report) must not reset the post-tool
-# stream buffer nor split the final answer in the state-based extraction —
-# both resets were how a full report got truncated to its short coda (the
-# truncated-response incident; re-fixed here after the original fix was
-# stranded on an unmerged lineage).
-_BOOKKEEPING_TOOL_NAMES = frozenset({"write_todos"})
-
-
-def _whitespace_collapsed(text: str) -> str:
-    return " ".join(text.split())
-
-
-def _choose_response_text(
-    *,
-    final_response_text: str,
-    streamed_response_text: str,
-    post_tool_streamed_response_text: str,
-    artifact_events: list[dict[str, Any]],
-) -> str:
-    final = final_response_text.strip()
-    post_tool = post_tool_streamed_response_text.strip()
-    if final:
-        # Safety net for turn shapes the trailing-segment collector doesn't
-        # recognize: when the final-state text is just a short tail of what
-        # streamed after the last substantive tool call, the fuller streamed
-        # text is the real answer (a trailing bookkeeping-style call split the
-        # turn). Never fall back to streamed_response_text here — it spans the
-        # whole run and would persist mid-run narration as the answer.
-        if (
-            post_tool
-            and len(final) * 2 <= len(post_tool)
-            and _whitespace_collapsed(post_tool).endswith(_whitespace_collapsed(final))
-        ):
-            return post_tool_streamed_response_text
-        return final_response_text
-    if post_tool:
-        return post_tool_streamed_response_text
-    artifact_fallback = _fallback_response_from_artifacts(artifact_events)
-    if artifact_fallback.strip():
-        return artifact_fallback
-    return streamed_response_text
-
-
-def _fallback_response_from_artifacts(artifact_events: list[dict[str, Any]]) -> str:
-    if not artifact_events:
-        return ""
-    lines = ["Saved durable outputs:"]
-    for event in artifact_events:
-        payload = event.get("payload")
-        if not isinstance(payload, dict):
-            continue
-        title = str(payload.get("title") or event.get("message") or "Output").strip()
-        kind = str(payload.get("kind") or "artifact").strip()
-        path = str(payload.get("path") or payload.get("relative_path") or "").strip()
-        label = f"{kind.title()}: {title}" if title else kind.title()
-        lines.append(f"- {label}{f' (`{path}`)' if path else ''}")
-    return "\n".join(lines)
-
-
-_INLINE_CODE_SPAN_RE = re.compile(r"(?<!`)`([^`\n]+)`(?!`)")
-
-
-def _link_response_artifact_paths(
-    response_text: str,
-    artifact_events: list[dict[str, Any]],
-) -> str:
-    """Turn referenced collected-file paths into durable download links.
-
-    The model writes its answer before the output collector assigns artifact
-    IDs, so it can only cite workspace paths. At terminal assembly the IDs are
-    known and deterministic; linking exact inline-code path references here
-    gives the user real downloads without asking the model to guess URLs.
-    """
-
-    aliases: dict[str, str | None] = {}
-
-    def register(alias: str, artifact_id: str) -> None:
-        normalized = alias.strip()
-        if not normalized:
-            return
-        if normalized not in aliases:
-            aliases[normalized] = artifact_id
-        elif aliases[normalized] != artifact_id:
-            aliases[normalized] = None
-
-    for event in artifact_events:
-        payload = event.get("payload")
-        if not isinstance(payload, dict):
-            continue
-        artifact_id = str(payload.get("artifact_id") or "").strip()
-        path = str(payload.get("path") or payload.get("relative_path") or "").strip()
-        if not artifact_id or not path:
-            continue
-        path = path.removeprefix("./")
-        register(path, artifact_id)
-        register(f"/{path}", artifact_id)
-        if path.startswith("outputs/"):
-            relative_output = path.removeprefix("outputs/")
-            register(relative_output, artifact_id)
-            register(f"/outputs/{relative_output}", artifact_id)
-            register(f"/workspace/outputs/{relative_output}", artifact_id)
-        else:
-            register(f"outputs/{path}", artifact_id)
-            register(f"/outputs/{path}", artifact_id)
-            register(f"/workspace/outputs/{path}", artifact_id)
-        register(Path(path).name, artifact_id)
-
-    def replace(match: re.Match[str]) -> str:
-        # Preserve an explicit link the model already supplied.
-        if (
-            match.start() > 0
-            and response_text[match.start() - 1] == "["
-            and response_text[match.end() :].startswith("](")
-        ):
-            return match.group(0)
-        label = match.group(1)
-        artifact_id = aliases.get(label.strip())
-        if not artifact_id:
-            return match.group(0)
-        return f"[`{label}`](/v2/artifacts/{artifact_id}/download)"
-
-    return _INLINE_CODE_SPAN_RE.sub(replace, response_text)
-
-
-_FIGURE_REQUEST_RE = re.compile(
-    r"\b("
-    r"plot|plots|figure|figures|visuali[sz]e|visuali[sz]ation|graph|graphs|"
-    r"chart|charts|gif|animation|animations|qualitative\s+results?"
-    r")\b",
-    re.IGNORECASE,
-)
-_DIRECT_CODE_OUTPUT_REQUEST_RE = re.compile(
-    r"\b(?:save|return|provide|download|export|include|deliver|attach)\b"
-    r"(?:\s+(?:me|a|an|the|your|my|generated|final|training|inference|downloadable|source))*"
-    r"\s+(?:code|script|notebook|python\s+file)\b"
-    r"|\b(?:source\s+)?(?:code|script|notebook|python\s+file)\b"
-    r"(?:\s+(?:file|artifact|output|deliverable))?"
-    r"\s+(?:(?:must|should|needs?\s+to|is\s+to)\s+)?(?:be\s+)?"
-    r"(?:saved|returned|provided|downloadable|exported|included|delivered|attached)\b",
-    re.IGNORECASE,
-)
-_DIRECT_MODEL_OUTPUT_REQUEST_RE = re.compile(
-    r"\b(?:save|return|provide|download|export|include|deliver|attach)\b"
-    r"(?:\s+(?:me|a|an|the|your|my|generated|final|best|resulting|trained|fine[- ]?tuned))*"
-    r"\s+(?:trained\s+|fine[- ]?tuned\s+|saved\s+)?"
-    r"(?:model(?:\s+weights?)?|weights?|checkpoints?|ckpt|safetensors|onnx)\b"
-    r"|\b(?:trained\s+|fine[- ]?tuned\s+|saved\s+)?"
-    r"(?:model(?:\s+weights?)?|weights?|checkpoints?|ckpt|safetensors|onnx)\b"
-    r"(?:\s+(?:file|artifact|output|deliverable))?"
-    r"\s+(?:(?:must|should|needs?\s+to|is\s+to)\s+)?(?:be\s+)?"
-    r"(?:saved|returned|provided|downloadable|exported|included|delivered|attached)\b",
-    re.IGNORECASE,
-)
-
-
-def _missing_requested_artifact_kinds(
-    job: RunJobEnvelope,
-    artifact_events: list[dict[str, Any]],
-) -> list[str]:
-    requested = _requested_artifact_kinds(_run_request_text(job))
-    if not requested:
-        return []
-    present = _present_artifact_kinds(artifact_events)
-    return [kind for kind in requested if kind not in present]
-
-
-def _missing_requested_response_kinds(
-    job: RunJobEnvelope,
-    attempt_result: AgentAttemptResult,
-) -> list[str]:
-    if not _requires_user_visible_response(job):
-        return []
-    if (
-        attempt_result.final_response_text.strip()
-        or attempt_result.post_tool_streamed_response_text.strip()
-    ):
-        return []
-    return ["response"]
-
-
-def _requires_user_visible_response(job: RunJobEnvelope) -> bool:
-    metadata = job.metadata if isinstance(job.metadata, dict) else {}
-    return metadata.get("internal") is not True and metadata.get("visible_in_thread") is not False
-
-
-_HTML_ARTIFACT_SUFFIXES = frozenset({".html", ".htm"})
-
-
-def _html_artifact_paths(artifact_events: list[dict[str, Any]]) -> list[str]:
-    paths: list[str] = []
-    for event in artifact_events:
-        payload = event.get("payload")
-        if not isinstance(payload, dict):
-            continue
-        raw = str(payload.get("path") or payload.get("relative_path") or "").strip()
-        if raw and Path(raw).suffix.lower() in _HTML_ARTIFACT_SUFFIXES:
-            paths.append(raw)
-    return paths
-
-
-def _missing_render_proof_kinds(
-    settings: RuntimeSettings,
-    artifact_events: list[dict[str, Any]],
-    *,
-    workspace_dir: Path,
-    artifact_dir: Path,
-) -> list[str]:
-    """An .html deliverable without headless render evidence is an incomplete
-    deliverable. Triggered by the ARTIFACT (not goal wording): a produced page
-    is the commitment, whatever the request called it — the two live incidents
-    ("interactive CNN page" that threw on load; "torus in HTML" that needed
-    internet) had goals that respectively did and did not say "interactive"."""
-    if not settings.render_proof_required:
-        return []
-    html_paths = _html_artifact_paths(artifact_events)
-    if not html_paths:
-        return []
-    if has_render_proof(workspace_dir, artifact_dir, html_paths):
-        return []
-    return ["render_proof"]
-
-
-_RIGOR_DURATION_RE = re.compile(
-    r"\b(durations?|observation durations?|measurement windows?|periods?)\b",
-    re.IGNORECASE,
-)
-_RIGOR_LIMITATIONS_RE = re.compile(r"limitation", re.IGNORECASE)
-_DELEGATED_CLAIM_RE = re.compile(
-    r"\b(delegated|subagent|code-runner|task verification|task confirmed)\b",
-    re.IGNORECASE,
-)
-_DELEGATION_FALLBACK_RE = re.compile(
-    r"\b(task delegation failed|delegation failed|subagent failed|local fallback|"
-    r"fallback verification|verified locally|local verification)\b",
-    re.IGNORECASE,
-)
-
-_RIGOR_CONTRACT_INSTRUCTIONS = {
-    "rigor:uncertainty": (
-        "report every decision-relevant estimate as mean ± spread (from multiple "
-        "seeds/initial conditions and durations), including clearly-resolved cases"
-    ),
-    "rigor:sampling": (
-        "state the numeric sampling basis for each decision-relevant result: at least "
-        "3 initial conditions or seeds and at least two observation durations"
-    ),
-    "rigor:step_size": (
-        "state the actual numerical step size or time-step resolution used for the "
-        "decision-relevant estimates"
-    ),
-    "rigor:decision_rule": (
-        "state the classification decision rule verbatim (definitive class only when "
-        "|estimate| > 3× its spread and an independent discriminator agrees; otherwise "
-        "marginal) and show it applied per row"
-    ),
-    "rigor:discriminator": (
-        "name the independent non-primary discriminator and whether it agrees with each "
-        "classification (for example Poincare section, phase portrait, bifurcation, "
-        "held-out metric, or other domain-appropriate check)"
-    ),
-    "rigor:limitations": (
-        "include a short Limitations paragraph in the chat answer itself (finite "
-        "observation time, integrator artifacts, basin/initial-condition coverage, "
-        "absent literature lookup)"
-    ),
-    "rigor:artifact_references": (
-        "reference the durable output artifacts by path in the chat answer so the "
-        "user can trace the claims to collected code, data, figures, or reports"
-    ),
-}
-
-_DELEGATION_CONTRACT_INSTRUCTIONS = {
-    "delegation:failed_task_fallback": (
-        "a task delegation failed and no task call completed successfully; revise "
-        "the answer so it does not claim delegated/subagent verification succeeded. "
-        "Explicitly state that task delegation failed and, if applicable, that a "
-        "local fallback verification was used instead."
-    ),
-}
-
-
-def _missing_rigor_contract_kinds(
-    context: AgentRunContext,
-    job: RunJobEnvelope,
-    attempt_result: AgentAttemptResult,
-    *,
-    artifact_events: list[dict[str, Any]] | None = None,
-) -> list[str]:
-    """Results-contract evidence missing from a rigor-tier final answer.
-
-    Active only for Intelligence Pro runs (``workflow_hint.id == "pro_mode"``)
-    whose canonical base goal requests a computational dynamical-regime study.
-    Prompt injection and this guard both classify ``context.goal`` so messages
-    or steering cannot retrofit the hard contract mid-run. Checks are
-    intentionally lightweight: they decide whether to spend one completion
-    continuation, not whether the science is right.
-    """
-    if not is_rigor_intelligence(context):
-        return []
-    if not looks_dynamical_system_rigor_goal(context.goal):
-        return []
-    response_text = attempt_result.written_text
-    if not response_text.strip():
-        # The plain missing-response check owns this case.
-        return []
-    return _validate_quantitative_rigor_contract(
-        response_text,
-        artifact_events=artifact_events or [],
-    ).missing_kinds
-
-
-@dataclass(frozen=True)
-class QuantitativeRigorValidation:
-    has_uncertainty: bool
-    has_sampling: bool
-    has_step_size: bool
-    has_decision_rule: bool
-    has_discriminator_agreement: bool
-    has_limitations: bool
-    has_artifact_references: bool
-
-    @property
-    def missing_kinds(self) -> list[str]:
-        missing: list[str] = []
-        if not self.has_uncertainty:
-            missing.append("rigor:uncertainty")
-        if not self.has_sampling:
-            missing.append("rigor:sampling")
-        if not self.has_step_size:
-            missing.append("rigor:step_size")
-        if not self.has_decision_rule:
-            missing.append("rigor:decision_rule")
-        if not self.has_discriminator_agreement:
-            missing.append("rigor:discriminator")
-        if not self.has_limitations:
-            missing.append("rigor:limitations")
-        if not self.has_artifact_references:
-            missing.append("rigor:artifact_references")
-        return missing
-
-
-def _validate_quantitative_rigor_contract(
-    response_text: str,
-    *,
-    artifact_events: list[dict[str, Any]],
-) -> QuantitativeRigorValidation:
-    has_artifact_references = True
-    if artifact_events:
-        has_artifact_references = _response_references_artifacts(response_text, artifact_events)
-    return QuantitativeRigorValidation(
-        has_uncertainty=_has_decision_uncertainty(response_text),
-        has_sampling=_has_sampling_basis(response_text),
-        has_step_size=_has_step_size_value(response_text),
-        has_decision_rule=_has_decision_rule(response_text),
-        has_discriminator_agreement=_has_discriminator_agreement(response_text),
-        has_limitations=bool(_RIGOR_LIMITATIONS_RE.search(response_text)),
-        has_artifact_references=has_artifact_references,
-    )
-
-
-_RIGOR_UNCERTAINTY_VALUE_RE = re.compile(
-    r"[-+]?\d+(?:\.\d+)?(?:e[-+]?\d+)?\s*(?:±|\+/-|\\pm)\s*"
-    r"[-+]?\d+(?:\.\d+)?(?:e[-+]?\d+)?",
-    re.IGNORECASE,
-)
-_RIGOR_COUNT_AFTER_LABEL_RE = re.compile(
-    r"\b(?:ICs?|initial conditions?|seeds?|n_ics?|n_seeds?)\b\s*(?:=|:)?\s*(\d+)",
-    re.IGNORECASE,
-)
-_RIGOR_COUNT_BEFORE_LABEL_RE = re.compile(
-    r"\b(\d+)\s+(?:ICs?|initial conditions?|seeds?)\b",
-    re.IGNORECASE,
-)
-_RIGOR_COUNT_COLUMN_LABEL_RE = re.compile(
-    r"\b(?:ICs?|initial conditions?|seeds?|n_ics?|n_seeds?)\b",
-    re.IGNORECASE,
-)
-_RIGOR_INTEGER_RE = re.compile(r"\b\d+\b")
-_RIGOR_DURATION_VALUE_RE = re.compile(
-    r"\b\d+(?:\.\d+)?(?:e[-+]?\d+)?\b",
-    re.IGNORECASE,
-)
-_RIGOR_DURATION_CELL_VALUE_RE = re.compile(
-    r"\b\d+(?:\.\d+)?(?:e[-+]?\d+)?\s*(?:T|periods?|cycles?)?\b",
-    re.IGNORECASE,
-)
-_RIGOR_DURATION_COLUMN_LABEL_RE = re.compile(
-    r"\b(?:n[_\s-]?obs|obs(?:ervation)?(?:\s+windows?)?|durations?|periods?)\b",
-    re.IGNORECASE,
-)
-_RIGOR_STEP_SIZE_VALUE_RE = re.compile(
-    r"\b(?:step size|time step|dt|h)\s*(?:=|:|is|was)?\s*"
-    r"(?:[A-Za-z]?\s*/\s*\d+|\d+(?:\.\d+)?(?:e[-+]?\d+)?)"
-    r"|\bsteps\s+per\s+(?:period|drive|cycle)\s*(?:=|:|is|was)?\s*\d+",
-    re.IGNORECASE,
-)
-_RIGOR_DECISION_RULE_RELATION_RE = re.compile(
-    r"(?:\|[^|]{1,32}\|\s*(?:>|≥|>=)|estimate\s+magnitude\s+(?:>|exceeds|above))"
-    r"[^.\n;]{0,80}3\s*[×x]\s*(?:its\s+)?(?:spread|std|sigma|σ)",
-    re.IGNORECASE,
-)
-_RIGOR_MARGINAL_OUTCOME_RE = re.compile(
-    r"\b(otherwise|else|failing that|if not)\b[^.\n;]{0,80}\b(marginal|unresolved|indeterminate)\b"
-    r"|\b(marginal|unresolved|indeterminate)\b[^.\n;]{0,80}\b(otherwise|else)\b",
-    re.IGNORECASE,
-)
-_RIGOR_DISCRIMINATOR_AGREEMENT_RE = re.compile(
-    r"\b(poincar[eé]|phase portrait|bifurcation|histogram|held-out metric|"
-    r"independent (?:check|evidence|discriminator)|discriminator)\b"
-    r"[^.\n;]{0,120}\b(agree|agrees|agreed|agreeing|agreement|confirm|confirms|confirmed|"
-    r"support|supports|consistent)\b"
-    r"|\b(agree|agrees|agreed|agreeing|agreement|confirm|confirms|confirmed|support|supports|consistent)\b"
-    r"[^.\n;]{0,120}\b(poincar[eé]|phase portrait|bifurcation|histogram|held-out metric|"
-    r"independent (?:check|evidence|discriminator)|discriminator)\b",
-    re.IGNORECASE,
-)
-
-
-def _has_decision_uncertainty(response_text: str) -> bool:
-    return bool(_RIGOR_UNCERTAINTY_VALUE_RE.search(response_text))
-
-
-def _has_sampling_basis(response_text: str) -> bool:
-    return _has_minimum_ic_or_seed_count(response_text) and _has_two_observation_durations(
-        response_text
-    )
-
-
-def _has_minimum_ic_or_seed_count(response_text: str) -> bool:
-    counts: list[int] = []
-    for pattern in (_RIGOR_COUNT_AFTER_LABEL_RE, _RIGOR_COUNT_BEFORE_LABEL_RE):
-        for match in pattern.finditer(response_text):
-            try:
-                counts.append(int(match.group(1)))
-            except (TypeError, ValueError):
-                continue
-    return any(count >= 3 for count in counts) or _has_markdown_table_count_column(response_text)
-
-
-def _has_markdown_table_count_column(response_text: str) -> bool:
-    lines = response_text.splitlines()
-    for header_index, line in enumerate(lines):
-        header_cells = _markdown_table_cells(line)
-        if not header_cells:
-            continue
-        count_indexes = [
-            index
-            for index, cell in enumerate(header_cells)
-            if _RIGOR_COUNT_COLUMN_LABEL_RE.search(cell)
-        ]
-        if not count_indexes:
-            continue
-        for row in lines[header_index + 1 :]:
-            cells = _markdown_table_cells(row)
-            if not cells:
-                break
-            if _markdown_separator_row(cells):
-                continue
-            for index in count_indexes:
-                if index >= len(cells):
-                    continue
-                for match in _RIGOR_INTEGER_RE.finditer(cells[index]):
-                    try:
-                        if int(match.group(0)) >= 3:
-                            return True
-                    except ValueError:
-                        continue
-    return False
-
-
-def _markdown_table_cells(line: str) -> list[str]:
-    stripped = line.strip()
-    if not stripped.startswith("|") or "|" not in stripped[1:]:
-        return []
-    return [cell.strip() for cell in stripped.strip("|").split("|")]
-
-
-def _markdown_separator_row(cells: list[str]) -> bool:
-    return bool(cells) and all(re.fullmatch(r":?-{3,}:?", cell.strip()) for cell in cells)
-
-
-def _has_two_observation_durations(response_text: str) -> bool:
-    for segment in re.split(r"[\n.;]", response_text):
-        if not _RIGOR_DURATION_RE.search(segment):
-            continue
-        if len(_RIGOR_DURATION_VALUE_RE.findall(segment)) >= 2:
-            return True
-    return _has_markdown_table_duration_column(response_text)
-
-
-def _has_markdown_table_duration_column(response_text: str) -> bool:
-    lines = response_text.splitlines()
-    for header_index, line in enumerate(lines):
-        header_cells = _markdown_table_cells(line)
-        if not header_cells:
-            continue
-        duration_indexes = [
-            index
-            for index, cell in enumerate(header_cells)
-            if _RIGOR_DURATION_COLUMN_LABEL_RE.search(cell)
-        ]
-        if not duration_indexes:
-            continue
-        values: set[str] = set()
-        for row in lines[header_index + 1 :]:
-            cells = _markdown_table_cells(row)
-            if not cells:
-                break
-            if _markdown_separator_row(cells):
-                continue
-            for index in duration_indexes:
-                if index >= len(cells):
-                    continue
-                values.update(
-                    match.group(0).strip().lower()
-                    for match in _RIGOR_DURATION_CELL_VALUE_RE.finditer(cells[index])
-                )
-                if len(values) >= 2:
-                    return True
-    return False
-
-
-def _has_step_size_value(response_text: str) -> bool:
-    return bool(_RIGOR_STEP_SIZE_VALUE_RE.search(response_text))
-
-
-def _has_decision_rule(response_text: str) -> bool:
-    return (
-        bool(re.search(r"\bdecision rule\b", response_text, re.IGNORECASE))
-        and bool(_RIGOR_DECISION_RULE_RELATION_RE.search(response_text))
-        and bool(_RIGOR_MARGINAL_OUTCOME_RE.search(response_text))
-    )
-
-
-def _has_discriminator_agreement(response_text: str) -> bool:
-    return bool(_RIGOR_DISCRIMINATOR_AGREEMENT_RE.search(response_text))
-
-
-def _missing_delegation_evidence_kinds(attempt_result: AgentAttemptResult) -> list[str]:
-    response_text = attempt_result.written_text
-    if not response_text.strip():
-        return []
-    task_failed = int(attempt_result.delegation.get("task_failed", 0))
-    task_completed = int(attempt_result.delegation.get("task_completed", 0))
-    if task_failed <= 0 or task_completed > 0:
-        return []
-    if not _DELEGATED_CLAIM_RE.search(response_text):
-        return []
-    if _DELEGATION_FALLBACK_RE.search(response_text):
-        return []
-    return ["delegation:failed_task_fallback"]
-
-
-def _response_references_artifacts(
-    response_text: str,
-    artifact_events: list[dict[str, Any]],
-) -> bool:
-    lowered = response_text.lower()
-    for event in artifact_events:
-        payload = event.get("payload")
-        if not isinstance(payload, dict):
-            continue
-        path = str(payload.get("path") or payload.get("relative_path") or "").strip()
-        if not path:
-            continue
-        path_lower = path.lower()
-        name_lower = Path(path).name.lower()
-        if path_lower in lowered or name_lower in lowered:
-            return True
-    return False
-
-
-def _is_steering_seed_message(message: dict[str, Any]) -> bool:
-    metadata = message.get("metadata")
-    return isinstance(metadata, dict) and metadata.get("kind") == "steering"
-
-
-def _run_request_text(job: RunJobEnvelope) -> str:
-    parts = [job.goal]
-    # The request = the last NON-steering user message. A requeue-seeded
-    # steer ("also label the axes") must not become the whole request and
-    # erase the original demand classification — steers only ADD, appended
-    # after the request below.
-    for message in reversed(job.messages or []):
-        if not isinstance(message, dict):
-            continue
-        role = str(message.get("role") or message.get("type") or "").lower()
-        if role in {"user", "human"} and not _is_steering_seed_message(message):
-            parts.append(text_of(message.get("content")))
-            break
-    for message in job.messages or []:
-        if not isinstance(message, dict) or not _is_steering_seed_message(message):
-            continue
-        # Only THIS run's steers add demands. Prior turns' steering rows are
-        # ordinary history — folding them in resurrected long-satisfied
-        # artifact demands on every requeue (review finding).
-        if str(message.get("run_id") or "").strip() != job.run_id:
-            continue
-        parts.append(text_of(message.get("content")))
-    return "\n".join(part for part in parts if part)
-
-
-def _effective_job_messages(
-    job: RunJobEnvelope,
-) -> tuple[list[dict[str, Any]], int]:
-    messages = list(job.messages or [{"role": "user", "content": job.goal}])
-    # Requeue-seeded steering rows carry their thread message_id as the graph
-    # message id, unifying the add_messages id-dedup invariant with the
-    # steering middleware's injections (see steering.py).
-    normalized: list[dict[str, Any]] = []
-    quarantined = 0
-    for message in messages:
-        if (
-            isinstance(message, dict)
-            and is_assistant_message(message)
-            and any(marker in text_of(message.get("content")) for marker in DEEPSEEK_DSML_MARKERS)
-        ):
-            # Old workers could persist malformed DeepSeek control syntax as a
-            # successful assistant response. Never feed that syntax back into
-            # the next chat template: it can bias the model toward another
-            # malformed tool turn or a lexical generation loop. The durable
-            # transcript remains untouched for audit; only model input is
-            # quarantined, with a structural trace emitted by run_job.
-            quarantined += 1
-            continue
-        if isinstance(message, dict) and _is_steering_seed_message(message):
-            row_id = str(message.get("message_id") or "").strip()
-            if row_id and not message.get("id"):
-                message = {**message, "id": row_id}
-            content = str(message.get("content") or "")
-            # A reseeded steer that carried uploads must keep its attachment
-            # authority and point the model back at the staging tool — the
-            # live injection's staged-path note does not survive into the
-            # transcript row.
-            metadata = message.get("metadata")
-            attached = steer_file_ids(metadata if isinstance(metadata, dict) else {})
-            if attached:
-                authorize_steer_files(job.run_id, attached)
-                note = (
-                    "\n[This steer attached uploaded file ids "
-                    + ", ".join(attached)
-                    + " — stage them with stage_uploaded_files_for_analysis.]"
-                )
-                if note not in content:
-                    content = content + note
-            if content and not content.startswith(STEER_CONTENT_PREFIX):
-                message = {**message, "content": steer_agent_content(content)}
-            elif attached:
-                message = {**message, "content": content}
-        normalized.append(message)
-    if not normalized:
-        normalized.append({"role": "user", "content": job.goal})
-    return normalized, quarantined
-
-
-def _requested_artifact_kinds(text: str) -> list[str]:
-    text = request_classification_text(text)
-    requested: list[str] = []
-    if _FIGURE_REQUEST_RE.search(text):
-        requested.append("figure")
-    if _DIRECT_CODE_OUTPUT_REQUEST_RE.search(text):
-        requested.append("code")
-    if _DIRECT_MODEL_OUTPUT_REQUEST_RE.search(text):
-        requested.append("model")
-    return requested
-
-
-def _present_artifact_kinds(artifact_events: list[dict[str, Any]]) -> set[str]:
-    present: set[str] = set()
-    for event in artifact_events:
-        payload = event.get("payload")
-        if not isinstance(payload, dict):
-            continue
-        kind = str(payload.get("kind") or "").strip()
-        if kind:
-            present.add(kind)
-    return present
-
-
-def _artifact_signature(
-    artifact_events: list[dict[str, Any]],
-) -> frozenset[tuple[str, str]]:
-    """Stable (path, kind) fingerprint of the produced artifacts.
-
-    Used by the completion guard to detect a no-progress continuation — same
-    missing kinds AND same artifacts as the prior round means re-prompting cannot
-    help, so it stops instead of looping to ``completion_max_continuations``.
-    """
-    signature: set[tuple[str, str]] = set()
-    for event in artifact_events:
-        payload = event.get("payload")
-        if not isinstance(payload, dict):
-            continue
-        path = str(payload.get("path") or payload.get("relative_path") or "")
-        kind = str(payload.get("kind") or "")
-        signature.add((path, kind))
-    return frozenset(signature)
-
-
-def _completion_continuation_prompt(
-    *,
-    missing_kinds: list[str],
-    artifact_events: list[dict[str, Any]],
-) -> str:
-    rigor_kinds = [kind for kind in missing_kinds if kind.startswith("rigor:")]
-    delegation_kinds = [kind for kind in missing_kinds if kind.startswith("delegation:")]
-    delivery_kinds = [
-        kind
-        for kind in missing_kinds
-        if not kind.startswith("rigor:") and not kind.startswith("delegation:")
-    ]
-    if not delivery_kinds:
-        prompts = []
-        if delegation_kinds:
-            prompts.append(_delegation_contract_continuation_prompt(delegation_kinds))
-        if rigor_kinds:
-            prompts.append(_rigor_contract_continuation_prompt(rigor_kinds))
-        return "\n\n".join(prompt for prompt in prompts if prompt)
-
-    current_outputs = _current_output_summary(artifact_events)
-    current_outputs_text = "\n".join(current_outputs) if current_outputs else "- none yet"
-    missing = ", ".join(delivery_kinds)
-    if delivery_kinds == ["response"]:
-        intro = "The previous attempt ended with a missing requested final response."
-    else:
-        intro = (
-            "The previous attempt ended with missing requested durable outputs "
-            f"or final response: {missing}."
-        )
-    prompt = (
-        f"{intro}\n"
-        "Continue autonomously in the same workspace. If code was written to generate "
-        "the missing output, call execute to run it, fix any errors, and verify the "
-        "requested files exist with ls or another lightweight file check. Save durable "
-        "deliverables under /outputs, /workspace/outputs, or top-level /workspace so "
-        "the backend can collect them. Do not treat the task as complete until the "
-        f"missing artifact kinds exist: {missing}.\n"
-        "If the only missing item is response, do not rewrite files unnecessarily; "
-        "write the requested final answer now, including the requested explain, "
-        "summary, comparison, interpretation, or limitations text based only on the "
-        "verified outputs.\n"
-        "Current durable outputs detected:\n"
-        f"{current_outputs_text}"
-    )
-    if "render_proof" in delivery_kinds:
-        prompt += "\n" + _RENDER_PROOF_CONTINUATION_PROMPT
-    if delegation_kinds:
-        prompt += "\n" + _delegation_contract_continuation_prompt(delegation_kinds)
-    if rigor_kinds:
-        prompt += "\n" + _rigor_contract_continuation_prompt(rigor_kinds)
-    return prompt
-
-
-_RENDER_PROOF_CONTINUATION_PROMPT = (
-    "An HTML deliverable exists but no passing render proof was found. Load the FINAL "
-    "page file in the sandbox's headless Chromium "
-    "(PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright) with network disabled, and "
-    "require all of: zero console errors, zero page errors, and at least one exercised "
-    "interaction whose effect you assert (for example a control changes a readout or "
-    "canvas pixels). Only when the check passes, save the evidence JSON — at minimum "
-    '{"console_errors": [], "page_errors": []} — under diagnostics/report_preview/ in '
-    "the workspace (e.g. diagnostics/report_preview/<page>.console.json). If the check "
-    "fails, fix the page first; do not write the evidence file for a failing page. "
-    "Bound the check with the execute tool's timeout parameter."
-)
-
-
-def _delegation_contract_continuation_prompt(delegation_kinds: list[str]) -> str:
-    requirements = "\n".join(
-        f"- {_DELEGATION_CONTRACT_INSTRUCTIONS[kind]}"
-        for kind in delegation_kinds
-        if kind in _DELEGATION_CONTRACT_INSTRUCTIONS
-    )
-    return (
-        "The previous answer overstated delegation evidence. Revise the final "
-        "answer now:\n"
-        f"{requirements}\n"
-        "Keep verified local results, but make the delegation status honest."
-    )
-
-
-def _rigor_contract_continuation_prompt(rigor_kinds: list[str]) -> str:
-    requirements = "\n".join(
-        f"- {_RIGOR_CONTRACT_INSTRUCTIONS[kind]}"
-        for kind in rigor_kinds
-        if kind in _RIGOR_CONTRACT_INSTRUCTIONS
-    )
-    return (
-        "This Pro-intelligence run has a mandatory results contract, and the final "
-        "answer is missing required elements. Revise the final answer now (rerun "
-        "computations only if a required number was never computed):\n"
-        f"{requirements}\n"
-        "Keep everything already correct; output the complete revised final answer."
-    )
-
-
-def _model_stream_idle_recovery_prompt(
-    *,
-    timeout_seconds: float,
-    artifact_events: list[dict[str, Any]],
-) -> str:
-    current_outputs = _current_output_summary(artifact_events)
-    current_outputs_text = "\n".join(current_outputs) if current_outputs else "- none yet"
-    return (
-        "The previous Deep Agents model stream went idle after "
-        f"{timeout_seconds:g}s with no new events while no tool call was active. "
-        "Continue autonomously in the same workspace. Read the existing files and "
-        "logs first — do NOT re-run a step whose output already exists. If an output "
-        "exists but is empty or invalid, treat that as a KNOWN failure to diagnose "
-        "differently: read its error/log, form a new hypothesis, and change your "
-        "approach — do not blindly re-run the command that produced it. For a "
-        "multi-step rebuild or debug loop, hand the whole loop to a coding subagent, "
-        "if this run has one, with a concrete, checkable done-when rather than "
-        "re-running steps inline. Then either continue the next genuinely-new step "
-        "or, if no further distinct approach remains, finalize the requested answer "
-        "honestly with the current results and state clearly what did not converge.\n"
-        "Current durable outputs detected:\n"
-        f"{current_outputs_text}"
-    )
-
-
-def _model_stream_disconnect_recovery_prompt(
-    *,
-    artifact_events: list[dict[str, Any]],
-) -> str:
-    current_outputs = _current_output_summary(artifact_events)
-    current_outputs_text = "\n".join(current_outputs) if current_outputs else "- none yet"
-    return (
-        "The previous Deep Agents model stream was cut off by a transient provider "
-        "connection drop; the turn's partial output was discarded. Continue "
-        "autonomously in the same workspace. Read the existing files and logs first — "
-        "do NOT re-run a step whose output already exists. Resume from the last "
-        "confirmed tool result and durable workspace state, complete the remaining "
-        "genuinely-new steps, and return one complete final answer.\n"
-        "Current durable outputs detected:\n"
-        f"{current_outputs_text}"
-    )
-
-
-def _reasoning_degeneration_recovery_prompt(
-    *,
-    artifact_events: list[dict[str, Any]],
-) -> str:
-    current_outputs = _current_output_summary(artifact_events)
-    current_outputs_text = "\n".join(current_outputs) if current_outputs else "- none yet"
-    return (
-        "The previous provider turn was stopped because its generated reasoning entered "
-        "a malformed repetitive token loop. Discard that turn's reasoning and restart "
-        "from the last confirmed user request, tool result, and durable workspace state. "
-        "Do not quote, summarize, or continue the malformed text. Read existing outputs "
-        "before running anything again; do not repeat completed work. Then finish the "
-        "remaining analysis and return one complete, coherent final answer. If a valid "
-        "answer cannot be produced from verified results, say exactly what remains "
-        "unresolved instead of emitting partial reasoning.\n"
-        "Current durable outputs detected:\n"
-        f"{current_outputs_text}"
-    )
-
-
-def _model_protocol_recovery_prompt(
-    *,
-    artifact_events: list[dict[str, Any]],
-) -> str:
-    current_outputs = _current_output_summary(artifact_events)
-    current_outputs_text = "\n".join(current_outputs) if current_outputs else "- none yet"
-    return (
-        "The previous provider turn was stopped because malformed internal tool protocol "
-        "escaped into its visible response. Discard that entire response: do not quote, "
-        "summarize, or continue it. Do not call another tool in this recovery. Use only the "
-        "original user request, already-confirmed tool results, and durable workspace outputs "
-        "to return one complete, self-contained final answer now. Include the substantive "
-        "calculations, conclusions, and links to relevant durable outputs; do not mention this "
-        "recovery or emit provider control syntax. If the verified state is insufficient, state "
-        "the exact limitation in a normal user-facing answer instead of returning protocol text.\n"
-        "Current durable outputs detected:\n"
-        f"{current_outputs_text}"
-    )
-
-
-def _progress_stall_recovery_prompt(
-    *,
-    verdict: ProgressStallVerdict,
-    artifact_events: list[dict[str, Any]],
-) -> str:
-    current_outputs = _current_output_summary(artifact_events)
-    current_outputs_text = "\n".join(current_outputs) if current_outputs else "- none yet"
-    scope_clause = f" (in {verdict.scope})" if verdict.scope else ""
-    repeated_lines = (
-        "\n".join(f"- {repeats}x: {command}" for command, repeats in verdict.repeated_commands)
-        or "- (commands unavailable)"
-    )
-    return (
-        f"Progress stall detected{scope_clause}: the last {verdict.stall_count} sandbox "
-        "executions repeated earlier commands whose output did not change. Repeated most:\n"
-        f"{repeated_lines}\n"
-        "Stop re-running these. Choose ONE different path now:\n"
-        "1. Diagnose differently - read the failing output/logs on disk, form a NEW "
-        "hypothesis, and CHANGE the code or inputs before any re-run.\n"
-        "2. If waiting on something, replace repeated polling with a single blocking "
-        "command that has a timeout.\n"
-        "3. If no further distinct approach remains, finalize the requested answer "
-        "honestly with the current results and state clearly what did not converge and why.\n"
-        "Do not re-run any repeated command unless you changed the code, inputs, or "
-        "environment first.\n"
-        "Current durable outputs detected:\n"
-        f"{current_outputs_text}"
-    )
-
-
-def _progress_stall_exhausted_notice(verdict: ProgressStallVerdict) -> str:
-    scope_clause = f" (in {verdict.scope})" if verdict.scope else ""
-    return (
-        f"Progress-stall guard{scope_clause}: corrective re-prompts are exhausted after "
-        "repeated non-progressing sandbox executions. Ending the working loop and "
-        "finalizing the run honestly with the results produced so far."
-    )
-
-
-def _current_output_summary(artifact_events: list[dict[str, Any]]) -> list[str]:
-    lines: list[str] = []
-    for event in artifact_events:
-        payload = event.get("payload")
-        if not isinstance(payload, dict):
-            continue
-        kind = str(payload.get("kind") or "artifact").strip()
-        path = str(payload.get("path") or payload.get("relative_path") or "").strip()
-        title = str(payload.get("title") or event.get("message") or path or "output").strip()
-        if path:
-            lines.append(f"- {kind}: {title} ({path})")
-        else:
-            lines.append(f"- {kind}: {title}")
-    return lines
-
-
 def _normalize_usage_counts(meta: Any) -> dict[str, int] | None:
     """Coerce a ``{input,output,total}_tokens`` mapping to non-negative ints."""
     if not isinstance(meta, dict):
@@ -2591,7 +1611,7 @@ def _coerce_int(value: Any) -> int:
 
 def _usage_from_prior_payload(value: Any) -> dict[str, int]:
     if not isinstance(value, dict):
-        return _empty_token_usage()
+        return empty_usage()
     input_tokens = _coerce_int(value.get("input_tokens"))
     output_tokens = _coerce_int(value.get("output_tokens"))
     total_tokens = _coerce_int(value.get("total_tokens"))
@@ -2620,48 +1640,3 @@ def _run_usage_payload(run_usage: dict[str, int], model: str) -> dict[str, Any] 
     if model:
         payload["model"] = model
     return payload
-
-
-def _response_text_from_final_state(state: dict[str, Any] | None) -> str:
-    """Text of the turn's closing assistant segment(s), not just the last one.
-
-    A finished turn can be shaped ``[report AIMessage(tool_calls=[write_todos]),
-    ToolMessage(write_todos), coda AIMessage]``: the model writes its report,
-    marks its todos complete, then signs off. Taking only the last AIMessage
-    persists the coda and silently drops the report (the truncated-response
-    incident). Walk back from the end collecting every trailing assistant
-    segment, treating bookkeeping-only tool results as transparent, and stop at
-    the first substantive boundary so mid-turn narration stays out.
-    """
-    if not isinstance(state, dict):
-        return ""
-    messages = state.get("messages")
-    if not isinstance(messages, list | tuple):
-        return ""
-    last_user_index = _last_user_message_index(messages)
-    candidate_messages = messages[last_user_index + 1 :] if last_user_index >= 0 else messages
-    segments: list[str] = []
-    for message in reversed(candidate_messages):
-        if is_assistant_message(message):
-            text = message_text(message)
-            if text.strip():
-                segments.append(text)
-            continue
-        if is_tool_message(message) and _tool_message_name(message) in _BOOKKEEPING_TOOL_NAMES:
-            continue
-        if segments:
-            break
-    return "\n\n".join(reversed(segments))
-
-
-def _last_user_message_index(messages: list[Any] | tuple[Any, ...]) -> int:
-    for index in range(len(messages) - 1, -1, -1):
-        if is_user_message(messages[index]):
-            return index
-    return -1
-
-
-def _tool_message_name(message: Any) -> str:
-    if isinstance(message, dict):
-        return str(message.get("name") or "")
-    return str(getattr(message, "name", "") or "")

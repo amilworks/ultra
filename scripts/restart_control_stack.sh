@@ -199,45 +199,34 @@ read_pid_file() {
   fi
 }
 
-kill_pid_file() {
-  local pid_file="$1"
-  local label="$2"
-  local pid
-  pid="$(read_pid_file "$pid_file")"
-  if [ -n "${pid:-}" ] && kill -0 "$pid" >/dev/null 2>&1; then
-    log "Stopping $label pid $pid"
-    kill "$pid" >/dev/null 2>&1 || true
-    sleep 1
-    if kill -0 "$pid" >/dev/null 2>&1; then
-      kill -9 "$pid" >/dev/null 2>&1 || true
-    fi
-  fi
-  rm -f "$pid_file"
+# The folder that a process runs in. Fails for a process that has ended.
+process_folder() {
+  readlink "/proc/$1/cwd" 2>/dev/null ||
+    lsof -a -p "$1" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1
 }
 
-# Stop those of the given processes that run from this repository, and no others.
+# Stop those of the given processes that run from this checkout, and no others. A worktree
+# inside it is a checkout of its own.
 kill_repo_processes() {
   local label="$1"
   shift
-  if ! command -v lsof >/dev/null 2>&1; then
-    return 0
-  fi
   local root pid cwd matched_pids
   root="$(cd "$ROOT" && pwd -P)"
   matched_pids=""
   for pid in "$@"; do
-    # lsof fails for a process that has ended since it was listed.
-    cwd="$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1)" || continue
+    cwd="$(process_folder "$pid")" || continue
     case "$cwd" in
       "$root"|"$root"/*)
-        matched_pids="${matched_pids:+$matched_pids }$pid"
+        if [ "$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null || echo "$root")" = "$root" ]; then
+          matched_pids="${matched_pids:+$matched_pids }$pid"
+        fi
         ;;
     esac
   done
   if [ -z "$matched_pids" ]; then
     return 0
   fi
-  log "Stopping stale $label process(es): $matched_pids"
+  log "Stopping $label process(es): $matched_pids"
   kill $matched_pids >/dev/null 2>&1 || true
   sleep 1
   for pid in $matched_pids; do
@@ -245,6 +234,14 @@ kill_repo_processes() {
       kill -9 "$pid" >/dev/null 2>&1 || true
     fi
   done
+}
+
+# The file can be from before a reboot, and its number belong to another program by now.
+kill_pid_file() {
+  local pid_file="$1"
+  local label="$2"
+  kill_repo_processes "$label" $(read_pid_file "$pid_file")
+  rm -f "$pid_file"
 }
 
 kill_repo_python_module() {

@@ -26,6 +26,8 @@ class Launcher:
         self.requests.touch()
         self.programs = tmp_path / "bin"
         self.programs.mkdir()
+        self.state = self.repository / ".tmp" / "control-stack"
+        self.state.mkdir(parents=True)
         for name, body in {
             "curl": f'echo "$2" >>"{self.requests}"; echo "{{}}"',
             **dict.fromkeys(("go", "pnpm", "screen"), "exit 0"),
@@ -50,8 +52,7 @@ class Launcher:
 
     def environment(self, process: str) -> str:
         """What the launcher wrote for one of its processes."""
-        state = self.repository / ".tmp" / "control-stack"
-        return (state / f"run-ultra-main-{process}.env").read_text(encoding="utf-8")
+        return (self.state / f"run-ultra-main-{process}.env").read_text(encoding="utf-8")
 
 
 @pytest.fixture
@@ -135,6 +136,30 @@ def test_stop_ends_what_an_earlier_start_left_on_the_ports(launcher, listen):
     assert result.returncode == 0, result.stderr
     assert control.wait(timeout=5) != 0
     assert frontend.wait(timeout=5) != 0
+
+
+def test_stop_believes_a_pid_file_only_about_a_process_of_this_checkout(launcher, listen, tmp_path):
+    worktree = launcher.repository / ".worktrees" / "another"
+    subprocess.run(["git", "init", "--quiet", str(worktree)], check=True)
+    worker = listen(free_port(), launcher.repository / "backend" / "deepagents_runtime")
+    others = [
+        listen(free_port(), tmp_path / "another program"),
+        listen(free_port(), worktree / "backend" / "controlplane"),
+    ]
+    pid_files = [
+        launcher.state / f"{name}.pid" for name in ("deepagents-worker", "frontend", "control")
+    ]
+    for file, process in zip(pid_files, [worker, *others], strict=True):
+        file.write_text(f"{process.pid}\n", encoding="utf-8")
+
+    result = launcher.run(
+        "stop", f"ULTRA_CONTROL_HTTP_ADDR=127.0.0.1:{free_port()}\nFRONTEND_PORT={free_port()}\n"
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert worker.wait(timeout=5) != 0
+    assert [process.poll() for process in others] == [None, None]
+    assert not any(file.exists() for file in pid_files)
 
 
 def test_stop_goes_on_when_a_process_ends_while_it_looks(launcher):
@@ -256,7 +281,7 @@ def test_control_stack_launcher_stops_stale_repo_worker_processes():
 
     assert "kill_repo_python_module" in text
     assert '"ultra_deepagents.nats_worker"' in text
-    assert 'lsof -a -p "$pid" -d cwd' in text
+    assert 'lsof -a -p "$1" -d cwd' in text
 
 
 def test_makefile_exposes_control_stack_operations():

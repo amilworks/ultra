@@ -28,8 +28,8 @@ pub struct Report {
     /// One entry for every viewport that has pixels. They tell about what the view asks for,
     /// which may not have arrived.
     pub viewports: Vec<ViewportReport>,
-    /// The time point and the slices on screen. While others load these are the previous
-    /// ones.
+    /// The time point and the slices on the canvas. While others load or are drawn, these are the
+    /// previous ones. Whoever draws keeps them until every picture of the new ones is there.
     pub shown: Moment,
     /// The channels that are drawn, in all viewports or in some of them. Others are missing until
     /// they can be shown without holes.
@@ -68,7 +68,8 @@ pub struct ViewportReport {
     /// How far it is.
     pub state: State,
     /// Whether the picture that `docs/picture.md` defines is on screen. Before that it is
-    /// a preview, drawn faster. Whoever draws fills this in.
+    /// a preview, drawn faster, or a picture of the moment before. A plan only says that it is
+    /// not the latter. Whoever draws knows the rest.
     pub exact: bool,
     /// Its camera.
     pub camera: Camera,

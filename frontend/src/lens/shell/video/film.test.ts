@@ -96,6 +96,22 @@ describe("a video", () => {
     expect(stateOf(session)).toEqual(before);
   });
 
+  it("tells the engine what it goes through, until it is over", async () => {
+    const { session, engine, plan, make } = open(CELLS, { time: 7 });
+    vi.mocked(session.capture).mockRestore();
+    engine.told.length = 0;
+    await make(plan("Time", { last: 2 }));
+    const views = () => engine.told.flatMap((one) => ("view" in one ? [one.view] : []));
+    await vi.waitFor(() =>
+      expect(views().map(({ playing, time }) => `${playing} ${time}`)).toEqual([
+        "time 0",
+        "time 1",
+        "time 2",
+        "null 7",
+      ]),
+    );
+  });
+
   it("has a canvas of its own for each picture, because a browser may empty one", async () => {
     const { plan, make } = open(CELLS);
     await make(plan("Time", { last: 3 }));

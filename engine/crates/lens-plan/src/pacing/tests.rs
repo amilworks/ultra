@@ -1256,3 +1256,18 @@ fn a_picture_is_drawn_whatever_its_size() {
         }
     }
 }
+
+/// Nothing will change before that one is there.
+#[test]
+fn a_picture_that_somebody_waits_for_does_not_rest_first() {
+    for is_waited_for in [false, true] {
+        let mut pacing = Pacing::default();
+        pacing.hurry(is_waited_for);
+        pacing.want(&[pass(Look::Volume, SMALL, 0.0)], 0.0);
+        let (preview, _) = pacing.next(0.0, |_| true).unwrap();
+        pacing.measured(preview, 10.0);
+        assert!(!pacing.is_exact(Look::Volume as u32));
+        assert_eq!(pacing.wake(0.0), Some(if is_waited_for { 0.0 } else { REST_MS }));
+        assert_eq!(pacing.next(16.0, |_| true).is_some(), is_waited_for);
+    }
+}

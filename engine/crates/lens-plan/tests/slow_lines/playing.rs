@@ -1,0 +1,219 @@
+//! Somebody watches a time series. If the view plays by itself, the next step comes once its time
+//! has come and the last one has been seen, as in the interface.
+
+use lens_core::{Failure, view::Playing};
+
+use super::*;
+
+const SLOW: Line = Line { latency_ms: 30.0, mbit: 20.0 };
+
+/// What is seen of a view that plays.
+#[derive(Debug, Default)]
+struct Played {
+    ms: f64,
+    /// The longest time from one step to the next.
+    longest: f64,
+    /// Refreshes of the screen that showed a step with holes, and one without all its details.
+    holes: u32,
+    coarse: u32,
+}
+
+fn is_on_screen(browser: &Browser) -> bool {
+    let (shown, view) = (browser.plan.report.shown, browser.planner.view().unwrap());
+    shown.time == view.time && shown.slices == view.focus.round().as_ivec3()
+}
+
+/// Begins to play a series at this time point, once that is there.
+fn open(info: SourceInfo, look: Look, line: Line, time: u32) -> Browser {
+    let channels = info.channels.len();
+    let mut browser = Browser::new(info, &[look], channels, line);
+    browser.set(|view| (view.time, view.playing) = (time, Some(Playing::Time)));
+    browser.until(complete);
+    browser
+}
+
+/// Takes so many steps, one in `beat` milliseconds or slower. The first follows the last.
+fn play(browser: &mut Browser, steps: u32, beat: f64) -> Played {
+    let [.., depth, _, times] = browser.size(0);
+    let (mut played, start) = (Played::default(), browser.now);
+    for _ in 0..steps {
+        let step_at = browser.now;
+        browser.set(|view| match view.playing {
+            Some(Playing::Z) => view.focus.z = (view.focus.z + 1.0) % f64::from(depth),
+            _ => view.time = (view.time + 1) % times,
+        });
+        while browser.now < step_at + beat || !is_on_screen(browser) || !covered(&browser.plan) {
+            browser.run(browser.now + FRAME);
+            if is_on_screen(browser) {
+                played.holes += u32::from(!covered(&browser.plan));
+                played.coarse += u32::from(!complete(&browser.plan));
+            }
+            assert!(browser.now < step_at + 5000.0, "it stands still: {:?}", browser.plan.report);
+        }
+        played.longest = played.longest.max(browser.now - step_at);
+    }
+    Played { ms: browser.now - start, ..played }
+}
+
+/// One slice with 2 MB for each channel, in tiles.
+fn series(times: u32, channels: usize) -> SourceInfo {
+    let size = UVec3::new(1024, 1024, 1);
+    let mut info = source(size, VoxelType::U16, &halved(4, UVec3::new(1, 1, 0)), |s| {
+        s.min(UVec3::new(256, 256, 1))
+    });
+    (info.times, info.channels) = (times, vec![ChannelInfo::default(); channels]);
+    info
+}
+
+/// A stack of slices with 2 MB each, at many time points.
+fn stacks() -> SourceInfo {
+    let size = UVec3::new(1024, 1024, 40);
+    let mut info = source(size, VoxelType::U16, &halved(3, UVec3::new(1, 1, 0)), |s| {
+        s.min(UVec3::new(512, 512, 1))
+    });
+    info.times = 200;
+    info
+}
+
+/// A scan at many time points.
+fn scans() -> SourceInfo {
+    SourceInfo { times: 30, ..scan() }
+}
+
+/// The same with 16 slices' worth of samples in each chunk of the coarse level.
+fn thick() -> SourceInfo {
+    let size = UVec3::new(512, 512, 200);
+    let mut info = source(size, VoxelType::U16, &halved(2, UVec3::ONE), |s| {
+        if s == size { s.with_z(1) } else { UVec3::new(256, 256, 64) }
+    });
+    info.times = 30;
+    info
+}
+
+#[test]
+fn every_step_of_a_view_that_plays_is_seen_without_holes() {
+    for line in [HOME, CAMPUS, GIGABIT] {
+        let info = SourceInfo { times: 40, ..functional() };
+        let played = play(&mut open(info, Look::Volume, line, 0), 100, 100.0);
+        assert_eq!(played.holes, 0, "{played:?}");
+    }
+}
+
+/// The line needs 170 ms for a step. Without waiting, one would come with all its details, and the
+/// next one without.
+#[test]
+fn a_series_that_plays_does_not_change_between_coarse_and_sharp() {
+    let info = series(60, 2);
+    let alone = 60.0 * bytes_of_a_slice(&info, 0) / CAMPUS.bytes_per_ms();
+    let mut browser = open(info, Look::Z, CAMPUS, 0);
+    let [first, second] = [0, 1].map(|_| play(&mut browser, 60, 96.0));
+    assert_eq!((first.coarse, second.coarse), (0, 0));
+    assert!(first.ms < 1.25 * alone, "{first:?}, and the line needs {alone} ms");
+    assert!(second.ms < 60.0 * 100.0, "all of them are there: {second:?}");
+}
+
+#[test]
+fn after_the_last_step_the_first_comes_in_time() {
+    let mut browser = open(series(40, 1), Look::Z, CAMPUS, 30);
+    let played = play(&mut browser, 20, 200.0);
+    assert!(played.longest < 200.0 + 2.0 * FRAME, "{played:?}");
+}
+
+/// After a few tries it is shown as it is.
+#[test]
+fn a_step_that_cannot_be_loaded_does_not_end_playing() {
+    const LOST: u32 = 12;
+    let mut browser = open(series(20, 1), Look::Z, CAMPUS, 0);
+    for time in 1..15 {
+        let step_at = browser.now;
+        browser.set(|view| view.time = time);
+        while !is_on_screen(&browser) || !covered(&browser.plan) {
+            browser.run(browser.now + FRAME);
+            browser.transfers.retain(|sent| sent.chunks.iter().all(|(_, [.., t])| *t != LOST));
+            let lost = browser.jobs.extract_if(.., |(job, _)| job.request.key.time == LOST);
+            for (job, _) in lost {
+                browser.planner.failed(job.id, Failure::Server, browser.now);
+            }
+            assert!(browser.now < step_at + 5000.0, "{:?}", browser.plan.report);
+        }
+        let state = browser.plan.report.viewports[0].state;
+        assert_eq!(state == State::Incomplete, time == LOST, "{time}: {state:?}");
+    }
+}
+
+/// Somebody goes through time by hand. If the next slices were as urgent as the next time points,
+/// nothing would get sharp.
+#[test]
+fn time_does_not_wait_for_slices_that_nobody_asked_for() {
+    let mut browser = Browser::new(stacks(), &[Look::Z], 1, HOME);
+    browser.until(complete);
+    let seen = scrub_every(&mut browser, 500.0, 60, |view, step| view.time = step);
+    assert!(seen.sharp > 0.9, "{seen:?}");
+}
+
+/// Somebody goes through slices while time plays, faster than the line. If each slice were dropped
+/// for the next one, the picture would stand still until they stop.
+#[test]
+fn slices_that_somebody_goes_through_while_time_plays_are_seen() {
+    for (info, line) in [(stacks(), SLOW), (scans(), HOME)] {
+        let mut browser = open(info, Look::Z, line, 0);
+        let seen = scrub_every(&mut browser, 32.0, 100, |view, step| {
+            (view.time, view.focus.z) = (step / 6, f64::from(step * 7 % 40));
+        });
+        assert!(seen.freeze < 1000.0, "{seen:?}");
+    }
+}
+
+/// A video may begin before anything is there.
+#[test]
+fn the_first_picture_comes_as_soon_if_the_view_plays() {
+    let info = thick();
+    let alone = HOME.latency_ms + bytes_of_a_slice(&info, 0) / HOME.bytes_per_ms();
+    for playing in [Playing::Time, Playing::Z] {
+        let mut browser = Browser::new(info.clone(), &[Look::Z], 1, HOME);
+        browser.set(|view| view.playing = Some(playing));
+        let first = browser.until(covered);
+        assert!(first < 2.0 * alone, "{playing:?}: {first} ms instead of {alone} ms");
+    }
+}
+
+/// A coarse chunk has many slices of one time point, and none of the next.
+#[test]
+fn a_slice_that_plays_through_time_needs_no_thick_chunks() {
+    for (info, line) in [(thick(), HOME), (scans(), SLOW)] {
+        let alone = 25.0 * bytes_of_a_slice(&info, 0) / line.bytes_per_ms();
+        let played = play(&mut open(info, Look::Z, line, 0), 25, 96.0);
+        assert!(played.ms < 1.5 * alone, "{played:?}, and the line needs {alone} ms");
+    }
+}
+
+/// The volume needs the thick chunks anyway, and all three slices are in them.
+#[test]
+fn slices_beside_a_volume_that_plays_come_with_it() {
+    let info = scans();
+    let volume = info.levels[2].geometry.size.as_dvec3().element_product() * 2.0;
+    let alone = 10.0 * volume / SLOW.bytes_per_ms();
+    let mut browser = Browser::new(info, &FOUR_UP, 1, SLOW);
+    browser.set(|view| view.playing = Some(Playing::Time));
+    browser.until(covered);
+    let played = play(&mut browser, 10, 96.0);
+    assert!(played.ms < 1.2 * alone, "{played:?}, and the volumes need {alone} ms");
+}
+
+/// While the details of a step are on their way, a coarse chunk that has many more is there, too.
+#[test]
+fn steps_that_share_a_coarse_chunk_play_faster_than_their_details_come() {
+    let size = UVec3::new(512, 512, 1);
+    let mut film = source(size, VoxelType::U16, &halved(3, UVec3::new(1, 1, 0)), |size| size);
+    film.times = 128;
+    film.levels[2].chunk.t = 64;
+    let line = Line { mbit: 10.0, ..SLOW };
+    for (info, playing) in [(scan(), Playing::Z), (film, Playing::Time)] {
+        let details = 40.0 * bytes_of_a_slice(&info, 0) / line.bytes_per_ms();
+        let mut browser = Browser::new(info, &[Look::Z], 1, line);
+        browser.set(|view| view.playing = Some(playing));
+        browser.until(complete);
+        let played = play(&mut browser, 40, 96.0);
+        assert!(played.ms < 0.5 * details, "{played:?}, and their details need {details} ms");
+    }
+}

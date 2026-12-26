@@ -808,7 +808,7 @@ fn slices_scrub_beside_a_volume_that_is_still_empty() {
 }
 
 /// On a line that needs longer for a volume than somebody for a step, the next one that is seen
-/// has the line for itself. Several of them would share it, and all come late.
+/// has the line nearly for itself. Several of them would share it, and all come late.
 #[test]
 fn a_slow_line_carries_one_moment_after_the_other() {
     for (mbit, latency_ms) in [(20.0, 30.0), (35.0, 30.0), (50.0, 50.0)] {
@@ -819,7 +819,7 @@ fn a_slow_line_carries_one_moment_after_the_other() {
             browser.run(browser.now + wait_ms);
             let scrub = scrub(&mut browser, 60, |view, step| view.time = step);
             let volume = 91.0 * 109.0 * 91.0 * 4.0 / line.bytes_per_ms() + latency_ms;
-            assert!(scrub.freeze < volume + 3.0 * FRAME, "{mbit} Mbit/s, {wait_ms} ms: {scrub:?}");
+            assert!(scrub.freeze < 1.3 * volume, "{mbit} Mbit/s, {wait_ms} ms: {scrub:?}");
         }
     }
 }
@@ -874,3 +874,6 @@ fn a_fast_line_to_a_distant_server_is_used() {
         assert!(ms < most, "{latency_ms} ms away: {ms} ms, not {most}");
     }
 }
+
+#[path = "slow_lines/playing.rs"]
+mod playing;

@@ -73,8 +73,8 @@ appears only in the two web crates.
    samples match the pixels, lists the bricks that are visible and orders them: the
    coarsest level first, so there is always something to show, then the wanted level from
    the centre outwards. Where there are many levels, one in between comes before the wanted
-   one. Until somebody has moved, a slice whose wanted level costs no more than the coarsest
-   begins with the wanted one.
+   one. A slice whose wanted level costs no more than the coarsest begins with the wanted one
+   until somebody has moved, and while it plays through time alone.
 3. Bricks that are not in memory are requested in **blocks**, which line up with the chunks
    of the file, or with [pieces](docs/adr/0016-pieces-of-chunks.md) of large ones. The three
    colours of a picture are always in one block, so that they arrive together. All blocks of a

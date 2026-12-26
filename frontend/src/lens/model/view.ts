@@ -1,5 +1,6 @@
 /** What the engine is asked to show. */
 import type { Vec2, Vec3, View } from "../engine/protocol";
+import type { Course } from "./course";
 import { AXES, type LensFile } from "./source";
 import { hasNoWidth, thresholdIn } from "./contrast";
 import { asDrawn, hasMask } from "./mask";
@@ -15,7 +16,13 @@ export const slicesIn = ({ size, spacing }: LensFile, thickness: number): Vec3 =
     Math.min(Math.max(Math.round(thickness / spacing[axis] + 1e-6), 1), size[axis]),
   ) as Vec3;
 
-export const toView = (file: LensFile, wanted: LensState, convention: Convention): View => {
+/** `course` is what is gone through step by step at the moment. */
+export const toView = (
+  file: LensFile,
+  wanted: LensState,
+  convention: Convention,
+  course: Course | null = null,
+): View => {
   const { size, isRgb, opened } = file;
   const state = asDrawn(file, wanted);
   const { channels, shown, active, volume } = state;
@@ -54,5 +61,6 @@ export const toView = (file: LensFile, wanted: LensState, convention: Convention
       interpolation: hasMask(state) ? "nearest" : "linear",
     },
     crosshair: state.view === "slices" && state.hasCrosshair,
+    playing: course === null || course === "time" ? course : (["x", "y", "z"] as const)[course],
   };
 };

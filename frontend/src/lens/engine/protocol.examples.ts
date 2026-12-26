@@ -187,6 +187,7 @@ export const opened: Whole<P.Opened> = {
     ],
     "interpolation": "linear",
     "mixing": "add",
+    "playing": "time",
     "slab": {
       "projection": "maximum",
       "slices": [
@@ -592,6 +593,7 @@ export const view: Whole<P.View> = {
   ],
   "interpolation": "linear",
   "mixing": "add",
+  "playing": "time",
   "slab": {
     "projection": "maximum",
     "slices": [
@@ -755,6 +757,13 @@ export const conventions: Names<NonNullable<P.View["convention"]>> = {
   "as-stored": "as-stored",
   "neurological": "neurological",
   "radiological": "radiological"
+};
+
+export const playings: Names<NonNullable<P.View["playing"]>> = {
+  "time": "time",
+  "x": "x",
+  "y": "y",
+  "z": "z"
 };
 
 export const colorMaps: Names<P.ColorMapName> = {

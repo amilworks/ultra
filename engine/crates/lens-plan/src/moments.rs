@@ -5,7 +5,12 @@
 
 use std::collections::VecDeque;
 
-use lens_core::{SourceInfo, glam::IVec3, num, view::View};
+use lens_core::{
+    SourceInfo,
+    glam::IVec3,
+    num,
+    view::{Playing, View},
+};
 use serde::Serialize;
 
 /// A time point and the slices through the focus.
@@ -31,6 +36,10 @@ impl Moment {
 /// How long the previous moment may stay on screen. Longer, and the picture would seem
 /// stuck. Somebody who takes the next step within this time is scrubbing.
 const HOLD_MS: f64 = 250.0;
+/// So long a view that plays waits for the details of a step. Without that, a line that is nearly
+/// quick enough brings coarse and sharp pictures in turn. Slower than this would be slow motion,
+/// and coarse pictures in time tell more.
+const SHARP_MS: f64 = 500.0;
 /// Moments that are remembered. With more, the picture is far behind anyway.
 const MEMORY: usize = 32;
 
@@ -82,6 +91,10 @@ pub(crate) struct Timeline {
     pursued: Option<Moment>,
     /// and those before it that are on their way completely.
     coming: Vec<Moment>,
+    /// What the view goes through by itself. It waits for each step.
+    playing: Option<Playing>,
+    /// Whether its last step came without its details.
+    is_late: bool,
 }
 
 /// How much of what a moment needs is there or on its way.
@@ -102,6 +115,8 @@ impl Default for Timeline {
             heading: Heading::default(),
             pursued: None,
             coming: Vec::new(),
+            playing: None,
+            is_late: false,
         }
     }
 }
@@ -115,6 +130,24 @@ impl Timeline {
             heading.slices.iter_mut().for_each(|course| course.pace = 0.0);
         }
         heading
+    }
+
+    /// Notes what the view goes through by itself.
+    pub(crate) fn play(&mut self, playing: Option<Playing>) {
+        self.playing = playing;
+        self.is_late &= playing.is_some();
+    }
+
+    /// Whether the view got from one to the other by itself. Somebody may go through slices while
+    /// time plays.
+    fn is_played(&self, from: Moment, to: Moment) -> bool {
+        let Some(playing) = self.playing else { return false };
+        let mut next = from;
+        match playing.normal() {
+            Some(axis) => next.slices[axis.index()] = to.slices[axis.index()],
+            None => next.time = to.time,
+        }
+        next == to
     }
 
     /// Notes what is asked for now.
@@ -141,7 +174,9 @@ impl Timeline {
             self.asked.remove(oldest.unwrap_or(0));
         }
         self.asked.push_back(moment);
-        if now < self.changed_at + HOLD_MS {
+        // A view that plays waits for each of its steps, so none passes by.
+        let is_played = before.is_some_and(|before| self.is_played(before, moment));
+        if now < self.changed_at + HOLD_MS && !is_played {
             self.scrubs_until = now + HOLD_MS;
         }
         self.changed_at = now;
@@ -183,25 +218,43 @@ impl Timeline {
 
     /// Decides what to draw: the newest moment that `is_whole`. While there is none, what is on
     /// screen stays for a while. After that holes are better than an old picture.
-    pub(crate) fn show(&mut self, now: f64, is_whole: impl Fn(Moment) -> bool) -> Showing {
+    ///
+    /// If the view plays, what is on screen stays until the newest moment has no holes. A step that
+    /// the view takes by itself also waits for a while until it `is_sharp`. Once this was not
+    /// enough, the steps come without details, until one has them in time again.
+    pub(crate) fn show(
+        &mut self,
+        now: f64,
+        is_whole: impl Fn(Moment) -> bool,
+        is_sharp: impl Fn(Moment) -> bool,
+    ) -> Showing {
         let newest = self.asked.back().copied().unwrap_or_default();
         let shown = self.shown;
+        let is_behind = shown.is_some_and(|held| held != newest);
+        // Who takes another slice while time plays wants to see it, sharp or not.
+        let is_step = is_behind && shown.is_some_and(|held| self.is_played(held, newest));
+        let is_sharp = is_step && is_sharp(newest);
+        let is_early = is_step && !is_sharp && !self.is_late && now < self.changed_at + SHARP_MS;
         // The one that is held is no progress.
-        let arrived = self
-            .asked
-            .iter()
-            .rposition(|&moment| (Some(moment) != shown || moment == newest) && is_whole(moment));
+        let is_progress = |moment| if moment == newest { !is_early } else { Some(moment) != shown };
+        let arrived =
+            self.asked.iter().rposition(|&moment| is_progress(moment) && is_whole(moment));
 
-        let mut wake = None;
+        let mut wake = is_early.then_some(self.changed_at + SHARP_MS);
         if let Some(place) = arrived {
             self.shown = self.asked.get(place).copied();
             // Whatever was asked for before is history.
             self.asked.drain(..place);
-        } else if shown.is_some_and(|held| held != newest) && now < self.changed_at + HOLD_MS {
+        } else if is_behind && self.playing.is_some() {
+            // The one before stays. What arrives leads to a new plan.
+        } else if is_behind && now < self.changed_at + HOLD_MS {
             wake = Some(self.changed_at + HOLD_MS);
         } else if shown != Some(newest) {
             self.shown = Some(newest);
             self.asked.retain(|moment| *moment == newest);
+        }
+        if is_step && self.shown == Some(newest) {
+            self.is_late = !is_sharp;
         }
         Showing { moment: self.shown.unwrap_or(newest), wake }
     }
@@ -217,7 +270,19 @@ mod tests {
 
     /// Shows with these slices in memory.
     fn show(line: &mut Timeline, now: f64, slices: &[i32]) -> (i32, Option<f64>) {
-        let Showing { moment, wake } = line.show(now, |moment| slices.contains(&moment.slices.z));
+        show_sharp(line, now, slices, slices)
+    }
+
+    /// Shows with these slices in memory, and the details of some of them.
+    fn show_sharp(
+        line: &mut Timeline,
+        now: f64,
+        slices: &[i32],
+        sharp: &[i32],
+    ) -> (i32, Option<f64>) {
+        let is_among = |slices: &[i32], moment: Moment| slices.contains(&moment.slices.z);
+        let Showing { moment, wake } =
+            line.show(now, |moment| is_among(slices, moment), |moment| is_among(sharp, moment));
         (moment.slices.z, wake)
     }
 
@@ -343,5 +408,77 @@ mod tests {
         line.ask(at(0), 0.0);
         line.ask(at(300), 1000.0);
         assert_eq!(pace(&line, 1000.0), Course { direction: 1, pace: 0.0 }, "a jump has none");
+    }
+
+    /// A view that plays, with this slice on screen.
+    fn playing(z: i32) -> Timeline {
+        let mut line = Timeline::default();
+        line.play(Some(Playing::Z));
+        line.ask(slice(z), 0.0);
+        assert_eq!(show(&mut line, 0.0, &[z]), (z, None));
+        line
+    }
+
+    #[test]
+    fn whoever_plays_sees_no_holes() {
+        let mut line = playing(1);
+        line.ask(slice(2), 100.0);
+        assert!(line.scrubs_until() < 100.0, "nothing passes by");
+        assert_eq!(show(&mut line, 599.0, &[1]), (1, Some(600.0)));
+        assert_eq!(show(&mut line, 60_000.0, &[1]), (1, None), "however long it takes");
+        assert_eq!(show(&mut line, 60_001.0, &[1, 2]), (2, None));
+        line.ask(slice(3), 60_100.0);
+        line.play(None);
+        assert_eq!(show(&mut line, 60_350.0, &[1, 2]), (3, None), "by hand it stays for a moment");
+    }
+
+    #[test]
+    fn a_step_waits_for_its_details_but_not_for_long() {
+        let mut line = playing(1);
+        line.ask(slice(2), 100.0);
+        assert_eq!(show_sharp(&mut line, 110.0, &[1, 2], &[1]), (1, Some(600.0)));
+        assert_eq!(show_sharp(&mut line, 120.0, &[1, 2], &[1, 2]), (2, None));
+        line.ask(slice(3), 200.0);
+        line.ask(slice(4), 210.0);
+        let both = [1, 2, 3, 4];
+        assert_eq!(show_sharp(&mut line, 220.0, &both, &[2]), (3, Some(710.0)), "one before it");
+        assert_eq!(show_sharp(&mut line, 709.0, &both, &[2]), (3, Some(710.0)));
+        assert_eq!(show_sharp(&mut line, 710.0, &both, &[2]), (4, None));
+    }
+
+    #[test]
+    fn after_a_late_step_nobody_waits_for_details() {
+        let step = |line: &mut Timeline, z, after_ms, sharp: &[i32]| {
+            let asked_at = f64::from(z) * 1000.0;
+            line.ask(slice(z), asked_at);
+            show_sharp(line, asked_at + after_ms, &[1, 2, 3, 4, 5, 6], sharp).0
+        };
+        let mut line = playing(1);
+        assert_eq!(step(&mut line, 2, 500.0, &[]), 2);
+        assert_eq!(step(&mut line, 3, 0.0, &[]), 3, "the next would be late, too");
+        assert_eq!(step(&mut line, 4, 0.0, &[4]), 4, "this one is in time");
+        assert_eq!(step(&mut line, 5, 0.0, &[]), 4);
+        assert_eq!(step(&mut line, 5, 500.0, &[]), 5);
+        line.play(None);
+        line.play(Some(Playing::Z));
+        assert_eq!(step(&mut line, 6, 0.0, &[]), 5, "it begins anew");
+    }
+
+    #[test]
+    fn a_slice_that_somebody_takes_while_time_plays_does_not_wait_for_its_details() {
+        let at = |time, z| Moment { time, ..slice(z) };
+        let mut line = Timeline::default();
+        line.play(Some(Playing::Time));
+        line.ask(at(0, 1), 0.0);
+        assert_eq!(show(&mut line, 0.0, &[1]), (1, None));
+        line.ask(at(0, 2), 1000.0);
+        assert_eq!(show(&mut line, 2000.0, &[1]), (1, None), "it would have holes");
+        assert_eq!(show_sharp(&mut line, 2010.0, &[1, 2], &[1]), (2, None));
+        line.ask(at(1, 2), 3000.0);
+        assert_eq!(show_sharp(&mut line, 3010.0, &[1, 2], &[1]), (2, Some(3500.0)), "a step does");
+        // The view may take its next step before the slice is there.
+        line.ask(at(1, 3), 4000.0);
+        line.ask(at(2, 3), 4010.0);
+        assert_eq!(show_sharp(&mut line, 4020.0, &[1, 2, 3], &[1]), (3, None));
     }
 }

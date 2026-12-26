@@ -172,6 +172,7 @@ export const film = async (
 ): Promise<Blob> => {
   const { go, goBack } = pathOf(session, plan);
   session.isFilmed.set(true);
+  session.goThrough(plan.course === "turn" ? null : plan.course);
   try {
     for (;;) {
       const video = await record({ session, stage, plan, go, signal, onPicture });
@@ -179,6 +180,9 @@ export const film = async (
     }
   } finally {
     session.isFilmed.set(false);
-    if (!session.isClosed) goBack();
+    if (!session.isClosed) {
+      session.goThrough(null);
+      goBack();
+    }
   }
 };

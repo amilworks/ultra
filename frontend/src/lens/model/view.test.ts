@@ -10,6 +10,7 @@ import {
   STAINS,
   type FileLike,
 } from "../testing";
+import type { Course } from "./course";
 import { firstState } from "./first";
 import {
   all,
@@ -205,4 +206,13 @@ it("never tells a surface to begin where everything darker than the window is, t
 
 it("tells the time and the slices", () => {
   expect(viewOf(ORGANS)).toMatchObject({ time: 0, focus: [256, 256, 20] });
+});
+
+it("tells what is gone through, and draws nothing else because of it", () => {
+  const file = fileLike(CELLS);
+  const along = (course: Course | null) =>
+    toView(file, firstState(file), "neurological", course);
+  const courses = [0, 1, 2, "time", null] as const;
+  expect(courses.map((course) => along(course).playing)).toEqual(["x", "y", "z", "time", null]);
+  expect({ ...along("time"), playing: null }).toEqual(viewOf(CELLS));
 });

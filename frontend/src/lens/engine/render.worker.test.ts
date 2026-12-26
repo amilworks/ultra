@@ -34,9 +34,9 @@ const standIn = () => {
     picture: undefined as object | undefined,
 
     describe: () => '{"name":"a GPU"}',
-    tick: () => {
+    tick: (isWaitedFor: boolean) => {
       engine.tickedAt.push(performance.now());
-      note("tick")();
+      note("tick")(isWaitedFor);
       return JSON.stringify(engine.ticks.shift() ?? {});
     },
     poll: () => {
@@ -515,7 +515,7 @@ describe("requests for blocks", () => {
     expect(engine.calls).toEqual([
       ["blockArrived", 1, samples.stats, samples.samples, 64, 40],
       ["blockFailed", 2, '"offline"'],
-      ["tick"],
+      ["tick", false],
     ]);
     expect(posted).toHaveLength(1);
   });
@@ -577,6 +577,24 @@ describe("a picture to save", () => {
     engine.picture = pixels();
     await frame();
     expect(answersOf(posted)).toMatchObject([{ id: 5, captured: { isUnfinished: false } }]);
+  });
+
+  it("is hurried until it is taken", async () => {
+    const { engine, say, tick } = await startWithGpu();
+    await tick({ report: loading });
+    engine.calls.length = 0;
+    say(ask(5));
+    await tick({ report: complete });
+    await frame();
+    expect(engine.calls).toEqual([
+      ["retry"],
+      ["tick", true],
+      ["capture"],
+      ["captured"],
+      // Its pixels are on their way.
+      ["tick", false],
+      ["captured"],
+    ]);
   });
 
   it("is what there is when the time is up, and says so", async () => {

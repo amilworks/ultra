@@ -203,6 +203,10 @@ export interface View {
   volume?: Partial<VolumeStyle>;
   /** Lines where the other slices on the stage are. `false`, if left out. */
   crosshair?: boolean;
+  /** What the page goes through step by step, by itself: the slices across an axis, or time. The
+   * next steps are loaded ahead, after the last one the first. The step before stays on screen
+   * until the next one has no holes. */
+  playing?: "x" | "y" | "z" | "time" | null;
 }
 
 /** What a view asks for and the source does not have. */
@@ -292,7 +296,7 @@ export interface Report {
   /** One for every viewport that has pixels. They tell about what the view asks for, which may
    * not have arrived. */
   viewports: ViewportReport[];
-  /** The time point and the slices on screen. While others load, the previous ones. */
+  /** The time point and the slices on screen. While others load or are drawn, the previous ones. */
   shown: { time: number; slices: Vec3 };
   /** The channels that are drawn, in all viewports or in some of them. Others are missing until
    * they can be shown without holes. */
@@ -320,7 +324,8 @@ export type ViewportState =
 export interface ViewportReport {
   id: number;
   state: ViewportState;
-  /** Whether it is the exact picture. Before that it is a preview, drawn faster. */
+  /** Whether it is the exact picture. Before that it is a preview, drawn faster, or the picture of
+   * the step before. */
   exact: boolean;
   camera: Camera;
   /** Whether the camera shows everything and follows the size of the viewport. */

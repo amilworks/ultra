@@ -41,6 +41,7 @@ pub fn view(info: &SourceInfo, window: Window) -> View {
         slab: Slab::default(),
         volume: VolumeStyle::default(),
         crosshair: false,
+        playing: None,
     }
 }
 

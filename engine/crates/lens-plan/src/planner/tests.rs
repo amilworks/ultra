@@ -7,6 +7,7 @@
 
 mod lost;
 mod on_screen;
+mod playing;
 
 use std::collections::BTreeMap;
 
@@ -1015,6 +1016,7 @@ enum Step {
     Pan(f64, f64),
     Orbit(f64, f64),
     Clip(f64, f64),
+    Play(Option<Playing>),
 }
 
 fn step() -> impl Strategy<Value = Step> {
@@ -1037,6 +1039,8 @@ fn step() -> impl Strategy<Value = Step> {
         1 => (-200.0..200.0, -200.0..200.0).prop_map(|(x, y)| Step::Pan(x, y)),
         1 => (-200.0..200.0, -200.0..200.0).prop_map(|(x, y)| Step::Orbit(x, y)),
         1 => (0.0..1.0, 0.0..1.0).prop_map(|(a, b)| Step::Clip(a, b)),
+        1 => prop::option::of(prop_oneof![Just(Playing::Z), Just(Playing::Time)])
+            .prop_map(Step::Play),
     ]
 }
 
@@ -1076,6 +1080,7 @@ impl Simulation {
             Step::Clip(a, b) => {
                 self.set(|view| view.volume.clip[2] = [a.min(b), a.max(b)]);
             }
+            Step::Play(playing) => self.set(|view| view.playing = playing),
         }
     }
 }

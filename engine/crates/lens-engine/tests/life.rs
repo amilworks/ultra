@@ -13,7 +13,7 @@ use lens_core::{
     VoxelType, Window,
     glam::{DVec3, IVec3, UVec2, UVec3, uvec3},
     picture::Picture,
-    view::{Gesture, Look, Stage, View, Viewport, VolumeMode},
+    view::{Gesture, Look, Playing, Stage, View, Viewport, VolumeMode},
 };
 use lens_engine::{
     BlockData, Clock, Compiler, Engine, Failure, Gpu, Job, Limits, LoadLimits, Renderer, Report,
@@ -591,4 +591,108 @@ fn a_canvas_that_is_too_large_gets_fewer_pixels() {
     host.engine.set_stage(stage);
     assert_eq!(host.engine.stage().size, UVec2::new(edge, 50));
     assert!((host.engine.stage().pixel_ratio - 1.0).abs() < 1e-12);
+}
+
+/// Opens a series with two time points, and shows the first.
+fn series(mut host: Host) -> (Host, View) {
+    host.phantom = Phantom::shapes(&Recipe { times: 2, ..Recipe::default() });
+    host.engine.open(host.phantom.info.clone()).unwrap();
+    let view = plain(&host.phantom);
+    host.engine.set_view(&view);
+    host.rest();
+    (host, view)
+}
+
+/// While the program for a volume is missing, the one before stays. That is the same at every
+/// slice, but not at every time point.
+#[test]
+fn the_report_names_a_moment_when_all_of_it_has_been_drawn() {
+    let renderer = Renderer::with_compiler(gpu(), Box::new(Slow::default()));
+    let (mut host, mut view) = series(Host::with(1, renderer));
+    // Returns the number of ticks until it is named.
+    let mut go_to = |time: u32, z: f64, mode: VolumeMode| {
+        (view.time, view.focus.z, view.volume.mode) = (time, z, mode);
+        host.engine.set_view(&view);
+        let begin = host.ticks;
+        while (host.report.shown.time, host.report.shown.slices.as_dvec3()) != (time, view.focus) {
+            host.tick();
+        }
+        let ticks = host.ticks - begin;
+        host.rest();
+        ticks
+    };
+    assert_eq!(go_to(0, 17.0, VolumeMode::Composite), 1);
+    assert!(go_to(1, 17.0, VolumeMode::Mean) > Slow::OFTEN);
+}
+
+/// Nobody may take it for what was asked for.
+#[test]
+fn a_picture_that_is_held_is_not_called_exact() {
+    let (mut host, mut view) = series(Host::new(1));
+    host.delay = 1000; // Nothing of the next step arrives.
+    (view.time, view.playing) = (1, Some(Playing::Time));
+    host.engine.set_view(&view);
+    for _ in 0..100 {
+        host.tick();
+        assert_eq!(host.report.shown.time, 0);
+        assert!(host.report.viewports.iter().all(|v| !v.exact), "{:?}", host.report);
+    }
+}
+
+/// A slow GPU needs many rounds for the exact picture. Whoever plays goes on before that.
+#[test]
+fn a_moment_is_named_before_its_picture_is_exact() {
+    let (mut host, mut view) = series(Host::new(1));
+    host.engine.set_stage(stage(800, 800, vec![viewport(Look::Volume, UVec2::splat(800), 1.0)]));
+    host.rest();
+    host.held_up = 60;
+    let begin = host.ticks;
+    for _ in 0..20 {
+        view.time = 1 - view.time;
+        host.engine.set_view(&view);
+        while host.report.shown.time != view.time {
+            host.tick();
+        }
+    }
+    let ticks = host.ticks - begin;
+    assert!(ticks < 40, "{ticks} ticks for 20 steps");
+}
+
+/// What it showed before says nothing about the canvas any more.
+#[test]
+fn a_viewport_that_comes_back_does_not_hold_up_the_others() {
+    let renderer = Renderer::with_compiler(gpu(), Box::new(Slow::default()));
+    let (mut host, mut view) = series(Host::with(1, renderer));
+    let mut slice = two_viewports();
+    slice.viewports.truncate(1);
+    host.engine.set_stage(slice);
+    view.time = 1;
+    host.engine.set_view(&view);
+    host.rest();
+    // The program for the volume is not there yet.
+    (view.focus.z, view.volume.mode) = (17.0, VolumeMode::Mean);
+    host.engine.set_stage(two_viewports());
+    host.engine.set_view(&view);
+    let begin = host.ticks;
+    while host.report.shown.slices.as_dvec3() != view.focus {
+        host.tick();
+    }
+    let ticks = host.ticks - begin;
+    assert!(ticks < Slow::OFTEN, "{ticks} ticks");
+}
+
+/// Otherwise the exact one begins when nothing has moved for a while.
+#[test]
+fn whoever_waits_for_the_exact_pictures_gets_them_sooner() {
+    let turn = |is_waited_for| {
+        let mut host = Host::new(1);
+        host.rest();
+        host.held_up = 20;
+        host.engine.hurry(is_waited_for);
+        let begin = host.now();
+        host.turn();
+        host.now() - begin
+    };
+    let [sooner, later] = [true, false].map(turn);
+    assert!(sooner + 80.0 < later, "exact after {sooner} ms, and else after {later}");
 }

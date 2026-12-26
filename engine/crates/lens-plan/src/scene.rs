@@ -229,6 +229,12 @@ impl<'a> Scene<'a> {
         levels.peek().is_none() || levels.any(|seen| self.ids(seen, channel).all(|id| there(&id)))
     }
 
+    /// Whether all the details of a channel are there.
+    pub(crate) fn is_sharp(&self, channel: u32, there: impl Fn(&BrickId) -> bool) -> bool {
+        let wanted = self.choice.levels.first();
+        wanted.is_none_or(|seen| self.ids(seen, channel).all(|id| there(&id)))
+    }
+
     /// Writes the pass that shows these channels. Their windows are known.
     ///
     /// Once every brick of the wanted level is there, coarser levels are left out. The pass

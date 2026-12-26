@@ -31,9 +31,14 @@ the server is.
   way, or somebody who goes on in that one would wait for a whole volume.
 - Until somebody has moved along an axis or in time, the neighbours there are a guess. They are
   read while nothing else is, and only if they are no larger than such a portion: one that is cut
-  from a tile of every image would hold up whoever goes on along another axis. From then on they
-  have a share of their own, and there are more of them the faster somebody goes: as many steps
-  as they take in a quarter of a second, but between 6 and 32.
+  from a tile of every image would hold up whoever goes on along another axis. From then on those
+  along this axis have a share of their own, and there are more of them the faster somebody goes:
+  as many steps as they take in a quarter of a second, but between 6 and 32.
+- A view can say that it plays. The host then goes through time or slices by itself, and waits for
+  each step. The next ten are loaded ahead, after the last one the first, and no neighbours along
+  other axes. The step before stays until the next one has no holes, and for up to half a second
+  until that has all its details. If this was not enough once, the steps come without them until
+  one has them in time. Another slice that somebody takes meanwhile does not wait for them.
 
 ## Consequences
 
@@ -51,6 +56,13 @@ the server is.
   chunks begin, if the line can carry them at all. With 512³ samples in four channels from a
   server on the same computer, 114 slices of 120 are on screen each second. With always 6 steps
   ahead there were 89, and gaps of 67 ms.
+- At 200 Mbit/s, a time series with 1024 × 1024 samples in two channels and 60 time points plays
+  two and a half times in 20 s, and is always sharp. If it did not wait for details it would need
+  only 15 s, at 10 steps a second, but change between coarse and sharp 22 times.
+- The first step along another axis than the last one may be coarse for longer. With 1024 × 1024 ×
+  40 samples at 200 time points and 50 Mbit/s, the next time point is sharp after 0.8 s if somebody
+  takes it a second after another slice. If both axes had the same share of the line it would be
+  sharp at once, but whoever goes through time at two steps a second would see nothing sharp.
 - Chunks that compress very differently make the estimate wrong for a moment. The line is then
   idle, or busy with more than it should be, for as long as one chunk takes.
 - A host that says nothing is taken for one next door to its server. The command-line program

@@ -1,0 +1,62 @@
+//! A view that goes through time or slices by itself.
+
+use std::collections::BTreeSet;
+
+use super::*;
+
+/// Which time points are in memory, and which slices across z.
+fn loaded(info: SourceInfo, looks: &[Look], begin: impl FnOnce(&mut View)) -> [Vec<u32>; 2] {
+    let mut sim = Simulation::new(info, looks, limits(512));
+    sim.dense = true;
+    sim.set(begin);
+    sim.settle();
+    let mut found = [BTreeSet::new(), BTreeSet::new()];
+    for (shape, key) in sim.places.values() {
+        found[0].insert(key.time);
+        if *shape == BrickShape::planar(Axis::Z) && key.level == 0 {
+            found[1].insert(key.coord[2]);
+        }
+    }
+    found.map(|numbers| numbers.into_iter().collect())
+}
+
+/// Nothing is loaded before the present one, or along another axis: nobody will go there.
+#[test]
+fn the_next_ten_steps_are_loaded_and_after_the_last_the_first() {
+    let planes = [Look::Z, Look::X];
+    for (looks, slice) in [(&planes[..], Some(24)), (&[Look::Volume], None)] {
+        let [times, slices] = loaded(stack(1, 30), looks, |view| {
+            (view.time, view.playing) = (25, Some(Playing::Time));
+        });
+        assert_eq!(times, (0..6).chain(25..30).collect::<Vec<_>>());
+        assert_eq!(slices, slice.into_iter().collect::<Vec<_>>());
+    }
+
+    let [times, slices] = loaded(stack(1, 30), &planes, |view| {
+        (view.focus.z, view.playing) = (44.0, Some(Playing::Z));
+    });
+    assert_eq!(times, [0]);
+    assert_eq!(slices, (0..7).chain(44..48).collect::<Vec<_>>());
+
+    let [times, _] = loaded(stack(1, 3), &planes, |view| view.playing = Some(Playing::Time));
+    assert_eq!(times, [0, 1, 2]);
+}
+
+/// While a volume that fills the memory is on screen, there is no room for the details of the next
+/// one, and they will not arrive. Nobody may take the one before for what was asked for.
+#[test]
+fn a_picture_that_is_held_is_not_the_exact_one() {
+    let mut sim = Simulation::new(stack(1, 9), &[Look::Volume], limits(8));
+    sim.dense = true;
+    sim.set(|view| view.playing = Some(Playing::Time));
+    sim.settle();
+    sim.set(|view| view.time = 1);
+    sim.send(|_| true);
+    let on_screen = |sim: &Simulation| {
+        let ViewportReport { state, exact, .. } = sim.report(0);
+        (sim.last.report.shown.time, *state, *exact)
+    };
+    assert_eq!(on_screen(&sim), (0, State::Incomplete, false));
+    sim.settle();
+    assert_eq!(on_screen(&sim), (1, State::Complete, true));
+}

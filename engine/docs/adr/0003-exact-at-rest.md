@@ -40,6 +40,10 @@ several rays per pixel when a pixel is wider than a sample. An old laptop cannot
   one frame, and swapped in when complete. Pieces grow until they take as long as they should,
   and shrink only if they take too long. Otherwise they would get ever smaller on a GPU that
   has lowered its clock.
+- While somebody waits for that picture, to save it or for a video, it begins without this rest:
+  nothing will change before it is there. A video of 240 pictures in which a volume of 256³ samples
+  in two channels turns once takes 6 s instead of 8 to 9 s. Pictures that are exact at once, like
+  most slices, come no sooner.
 - A piece consists of many stretches of 8 rows, and any few of them that follow each other are
   spread over the whole picture. A GPU hands out blocks of 32 × 32 pixels to its many parts, and
   a piece of a few whole blocks keeps only a few of them busy (see below). Such a piece is also

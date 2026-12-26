@@ -19,7 +19,7 @@ use lens_core::{
     source::{ChunkShape, Registration, SourceInfo, TimeAxis},
     view::{
         Camera, ChannelColor, ChannelView, Detail, Gesture, Ignored, Interpolation, Look, Mixing,
-        Projection, Slab, Stage, View, Viewport, VolumeMode, VolumeStyle,
+        Playing, Projection, Slab, Stage, View, Viewport, VolumeMode, VolumeStyle,
     },
 };
 use lens_data::{Contrast, Otsu, Value, document::ImageRef};
@@ -139,6 +139,7 @@ fn view() -> View {
         slab: Slab::default(),
         volume: VolumeStyle::default(),
         crosshair: true,
+        playing: Some(Playing::Time),
     }
 }
 
@@ -349,6 +350,7 @@ fn examples() -> Vec<(&'static str, &'static str, Json)> {
             r#"Names<NonNullable<P.View["convention"]>>"#,
             every!(Convention: Neurological, Radiological, AsStored),
         ),
+        ("playings", r#"Names<NonNullable<P.View["playing"]>>"#, every!(Playing: X, Y, Z, Time)),
         (
             "colorMaps",
             "Names<P.ColorMapName>",

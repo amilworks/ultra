@@ -385,6 +385,33 @@ impl Stage {
     }
 }
 
+/// What a host goes through step by step. The last step is followed by the first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Playing {
+    /// The slices across x.
+    X,
+    /// The slices across y.
+    Y,
+    /// The slices across z.
+    Z,
+    /// The time points.
+    Time,
+}
+
+impl Playing {
+    /// The axis across the slices, or `None` for time.
+    #[must_use]
+    pub const fn normal(self) -> Option<Axis> {
+        match self {
+            Self::X => Some(Axis::X),
+            Self::Y => Some(Axis::Y),
+            Self::Z => Some(Axis::Z),
+            Self::Time => None,
+        }
+    }
+}
+
 /// What is shown and how, wherever it is drawn.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -413,6 +440,10 @@ pub struct View {
     /// Whether every viewport shows where the slices in the others are.
     #[serde(default)]
     pub crosshair: bool,
+    /// Whether the host goes on by itself, and along what. It waits for each step, so the picture
+    /// before stays for as long as that takes. This changes no pixel.
+    #[serde(default)]
+    pub playing: Option<Playing>,
 }
 
 /// Something a view asks for that the source does not have.
@@ -466,6 +497,7 @@ impl View {
             slab: Slab::default(),
             volume: VolumeStyle { mode, ..VolumeStyle::default() },
             crosshair: true,
+            playing: None,
         }
     }
 
@@ -1128,5 +1160,24 @@ mod tests {
             [[0.0; 3], [0.5, 0.1, 0.0], [1.0, 0.2, 0.0]]
         );
         assert_eq!(color.at(1.5), color.at(1.0));
+    }
+
+    /// A view that somebody has kept says nothing about it either.
+    #[test]
+    fn a_view_that_does_not_play_says_nothing_about_it() {
+        let view = View::first(&source(1, Semantics::Intensity));
+        let mut value = serde_json::to_value(&view).unwrap();
+        value.as_object_mut().unwrap().remove("playing").unwrap();
+        assert_eq!(serde_json::from_value::<View>(value.clone()).unwrap(), view);
+        for (name, playing, normal) in [
+            ("x", Playing::X, Some(Axis::X)),
+            ("y", Playing::Y, Some(Axis::Y)),
+            ("z", Playing::Z, Some(Axis::Z)),
+            ("time", Playing::Time, None),
+        ] {
+            value["playing"] = name.into();
+            let view: View = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!((view.playing, playing.normal()), (Some(playing), normal));
+        }
     }
 }

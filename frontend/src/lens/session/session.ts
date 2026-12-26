@@ -22,6 +22,7 @@ import type {
   View,
 } from "../engine/protocol";
 import type { ChannelFindings } from "../model/contrast";
+import type { Course } from "../model/course";
 import { inSight } from "../model/inSight";
 import {
   axisOf,
@@ -105,6 +106,8 @@ export class LensSession {
   private readonly beginning: Beginning | null;
   private readonly cameras = new Map<Camera["kind"], KeptCamera>();
   private convention: Convention;
+  /** What is gone through step by step at the moment. */
+  private course: Course | null = null;
   private surface: Surface | null = null;
   private pointer: Vec2 | null = null;
   /** The tile that the keys act on, and whether the focus came to it by keyboard. */
@@ -167,7 +170,10 @@ export class LensSession {
       // In the same refresh in which the step before was seen.
       this.flush();
     });
-    this.player.playing.subscribe(() => this.refreshNotices());
+    this.player.playing.subscribe(() => {
+      this.goThrough(this.player.playing.get());
+      this.refreshNotices();
+    });
     for (const { camera, fitted } of cameras) {
       this.cameras.set(camera.kind, { camera, fitted });
       // It does not matter in which viewport.
@@ -220,6 +226,13 @@ export class LensSession {
 
   setConvention(convention: Convention): void {
     this.convention = convention;
+    this.schedule();
+  }
+
+  /** Says what is gone through step by step, by the player or for a video, so that the engine loads
+   * the next steps ahead. `null` when that is over. */
+  goThrough(course: Course | null): void {
+    this.course = course;
     this.schedule();
   }
 
@@ -352,8 +365,8 @@ export class LensSession {
 
   close(): void {
     this.end.abort();
-    cancelAnimationFrame(this.frame);
     this.player.close();
+    cancelAnimationFrame(this.frame);
     this.windows.close();
     this.masks.close();
     this.readings.close();
@@ -397,7 +410,7 @@ export class LensSession {
   private flush(): void {
     if (!this.surface || this.isClosed) return;
     const stage = toStage(this.tiles.get(), this.surface);
-    const view = toView(this.file, this.state.get(), this.convention);
+    const view = toView(this.file, this.state.get(), this.convention, this.course);
     const isNewStage = !isAlike(stage, this.told.stage);
     const isNewView = !isAlike(view, this.told.view);
     const gestures = this.gestures.splice(0);

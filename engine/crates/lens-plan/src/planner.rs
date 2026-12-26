@@ -3,10 +3,10 @@
 use std::{collections::BTreeMap, mem};
 
 use lens_core::{
-    BrickKey, BrickShape, BrickStats, Failure, SourceError, SourceInfo,
+    Axis, BrickKey, BrickShape, BrickStats, Failure, SourceError, SourceInfo,
     glam::UVec3,
     num,
-    view::{Gesture, Ignored, Stage, View, Viewport},
+    view::{Gesture, Ignored, Playing, Stage, View, Viewport},
 };
 
 use crate::{
@@ -18,7 +18,7 @@ use crate::{
     lost::{Lost, lost, without},
     moments::{Course, Heading, Moment, Progress, Timeline},
     on_screen::OnScreen,
-    report::{Report, describe},
+    report::{Report, ViewportReport, describe},
     scene::{Scene, device_rect, is_there},
     sight::{InSight, Purpose},
 };
@@ -63,6 +63,9 @@ const BEHIND: i32 = 2;
 const FARTHEST: i32 = 32;
 /// The same while nothing has moved yet, in both directions together.
 const AROUND: usize = 3;
+/// The same for a view that plays. With 30 steps a second these are a third of a second, and that
+/// is what a distant server needs.
+const PLAYED: i32 = 10;
 
 /// What a brick is wanted for, in the order in which memory is given out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -83,25 +86,29 @@ enum Class {
     FirstAhead,
     /// and the next steps in full.
     Ahead,
+    /// The same for steps along an axis that nobody goes along.
+    FirstGuess,
+    Guess,
 }
 
 impl Class {
     /// The order in which bricks are loaded: 0 comes first.
-    fn turn(self, has_moved: bool) -> u8 {
+    fn turn(self) -> u8 {
         match self {
             Self::Begun => 0,
             Self::FirstSlice => 1,
             Self::FirstVolume => 2,
             // Coarse pictures of the next steps are small. They are worth more to somebody
             // who scrubs than the details of a slice that is gone in a moment.
-            Self::FirstAhead if has_moved => 3,
+            Self::FirstAhead => 3,
             Self::SlicePreview => 4,
             Self::Slice => 5,
             Self::VolumePreview => 6,
             Self::Volume => 7,
-            Self::FirstAhead => 8,
-            Self::Ahead => 9,
-            Self::Held => 10,
+            Self::Ahead => 8,
+            Self::FirstGuess => 9,
+            Self::Guess => 10,
+            Self::Held => 11,
         }
     }
 }
@@ -137,18 +144,14 @@ impl<'s, 'a> Want<'s, 'a> {
         (self.steps, self.scene.turn, self.purpose)
     }
 
-    /// `is_next` tells whether earlier moments are on their way. Who goes along one axis has not
-    /// moved along the others.
-    fn urgency(&self, heading: Heading, is_scrubbing: bool, is_next: bool) -> Urgency {
-        let across = self.scene.normal().map(|axis| heading.slices[axis.index()]);
-        let mut courses = across.into_iter().chain([heading.time]);
-        let has_moved = courses.any(|course| course.direction != 0);
+    /// `is_next` tells whether earlier moments are on their way.
+    fn urgency(&self, is_scrubbing: bool, is_next: bool) -> Urgency {
         match self.class {
-            Class::Ahead | Class::FirstAhead if !has_moved => Urgency::Guess,
             Class::FirstSlice | Class::FirstVolume if is_next => Urgency::Next,
             Class::FirstSlice | Class::FirstVolume if self.scene.turn > 0 => Urgency::Beside,
             Class::Begun | Class::FirstSlice | Class::FirstVolume => Urgency::First,
             Class::Ahead | Class::FirstAhead | Class::Held => Urgency::Ahead,
+            Class::Guess | Class::FirstGuess => Urgency::Guess,
             _ if is_scrubbing => Urgency::Passing,
             _ => Urgency::Wanted,
         }
@@ -351,6 +354,7 @@ impl Planner {
         });
 
         let asked = Moment::of(info, view);
+        self.timeline.play(view.playing);
         self.timeline.ask(asked, now);
         let scrubs_until = self.timeline.scrubs_until();
         let scenes = look(subject, cuts, &self.cameras, atlas.spec(), asked);
@@ -371,11 +375,19 @@ impl Planner {
             let all = scenes.iter().map(move |scene| scene.at(moment)).zip(&expected);
             all.filter(|(scene, _)| !before.iter().any(|picture| picture.shows(scene)))
         };
-        let showing = self.timeline.show(now, |moment| {
-            to_come(moment).all(|(scene, channels)| {
-                channels.iter().all(|channel| scene.covers(*channel, is_over))
-            })
-        });
+        let showing = self.timeline.show(
+            now,
+            |moment| {
+                to_come(moment).all(|(scene, channels)| {
+                    channels.iter().all(|channel| scene.covers(*channel, is_over))
+                })
+            },
+            |moment| {
+                to_come(moment).all(|(scene, channels)| {
+                    channels.iter().all(|channel| scene.is_sharp(*channel, is_over))
+                })
+            },
+        );
         let held: Vec<_> = if showing.moment == asked {
             Vec::new()
         } else {
@@ -420,9 +432,23 @@ impl Planner {
             scenes.iter().map(|scene| scene.at(target)).collect()
         };
         let heading = self.timeline.heading(now);
-        let next = ahead(&scenes, asked, heading);
-        let has_moved = heading != Heading::default();
-        let mut wants = wants(&scenes, &next, has_moved);
+        let next = ahead(&scenes, asked, heading, view.playing);
+        // Until somebody has moved, all that matters is the picture that was asked for. Then coarse
+        // levels in thick chunks pay off for whoever goes through what is in them, and beside a
+        // volume, which needs them anyway. One slice in time gains nothing from them, so they wait
+        // for the details of the next steps, too.
+        let is_only_time = view.playing == Some(Playing::Time)
+            && scenes.len() == 1
+            && now >= scrubs_until
+            && info.levels.last().is_some_and(|coarsest| coarsest.chunk.t <= 1);
+        let stand_in = if is_only_time {
+            Some(Class::Ahead)
+        } else if heading == Heading::default() {
+            Some(Class::SlicePreview)
+        } else {
+            None
+        };
+        let mut wants = wants(&scenes, &next, stand_in);
         wants.extend(begun.iter().filter_map(|scene| Want::all(scene, 0, |_| Class::Begun).next()));
         wants.extend(held.iter().flat_map(|scene| Want::all(scene, 0, |_| Class::Held)));
         wants.sort_by_key(|want| (want.class, want.rank()));
@@ -435,7 +461,7 @@ impl Planner {
                 full.push(size);
             }
         }
-        wants.sort_by_key(|want| (want.class.turn(has_moved), want.rank()));
+        wants.sort_by_key(|want| (want.class.turn(), want.rank()));
         let mut wishes = Wishes::new(blocks);
         let coming = self.timeline.coming();
         for (scene, _) in coming.iter().flat_map(|moment| to_come(*moment)) {
@@ -446,7 +472,7 @@ impl Planner {
         // Portions of an earlier moment that have not been requested yet come first, too.
         let is_next = !coming.is_empty() || target != asked;
         for want in &wants {
-            let urgency = want.urgency(heading, now < scrubs_until, is_next);
+            let urgency = want.urgency(now < scrubs_until, is_next);
             want.missing.iter().for_each(|id| wishes.add(*id, urgency));
         }
         let changes = self.loader.update(&wishes.list, now);
@@ -462,7 +488,10 @@ impl Planner {
                 .iter()
                 .filter_map(|scene| {
                     let eye = self.cameras.eye(scene.viewport.look)?;
-                    Some(describe(scene, eye, atlas, &self.loader, blocks))
+                    let report = describe(scene, eye, atlas, &self.loader, blocks);
+                    // One that is held is not the picture that was asked for.
+                    let exact = self.on_screen.iter().any(|picture| picture.shows(scene));
+                    Some(ViewportReport { exact, ..report })
                 })
                 .collect(),
             shown: showing.moment,
@@ -550,20 +579,22 @@ fn pages_for(scenes: &[(usize, Scene<'_>)], channels: u64, steps: u64) -> u64 {
     sizes.into_iter().map(|(size, count)| count.div_ceil(slots(size))).sum()
 }
 
-/// What the view and the next steps need, in no particular order. Until somebody has moved, all
-/// that matters is the picture that was asked for.
+/// What the view and the next steps need, in no particular order. With a `stand_in`, the details of
+/// a slice come first if they cost no more than a coarse picture, and that one is of this class.
 fn wants<'s, 'a>(
     scenes: &'s [Scene<'a>],
-    next: &'s [(i32, Scene<'a>)],
-    has_moved: bool,
+    next: &'s [Step<'a>],
+    stand_in: Option<Class>,
 ) -> Vec<Want<'s, 'a>> {
+    let stand_in = move |scene: &Scene<'_>| {
+        stand_in.filter(|_| scene.normal().is_some() && scene.is_cheaper_than_coarse())
+    };
     let now = scenes.iter().flat_map(move |scene| {
         let is_slice = scene.normal().is_some();
-        let is_sharp_first = is_slice && !has_moved && scene.is_cheaper_than_coarse();
+        let stand_in = stand_in(scene);
         Want::all(scene, 0, move |purpose| match (purpose, is_slice) {
-            (Purpose::First, true) if is_sharp_first => Class::SlicePreview,
-            (Purpose::Wanted, true) if is_sharp_first => Class::FirstSlice,
-            (Purpose::First, true) => Class::FirstSlice,
+            (Purpose::First, true) => stand_in.unwrap_or(Class::FirstSlice),
+            (Purpose::Wanted, true) if stand_in.is_some() => Class::FirstSlice,
             (Purpose::First, false) => Class::FirstVolume,
             (Purpose::Preview, true) => Class::SlicePreview,
             (Purpose::Preview, false) => Class::VolumePreview,
@@ -571,20 +602,46 @@ fn wants<'s, 'a>(
             (Purpose::Wanted, false) => Class::Volume,
         })
     });
-    let next = next.iter().flat_map(|(steps, scene)| {
-        Want::all(scene, *steps, |purpose| match purpose {
-            Purpose::First => Class::FirstAhead,
-            Purpose::Preview | Purpose::Wanted => Class::Ahead,
+    let next = next.iter().flat_map(move |&Step { ref scene, cost, is_guess }| {
+        let is_sharp_first = stand_in(scene).is_some();
+        Want::all(scene, cost, move |purpose| match (purpose, is_guess) {
+            (Purpose::First, false) if is_sharp_first => Class::Ahead,
+            (Purpose::Wanted, false) if is_sharp_first => Class::FirstAhead,
+            (Purpose::First, false) => Class::FirstAhead,
+            (Purpose::Preview | Purpose::Wanted, false) => Class::Ahead,
+            (Purpose::First, true) => Class::FirstGuess,
+            (Purpose::Preview | Purpose::Wanted, true) => Class::Guess,
         })
     });
     now.chain(next).collect()
 }
 
-/// The viewports that the next steps would change, as they would then look. The number
-/// says how unlikely the step is.
-fn ahead<'a>(scenes: &[Scene<'a>], now: Moment, heading: Heading) -> Vec<(i32, Scene<'a>)> {
-    let places = |Course { direction, pace }: Course, at: i32, count: u32| -> Vec<(i32, i32)> {
-        let exists = |(_, place): &(i32, i32)| (0..num::to_i32(count)).contains(place);
+/// A viewport as it would look after one of the next steps.
+struct Step<'a> {
+    scene: Scene<'a>,
+    /// How unlikely it is.
+    cost: i32,
+    /// Whether nothing shows that somebody will go there.
+    is_guess: bool,
+}
+
+/// The viewports that the next steps would change. Who goes along one axis has not moved along the
+/// others, and a view that plays does not go there.
+fn ahead<'a>(
+    scenes: &[Scene<'a>],
+    now: Moment,
+    heading: Heading,
+    playing: Option<Playing>,
+) -> Vec<Step<'a>> {
+    let places = |axis: Option<Axis>, course: Course, at: i32, count: u32| -> Vec<(i32, i32)> {
+        let Course { direction, pace } = course;
+        let count = num::to_i32(count);
+        if let Some(playing) = playing {
+            // The last one is followed by the first.
+            let steps = if playing.normal() == axis { PLAYED.min(count - 1) } else { 0 };
+            return (1..=steps).map(|step| (step, (at + step) % count)).collect();
+        }
+        let exists = |(_, place): &(i32, i32)| (0..count).contains(place);
         if direction == 0 {
             let both = (1..=AHEAD).flat_map(|step| [(step, at + step), (step, at - step)]);
             return both.filter(exists).take(AROUND).collect();
@@ -594,21 +651,25 @@ fn ahead<'a>(scenes: &[Scene<'a>], now: Moment, heading: Heading) -> Vec<(i32, S
         let back = (1..=BEHIND).map(|step| (step * 3, at - step * direction));
         on.chain(back).filter(exists).collect()
     };
+    let is_guess = |course: Course| playing.is_none() && course.direction == 0;
     let mut next = Vec::new();
     for scene in scenes {
         let info = scene.subject.info;
         if let Some(normal) = scene.normal() {
             let i = normal.index();
-            for (cost, slice) in places(heading.slices[i], now.slices[i], info.size()[i]) {
+            let (course, count) = (heading.slices[i], info.size()[i]);
+            for (cost, slice) in places(Some(normal), course, now.slices[i], count) {
                 let mut slices = now.slices;
                 slices[i] = slice;
-                next.push((cost, scene.at(Moment { slices, ..now })));
+                let scene = scene.at(Moment { slices, ..now });
+                next.push(Step { scene, cost, is_guess: is_guess(course) });
             }
         }
         // A volume is large. It is loaded ahead only for somebody who moves through time.
-        if scene.normal().is_some() || heading.time.direction != 0 {
-            for (cost, time) in places(heading.time, num::to_i32(now.time), info.times) {
-                next.push((cost, scene.at(Moment { time: num::to_u32(time), ..now })));
+        if scene.normal().is_some() || !is_guess(heading.time) {
+            for (cost, time) in places(None, heading.time, num::to_i32(now.time), info.times) {
+                let scene = scene.at(Moment { time: num::to_u32(time), ..now });
+                next.push(Step { scene, cost, is_guess: is_guess(heading.time) });
             }
         }
     }

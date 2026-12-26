@@ -211,13 +211,15 @@ impl LensRenderer {
         self.engine.retry();
     }
 
-    /// Does what is to be done now. Returns JSON of the type `TickMessage`.
+    /// Does what is to be done now. Whoever waits for the exact pictures says so, and gets them
+    /// sooner. Returns JSON of the type `TickMessage`.
     ///
     /// # Errors
     /// Never in practice.
-    pub fn tick(&mut self) -> Result<String, JsError> {
+    pub fn tick(&mut self, is_waited_for: bool) -> Result<String, JsError> {
         // If the worker was not free since the last tick, it hears the GPU only now.
         self.engine.listen();
+        self.engine.hurry(is_waited_for);
         let mut tick = self.engine.tick();
         if tick.show || self.behind {
             self.behind = !self.show();

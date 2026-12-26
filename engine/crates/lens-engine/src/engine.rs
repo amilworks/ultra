@@ -8,11 +8,11 @@ use std::{
 
 use lens_core::{
     BrickStats, Failure, SourceError, SourceInfo,
-    view::{Gesture, Stage, View},
+    view::{Camera, Gesture, Stage, View},
 };
 use lens_gpu::{Preparation, Reading, Renderer, Target};
 use lens_plan::{
-    Job, JobId, Limits, Planner, Report, State, ViewportReport,
+    Job, JobId, Limits, Moment, Planner, Report, State, ViewportReport,
     frame::Frame,
     pacing::{Pacing, Stroke},
 };
@@ -102,6 +102,17 @@ struct Hold {
     has_view: bool,
 }
 
+/// What a viewport shows of a moment: the time point, and the slice if it shows one.
+type Picture = (u32, Option<i32>);
+
+fn picture_of(viewport: &ViewportReport, Moment { time, slices }: Moment) -> Picture {
+    let slice = match &viewport.camera {
+        Camera::Plane(camera) => Some(slices[camera.normal.index()]),
+        Camera::Volume(_) => None,
+    };
+    (time, slice)
+}
+
 /// The engine. See the [crate] documentation.
 #[derive(Debug)]
 pub struct Engine {
@@ -128,6 +139,8 @@ pub struct Engine {
     /// When to plan again although nothing has happened.
     plan_at: Option<f64>,
     hold: Option<Hold>,
+    /// What there is of each viewport on the canvas.
+    seen: HashMap<u32, Picture>,
     /// What the last plan says.
     planned: Report,
     /// What the host was told last.
@@ -158,6 +171,7 @@ impl Engine {
             unproven: false,
             plan_at: None,
             hold: None,
+            seen: HashMap::new(),
             planned: Report::default(),
             told: Report::default(),
             brick: Vec::new(),
@@ -289,6 +303,12 @@ impl Engine {
         self.stopwatch.listen(self.clock.now());
     }
 
+    /// Says whether somebody waits for the exact pictures, as for a capture. They are then drawn as
+    /// soon as possible, and not only after nothing has moved for a while.
+    pub fn hurry(&mut self, is_waited_for: bool) {
+        self.pacing.hurry(is_waited_for);
+    }
+
     /// Does what is to be done now: copies blocks, plans, draws.
     pub fn tick(&mut self) -> Tick {
         let now = self.clock.now();
@@ -324,15 +344,26 @@ impl Engine {
         }
         let is_checking = self.renderer.is_checking();
         let mut report = self.planned.clone();
+        let mut is_behind = false;
         for viewport in &mut report.viewports {
             let was_exact = |told: &ViewportReport| told.id == viewport.id && told.exact;
             let is_proven = !self.unproven && !is_checking;
-            viewport.exact = self.pacing.is_exact(viewport.id)
+            viewport.exact &= self.pacing.is_exact(viewport.id)
                 && (is_proven || self.told.viewports.iter().any(was_exact));
             if self.pacing.is_blank(viewport.id) {
                 // Its samples may be there, but not the program that draws them.
                 viewport.state = State::Loading;
+                self.seen.remove(&viewport.id);
             }
+            let picture = picture_of(viewport, report.shown);
+            if self.pacing.is_drawn(viewport.id) {
+                self.seen.insert(viewport.id, picture);
+            }
+            is_behind |= self.seen.get(&viewport.id).is_some_and(|seen| *seen != picture);
+        }
+        if is_behind {
+            // The GPU is busy, or a program is missing. What was reported before is still there.
+            report.shown = self.told.shown;
         }
         if let Some(hold) = &self.hold {
             let is_drawn = |viewport: &ViewportReport| viewport.state != State::Loading;

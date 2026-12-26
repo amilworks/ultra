@@ -132,6 +132,25 @@ describe("the engine is told", () => {
     ]);
   });
 
+  it("what is played or filmed, and when that is over", () => {
+    const { session, engine } = sessionFor(CELLS);
+    session.onReport(reportOn(session));
+    const playing = () => {
+      nextFrame();
+      const views = engine.told.flatMap((one) => ("view" in one ? [one.view] : []));
+      return views[views.length - 1].playing;
+    };
+    expect(playing()).toBeNull();
+    session.player.play(2);
+    expect(playing()).toBe("z");
+    session.player.pause();
+    expect(playing()).toBeNull();
+    session.goThrough("time");
+    expect(playing()).toBe("time");
+    session.goThrough(null);
+    expect(playing()).toBeNull();
+  });
+
   it("nothing more once the file was left, not even what was still to be told", () => {
     const { session, engine } = sessionFor(CELLS);
     engine.told.length = 0;

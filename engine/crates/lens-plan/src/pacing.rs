@@ -125,18 +125,19 @@ impl Pacer {
         self.shown == Some(Quality::EXACT)
     }
 
-    /// When there is something to draw, if nothing changes until then.
-    fn wake(&self, now: f64) -> Option<f64> {
+    /// When there is something to draw, if nothing changes until then. It is at rest after
+    /// `rest_ms`.
+    fn wake(&self, now: f64, rest_ms: f64) -> Option<f64> {
         let pass = self.wanted.as_ref()?;
         if self.is_exact() || pass.rect.size.min_element() == 0 {
             return None;
         }
-        Some(if self.shown.is_none() { now } else { now.max(self.changed_at + REST_MS) })
+        Some(if self.shown.is_none() { now } else { now.max(self.changed_at + rest_ms) })
     }
 
     /// Milliseconds for the exact picture, if there is something to draw now.
-    fn need(&self, now: f64, costs: &Costs) -> Option<f64> {
-        let is_due = self.wake(now).is_some_and(|at| at <= now);
+    fn need(&self, now: f64, rest_ms: f64, costs: &Costs) -> Option<f64> {
+        let is_due = self.wake(now, rest_ms).is_some_and(|at| at <= now);
         let pass = self.wanted.as_ref().filter(|_| is_due)?;
         Some(costs.better(Work::of(Quality::EXACT, pass)))
     }
@@ -200,6 +201,8 @@ pub struct Pacing {
     /// On their way through the GPU, one after the other.
     running: Vec<Round>,
     is_software: bool,
+    /// Whether somebody waits for the exact pictures.
+    is_waited_for: bool,
 }
 
 /// Names a round until its time is known.
@@ -236,6 +239,16 @@ impl Pacing {
         }
     }
 
+    /// Says whether somebody waits for the exact pictures. Then they begin at once: nothing will
+    /// change before they are there.
+    pub fn hurry(&mut self, is_waited_for: bool) {
+        self.is_waited_for = is_waited_for;
+    }
+
+    fn rest_ms(&self) -> f64 {
+        if self.is_waited_for { 0.0 } else { REST_MS }
+    }
+
     /// What will be drawn soon if nothing changes: previews and exact pictures.
     pub fn likely(&self) -> impl Iterator<Item = Pass> {
         self.pacers.values().flat_map(Pacer::likely)
@@ -248,6 +261,12 @@ impl Pacing {
         self.pacers.get(&viewport).is_some_and(|pacer| !pacer.is_begun)
     }
 
+    /// Whether a picture of what a viewport should show is on screen, however rough.
+    #[must_use]
+    pub fn is_drawn(&self, viewport: u32) -> bool {
+        self.pacers.get(&viewport).is_some_and(|pacer| pacer.shown.is_some())
+    }
+
     /// Whether the exact picture of what a viewport should show is on screen.
     #[must_use]
     pub fn is_exact(&self, viewport: u32) -> bool {
@@ -258,7 +277,8 @@ impl Pacing {
     /// pictures are finished.
     #[must_use]
     pub fn wake(&self, now: f64) -> Option<f64> {
-        self.pacers.values().filter_map(|pacer| pacer.wake(now)).reduce(f64::min)
+        let rest_ms = self.rest_ms();
+        self.pacers.values().filter_map(|pacer| pacer.wake(now, rest_ms)).reduce(f64::min)
     }
 
     /// What to draw now, if anything: strokes, with the passes to draw. To be called once for
@@ -269,16 +289,18 @@ impl Pacing {
         now: f64,
         mut is_ready: impl FnMut(&Pass) -> bool,
     ) -> Option<(RoundId, Vec<(Stroke, Pass)>)> {
+        let rest_ms = self.rest_ms();
         let Self { pacers, costs, screen, running, is_software, .. } = self;
         screen.tick(now);
         let is_busy = running.len() >= IN_FLIGHT;
-        if pacers.values().any(|pacer| pacer.shown.is_none() && pacer.wake(now).is_some()) {
+        let is_new = |pacer: &Pacer| pacer.shown.is_none() && pacer.wake(now, rest_ms).is_some();
+        if pacers.values().any(is_new) {
             screen.show(!is_busy || !running.iter().all(|round| round.is_moving));
         }
         if is_busy {
             return None;
         }
-        let needs = |pacer: &Pacer| pacer.need(now, costs);
+        let needs = |pacer: &Pacer| pacer.need(now, rest_ms, costs);
         let mut due: Vec<_> =
             pacers.values_mut().filter_map(|pacer| Some((needs(pacer)?, pacer))).collect();
         // Everybody gets the same share. Those who need less come first, and leave the rest to

@@ -141,10 +141,14 @@ which repeat while they are held.
 **Playing.** It goes on from where the slider stands, and after the last step comes the first.
 One thing plays at a time. Every step is seen: the next one comes when the time of the one before
 is over and that one is on screen. So a slow line makes it slower and leaves nothing out, and a
-step that cannot be loaded is seen as what it is and does not end it. At first it goes as fast as
-the pictures were taken, `Real time`, if the file says that these are 5 to 30 in a second. Else it
-is `10 per second`, or slower if so few steps would be over in less than two seconds. A speed that
-somebody chooses holds for everything that plays in this file.
+step that cannot be loaded is seen as what it is and does not end it. The one before stays until
+the next one has no holes, and for up to half a second until that is sharp. If this is not enough,
+the steps come without their details until one has them in time. Another slice that somebody takes
+while time plays does not wait for them.
+
+At first it goes as fast as the pictures were taken, `Real time`, if the file says that these are 5
+to 30 in a second. Else it is `10 per second`, or slower if so few steps would be over in less than
+two seconds. A speed that somebody chooses holds for everything that plays in this file.
 
 It stops at the step that is on screen when the button is pressed again, and when somebody
 measures, saves a picture or a video, or copies a picture. It stops, too, when anything else moves
@@ -750,7 +754,9 @@ examples.ts, testing.tsx  For tests: files as the engine describes them, and a s
 
 **One truth.** `LensState` holds everything a person has set for a file, for every
 channel, in the picture or not. It is plain data. The engine's `View` is worked out from
-it and not stored. Every input becomes a function `LensState → LensState`, or a `Gesture`:
+it and not stored. Only what is gone through step by step is not part of it: the player says that,
+or whoever makes a video, so that the engine loads the next steps ahead.
+Every input becomes a function `LensState → LensState`, or a `Gesture`:
 the engine moves its cameras itself, and its report says where they are. They are not part
 of the state. When a file returns, `place` gives the engine its cameras back.
 
@@ -772,7 +778,8 @@ as its query: the browser sends requests for one address one after the other.
 
 **The canvas** belongs to the engine, which replaces it when the GPU was lost. React
 renders an empty box for it and never touches it. Overlays are elements above it that
-take their place from `layout.ts` and the newest report.
+take their place from `layout.ts` and the newest report. Which slices are on it, and which time
+point, is `shown` in the report. The view may be ahead of that, while others load or are drawn.
 
 **The engine** belongs to the stage, not to a file: starting one takes seconds. It opens
 one file after the other, and `session/park.ts` keeps it for a minute after its box has left

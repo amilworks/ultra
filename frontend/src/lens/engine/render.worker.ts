@@ -130,7 +130,8 @@ const tick = (engine: LensRenderer) => {
     stop("lost", "the canvas has lost the GPU");
     return;
   }
-  const message = JSON.parse(engine.tick()) as TickMessage;
+  const isWaitedFor = capture !== null && !capture.taken;
+  const message = JSON.parse(engine.tick(isWaitedFor)) as TickMessage;
   for (const { id, affinity, rank, request } of message.start ?? []) {
     const port = ports[owners.of(affinity)];
     askedAt.set(id, port);

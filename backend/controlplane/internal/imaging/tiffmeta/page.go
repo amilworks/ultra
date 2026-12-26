@@ -9,13 +9,8 @@ import (
 
 type redirectedReader struct {
 	base           io.ReaderAt
-	reader         *io.SectionReader
 	order          binary.ByteOrder
 	firstIFDOffset uint32
-}
-
-func (reader *redirectedReader) Read(p []byte) (int, error) {
-	return reader.reader.Read(p)
 }
 
 func (reader *redirectedReader) ReadAt(p []byte, off int64) (int, error) {
@@ -33,7 +28,7 @@ func (reader *redirectedReader) ReadAt(p []byte, off int64) (int, error) {
 }
 
 // OpenPage gives a TIFF decoder, which only reads the first page of a file, another one.
-func OpenPage(file *os.File, page int) (io.Reader, error) {
+func OpenPage(file *os.File, page int) (*io.SectionReader, error) {
 	stat, err := file.Stat()
 	if err != nil {
 		return nil, err
@@ -49,10 +44,6 @@ func OpenPage(file *os.File, page int) (io.Reader, error) {
 	if page >= len(offsets) {
 		return nil, fmt.Errorf("TIFF IFD %d is unavailable", page)
 	}
-	return &redirectedReader{
-		base:           file,
-		reader:         io.NewSectionReader(file, 0, stat.Size()),
-		order:          order,
-		firstIFDOffset: offsets[page],
-	}, nil
+	redirected := &redirectedReader{base: file, order: order, firstIFDOffset: offsets[page]}
+	return io.NewSectionReader(redirected, 0, stat.Size()), nil
 }

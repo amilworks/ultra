@@ -10451,15 +10451,13 @@ func decodeUploadImage(path string, page int) (image.Image, func(), error) {
 // openUploadImage reads the header of a picture, or of one page of a TIFF file. Its pixels are read by decode.
 func openUploadImage(file *os.File, page int) (config image.Config, decode func() (image.Image, error), err error) {
 	if tiffmeta.IsTIFF(file) {
-		// The directory of a TIFF file is often at its end. Its own decoder reads there, while the image package
-		// would first read all that comes before it into memory.
-		var source io.Reader = file
+		source := io.NewSectionReader(file, 0, math.MaxInt64)
 		if page > 0 {
 			if source, err = tiffmeta.OpenPage(file, page); err != nil {
 				return image.Config{}, nil, err
 			}
 		}
-		config, err = tiff.DecodeConfig(source)
+		config, err = tiffmeta.DecodeConfig(source)
 		return config, func() (image.Image, error) { return tiff.Decode(source) }, err
 	}
 	config, _, err = image.DecodeConfig(file)

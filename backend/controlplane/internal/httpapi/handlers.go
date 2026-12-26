@@ -4629,7 +4629,7 @@ func (deps ServerDeps) respondUploadFileAlreadyCompleted(w http.ResponseWriter, 
 		writeStoreError(w, err)
 		return true
 	}
-	if ended.Status != session.Status {
+	if ended.Status == "completed" && session.Status != "completed" {
 		deps.recordUploadSessionCompleted(r.Context(), ended, principal)
 	}
 	deps.removeCompletedFileChunks(r.Context(), root, ended, file)
@@ -4656,30 +4656,9 @@ func (deps ServerDeps) handleCancelUploadSession(w http.ResponseWriter, r *http.
 		writeStoreError(w, err)
 		return
 	}
-	if session.Status == "canceled" || session.Status == "completed" {
-		writeError(w, http.StatusConflict, fmt.Errorf("upload session is %s", session.Status))
-		return
-	}
-	received, verified, committed, _, err := uploadSessionTotals(r.Context(), sessions, session.SessionID)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
 	// A second cancel is refused, so this one is finished even if its client leaves.
 	r = r.WithContext(context.WithoutCancel(r.Context()))
-	now := domain.Now()
-	session, err = sessions.UpdateUploadSession(r.Context(), domain.UpdateUploadSessionInput{
-		SessionID:      session.SessionID,
-		OwnerUserID:    session.OwnerUserID,
-		OwnerOrgID:     session.OwnerOrgID,
-		Status:         "canceled",
-		BytesReceived:  received,
-		BytesVerified:  verified,
-		BytesCommitted: committed,
-		Error:          "canceled by user",
-		UpdatedAt:      now,
-		Metadata:       session.Metadata,
-	})
+	session, err = changeUploadSessionStatus(r.Context(), sessions, session, "canceled", "canceled by user", uploadSessionOpen)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -4716,27 +4695,7 @@ func (deps ServerDeps) handleUploadSessionLifecycle(w http.ResponseWriter, r *ht
 		writeStoreError(w, err)
 		return
 	}
-	if session.Status == "canceled" || session.Status == "completed" {
-		writeError(w, http.StatusConflict, fmt.Errorf("upload session is %s", session.Status))
-		return
-	}
-	received, verified, committed, _, err := uploadSessionTotals(r.Context(), sessions, session.SessionID)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	session, err = sessions.UpdateUploadSession(r.Context(), domain.UpdateUploadSessionInput{
-		SessionID:      session.SessionID,
-		OwnerUserID:    session.OwnerUserID,
-		OwnerOrgID:     session.OwnerOrgID,
-		Status:         status,
-		BytesReceived:  received,
-		BytesVerified:  verified,
-		BytesCommitted: committed,
-		Error:          errorText,
-		UpdatedAt:      domain.Now(),
-		Metadata:       session.Metadata,
-	})
+	session, err = changeUploadSessionStatus(r.Context(), sessions, session, status, errorText, uploadSessionOpen)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -4767,6 +4726,42 @@ func uploadSessionTerminal(status string) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+func uploadSessionOpen(session domain.UploadSessionRecord) bool {
+	return !uploadSessionTerminal(session.Status)
+}
+
+// changeUploadSessionStatus gives a session another status if isAllowed agrees to the one that it has.
+// What another request makes of the session in the meantime is not written over: isAllowed is asked
+// once more. A refusal says which status the session has.
+func changeUploadSessionStatus(ctx context.Context, sessions uploadSessionStore, session domain.UploadSessionRecord, status string, errorText string, isAllowed func(domain.UploadSessionRecord) bool) (domain.UploadSessionRecord, error) {
+	for {
+		if !isAllowed(session) {
+			return session, store.Conflictf("upload session is %s", session.Status)
+		}
+		input := domain.UpdateUploadSessionInput{
+			SessionID:   session.SessionID,
+			OwnerUserID: session.OwnerUserID,
+			OwnerOrgID:  session.OwnerOrgID,
+			FromStatus:  session.Status,
+			Status:      status,
+			Error:       errorText,
+			UpdatedAt:   domain.Now(),
+			Metadata:    session.Metadata,
+		}
+		if status == "completed" {
+			input.CompletedAt = input.UpdatedAt
+		}
+		changed, err := sessions.UpdateUploadSession(ctx, input)
+		if !errors.Is(err, store.ErrConflict) {
+			return changed, err
+		}
+		session, err = sessions.GetUploadSessionForUser(ctx, session.SessionID, session.OwnerUserID, session.OwnerOrgID)
+		if err != nil {
+			return domain.UploadSessionRecord{}, err
+		}
 	}
 }
 
@@ -5080,61 +5075,31 @@ func endCompleteUploadSession(ctx context.Context, sessions uploadSessionStore, 
 		return session, nil
 	}
 	// All bytes can be in while an empty file is still to come.
-	_, _, _, allComplete, err := uploadSessionTotals(ctx, sessions, session.SessionID)
-	if err != nil || !allComplete {
+	if allComplete, err := uploadSessionFilesComplete(ctx, sessions, session.SessionID); err != nil || !allComplete {
 		return session, err
 	}
-	now := domain.Now()
-	return sessions.UpdateUploadSession(ctx, domain.UpdateUploadSessionInput{
-		SessionID:      session.SessionID,
-		OwnerUserID:    session.OwnerUserID,
-		OwnerOrgID:     session.OwnerOrgID,
-		Status:         "completed",
-		BytesReceived:  session.BytesReceived,
-		BytesVerified:  session.BytesVerified,
-		BytesCommitted: session.BytesCommitted,
-		UpdatedAt:      now,
-		CompletedAt:    now,
-		Metadata:       session.Metadata,
-	})
+	ended, err := changeUploadSessionStatus(ctx, sessions, session, "completed", "", uploadSessionOpen)
+	if errors.Is(err, store.ErrConflict) {
+		return ended, nil // It has ended meanwhile: with its last file, or with a cancel.
+	}
+	return ended, err
 }
 
-func uploadSessionTotals(ctx context.Context, sessions uploadSessionStore, sessionID string) (int64, int64, int64, bool, error) {
+func uploadSessionFilesComplete(ctx context.Context, sessions uploadSessionStore, sessionID string) (bool, error) {
 	if totalsStore, ok := sessions.(uploadSessionTotalsStore); ok {
 		totals, err := totalsStore.GetUploadSessionTotals(ctx, sessionID)
-		if err != nil {
-			return 0, 0, 0, false, err
-		}
-		return totals.BytesReceived, totals.BytesVerified, totals.BytesCommitted, totals.AllComplete, nil
+		return totals.AllComplete, err
 	}
 	files, err := sessions.ListUploadSessionFiles(ctx, sessionID)
 	if err != nil {
-		return 0, 0, 0, false, err
+		return false, err
 	}
-	chunks, err := uploadSessionChunksForFiles(ctx, sessions, sessionID, files)
-	if err != nil {
-		return 0, 0, 0, false, err
-	}
-	var received int64
-	var verified int64
-	var committed int64
-	allComplete := len(files) > 0
 	for _, file := range files {
-		if file.Status == "completed" {
-			committed += file.SizeBytes
-		} else {
-			allComplete = false
+		if file.Status != "completed" {
+			return false, nil
 		}
 	}
-	for _, chunk := range chunks {
-		if chunk.Status == "verified" || chunk.Status == "received" {
-			received += chunk.SizeBytes
-		}
-		if chunk.Status == "verified" {
-			verified += chunk.SizeBytes
-		}
-	}
-	return received, verified, committed, allComplete, nil
+	return len(files) > 0, nil
 }
 
 func validateCompleteUploadChunks(file domain.UploadSessionFileRecord, chunks []domain.UploadChunkRecord) error {

@@ -3032,47 +3032,42 @@ func (q *Queries) UpdateRunStatus(ctx context.Context, arg UpdateRunStatusParams
 
 const updateUploadSession = `-- name: UpdateUploadSession :one
 UPDATE control_upload_sessions
-SET status = $4,
-    bytes_received = $5,
-    bytes_verified = $6,
-    bytes_committed = $7,
-    error = $8,
-    updated_at = $9,
-    completed_at = $10,
-    metadata = $11
-WHERE session_id = $1
-  AND owner_user_id = $2
-  AND (COALESCE(owner_org_id, '') = '' OR owner_org_id = $3)
+SET status = $1,
+    error = $2,
+    updated_at = $3,
+    completed_at = $4,
+    metadata = $5
+WHERE session_id = $6
+  AND owner_user_id = $7
+  AND (COALESCE(owner_org_id, '') = '' OR owner_org_id = $8)
+  -- Another request can have changed it since the caller has looked.
+  AND status = $9
 RETURNING session_id, owner_user_id, owner_org_id, owner_role, project_id, source_type, status, total_bytes, bytes_received, bytes_verified, bytes_committed, idempotency_key, browser_fingerprint, error, created_at, updated_at, completed_at, metadata
 `
 
 type UpdateUploadSessionParams struct {
-	SessionID      string             `json:"session_id"`
-	OwnerUserID    string             `json:"owner_user_id"`
-	OwnerOrgID     pgtype.Text        `json:"owner_org_id"`
-	Status         string             `json:"status"`
-	BytesReceived  int64              `json:"bytes_received"`
-	BytesVerified  int64              `json:"bytes_verified"`
-	BytesCommitted int64              `json:"bytes_committed"`
-	Error          pgtype.Text        `json:"error"`
-	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
-	CompletedAt    pgtype.Timestamptz `json:"completed_at"`
-	Metadata       []byte             `json:"metadata"`
+	Status      string             `json:"status"`
+	Error       pgtype.Text        `json:"error"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+	CompletedAt pgtype.Timestamptz `json:"completed_at"`
+	Metadata    []byte             `json:"metadata"`
+	SessionID   string             `json:"session_id"`
+	OwnerUserID string             `json:"owner_user_id"`
+	OwnerOrgID  pgtype.Text        `json:"owner_org_id"`
+	FromStatus  string             `json:"from_status"`
 }
 
 func (q *Queries) UpdateUploadSession(ctx context.Context, arg UpdateUploadSessionParams) (ControlUploadSession, error) {
 	row := q.db.QueryRow(ctx, updateUploadSession,
-		arg.SessionID,
-		arg.OwnerUserID,
-		arg.OwnerOrgID,
 		arg.Status,
-		arg.BytesReceived,
-		arg.BytesVerified,
-		arg.BytesCommitted,
 		arg.Error,
 		arg.UpdatedAt,
 		arg.CompletedAt,
 		arg.Metadata,
+		arg.SessionID,
+		arg.OwnerUserID,
+		arg.OwnerOrgID,
+		arg.FromStatus,
 	)
 	var i ControlUploadSession
 	err := row.Scan(

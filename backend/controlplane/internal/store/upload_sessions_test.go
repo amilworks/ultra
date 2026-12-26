@@ -106,6 +106,51 @@ func checkCompletedUploadFileStays(t *testing.T, sessions interface {
 	}
 }
 
+func TestMemoryStoreChangesOnlyTheUploadStatusThatTheCallerHasSeen(t *testing.T) {
+	t.Parallel()
+	checkUploadStatusIsChangedOnlyAsSeen(t, NewMemoryStore())
+}
+
+func TestPostgresStoreChangesOnlyTheUploadStatusThatTheCallerHasSeen(t *testing.T) {
+	checkUploadStatusIsChangedOnlyAsSeen(t, appendEventTestStore(t))
+}
+
+func checkUploadStatusIsChangedOnlyAsSeen(t *testing.T, sessions interface {
+	CreateUploadSession(context.Context, domain.CreateUploadSessionInput) (domain.UploadSessionRecord, error)
+	UpdateUploadSession(context.Context, domain.UpdateUploadSessionInput) (domain.UploadSessionRecord, error)
+	UpsertUploadSessionFile(context.Context, domain.UpsertUploadSessionFileInput) (domain.UploadSessionFileRecord, error)
+	UploadSessionsByID(context.Context, []string) (map[string]domain.UploadSessionRecord, error)
+}) {
+	t.Helper()
+	ctx := context.Background()
+	sessionID := domain.NewID("session")
+	if _, err := sessions.CreateUploadSession(ctx, domain.CreateUploadSessionInput{SessionID: sessionID, OwnerUserID: "u", TotalBytes: 5}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sessions.UpsertUploadSessionFile(ctx, domain.UpsertUploadSessionFileInput{
+		SessionID: sessionID, FileToken: "scan", OriginalName: "scan.tif", SizeBytes: 5, Status: "completed",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	change := func(id string, from string, to string) error {
+		_, err := sessions.UpdateUploadSession(ctx, domain.UpdateUploadSessionInput{SessionID: id, OwnerUserID: "u", FromStatus: from, Status: to})
+		return err
+	}
+	if err := change(sessionID, "active", "completed"); err != nil {
+		t.Fatalf("active to completed: %v", err)
+	}
+	if err := change(sessionID, "active", "paused"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("pausing what was active: %v, want ErrConflict", err)
+	}
+	if err := change(domain.NewID("unknown_session"), "active", "paused"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("pausing a session that does not exist: %v, want ErrNotFound", err)
+	}
+	stored, err := sessions.UploadSessionsByID(ctx, []string{sessionID})
+	if err != nil || stored[sessionID].Status != "completed" || stored[sessionID].BytesCommitted != 5 {
+		t.Fatalf("session = %+v err=%v, want it completed with its 5 bytes", stored[sessionID], err)
+	}
+}
+
 func TestMemoryStoreSaysThatAllIsThereOnlyWithTheLastFile(t *testing.T) {
 	t.Parallel()
 	checkAllCompleteWithTheLastFile(t, NewMemoryStore())

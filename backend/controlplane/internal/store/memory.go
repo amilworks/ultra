@@ -36,6 +36,9 @@ var (
 // it could never be completed again.
 var errUploadSessionFileCompleted = fmt.Errorf("%w: a completed upload file stays completed", ErrConflict)
 
+// errUploadSessionStatusChanged refuses to write over a status that the caller has not seen.
+var errUploadSessionStatusChanged = fmt.Errorf("%w: the upload session has another status by now", ErrConflict)
+
 const defaultResourceRetention = 30 * 24 * time.Hour
 
 type uploadSessionStats struct {
@@ -2290,12 +2293,12 @@ func (s *MemoryStore) UpdateUploadSession(ctx context.Context, input domain.Upda
 	if !ok || !resourceVisibleToOwner(domain.ResourceRecord{OwnerUserID: session.OwnerUserID, OwnerOrgID: session.OwnerOrgID}, input.OwnerUserID, input.OwnerOrgID) {
 		return domain.UploadSessionRecord{}, ErrNotFound
 	}
+	if session.Status != strings.TrimSpace(input.FromStatus) {
+		return domain.UploadSessionRecord{}, errUploadSessionStatusChanged
+	}
 	if strings.TrimSpace(input.Status) != "" {
 		session.Status = strings.TrimSpace(input.Status)
 	}
-	session.BytesReceived = input.BytesReceived
-	session.BytesVerified = input.BytesVerified
-	session.BytesCommitted = input.BytesCommitted
 	session.Error = strings.TrimSpace(input.Error)
 	session.UpdatedAt = input.UpdatedAt
 	if session.UpdatedAt.IsZero() {

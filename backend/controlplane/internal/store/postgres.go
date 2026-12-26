@@ -3586,18 +3586,22 @@ func (s *PostgresStore) UpdateUploadSession(ctx context.Context, input domain.Up
 		updatedAt = domain.Now()
 	}
 	row, err := s.queries.UpdateUploadSession(ctx, sqlc.UpdateUploadSessionParams{
-		SessionID:      strings.TrimSpace(input.SessionID),
-		OwnerUserID:    strings.TrimSpace(input.OwnerUserID),
-		OwnerOrgID:     nullableText(input.OwnerOrgID),
-		Status:         strings.TrimSpace(input.Status),
-		BytesReceived:  input.BytesReceived,
-		BytesVerified:  input.BytesVerified,
-		BytesCommitted: input.BytesCommitted,
-		Error:          nullableText(input.Error),
-		UpdatedAt:      timestamptz(updatedAt),
-		CompletedAt:    nullableTimestamptz(input.CompletedAt),
-		Metadata:       jsonBytes(input.Metadata),
+		SessionID:   strings.TrimSpace(input.SessionID),
+		OwnerUserID: strings.TrimSpace(input.OwnerUserID),
+		OwnerOrgID:  nullableText(input.OwnerOrgID),
+		FromStatus:  strings.TrimSpace(input.FromStatus),
+		Status:      strings.TrimSpace(input.Status),
+		Error:       nullableText(input.Error),
+		UpdatedAt:   timestamptz(updatedAt),
+		CompletedAt: nullableTimestamptz(input.CompletedAt),
+		Metadata:    jsonBytes(input.Metadata),
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		if _, err := s.GetUploadSessionForUser(ctx, input.SessionID, input.OwnerUserID, input.OwnerOrgID); err != nil {
+			return domain.UploadSessionRecord{}, err
+		}
+		return domain.UploadSessionRecord{}, errUploadSessionStatusChanged
+	}
 	if err != nil {
 		return domain.UploadSessionRecord{}, mapPgError(err)
 	}

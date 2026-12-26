@@ -970,6 +970,61 @@ func TestCanceledSessionStaysCanceledWhenAFileIsStillCompleted(t *testing.T) {
 	assertNothingStagedSoon(t, root)
 }
 
+// Two requests can reach the same upload at once, and the slower one has not seen how the other ended it.
+func TestPauseResumeAndCancelLeaveAnEndThatTheyHaveNotSeen(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ action, writes, end string }{
+		{action: "pause", writes: "paused", end: "completed"},
+		{action: "resume", writes: "active", end: "canceled"},
+		{action: "cancel", writes: "canceled", end: "completed"},
+	} {
+		t.Run(test.action, func(t *testing.T) {
+			t.Parallel()
+			controlStore := &stepStore{MemoryStore: store.NewMemoryStore()}
+			router, _ := chunkTestRouter(t, controlStore)
+			payload := []byte("ended while another request is at work")
+			sessionID := startChunkTestUpload(t, router, "upload", payload)
+			sendInTwoChunks(t, router, sessionID, payload)
+			controlStore.onceBefore(test.writes, func(context.Context) error {
+				if test.end == "canceled" {
+					postToUploadSession(t, router, sessionID, "cancel", http.StatusOK)
+				} else {
+					completeForChunkTest(t, router, sessionID, "scan")
+				}
+				return nil
+			})
+
+			refused := postToUploadSession(t, router, sessionID, test.action, http.StatusConflict).Body.String()
+			if want := `{"error":"upload session is ` + test.end + `"}`; strings.TrimSpace(refused) != want {
+				t.Fatalf("%s = %s, want %s", test.action, refused, want)
+			}
+			session, err := controlStore.GetUploadSessionForUser(context.Background(), sessionID, chunkTestUser, chunkTestOrg)
+			if err != nil || session.Status != test.end {
+				t.Fatalf("session after the late %s = %s err=%v, want %s", test.action, session.Status, err, test.end)
+			}
+		})
+	}
+}
+
+// PostgreSQL adds every file to the counters of its session. A pause that writes them as it has read them
+// takes one away again, and the session never ends.
+func TestAPauseBesideACompletionLosesNoBytes(t *testing.T) {
+	t.Parallel()
+	controlStore := &stepStore{MemoryStore: store.NewMemoryStore()}
+	router, _ := chunkTestRouter(t, controlStore)
+	sessionID := startFolderUpload(t, router, "folder", map[string]string{"run/a.csv": "0123", "run/b.csv": "4567"})
+	controlStore.onceBefore("paused", func(context.Context) error {
+		completeForChunkTest(t, router, sessionID, "run_a.csv")
+		return nil
+	})
+
+	postToUploadSession(t, router, sessionID, "pause", http.StatusOK)
+	session, err := controlStore.GetUploadSessionForUser(context.Background(), sessionID, chunkTestUser, chunkTestOrg)
+	if err != nil || session.Status != "paused" || session.BytesCommitted != 4 || session.BytesReceived != 8 {
+		t.Fatalf("session after the pause = %+v err=%v, want 8 bytes received and 4 of them committed", session, err)
+	}
+}
+
 func TestCancelWaitsForAMemberThatIsBeingMoved(t *testing.T) {
 	t.Parallel()
 	// The third lookup is the last look at the upload before the member is moved.

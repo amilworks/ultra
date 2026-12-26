@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -274,8 +275,62 @@ func TestScene3dViewerHidesCalibrationBoundToAnotherSource(t *testing.T) {
 		},
 	}
 
-	if calibration, ok := scene3dCalibrationForViewer(record); ok || calibration != nil {
+	if calibration, ok := scene3dCalibrationForViewer(record); ok {
 		t.Fatalf("stale source calibration reached viewer: %#v", calibration)
+	}
+}
+
+func TestScene3dCalibrationNeedsEveryKeyAndNoOther(t *testing.T) {
+	t.Parallel()
+
+	sourceSHA := strings.Repeat("a", 64)
+	stored := domain.JSONMap{
+		"version":               1.0,
+		"source_sha256":         sourceSHA,
+		"revision":              3.0,
+		"signed_up_axis":        "-y",
+		"handedness":            "left",
+		"units":                 "um",
+		"units_per_source_unit": 2.5,
+	}
+	shown := func(calibration domain.JSONMap) bool {
+		_, ok := scene3dCalibrationForViewer(resourceRecord{
+			SHA256:   sourceSHA,
+			Metadata: domain.JSONMap{"ultra_scene3d_calibration_v1": calibration},
+		})
+		return ok
+	}
+	accepted := func(calibration domain.JSONMap) bool {
+		_, _, err := validateScene3dCalibrationMetadata(calibration, sourceSHA)
+		return err == nil
+	}
+	sent := maps.Clone(stored)
+	delete(sent, "revision")
+	sent["expected_revision"] = 3.0
+
+	for _, side := range []struct {
+		name     string
+		complete domain.JSONMap
+		reads    func(domain.JSONMap) bool
+	}{{"stored", stored, shown}, {"sent", sent, accepted}} {
+		if !side.reads(side.complete) {
+			t.Errorf("%s: the complete calibration is refused", side.name)
+		}
+		for key := range side.complete {
+			incomplete := maps.Clone(side.complete)
+			delete(incomplete, key)
+			if side.reads(incomplete) {
+				t.Errorf("%s: accepted without %s", side.name, key)
+			}
+		}
+		more := maps.Clone(side.complete)
+		more["camera"] = "front"
+		if side.reads(more) {
+			t.Errorf("%s: accepted with an unknown key", side.name)
+		}
+	}
+	if shown(sent) || accepted(stored) {
+		t.Error("a calibration to store and a stored one are taken for each other")
 	}
 }
 

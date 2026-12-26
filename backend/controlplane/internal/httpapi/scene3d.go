@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -66,7 +67,10 @@ const (
 	scene3dFailureBackoff = time.Hour
 )
 
-var errScene3dChunkAdmission = errors.New("scene chunk in-flight byte budget is exhausted")
+var (
+	errScene3dChunkAdmission = errors.New("scene chunk in-flight byte budget is exhausted")
+	errScene3dCalibration    = errors.New("3D scene calibration metadata is invalid for this source")
+)
 
 // scene3dChunkInFlightBudget bounds concurrent chunk delivery so ten simultaneous
 // scene opens (each streaming megabyte-class chunks) cannot exhaust the edge node.
@@ -498,102 +502,57 @@ func (deps ServerDeps) writeScene3dViewer(w http.ResponseWriter, record resource
 	writeJSON(w, http.StatusOK, response)
 }
 
-func validateScene3dCalibrationMetadata(value any, sourceSHA string) (map[string]any, int, error) {
-	raw, ok := jsonObject(value)
-	if !ok || !hasOnlyJSONKeys(
-		raw,
-		"version",
-		"source_sha256",
-		"expected_revision",
-		"signed_up_axis",
-		"handedness",
-		"units",
-		"units_per_source_unit",
-	) {
-		return nil, 0, errors.New("3D scene calibration metadata is malformed")
-	}
-	version, versionOK := jsonInt(raw["version"])
-	expectedRevision, revisionOK := jsonInt(raw["expected_revision"])
-	calibrationSHA, shaOK := raw["source_sha256"].(string)
-	axis, axisOK := raw["signed_up_axis"].(string)
-	handedness, handednessOK := raw["handedness"].(string)
-	units, unitsOK := raw["units"].(string)
-	scale, scaleOK := jsonFiniteFloat(raw["units_per_source_unit"])
-	if !versionOK || version != 1 || !revisionOK || expectedRevision < 0 ||
-		!shaOK || strings.TrimSpace(calibrationSHA) != strings.TrimSpace(sourceSHA) ||
-		!axisOK || !scene3dSignedAxisAllowed(axis) ||
-		!handednessOK || (handedness != "right" && handedness != "left") ||
-		!unitsOK || !scene3dUnitAllowed(units) ||
-		!scaleOK || scale < 1e-12 || scale > 1e12 {
-		return nil, 0, errors.New("3D scene calibration metadata is invalid for this source")
-	}
-	return map[string]any{
-		"version":               1,
-		"source_sha256":         strings.TrimSpace(calibrationSHA),
-		"revision":              expectedRevision + 1,
-		"signed_up_axis":        axis,
-		"handedness":            handedness,
-		"units":                 units,
-		"units_per_source_unit": scale,
-	}, expectedRevision, nil
+// scene3dCalibration is what a person said about the axes and the size of a scene. A client names the revision that it
+// replaces, a stored calibration names its own.
+type scene3dCalibration struct {
+	Version            int     `json:"version"`
+	SourceSHA256       string  `json:"source_sha256"`
+	ExpectedRevision   *int    `json:"expected_revision,omitempty"`
+	Revision           *int    `json:"revision,omitempty"`
+	SignedUpAxis       string  `json:"signed_up_axis"`
+	Handedness         string  `json:"handedness"`
+	Units              string  `json:"units"`
+	UnitsPerSourceUnit float64 `json:"units_per_source_unit"`
 }
 
-func scene3dCalibrationForViewer(record resourceRecord) (map[string]any, bool) {
-	raw, ok := jsonObject(record.Metadata["ultra_scene3d_calibration_v1"])
-	if !ok || !hasOnlyJSONKeys(
-		raw,
-		"version",
-		"source_sha256",
-		"revision",
-		"signed_up_axis",
-		"handedness",
-		"units",
-		"units_per_source_unit",
-	) {
-		return nil, false
+// readScene3dCalibration accepts a calibration only for the file that it was made for.
+func readScene3dCalibration(value any, sourceSHA string) (scene3dCalibration, error) {
+	var calibration scene3dCalibration
+	if !readExactJSONObject(value, &calibration) {
+		return scene3dCalibration{}, errors.New("3D scene calibration metadata is malformed")
 	}
-	version, versionOK := jsonInt(raw["version"])
-	revision, revisionOK := jsonInt(raw["revision"])
-	calibrationSHA, shaOK := raw["source_sha256"].(string)
-	axis, axisOK := raw["signed_up_axis"].(string)
-	handedness, handednessOK := raw["handedness"].(string)
-	units, unitsOK := raw["units"].(string)
-	scale, scaleOK := jsonFiniteFloat(raw["units_per_source_unit"])
-	if !versionOK || version != 1 || !revisionOK || revision < 1 ||
-		!shaOK || strings.TrimSpace(calibrationSHA) != strings.TrimSpace(record.SHA256) ||
-		!axisOK || !scene3dSignedAxisAllowed(axis) ||
-		!handednessOK || (handedness != "right" && handedness != "left") ||
-		!unitsOK || !scene3dUnitAllowed(units) ||
-		!scaleOK || scale < 1e-12 || scale > 1e12 {
-		return nil, false
+	calibration.SourceSHA256 = strings.TrimSpace(calibration.SourceSHA256)
+	if calibration.Version != 1 || calibration.SourceSHA256 != strings.TrimSpace(sourceSHA) ||
+		!slices.Contains([]string{"+x", "-x", "+y", "-y", "+z", "-z"}, calibration.SignedUpAxis) ||
+		!slices.Contains([]string{"right", "left"}, calibration.Handedness) ||
+		!slices.Contains([]string{"arbitrary", "m", "cm", "mm", "um", "nm"}, calibration.Units) ||
+		calibration.UnitsPerSourceUnit < 1e-12 || calibration.UnitsPerSourceUnit > 1e12 {
+		return scene3dCalibration{}, errScene3dCalibration
 	}
-	return map[string]any{
-		"version":               1,
-		"source_sha256":         strings.TrimSpace(calibrationSHA),
-		"revision":              revision,
-		"signed_up_axis":        axis,
-		"handedness":            handedness,
-		"units":                 units,
-		"units_per_source_unit": scale,
-	}, true
+	return calibration, nil
 }
 
-func scene3dSignedAxisAllowed(value string) bool {
-	switch value {
-	case "+x", "-x", "+y", "-y", "+z", "-z":
-		return true
-	default:
-		return false
+// validateScene3dCalibrationMetadata returns what to store for the calibration that a client sent, and the revision that
+// it replaces.
+func validateScene3dCalibrationMetadata(value any, sourceSHA string) (domain.JSONMap, int, error) {
+	calibration, err := readScene3dCalibration(value, sourceSHA)
+	if err != nil {
+		return nil, 0, err
 	}
+	if calibration.Revision != nil || calibration.ExpectedRevision == nil || *calibration.ExpectedRevision < 0 {
+		return nil, 0, errScene3dCalibration
+	}
+	replaced := *calibration.ExpectedRevision
+	next := replaced + 1
+	calibration.ExpectedRevision, calibration.Revision = nil, &next
+	stored, err := storedJSON(calibration)
+	return stored, replaced, err
 }
 
-func scene3dUnitAllowed(value string) bool {
-	switch value {
-	case "arbitrary", "m", "cm", "mm", "um", "nm":
-		return true
-	default:
-		return false
-	}
+func scene3dCalibrationForViewer(record resourceRecord) (scene3dCalibration, bool) {
+	calibration, err := readScene3dCalibration(record.Metadata["ultra_scene3d_calibration_v1"], record.SHA256)
+	return calibration, err == nil && calibration.ExpectedRevision == nil &&
+		calibration.Revision != nil && *calibration.Revision >= 1
 }
 
 func scene3dMessage(info scene3d.Info, status string) string {

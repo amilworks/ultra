@@ -1076,6 +1076,13 @@ func (deps ServerDeps) handleTrainingBenchmarkResult(w http.ResponseWriter, r *h
 	if !decodeJSON(w, r, &request) {
 		return
 	}
+	if job.JobType != "training.benchmark" || trainingJobTerminal(job.Status) ||
+		request.ModelVersionID != jsonMapString(job.Params, "model_version_id") ||
+		request.GoldSetID != jsonMapString(job.Params, "gold_set_id") ||
+		request.GoldSetContentHash != jsonMapString(job.Params, "gold_set_content_hash") {
+		writeError(w, http.StatusConflict, errors.New("benchmark results are accepted only from the running benchmark job for this version and gold set"))
+		return
+	}
 	result, evalErr := deps.evaluateAndStampBenchmark(r.Context(), training, job.ModelKey, request.ModelVersionID,
 		request.GoldSetID, request.GoldSetContentHash, request.MetricSchema, request.KernelVersion,
 		request.Metrics, request.ReportURI)

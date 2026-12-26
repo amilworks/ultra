@@ -818,6 +818,56 @@ func TestTrainingStatusEchoesRunningFinetuneProgress(t *testing.T) {
 	}
 }
 
+func TestTrainingBenchmarkResultComesFromItsRunningJob(t *testing.T) {
+	t.Parallel()
+	router, mem, _ := newTrainingTestRouter(t)
+	goldSetID, goldHash := freezeGoldViaAPI(t, router, "yolov5_rarespot", "populated")
+	other, err := mem.CreateTrainingModelVersion(t.Context(), domain.CreateTrainingModelVersionInput{
+		LineageID: store.TrainingSeedLineageID, ModelKey: store.TrainingSeedModelKey, Status: "candidate",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dispatch := func(path string) string {
+		rec, job := doJSON(t, router, http.MethodPost, "/v2/training/models/yolov5_rarespot"+path, nil)
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("dispatch %s = %d body=%s", path, rec.Code, rec.Body)
+		}
+		return job["job_id"].(string)
+	}
+	benchmark, sync := dispatch("/benchmark/run"), dispatch("/sync")
+	post := func(jobID, key, value string) int {
+		body := map[string]any{
+			"model_version_id": store.TrainingSeedVersionID, "gold_set_id": goldSetID, "gold_set_content_hash": goldHash,
+			"metric_schema": "detection.v1", "kernel_version": "yolov5_two_pass/v1", "metrics": passingDetectionMetrics(0.83),
+		}
+		if key != "" {
+			body[key] = value
+		}
+		rec, _ := doJSON(t, router, http.MethodPost, "/v2/training/jobs/"+jobID+"/benchmark-result", body)
+		return rec.Code
+	}
+	for name, code := range map[string]int{
+		"a sync job":          post(sync, "", ""),
+		"another version":     post(benchmark, "model_version_id", other.VersionID),
+		"another gold set":    post(benchmark, "gold_set_id", "another"),
+		"another gold digest": post(benchmark, "gold_set_content_hash", "another"),
+	} {
+		if code != http.StatusConflict {
+			t.Errorf("result for %s = %d, want 409", name, code)
+		}
+	}
+	if code := post(benchmark, "", ""); code != http.StatusOK {
+		t.Fatalf("result of the running benchmark = %d", code)
+	}
+	if _, err := mem.UpdateTrainingJobStatus(t.Context(), domain.UpdateTrainingJobStatusInput{JobID: benchmark, Status: "succeeded"}); err != nil {
+		t.Fatal(err)
+	}
+	if code := post(benchmark, "", ""); code != http.StatusConflict {
+		t.Fatalf("result of a finished benchmark = %d, want 409", code)
+	}
+}
+
 // rollbackDuringSync restores another version while a sync result is evaluated:
 // after the model status was read, before it is written.
 type rollbackDuringSync struct {

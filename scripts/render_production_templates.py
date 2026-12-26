@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render production reverse-proxy templates from server-side env files."""
+"""Render the production Caddy configuration from server-side env files."""
 
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ def main() -> int:
     parser.add_argument(
         "--output-dir",
         required=True,
-        help="Directory where rendered nginx configs should be written",
+        help="Directory where the rendered configuration is written",
     )
     args = parser.parse_args()
 
@@ -56,23 +56,13 @@ def main() -> int:
         env.update(load_env(Path(extra_env).expanduser().resolve()))
     selected_templates = set(args.template)
 
-    template_dirs = [
-        repo_root / "deploy" / "nginx",
-        repo_root / "deploy" / "caddy",
-    ]
-    for template_dir in template_dirs:
-        if not template_dir.exists():
+    for template_path in sorted((repo_root / "deploy" / "caddy").glob("*.template")):
+        if selected_templates and template_path.name not in selected_templates:
             continue
-        for template_path in sorted(template_dir.glob("*.template")):
-            if selected_templates and template_path.name not in selected_templates:
-                continue
-            rendered = Template(template_path.read_text(encoding="utf-8")).substitute(env)
-            target_name = template_path.name
-            if target_name.endswith(".template"):
-                target_name = target_name[: -len(".template")]
-            (output_dir / target_name).write_text(rendered, encoding="utf-8")
+        rendered = Template(template_path.read_text(encoding="utf-8")).substitute(env)
+        (output_dir / template_path.stem).write_text(rendered, encoding="utf-8")
 
-    print(f"Rendered proxy configs to {output_dir}")
+    print(f"Rendered the Caddy configuration to {output_dir}")
     return 0
 
 

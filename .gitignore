@@ -95,7 +95,6 @@ postgresql:/
 # failed image.
 *.pt
 !data/models/yolo/.gitkeep
-data/runtime/MedSAM2/
 
 # OS/editor noise
 .DS_Store

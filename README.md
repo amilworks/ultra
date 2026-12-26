@@ -327,13 +327,11 @@ http://localhost:11434
 
 ## Optional Assets
 
-The repo does not vendor large model weights or scientific checkpoints. If you want the full imaging tool surface locally, provision these separately:
+The repo does not vendor model weights. Prairie-dog detection and its fine-tuning need one file, which you provide yourself:
 
-- `data/models/medsam2/checkpoints/`
-- `data/models/sam3/`
-- YOLO or prairie-dog weights such as `RareSpotWeights.pt` and `yolo26x.pt`
+- `data/models/yolo/RareSpotWeights.pt`
 
-The absence of those assets does not stop the web stack from booting. It only narrows which tools can run successfully.
+The stack starts without it. The sandbox image takes the file in when it is built, so put it there before `make up` or `make codeexec-image`.
 
 ## Repo Layout
 

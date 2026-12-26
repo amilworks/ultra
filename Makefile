@@ -1,4 +1,4 @@
-.PHONY: help install dev dev-stack run run-reload run-frontend restart-dev stop-dev status-dev restart-control-stack stop-control-stack status-control-stack deploy-control-stack release-artifact test test-chat-stack verify-integration postgres-up postgres-init postgres-down postgres-logs postgres-psql postgres-reset test-postgres-store migrate-run-store-postgres control-migrate lint format clean codeexec-image roll-workers ocr-golden-eval frontend-lint frontend-type-check frontend-test-unit frontend-test-smoke frontend-quality frontend-autonomy-test control-test control-integration control-soak control-run control-tidy control-generate deepagents-worker-lock deepagents-worker-lock-check deepagents-worker-env-check deepagents-test deepagents-worker-test deepagents-autonomy-test deepagents-smoke autonomy-live-smoke delegation-live-smoke async-delegation-live-smoke rigor-live-smoke episodic-live-smoke autonomy-gate up up-detached down down-clean logs ps scale-workers
+.PHONY: help install dev dev-stack run run-reload run-frontend restart-dev stop-dev status-dev restart-control-stack stop-control-stack status-control-stack deploy-control-stack release-artifact test test-chat-stack verify-integration postgres-up postgres-init postgres-down postgres-logs postgres-psql postgres-reset control-migrate lint format clean codeexec-image roll-workers ocr-golden-eval frontend-lint frontend-type-check frontend-test-unit frontend-test-smoke frontend-quality frontend-autonomy-test control-test control-integration control-soak control-run control-tidy control-generate deepagents-worker-lock deepagents-worker-lock-check deepagents-worker-env-check deepagents-test deepagents-worker-test deepagents-autonomy-test deepagents-smoke autonomy-live-smoke delegation-live-smoke async-delegation-live-smoke rigor-live-smoke episodic-live-smoke autonomy-gate up up-detached down down-clean logs ps scale-workers
 .PHONY: codex-verify
 
 CODEX_PYTHON ?= python3
@@ -126,28 +126,6 @@ postgres-psql: ## Open psql shell in local Postgres container
 postgres-reset: ## Drop local Postgres data volume directory
 	docker compose -f docker-compose.postgres.yml down -v
 	rm -rf data/postgres
-
-test-postgres-store: ## Run Postgres integration tests (requires RUN_STORE_POSTGRES_TEST_DSN)
-	@if [ ! -f tests/test_run_store_postgres.py ]; then \
-		echo "No dedicated Postgres store test is present in tests/."; \
-		exit 0; \
-	fi
-	@DSN="$${RUN_STORE_POSTGRES_TEST_DSN:-postgresql://postgres:postgres@127.0.0.1:55432/bisque_ultra_test}"; \
-	if command -v uv >/dev/null 2>&1; then \
-		RUN_STORE_POSTGRES_TEST_DSN="$$DSN" uv run pytest tests/test_run_store_postgres.py; \
-	else \
-		RUN_STORE_POSTGRES_TEST_DSN="$$DSN" ./.venv/bin/pytest tests/test_run_store_postgres.py; \
-	fi
-
-migrate-run-store-postgres: ## Migrate SQLite run-store to Postgres (set SQLITE_RUN_STORE_PATH + POSTGRES_RUN_STORE_DSN)
-	@SQLITE_PATH="$${SQLITE_RUN_STORE_PATH:-data/runs.db}"; \
-	POSTGRES_DSN="$${POSTGRES_RUN_STORE_DSN:-postgresql://postgres:postgres@127.0.0.1:55432/bisque_ultra}"; \
-	TRUNCATE_FLAG=""; if [ "$$MIGRATE_TRUNCATE" = "1" ]; then TRUNCATE_FLAG="--truncate-target"; fi; \
-	if command -v uv >/dev/null 2>&1; then \
-		uv run python scripts/migrate_run_store_to_postgres.py --sqlite-path "$$SQLITE_PATH" --postgres-dsn "$$POSTGRES_DSN" $$TRUNCATE_FLAG; \
-	else \
-		./.venv/bin/python scripts/migrate_run_store_to_postgres.py --sqlite-path "$$SQLITE_PATH" --postgres-dsn "$$POSTGRES_DSN" $$TRUNCATE_FLAG; \
-	fi
 
 control-migrate: ## Apply the Go control-plane Postgres schema
 	cd backend/controlplane && go run ./cmd/ultra-control migrate

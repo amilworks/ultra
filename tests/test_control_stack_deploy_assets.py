@@ -404,21 +404,7 @@ def test_systemd_units_run_go_control_and_deepagents_workers() -> None:
     assert "EnvironmentFile=/etc/ultra/ultra-backend.env" in deepagents
 
 
-def test_proxy_templates_route_modern_app_to_go_control_plane() -> None:
-    nginx_templates = [
-        read_repo_file("deploy/nginx/ultra.conf.template"),
-        read_repo_file("deploy/nginx/ultra-single-host.conf.template"),
-    ]
-    for template in nginx_templates:
-        assert "upstream ultra_control" in template
-        assert "server 127.0.0.1:8000" in template
-        assert "location /v2/" in template
-        assert "proxy_pass http://ultra_control" in template
-        assert "location = /v1/health" in template
-        assert "location /v1/config" in template
-        assert "location /v1/session" in template
-        assert "proxy_buffering off" in template
-
+def test_caddy_template_routes_the_app_to_the_control_plane() -> None:
     caddy = read_repo_file("deploy/caddy/Caddyfile.single-host.template")
     assert "@api path /v1/* /v2/* /v3/* /docs* /openapi.json" in caddy
     assert "handle @api" in caddy

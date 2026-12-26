@@ -4,6 +4,8 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
@@ -145,4 +147,380 @@ func (s *MemoryStore) createResourceEventsLocked(events []domain.AppendResourceE
 		}
 	}
 	return nil
+}
+
+func (s *MemoryStore) UpsertResource(ctx context.Context, input domain.UpsertResourceInput) (domain.ResourceRecord, error) {
+	_ = ctx
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.upsertResourceLocked(input)
+}
+
+func (s *MemoryStore) upsertResourceLocked(input domain.UpsertResourceInput) (domain.ResourceRecord, error) {
+	resourceID := input.ResourceID
+	if resourceID == "" {
+		resourceID = domain.NewID("file")
+	}
+	if !domain.IsCanonicalResourceID(resourceID) {
+		return domain.ResourceRecord{}, ErrConflict
+	}
+	if _, purged := s.resourcePurgeTombstones[resourceID]; purged {
+		return domain.ResourceRecord{}, ErrConflict
+	}
+	existing, exists := s.resources[resourceID]
+	ownerUserID := strings.TrimSpace(input.OwnerUserID)
+	if ownerUserID == "" {
+		ownerUserID = "local-user"
+	}
+	sourceType := strings.TrimSpace(input.SourceType)
+	if sourceType == "" {
+		sourceType = "upload"
+	}
+	resourceKind := strings.TrimSpace(input.ResourceKind)
+	if resourceKind == "" {
+		resourceKind = "file"
+	}
+	status := strings.TrimSpace(input.Status)
+	if status == "" {
+		status = "active"
+	}
+	now := domain.Now()
+	createdAt := input.CreatedAt
+	if createdAt.IsZero() {
+		if exists && !existing.CreatedAt.IsZero() {
+			createdAt = existing.CreatedAt
+		} else {
+			createdAt = now
+		}
+	}
+	updatedAt := input.UpdatedAt
+	if updatedAt.IsZero() {
+		updatedAt = now
+	}
+	resource := domain.ResourceRecord{
+		ResourceID:         resourceID,
+		OriginalName:       strings.TrimSpace(input.OriginalName),
+		ContentType:        strings.TrimSpace(input.ContentType),
+		SizeBytes:          input.SizeBytes,
+		SHA256:             strings.TrimSpace(input.SHA256),
+		StorageURI:         strings.TrimSpace(input.StorageURI),
+		StoragePath:        strings.TrimSpace(input.StoragePath),
+		SourceType:         sourceType,
+		ResourceKind:       resourceKind,
+		SourceURI:          strings.TrimSpace(input.SourceURI),
+		ProjectID:          strings.TrimSpace(input.ProjectID),
+		OwnerUserID:        ownerUserID,
+		OwnerOrgID:         strings.TrimSpace(input.OwnerOrgID),
+		OwnerRole:          strings.TrimSpace(input.OwnerRole),
+		Status:             status,
+		CreatedAt:          createdAt.UTC(),
+		UpdatedAt:          updatedAt.UTC(),
+		DeletedAt:          input.DeletedAt,
+		RetentionExpiresAt: input.RetentionExpiresAt,
+		Tags:               normalizeResourceTags(input.Tags),
+		Metadata:           mapOrEmpty(input.Metadata),
+	}
+	if len(resource.Tags) == 0 {
+		resource.Tags = resourceTagsFromMetadata(resource.Metadata)
+	}
+	resource.Metadata = resourceMetadataWithTags(resource.Metadata, resource.Tags)
+	if exists {
+		if !resourceUpsertMayUpdateActiveOwner(existing, resource) {
+			return domain.ResourceRecord{}, ErrConflict
+		}
+		resource.CreatedAt = existing.CreatedAt
+	}
+	s.resources[resource.ResourceID] = resource
+	return resource, nil
+}
+
+// resourceUpsertMayUpdateActiveOwner preserves the historical active-resource
+// update contract while preventing generic upsert from becoming an alternate
+// restore, retention-claim bypass, or ownership-transfer API.
+func resourceUpsertMayUpdateActiveOwner(existing, candidate domain.ResourceRecord) bool {
+	return strings.TrimSpace(existing.Status) == domain.ResourceStatusActive &&
+		strings.TrimSpace(candidate.Status) == domain.ResourceStatusActive &&
+		existing.OwnerUserID == candidate.OwnerUserID &&
+		existing.OwnerOrgID == candidate.OwnerOrgID
+}
+
+func (s *MemoryStore) GetResourceForUser(ctx context.Context, resourceID string, userID string, orgID string) (domain.ResourceRecord, error) {
+	_ = ctx
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	resource, ok := s.resources[strings.TrimSpace(resourceID)]
+	if !ok || !s.resourceReadableByUserLocked(resource, userID, orgID) || strings.TrimSpace(resource.Status) != "active" {
+		return domain.ResourceRecord{}, ErrNotFound
+	}
+	return resourceWithNormalizedTags(resource), nil
+}
+
+func (s *MemoryStore) GetResourceForOwner(ctx context.Context, resourceID string, userID string, orgID string) (domain.ResourceRecord, error) {
+	_ = ctx
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	resource, ok := s.resources[strings.TrimSpace(resourceID)]
+	if !ok || !resourceVisibleToOwner(resource, userID, orgID) {
+		return domain.ResourceRecord{}, ErrNotFound
+	}
+	return resourceWithNormalizedTags(resource), nil
+}
+
+// resourcePageLocked returns those of the files that the reader may see and that meet the filter, in the given order.
+func (s *MemoryStore) resourcePageLocked(files []domain.ResourceRecord, input domain.ResourceListInput) domain.ResourceListPage {
+	found := make([]domain.ResourceRecord, 0, len(files))
+	for _, resource := range files {
+		if !resourceMatchesFilter(resource, input) || !s.resourceReadableByUserLocked(resource, input.UserID, input.OrgID) {
+			continue
+		}
+		summary := s.resourceShareSummaryLocked(resource, input.UserID, input.OrgID)
+		if !resourceMatchesSharingFilter(summary, strings.ToLower(strings.TrimSpace(input.Sharing))) {
+			continue
+		}
+		resource = resourceWithNormalizedTags(resource)
+		resource.ShareSummary = summary
+		found = append(found, resource)
+	}
+	return domain.ResourceListPage{
+		Resources:  pageOf(found, input.Limit, input.Offset, resourcePageSize),
+		TotalCount: len(found),
+		Limit:      int(limit32(input.Limit, resourcePageSize)),
+		Offset:     max(input.Offset, 0),
+	}
+}
+
+func (s *MemoryStore) ListResourcesForUser(ctx context.Context, input domain.ResourceListInput) (domain.ResourceListPage, error) {
+	_ = ctx
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	files := slices.Collect(maps.Values(s.resources))
+	sortResourcesNewestFirst(files)
+	return s.resourcePageLocked(files, input), nil
+}
+
+// ListResources pages through the files of everybody by id, so that none is missed while others come and go.
+func (s *MemoryStore) ListResources(_ context.Context, afterResourceID string, limit int) ([]domain.ResourceRecord, error) {
+	all := func(domain.ResourceRecord) bool { return true }
+	return s.resourcesAfter(afterResourceID, all, limit, resourceScanPageSize), nil
+}
+
+// resourcesAfter returns the next wanted files in the order of their ids.
+func (s *MemoryStore) resourcesAfter(id string, wanted func(domain.ResourceRecord) bool, limit int, fallback int) []domain.ResourceRecord {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	resources := []domain.ResourceRecord{}
+	for _, resource := range s.resources {
+		if resource.ResourceID > id && wanted(resource) {
+			resources = append(resources, resourceWithNormalizedTags(resource))
+		}
+	}
+	slices.SortFunc(resources, func(a, b domain.ResourceRecord) int { return strings.Compare(a.ResourceID, b.ResourceID) })
+	return pageOf(resources, limit, 0, fallback)
+}
+
+func sortResourcesNewestFirst(resources []domain.ResourceRecord) {
+	sortNewestFirst(resources, func(resource domain.ResourceRecord) (time.Time, string) {
+		return resource.CreatedAt, resource.ResourceID
+	})
+}
+
+func (s *MemoryStore) SoftDeleteResourceForUser(
+	ctx context.Context,
+	input domain.ResourceLifecycleMutationInput,
+) (domain.ResourceLifecycleMutationResult, error) {
+	if err := ctx.Err(); err != nil {
+		return domain.ResourceLifecycleMutationResult{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	resourceID := strings.TrimSpace(input.ResourceID)
+	resource, ok := s.resources[resourceID]
+	if !ok || !resourceVisibleToOwner(resource, input.OwnerUserID, input.OwnerOrgID) ||
+		strings.TrimSpace(resource.Status) != domain.ResourceStatusActive {
+		return domain.ResourceLifecycleMutationResult{}, ErrNotFound
+	}
+	ts := input.TS
+	if ts.IsZero() {
+		ts = domain.Now()
+	}
+	ts = ts.UTC()
+	resource.Status = domain.ResourceStatusDeleted
+	resource.DeletedAt = ts
+	resource.RetentionExpiresAt = ts.Add(defaultResourceRetention)
+	resource.UpdatedAt = ts
+	event, err := s.createResourceEventLocked(lifecycleEvent(input, "resource.deleted", ts))
+	if err != nil {
+		return domain.ResourceLifecycleMutationResult{}, err
+	}
+	s.resources[resource.ResourceID] = resource
+	return domain.ResourceLifecycleMutationResult{Resource: resourceWithNormalizedTags(resource), Event: event}, nil
+}
+
+func (s *MemoryStore) RestoreResourceForUser(
+	ctx context.Context,
+	input domain.ResourceLifecycleMutationInput,
+) (domain.ResourceLifecycleMutationResult, error) {
+	if err := ctx.Err(); err != nil {
+		return domain.ResourceLifecycleMutationResult{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	resourceID := strings.TrimSpace(input.ResourceID)
+	resource, ok := s.resources[resourceID]
+	if !ok || !resourceVisibleToOwner(resource, input.OwnerUserID, input.OwnerOrgID) ||
+		strings.TrimSpace(resource.Status) != domain.ResourceStatusDeleted ||
+		resource.RetentionExpiresAt.IsZero() || !resource.RetentionExpiresAt.After(domain.Now()) {
+		return domain.ResourceLifecycleMutationResult{}, ErrNotFound
+	}
+	if err := s.checkResourceLimitsLocked(input.Limits, domain.ResourceRequest{
+		ProjectID: resource.ProjectID, Resources: 1, Bytes: resource.SizeBytes,
+	}); err != nil {
+		return domain.ResourceLifecycleMutationResult{}, err
+	}
+	ts := input.TS
+	if ts.IsZero() {
+		ts = domain.Now()
+	}
+	ts = ts.UTC()
+	resource.Status = domain.ResourceStatusActive
+	resource.DeletedAt = time.Time{}
+	resource.RetentionExpiresAt = time.Time{}
+	resource.UpdatedAt = ts
+	event, err := s.createResourceEventLocked(lifecycleEvent(input, "resource.restored", ts))
+	if err != nil {
+		return domain.ResourceLifecycleMutationResult{}, err
+	}
+	s.resources[resource.ResourceID] = resource
+	return domain.ResourceLifecycleMutationResult{Resource: resourceWithNormalizedTags(resource), Event: event}, nil
+}
+
+func (s *MemoryStore) ResourceStorageStats(ctx context.Context) (domain.ResourceStorageStats, error) {
+	_ = ctx
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var stats domain.ResourceStorageStats
+	for _, resource := range s.resources {
+		if strings.TrimSpace(resource.Status) != "active" {
+			continue
+		}
+		stats.TotalResources++
+		stats.TotalBytes += resource.SizeBytes
+	}
+	return stats, nil
+}
+
+func (s *MemoryStore) createResourceEventLocked(input domain.AppendResourceEventInput) (domain.ResourceEventRecord, error) {
+	if _, ok := s.resources[strings.TrimSpace(input.ResourceID)]; !ok {
+		return domain.ResourceEventRecord{}, ErrNotFound
+	}
+	eventID := strings.TrimSpace(input.EventID)
+	if eventID == "" {
+		eventID = domain.NewID("resource_event")
+	}
+	ts := input.TS
+	if ts.IsZero() {
+		ts = domain.Now()
+	}
+	record := domain.ResourceEventRecord{
+		EventID:     eventID,
+		ResourceID:  strings.TrimSpace(input.ResourceID),
+		ActorUserID: strings.TrimSpace(input.ActorUserID),
+		ActorOrgID:  strings.TrimSpace(input.ActorOrgID),
+		EventType:   strings.TrimSpace(input.EventType),
+		TS:          ts.UTC(),
+		Metadata:    cloneJSONMap(input.Metadata),
+	}
+	s.resourceEvents = append(s.resourceEvents, record)
+	return record, nil
+}
+
+// shareResourceLocked keeps one active grant per file, person and source. Who shares again gets the one that is there.
+func (s *MemoryStore) shareResourceLocked(resource domain.ResourceRecord, grant domain.ResourceShareGrantRecord) (domain.ResourceShareGrantRecord, error) {
+	for _, there := range s.resourceGrants {
+		if there.Status == "active" && there.ResourceID == resource.ResourceID && samePerson(there, grant) && sourceGrantID(there) == sourceGrantID(grant) {
+			return there, nil
+		}
+	}
+	if _, exists := s.resourceGrants[grant.GrantID]; exists {
+		return domain.ResourceShareGrantRecord{}, ErrConflict
+	}
+	grant.ResourceID = resource.ResourceID
+	grant.OwnerUserID, grant.OwnerOrgID, grant.OwnerRole = resource.OwnerUserID, resource.OwnerOrgID, resource.OwnerRole
+	s.resourceGrants[grant.GrantID] = grant
+	return grant, nil
+}
+
+// revokeResourceGrantsLocked ends the active grants for files that match. It returns one for each person who can no
+// longer read a file, because it was their last one for it.
+func (s *MemoryStore) revokeResourceGrantsLocked(at time.Time, matches func(domain.ResourceShareGrantRecord) bool) []domain.ResourceShareGrantRecord {
+	var ended []domain.ResourceShareGrantRecord
+	for id, grant := range s.resourceGrants {
+		if grant.Status == "active" && matches(grant) {
+			grant.Status, grant.RevokedAt, grant.UpdatedAt = "revoked", at, at
+			s.resourceGrants[id] = grant
+			ended = append(ended, grant)
+		}
+	}
+	var last []domain.ResourceShareGrantRecord
+	for _, grant := range ended {
+		sameAccess := func(other domain.ResourceShareGrantRecord) bool {
+			return other.ResourceID == grant.ResourceID && samePerson(other, grant)
+		}
+		if !slices.ContainsFunc(last, sameAccess) && !s.anyResourceGrantLocked(sameAccess) {
+			last = append(last, grant)
+		}
+	}
+	return last
+}
+
+func (s *MemoryStore) anyResourceGrantLocked(matches func(domain.ResourceShareGrantRecord) bool) bool {
+	for _, grant := range s.resourceGrants {
+		if grant.Status == "active" && matches(grant) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *MemoryStore) ListResourceEvents(ctx context.Context, resourceID string, limit int) ([]domain.ResourceEventRecord, error) {
+	_ = ctx
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if _, ok := s.resources[strings.TrimSpace(resourceID)]; !ok {
+		return nil, ErrNotFound
+	}
+	events := make([]domain.ResourceEventRecord, 0, len(s.resourceEvents))
+	for _, event := range s.resourceEvents {
+		if event.ResourceID == strings.TrimSpace(resourceID) {
+			events = append(events, event)
+		}
+	}
+	sort.Slice(events, func(i, j int) bool {
+		if events[i].TS.Equal(events[j].TS) {
+			return events[i].EventID < events[j].EventID
+		}
+		return events[i].TS.After(events[j].TS)
+	})
+	return take(events, limit), nil
+}
+
+func resourceVisibleToOwner(resource domain.ResourceRecord, userID string, orgID string) bool {
+	if strings.TrimSpace(resource.OwnerUserID) != strings.TrimSpace(userID) {
+		return false
+	}
+	ownerOrgID := strings.TrimSpace(resource.OwnerOrgID)
+	return ownerOrgID == "" || ownerOrgID == strings.TrimSpace(orgID)
+}
+
+// resourceReadableByUserLocked: a deleted file is only for its owner.
+func (s *MemoryStore) resourceReadableByUserLocked(resource domain.ResourceRecord, userID string, orgID string) bool {
+	if resourceVisibleToOwner(resource, userID, orgID) {
+		return true
+	}
+	if strings.TrimSpace(resource.Status) != "active" {
+		return false
+	}
+	return s.anyResourceGrantLocked(func(grant domain.ResourceShareGrantRecord) bool {
+		return grant.ResourceID == resource.ResourceID && resourceGrantMatchesPrincipal(grant, userID, orgID)
+	})
 }

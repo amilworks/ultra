@@ -74,7 +74,7 @@ class RuntimeSettings:
     progress_stall_threshold: int = 12
     progress_stall_max_recoveries: int = 2
     # Per-delegated-task (task tool) HARD wall-clock budget for BOUNDED subagents only
-    # (vision-reasoner, literature-reviewer — see DEADLINE_BOUNDED_SUBAGENTS). Distinct from the
+    # (SubagentSpec.has_deadline: paper review, vision, OCR). Distinct from the
     # idle watchdog above (which resets on every event and is run-level at 3600s): a bounded
     # subagent that goes silent for many minutes is HUNG, not progressing. On expiry it returns a
     # degraded ToolMessage (the subagent is isolated; siblings in a parallel fan-out are unaffected;

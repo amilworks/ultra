@@ -16,6 +16,8 @@ from langgraph.errors import GraphBubbleUp, GraphInterrupt
 from ultra_deepagents.multimodal import QwenModelCallTimeoutError
 from ultra_deepagents.subagent_resilience import SubagentFailureIsolationMiddleware
 
+BOUNDED = frozenset({"vision-reasoner"})
+
 
 def _req(name: str = "task", *, subagent: str | None = "code-runner", call_id: str = "call_1"):
     args = {"subagent_type": subagent} if subagent is not None else {}
@@ -73,7 +75,7 @@ def test_non_task_tool_failure_is_isolated():
 
 def test_non_task_tool_has_no_deadline():
     """The per-task deadline must never apply to an ordinary tool — only isolation does."""
-    mw = SubagentFailureIsolationMiddleware(timeout_seconds=0.05)
+    mw = SubagentFailureIsolationMiddleware(timeout_seconds=0.05, deadline_subagents=BOUNDED)
     sentinel = ToolMessage("ok", tool_call_id="call_1")
 
     async def handler(_req):
@@ -117,7 +119,7 @@ def test_cancellation_propagates():
 
 
 def test_timeout_becomes_degraded_message_for_bounded_subagent():
-    mw = SubagentFailureIsolationMiddleware(timeout_seconds=0.05)
+    mw = SubagentFailureIsolationMiddleware(timeout_seconds=0.05, deadline_subagents=BOUNDED)
 
     async def handler(_req):
         await asyncio.sleep(5)  # exceeds the deadline
@@ -141,7 +143,9 @@ def test_handler_timeout_error_uses_generic_isolation(
     subagent: str | None,
     caplog: pytest.LogCaptureFixture,
 ):
-    mw = SubagentFailureIsolationMiddleware(timeout_seconds=timeout_seconds)
+    mw = SubagentFailureIsolationMiddleware(
+        timeout_seconds=timeout_seconds, deadline_subagents=BOUNDED
+    )
     sensitive_detail = "handler timed out at https://private.example/run/secret-resource"
 
     async def handler(_req):
@@ -161,7 +165,7 @@ def test_handler_timeout_error_uses_generic_isolation(
 def test_deadline_excluded_for_compute_subagent():
     """code-runner legitimately runs 30-67 min — the per-task deadline must NOT apply to it
     (only to bounded subagents), or it would false-kill real training/sim work."""
-    mw = SubagentFailureIsolationMiddleware(timeout_seconds=0.05)
+    mw = SubagentFailureIsolationMiddleware(timeout_seconds=0.05, deadline_subagents=BOUNDED)
     sentinel = ToolMessage("training done", tool_call_id="call_1")
 
     async def handler(_req):

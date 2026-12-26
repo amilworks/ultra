@@ -2317,18 +2317,15 @@ def test_runtime_prompt_suffix_contracts_coordinated_dynamics_evidence(goal: str
 
 def test_generic_computational_delegates_do_not_impose_dynamics_confidence_rules():
     from ultra_deepagents.agent import (
+        CODE_RUNNER,
         QWEN_CODE_RUNNER,
         SCOPED_DELEGATION_RESPONSE_FORMAT,
-        SCOPED_DELEGATION_SUBAGENTS,
     )
 
-    code_runner = next(
-        spec for spec in SCOPED_DELEGATION_SUBAGENTS if spec["name"] == "code-runner"
-    )
     texts = [
         SCOPED_DELEGATION_RESPONSE_FORMAT["properties"]["confidence"]["description"],
-        code_runner["system_prompt"],
-        QWEN_CODE_RUNNER["system_prompt"],
+        CODE_RUNNER.system_prompt,
+        QWEN_CODE_RUNNER.system_prompt,
     ]
     for text in texts:
         assert "3x" not in text.lower()

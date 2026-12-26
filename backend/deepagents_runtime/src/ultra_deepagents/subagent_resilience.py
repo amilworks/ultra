@@ -12,8 +12,8 @@ then propagates out of the node and fails the WHOLE run. Two ways this bites:
 
 ``SubagentFailureIsolationMiddleware`` wraps EVERY coordinator tool call: any failure becomes a
 degraded ``ToolMessage`` (``status="error"``) the coordinator can reason about, instead of a raise.
-The per-task wall-clock deadline is scoped narrowly — only to the ``task`` tool targeting a BOUNDED
-subagent (see ``DEADLINE_BOUNDED_SUBAGENTS``); every other tool gets isolation but no timer.
+The per-task wall-clock deadline is scoped narrowly — only to the ``task`` tool targeting a subagent
+whose ``SubagentSpec`` has a deadline; every other tool gets isolation but no timer.
 Control-flow signals are re-raised untouched: ``GraphBubbleUp`` (the parent of ``GraphInterrupt``,
 so human-in-the-loop ``interrupt_on`` and other graph bubble-ups still work) and cancellation
 (``CancelledError``/``KeyboardInterrupt``) must never be swallowed.
@@ -35,14 +35,6 @@ from langgraph.types import Command
 logger = logging.getLogger(__name__)
 
 TASK_TOOL_NAME = "task"
-
-# Subagents whose work is BOUNDED (image analysis, paper review) and so should never run for
-# many minutes — a long silence from one is a hang, not progress. Only these get the per-task
-# wall-clock deadline. The COMPUTATIONAL delegates (code-runner, qwen-code-runner)
-# legitimately run 30-67 min on real training/sims (measured), so a total-time deadline would
-# false-kill them; they rely on the run-level idle watchdog + the sandbox wall-clock cap instead.
-# Failure ISOLATION (crash -> degraded) still applies to ALL subagents regardless of this set.
-DEADLINE_BOUNDED_SUBAGENTS = frozenset({"vision-reasoner", "literature-reviewer"})
 
 
 def _tool_name(request: ToolCallRequest) -> str:
@@ -87,9 +79,9 @@ class SubagentFailureIsolationMiddleware(AgentMiddleware[Any, Any, Any]):
     cancellation always propagate.
 
     Optional per-task wall-clock deadline (``timeout_seconds``, ``0`` disables), scoped to the
-    ``task`` tool targeting a bounded subagent only. The clock is execution-relative — it starts when
-    this wrapper actually runs the subagent (i.e. when the gathered coroutine executes), so it
-    composes correctly with concurrent fan-out and any future width cap. The deadline applies to the
+    ``task`` tool targeting one of ``deadline_subagents`` only. The clock is execution-relative — it
+    starts when this wrapper actually runs the subagent (i.e. when the gathered coroutine executes),
+    so it composes correctly with concurrent fan-out and any future width cap. The deadline applies to the
     async path only (``asyncio.timeout`` is async-only); the sync path still gets full failure
     isolation, just no per-task timer.
     """
@@ -100,14 +92,14 @@ class SubagentFailureIsolationMiddleware(AgentMiddleware[Any, Any, Any]):
         self,
         *,
         timeout_seconds: float = 0.0,
-        deadline_subagents: frozenset[str] = DEADLINE_BOUNDED_SUBAGENTS,
+        deadline_subagents: frozenset[str] = frozenset(),
     ) -> None:
         super().__init__()
         self._timeout: float | None = (
             timeout_seconds if timeout_seconds and timeout_seconds > 0 else None
         )
         # The per-task wall-clock deadline applies ONLY to these (bounded) subagents; isolation
-        # of a raising subagent applies to all. An empty set disables the deadline entirely.
+        # of a raising subagent applies to all.
         self._deadline_subagents = deadline_subagents
 
     def _deadline_applies(self, request: ToolCallRequest) -> bool:

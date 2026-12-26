@@ -11,6 +11,7 @@ import (
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store/sqlc"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // ErrOutcomeUnknown means that a change may have been made although the database did not confirm it.
@@ -218,4 +219,406 @@ func createResourceEventsTx(ctx context.Context, tx pgx.Tx, events []domain.Appe
 			}, nil
 		}))
 	return mapPgError(err)
+}
+
+const resourceLifecycleAdvisorySeed int64 = 0x554c545241
+
+func lockResourceLifecycleTx(ctx context.Context, tx pgx.Tx, resourceID string) error {
+	_, err := tx.Exec(
+		ctx,
+		`SELECT pg_advisory_xact_lock(hashtextextended($1, $2))`,
+		resourceID,
+		resourceLifecycleAdvisorySeed,
+	)
+	return err
+}
+
+func (s *PostgresStore) UpsertResource(ctx context.Context, input domain.UpsertResourceInput) (domain.ResourceRecord, error) {
+	var resource domain.ResourceRecord
+	err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
+		resource, err = s.upsertResourceTx(ctx, tx, input)
+		return err
+	})
+	if err != nil {
+		return domain.ResourceRecord{}, err
+	}
+	return resource, nil
+}
+
+func (s *PostgresStore) upsertResourceTx(ctx context.Context, tx pgx.Tx, input domain.UpsertResourceInput) (domain.ResourceRecord, error) {
+	resourceID := input.ResourceID
+	if resourceID == "" {
+		resourceID = domain.NewID("file")
+	}
+	if !domain.IsCanonicalResourceID(resourceID) {
+		return domain.ResourceRecord{}, ErrConflict
+	}
+	if err := lockResourceLifecycleTx(ctx, tx, resourceID); err != nil {
+		return domain.ResourceRecord{}, mapPgError(err)
+	}
+	ownerUserID := strings.TrimSpace(input.OwnerUserID)
+	if ownerUserID == "" {
+		ownerUserID = "local-user"
+	}
+	sourceType := strings.TrimSpace(input.SourceType)
+	if sourceType == "" {
+		sourceType = "upload"
+	}
+	resourceKind := strings.TrimSpace(input.ResourceKind)
+	if resourceKind == "" {
+		resourceKind = "file"
+	}
+	status := strings.TrimSpace(input.Status)
+	if status == "" {
+		status = "active"
+	}
+	now := domain.Now()
+	createdAt := input.CreatedAt
+	if createdAt.IsZero() {
+		createdAt = now
+	}
+	updatedAt := input.UpdatedAt
+	if updatedAt.IsZero() {
+		updatedAt = now
+	}
+	tags := normalizeResourceTags(input.Tags)
+	metadata := mapOrEmpty(input.Metadata)
+	if len(tags) == 0 {
+		tags = resourceTagsFromMetadata(metadata)
+	}
+	metadata = resourceMetadataWithTags(metadata, tags)
+	row, err := s.queries.WithTx(tx).UpsertResource(ctx, sqlc.UpsertResourceParams{
+		ResourceID:         resourceID,
+		OwnerUserID:        ownerUserID,
+		OwnerOrgID:         nullableText(input.OwnerOrgID),
+		OwnerRole:          nullableText(input.OwnerRole),
+		OriginalName:       strings.TrimSpace(input.OriginalName),
+		ContentType:        nullableText(input.ContentType),
+		SizeBytes:          input.SizeBytes,
+		Sha256:             nullableText(input.SHA256),
+		StorageUri:         nullableText(input.StorageURI),
+		StoragePath:        nullableText(input.StoragePath),
+		SourceType:         sourceType,
+		ResourceKind:       resourceKind,
+		SourceUri:          nullableText(input.SourceURI),
+		ProjectID:          nullableText(input.ProjectID),
+		Status:             status,
+		CreatedAt:          timestamptz(createdAt),
+		UpdatedAt:          timestamptz(updatedAt),
+		DeletedAt:          nullableTimestamptz(input.DeletedAt),
+		RetentionExpiresAt: nullableTimestamptz(input.RetentionExpiresAt),
+		Metadata:           jsonBytes(metadata),
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.ResourceRecord{}, ErrConflict
+		}
+		return domain.ResourceRecord{}, mapPgError(err)
+	}
+	resource := resourceFromRow(row)
+	if err := upsertResourceSearchDocumentTx(ctx, tx, resource); err != nil {
+		return domain.ResourceRecord{}, mapPgError(err)
+	}
+	return resource, nil
+}
+
+func (s *PostgresStore) GetResourceForUser(ctx context.Context, resourceID string, userID string, orgID string) (domain.ResourceRecord, error) {
+	return scanResource(s.pool.QueryRow(ctx, `
+SELECT `+resourceColumns+`
+FROM control_resources r
+WHERE r.resource_id = @resource_id AND r.status = 'active' AND (`+resourceOwnedSQL+` OR `+resourceSharedSQL+`)`, pgx.StrictNamedArgs{
+		"resource_id": strings.TrimSpace(resourceID),
+		"user_id":     strings.TrimSpace(userID),
+		"org_id":      strings.TrimSpace(orgID),
+	}))
+}
+
+func (s *PostgresStore) GetResourceForOwner(ctx context.Context, resourceID string, userID string, orgID string) (domain.ResourceRecord, error) {
+	row, err := s.queries.GetResourceForOwner(ctx, sqlc.GetResourceForOwnerParams{
+		ResourceID:  strings.TrimSpace(resourceID),
+		OwnerUserID: strings.TrimSpace(userID),
+		OwnerOrgID:  nullableText(orgID),
+	})
+	if err != nil {
+		return domain.ResourceRecord{}, mapPgError(err)
+	}
+	return resourceFromRow(row), nil
+}
+
+func (s *PostgresStore) ListResourcesForUser(ctx context.Context, input domain.ResourceListInput) (domain.ResourceListPage, error) {
+	return s.resourcePage(ctx, resourceList{
+		from: `control_resources r`,
+		// In two parts, because the own files and those of other people are found by different indexes.
+		parts: []string{resourceOwnedSQL, `NOT ` + resourceOwnedSQL + ` AND ` + resourceSharedSQL},
+		order: `created_at DESC, resource_id`,
+	}, input)
+}
+
+// ListResources pages through the files of everybody by id, so that none is missed while others come and go.
+func (s *PostgresStore) ListResources(ctx context.Context, afterResourceID string, limit int) ([]domain.ResourceRecord, error) {
+	rows, err := s.queries.ListResources(ctx, sqlc.ListResourcesParams{
+		AfterResourceID: afterResourceID,
+		PageLimit:       limit32(limit, resourceScanPageSize),
+	})
+	if err != nil {
+		return nil, mapPgError(err)
+	}
+	resources := make([]domain.ResourceRecord, 0, len(rows))
+	for _, row := range rows {
+		resources = append(resources, resourceFromRow(row))
+	}
+	return resources, nil
+}
+
+// requireOwnResourcesTx refuses files that are not all there and all the owner's.
+func requireOwnResourcesTx(ctx context.Context, tx pgx.Tx, resourceIDs []string, userID string, orgID string, onlyActive bool) error {
+	var found int
+	err := tx.QueryRow(ctx, `
+SELECT count(*)
+FROM control_resources r
+WHERE r.resource_id = ANY(@resource_ids) AND `+resourceOwnedSQL+` AND (r.status = 'active' OR NOT @only_active)`, pgx.StrictNamedArgs{
+		"resource_ids": resourceIDs, "user_id": strings.TrimSpace(userID), "org_id": strings.TrimSpace(orgID), "only_active": onlyActive,
+	}).Scan(&found)
+	if err == nil && found != len(resourceIDs) {
+		return ErrNotFound
+	}
+	return err
+}
+
+func (s *PostgresStore) SoftDeleteResourceForUser(
+	ctx context.Context,
+	input domain.ResourceLifecycleMutationInput,
+) (domain.ResourceLifecycleMutationResult, error) {
+	ts := input.TS
+	if ts.IsZero() {
+		ts = domain.Now()
+	}
+	ts = ts.UTC()
+	var result domain.ResourceLifecycleMutationResult
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		resourceID := strings.TrimSpace(input.ResourceID)
+		if err := lockResourceLifecycleTx(ctx, tx, resourceID); err != nil {
+			return err
+		}
+		queries := s.queries.WithTx(tx)
+		row, err := queries.SoftDeleteResourceForUser(ctx, sqlc.SoftDeleteResourceForUserParams{
+			ResourceID:         resourceID,
+			OwnerUserID:        strings.TrimSpace(input.OwnerUserID),
+			OwnerOrgID:         nullableText(input.OwnerOrgID),
+			DeletedAt:          timestamptz(ts),
+			RetentionExpiresAt: timestamptz(ts.Add(defaultResourceRetention)),
+		})
+		if err != nil {
+			return err
+		}
+		result.Resource = resourceFromRow(row)
+		result.Event, err = createResourceEvent(ctx, queries, lifecycleEvent(input, "resource.deleted", ts))
+		return err
+	})
+	if err != nil {
+		return domain.ResourceLifecycleMutationResult{}, err
+	}
+	return result, nil
+}
+
+func (s *PostgresStore) RestoreResourceForUser(
+	ctx context.Context,
+	input domain.ResourceLifecycleMutationInput,
+) (domain.ResourceLifecycleMutationResult, error) {
+	ts := input.TS
+	if ts.IsZero() {
+		ts = domain.Now()
+	}
+	ts = ts.UTC()
+	var result domain.ResourceLifecycleMutationResult
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		resourceID := strings.TrimSpace(input.ResourceID)
+		if err := lockResourceScopesTx(ctx, tx, strings.TrimSpace(input.OwnerUserID), input.Limits); err != nil {
+			return err
+		}
+		if err := lockResourceLifecycleTx(ctx, tx, resourceID); err != nil {
+			return err
+		}
+		if err := s.checkRoomToRestoreTx(ctx, tx, input); err != nil {
+			return err
+		}
+		queries := s.queries.WithTx(tx)
+		row, err := queries.RestoreResourceForUser(ctx, sqlc.RestoreResourceForUserParams{
+			ResourceID:  resourceID,
+			OwnerUserID: strings.TrimSpace(input.OwnerUserID),
+			OwnerOrgID:  nullableText(input.OwnerOrgID),
+			UpdatedAt:   timestamptz(ts),
+		})
+		if err != nil {
+			return err
+		}
+		result.Resource = resourceFromRow(row)
+		result.Event, err = createResourceEvent(ctx, queries, lifecycleEvent(input, "resource.restored", ts))
+		return err
+	})
+	if err != nil {
+		return domain.ResourceLifecycleMutationResult{}, err
+	}
+	return result, nil
+}
+
+func (s *PostgresStore) ResourceStorageStats(ctx context.Context) (domain.ResourceStorageStats, error) {
+	row, err := s.queries.ResourceStorageStats(ctx)
+	if err != nil {
+		return domain.ResourceStorageStats{}, err
+	}
+	return domain.ResourceStorageStats{
+		TotalResources: int(row.TotalResources),
+		TotalBytes:     row.TotalBytes,
+	}, nil
+}
+
+func createResourceEvent(ctx context.Context, queries *sqlc.Queries, input domain.AppendResourceEventInput) (domain.ResourceEventRecord, error) {
+	eventID := strings.TrimSpace(input.EventID)
+	if eventID == "" {
+		eventID = domain.NewID("resource_event")
+	}
+	ts := input.TS
+	if ts.IsZero() {
+		ts = domain.Now()
+	}
+	row, err := queries.CreateResourceEvent(ctx, sqlc.CreateResourceEventParams{
+		EventID:     eventID,
+		ResourceID:  strings.TrimSpace(input.ResourceID),
+		ActorUserID: nullableText(input.ActorUserID),
+		ActorOrgID:  nullableText(input.ActorOrgID),
+		EventType:   strings.TrimSpace(input.EventType),
+		Ts:          timestamptz(ts),
+		Metadata:    jsonBytes(input.Metadata),
+	})
+	if err != nil {
+		return domain.ResourceEventRecord{}, mapPgError(err)
+	}
+	return resourceEventFromRow(row), nil
+}
+
+// g is a grant for a file. A person has one active grant per file and source: whoever shares again gets the one that is
+// there.
+const (
+	insertResourceGrantsSQL = `
+INSERT INTO control_resource_share_grants AS g (
+  grant_id, resource_id, owner_user_id, owner_org_id, owner_role, grantee_user_id, grantee_org_id,
+  role, status, created_by_user_id, created_at, updated_at, metadata
+)`
+	onActiveGrantSQL = `
+ON CONFLICT (resource_id, COALESCE(grantee_user_id, ''), COALESCE(grantee_org_id, ''), COALESCE(source_grant_id, '')) WHERE status = 'active'
+DO UPDATE SET status = g.status`
+)
+
+// revokeResourceGrantsTx ends the active grants for files that the condition picks. It returns one for each person who
+// can no longer read a file, because all of their grants for it end: in the numbering, those that stay come first. Until
+// the transaction ends, it holds every grant for these files. Of two that end at the same moment, the later one then
+// knows that it is the last.
+func revokeResourceGrantsTx(ctx context.Context, tx pgx.Tx, condition string, args pgx.StrictNamedArgs) ([]domain.ResourceShareGrantRecord, error) {
+	return queryRecords(ctx, tx, scanResourceGrant, `
+WITH held AS (
+  SELECT g.grant_id, g.resource_id, g.grantee_user_id, g.grantee_org_id, (`+condition+`) IS TRUE AS ends
+  FROM control_resource_share_grants g
+  WHERE g.status = 'active' AND g.resource_id IN (
+    SELECT g.resource_id FROM control_resource_share_grants g WHERE g.status = 'active' AND `+condition+`
+  )
+  ORDER BY g.resource_id, g.grant_id
+  FOR UPDATE
+), g AS (
+  UPDATE control_resource_share_grants g
+  SET status = 'revoked', revoked_at = @revoked_at, updated_at = @revoked_at
+  FROM (
+    SELECT grant_id, ends, row_number() OVER (
+      PARTITION BY resource_id, COALESCE(grantee_user_id, ''), COALESCE(grantee_org_id, '') ORDER BY ends, grant_id
+    ) AS number
+    FROM held
+  ) held
+  WHERE held.grant_id = g.grant_id AND held.ends
+  RETURNING g.*, held.number
+)
+SELECT `+resourceGrantColumns+`
+FROM g
+WHERE g.number = 1`, args)
+}
+
+func (s *PostgresStore) ListResourceEvents(ctx context.Context, resourceID string, limit int) ([]domain.ResourceEventRecord, error) {
+	rows, err := s.queries.ListResourceEvents(ctx, sqlc.ListResourceEventsParams{
+		ResourceID: strings.TrimSpace(resourceID),
+		Limit:      limit32(limit, 200),
+	})
+	if err != nil {
+		return nil, mapPgError(err)
+	}
+	events := make([]domain.ResourceEventRecord, 0, len(rows))
+	for _, row := range rows {
+		events = append(events, resourceEventFromRow(row))
+	}
+	return events, nil
+}
+
+func resourceFromRow(row sqlc.ControlResource) domain.ResourceRecord {
+	resource := domain.ResourceRecord{
+		ResourceID:         row.ResourceID,
+		OriginalName:       row.OriginalName,
+		ContentType:        textValue(row.ContentType),
+		SizeBytes:          row.SizeBytes,
+		SHA256:             textValue(row.Sha256),
+		StorageURI:         textValue(row.StorageUri),
+		StoragePath:        textValue(row.StoragePath),
+		SourceType:         row.SourceType,
+		ResourceKind:       row.ResourceKind,
+		SourceURI:          textValue(row.SourceUri),
+		ProjectID:          textValue(row.ProjectID),
+		OwnerUserID:        row.OwnerUserID,
+		OwnerOrgID:         textValue(row.OwnerOrgID),
+		OwnerRole:          textValue(row.OwnerRole),
+		Status:             row.Status,
+		CreatedAt:          timeValue(row.CreatedAt),
+		UpdatedAt:          timeValue(row.UpdatedAt),
+		DeletedAt:          timeValue(row.DeletedAt),
+		RetentionExpiresAt: timeValue(row.RetentionExpiresAt),
+		Metadata:           jsonMap(row.Metadata),
+	}
+	return resourceWithNormalizedTags(resource)
+}
+
+func resourceEventFromRow(row sqlc.ControlResourceEvent) domain.ResourceEventRecord {
+	return domain.ResourceEventRecord{
+		EventID:     row.EventID,
+		ResourceID:  row.ResourceID,
+		ActorUserID: textValue(row.ActorUserID),
+		ActorOrgID:  textValue(row.ActorOrgID),
+		EventType:   row.EventType,
+		TS:          timeValue(row.Ts),
+		Metadata:    jsonMap(row.Metadata),
+	}
+}
+
+func scanResourceGrant(row scanner) (domain.ResourceShareGrantRecord, error) {
+	var grant domain.ResourceShareGrantRecord
+	var revokedAt pgtype.Timestamptz
+	var metadata []byte
+	if err := row.Scan(
+		&grant.GrantID,
+		&grant.ResourceID,
+		&grant.OwnerUserID,
+		&grant.OwnerOrgID,
+		&grant.OwnerRole,
+		&grant.GranteeUserID,
+		&grant.GranteeOrgID,
+		&grant.Role,
+		&grant.Status,
+		&grant.CreatedByUserID,
+		&grant.CreatedAt,
+		&grant.UpdatedAt,
+		&revokedAt,
+		&metadata,
+	); err != nil {
+		return domain.ResourceShareGrantRecord{}, mapPgError(err)
+	}
+	grant.CreatedAt = grant.CreatedAt.UTC()
+	grant.UpdatedAt = grant.UpdatedAt.UTC()
+	grant.RevokedAt = timeValue(revokedAt)
+	grant.Metadata = jsonMap(metadata)
+	return grant, nil
 }

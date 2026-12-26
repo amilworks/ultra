@@ -810,6 +810,9 @@ def test_first_tile_contrast_reads_only_bounded_smallest_level_patches(tmp_path)
     accesses = []
 
     class TrackingArray:
+        def __getattr__(self, name):
+            return getattr(underlying, name)
+
         def __getitem__(self, index):
             accesses.append(index)
             return underlying[index]

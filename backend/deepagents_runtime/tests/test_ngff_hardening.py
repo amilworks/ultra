@@ -57,12 +57,20 @@ def _write_lazy_yx(
     group.attrs["multiscales"] = _yx_multiscales()
 
 
-def _write_uncompressed_yx(path: str, height: int, width: int) -> None:
-    group = zarr.open_group(path, mode="w", zarr_format=2)
+def _write_uncompressed_yx(
+    path: str,
+    height: int,
+    width: int,
+    *,
+    chunks: tuple[int, int] | None = None,
+    shards: tuple[int, int] | None = None,
+) -> None:
+    group = zarr.open_group(path, mode="w", zarr_format=3 if shards else 2)
     array = group.create_array(
         "0",
         shape=(height, width),
-        chunks=(height, width),
+        chunks=chunks or (height, width),
+        shards=shards,
         dtype="uint8",
         compressors=None,
     )
@@ -70,32 +78,51 @@ def _write_uncompressed_yx(path: str, height: int, width: int) -> None:
     group.attrs["multiscales"] = _yx_multiscales()
 
 
-def _only_chunk_path(store: str) -> str:
-    candidates: list[str] = []
-    for root, _directories, files in os.walk(os.path.join(store, "0")):
-        for name in files:
-            if name not in (".zarray", ".zattrs", "zarr.json"):
-                candidates.append(os.path.join(root, name))
-    assert len(candidates) == 1
-    return candidates[0]
+def _chunk_files(store: str) -> list[str]:
+    return sorted(
+        os.path.join(root, name)
+        for root, _directories, files in os.walk(os.path.join(store, "0"))
+        for name in files
+        if name not in (".zarray", ".zattrs", "zarr.json")
+    )
 
 
-@pytest.mark.parametrize("read_kind", ["plane", "region"])
-def test_symlinked_chunk_is_refused_before_pixel_decode(tmp_path, read_kind):
+def _move_out_and_link(path: str, outside) -> None:
+    os.rename(path, outside)
+    os.symlink(outside, path)
+
+
+@pytest.mark.parametrize("read_kind", ["plane", "region", "range"])
+@pytest.mark.parametrize("linked", ["file", "folder"])
+@pytest.mark.parametrize(
+    "layout",
+    [
+        {},
+        {"chunks": (4, 4)},  # more files than a cached plane may depend on
+        {"chunks": (2, 2), "shards": (8, 8)},
+    ],
+    ids=["one-chunk", "many-chunks", "shard"],
+)
+def test_every_read_takes_only_files_of_its_own_store(
+    tmp_path, monkeypatch, read_kind, linked, layout
+):
+    from ultra_deepagents.ngff import reader as reader_module
     from ultra_deepagents.ngff.reader import NgffError, open_ngff
 
-    secret = tmp_path / "outside.bin"
-    secret.write_bytes(b"\xab" * 64)
-    store = str(tmp_path / "attack.ome.zarr")
-    _write_uncompressed_yx(store, 8, 8)
-    chunk = _only_chunk_path(store)
-    os.remove(chunk)
-    try:
-        os.symlink(secret, chunk)
-    except OSError as exc:
-        pytest.skip(f"symlinks unavailable: {exc}")
-
+    monkeypatch.setattr(reader_module, "_PLANE_CACHE_MAX_DEPENDENCY_FILES", 2)
+    store = str(tmp_path / "image.ome.zarr")
+    _write_uncompressed_yx(store, 8, 8, **layout)
     image = open_ngff(store)
+    last_chunk = _chunk_files(store)[-1]
+    if linked == "file":
+        _move_out_and_link(last_chunk, tmp_path / "outside.bin")
+    else:
+        _move_out_and_link(os.path.join(store, "0"), tmp_path / "outside")
+
+    if read_kind == "range":
+        assert image.intensity_range() is None
+        assert image.intensity_range_status == "unknown_read_error"
+        return
     with pytest.raises(NgffError, match="symbolic link"):
         if read_kind == "plane":
             image.read_plane(level=0)
@@ -103,16 +130,84 @@ def test_symlinked_chunk_is_refused_before_pixel_decode(tmp_path, read_kind):
             image.read_region(level=0, y0=0, y1=8, x0=0, x1=8)
 
 
-def test_chunk_dependency_enumeration_is_bounded(tmp_path, monkeypatch):
+@pytest.mark.parametrize("read_kind", ["plane", "region", "range"])
+@pytest.mark.parametrize("layout", [{"chunks": (1, 1)}, {"chunks": (1, 1), "shards": (2, 2)}])
+def test_every_read_is_limited_in_chunk_files(tmp_path, monkeypatch, read_kind, layout):
     from ultra_deepagents.ngff import reader as reader_module
     from ultra_deepagents.ngff.reader import open_ngff
 
-    monkeypatch.setattr(reader_module, "_MAX_CHUNK_FILES_PER_READ", 4)
+    monkeypatch.setattr(reader_module, "_MAX_CHUNK_FILES_PER_READ", 15)
     store = str(tmp_path / "many-chunks.ome.zarr")
-    _write_lazy_yx(store, 8, 8, chunks=(1, 1), dtype="uint8")
+    _write_uncompressed_yx(store, 8, 8, **layout)
+    image = open_ngff(store)
 
-    with pytest.raises(SourceTooLargeError, match="chunk-file budget"):
-        open_ngff(store).read_plane(level=0)
+    if read_kind == "range":
+        assert image.intensity_range() is None
+        assert image.intensity_range_status == "unknown_budget_exceeded"
+    else:
+        with pytest.raises(SourceTooLargeError, match="chunk-file budget"):
+            if read_kind == "plane":
+                image.read_plane(level=0)
+            else:
+                image.read_region(level=0, y0=0, y1=8, x0=0, x1=8)
+    assert image.read_region(level=0, y0=0, y1=2, x0=0, x1=2).tolist() == [[7, 7], [7, 7]]
+
+
+def test_a_plane_with_more_chunk_files_than_the_cache_takes_is_read_every_time(
+    tmp_path, monkeypatch
+):
+    from ultra_deepagents.ngff import reader as reader_module
+    from ultra_deepagents.ngff.reader import open_ngff
+
+    store = str(tmp_path / "image.ome.zarr")
+    _write_uncompressed_yx(store, 8, 8, chunks=(4, 4))
+    image = open_ngff(store)
+    monkeypatch.setattr(reader_module, "_PLANE_CACHE_MAX_DEPENDENCY_FILES", 3)
+    assert image.read_plane(level=0) is not image.read_plane(level=0)
+    monkeypatch.setattr(reader_module, "_PLANE_CACHE_MAX_DEPENDENCY_FILES", 4)
+    assert image.read_plane(level=0) is image.read_plane(level=0)
+
+
+def test_a_cached_plane_of_shards_follows_its_files(tmp_path):
+    from ultra_deepagents.ngff.reader import open_ngff
+
+    store = str(tmp_path / "shards.ome.zarr")
+    _write_uncompressed_yx(store, 8, 8, chunks=(2, 2), shards=(4, 4))
+    image = open_ngff(store)
+    plane = image.read_plane(level=0)
+    assert image.read_plane(level=0) is plane
+
+    zarr.open_group(store, mode="r+")["0"][7, 7] = 9
+
+    assert plane[7, 7] == 7
+    assert image.read_plane(level=0)[7, 7] == 9
+
+
+@pytest.mark.parametrize("problem", ["linked", "large"])
+def test_a_transformation_parameter_is_read_like_pixels(tmp_path, monkeypatch, problem):
+    from ultra_deepagents.ngff import reader as reader_module
+    from ultra_deepagents.ngff.reader import NgffError, open_ngff
+
+    store = str(tmp_path / "parameters.ome.zarr")
+    _write_uncompressed_yx(store, 8, 8)
+    group = zarr.open_group(store, mode="r+")
+    scale = group.create_array(
+        "scale", shape=(2,), chunks=(1000,), dtype="float64", compressors=None
+    )
+    scale[:] = [0.5, 0.25]
+    multiscales = _yx_multiscales()
+    multiscales[0]["datasets"][0]["coordinateTransformations"] = [
+        {"type": "scale", "path": "scale"}
+    ]
+    group.attrs["multiscales"] = multiscales
+    assert open_ngff(store).levels[0].scale == (0.5, 0.25)
+
+    if problem == "linked":
+        _move_out_and_link(os.path.join(store, "scale", "0"), tmp_path / "outside.bin")
+    else:
+        monkeypatch.setattr(reader_module, "_MAX_CHUNK_DECODED_BYTES", 1000)
+    with pytest.raises(NgffError, match="parameter array"):
+        open_ngff(store)
 
 
 def test_full_plane_read_is_bounded_but_tile_region_remains_available(tmp_path, monkeypatch):

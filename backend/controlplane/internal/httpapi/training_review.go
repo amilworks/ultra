@@ -25,10 +25,7 @@ import (
 // Browser progress is an owner-scoped projection. Worker-only inputs, source
 // paths and lease authority are deliberately absent from this response.
 func (deps ServerDeps) handleGetTrainingJobProgress(w http.ResponseWriter, r *http.Request) {
-	p, ok := deps.reviewAccess(w, r)
-	if !ok {
-		return
-	}
+	p := principalFromRequest(r)
 	job, err := deps.Store.GetTrainingJob(r.Context(), chi.URLParam(r, "job_id"))
 	if err != nil {
 		writeStoreError(w, err)
@@ -39,14 +36,6 @@ func (deps ServerDeps) handleGetTrainingJobProgress(w http.ResponseWriter, r *ht
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"job_id": job.JobID, "model_key": job.ModelKey, "job_type": job.JobType, "status": job.Status, "error": job.Error})
-}
-
-func (deps ServerDeps) reviewAccess(w http.ResponseWriter, r *http.Request) (requestPrincipal, bool) {
-	if deps.workerRequestAuth(r) != workerAuthAbsent {
-		writeError(w, http.StatusUnauthorized, errors.New("review endpoints require a user session"))
-		return requestPrincipal{}, false
-	}
-	return deps.principalFromRequest(r, ""), true
 }
 
 // writeReviewError answers a deterministic rejection of the request (an invalid
@@ -60,10 +49,7 @@ func writeReviewError(w http.ResponseWriter, err error) {
 }
 
 func (deps ServerDeps) handleListTrainingReviewFrames(w http.ResponseWriter, r *http.Request) {
-	p, ok := deps.reviewAccess(w, r)
-	if !ok {
-		return
-	}
+	p := principalFromRequest(r)
 	limit := clampLimit(parseLimit(r, 100), 200)
 	offset := parseOffset(r)
 	frames, err := deps.Store.ListTrainingReviewFrames(r.Context(), chi.URLParam(r, "model_key"), p.UserID, limit+1, offset)
@@ -144,10 +130,7 @@ func reviewSourceHash(file *os.File) (string, error) {
 }
 
 func (deps ServerDeps) handleCreateTrainingReviewFrame(w http.ResponseWriter, r *http.Request) {
-	p, ok := deps.reviewAccess(w, r)
-	if !ok {
-		return
-	}
+	p := principalFromRequest(r)
 	var req struct {
 		ResourceID            string                          `json:"resource_id"`
 		Proposals             []domain.TrainingReviewProposal `json:"proposals"`
@@ -224,10 +207,7 @@ func (deps ServerDeps) handleCreateTrainingReviewFrame(w http.ResponseWriter, r 
 }
 
 func (deps ServerDeps) handleUpdateTrainingReviewFrame(w http.ResponseWriter, r *http.Request) {
-	p, ok := deps.reviewAccess(w, r)
-	if !ok {
-		return
-	}
+	p := principalFromRequest(r)
 	var req domain.UpdateTrainingReviewInput
 	if !decodeJSON(w, r, &req) {
 		return
@@ -267,10 +247,7 @@ func ifNoneMatch(header, etag string) bool {
 }
 
 func (deps ServerDeps) handleTrainingReviewImage(w http.ResponseWriter, r *http.Request) {
-	p, ok := deps.reviewAccess(w, r)
-	if !ok {
-		return
-	}
+	p := principalFromRequest(r)
 	frame, err := deps.Store.GetTrainingReviewFrame(r.Context(), chi.URLParam(r, "frame_id"), chi.URLParam(r, "model_key"), p.UserID)
 	if err != nil {
 		writeReviewError(w, err)
@@ -342,10 +319,7 @@ func reviewImageDerivative(ctx context.Context, source io.Reader) ([]byte, error
 }
 
 func (deps ServerDeps) handleTrainingReviewLabels(w http.ResponseWriter, r *http.Request) {
-	p, ok := deps.reviewAccess(w, r)
-	if !ok {
-		return
-	}
+	p := principalFromRequest(r)
 	f, err := deps.Store.GetTrainingReviewFrame(r.Context(), chi.URLParam(r, "frame_id"), chi.URLParam(r, "model_key"), p.UserID)
 	if err != nil {
 		writeReviewError(w, err)

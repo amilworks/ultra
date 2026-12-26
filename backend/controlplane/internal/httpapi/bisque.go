@@ -737,7 +737,7 @@ func (deps ServerDeps) bisqueRunBindingFromRequest(r *http.Request, principal re
 	if deps.BisqueCredentials == nil {
 		return "", nil, false
 	}
-	sessionID := deps.resolveBisqueSessionForRequest(r)
+	sessionID := deps.resolveBisqueSessionForRequest(r, principal)
 	if sessionID == "" {
 		return "", nil, false
 	}
@@ -804,7 +804,7 @@ func bisqueSessionMatchesRunBinding(run domain.RunRecord, sessionID string, expe
 // durably-linked account session looked up by identity. The durable fallback is
 // what lets a linked user run BisQue tools after their session cookie has
 // expired or from a different browser — the reported "tools not registered" bug.
-func (deps ServerDeps) resolveBisqueSessionForRequest(r *http.Request) string {
+func (deps ServerDeps) resolveBisqueSessionForRequest(r *http.Request, principal requestPrincipal) string {
 	if deps.BisqueCredentials == nil {
 		return ""
 	}
@@ -813,7 +813,6 @@ func (deps ServerDeps) resolveBisqueSessionForRequest(r *http.Request) string {
 			return sessionID
 		}
 	}
-	principal := deps.principalFromRequest(r, "")
 	if strings.TrimSpace(principal.UserID) == "" {
 		return ""
 	}

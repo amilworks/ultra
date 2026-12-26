@@ -28,10 +28,7 @@ func reviewJobEcho(j domain.TrainingJobRecord) any {
 }
 
 func (deps ServerDeps) handleReviewSuggest(w http.ResponseWriter, r *http.Request) {
-	p, ok := deps.reviewAccess(w, r)
-	if !ok {
-		return
-	}
+	p := principalFromRequest(r)
 	model := chi.URLParam(r, "model_key")
 	a, err := deps.Store.ReviewActivity(r.Context(), model, p.UserID)
 	if err != nil {
@@ -205,11 +202,8 @@ func reviewInt(n any) int64 {
 // The global BisQue status never provides evidence for a private review pool.
 func (deps ServerDeps) projectReviewStatus(r *http.Request, status *domain.TrainingModelStatusRecord) (domain.ReviewActivity, error) {
 	var a domain.ReviewActivity
-	if deps.workerRequestAuth(r) != workerAuthAbsent {
-		return a, store.ErrNotFound
-	}
 	ctx := r.Context()
-	owner := deps.principalFromRequest(r, "").UserID
+	owner := principalFromRequest(r).UserID
 	model := status.ModelKey
 	frames, err := deps.Store.ListTrainingReviewFrames(ctx, model, owner, 1001, 0)
 	if err != nil {

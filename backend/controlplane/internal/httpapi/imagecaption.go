@@ -310,7 +310,7 @@ func (deps ServerDeps) handleRunArtifactCaption(w http.ResponseWriter, r *http.R
 		return
 	}
 	runID := chi.URLParam(r, "run_id")
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	path := strings.TrimSpace(r.URL.Query().Get("path"))
 	if path == "" {
 		writeError(w, http.StatusBadRequest, errors.New("path query parameter is required"))

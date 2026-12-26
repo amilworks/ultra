@@ -26,16 +26,12 @@ func (deps ServerDeps) authorizeBisqueRequest(
 	r *http.Request,
 	requiredIntents ...domain.RemoteMutationIntent,
 ) (bisqueRequestAuthority, bool) {
-	switch deps.workerRequestAuth(r) {
-	case workerAuthAbsent:
-		principal := deps.principalFromRequest(r, "")
+	by := callerFromRequest(r)
+	if !by.worker {
 		return bisqueRequestAuthority{
-			Principal:   principal,
-			Credentials: deps.directBisqueCredentialsFromRequest(r.Context(), r, principal),
+			Principal:   by.requestPrincipal,
+			Credentials: deps.directBisqueCredentialsFromRequest(r.Context(), r, by.requestPrincipal),
 		}, true
-	case workerAuthInvalid:
-		writeError(w, http.StatusUnauthorized, errors.New("invalid worker token"))
-		return bisqueRequestAuthority{}, false
 	}
 
 	run, ok := deps.leasedRun(w, r)

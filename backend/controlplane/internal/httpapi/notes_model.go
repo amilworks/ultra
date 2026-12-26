@@ -65,8 +65,8 @@ type noteWorkerAuthority struct {
 }
 
 func (deps ServerDeps) authorizeNoteWorkerRequest(w http.ResponseWriter, r *http.Request) (noteWorkerAuthority, bool) {
-	if deps.workerRequestAuth(r) != workerAuthValid {
-		writeError(w, http.StatusUnauthorized, errors.New("valid worker token required"))
+	if !callerFromRequest(r).worker {
+		writeError(w, http.StatusUnauthorized, errors.New("worker credentials required"))
 		return noteWorkerAuthority{}, false
 	}
 	run, ok := deps.leasedRun(w, r)
@@ -418,15 +418,11 @@ func (deps ServerDeps) handleGetNoteAppendProposal(w http.ResponseWriter, r *htt
 	if !deps.ready(w) {
 		return
 	}
-	if deps.workerRequestAuth(r) != workerAuthAbsent {
-		writeError(w, http.StatusUnauthorized, errors.New("browser authentication required"))
-		return
-	}
 	if !deps.noteModelFeatures.proposalEnabled {
 		writeError(w, http.StatusServiceUnavailable, errors.New("model Note proposals are disabled"))
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	proposal, err := deps.Store.GetNoteAppendProposalForUser(r.Context(), chi.URLParam(r, "proposal_id"), principal.UserID)
 	if err != nil {
 		writeNoteStoreError(w, err)
@@ -452,10 +448,6 @@ func (deps ServerDeps) handleCommitNoteAppendProposal(w http.ResponseWriter, r *
 	if !deps.ready(w) {
 		return
 	}
-	if deps.workerRequestAuth(r) != workerAuthAbsent {
-		writeError(w, http.StatusUnauthorized, errors.New("browser authentication required"))
-		return
-	}
 	if !deps.noteModelFeatures.proposalEnabled {
 		writeError(w, http.StatusServiceUnavailable, errors.New("model Note proposals are disabled"))
 		return
@@ -472,7 +464,7 @@ func (deps ServerDeps) handleCommitNoteAppendProposal(w http.ResponseWriter, r *
 		writeError(w, http.StatusBadRequest, errors.New("body_markdown must be non-empty and no larger than 32 KiB"))
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	receipt, err := deps.Store.CommitNoteAppendProposalForUser(r.Context(), domain.CommitNoteAppendProposalInput{
 		ProposalID: chi.URLParam(r, "proposal_id"), OperationID: domain.NewID("nop"),
 		UserID: principal.UserID, BodyMarkdown: req.BodyMarkdown, Now: domain.Now(),
@@ -488,15 +480,11 @@ func (deps ServerDeps) handleUndoNoteAppendOperation(w http.ResponseWriter, r *h
 	if !deps.ready(w) {
 		return
 	}
-	if deps.workerRequestAuth(r) != workerAuthAbsent {
-		writeError(w, http.StatusUnauthorized, errors.New("browser authentication required"))
-		return
-	}
 	if !deps.noteModelFeatures.proposalEnabled {
 		writeError(w, http.StatusServiceUnavailable, errors.New("model Note proposals are disabled"))
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	receipt, err := deps.Store.UndoNoteAppendOperationForUser(r.Context(), domain.UndoNoteAppendOperationInput{
 		OperationID: chi.URLParam(r, "operation_id"), UserID: principal.UserID, Now: domain.Now(),
 	})

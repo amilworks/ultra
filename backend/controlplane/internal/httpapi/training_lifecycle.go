@@ -81,7 +81,7 @@ func (deps ServerDeps) dispatchTrainingJob(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "training job dispatch is not configured (no NATS publisher)"})
 		return domain.TrainingJobRecord{}, false
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	gpuPool, _ := model.Executor["gpu_pool"].(string)
 	metadata := domain.JSONMap{}
 	if inventory, ok := params["_review_inventory"]; ok {
@@ -185,14 +185,10 @@ func (deps ServerDeps) handleDispatchTrainingSync(w http.ResponseWriter, r *http
 	}
 	params := domain.JSONMap{"purpose": "sync"}
 	if request.ReviewPool {
-		if deps.workerRequestAuth(r) != workerAuthAbsent {
-			writeError(w, http.StatusUnauthorized, errors.New("review pool dispatch requires a user session"))
-			return
-		}
 		// Copying a snapshot reads every completed source twice and can write
 		// up to 2 GB, so refuse a busy pool before preparing one. The store's
 		// per-owner check stays the authority for races.
-		activity, err := deps.Store.ReviewActivity(r.Context(), modelKey, deps.principalFromRequest(r, "").UserID)
+		activity, err := deps.Store.ReviewActivity(r.Context(), modelKey, principalFromRequest(r).UserID)
 		if err != nil {
 			writeReviewError(w, err)
 			return
@@ -223,7 +219,7 @@ func (deps ServerDeps) handleCreateTrainingGoldSetDraft(w http.ResponseWriter, r
 		writeStoreError(w, err)
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	draft, err := deps.Store.CreateTrainingGoldSetDraft(r.Context(), domain.CreateTrainingGoldSetInput{
 		ModelKey:        modelKey,
 		CreatedByUserID: principal.UserID,
@@ -357,10 +353,6 @@ func (deps ServerDeps) handleDispatchTrainingRetrain(w http.ResponseWriter, r *h
 		return
 	}
 	if request.ReviewPool {
-		if deps.workerRequestAuth(r) != workerAuthAbsent {
-			writeStoreError(w, store.ErrNotFound)
-			return
-		}
 		if _, err = deps.projectReviewStatus(r, &status); err != nil {
 			writeReviewError(w, err)
 			return
@@ -420,26 +412,6 @@ func (deps ServerDeps) handleDispatchTrainingRetrain(w http.ResponseWriter, r *h
 	trainingDispatchResponse(w, job)
 }
 
-// mayDecideOnVersions reports whether the caller may decide which versions of a
-// model there are and which one answers everybody's runs. As on the admin pages,
-// that takes an admin once WorkOS signs people in.
-func (deps ServerDeps) mayDecideOnVersions(r *http.Request) bool {
-	return !deps.WorkOS.Enabled() || isWorkOSAdmin(r)
-}
-
-// requireModelAdmin guards the routes that decide it. The training worker passes
-// on the one it calls: it registers the versions it trained.
-func (deps ServerDeps) requireModelAdmin(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		worker := isWorkerScopedEndpoint(r) && deps.workerRequestAuth(r) == workerAuthValid
-		if !worker && !deps.mayDecideOnVersions(r) {
-			writeError(w, http.StatusForbidden, errors.New("admin role required"))
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
 // handleRegisterTrainingModelVersion: external checkpoint registration
 // (section 3.6) - the route whose absence made benchmark-only onboarding
 // depend on hand INSERTs. The version starts life guilty: candidate,
@@ -489,7 +461,7 @@ func (deps ServerDeps) handleRegisterTrainingModelVersion(w http.ResponseWriter,
 		writeStoreError(w, err)
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	_, _ = deps.Store.AppendTrainingModelVersionEvent(r.Context(), domain.AppendTrainingModelVersionEventInput{
 		VersionID: version.VersionID, EventType: "registered_external",
 		ActorUserID: principal.UserID, ToStatus: "candidate",
@@ -545,7 +517,7 @@ func (deps ServerDeps) handleRejectTrainingModelVersion(w http.ResponseWriter, r
 		return
 	}
 	// Setting a canary aside ends its live trial.
-	if version.Status == "canary" && !deps.mayDecideOnVersions(r) {
+	if version.Status == "canary" && !deps.isAdmin(principalFromRequest(r)) {
 		writeError(w, http.StatusForbidden, errors.New("admin role required"))
 		return
 	}
@@ -556,7 +528,7 @@ func (deps ServerDeps) handleRejectTrainingModelVersion(w http.ResponseWriter, r
 		writeStoreError(w, err)
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	_, _ = deps.Store.AppendTrainingModelVersionEvent(r.Context(), domain.AppendTrainingModelVersionEventInput{
 		VersionID: versionID, EventType: "rejected", ActorUserID: principal.UserID,
 		FromStatus: version.Status, ToStatus: "rejected", Reason: strings.TrimSpace(request.Reason),
@@ -577,7 +549,7 @@ func (deps ServerDeps) handlePromoteTrainingModelVersionReal(w http.ResponseWrit
 	if !decodeOptionalJSON(w, r, &request) {
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	version, err := deps.Store.PromoteTrainingModelVersion(r.Context(), domain.PromoteTrainingModelVersionInput{
 		VersionID:      versionID,
 		ActorUserID:    principal.UserID,
@@ -638,7 +610,7 @@ func (deps ServerDeps) handleRollbackTrainingModelVersionReal(w http.ResponseWri
 	if !decodeOptionalJSON(w, r, &request) {
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	version, err := deps.Store.RollbackTrainingModelVersion(r.Context(), domain.RollbackTrainingModelVersionInput{
 		VersionID:       versionID,
 		TargetVersionID: strings.TrimSpace(request.TargetVersionID),

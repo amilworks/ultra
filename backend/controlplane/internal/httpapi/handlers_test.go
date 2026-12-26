@@ -11450,35 +11450,6 @@ func TestWorkerBisqueSessionRejectedWhenRunOwnerDiffers(t *testing.T) {
 	}
 }
 
-func TestWorkerBisqueEndpointAllowlistCoversAgentReachableRoutes(t *testing.T) {
-	t.Parallel()
-
-	// Every bisque endpoint an agent tool calls must be worker-reachable in
-	// WorkOS mode, or the worker gets 401. unlink is user-only (browser) and is
-	// intentionally excluded.
-	for _, path := range []string{
-		"/v2/bisque/search",
-		"/v2/bisque/dataset-members",
-		"/v2/bisque/image-annotations",
-		"/v2/bisque/dataset-annotations",
-		"/v2/bisque/module-run",
-		"/v2/bisque/download",
-		"/v2/bisque/upload",
-		"/v2/bisque/datasets",
-		"/v2/uploads",
-	} {
-		if !isWorkerBisqueEndpointPath(path) {
-			t.Fatalf("agent-reachable endpoint %q is missing from the worker bisque allowlist", path)
-		}
-	}
-	if isWorkerBisqueEndpointPath("/v2/bisque/unlink") {
-		t.Fatalf("unlink is user-only and must not be worker-reachable")
-	}
-	if isWorkerBisqueEndpointPath("/v2/bisque/push") {
-		t.Fatalf("browser push is user-only and must not be worker-reachable")
-	}
-}
-
 func TestWorkerUploadAttributesFilesToRunOwner(t *testing.T) {
 	t.Parallel()
 
@@ -11584,24 +11555,22 @@ func TestBisqueLinkedDetectionIsDurableWithoutSessionCookie(t *testing.T) {
 	// A run-creation request from the linked user that carries NO bisque session
 	// cookie (cookie expired / different browser). Linked status must still be
 	// detected by account identity, and the run job must still carry the session.
-	linkedReq := httptest.NewRequest(http.MethodPost, "/v2/threads/t/runs", nil)
-	linkedReq.Header.Set("X-Ultra-User-Id", "workos:user_amil")
-	linkedReq.Header.Set("X-Ultra-Org-Id", "workos-org")
+	req := httptest.NewRequest(http.MethodPost, "/v2/threads/t/runs", nil)
+	linked := requestPrincipal{UserID: "workos:user_amil", OrgID: "workos-org"}
 
-	if !deps.hasLinkedBisqueSession(context.Background(), linkedReq) {
+	if !deps.hasLinkedBisqueSession(req, linked) {
 		t.Fatalf("linked user must be detected as linked without a session cookie")
 	}
-	if got := deps.resolveBisqueSessionForRequest(linkedReq); got != sessionID {
+	if got := deps.resolveBisqueSessionForRequest(req, linked); got != sessionID {
 		t.Fatalf("session for the run = %q, want durable session %q", got, sessionID)
 	}
 
 	// A different user with no linked account gets neither linked status nor a session.
-	otherReq := httptest.NewRequest(http.MethodPost, "/v2/threads/t/runs", nil)
-	otherReq.Header.Set("X-Ultra-User-Id", "workos:user_other")
-	if deps.hasLinkedBisqueSession(context.Background(), otherReq) {
+	other := requestPrincipal{UserID: "workos:user_other", OrgID: "workos-org"}
+	if deps.hasLinkedBisqueSession(req, other) {
 		t.Fatalf("unlinked user must not be detected as linked")
 	}
-	if got := deps.resolveBisqueSessionForRequest(otherReq); got != "" {
+	if got := deps.resolveBisqueSessionForRequest(req, other); got != "" {
 		t.Fatalf("session for an unlinked user = %q, want none", got)
 	}
 }
@@ -12789,10 +12758,11 @@ func TestCreateRunReusesIdempotencyKeyFromHeader(t *testing.T) {
 		t.Fatalf("CreateThread: %v", err)
 	}
 
-	body := `{"user_id":"user-1","goal":"hello","messages":[{"role":"user","content":"hello"}]}`
+	body := `{"goal":"hello","messages":[{"role":"user","content":"hello"}]}`
 	firstReq := httptest.NewRequest(http.MethodPost, "/v2/threads/"+thread.ThreadID+"/runs", strings.NewReader(body))
 	firstReq.Header.Set("Content-Type", "application/json")
 	firstReq.Header.Set("Idempotency-Key", "prompt-key-http")
+	firstReq.Header.Set("X-Ultra-User-Id", "user-1")
 	firstRec := httptest.NewRecorder()
 	router.ServeHTTP(firstRec, firstReq)
 	if firstRec.Code != http.StatusOK {
@@ -12802,6 +12772,7 @@ func TestCreateRunReusesIdempotencyKeyFromHeader(t *testing.T) {
 	secondReq := httptest.NewRequest(http.MethodPost, "/v2/threads/"+thread.ThreadID+"/runs", strings.NewReader(body))
 	secondReq.Header.Set("Content-Type", "application/json")
 	secondReq.Header.Set("Idempotency-Key", "prompt-key-http")
+	secondReq.Header.Set("X-Ultra-User-Id", "user-1")
 	secondRec := httptest.NewRecorder()
 	router.ServeHTTP(secondRec, secondReq)
 	if secondRec.Code != http.StatusOK {

@@ -135,7 +135,7 @@ func (deps ServerDeps) prepareTrainingReviewSnapshot(r *http.Request, model stri
 	if err != nil {
 		return nil, err
 	}
-	p := deps.principalFromRequest(r, "")
+	p := principalFromRequest(r)
 	frames, err := deps.Store.ListTrainingReviewFrames(r.Context(), model, p.UserID, 1001, 0)
 	if err != nil {
 		return nil, err

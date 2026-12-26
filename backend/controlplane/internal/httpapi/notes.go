@@ -61,7 +61,7 @@ func (deps ServerDeps) handleListNotes(w http.ResponseWriter, r *http.Request) {
 	if !deps.ready(w) {
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
 	sortMode := strings.TrimSpace(r.URL.Query().Get("sort"))
@@ -97,7 +97,7 @@ func (deps ServerDeps) handleCreateNote(w http.ResponseWriter, r *http.Request) 
 	if !decodeOptionalJSON(w, r, &req) {
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	record := domain.NoteRecord{
 		NoteID:     domain.NewID("note"),
 		UserID:     principal.UserID,
@@ -173,7 +173,7 @@ func (deps ServerDeps) handleGetNote(w http.ResponseWriter, r *http.Request) {
 	if !deps.ready(w) {
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	record, err := deps.Store.GetNoteForUser(r.Context(), chi.URLParam(r, "note_id"), principal.UserID)
 	if err != nil {
 		writeStoreError(w, err)
@@ -198,7 +198,7 @@ func (deps ServerDeps) handleUpdateNote(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, errors.New("expected_revision must be positive"))
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	expectedRevision := int64(0)
 	if req.ExpectedRevision != nil {
 		expectedRevision = *req.ExpectedRevision
@@ -241,7 +241,7 @@ func (deps ServerDeps) handleDeleteNote(w http.ResponseWriter, r *http.Request) 
 	if !deps.ready(w) {
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	if err := deps.Store.DeleteNoteForUser(r.Context(), chi.URLParam(r, "note_id"), principal.UserID); err != nil {
 		writeStoreError(w, err)
 		return
@@ -259,10 +259,6 @@ func (deps ServerDeps) handleDirectNoteAppend(w http.ResponseWriter, r *http.Req
 	if !deps.ready(w) {
 		return
 	}
-	if deps.workerRequestAuth(r) != workerAuthAbsent {
-		writeError(w, http.StatusUnauthorized, errors.New("browser authentication required"))
-		return
-	}
 	var req directNoteAppendRequest
 	if !decodeJSON(w, r, &req) {
 		return
@@ -276,7 +272,7 @@ func (deps ServerDeps) handleDirectNoteAppend(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusBadRequest, errors.New("Idempotency-Key header must contain between 1 and 256 bytes"))
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	noteID := strings.TrimSpace(chi.URLParam(r, "note_id"))
 	requestDigest := domain.ComputeNoteDirectAppendRequestDigest(
 		principal.UserID, noteID, req.ExpectedRevision, req.BodyMarkdown,
@@ -326,11 +322,7 @@ func (deps ServerDeps) handleUndoDirectNoteAppend(w http.ResponseWriter, r *http
 	if !deps.ready(w) {
 		return
 	}
-	if deps.workerRequestAuth(r) != workerAuthAbsent {
-		writeError(w, http.StatusUnauthorized, errors.New("browser authentication required"))
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	receipt, err := deps.Store.UndoDirectNoteAppendForUser(r.Context(), domain.UndoDirectNoteAppendInput{
 		OperationID: chi.URLParam(r, "operation_id"), UserID: principal.UserID, Now: domain.Now(),
 	})

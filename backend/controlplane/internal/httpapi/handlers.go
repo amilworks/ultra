@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -25,7 +24,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -68,9 +66,8 @@ type ServerDeps struct {
 	WorkOS            *WorkOSAuth
 	// resources applies the rules for people's files. Set by NewRouter.
 	resources *resources.Service
-	// WorkerToken authenticates trusted workers (Deep Agents, RareSpot) on the
-	// run-status, run-events, run-lease, and worker-heartbeat endpoints. Empty
-	// disables worker-token auth.
+	// WorkerToken is what a worker shows on the routes that are for workers. Empty
+	// opens those to users, for development without one.
 	WorkerToken string
 	// StreamsEnd is closed when the server stops. Open event streams then end, and
 	// their clients connect again and go on from their cursor.
@@ -112,161 +109,7 @@ type ServerDeps struct {
 	noteModelFeatures noteModelFeatureConfig
 }
 
-type workerAuthState int
-
-const (
-	workerAuthAbsent workerAuthState = iota
-	workerAuthValid
-	workerAuthInvalid
-)
-
 const maxJSONBodyBytes int64 = 16 << 20
-
-var (
-	workerRunPathPattern         = regexp.MustCompile(`^/v[12]/runs/[^/]+$`)
-	workerRunEventsPathPattern   = regexp.MustCompile(`^/v[12]/runs/[^/]+/events$`)
-	workerLeasePathPattern       = regexp.MustCompile(`^/v[12]/runs/[^/]+/lease$`)
-	workerRunUserProfilePattern  = regexp.MustCompile(`^/v[12]/runs/[^/]+/user-profile$`)
-	workerRunSteerListPattern    = regexp.MustCompile(`^/v[12]/runs/[^/]+/steer$`)
-	workerRunSteerBarrierPattern = regexp.MustCompile(`^/v[12]/runs/[^/]+/steer/barrier$`)
-	workerRunSteerAckPattern     = regexp.MustCompile(`^/v[12]/runs/[^/]+/steer/[^/]+/ack$`)
-	workerEpisodicSearchPattern  = regexp.MustCompile(`^/v[12]/runs/[^/]+/episodic-search$`)
-	workerResourceSearchPattern  = regexp.MustCompile(`^/v[12]/runs/[^/]+/resource-search$`)
-	workerResourceResolvePattern = regexp.MustCompile(`^/v[12]/runs/[^/]+/resource-resolve$`)
-	workerNoteSearchPattern      = regexp.MustCompile(`^/v[12]/runs/[^/]+/note-search$`)
-	workerNoteReadPattern        = regexp.MustCompile(`^/v[12]/runs/[^/]+/note-read$`)
-	workerNoteProposalPattern    = regexp.MustCompile(`^/v[12]/runs/[^/]+/note-append-proposals$`)
-	workerVideoFramePattern      = regexp.MustCompile(`^/v[12]/internal/uploads/[^/]+/render-frame$`)
-)
-
-func workerTokenFromRequest(r *http.Request) string {
-	if token := strings.TrimSpace(r.Header.Get("X-Ultra-Worker-Token")); token != "" {
-		return token
-	}
-	authorization := strings.TrimSpace(r.Header.Get("Authorization"))
-	const bearerPrefix = "bearer "
-	if len(authorization) > len(bearerPrefix) && strings.EqualFold(authorization[:len(bearerPrefix)], bearerPrefix) {
-		return strings.TrimSpace(authorization[len(bearerPrefix):])
-	}
-	return ""
-}
-
-// workerRequestAuth classifies the worker credential on a request. A presented
-// token never falls through to user scoping: it either matches the configured
-// worker token or the request is rejected.
-func (deps ServerDeps) workerRequestAuth(r *http.Request) workerAuthState {
-	token := workerTokenFromRequest(r)
-	if token == "" {
-		return workerAuthAbsent
-	}
-	if strings.TrimSpace(deps.WorkerToken) == "" {
-		return workerAuthInvalid
-	}
-	if subtle.ConstantTimeCompare([]byte(token), []byte(deps.WorkerToken)) == 1 {
-		return workerAuthValid
-	}
-	return workerAuthInvalid
-}
-
-// Training job mutations (lease, events, status and the result writers) are
-// made only by the training worker. External version registration is also a
-// worker call, and an agent worker asks which version answers a run and reports
-// a run of the live trial. All are worker-scoped so a valid worker token
-// bypasses WorkOS.
-var (
-	trainingWorkerPath      = regexp.MustCompile(`^/v2/training/jobs/[^/]+/(lease|events|status|benchmark-result|gold-result|status-result)$`)
-	trainingRegisterPath    = regexp.MustCompile(`^/v2/training/models/[^/]+/versions$`)
-	trainingResolvePath     = regexp.MustCompile(`^/v2/training/models/[^/]+/resolve$`)
-	trainingObservationPath = regexp.MustCompile(`^/v2/training/models/[^/]+/canary-observations$`)
-)
-
-// isWorkerScopedEndpoint reports whether the request targets one of the
-// endpoints workers are allowed to reach with a worker token.
-func isWorkerScopedEndpoint(r *http.Request) bool {
-	if trainingWorkerPath.MatchString(r.URL.Path) || (r.Method == http.MethodPost && trainingRegisterPath.MatchString(r.URL.Path)) {
-		return true
-	}
-	path := r.URL.Path
-	switch {
-	case r.Method == http.MethodGet && trainingResolvePath.MatchString(path):
-		return true
-	case r.Method == http.MethodPost && trainingObservationPath.MatchString(path):
-		return true
-	case r.Method == http.MethodGet && workerRunPathPattern.MatchString(path):
-		return true
-	case r.Method == http.MethodGet && workerRunEventsPathPattern.MatchString(path):
-		return true
-	case r.Method == http.MethodGet && workerRunUserProfilePattern.MatchString(path):
-		return true
-	case r.Method == http.MethodGet && workerRunSteerListPattern.MatchString(path):
-		return true
-	case (r.Method == http.MethodPost || r.Method == http.MethodDelete) && workerRunSteerBarrierPattern.MatchString(path):
-		return true
-	case r.Method == http.MethodPost && workerRunSteerAckPattern.MatchString(path):
-		return true
-	case r.Method == http.MethodPost && workerEpisodicSearchPattern.MatchString(path):
-		return true
-	case r.Method == http.MethodPost && workerResourceSearchPattern.MatchString(path):
-		return true
-	case r.Method == http.MethodPost && workerResourceResolvePattern.MatchString(path):
-		return true
-	case r.Method == http.MethodPost && workerNoteSearchPattern.MatchString(path):
-		return true
-	case r.Method == http.MethodPost && workerNoteReadPattern.MatchString(path):
-		return true
-	case r.Method == http.MethodPost && workerNoteProposalPattern.MatchString(path):
-		return true
-	case workerLeasePathPattern.MatchString(path):
-		return true
-	case r.Method == http.MethodGet && workerVideoFramePattern.MatchString(path):
-		return true
-	case r.Method == http.MethodPost && (path == "/v1/workers/heartbeat" || path == "/v2/workers/heartbeat"):
-		return true
-	case r.Method == http.MethodPost && isWorkerBisqueEndpointPath(path):
-		// Deep Agents workers proxy BisQue tool calls for a run; the bisque
-		// session header is validated against that run's metadata before any
-		// linked credentials are used.
-		return strings.TrimSpace(r.Header.Get("X-Ultra-Run-Id")) != ""
-	}
-	return false
-}
-
-func isWorkerBisqueEndpointPath(path string) bool {
-	switch path {
-	case "/v2/bisque/search", "/v2/bisque/dataset-members", "/v2/bisque/image-annotations",
-		"/v2/bisque/dataset-annotations", "/v2/bisque/module-run", "/v2/bisque/download",
-		"/v2/bisque/upload", "/v2/bisque/datasets", "/v2/uploads":
-		return true
-	default:
-		return false
-	}
-}
-
-// runForWorkerOrUser resolves a run for worker-token requests without user
-// scoping, otherwise falls back to the request principal's scope. It writes
-// the HTTP error response itself when resolution fails.
-func (deps ServerDeps) runForWorkerOrUser(w http.ResponseWriter, r *http.Request, runID string) (domain.RunRecord, bool) {
-	switch deps.workerRequestAuth(r) {
-	case workerAuthValid:
-		run, err := deps.Store.GetRun(r.Context(), runID)
-		if err != nil {
-			writeStoreError(w, err)
-			return domain.RunRecord{}, false
-		}
-		return run, true
-	case workerAuthInvalid:
-		writeError(w, http.StatusUnauthorized, errors.New("invalid worker token"))
-		return domain.RunRecord{}, false
-	default:
-		principal := deps.principalFromRequest(r, "")
-		run, err := deps.Store.GetRunForUser(r.Context(), runID, principal.UserID)
-		if err != nil {
-			writeStoreError(w, err)
-			return domain.RunRecord{}, false
-		}
-		return run, true
-	}
-}
 
 type runEventSource interface {
 	SubscribeRunEvents(ctx context.Context, runID string) (<-chan domain.RunEventRecord, func())
@@ -377,233 +220,6 @@ const (
 	directUploadMaxBodyBytes       = int64(5) << 30
 )
 
-func NewRouter(deps ServerDeps) http.Handler {
-	if deps.BisqueCredentials == nil {
-		deps.BisqueCredentials = NewBisqueCredentialStore()
-	}
-	deps.resources, _ = NewResources(deps) // the server does not start when this fails
-	if deps.adminSnapshots == nil {
-		deps.adminSnapshots = &singleflight.Group{}
-	}
-	if deps.imageCache == nil {
-		deps.imageCache = newImageResponseCacheFromEnv()
-	}
-	if deps.pyramidInfoCache == nil {
-		deps.pyramidInfoCache = newImageResponseCache(8 << 20)
-	}
-	if deps.ModelPrices == nil {
-		deps.ModelPrices = loadModelPricesFromEnv()
-	}
-	if deps.sliceCache == nil {
-		deps.sliceCache = newSliceResponseCacheFromEnv()
-	}
-	if deps.captioner == nil {
-		deps.captioner = newImageCaptionerFromEnv(deps.ArtifactRoot)
-	}
-	if !deps.noteModelFeatures.initialized {
-		deps.noteModelFeatures = newNoteModelFeatureConfigFromEnv()
-	}
-	if deps.Store != nil && !deps.WorkOS.Enabled() {
-		_ = deps.ensureLocalBootstrapAccounts(context.Background())
-	}
-	r := chi.NewRouter()
-	// Outermost middleware: a handler panic becomes a clean 500 for that one request
-	// (structured-logged), never a dropped connection or a stderr stack-trace dump.
-	r.Use(recoverPanics)
-	// Make a duplicate WriteHeader a no-op instead of a superfluous-header log +
-	// possible response corruption (an error path reached after the response was
-	// already started). Inside recoverPanics so the recovery fallback is guarded too.
-	r.Use(guardResponseWriter)
-	r.Get("/v1/health", handleHealth)
-	r.Get("/v1/config/public", handlePublicConfig(deps))
-	r.Route("/v2", func(r chi.Router) {
-		r.Get("/health", handleHealth)
-		r.Get("/config/public", handlePublicConfig(deps))
-		r.Get("/auth/session", handleAuthSession(deps))
-		r.Post("/auth/request-account", deps.handleAccountRequest)
-		r.Post("/auth/login", handleAuthLogin(deps))
-		r.Post("/auth/logout", handleAuthLogout(deps))
-		r.Get("/auth/workos/callback", deps.handleWorkOSCallback)
-		r.Group(func(r chi.Router) {
-			r.Use(decodePathParameters)
-			r.Use(deps.requireTrainingWorker)
-			if deps.WorkOS.Enabled() {
-				r.Use(deps.requireWorkOSAccount)
-			}
-			r.Get("/me", deps.handleGetCurrentUser)
-			r.Patch("/me", deps.handleUpdateCurrentUser)
-			r.Get("/me/token-usage", deps.handleGetTokenUsage)
-			r.Get("/threads", deps.handleListThreads)
-			r.Post("/threads", deps.handleCreateThread)
-			r.Get("/threads/{thread_id}", deps.handleGetThread)
-			r.Put("/threads/{thread_id}", deps.handleUpsertThread)
-			r.Delete("/threads/{thread_id}", deps.handleDeleteThread)
-			r.Get("/threads/{thread_id}/messages", deps.handleListThreadMessages)
-			r.Post("/threads/{thread_id}/runs", deps.handleCreateRun)
-			r.Post("/uploads", deps.handleUploadFiles)
-			r.Post("/upload-sessions", deps.handleCreateUploadSession)
-			r.Get("/upload-sessions/{session_id}", deps.handleGetUploadSession)
-			r.Put("/upload-sessions/{session_id}/files/{file_token}/chunks/{chunk_index}", deps.handleUploadSessionChunk)
-			r.Post("/upload-sessions/{session_id}/files/{file_token}/complete", deps.handleCompleteUploadSessionFile)
-			r.Post("/upload-sessions/{session_id}/finalize-bundle", deps.handleFinalizeUploadBundle)
-			r.Post("/upload-sessions/{session_id}/pause", deps.handlePauseUploadSession)
-			r.Post("/upload-sessions/{session_id}/resume", deps.handleResumeUploadSession)
-			r.Post("/upload-sessions/{session_id}/cancel", deps.handleCancelUploadSession)
-			r.Get("/uploads/{file_id}/viewer", deps.handleGetUploadViewerService)
-			r.Get("/uploads/{file_id}/preview", deps.handleServeUpload)
-			r.Get("/uploads/{file_id}/display", deps.handleServeUpload)
-			r.Get("/uploads/{file_id}/slice", deps.handleServeUploadSliceService)
-			r.Get("/uploads/{file_id}/scalar-volume", deps.handleGetUploadScalarVolumeService)
-			r.Get("/uploads/{file_id}/cifti/carpet", deps.handleGetUploadCiftiCarpet)
-			r.Get("/uploads/{file_id}/cifti/connectivity", deps.handleGetUploadCiftiConnectivity)
-			r.Get("/uploads/{file_id}/scene3d/manifest", deps.handleGetUploadScene3dManifest)
-			r.Get("/uploads/{file_id}/scene3d/chunk/{index}", deps.handleGetUploadScene3dChunk)
-			r.Get("/uploads/{file_id}/scene3d/image/{index}", deps.handleGetUploadScene3dCameraImage)
-			r.Get("/uploads/{file_id}/scene3d/lod/{artifact}", deps.handleGetUploadScene3dLodArtifact)
-			r.Get("/uploads/{file_id}/tiles/{axis}/{level}/{tile_x}/{tile_y}", deps.handleServeUploadTiles)
-			r.Get("/uploads/{file_id}/atlas", deps.handleServeUploadAtlas)
-			r.Get("/uploads/{file_id}/histogram", deps.handleGetUploadHistogramService)
-			r.Post("/uploads/{file_id}/video-exports", deps.handleCreateUploadVideoExport)
-			r.Get("/uploads/{file_id}/video-exports/{render_id}", deps.handleGetUploadVideoExport)
-			r.Get("/uploads/{file_id}/video-exports/{render_id}/download", deps.handleDownloadUploadVideoExport)
-			r.Get("/internal/uploads/{file_id}/render-frame", deps.handleServeUploadVideoFrame)
-			r.Get("/uploads/{file_id}/hdf5/dataset", deps.handleGetUploadHdf5Dataset)
-			r.Get("/uploads/{file_id}/hdf5/preview/slice", deps.handleServeUploadHdf5Slice)
-			r.Get("/uploads/{file_id}/hdf5/preview/atlas", deps.handleServeUploadHdf5Atlas)
-			r.Get("/uploads/{file_id}/hdf5/preview/scalar-volume", deps.handleGetUploadHdf5ScalarVolume)
-			r.Get("/uploads/{file_id}/hdf5/preview/histogram", deps.handleGetUploadHdf5Histogram)
-			r.Get("/uploads/{file_id}/hdf5/preview/table", deps.handleGetUploadHdf5Table)
-			r.Get("/uploads/{file_id}/hdf5/materials/dashboard", deps.handleGetUploadHdf5MaterialsDashboard)
-			r.Post("/uploads/from-bisque", deps.handleImportBisqueResources)
-			r.Post("/bisque/search", deps.handleBisqueSearch)
-			r.Post("/bisque/dataset-members", deps.handleBisqueDatasetMembers)
-			r.Post("/bisque/image-annotations", deps.handleBisqueImageAnnotations)
-			r.Post("/bisque/dataset-annotations", deps.handleBisqueDatasetAnnotations)
-			r.Post("/bisque/module-run", deps.handleBisqueModuleRun)
-			r.Post("/bisque/download", deps.handleImportBisqueResources)
-			r.Post("/bisque/upload", deps.handleBisqueUpload)
-			r.Post("/bisque/datasets", deps.handleBisqueCreateDataset)
-			r.Post("/bisque/push", deps.handleBisquePush)
-			r.Post("/bisque/unlink", deps.handleBisqueUnlink)
-			r.Get("/notes", deps.handleListNotes)
-			r.Post("/notes", deps.handleCreateNote)
-			r.Get("/notes/{note_id}", deps.handleGetNote)
-			r.Patch("/notes/{note_id}", deps.handleUpdateNote)
-			r.Delete("/notes/{note_id}", deps.handleDeleteNote)
-			r.Post("/notes/{note_id}/append", deps.handleDirectNoteAppend)
-			r.Get("/note-append-proposals/{proposal_id}", deps.handleGetNoteAppendProposal)
-			r.Post("/note-append-proposals/{proposal_id}/commit", deps.handleCommitNoteAppendProposal)
-			r.Post("/note-append-operations/{operation_id}/undo", deps.handleUndoNoteAppendOperation)
-			r.Post("/note-direct-append-operations/{operation_id}/undo", deps.handleUndoDirectNoteAppend)
-			r.Get("/resources", deps.handleListResources)
-			r.Post("/resources/delete/bulk", deps.handleBulkDeleteResources)
-			r.Post("/resources/restore/bulk", deps.handleBulkRestoreResources)
-			r.Post("/resources/shares/bulk", deps.handleCreateResourceShareGrants)
-			r.Get("/resources/{file_id}/download", deps.handleDownloadResource)
-			r.Get("/resources/{file_id}/text-head", deps.handleResourceTextHead)
-			r.Get("/resources/{file_id}/csv/rows", deps.handleResourceCsvRows)
-			r.Get("/resources/{file_id}", deps.handleGetResource)
-			r.Patch("/resources/{file_id}", deps.handlePatchResource)
-			r.Delete("/resources/{file_id}", deps.handleDeleteResource)
-			r.Post("/resources/{file_id}/restore", deps.handleRestoreResource)
-			r.Get("/resources/{file_id}/thumbnail", deps.handleServeResourceThumbnail)
-			r.Get("/resources/{file_id}/shares", deps.handleListResourceShareGrants)
-			r.Post("/resources/{file_id}/shares", deps.handleCreateResourceShareGrant)
-			r.Delete("/resources/{file_id}/shares/{grant_id}", deps.handleRevokeResourceShareGrant)
-			r.Get("/share-targets", deps.handleListShareTargets)
-			r.Post("/resource-collections", deps.handleCreateResourceCollection)
-			r.Get("/resource-collections", deps.handleListResourceCollections)
-			r.Patch("/resource-collections/{collection_id}", deps.handlePatchResourceCollection)
-			r.Delete("/resource-collections/{collection_id}", deps.handleDeleteResourceCollection)
-			r.Post("/resource-collections/{collection_id}/restore", deps.handleRestoreResourceCollection)
-			r.Post("/resource-collections/{collection_id}/shares", deps.handleCreateResourceCollectionShareGrants)
-			r.Get("/resource-collections/{collection_id}/shares", deps.handleListResourceCollectionShareGrants)
-			r.Delete("/resource-collections/{collection_id}/shares/{grant_id}", deps.handleRevokeResourceCollectionShareGrant)
-			r.Post("/resource-collections/{collection_id}/resources", deps.handleAddResourcesToCollection)
-			r.Get("/resource-collections/{collection_id}/resources", deps.handleListResourceCollectionResources)
-			r.Get("/resource-collections/{collection_id}/download", deps.handleDownloadResourceCollection)
-			r.Delete("/resource-collections/{collection_id}/resources/{file_id}", deps.handleRemoveResourceFromCollection)
-			r.Get("/runs/{run_id}", deps.handleGetRun)
-			r.Get("/runs/{run_id}/user-profile", deps.handleGetRunUserProfile)
-			r.Post("/runs/{run_id}/episodic-search", deps.handleEpisodicSearch)
-			r.Post("/runs/{run_id}/resource-search", deps.handleRunResourceSearch)
-			r.Post("/runs/{run_id}/resource-resolve", deps.handleRunResourceResolve)
-			r.Post("/runs/{run_id}/note-search", deps.handleModelNoteSearch)
-			r.Post("/runs/{run_id}/note-read", deps.handleModelNoteRead)
-			r.Post("/runs/{run_id}/note-append-proposals", deps.handleModelNoteAppendProposal)
-			r.Post("/runs/{run_id}/lease", deps.handleAcquireRunLease)
-			r.Patch("/runs/{run_id}/lease", deps.handleRenewRunLease)
-			r.Delete("/runs/{run_id}/lease", deps.handleReleaseRunLease)
-			r.Post("/runs/{run_id}/cancel", deps.handleCancelRun)
-			r.Post("/runs/{run_id}/steer", deps.handleSteerRun)
-			r.Get("/runs/{run_id}/steer", deps.handleListRunSteerMessages)
-			r.Post("/runs/{run_id}/steer/barrier", deps.handleCloseRunSteerBarrier)
-			r.Delete("/runs/{run_id}/steer/barrier", deps.handleReopenRunSteerBarrier)
-			r.Post("/runs/{run_id}/steer/{steer_id}/ack", deps.handleAckRunSteerMessage)
-			r.Get("/runs/{run_id}/events", deps.handleListRunEvents)
-			r.Get("/runs/{run_id}/artifacts", deps.handleListRunArtifacts)
-			r.Get("/runs/{run_id}/artifacts/download", deps.handleDownloadRunArtifactByPath)
-			r.Get("/runs/{run_id}/artifacts/caption", deps.handleRunArtifactCaption)
-			r.Get("/artifacts/{artifact_id}", deps.handleGetArtifact)
-			r.Get("/artifacts/{artifact_id}/download", deps.handleDownloadArtifact)
-			r.Post("/workers/heartbeat", deps.handleWorkerHeartbeat)
-			r.Group(func(r chi.Router) {
-				if deps.WorkOS.Enabled() {
-					r.Use(deps.requireWorkOSAdmin)
-				}
-				r.Get("/admin/overview", deps.handleAdminOverview)
-				r.Get("/admin/metrics", deps.handleAdminMetrics)
-				r.Post("/admin/resources/reconcile", deps.handleAdminReconcileResources)
-				r.Get("/admin/orgs", deps.handleAdminOrganizations)
-				r.Post("/admin/orgs", deps.handleAdminCreateOrganization)
-				r.Get("/admin/users", deps.handleAdminUsers)
-				r.Post("/admin/users", deps.handleAdminCreateUser)
-				r.Patch("/admin/users/{user_id}/status", deps.handleAdminUpdateUserStatus)
-				r.Delete("/admin/users/{user_id}", deps.handleAdminDeleteUser)
-				r.Get("/admin/runs", deps.handleAdminRuns)
-				r.Get("/admin/issues", deps.handleAdminIssues)
-				r.Post("/admin/runs/{run_id}/cancel", deps.handleAdminCancelRun)
-				r.Post("/admin/runs/{run_id}/requeue", deps.handleAdminRequeueRun)
-				r.Delete("/admin/conversations/{conversation_id}", deps.handleAdminDeleteConversation)
-			})
-			r.Get("/training/models", deps.handleTrainingModels)
-			r.Post("/training/models/{model_key}/review/suggest", deps.handleReviewSuggest)
-			r.Get("/training/models/{model_key}/review/frames", deps.handleListTrainingReviewFrames)
-			r.Post("/training/models/{model_key}/review/frames", deps.handleCreateTrainingReviewFrame)
-			r.Patch("/training/models/{model_key}/review/frames/{frame_id}", deps.handleUpdateTrainingReviewFrame)
-			r.Get("/training/models/{model_key}/review/frames/{frame_id}/image", deps.handleTrainingReviewImage)
-			r.Get("/training/models/{model_key}/review/frames/{frame_id}/labels", deps.handleTrainingReviewLabels)
-			r.Get("/training/models/{model_key}/status", deps.handleTrainingModelStatus)
-			r.Post("/training/models/{model_key}/sync", deps.handleDispatchTrainingSync)
-			r.Post("/training/models/{model_key}/gold-sets", deps.handleCreateTrainingGoldSetDraft)
-			r.Post("/training/models/{model_key}/gold-sets/{gold_set_id}/freeze", deps.handleFreezeTrainingGoldSet)
-			r.Post("/training/models/{model_key}/benchmark/run", deps.handleDispatchTrainingBenchmark)
-			r.Post("/training/models/{model_key}/retrain-request", deps.handleDispatchTrainingRetrain)
-			r.With(deps.requireModelAdmin).Post("/training/models/{model_key}/versions", deps.handleRegisterTrainingModelVersion)
-			r.Post("/training/model-versions/{version_id}/reject", deps.handleRejectTrainingModelVersion)
-			r.Post("/training/jobs/{job_id}/lease", deps.handleAcquireTrainingJobLease)
-			r.Patch("/training/jobs/{job_id}/lease", deps.handleRenewTrainingJobLease)
-			r.Delete("/training/jobs/{job_id}/lease", deps.handleReleaseTrainingJobLease)
-			r.Post("/training/jobs/{job_id}/events", deps.handleAppendTrainingJobEventHTTP)
-			r.Patch("/training/jobs/{job_id}/status", deps.handleUpdateTrainingJobStatusHTTP)
-			r.Post("/training/jobs/{job_id}/benchmark-result", deps.handleTrainingBenchmarkResult)
-			r.Post("/training/jobs/{job_id}/gold-result", deps.handleTrainingGoldResult)
-			r.Post("/training/jobs/{job_id}/status-result", deps.handleTrainingStatusResult)
-			r.Get("/training/models/{model_key}/retrain-requests", deps.handleTrainingRetrainRequests)
-			r.Get("/training/models/{model_key}/resolve", deps.handleResolveTrainingServingWeights)
-			r.Post("/training/models/{model_key}/canary-observations", deps.handleInsertTrainingCanaryObservation)
-			r.Get("/training/models/{model_key}/canary-observations", deps.handleListTrainingCanaryObservations)
-			r.Get("/training/jobs/{job_id}", deps.handleGetTrainingJobProgress)
-			r.Get("/training/domains", deps.handleTrainingDomains)
-			r.Get("/training/domains/{domain_id}/lineages", deps.handleTrainingLineages)
-			r.Get("/training/lineages/{lineage_id}/versions", deps.handleTrainingVersions)
-			r.With(deps.requireModelAdmin).Post("/training/model-versions/{version_id}/promote", deps.handlePromoteTrainingModelVersionReal)
-			r.With(deps.requireModelAdmin).Post("/training/model-versions/{version_id}/rollback", deps.handleRollbackTrainingModelVersionReal)
-		})
-	})
-	return r
-}
-
 func handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{
 		"status": "ok",
@@ -680,9 +296,6 @@ func handleAuthSession(deps ServerDeps) http.HandlerFunc {
 			if err != nil {
 				writeStoreError(w, err)
 				return
-			}
-			if session["authenticated"] == true {
-				session["bisque_linked"] = deps.hasLinkedBisqueSession(r.Context(), r)
 			}
 			writeJSON(w, http.StatusOK, session)
 			return
@@ -814,7 +427,8 @@ func handleAuthLogin(deps ServerDeps) http.HandlerFunc {
 			if !ok {
 				return
 			}
-			principal := principalFromRequest(r, devPrincipalUserID(username, "bisque"))
+			principal := namedPrincipal(r)
+			principal.UserID = firstNonEmpty(principal.UserID, devPrincipalUserID(username, "bisque"))
 			sessionID, err := deps.BisqueCredentials.PutLinked(r.Context(), BisqueCredentialLinkInput{
 				Credentials:    credentials,
 				UserID:         principal.UserID,
@@ -855,23 +469,9 @@ func (deps ServerDeps) handleBisqueUnlink(w http.ResponseWriter, r *http.Request
 	}
 	if deps.WorkOS.Enabled() {
 		clearBisqueSessionCookie(w, deps.WorkOS.cookieSecure)
-		session, err := deps.workOSSessionResponseForRequest(w, r)
-		if err != nil {
-			writeStoreError(w, err)
-			return
+		if snapshot, ok := deps.workOSAccount(w, r); ok {
+			writeJSON(w, http.StatusOK, snapshot.sessionResponse())
 		}
-		if session["authenticated"] == true {
-			session["bisque_linked"] = false
-			writeJSON(w, http.StatusOK, session)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"authenticated": false,
-			"user":          nil,
-			"mode":          "workos",
-			"provider":      "workos",
-			"bisque_linked": false,
-		})
 		return
 	}
 	setDevAuthCookie(w, "signed_out")
@@ -917,18 +517,8 @@ func (deps ServerDeps) handleWorkOSBisqueLink(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusBadRequest, errors.New("BisQue username and password are required"))
 		return
 	}
-	snapshot, ok := deps.WorkOS.authenticateRequest(w, r)
+	snapshot, ok := deps.workOSAccount(w, r)
 	if !ok {
-		writeError(w, http.StatusUnauthorized, errors.New("authentication required"))
-		return
-	}
-	resolvedSnapshot, account, approved, err := deps.resolveWorkOSAccount(r.Context(), snapshot)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	if !approved {
-		writeJSON(w, http.StatusForbidden, workOSAccountDeniedResponse(snapshot, account))
 		return
 	}
 	if deps.BisqueCredentials == nil {
@@ -946,8 +536,8 @@ func (deps ServerDeps) handleWorkOSBisqueLink(w http.ResponseWriter, r *http.Req
 	}
 	sessionID, err := deps.BisqueCredentials.PutLinked(r.Context(), BisqueCredentialLinkInput{
 		Credentials:    credentials,
-		UserID:         resolvedSnapshot.Principal.UserID,
-		OrgID:          resolvedSnapshot.Principal.OrgID,
+		UserID:         snapshot.Principal.UserID,
+		OrgID:          snapshot.Principal.OrgID,
 		RootURL:        deps.bisqueRootURL(),
 		LastVerifiedAt: domain.Now(),
 		Metadata: domain.JSONMap{
@@ -959,7 +549,7 @@ func (deps ServerDeps) handleWorkOSBisqueLink(w http.ResponseWriter, r *http.Req
 		return
 	}
 	setBisqueSessionCookie(w, sessionID, deps.WorkOS.cookieSecure)
-	session := resolvedSnapshot.sessionResponse()
+	session := snapshot.sessionResponse()
 	session["bisque_linked"] = true
 	writeJSON(w, http.StatusOK, session)
 }
@@ -1137,60 +727,9 @@ func (deps ServerDeps) workOSSessionResponseForRequest(w http.ResponseWriter, r 
 	if !approved {
 		return workOSAccountDeniedResponse(snapshot, account), nil
 	}
-	return resolvedSnapshot.sessionResponse(), nil
-}
-
-func (deps ServerDeps) requireWorkOSAccount(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if isWorkerScopedEndpoint(r) && deps.workerRequestAuth(r) == workerAuthValid {
-			next.ServeHTTP(w, r)
-			return
-		}
-		snapshot, authenticated := deps.WorkOS.authenticateRequest(w, r)
-		if !authenticated {
-			writeError(w, http.StatusUnauthorized, errors.New("authentication required"))
-			return
-		}
-		resolvedSnapshot, account, approved, err := deps.resolveWorkOSAccount(r.Context(), snapshot)
-		if err != nil {
-			writeStoreError(w, err)
-			return
-		}
-		if !approved {
-			writeJSON(w, http.StatusForbidden, workOSAccountDeniedResponse(snapshot, account))
-			return
-		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), workOSPrincipalContextKey{}, resolvedSnapshot)))
-	})
-}
-
-// requireTrainingWorker refuses every caller except the training worker on the
-// training job mutation paths once a worker token is configured. Without it an
-// approved user session could post a job's lease, status or results. A
-// deployment without a worker token keeps the old open behaviour.
-func (deps ServerDeps) requireTrainingWorker(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if trainingWorkerPath.MatchString(r.URL.Path) && deps.WorkerToken != "" && deps.workerRequestAuth(r) != workerAuthValid {
-			writeError(w, http.StatusUnauthorized, errors.New("worker credentials required"))
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
-func isWorkOSAdmin(r *http.Request) bool {
-	snapshot, ok := workOSSnapshotFromContext(r.Context())
-	return ok && strings.EqualFold(snapshot.Principal.Role, "admin")
-}
-
-func (deps ServerDeps) requireWorkOSAdmin(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !isWorkOSAdmin(r) {
-			writeError(w, http.StatusForbidden, errors.New("admin role required"))
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
+	session := resolvedSnapshot.sessionResponse()
+	session["bisque_linked"] = deps.hasLinkedBisqueSession(r, resolvedSnapshot.Principal)
+	return session, nil
 }
 
 func (deps ServerDeps) resolveWorkOSAccount(ctx context.Context, snapshot workOSSessionSnapshot) (workOSSessionSnapshot, domain.UserAccount, bool, error) {
@@ -1384,22 +923,21 @@ func bisqueSessionIDFromRequest(r *http.Request) string {
 	return strings.TrimSpace(sessionID)
 }
 
-func (deps ServerDeps) hasLinkedBisqueSession(ctx context.Context, r *http.Request) bool {
+func (deps ServerDeps) hasLinkedBisqueSession(r *http.Request, principal requestPrincipal) bool {
 	if deps.BisqueCredentials == nil {
 		return false
 	}
 	if sessionID := bisqueSessionIDFromRequest(r); sessionID != "" {
-		if _, found, err := deps.BisqueCredentials.GetWithContext(ctx, sessionID); found && err == nil {
+		if _, found, err := deps.BisqueCredentials.GetWithContext(r.Context(), sessionID); found && err == nil {
 			return true
 		}
 	}
 	// Linked status is a durable property of the account, not the session
 	// cookie: a user who linked BisQue stays linked after the cookie expires.
-	principal := deps.principalFromRequest(r, "")
 	if strings.TrimSpace(principal.UserID) == "" {
 		return false
 	}
-	_, _, ok := deps.BisqueCredentials.ResolveLinkedSessionForUser(ctx, principal.UserID, principal.OrgID)
+	_, _, ok := deps.BisqueCredentials.ResolveLinkedSessionForUser(r.Context(), principal.UserID, principal.OrgID)
 	return ok
 }
 
@@ -1456,91 +994,6 @@ func (p requestPrincipal) record() principalRecord {
 		OrgID:  p.OrgID,
 		Role:   p.Role,
 	}
-}
-
-func principalFromRequest(r *http.Request, fallbackUserID string) requestPrincipal {
-	userID := firstNonEmpty(
-		strings.TrimSpace(r.Header.Get("X-Ultra-User-Id")),
-		strings.TrimSpace(fallbackUserID),
-		"local-user",
-	)
-	orgID := firstNonEmpty(
-		strings.TrimSpace(r.Header.Get("X-Ultra-Org-Id")),
-		"local-org",
-	)
-	role := firstNonEmpty(
-		strings.TrimSpace(r.Header.Get("X-Ultra-Role")),
-		"researcher",
-	)
-	return requestPrincipal{UserID: userID, OrgID: orgID, Role: role}
-}
-
-func (deps ServerDeps) principalFromRequest(r *http.Request, fallbackUserID string) requestPrincipal {
-	if principal, ok := deps.workerRunPrincipal(r); ok {
-		return principal
-	}
-	if principal, ok := deps.workerVideoFramePrincipal(r); ok {
-		return principal
-	}
-	if deps.WorkOS.Enabled() {
-		if principal, ok := deps.WorkOS.principalFromRequest(r); ok {
-			return principal
-		}
-		return requestPrincipal{UserID: "unauthenticated", OrgID: "workos-org", Role: "anonymous"}
-	}
-	userIDHeader := strings.TrimSpace(r.Header.Get("X-Ultra-User-Id"))
-	orgID := firstNonEmpty(
-		strings.TrimSpace(r.Header.Get("X-Ultra-Org-Id")),
-		"local-org",
-	)
-	role := firstNonEmpty(
-		strings.TrimSpace(r.Header.Get("X-Ultra-Role")),
-		"researcher",
-	)
-	if userIDHeader != "" {
-		return requestPrincipal{UserID: userIDHeader, OrgID: orgID, Role: role}
-	}
-	if userID, ok := deps.devCookiePrincipalUserID(r); ok {
-		return requestPrincipal{UserID: userID, OrgID: orgID, Role: role}
-	}
-	return requestPrincipal{
-		UserID: firstNonEmpty(strings.TrimSpace(fallbackUserID), "local-user"),
-		OrgID:  orgID,
-		Role:   role,
-	}
-}
-
-// workerRunPrincipal anchors trusted-worker requests to the user that owns the
-// run named in X-Ultra-Run-Id, so files staged or pushed by agent tools land in
-// that user's catalog instead of an "unauthenticated" principal.
-func (deps ServerDeps) workerRunPrincipal(r *http.Request) (requestPrincipal, bool) {
-	if deps.Store == nil || deps.workerRequestAuth(r) != workerAuthValid || !isWorkerScopedEndpoint(r) {
-		return requestPrincipal{}, false
-	}
-	runID := strings.TrimSpace(r.Header.Get("X-Ultra-Run-Id"))
-	if runID == "" {
-		return requestPrincipal{}, false
-	}
-	run, err := deps.Store.GetRun(r.Context(), runID)
-	if err != nil {
-		return requestPrincipal{}, false
-	}
-	return runPrincipal(run)
-}
-
-// workerVideoFramePrincipal is the owner the image worker names when it asks for
-// a frame of a video export. Such a request belongs to no run.
-func (deps ServerDeps) workerVideoFramePrincipal(r *http.Request) (requestPrincipal, bool) {
-	if deps.workerRequestAuth(r) != workerAuthValid || r.Method != http.MethodGet || !workerVideoFramePattern.MatchString(r.URL.Path) {
-		return requestPrincipal{}, false
-	}
-	userID := strings.TrimSpace(r.Header.Get("X-Ultra-User-Id"))
-	if userID == "" {
-		return requestPrincipal{}, false
-	}
-	orgID := firstNonEmpty(strings.TrimSpace(r.Header.Get("X-Ultra-Org-Id")), "local-org")
-	role := firstNonEmpty(strings.TrimSpace(r.Header.Get("X-Ultra-Role")), "researcher")
-	return requestPrincipal{UserID: userID, OrgID: orgID, Role: role}, true
 }
 
 func (deps ServerDeps) devCookiePrincipalUserID(r *http.Request) (string, bool) {
@@ -1668,7 +1121,6 @@ func cookieValueFromRequest(r *http.Request, name string) string {
 }
 
 type createThreadRequest struct {
-	UserID          string                 `json:"user_id"`
 	Title           string                 `json:"title"`
 	Metadata        map[string]any         `json:"metadata"`
 	InitialMessages []domain.ThreadMessage `json:"initial_messages"`
@@ -1680,7 +1132,6 @@ type upsertThreadRequest struct {
 }
 
 type createRunRequest struct {
-	UserID                string                 `json:"user_id"`
 	Goal                  string                 `json:"goal"`
 	RemoteMutationIntents []string               `json:"remote_mutation_intents"`
 	Messages              []domain.ThreadMessage `json:"messages"`
@@ -2399,7 +1850,7 @@ func (deps ServerDeps) handleGetCurrentUser(w http.ResponseWriter, r *http.Reque
 	if !deps.ready(w) {
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	account, found, err := deps.Store.GetUserByID(r.Context(), principal.UserID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
@@ -2420,7 +1871,7 @@ func (deps ServerDeps) handleUpdateCurrentUser(w http.ResponseWriter, r *http.Re
 	if !deps.ready(w) {
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	var req updateProfileRequest
 	if !decodeOptionalJSON(w, r, &req) {
 		return
@@ -2639,7 +2090,7 @@ func (deps ServerDeps) handleGetTokenUsage(w http.ResponseWriter, r *http.Reques
 	if !deps.ready(w) {
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	days := parseDaysQuery(r, 365, 730)
 	ctx := r.Context()
 	today := domain.Now().UTC().Truncate(24 * time.Hour)
@@ -2769,7 +2220,7 @@ func (deps ServerDeps) handleListThreads(w http.ResponseWriter, r *http.Request)
 	if !deps.ready(w) {
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	limit := clampLimit(parseLimit(r, 100), 500)
 	offset := parseOffset(r)
 	status := strings.TrimSpace(r.URL.Query().Get("status"))
@@ -2799,7 +2250,7 @@ func (deps ServerDeps) handleCreateThread(w http.ResponseWriter, r *http.Request
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	principal := deps.principalFromRequest(r, req.UserID)
+	principal := principalFromRequest(r)
 	thread, err := deps.Runs.CreateThread(r.Context(), runcontrol.CreateThreadRequest{
 		UserID:          principal.UserID,
 		Title:           req.Title,
@@ -2817,7 +2268,7 @@ func (deps ServerDeps) handleGetThread(w http.ResponseWriter, r *http.Request) {
 	if !deps.ready(w) {
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	thread, err := deps.Store.GetThreadForUser(r.Context(), chi.URLParam(r, "thread_id"), principal.UserID)
 	if err != nil {
 		writeStoreError(w, err)
@@ -2834,7 +2285,7 @@ func (deps ServerDeps) handleUpsertThread(w http.ResponseWriter, r *http.Request
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	thread, err := deps.Store.UpdateThreadForUser(r.Context(), domain.UpdateThreadInput{
 		ThreadID: chi.URLParam(r, "thread_id"),
 		UserID:   principal.UserID,
@@ -2852,7 +2303,7 @@ func (deps ServerDeps) handleDeleteThread(w http.ResponseWriter, r *http.Request
 	if !deps.ready(w) {
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	if err := deps.eraseThread(r.Context(), chi.URLParam(r, "thread_id"), principal.UserID); err != nil {
 		writeStoreError(w, err)
 		return
@@ -2884,7 +2335,7 @@ func (deps ServerDeps) handleListThreadMessages(w http.ResponseWriter, r *http.R
 		return
 	}
 	threadID := chi.URLParam(r, "thread_id")
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	limit := parseLimitParam(r, "limit", 0)
 	before := strings.TrimSpace(r.URL.Query().Get("before"))
 	// Back-compat: with no pagination params, return the full thread (current behavior). With ?limit
@@ -2918,7 +2369,7 @@ func (deps ServerDeps) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	principal := deps.principalFromRequest(r, req.UserID)
+	principal := principalFromRequest(r)
 	remoteMutationIntents, valid := domain.ParseRemoteMutationIntents(req.RemoteMutationIntents)
 	if !valid {
 		writeError(w, http.StatusBadRequest, errors.New("remote_mutation_intents contains an unsupported operation"))
@@ -3143,7 +2594,7 @@ func (deps ServerDeps) handleCreateUploadSession(w http.ResponseWriter, r *http.
 		writeError(w, http.StatusBadRequest, errors.New("total_bytes cannot be negative"))
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	now := domain.Now()
 	totalBytes := req.TotalBytes
 	computedTotal := int64(0)
@@ -3488,7 +2939,7 @@ func (deps ServerDeps) handleCompleteUploadSessionFile(w http.ResponseWriter, r 
 		writeStoreError(w, err)
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	fileToken := resources.SafePathToken(chi.URLParam(r, "file_token"))
 	file, err := deps.Store.GetUploadSessionFile(r.Context(), session.SessionID, fileToken)
 	if err != nil {
@@ -3594,7 +3045,7 @@ func (deps ServerDeps) handleFinalizeUploadBundle(w http.ResponseWriter, r *http
 		writeStoreError(w, err)
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	bundles := sessionBundles(session)
 	if len(bundles) == 0 {
 		writeError(w, http.StatusBadRequest, errors.New("upload session has no directory-format bundles"))
@@ -3789,7 +3240,7 @@ func (deps ServerDeps) handleCancelUploadSession(w http.ResponseWriter, r *http.
 		writeStoreError(w, err)
 		return
 	}
-	deps.recordUploadSessionEvent(r.Context(), session, deps.principalFromRequest(r, ""), "upload_session.canceled", nil)
+	deps.recordUploadSessionEvent(r.Context(), session, principalFromRequest(r), "upload_session.canceled", nil)
 	deps.resources.RemoveUploadPieces(r.Context(), session.SessionID)
 	response, err := deps.uploadSessionState(r.Context(), session)
 	if err != nil {
@@ -3841,7 +3292,7 @@ func (deps ServerDeps) handleUploadSessionLifecycle(w http.ResponseWriter, r *ht
 		writeStoreError(w, err)
 		return
 	}
-	deps.recordUploadSessionEvent(r.Context(), session, deps.principalFromRequest(r, ""), eventType, nil)
+	deps.recordUploadSessionEvent(r.Context(), session, principalFromRequest(r), eventType, nil)
 	response, err := deps.uploadSessionState(r.Context(), session)
 	if err != nil {
 		writeStoreError(w, err)
@@ -3895,7 +3346,7 @@ func (deps ServerDeps) terminalUploadSessionReplayable(ctx context.Context, sess
 }
 
 func (deps ServerDeps) uploadSessionForRequest(r *http.Request) (domain.UploadSessionRecord, error) {
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	return deps.Store.GetUploadSessionForUser(r.Context(), chi.URLParam(r, "session_id"), principal.UserID, principal.OrgID)
 }
 
@@ -4168,7 +3619,7 @@ func (deps ServerDeps) handleListResources(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	page, err := deps.Store.ListResourcesForUser(r.Context(), domain.ResourceListInput{
 		UserID:          principal.UserID,
 		OrgID:           principal.OrgID,
@@ -4212,7 +3663,7 @@ func (deps ServerDeps) handleCreateResourceCollection(w http.ResponseWriter, r *
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	parentCollectionID := strings.TrimSpace(req.ParentCollectionID)
 	if parentCollectionID != "" {
 		// Owner-scoped parent validation. Without it any caller could nest a
@@ -4265,7 +3716,7 @@ func (deps ServerDeps) handleListResourceCollections(w http.ResponseWriter, r *h
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	page, err := deps.Store.ListResourceCollectionsForUser(r.Context(), domain.ResourceCollectionListInput{
 		UserID:    principal.UserID,
 		OrgID:     principal.OrgID,
@@ -4298,7 +3749,7 @@ func (deps ServerDeps) handlePatchResourceCollection(w http.ResponseWriter, r *h
 		writeError(w, http.StatusBadRequest, errors.New("collection id is required"))
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	existing, err := deps.Store.GetResourceCollectionForUser(r.Context(), collectionID, principal.UserID, principal.OrgID)
 	if err != nil {
 		writeStoreError(w, err)
@@ -4344,7 +3795,7 @@ func (deps ServerDeps) handlePatchResourceCollection(w http.ResponseWriter, r *h
 }
 
 func (deps ServerDeps) handleDeleteResourceCollection(w http.ResponseWriter, r *http.Request) {
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	collectionID := strings.TrimSpace(chi.URLParam(r, "collection_id"))
 	if collectionID == "" {
 		writeError(w, http.StatusBadRequest, errors.New("collection id is required"))
@@ -4381,7 +3832,7 @@ func (deps ServerDeps) handleDeleteResourceCollection(w http.ResponseWriter, r *
 }
 
 func (deps ServerDeps) handleRestoreResourceCollection(w http.ResponseWriter, r *http.Request) {
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	collectionID := strings.TrimSpace(chi.URLParam(r, "collection_id"))
 	if collectionID == "" {
 		writeError(w, http.StatusBadRequest, errors.New("collection id is required"))
@@ -4420,7 +3871,7 @@ func (deps ServerDeps) handleRestoreResourceCollection(w http.ResponseWriter, r 
 // handleListResourceCollectionShareGrants: owner-only view of a folder's
 // collection-level grants — the "People with access" list for folders.
 func (deps ServerDeps) handleListResourceCollectionShareGrants(w http.ResponseWriter, r *http.Request) {
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	collectionID := strings.TrimSpace(chi.URLParam(r, "collection_id"))
 	if collectionID == "" {
 		writeError(w, http.StatusBadRequest, errors.New("collection id is required"))
@@ -4435,7 +3886,7 @@ func (deps ServerDeps) handleListResourceCollectionShareGrants(w http.ResponseWr
 }
 
 func (deps ServerDeps) handleRevokeResourceCollectionShareGrant(w http.ResponseWriter, r *http.Request) {
-	owner := resources.Owner(deps.principalFromRequest(r, ""))
+	owner := resources.Owner(principalFromRequest(r))
 	grant, err := deps.resources.RevokeFolder(r.Context(), owner, chi.URLParam(r, "collection_id"), chi.URLParam(r, "grant_id"))
 	if err != nil {
 		writeStoreError(w, err)
@@ -4449,7 +3900,7 @@ func (deps ServerDeps) handleCreateResourceCollectionShareGrants(w http.Response
 	if !decodeJSON(w, r, &request) {
 		return
 	}
-	owner := resources.Owner(deps.principalFromRequest(r, ""))
+	owner := resources.Owner(principalFromRequest(r))
 	folder, grants, err := deps.resources.ShareFolder(r.Context(), owner, chi.URLParam(r, "collection_id"), request.grant())
 	if err != nil {
 		writeStoreError(w, err)
@@ -4470,7 +3921,7 @@ func (deps ServerDeps) handleAddResourcesToCollection(w http.ResponseWriter, r *
 		writeError(w, http.StatusBadRequest, errors.New("resource_ids must include at least one resource"))
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	result, err := deps.Store.AddResourcesToCollection(r.Context(), domain.AddResourcesToCollectionInput{
 		CollectionID:  chi.URLParam(r, "collection_id"),
 		OwnerUserID:   principal.UserID,
@@ -4505,7 +3956,7 @@ func (deps ServerDeps) handleRemoveResourceFromCollection(w http.ResponseWriter,
 		writeError(w, http.StatusBadRequest, errors.New("collection id and resource id are required"))
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	removedAt := domain.Now()
 	result, err := deps.Store.RemoveResourcesFromCollection(r.Context(), domain.RemoveResourcesFromCollectionInput{
 		CollectionID:    collectionID,
@@ -4552,7 +4003,7 @@ func (deps ServerDeps) handleListResourceCollectionResources(w http.ResponseWrit
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	page, err := deps.Store.ListResourcesForCollectionForUser(r.Context(), domain.ResourceCollectionResourceListInput{
 		CollectionID:    chi.URLParam(r, "collection_id"),
 		UserID:          principal.UserID,
@@ -4749,7 +4200,7 @@ func (deps ServerDeps) handleGetResource(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	record, _, err := deps.findUploadResourceForRequest(r.Context(), root, deps.principalFromRequest(r, ""), chi.URLParam(r, "file_id"))
+	record, _, err := deps.findUploadResourceForRequest(r.Context(), root, principalFromRequest(r), chi.URLParam(r, "file_id"))
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -4779,7 +4230,7 @@ type shareTarget struct {
 // grantees are picked from real principals instead of typed as free text,
 // which silently matched nobody (principal ids are synthetic, not emails).
 func (deps ServerDeps) handleListShareTargets(w http.ResponseWriter, r *http.Request) {
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	principalOrg := strings.TrimSpace(principal.OrgID)
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
 	records, err := deps.Store.ListUsers(r.Context(), 500, query)
@@ -4835,7 +4286,7 @@ func (deps ServerDeps) handleDownloadResourceCollection(w http.ResponseWriter, r
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	collection, members, err := deps.resources.Select(r.Context(), resources.Owner(principal), chi.URLParam(r, "collection_id"))
 	if err != nil {
 		writeStoreError(w, err)
@@ -4945,7 +4396,7 @@ func (deps ServerDeps) handleDownloadResource(w http.ResponseWriter, r *http.Req
 		return
 	}
 	fileID := chi.URLParam(r, "file_id")
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	resource, err := deps.Store.GetResourceForUser(r.Context(), fileID, principal.UserID, principal.OrgID)
 	if err != nil {
 		writeStoreError(w, err)
@@ -5044,7 +4495,7 @@ func (deps ServerDeps) handlePatchResource(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	fileID := chi.URLParam(r, "file_id")
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	resource, err := deps.Store.GetResourceForUser(r.Context(), fileID, principal.UserID, principal.OrgID)
 	if err != nil {
 		writeStoreError(w, err)
@@ -5247,7 +4698,7 @@ func (deps ServerDeps) setFileStatus(w http.ResponseWriter, r *http.Request, fil
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), fileStatusTimeout)
 	defer cancel()
-	change, err := deps.resources.SetStatus(ctx, resources.Owner(deps.principalFromRequest(r, "")), fileIDs, status, source)
+	change, err := deps.resources.SetStatus(ctx, resources.Owner(principalFromRequest(r)), fileIDs, status, source)
 	if errors.Is(err, context.DeadlineExceeded) {
 		err = resources.ErrBusy
 	}
@@ -5267,7 +4718,7 @@ func (deps ServerDeps) handleCreateResourceShareGrant(w http.ResponseWriter, r *
 	if !decodeJSON(w, r, &request) {
 		return
 	}
-	owner := resources.Owner(deps.principalFromRequest(r, ""))
+	owner := resources.Owner(principalFromRequest(r))
 	grants, err := deps.resources.Share(r.Context(), owner, []string{chi.URLParam(r, "file_id")}, request.grant())
 	if err != nil {
 		writeStoreError(w, err)
@@ -5281,7 +4732,7 @@ func (deps ServerDeps) handleCreateResourceShareGrants(w http.ResponseWriter, r 
 	if !decodeJSON(w, r, &request) {
 		return
 	}
-	owner := resources.Owner(deps.principalFromRequest(r, ""))
+	owner := resources.Owner(principalFromRequest(r))
 	grants, err := deps.resources.Share(r.Context(), owner, request.ResourceIDs, request.grant())
 	if err != nil {
 		writeStoreError(w, err)
@@ -5296,7 +4747,7 @@ func (deps ServerDeps) handleListResourceShareGrants(w http.ResponseWriter, r *h
 		writeError(w, http.StatusBadRequest, errors.New("resource id is required"))
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	grants, err := deps.Store.ListResourceShareGrantsForResource(r.Context(), domain.ListResourceShareGrantsInput{
 		ResourceID:  fileID,
 		OwnerUserID: principal.UserID,
@@ -5312,7 +4763,7 @@ func (deps ServerDeps) handleListResourceShareGrants(w http.ResponseWriter, r *h
 }
 
 func (deps ServerDeps) handleRevokeResourceShareGrant(w http.ResponseWriter, r *http.Request) {
-	owner := resources.Owner(deps.principalFromRequest(r, ""))
+	owner := resources.Owner(principalFromRequest(r))
 	grant, err := deps.resources.Revoke(r.Context(), owner, chi.URLParam(r, "file_id"), chi.URLParam(r, "grant_id"))
 	if err != nil {
 		writeStoreError(w, err)
@@ -6521,7 +5972,7 @@ func (deps ServerDeps) handleAdminDeleteConversation(w http.ResponseWriter, r *h
 	}
 	slog.InfoContext(r.Context(), "conversation deleted by an admin",
 		"conversation_id", thread.ThreadID, "user_id", ownerID,
-		"admin_user_id", deps.principalFromRequest(r, "").UserID)
+		"admin_user_id", principalFromRequest(r).UserID)
 	writeJSON(w, http.StatusOK, adminConversationActionResponse{
 		ConversationID: thread.ThreadID,
 		UserID:         ownerID,
@@ -7431,7 +6882,7 @@ func (deps ServerDeps) handleCancelRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	runID := chi.URLParam(r, "run_id")
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	if _, err := deps.Store.GetRunForUser(r.Context(), runID, principal.UserID); err != nil {
 		writeStoreError(w, err)
 		return
@@ -7470,7 +6921,7 @@ func (deps ServerDeps) handleSteerRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	runID := chi.URLParam(r, "run_id")
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	if _, err := deps.Store.GetRunForUser(r.Context(), runID, principal.UserID); err != nil {
 		writeStoreError(w, err)
 		return
@@ -7519,18 +6970,17 @@ func (deps ServerDeps) handleListRunSteerMessages(w http.ResponseWriter, r *http
 	writeJSON(w, http.StatusOK, map[string]any{"steer_messages": records})
 }
 
-// handleCloseRunSteerBarrier is worker-only: it atomically stops steer
-// acceptance for a finalizing run and returns the still-pending steers the
-// worker must apply before its terminal event.
+// handleCloseRunSteerBarrier atomically stops steer acceptance for a finalizing
+// run and returns the still-pending steers the worker must apply before its
+// terminal event.
 func (deps ServerDeps) handleCloseRunSteerBarrier(w http.ResponseWriter, r *http.Request) {
 	if !deps.ready(w) {
 		return
 	}
-	if deps.workerRequestAuth(r) != workerAuthValid {
-		writeError(w, http.StatusForbidden, errors.New("steer barrier is worker-only"))
+	runID := chi.URLParam(r, "run_id")
+	if _, ok := deps.runForWorkerOrUser(w, r, runID); !ok {
 		return
 	}
-	runID := chi.URLParam(r, "run_id")
 	pending, err := deps.Runs.CloseRunSteerBarrier(r.Context(), runID)
 	if err != nil {
 		writeStoreError(w, err)
@@ -7542,18 +6992,18 @@ func (deps ServerDeps) handleCloseRunSteerBarrier(w http.ResponseWriter, r *http
 	writeJSON(w, http.StatusOK, map[string]any{"pending": pending})
 }
 
-// handleReopenRunSteerBarrier is worker-only: a fresh attempt (JetStream
-// redelivery without a control-plane requeue) re-arms steer acceptance that
-// the crashed attempt's finalization barrier closed.
+// handleReopenRunSteerBarrier lets a fresh attempt (JetStream redelivery
+// without a control-plane requeue) re-arm steer acceptance that the crashed
+// attempt's finalization barrier closed.
 func (deps ServerDeps) handleReopenRunSteerBarrier(w http.ResponseWriter, r *http.Request) {
 	if !deps.ready(w) {
 		return
 	}
-	if deps.workerRequestAuth(r) != workerAuthValid {
-		writeError(w, http.StatusForbidden, errors.New("steer barrier is worker-only"))
+	runID := chi.URLParam(r, "run_id")
+	if _, ok := deps.runForWorkerOrUser(w, r, runID); !ok {
 		return
 	}
-	if err := deps.Runs.ReopenRunSteerBarrier(r.Context(), chi.URLParam(r, "run_id")); err != nil {
+	if err := deps.Runs.ReopenRunSteerBarrier(r.Context(), runID); err != nil {
 		writeStoreError(w, err)
 		return
 	}
@@ -7564,8 +7014,8 @@ func (deps ServerDeps) handleAckRunSteerMessage(w http.ResponseWriter, r *http.R
 	if !deps.ready(w) {
 		return
 	}
-	if deps.workerRequestAuth(r) != workerAuthValid {
-		writeError(w, http.StatusForbidden, errors.New("steer ack is worker-only"))
+	runID := chi.URLParam(r, "run_id")
+	if _, ok := deps.runForWorkerOrUser(w, r, runID); !ok {
 		return
 	}
 	var req ackRunSteerRequest
@@ -7573,7 +7023,7 @@ func (deps ServerDeps) handleAckRunSteerMessage(w http.ResponseWriter, r *http.R
 		return
 	}
 	record, err := deps.Runs.AckRunSteerMessage(r.Context(), runcontrol.AckRunSteerRequest{
-		RunID:    chi.URLParam(r, "run_id"),
+		RunID:    runID,
 		SteerID:  chi.URLParam(r, "steer_id"),
 		WorkerID: req.WorkerID,
 	})
@@ -7680,46 +7130,25 @@ func (deps ServerDeps) handleListRunEvents(w http.ResponseWriter, r *http.Reques
 			afterSequence, hasAfterSequence = seq, true
 		}
 	}
-	workerAuth := deps.workerRequestAuth(r)
 	if r.URL.Query().Get("stream") == "true" {
-		switch workerAuth {
-		case workerAuthValid:
-			if _, err := deps.Store.GetRun(r.Context(), runID); err != nil {
-				writeStoreError(w, err)
-				return
-			}
-		case workerAuthInvalid:
-			writeError(w, http.StatusUnauthorized, errors.New("invalid worker token"))
+		if _, ok := deps.runForWorkerOrUser(w, r, runID); !ok {
 			return
-		default:
-			principal := deps.principalFromRequest(r, "")
-			if _, err := deps.Store.GetRunForUser(r.Context(), runID, principal.UserID); err != nil {
-				writeStoreError(w, err)
-				return
-			}
 		}
 		deps.streamRunEvents(w, r, runID, afterSequence, hasAfterSequence, limit)
 		return
 	}
+	by := callerFromRequest(r)
 	var events []domain.RunEventRecord
 	var err error
-	switch workerAuth {
-	case workerAuthValid:
-		if hasAfterSequence {
-			events, err = deps.Store.ListRunEventsAfter(r.Context(), runID, afterSequence, limit)
-		} else {
-			events, err = deps.Store.ListRunEvents(r.Context(), runID, limit)
-		}
-	case workerAuthInvalid:
-		writeError(w, http.StatusUnauthorized, errors.New("invalid worker token"))
-		return
+	switch {
+	case by.worker && hasAfterSequence:
+		events, err = deps.Store.ListRunEventsAfter(r.Context(), runID, afterSequence, limit)
+	case by.worker:
+		events, err = deps.Store.ListRunEvents(r.Context(), runID, limit)
+	case hasAfterSequence:
+		events, err = deps.Store.ListRunEventsAfterForUser(r.Context(), runID, by.UserID, afterSequence, limit)
 	default:
-		principal := deps.principalFromRequest(r, "")
-		if hasAfterSequence {
-			events, err = deps.Store.ListRunEventsAfterForUser(r.Context(), runID, principal.UserID, afterSequence, limit)
-		} else {
-			events, err = deps.Store.ListRunEventsForUser(r.Context(), runID, principal.UserID, limit)
-		}
+		events, err = deps.Store.ListRunEventsForUser(r.Context(), runID, by.UserID, limit)
 	}
 	if err != nil {
 		writeStoreError(w, err)
@@ -7885,7 +7314,7 @@ func (deps ServerDeps) handleListRunArtifacts(w http.ResponseWriter, r *http.Req
 		return
 	}
 	runID := chi.URLParam(r, "run_id")
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	artifacts, err := deps.Store.ListRunArtifactsForUser(r.Context(), runID, principal.UserID, clampLimit(parseLimit(r, 500), 1000))
 	if err != nil {
 		writeStoreError(w, err)
@@ -7898,7 +7327,7 @@ func (deps ServerDeps) handleGetArtifact(w http.ResponseWriter, r *http.Request)
 	if !deps.ready(w) {
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	artifact, err := deps.Store.GetArtifactForUser(r.Context(), chi.URLParam(r, "artifact_id"), principal.UserID)
 	if err != nil {
 		writeStoreError(w, err)
@@ -7916,7 +7345,7 @@ func (deps ServerDeps) handleDownloadRunArtifactByPath(w http.ResponseWriter, r 
 		return
 	}
 	runID := chi.URLParam(r, "run_id")
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	path := strings.TrimSpace(r.URL.Query().Get("path"))
 	if path == "" {
 		writeError(w, http.StatusBadRequest, errors.New("path query parameter is required"))
@@ -7944,7 +7373,7 @@ func (deps ServerDeps) handleDownloadArtifact(w http.ResponseWriter, r *http.Req
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "artifact root is not configured"})
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	artifact, err := deps.Store.GetArtifactForUser(r.Context(), chi.URLParam(r, "artifact_id"), principal.UserID)
 	if err != nil {
 		writeStoreError(w, err)

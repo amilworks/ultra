@@ -52,7 +52,7 @@ func (deps ServerDeps) openCatalogResourceForRequest(w http.ResponseWriter, r *h
 		return nil, nil, domain.ResourceRecord{}, false
 	}
 	fileID := chi.URLParam(r, "file_id")
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	resource, err := deps.Store.GetResourceForUser(r.Context(), fileID, principal.UserID, principal.OrgID)
 	if err != nil {
 		writeStoreError(w, err)

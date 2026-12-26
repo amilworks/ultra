@@ -12,10 +12,6 @@ import (
 // leasedRun returns the run that a worker is at work on, or answers the request. The request has to show the lease of
 // the run, so that a worker that lost it no longer acts for the run.
 func (deps ServerDeps) leasedRun(w http.ResponseWriter, r *http.Request) (domain.RunRecord, bool) {
-	if !isWorkerScopedEndpoint(r) {
-		writeError(w, http.StatusUnauthorized, errors.New("worker credential is not authorized for this endpoint"))
-		return domain.RunRecord{}, false
-	}
 	workerID := strings.TrimSpace(r.Header.Get("X-Ultra-Worker-Id"))
 	token := strings.TrimSpace(r.Header.Get("X-Ultra-Run-Lease-Token"))
 	run, err := deps.Store.GetRun(r.Context(), strings.TrimSpace(r.Header.Get("X-Ultra-Run-Id")))

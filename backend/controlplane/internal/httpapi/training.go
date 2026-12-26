@@ -244,7 +244,7 @@ func (deps ServerDeps) handleTrainingRetrainRequests(w http.ResponseWriter, r *h
 		writeStoreError(w, err)
 		return
 	}
-	user := deps.principalFromRequest(r, "").UserID
+	user := principalFromRequest(r).UserID
 	visible := requests[:0]
 	for _, request := range requests {
 		if request.GatingSummary["source"] == "review" && request.RequestedByUserID != user {
@@ -336,7 +336,7 @@ func (deps ServerDeps) trainingStatusEchoes(
 					"version_id": versionID,
 					"started_at": startedAt.UTC().Format(time.RFC3339),
 				}
-			case (job.JobType == "training.finetune" || job.JobType == "training.assemble") && runningFinetune == nil && (job.Params["review_pool_digest"] == nil || job.OwnerUserID == deps.principalFromRequest(r, "").UserID):
+			case (job.JobType == "training.finetune" || job.JobType == "training.assemble") && runningFinetune == nil && (job.Params["review_pool_digest"] == nil || job.OwnerUserID == principalFromRequest(r).UserID):
 				runningFinetune = deps.runningFinetuneEcho(ctx, job, startedAt)
 			}
 		}

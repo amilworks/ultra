@@ -624,7 +624,7 @@ func (deps ServerDeps) authorizeUploadServingRequest(w http.ResponseWriter, r *h
 		writeError(w, http.StatusInternalServerError, err)
 		return uploadServingAuthorization{}, false
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	fileID := chi.URLParam(r, "file_id")
 	resource, err := deps.Store.GetResourceForUser(r.Context(), fileID, principal.UserID, principal.OrgID)
 	if err != nil {

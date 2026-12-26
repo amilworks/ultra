@@ -2,10 +2,14 @@ openapi: 3.0.3
 info:
   title: BisQue Ultra Control Plane
   version: 0.1.0
+# Who may call an operation that does not say so itself: whoever is signed in.
+security:
+  - UltraWorkOSSession: []
 paths:
   /v1/health:
     get:
       operationId: getHealth
+      security: []
       responses:
         "200":
           description: Health response
@@ -16,6 +20,7 @@ paths:
   /v1/config/public:
     get:
       operationId: getPublicConfig
+      security: []
       responses:
         "200":
           description: Public config
@@ -26,6 +31,7 @@ paths:
   /v2/health:
     get:
       operationId: getV2Health
+      security: []
       responses:
         "200":
           description: Health response
@@ -36,6 +42,7 @@ paths:
   /v2/config/public:
     get:
       operationId: getV2PublicConfig
+      security: []
       responses:
         "200":
           description: Public config
@@ -46,6 +53,7 @@ paths:
   /v2/auth/session:
     get:
       operationId: getV2AuthSession
+      security: []
       responses:
         "200":
           description: Auth session
@@ -56,6 +64,7 @@ paths:
   /v2/auth/request-account:
     post:
       operationId: requestV2Account
+      security: []
       requestBody:
         required: true
         content:
@@ -72,6 +81,7 @@ paths:
   /v2/auth/login:
     post:
       operationId: loginV2Bisque
+      security: []
       requestBody:
         required: false
         content:
@@ -91,6 +101,7 @@ paths:
   /v2/auth/logout:
     post:
       operationId: logoutV2Bisque
+      security: []
       responses:
         "200":
           description: Cleared local auth session
@@ -102,6 +113,7 @@ paths:
     get:
       operationId: completeV2WorkOSSignIn
       summary: WorkOS sends the browser here after a hosted sign-in
+      security: []
       parameters:
         - { name: code, in: query, schema: { type: string } }
         - { name: state, in: query, schema: { type: string } }
@@ -262,6 +274,9 @@ paths:
   /v2/uploads:
     post:
       operationId: uploadFiles
+      security:
+        - UltraWorkOSSession: []
+        - UltraWorkerToken: []
       requestBody:
         required: true
         content:
@@ -2512,6 +2527,9 @@ paths:
   /v2/bisque/search:
     post:
       operationId: searchBisqueResources
+      security:
+        - UltraWorkOSSession: []
+        - UltraWorkerToken: []
       requestBody:
         required: false
         content:
@@ -2805,6 +2823,9 @@ paths:
         status, module, and structured inputs/outputs. Resource-typed outputs (e.g. a
         Segmentation image) carry a download-ready resource_uri and a viewable
         client_view_url, so a result mask can be pulled via /v2/bisque/download.
+      security:
+        - UltraWorkOSSession: []
+        - UltraWorkerToken: []
       requestBody:
         required: true
         content:
@@ -2831,6 +2852,9 @@ paths:
   /v2/bisque/download:
     post:
       operationId: downloadBisqueResources
+      security:
+        - UltraWorkOSSession: []
+        - UltraWorkerToken: []
       requestBody:
         required: true
         content:
@@ -2860,6 +2884,9 @@ paths:
   /v2/bisque/upload:
     post:
       operationId: uploadBisqueOutputs
+      security:
+        - UltraWorkOSSession: []
+        - UltraWorkerToken: []
       requestBody:
         required: true
         content:
@@ -2895,6 +2922,9 @@ paths:
   /v2/bisque/datasets:
     post:
       operationId: createBisqueDataset
+      security:
+        - UltraWorkOSSession: []
+        - UltraWorkerToken: []
       requestBody:
         required: true
         content:
@@ -3203,6 +3233,8 @@ paths:
         schema: { type: string }
     post:
       operationId: searchRunNotes
+      security:
+        - UltraWorkerToken: []
       requestBody:
         required: true
         content:
@@ -3224,6 +3256,8 @@ paths:
         schema: { type: string }
     post:
       operationId: readRunNote
+      security:
+        - UltraWorkerToken: []
       requestBody:
         required: true
         content:
@@ -3245,6 +3279,8 @@ paths:
         schema: { type: string }
     post:
       operationId: createRunNoteAppendProposal
+      security:
+        - UltraWorkerToken: []
       requestBody:
         required: true
         content:
@@ -3704,6 +3740,9 @@ paths:
   /v2/runs/{run_id}:
     get:
       operationId: getRun
+      security:
+        - UltraWorkOSSession: []
+        - UltraWorkerToken: []
       parameters:
         - $ref: "#/components/parameters/RunID"
       responses:
@@ -3890,6 +3929,9 @@ paths:
                 $ref: "#/components/schemas/V2APIErrorResponse"
     get:
       operationId: listRunSteerMessages
+      security:
+        - UltraWorkOSSession: []
+        - UltraWorkerToken: []
       parameters:
         - $ref: "#/components/parameters/RunID"
       responses:
@@ -3910,6 +3952,8 @@ paths:
       description: >
         Worker-only finalization gate: atomically stop steer acceptance and
         return still-pending steers for one final continuation.
+      security:
+        - UltraWorkerToken: []
       parameters:
         - $ref: "#/components/parameters/RunID"
       responses:
@@ -3924,20 +3968,26 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/V2RunSteerMessageRecord"
+        "401": { description: Worker credentials required }
     delete:
       operationId: reopenRunSteerBarrier
       description: >
         Worker-only: a fresh attempt (JetStream redelivery) re-arms steer
         acceptance closed by the crashed attempt's finalization barrier.
+      security:
+        - UltraWorkerToken: []
       parameters:
         - $ref: "#/components/parameters/RunID"
       responses:
         "200":
           description: Barrier reopened
+        "401": { description: Worker credentials required }
   /v2/runs/{run_id}/steer/{steer_id}/ack:
     post:
       operationId: ackRunSteerMessage
       description: Worker-only; records that the running agent saw the steer.
+      security:
+        - UltraWorkerToken: []
       parameters:
         - $ref: "#/components/parameters/RunID"
         - name: steer_id
@@ -3960,9 +4010,13 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2RunSteerMessageRecord"
+        "401": { description: Worker credentials required }
   /v2/runs/{run_id}/lease:
     post:
       operationId: acquireRunLease
+      security:
+        - UltraWorkOSSession: []
+        - UltraWorkerToken: []
       parameters:
         - $ref: "#/components/parameters/RunID"
       requestBody:
@@ -3982,6 +4036,9 @@ paths:
           description: Run is already leased or terminal
     patch:
       operationId: renewRunLease
+      security:
+        - UltraWorkOSSession: []
+        - UltraWorkerToken: []
       parameters:
         - $ref: "#/components/parameters/RunID"
       requestBody:
@@ -4001,6 +4058,9 @@ paths:
           description: Lease token is stale or invalid
     delete:
       operationId: releaseRunLease
+      security:
+        - UltraWorkOSSession: []
+        - UltraWorkerToken: []
       parameters:
         - $ref: "#/components/parameters/RunID"
       requestBody:
@@ -4024,6 +4084,9 @@ paths:
   /v2/runs/{run_id}/events:
     get:
       operationId: listRunEvents
+      security:
+        - UltraWorkOSSession: []
+        - UltraWorkerToken: []
       parameters:
         - $ref: "#/components/parameters/RunID"
         - name: limit
@@ -4146,6 +4209,8 @@ paths:
   /v2/workers/heartbeat:
     post:
       operationId: postV2WorkerHeartbeat
+      security:
+        - UltraWorkerToken: []
       requestBody:
         required: true
         content:
@@ -4161,6 +4226,7 @@ paths:
                 $ref: "#/components/schemas/V2WorkerHeartbeatRecord"
         "400":
           description: Missing or invalid worker heartbeat
+        "401": { description: Worker credentials required }
   /v2/admin/overview:
     get:
       operationId: getV2AdminOverview
@@ -4673,6 +4739,9 @@ paths:
   /v2/training/models/{model_key}/versions:
     post:
       operationId: registerV2TrainingModelVersion
+      security:
+        - UltraWorkOSSession: []
+        - UltraWorkerToken: []
       parameters:
         - name: model_key
           in: path
@@ -4723,6 +4792,9 @@ paths:
   /v2/training/models/{model_key}/resolve:
     get:
       operationId: resolveV2TrainingServingWeights
+      security:
+        - UltraWorkOSSession: []
+        - UltraWorkerToken: []
       parameters:
         - name: model_key
           in: path
@@ -4743,6 +4815,8 @@ paths:
   /v2/training/models/{model_key}/canary-observations:
     post:
       operationId: insertV2TrainingCanaryObservation
+      security:
+        - UltraWorkerToken: []
       parameters:
         - name: model_key
           in: path
@@ -4769,6 +4843,7 @@ paths:
               schema: { $ref: "#/components/schemas/V2TrainingCanaryObservationRecord" }
         "400":
           description: run_id or canary_version_id missing
+        "401": { description: Worker credentials required }
     get:
       operationId: listV2TrainingCanaryObservations
       parameters:

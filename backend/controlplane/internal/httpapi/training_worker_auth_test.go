@@ -12,7 +12,7 @@ import (
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
 
-// The training job mutation paths belong to the training worker. Once a worker
+// The reports about training jobs and trial runs belong to the workers. Once a worker
 // token is configured, a user session (or nobody) must not reach them, and the
 // worker's own token must pass, including under WorkOS.
 
@@ -52,6 +52,7 @@ var trainingWorkerOnlyRequests = []struct {
 	{http.MethodPost, "/v2/training/jobs/missing-job/benchmark-result", `{}`},
 	{http.MethodPost, "/v2/training/jobs/missing-job/gold-result", `{}`},
 	{http.MethodPost, "/v2/training/jobs/missing-job/status-result", `{}`},
+	{http.MethodPost, "/v2/training/models/yolov5_rarespot/canary-observations", `{"run_id":"run-1","canary_version_id":"yolov5_rarespot-v1"}`},
 }
 
 func TestTrainingWorkerEndpointsRequireTheWorkerToken(t *testing.T) {
@@ -184,6 +185,21 @@ func TestOnlyAnAdminDecidesOnModelVersions(t *testing.T) {
 				t.Fatalf("POST %s by %s = %d, want %d body=%s", tc.path, request.who, rec.Code, request.want, rec.Body.String())
 			}
 		}
+	}
+}
+
+func TestARegisteredVersionNamesWhoseJobMadeIt(t *testing.T) {
+	t.Parallel()
+	mem, router, _ := signedInToTraining(t)
+	rec := serveTrainingWorkerRequest(router, http.MethodPost, "/v2/training/models/yolov5_rarespot/versions",
+		`{"version_id":"v2","weights_uri":"file:///v2.pt","provenance":{"job_id":"job-1"}}`,
+		map[string]string{"X-Ultra-Worker-Token": "w", "X-Ultra-User-Id": "ada", "X-Ultra-Org-Id": "lab"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("register = %d, want 201 body=%s", rec.Code, rec.Body.String())
+	}
+	events, err := mem.ListTrainingModelVersionEvents(t.Context(), "v2", 10)
+	if err != nil || len(events) != 1 || events[0].ActorUserID != "ada" {
+		t.Fatalf("events of the version = %+v (%v), want one by ada", events, err)
 	}
 }
 

@@ -23,7 +23,7 @@ _auto_workers=$(( _cores / 2 )); [ "$_auto_workers" -lt 2 ] && _auto_workers=2; 
 WORKERS="${ULTRA_IMGSVC_WORKERS:-$_auto_workers}"
 UPLOADS="${ULTRA_CONTROL_UPLOAD_ROOT:-$ROOT/data/uploads}"
 NATS_URL="${ULTRA_IMGSVC_NATS_URL:-nats://host.docker.internal:4222}"
-JOBS_SUBJECT="${ULTRA_IMGSVC_JOBS_SUBJECT:-ultra.data_agent.jobs}"
+JOBS_SUBJECT="${ULTRA_CONTROL_NATS_IMAGE_JOBS_SUBJECT:-ultra.data_agent.jobs}"
 WORKER_DURABLE="${ULTRA_IMGSVC_WORKER_DURABLE:-ultra-image-convert-worker}"
 
 if [ ! -d "$BUILD_DIR/bin" ]; then

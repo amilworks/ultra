@@ -124,8 +124,8 @@ func Load() Config {
 		NATSURL:                  envString("ULTRA_CONTROL_NATS_URL", ""),
 		NATSStream:               envString("ULTRA_CONTROL_NATS_STREAM", "ULTRA_RUNS"),
 		NATSJobsSubject:          envString("ULTRA_CONTROL_NATS_JOBS_SUBJECT", "ultra.runs.jobs"),
-		// The variable and the subject keep their old names because hosts set them.
-		NATSImageJobsSubject: envString("ULTRA_CONTROL_NATS_DATA_AGENT_JOBS_SUBJECT", "ultra.data_agent.jobs"),
+		// The subject keeps its old name, by which the workers on other servers know it.
+		NATSImageJobsSubject: envString("ULTRA_CONTROL_NATS_IMAGE_JOBS_SUBJECT", "ultra.data_agent.jobs"),
 		NATSEventsSubject:    envString("ULTRA_CONTROL_NATS_EVENTS_SUBJECT", "ultra.runs.events"),
 		NATSCancelSubject:    envString("ULTRA_CONTROL_NATS_CANCEL_SUBJECT", "ultra.runs.cancel"),
 		NATSEventConsumer:    envString("ULTRA_CONTROL_NATS_EVENT_CONSUMER", "ultra-control-event-ingest"),

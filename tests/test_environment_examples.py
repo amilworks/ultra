@@ -29,6 +29,9 @@ NOT_SETTINGS = {
 NOT_OFFERED = {"ULTRA_CONTROL_ALLOW_DEV_AUTH_IN_PRODUCTION"}
 READ_BY_OTHERS = {"CUDA_VISIBLE_DEVICES"}
 
+CONTROL_PLANE = ("backend/controlplane", "*.go")
+WORKERS = ("backend/deepagents_runtime/src", "*.py")
+
 
 def test_every_setting_that_a_program_reads_is_in_an_example():
     settings = {
@@ -59,16 +62,27 @@ def test_every_setting_in_an_example_is_read():
     assert not unread, f"Nothing reads these; remove them or correct the name: {sorted(unread)}"
 
 
+def test_the_control_plane_and_its_workers_name_the_subjects_alike():
+    """They meet in NATS. With two names for one subject, setting one of them parts them."""
+    control, workers = (
+        {name for name in constants if re.fullmatch(r"ULTRA_CONTROL_NATS_\w+_SUBJECT", name)}
+        for constants in (constants_in(CONTROL_PLANE), constants_in(WORKERS))
+    )
+
+    assert control == workers
+
+
 def constants_in_programs() -> set[str]:
+    return constants_in(
+        CONTROL_PLANE, WORKERS, ("backend/deepagents_runtime/scripts", "*.py"), ("services", "*.py")
+    )
+
+
+def constants_in(*sources: tuple[str, str]) -> set[str]:
     """Strings in capitals that stand alone in the Go and Python sources."""
     return {
         name
-        for folder, pattern in (
-            ("backend/controlplane", "*.go"),
-            ("backend/deepagents_runtime/src", "*.py"),
-            ("backend/deepagents_runtime/scripts", "*.py"),
-            ("services", "*.py"),
-        )
+        for folder, pattern in sources
         for path in (ROOT / folder).rglob(pattern)
         if not path.name.endswith("_test.go")
         for name in re.findall(r"""["']([A-Z][A-Z0-9_]*)["']""", path.read_text(encoding="utf-8"))

@@ -1464,9 +1464,11 @@ func TestNATSBusConnectionSurvivesOutagesAndDrainsOnClose(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewNATSBus: %v", err)
 	}
-	defer func() {
-		_ = bus.js.DeleteStream(stream)
-	}()
+	// This test needs the connection alone, and Close ends it. So the stream goes now: one
+	// that stays behind keeps 8 GiB of the server's disk set aside.
+	if err := bus.js.DeleteStream(stream); err != nil {
+		t.Fatalf("DeleteStream: %v", err)
+	}
 
 	// The reconnect policy is the behavioral contract that prevents the
 	// connection from dying permanently after a NATS outage longer than the

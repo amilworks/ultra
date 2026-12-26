@@ -25,20 +25,27 @@ from ultra_deepagents.rarespot.tiling import build_sliding_tiles
 from ultra_deepagents.training.adapters import MaterializeContext, TrainContext
 from ultra_deepagents.training.gt2_census import layer_boxes, select_gt_layer
 from ultra_deepagents.training.phash import PHASH_KERNEL
-from ultra_deepagents.training.rarespot_adapter import (
-    GRAY_FILL_RGB,
+from ultra_deepagents.training.rarespot import evaluate as evaluate_module
+from ultra_deepagents.training.rarespot import finetune as finetune_module
+from ultra_deepagents.training.rarespot.adapter import RareSpotAdapter
+from ultra_deepagents.training.rarespot.finetune import (
     HYP_PATH,
-    BisqueFrameSource,
-    LeakageCheckRefused,
-    LocalDirectoryFrameSource,
-    RareSpotAdapter,
-    assemble_detection_metrics,
+    assemble_finetune_dataset,
     bn_freeze_patch_source,
     build_finetune_command,
+)
+from ultra_deepagents.training.rarespot.frames import (
+    BisqueFrameSource,
+    LocalDirectoryFrameSource,
+    resolve_frame_source,
+)
+from ultra_deepagents.training.rarespot.metrics import (
+    assemble_detection_metrics,
     match_operating_point,
     parse_val_output,
-    reconcile_class,
 )
+from ultra_deepagents.training.rarespot.splits import LeakageCheckRefused
+from ultra_deepagents.training.rarespot.tiles import GRAY_FILL_RGB, reconcile_class
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 TEST_PRAIRIE = REPO_ROOT / "test-prairie"
@@ -342,7 +349,7 @@ def test_resolve_frame_source_routes_bisque_with_params(monkeypatch, tmp_path) -
         params={"frame_source": "bisque", "frame_source_dir": str(tmp_path / "cache")},
         workdir=tmp_path,
     )
-    source = RareSpotAdapter()._resolve_frame_source(ctx)
+    source = resolve_frame_source(ctx)
     assert isinstance(source, BisqueFrameSource)
     assert source._cache_dir == tmp_path / "cache"
 
@@ -872,12 +879,10 @@ class _FakeComputeClient:
 
 
 def test_train_routes_to_compute_service_when_configured(tmp_path, monkeypatch) -> None:
-    import ultra_deepagents.training.rarespot_adapter as ra
-
     best = tmp_path / "best.pt"
     best.write_bytes(b"weights")
     fake = _FakeComputeClient({"weights_uri": str(best), "epochs": 40, "best_map50": 0.72})
-    monkeypatch.setattr(ra, "_compute_service_client", lambda: fake)
+    monkeypatch.setattr(finetune_module, "compute_service_client", lambda: fake)
 
     weights = tmp_path / "warm.pt"
     weights.write_bytes(b"warm")
@@ -917,11 +922,9 @@ def test_train_routes_to_compute_service_when_configured(tmp_path, monkeypatch) 
 
 
 def test_evaluate_routes_to_compute_service_when_configured(monkeypatch) -> None:
-    import ultra_deepagents.training.rarespot_adapter as ra
-
     detection = {"schema": "detection.v1", "aggregate": {"map50": 0.81}}
     fake = _FakeComputeClient({"detection": detection})
-    monkeypatch.setattr(ra, "_compute_service_client", lambda: fake)
+    monkeypatch.setattr(evaluate_module, "compute_service_client", lambda: fake)
 
     adapter = RareSpotAdapter()
     out = adapter.evaluate("/weights/best.pt", {"slices": {}}, None)
@@ -931,16 +934,14 @@ def test_evaluate_routes_to_compute_service_when_configured(monkeypatch) -> None
 
 
 def test_evaluate_falls_through_to_local_when_service_unconfigured(monkeypatch) -> None:
-    import ultra_deepagents.training.rarespot_adapter as ra
-
-    monkeypatch.setattr(ra, "_compute_service_client", lambda: None)
+    monkeypatch.setattr(evaluate_module, "compute_service_client", lambda: None)
     captured: dict = {}
 
-    def _fake_local(self, weights_uri, gold_manifest, slice=None):  # noqa: A002
+    def _fake_local(weights_uri, gold_manifest, slice=None):  # noqa: A002
         captured["called"] = True
         return {"schema": "detection.v1"}
 
-    monkeypatch.setattr(ra.RareSpotAdapter, "evaluate_local", _fake_local)
+    monkeypatch.setattr(evaluate_module, "evaluate_local", _fake_local)
     out = RareSpotAdapter().evaluate("/w.pt", {"slices": {}}, None)
     assert captured.get("called") is True
     assert out == {"schema": "detection.v1"}
@@ -1007,7 +1008,6 @@ def test_assemble_finetune_dataset_layout_exclusion_and_identity(tmp_path) -> No
     source_root.mkdir()
     for suffix in (".JPG", ".JPG.xml"):
         os.symlink(TEST_PRAIRIE / f"{FRAME}{suffix}", source_root / f"{FRAME}{suffix}")
-    adapter = RareSpotAdapter()
     workdir = tmp_path / "job"
     workdir.mkdir()
     ctx = TrainContext(
@@ -1016,7 +1016,7 @@ def test_assemble_finetune_dataset_layout_exclusion_and_identity(tmp_path) -> No
     )
     # One labeled frame cannot be split into training and validation.
     with pytest.raises(RuntimeError, match="at least two images"):
-        adapter._assemble_finetune_dataset(ctx)
+        assemble_finetune_dataset(ctx)
     # Independent synthetic survey, with no shared GPS, flight or pixels.
     from PIL import Image, ImageDraw
 
@@ -1028,7 +1028,7 @@ def test_assemble_finetune_dataset_layout_exclusion_and_identity(tmp_path) -> No
         '<rectangle><vertex x="100" y="100"/><vertex x="120" y="120"/></rectangle>'
         "</gobject></gobject></image>"
     )
-    data_yaml, manifest_sha, tile_count, summary = adapter._assemble_finetune_dataset(ctx)
+    data_yaml, manifest_sha, tile_count, summary = assemble_finetune_dataset(ctx)
 
     dataset = workdir / "dataset"
     assert data_yaml == str(dataset / "data.yaml")
@@ -1067,4 +1067,4 @@ def test_assemble_finetune_dataset_layout_exclusion_and_identity(tmp_path) -> No
     )
     (tmp_path / "job2").mkdir()
     with pytest.raises(RuntimeError, match="zero labeled tiles"):
-        adapter._assemble_finetune_dataset(ctx_excluded)
+        assemble_finetune_dataset(ctx_excluded)

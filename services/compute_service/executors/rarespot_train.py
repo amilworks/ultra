@@ -35,7 +35,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ultra_deepagents.training.rarespot_adapter import HYP_PATH, build_finetune_command
+from ultra_deepagents.training.rarespot.finetune import HYP_PATH, build_finetune_command
 
 from .base import ExecutorManifest, JobCancelled, JobContext
 

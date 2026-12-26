@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from ultra_deepagents.rarespot.recipe import RECIPE
-from ultra_deepagents.training.rarespot_adapter import match_operating_point
+from ultra_deepagents.training.rarespot.metrics import match_operating_point
 
 
 def _labels(rows: list[dict[str, Any]], width: int, height: int) -> list[dict[str, Any]]:

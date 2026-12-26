@@ -138,4 +138,4 @@ def _ensure_default_adapters() -> None:
         return
     _defaults_loaded = True
     # Registers RareSpotAdapter on import; import here to avoid a module cycle.
-    import ultra_deepagents.training.rarespot_adapter  # noqa: F401
+    import ultra_deepagents.training.rarespot.adapter  # noqa: F401

@@ -239,6 +239,8 @@ def sanitize_generated_title(value: str) -> str:
     parsed = _json_title(title)
     if parsed:
         title = parsed
+    elif "{" in title:  # an object without a title, or one that was cut off
+        return ""
     title = re.sub(r"^(title|conversation title|name)\s*:\s*", "", title, flags=re.IGNORECASE)
     title = title.strip(" \t\r\n\"'`“”‘’.:;,-")
     title = re.sub(r"\s+", " ", title)

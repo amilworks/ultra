@@ -15,6 +15,7 @@ from ultra_deepagents.title_generation import (
     ConversationTitleResult,
     _build_title_model,
     fallback_conversation_title,
+    sanitize_generated_title,
 )
 
 RARESPOT = "Run RareSpot on this prairie dog image and discuss burrow detections."
@@ -165,6 +166,12 @@ def test_a_title_of_words_also_knows_the_answer():
     )
 
     assert result.title == "UNet Segmentation Training"
+
+
+@pytest.mark.parametrize("said", ['{"title": ""}', '{"title": null}', '{"title": "CT He', "{}"])
+def test_the_json_of_an_answer_without_a_title_is_no_title(said):
+    assert sanitize_generated_title(said) == ""
+    assert sanitize_generated_title(f"Here it is: {said}") == ""
 
 
 def test_a_run_does_not_wait_for_a_silent_title_model():

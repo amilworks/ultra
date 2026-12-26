@@ -146,12 +146,7 @@ func (source *lensSource) look(named string) string {
 	if _, err := file.ReadAt(start[:], 0); err != nil {
 		return named
 	}
-	for _, signature := range lensSignatures {
-		if strings.HasPrefix(string(start[:]), signature.start) {
-			return signature.format
-		}
-	}
-	return ""
+	return lensFormatByStart(start[:])
 }
 
 // open opens an upload that is a single file, or a copy of it.

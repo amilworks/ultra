@@ -11,7 +11,8 @@ import (
 )
 
 // lookAround describes and opens a file that may be broken, and reads the first and the last corner of
-// every level. Whatever is wrong has to be one of the errors that are known.
+// every level. It also decodes the first pages, unless they are large. Whatever is wrong has to be one of the
+// errors that are known.
 func lookAround(t testing.TB, file []byte) {
 	t.Helper()
 	check := func(err error) {
@@ -24,6 +25,14 @@ func lookAround(t testing.TB, file []byte) {
 	if err == nil {
 		if _, err = box(made.Pictures[0], 0, [5]int64{}, [5]int64{1, 1, 1, 1, 1}); !errors.Is(err, ErrUnsupported) {
 			t.Fatalf("a file that was only described is read with %v", err)
+		}
+	}
+	for page := range 2 {
+		config, err := ImageConfig(context.Background(), bytes.NewReader(file), int64(len(file)), page)
+		check(err)
+		if err == nil && config.Width*config.Height < 1<<20 {
+			_, err = Image(context.Background(), bytes.NewReader(file), int64(len(file)), page)
+			check(err)
 		}
 	}
 	made, err = Open(context.Background(), bytes.NewReader(file), int64(len(file)))

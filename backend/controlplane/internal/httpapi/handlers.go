@@ -39,9 +39,9 @@ import (
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/tiff"
 	"github.com/go-chi/chi/v5"
 	"github.com/klauspost/compress/gzip"
-	"golang.org/x/image/tiff"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -8456,7 +8456,7 @@ func (deps ServerDeps) handleGetUploadHistogram(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusUnsupportedMediaType, errors.New("upload histogram is only available for image resources"))
 		return
 	}
-	img, err := decodeUploadImage(path)
+	img, err := decodeUploadImage(r.Context(), path)
 	if err != nil {
 		writeError(w, http.StatusUnsupportedMediaType, err)
 		return
@@ -8535,6 +8535,12 @@ func (deps ServerDeps) handleGetUploadViewer(w http.ResponseWriter, r *http.Requ
 			deps.enqueueScene3dDerivation(r.Context(), root, record, path, "view")
 		}
 		deps.writeScene3dViewer(w, record, info, path)
+		return
+	}
+	// Of such a picture only the size is known. All the addresses below would answer with an error.
+	if err := validatePreviewSource(r.Context(), path); errors.Is(err, tiff.ErrArea) {
+		deps.writeUndecodableViewer(w, record, path, "This picture has more than 64 megapixels, which is too many "+
+			"for a preview. Download the original to open it in a desktop tool.")
 		return
 	}
 	imageInfo := uploadImageDescriptorForPath(path, record.ContentType)
@@ -9083,7 +9089,7 @@ func (deps ServerDeps) handleAdminReconcileResources(w http.ResponseWriter, r *h
 			}
 		}
 		if resourceNeedsPreview(resource) {
-			if err := validatePreviewSource(path); err != nil {
+			if err := validatePreviewSource(r.Context(), path); err != nil {
 				addIssue(resourceReconcileIssue{
 					IssueType:  "failed_preview",
 					Severity:   "warning",
@@ -13602,13 +13608,17 @@ func resourceNeedsPreview(resource domain.ResourceRecord) bool {
 		strings.HasSuffix(name, ".tiff")
 }
 
-func validatePreviewSource(path string) error {
+func validatePreviewSource(ctx context.Context, path string) error {
 	file, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 	defer file.Close()
-	if _, _, err := image.DecodeConfig(file); err != nil {
+	config, err := decodeImageConfig(ctx, file)
+	if err == nil && isTIFFFile(file) && isTooLarge(config) {
+		err = tiff.ErrArea
+	}
+	if err != nil {
 		return fmt.Errorf("image preview source could not be decoded: %w", err)
 	}
 	return nil
@@ -13780,7 +13790,7 @@ func uploadImageDescriptorForPath(path string, contentType string) uploadImageDe
 	defer func() {
 		_ = file.Close()
 	}()
-	config, _, err := image.DecodeConfig(file)
+	config, err := decodeImageConfig(context.Background(), file)
 	if err != nil {
 		return uploadImageDescriptorFallback(contentType, "image dimensions could not be decoded")
 	}
@@ -14438,6 +14448,8 @@ func readClassicTIFFHeader(file *os.File) (binary.ByteOrder, uint32, error) {
 	return order, order.Uint32(header[4:8]), nil
 }
 
+// readClassicTIFFIFD returns the entries of a page and the place of the next one. If only that place is missing, it
+// returns the entries and an error.
 func readClassicTIFFIFD(file *os.File, order binary.ByteOrder, offset uint32) ([]tiffIFDEntry, uint32, error) {
 	if offset == 0 {
 		return nil, 0, errors.New("TIFF IFD offset is empty")
@@ -14451,7 +14463,8 @@ func readClassicTIFFIFD(file *os.File, order binary.ByteOrder, offset uint32) ([
 		return nil, 0, fmt.Errorf("TIFF IFD entry count %d is out of range", count)
 	}
 	raw := make([]byte, count*12+4)
-	if _, err := file.ReadAt(raw, int64(offset)+2); err != nil {
+	read, err := file.ReadAt(raw, int64(offset)+2)
+	if read < count*12 {
 		return nil, 0, err
 	}
 	entries := make([]tiffIFDEntry, 0, count)
@@ -14465,6 +14478,9 @@ func readClassicTIFFIFD(file *os.File, order binary.ByteOrder, offset uint32) ([
 			Count:      order.Uint32(entryBytes[4:8]),
 			ValueBytes: valueBytes,
 		})
+	}
+	if err != nil {
+		return entries, 0, err
 	}
 	nextOffset := order.Uint32(raw[count*12 : count*12+4])
 	return entries, nextOffset, nil
@@ -14526,11 +14542,13 @@ func readClassicTIFFIFDOffsets(file *os.File, order binary.ByteOrder, firstOffse
 	return offsets, nil
 }
 
+// redirectedTIFFReader hands out a TIFF file in which some numbers of 32 bits are others.
 type redirectedTIFFReader struct {
 	base           io.ReaderAt
 	reader         *io.SectionReader
 	order          binary.ByteOrder
 	firstIFDOffset uint32
+	numbers        map[int64]uint32 // by their places in the file
 }
 
 func (reader *redirectedTIFFReader) Read(p []byte) (int, error) {
@@ -14539,48 +14557,36 @@ func (reader *redirectedTIFFReader) Read(p []byte) (int, error) {
 
 func (reader *redirectedTIFFReader) ReadAt(p []byte, off int64) (int, error) {
 	n, err := reader.base.ReadAt(p, off)
-	for index := 0; index < n; index++ {
-		absolute := off + int64(index)
-		if absolute < 4 || absolute >= 8 {
-			continue
-		}
+	for place, number := range reader.numbers {
 		var encoded [4]byte
-		reader.order.PutUint32(encoded[:], reader.firstIFDOffset)
-		p[index] = encoded[int(absolute-4)]
+		reader.order.PutUint32(encoded[:], number)
+		for i, value := range encoded {
+			if index := place + int64(i) - off; index >= 0 && index < int64(n) {
+				p[index] = value
+			}
+		}
 	}
 	return n, err
 }
 
-func decodeTIFFImageAtIFD(path string, ifdIndex int) (image.Image, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		_ = file.Close()
-	}()
-	stat, err := file.Stat()
-	if err != nil {
-		return nil, err
-	}
+// tiffFromPage returns a classic TIFF file with another page as its first one, for a decoder that reads no other.
+func tiffFromPage(file *os.File, size int64, page int) (*redirectedTIFFReader, error) {
 	order, firstOffset, err := readClassicTIFFHeader(file)
 	if err != nil {
 		return nil, err
 	}
-	offsets, err := readClassicTIFFIFDOffsets(file, order, firstOffset, ifdIndex+1)
-	if err != nil {
-		return nil, err
+	// The page counts even if what follows it cannot be read.
+	offsets, err := readClassicTIFFIFDOffsets(file, order, firstOffset, page+1)
+	if page < 0 || page >= len(offsets) {
+		return nil, errors.Join(fmt.Errorf("TIFF IFD %d is unavailable", page), err)
 	}
-	if ifdIndex < 0 || ifdIndex >= len(offsets) {
-		return nil, fmt.Errorf("TIFF IFD %d is unavailable", ifdIndex)
-	}
-	reader := &redirectedTIFFReader{
+	return &redirectedTIFFReader{
 		base:           file,
-		reader:         io.NewSectionReader(file, 0, stat.Size()),
+		reader:         io.NewSectionReader(file, 0, size),
 		order:          order,
-		firstIFDOffset: offsets[ifdIndex],
-	}
-	return tiff.Decode(reader)
+		firstIFDOffset: offsets[page],
+		numbers:        map[int64]uint32{4: offsets[page]},
+	}, nil
 }
 
 func selectOMEPlane(meta *omeTIFFMetadata, transform uploadPreviewTransform, request ...*http.Request) omePlaneKey {
@@ -14813,10 +14819,12 @@ func serveUploadAsPNG(w http.ResponseWriter, path string, transform uploadPrevie
 }
 
 func decodeUploadPreviewImage(path string, transform uploadPreviewTransform, request ...*http.Request) (image.Image, error) {
+	ctx, page := context.Background(), 0
+	if len(request) > 0 && request[0] != nil {
+		ctx = request[0].Context()
+	}
 	if omeMeta, err := omeTIFFMetadataForPath(path); err == nil && omeMeta != nil {
-		selection := selectOMEPlane(omeMeta, transform, request...)
-		ifdIndex := omeIFDForSelection(omeMeta, selection)
-		return decodeTIFFImageAtIFD(path, ifdIndex)
+		page = omeIFDForSelection(omeMeta, selectOMEPlane(omeMeta, transform, request...))
 	}
 	file, err := os.Open(path)
 	if err != nil {
@@ -14825,14 +14833,10 @@ func decodeUploadPreviewImage(path string, transform uploadPreviewTransform, req
 	defer func() {
 		_ = file.Close()
 	}()
-	img, _, err := image.Decode(file)
-	if err != nil {
-		return nil, err
-	}
-	return img, nil
+	return decodeImagePage(ctx, file, page)
 }
 
-func decodeUploadImage(path string) (image.Image, error) {
+func decodeUploadImage(ctx context.Context, path string) (image.Image, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -14840,7 +14844,7 @@ func decodeUploadImage(path string) (image.Image, error) {
 	defer func() {
 		_ = file.Close()
 	}()
-	img, _, err := image.Decode(file)
+	img, err := decodeImage(ctx, file)
 	if err != nil {
 		return nil, fmt.Errorf("image histogram could not be decoded: %w", err)
 	}

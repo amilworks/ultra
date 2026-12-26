@@ -31,6 +31,8 @@ var (
 	ErrNumbers = fmt.Errorf("%w: its samples", ErrUnsupported)
 	// ErrBlocks is an ErrUnsupported about strips or tiles that are too large to be unpacked.
 	ErrBlocks = fmt.Errorf("%w: its strips or tiles", ErrUnsupported)
+	// ErrArea is an ErrUnsupported about a page that has too many pixels to be decoded as a whole.
+	ErrArea = fmt.Errorf("%w: more than 64 megapixels in one picture", ErrUnsupported)
 	// ErrAbsent means that the file does not contain a plane that its description counts.
 	ErrAbsent = errors.New("the TIFF file does not contain the plane")
 )

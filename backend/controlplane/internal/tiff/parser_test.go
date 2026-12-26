@@ -121,7 +121,10 @@ func openAndRead(source io.ReaderAt, size int64) error {
 			}
 		}
 	}
-	return nil
+	if _, err = Image(context.Background(), source, size, 0); !errors.Is(err, ErrUnsupported) {
+		return err
+	}
+	return nil // Go has no picture for channels that are no colours.
 }
 
 func TestEachErrorOfTheDiskIsPassedOn(t *testing.T) {

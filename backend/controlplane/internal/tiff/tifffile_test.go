@@ -36,9 +36,15 @@ var written = map[string]struct {
 	"rgb":                  {number: samples.Uint8, levels: [][5]int64{{1, 3, 1, 18, 35}}},
 	"rgb-apart":            {number: samples.Uint16, levels: [][5]int64{{1, 3, 1, 7, 5}}},
 	"rgba":                 {number: samples.Uint8, levels: [][5]int64{{1, 3, 1, 7, 5}}},
+	"rgba-u2":              {number: samples.Uint16, levels: [][5]int64{{1, 3, 1, 7, 5}}},
 	"five":                 {number: samples.Float32, levels: [][5]int64{{1, 5, 1, 7, 5}}},
 	"five-f2":              {number: samples.Float32, levels: [][5]int64{{1, 5, 1, 7, 5}}, count: fewDigits},
 	"five-f2-apart":        {number: samples.Float32, levels: [][5]int64{{1, 5, 1, 7, 5}}, count: fewDigits},
+	"tiles-bool":           {number: samples.Uint8, levels: [][5]int64{{1, 1, 1, 17, 19}}, count: oneBit},
+	"tiles-u1-deflate":     {number: samples.Uint8, levels: [][5]int64{{1, 1, 1, 17, 19}}},
+	"tiles-u1-zstd-big":    {number: samples.Uint8, levels: [][5]int64{{1, 1, 1, 17, 19}}},
+	"tiles-palette":        {number: samples.Uint8, levels: [][5]int64{{1, 3, 1, 17, 19}}, count: inColours},
+	"rgb-u2":               {number: samples.Uint16, levels: [][5]int64{{1, 3, 1, 17, 19}}},
 	"ome":                  {number: samples.Uint16, levels: [][5]int64{{2, 3, 4, 7, 5}}},
 	"imagej":               {number: samples.Uint16, levels: [][5]int64{{2, 3, 4, 7, 5}}},
 	"imagej-first-page":    {number: samples.Float32, levels: [][5]int64{{1, 2, 3, 7, 5}}},
@@ -66,6 +72,12 @@ func fewDigits(t, c, z, y, x int64) int64 { return varied(t, c, z, y, x) >> 53 }
 func oneBit(t, c, z, y, x int64) int64 { return varied(t, c, z, y, x) >> 7 & 1 }
 
 func gentle(_, c, _, y, x int64) int64 { return 20 + 3*x + 2*y + 15*c }
+
+// inColours has the palette of testdata/make.py.
+func inColours(t, c, z, y, x int64) int64 {
+	number := varied(t, 0, z, y, x) & 0xff
+	return []int64{number ^ 85, 255 - number, number * 7}[c]
+}
 
 func testFile(t testing.TB, name string) []byte {
 	t.Helper()

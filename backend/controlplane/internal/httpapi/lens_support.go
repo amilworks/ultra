@@ -45,6 +45,16 @@ var lensSignatures = []struct{ start, format string }{
 	{"\xff\xd8\xff", lensFormatJPEG},
 }
 
+// lensFormatByStart returns the format that the first bytes of a file stand for, or nothing if it is another one.
+func lensFormatByStart(start []byte) string {
+	for _, signature := range lensSignatures {
+		if strings.HasPrefix(string(start), signature.start) {
+			return signature.format
+		}
+	}
+	return ""
+}
+
 // Reasons why the engine does not open a file. The interface then opens the previous
 // viewer.
 const (

@@ -85,6 +85,9 @@ func TestNothingIsReadAfterTheContextHasEnded(t *testing.T) {
 	if _, err := Open(ctx, bytes.NewReader(plain.file(grey(1, 7))), 100); !errors.Is(err, context.Canceled) {
 		t.Errorf("Open: %v", err)
 	}
+	if _, err := Image(ctx, bytes.NewReader(plain.file(grey(1, 7))), 100, 0); !errors.Is(err, context.Canceled) {
+		t.Errorf("Image: %v", err)
+	}
 }
 
 func TestAPictureCanBeReadAfterTheContextOfOpenHasEnded(t *testing.T) {

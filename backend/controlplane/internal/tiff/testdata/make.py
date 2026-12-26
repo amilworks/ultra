@@ -63,9 +63,20 @@ save('rgb', side_by_side(numbers('u1', c=3, y=18, x=35)), photometric='rgb', com
 save('rgb-apart', numbers('u2', c=3)[0, :, 0], photometric='rgb', planarconfig='separate', compression='zlib',
      predictor=2, **strips)
 save('rgba', side_by_side(numbers('u1', c=4)), photometric='rgb', extrasamples=['unassalpha'], **strips)
+save('rgba-u2', side_by_side(numbers('u2', c=4)), photometric='rgb', extrasamples=['assocalpha'], **strips)
 save('five', side_by_side(numbers('f4', c=5)), planarconfig='contig', byteorder='>', **strips)
 save('five-f2', side_by_side(numbers('f2', c=5)), planarconfig='contig', **strips)
 save('five-f2-apart', numbers('f2', c=5)[0, :, 0], planarconfig='separate', compression='zlib', predictor=3, **strips)
+
+# Tiles that reach over both edges, of all that a picture of Go can hold.
+edges = {'y': 17, 'x': 19}
+save('tiles-bool', numbers('bool', **edges)[0, 0, 0], compression='packbits', **tiles)
+save('tiles-u1-deflate', numbers('u1', **edges)[0, 0, 0], compression='zlib', **tiles)
+save('tiles-u1-zstd-big', numbers('u1', **edges)[0, 0, 0], byteorder='>', bigtiff=True, compression='zstd', **tiles)
+save('tiles-palette', numbers('u1', **edges)[0, 0, 0], photometric='palette', compression='lzw', **tiles,
+     colormap=np.array([np.arange(256) ^ 85, 255 - np.arange(256), np.arange(256) * 7 % 256], 'u2') * 257)
+save('rgb-u2', side_by_side(numbers('u2', c=3, **edges)), photometric='rgb', byteorder='>', compression='zlib',
+     predictor=2, **tiles)
 
 # What the pages of a file mean. If tifffile makes up the identifier of an OME file, it contains the
 # address of the computer.

@@ -44,6 +44,8 @@ class Message:
 class NATS:
     """A server with one consumer that hands out ``jobs`` in turn."""
 
+    is_connected = True
+
     def __init__(self, *jobs: Message) -> None:
         self.jobs = list(jobs)
 
@@ -74,7 +76,10 @@ class NATS:
     async def unsubscribe(self) -> None:
         pass
 
-    async def drain(self) -> None:
+    async def flush(self, timeout: float) -> None:
+        pass
+
+    async def close(self) -> None:
         pass
 
     async def fetch(self, batch: int, timeout: float) -> list[Message]:

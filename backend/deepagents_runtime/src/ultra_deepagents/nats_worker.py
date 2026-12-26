@@ -37,6 +37,7 @@ from ultra_deepagents.runner import (
     run_job,
 )
 from ultra_deepagents.schemas import RunJobEnvelope
+from ultra_deepagents.worker.loop import hang_up
 from ultra_deepagents.worker.process import run_worker
 
 logger = logging.getLogger(__name__)
@@ -1047,8 +1048,7 @@ class NATSDeepAgentsWorker:
             if cancel_subscription is not None:
                 with contextlib.suppress(Exception):
                     await cancel_subscription.unsubscribe()
-            with contextlib.suppress(Exception):
-                await nc.drain()
+            await hang_up(nc)
 
     async def _sandbox_reaper_loop(self) -> None:
         """Periodically reap orphaned/leftover sandbox containers until cancelled."""

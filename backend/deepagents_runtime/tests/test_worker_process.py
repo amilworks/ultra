@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import json
 import logging
 import os
@@ -11,9 +12,11 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 
+import nats
 import pytest
 import ultra_deepagents
 from ultra_deepagents.worker.process import run_worker
@@ -222,6 +225,81 @@ def test_the_training_worker_finishes_the_job_in_hand_when_it_is_stopped() -> No
     assert (process.returncode, out) == (0, "trained\nack\n"), err
     statuses = control.sent("PATCH", "/v2/training/jobs/job-1/status")
     assert [body["status"] for body in statuses] == ["running", "succeeded"]
+
+
+def worker_that_waits_for_jobs() -> None:
+    module = importlib.import_module(os.environ["WORKER_MODULE"])
+    sys.argv = [module.__name__]
+    _say("ready")
+    module.main()
+
+
+def test_a_worker_that_waits_for_jobs_ends_at_once() -> None:
+    """With a real server: what it still sends to a worker that stops cannot be imitated well."""
+    url = os.getenv("ULTRA_DEEPAGENTS_TEST_NATS_URL", "").strip()
+    if not url:
+        pytest.skip("ULTRA_DEEPAGENTS_TEST_NATS_URL is not set")
+    stream = f"TEST_{uuid.uuid4().hex}"
+    workers = {
+        "ultra-deepagents-worker": "ultra_deepagents.nats_worker",
+        "ultra-image-convert-worker": "ultra_deepagents.image_convert_worker",
+        "ultra-training-worker": "ultra_deepagents.training.worker",
+    }
+
+    async def until_all_wait(js: nats.js.JetStreamContext) -> None:
+        for durable in workers:
+            while True:
+                try:
+                    if (await js.consumer_info(stream, durable)).num_waiting:
+                        break
+                except nats.js.errors.NotFoundError:
+                    await asyncio.sleep(0.1)
+        # Longer than one request waits, so that each worker has seen one expire.
+        await asyncio.sleep(3)
+
+    async def scenario() -> dict[str, tuple[float, int, str]]:
+        nc = await nats.connect(url)
+        js = nc.jetstream()
+        await js.add_stream(name=stream, subjects=[f"{stream}.>"], storage="memory")
+        processes = {
+            module: _start(
+                worker_that_waits_for_jobs,
+                WORKER_MODULE=module,
+                OPENAI_BASE_URL="http://model.test/v1",
+                OPENAI_MODEL="model",
+                ULTRA_DEEPAGENTS_CHECKPOINTER_ENABLED="false",
+                ULTRA_CONTROL_NATS_URL=url,
+                ULTRA_CONTROL_NATS_STREAM=stream,
+                ULTRA_CONTROL_NATS_JOBS_SUBJECT=f"{stream}.runs",
+                ULTRA_CONTROL_NATS_EVENTS_SUBJECT=f"{stream}.events",
+                ULTRA_CONTROL_NATS_CANCEL_SUBJECT=f"{stream}.cancel",
+                ULTRA_CONTROL_NATS_IMAGE_JOBS_SUBJECT=f"{stream}.images",
+                ULTRA_CONTROL_NATS_TRAINING_JOBS_SUBJECT=f"{stream}.training",
+            )
+            for module in workers.values()
+        }
+        ends = {}
+        try:
+            await asyncio.wait_for(until_all_wait(js), timeout=30)
+            for module, process in processes.items():
+                process.terminate()
+                told = time.monotonic()
+                _, err = process.communicate(timeout=40)
+                ends[module] = (time.monotonic() - told, process.returncode, err)
+        finally:
+            for process in processes.values():
+                process.kill()
+            await js.delete_stream(stream)
+            await nc.close()
+        return ends
+
+    for module, (seconds, code, err) in asyncio.run(scenario()).items():
+        assert code == 0, err
+        assert seconds < 2, f"{module} took {seconds:.1f} s"
+        records = [json.loads(line) for line in err.splitlines()]
+        messages = [record["message"] for record in records]
+        after_the_signal = records[messages.index("The worker stops.") + 1 :]
+        assert [r for r in after_the_signal if r["level"] != "INFO"] == [], module
 
 
 if __name__ == "__main__":

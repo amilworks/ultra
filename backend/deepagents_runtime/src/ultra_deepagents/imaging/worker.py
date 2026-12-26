@@ -33,6 +33,7 @@ from ultra_deepagents.imaging.video_export import (
     write_video_failure_marker,
 )
 from ultra_deepagents.scene3d.job import run_scene3d_derive_job
+from ultra_deepagents.worker.loop import hang_up
 
 logger = logging.getLogger(__name__)
 
@@ -544,4 +545,4 @@ async def run_worker_loop(
                     ack_progress_interval_seconds=ack_progress_interval_seconds,
                 )
     finally:
-        await nc.drain()
+        await hang_up(nc)

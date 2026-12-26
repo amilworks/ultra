@@ -1211,6 +1211,49 @@ func TestServiceRecoverExpiredRunLeasesContinuesPastARunThatFails(t *testing.T) 
 	}
 }
 
+// Its events would show whether a run still has its worker. While they cannot be read, the
+// run stays where it is.
+func TestServiceRecoverExpiredRunLeasesLeavesARunWhoseEventsCannotBeRead(t *testing.T) {
+	t.Parallel()
+	for name, leaseTTL := range map[string]time.Duration{
+		"no lease": 0, "expired lease": time.Minute, "lease of a silent worker": 48 * time.Hour,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			db := &unreadableEventsStore{MemoryStore: store.NewMemoryStore()}
+			service := NewService(db, eventbus.NewMemoryBus())
+			thread, err := service.CreateThread(ctx, CreateThreadRequest{UserID: "user-1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			run, err := service.CreateRun(ctx, CreateRunRequest{ThreadID: thread.ThreadID, UserID: "user-1", Goal: "count"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.UpdateRunStatus(ctx, run.RunID, domain.RunStatusRunning, "", ""); err != nil {
+				t.Fatal(err)
+			}
+			if leaseTTL > 0 {
+				if _, err := db.AcquireRunLease(ctx, domain.AcquireRunLeaseInput{RunID: run.RunID, WorkerID: "w1", TTL: leaseTTL}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tomorrow := RecoverExpiredRunLeasesRequest{Now: domain.Now().Add(24 * time.Hour)}
+
+			db.err = errors.New("the store is away")
+			result, err := service.RecoverExpiredRunLeases(ctx, tomorrow)
+			if len(result.RequeuedRuns) != 0 || !errors.Is(err, db.err) || !strings.Contains(err.Error(), run.RunID) {
+				t.Errorf("sent again: %v, error: %v, want no run and the error with run %s", result.RequeuedRuns, err, run.RunID)
+			}
+			db.err = nil
+			result, err = service.RecoverExpiredRunLeases(ctx, tomorrow)
+			if len(result.RequeuedRuns) != 1 || err != nil {
+				t.Errorf("sent again: %v, error: %v, want the run", result.RequeuedRuns, err)
+			}
+		})
+	}
+}
+
 func TestServiceRecoverExpiredRunLeasesLeavesRunningLeaselessRunAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -4618,6 +4661,18 @@ type unmarkableRunStore struct{ *store.MemoryStore }
 
 func (unmarkableRunStore) MarkRunDispatched(context.Context, string, time.Time) (domain.RunRecord, error) {
 	return domain.RunRecord{}, errors.New("the store is away")
+}
+
+type unreadableEventsStore struct {
+	*store.MemoryStore
+	err error
+}
+
+func (s *unreadableEventsStore) ListRunEvents(ctx context.Context, runID string, limit int) ([]domain.RunEventRecord, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	return s.MemoryStore.ListRunEvents(ctx, runID, limit)
 }
 
 type failingAppendEventStore struct {

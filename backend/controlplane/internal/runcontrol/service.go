@@ -914,6 +914,15 @@ func (s *Service) RecoverExpiredRunLeases(ctx context.Context, req RecoverExpire
 	failed := func(run domain.RunRecord, err error) {
 		failures = append(failures, fmt.Errorf("run %s: %w", run.RunID, err))
 	}
+	// A run whose events cannot be read may still have its worker, so it is left alone.
+	mayBeAtWork := func(run domain.RunRecord, heartbeat domain.WorkerHeartbeatRecord) bool {
+		atWork, err := s.runHasRecentWorkerProgress(ctx, run.RunID, heartbeat, now, workerHeartbeatStaleAfter)
+		if err != nil {
+			failed(run, err)
+			return true
+		}
+		return atWork
+	}
 	for _, run := range runs {
 		if !isRecoverableRunStatus(run.Status) {
 			continue
@@ -940,7 +949,7 @@ func (s *Service) RecoverExpiredRunLeases(ctx context.Context, req RecoverExpire
 				if dispatchedAt.IsZero() || now.Sub(dispatchedAt) < zombieRunRequeueAfter {
 					continue
 				}
-				if s.runHasRecentWorkerProgress(ctx, run.RunID, domain.WorkerHeartbeatRecord{}, now, workerHeartbeatStaleAfter) {
+				if mayBeAtWork(run, domain.WorkerHeartbeatRecord{}) {
 					continue
 				}
 				requeued, err := s.requeueLostRun(ctx, RequeueRunRequest{
@@ -990,7 +999,7 @@ func (s *Service) RecoverExpiredRunLeases(ctx context.Context, req RecoverExpire
 			if !stale {
 				continue
 			}
-			if s.runHasRecentWorkerProgress(ctx, run.RunID, heartbeat, now, workerHeartbeatStaleAfter) {
+			if mayBeAtWork(run, heartbeat) {
 				continue
 			}
 			metadata := domain.JSONMap{
@@ -1022,7 +1031,7 @@ func (s *Service) RecoverExpiredRunLeases(ctx context.Context, req RecoverExpire
 		// mid-renewal against a briefly unreachable control plane while its
 		// events still flow. Fresh worker-progress events veto the requeue;
 		// a truly dead worker stops emitting and is requeued next pass.
-		if s.runHasRecentWorkerProgress(ctx, run.RunID, domain.WorkerHeartbeatRecord{}, now, workerHeartbeatStaleAfter) {
+		if mayBeAtWork(run, domain.WorkerHeartbeatRecord{}) {
 			continue
 		}
 		requeued, err := s.requeueLostRun(ctx, RequeueRunRequest{
@@ -1060,13 +1069,13 @@ func (s *Service) listRecoverableRuns(ctx context.Context, limit int) ([]domain.
 	return runs, nil
 }
 
-func (s *Service) runHasRecentWorkerProgress(ctx context.Context, runID string, heartbeat domain.WorkerHeartbeatRecord, now time.Time, staleAfter time.Duration) bool {
+func (s *Service) runHasRecentWorkerProgress(ctx context.Context, runID string, heartbeat domain.WorkerHeartbeatRecord, now time.Time, staleAfter time.Duration) (bool, error) {
 	if staleAfter <= 0 {
-		return false
+		return false, nil
 	}
 	events, err := s.store.ListRunEvents(ctx, runID, 32)
 	if err != nil {
-		return false
+		return false, err
 	}
 	for index := len(events) - 1; index >= 0; index-- {
 		event := events[index]
@@ -1081,10 +1090,10 @@ func (s *Service) runHasRecentWorkerProgress(ctx context.Context, runID string, 
 			continue
 		}
 		if now.Sub(eventTS) <= staleAfter {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 func (s *Service) staleRunLeaseOwnerHeartbeat(

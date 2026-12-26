@@ -23,7 +23,7 @@ from ultra_deepagents.bisque.tools import build_bisque_tools
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.episodic.tools import build_episodic_tools
-from ultra_deepagents.notes.tools import build_notes_tools
+from ultra_deepagents.notes.tools import NOTE_TOOL_NAMES, build_notes_tools
 from ultra_deepagents.papers.tools import build_paper_tools
 from ultra_deepagents.resources.tools import build_resource_tools
 from ultra_deepagents.vision import build_vision_tools
@@ -109,6 +109,14 @@ _ARGUMENTS: dict[str, dict[str, Any]] = {
     "search_past_research": {},
     "search_resources": {},
     "stage_resource_for_analysis": {"resource_ids": "file_1"},
+    "search_notes": {"query": "calibration"},
+    "read_note": {"note_id": "note-1"},
+    "propose_note_append": {
+        "note_id": "note-1",
+        "expected_revision": 1,
+        "body_markdown": "0.4 µm",
+        "read_token": "nread_1",
+    },
 }
 
 
@@ -146,7 +154,10 @@ def test_the_model_reads_why_a_call_failed_but_no_address(
     assert failure["ok"] is False
     assert re.fullmatch(r"[a-z][a-z0-9_]*", failure["error"])
     assert failure["error"] != "internal_error"  # a fault in the tool itself
-    assert reason in failure["message"]
+    if name in NOTE_TOOL_NAMES:  # a reason could quote a private note
+        assert "message" not in failure
+    else:
+        assert reason in failure["message"]
     if retryable is not None:  # the tools for resources take a 500 for a passing fault
         assert failure["retryable"] is retryable
     for hidden in ("control.test", "worker-secret", "lease-secret", context.workspace_root):

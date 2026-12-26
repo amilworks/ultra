@@ -8,9 +8,9 @@ from dataclasses import dataclass
 from typing import Any, Literal, cast
 
 _MAX_SELECTED_NOTES = 20
-_MAX_NOTE_ID_CHARS = 512
+_MAX_IDENTIFIER_CHARS = 512
 _MAX_REVISION = (1 << 63) - 1
-_NOTE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
+_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,7 +34,7 @@ class NoteAccessScope:
         return self.mode == "search"
 
     def allows_note(self, note_id: str) -> bool:
-        normalized = _note_id(note_id)
+        normalized = safe_identifier(note_id)
         if not normalized:
             return False
         if self.mode == "search":
@@ -96,10 +96,10 @@ def normalize_note_access(value: Any) -> NoteAccessScope:
     for raw_note in raw_notes:
         if not isinstance(raw_note, Mapping):
             return NoteAccessScope()
-        note_id = _note_id(raw_note.get("note_id"))
+        note_id = safe_identifier(raw_note.get("note_id"))
         if not note_id or note_id in seen:
             return NoteAccessScope()
-        revision = _revision(raw_note.get("revision"))
+        revision = valid_revision(raw_note.get("revision"))
         if raw_note.get("revision") is not None and revision is None:
             return NoteAccessScope()
         seen.add(note_id)
@@ -128,16 +128,17 @@ def normalized_selection_context(value: Any) -> dict[str, Any]:
     return normalized
 
 
-def _note_id(value: Any) -> str:
+def safe_identifier(value: Any) -> str:
+    """The id of a note, a proposal or a run, or "" when ``value`` cannot be one."""
     if not isinstance(value, str):
         return ""
     normalized = value.strip()
-    if not normalized or len(normalized) > _MAX_NOTE_ID_CHARS:
+    if not normalized or len(normalized) > _MAX_IDENTIFIER_CHARS:
         return ""
-    return normalized if _NOTE_ID_RE.fullmatch(normalized) else ""
+    return normalized if _IDENTIFIER_RE.fullmatch(normalized) else ""
 
 
-def _revision(value: Any) -> int | None:
+def valid_revision(value: Any) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int):
         return None
     return value if 1 <= value <= _MAX_REVISION else None

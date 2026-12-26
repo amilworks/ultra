@@ -43,7 +43,13 @@ class FakeControlPlane:
 
 
 def call_tool(
-    tools: Iterable[BaseTool], name: str, context: AgentRunContext, /, **arguments: Any
+    tools: Iterable[BaseTool],
+    name: str,
+    context: AgentRunContext,
+    /,
+    *,
+    tool_call_id: str = "call-1",
+    **arguments: Any,
 ) -> str:
     """The text that the model reads after it called one of ``tools``."""
     runtime = ToolRuntime(
@@ -51,7 +57,7 @@ def call_tool(
         context=context,
         config={},
         stream_writer=lambda _: None,
-        tool_call_id="call-1",
+        tool_call_id=tool_call_id,
         store=None,
         tools=[],
     )

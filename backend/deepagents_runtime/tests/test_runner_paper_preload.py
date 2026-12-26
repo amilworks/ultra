@@ -11,12 +11,8 @@ from ultra_deepagents import context_tools
 from ultra_deepagents.agent import RunSurface, build_run_context_brief
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
-from ultra_deepagents.runner import (
-    _extract_arxiv_references,
-    _preload_arxiv_papers_for_context,
-    _preload_uploaded_pdf_papers_for_context,
-    run_job,
-)
+from ultra_deepagents.run.papers import arxiv_references, load_arxiv_papers, load_uploads
+from ultra_deepagents.runner import run_job
 from ultra_deepagents.schemas import RunJobEnvelope
 
 
@@ -34,7 +30,7 @@ def _context(tmp_path: Path) -> AgentRunContext:
 
 
 def test_extract_arxiv_references_deduplicates_goal_and_messages() -> None:
-    references = _extract_arxiv_references(
+    references = arxiv_references(
         goal="Read https://arxiv.org/pdf/1706.03762.pdf",
         messages=[
             {"role": "user", "content": "Follow up on arXiv:1706.03762 and 2509.26626v1."},
@@ -74,7 +70,7 @@ def test_extract_arxiv_references_deduplicates_goal_and_messages() -> None:
     ],
 )
 def test_arxiv_papers_are_told_from_measurements(text: str, arxiv_ids: list[str]) -> None:
-    assert _extract_arxiv_references(goal=text, messages=[]) == arxiv_ids
+    assert arxiv_references(goal=text, messages=[]) == arxiv_ids
 
 
 def test_preload_loads_a_few_papers_and_names_the_others(monkeypatch, tmp_path: Path) -> None:
@@ -89,10 +85,10 @@ def test_preload_loads_a_few_papers_and_names_the_others(monkeypatch, tmp_path: 
             "extraction_status": "ok",
         }
 
-    monkeypatch.setattr("ultra_deepagents.runner.ingest_arxiv_pdf", fake_ingest)
+    monkeypatch.setattr("ultra_deepagents.run.papers.ingest_arxiv_pdf", fake_ingest)
     goal = "Compare arXiv:2401.00001 and arXiv:2401.00002."
 
-    context = _preload_arxiv_papers_for_context(
+    context = load_arxiv_papers(
         _context(tmp_path),
         goal=goal,
         messages=[
@@ -126,10 +122,10 @@ def test_preload_arxiv_papers_ingests_links_and_surfaces_runtime_context(
             "extraction_status": "ok",
         }
 
-    monkeypatch.setattr("ultra_deepagents.runner.ingest_arxiv_pdf", fake_ingest)
+    monkeypatch.setattr("ultra_deepagents.run.papers.ingest_arxiv_pdf", fake_ingest)
     context = _context(tmp_path)
 
-    updated = _preload_arxiv_papers_for_context(
+    updated = load_arxiv_papers(
         context,
         goal="Read https://arxiv.org/pdf/1706.03762.pdf",
         messages=[],
@@ -166,9 +162,9 @@ def test_an_arxiv_paper_that_cannot_be_loaded_is_logged_and_told_to_the_model(
     def fail(*_args, **_kwargs):
         raise error
 
-    monkeypatch.setattr("ultra_deepagents.runner.ingest_arxiv_pdf", fail)
+    monkeypatch.setattr("ultra_deepagents.run.papers.ingest_arxiv_pdf", fail)
 
-    context = _preload_arxiv_papers_for_context(
+    context = load_arxiv_papers(
         _context(tmp_path),
         goal="And what does its second table say?",
         messages=[{"role": "user", "content": "Read arXiv:2401.00001."}],
@@ -200,7 +196,7 @@ def test_papers_are_loaded_only_for_runs_that_can_read_them(
         asked.append(arxiv_id)
         raise FileNotFoundError
 
-    monkeypatch.setattr("ultra_deepagents.runner.ingest_arxiv_pdf", fake_ingest)
+    monkeypatch.setattr("ultra_deepagents.run.papers.ingest_arxiv_pdf", fake_ingest)
     goal = "Do I have anything on arXiv:2401.00001?"
     job = RunJobEnvelope(
         run_id="run-1",
@@ -257,7 +253,7 @@ def test_uploads_that_cannot_be_read_are_logged_and_told_to_the_model(
     (uploads / "file-1__report.pdf").write_bytes(b"%PDF-1.7 cut off")
     (uploads / "file-2__cells.tif").write_bytes(b"II")
 
-    context = _preload_uploaded_pdf_papers_for_context(
+    context = load_uploads(
         _with_uploads(
             _context(tmp_path),
             {"file-3": "masks.tif", "file-1": "report.pdf", "file-2": "cells.tif"},
@@ -292,7 +288,7 @@ def test_an_upload_that_cannot_be_copied_is_told_to_the_model_and_the_others_sta
 
     monkeypatch.setattr(context_tools, "_stage_source_into", copy_on_a_full_disk)
 
-    context = _preload_uploaded_pdf_papers_for_context(
+    context = load_uploads(
         _with_uploads(
             _context(tmp_path),
             {"file-1": "counts.csv", "file-2": "scan.tif", "file-3": "notes.md"},
@@ -360,8 +356,8 @@ def test_preload_uploaded_pdf_papers_ingests_file_ids_and_surfaces_runtime_conte
             "extraction_status": "ok",
         }
 
-    monkeypatch.setattr("ultra_deepagents.runner.stage_uploaded_files", fake_stage)
-    monkeypatch.setattr("ultra_deepagents.runner.ingest_pdf_file", fake_ingest)
+    monkeypatch.setattr("ultra_deepagents.run.papers.stage_uploaded_files", fake_stage)
+    monkeypatch.setattr("ultra_deepagents.run.papers.ingest_pdf_file", fake_ingest)
     context = AgentRunContext(
         assistant_id="ultra-research-agent",
         org_id="local-org",
@@ -374,7 +370,7 @@ def test_preload_uploaded_pdf_papers_ingests_file_ids_and_surfaces_runtime_conte
         selected_file_ids=("file-1",),
     )
 
-    updated = _preload_uploaded_pdf_papers_for_context(
+    updated = load_uploads(
         context,
         upload_roots=(tmp_path / "uploads",),
         cache_root=tmp_path / "papers",

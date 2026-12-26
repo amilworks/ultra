@@ -20,7 +20,6 @@ type trainingJobStore interface {
 	ReleaseTrainingJobLease(context.Context, domain.ReleaseTrainingJobLeaseInput) error
 	RecoverTrainingJob(context.Context, domain.RecoverTrainingJobInput) (domain.TrainingJobRecord, bool, error)
 	ListTrainingJobEvents(context.Context, string, int) ([]domain.TrainingJobEventRecord, error)
-	CreateTrainingRetrainRequest(context.Context, domain.CreateTrainingRetrainRequestInput) (domain.TrainingRetrainRequestRecord, error)
 	ListTrainingRetrainRequests(context.Context, string, int) ([]domain.TrainingRetrainRequestRecord, error)
 }
 
@@ -47,9 +46,13 @@ func trainingTestPool(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
+// newTrainingJob is a job that somebody asked for.
 func newTrainingJob(t *testing.T, s trainingJobStore) domain.TrainingJobRecord {
 	t.Helper()
-	job, err := s.CreateTrainingJob(context.Background(), domain.CreateTrainingJobInput{ModelKey: TrainingSeedModelKey, JobType: "training.finetune"})
+	job, err := s.CreateTrainingJob(context.Background(), domain.CreateTrainingJobInput{
+		ModelKey: TrainingSeedModelKey, JobType: "training.assemble", CreatedByUserID: "amil",
+		RetrainRequest: &domain.TrainingRetrainRequestInput{Note: " gate opened ", GatingSummary: domain.JSONMap{"reviewed": float64(64)}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,47 +127,62 @@ func TestRenewingALostTrainingLeaseIsAConflict(t *testing.T) {
 	})
 }
 
-func newRetrainRequest(t *testing.T, s trainingJobStore, jobID string) string {
-	t.Helper()
-	request, err := s.CreateTrainingRetrainRequest(context.Background(), domain.CreateTrainingRetrainRequestInput{ModelKey: TrainingSeedModelKey, TrainingJobID: jobID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return request.RequestID
-}
-
-func retrainRequest(t *testing.T, s trainingJobStore, requestID string) domain.TrainingRetrainRequestRecord {
+// retrainRequest is the request for a job.
+func retrainRequest(t *testing.T, s trainingJobStore, jobID string) domain.TrainingRetrainRequestRecord {
 	t.Helper()
 	requests, err := s.ListTrainingRetrainRequests(context.Background(), TrainingSeedModelKey, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, request := range requests {
-		if request.RequestID == requestID {
+		if request.TrainingJobID == jobID {
 			return request
 		}
 	}
-	t.Fatalf("retrain request %s is not listed", requestID)
+	t.Fatalf("no retrain request is listed for job %s", jobID)
 	return domain.TrainingRetrainRequestRecord{}
+}
+
+func TestARetrainRequestIsStoredWithItsJob(t *testing.T) {
+	onBothStores(t, func(t *testing.T, s trainingJobStore) {
+		job := newTrainingJob(t, s)
+		got := retrainRequest(t, s, job.JobID)
+		if got.RequestID == "" || got.ModelKey != job.ModelKey || got.Status != "queued" || got.Note != "gate opened" ||
+			got.GatingSummary["reviewed"] != float64(64) || got.RequestedByUserID != "amil" || !got.CreatedAt.Equal(job.CreatedAt) {
+			t.Fatalf("the request of %+v is %+v", job, got)
+		}
+	})
+}
+
+// PostgreSQL takes no zero byte in a text, so this request cannot be stored.
+func TestPostgresStoresATrainingJobOnlyWithItsRequest(t *testing.T) {
+	ctx, s, jobID := context.Background(), NewPostgresStore(trainingTestPool(t)), domain.NewID("training_job")
+	if _, err := s.CreateTrainingJob(ctx, domain.CreateTrainingJobInput{
+		JobID: jobID, ModelKey: TrainingSeedModelKey, JobType: "training.assemble", RetrainRequest: &domain.TrainingRetrainRequestInput{Note: "\x00"},
+	}); err == nil {
+		t.Fatal("the request was stored")
+	}
+	if job, err := s.GetTrainingJob(ctx, jobID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("job without its request = %+v (err %v), want none", job, err)
+	}
 }
 
 func TestARetrainRequestEndsWithItsJob(t *testing.T) {
 	onBothStores(t, func(t *testing.T, s trainingJobStore) {
 		for jobStatus, want := range map[string]string{"succeeded": "completed", "failed": "failed", "canceled": "failed"} {
-			job := newTrainingJob(t, s)
-			request, other := newRetrainRequest(t, s, job.JobID), newRetrainRequest(t, s, "another-job")
+			job, other := newTrainingJob(t, s), newTrainingJob(t, s)
 			for _, status := range []string{"running", jobStatus} {
-				if got := retrainRequest(t, s, request); got.Status != "queued" || got.FinishedAt != nil {
+				if got := retrainRequest(t, s, job.JobID); got.Status != "queued" || got.FinishedAt != nil {
 					t.Fatalf("the request of an open job is %+v", got)
 				}
 				if _, err := s.UpdateTrainingJobStatus(context.Background(), domain.UpdateTrainingJobStatusInput{JobID: job.JobID, Status: status, Error: "message of " + status}); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if got := retrainRequest(t, s, request); got.Status != want || got.Error != "message of "+jobStatus || got.FinishedAt == nil {
+			if got := retrainRequest(t, s, job.JobID); got.Status != want || got.Error != "message of "+jobStatus || got.FinishedAt == nil {
 				t.Errorf("the request of a %s job is %+v, want it %s", jobStatus, got, want)
 			}
-			if got := retrainRequest(t, s, other); got.Status != "queued" || got.FinishedAt != nil {
+			if got := retrainRequest(t, s, other.JobID); got.Status != "queued" || got.FinishedAt != nil {
 				t.Errorf("the request of another job changed: %+v", got)
 			}
 		}

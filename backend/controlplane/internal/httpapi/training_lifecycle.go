@@ -56,7 +56,6 @@ type trainingWriteStore interface {
 	CreateTrainingModelVersion(ctx context.Context, input domain.CreateTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error)
 	UpdateTrainingModelVersion(ctx context.Context, input domain.UpdateTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error)
 	AppendTrainingModelVersionEvent(ctx context.Context, input domain.AppendTrainingModelVersionEventInput) (domain.TrainingModelVersionEventRecord, error)
-	CreateTrainingRetrainRequest(ctx context.Context, input domain.CreateTrainingRetrainRequestInput) (domain.TrainingRetrainRequestRecord, error)
 	InsertTrainingBenchmarkRun(ctx context.Context, input domain.InsertTrainingBenchmarkRunInput) (domain.TrainingBenchmarkRunRecord, error)
 	GetLatestTrainingBenchmarkRun(ctx context.Context, modelVersionID string, goldSetContentHash string) (domain.TrainingBenchmarkRunRecord, error)
 	InsertTrainingCanaryObservation(ctx context.Context, input domain.InsertTrainingCanaryObservationInput) (domain.TrainingCanaryObservationRecord, error)
@@ -93,10 +92,10 @@ func modelAllowsPhase(model domain.TrainingModelRecord, phase string) bool {
 }
 
 // dispatchTrainingJob validates the capability->phase table, persists the job
-// row, publishes the envelope, and 202s. Unknown model_key -> 404; phase
-// outside the manifest's capabilities -> 409 unsupported_capability (BEFORE
-// publish); no publisher configured -> 503.
-func (deps ServerDeps) dispatchTrainingJob(w http.ResponseWriter, r *http.Request, modelKey string, phase string, params domain.JSONMap) (_ domain.TrainingJobRecord, dispatched bool) {
+// row with the retrain request it answers (nil: none), publishes the envelope,
+// and 202s. Unknown model_key -> 404; phase outside the manifest's capabilities
+// -> 409 unsupported_capability (BEFORE publish); no publisher configured -> 503.
+func (deps ServerDeps) dispatchTrainingJob(w http.ResponseWriter, r *http.Request, modelKey string, phase string, params domain.JSONMap, request *domain.TrainingRetrainRequestInput) (_ domain.TrainingJobRecord, dispatched bool) {
 	// A review snapshot belongs to its job. A dispatch that certainly did not
 	// publish (validation, store failure, no publisher, or a publish error
 	// followed by a durable failed status) removes the copy. An uncertain
@@ -148,6 +147,7 @@ func (deps ServerDeps) dispatchTrainingJob(w http.ResponseWriter, r *http.Reques
 		OwnerUserID:     principal.UserID,
 		OwnerOrgID:      principal.OrgID,
 		CreatedByUserID: principal.UserID,
+		RetrainRequest:  request,
 	})
 	if err != nil {
 		writeStoreError(w, err)
@@ -262,7 +262,7 @@ func (deps ServerDeps) handleDispatchTrainingSync(w http.ResponseWriter, r *http
 			params[key] = value
 		}
 	}
-	job, ok := deps.dispatchTrainingJob(w, r, modelKey, "training.sync", params)
+	job, ok := deps.dispatchTrainingJob(w, r, modelKey, "training.sync", params, nil)
 	if !ok {
 		return
 	}
@@ -329,7 +329,7 @@ func (deps ServerDeps) handleFreezeTrainingGoldSet(w http.ResponseWriter, r *htt
 	}
 	job, ok := deps.dispatchTrainingJob(w, r, modelKey, "training.gold_freeze", domain.JSONMap{
 		"gold_set_id": goldSetID,
-	})
+	}, nil)
 	if !ok {
 		// Roll the state back so the operator can retry.
 		_, _ = training.UpdateTrainingGoldSetState(r.Context(), domain.UpdateTrainingGoldSetStateInput{
@@ -399,7 +399,7 @@ func (deps ServerDeps) handleDispatchTrainingBenchmark(w http.ResponseWriter, r 
 		"gold_set_content_hash": gold.ContentHash,
 		"split_manifest_uri":    gold.SplitManifestURI,
 		"gold_manifest_uri":     gold.SplitManifestURI,
-	})
+	}, nil)
 	if !ok {
 		return
 	}
@@ -482,19 +482,11 @@ func (deps ServerDeps) handleDispatchTrainingRetrain(w http.ResponseWriter, r *h
 			params[key] = value
 		}
 	}
-	job, ok := deps.dispatchTrainingJob(w, r, modelKey, "training.assemble", params)
+	job, ok := deps.dispatchTrainingJob(w, r, modelKey, "training.assemble", params, &domain.TrainingRetrainRequestInput{
+		Note:          request.Note,
+		GatingSummary: domain.JSONMap{"source": map[bool]string{true: "review", false: "bisque"}[request.ReviewPool], "counts": status.RetrainGateCounts, "thresholds": status.RetrainGateThresholds},
+	})
 	if !ok {
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	if _, err := training.CreateTrainingRetrainRequest(r.Context(), domain.CreateTrainingRetrainRequestInput{
-		ModelKey:          modelKey,
-		TrainingJobID:     job.JobID,
-		Note:              strings.TrimSpace(request.Note),
-		RequestedByUserID: principal.UserID,
-		GatingSummary:     domain.JSONMap{"source": map[bool]string{true: "review", false: "bisque"}[request.ReviewPool], "counts": status.RetrainGateCounts, "thresholds": status.RetrainGateThresholds},
-	}); err != nil {
-		writeStoreError(w, err)
 		return
 	}
 	trainingDispatchResponse(w, job)

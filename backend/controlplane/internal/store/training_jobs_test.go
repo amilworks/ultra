@@ -660,35 +660,6 @@ func TestTrainingModelVersionLifecycleAndAudit(t *testing.T) {
 	}
 }
 
-func TestTrainingRetrainRequestLifecycle(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	memory := NewMemoryStore()
-
-	if _, err := memory.CreateTrainingRetrainRequest(ctx, domain.CreateTrainingRetrainRequestInput{
-		ModelKey: "no-such-model",
-	}); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("retrain for unknown model: err = %v, want ErrNotFound", err)
-	}
-	request, err := memory.CreateTrainingRetrainRequest(ctx, domain.CreateTrainingRetrainRequestInput{
-		ModelKey:          TrainingSeedModelKey,
-		Note:              "gate opened",
-		RequestedByUserID: "amil",
-		GatingSummary:     domain.JSONMap{"reviewed": float64(64)},
-	})
-	if err != nil {
-		t.Fatalf("CreateTrainingRetrainRequest: %v", err)
-	}
-	if request.RequestID == "" || request.Status != "queued" || request.GatingSummary["reviewed"] != float64(64) {
-		t.Fatalf("unexpected retrain request: %+v", request)
-	}
-
-	listed, err := memory.ListTrainingRetrainRequests(ctx, TrainingSeedModelKey, 0)
-	if err != nil || len(listed) != 1 || listed[0].RequestID != request.RequestID {
-		t.Fatalf("ListTrainingRetrainRequests = %+v (err %v)", listed, err)
-	}
-}
-
 func TestTrainingBenchmarkRunsAndLatestByHash(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

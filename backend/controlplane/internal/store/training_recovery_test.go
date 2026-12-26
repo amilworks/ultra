@@ -162,7 +162,6 @@ func TestAFinishedTrainingJobIsNotRecovered(t *testing.T) {
 func TestATrainingJobFailsAfterThreeStarts(t *testing.T) {
 	onBothStores(t, func(t *testing.T, s trainingJobStore) {
 		job := newTrainingJob(t, s)
-		request := newRetrainRequest(t, s, job.JobID)
 		now := job.UpdatedAt
 		for start, want := range []string{"queued", "queued", "failed"} {
 			now = leaseTrainingJob(t, s, job.JobID, "crashes", now).LeaseExpiresAt.Add(15 * time.Minute)
@@ -178,7 +177,7 @@ func TestATrainingJobFailsAfterThreeStarts(t *testing.T) {
 		if event := lastTrainingJobEvent(t, s, job.JobID); event.EventType != "training.job.failed" || event.Message != reason || event.Metadata["dispatch_id"] != nil {
 			t.Errorf("last event = %+v, want the failure", event)
 		}
-		if got := retrainRequest(t, s, request); got.Status != "failed" || got.Error != reason {
+		if got := retrainRequest(t, s, job.JobID); got.Status != "failed" || got.Error != reason {
 			t.Errorf("retrain request = %+v, want it closed with the job", got)
 		}
 	})

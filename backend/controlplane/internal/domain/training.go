@@ -154,6 +154,15 @@ type CreateTrainingJobInput struct {
 	OwnerOrgID      string
 	CreatedByUserID string
 	Metadata        JSONMap
+	// RetrainRequest is the request that the job answers, if there is one. It is
+	// stored with the job and ends with it.
+	RetrainRequest *TrainingRetrainRequestInput
+}
+
+// TrainingRetrainRequestInput is what a retrain request says beyond its job.
+type TrainingRetrainRequestInput struct {
+	Note          string
+	GatingSummary JSONMap
 }
 
 type UpdateTrainingJobStatusInput struct {
@@ -342,15 +351,6 @@ type AppendTrainingModelVersionEventInput struct {
 	BenchmarkRunID     string
 	GoldSetContentHash string
 	Reason             string
-}
-
-type CreateTrainingRetrainRequestInput struct {
-	RequestID         string
-	ModelKey          string
-	TrainingJobID     string
-	Note              string
-	RequestedByUserID string
-	GatingSummary     JSONMap
 }
 
 type TrainingBenchmarkRunRecord struct {

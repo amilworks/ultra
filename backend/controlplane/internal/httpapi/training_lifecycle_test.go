@@ -767,6 +767,54 @@ func TestTrainingRetrainRequestClosesOnJobCompletion(t *testing.T) {
 	}
 }
 
+// quickTrainingWorker ends a job before the request for it is answered.
+type quickTrainingWorker struct{ mem *store.MemoryStore }
+
+func (q quickTrainingWorker) PublishTrainingJob(ctx context.Context, job eventbus.TrainingJob) error {
+	lease, _, err := q.mem.AcquireTrainingJobLease(ctx, domain.AcquireTrainingJobLeaseInput{JobID: job.JobID, WorkerID: "worker"})
+	if err != nil {
+		return err
+	}
+	_, err = q.mem.UpdateTrainingJobStatus(ctx, domain.UpdateTrainingJobStatusInput{JobID: job.JobID, LeaseToken: lease.LeaseToken, Status: "failed", Error: "no labels"})
+	return err
+}
+
+func TestARetrainRequestIsStoredBeforeItsJobIsSent(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		publisher func(*store.MemoryStore) eventbus.TrainingJobPublisher
+		code      int
+		reason    string
+	}{
+		"the job ends at once":   {func(mem *store.MemoryStore) eventbus.TrainingJobPublisher { return quickTrainingWorker{mem} }, http.StatusAccepted, "no labels"},
+		"the job cannot be sent": {func(*store.MemoryStore) eventbus.TrainingJobPublisher { return failingTrainingPublisher{} }, http.StatusServiceUnavailable, "publish failed: nats unavailable"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mem, model := store.NewMemoryStore(), "/v2/training/models/"+store.TrainingSeedModelKey
+			router := NewRouter(ServerDeps{Store: mem, Runs: runcontrol.NewService(mem, eventbus.NewMemoryBus()), TrainingJobs: test.publisher(mem)})
+			status, err := mem.GetTrainingModelStatus(t.Context(), store.TrainingSeedModelKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			status.RetrainGate = true
+			if _, err := mem.UpsertTrainingModelStatus(t.Context(), status); err != nil {
+				t.Fatal(err)
+			}
+			if rec, _ := doJSON(t, router, http.MethodPost, model+"/retrain-request", map[string]any{"note": "more labels"}); rec.Code != test.code {
+				t.Fatalf("retrain dispatch = %d body=%s", rec.Code, rec.Body.String())
+			}
+			_, list := doJSON(t, router, http.MethodGet, model+"/retrain-requests", nil)
+			requests, _ := list["requests"].([]any)
+			if len(requests) != 1 {
+				t.Fatalf("listed %d requests, want one", len(requests))
+			}
+			if got := requests[0].(map[string]any); got["status"] != "failed" || got["error"] != test.reason || got["note"] != "more labels" {
+				t.Fatalf("request = %+v, want it closed with the reason", got)
+			}
+		})
+	}
+}
+
 // The status read assembles the v1.3 echoes (gold freeze_state, running
 // benchmark) at read time so the answer page can derive its phase.
 func TestTrainingStatusEchoesGoldAndRunningBenchmark(t *testing.T) {

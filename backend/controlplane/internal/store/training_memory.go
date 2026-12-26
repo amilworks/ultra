@@ -166,8 +166,7 @@ func (s *MemoryStore) ListTrainingRetrainRequests(ctx context.Context, modelKey 
 	requests := s.training.retrainRequests[strings.TrimSpace(modelKey)]
 	records := make([]domain.TrainingRetrainRequestRecord, 0, len(requests))
 	for _, request := range requests {
-		request.GatingSummary = cloneJSONMap(request.GatingSummary)
-		records = append(records, request)
+		records = append(records, cloneTrainingRetrainRequest(request))
 	}
 	sort.Slice(records, func(i, j int) bool { return records[i].CreatedAt.After(records[j].CreatedAt) })
 	return take(records, limit), nil
@@ -285,6 +284,18 @@ func (s *MemoryStore) CreateTrainingJob(ctx context.Context, input domain.Create
 		},
 	}); err != nil {
 		return domain.TrainingJobRecord{}, err
+	}
+	if request := input.RetrainRequest; request != nil {
+		s.training.retrainRequests[modelKey] = append(s.training.retrainRequests[modelKey], domain.TrainingRetrainRequestRecord{
+			RequestID:         domain.NewID("retrain_request"),
+			ModelKey:          modelKey,
+			TrainingJobID:     jobID,
+			Status:            "queued",
+			Note:              strings.TrimSpace(request.Note),
+			GatingSummary:     cloneJSONMap(request.GatingSummary),
+			RequestedByUserID: createdByUserID,
+			CreatedAt:         now,
+		})
 	}
 	return cloneTrainingJob(job), nil
 }
@@ -868,42 +879,6 @@ func (s *MemoryStore) ListTrainingModelVersionEvents(ctx context.Context, versio
 	}
 	sort.SliceStable(records, func(i, j int) bool { return records[i].CreatedAt.After(records[j].CreatedAt) })
 	return take(records, limit), nil
-}
-
-func (s *MemoryStore) CreateTrainingRetrainRequest(ctx context.Context, input domain.CreateTrainingRetrainRequestInput) (domain.TrainingRetrainRequestRecord, error) {
-	_ = ctx
-	modelKey := strings.TrimSpace(input.ModelKey)
-	if modelKey == "" {
-		return domain.TrainingRetrainRequestRecord{}, errors.New("retrain request model key is required")
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.training.models[modelKey]; !ok {
-		return domain.TrainingRetrainRequestRecord{}, ErrNotFound
-	}
-	requestID := strings.TrimSpace(input.RequestID)
-	if requestID == "" {
-		requestID = domain.NewID("retrain_request")
-	}
-	for _, requests := range s.training.retrainRequests {
-		for _, existing := range requests {
-			if existing.RequestID == requestID {
-				return domain.TrainingRetrainRequestRecord{}, ErrConflict
-			}
-		}
-	}
-	record := domain.TrainingRetrainRequestRecord{
-		RequestID:         requestID,
-		ModelKey:          modelKey,
-		TrainingJobID:     strings.TrimSpace(input.TrainingJobID),
-		Status:            "queued",
-		Note:              strings.TrimSpace(input.Note),
-		GatingSummary:     cloneJSONMap(input.GatingSummary),
-		RequestedByUserID: strings.TrimSpace(input.RequestedByUserID),
-		CreatedAt:         domain.Now(),
-	}
-	s.training.retrainRequests[modelKey] = append(s.training.retrainRequests[modelKey], record)
-	return cloneTrainingRetrainRequest(record), nil
 }
 
 func (s *MemoryStore) InsertTrainingBenchmarkRun(ctx context.Context, input domain.InsertTrainingBenchmarkRunInput) (domain.TrainingBenchmarkRunRecord, error) {

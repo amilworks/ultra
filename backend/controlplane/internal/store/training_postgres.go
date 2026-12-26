@@ -197,10 +197,7 @@ WHERE version_id = $1`, strings.TrimSpace(versionID))
 
 func (s *PostgresStore) ListTrainingRetrainRequests(ctx context.Context, modelKey string, limit int) ([]domain.TrainingRetrainRequestRecord, error) {
 	rows, err := s.pool.Query(ctx, `
-SELECT request_id, model_key, COALESCE(training_job_id, ''), status, COALESCE(note, ''),
-       COALESCE(error, ''), COALESCE(model_version, ''), gating_summary,
-       COALESCE(benchmark_report_artifact_id, ''), COALESCE(requested_by_user_id, ''),
-       created_at, started_at, finished_at
+SELECT `+trainingRetrainRequestSelectColumns+`
 FROM control_training_retrain_requests
 WHERE model_key = $1
 ORDER BY created_at DESC
@@ -211,30 +208,10 @@ LIMIT $2`, strings.TrimSpace(modelKey), limit32(limit, 200))
 	defer rows.Close()
 	records := []domain.TrainingRetrainRequestRecord{}
 	for rows.Next() {
-		var record domain.TrainingRetrainRequestRecord
-		var gating []byte
-		var started, finished *time.Time
-		if err := rows.Scan(
-			&record.RequestID,
-			&record.ModelKey,
-			&record.TrainingJobID,
-			&record.Status,
-			&record.Note,
-			&record.Error,
-			&record.ModelVersion,
-			&gating,
-			&record.BenchmarkReportArtifactID,
-			&record.RequestedByUserID,
-			&record.CreatedAt,
-			&started,
-			&finished,
-		); err != nil {
+		record, err := scanTrainingRetrainRequestRow(rows)
+		if err != nil {
 			return nil, mapPgError(err)
 		}
-		record.GatingSummary = jsonMap(gating)
-		record.CreatedAt = record.CreatedAt.UTC()
-		record.StartedAt = utcTimePtr(started)
-		record.FinishedAt = utcTimePtr(finished)
 		records = append(records, record)
 	}
 	if err := rows.Err(); err != nil {
@@ -435,6 +412,24 @@ RETURNING `+trainingJobSelectColumns,
 		},
 	}); err != nil {
 		return domain.TrainingJobRecord{}, err
+	}
+	if request := input.RetrainRequest; request != nil {
+		if _, err := tx.Exec(ctx, `
+INSERT INTO control_training_retrain_requests (
+  request_id, model_key, training_job_id, status, note, gating_summary,
+  requested_by_user_id, created_at
+)
+VALUES ($1, $2, $3, 'queued', NULLIF($4, ''), $5, $6, $7)`,
+			domain.NewID("retrain_request"),
+			job.ModelKey,
+			job.JobID,
+			strings.TrimSpace(request.Note),
+			jsonBytes(request.GatingSummary),
+			createdByUserID,
+			now,
+		); err != nil {
+			return domain.TrainingJobRecord{}, mapPgError(err)
+		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {
@@ -1231,53 +1226,6 @@ LIMIT $2`,
 		return nil, mapPgError(err)
 	}
 	return records, nil
-}
-
-func (s *PostgresStore) CreateTrainingRetrainRequest(ctx context.Context, input domain.CreateTrainingRetrainRequestInput) (domain.TrainingRetrainRequestRecord, error) {
-	modelKey := strings.TrimSpace(input.ModelKey)
-	if modelKey == "" {
-		return domain.TrainingRetrainRequestRecord{}, errors.New("retrain request model key is required")
-	}
-	requestID := strings.TrimSpace(input.RequestID)
-	if requestID == "" {
-		requestID = domain.NewID("retrain_request")
-	}
-
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return domain.TrainingRetrainRequestRecord{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	var modelExists bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM control_training_models WHERE model_key = $1)`, modelKey).Scan(&modelExists); err != nil {
-		return domain.TrainingRetrainRequestRecord{}, mapPgError(err)
-	}
-	if !modelExists {
-		return domain.TrainingRetrainRequestRecord{}, ErrNotFound
-	}
-	record, err := scanTrainingRetrainRequestRow(tx.QueryRow(ctx, `
-INSERT INTO control_training_retrain_requests (
-  request_id, model_key, training_job_id, status, note, gating_summary,
-  requested_by_user_id, created_at
-)
-VALUES ($1, $2, NULLIF($3, ''), 'queued', NULLIF($4, ''), $5, NULLIF($6, ''), $7)
-RETURNING `+trainingRetrainRequestSelectColumns,
-		requestID,
-		modelKey,
-		strings.TrimSpace(input.TrainingJobID),
-		strings.TrimSpace(input.Note),
-		jsonBytes(input.GatingSummary),
-		strings.TrimSpace(input.RequestedByUserID),
-		domain.Now(),
-	))
-	if err != nil {
-		return domain.TrainingRetrainRequestRecord{}, mapPgError(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return domain.TrainingRetrainRequestRecord{}, err
-	}
-	return record, nil
 }
 
 func (s *PostgresStore) InsertTrainingBenchmarkRun(ctx context.Context, input domain.InsertTrainingBenchmarkRunInput) (domain.TrainingBenchmarkRunRecord, error) {

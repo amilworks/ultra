@@ -1,5 +1,11 @@
+import json
+from functools import partial, reduce
+from operator import add
+
+import httpx
+import pytest
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
-from ultra_deepagents.model import build_chat_model
+from ultra_deepagents.model import UltraChatOpenAI, build_chat_model
 from ultra_deepagents.settings import RuntimeSettings
 
 
@@ -113,6 +119,81 @@ def test_chunk_conversion_leaves_content_chunks_unchanged():
     assert generation_chunk is not None
     assert generation_chunk.message.content == "Hello"
     assert "reasoning_content" not in generation_chunk.message.additional_kwargs
+
+
+def _answer_as_vllm(fields: tuple[str, ...], request: httpx.Request) -> httpx.Response:
+    """An answer of vLLM, with what the model thought in each of ``fields``."""
+    answer = {"id": "chatcmpl-1", "created": 1782200000, "model": "Qwen3.6-27B"}
+    if not json.loads(request.content).get("stream"):
+        message = {
+            "role": "assistant",
+            "content": '{"cells": 2}',
+            "refusal": None,
+            "annotations": None,
+            "audio": None,
+            "function_call": None,
+            "tool_calls": [],
+            **dict.fromkeys(fields, "I count them twice."),
+        }
+        choice = {
+            "index": 0,
+            "message": message,
+            "logprobs": None,
+            "finish_reason": "stop",
+            "stop_reason": None,
+            "token_ids": None,
+        }
+        answer |= {
+            "object": "chat.completion",
+            "choices": [choice],
+            "usage": {"prompt_tokens": 21, "completion_tokens": 9, "total_tokens": 30},
+            "prompt_logprobs": None,
+            "kv_transfer_params": None,
+        }
+        return httpx.Response(200, json=answer)
+    deltas = [
+        {"role": "assistant", "content": ""},
+        dict.fromkeys(fields, "I count "),
+        dict.fromkeys(fields, "them twice."),
+        {"content": '{"cells": 2}'},
+        {},
+    ]
+    lines = []
+    for number, delta in enumerate(deltas, start=1):
+        finish_reason = "stop" if number == len(deltas) else None
+        choice = {"index": 0, "delta": delta, "logprobs": None, "finish_reason": finish_reason}
+        chunk = {**answer, "object": "chat.completion.chunk", "choices": [choice]}
+        lines.append(f"data: {json.dumps(chunk)}\n\n")
+    return httpx.Response(
+        200,
+        headers={"content-type": "text/event-stream"},
+        text="".join([*lines, "data: [DONE]\n\n"]),
+    )
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [("reasoning",), ("reasoning_content",), ("reasoning", "reasoning_content")],
+    ids=["new name", "old name", "both"],
+)
+@pytest.mark.parametrize(
+    "options", [{}, {"response_format": {"type": "json_object"}}], ids=["any", "json"]
+)
+def test_an_answer_has_its_reasoning_once_whether_it_is_streamed_or_not(fields, options):
+    server = httpx.MockTransport(partial(_answer_as_vllm, fields))
+    model = UltraChatOpenAI(
+        model="Qwen3.6-27B",
+        base_url="http://vlm.test/v1",
+        api_key="EMPTY",
+        http_client=httpx.Client(transport=server),
+    ).bind(**options)
+
+    whole = model.invoke("How many cells?")
+    streamed = reduce(add, model.stream("How many cells?"))
+
+    for answer in (whole, streamed):
+        assert answer.content == '{"cells": 2}'
+        assert answer.additional_kwargs["reasoning_content"] == "I count them twice."
 
 
 def test_deepseek_v4_request_payload_preserves_assistant_reasoning_content():

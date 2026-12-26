@@ -127,7 +127,6 @@ def _ai(
     content,
     *,
     reasoning: str = "",
-    reasoning_key: str = "reasoning_content",
     finish: str = "stop",
     model_id: str | None = "Qwen3.6-27B",
     system_fingerprint: str | None = "fp_mock_immutable",
@@ -139,7 +138,7 @@ def _ai(
         response_metadata["system_fingerprint"] = system_fingerprint
     return AIMessage(
         content=content,  # may be a str OR a list of content blocks
-        additional_kwargs={reasoning_key: reasoning} if reasoning else {},
+        additional_kwargs={"reasoning_content": reasoning} if reasoning else {},
         response_metadata=response_metadata,
         usage_metadata={"input_tokens": 100, "output_tokens": 50, "total_tokens": 150},
     )
@@ -556,12 +555,18 @@ def test_list_content_is_extracted_not_repr(monkeypatch, tmp_path):
     assert "'type'" not in out  # not the Python repr of the list
 
 
-def test_reasoning_field_fallback_key(monkeypatch, tmp_path):
+@pytest.mark.parametrize("field", ["reasoning", "reasoning_content"])
+def test_an_excerpt_of_the_models_reasoning_is_shown(monkeypatch, tmp_path, field):
     img = _make_image(tmp_path / "a.png")
-    fake = _FakeModel(_ai("verdict", reasoning="careful CoT", reasoning_key="reasoning"))
-    tool = _tool_with_model(monkeypatch, fake, workspace_dir=str(tmp_path))
-    out = tool.invoke({"question": "?", "image_paths": [img]})
-    assert "careful CoT" in out  # picked up from the 'reasoning' key, not only 'reasoning_content'
+    thoughts = "I count them twice. " * 100
+    message = {"role": "assistant", "content": "two cells", field: thoughts}
+    answer = {"model": "Qwen3.6-27B", "choices": [{"finish_reason": "stop", "message": message}]}
+    fake_vision_endpoint(monkeypatch, (200, answer))
+    tool = vision_pkg.build_vision_tools(_settings(), workspace_dir=str(tmp_path))[0]
+    out = tool.invoke({"question": "?", "image_paths": [img], "mode": "reasoning"})
+    text, _, excerpt = out.partition("--- model reasoning (excerpt) ---\n")
+    assert "two cells" in text
+    assert excerpt == thoughts[:1200]
 
 
 def test_screen_images_batches_to_server_limit_and_uses_fast_mode(monkeypatch, tmp_path):

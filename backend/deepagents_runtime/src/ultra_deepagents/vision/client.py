@@ -226,8 +226,7 @@ def _reply(message: AIMessage, sampling: dict[str, Any]) -> VlmReply:
     metadata, extra = message.response_metadata, message.additional_kwargs
     return VlmReply(
         text=str(message.text),
-        # Servers differ in the name of this field.
-        reasoning=str(extra.get("reasoning_content") or extra.get("reasoning") or "").strip(),
+        reasoning=str(extra.get("reasoning_content") or "").strip(),
         finish_reason=str(metadata.get("finish_reason") or ""),
         usage=dict(message.usage_metadata or {}),
         sampling=sampling,

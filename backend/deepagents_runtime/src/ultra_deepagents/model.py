@@ -4,6 +4,7 @@ import contextvars
 from typing import Any
 
 from langchain_core.messages import AIMessage
+from langchain_core.outputs import ChatGenerationChunk, ChatResult
 from langchain_openai import ChatOpenAI
 
 from ultra_deepagents.settings import RuntimeSettings
@@ -86,6 +87,20 @@ class UltraChatOpenAI(ChatOpenAI):
             kwargs["reasoning_content"] = str(kwargs.get("reasoning_content") or "") + reasoning
         return generation_chunk
 
+    def _create_chat_result(self, response: Any, generation_info: dict | None = None) -> ChatResult:
+        # An answer that is not streamed has the field in ``choices[].message``.
+        result = super()._create_chat_result(response, generation_info)
+        choices = getattr(response, "choices", None)
+        if choices and (reasoning := _reasoning_text(choices[0].message.model_extra)):
+            result.generations[0].message.additional_kwargs["reasoning_content"] = reasoning
+        return result
+
+    def _get_generation_chunk_from_completion(self, completion: Any) -> ChatGenerationChunk:
+        # This ends a stream with a response format. The chunks before it had the reasoning.
+        chunk = super()._get_generation_chunk_from_completion(completion)
+        chunk.message.additional_kwargs.pop("reasoning_content", None)
+        return chunk
+
 
 def _is_deepseek_v4_model(model_name: str | None) -> bool:
     normalized = str(model_name or "").lower().replace("-", "_").replace("/", "_")
@@ -133,11 +148,14 @@ def _chunk_reasoning_text(chunk: dict) -> str:
     choices = chunk.get("choices") or (chunk.get("chunk") or {}).get("choices") or []
     if not choices or not isinstance(choices[0], dict):
         return ""
-    delta = choices[0].get("delta")
-    if not isinstance(delta, dict):
+    return _reasoning_text(choices[0].get("delta"))
+
+
+def _reasoning_text(message: Any) -> str:
+    if not isinstance(message, dict):
         return ""
     for key in ("reasoning", "reasoning_content"):
-        value = delta.get(key)
+        value = message.get(key)
         if isinstance(value, str) and value:
             return value
     return ""

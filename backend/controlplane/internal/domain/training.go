@@ -312,11 +312,9 @@ type CreateTrainingModelVersionInput struct {
 }
 
 type UpdateTrainingModelVersionInput struct {
-	VersionID   string
-	Status      string
-	Metrics     JSONMap
-	Metadata    JSONMap
-	ActivatedAt *time.Time
+	VersionID string
+	Metrics   JSONMap
+	Metadata  JSONMap
 }
 
 type TrainingModelVersionEventRecord struct {

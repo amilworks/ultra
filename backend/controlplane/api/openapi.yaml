@@ -4785,6 +4785,8 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/V2TrainingModelVersionRecord" }
         "403": { description: "With WorkOS sign-in only an admin ends a live trial" }
+        "404": { description: Version not found }
+        "409": { description: "The version is neither a candidate nor a canary, or its status has just changed" }
   /v2/training/models/{model_key}/resolve:
     get:
       operationId: resolveV2TrainingServingWeights

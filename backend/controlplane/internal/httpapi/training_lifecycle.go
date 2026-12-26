@@ -516,28 +516,20 @@ func (deps ServerDeps) handleRejectTrainingModelVersion(w http.ResponseWriter, r
 		writeStoreError(w, err)
 		return
 	}
-	if version.Status != "candidate" && version.Status != "canary" {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "only candidate or canary versions can be dismissed (status " + version.Status + ")"})
-		return
-	}
+	principal := principalFromRequest(r)
 	// Setting a canary aside ends its live trial.
-	if version.Status == "canary" && !deps.isAdmin(principalFromRequest(r)) {
+	if version.Status == "canary" && !deps.isAdmin(principal) {
 		writeError(w, http.StatusForbidden, errors.New("admin role required"))
 		return
 	}
-	updated, err := deps.Store.UpdateTrainingModelVersion(r.Context(), domain.UpdateTrainingModelVersionInput{
-		VersionID: versionID, Status: "rejected",
+	rejected, err := deps.Store.RejectTrainingModelVersion(r.Context(), domain.RejectTrainingModelVersionInput{
+		VersionID: versionID, FromStatus: version.Status, ActorUserID: principal.UserID, Reason: strings.TrimSpace(request.Reason),
 	})
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	principal := principalFromRequest(r)
-	_, _ = deps.Store.AppendTrainingModelVersionEvent(r.Context(), domain.AppendTrainingModelVersionEventInput{
-		VersionID: versionID, EventType: "rejected", ActorUserID: principal.UserID,
-		FromStatus: version.Status, ToStatus: "rejected", Reason: strings.TrimSpace(request.Reason),
-	})
-	writeJSON(w, http.StatusOK, updated)
+	writeJSON(w, http.StatusOK, rejected)
 }
 
 // handlePromoteTrainingModelVersionReal replaces the 501 stub: candidate ->

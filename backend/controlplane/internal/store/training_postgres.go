@@ -988,26 +988,18 @@ RETURNING version_id, lineage_id, model_key, status, is_frozen, COALESCE(weights
 }
 
 func (s *PostgresStore) UpdateTrainingModelVersion(ctx context.Context, input domain.UpdateTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error) {
-	status := strings.ToLower(strings.TrimSpace(input.Status))
-	if status != "" && !validTrainingModelVersionStatus(status) {
-		return domain.TrainingModelVersionRecord{}, errors.New("invalid training model version status")
-	}
 	record, err := scanTrainingModelVersionRow(s.pool.QueryRow(ctx, `
 UPDATE control_training_model_versions
-SET status = COALESCE(NULLIF($2, ''), status),
-    metrics = COALESCE($3, metrics),
-    metadata = COALESCE($4, metadata),
-    activated_at = COALESCE($5, activated_at),
-    updated_at = $6
+SET metrics = COALESCE($2, metrics),
+    metadata = COALESCE($3, metadata),
+    updated_at = $4
 WHERE version_id = $1
 RETURNING version_id, lineage_id, model_key, status, is_frozen, COALESCE(weights_uri, ''),
           COALESCE(source_job_id, ''), COALESCE(artifact_run_id, ''), metrics, metadata,
           activated_at, created_at, updated_at`,
 		strings.TrimSpace(input.VersionID),
-		status,
 		jsonBytesOrNil(input.Metrics),
 		jsonBytesOrNil(input.Metadata),
-		input.ActivatedAt,
 		domain.Now(),
 	))
 	if err != nil {

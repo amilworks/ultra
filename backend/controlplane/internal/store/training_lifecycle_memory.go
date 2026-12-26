@@ -129,6 +129,34 @@ func rollbackTargetConflict(target domain.TrainingModelVersionRecord) error {
 	return Conflictf("%s is %s: only a version that was active before can be restored", target.VersionID, target.Status)
 }
 
+func (s *MemoryStore) RejectTrainingModelVersion(_ context.Context, input domain.RejectTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	version, ok := s.training.versions[strings.TrimSpace(input.VersionID)]
+	if !ok {
+		return domain.TrainingModelVersionRecord{}, ErrNotFound
+	}
+	if err := checkTrainingVersionReject(version, input); err != nil {
+		return domain.TrainingModelVersionRecord{}, err
+	}
+	version.Status, version.UpdatedAt = "rejected", domain.Now()
+	s.training.versions[version.VersionID] = version
+	s.appendTrainingVersionEventLocked(version.VersionID, "rejected", input.ActorUserID, input.FromStatus, "rejected", input.Reason, version.UpdatedAt)
+	return cloneTrainingVersion(version), nil
+}
+
+// checkTrainingVersionReject is the rule for setting a version aside. The status
+// must still be the one for which this was decided: only an admin may end a trial.
+func checkTrainingVersionReject(version domain.TrainingModelVersionRecord, input domain.RejectTrainingModelVersionInput) error {
+	if version.Status != "candidate" && version.Status != "canary" {
+		return Conflictf("only candidate or canary versions can be dismissed (status %s)", version.Status)
+	}
+	if version.Status != input.FromStatus {
+		return Conflictf("%s has changed in the meantime: it is %s now", version.VersionID, version.Status)
+	}
+	return nil
+}
+
 // --- locked helpers ----------------------------------------------------------
 
 func (s *MemoryStore) currentFrozenGoldLocked(modelKey string) (domain.TrainingGoldSetRecord, bool) {

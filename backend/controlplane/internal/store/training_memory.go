@@ -721,27 +721,17 @@ func (s *MemoryStore) CreateTrainingModelVersion(ctx context.Context, input doma
 
 func (s *MemoryStore) UpdateTrainingModelVersion(ctx context.Context, input domain.UpdateTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error) {
 	_ = ctx
-	status := strings.ToLower(strings.TrimSpace(input.Status))
-	if status != "" && !validTrainingModelVersionStatus(status) {
-		return domain.TrainingModelVersionRecord{}, errors.New("invalid training model version status")
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	record, ok := s.training.versions[strings.TrimSpace(input.VersionID)]
 	if !ok {
 		return domain.TrainingModelVersionRecord{}, ErrNotFound
 	}
-	if status != "" {
-		record.Status = status
-	}
 	if input.Metrics != nil {
 		record.Metrics = cloneJSONMap(input.Metrics)
 	}
 	if input.Metadata != nil {
 		record.Metadata = cloneJSONMap(input.Metadata)
-	}
-	if input.ActivatedAt != nil {
-		record.ActivatedAt = utcTimePtr(input.ActivatedAt)
 	}
 	record.UpdatedAt = domain.Now()
 	s.training.versions[record.VersionID] = record

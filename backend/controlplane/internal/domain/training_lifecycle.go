@@ -29,6 +29,16 @@ type RollbackTrainingModelVersionInput struct {
 	Reason          string
 }
 
+// RejectTrainingModelVersionInput sets a version aside that waits for a decision
+// or is in its live trial.
+type RejectTrainingModelVersionInput struct {
+	VersionID string
+	// FromStatus is the status that the version had when this was decided.
+	FromStatus  string
+	ActorUserID string
+	Reason      string
+}
+
 // TrainingGateFailedError carries the server-veto reasons; handlers map it to
 // 409 gate_failed.
 type TrainingGateFailedError struct {

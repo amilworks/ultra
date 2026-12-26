@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
@@ -20,6 +21,8 @@ type lifecycleContractStore interface {
 	GetTrainingModelStatus(context.Context, string) (domain.TrainingModelStatusRecord, error)
 	PromoteTrainingModelVersion(context.Context, domain.PromoteTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error)
 	RollbackTrainingModelVersion(context.Context, domain.RollbackTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error)
+	RejectTrainingModelVersion(context.Context, domain.RejectTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error)
+	ListTrainingModelVersionEvents(context.Context, string, int) ([]domain.TrainingModelVersionEventRecord, error)
 	UpsertTrainingModelStatus(context.Context, domain.TrainingModelStatusRecord) (domain.TrainingModelStatusRecord, error)
 	CreateTrainingGoldSetDraft(context.Context, domain.CreateTrainingGoldSetInput) (domain.TrainingGoldSetRecord, error)
 	UpdateTrainingGoldSetState(context.Context, domain.UpdateTrainingGoldSetStateInput) (domain.TrainingGoldSetRecord, error)
@@ -191,6 +194,77 @@ func trainingLifecycleContract(t *testing.T, s lifecycleContractStore, seed func
 			t.Fatalf("active versions = %v, served = %v, want one and the same", active, served)
 		}
 		requireActive(t, model, served[0])
+	})
+
+	t.Run("a version is set aside in the status that was decided on", func(t *testing.T) {
+		model := newModel(t)
+		reject := func(status, from string) (domain.TrainingModelVersionRecord, error) {
+			return s.RejectTrainingModelVersion(ctx, domain.RejectTrainingModelVersionInput{
+				VersionID: model + "-" + status, FromStatus: from, ActorUserID: "admin", Reason: "too many false burrows",
+			})
+		}
+		if _, err := reject("unknown", "candidate"); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("an unknown version: err = %v, want ErrNotFound", err)
+		}
+		for status, from := range map[string]string{"active": "active", "retired": "retired", "rejected": "rejected", "canary": "candidate"} {
+			before, err := s.GetTrainingModelVersion(ctx, model+"-"+status)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := reject(status, from); !errors.Is(err, ErrConflict) {
+				t.Fatalf("a version that is %s, decided on as %s: err = %v, want ErrConflict", status, from, err)
+			}
+			if after, err := s.GetTrainingModelVersion(ctx, before.VersionID); err != nil || after.Status != status || !after.UpdatedAt.Equal(before.UpdatedAt) {
+				t.Fatalf("after a refusal the version is %+v (err %v), want it unchanged", after, err)
+			}
+		}
+		for _, status := range []string{"candidate", "canary"} {
+			if version, err := reject(status, status); err != nil || version.VersionID != model+"-"+status || version.Status != "rejected" {
+				t.Fatalf("the %s version = %+v (err %v), want it set aside", status, version, err)
+			}
+			events, err := s.ListTrainingModelVersionEvents(ctx, model+"-"+status, 0)
+			if err != nil || len(events) != 1 {
+				t.Fatalf("events = %+v (err %v), want one", events, err)
+			}
+			if got := events[0]; got.EventType != "rejected" || got.FromStatus != status || got.ToStatus != "rejected" || got.ActorUserID != "admin" || got.Reason != "too many false burrows" {
+				t.Fatalf("event = %+v", got)
+			}
+		}
+	})
+
+	t.Run("a version is promoted or set aside, never both", func(t *testing.T) {
+		model := newModel(t)
+		var decisions sync.WaitGroup
+		for _, version := range onTrial(t, model, 20) {
+			var done atomic.Int32
+			decide := func(step func() error) {
+				if err := step(); err == nil {
+					if done.Add(1) > 1 {
+						t.Errorf("%s was promoted and set aside", version)
+					}
+				} else if !errors.Is(err, ErrConflict) {
+					t.Errorf("%s: %v", version, err)
+				}
+			}
+			decisions.Go(func() {
+				decide(func() error {
+					_, err := s.PromoteTrainingModelVersion(ctx, domain.PromoteTrainingModelVersionInput{VersionID: version, ActorUserID: "admin"})
+					return err
+				})
+			})
+			decisions.Go(func() {
+				decide(func() error {
+					_, err := s.RejectTrainingModelVersion(ctx, domain.RejectTrainingModelVersionInput{VersionID: version, FromStatus: "canary", ActorUserID: "admin"})
+					return err
+				})
+			})
+		}
+		decisions.Wait()
+		status, err := s.GetTrainingModelStatus(ctx, model)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireActive(t, model, status.ActiveModelVersion)
 	})
 
 	t.Run("a sync never moves the active version", func(t *testing.T) {

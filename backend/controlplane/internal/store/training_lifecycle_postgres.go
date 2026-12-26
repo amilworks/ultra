@@ -222,6 +222,33 @@ UPDATE control_training_model_status SET active_model_version = $1 WHERE model_k
 	return s.GetTrainingModelVersion(ctx, targetID)
 }
 
+func (s *PostgresStore) RejectTrainingModelVersion(ctx context.Context, input domain.RejectTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error) {
+	var version domain.TrainingModelVersionRecord
+	err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
+		if version, err = lockTrainingVersionTx(ctx, tx, input.VersionID); err != nil {
+			return err
+		}
+		if err := checkTrainingVersionReject(version, input); err != nil {
+			return err
+		}
+		now := domain.Now()
+		version, err = scanTrainingModelVersionRow(tx.QueryRow(ctx, `
+UPDATE control_training_model_versions SET status = 'rejected', updated_at = $1
+WHERE version_id = $2
+RETURNING version_id, lineage_id, model_key, status, is_frozen, COALESCE(weights_uri, ''),
+          COALESCE(source_job_id, ''), COALESCE(artifact_run_id, ''), metrics, metadata,
+          activated_at, created_at, updated_at`, now, version.VersionID))
+		if err != nil {
+			return err
+		}
+		return appendTrainingVersionEventTx(ctx, tx, version.VersionID, "rejected", input.ActorUserID, input.FromStatus, "rejected", input.Reason, now)
+	})
+	if err != nil {
+		return domain.TrainingModelVersionRecord{}, err
+	}
+	return version, nil
+}
+
 // --- tx helpers ---------------------------------------------------------------
 
 // lockTrainingLineageTx keeps every other change of the active version waiting

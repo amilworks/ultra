@@ -463,18 +463,15 @@ func TestTrainingModelVersionLifecycleAndAudit(t *testing.T) {
 		t.Fatalf("duplicate version id: err = %v, want ErrConflict", err)
 	}
 
-	activatedAt := domain.Now()
 	updated, err := memory.UpdateTrainingModelVersion(ctx, domain.UpdateTrainingModelVersionInput{
-		VersionID:   version.VersionID,
-		Status:      "active",
-		Metrics:     domain.JSONMap{"map50": 0.61},
-		ActivatedAt: &activatedAt,
+		VersionID: version.VersionID,
+		Metrics:   domain.JSONMap{"map50": 0.61},
 	})
 	if err != nil {
 		t.Fatalf("UpdateTrainingModelVersion: %v", err)
 	}
-	if updated.Status != "active" || updated.Metrics["map50"] != 0.61 || updated.ActivatedAt == nil {
-		t.Fatalf("update must replace status/metrics and set activated_at: %+v", updated)
+	if updated.Status != "candidate" || updated.Metrics["map50"] != 0.61 || updated.ActivatedAt != nil {
+		t.Fatalf("update must replace the metrics and leave the status alone: %+v", updated)
 	}
 	if updated.Metadata["provenance"] != "finetune run 1" {
 		t.Fatalf("nil metadata must keep the existing metadata: %+v", updated)
@@ -483,7 +480,7 @@ func TestTrainingModelVersionLifecycleAndAudit(t *testing.T) {
 		t.Fatalf("updated_at must be stamped: %v then %v", version.UpdatedAt, updated.UpdatedAt)
 	}
 	if _, err := memory.UpdateTrainingModelVersion(ctx, domain.UpdateTrainingModelVersionInput{
-		VersionID: "missing", Status: "retired",
+		VersionID: "missing",
 	}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("update missing version: err = %v, want ErrNotFound", err)
 	}

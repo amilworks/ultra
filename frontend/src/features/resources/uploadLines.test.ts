@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { interruptedUploadLine } from "./uploadLines";
+import { interruptedUploadLine, readUploadLines, writeUploadLines } from "./uploadLines";
 
 describe("the line of an upload that was interrupted", () => {
   it("says that it can go on, unless it had come to an end or was paused", () => {
@@ -15,5 +15,20 @@ describe("the line of an upload that was interrupted", () => {
       "completed",
     ]);
     expect(after("uploading").bytesVerified).toBe(1);
+  });
+});
+
+describe("the lines that the browser keeps", () => {
+  it("do not say that something goes up when the page is opened", () => {
+    const line = (status: string) => ({ id: status, fileName: status, status, totalBytes: 2, bytesVerified: 1 });
+    writeUploadLines(["queued", "uploading", "verifying", "paused", "failed", "completed"].map(line));
+    expect(readUploadLines().map(({ id, status }) => [id, status])).toEqual([
+      ["queued", "needs_file"],
+      ["uploading", "needs_file"],
+      ["verifying", "needs_file"],
+      ["paused", "paused"],
+      ["failed", "failed"],
+      ["completed", "completed"],
+    ]);
   });
 });

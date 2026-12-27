@@ -6,6 +6,7 @@ import {
   hydrateResourceUploadProgressFromQueueStore,
   persistResourceUploadProgressEvent,
 } from "./uploadQueueStore";
+import type { UploadProgressEvent } from "@/lib/api";
 import type { UploadSessionResponse } from "@/types";
 
 const createMemoryStorage = (): Storage => {
@@ -291,6 +292,45 @@ describe("resource upload queue store", () => {
       bytesVerified: 524_288,
       createdAt: "2026-06-08T00:00:01.000Z",
       updatedAt: "2026-06-08T00:00:02.000Z",
+    });
+    await expect(store.list()).resolves.toHaveLength(1);
+  });
+
+  it("begins anew when something that had arrived goes up once more", async () => {
+    const store = createResourceUploadQueueStore({ now: nextNow });
+    const tell = (event: Pick<UploadProgressEvent, "sessionId" | "status" | "bytesVerified">) =>
+      persistResourceUploadProgressEvent(store, {
+        id: "scan.zarr:2:13",
+        fingerprint: "scan.zarr:2:13",
+        fileName: "scan.zarr",
+        fileIndex: 0,
+        fileToken: "scan.zarr",
+        relativePath: "scan.zarr",
+        totalBytes: 13,
+        bytesCommitted: 0,
+        ...event,
+      });
+    await tell({ sessionId: "first", status: "completed", bytesVerified: 13 });
+
+    expect(await tell({ status: "queued", bytesVerified: 0 })).toMatchObject({
+      status: "queued",
+      sessionId: null,
+      bytesVerified: 0,
+      completedAt: null,
+    });
+    await tell({ sessionId: "second", status: "uploading", bytesVerified: 5 });
+    await expect(hydrateResourceUploadProgressFromQueueStore(store)).resolves.toMatchObject([
+      { id: "scan.zarr:2:13", status: "needs_file", sessionId: "second", bytesVerified: 5 },
+    ]);
+
+    // While it waits, nobody knows yet that the server has forgotten what had arrived.
+    expect(await tell({ status: "queued", bytesVerified: 0 })).toMatchObject({
+      sessionId: "second",
+      bytesVerified: 5,
+    });
+    expect(await tell({ sessionId: "third", status: "queued", bytesVerified: 0 })).toMatchObject({
+      sessionId: "third",
+      bytesVerified: 0,
     });
     await expect(store.list()).resolves.toHaveLength(1);
   });

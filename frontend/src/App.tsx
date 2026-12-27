@@ -300,7 +300,12 @@ import {
   createResourceUploadProgressFrameBatcher,
   mergeResourceUploadProgress,
 } from "./features/resources/uploadProgressBatcher";
-import { interruptedUploadLine, isUploadInFlight } from "./features/resources/uploadLines";
+import {
+  interruptedUploadLine,
+  isUploadInFlight,
+  readUploadLines,
+  writeUploadLines,
+} from "./features/resources/uploadLines";
 import { DEFAULT_THINKING_TEXT } from "./lib/runStepCopy";
 import { useLocalStorageState } from "./lib/useLocalStorageState";
 import type {
@@ -1050,7 +1055,6 @@ const replaceConversationIdInLocation = (conversationId: string | null): void =>
 };
 
 const COMPOSER_DRAFTS_STORAGE_KEY = "bisque.frontend.composerDrafts";
-const RESOURCE_UPLOAD_PROGRESS_STORAGE_KEY = "bisque.frontend.resourceUploadProgress.v2";
 const resourceUploadQueueStore = createResourceUploadQueueStore();
 
 const readComposerDraftsFromStorage = () => {
@@ -1063,75 +1067,6 @@ const readComposerDraftsFromStorage = () => {
     );
   } catch {
     return parseComposerDraftStorage(null);
-  }
-};
-
-const normalizeResourceUploadProgress = (value: unknown): ResourceUploadProgress | null => {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return null;
-  }
-  const record = value as Record<string, unknown>;
-  const id = String(record.id ?? "").trim();
-  const fileName = String(record.fileName ?? "").trim();
-  if (!id || !fileName) {
-    return null;
-  }
-  return {
-    id,
-    fingerprint:
-      typeof record.fingerprint === "string" && record.fingerprint.trim()
-        ? record.fingerprint.trim()
-        : null,
-    sessionId:
-      typeof record.sessionId === "string" && record.sessionId.trim()
-        ? record.sessionId.trim()
-        : null,
-    fileToken:
-      typeof record.fileToken === "string" && record.fileToken.trim()
-        ? record.fileToken.trim()
-        : null,
-    fileName,
-    relativePath:
-      typeof record.relativePath === "string" && record.relativePath.trim()
-        ? record.relativePath.trim()
-        : null,
-    status: String(record.status ?? "uploading"),
-    totalBytes: Math.max(0, Math.floor(Number(record.totalBytes) || 0)),
-    bytesVerified: Math.max(0, Math.floor(Number(record.bytesVerified) || 0)),
-    error: typeof record.error === "string" && record.error.trim() ? record.error.trim() : null,
-  };
-};
-
-const readResourceUploadProgressFromStorage = (): ResourceUploadProgress[] => {
-  if (typeof window === "undefined") {
-    return [];
-  }
-  try {
-    const raw = window.localStorage.getItem(RESOURCE_UPLOAD_PROGRESS_STORAGE_KEY);
-    if (!raw) {
-      return [];
-    }
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) {
-      return [];
-    }
-    return parsed
-      .map(normalizeResourceUploadProgress)
-      .filter((item): item is ResourceUploadProgress => Boolean(item))
-      .slice(0, 12);
-  } catch {
-    return [];
-  }
-};
-
-const writeResourceUploadProgressToStorage = (items: ResourceUploadProgress[]): void => {
-  if (typeof window === "undefined") {
-    return;
-  }
-  try {
-    window.localStorage.setItem(RESOURCE_UPLOAD_PROGRESS_STORAGE_KEY, JSON.stringify(items.slice(0, 12)));
-  } catch {
-    // Local persistence is best effort; backend upload sessions remain authoritative.
   }
 };
 
@@ -5464,9 +5399,8 @@ export function App() {
   const [resourcesLoadFailed, setResourcesLoadFailed] = useState(false);
   const [resourcesLoadMoreFailed, setResourcesLoadMoreFailed] = useState(false);
   const [resourcesUploading, setResourcesUploading] = useState(false);
-  const [resourceUploadProgress, setResourceUploadProgress] = useState<ResourceUploadProgress[]>(
-    () => readResourceUploadProgressFromStorage()
-  );
+  const [resourceUploadProgress, setResourceUploadProgress] =
+    useState<ResourceUploadProgress[]>(readUploadLines);
   const resourceUploadProgressBatcherRef =
     useRef<ReturnType<typeof createResourceUploadProgressFrameBatcher> | null>(null);
   const inFlightUploadCount = useMemo(
@@ -5481,7 +5415,7 @@ export function App() {
             (items, event) => mergeResourceUploadProgress(items, event),
             current
           );
-          writeResourceUploadProgressToStorage(next);
+          writeUploadLines(next);
           const { inFlight, completed, failed } = summarizeResourceUploadProgress(next);
           const previousInFlight = resourceUploadInFlightRef.current;
           resourceUploadInFlightRef.current = inFlight;
@@ -5803,7 +5737,7 @@ export function App() {
             ...hydratedProgress,
             ...current.filter((item) => !hydratedIds.has(item.id)),
           ].slice(0, 12);
-          writeResourceUploadProgressToStorage(next);
+          writeUploadLines(next);
           return next;
         });
       })
@@ -9942,7 +9876,7 @@ export function App() {
         flushResourceUploadProgress();
         setResourceUploadProgress((current) => {
           const next = current.filter((item) => item.status !== "completed");
-          writeResourceUploadProgressToStorage(next);
+          writeUploadLines(next);
           return next;
         });
         if (problems.length > 0) {
@@ -10025,7 +9959,7 @@ export function App() {
     void resourceUploadQueueStore.remove(item.id);
     setResourceUploadProgress((current) => {
       const next = current.filter((progressItem) => progressItem.id !== item.id);
-      writeResourceUploadProgressToStorage(next);
+      writeUploadLines(next);
       return next;
     });
   }, []);

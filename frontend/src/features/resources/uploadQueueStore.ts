@@ -463,8 +463,15 @@ export const createResourceUploadQueueStore = (
   };
 };
 
+/** Whether the event is about another upload of the file or folder than the record is. As long as an upload
+ * has no session, only a record that has come to its end can be told from it. */
+const isAnotherUpload = (record: ResourceUploadQueueRecord, event: UploadProgressEvent): boolean =>
+  event.sessionId
+    ? record.sessionId !== null && record.sessionId !== event.sessionId
+    : record.status === "completed" && (event.status === "queued" || event.status === "creating");
+
 export const persistResourceUploadProgressEvent = async (
-  store: Pick<ResourceUploadQueueStore, "get" | "upsert" | "updateProgress">,
+  store: Pick<ResourceUploadQueueStore, "get" | "upsert" | "updateProgress" | "remove">,
   event: UploadProgressEvent
 ): Promise<ResourceUploadQueueRecord | null> => {
   const id = asOptionalString(event.id);
@@ -475,7 +482,9 @@ export const persistResourceUploadProgressEvent = async (
     return null;
   }
   const existing = await store.get(id);
-  if (existing) {
+  if (existing && isAnotherUpload(existing, event)) {
+    await store.remove(id);
+  } else if (existing) {
     return store.updateProgress(id, {
       sessionId: event.sessionId ?? existing.sessionId,
       bytesVerified: event.bytesVerified,

@@ -66,6 +66,28 @@ describe("Resources app folder search wiring", () => {
     expect(pause).not.toContain("bytes_verified");
   });
 
+  it("lets nothing of an upload go on in the account of somebody else who signs in", () => {
+    const upload = appSource.slice(
+      appSource.indexOf("const uploadResourceFiles = useCallback("),
+      appSource.indexOf("const dismissResourceUploadProgress = useCallback(")
+    );
+    expect(upload).toContain("const hasLeft = () => notesRecoveryScopeRef.current !== notesRecoveryScope;");
+    // Neither the next piece, nor the next store, nor what follows on the files, such as their folder.
+    expect(upload).toMatch(
+      /isPaused: \(sessionId\) =>\s*pausedResourceUploadSessionIdsRef\.current\.has\(sessionId\) \|\| hasLeft\(\),/
+    );
+    expect(upload).toMatch(
+      /isCanceled: [^\n]*\n\s*hasLeft,\s*\}\s*\);\s*(?:\/\/[^\n]*\s*)?if \(hasLeft\(\)\) \{\s*return;\s*\}/
+    );
+    // What is still said of it belongs to the one who began it.
+    expect(appSource).toMatch(
+      /\[resourceUploadProgress, setResourceUploadProgress\] = useAccountState\(\s*notesRecoveryScope,\s*readUploadLines\s*\);/
+    );
+    expect(appSource).toMatch(
+      /\[resourceUploadProblem, setResourceUploadProblem\] = useAccountState<string \| null>\(\s*notesRecoveryScope,/
+    );
+  });
+
   it("says so if files are added while others go up", () => {
     // A drop reaches the page also while its own button for new files is disabled.
     expect(appSource).toMatch(

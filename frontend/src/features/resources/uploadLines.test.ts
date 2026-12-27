@@ -21,8 +21,8 @@ describe("the line of an upload that was interrupted", () => {
 describe("the lines that the browser keeps", () => {
   it("do not say that something goes up when the page is opened", () => {
     const line = (status: string) => ({ id: status, fileName: status, status, totalBytes: 2, bytesVerified: 1 });
-    writeUploadLines(["queued", "uploading", "verifying", "paused", "failed", "completed"].map(line));
-    expect(readUploadLines().map(({ id, status }) => [id, status])).toEqual([
+    writeUploadLines("anna", ["queued", "uploading", "verifying", "paused", "failed", "completed"].map(line));
+    expect(readUploadLines("anna").map(({ id, status }) => [id, status])).toEqual([
       ["queued", "needs_file"],
       ["uploading", "needs_file"],
       ["verifying", "needs_file"],
@@ -30,5 +30,15 @@ describe("the lines that the browser keeps", () => {
       ["failed", "failed"],
       ["completed", "completed"],
     ]);
+  });
+
+  it("are for the account that they are about, and for nobody else", () => {
+    const line = (fileName: string) => ({ id: "a", fileName, status: "failed", totalBytes: 2, bytesVerified: 1 });
+    writeUploadLines("anna", [line("of anna")]);
+    writeUploadLines("ben", []);
+    writeUploadLines(null, [line("of nobody")]);
+    expect(readUploadLines("ben")).toEqual([]);
+    expect(readUploadLines(null)).toEqual([]);
+    expect(readUploadLines("anna")).toMatchObject([line("of anna")]);
   });
 });

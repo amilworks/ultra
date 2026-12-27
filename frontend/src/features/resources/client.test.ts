@@ -675,7 +675,8 @@ describe("stores and other files that are chosen together", () => {
   /** Uploads them. `answer` is asked about every part by its first file, and may throw. */
   const upload = async (
     answer: (first: string, options?: UploadFilesOptions) => void = () => undefined,
-    canceled = new Set<string>()
+    canceled = new Set<string>(),
+    hasLeft = () => false
   ) => {
     const did: string[] = [];
     const uploadFiles = async (files: File[], options?: UploadFilesOptions) => {
@@ -689,6 +690,7 @@ describe("stores and other files that are chosen together", () => {
       {
         onProgress: ({ id, status }: UploadProgressEvent) => did.push(`${id} ${status}`),
         isCanceled: (id) => canceled.has(id),
+        hasLeft,
       }
     );
     const uploaded = [...plainUploaded, ...bundlesUploaded].map(({ file_id }) => file_id);
@@ -739,5 +741,16 @@ describe("stores and other files that are chosen together", () => {
       }
     }, canceled);
     expect(uploaded).toEqual(["notes/a.txt", "a.zarr/0", "c.zarr/0"]);
+  });
+
+  it("do not go up to somebody else, who has signed in while they waited", async () => {
+    let hasLeft = false;
+    const signOut = (first: string, options?: UploadFilesOptions) => {
+      hasLeft ||= first === "a.zarr/0";
+      // Nobody has canceled the one that is on its way. It can go on later.
+      expect(options?.isCanceled?.()).toBeFalsy();
+    };
+    const { uploaded } = await upload(signOut, undefined, () => hasLeft);
+    expect(uploaded).toEqual(["notes/a.txt", "a.zarr/0"]);
   });
 });

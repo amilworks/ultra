@@ -1,6 +1,8 @@
 import type { ResourceUploadProgress } from "@/components/ResourceBrowser";
 
-const STORAGE_KEY = "bisque.frontend.resourceUploadProgress.v2";
+/** Every account has its own lines, because the names of files are not for whoever signs in next. */
+const storageKey = (account: string): string =>
+  `bisque.frontend.resourceUploadProgress.v3:${encodeURIComponent(account)}`;
 
 const IN_FLIGHT_STATUSES = new Set(["queued", "creating", "uploading", "verifying"]);
 
@@ -49,12 +51,12 @@ const normalizeUploadLine = (value: unknown): ResourceUploadProgress | null => {
 };
 
 /** The lines that the browser has kept. Whatever was on its way when they were written has stopped. */
-export const readUploadLines = (): ResourceUploadProgress[] => {
-  if (typeof window === "undefined") {
+export const readUploadLines = (account: string | null): ResourceUploadProgress[] => {
+  if (typeof window === "undefined" || !account) {
     return [];
   }
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw = window.localStorage.getItem(storageKey(account));
     if (!raw) {
       return [];
     }
@@ -72,12 +74,12 @@ export const readUploadLines = (): ResourceUploadProgress[] => {
   }
 };
 
-export const writeUploadLines = (lines: ResourceUploadProgress[]): void => {
-  if (typeof window === "undefined") {
+export const writeUploadLines = (account: string | null, lines: ResourceUploadProgress[]): void => {
+  if (typeof window === "undefined" || !account) {
     return;
   }
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(lines.slice(0, 12)));
+    window.localStorage.setItem(storageKey(account), JSON.stringify(lines.slice(0, 12)));
   } catch {
     // Local persistence is best effort; backend upload sessions remain authoritative.
   }

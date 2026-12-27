@@ -1,9 +1,10 @@
 import type { UploadProgressEvent } from "@/lib/api";
 import type { UploadSessionResponse } from "@/types";
 
-export const RESOURCE_UPLOAD_QUEUE_STORAGE_KEY = "bisque.frontend.resourceUploadQueue.v1";
+/** Every account has its own queue, because the names of files are not for whoever signs in next. */
+export const resourceUploadQueueName = (account: string): string =>
+  `bisque.frontend.resourceUploadQueue.v2:${encodeURIComponent(account)}`;
 
-const RESOURCE_UPLOAD_QUEUE_DB_NAME = "bisque-ultra-resource-upload-queue";
 const RESOURCE_UPLOAD_QUEUE_DB_VERSION = 1;
 const RESOURCE_UPLOAD_QUEUE_OBJECT_STORE = "uploads";
 const DEFAULT_UPLOAD_CHUNK_SIZE_BYTES = 8 * 1024 * 1024;
@@ -262,13 +263,13 @@ const buildResourceUploadQueueRecord = (
   };
 };
 
-const createLocalStorageDriver = (storage: Storage | null): ResourceUploadQueueDriver => {
+const createLocalStorageDriver = (storage: Storage | null, key: string): ResourceUploadQueueDriver => {
   if (!storage) {
     return createMemoryDriver();
   }
   const readRawRecords = (): unknown[] => {
     try {
-      const raw = storage.getItem(RESOURCE_UPLOAD_QUEUE_STORAGE_KEY);
+      const raw = storage.getItem(key);
       if (!raw) {
         return [];
       }
@@ -280,7 +281,7 @@ const createLocalStorageDriver = (storage: Storage | null): ResourceUploadQueueD
   };
   const writeRawRecords = (records: unknown[]): void => {
     try {
-      storage.setItem(RESOURCE_UPLOAD_QUEUE_STORAGE_KEY, JSON.stringify(records));
+      storage.setItem(key, JSON.stringify(records));
     } catch {
       // Upload sessions remain authoritative; local queue persistence is best effort.
     }
@@ -325,11 +326,11 @@ const idbRequest = <T>(request: IDBRequest<T>): Promise<T> =>
     request.onerror = () => reject(request.error ?? new Error("IndexedDB upload queue request failed"));
   });
 
-const createIndexedDbDriver = (factory: IDBFactory): ResourceUploadQueueDriver => {
+const createIndexedDbDriver = (factory: IDBFactory, name: string): ResourceUploadQueueDriver => {
   let dbPromise: Promise<IDBDatabase> | null = null;
   const openDatabase = (): Promise<IDBDatabase> => {
     dbPromise ??= new Promise((resolve, reject) => {
-      const request = factory.open(RESOURCE_UPLOAD_QUEUE_DB_NAME, RESOURCE_UPLOAD_QUEUE_DB_VERSION);
+      const request = factory.open(name, RESOURCE_UPLOAD_QUEUE_DB_VERSION);
       request.onupgradeneeded = () => {
         const database = request.result;
         if (!database.objectStoreNames.contains(RESOURCE_UPLOAD_QUEUE_OBJECT_STORE)) {
@@ -394,18 +395,38 @@ const resolveBrowserIndexedDB = (
   }
 };
 
-const createDefaultDriver = (options: CreateResourceUploadQueueStoreOptions): ResourceUploadQueueDriver => {
+const createDefaultDriver = (
+  account: string | null,
+  options: CreateResourceUploadQueueStoreOptions
+): ResourceUploadQueueDriver => {
+  if (!account) {
+    return createMemoryDriver();
+  }
+  const name = resourceUploadQueueName(account);
   const indexedDBFactory = resolveBrowserIndexedDB(options.indexedDB);
   if (options.preferIndexedDB !== false && indexedDBFactory) {
-    return createIndexedDbDriver(indexedDBFactory);
+    return createIndexedDbDriver(indexedDBFactory, name);
   }
-  return createLocalStorageDriver(resolveBrowserLocalStorage(options.localStorage));
+  return createLocalStorageDriver(resolveBrowserLocalStorage(options.localStorage), name);
+};
+
+/** Removes the uploads that the page once kept for everybody together. Nobody can tell whose they were. */
+export const removeSharedUploadRecords = (): void => {
+  try {
+    const storage = resolveBrowserLocalStorage(undefined);
+    storage?.removeItem("bisque.frontend.resourceUploadProgress.v2");
+    storage?.removeItem("bisque.frontend.resourceUploadQueue.v1");
+    resolveBrowserIndexedDB(undefined)?.deleteDatabase("bisque-ultra-resource-upload-queue");
+  } catch {
+    // A browser that lets nobody keep anything has nothing to remove.
+  }
 };
 
 export const createResourceUploadQueueStore = (
+  account: string | null,
   options: CreateResourceUploadQueueStoreOptions = {}
 ): ResourceUploadQueueStore => {
-  const driver = options.driver ?? createDefaultDriver(options);
+  const driver = options.driver ?? createDefaultDriver(account, options);
   const now = options.now ?? (() => new Date().toISOString());
   const listNormalizedRecords = async (): Promise<ResourceUploadQueueRecord[]> =>
     (await driver.list())

@@ -295,6 +295,7 @@ import {
   createResourceUploadQueueStore,
   hydrateResourceUploadProgressFromQueueStore,
   persistResourceUploadProgressEvent,
+  removeSharedUploadRecords,
 } from "./features/resources/uploadQueueStore";
 import {
   createResourceUploadProgressFrameBatcher,
@@ -307,6 +308,7 @@ import {
   writeUploadLines,
 } from "./features/resources/uploadLines";
 import { DEFAULT_THINKING_TEXT } from "./lib/runStepCopy";
+import { useAccountState } from "./lib/useAccountState";
 import { useLocalStorageState } from "./lib/useLocalStorageState";
 import type {
   AdminCreateOrganizationRequest,
@@ -1055,7 +1057,6 @@ const replaceConversationIdInLocation = (conversationId: string | null): void =>
 };
 
 const COMPOSER_DRAFTS_STORAGE_KEY = "bisque.frontend.composerDrafts";
-const resourceUploadQueueStore = createResourceUploadQueueStore();
 
 const readComposerDraftsFromStorage = () => {
   if (typeof window === "undefined") {
@@ -5393,29 +5394,37 @@ export function App() {
   const [resourceCollectionsLoading, setResourceCollectionsLoading] = useState(false);
   const [resourcesError, setResourcesError] = useState<string | null>(null);
   /** What went wrong with the last upload. Loading the list, which follows every upload, does not end it. */
-  const [resourceUploadProblem, setResourceUploadProblem] = useState<string | null>(null);
+  const [resourceUploadProblem, setResourceUploadProblem] = useAccountState<string | null>(
+    notesRecoveryScope,
+    () => null
+  );
   // The list itself did not come. Kept apart from resourcesError, which also carries what went wrong while
   // the list is still good.
   const [resourcesLoadFailed, setResourcesLoadFailed] = useState(false);
   const [resourcesLoadMoreFailed, setResourcesLoadMoreFailed] = useState(false);
   const [resourcesUploading, setResourcesUploading] = useState(false);
-  const [resourceUploadProgress, setResourceUploadProgress] =
-    useState<ResourceUploadProgress[]>(readUploadLines);
-  const resourceUploadProgressBatcherRef =
-    useRef<ReturnType<typeof createResourceUploadProgressFrameBatcher> | null>(null);
+  const [resourceUploadProgress, setResourceUploadProgress] = useAccountState(
+    notesRecoveryScope,
+    readUploadLines
+  );
+  const resourceUploadQueueStore = useMemo(
+    () => createResourceUploadQueueStore(notesRecoveryScope),
+    [notesRecoveryScope]
+  );
   const inFlightUploadCount = useMemo(
     () => summarizeResourceUploadProgress(resourceUploadProgress).inFlight,
     [resourceUploadProgress]
   );
-  if (resourceUploadProgressBatcherRef.current === null) {
-    resourceUploadProgressBatcherRef.current = createResourceUploadProgressFrameBatcher({
+  const resourceUploadInFlightRef = useRef(0);
+  const resourceUploadProgressBatcher = useMemo(
+    () => createResourceUploadProgressFrameBatcher({
       onFlush: (events) => {
         setResourceUploadProgress((current) => {
           const next = events.reduce(
             (items, event) => mergeResourceUploadProgress(items, event),
             current
           );
-          writeUploadLines(next);
+          writeUploadLines(notesRecoveryScope, next);
           const { inFlight, completed, failed } = summarizeResourceUploadProgress(next);
           const previousInFlight = resourceUploadInFlightRef.current;
           resourceUploadInFlightRef.current = inFlight;
@@ -5434,9 +5443,9 @@ export function App() {
           return next;
         });
       },
-    });
-  }
-  const resourceUploadInFlightRef = useRef(0);
+    }),
+    [notesRecoveryScope, setResourceUploadProgress]
+  );
   const pausedResourceUploadSessionIdsRef = useRef<Set<string>>(new Set());
   /** The lines and the uploads for which Cancel was pressed. What is still said of them is not shown. */
   const canceledResourceUploadIdsRef = useRef<Set<string>>(new Set());
@@ -5737,7 +5746,7 @@ export function App() {
             ...hydratedProgress,
             ...current.filter((item) => !hydratedIds.has(item.id)),
           ].slice(0, 12);
-          writeUploadLines(next);
+          writeUploadLines(notesRecoveryScope, next);
           return next;
         });
       })
@@ -5747,12 +5756,13 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [apiClient]);
+  }, [apiClient, notesRecoveryScope, resourceUploadQueueStore, setResourceUploadProgress]);
+  useEffect(removeSharedUploadRecords, []);
   useEffect(
     () => () => {
-      resourceUploadProgressBatcherRef.current?.clear();
+      resourceUploadProgressBatcher.clear();
     },
-    []
+    [resourceUploadProgressBatcher]
   );
   const activeResourceCollection = useMemo(() => {
     if (!activeResourceCollectionId) {
@@ -8129,7 +8139,6 @@ export function App() {
     setResources([]);
     setResourcesLoading(false);
     setResourcesError(null);
-    setResourceUploadProblem(null);
     setConversationDeletingById({});
     setResourceDeletingById({});
     setAdminOverview(null);
@@ -9684,8 +9693,8 @@ export function App() {
   }, []);
 
   const flushResourceUploadProgress = useCallback((): void => {
-    resourceUploadProgressBatcherRef.current?.flush();
-  }, []);
+    resourceUploadProgressBatcher.flush();
+  }, [resourceUploadProgressBatcher]);
 
   const updateResourceUploadProgress = useCallback((event: UploadProgressEvent): void => {
     const canceled = canceledResourceUploadIdsRef.current;
@@ -9693,8 +9702,8 @@ export function App() {
       return;
     }
     void persistResourceUploadProgressEvent(resourceUploadQueueStore, event);
-    resourceUploadProgressBatcherRef.current?.enqueue(event);
-  }, []);
+    resourceUploadProgressBatcher.enqueue(event);
+  }, [resourceUploadProgressBatcher, resourceUploadQueueStore]);
 
   // Synchronous reentrancy latch for uploadResourceFiles (see guard inside).
   const resourcesUploadingRef = useRef(false);
@@ -9760,6 +9769,7 @@ export function App() {
           }
         });
       }
+      const hasLeft = () => notesRecoveryScopeRef.current !== notesRecoveryScope;
       pausedResourceUploadSessionIdsRef.current.clear();
       canceledResourceUploadIdsRef.current.clear();
       setResourcesUploading(true);
@@ -9774,11 +9784,17 @@ export function App() {
             onProgress: updateResourceUploadProgress,
             resumeSession,
             pauseSignal: {
-              isPaused: (sessionId) => pausedResourceUploadSessionIdsRef.current.has(sessionId),
+              isPaused: (sessionId) =>
+                pausedResourceUploadSessionIdsRef.current.has(sessionId) || hasLeft(),
             },
             isCanceled: (id) => canceledResourceUploadIdsRef.current.has(id),
+            hasLeft,
           }
         );
+        // Neither folders nor messages are for whoever has signed in since.
+        if (hasLeft()) {
+          return;
+        }
         const problems = failures.map(normalizeApiError);
         const allUploaded = [...bundlesUploaded, ...plainUploaded];
         const uploadedFileIds = uniqueFileIds(allUploaded.map((file) => file.file_id));
@@ -9876,7 +9892,7 @@ export function App() {
         flushResourceUploadProgress();
         setResourceUploadProgress((current) => {
           const next = current.filter((item) => item.status !== "completed");
-          writeUploadLines(next);
+          writeUploadLines(notesRecoveryScope, next);
           return next;
         });
         if (problems.length > 0) {
@@ -9897,7 +9913,10 @@ export function App() {
       activeResourceCollection,
       apiClient,
       flushResourceUploadProgress,
+      notesRecoveryScope,
       resourcesUploading,
+      setResourceUploadProblem,
+      setResourceUploadProgress,
       updateResourceUploadProgress,
     ]
   );
@@ -9959,10 +9978,10 @@ export function App() {
     void resourceUploadQueueStore.remove(item.id);
     setResourceUploadProgress((current) => {
       const next = current.filter((progressItem) => progressItem.id !== item.id);
-      writeUploadLines(next);
+      writeUploadLines(notesRecoveryScope, next);
       return next;
     });
-  }, []);
+  }, [notesRecoveryScope, resourceUploadQueueStore, setResourceUploadProgress]);
 
   const pauseResourceUploadProgress = useCallback(
     async (item: ResourceUploadProgress): Promise<void> => {
@@ -9994,7 +10013,7 @@ export function App() {
         }
       }
     },
-    [apiClient, updateResourceUploadProgress]
+    [apiClient, setResourceUploadProblem, updateResourceUploadProgress]
   );
 
   const cancelResourceUploadProgress = useCallback(
@@ -10035,7 +10054,15 @@ export function App() {
       void resourceUploadQueueStore.removeSession(sessionId);
       dismissResourceUploadProgress(item);
     },
-    [apiClient, dismissResourceUploadProgress, flushResourceUploadProgress, resourceUploadProgress]
+    [
+      apiClient,
+      dismissResourceUploadProgress,
+      flushResourceUploadProgress,
+      resourceUploadProgress,
+      resourceUploadQueueStore,
+      setResourceUploadProblem,
+      setResourceUploadProgress,
+    ]
   );
 
   const createResourceFolderFromSelection = useCallback(

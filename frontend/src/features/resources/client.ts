@@ -62,9 +62,12 @@ import type {
 export const uploadInParts = async (
   apiClient: Pick<ApiClient, "uploadFiles">,
   { plainFiles, bundleFiles }: { plainFiles: File[]; bundleFiles: File[] },
-  { isCanceled, ...options }: Omit<UploadFilesOptions, "isCanceled"> & {
+  { isCanceled, hasLeft, ...options }: Omit<UploadFilesOptions, "isCanceled"> & {
     /** Whether somebody pressed Cancel on the line with this id. */
     isCanceled: (id: string) => boolean;
+    /** Whether the one who has chosen the files has signed out. What still waits would go up to the account
+     * of whoever has signed in since. */
+    hasLeft: () => boolean;
   }
 ): Promise<{
   plainUploaded: UploadedFileRecord[];
@@ -91,7 +94,7 @@ export const uploadInParts = async (
   const plainUploaded = await upload(plainFiles);
   const bundlesUploaded: UploadedFileRecord[] = [];
   for (const { files, line } of bundles) {
-    if (!isCanceled(line.id)) {
+    if (!hasLeft() && !isCanceled(line.id)) {
       bundlesUploaded.push(...(await upload(files, { isCanceled: () => isCanceled(line.id) })));
     }
   }

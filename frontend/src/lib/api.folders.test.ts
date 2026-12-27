@@ -49,6 +49,29 @@ const startServer = ({ canFinish = true, stopped = "", arrived = [] as string[] 
   return { sessions, touched };
 };
 
+/** A server that knows one upload already, whose status is `known`, or none at all. */
+const startServerThatKnows = (known: "active" | "canceled" | null) => {
+  const sentTo: string[] = [];
+  const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const [, id = "new", part] = /\/upload-sessions\/([^/]+)(?:\/files\/[^/]+\/(\w+))?/.exec(String(input)) ?? [];
+      const status = id === "new" ? "active" : known;
+      const session = { session_id: id, status };
+      if (!status) return answer({ error: "not found" }, 404);
+      if (part && status === "canceled") return answer({ error: "upload session is canceled" }, 409);
+      if (part === "chunks") {
+        sentTo.push(id);
+        return answer({ session, chunk: { size_bytes: (init?.body as Blob).size } });
+      }
+      if (part === "complete") return answer({ session, resource: { file_id: `file of ${id}` } });
+      return answer({ session, files: [{ file_token: "token", status: "pending" }], chunks: [] });
+    })
+  );
+  return { sentTo };
+};
+
 /** A server at the end of a slow line. Pieces are on their way for `duration`, unless they are broken off,
  * and Pause and Cancel are never answered. If `refusesFirst`, it does not take the first piece. `pieces`
  * are the files of which something was sent. */
@@ -163,6 +186,24 @@ describe("the upload of a store", () => {
     const { touched: none } = startServer({ arrived: files.map((file) => file.webkitRelativePath) });
     expect((await upload(files)).uploaded.map(({ file_id }) => file_id)).toEqual(["file_store"]);
     expect([...none]).toEqual([]);
+  });
+});
+
+describe("a file that goes on after a stop", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("goes on with its upload, or begins again if that is gone or was canceled", async () => {
+    const goOn = async (known: "active" | "canceled" | null) => {
+      const { sentTo } = startServerThatKnows(known);
+      const { uploaded } = await new ApiClient({ baseUrl: "https://ultra.example.org" }).uploadFiles(
+        [new File(["0123456789"], "scan.tif")],
+        { resumeSession: { sessionId: "old", fileToken: "token", progressId: "line" } }
+      );
+      return { sentTo, became: uploaded.map(({ file_id }) => file_id) };
+    };
+    expect(await goOn("active")).toEqual({ sentTo: ["old"], became: ["file of old"] });
+    expect(await goOn("canceled")).toEqual({ sentTo: ["new"], became: ["file of new"] });
+    expect(await goOn(null)).toEqual({ sentTo: ["new"], became: ["file of new"] });
   });
 });
 

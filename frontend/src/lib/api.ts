@@ -3747,6 +3747,19 @@ export class ApiClient {
     return (await response.json()) as UploadSessionResponse;
   }
 
+  /** Null for an upload that is gone or was canceled elsewhere. Its file has to be sent anew. */
+  private async getUploadSessionToContinue(sessionId: string): Promise<UploadSessionResponse | null> {
+    try {
+      const state = await this.getUploadSession(sessionId);
+      return state.session.status === "canceled" ? null : state;
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) {
+        return null;
+      }
+      throw error;
+    }
+  }
+
   private async updateUploadSessionControl(path: string): Promise<UploadSessionResponse> {
     const response = await fetch(
       buildUrl(this.baseUrl, path),
@@ -4227,22 +4240,21 @@ export class ApiClient {
     let latestBytesVerified = 0;
     let latestBytesCommitted = 0;
     try {
-      let state = resumeSessionId
-        ? await this.getUploadSession(resumeSessionId)
-        : await this.createUploadSession({
-            idempotency_key: fingerprint,
-            browser_fingerprint: fingerprint,
-            total_bytes: file.size,
-            files: [
-              {
-                file_token: fileToken,
-                original_name: file.name || "upload.bin",
-                relative_path: relativePath ?? undefined,
-                content_type: contentType,
-                size_bytes: file.size,
-              },
-            ],
-          });
+      let state = resumeSessionId ? await this.getUploadSessionToContinue(resumeSessionId) : null;
+      state ??= await this.createUploadSession({
+        idempotency_key: fingerprint,
+        browser_fingerprint: fingerprint,
+        total_bytes: file.size,
+        files: [
+          {
+            file_token: fileToken,
+            original_name: file.name || "upload.bin",
+            relative_path: relativePath ?? undefined,
+            content_type: contentType,
+            size_bytes: file.size,
+          },
+        ],
+      });
       const sessionId = state.session.session_id;
       if (!sessionId) {
         throw new ApiError("Upload session response was missing session file state", 500, state);

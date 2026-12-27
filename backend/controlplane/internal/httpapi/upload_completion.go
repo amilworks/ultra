@@ -199,19 +199,37 @@ func (deps ServerDeps) bundleAwaitsFinalization(ctx context.Context, root string
 	return err == nil && status == ""
 }
 
+// removeCanceledUpload deletes what a canceled upload has stored. The members of its bundles are
+// out of the way when it returns. If that fails, the folder of the session stays, because it is
+// what brings the sweep back to them.
+func (deps ServerDeps) removeCanceledUpload(ctx context.Context, root string, session domain.UploadSessionRecord) {
+	err := errors.New("the store cannot tell whether a bundle was finalized")
+	if results, ok := deps.Store.(uploadResultStore); ok {
+		err = setAsideCanceledBundles(ctx, results, root, session)
+	}
+	if err != nil {
+		slog.WarnContext(ctx, "members of a canceled upload were not removed",
+			"session_id", session.SessionID, "error", err)
+		return
+	}
+	// A folder can have tens of thousands of files, and nobody has to wait until they are gone.
+	go removeUploadChunks(ctx, session.SessionID, uploadSessionStagingRoot(root, session.SessionID))
+}
+
 // setAsideCanceledBundles puts the members that a canceled upload has already moved into its
 // bundles back among its chunks, to be deleted with them. If the server stops before that, the
 // sweep does it. A finalized bundle is a resource of its own by then and stays.
-func (deps ServerDeps) setAsideCanceledBundles(ctx context.Context, root string, session domain.UploadSessionRecord) {
+func setAsideCanceledBundles(ctx context.Context, results uploadResultStore, root string, session domain.UploadSessionRecord) error {
+	var failures error
 	for _, bundle := range sessionBundles(session) {
-		if err := deps.setAsideCanceledBundle(ctx, root, session.SessionID, bundle.ID); err != nil {
-			slog.WarnContext(ctx, "members of a canceled upload were not removed",
-				"session_id", session.SessionID, "bundle_id", bundle.ID, "error", err)
+		if err := setAsideCanceledBundle(ctx, results, root, session.SessionID, bundle.ID); err != nil {
+			failures = errors.Join(failures, fmt.Errorf("bundle %s: %w", bundle.ID, err))
 		}
 	}
+	return failures
 }
 
-func (deps ServerDeps) setAsideCanceledBundle(ctx context.Context, root string, sessionID string, bundleID string) error {
+func setAsideCanceledBundle(ctx context.Context, results uploadResultStore, root string, sessionID string, bundleID string) error {
 	relative, err := resourceBundleRelativeRoot(bundleID)
 	if err != nil {
 		return err
@@ -219,10 +237,6 @@ func (deps ServerDeps) setAsideCanceledBundle(ctx context.Context, root string, 
 	// Members are moved in and bundles are finalized under this lock.
 	unlock := uploadBundleLocks.Lock(sessionID + "\x00" + bundleID)
 	defer unlock()
-	results, ok := deps.Store.(uploadResultStore)
-	if !ok {
-		return errors.New("the store cannot tell whether the bundle was finalized")
-	}
 	status, err := uploadResultStatus(ctx, results, root, bundleID)
 	if err != nil || status != "" {
 		return err

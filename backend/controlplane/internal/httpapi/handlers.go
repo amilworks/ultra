@@ -4631,9 +4631,7 @@ func (deps ServerDeps) handleCancelUploadSession(w http.ResponseWriter, r *http.
 		return
 	}
 	deps.recordUploadSessionEvent(r.Context(), session, deps.principalFromRequest(r, ""), "upload_session.canceled", nil)
-	deps.setAsideCanceledBundles(r.Context(), root, session)
-	// A folder can have tens of thousands of files, and nobody has to wait until they are gone.
-	go removeUploadChunks(r.Context(), session.SessionID, uploadSessionStagingRoot(root, session.SessionID))
+	deps.removeCanceledUpload(r.Context(), root, session)
 	response, err := uploadSessionState(r.Context(), sessions, session)
 	if err != nil {
 		writeStoreError(w, err)

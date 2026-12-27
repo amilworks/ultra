@@ -251,6 +251,10 @@ func (s *uploadChunkSweeper) sweep(ctx context.Context) (uploadChunkSweepResult,
 // it has kept, and leaves the folder with them.
 func (s *uploadChunkSweeper) removeSession(ctx context.Context, sessions *os.Root, name string, session domain.UploadSessionRecord) ([]string, error) {
 	if session.Status != "completed" {
+		// The cancel can have stopped before the members of its bundles were in here.
+		if err := setAsideCanceledBundles(ctx, s.store, s.root, session); err != nil {
+			return nil, err
+		}
 		return nil, sessions.RemoveAll(name)
 	}
 	entries, err := fs.ReadDir(sessions.FS(), name)

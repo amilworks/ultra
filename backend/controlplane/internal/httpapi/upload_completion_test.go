@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1039,6 +1040,36 @@ func TestMembersThatACancelCannotDeleteAreLeftToTheSweep(t *testing.T) {
 	sweeper := &uploadChunkSweeper{store: mem, root: root, batch: 10}
 	if result, err := sweeper.sweep(context.Background()); err != nil || result.removed != 1 {
 		t.Fatalf("sweep = %+v err=%v, want one folder removed", result, err)
+	}
+	assertStagedEntries(t, root, "the sweep has run")
+}
+
+func TestTheSweepFinishesACancelThatStoppedHalfway(t *testing.T) {
+	t.Parallel()
+	controlStore := &stepStore{MemoryStore: store.NewMemoryStore()}
+	router, root := chunkTestRouter(t, controlStore)
+	sessionID := startFolderUpload(t, router, "folder", map[string]string{"signals.zarr/a/0": "0123", "notes.txt": "not sent yet"})
+	completeForChunkTest(t, router, sessionID, "signals.zarr_a_0")
+	var isCanceled atomic.Bool
+	controlStore.onEvery(func(_ context.Context, step string) error {
+		if isCanceled.Load() {
+			return errors.New("the database is away")
+		}
+		isCanceled.Store(step == "canceled")
+		return nil
+	})
+	postToUploadSession(t, router, sessionID, "cancel", http.StatusOK)
+
+	sweeper := &uploadChunkSweeper{store: controlStore, root: root, batch: 10}
+	if result, err := sweeper.sweep(context.Background()); err == nil || result.removed != 0 {
+		t.Fatalf("sweep = %+v err=%v, want nothing removed and the error", result, err)
+	}
+	controlStore.onEvery(nil)
+	if result, err := sweeper.sweep(context.Background()); err != nil || result.removed != 1 {
+		t.Fatalf("sweep = %+v err=%v, want one folder removed", result, err)
+	}
+	if left, err := os.ReadDir(filepath.Join(root, bundlesDirName)); err != nil || len(left) != 0 {
+		t.Fatalf("bundles after the sweep: %v err=%v, want none", left, err)
 	}
 	assertStagedEntries(t, root, "the sweep has run")
 }

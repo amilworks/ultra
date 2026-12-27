@@ -209,6 +209,47 @@ func TestAppStartBackfillsLegacyDeletedResourceFence(t *testing.T) {
 	}
 }
 
+func TestAppStartRemovesTheChunksOfCompletedUploads(t *testing.T) {
+	t.Parallel()
+	uploadRoot := t.TempDir()
+	application, err := New(config.Config{AppVersion: "test-version", UploadRoot: uploadRoot})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	mem, ok := application.Store.(*store.MemoryStore)
+	if !ok {
+		t.Fatalf("store = %T, want memory store", application.Store)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	chunks := map[string]string{}
+	for _, status := range []string{"active", "completed"} {
+		if _, err := mem.CreateUploadSession(ctx, domain.CreateUploadSessionInput{
+			SessionID: "session_" + status, OwnerUserID: "u", Status: status,
+		}); err != nil {
+			t.Fatalf("CreateUploadSession: %v", err)
+		}
+		chunks[status] = filepath.Join(uploadRoot, ".upload_sessions", "session_"+status)
+		if err := os.MkdirAll(chunks[status], 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := application.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+		if _, err := os.Stat(chunks["completed"]); errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the chunks of the completed upload are still there after 10 seconds")
+		}
+	}
+	if _, err := os.Stat(chunks["active"]); err != nil {
+		t.Fatalf("chunks of the unfinished upload: %v, want them kept", err)
+	}
+}
+
 func TestAppStartRecoversExpiredRunLeases(t *testing.T) {
 	t.Parallel()
 	application, err := New(config.Config{

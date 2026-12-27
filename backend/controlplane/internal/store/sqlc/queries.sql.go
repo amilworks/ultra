@@ -1328,18 +1328,16 @@ SELECT
   bytes_verified,
   bytes_committed,
   (
-    (total_bytes > 0 AND bytes_committed >= total_bytes)
-    OR (
-      total_bytes = 0
-      AND EXISTS (
-        SELECT 1 FROM control_upload_session_files
-        WHERE control_upload_session_files.session_id = s.session_id
-      )
-      AND NOT EXISTS (
-        SELECT 1 FROM control_upload_session_files
-        WHERE control_upload_session_files.session_id = s.session_id
-          AND control_upload_session_files.status <> 'completed'
-      )
+    -- The files are looked at only once all bytes are there: an empty one may still be missing.
+    bytes_committed >= total_bytes
+    AND EXISTS (
+      SELECT 1 FROM control_upload_session_files
+      WHERE control_upload_session_files.session_id = s.session_id
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM control_upload_session_files
+      WHERE control_upload_session_files.session_id = s.session_id
+        AND control_upload_session_files.status <> 'completed'
     )
   ) AS all_complete
 FROM control_upload_sessions AS s
@@ -2776,6 +2774,51 @@ func (q *Queries) ListUploadSessionFiles(ctx context.Context, sessionID string) 
 	return items, nil
 }
 
+const listUploadSessionsByID = `-- name: ListUploadSessionsByID :many
+SELECT session_id, owner_user_id, owner_org_id, owner_role, project_id, source_type, status, total_bytes, bytes_received, bytes_verified, bytes_committed, idempotency_key, browser_fingerprint, error, created_at, updated_at, completed_at, metadata
+FROM control_upload_sessions
+WHERE session_id = ANY($1::text[])
+`
+
+func (q *Queries) ListUploadSessionsByID(ctx context.Context, sessionIds []string) ([]ControlUploadSession, error) {
+	rows, err := q.db.Query(ctx, listUploadSessionsByID, sessionIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ControlUploadSession
+	for rows.Next() {
+		var i ControlUploadSession
+		if err := rows.Scan(
+			&i.SessionID,
+			&i.OwnerUserID,
+			&i.OwnerOrgID,
+			&i.OwnerRole,
+			&i.ProjectID,
+			&i.SourceType,
+			&i.Status,
+			&i.TotalBytes,
+			&i.BytesReceived,
+			&i.BytesVerified,
+			&i.BytesCommitted,
+			&i.IdempotencyKey,
+			&i.BrowserFingerprint,
+			&i.Error,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.CompletedAt,
+			&i.Metadata,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const nextRunEventSequence = `-- name: NextRunEventSequence :one
 SELECT COALESCE(MAX(sequence_number), 0) + 1 AS next_sequence FROM control_run_events WHERE run_id = $1
 `
@@ -3309,6 +3352,8 @@ ON CONFLICT (session_id, file_token) DO UPDATE SET
   updated_at = EXCLUDED.updated_at,
   completed_at = EXCLUDED.completed_at,
   metadata = EXCLUDED.metadata
+WHERE control_upload_session_files.status <> 'completed'
+   OR EXCLUDED.status = 'completed'
 RETURNING session_id, file_token, resource_id, original_name, relative_path, content_type, size_bytes, declared_sha256, computed_sha256, status, error, created_at, updated_at, completed_at, metadata
 `
 

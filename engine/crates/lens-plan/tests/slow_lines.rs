@@ -60,6 +60,10 @@ type Chunk = (u32, [u32; 5]);
 
 struct Transfer {
     chunks: Vec<Chunk>,
+    /// The data worker that asked for it, when, and what had come over the line for it then.
+    worker: usize,
+    asked_at: f64,
+    came_before: f64,
     samples: u64,
     /// Until the answer begins, in all
     latency_ms: f64,
@@ -68,12 +72,40 @@ struct Transfer {
     bytes: f64,
 }
 
+/// The data workers of a computer. Each of them goes on with its most urgent block, by the same
+/// rules as `lens_data::Reader`, which has tests of its own for them.
+struct Workers {
+    /// Which of them has the blocks of a chunk.
+    owners: HashMap<u64, usize>,
+    /// What has come over the line for each,
+    came: [f64; WORKERS],
+    /// and how much may be on its way for blocks that can wait.
+    windows: [f64; WORKERS],
+    /// Answers that come at the same time. The others wait for their turn in the browser.
+    connections: usize,
+}
+
+const WORKERS: usize = 6;
+/// A worker waits for no more answers than this,
+const FETCHES: usize = 24;
+/// and for blocks that can wait, for no more than arrives in this time and until the next answer
+/// begins. As long as no answer has told how much that is, it is this.
+const WAIT_MS: f64 = 250.0;
+const FIRST_WINDOW: f64 = (4 << 20) as f64;
+/// Parts of an answer arrive about so often.
+const PART_MS: f64 = 8.0;
+/// Connections to a server that speaks HTTP/1.1. With HTTP/2 there is one, and all share it.
+const HTTP_1: usize = 6;
+const HTTP_2: usize = usize::MAX;
+
 /// A browser with a planner, and a server that sends everything at the same time. What has
 /// arrived once stays in the browser's cache.
 struct Browser {
     planner: Planner,
     line: Line,
     now: f64,
+    /// Without them, all chunks of a block are asked for at once.
+    workers: Option<Workers>,
     /// Requested blocks with the chunks that are missing.
     jobs: Vec<(Job, HashSet<Chunk>)>,
     transfers: Vec<Transfer>,
@@ -203,6 +235,7 @@ impl Browser {
             planner,
             line,
             now: 0.0,
+            workers: None,
             jobs: Vec::new(),
             transfers: Vec::new(),
             cache: HashSet::new(),
@@ -214,6 +247,13 @@ impl Browser {
             seen: HashSet::new(),
             repeated: 0,
         }
+    }
+
+    /// The same with data workers, and so many connections to the server.
+    fn with_workers(self, connections: usize) -> Self {
+        let (came, windows) = ([0.0; WORKERS], [FIRST_WINDOW; WORKERS]);
+        let workers = Workers { owners: HashMap::new(), came, windows, connections };
+        Self { workers: Some(workers), ..self }
     }
 
     /// The samples of a level along x, y, z, the channels and time.
@@ -244,6 +284,12 @@ impl Browser {
             let first = index[axis] * edges[axis];
             first..(first + edges[axis]).min(size[axis])
         })
+    }
+
+    fn samples(&self, chunk: Chunk) -> u64 {
+        let shape = self.planner.source().unwrap().levels[chunk.0 as usize].chunk;
+        let extent = self.extent(shape, chunk);
+        extent.iter().map(|range| u64::from(range.end - range.start)).product()
     }
 
     /// What has to be sent for a block, answer by answer.
@@ -287,36 +333,14 @@ impl Browser {
                 self.repeated += 1;
             }
             let source = self.planner.source().unwrap();
-            let size = source.voxel.size() as f64;
             let shape = source.levels[job.request.key.level as usize].chunk;
             let mut missing = touched(job.request.key.level, shape, &self.block(job.request));
             missing.retain(|chunk| !self.cache.contains(chunk));
             self.jobs.push((*job, missing.into_iter().collect()));
-            for (chunks, wait_ms) in self.answers(job.request) {
-                let is_coming = |chunk| self.transfers.iter().any(|t| t.chunks.contains(chunk));
-                if chunks.iter().all(is_coming) {
-                    continue;
+            if self.workers.is_none() {
+                for (chunks, wait_ms) in self.answers(job.request) {
+                    self.ask(0, chunks, wait_ms);
                 }
-                let samples = chunks.iter().map(|&chunk| {
-                    let extent = self.extent(shape, chunk);
-                    extent.iter().map(|range| u64::from(range.end - range.start)).product::<u64>()
-                });
-                let samples: u64 = samples.sum();
-                let transfer = if chunks.iter().all(self.is_kept) {
-                    // Reading and decoding it.
-                    Transfer { chunks, samples: 0, latency_ms: 0.0, wait_ms: 8.0, bytes: 0.0 }
-                } else {
-                    let (_, [_, _, z, _, t]) = chunks[0];
-                    let slow = if self.is_uneven && (z + t) % 5 == 0 { 3.0 } else { 1.0 };
-                    Transfer {
-                        chunks,
-                        samples,
-                        latency_ms: self.line.latency_ms * slow,
-                        wait_ms: wait_ms * slow,
-                        bytes: samples as f64 * size,
-                    }
-                };
-                self.transfers.push(transfer);
             }
         }
         if !plan.cancel.is_empty() {
@@ -325,26 +349,88 @@ impl Browser {
                 .retain(|t| jobs.iter().any(|(_, need)| t.chunks.iter().any(|c| need.contains(c))));
         }
         self.plan = plan;
+        self.fetch();
+    }
+
+    /// Asks for chunks, unless they are on their way already.
+    fn ask(&mut self, worker: usize, chunks: Vec<Chunk>, wait_ms: f64) {
+        let is_coming = |chunk| self.transfers.iter().any(|t| t.chunks.contains(chunk));
+        if chunks.iter().all(is_coming) {
+            return;
+        }
+        let samples: u64 = chunks.iter().map(|&chunk| self.samples(chunk)).sum();
+        let size = self.planner.source().unwrap().voxel.size() as f64;
+        let came_before = self.workers.as_ref().map_or(0.0, |workers| workers.came[worker]);
+        let (_, [_, _, z, _, t]) = chunks[0];
+        let slow = if self.is_uneven && (z + t) % 5 == 0 { 3.0 } else { 1.0 };
+        // Otherwise it is read and decoded.
+        let is_sent = !chunks.iter().all(self.is_kept);
+        self.transfers.push(Transfer {
+            chunks,
+            worker,
+            asked_at: self.now,
+            came_before,
+            samples: if is_sent { samples } else { 0 },
+            latency_ms: if is_sent { self.line.latency_ms * slow } else { 0.0 },
+            wait_ms: if is_sent { wait_ms * slow } else { 8.0 },
+            bytes: if is_sent { samples as f64 * size } else { 0.0 },
+        });
+    }
+
+    /// Lets every data worker ask for what it may.
+    fn fetch(&mut self) {
+        let Some(workers) = &mut self.workers else { return };
+        let mut lists = [const { Vec::new() }; WORKERS];
+        for (job, _) in &self.jobs {
+            let next = workers.owners.len() % WORKERS;
+            lists[*workers.owners.entry(job.affinity).or_insert(next)].push(*job);
+        }
+        let windows = workers.windows;
+        for (worker, mut jobs) in lists.into_iter().enumerate() {
+            jobs.sort_by_key(|job| job.rank);
+            for job in jobs {
+                for (chunks, wait_ms) in self.answers(job.request) {
+                    let own = || self.transfers.iter().filter(|t| t.worker == worker);
+                    let (count, coming) = (own().count(), own().map(|t| t.bytes).sum::<f64>());
+                    let is_full = count > 0 && coming >= windows[worker];
+                    if count == FETCHES || is_full && job.rank >= 2 {
+                        break;
+                    }
+                    self.ask(worker, chunks, wait_ms);
+                }
+            }
+        }
     }
 
     /// Lets time pass until something arrives, but not beyond `end`. The line is shared by
     /// everything that is being sent.
     fn wait(&mut self, end: f64) -> bool {
         while self.now < end {
-            let sending = self.transfers.iter().filter(|t| t.wait_ms <= 0.0).count().max(1);
+            let connections = self.workers.as_ref().map_or(HTTP_2, |workers| workers.connections);
+            let active = || self.transfers.iter().take(connections);
+            let sending = active().filter(|t| t.wait_ms <= 0.0).count().max(1);
             let share = self.line.bytes_per_ms() / sending as f64;
             let next = |t: &Transfer| if t.wait_ms > 0.0 { t.wait_ms } else { t.bytes / share };
-            let ms = self.transfers.iter().map(next).fold(end - self.now, f64::min).max(1e-3);
+            let most = if self.workers.is_some() { PART_MS } else { f64::INFINITY };
+            let ms = active().map(next).fold(most.min(end - self.now), f64::min).max(1e-3);
             self.now += ms;
-            for transfer in &mut self.transfers {
+            for transfer in self.transfers.iter_mut().take(connections) {
                 if transfer.wait_ms > 0.0 {
                     transfer.wait_ms -= ms;
                 } else {
                     transfer.bytes -= share * ms;
+                    if let Some(workers) = &mut self.workers {
+                        workers.came[transfer.worker] += share * ms;
+                    }
                 }
             }
             let done: Vec<_> = self.transfers.extract_if(.., |t| t.bytes <= 0.5).collect();
             for transfer in &done {
+                if let Some(workers) = self.workers.as_mut().filter(|_| transfer.samples > 0) {
+                    let came = workers.came[transfer.worker] - transfer.came_before;
+                    let rate = came / (self.now - transfer.asked_at).max(1.0);
+                    workers.windows[transfer.worker] = rate * (WAIT_MS + transfer.latency_ms);
+                }
                 self.cache.extend(&transfer.chunks);
                 if transfer.samples > 0 {
                     let (samples, after_ms) = &mut self.sent;
@@ -355,6 +441,7 @@ impl Browser {
                     missing.retain(|chunk| !transfer.chunks.contains(chunk));
                 }
             }
+            self.fetch();
             if self.deliver() {
                 return true;
             }
@@ -426,6 +513,11 @@ fn covered(plan: &Plan) -> bool {
 /// Whether the first one does.
 fn is_there(plan: &Plan) -> bool {
     plan.report.viewports.first().is_some_and(|viewport| viewport.state != State::Loading)
+}
+
+/// Whether it shows all details.
+fn is_sharp(plan: &Plan) -> bool {
+    plan.report.viewports.first().is_some_and(|viewport| viewport.state == State::Complete)
 }
 
 /// Whether every viewport shows what was asked for.
@@ -536,8 +628,7 @@ fn slices_do_not_wait_for_the_volume_beside_them() {
     });
     let mut browser = Browser::new(info, &FOUR_UP, 1, HOME);
     // The other viewports need every slice of the file, this one needs a single one.
-    let axial = browser
-        .until(|plan| plan.report.viewports.first().is_some_and(|v| v.state == State::Complete));
+    let axial = browser.until(is_sharp);
     assert!(axial < 900.0, "{axial} ms");
     browser.until(complete);
 }
@@ -872,6 +963,113 @@ fn a_fast_line_to_a_distant_server_is_used() {
         // are never more than 24 requests.
         let most = bytes / line.bytes_per_ms() + 10.0 * latency_ms;
         assert!(ms < most, "{latency_ms} ms away: {ms} ms, not {most}");
+    }
+}
+
+/// Images of a microscope. The server computes the coarser levels, in boxes.
+fn stack(edge: u32, depth: u32) -> SourceInfo {
+    let size = UVec3::new(edge, edge, depth);
+    source(size, VoxelType::U16, &halved(4, UVec3::ONE), |s| {
+        if s.x == edge { s.with_z(1) } else { UVec3::new(128, 128, 32) }
+    })
+}
+
+/// The volume beside this image is cut from 64 whole images at a time, which takes seconds on any
+/// line, and a slice across it from all of them.
+#[test]
+fn another_image_does_not_wait_for_a_large_block() {
+    for (edge, depth) in [(1024, 192), (2048, 128)] {
+        let info = stack(edge, depth);
+        for line in [HOME, CAMPUS] {
+            let alone = line.latency_ms + bytes_of_a_slice(&info, 0) / line.bytes_per_ms();
+            for (connections, at) in [(HTTP_1, 1000.0), (HTTP_1, 9000.0), (HTTP_2, 4000.0)] {
+                let browser = Browser::new(info.clone(), &FOUR_UP, 1, line);
+                let mut browser = browser.with_workers(connections);
+                browser.run(at);
+                browser.set(|view| view.focus.z = 61.0);
+                let sharp = browser.until(is_sharp);
+                // Others keep a share of the line, and what is on its way comes first.
+                let most = 2.5 * alone + 700.0;
+                assert!(sharp < most, "{sharp} ms instead of {alone} ms, at {at} ms");
+            }
+        }
+    }
+}
+
+/// Its cubes bring 63 others as well, which takes seconds. Slices along the other axes are cut from
+/// cubes of their own, and would double that if they had the line at the same time.
+#[test]
+fn a_slice_of_small_cubes_is_sharp_before_those_beside_it() {
+    for voxel in [VoxelType::U16, VoxelType::F32] {
+        let size = UVec3::splat(512);
+        let info = source(size, voxel, &halved(4, UVec3::ONE), |_| UVec3::splat(64));
+        let alone = bytes_of_a_slice(&info, 0) / HOME.bytes_per_ms();
+        for connections in [HTTP_1, HTTP_2] {
+            let browser = Browser::new(info.clone(), &FOUR_UP, 1, HOME);
+            let sharp = browser.with_workers(connections).until(is_sharp);
+            assert!(sharp < 1.4 * alone, "{sharp} ms instead of {alone} ms");
+        }
+    }
+}
+
+/// The first pictures along the other axes need a piece of every image, which takes 14 to 18
+/// seconds here. Another image does not wait for them, and they come hardly later for it. They
+/// do so, too, if somebody goes from image to image all the while.
+#[test]
+fn an_image_and_the_first_pictures_beside_it_do_not_wait_for_each_other() {
+    for connections in [HTTP_1, HTTP_2] {
+        let open = || Browser::new(images(600), &FOUR_UP, 1, HOME).with_workers(connections);
+        let alone = open().until(covered);
+        for part in [0.1, 0.5, 0.9] {
+            let mut browser = open();
+            browser.run(part * alone);
+            browser.set(|view| view.focus.z = 61.0);
+            let sharp = browser.until(is_sharp);
+            assert!(sharp < 4000.0, "{sharp} ms, after {part} of {alone} ms");
+            browser.until(covered);
+            assert!(browser.now < alone * 1.03, "{} ms instead of {alone} ms", browser.now);
+        }
+        let mut browser = open();
+        while !covered(&browser.plan) {
+            assert!(browser.now < alone * 1.05, "nothing after {} ms, {alone} ms", browser.now);
+            browser.set(|view| view.focus.z += 1.0);
+            browser.run(browser.now + 450.0);
+        }
+    }
+}
+
+/// Blocks that leave room for others still have the whole line if there are no others, and
+/// nothing is loaded twice for somebody who goes on.
+#[test]
+fn the_volume_is_there_as_soon_as_the_line_allows() {
+    let info = stack(1024, 128);
+    for (line, connections) in [(HOME, HTTP_1), (HOME, HTTP_2), (CAMPUS, HTTP_1)] {
+        let mut browser = Browser::new(info.clone(), &FOUR_UP, 1, line).with_workers(connections);
+        browser.run(3000.0);
+        browser.set(|view| view.focus.z = 61.0);
+        browser.until(complete);
+        let samples: u64 = browser.cache.iter().map(|&chunk| browser.samples(chunk)).sum();
+        let alone = samples as f64 * info.voxel.size() as f64 / line.bytes_per_ms();
+        assert!(browser.now < alone * 1.05, "{} ms instead of {alone} ms", browser.now);
+        assert_eq!(browser.repeated, 0);
+    }
+}
+
+/// Slices that somebody has passed stay in the texture while there is room. The pages that the
+/// volume will need are left to it, or it would push out what is on screen.
+#[test]
+fn a_sharp_slice_stays_sharp_while_the_volume_arrives() {
+    let size = UVec3::new(2048, 2048, 368);
+    let info = source(size, VoxelType::U16, &halved(4, UVec3::ONE), |_| UVec3::splat(64));
+    let mut browser = Browser::new(info, &FOUR_UP, 1, CAMPUS);
+    for step in 1..=8 {
+        browser.set(|view| view.focus.z = 41.0 * f64::from(step));
+        browser.run(browser.now + 300.0);
+    }
+    browser.until(is_sharp);
+    while !complete(&browser.plan) {
+        browser.run(browser.now + FRAME);
+        assert!(is_sharp(&browser.plan), "coarse again after {} ms", browser.now);
     }
 }
 

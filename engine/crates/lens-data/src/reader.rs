@@ -5,7 +5,8 @@
 //!
 //! Every request has a rank. What to fetch and what to decode next is always what the first
 //! request in the order of ranks is waiting for, so a small urgent request never waits for
-//! a large one that came before it.
+//! a large one that came before it. What can wait has little on its way at a time, so that it
+//! does not share the line with the others for long.
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -13,7 +14,7 @@ use std::{
     rc::Rc,
 };
 
-use lens_core::{BlockRequest, Failure, SourceInfo, Window, glam::UVec3};
+use lens_core::{BlockRequest, Failure, SourceInfo, Window, glam::UVec3, num};
 
 use crate::{
     block::Builder,
@@ -83,11 +84,19 @@ const GAP: u64 = 32 << 10;
 /// How urgent a glance is among the blocks that are asked for (`Job::rank` in `lens-plan`): as
 /// urgent as the first ones, because nothing can be shown without a window.
 const GLANCE_RANK: u8 = 0;
-/// How urgent a full look and a histogram are. All that is in sight comes first.
+/// How urgent a full look and a histogram are. What somebody waits for comes first. Blocks that
+/// need the line for long are no more urgent than this.
 const LOOK_RANK: u8 = 2;
 /// Fetches at the same time while only such a look is waiting for the next one. Every one of
 /// them takes a share of the line from what other readers fetch for the picture.
 const FETCHES_FOR_A_LOOK: usize = 4;
+/// Blocks of this rank or a higher number can wait. They have no more on their way than arrives
+/// until the next answer can begin, and in this time. Everything else would share the line with
+/// what somebody waits for.
+const PATIENT_RANK: u8 = 2;
+const WAIT_MS: f64 = 250.0;
+/// As long as no answer has told how much that is.
+const FIRST_WINDOW: u64 = 4 << 20;
 /// Memory for indexes. The largest one that `zarr.rs` allows has room: without it, every
 /// request for a chunk of its shard would fetch 16 MiB again.
 const INDEX_BYTES: usize = 17 << 20;
@@ -150,6 +159,10 @@ pub struct Reader {
     limits: ReaderLimits,
     /// How far apart the parts of a fetch may be: [`GAP`], but tests have smaller files.
     gap: u64,
+    /// What has come over the line in answers that are complete, decoded,
+    came: u64,
+    /// and how much may be on its way for what can wait. Never nothing.
+    window: u64,
     /// The most urgent first.
     tasks: Vec<Task>,
     next: u64,
@@ -198,6 +211,8 @@ impl Reader {
             grids,
             limits,
             gap: GAP,
+            came: 0,
+            window: FIRST_WINDOW,
             tasks: Vec::new(),
             next: 0,
             pending: BTreeMap::new(),
@@ -532,7 +547,9 @@ impl Reader {
         let is_fresh = self.doubted.contains(&object);
         let fetch = Fetch { id, path: path.to_string(), range, limit, samples, is_fresh };
         let is_exact = matches!(range, Some(ByteRange::From { .. } | ByteRange::Last { .. }));
-        self.queue.insert(id, (fetch, Pending { purpose, path, limit, is_exact }));
+        let bytes = samples.saturating_mul(self.info().voxel.size() as u64);
+        let pending = Pending { purpose, path, limit, is_exact, bytes, arrived: 0, before: 0 };
+        self.queue.insert(id, (fetch, pending));
         id
     }
 
@@ -543,16 +560,61 @@ impl Reader {
             return None;
         }
         let most = self.limits.fetches.max(1);
+        let is_full = self.is_full();
         let may_begin = |task: &&Task| {
             let is_look = task.rank == LOOK_RANK && task.goal.is_look();
             self.pending.len() < if is_look { most.min(FETCHES_FOR_A_LOOK) } else { most }
+                && !(is_full && task.rank >= PATIENT_RANK)
         };
         let tasks = self.tasks.iter().filter(may_begin);
         let id = tasks.flat_map(|task| &task.missing).find_map(|chunk| {
             let fetches = &self.loading.get(chunk)?.fetches;
             fetches.iter().copied().find(|id| self.queue.contains_key(id))
         })?;
-        self.queue.remove(&id)
+        let (fetch, mut pending) = self.queue.remove(&id)?;
+        pending.before = self.arrived();
+        Some((fetch, pending))
+    }
+
+    /// Whether what can wait has enough on its way.
+    fn is_full(&self) -> bool {
+        let coming = self.pending.values().map(|pending| pending.bytes - pending.arrived);
+        coming.fold(0, u64::saturating_add) >= self.window
+    }
+
+    /// What has come over the line so far, decoded.
+    fn arrived(&self) -> u64 {
+        let arrived = self.pending.values().map(|pending| pending.arrived);
+        arrived.fold(self.came, u64::saturating_add)
+    }
+
+    /// Says that so many bytes of an answer are there, and how long it is if the server has said
+    /// so. Returns whether the next fetch may begin now. Fetches that begin together end together,
+    /// and if the next ones waited for that, the line would be idle until their answers begin.
+    pub fn arriving(&mut self, id: FetchId, bytes: u64, length: Option<u64>) -> bool {
+        let was_full = self.is_full();
+        if let Some(pending) = self.pending.get_mut(&id) {
+            // It may be packed. As much of its content is there as of the answer itself.
+            let part = bytes.saturating_mul(pending.bytes).checked_div(length.unwrap_or(0));
+            pending.arrived = part.unwrap_or(bytes).min(pending.bytes);
+        }
+        was_full && !self.is_full()
+    }
+
+    /// Says how long an answer took, and how long until it began, before its result is reported.
+    /// This is for answers that came over the line: a cache says nothing about it.
+    pub fn took(&mut self, id: FetchId, ms: f64, until_begin_ms: f64) {
+        let Some(pending) = self.pending.get_mut(&id) else { return };
+        let before = pending.before;
+        // From now on it is one of those that are complete.
+        self.came = self.came.saturating_add(pending.bytes);
+        pending.arrived = 0;
+        let arrived = self.arrived().saturating_sub(before);
+        // An index brings no samples. If it came alone, it does not tell how fast the line is.
+        if arrived > 0 {
+            let rate = num::count(arrived) / ms.max(1.0);
+            self.window = u64::from(num::ceil_u32(rate * (WAIT_MS + until_begin_ms)));
+        }
     }
 
     /// Reports the result of a fetch.

@@ -42,6 +42,31 @@ fn the_next_ten_steps_are_loaded_and_after_the_last_the_first() {
     assert_eq!(times, [0, 1, 2]);
 }
 
+/// Somebody who has gone on may do so again. A view that plays will, so it needs all of the next
+/// steps before a volume.
+#[test]
+fn the_next_steps_are_as_urgent_as_details_while_a_view_plays() {
+    for (playing, rank) in [(None, 3), (Some(Playing::Z), 1)] {
+        let mut info = source(UVec3::new(512, 384, 48), &[UVec3::ONE, UVec3::new(16, 16, 1)]);
+        for level in &mut info.levels {
+            level.chunk = ChunkShape { x: 256, y: 256, z: 1, c: 1, t: 1 };
+        }
+        let mut sim = Simulation::new(info, &[Look::Z], limits(256));
+        sim.settle();
+        sim.set(|view| (view.focus.z, view.playing) = (36.0, playing));
+        let mut ranks = BTreeSet::new();
+        for _ in 0..9 {
+            sim.plan();
+            let next = sim.last.start.iter().filter(|job| job.request.key.coord[2] > 36);
+            ranks.extend(next.map(|job| (job.request.key.level, job.rank)));
+            while !sim.open.is_empty() {
+                sim.arrive(0);
+            }
+        }
+        assert_eq!(ranks, [(0, rank), (1, rank)].into(), "{playing:?}");
+    }
+}
+
 /// While a volume that fills the memory is on screen, there is no room for the details of the next
 /// one, and they will not arrive. Nobody may take the one before for what was asked for.
 #[test]

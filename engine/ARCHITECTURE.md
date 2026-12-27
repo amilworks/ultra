@@ -114,8 +114,9 @@ The engine asks for no more than it may take on the machine it runs on. The numb
 | 16 GB of memory or more | 1024 MiB | 16 MiB | 128 MiB | up to 6 |
 
 Data that does not fit is shown at the level that does, and the report says so. A picture
-never fails because a file is large. One large block may be under way on top of what the table
-allows, because the first parts of a picture do not wait for it.
+never fails because a file is large. For a moment more may be under way than the table allows:
+the first parts of a picture wait only for each other, and the details of the slice with the least
+to load do not wait for a block that is cut from many large images.
 
 The data workers keep 256 MiB of chunks between them, on a phone 48 MiB. While one of them puts a
 large block together it needs up to 60 MiB more, and WebAssembly never gives memory back. So a

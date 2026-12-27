@@ -78,6 +78,8 @@ enum Class {
     Begun,
     /// What is on screen until then. This keeps bricks, and loads none.
     Held,
+    /// The rest of a slice that somebody has gone to.
+    Sought,
     SlicePreview,
     Slice,
     VolumePreview,
@@ -96,7 +98,8 @@ impl Class {
     fn turn(self) -> u8 {
         match self {
             Self::Begun => 0,
-            Self::FirstSlice => 1,
+            // It follows its own first part.
+            Self::FirstSlice | Self::Sought => 1,
             Self::FirstVolume => 2,
             // Coarse pictures of the next steps are small. They are worth more to somebody
             // who scrubs than the details of a slice that is gone in a moment.
@@ -145,14 +148,16 @@ impl<'s, 'a> Want<'s, 'a> {
     }
 
     /// `is_next` tells whether earlier moments are on their way.
-    fn urgency(&self, is_scrubbing: bool, is_next: bool) -> Urgency {
+    fn urgency(&self, is_scrubbing: bool, is_next: bool, is_playing: bool) -> Urgency {
         match self.class {
             Class::FirstSlice | Class::FirstVolume if is_next => Urgency::Next,
             Class::FirstSlice | Class::FirstVolume if self.scene.turn > 0 => Urgency::Beside,
-            Class::Begun | Class::FirstSlice | Class::FirstVolume => Urgency::First,
+            Class::Begun | Class::FirstSlice | Class::FirstVolume | Class::Sought => Urgency::First,
+            Class::Ahead | Class::FirstAhead if is_playing => Urgency::Step,
             Class::Ahead | Class::FirstAhead | Class::Held => Urgency::Ahead,
             Class::Guess | Class::FirstGuess => Urgency::Guess,
             _ if is_scrubbing => Urgency::Passing,
+            Class::SlicePreview | Class::Slice if self.scene.turn == 0 => Urgency::Slice,
             _ => Urgency::Wanted,
         }
     }
@@ -448,7 +453,14 @@ impl Planner {
         } else {
             None
         };
-        let mut wants = wants(&scenes, &next, stand_in);
+        // Others wait for no more than a portion of it.
+        let (sought, portion) = (self.timeline.sought(now), self.loader.portion());
+        let bytes = (view.channels.len() * info.voxel.size()) as u64;
+        let is_sought = |scene: &Scene<'_>| {
+            let is_new = scene.normal().is_some_and(|axis| sought[axis.index()]);
+            is_new && scene.cost().saturating_mul(bytes) <= portion
+        };
+        let mut wants = wants(&scenes, &next, stand_in, is_sought);
         wants.extend(begun.iter().filter_map(|scene| Want::all(scene, 0, |_| Class::Begun).next()));
         wants.extend(held.iter().flat_map(|scene| Want::all(scene, 0, |_| Class::Held)));
         wants.sort_by_key(|want| (want.class, want.rank()));
@@ -472,7 +484,7 @@ impl Planner {
         // Portions of an earlier moment that have not been requested yet come first, too.
         let is_next = !coming.is_empty() || target != asked;
         for want in &wants {
-            let urgency = want.urgency(now < scrubs_until, is_next);
+            let urgency = want.urgency(now < scrubs_until, is_next, view.playing.is_some());
             want.missing.iter().for_each(|id| wishes.add(*id, urgency));
         }
         let changes = self.loader.update(&wishes.list, now);
@@ -481,8 +493,11 @@ impl Planner {
             |channel: &u32| self.on_screen.iter().any(|picture| picture.channels.contains(channel));
         plan.start = changes.start;
         plan.cancel = changes.cancel;
-        let rest = (now < scrubs_until && !wishes.list.is_empty()).then_some(scrubs_until);
-        plan.wake = [showing.wake, changes.wake, rest].into_iter().flatten().reduce(f64::min);
+        let is_loading = !wishes.list.is_empty();
+        let rest = (now < scrubs_until && is_loading).then_some(scrubs_until);
+        let stays = self.timeline.stays_from().filter(|from| now < *from && is_loading);
+        let wakes = [showing.wake, changes.wake, rest, stays];
+        plan.wake = wakes.into_iter().flatten().reduce(f64::min);
         plan.report = Report {
             viewports: scenes
                 .iter()
@@ -547,8 +562,9 @@ fn look<'a>(
         let taken = taken.max(pages_for(&scenes, channels, 1));
         scenes.extend(look_through(&volumes, pages.saturating_sub(taken)));
     }
-    // An axial slice may need one chunk of the file and the others all of them.
-    scenes.sort_unstable_by_key(|(place, scene)| (scene.cost(), *place));
+    // An axial slice may need one chunk of the file and the others all of them. Slices come before
+    // volumes, also if one of these needs less because it is shown coarser.
+    scenes.sort_unstable_by_key(|(place, scene)| (scene.normal().is_none(), scene.cost(), *place));
     for (turn, (_, scene)) in scenes.iter_mut().enumerate() {
         scene.turn = turn;
     }
@@ -585,17 +601,24 @@ fn wants<'s, 'a>(
     scenes: &'s [Scene<'a>],
     next: &'s [Step<'a>],
     stand_in: Option<Class>,
+    is_sought: impl Fn(&Scene<'a>) -> bool,
 ) -> Vec<Want<'s, 'a>> {
     let stand_in = move |scene: &Scene<'_>| {
         stand_in.filter(|_| scene.normal().is_some() && scene.is_cheaper_than_coarse())
     };
     let now = scenes.iter().flat_map(move |scene| {
         let is_slice = scene.normal().is_some();
+        let is_sought = is_sought(scene);
         let stand_in = stand_in(scene);
         Want::all(scene, 0, move |purpose| match (purpose, is_slice) {
             (Purpose::First, true) => stand_in.unwrap_or(Class::FirstSlice),
             (Purpose::Wanted, true) if stand_in.is_some() => Class::FirstSlice,
             (Purpose::First, false) => Class::FirstVolume,
+            // Whoever waits for the rest does not wait for a level in between that costs more.
+            (Purpose::Preview, true) if is_sought && !scene.has_cheap_preview() => {
+                Class::SlicePreview
+            }
+            (Purpose::Preview | Purpose::Wanted, true) if is_sought => Class::Sought,
             (Purpose::Preview, true) => Class::SlicePreview,
             (Purpose::Preview, false) => Class::VolumePreview,
             (Purpose::Wanted, true) => Class::Slice,

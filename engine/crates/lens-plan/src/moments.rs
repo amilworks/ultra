@@ -40,6 +40,10 @@ const HOLD_MS: f64 = 250.0;
 /// quick enough brings coarse and sharp pictures in turn. Slower than this would be slow motion,
 /// and coarse pictures in time tell more.
 const SHARP_MS: f64 = 500.0;
+/// Somebody who has not gone on for so long wants to see this slice. Until then the line is left
+/// to viewports that show nothing yet, or they would never show anything beside somebody who goes
+/// from slice to slice.
+const STAY_MS: f64 = 500.0;
 /// Moments that are remembered. With more, the picture is far behind anyway.
 const MEMORY: usize = 32;
 
@@ -87,6 +91,8 @@ pub(crate) struct Timeline {
     changed_at: f64,
     scrubs_until: f64,
     heading: Heading,
+    /// The axes along which the last change went.
+    turned: [bool; 3],
     /// The moment that is loaded first,
     pursued: Option<Moment>,
     /// and those before it that are on their way completely.
@@ -113,6 +119,7 @@ impl Default for Timeline {
             changed_at: f64::NEG_INFINITY,
             scrubs_until: f64::NEG_INFINITY,
             heading: Heading::default(),
+            turned: [false; 3],
             pursued: None,
             coming: Vec::new(),
             playing: None,
@@ -161,6 +168,7 @@ impl Timeline {
             let time = |moment: Moment| num::to_i32(moment.time);
             self.heading.time.go(time(moment) - time(before), after_ms);
             let steps = (moment.slices - before.slices).to_array();
+            self.turned = steps.map(|steps| steps != 0);
             for (course, steps) in self.heading.slices.iter_mut().zip(steps) {
                 course.go(steps, after_ms);
             }
@@ -209,6 +217,18 @@ impl Timeline {
     /// way.
     pub(crate) fn coming(&self) -> &[Moment] {
         &self.coming
+    }
+
+    /// The axes across the slices that somebody has gone to and stays at.
+    pub(crate) fn sought(&self, now: f64) -> [bool; 3] {
+        let stays = self.stays_from().is_some_and(|from| now >= from);
+        self.turned.map(|turned| turned && stays)
+    }
+
+    /// From when on this is so, if nobody goes on until then. A view that plays goes on by itself.
+    pub(crate) fn stays_from(&self) -> Option<f64> {
+        let is_there = self.playing.is_none() && self.turned.contains(&true);
+        is_there.then_some(self.changed_at + STAY_MS)
     }
 
     /// When scrubbing ends, unless it goes on.
@@ -368,6 +388,29 @@ mod tests {
             show(&mut line, now, &[5]);
         }
         assert_eq!(show(&mut line, 40.0, &[5, 6, 7]).0, 5);
+    }
+
+    #[test]
+    fn a_slice_is_sought_once_somebody_stays_there() {
+        let mut line = Timeline::default();
+        line.ask(slice(1), 0.0);
+        assert_eq!((line.sought(900.0), line.stays_from()), ([false; 3], None), "never moved");
+        line.ask(slice(2), 1000.0);
+        assert_eq!((line.sought(1499.0), line.stays_from()), ([false; 3], Some(1500.0)));
+        assert_eq!(line.sought(1500.0), [false, false, true]);
+        line.ask(slice(3), 1600.0);
+        assert_eq!((line.sought(1700.0), line.stays_from()), ([false; 3], Some(2100.0)));
+        line.ask(Moment { time: 1, ..slice(3) }, 3000.0);
+        assert_eq!(line.sought(3900.0), [false; 3], "all viewports have a new picture");
+    }
+
+    #[test]
+    fn no_slice_is_sought_while_a_view_plays() {
+        let mut line = playing(1);
+        line.ask(slice(2), 1000.0);
+        assert_eq!((line.sought(9000.0), line.stays_from()), ([false; 3], None));
+        line.play(None);
+        assert_eq!(line.sought(9000.0), [false, false, true], "somebody has stopped it here");
     }
 
     #[test]

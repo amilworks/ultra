@@ -211,6 +211,7 @@ const load = async (open: OpenFile, event: Extract<ReaderEvent, { kind: "fetch" 
   const fail = (failure: Failure) =>
     guard(() => reader.failed(event.id, JSON.stringify(failure)));
   let response: Response | null = null;
+  const since = performance.now();
   try {
     const headers = event.range ? { ...open.headers, Range: event.range } : open.headers;
     const address = new URL(event.path, open.store);
@@ -227,7 +228,13 @@ const load = async (open: OpenFile, event: Extract<ReaderEvent, { kind: "fetch" 
     const isData = response.status === (event.range ? 206 : 200) && !isPage(response);
     const isAbsent =
       response.status === 404 && response.headers.get("X-Ultra-Lens") === "absent";
-    const bytes = isData || isAbsent ? await readAtMost(response, event.limit) : null;
+    const onPart = (size: number, length?: number) => {
+      if (!isWanted()) return;
+      guard(() => {
+        if (reader.arriving(event.id, size, length)) work();
+      });
+    };
+    const bytes = isData || isAbsent ? await readAtMost(response, event.limit, onPart) : null;
     if (!isWanted()) return;
     // A refusal may come from something nearer than the server.
     const waited = bytes && waitedFor(address, answered.seen);
@@ -239,7 +246,10 @@ const load = async (open: OpenFile, event: Extract<ReaderEvent, { kind: "fetch" 
     if (isAbsent) {
       guard(() => reader.absent(event.id));
     } else if (bytes) {
-      guard(() => reader.fetched(event.id, bytes));
+      guard(() => {
+        if (waited !== null) reader.took(event.id, performance.now() - since, waited);
+        reader.fetched(event.id, bytes);
+      });
     } else {
       // An answer that is too long is as good as a damaged one.
       fail(failureOf(response));

@@ -94,6 +94,12 @@ pub(crate) struct Pending {
     pub(crate) limit: u64,
     /// and whether it is the only one. Then something says that the object is that long.
     pub(crate) is_exact: bool,
+    /// Decoded size of what it brings,
+    pub(crate) bytes: u64,
+    /// and how much of it is there.
+    pub(crate) arrived: u64,
+    /// What had arrived for the reader when it began.
+    pub(crate) before: u64,
 }
 
 impl Pending {

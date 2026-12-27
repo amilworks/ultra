@@ -217,12 +217,13 @@ impl Atlas {
     /// plan number `limit` or later stays where it is, unless `insist` is set and pages
     /// have to be rearranged.
     fn make_room(&mut self, size: UVec3, limit: u64, insist: bool) -> Option<(usize, usize)> {
-        if let Some(found) = self.vacant(size) {
+        let may_grow = self.may_grow(size);
+        if let Some(found) = self.vacant(size, may_grow) {
             return Some(found);
         }
         // The oldest brick of this size, or a page of others that are all older.
         let brick = self.oldest_brick(size, limit);
-        let page = self.oldest_page(limit);
+        let page = self.oldest_page(limit).filter(|_| may_grow);
         match (brick, page) {
             (Some((used, at)), page) if page.is_none_or(|(newest, _)| used <= newest) => {
                 self.evict(at);
@@ -235,17 +236,27 @@ impl Atlas {
             }
             (_, None) => return None,
         }
-        self.vacant(size)
+        self.vacant(size, true)
     }
 
-    /// A vacant slot in a page of this size, or in an empty page.
-    fn vacant(&mut self, size: UVec3) -> Option<(usize, usize)> {
+    /// Whether bricks of this size may take another page. The pages that will be needed for what
+    /// is claimed of other sizes are left to it, even if none of it is there yet. Otherwise slices
+    /// would spread over all pages before a volume arrives, and be pushed out by it.
+    fn may_grow(&self, size: UVec3) -> bool {
+        let own = self.pages.iter().filter(|page| page.size == size).count();
+        let others = self.claimed.iter().filter(|(other, _)| *other != size);
+        let others: usize = others.map(|(size, count)| count.div_ceil(slots_per_page(*size))).sum();
+        own + others < self.pages.len()
+    }
+
+    /// A vacant slot in a page of this size, or in an empty page if that may be taken.
+    fn vacant(&mut self, size: UVec3, may_grow: bool) -> Option<(usize, usize)> {
         for (index, page) in self.pages.iter().enumerate().filter(|(_, p)| p.size == size) {
             if let Some(slot) = page.used.iter().position(|used| *used == 0) {
                 return Some((index, slot));
             }
         }
-        let index = self.pages.iter().position(|page| page.newest() == 0)?;
+        let index = self.pages.iter().position(|page| may_grow && page.newest() == 0)?;
         *self.pages.get_mut(index)? = Page::new(size);
         Some((index, 0))
     }
@@ -399,6 +410,23 @@ mod tests {
         assert_eq!(atlas.arrive(id(CUBE, 20), VARIED), Arrival::NoRoom);
         atlas.begin();
         assert!(matches!(atlas.arrive(id(CUBE, 20), VARIED), Arrival::Upload(_)));
+    }
+
+    /// None of the volume is there yet, and its pages look free. Slices that somebody has passed
+    /// would fill them, and those on screen go with them when the volume arrives.
+    #[test]
+    fn slices_leave_the_pages_that_a_volume_will_need() {
+        let mut atlas = atlas(4);
+        for first in [0, 64, 128] {
+            atlas.begin();
+            for x in 0..32 {
+                atlas.claim(id(CUBE, x));
+            }
+            load(&mut atlas, PLANAR, first..first + 64);
+        }
+        assert!(!has(&atlas, PLANAR, 0), "the oldest have made room for the last");
+        load(&mut atlas, CUBE, 0..32);
+        assert!((64..192).all(|x| has(&atlas, PLANAR, x)), "nothing else had to go");
     }
 
     #[test]

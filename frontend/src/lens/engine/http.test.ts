@@ -81,6 +81,23 @@ describe("readAtMost", () => {
     expect(await readAtMost(response, 10)).toEqual(all);
   });
 
+  it("says after each part how much is there, and of how much", async () => {
+    for (const [headers, length] of [
+      [{ "Content-Length": "10" }, 10],
+      [{}, undefined],
+      // So long it was before the browser unpacked it.
+      [{ "Content-Encoding": "gzip", "Content-Length": "3" }, undefined],
+    ] as [Record<string, string>, number | undefined][]) {
+      const onPart = vi.fn();
+      await readAtMost(inParts([4, 1, 5], headers).response, 10, onPart);
+      expect(onPart.mock.calls).toEqual([
+        [4, length],
+        [5, length],
+        [10, length],
+      ]);
+    }
+  });
+
   it("stops where a packed answer becomes too long", async () => {
     const headers = { "Content-Encoding": "gzip", "Content-Length": "3" };
     const { response, cancel } = inParts([4, 4, 4, 1000], headers);

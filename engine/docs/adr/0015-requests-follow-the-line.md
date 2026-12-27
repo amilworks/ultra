@@ -26,9 +26,28 @@ the server is.
   when the last one ends. A block that is cut from many chunks waits until the line is free,
   because its answers would take the line from those that are nearly complete.
 - The first parts of a picture wait neither for each other nor for a large block, and little
-  else travels beside them. With several viewports, only those of the one with the least to load
+  else travels beside them. With several viewports, only those of the slice with the least to load
   are requested all at once. The others come in portions of four times what is otherwise on its
-  way, or somebody who goes on in that one would wait for a whole volume.
+  way, or somebody who goes on in that one would wait for a whole volume. In number and in
+  memory, first parts count only among themselves.
+- Somebody who has gone to a slice and stays for half a second gets the rest of it before the
+  viewports beside it show anything, if it is no larger than such a portion. Until then these
+  have the line, so that they get on also while somebody goes from slice to slice. A level in
+  between comes later if it costs more than the slice itself: files often have coarse levels in
+  thicker chunks.
+- A block of a volume, or of a slice along another axis, may be cut from a hundred megabytes of
+  chunks. Such a long block gives way. The details of the slice with the least to load wait
+  neither for what it still needs of the line nor for its memory. The slices beside that one do
+  wait: cut from small cubes, each of them needs as much, and would take the line from the one
+  that can be sharp first. Blocks of that one are large then, too, so they count as long only
+  beyond a portion.
+- The [reader](../../crates/lens-data/src/reader.rs) has no more on its way for long blocks than
+  arrives in a quarter of a second and until the next answer can begin, as its last answers have
+  told. It counts what has arrived of each answer, too: fetches that begin together end together,
+  and after each round the line would be idle. Chunks are often packed. As much of one has arrived
+  as of its answer, and the server says how long that is.
+- Nothing that is on its way is given up because something else is more urgent. Half an answer
+  would have to be loaded again.
 - Until somebody has moved along an axis or in time, the neighbours there are a guess. They are
   read while nothing else is, and only if they are no larger than such a portion: one that is cut
   from a tile of every image would hold up whoever goes on along another axis. From then on those
@@ -36,9 +55,11 @@ the server is.
   as many steps as they take in a quarter of a second, but between 6 and 32.
 - A view can say that it plays. The host then goes through time or slices by itself, and waits for
   each step. The next ten are loaded ahead, after the last one the first, and no neighbours along
-  other axes. The step before stays until the next one has no holes, and for up to half a second
-  until that has all its details. If this was not enough once, the steps come without them until
-  one has them in time. Another slice that somebody takes meanwhile does not wait for them.
+  other axes. Long blocks give way to them, too, or each would come too late. No slice counts as one
+  that somebody stays at: the next one matters more than the rest of it. The step before stays until
+  the next one has no holes, and for up to half a second until that has all its details. If this was
+  not enough once, the steps come without them until one has them in time. Another slice that somebody
+  takes meanwhile does not wait for them.
 
 ## Consequences
 
@@ -47,9 +68,16 @@ the server is.
 - At 10 Mbit/s, the smallest level of a stack with 1024 × 1024 × 400 samples needs 42 s. Another
   slice that somebody clicks on meanwhile is there after 3 s in the middle, and after 7 s at most
   (22 s and 41 s when all of that level was requested together).
-- What becomes urgent is seen soon, but it may get sharp late, because details wait for a large
-  block that is on its way. With 1024 × 1024 × 600 samples in four viewports at 50 Mbit/s, a slice
-  that somebody clicks on 5 s after the file has opened is sharp after 22 s.
+- What becomes urgent is seen soon, and is sharp soon. With 1024 × 1024 × 192 samples in four
+  viewports at 50 Mbit/s, a slice that somebody clicks on while the volume is loading is sharp
+  after 1.2 s at most (20 s when it waited for the blocks of the volume). On average, the volume
+  is there as early as before. A slice along another axis needs a piece of every image, and is
+  sharp only when all of them are there.
+- Small cubes bring many slices at once. With 512³ samples in cubes of 64, those of one slice take
+  5.4 s at 50 Mbit/s. It is sharp after 7 s (12 to 16 s when its blocks gave way to the slices
+  beside it).
+- The first answers from a distant server are small, and say little about a fast line. At
+  900 Mbit/s and 150 ms, a stack of a few images is there up to 0.25 s later because of that.
 - `crates/lens-plan/tests/slow_lines.rs` plays whole sessions over simulated lines. A change to
   the loader has to keep them quick, and shows there what it does to the others.
 - Dragging through a volume that has its slices 64 to a chunk does not stop where the next

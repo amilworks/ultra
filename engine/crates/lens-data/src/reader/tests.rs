@@ -406,6 +406,13 @@ impl Host {
         }
     }
 
+    /// Answers the oldest fetch, which took so long over the line, and lets the reader go on.
+    fn answer_after(&mut self, ms: f64) {
+        self.reader.took(self.waiting[0].id, ms, 50.0);
+        self.answer(0);
+        self.work();
+    }
+
     /// Lets the reader work until it needs something.
     fn work(&mut self) {
         loop {
@@ -883,6 +890,86 @@ fn an_urgent_request_overtakes_a_large_one() {
         assert_eq!((host.finished[0].0, answers), (2, most));
         host.finish();
         assert_eq!(host.finished.len(), 2);
+    }
+}
+
+/// Somebody who goes on waits for no more than arrives in a moment. Chunks have 512 bytes.
+#[test]
+fn what_can_wait_leaves_the_line_to_others() {
+    let mut host = Host::new(&plane(None), LIMITS);
+    host.reader.read(1, 2, request(WHOLE, [1; 3], [0; 5]));
+    host.work();
+    assert_eq!(host.waiting.len(), 4, "nobody knows the line yet, and this is little");
+    // They share the line and come together, 2048 bytes in three seconds.
+    for left in [3, 2, 1, 1] {
+        host.answer_after(3000.0);
+        assert_eq!(host.waiting.len(), left, "more than one takes longer than a moment");
+    }
+    host.answer(0);
+    host.work();
+    assert_eq!(host.waiting.len(), 1, "a cache says nothing about the line");
+    let id = host.waiting[0].id;
+    // At this pace 200 bytes come in a quarter of a second and until an answer begins.
+    assert!(!host.reader.arriving(id, 300, None), "the rest still takes longer");
+    assert!(host.reader.arriving(id, 330, None));
+    assert!(!host.reader.arriving(id, 340, None), "that was so before");
+    host.work();
+    assert_eq!(host.waiting.len(), 2, "the line is never idle");
+    assert!(!host.reader.arriving(id, 500, None), "nothing else may begin because of that");
+    host.reader.read(2, 1, request([4, 4, 0], [1; 3], [0, 0, 0, 3, 3]));
+    host.work();
+    assert_eq!(host.waiting.len(), 3, "what somebody waits for goes at once");
+    host.answer_after(10.0);
+    assert_eq!(host.waiting.len(), 4, "a quick line brings more");
+    host.finish();
+    assert_eq!(host.finished.len(), 2);
+}
+
+/// Chunks have 512 bytes, but an answer is shorter if it is packed. If not, it may be longer.
+#[test]
+fn what_is_left_of_an_answer_counts_unpacked() {
+    for (bytes, length, may_begin) in
+        [(64, Some(128), false), (96, Some(128), true), (96, None, false), (600, None, true)]
+    {
+        let mut host = Host::new(&plane(None), LIMITS);
+        host.reader.read(1, 2, request(WHOLE, [1; 3], [0; 5]));
+        host.work();
+        for _ in 0..4 {
+            host.answer_after(3000.0);
+        }
+        // The next one may begin when 200 bytes are left.
+        let id = host.waiting[0].id;
+        assert_eq!(host.reader.arriving(id, bytes, length), may_begin, "{bytes} of {length:?}");
+    }
+}
+
+/// Whatever came counts once, and only for answers that were on their way then.
+#[test]
+fn as_much_can_wait_as_the_line_brings_in_a_moment() {
+    let mut host = Host::new(&plane(None), LIMITS);
+    let tile = |x| request([4, 4, 0], [1; 3], [0, 0, 0, 0, x]);
+    host.reader.read(1, 1, tile(0));
+    host.work();
+    host.reader.arriving(host.waiting[0].id, 256, None);
+    host.reader.read(2, 1, tile(1));
+    host.work();
+    host.reader.arriving(host.waiting[0].id, 512, None);
+    host.answer_after(1000.0);
+    assert_eq!(host.reader.window, 154, "512 bytes in a second");
+    host.reader.arriving(host.waiting[0].id, 512, None);
+    host.answer_after(1000.0);
+    assert_eq!(host.reader.window, 231, "768 bytes in a second");
+}
+
+/// It brings no samples. The chunks after it would come one by one if that counted as slow.
+#[test]
+fn an_index_does_not_tell_how_fast_the_line_is() {
+    let mut host = Host::new(&plane(Some(vec![2, 2])), LIMITS);
+    host.reader.read(1, 2, request(WHOLE, [1; 3], [0; 5]));
+    host.work();
+    while host.waiting.iter().any(is_index) {
+        host.answer_after(50.0);
+        assert_eq!(host.waiting.len(), 4);
     }
 }
 

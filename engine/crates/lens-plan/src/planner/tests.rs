@@ -330,6 +330,76 @@ fn the_viewport_with_the_least_to_load_comes_first() {
     assert_eq!(start[..2], [(slice, 0, 0), (slice, 0, 1)], "{start:?}");
 }
 
+/// A flat volume that is shown coarser needs less than one of its images. A slice along another
+/// axis is cut from all of them, which takes long, and no image waits for that.
+#[test]
+fn a_slice_comes_before_a_volume_that_has_less_to_load() {
+    let mut info = source(UVec3::new(512, 512, 6), &ROUND[..3]);
+    info.levels[0].chunk = ChunkShape { x: 512, y: 512, z: 1, c: 1, t: 1 };
+    info.voxel = VoxelType::F32;
+    let limits = Limits { loading: LoadLimits { jobs: 24, bytes: 4 << 20 }, ..limits(256) };
+    let mut sim = Simulation::new(info, &[Look::Volume, Look::Y, Look::Z], limits);
+    let is_short = |job: &Job| job.rank < 2;
+    sim.send(is_short);
+    assert!(!sim.open.is_empty(), "the other slice takes longer");
+    sim.now += 1000.0;
+    sim.scrub(5);
+    sim.send(is_short);
+    assert_eq!(sim.report(2).state, State::Complete);
+}
+
+/// Whoever has gone to a slice and stays there gets all of it before the picture beside it shows
+/// anything. If that would keep the picture waiting for long, they share the line.
+#[test]
+fn a_slice_that_somebody_stays_at_comes_before_pictures_that_show_nothing() {
+    for (edge, tiles) in [(1024, 16), (4096, 0)] {
+        let mut info = source(UVec3::new(edge, edge, 40), &[UVec3::ONE, UVec3::new(16, 16, 1)]);
+        for level in &mut info.levels {
+            level.chunk = ChunkShape { x: 256, y: 256, z: 1, c: 1, t: 1 };
+        }
+        let loading = LoadLimits { jobs: 24, bytes: 64 << 20 };
+        let limits = Limits { loading, ..limits(256) };
+        let mut sim = Simulation::new(info, &[Look::Z, Look::X], limits);
+        sim.plan();
+        sim.scrub(30);
+        sim.plan();
+        let gone_at = sim.now;
+        // Its details that are on their way.
+        let coming = |sim: &Simulation| {
+            let keys = sim.open.iter().map(|job| job.request.key);
+            keys.filter(|key| key.level == 0 && key.coord[2] == 30).count()
+        };
+        sim.now += 300.0;
+        sim.plan();
+        assert_eq!(coming(&sim), 0, "first something for the other viewport");
+        assert_eq!(sim.last.wake, Some(gone_at + 500.0), "nobody else would look again then");
+        sim.now = gone_at + 500.0 - 16.0;
+        sim.plan();
+        assert_eq!(sim.report(1).state, State::Loading);
+        assert_eq!(coming(&sim), tiles, "of {edge} x {edge} samples");
+    }
+}
+
+/// A level in between makes it a little better until then. In thick chunks it is there no sooner
+/// than the slice itself.
+#[test]
+fn a_slice_that_somebody_stays_at_does_not_wait_for_a_level_that_costs_more() {
+    for (depth, order) in [(1, &[2, 0][..]), (24, &[0])] {
+        let mut info = stack(1, 1);
+        info.levels[2].chunk.z = depth;
+        let loading = LoadLimits { jobs: 24, bytes: 64 << 20 };
+        let mut sim = Simulation::new(info, &[Look::Z], Limits { loading, ..limits(256) });
+        sim.plan();
+        sim.scrub(30);
+        sim.plan();
+        sim.now += 500.0;
+        sim.plan();
+        let mut levels: Vec<_> = sim.last.start.iter().map(|job| job.request.key.level).collect();
+        levels.dedup();
+        assert_eq!(levels, order, "{depth} images in a chunk");
+    }
+}
+
 #[test]
 fn a_settled_view_stays_as_it_is() {
     let mut sim = Simulation::new(stack(1, 4), &[Look::Z, Look::Volume], limits(256));

@@ -140,7 +140,18 @@ impl LensReader {
         self.reader.cancel(job.into());
     }
 
-    /// Bytes have arrived.
+    /// So many bytes of an answer are there, of this many if that is known. Returns whether another
+    /// fetch may begin now.
+    pub fn arriving(&mut self, id: u32, bytes: u32, length: Option<u32>) -> bool {
+        self.reader.arriving(FetchId(id.into()), bytes.into(), length.map(u64::from))
+    }
+
+    /// Bytes have come over the line. That took so long, and so long until the first of them.
+    pub fn took(&mut self, id: u32, ms: f64, until_begin_ms: f64) {
+        self.reader.took(FetchId(id.into()), ms, until_begin_ms);
+    }
+
+    /// The bytes of an answer are there.
     pub fn fetched(&mut self, id: u32, bytes: Vec<u8>) {
         self.reader.fetched(FetchId(id.into()), Fetched::Bytes(bytes));
     }

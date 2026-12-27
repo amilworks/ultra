@@ -72,16 +72,20 @@ export const pause = (ms: number, signal?: AbortSignal): Promise<void> =>
   });
 
 /**
- * Reads an answer of at most `limit` bytes. Resolves to `null` if it is longer, without
- * reading the rest. Fails if it breaks off, or if nothing more comes.
+ * Reads an answer of at most `limit` bytes, and says after each part how much is there, and how
+ * long the answer is if that is known. Resolves to `null` if it is longer, without reading the
+ * rest. Fails if it breaks off, or if nothing more comes.
  */
 export const readAtMost = async (
   response: Response,
   limit: number,
+  onPart?: (size: number, length?: number) => void,
 ): Promise<Uint8Array<ArrayBuffer> | null> => {
-  const length = Number(response.headers.get("Content-Length") ?? NaN);
+  const { headers } = response;
   // A packed answer may become much longer than its header says, or a little shorter.
-  if (length > limit && !response.headers.has("Content-Encoding")) return null;
+  const said = headers.has("Content-Encoding") ? null : headers.get("Content-Length");
+  const length = said === null ? undefined : Number(said);
+  if (length !== undefined && length > limit) return null;
   if (!response.body) return new Uint8Array(0);
 
   const reader = response.body.getReader();
@@ -94,6 +98,7 @@ export const readAtMost = async (
       size += value.length;
       if (size > limit) return null;
       parts.push(value);
+      onPart?.(size, length);
     }
   } finally {
     // Gives the connection back if something was left.

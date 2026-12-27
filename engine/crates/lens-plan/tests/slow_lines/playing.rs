@@ -1,5 +1,5 @@
-//! Somebody watches a time series. If the view plays by itself, the next step comes once its time
-//! has come and the last one has been seen, as in the interface.
+//! Somebody watches a time series or a stack. If the view plays by itself, the next step comes
+//! once its time has come and the last one has been seen, as in the interface.
 
 use lens_core::{Failure, view::Playing};
 
@@ -13,7 +13,8 @@ struct Played {
     ms: f64,
     /// The longest time from one step to the next.
     longest: f64,
-    /// Refreshes of the screen that showed a step with holes, and one without all its details.
+    /// Refreshes of the screen that showed a step with holes, and one without all its details in
+    /// the first viewport.
     holes: u32,
     coarse: u32,
 }
@@ -32,7 +33,7 @@ fn open(info: SourceInfo, look: Look, line: Line, time: u32) -> Browser {
     browser
 }
 
-/// Takes so many steps, one in `beat` milliseconds or slower. The first follows the last.
+/// Takes so many steps, one in `beat` milliseconds or slower. The first time follows the last.
 fn play(browser: &mut Browser, steps: u32, beat: f64) -> Played {
     let [.., depth, _, times] = browser.size(0);
     let (mut played, start) = (Played::default(), browser.now);
@@ -46,7 +47,7 @@ fn play(browser: &mut Browser, steps: u32, beat: f64) -> Played {
             browser.run(browser.now + FRAME);
             if is_on_screen(browser) {
                 played.holes += u32::from(!covered(&browser.plan));
-                played.coarse += u32::from(!complete(&browser.plan));
+                played.coarse += u32::from(!is_sharp(&browser.plan));
             }
             assert!(browser.now < step_at + 5000.0, "it stands still: {:?}", browser.plan.report);
         }
@@ -110,6 +111,22 @@ fn a_series_that_plays_does_not_change_between_coarse_and_sharp() {
     assert_eq!((first.coarse, second.coarse), (0, 0));
     assert!(first.ms < 1.25 * alone, "{first:?}, and the line needs {alone} ms");
     assert!(second.ms < 60.0 * 100.0, "all of them are there: {second:?}");
+}
+
+/// The volume beside it needs the line for seconds. If only the image on screen could pass it, the
+/// next one would always come too late, and be shown without its details.
+#[test]
+fn a_stack_that_plays_does_not_wait_for_the_volume_beside_it() {
+    for connections in [HTTP_1, HTTP_2] {
+        let mut browser = Browser::new(scan(), &FOUR_UP, 1, HOME).with_workers(connections);
+        browser.run(3000.0);
+        browser.set(|view| view.playing = Some(Playing::Z));
+        // The first steps share the line with what is on its way already.
+        let first = play(&mut browser, 4, 500.0);
+        let others = play(&mut browser, 16, 500.0);
+        assert!(!complete(&browser.plan), "the volume is there too early to tell anything");
+        assert_eq!(others.coarse, 0, "{others:?} after {first:?}");
+    }
 }
 
 #[test]

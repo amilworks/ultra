@@ -13,6 +13,9 @@ import { Channel, record } from "./standIns";
 /** Stands in for the reader: writes down what it is told and says what the test wants. */
 const standIn = () => {
   const calls: unknown[][] = [];
+  /** What it is told about the line, and whether another fetch may begin because of that. */
+  const line: unknown[][] = [];
+  const hasRoom = vi.fn(() => false);
   /** What it says next. After that it has nothing to do. */
   const script: (ReaderEvent | Error | (() => ReaderEvent))[] = [];
   const note =
@@ -34,6 +37,11 @@ const standIn = () => {
       return JSON.stringify(typeof next === "function" ? next() : next);
     };
     takeBlock = () => block;
+    arriving = (...values: (number | undefined)[]) => {
+      line.push(["arriving", ...values]);
+      return hasRoom();
+    };
+    took = (...values: number[]) => line.push(["took", ...values]);
     fetched = (id: number, bytes: Uint8Array) => note("fetched")(id, [...bytes]);
     absent = note("absent");
     failed = note("failed");
@@ -46,7 +54,7 @@ const standIn = () => {
     cancel = note("cancel");
     free = note("free");
   }
-  return { calls, script, block, LensReader };
+  return { calls, line, hasRoom, script, block, LensReader };
 };
 
 const document_ = { text: '{"store":"s/"}', url: "https://host/a/lens", headers: { "X-K": "1" } };
@@ -99,6 +107,10 @@ const startWithFile = async () => {
   worker.calls.length = 0;
   return worker;
 };
+
+/** What the reader has heard of the line. */
+const told = ({ line }: Worker, what: "arriving" | "took") =>
+  line.filter(([name]) => name === what).map(([, ...values]) => values);
 
 /** Lets the reader say something. */
 const speak = async ({ script, say, calls }: Worker, ...events: (ReaderEvent | Error)[]) => {
@@ -505,9 +517,41 @@ describe("the blocks of a file", () => {
     const block = { kind: "block", job: 9 } as const;
     await speak(worker, block, block);
     const events = port.postMessage.mock.calls.map(([event]) => event);
+    // The reader hears the whole time. Whoever has no time is not asked for much at once.
+    expect(told(worker, "took")).toEqual([[6, 80, 80], [5, 1075, 70]]);
     // The second one was cut from what was there already.
     expect(events).toMatchObject([{ sent: 128, waited: 70 }, { sent: 0 }]);
     expect(events[1].waited).toBeUndefined();
+  });
+
+  it("are counted while they arrive, so that the next one can begin before the end", async () => {
+    const worker = await startWithFile();
+    let body!: ReadableStreamDefaultController<Uint8Array>;
+    const parts = new ReadableStream({ start: (controller) => void (body = controller) });
+    const next = { ...chunk, id: 6 };
+    fetching.mockResolvedValueOnce(new Response(parts, { headers: { "Content-Length": "9" } }));
+    fetching.mockResolvedValueOnce(new Response(Uint8Array.of(7)));
+    await speak(worker, chunk);
+    worker.script.push(next);
+    body.enqueue(Uint8Array.of(1, 2));
+    await settle();
+    expect(fetching).toHaveBeenCalledTimes(1);
+    worker.hasRoom.mockReturnValueOnce(true);
+    body.enqueue(Uint8Array.of(3));
+    await settle();
+    expect(fetching).toHaveBeenCalledTimes(2);
+    const arrived = [
+      [5, 2, 9],
+      [5, 3, 9],
+      [6, 1, undefined],
+    ];
+    expect(told(worker, "arriving")).toEqual(arrived);
+    // The reader of a closed file is gone.
+    worker.say(open(2));
+    body.enqueue(Uint8Array.of(4));
+    await settle();
+    expect(told(worker, "arriving")).toEqual(arrived);
+    expect(worker.posted.map(({ kind }) => kind)).toEqual(["opened"]);
   });
 
   it("say nothing about the line if the browser had kept the answers", async () => {
@@ -536,6 +580,7 @@ describe("the blocks of a file", () => {
     expect(events).toMatchObject([{ sent: 0 }, { sent: 0, waited: 80 }, { sent: 0 }]);
     expect([events[0].waited, events[2].waited]).toEqual([undefined, undefined]);
     expect(recorded).toHaveBeenCalledWith("https://host/a/s/0/c/0", "resource");
+    expect(told(worker, "took")).toEqual([]);
     expect(worker.calls.map(([name, id]) => [name, id])).toEqual([
       ["fetched", 5],
       ["absent", 6],

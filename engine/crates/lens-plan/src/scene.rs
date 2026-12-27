@@ -21,7 +21,7 @@ use crate::{
     moments::Moment,
     on_screen::Picture,
     overlay::Pen,
-    sight::{Choice, InSight, PlaneSight, Sight, VolumeSight},
+    sight::{Choice, InSight, PlaneSight, Purpose, Sight, VolumeSight},
 };
 
 /// Whether a brick is in memory and can be shown. The colours of a picture are right only together,
@@ -46,7 +46,8 @@ pub(crate) struct Scene<'a> {
     pub(crate) choice: Rc<Choice>,
     /// Bricks per channel that it may use.
     room: u64,
-    /// Its position among the viewports, the one with the least to load first.
+    /// Its position among the viewports. Slices come first, and of these the one with the least to
+    /// load.
     pub(crate) turn: usize,
 }
 
@@ -111,6 +112,16 @@ impl<'a> Scene<'a> {
             [wanted, .., coarsest] => self.cost_of(wanted) <= self.cost_of(coarsest),
             _ => false,
         }
+    }
+
+    /// Whether the level in between is here sooner than the wanted one. That is not so if it is in
+    /// thicker chunks.
+    pub(crate) fn has_cheap_preview(&self) -> bool {
+        let cost = |wanted| {
+            let mut loaded = self.choice.loaded();
+            loaded.find(|(purpose, _)| *purpose == wanted).map(|(_, seen)| self.cost_of(seen))
+        };
+        cost(Purpose::Preview) < cost(Purpose::Wanted)
     }
 
     fn cost_of(&self, seen: &InSight) -> u64 {

@@ -265,7 +265,7 @@ export class LensEngine {
   /** A window for a channel whose file does not state one, the values that were seen, and
    * whether they look like labels. `null` for labels, for photos and for data without any
    * difference. A glance is for the first picture: it looks at a few places only, and may miss
-   * what is rare. All that is in sight is loaded before the samples for a full look. */
+   * what is rare. What somebody waits for is loaded before the samples for a full look. */
   contrast(
     channel: number,
     { isGlance = false }: { isGlance?: boolean } = {},

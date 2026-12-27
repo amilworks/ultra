@@ -125,6 +125,22 @@ describe("WorkOS hosted auth redirect", () => {
     expect(clear).toContain("setAuthUser(null);");
   });
 
+  it("takes the folders of one account away before the next one comes, and loads that one's own", () => {
+    const source = readSource("src/App.tsx");
+    const start = source.indexOf("const clearAuthViewState = useCallback");
+    const clear = source.slice(start, source.indexOf("}, [", start));
+    expect(clear).toContain("setResourceCollections([]);");
+    expect(clear).toContain("setActiveResourceCollectionId(null);");
+    expect(clear).toContain("setActiveResourceCollectionSnapshot(null);");
+    // Somebody is signed in before and after, so that alone would load nothing.
+    for (const load of ["const request = buildResourceListRequest(apiClient,", "void loadResourceFolders(apiClient, {"]) {
+      const from = source.indexOf(load);
+      expect(from).toBeGreaterThan(-1);
+      const reloadsFor = source.indexOf("}, [", from);
+      expect(source.slice(reloadsFor, source.indexOf("]);", reloadsFor))).toContain("notesRecoveryScope,");
+    }
+  });
+
   it("keeps the WorkOS workspace mounted when only BisQue credentials are unlinked", () => {
     const source = readSource("src/App.tsx");
     const start = source.indexOf("const unlinkBisqueAccount = useCallback");

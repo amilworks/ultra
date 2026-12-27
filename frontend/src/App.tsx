@@ -6570,6 +6570,7 @@ export function App() {
     activeResourceCollection?.collection_id,
     authStatus,
     debouncedResourceQuery,
+    notesRecoveryScope,
     resourceKindFilter,
     resourceRefreshToken,
     resourceSharingFilter,
@@ -6633,6 +6634,7 @@ export function App() {
     activeResourceCollectionId,
     apiClient,
     authStatus,
+    notesRecoveryScope,
     resourceCollectionRefreshToken,
     resourceStatusFilter,
     debouncedResourceQuery,
@@ -8137,6 +8139,9 @@ export function App() {
     setResourceViewerContext(null);
     forgetFiles();
     setResources([]);
+    setResourceCollections([]);
+    setActiveResourceCollectionId(null);
+    setActiveResourceCollectionSnapshot(null);
     setResourcesLoading(false);
     setResourcesError(null);
     setConversationDeletingById({});

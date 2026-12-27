@@ -204,7 +204,8 @@ fn what_the_picture_does_not_need_may_be_broken() {
     fails(&folder, &at("0,0,64"), "0/c/0/0/1/0/0: a chunk has 6 bytes");
 }
 
-/// None of these has a chunk, so nothing of this size is ever read.
+/// None of these has a chunk, so nothing of this size is ever read. The first one has too many
+/// bricks to find out that all of them are empty.
 #[test]
 fn a_volume_that_does_not_fit_shows_a_coarser_level_or_is_refused() {
     let folder = Folder::new("large");
@@ -213,8 +214,8 @@ fn a_volume_that_does_not_fit_shows_a_coarser_level_or_is_refused() {
     for level in ["0", "1"] {
         fs::remove_dir_all(folder.path(&format!("store/{level}/c"))).unwrap();
     }
-    set(&folder, "store/0/zarr.json", "/shape", json!([1, 1, 1200, 1200, 1200]));
-    set(&folder, "store/1/zarr.json", "/shape", json!([1, 1, 300, 300, 300]));
+    set(&folder, "store/0/zarr.json", "/shape", json!([1, 1, 1400, 1400, 1400]));
+    set(&folder, "store/1/zarr.json", "/shape", json!([1, 1, 350, 350, 350]));
     let (store, picture) = (folder.path("store"), folder.path("picture.png"));
     let options = ["--look", "volume", "--size", "1500x1500", "--channel", "0:0:255"];
     let command = [&["render", &store, &picture][..], &options].concat();

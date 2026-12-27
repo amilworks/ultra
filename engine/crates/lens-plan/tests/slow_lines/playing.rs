@@ -217,6 +217,25 @@ fn slices_beside_a_volume_that_plays_come_with_it() {
     assert!(played.ms < 1.2 * alone, "{played:?}, and the volumes need {alone} ms");
 }
 
+/// At rest it is finer than its size allows. If a step waited for that, too, each would take the
+/// longest time that the view waits for details.
+#[test]
+fn a_mostly_empty_volume_plays_as_quickly_as_what_fits_arrives() {
+    let cubes = |_| UVec3::splat(128);
+    let mut info = source(UVec3::splat(1024), VoxelType::U16, &halved(4, UVec3::ONE), cubes);
+    info.times = 30;
+    let mut browser = Browser::new(info, &[Look::Volume], 1, GIGABIT);
+    browser.is_empty = |(_, [x, y, z, ..])| x != y || y != z;
+    let level = |plan: &Plan| plan.report.viewports[0].detail.level;
+    browser.until(complete);
+    assert_eq!(level(&browser.plan), 0);
+    browser.set(|view| view.playing = Some(Playing::Time));
+    browser.until(|plan| plan.report.loading == 0 && complete(plan));
+    let played = play(&mut browser, 10, 100.0);
+    assert!(played.longest < 300.0 && played.holes == 0, "{played:?}");
+    assert_eq!(level(&browser.plan), 1);
+}
+
 /// While the details of a step are on their way, a coarse chunk that has many more is there, too.
 #[test]
 fn steps_that_share_a_coarse_chunk_play_faster_than_their_details_come() {

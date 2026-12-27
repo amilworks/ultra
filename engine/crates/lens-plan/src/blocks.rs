@@ -11,7 +11,7 @@ use lens_core::{
 use crate::{
     atlas::BrickId,
     frame::AtlasSpec,
-    loading::{Urgency, Wish},
+    loading::{Loader, Urgency, Wish},
     planner::Limits,
     quick::QuickMap,
     sight::stages,
@@ -169,7 +169,7 @@ struct Fetch {
 }
 
 impl Blocks<'_> {
-    fn shape(self, brick: BrickShape, level: u32) -> BlockShape {
+    pub(crate) fn shape(self, brick: BrickShape, level: u32) -> BlockShape {
         let whole = ChunkShape { x: 1, y: 1, z: 1, c: 1, t: 1 };
         let chunk = self.info.levels.get(level as usize).map_or(whole, |level| level.chunk);
         if self.info.semantics == Semantics::Rgb {
@@ -189,6 +189,12 @@ impl Blocks<'_> {
     /// The block that brings a brick.
     pub(crate) fn block_of(self, (brick, key): BrickId) -> (BrickShape, BlockKey) {
         (brick, self.shape(brick, key.level).block_of(key))
+    }
+
+    /// Whether a brick will not arrive unless somebody does something about it. Nearly always all
+    /// of them do, and nobody has to look for blocks.
+    pub(crate) fn is_lost(self, loader: &Loader, brick: BrickId) -> bool {
+        !loader.is_well() && loader.has_given_up(&self.block_of(brick))
     }
 
     fn fetch(self, brick: BrickShape, shape: BlockShape, block: BlockKey) -> Fetch {

@@ -828,7 +828,9 @@ a stage without a size is not sent.
 canvas of its own: when the GPU process of Chromium ends, the canvases that are there are emptied
 some time later, and nothing says so when they are read. They are packed by the processor and not by
 the graphics card. That is as fast as the pictures come, is the same on every machine, and goes on
-when the GPU process ends. `video/mp4.ts` writes the file, because no browser does.
+when the GPU process ends. `video/mp4.ts` writes the file, because no browser does. The engine is told
+what a video goes through, but not that time plays if there is a volume: that would be shown no finer
+than its size allows, and coarser than in a saved picture.
 
 **Parts.** `components/viewer/ViewerFrame`, `ViewerPanel`, `ViewerZoomToolbar` and
 `ViewerMetadata` are shared with the other viewers. A control that is missing there and

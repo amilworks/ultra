@@ -197,7 +197,7 @@ mod tests {
         let level = |scale| {
             let sight = Sight::Plane(plane(&info, scale, extent(500.0, 500.0), Slab::default()));
             let choice = sight.choose(PLANAR, 400, 0);
-            assert!(!choice.limited);
+            assert!(!choice.is_limited());
             choice.levels[0].level
         };
         assert_eq!(
@@ -226,7 +226,7 @@ mod tests {
         let level = |scale, room| {
             let sight = Sight::Plane(plane(&info, scale, extent(500.0, 500.0), Slab::default()));
             let choice = sight.choose(PLANAR, room, 0);
-            (choice.levels[0].level, choice.limited)
+            (choice.levels[0].level, choice.is_limited())
         };
         assert_eq!(level(4.0, 400), (0, false), "level 0 keeps every slice");
         assert_eq!(level(4.0, 20), (2, true), "too many bricks");
@@ -238,7 +238,7 @@ mod tests {
         let info = source(UVec3::new(2560, 2560, 8), &[UVec3::ONE]);
         let sight = Sight::Plane(plane(&info, 10.0, extent(256.0, 256.0), Slab::default()));
         let choice = sight.choose(PLANAR, 4, 0);
-        assert!(choice.limited);
+        assert!(choice.is_limited());
         assert_eq!((choice.levels[0].bricks.len(), choice.left_out), (4, 96));
         let middle = BrickBox { min: UVec3::new(4, 4, 4), dims: UVec3::new(2, 2, 1) };
         assert_eq!(choice.levels[0].window, middle);

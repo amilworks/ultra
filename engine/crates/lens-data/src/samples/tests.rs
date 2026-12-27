@@ -177,7 +177,7 @@ proptest! {
 
         let no_data = no_data.filter(|_| to != VoxelType::F32).map(|code| to.no_data(code));
         let stats = measure(to, no_data, size, (&brick, target));
-        prop_assert_eq!(stats, BrickStats { range, has_missing, absent: false });
+        prop_assert_eq!(stats, BrickStats { range, has_missing, absent: false, parts: 0 });
 
         // One sample less, on either side.
         let last = |place| places(size, place).max().unwrap();
@@ -211,4 +211,36 @@ fn bytes_are_turned_around_in_every_sample() {
     assert_eq!(turned(DataType::F16), [1, 0, 3, 2, 5, 4, 7, 6]);
     assert_eq!(turned(DataType::I32), [3, 2, 1, 0, 7, 6, 5, 4]);
     assert_eq!(turned(DataType::F64), [7, 6, 5, 4, 3, 2, 1, 0]);
+}
+
+/// Each of them alone, also in a brick at the edge of the data.
+#[test]
+fn an_eighth_that_varies_is_named() {
+    let steps = [1, 8, 64];
+    let named = |size, codes: &[(usize, u8)]| {
+        let mut brick = vec![7; 512];
+        for (at, code) in codes {
+            brick[*at] = *code;
+        }
+        let place = Place { first: 0, steps };
+        measure_eighths(VoxelType::U8, Some(9.0), (size, [4; 3]), (&brick, place))
+    };
+    for part in 0..8_usize {
+        let at = |x, y, z| {
+            let corner = [part & 1, part >> 1 & 1, part >> 2].map(|upper| upper * 4);
+            corner[0] + x + (corner[1] + y) * steps[1] + (corner[2] + z) * steps[2]
+        };
+        let stats = named([8; 3], &[(at(3, 0, 3), 5)]);
+        assert_eq!((stats.range, stats.parts), (Some((5.0, 7.0)), 1 << part));
+        let stats = named([8; 3], &[(at(0, 3, 0), 9)]);
+        assert!(stats.has_missing && stats.range == Some((7.0, 7.0)));
+        assert_eq!(stats.parts, 1 << part, "a hole is a reason, too");
+        // The data ends in the middle of the last eighth.
+        assert_eq!(named([6, 6, 5], &[(at(1, 1, 0), 5)]).parts, 1 << part);
+        assert_eq!(named([6, 6, 5], &[(at(2, 1, 0), 5)]).parts, u8::from(part & 1 == 0) << part);
+    }
+    assert_eq!(named([8, 3, 8], &[(0, 5)]).parts, 1, "nothing is in four of them");
+    let upper: Vec<_> = (256..512).map(|at| (at, 5)).collect();
+    let stats = named([8; 3], &upper);
+    assert_eq!((stats.range, stats.parts), (Some((5.0, 7.0)), 0), "each has one value");
 }

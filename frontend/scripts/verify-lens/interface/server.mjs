@@ -88,7 +88,9 @@ const answerFor = async ({ file, part, request, response }, changes) => {
     askMock(request, response);
   } else {
     const kept = "private, max-age=604800, immutable";
-    send(response, "application/octet-stream", file.chunk(part), kept);
+    const chunk = file.chunk(part);
+    if (chunk) send(response, "application/octet-stream", chunk, kept);
+    else response.writeHead(404, { "X-Ultra-Lens": "absent", "Cache-Control": kept }).end();
   }
 };
 

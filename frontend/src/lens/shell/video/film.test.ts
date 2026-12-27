@@ -96,20 +96,20 @@ describe("a video", () => {
     expect(stateOf(session)).toEqual(before);
   });
 
-  it("tells the engine what it goes through, until it is over", async () => {
-    const { session, engine, plan, make } = open(CELLS, { time: 7 });
+  it.each([
+    { of: "slices", view: "2d", label: "Time", said: ["time 0", "time 1", "time 2", "null 7"] },
+    // While time plays, the engine may show a volume coarser than at rest.
+    { of: "a volume", view: "volume", label: "Time", said: ["null 0", "null 1", "null 2", "null 7"] },
+    { of: "both", view: "slices", label: "Time", said: ["null 0", "null 1", "null 2", "null 7"] },
+    { of: "a volume that stands still", view: "slices", label: "Z", said: ["z 7", "null 7"] },
+  ] as const)("tells the engine what it goes through: $label of $of", async (one) => {
+    const { session, engine, plan, make } = open(CELLS, { time: 7, view: one.view });
     vi.mocked(session.capture).mockRestore();
     engine.told.length = 0;
-    await make(plan("Time", { last: 2 }));
-    const views = () => engine.told.flatMap((one) => ("view" in one ? [one.view] : []));
-    await vi.waitFor(() =>
-      expect(views().map(({ playing, time }) => `${playing} ${time}`)).toEqual([
-        "time 0",
-        "time 1",
-        "time 2",
-        "null 7",
-      ]),
-    );
+    await make(plan(one.label, { first: 0, last: 2 }));
+    const views = () => engine.told.flatMap((told) => ("view" in told ? [told.view] : []));
+    const said = () => views().map(({ playing, time }) => `${playing} ${time}`);
+    await vi.waitFor(() => expect([...new Set(said())]).toEqual(one.said));
   });
 
   it("has a canvas of its own for each picture, because a browser may empty one", async () => {

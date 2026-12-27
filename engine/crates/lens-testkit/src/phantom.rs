@@ -188,28 +188,37 @@ impl Phantom {
     #[must_use]
     pub fn brick(&self, shape: BrickShape, key: BrickKey) -> (BrickStats, Vec<u8>) {
         let level = self.info.levels.get(key.level as usize).unwrap().geometry.size;
-        let mut range: Option<(f64, f64)> = None;
-        let mut has_missing = false;
+        let nothing = BrickStats { range: None, has_missing: false, absent: false, parts: 0 };
+        let (mut brick, mut eighths) = (nothing, [nothing; 8]);
         let mut bytes = Vec::new();
         for stored in positions(shape.stored_size()) {
             let mut index = UVec3::from(key.coord) * shape.size();
+            let mut eighth = 0;
             for (axis, step) in shape.order().into_iter().zip(stored.to_array()) {
                 index[axis.index()] += step;
+                eighth |= usize::from(step >= shape.size()[axis.index()] / 2) << axis.index();
             }
             if index.cmpge(level).any() {
                 bytes.extend(self.garbage());
                 continue;
             }
             let code = self.code(key.level, key.time, key.channel, index);
-            match code {
-                None => has_missing = true,
-                Some(code) => {
-                    range = Some(range.map_or((code, code), |(l, h)| (l.min(code), h.max(code))));
+            for BrickStats { range, has_missing, .. } in [&mut brick, &mut eighths[eighth]] {
+                match code {
+                    None => *has_missing = true,
+                    Some(code) => {
+                        let around = |(low, high): (f64, f64)| (low.min(code), high.max(code));
+                        *range = Some(range.map_or((code, code), around));
+                    }
                 }
             }
             self.write(code, MISSING_F32, &mut bytes);
         }
-        (BrickStats { range, has_missing, absent: false }, bytes)
+        if !shape.is_planar() {
+            let parts = eighths.iter().enumerate();
+            brick.parts = parts.map(|(part, stats)| u8::from(stats.is_stored()) << part).sum();
+        }
+        (brick, bytes)
     }
 
     /// A block as the reader delivers it: every brick, and the samples and cells of those

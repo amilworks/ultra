@@ -9,8 +9,9 @@ mod lost;
 mod on_screen;
 mod playing;
 mod saving;
+mod sparse;
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, rc::Rc};
 
 use lens_core::{
     Axis, BrickShape, ChannelInfo, Semantics, ValueScale, VoxelType, Window,
@@ -59,7 +60,11 @@ struct Simulation {
     dense: bool,
     /// The file has no data anywhere.
     vacant: bool,
+    /// What is in the bricks, if a test says so.
+    content: Option<Content>,
 }
+
+type Content = Rc<dyn Fn(&BrickKey) -> BrickStats>;
 
 /// Red alone, or sharp red over coarse green and blue, would be colours that the file does not
 /// have. So each place has all three or none.
@@ -93,18 +98,24 @@ impl Simulation {
             failure: Failure::Damaged,
             dense: false,
             vacant: false,
+            content: None,
         }
     }
 
     /// Some bricks are empty, some constant, most are neither.
     fn stats(&self, key: &BrickKey) -> BrickStats {
         let [x, y, z] = key.coord;
-        let varied = BrickStats { range: Some((0.0, 90.0)), has_missing: false, absent: false };
+        let range = Some((0.0, 90.0));
+        let varied = BrickStats { range, has_missing: false, absent: false, parts: 255 };
+        let nothing = BrickStats { range: None, has_missing: true, absent: true, parts: 0 };
+        if let Some(content) = &self.content {
+            return content(key);
+        }
         match (x * 7 + y * 5 + z * 3 + key.channel + key.time) % 11 {
-            _ if self.vacant => BrickStats { range: None, has_missing: true, absent: true },
+            _ if self.vacant => nothing,
             _ if self.dense => varied,
-            0 => BrickStats { range: Some((0.0, 0.0)), ..varied },
-            1 => BrickStats { range: None, has_missing: true, absent: true },
+            0 => BrickStats { range: Some((0.0, 0.0)), parts: 0, ..varied },
+            1 => nothing,
             _ => varied,
         }
     }
@@ -1198,5 +1209,19 @@ proptest! {
         let channels: Vec<_> = view.channels.iter().map(|c| c.channel).collect();
         prop_assert_eq!(&sim.last.report.channels, &channels);
         prop_assert_eq!(sim.last.report.shown, Moment::of(sim.planner.source().unwrap(), view));
+    }
+}
+
+/// Coarser bricks reach further beyond the picture.
+#[test]
+fn only_what_stands_in_for_the_wanted_level_counts_for_the_range() {
+    let mut sim = Simulation::new(stack(1, 1), &[Look::Z], limits(256));
+    sim.content = Some(Rc::new(|key| {
+        let range = Some((0.0, f64::from(key.level)));
+        BrickStats { range, has_missing: false, absent: false, parts: 0 }
+    }));
+    for (level, largest) in [(3, 3.0), (2, 2.0), (0, 0.0)] {
+        sim.send(|job| job.request.key.level >= level);
+        assert_eq!(sim.report(0).channels[0].range, Some([0.0, largest]));
     }
 }

@@ -20,8 +20,9 @@ resolution of the screen, needs to be there.
 - A second, small texture holds the smallest and largest code of every **cell** of 8³ samples.
   Rays pass empty cells in one step too. The reader measures cells when it cuts the brick.
 - Bricks have **no border** of repeated samples. A position between two bricks looks both up.
-- One resolution level per viewport. If the best one does not fit, the next coarser one is
-  used and reported.
+- One resolution level per viewport. If the best one does not fit, the finest one that does is
+  used and reported. Of a volume, bricks that take no memory do not count. The coarser level and a
+  sample tell how many those are, if there are at most 8,192 bricks and eight times as many as fit.
 
 ## Measured
 

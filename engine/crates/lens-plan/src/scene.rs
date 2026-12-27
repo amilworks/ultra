@@ -13,7 +13,7 @@ use lens_core::{
 };
 
 use crate::{
-    atlas::{Atlas, BrickId, Place},
+    atlas::{Atlas, BrickId, Place, Resident},
     cameras::Subject,
     frame::{
         Channel, Filter, Line, PageEntry, PageWindow, Pass, PassKind, PlaneGrid, PlaneLevel,
@@ -26,14 +26,19 @@ use crate::{
     sight::{Choice, InSight, PlaneSight, Purpose, Sight, VolumeSight},
 };
 
-/// Whether a brick is in memory and can be shown. The colours of a picture are right only together,
+/// A brick that is in memory and can be shown. The colours of a picture are right only together,
 /// and one of them may be gone, because memory is given up brick by brick.
-pub(crate) fn is_there(subject: Subject<'_>, atlas: &Atlas, (shape, key): &BrickId) -> bool {
-    let is_loaded = |channel| atlas.get(&(*shape, BrickKey { channel, ..*key })).is_some();
-    match subject.info.semantics {
-        Semantics::Rgb => subject.view.channels.iter().all(|color| is_loaded(color.channel)),
-        Semantics::Intensity | Semantics::Labels => is_loaded(key.channel),
-    }
+pub(crate) fn resident<'a>(
+    subject: Subject<'_>,
+    atlas: &'a Atlas,
+    id: &BrickId,
+) -> Option<&'a Resident> {
+    let (shape, key) = *id;
+    let is_loaded = |channel| atlas.get(&(shape, BrickKey { channel, ..key })).is_some();
+    let colors = &subject.view.channels;
+    let is_right = subject.info.semantics != Semantics::Rgb
+        || colors.iter().all(|color| is_loaded(color.channel));
+    atlas.get(id).filter(|_| is_right)
 }
 
 /// A viewport at one moment, with everything decided except which bricks are in memory.
@@ -243,16 +248,15 @@ impl<'a> Scene<'a> {
         self.choice.levels.last().into_iter().flat_map(|seen| self.every_id(seen))
     }
 
-    /// The finest level that is complete for a channel. `there` tells whether a brick is.
-    pub(crate) fn complete_level(
+    /// The finest of the coarser levels that is complete for a channel. `there` tells whether a
+    /// brick is.
+    pub(crate) fn stand_in(
         &self,
         channel: u32,
         there: impl Fn(&BrickId) -> bool,
     ) -> Option<&InSight> {
-        if self.choice.left_out > 0 {
-            return None;
-        }
-        self.choice.levels.iter().find(|seen| self.ids(seen, channel).all(|id| there(&id)))
+        let mut coarser = self.choice.levels.iter().skip(1);
+        coarser.find(|seen| self.ids(seen, channel).all(|id| there(&id)))
     }
 
     /// Whether any of the data is in sight. Bricks of the coarser levels reach further, so some of
@@ -304,8 +308,8 @@ impl<'a> Scene<'a> {
 
     /// Writes the pass that shows these channels. Their windows are known.
     ///
-    /// Once every brick of the wanted level is there, coarser levels are left out. The pass
-    /// then stays the same when they come and go.
+    /// Once every brick of a level is there, coarser levels are left out. The pass then stays the
+    /// same when they come and go.
     ///
     /// A program that looks at channels together is made for so many of them. The others take part
     /// in it without values, so that nobody has to wait for another program when one appears.
@@ -322,23 +326,12 @@ impl<'a> Scene<'a> {
             .map(|channel| (channel, tone(channel)))
             .filter(|(_, tone)| tone.is_some() || is_mixed)
             .collect();
-        let is_complete = self.choice.levels.first().is_some_and(|seen| {
-            channels
-                .iter()
-                .filter(|(_, tone)| tone.is_some())
-                .all(|(c, _)| self.ids(seen, c.channel).all(|id| atlas.get(&id).is_some()))
-        });
-        let levels: Vec<&InSight> = self
-            .choice
-            .levels
-            .iter()
-            .take(if is_complete { 1 } else { usize::MAX })
-            .filter(|seen| !seen.bricks.is_empty())
-            .collect();
 
-        let mut windows = Vec::with_capacity(levels.len());
+        let mut levels: Vec<&InSight> = Vec::with_capacity(self.choice.levels.len());
+        let mut windows = Vec::with_capacity(levels.capacity());
         let mut pages = Vec::new();
-        for seen in &levels {
+        for seen in &self.choice.levels {
+            let mut is_complete = true;
             let window = PageWindow {
                 level: seen.level,
                 min: seen.window.min,
@@ -355,7 +348,8 @@ impl<'a> Scene<'a> {
                 pages.resize(end, PageEntry::UNMAPPED);
                 for &coord in &seen.bricks {
                     let id = self.id(channel.channel, seen.level, coord);
-                    let brick = atlas.get(&id).filter(|_| is_there(self.subject, atlas, &id));
+                    let brick = resident(self.subject, atlas, &id);
+                    is_complete &= brick.is_some();
                     let entry = window.index(number, coord).and_then(|i| pages.get_mut(i as usize));
                     let (Some(entry), Some(brick)) = (entry, brick) else { continue };
                     let peak = || self.peak(*tone, &brick.stats, labels);
@@ -369,7 +363,13 @@ impl<'a> Scene<'a> {
                     };
                 }
             }
-            windows.push(window);
+            if !seen.bricks.is_empty() {
+                levels.push(seen);
+                windows.push(window);
+            }
+            if is_complete {
+                break;
+            }
         }
 
         Pass {
@@ -664,7 +664,8 @@ mod tests {
         let mut atlas = Atlas::new(AtlasSpec { pages: UVec3::ONE, voxel: info.voxel });
         let brick =
             |channel| (BrickShape::CUBE, BrickKey { time: 0, channel, level: 0, coord: [0, 0, 0] });
-        let stats = BrickStats { range: Some((1.0, 1.0)), has_missing: false, absent: false };
+        let range = Some((1.0, 1.0));
+        let stats = BrickStats { range, has_missing: false, absent: false, parts: 0 };
         for channel in [0, 1] {
             atlas.arrive(brick(channel), stats);
         }
@@ -674,8 +675,8 @@ mod tests {
             info.semantics = semantics;
             let (view, stage) = look_at(&info, &[Look::Z]);
             let subject = Subject { info: &info, view: &view, stage: &stage };
-            let found = [0, 1, 2].map(|channel| is_there(subject, &atlas, &brick(channel)));
-            assert_eq!(found, expected, "{semantics:?}");
+            let found = [0, 1, 2].map(|channel| resident(subject, &atlas, &brick(channel)));
+            assert_eq!(found.map(|brick| brick.is_some()), expected, "{semantics:?}");
         }
     }
 

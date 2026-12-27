@@ -59,23 +59,35 @@ fn stage() -> Stage {
     }
 }
 
-fn hand_over(planner: &mut Planner, jobs: &[Job], now: f64) {
-    let stats = BrickStats { range: Some((0.0, 90.0)), has_missing: false, absent: false };
+/// Every brick is full, or only those in the plane between two edges of the cube.
+fn stats(key: &BrickKey, is_empty: bool) -> BrickStats {
+    let full =
+        BrickStats { range: Some((0.0, 90.0)), has_missing: false, absent: false, parts: 255 };
+    match key.coord {
+        _ if !is_empty => full,
+        [x, y, _] if x == y => BrickStats { parts: 0b1001_1001, ..full },
+        _ => BrickStats { range: Some((0.0, 0.0)), parts: 0, ..full },
+    }
+}
+
+fn hand_over(planner: &mut Planner, jobs: &[Job], now: f64, is_empty: bool) {
     for job in jobs {
         let source = planner.source().unwrap();
         let request = job.request;
         let grid = request.brick.grid(source.levels[request.key.level as usize].geometry.size);
         let channels = u32::try_from(source.channels.len()).unwrap();
         let bricks = request.shape.bricks_of(request.key, grid, channels, source.times);
-        let bricks: Vec<(BrickKey, BrickStats)> = bricks.map(|key| (key, stats)).collect();
+        let bricks: Vec<(BrickKey, BrickStats)> =
+            bricks.map(|key| (key, stats(&key, is_empty))).collect();
         planner.arrived(job, &bricks, now);
     }
 }
 
-/// Four viewports of a cube on a large screen, with everything loaded that they ask for.
-fn at_rest(info: SourceInfo) -> (Planner, f64) {
+/// Four viewports of a cube on a large screen, with everything loaded that they ask for. One that
+/// is mostly empty has more memory, so that as many bricks are in sight as possible.
+fn at_rest(info: SourceInfo, is_empty: bool) -> (Planner, f64) {
     let mut planner = Planner::new(Limits {
-        gpu_bytes: 512 << 20,
+        gpu_bytes: if is_empty { 1 << 30 } else { 512 << 20 },
         slices_bytes: None,
         texture_edge: 2048,
         cube_edge: 64,
@@ -96,17 +108,21 @@ fn at_rest(info: SourceInfo) -> (Planner, f64) {
     loop {
         let plan = planner.plan(now);
         if plan.start.is_empty() {
+            assert!(!is_empty || plan.report.viewports[3].channels[0].wanted == 4096);
             return (planner, now);
         }
-        hand_over(&mut planner, &plan.start, now);
+        hand_over(&mut planner, &plan.start, now, is_empty);
         now += 1.0;
     }
 }
 
 fn plan(criterion: &mut Criterion) {
-    for (edge, channels, times) in [(512, 1, 1), (1024, 1, 1), (2048, 1, 1), (2048, 8, 200)] {
-        let (mut planner, mut now) = at_rest(cube(edge, channels, times));
-        let mut group = criterion.benchmark_group(format!("{edge} cubed, {channels} channels"));
+    let full = [(512, 1, 1), (1024, 1, 1), (2048, 1, 1), (2048, 8, 200)].map(|cube| (cube, false));
+    for ((edge, channels, times), is_empty) in full.into_iter().chain([((2048, 2, 1), true)]) {
+        let (mut planner, mut now) = at_rest(cube(edge, channels, times), is_empty);
+        let empty = if is_empty { ", mostly empty" } else { "" };
+        let mut group =
+            criterion.benchmark_group(format!("{edge} cubed, {channels} channels{empty}"));
         group.bench_function("nothing changed", |bencher| {
             bencher.iter(|| {
                 now += 0.001;
@@ -120,7 +136,7 @@ fn plan(criterion: &mut Criterion) {
                     now += 0.001;
                     planner.gesture(3, Gesture::Orbit { dx: 3.0, dy: 1.0 });
                     let plan = planner.plan(now);
-                    hand_over(&mut planner, &plan.start, now);
+                    hand_over(&mut planner, &plan.start, now, is_empty);
                     plan
                 },
                 BatchSize::PerIteration,
@@ -134,7 +150,7 @@ fn plan(criterion: &mut Criterion) {
                     view.time = (view.time + 1) % times;
                     planner.set_view(&view);
                     let plan = planner.plan(now);
-                    hand_over(&mut planner, &plan.start, now);
+                    hand_over(&mut planner, &plan.start, now, is_empty);
                     plan
                 });
             });

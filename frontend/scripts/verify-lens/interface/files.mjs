@@ -412,9 +412,35 @@ export const DEEP = {
 };
 const BYTES = Buffer.from(Array.from({ length: 1024 * 1024 }, (_, i) => i % 251));
 
+/** Its finest level has 268 MB, and a phone has less memory for pictures. But only a branch goes
+ * through it, and the store has no chunks for what is empty. The layers of the branch are bright
+ * and dark in turn, and coarser levels have their average. So one can see which level is shown. */
+export const BRANCH = {
+  id: "lens_branch",
+  name: "branch.tif",
+  /** How bright the middle is seen, of 255. */
+  brightness: { finest: 255, coarser: 155 },
+  document: () => {
+    const grid = { size: [512, 512, 512], chunk: [64, 64, 64], levels: 4, type: "uint16" };
+    return documentOf({ ...grid, ultra: { channels: [{ window: WINDOW }] } });
+  },
+  chunk: (inStore) => {
+    const [level, , , , part, row, column] = inStore.split("/").map(Number);
+    const codes = new Uint16Array(64 ** 3);
+    for (let i = 0; i < codes.length; i += 1) {
+      const x = (64 * column + (i & 63)) << level;
+      const y = (64 * row + ((i >> 6) & 63)) << level;
+      const z = (64 * part + (i >> 12)) << level;
+      const isWithin = Math.abs(x - y) < 16 && Math.abs(z - 256) < 16;
+      if (isWithin) codes[i] = STEP * (level > 0 ? 155 : z % 2 === 0 ? 55 : 255);
+    }
+    return codes.some(Boolean) ? Buffer.from(codes.buffer) : null;
+  },
+};
+
 export const FILES = [
   ...[CELLS, YEAST, MITOSIS, HEAD, PLAIN, PHOTO, DARK, HEIGHTS],
-  ...[HOLLOW, UNSTAINED, MASKS, NUCLEI, STORE, TISSUE, SCREEN, PLATE, DOSES, DEEP],
+  ...[HOLLOW, UNSTAINED, MASKS, NUCLEI, STORE, TISSUE, SCREEN, PLATE, DOSES, DEEP, BRANCH],
 ];
 
 /** As the server lists them. */

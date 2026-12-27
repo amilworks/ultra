@@ -6,11 +6,16 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    hash::{BuildHasherDefault, Hasher},
+    hash::{BuildHasher, BuildHasherDefault, Hash, Hasher},
 };
 
 pub(crate) type QuickMap<K, V> = HashMap<K, V, BuildHasherDefault<QuickHasher>>;
 pub(crate) type QuickSet<K> = HashSet<K, BuildHasherDefault<QuickHasher>>;
+
+/// A number that looks like chance, but is always the same for the same key.
+pub(crate) fn hash(key: impl Hash) -> u64 {
+    BuildHasherDefault::<QuickHasher>::default().hash_one(key)
+}
 
 /// Adds and multiplies, one number after the other.
 #[derive(Debug, Default)]
@@ -61,8 +66,6 @@ impl Hasher for QuickHasher {
 
 #[cfg(test)]
 mod tests {
-    use std::hash::BuildHasher;
-
     use lens_core::{Axis, BrickKey, BrickShape};
 
     use super::*;
@@ -74,9 +77,7 @@ mod tests {
             for at in 0..4096_u32 {
                 let coord = [at % 32, at / 32 % 16, at / 512];
                 for (time, channel, level) in [(0, 0, 0), (0, 1, 0), (0, 0, 1), (1, 0, 0)] {
-                    let key = BrickKey { time, channel, level, coord };
-                    hashes
-                        .push(BuildHasherDefault::<QuickHasher>::default().hash_one((brick, key)));
+                    hashes.push(hash((brick, BrickKey { time, channel, level, coord })));
                 }
             }
         }

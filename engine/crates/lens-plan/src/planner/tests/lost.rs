@@ -251,7 +251,8 @@ fn a_colour_picture_does_not_go_on_without_one_of_its_colours() {
     info.semantics = Semantics::Rgb;
     let mut sim = Simulation::new(info, &[Look::Z], limits(256));
     sim.plan();
-    let stats = BrickStats { range: Some((1.0, 1.0)), has_missing: false, absent: false };
+    let range = Some((1.0, 1.0));
+    let stats = BrickStats { range, has_missing: false, absent: false, parts: 0 };
     for job in mem::take(&mut sim.open) {
         let (block, bricks) = (job.request.key, job.request.shape.bricks);
         let coord = (UVec3::from(block.coord) * bricks).to_array();

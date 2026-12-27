@@ -85,8 +85,9 @@ appears only in the two web crates.
    [on its way](docs/adr/0015-requests-follow-the-line.md) as the line needs.
 4. Arriving bricks get a **slot** in the atlas, one large GPU texture. If it is full, the
    brick that has not been drawn for the longest time gives way. A brick with a single value
-   takes no slot. A second, small texture holds the range of values in every cell of 8³
-   samples.
+   takes no slot, so a volume that is mostly empty is shown
+   [finer](crates/lens-plan/src/planner/sparse.rs) than its size allows. A second, small texture
+   holds the range of values in every cell of 8³ samples.
 5. The planner writes the **page table**: for every visible brick of every level, where it
    is. It is written from scratch whenever something changes, so it cannot drift from the
    truth.
@@ -121,7 +122,9 @@ are asked for again.
 Data that does not fit is shown at the level that does, and the report says so. A picture
 never fails because a file is large. For a moment more may be under way than the table allows:
 the first parts of a picture wait only for each other, and the details of the slice with the least
-to load do not wait for a block that is cut from many large images.
+to load do not wait for a block that is cut from many large images. Of a volume that is mostly
+empty, up to eight times the GPU memory is loaded, but no more than 8,192 bricks. Most of that packs
+to hardly anything, and it is loaded only while nobody waits for anything else.
 
 The data workers keep 256 MiB of chunks between them, on a phone 48 MiB. While one of them puts a
 large block together it needs up to 60 MiB more, and WebAssembly never gives memory back. So a

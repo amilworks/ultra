@@ -1,6 +1,7 @@
 //! Turns a view into requests and a picture.
 
 mod saving;
+mod sparse;
 
 use std::{collections::BTreeMap, mem};
 
@@ -21,10 +22,11 @@ use crate::{
     moments::{Course, Heading, Moment, Progress, Timeline},
     on_screen::OnScreen,
     report::{Report, ViewportReport, describe},
-    scene::{Scene, device_rect, is_there},
+    scene::{Scene, device_rect, resident},
     sight::{InSight, Purpose},
 };
 use saving::save;
+use sparse::{Known, refine};
 
 /// What the device allows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +92,8 @@ enum Class {
     Slice,
     VolumePreview,
     Volume,
+    /// A volume in more detail than its size allows.
+    Finer,
     /// Something to see after the next steps,
     FirstAhead,
     /// and the next steps in full.
@@ -97,6 +101,8 @@ enum Class {
     /// The same for steps along an axis that nobody goes along.
     FirstGuess,
     Guess,
+    /// Steps beyond the next one, of a volume that is finer than its size allows.
+    Later,
 }
 
 impl Class {
@@ -117,7 +123,11 @@ impl Class {
             Self::Ahead => 8,
             Self::FirstGuess => 9,
             Self::Guess => 10,
-            Self::Held => 11,
+            // The next step comes first, or whoever goes on would wait for it. Those after that one
+            // come last, because this may need their room.
+            Self::Finer => 11,
+            Self::Later => 12,
+            Self::Held => 13,
         }
     }
 }
@@ -142,7 +152,8 @@ impl<'s, 'a> Want<'s, 'a> {
         steps: i32,
         class: impl Fn(Purpose) -> Class,
     ) -> impl Iterator<Item = Self> {
-        scene.choice.loaded().map(move |(purpose, seen)| {
+        let sample = scene.choice.sample.iter().map(|seen| (Purpose::Sparse, seen));
+        scene.choice.loaded().chain(sample).map(move |(purpose, seen)| {
             let class = class(purpose);
             Self { class, steps, purpose, scene, seen, missing: Vec::new() }
         })
@@ -156,11 +167,12 @@ impl<'s, 'a> Want<'s, 'a> {
     /// `is_next` tells whether earlier moments are on their way.
     fn urgency(&self, is_scrubbing: bool, is_next: bool, is_playing: bool) -> Urgency {
         match self.class {
+            Class::Finer => Urgency::Finer,
             Class::FirstSlice | Class::FirstVolume if is_next => Urgency::Next,
             Class::FirstSlice | Class::FirstVolume if self.scene.turn > 0 => Urgency::Beside,
             Class::Begun | Class::FirstSlice | Class::FirstVolume | Class::Sought => Urgency::First,
             Class::Ahead | Class::FirstAhead if is_playing => Urgency::Step,
-            Class::Ahead | Class::FirstAhead | Class::Held => Urgency::Ahead,
+            Class::Ahead | Class::FirstAhead | Class::Later | Class::Held => Urgency::Ahead,
             Class::Guess | Class::FirstGuess => Urgency::Guess,
             _ if is_scrubbing => Urgency::Passing,
             Class::SlicePreview | Class::Slice if self.scene.turn == 0 => Urgency::Slice,
@@ -170,12 +182,18 @@ impl<'s, 'a> Want<'s, 'a> {
 
     /// Asks for memory for each of them. Returns whether there was room for all.
     fn claim(&mut self, atlas: &mut Atlas) -> bool {
+        // Those that are missing count as if they took memory, so of a sparse level only some are
+        // claimed. The others follow when it is known how many of these do.
+        let mut missing = self.seen.sparse.unwrap_or(u64::MAX);
         for id in self.scene.every_id(self.seen) {
-            if self.class == Class::Held && atlas.get(&id).is_none() {
+            if (self.class == Class::Held || missing == 0) && atlas.get(&id).is_none() {
                 continue;
             }
             match atlas.claim(id) {
-                Claim::Missing { first: true } => self.missing.push(id),
+                Claim::Missing { first: true } => {
+                    self.missing.push(id);
+                    missing -= 1;
+                }
                 Claim::Missing { first: false } | Claim::There => {}
                 Claim::NoRoom => return false,
             }
@@ -205,6 +223,8 @@ pub struct Planner {
     /// The channels that cannot be loaded, as far as is known.
     lost: Vec<Lost>,
     on_screen: Vec<OnScreen>,
+    /// The level that every volume shows, by the number of the viewport.
+    shown: Vec<(u32, u32)>,
     atlas: Option<Atlas>,
     loader: Loader,
 }
@@ -221,6 +241,7 @@ impl Planner {
             timeline: Timeline::default(),
             lost: Vec::new(),
             on_screen: Vec::new(),
+            shown: Vec::new(),
             atlas: None,
             loader: Loader::new(limits.loading),
         }
@@ -234,6 +255,7 @@ impl Planner {
         self.timeline = Timeline::default();
         self.lost = Vec::new();
         self.on_screen = Vec::new();
+        self.shown = Vec::new();
         self.atlas = None;
         self.loader.clear()
     }
@@ -368,13 +390,17 @@ impl Planner {
         self.timeline.play(view.playing);
         self.timeline.ask(asked, now);
         let scrubs_until = self.timeline.scrubs_until();
-        let limit = self.limits.slices_bytes;
-        let scenes = look(subject, cuts, &self.cameras, (atlas.spec(), limit), asked);
+        let heading = self.timeline.heading(now);
+        let next = next_time(info, asked, heading).filter(|_| view.playing.is_none());
+        let known = Known { atlas, loader: &self.loader, blocks, shown: &self.shown, next };
+        let scenes = look(subject, cuts, &self.cameras, &known, asked);
+        let volumes = scenes.iter().filter(|scene| scene.normal().is_none());
+        self.shown =
+            volumes.filter_map(|scene| Some((scene.viewport.id, scene.level()?))).collect();
 
-        let is_there = |id: &BrickId| is_there(subject, atlas, id);
+        let is_there = |id: &BrickId| resident(subject, atlas, id).is_some();
         // A brick that will never arrive is not worth waiting for.
-        let is_over =
-            |id: &BrickId| is_there(id) || self.loader.has_given_up(&blocks.block_of(*id));
+        let is_over = |id: &BrickId| is_there(id) || blocks.is_lost(&self.loader, *id);
         let known = view.channels.iter().filter(|channel| channel.window.is_some());
         let known: Vec<u32> = known.map(|channel| channel.channel).collect();
         self.lost = lost(&known, &self.lost, &scenes, is_there, (&self.loader, blocks));
@@ -443,7 +469,6 @@ impl Planner {
         } else {
             scenes.iter().map(|scene| scene.at(target)).collect()
         };
-        let heading = self.timeline.heading(now);
         let next = ahead(&scenes, asked, heading, view.playing);
         // Until somebody has moved, all that matters is the picture that was asked for. Then coarse
         // levels in thick chunks pay off for whoever goes through what is in them, and beside a
@@ -492,6 +517,12 @@ impl Planner {
         let is_next = !coming.is_empty() || target != asked;
         for want in &wants {
             let urgency = want.urgency(now < scrubs_until, is_next, view.playing.is_some());
+            // More detail than the size allows gives way to everything that somebody waits for, and
+            // what comes after that does, too.
+            let mut others = wishes.list.iter();
+            if urgency == Urgency::Finer && others.any(|wish| self.loader.is_awaited(wish)) {
+                break;
+            }
             want.missing.iter().for_each(|id| wishes.add(*id, urgency));
         }
         let changes = self.loader.update(&wishes.list, now);
@@ -533,17 +564,20 @@ impl Planner {
 /// slice, everybody gets that. Otherwise slices get up to half of it, but rarely need that
 /// much. A volume uses everything they leave, apart from some room for the next slices.
 ///
-/// `slices_bytes` is what slices may need of the file, if there is more than one picture.
+/// That counts all bricks alike. Two more rules look at what they cost: slices beside other
+/// pictures may be coarser because they are [saving], and a volume may be finer because it is
+/// [sparse].
 fn look<'a>(
     subject: Subject<'a>,
     cuts: &Cuts,
     cameras: &Cameras,
-    (spec, slices_bytes): (&AtlasSpec, Option<u64>),
+    known: &Known<'_>,
     moment: Moment,
 ) -> Vec<Scene<'a>> {
     let channels = subject.view.channels.len().max(1) as u64;
-    let pages = u64::from(spec.page_count());
+    let pages = u64::from(known.atlas.spec().page_count());
     let samples = |bytes: u64| bytes / subject.info.voxel.size() as u64;
+    let slices_bytes = known.blocks.limits.slices_bytes;
     let to_load = slices_bytes.filter(|_| subject.stage.viewports.len() > 1).map(samples);
     let look_through =
         |viewports: &[(usize, &'a Viewport)], share: u64| -> Vec<(usize, Scene<'a>)> {
@@ -564,18 +598,30 @@ fn look<'a>(
             scenes
         };
 
+    // What slices leave, with some of the next ones.
+    let left = |scenes: &[(usize, Scene<'_>)]| {
+        let slices = || scenes.iter().filter(|(_, scene)| scene.normal().is_some());
+        let steps = u64::from(num::to_u32(1 + AHEAD + BEHIND));
+        let taken = pages_for(slices(), channels, steps).min(pages / 4);
+        pages.saturating_sub(taken.max(pages_for(slices(), channels, 1)))
+    };
+
     let viewports: Vec<_> =
         subject.stage.viewports.iter().take(Stage::MAX_VIEWPORTS).enumerate().collect();
+    let (volumes, slices): (Vec<_>, Vec<_>) =
+        viewports.iter().partition(|(_, viewport)| viewport.look.normal().is_none());
     let mut scenes = look_through(&viewports, pages * viewports.len() as u64);
-    if pages_for(&scenes, channels, 2) > pages {
-        let (volumes, slices): (Vec<_>, Vec<_>) =
-            viewports.into_iter().partition(|(_, viewport)| viewport.look.normal().is_none());
+    if pages_for(scenes.iter(), channels, 2) > pages {
         let share = if volumes.is_empty() { pages } else { for_slices(pages) };
         scenes = look_through(&slices, share);
-        let steps = u64::from(num::to_u32(1 + AHEAD + BEHIND));
-        let taken = pages_for(&scenes, channels, steps).min(pages / 4);
-        let taken = taken.max(pages_for(&scenes, channels, 1));
-        scenes.extend(look_through(&volumes, pages.saturating_sub(taken)));
+        scenes.extend(look_through(&volumes, left(&scenes)));
+    }
+    // While time plays, each step is gone before that much of it could arrive.
+    if subject.view.playing != Some(Playing::Time) {
+        let left = left(&scenes);
+        for (_, scene) in scenes.iter_mut().filter(|(_, scene)| scene.normal().is_none()) {
+            refine(scene, known, room(left, volumes.len() as u64, scene.brick));
+        }
     }
     // An axial slice may need one chunk of the file and the others all of them. Slices come before
     // volumes, also if one of these needs less because it is shown coarser.
@@ -588,7 +634,11 @@ fn look<'a>(
 }
 
 /// Pages for what viewports need, with so many steps of those that show slices.
-fn pages_for(scenes: &[(usize, Scene<'_>)], channels: u64, steps: u64) -> u64 {
+fn pages_for<'s, 'a: 's>(
+    scenes: impl Iterator<Item = &'s (usize, Scene<'a>)>,
+    channels: u64,
+    steps: u64,
+) -> u64 {
     // Viewports that look at the same cubes share them, and no level has more than all of its
     // bricks.
     let mut bricks: BTreeMap<(BrickShape, u32), u64> = BTreeMap::new();
@@ -636,22 +686,34 @@ fn wants<'s, 'a>(
             (Purpose::Preview | Purpose::Wanted, true) if is_sought => Class::Sought,
             (Purpose::Preview, true) => Class::SlicePreview,
             (Purpose::Preview, false) => Class::VolumePreview,
-            (Purpose::Wanted, true) => Class::Slice,
+            (Purpose::Wanted | Purpose::Sparse, true) => Class::Slice,
             (Purpose::Wanted, false) => Class::Volume,
+            (Purpose::Sparse, false) => Class::Finer,
         })
     });
     let next = next.iter().flat_map(move |&Step { ref scene, cost, is_guess }| {
         let is_sharp_first = stand_in(scene).is_some();
-        Want::all(scene, cost, move |purpose| match (purpose, is_guess) {
+        let is_later = cost > 1 && scene.choice.is_refined();
+        let all = Want::all(scene, cost, move |purpose| match (purpose, is_guess) {
             (Purpose::First, false) if is_sharp_first => Class::Ahead,
             (Purpose::Wanted, false) if is_sharp_first => Class::FirstAhead,
             (Purpose::First, false) => Class::FirstAhead,
-            (Purpose::Preview | Purpose::Wanted, false) => Class::Ahead,
             (Purpose::First, true) => Class::FirstGuess,
-            (Purpose::Preview | Purpose::Wanted, true) => Class::Guess,
-        })
+            _ if is_later => Class::Later,
+            (_, false) => Class::Ahead,
+            (_, true) => Class::Guess,
+        });
+        // Nobody knows yet what a level is like at another moment that is sparse at this one.
+        all.filter(|want| want.purpose != Purpose::Sparse)
     });
     now.chain(next).collect()
+}
+
+/// The next time point of somebody who goes through time.
+fn next_time(info: &SourceInfo, now: Moment, heading: Heading) -> Option<Moment> {
+    let Course { direction, .. } = heading.time;
+    let time = now.time.checked_add_signed(direction).filter(|time| *time < info.times)?;
+    (direction != 0).then_some(Moment { time, ..now })
 }
 
 /// A viewport as it would look after one of the next steps.

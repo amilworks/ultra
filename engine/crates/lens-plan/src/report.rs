@@ -1,7 +1,5 @@
 //! What the interface is told about the picture.
 
-use std::iter;
-
 use lens_core::{
     Direction, Failure, Reduction, SourceInfo,
     camera::{PlaneCamera, PlaneFrame, Viewpoint},
@@ -12,13 +10,13 @@ use lens_core::{
 use serde::Serialize;
 
 use crate::{
-    atlas::Atlas,
+    atlas::{Atlas, BrickId},
     blocks::Blocks,
     cameras::{Eye, scale_of},
     loading::Loader,
     moments::Moment,
     scene::Scene,
-    sight::{InSight, Sight},
+    sight::Sight,
 };
 
 /// What is on screen. The interface shows it next to the picture.
@@ -170,18 +168,24 @@ pub(crate) fn describe(
     let left_out = u32::try_from(scene.choice.left_out).unwrap_or(u32::MAX);
     let wanted = scene.choice.levels.first();
     // There is something to see, but not even a part of it can be shown.
-    let is_too_large = wanted.is_none() && scene.choice.limited;
+    let is_too_large = wanted.is_none() && scene.choice.is_limited();
 
     let perspective = match &eye.camera {
         Camera::Plane(_) => None,
         Camera::Volume(camera) => camera.perspective(),
     };
 
+    let is_coming = |id: BrickId| atlas.awaits(&id) && !blocks.is_lost(loader, id);
     let mut channels = Vec::new();
     let mut waiting = false;
     for channel in &scene.subject.view.channels {
         let mut report = ChannelReport { channel: channel.channel, ..ChannelReport::default() };
-        let complete = scene.complete_level(channel.channel, |id| atlas.get(id).is_some());
+        let mut codes: Option<(f64, f64)> = None;
+        let mut add = |range: Option<(f64, f64)>| {
+            let both = codes.into_iter().chain(range);
+            codes = both.reduce(|(low, high), (l, h)| (low.min(l), high.max(h)));
+        };
+        let mut covered = wanted.is_none() && !is_too_large;
         if let Some(seen) = wanted {
             report.wanted = count(seen.bricks.len()).saturating_add(left_out);
             report.left_out = left_out;
@@ -189,35 +193,40 @@ pub(crate) fn describe(
                 if let Some(brick) = atlas.get(&id) {
                     report.absent += u32::from(brick.stats.absent);
                     report.gaps |= brick.stats.has_missing;
-                } else if loader.has_given_up(&blocks.block_of(id)) {
+                    add(brick.stats.range);
+                } else if blocks.is_lost(loader, id) {
                     report.failed += 1;
-                } else if atlas.awaits(&id) {
+                } else if atlas.awaits(&id) || seen.sparse.is_some() {
                     report.pending += 1;
                 } else {
                     report.left_out += 1;
                 }
             }
-            // If no level is complete, all that is there stands in for the rest.
-            let stands_in = |other: &&InSight| {
-                other.level != seen.level && complete.is_none_or(|level| level.level == other.level)
-            };
-            let codes = iter::once(seen)
-                .chain(scene.choice.levels.iter().filter(stands_in))
-                .flat_map(|seen| scene.ids(seen, channel.channel))
-                .filter_map(|id| atlas.get(&id)?.stats.range)
-                .reduce(|(low, high), (l, h)| (low.min(l), high.max(h)));
-            report.range = codes.and_then(|codes| physical(info, channel.channel, codes));
+            covered = report.pending + report.failed + report.left_out == 0;
+            if !covered {
+                // If no other level is complete, all that is there stands in for the rest.
+                let stand_in = scene.stand_in(channel.channel, |id| atlas.get(id).is_some());
+                covered = stand_in.is_some();
+                let coarser = scene.choice.levels.iter().skip(1);
+                coarser
+                    .filter(|other| stand_in.is_none_or(|level| level.level == other.level))
+                    .flat_map(|seen| scene.ids(seen, channel.channel))
+                    .filter_map(|id| atlas.get(&id))
+                    .for_each(|brick| add(brick.stats.range));
+            }
         }
-        report.covered = complete.is_some() || (wanted.is_none() && !is_too_large);
-        waiting |= scene.choice.levels.iter().any(|seen| {
-            scene
-                .ids(seen, channel.channel)
-                .any(|id| atlas.awaits(&id) && !loader.has_given_up(&blocks.block_of(id)))
-        });
+        report.range = codes.and_then(|codes| physical(info, channel.channel, codes));
+        report.covered = covered;
+        let mut levels = scene.choice.levels.iter();
+        waiting |= levels.any(|seen| scene.ids(seen, channel.channel).any(is_coming));
         channels.push(report);
     }
+    // Without the sample of a finer level nobody knows whether that is all.
+    let mut sample = scene.choice.sample.iter().flat_map(|seen| scene.every_id(seen));
+    let is_open = sample.any(is_coming);
+    waiting |= is_open;
     let mut missing =
-        is_too_large || channels.iter().any(|c| c.pending + c.failed + c.left_out > 0);
+        is_open || is_too_large || channels.iter().any(|c| c.pending + c.failed + c.left_out > 0);
     let mut has_hole = channels.iter().any(|channel| !channel.covered);
     if scene.subject.view.channels.iter().any(|channel| channel.window.is_none()) {
         // It is not drawn before its window is known.
@@ -257,7 +266,7 @@ pub(crate) fn describe(
             level,
             factor: geometry.scale.to_array(),
             reduction: info.levels.get(level as usize).map_or(Reduction::Unknown, |l| l.reduction),
-            limited: scene.choice.limited || channels.iter().any(|c| c.left_out > 0),
+            limited: scene.choice.is_limited() || channels.iter().any(|c| c.left_out > 0),
             saving: scene.saving,
         },
         plane: match &*scene.sight {

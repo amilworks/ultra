@@ -36,6 +36,12 @@ pub(crate) struct Resident {
     used: u64,
 }
 
+impl Resident {
+    pub(crate) fn takes_memory(&self) -> bool {
+        self.address.is_some()
+    }
+}
+
 /// What a plan finds when it claims a brick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Claim {
@@ -113,6 +119,8 @@ pub(crate) struct Atlas {
     awaited: QuickSet<BrickId>,
     /// Claimed bricks that take memory or will, by their size.
     claimed: Vec<(UVec3, usize)>,
+    /// Bricks of volumes that took memory and had to go.
+    gone: QuickSet<BrickId>,
 }
 
 /// Bricks without memory of their own are small. This many are remembered before those out
@@ -128,6 +136,7 @@ impl Atlas {
             now: 2,
             awaited: QuickSet::default(),
             claimed: Vec::new(),
+            gone: QuickSet::default(),
         }
     }
 
@@ -137,6 +146,11 @@ impl Atlas {
 
     pub(crate) fn get(&self, id: &BrickId) -> Option<&Resident> {
         self.bricks.get(id)
+    }
+
+    /// Whether a brick that is not there is known to take memory. It was there before.
+    pub(crate) fn is_gone(&self, id: &BrickId) -> bool {
+        self.gone.contains(id)
     }
 
     /// Starts a new plan. The claims of the previous one no longer count.
@@ -193,6 +207,7 @@ impl Atlas {
             Place::Constant(code)
         } else {
             let Some((page, slot)) = self.make_room(id.0.stored_size(), used, awaited) else {
+                self.forget(id);
                 return Arrival::NoRoom;
             };
             if let Some(page) = self.pages.get_mut(page) {
@@ -303,15 +318,27 @@ impl Atlas {
 
     fn evict(&mut self, (page, slot): (usize, usize)) {
         if let Some(id) = self.pages.get_mut(page).and_then(|page| page.put(slot, None, 0)) {
-            self.bricks.remove(&id);
+            self.forget(id);
         }
     }
 
     fn empty(&mut self, index: usize) {
         if let Some(page) = self.pages.get_mut(index) {
             for id in std::mem::take(page).bricks.into_iter().flatten() {
-                self.bricks.remove(&id);
+                self.forget(id);
             }
+        }
+    }
+
+    /// Takes a brick out that has no memory any more.
+    fn forget(&mut self, id: BrickId) {
+        self.bricks.remove(&id);
+        if self.gone.len() >= MAX_SLOTLESS {
+            self.gone.clear();
+        }
+        // Only of volumes somebody wants to know this.
+        if !id.0.is_planar() {
+            self.gone.insert(id);
         }
     }
 }
@@ -347,7 +374,7 @@ mod tests {
     const CUBE: BrickShape = BrickShape::CUBE;
     const PLANAR: BrickShape = BrickShape::planar(Axis::Z);
     const VARIED: BrickStats =
-        BrickStats { range: Some((0.0, 9.0)), has_missing: false, absent: false };
+        BrickStats { range: Some((0.0, 9.0)), has_missing: false, absent: false, parts: 255 };
 
     fn atlas(pages: u32) -> Atlas {
         Atlas::new(AtlasSpec { pages: UVec3::new(1, 1, pages), voxel: VoxelType::U8 })
@@ -449,7 +476,7 @@ mod tests {
     fn constant_and_missing_bricks_take_no_memory() {
         let mut atlas = atlas(1);
         let one_value = BrickStats { range: Some((4.0, 4.0)), ..VARIED };
-        let nothing = BrickStats { range: None, has_missing: true, absent: true };
+        let nothing = BrickStats { range: None, has_missing: true, absent: true, parts: 0 };
         let holes = BrickStats { has_missing: true, ..one_value };
         assert_eq!(atlas.arrive(id(CUBE, 1), one_value), Arrival::Noted);
         assert_eq!(atlas.arrive(id(CUBE, 2), nothing), Arrival::Noted);
@@ -459,6 +486,27 @@ mod tests {
         assert!(matches!(atlas.arrive(id(CUBE, 3), holes), Arrival::Upload(_)));
         load(&mut atlas, CUBE, 10..26);
         assert!(has(&atlas, CUBE, 1));
+    }
+
+    #[test]
+    fn a_brick_that_had_to_go_is_known_to_take_memory() {
+        let mut atlas = atlas(1);
+        let gone = |atlas: &Atlas, shape| (0..80).filter(|x| atlas.is_gone(&id(shape, *x))).count();
+        load(&mut atlas, CUBE, 0..16);
+        assert_eq!(gone(&atlas, CUBE), 0);
+        // One gives way to another, one finds no room, and then all of them make room for slices.
+        atlas.begin();
+        load(&mut atlas, CUBE, 16..17);
+        assert_eq!(gone(&atlas, CUBE), 1);
+        load(&mut atlas, CUBE, 17..32);
+        assert_eq!(atlas.arrive(id(CUBE, 40), VARIED), Arrival::NoRoom);
+        assert_eq!(gone(&atlas, CUBE), 17);
+        atlas.begin();
+        load(&mut atlas, PLANAR, 0..64);
+        assert_eq!(gone(&atlas, CUBE), 33);
+        atlas.begin();
+        load(&mut atlas, PLANAR, 64..65);
+        assert_eq!(gone(&atlas, PLANAR), 0, "nobody asks");
     }
 
     #[test]

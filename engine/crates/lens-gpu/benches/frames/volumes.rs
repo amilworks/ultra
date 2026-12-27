@@ -139,7 +139,7 @@ impl Volume {
             let (low, high) = (codes.iter().min().unwrap(), codes.iter().max().unwrap());
             let samples: Vec<u8> = codes.iter().flat_map(|code| code.to_le_bytes()).collect();
             let range = Some((f64::from(*low), f64::from(*high)));
-            let its = BrickStats { range, has_missing: false, absent: false };
+            let its = BrickStats { range, has_missing: false, absent: false, parts: 0 };
             stats.push((key, its));
             if its.is_stored() {
                 let inside = brick.stored_size();

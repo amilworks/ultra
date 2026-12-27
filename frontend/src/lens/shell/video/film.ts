@@ -2,6 +2,7 @@
  * rest, and takes it as a picture is saved. */
 import type { CapturedPixels } from "../../engine/protocol";
 import { goTo, stepIn } from "../../model/course";
+import { VOLUME } from "../../model/layout";
 import { awaitsWindow, type LensState } from "../../model/state";
 import { TURN, turned } from "../../model/turn";
 import type { Plan } from "../../model/video";
@@ -172,7 +173,10 @@ export const film = async (
 ): Promise<Blob> => {
   const { go, goBack } = pathOf(session, plan);
   session.isFilmed.set(true);
-  session.goThrough(plan.course === "turn" ? null : plan.course);
+  const { course } = plan;
+  const hasVolume = session.tiles.get().some(({ id }) => id === VOLUME);
+  // While time plays, a volume may be coarser than at rest. Here every picture is at rest.
+  session.goThrough(course === "turn" || (course === "time" && hasVolume) ? null : course);
   try {
     for (;;) {
       const video = await record({ session, stage, plan, go, signal, onPicture });

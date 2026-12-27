@@ -47,7 +47,8 @@ the server is.
   and after each round the line would be idle. Chunks are often packed. As much of one has arrived
   as of its answer, and the server says how long that is.
 - Nothing that is on its way is given up because something else is more urgent. Half an answer
-  would have to be loaded again.
+  would have to be loaded again. The one exception is a level that is finer than the size of a
+  volume allows.
 - Until somebody has moved along an axis or in time, the neighbours there are a guess. They are
   read while nothing else is, and only if they are no larger than such a portion: one that is cut
   from a tile of every image would hold up whoever goes on along another axis. From then on those
@@ -60,6 +61,12 @@ the server is.
   the next one has no holes, and for up to half a second until that has all its details. If this was
   not enough once, the steps come without them until one has them in time. Another slice that somebody
   takes meanwhile does not wait for them.
+- A volume that is mostly empty gets a [finer level](../../crates/lens-plan/src/planner/sparse.rs)
+  than its size allows. That one is loaded only while nobody waits for anything else, and its
+  requests end as soon as somebody does. So the next slice and the next time point come hardly
+  later than without it. While time plays there is no such level: the next ten steps come first and
+  need the memory, and each one is gone before more of it could arrive. A video waits for every
+  picture. If there is a volume, its host goes through time like somebody who does it by hand.
 
 ## Consequences
 
@@ -91,6 +98,9 @@ the server is.
   40 samples at 200 time points and 50 Mbit/s, the next time point is sharp after 0.8 s if somebody
   takes it a second after another slice. If both axes had the same share of the line it would be
   sharp at once, but whoever goes through time at two steps a second would see nothing sharp.
+- A video through time of a mostly empty volume with 1024³ samples of 16 bits, in cubes of 128,
+  takes 2.5 s for each picture at 200 Mbit/s. At the level that its size allows it would take 1.0 s.
+  If its host said that time plays, and the finer level came all the same, it would take 2.6 s.
 - Chunks that compress very differently make the estimate wrong for a moment. The line is then
   idle, or busy with more than it should be, for as long as one chunk takes.
 - A host that says nothing is taken for one next door to its server. The command-line program

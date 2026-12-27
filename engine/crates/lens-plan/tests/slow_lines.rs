@@ -12,14 +12,14 @@ use std::{
 };
 
 use lens_core::{
-    BlockKey, BlockRequest, BrickShape, BrickStats, ChannelInfo, Level, LevelGeometry, Reduction,
-    Semantics, SourceInfo, Space, VoxelType, Window,
+    BlockKey, BlockRequest, BrickKey, BrickShape, BrickStats, ChannelInfo, Level, LevelGeometry,
+    Reduction, Semantics, SourceInfo, Space, VoxelType, Window,
     color::Rgb,
     glam::{DVec3, UVec2, UVec3},
     source::{ChunkShape, Registration},
     view::{Detail, Look, Stage, View, Viewport},
 };
-use lens_plan::{Job, Limits, LoadLimits, Plan, Planner, State};
+use lens_plan::{Job, Limits, LoadLimits, Plan, Planner, State, frame::Page};
 
 /// Milliseconds between two refreshes of the screen.
 const FRAME: f64 = 16.0;
@@ -118,6 +118,8 @@ struct Browser {
     is_kept: fn(&Chunk) -> bool,
     /// Whether some answers take longer than others.
     is_uneven: bool,
+    /// Which chunks have a single value. Packed, they are a thousandth of the others.
+    is_empty: fn(&Chunk) -> bool,
     /// The samples that the server has sent since the last block, and the shortest time until an
     /// answer began.
     sent: (u64, Option<f64>),
@@ -244,6 +246,7 @@ impl Browser {
             tables: HashMap::new(),
             is_kept: |_| false,
             is_uneven: false,
+            is_empty: |_| false,
             sent: (0, None),
             plan: Plan::default(),
             seen: HashSet::new(),
@@ -365,6 +368,7 @@ impl Browser {
         let came_before = self.workers.as_ref().map_or(0.0, |workers| workers.came[worker]);
         let (_, [_, _, z, _, t]) = chunks[0];
         let slow = if self.is_uneven && (z + t) % 5 == 0 { 3.0 } else { 1.0 };
+        let packed = if chunks.iter().all(self.is_empty) { 1000.0 } else { 1.0 };
         // Otherwise it is read and decoded.
         let is_sent = !chunks.iter().all(self.is_kept);
         self.transfers.push(Transfer {
@@ -375,7 +379,7 @@ impl Browser {
             samples: if is_sent { samples } else { 0 },
             latency_ms: if is_sent { self.line.latency_ms * slow } else { 0.0 },
             wait_ms: if is_sent { wait_ms * slow } else { 8.0 },
-            bytes: if is_sent { samples as f64 * size } else { 0.0 },
+            bytes: if is_sent { samples as f64 * size / packed } else { 0.0 },
         });
     }
 
@@ -451,9 +455,27 @@ impl Browser {
         false
     }
 
+    /// What is in a brick: different samples, unless its chunk is empty.
+    fn stats(&self, brick: BrickShape, key: BrickKey) -> BrickStats {
+        let source = self.planner.source().unwrap();
+        let varies = |level: u32, coord: UVec3| {
+            let [x, y, z, c, t] = edges(source.levels[level as usize].chunk);
+            let UVec3 { x, y, z } = coord * brick.size() / UVec3::new(x, y, z);
+            !(self.is_empty)(&(level, [x, y, z, key.channel / c, key.time / t]))
+        };
+        let step = |part: u32| UVec3::new(part, part >> 1, part >> 2) & 1;
+        let coord = UVec3::from(key.coord);
+        let below = |part: &u32| key.level == 0 || varies(key.level - 1, coord * 2 + step(*part));
+        let (high, parts) = if varies(key.level, coord) {
+            (90.0, (0..8).filter(below).map(|part| 1 << part).sum())
+        } else {
+            (0.0, 0)
+        };
+        BrickStats { range: Some((0.0, high)), has_missing: false, absent: false, parts }
+    }
+
     /// Hands over the blocks whose chunks are all there.
     fn deliver(&mut self) -> bool {
-        let varied = BrickStats { range: Some((0.0, 90.0)), has_missing: false, absent: false };
         let done: Vec<_> = self.jobs.extract_if(.., |(_, missing)| missing.is_empty()).collect();
         for (job, _) in &done {
             let source = self.planner.source().unwrap();
@@ -463,7 +485,7 @@ impl Browser {
             let bricks: Vec<_> = request
                 .shape
                 .bricks_of(request.key, grid, channels, source.times)
-                .map(|key| (key, varied))
+                .map(|key| (key, self.stats(request.brick, key)))
                 .collect();
             let (samples, after_ms) = std::mem::take(&mut self.sent);
             self.planner.sent(job.id, samples, after_ms);
@@ -1092,6 +1114,104 @@ fn a_phone_loads_a_quarter_of_a_large_stack_for_slices() {
     browser.until(complete);
     let bytes = bytes_that_came(&browser);
     assert!(bytes < 160e6, "{bytes} bytes");
+}
+
+/// A branch goes from corner to corner, and nothing else is there. All bricks of the level that is
+/// shown would need four times the memory.
+#[test]
+fn an_empty_volume_is_sharp_almost_as_soon_as_its_full_blocks_arrive() {
+    let size = UVec3::splat(2048);
+    let info = source(size, VoxelType::U16, &halved(5, UVec3::ONE), |_| UVec3::splat(128));
+    let mut browser = Browser::new(info, &[Look::Volume], 1, HOME);
+    browser.is_empty = |(_, [x, y, z, ..])| x != y || y != z;
+    let ms = browser.until(complete);
+    assert_eq!(browser.plan.report.viewports[0].detail.level, 1);
+    let full = browser.cache.iter().filter(|chunk| !(browser.is_empty)(chunk)).count();
+    let alone = full as f64 * 128.0_f64.powi(3) * 2.0 / HOME.bytes_per_ms();
+    assert!(ms < 1.2 * alone, "{ms} ms, and {alone} ms for {full} of {}", browser.cache.len());
+}
+
+/// Runs until everything is there but the finer level of a volume, which is the last viewport,
+/// and `ms` longer.
+fn until_only_the_finer_level_is_missing(browser: &mut Browser, ms: f64) {
+    browser.until(|plan| {
+        let Some((volume, slices)) = plan.report.viewports.split_last() else { return false };
+        slices.iter().all(|slice| slice.state == State::Complete) && volume.detail.level == 0
+    });
+    browser.run(browser.now + ms);
+}
+
+/// How long it takes until a slice so many further is complete, while a volume beside it gets
+/// finer.
+fn slice_beside_a_volume_that_gets_finer(steps: i32) -> f64 {
+    let planes = |size: UVec3| UVec3::new(256, 256, 1).min(size);
+    let info = source(UVec3::splat(1024), VoxelType::U16, &halved(4, UVec3::ONE), planes);
+    let mut browser = Browser::new(info, &FOUR_UP, 1, HOME);
+    browser.is_empty = |(level, [x, y, z, ..])| x != y || *x != ((z * 4) >> (10 - level)) >> level;
+    until_only_the_finer_level_is_missing(&mut browser, 1000.0);
+    browser.set(|view| view.focus.z -= f64::from(steps));
+    browser.until(|Plan { report, .. }| {
+        report.shown.slices.z == 512 - steps && report.viewports[0].state == State::Complete
+    })
+}
+
+#[test]
+fn the_next_slice_does_not_wait_for_a_volume_that_gets_finer() {
+    let ms = slice_beside_a_volume_that_gets_finer(1);
+    assert!(ms < 5.0 * FRAME, "{ms} ms");
+}
+
+/// Without a finer level it takes nearly as long: the line looks faster than it is after many
+/// empty chunks.
+#[test]
+fn a_slice_far_away_hardly_waits_for_a_volume_that_gets_finer() {
+    let ms = slice_beside_a_volume_that_gets_finer(300);
+    assert!(ms < 6000.0, "{ms} ms");
+}
+
+/// In how many percent of the frames something is so while somebody plays a mostly empty volume,
+/// one time point each second.
+fn plays(looks: &[Look], is_so: impl Fn(&Plan) -> bool) -> usize {
+    let chunks = |_| UVec3::splat(64);
+    let mut info = source(UVec3::splat(1024), VoxelType::U16, &halved(4, UVec3::ONE), chunks);
+    info.times = 30;
+    let mut browser = Browser::new(info, looks, 1, GIGABIT);
+    browser.is_empty = |(_, [x, y, z, ..])| x.abs_diff(*y) > 1 || y.abs_diff(*z) > 1;
+    until_only_the_finer_level_is_missing(&mut browser, 2000.0);
+    let (mut frames, mut count) = (0, 0);
+    for time in 1..=8 {
+        browser.set(|view| view.time = time);
+        let end = browser.now + 1000.0;
+        while browser.now < end {
+            browser.run((browser.now + FRAME).min(end));
+            let plan = &browser.plan;
+            frames += 1;
+            count += usize::from(plan.report.shown.time == time && is_so(plan));
+        }
+    }
+    count * 100 / frames
+}
+
+#[test]
+fn slices_of_the_next_time_point_do_not_wait_for_a_volume_that_gets_finer() {
+    let percent = plays(&FOUR_UP, |plan| {
+        let slices = plan.report.viewports.iter().take(3);
+        slices.clone().all(|slice| slice.state == State::Complete)
+    });
+    assert!(percent >= 97, "{percent} %");
+}
+
+/// Level 1 is what fits if nothing is known about the volume.
+#[test]
+fn a_mostly_empty_volume_plays_as_sharp_as_a_full_one() {
+    let percent = plays(&[Look::Volume], |plan| {
+        let pass = &plan.frame.passes[0];
+        pass.windows.iter().filter(|window| window.level <= 1).any(|window| {
+            let entries = window.first as usize..(window.first + window.stride()) as usize;
+            pass.pages[entries].iter().all(|entry| entry.page() != Page::Unmapped)
+        })
+    });
+    assert!(percent >= 80, "{percent} %");
 }
 
 #[path = "slow_lines/playing.rs"]

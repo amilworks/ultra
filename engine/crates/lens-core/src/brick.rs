@@ -271,6 +271,9 @@ pub struct BrickStats {
     /// Whether the file has no chunk for some of the samples. Its fill value then stands
     /// for them, which is no error, but worth a word next to the picture.
     pub absent: bool,
+    /// Which eighths of a cube would be [stored](Self::is_stored) if they were bricks: the one at
+    /// the first corner in the lowest bit, then along x, y and z. 0 for a flat brick.
+    pub parts: u8,
 }
 
 impl BrickStats {
@@ -288,10 +291,12 @@ impl BrickStats {
         self.range.is_some() && self.constant().is_none()
     }
 
-    /// Three numbers, to travel between workers in a typed array.
+    /// Three numbers, to travel between workers in a typed array. The last one has a bit each for
+    /// `has_missing` and `absent`, and then `parts`.
     #[must_use]
     pub fn to_numbers(self) -> [f64; 3] {
-        let flags = f64::from(u8::from(self.has_missing) | u8::from(self.absent) << 1);
+        let flags = u16::from(self.has_missing) | u16::from(self.absent) << 1;
+        let flags = f64::from(flags | u16::from(self.parts) << 2);
         self.range.map_or([1.0, 0.0, flags], |(low, high)| [low, high, flags])
     }
 
@@ -303,6 +308,7 @@ impl BrickStats {
             range: (low <= high).then_some((low, high)),
             has_missing: flags & 1 != 0,
             absent: flags & 2 != 0,
+            parts: u8::try_from(flags >> 2 & 0xff).unwrap_or(0),
         }
     }
 }
@@ -325,8 +331,10 @@ mod tests {
             for (has_missing, absent) in
                 [(false, false), (true, false), (false, true), (true, true)]
             {
-                let stats = BrickStats { range, has_missing, absent };
-                assert_eq!(BrickStats::from_numbers(stats.to_numbers()), stats);
+                for parts in [0, 0b1000_0001, 255] {
+                    let stats = BrickStats { range, has_missing, absent, parts };
+                    assert_eq!(BrickStats::from_numbers(stats.to_numbers()), stats);
+                }
             }
         }
         let numbers = [f64::NAN, 1.0, 0.0];

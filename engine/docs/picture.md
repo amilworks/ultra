@@ -516,6 +516,17 @@ into memory if that one does not. A coarser level holds averages in most files, 
 is smaller than the largest sample. So the engine reports the level, how it was made and
 whether memory was the limit, and the interface says so next to the picture.
 
+A brick with a single value takes no memory. If most of them are like that, a finer level fits than
+the size of the volume says. The engine finds out with what it knows of the coarser level and with
+a few blocks of the finer one, as long as the finer one has at most eight times as many bricks as
+there is room for, and at most 8,192 in all channels. It shows that one if three quarters of the
+memory are enough for what it expects, and goes back only if all of it is not enough for what has
+arrived. It is still one level, and all of it is loaded: what looks empty from afar may hold
+something small. While time plays, a volume stays at the level that its size allows.
+
+If the levels of a file are more than a factor of 2 apart, the coarser one cannot tell that a volume
+is full. Then these few blocks are loaded for nothing.
+
 ## Around the pictures
 
 A viewport has its own background, which also fills it while there is no picture. Between

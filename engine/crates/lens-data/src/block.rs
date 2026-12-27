@@ -121,7 +121,12 @@ impl Builder {
             let samples = data.get(start..start + sample_bytes).unwrap_or_default();
             let inside = request.brick.order().map(|axis| part.region.along(axis).clone());
             let size = inside.clone().map(|range| range.len());
-            let stats = samples::measure(voxel, no_data, size, (samples, place));
+            let stats = if request.brick.is_planar() {
+                samples::measure(voxel, no_data, size, (samples, place))
+            } else {
+                let half = request.brick.stored_size().to_array().map(|n| n as usize / 2);
+                samples::measure_eighths(voxel, no_data, (size, half), (samples, place))
+            };
             if stats.is_stored() {
                 if start != end {
                     // Bricks that need no memory have left a gap.

@@ -202,15 +202,40 @@ pub(crate) fn measure(
     size: [usize; 3],
     (samples, place): (&[u8], Place),
 ) -> BrickStats {
-    // The number of lanes is the fastest one for each type, natively and in browsers.
     let (range, has_missing) = match voxel {
-        VoxelType::U8 => measure_whole::<_, 128, u8>(boxed(samples, size, place), no_data),
-        VoxelType::U16 => measure_whole::<_, 32, u16>(boxed(samples, size, place), no_data),
-        VoxelType::I16 => measure_whole::<_, 32, i16>(boxed(samples, size, place), no_data),
-        VoxelType::U32 => measure_whole::<_, 16, u32>(boxed(samples, size, place), no_data),
+        VoxelType::U8 => measure_whole::<_, u8>(boxed(samples, size, place), no_data),
+        VoxelType::U16 => measure_whole::<_, u16>(boxed(samples, size, place), no_data),
+        VoxelType::I16 => measure_whole::<_, i16>(boxed(samples, size, place), no_data),
+        VoxelType::U32 => measure_whole::<_, u32>(boxed(samples, size, place), no_data),
         VoxelType::F32 => measure_floats(boxed(samples, size, place)),
     };
-    BrickStats { range, has_missing, absent: false }
+    BrickStats { range, has_missing, absent: false, parts: 0 }
+}
+
+/// The same for a brick with `size` samples inside the data, and what there is to say about its
+/// [eighths](BrickStats::parts). These are cut `half` way through the brick.
+pub(crate) fn measure_eighths(
+    voxel: VoxelType,
+    no_data: Option<f64>,
+    (size, half): ([usize; 3], [usize; 3]),
+    (samples, place): (&[u8], Place),
+) -> BrickStats {
+    let mut brick = BrickStats { range: None, has_missing: false, absent: false, parts: 0 };
+    for part in 0..8_u8 {
+        let (mut inside, mut corner) = (size, place);
+        for axis in 0..3 {
+            let is_upper = part >> axis & 1 == 1;
+            let [n, half] = [size[axis], half[axis]];
+            inside[axis] = if is_upper { n.saturating_sub(half) } else { n.min(half) };
+            corner.first += if is_upper { half * place.steps[axis] } else { 0 };
+        }
+        let stats = measure(voxel, no_data, inside, (samples, corner));
+        let ranges = brick.range.into_iter().chain(stats.range);
+        brick.range = ranges.reduce(|(low, high), (l, h)| (low.min(l), high.max(h)));
+        brick.has_missing |= stats.has_missing;
+        brick.parts |= u8::from(stats.is_stored()) << part;
+    }
+    brick
 }
 
 /// The rows of a box.
@@ -224,14 +249,14 @@ fn boxed<const N: usize>(
     starts.filter_map(move |[start, _]| samples.get(start..start + length))
 }
 
-fn measure_whole<'a, const N: usize, const LANES: usize, T: Number<N>>(
+fn measure_whole<'a, const N: usize, T: Number<N>>(
     mut rows: impl Iterator<Item = &'a [[u8; N]]> + Clone,
     no_data: Option<f64>,
 ) -> (Option<(f64, f64)>, bool) {
     let Some(missing) = no_data.and_then(T::exactly) else {
-        return (extremes::<N, LANES, T>(rows, |_| true), false);
+        return (extremes::<N, T>(rows, |_| true), false);
     };
-    let range = extremes::<N, LANES, T>(rows.clone(), |code| code != missing);
+    let range = extremes::<N, T>(rows.clone(), |code| code != missing);
     // To look at all of a row is faster than to stop at the first find.
     let is_in = |row: &[[u8; N]]| row.iter().fold(false, |a, &b| a | (T::read(b) == missing));
     (range, rows.any(is_in))
@@ -241,9 +266,9 @@ fn measure_floats<'a>(
     rows: impl Iterator<Item = &'a [[u8; 4]]> + Clone,
 ) -> (Option<(f64, f64)>, bool) {
     // What stands for "no data" is the largest number there is, so it shows in the range.
-    match extremes::<4, 32, f32>(rows.clone(), |_| true) {
+    match extremes::<4, f32>(rows.clone(), |_| true) {
         Some((_, high)) if high >= MISSING_THRESHOLD_F32.into() => {
-            (extremes::<4, 32, f32>(rows, |code| code < MISSING_THRESHOLD_F32), true)
+            (extremes::<4, f32>(rows, |code| code < MISSING_THRESHOLD_F32), true)
         }
         range => (range, false),
     }
@@ -280,10 +305,14 @@ number!(i16, i16::MIN, i16::MAX, |code| num::floor_i32(code).try_into().ok());
 number!(u32, u32::MIN, u32::MAX, |code| Some(num::ceil_u32(code)));
 number!(f32, f32::NEG_INFINITY, f32::INFINITY, |code| Some(num::narrow(code)));
 
+/// Numbers that are compared at the same time. An eighth of a brick has as many in a row. With half
+/// of them the loop takes several times as long, natively and in browsers.
+const LANES: usize = 32;
+
 /// The smallest and the largest number for which `counts` is true.
 #[inline(always)]
 #[expect(clippy::inline_always, reason = "every caller needs its own copy of the loops")]
-fn extremes<'a, const N: usize, const LANES: usize, T: Number<N>>(
+fn extremes<'a, const N: usize, T: Number<N>>(
     rows: impl Iterator<Item = &'a [[u8; N]]>,
     counts: impl Fn(T) -> bool,
 ) -> Option<(f64, f64)> {

@@ -27,9 +27,10 @@ impl HalfSpace {
         Self { normal, offset: -normal.dot(at) }
     }
 
-    /// Whether some point of a box lies inside.
-    fn meets(&self, center: DVec3, half: DVec3) -> bool {
-        self.normal.dot(center) + self.normal.abs().dot(half) + self.offset >= 0.0
+    /// Whether some point of a box lies inside, and whether all of them do.
+    fn meets(&self, center: DVec3, half: DVec3) -> (bool, bool) {
+        let (middle, reach) = (self.normal.dot(center) + self.offset, self.normal.abs().dot(half));
+        (middle + reach >= 0.0, middle >= reach)
     }
 }
 
@@ -131,14 +132,15 @@ impl<'a> VolumeSight<'a> {
         let mut found = Vec::new();
         let mut open = vec![BrickBox::holding(first, last, brick)];
         while let Some(part) = open.pop() {
-            if !self.sees(level, brick, part) {
+            let (some, all) = self.sees(level, brick, part);
+            if !some {
                 continue;
             }
-            if part.count() == 1 {
-                if found.len() as u64 >= limit {
+            if all || part.count() == 1 {
+                if found.len() as u64 + part.count() > limit {
                     return None;
                 }
-                found.push(part.min);
+                found.extend(part.bricks());
                 continue;
             }
             // The two halves of the longest edge.
@@ -154,15 +156,16 @@ impl<'a> VolumeSight<'a> {
         Some(found)
     }
 
-    /// Whether some brick of a box may reach into the picture. The answer may be yes for
-    /// one just outside, never no for one inside.
-    fn sees(&self, level: &LevelGeometry, brick: BrickShape, part: BrickBox) -> bool {
+    /// Whether some brick of a box may reach into the picture, and whether all of them do. The
+    /// first answer may be yes for one just outside, never no for one inside.
+    fn sees(&self, level: &LevelGeometry, brick: BrickShape, part: BrickBox) -> (bool, bool) {
         let size = brick.size();
         let low = (part.min * size).as_dvec3() - Self::REACH;
         let high = ((part.min + part.dims) * size).as_dvec3() - 1.0 + Self::REACH;
         let center = level.to_base((low + high) / 2.0);
         let half = (high - low) / 2.0 * level.scale;
-        self.picture.iter().all(|side| side.meets(center, half))
+        let sides = self.picture.iter().map(|side| side.meets(center, half));
+        sides.fold((true, true), |(some, all), side| (some && side.0, all && side.1))
     }
 
     /// Width of a pixel in world units, in a perspective view at the centre of the view.
@@ -230,7 +233,7 @@ mod tests {
             let style = VolumeStyle { detail, ..VolumeStyle::default() };
             let sight = Sight::Volume(VolumeSight::new(&info, camera, size, &style));
             let choice = sight.choose(CUBE, room, 0);
-            (choice.levels[0].level, choice.limited)
+            (choice.levels[0].level, choice.is_limited())
         };
         assert_eq!(level(Detail::Screen, 1000), (2, false));
         assert_eq!(level(Detail::Screen, 1), (3, true));
@@ -354,7 +357,7 @@ mod tests {
             let all = BrickBox { min: UVec3::ZERO, dims: shape.grid(level.size) };
             let mut expected: Vec<_> = all
                 .bricks()
-                .filter(|&min| sight.sees(&level, shape, BrickBox { min, dims: UVec3::ONE }))
+                .filter(|&min| sight.sees(&level, shape, BrickBox { min, dims: UVec3::ONE }).0)
                 .collect();
             found.sort_by_key(UVec3::to_array);
             expected.sort_by_key(UVec3::to_array);

@@ -88,6 +88,10 @@ pub(crate) enum Urgency {
     /// The same, and nothing shows that somebody will. It is loaded while nothing else is on
     /// its way.
     Guess,
+    /// More detail than a volume of its size gets. It is wished for only while nobody waits for
+    /// anything else, so it shares the line with nothing but guesses. Its requests end with the
+    /// wish.
+    Finer,
 }
 
 impl Urgency {
@@ -97,13 +101,13 @@ impl Urgency {
             Self::First | Self::Beside | Self::Next => 0,
             Self::Slice | Self::Wanted | Self::Step => 1,
             Self::Passing => 2,
-            Self::Ahead | Self::Guess => 3,
+            Self::Ahead | Self::Guess | Self::Finer => 3,
         }
     }
 
     /// Whether somebody has asked for it.
     const fn is_asked(self) -> bool {
-        !matches!(self, Self::Step | Self::Ahead | Self::Guess)
+        !matches!(self, Self::Step | Self::Ahead | Self::Guess | Self::Finer)
     }
 }
 
@@ -169,6 +173,8 @@ impl Line {
             Urgency::First | Urgency::Beside | Urgency::Next => self.first.add(cost),
             Urgency::Slice | Urgency::Wanted | Urgency::Passing => self.asked.add(cost),
             Urgency::Step | Urgency::Ahead | Urgency::Guess => self.ahead.add(cost),
+            // It ends as soon as there is anything else.
+            Urgency::Finer => {}
         }
     }
 
@@ -231,7 +237,7 @@ impl Line {
                 let line = self.asked.line.saturating_add(self.ahead.line);
                 self.is_below(Load { jobs, line, ..self.all }, cost, 4)
             }
-            Urgency::Slice | Urgency::Wanted => true,
+            Urgency::Slice | Urgency::Wanted | Urgency::Finer => true,
             Urgency::Passing => self.is_in_time,
             // This leaves room for what comes next.
             Urgency::Step | Urgency::Ahead | Urgency::Guess => {
@@ -326,13 +332,15 @@ const SPARE_MS: f64 = 30.0;
 const FEW: u64 = 4;
 /// The rank of a block that needs the line for long, if it is not lower anyway.
 const LONG_RANK: u8 = 2;
-/// While all that arrives was in a cache, so much more is requested at once of what somebody
-/// waits for, one more with each answer. The first that was not in the cache ends it.
+/// While all that arrives was in a cache, so much more is requested at once of what a picture
+/// lacks, one more with each answer. The first that was not in the cache ends it.
 const CACHED: u64 = 5;
 
 #[derive(Debug)]
 struct Active {
     block: BlockId,
+    /// Whether it brings more detail than a volume of its size gets.
+    is_finer: bool,
     /// The name of its first chunk.
     chunk: u64,
     cost: Cost,
@@ -471,7 +479,8 @@ impl Loader {
                 continue;
             }
             let whole = self.chunks.cost(wish, line.window);
-            let is_wanted = matches!(wish.urgency, Urgency::Slice | Urgency::Wanted);
+            let is_wanted =
+                matches!(wish.urgency, Urgency::Slice | Urgency::Wanted | Urgency::Finer);
             let at_once = 1 + if is_wanted { self.cached.min(CACHED) } else { 0 };
             let cost = Cost { line: whole.line / at_once, ..whole };
             // Somebody who looks at a slice, or lets the view play, does not wait for a block that
@@ -506,6 +515,7 @@ impl Loader {
             self.chunks.add(wish.chunk, whole);
             let job = Active {
                 block,
+                is_finer: wish.urgency == Urgency::Finer,
                 chunk: wish.chunk,
                 cost,
                 started: now,
@@ -602,7 +612,9 @@ impl Loader {
                 job.unwanted_since = None;
                 continue;
             }
-            let end = *job.unwanted_since.get_or_insert(now) + PATIENCE_MS;
+            // Whoever goes on needs the line for something else than more detail.
+            let grace = if job.is_finer { 0.0 } else { PATIENCE_MS };
+            let end = *job.unwanted_since.get_or_insert(now) + grace;
             if now >= end {
                 changes.cancel.push(id);
             } else {
@@ -696,6 +708,12 @@ impl Loader {
     /// Whether it is this block itself that cannot be loaded.
     pub(crate) fn is_broken(&self, block: &BlockId) -> bool {
         self.trouble.get(block).is_some_and(|trouble| trouble.retry.is_none())
+    }
+
+    /// Whether somebody waits for a wish. For what has failed they may wait for good.
+    pub(crate) fn is_awaited(&self, wish: &Wish) -> bool {
+        !matches!(wish.urgency, Urgency::Guess | Urgency::Finer)
+            && !self.trouble.contains_key(&wish.block())
     }
 
     /// Whether a block is on its way.
@@ -1468,6 +1486,66 @@ mod tests {
         loader.finished(jobs[0].id, 2.0);
         loader.finished(jobs[1].id, 2.0);
         assert_eq!(started(&loader.update(&all[2..], 2.0)), [3], "nothing takes its place");
+    }
+
+    /// Whoever goes on finds the next slice there, although nothing has shown yet that they will.
+    #[test]
+    fn guesses_share_the_line_with_more_detail() {
+        let mut loader = loader(100, 100);
+        let first = loader.update(&with(Urgency::Finer, 0..9), 0.0);
+        assert_eq!(started(&first), [0, 1, 2, 3], "it may fill the line");
+        let next = first.start.iter().zip(1..).flat_map(|(job, done)| {
+            loader.finished(job.id, 1.0);
+            let both = [with(Urgency::Guess, 20..29), with(Urgency::Finer, done..9)].concat();
+            started(&loader.update(&both, 1.0))
+        });
+        assert_eq!(next.collect::<Vec<_>>(), [20, 21, 4, 5]);
+    }
+
+    /// Somebody opens a file again.
+    #[test]
+    fn more_detail_comes_from_a_cache_as_quickly_as_the_rest() {
+        let count = |urgency| {
+            let mut loader = loader(24, 1000);
+            loader.cached = CACHED;
+            let large = |x| Wish { bytes: WINDOW_BYTES, urgency, ..wish(x) };
+            loader.update(&(0..30).map(large).collect::<Vec<_>>(), 0.0).start.len()
+        };
+        assert_eq!([Urgency::Wanted, Urgency::Finer, Urgency::Ahead].map(count), [6, 6, 1]);
+    }
+
+    #[test]
+    fn nobody_waits_for_guesses_for_more_detail_or_for_what_has_failed() {
+        let mut loader = loader(100, 100);
+        let every = [
+            Urgency::First,
+            Urgency::Beside,
+            Urgency::Next,
+            Urgency::Slice,
+            Urgency::Wanted,
+            Urgency::Passing,
+            Urgency::Step,
+            Urgency::Ahead,
+            Urgency::Guess,
+            Urgency::Finer,
+        ];
+        let is_awaited =
+            |loader: &Loader| every.map(|urgency| loader.is_awaited(&Wish { urgency, ..wish(0) }));
+        let expected = every.map(|urgency| !matches!(urgency, Urgency::Guess | Urgency::Finer));
+        assert_eq!(is_awaited(&loader), expected);
+        let job = loader.update(&wishes(0..1), 0.0).start[0];
+        loader.failed(job.id, Failure::Server, 1.0);
+        assert_eq!(is_awaited(&loader), [false; 10], "it is tried again later");
+    }
+
+    #[test]
+    fn more_detail_is_cancelled_with_its_wish() {
+        let mut loader = loader(100, 100);
+        let both = [with(Urgency::Guess, 0..1), with(Urgency::Finer, 1..3)].concat();
+        let jobs = loader.update(&both, 0.0).start;
+        let changes = loader.update(&wishes(5..6), 1.0);
+        assert_eq!(changes.cancel, [jobs[1].id, jobs[2].id], "a guess goes on for a moment");
+        assert_eq!(started(&changes), [5]);
     }
 
     proptest! {

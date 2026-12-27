@@ -511,25 +511,35 @@ fn check(model: &Model, truth: &[i32], info: &SourceInfo, request: BlockRequest,
     for (key, stats) in &block.bricks {
         let samples = stats.is_stored().then(|| data.next().unwrap());
         let mut range: Option<(f64, f64)> = None;
+        let mut eighths = [None; 8];
         let mut absent = false;
         for (place, step) in positions(&[stored.z, stored.y, stored.x].map(u64::from)).enumerate() {
             let step: Vec<u32> = step.iter().map(|&i| u32::try_from(i).unwrap()).collect();
             let mut index = UVec3::from(key.coord) * request.brick.size();
+            let mut eighth = 0;
             for (axis, step) in [c, b, a].into_iter().zip(step) {
                 index[axis] += step;
+                eighth |= usize::from(step >= request.brick.size()[axis] / 2) << axis;
             }
             let at = [key.time, key.channel, index.z, index.y, index.x];
             let Some(sample) = model.place(at) else { continue };
             let expected = f64::from(truth[sample]);
             absent |= model.is_absent_at(at);
-            range = Some(range.map_or((expected, expected), |(low, high)| {
-                (low.min(expected), high.max(expected))
-            }));
+            for range in [&mut range, &mut eighths[eighth]] {
+                *range = Some(range.map_or((expected, expected), |(low, high)| {
+                    (low.min(expected), high.max(expected))
+                }));
+            }
             let Some(samples) = samples else { continue };
             let found = decoded(info, &samples[place * voxel..(place + 1) * voxel]);
             assert!((found - expected).abs() < 1e-9, "{at:?}: {found}, not {expected}");
         }
-        assert_eq!(*stats, BrickStats { range, has_missing: false, absent });
+        let varies = |(part, range): (usize, &Option<(f64, f64)>)| {
+            u8::from(range.is_some_and(|(low, high)| low < high)) << part
+        };
+        let is_cut = !request.brick.is_planar();
+        let parts = eighths.iter().enumerate().filter(|_| is_cut).map(varies).sum();
+        assert_eq!(*stats, BrickStats { range, has_missing: false, absent, parts });
         if let Some(brick) = samples {
             check_cells(info, request.brick, key, brick);
         }
@@ -1412,7 +1422,8 @@ fn wide_labels_are_missing_by_the_number_in_the_file() {
         assert!(missing != 0 && !others.contains(&missing), "{data_type} {no_data}: {others:?}");
         assert!(!others.contains(&0), "{data_type} {no_data}: {others:?}");
         let (low, high) = (0.0, f64::from(others[0].max(others[1])));
-        let stats = BrickStats { range: Some((low, high)), has_missing: true, absent: false };
+        let range = Some((low, high));
+        let stats = BrickStats { range, has_missing: true, absent: false, parts: 0 };
         assert_eq!(block.bricks[0].1, stats, "{data_type} {no_data}");
         let is_known = [0, 1, 2, 3].map(|x| probed(&mut host, x).code.is_some());
         assert_eq!(is_known, [false, true, true, true], "{data_type} {no_data}");

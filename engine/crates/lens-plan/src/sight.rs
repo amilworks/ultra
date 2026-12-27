@@ -46,10 +46,21 @@ impl BrickBox {
     }
 
     /// The smallest box around some bricks.
-    fn around(bricks: &[UVec3]) -> Self {
+    pub(crate) fn around(bricks: &[UVec3]) -> Self {
         let min = bricks.iter().copied().fold(UVec3::MAX, UVec3::min);
         let max = bricks.iter().copied().fold(UVec3::ZERO, UVec3::max);
         if bricks.is_empty() { Self::default() } else { Self { min, dims: max - min + 1 } }
+    }
+
+    /// The place of a brick in it, x fastest. `None` for one that lies outside.
+    pub(crate) fn index(self, brick: UVec3) -> Option<usize> {
+        let at = UVec3::new(
+            brick.x.checked_sub(self.min.x)?,
+            brick.y.checked_sub(self.min.y)?,
+            brick.z.checked_sub(self.min.z)?,
+        );
+        let index = (at.z as usize * self.dims.y as usize + at.y as usize) * self.dims.x as usize;
+        at.cmplt(self.dims).all().then_some(index + at.x as usize)
     }
 }
 
@@ -61,6 +72,9 @@ pub(crate) struct InSight {
     pub(crate) bricks: Vec<UVec3>,
     /// The box around the bricks.
     pub(crate) window: BrickBox,
+    /// The level has more bricks than there is room for, but most of them take no memory. Nobody
+    /// knows which ones before they arrive, so only so many may be missing at the same time.
+    pub(crate) sparse: Option<u64>,
 }
 
 /// The levels a viewport reads.
@@ -68,16 +82,33 @@ pub(crate) struct InSight {
 pub(crate) struct Choice {
     /// From the wanted level to the coarsest. Empty if there is nothing to see.
     pub(crate) levels: Vec<InSight>,
-    /// Whether a finer level would suit the pixels, but does not fit into memory.
-    pub(crate) limited: bool,
+    /// The one that suits the pixels, whether it fits into memory or not.
+    pub(crate) best: Option<u32>,
     /// Bricks of the only possible level that do not fit either.
     pub(crate) left_out: u64,
+    /// A few bricks of a finer level. They tell whether most of it takes no memory.
+    pub(crate) sample: Option<InSight>,
 }
 
 impl Choice {
-    /// The levels that are loaded, in this order. The others are read if they happen to be there.
+    /// Whether a finer level would suit the pixels, but does not fit into memory.
+    pub(crate) fn is_limited(&self) -> bool {
+        self.left_out > 0 || self.levels.first().map(|wanted| wanted.level) != self.best
+    }
+
+    /// Whether it is finer than its size allows, or may become so.
+    pub(crate) fn is_refined(&self) -> bool {
+        self.sample.is_some() || self.levels.first().is_some_and(|seen| seen.sparse.is_some())
+    }
+
+    /// The levels that are loaded, in this order, without a sample. The others are read if they
+    /// happen to be there.
     pub(crate) fn loaded(&self) -> impl Iterator<Item = (Purpose, &InSight)> {
-        stages(self.levels.len()).filter_map(|(purpose, at)| Some((purpose, self.levels.get(at)?)))
+        let sparse = self.levels.iter().take_while(|seen| seen.sparse.is_some()).count();
+        let (sparse, others) = self.levels.split_at(sparse);
+        stages(others.len())
+            .filter_map(|(purpose, at)| Some((purpose, others.get(at)?)))
+            .chain(sparse.iter().rev().map(|seen| (Purpose::Sparse, seen)))
     }
 }
 
@@ -88,8 +119,10 @@ pub(crate) enum Purpose {
     First,
     /// Something better, if the wanted level is far away.
     Preview,
-    /// What the view asks for.
+    /// What the view asks for, as far as all of it fits into memory.
     Wanted,
+    /// Something finer that fits only if most of it takes no memory.
+    Sparse,
 }
 
 /// The order in which a viewport's levels are loaded, given how many there are from the
@@ -117,9 +150,9 @@ impl<'a> Sight<'a> {
         }
     }
 
-    /// The bricks of a level in sight. `None` if there are more than `limit`, or if they are too
-    /// far apart for a page table.
-    fn bricks(&self, level: u32, brick: BrickShape, limit: u64) -> Option<InSight> {
+    /// The bricks of a level in sight, in any order. `None` if there are more than `limit`, or if
+    /// they are too far apart for a page table.
+    pub(crate) fn find(&self, level: u32, brick: BrickShape, limit: u64) -> Option<InSight> {
         let geometry = &self.info().levels.get(level as usize)?.geometry;
         let (bricks, window): (Vec<_>, _) = match self {
             Self::Plane(sight) => {
@@ -138,11 +171,22 @@ impl<'a> Sight<'a> {
                 (bricks, window)
             }
         };
-        let distance = |coord| self.distance(level, brick, coord);
-        let mut bricks: Vec<_> = bricks.into_iter().map(|at| (distance(at), at)).collect();
-        bricks.sort_by(|(a, _), (b, _)| a.total_cmp(b));
-        let bricks = bricks.into_iter().map(|(_, coord)| coord).collect();
-        Some(InSight { level, bricks, window })
+        Some(InSight { level, bricks, window, sparse: None })
+    }
+
+    /// Puts bricks in their order, from the middle of the viewport outwards.
+    pub(crate) fn sort(&self, brick: BrickShape, InSight { level, bricks, .. }: &mut InSight) {
+        let distance = |coord| (self.distance(*level, brick, coord), coord);
+        let mut far: Vec<_> = bricks.drain(..).map(distance).collect();
+        far.sort_by(|(a, _), (b, _)| a.total_cmp(b));
+        bricks.extend(far.into_iter().map(|(_, coord)| coord));
+    }
+
+    /// The bricks of a level in sight. `None` as for [`find`](Self::find).
+    fn bricks(&self, level: u32, brick: BrickShape, limit: u64) -> Option<InSight> {
+        let mut seen = self.find(level, brick, limit)?;
+        self.sort(brick, &mut seen);
+        Some(seen)
     }
 
     /// Distance of a brick from the middle of the viewport; 1 is the edge.
@@ -174,6 +218,7 @@ impl<'a> Sight<'a> {
         };
         candidates.drain(..coarser.min(candidates.len().saturating_sub(1)));
         let numbers: Vec<u32> = levels.iter().map(|(number, _)| *number).collect();
+        let best = candidates.first().and_then(|&at| numbers.get(at)).copied();
 
         let mut seen: BTreeMap<u32, Option<InSight>> = BTreeMap::new();
         for wanted in &candidates {
@@ -193,19 +238,18 @@ impl<'a> Sight<'a> {
                         known.or_else(|| self.bricks(level, brick, u64::MAX))
                     })
                     .collect();
-                let limited = candidates.first() != Some(wanted);
-                return Choice { levels, limited, left_out: 0 };
+                return Choice { levels, best, ..Choice::default() };
             }
         }
 
         // Not even the coarsest one fits. The middle of the picture is worth most.
         let Some(mut seen) = numbers.last().and_then(|&l| self.bricks(l, brick, u64::MAX)) else {
-            return Choice { limited: !numbers.is_empty(), ..Choice::default() };
+            return Choice { best, ..Choice::default() };
         };
         let left_out = (seen.bricks.len() as u64).saturating_sub(room);
         seen.bricks.truncate(usize::try_from(room).unwrap_or(usize::MAX));
         seen.window = BrickBox::around(&seen.bricks);
-        Choice { levels: vec![seen], limited: true, left_out }
+        Choice { levels: vec![seen], best, left_out, ..Choice::default() }
     }
 }
 
@@ -226,6 +270,17 @@ mod tests {
         assert_eq!(order(2), [1, 0]);
         assert_eq!(order(3), [2, 0]);
         assert_eq!(order(6), [5, 2, 0]);
+    }
+
+    #[test]
+    fn sparse_levels_come_after_all_that_fits() {
+        let seen =
+            |level| InSight { level, sparse: (level < 2).then_some(9), ..InSight::default() };
+        // The bricks of a sample are some of those of a level. Nobody counts them twice.
+        let levels = (0..6).map(seen).collect();
+        let choice = Choice { levels, sample: Some(seen(0)), ..Choice::default() };
+        let order: Vec<_> = choice.loaded().map(|(_, seen)| seen.level).collect();
+        assert_eq!(order, [5, 4, 2, 1, 0]);
     }
 
     #[test]

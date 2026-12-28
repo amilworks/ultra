@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -158,41 +160,85 @@ func TestClearUploadSessionIdempotencyKeyFreesTheSlot(t *testing.T) {
 // The page gives the same files the same key, and an upload that is completed answers for them.
 func TestADamagedFileCanBeUploadedAgain(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	mem := store.NewMemoryStore()
+	root, mem := t.TempDir(), store.NewMemoryStore()
 	router := NewRouter(ServerDeps{Runs: runcontrol.NewService(mem, eventbus.NewMemoryBus()), Store: mem, UploadRoot: root})
-	payload := []byte("1,2,3")
-	sum := sha256.Sum256(payload)
-	digest := hex.EncodeToString(sum[:])
-	body := uploadSessionCreateBody("again", "f1", "data.csv", "text/csv", payload, digest)
-	upload := func(want int) (string, string) {
+	upload := func(key string, contents map[string]string, want int) (string, map[string]string) {
 		t.Helper()
+		body, files := folderUploadBody(t, key, "run", contents)
 		session := createUploadSessionForTest(t, router, body, "ada", "lab", want).Session.SessionID
-		if want == http.StatusCreated {
-			uploadChunkForTest(t, router, session, "f1", 0, 0, payload, digest, "ada", "lab")
+		became := map[string]string{}
+		for name, file := range files {
+			if want == http.StatusCreated {
+				uploadChunkForTest(t, router, session, file.token, 0, 0, file.payload, file.sha, "ada", "lab")
+			}
+			became[name] = completeUploadSessionFileForTest(t, router, session, file.token, "ada", "lab", http.StatusOK).Resource.FileID
 		}
-		return session, completeUploadSessionFileForTest(t, router, session, "f1", "ada", "lab", http.StatusOK).Resource.FileID
+		if pieces := piecesOnDisk(t, root); len(pieces) != 0 {
+			t.Fatalf("pieces after the upload = %v", pieces)
+		}
+		return session, became
 	}
-	first, resource := upload(http.StatusCreated)
-	if again, _ := upload(http.StatusOK); again != first {
+	contents := map[string]string{"data.csv": "1,2,3"}
+	first, resources := upload("again", contents, http.StatusCreated)
+	stored := filepath.Join(root, resources["data.csv"]+"__data.csv")
+	if again, _ := upload("again", contents, http.StatusOK); again != first {
 		t.Fatalf("the same file opened the upload %s, want the one that is completed", again)
 	}
-	if err := os.Truncate(filepath.Join(root, filesInFolder(t, root)[0]), 1); err != nil {
+	for name, damage := range map[string]func() error{
+		"cut off": func() error { return os.Truncate(stored, 1) },
+		"missing": func() error { return os.Remove(stored) },
+	} {
+		for key, contents := range map[string]map[string]string{
+			"again":                contents,
+			"with another " + name: {"data.csv": "1,2,3", "other.csv": name},
+		} {
+			if err := damage(); err != nil {
+				t.Fatal(err)
+			}
+			if again, repaired := upload(key, contents, http.StatusCreated); again == first || repaired["data.csv"] != resources["data.csv"] {
+				t.Fatalf("%s, %s: upload = %s, resources = %v, want a new upload and the resource %v", name, key, again, repaired, resources)
+			}
+			if content, err := os.ReadFile(stored); err != nil || string(content) != "1,2,3" {
+				t.Fatalf("%s, %s: content = %q, %v", name, key, content, err)
+			}
+		}
+	}
+}
+
+// An upload can be open since before its server was replaced, so a file that is stored can still have its pieces.
+func TestPiecesOfADamagedFileStayWhenItIsCompletedAgain(t *testing.T) {
+	t.Parallel()
+	root, mem := t.TempDir(), store.NewMemoryStore()
+	router := NewRouter(ServerDeps{Runs: runcontrol.NewService(mem, eventbus.NewMemoryBus()), Store: mem, UploadRoot: root})
+	body, files := folderUploadBody(t, "open", "run", map[string]string{"a.csv": "1,2,3", "b.csv": "4"})
+	session := createUploadSessionForTest(t, router, body, "ada", "lab", http.StatusCreated).Session.SessionID
+	for _, file := range files {
+		uploadChunkForTest(t, router, session, file.token, 0, 0, file.payload, file.sha, "ada", "lab")
+	}
+	pieces := piecesOnDisk(t, root)
+	resource := completeUploadSessionFileForTest(t, router, session, files["a.csv"].token, "ada", "lab", http.StatusOK).Resource.FileID
+	want := slices.DeleteFunc(pieces, func(piece string) bool { return !strings.Contains(piece, files["a.csv"].token) })
+	if err := os.MkdirAll(filepath.Dir(want[0]), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if again, repaired := upload(http.StatusCreated); again == first || repaired != resource {
-		t.Fatalf("upload = %s, resource = %s, want a new upload and the resource %s", again, repaired, resource)
+	if err := os.WriteFile(want[0], files["a.csv"].payload, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if answer := asAda(router, http.MethodGet, "/v2/resources/"+resource+"/download", ""); answer.Body.String() != "1,2,3" {
-		t.Fatalf("content = %d %q", answer.Code, answer.Body)
+	if err := os.Truncate(filepath.Join(root, resource+"__a.csv"), 1); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a.csv", "b.csv"} {
+		completeUploadSessionFileForTest(t, router, session, files[name].token, "ada", "lab", http.StatusOK)
+	}
+	if left := piecesOnDisk(t, root); !slices.Equal(left, want) {
+		t.Fatalf("pieces = %v, want %v", left, want)
 	}
 }
 
 // The browser can be closed between the last file of a folder and the step that makes the folder a resource.
 func TestAFolderThatIsAllThereIsNotSentAgain(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	mem := store.NewMemoryStore()
+	root, mem := t.TempDir(), store.NewMemoryStore()
 	router := NewRouter(ServerDeps{Runs: runcontrol.NewService(mem, eventbus.NewMemoryBus()), Store: mem, UploadRoot: root})
 	body, files := folderUploadBody(t, "folder", "scan.ome.zarr", map[string]string{".zgroup": `{"zarr_format":2}`, "0/0": "0123"})
 	first := createUploadSessionForTest(t, router, body, "ada", "lab", http.StatusCreated).Session.SessionID

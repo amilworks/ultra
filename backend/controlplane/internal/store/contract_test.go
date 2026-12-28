@@ -51,7 +51,6 @@ type contract struct {
 type contractStore interface {
 	trainingJobStore
 	AbandonedFolders(context.Context, []string, time.Duration) ([]string, error)
-	ListUploadedFiles(context.Context, string) ([]domain.UploadedFile, error)
 	AcquireRunLease(context.Context, domain.AcquireRunLeaseInput) (domain.RunLeaseRecord, error)
 	AddResourcesToCollection(context.Context, domain.AddResourcesToCollectionInput) (domain.AddResourcesToCollectionResult, error)
 	AdoptResource(context.Context, domain.AdoptResourceInput) (domain.AdoptResourceResult, error)
@@ -127,6 +126,7 @@ type contractStore interface {
 	ListUploadSessionChunks(context.Context, string) ([]domain.UploadChunkRecord, error)
 	ListUploadSessionEvents(context.Context, string, int) ([]domain.UploadSessionEventRecord, error)
 	ListUploadSessionFiles(context.Context, string) ([]domain.UploadSessionFileRecord, error)
+	ListUploadedFiles(context.Context, string) ([]domain.UploadedFile, error)
 	ListUserTokenUsageDaily(context.Context, string, time.Time) ([]domain.UserTokenUsageDaily, error)
 	ListUsers(context.Context, int, string) ([]domain.UserAccount, error)
 	ListWorkerHeartbeats(context.Context, int) ([]domain.WorkerHeartbeatRecord, error)

@@ -309,7 +309,7 @@ the platform keeps in it (`.ultra/tree-manifest.json`).
 | TIFF, OME-TIFF | The same, unpacked from strips and tiles, with the levels that the file has |
 | PNG, JPEG | The same. The file is decoded as a whole |
 | Files that the platform converted: vendor formats, every TIFF, PNG or JPEG that the server refuses, and photos of more than 192 MiB | The copy, which is a TIFF. What is known about the original goes before what the copy says |
-| Everything else | `415` for now |
+| Everything else | `415` |
 
 Chunks are not compressed: they have the codec `bytes` and nothing else. The three channels of
 a colour picture share a chunk. A chunk at the end of an axis may reach beyond it; the server

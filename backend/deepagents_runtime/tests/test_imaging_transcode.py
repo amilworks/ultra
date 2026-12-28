@@ -3,11 +3,8 @@
 from __future__ import annotations
 
 import builtins
-import os
 import sys
 from types import ModuleType, SimpleNamespace
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import numpy as np
 import pytest

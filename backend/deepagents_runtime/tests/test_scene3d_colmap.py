@@ -18,13 +18,9 @@ The two things most worth breaking on are asserted explicitly:
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import struct
-import sys
 import zipfile
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import numpy as np
 import pytest

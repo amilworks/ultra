@@ -12,9 +12,6 @@ from __future__ import annotations
 import os
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
-
 try:
     from ngff_sensor_corpus.adversarial import build_adversarial
     from ngff_sensor_corpus.specs import DOMAINS, catalog

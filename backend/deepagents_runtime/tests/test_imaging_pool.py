@@ -6,14 +6,11 @@ import asyncio
 import multiprocessing
 import os
 import signal
-import sys
 import time
 from concurrent.futures import BrokenExecutor
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-
-import pytest  # noqa: E402
-from ultra_deepagents.imaging.pool import ImagePool  # noqa: E402
+import pytest
+from ultra_deepagents.imaging.pool import ImagePool
 
 pytest.importorskip("PIL")  # the StubEngine worker needs Pillow
 

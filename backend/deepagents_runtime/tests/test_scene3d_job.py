@@ -11,11 +11,8 @@ import hashlib
 import json
 import os
 import struct
-import sys
 import zipfile
 from pathlib import Path
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import numpy as np
 import pytest

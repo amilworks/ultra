@@ -11,10 +11,7 @@ from __future__ import annotations
 import io
 import json
 import os
-import sys
 import tracemalloc
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import pytest
 

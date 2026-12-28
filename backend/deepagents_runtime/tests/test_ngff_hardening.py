@@ -6,8 +6,6 @@ import io
 import os
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-
 try:
     import numpy as np
     import zarr
@@ -22,7 +20,7 @@ if "pytest" in sys.modules or os.environ.get("PYTEST_CURRENT_TEST"):
 
     pytestmark = pytest.mark.skipif(not _HAVE_DEPS, reason="zarr/numpy/Pillow not installed")
 
-from ultra_deepagents.imaging.errors import SourceTooLargeError  # noqa: E402
+from ultra_deepagents.imaging.errors import SourceTooLargeError
 
 
 def _yx_multiscales() -> list[dict[str, object]]:

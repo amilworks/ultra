@@ -2,13 +2,7 @@
 
 from __future__ import annotations
 
-import os
-import sys
-
 import pytest
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-
 from ultra_deepagents.imaging.errors import SourceDecodeError
 from ultra_deepagents.imaging.viewerinfo import (
     build_acquisition,

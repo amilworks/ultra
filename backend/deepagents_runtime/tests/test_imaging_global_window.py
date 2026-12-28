@@ -6,10 +6,6 @@ checkerboards a tiled scalar (uint16) image. These tests pin the fix.
 from __future__ import annotations
 
 import io
-import os
-import sys
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import numpy as np
 import pytest

@@ -4,16 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import io
-import os
-import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-
-import numpy as np  # noqa: E402
-import pytest  # noqa: E402
-from PIL import Image  # noqa: E402
-from ultra_deepagents.derivatives.files import FileIdentity  # noqa: E402
-from ultra_deepagents.imaging.atlas import (  # noqa: E402
+import numpy as np
+import pytest
+from PIL import Image
+from ultra_deepagents.derivatives.files import FileIdentity
+from ultra_deepagents.imaging.atlas import (
     SCALAR_MASK_MAX_GRID_CROSSINGS,
     SCALAR_MASK_NATIVE_POLICY,
     assemble_atlas,
@@ -22,9 +18,9 @@ from ultra_deepagents.imaging.atlas import (  # noqa: E402
     plan_scalar_mask_native,
     plan_scalar_preview,
 )
-from ultra_deepagents.imaging.engine_api import XYZ, AtlasPlan, ScalarPlan, View  # noqa: E402
-from ultra_deepagents.imaging.errors import SourceTooLargeError  # noqa: E402
-from ultra_deepagents.imaging.pool import bulk_slots  # noqa: E402
+from ultra_deepagents.imaging.engine_api import XYZ, AtlasPlan, ScalarPlan, View
+from ultra_deepagents.imaging.errors import SourceTooLargeError
+from ultra_deepagents.imaging.pool import bulk_slots
 
 _WHITE = (1.0, 1.0, 1.0)
 

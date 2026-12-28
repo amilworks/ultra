@@ -46,14 +46,12 @@ from longhorizon_harness import (
 )
 from ultra_deepagents.agent import build_research_agent
 from ultra_deepagents.checkpointing import DurableCheckpointer, InMemoryCheckpointStateStore
-from ultra_deepagents.config import RuntimeSettings
-from ultra_deepagents.nats_worker import (
-    ControlPlaneRunLease,
-    NATSDeepAgentsWorker,
-    RunLeaseConflict,
-)
-from ultra_deepagents.runner import run_job
+from ultra_deepagents.control_plane import Conflict
+from ultra_deepagents.nats_worker import NATSDeepAgentsWorker
+from ultra_deepagents.run.job import run_job
+from ultra_deepagents.run_control import ControlPlaneRunLease
 from ultra_deepagents.schemas import RunJobEnvelope
+from ultra_deepagents.settings import RuntimeSettings
 
 NATS_IMAGE = "nats:2.10-alpine"
 _namespace_counter = itertools.count(1)
@@ -166,6 +164,7 @@ def chaos_settings(
         openai_base_url="http://scripted.invalid/v1",
         openai_model="scripted-longhorizon",
         model_max_input_tokens=60_000,
+        control_base_url="http://control.invalid",
         workspace_root=str(tmp / "workspaces"),
         artifact_root=str(tmp / "artifacts"),
         memory_root=str(tmp / "memory"),
@@ -338,9 +337,8 @@ class ChaosControlPlane:
     Lease chaos: with ``grant_leases=True`` every delivery gets a real
     ``ControlPlaneRunLease`` (a new tenure per grant) and the keepalive thread's
     renewals go through ``renew_lease_sync``. Arm ``conflict_after_renewals`` to
-    make the FIRST tenure's Nth renewal raise ``RunLeaseConflict`` — the
-    authoritative "the run was handed elsewhere" signal, and the only kill a
-    worker trusts."""
+    make the FIRST tenure's Nth renewal raise ``Conflict`` — the authoritative
+    "the run was handed elsewhere" signal, and the only kill a worker trusts."""
 
     def __init__(self, collector: EventCollector, *, grant_leases: bool = False) -> None:
         self._collector = collector
@@ -358,10 +356,10 @@ class ChaosControlPlane:
         terminal = self._collector.terminal_kind(run_id)
         if terminal is None:
             return None
-        # The control plane's status vocabulary (TERMINAL_CONTROL_PLANE_RUN_
-        # STATUSES): a completed run reads "succeeded", NOT "completed" — using
-        # the wrong word here silently disables the worker's skip guard and a
-        # post-completion redelivery re-enters compute.
+        # The control plane's status vocabulary: a completed run reads
+        # "succeeded", NOT "completed" — using the wrong word here silently
+        # disables the worker's skip guard and a post-completion redelivery
+        # re-enters compute.
         return {
             "run.completed": "succeeded",
             "run.failed": "failed",
@@ -383,7 +381,7 @@ class ChaosControlPlane:
         del lease, settings
 
     def renew_lease_sync(self, lease: Any, settings: RuntimeSettings):
-        # Runs on the _LeaseKeepalive thread, mirroring the sync HTTP renewal.
+        # Runs on the LeaseKeepalive thread, mirroring the sync HTTP renewal.
         del settings
         self.lease_renewals += 1
         if self.conflict_after_renewals is not None and (
@@ -392,11 +390,7 @@ class ChaosControlPlane:
             self.conflict_after_renewals -= 1
             if self.conflict_after_renewals < 0:
                 self.conflict_after_renewals = None  # one-shot: later tenures renew fine
-                raise RunLeaseConflict("scripted 409: run handed to another worker")
-        return lease
-
-    async def worker_heartbeat(self, *args: Any, **kwargs: Any) -> None:
-        del args, kwargs
+                raise Conflict(409, "run handed to another worker")
 
     async def user_profile(self, run_id: str, settings: RuntimeSettings) -> None:
         del run_id, settings
@@ -448,7 +442,6 @@ class ChaosWorker(NATSDeepAgentsWorker):
             run_lease_func=control_plane.run_lease,
             lease_renew_sync_func=control_plane.renew_lease_sync,
             release_run_lease_func=control_plane.release_lease,
-            worker_heartbeat_func=control_plane.worker_heartbeat,
             user_profile_func=control_plane.user_profile,
         )
 
@@ -470,7 +463,7 @@ class ChaosWorker(NATSDeepAgentsWorker):
 
 
 async def start_worker(worker: ChaosWorker) -> asyncio.Task:
-    task = asyncio.create_task(worker._serve_one_connection())
+    task = asyncio.create_task(worker.run_forever())
     # Give the worker one beat to connect and provision before callers publish.
     await asyncio.sleep(0.3)
     return task

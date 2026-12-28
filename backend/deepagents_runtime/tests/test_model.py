@@ -1,6 +1,17 @@
+import asyncio
+import json
+import re
+from functools import partial, reduce
+from operator import add
+from typing import Any
+
+import httpx
+import pytest
+import smoke
+from fake_agent import ScriptedModel
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
-from ultra_deepagents.config import RuntimeSettings
-from ultra_deepagents.model import build_chat_model
+from ultra_deepagents.model import UltraChatOpenAI, build_chat_model, set_thinking
+from ultra_deepagents.settings import RuntimeSettings
 
 
 def test_build_chat_model_uses_openai_compatible_base_url():
@@ -115,6 +126,81 @@ def test_chunk_conversion_leaves_content_chunks_unchanged():
     assert "reasoning_content" not in generation_chunk.message.additional_kwargs
 
 
+def _answer_as_vllm(fields: tuple[str, ...], request: httpx.Request) -> httpx.Response:
+    """An answer of vLLM, with what the model thought in each of ``fields``."""
+    answer = {"id": "chatcmpl-1", "created": 1782200000, "model": "Qwen3.6-27B"}
+    if not json.loads(request.content).get("stream"):
+        message = {
+            "role": "assistant",
+            "content": '{"cells": 2}',
+            "refusal": None,
+            "annotations": None,
+            "audio": None,
+            "function_call": None,
+            "tool_calls": [],
+            **dict.fromkeys(fields, "I count them twice."),
+        }
+        choice = {
+            "index": 0,
+            "message": message,
+            "logprobs": None,
+            "finish_reason": "stop",
+            "stop_reason": None,
+            "token_ids": None,
+        }
+        answer |= {
+            "object": "chat.completion",
+            "choices": [choice],
+            "usage": {"prompt_tokens": 21, "completion_tokens": 9, "total_tokens": 30},
+            "prompt_logprobs": None,
+            "kv_transfer_params": None,
+        }
+        return httpx.Response(200, json=answer)
+    deltas = [
+        {"role": "assistant", "content": ""},
+        dict.fromkeys(fields, "I count "),
+        dict.fromkeys(fields, "them twice."),
+        {"content": '{"cells": 2}'},
+        {},
+    ]
+    lines = []
+    for number, delta in enumerate(deltas, start=1):
+        finish_reason = "stop" if number == len(deltas) else None
+        choice = {"index": 0, "delta": delta, "logprobs": None, "finish_reason": finish_reason}
+        chunk = {**answer, "object": "chat.completion.chunk", "choices": [choice]}
+        lines.append(f"data: {json.dumps(chunk)}\n\n")
+    return httpx.Response(
+        200,
+        headers={"content-type": "text/event-stream"},
+        text="".join([*lines, "data: [DONE]\n\n"]),
+    )
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [("reasoning",), ("reasoning_content",), ("reasoning", "reasoning_content")],
+    ids=["new name", "old name", "both"],
+)
+@pytest.mark.parametrize(
+    "options", [{}, {"response_format": {"type": "json_object"}}], ids=["any", "json"]
+)
+def test_an_answer_has_its_reasoning_once_whether_it_is_streamed_or_not(fields, options):
+    server = httpx.MockTransport(partial(_answer_as_vllm, fields))
+    model = UltraChatOpenAI(
+        model="Qwen3.6-27B",
+        base_url="http://vlm.test/v1",
+        api_key="EMPTY",
+        http_client=httpx.Client(transport=server),
+    ).bind(**options)
+
+    whole = model.invoke("How many cells?")
+    streamed = reduce(add, model.stream("How many cells?"))
+
+    for answer in (whole, streamed):
+        assert answer.content == '{"cells": 2}'
+        assert answer.additional_kwargs["reasoning_content"] == "I count them twice."
+
+
 def test_deepseek_v4_request_payload_preserves_assistant_reasoning_content():
     model = build_chat_model(
         RuntimeSettings(openai_base_url="http://127.0.0.1:8003/v1", openai_model="deepseek_v4")
@@ -166,8 +252,8 @@ def test_build_chat_model_publishes_context_window_for_adaptive_summarization():
     would drop the subagent ToolStrategy auto-retry handoff)."""
     from deepagents.middleware.summarization import compute_summarization_defaults
     from langchain.agents.factory import _supports_provider_strategy
-    from ultra_deepagents.config import RuntimeSettings
     from ultra_deepagents.model import build_chat_model
+    from ultra_deepagents.settings import RuntimeSettings
 
     base = dict(openai_base_url="http://127.0.0.1:9/v1", openai_model="deepseek_v4")
 
@@ -191,56 +277,64 @@ def test_build_chat_model_publishes_context_window_for_adaptive_summarization():
     assert "structured_output" not in on.profile
 
 
-def test_thinking_fallback_disables_thinking_on_deepseek_payloads():
-    from ultra_deepagents.model import (
-        arm_thinking_fallback,
-        reset_thinking_fallback,
-        thinking_fallback_armed,
+def _model(name: str = "deepseek_v4") -> UltraChatOpenAI:
+    return build_chat_model(
+        RuntimeSettings(openai_base_url="http://127.0.0.1:8003/v1", openai_model=name)
     )
 
-    model = build_chat_model(
-        RuntimeSettings(openai_base_url="http://127.0.0.1:8003/v1", openai_model="deepseek_v4")
-    )
-    messages = [HumanMessage(content="Explain the first plot.")]
-    try:
-        # Unarmed (the default): the payload must be byte-identical to today's
-        # behavior — no extra_body, thinking stays a server-side default.
-        reset_thinking_fallback()
-        payload = model._get_request_payload(messages)
-        assert "extra_body" not in payload
 
-        arm_thinking_fallback()
-        assert thinking_fallback_armed()
-        payload = model._get_request_payload(messages)
-        assert payload["extra_body"]["chat_template_kwargs"]["enable_thinking"] is False
-    finally:
-        reset_thinking_fallback()
+def _template_options(model: UltraChatOpenAI) -> dict[str, Any]:
+    payload = model._get_request_payload([HumanMessage(content="Explain the first plot.")])
+    return payload.get("extra_body", {}).get("chat_template_kwargs", {})
 
 
-def test_thinking_fallback_merges_existing_extra_body_and_skips_other_models():
-    from ultra_deepagents.model import arm_thinking_fallback, reset_thinking_fallback
+def test_deepseek_answers_without_thinking_when_that_is_switched_off():
+    model = _model()
 
-    try:
-        arm_thinking_fallback()
+    async def scenario() -> list[dict[str, Any]]:
+        async def in_a_task() -> dict[str, Any]:
+            return _template_options(model)
 
-        # deepseek_v4: caller-supplied extra_body/chat_template_kwargs survive the merge.
-        model = build_chat_model(
-            RuntimeSettings(openai_base_url="http://127.0.0.1:8003/v1", openai_model="deepseek_v4")
-        )
-        payload = model._get_request_payload(
+        asked = [_template_options(model)]
+        set_thinking(False)
+        # A turn asks its model in tasks and threads that start later.
+        asked.append(await asyncio.create_task(in_a_task()))
+        asked.append(await asyncio.to_thread(_template_options, model))
+        set_thinking(True)
+        return [*asked, _template_options(model)]
+
+    off = {"enable_thinking": False}
+    # Without the switch the server decides.
+    assert asyncio.run(scenario()) == [{}, off, off, {}]
+
+
+def test_the_thinking_switch_keeps_other_options_and_other_models_as_they_are():
+    async def scenario() -> tuple[dict[str, Any], dict[str, Any]]:
+        set_thinking(False)
+        payload = _model()._get_request_payload(
             [HumanMessage(content="hi")],
             extra_body={"chat_template_kwargs": {"reasoning_effort": "low"}, "keep": 1},
         )
-        template_kwargs = payload["extra_body"]["chat_template_kwargs"]
-        assert template_kwargs["enable_thinking"] is False
-        assert template_kwargs["reasoning_effort"] == "low"
-        assert payload["extra_body"]["keep"] == 1
+        return payload["extra_body"], _template_options(_model("gpt-oss-120b"))
 
-        # Non-deepseek endpoints are untouched even while armed.
-        other = build_chat_model(
-            RuntimeSettings(openai_base_url="http://127.0.0.1:8003/v1", openai_model="gpt-oss-120b")
-        )
-        payload = other._get_request_payload([HumanMessage(content="hi")])
-        assert "extra_body" not in payload
-    finally:
-        reset_thinking_fallback()
+    options, other = asyncio.run(scenario())
+
+    assert options == {
+        "chat_template_kwargs": {"reasoning_effort": "low", "enable_thinking": False},
+        "keep": 1,
+    }
+    assert other == {}
+
+
+def test_smoke_prints_which_model_answered(monkeypatch, capsys):
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://model.test/v1")
+    monkeypatch.setenv("OPENAI_MODEL", "deepseek_v4")
+    model = ScriptedModel(answers=[AIMessage("I am here.")])
+    monkeypatch.setattr(smoke, "build_chat_model", lambda _settings: model)
+
+    smoke.main()
+
+    assert re.fullmatch(
+        r"model=deepseek_v4 base_url=http://model\.test/v1 latency_ms=\d+\.\d response_chars=10\n",
+        capsys.readouterr().out,
+    )

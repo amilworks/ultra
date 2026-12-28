@@ -5,12 +5,20 @@ import copy
 import json
 from uuid import UUID, uuid4
 
-from fake_agent import AgentCall, FakeAgent, answer, model_finished
+from fake_agent import (
+    BARE_RUN,
+    AgentCall,
+    FakeAgent,
+    Published,
+    answer,
+    model_finished,
+    run_of,
+)
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from ultra_deepagents.agent import build_research_agent
-from ultra_deepagents.config import RuntimeSettings
-from ultra_deepagents.context import AgentRunContext
-from ultra_deepagents.runner import RunEventSequencer, _stream_agent_attempt
+from ultra_deepagents.run import input_trace
+from ultra_deepagents.run.turn import take_turn
+from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.trace_lens_inputs import (
     TRACE_LENS_MAX_PENDING_CALLS,
     TRACE_LENS_MAX_SERIALIZED_BYTES,
@@ -22,22 +30,11 @@ from ultra_deepagents.trace_lens_inputs import (
 CALLBACK_RUN_ID = UUID("11111111-2222-3333-4444-555555555555")
 
 
-def _context() -> AgentRunContext:
-    return AgentRunContext(
-        assistant_id="assistant-trace-lens",
-        org_id="org-trace-lens",
-        run_id="run-trace-lens",
-        thread_id="thread-trace-lens",
-        user_id="user-trace-lens",
-        project_id="project-trace-lens",
-        goal="Test structural tracing.",
-    )
-
-
 def _invoke(
     callback: TraceLensInputCallback,
     checkpoint_ns: str,
     *,
+    node: str = "model",
     run_id: UUID = CALLBACK_RUN_ID,
     messages: object | None = None,
     invocation_params: object | None = None,
@@ -54,10 +51,7 @@ def _invoke(
             {},
             messages if messages is not None else [[HumanMessage(content="SECRET_PROMPT")]],
             run_id=run_id,
-            metadata={
-                "langgraph_node": "model",
-                "langgraph_checkpoint_ns": checkpoint_ns,
-            },
+            metadata={"langgraph_node": node, "langgraph_checkpoint_ns": checkpoint_ns},
             **kwargs,
         )
     )
@@ -220,6 +214,19 @@ def test_callback_matches_concurrent_calls_in_reverse_completion_order() -> None
     assert first["logical_call_id"] == "run:model:first"
 
 
+def test_what_tools_ask_a_model_leaves_no_record() -> None:
+    callback = TraceLensInputCallback()
+    _invoke(callback, "model:one")
+    for index in range(TRACE_LENS_MAX_PENDING_CALLS + 1):
+        _invoke(callback, f"tools:{index}", node="tools", run_id=uuid4())
+
+    assert (
+        callback.take_exact_match({"langgraph_checkpoint_ns": "tools:0"}, logical_call_id="x")
+        is None
+    )
+    assert callback.take_exact_match({"langgraph_checkpoint_ns": "model:one"}, logical_call_id="x")
+
+
 def test_callback_fails_closed_on_mismatch_ambiguity_and_saturation() -> None:
     callback = TraceLensInputCallback()
     _invoke(callback, "model:one")
@@ -282,21 +289,19 @@ def test_agent_configuration_is_honest_bounded_and_content_free() -> None:
 
 def test_agent_construction_isolates_a_raising_trace_sink(monkeypatch) -> None:
     monkeypatch.setattr(
-        "ultra_deepagents.agent.create_deep_agent",
+        "ultra_deepagents.agent.build.create_deep_agent",
         lambda **_kwargs: "compiled-agent",
     )
 
     def raising_sink(_configuration: dict[str, object]) -> None:
         raise RuntimeError("SECRET_SINK_FAILURE_CANARY")
 
-    settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-    )
+    settings = RuntimeSettings()
     agent = build_research_agent(
         settings,
         model=object(),
         backend=object(),
+        context=BARE_RUN,
         trace_surface_sink=raising_sink,
     )
     assert agent == "compiled-agent"
@@ -331,25 +336,13 @@ def _trace_callbacks(call: AgentCall) -> list[TraceLensInputCallback]:
     return [callback for callback in callbacks if isinstance(callback, TraceLensInputCallback)]
 
 
-def _stream(agent: object, published: list[dict[str, object]], **kwargs: object) -> None:
-    async def scenario() -> None:
-        async def publish(event):
-            published.append(event)
-
-        await _stream_agent_attempt(
-            agent,
-            messages=[{"role": "user", "content": "request"}],
-            context=_context(),
-            sequencer=RunEventSequencer("run-trace-lens"),
-            publish_event=publish,
-            **kwargs,
-        )
-
-    asyncio.run(scenario())
+def _stream(agent: object, published: Published, **run: object) -> None:
+    request = [{"role": "user", "content": "request"}]
+    asyncio.run(take_turn(run_of(agent, published, **run), request))
 
 
 def test_stream_enriches_one_existing_usage_event_with_schema_v2() -> None:
-    published: list[dict[str, object]] = []
+    published = Published()
     agent = _usage_agent()
     configuration = {
         "schema_version": 2,
@@ -361,7 +354,7 @@ def test_stream_enriches_one_existing_usage_event_with_schema_v2() -> None:
         agent,
         published,
         trace_lens_inputs_enabled=True,
-        trace_surface=configuration,
+        agent_configuration=configuration,
     )
 
     assert len(published) == 1
@@ -383,7 +376,7 @@ def test_stream_enriches_one_existing_usage_event_with_schema_v2() -> None:
 
 
 def test_stream_finalization_clears_unmatched_callback_records() -> None:
-    published: list[dict[str, object]] = []
+    published = Published()
     agent = _usage_agent(leave_pending_record=True)
     _stream(agent, published, trace_lens_inputs_enabled=True)
     assert len(published) == 1
@@ -393,7 +386,7 @@ def test_stream_finalization_clears_unmatched_callback_records() -> None:
 
 
 def test_stream_omits_trace_on_mismatch_and_when_disabled() -> None:
-    mismatched: list[dict[str, object]] = []
+    mismatched = Published()
     _stream(
         _usage_agent(finish_checkpoint_ns="model:different"),
         mismatched,
@@ -402,7 +395,7 @@ def test_stream_omits_trace_on_mismatch_and_when_disabled() -> None:
     assert len(mismatched) == 1
     assert "trace_lens" not in mismatched[0]["payload"]
 
-    disabled: list[dict[str, object]] = []
+    disabled = Published()
     agent = _usage_agent()
     _stream(agent, disabled)
     assert _trace_callbacks(agent.calls[0]) == []
@@ -410,24 +403,22 @@ def test_stream_omits_trace_on_mismatch_and_when_disabled() -> None:
     assert "trace_lens" not in disabled[0]["payload"]
 
 
-def test_disabled_path_is_deep_equal_to_the_uninstrumented_usage_event() -> None:
-    first: list[dict[str, object]] = []
-    second: list[dict[str, object]] = []
-    _stream(_usage_agent(), first, trace_lens_inputs_enabled=False)
-    _stream(_usage_agent(), second)
-    for event in (*first, *second):
-        event.pop("ts", None)
-    assert first == second
+def test_the_trace_changes_nothing_else_in_the_usage_event() -> None:
+    traced, plain = Published(), Published()
+    _stream(_usage_agent(), traced, trace_lens_inputs_enabled=True)
+    _stream(_usage_agent(), plain)
+    for event in (*traced, *plain):
+        del event["ts"]
+    del traced[0]["payload"]["trace_lens"]
+    assert traced == plain
 
 
-def test_runner_isolates_a_raising_attachment(monkeypatch) -> None:
-    import ultra_deepagents.runner as runner
-
+def test_a_turn_goes_on_without_a_trace_that_cannot_be_attached(monkeypatch) -> None:
     def raising_attach(*_args, **_kwargs):
         raise RuntimeError("SECRET_ATTACH_FAILURE_CANARY")
 
-    monkeypatch.setattr(runner, "attach_trace_lens_metadata", raising_attach)
-    published: list[dict[str, object]] = []
+    monkeypatch.setattr(input_trace, "attach_trace_lens_metadata", raising_attach)
+    published = Published()
     _stream(
         _usage_agent(),
         published,
@@ -438,15 +429,13 @@ def test_runner_isolates_a_raising_attachment(monkeypatch) -> None:
     assert "SECRET" not in json.dumps(published)
 
 
-def test_runner_isolates_a_raising_callback_configuration(monkeypatch) -> None:
-    import ultra_deepagents.runner as runner
-
+def test_a_turn_goes_on_without_a_trace_that_cannot_be_made(monkeypatch) -> None:
     class RaisingCallback:
         def __init__(self) -> None:
             raise RuntimeError("SECRET_CALLBACK_CONFIGURATION_CANARY")
 
-    monkeypatch.setattr(runner, "TraceLensInputCallback", RaisingCallback)
-    published: list[dict[str, object]] = []
+    monkeypatch.setattr(input_trace, "TraceLensInputCallback", RaisingCallback)
+    published = Published()
     _stream(
         _usage_agent(),
         published,

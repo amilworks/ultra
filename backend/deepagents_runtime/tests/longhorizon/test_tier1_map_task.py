@@ -56,6 +56,10 @@ def _subagent_reply(request: TurnRequest, *, size_chars: int = 220) -> TurnDecis
     return TurnDecision(text=text)
 
 
+def _result(tool_message: str) -> dict:
+    return json.loads(tool_message.partition("\n")[2])
+
+
 def test_map_task_beats_serial_on_turns_and_context(tmp_path) -> None:
     """THE decisive head-to-head. Serial dispatch cannot pass these bounds:
     every serial result re-enters coordinator context and each dispatch costs a
@@ -86,7 +90,7 @@ def test_map_task_beats_serial_on_turns_and_context(tmp_path) -> None:
                 return TurnDecision(
                     tool_name="task",
                     tool_args={
-                        "subagent_type": "general-purpose",
+                        "subagent_type": "code-runner",
                         "description": items[dispatched["count"] - 1],
                     },
                 )
@@ -165,7 +169,7 @@ def test_map_task_respects_concurrency_cap_with_real_parallelism(tmp_path) -> No
     assert elapsed < 60
 
 
-def test_map_task_isolates_failures_and_preserves_order(tmp_path) -> None:
+def test_map_task_isolates_failures_and_preserves_order(tmp_path, caplog) -> None:
     world = LongHorizonWorld(tmp=tmp_path, run_id="run-map-errors")
     seen_result = {"payload": ""}
 
@@ -173,6 +177,8 @@ def test_map_task_isolates_failures_and_preserves_order(tmp_path) -> None:
         if _is_subagent_turn(request):
             if f"{ITEM_MARKER} 3:" in request.last_text:
                 raise RuntimeError("scripted subagent failure for item 3")
+            if f"{ITEM_MARKER} 5:" in request.last_text:
+                return TurnDecision(text="")
             return _subagent_reply(request)
         if not request.saw("map_task result"):
             return TurnDecision(
@@ -184,18 +190,22 @@ def test_map_task_isolates_failures_and_preserves_order(tmp_path) -> None:
                 },
             )
         seen_result["payload"] = request.last_text
-        return TurnDecision(text="Combined outcome: five nominal, one failed sample.")
+        return TurnDecision(text="Combined outcome: four nominal, two failed samples.")
 
     world.run_sync(policy, goal=GOAL, config=CompressedConfig(context_window_tokens=60_000))
 
     assert_terminal_success(world.log)  # one bad item must never fail the run
-    payload = seen_result["payload"]
-    assert payload, "coordinator never saw the map_task result"
-    # The aggregated result reports six slots in order with the failure marked.
-    for index in (1, 2, 4, 5, 6):
-        assert f'"index": {index}' in payload or f"item {index}" in payload.lower()
-    assert "error" in payload.lower()
-    assert "scripted subagent failure" in payload
+    assert "map_task result (4/6 ok" in seen_result["payload"]
+    entries = _result(seen_result["payload"])["entries"]
+    # The aggregated result reports six slots in order with the failures marked.
+    assert [entry["index"] for entry in entries] == [1, 2, 3, 4, 5, 6]
+    assert "scripted subagent failure" in entries[2]["error"]
+    assert entries[4]["error"] == "no answer"
+    [warning] = [record for record in caplog.records if record.name.endswith(".map_task")]
+    assert (warning.run_id, warning.subagent, warning.item) == (world.run_id, "general-purpose", 3)
+    assert "scripted subagent failure" in warning.exc_text
+    for index in (0, 1, 3, 5):
+        assert entries[index]["preview"].startswith(f"finding for {ITEM_MARKER} {index + 1}")
 
 
 def test_map_task_dispatches_are_visible_events(tmp_path) -> None:
@@ -234,35 +244,78 @@ def test_map_task_dispatches_are_visible_events(tmp_path) -> None:
 
 
 def test_map_task_offloads_bulk_results_to_workspace_jsonl(tmp_path) -> None:
+    """Each call has a file of its own, named by the path that the agent can open."""
     world = LongHorizonWorld(tmp=tmp_path, run_id="run-map-offload")
-    seen_result = {"payload": ""}
+    batches = [_items(8), _items(3)]
+    calls = [{"subagent_type": "general-purpose", "items": items} for items in batches]
+    unsent = list(calls)
+    seen_results: list[str] = []
 
     def policy(request: TurnRequest) -> TurnDecision:
         if _is_subagent_turn(request):
             return _subagent_reply(request, size_chars=3000)
-        if not request.saw("map_task result"):
-            return TurnDecision(
-                tool_name="map_task",
-                tool_args={
-                    "subagent_type": "general-purpose",
-                    "items": _items(8),
-                    "max_concurrency": 4,
-                },
-            )
-        seen_result["payload"] = request.last_text
-        return TurnDecision(text="Combined outcome: eight samples nominal.")
+        if request.last_saw("map_task result"):
+            seen_results.append(request.last_text)
+        if unsent:
+            return TurnDecision(tool_name="map_task", tool_args=unsent.pop(0))
+        return TurnDecision(text="Combined outcome: all samples nominal.")
 
     world.run_sync(policy, goal=GOAL, config=CompressedConfig(context_window_tokens=60_000))
 
     assert_terminal_success(world.log)
     workspace = tmp_path / "workspaces" / world.run_id
-    jsonl_files = list(workspace.glob("map_task/*.jsonl"))
-    assert jsonl_files, "bulk results were not offloaded to a workspace JSONL"
-    lines = jsonl_files[0].read_text().strip().splitlines()
-    assert len(lines) == 8
-    assert all("text" in json.loads(line) for line in lines)
-    # The in-context payload stays compact: pointers + previews, not 8x3000 chars.
-    assert len(seen_result["payload"]) < 6000, (
-        f"map_task returned {len(seen_result['payload'])} chars into context — "
-        f"bulk results must live in the JSONL, not the transcript"
-    )
+    assert len(seen_results) == len(list(workspace.glob("map_task/*.jsonl"))) == 2
+    for items, seen_result in zip(batches, seen_results, strict=True):
+        path = _result(seen_result)["results_jsonl"]
+        assert path.startswith("/workspace/map_task/")
+        entries = [
+            json.loads(line)
+            for line in (workspace / path.removeprefix("/workspace/")).read_text().splitlines()
+        ]
+        assert len(entries) == len(items)
+        for index, entry in enumerate(entries, start=1):
+            assert entry["text"].startswith(f"finding for {ITEM_MARKER} {index}: nominal")
+        # The in-context payload stays compact: pointers + previews, not 8x3000 chars.
+        assert len(seen_result) < 6000, (
+            f"map_task returned {len(seen_result)} chars into context — "
+            f"bulk results must live in the JSONL, not the transcript"
+        )
+    # The trace of a call holds its arguments and nothing else.
+    started = [
+        event["payload"]
+        for event in world.log.tool_events("map_task")
+        if event["payload"]["status"] == "started"
+    ]
+    for arguments, payload in zip(calls, started, strict=True):
+        assert payload["input"] == arguments
+        assert payload.keys() == {"tool_name", "status", "tool_call_id", "input", *arguments}
+
+
+def test_map_task_returns_previews_when_the_results_file_cannot_be_written(
+    tmp_path, caplog
+) -> None:
+    world = LongHorizonWorld(tmp=tmp_path, run_id="run-map-no-file")
+    workspace = tmp_path / "workspaces" / world.run_id
+    workspace.mkdir(parents=True)
+    (workspace / "map_task").write_text("a file where the folder should be")
+    seen_results: list[str] = []
+
+    def policy(request: TurnRequest) -> TurnDecision:
+        if _is_subagent_turn(request):
+            return _subagent_reply(request)
+        if request.last_saw("map_task result"):
+            seen_results.append(request.last_text)
+            return TurnDecision(text="Combined outcome: all samples nominal.")
+        return TurnDecision(
+            tool_name="map_task",
+            tool_args={"subagent_type": "general-purpose", "items": _items(3)},
+        )
+
+    world.run_sync(policy, goal=GOAL, config=CompressedConfig(context_window_tokens=60_000))
+
+    assert_terminal_success(world.log)
+    [seen_result] = seen_results
+    assert "previews below" in seen_result
+    assert len(_result(seen_result)["entries"]) == 3
+    [warning] = [record for record in caplog.records if record.name.endswith(".map_task")]
+    assert warning.run_id == world.run_id

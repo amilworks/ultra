@@ -143,7 +143,7 @@ services:
       image-service:
         condition: service_started
       # After the control plane, which owns the ULTRA_RUNS stream with this subject
-      # (ULTRA_CONTROL_NATS_DATA_AGENT_JOBS_SUBJECT) and sets its limits.
+      # (ULTRA_CONTROL_NATS_IMAGE_JOBS_SUBJECT) and sets its limits.
       control-plane:
         condition: service_started
 

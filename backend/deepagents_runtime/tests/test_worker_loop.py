@@ -12,6 +12,7 @@ import nats
 import pytest
 from nats.errors import ConnectionClosedError
 from nats.js.api import AckPolicy, ConsumerConfig
+from nats.js.errors import FetchTimeoutError
 from ultra_deepagents.worker import loop as loop_module
 from ultra_deepagents.worker.loop import Ack, Delivery, Drop, Outcome, Retry, WorkerLoop
 from worker_stand_ins import NATS, Message, until
@@ -201,7 +202,35 @@ def test_no_more_jobs_run_at_once_than_allowed(server: NATS) -> None:
 # ------------------------------------------------ connection and consumer
 
 
-def test_jobs_are_taken_again_after_the_connection_was_closed_for_good(server: NATS) -> None:
+@pytest.mark.parametrize(
+    "no_job", [asyncio.TimeoutError, nats.errors.TimeoutError, FetchTimeoutError]
+)
+def test_a_request_that_brings_no_job_is_no_trouble(
+    server: NATS, caplog: pytest.LogCaptureFixture, no_job: type[Exception]
+) -> None:
+    """These are OSErrors, as a lost connection is."""
+    server.no_job = no_job
+    message = Message({})
+    requests = 0
+
+    async def count_request() -> None:
+        nonlocal requests
+        requests += 1
+
+    async def scenario() -> None:
+        async with working(on_idle=count_request):
+            await until(lambda: requests == 2)
+            server.jobs.append(message)
+            await until(lambda: message.answers)
+
+    run(scenario)
+
+    assert "Cannot take jobs" not in caplog.text
+
+
+def test_jobs_are_taken_again_after_the_connection_was_closed_for_good(
+    server: NATS, caplog: pytest.LogCaptureFixture
+) -> None:
     in_hand, later = Message({"n": 1}), Message({"n": 2})
     server.jobs.append(in_hand)
     done = asyncio.Event()
@@ -224,6 +253,7 @@ def test_jobs_are_taken_again_after_the_connection_was_closed_for_good(server: N
 
     run(scenario)
 
+    assert "Cannot take jobs" in caplog.text
     assert len(server.connections) == 2
     assert (in_hand.answers, later.answers) == (["ack"], ["ack"])
 

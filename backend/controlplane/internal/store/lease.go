@@ -112,7 +112,7 @@ func (t leaseTables) lock(ctx context.Context, tx pgx.Tx, id string, now time.Ti
 	// while it waited for the lock.
 	held, err = t.read(ctx, tx, id, now)
 	// Runs and training jobs end in the same states.
-	return held, isTerminalRunStatus(domain.RunStatus(status)), err
+	return held, domain.RunStatus(status).Finished(), err
 }
 
 func (t leaseTables) write(ctx context.Context, tx pgx.Tx, id string, lease domain.Lease) error {
@@ -313,7 +313,7 @@ func (s *MemoryStore) AcquireRunLease(_ context.Context, input domain.AcquireRun
 	if !ok {
 		return domain.RunLeaseRecord{}, ErrNotFound
 	}
-	lease, err := takeLease(s.leases.read(run.RunID, input.Now), isTerminalRunStatus(run.Status), input.WorkerID, runLeases.tokenPrefix, input.TTL)
+	lease, err := takeLease(s.leases.read(run.RunID, input.Now), run.Status.Finished(), input.WorkerID, runLeases.tokenPrefix, input.TTL)
 	if err != nil {
 		return domain.RunLeaseRecord{}, err
 	}
@@ -333,7 +333,7 @@ func (s *MemoryStore) RenewRunLease(_ context.Context, input domain.RenewRunLeas
 	if !ok {
 		return domain.RunLeaseRecord{}, ErrNotFound
 	}
-	lease, err := renewLease(s.leases.read(run.RunID, input.Now), isTerminalRunStatus(run.Status), input.LeaseToken, input.TTL)
+	lease, err := renewLease(s.leases.read(run.RunID, input.Now), run.Status.Finished(), input.LeaseToken, input.TTL)
 	if err != nil {
 		return domain.RunLeaseRecord{}, err
 	}

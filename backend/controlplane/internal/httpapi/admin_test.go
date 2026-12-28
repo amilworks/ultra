@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -320,6 +321,53 @@ func TestV2AdminRunsFindsOlderRunsOfAUser(t *testing.T) {
 		if page.Count != 1 || page.Runs[0].UserID != "ada" {
 			t.Errorf("runs for %s = %+v, want the one of ada", query, page)
 		}
+	}
+}
+
+// allRunsAtOnce fails when somebody reads about a single run.
+type allRunsAtOnce struct {
+	*store.MemoryStore
+	t *testing.T
+}
+
+func (s allRunsAtOnce) ListRunEvents(context.Context, string, int) ([]domain.RunEventRecord, error) {
+	s.t.Error("read the events of a single run")
+	return nil, nil
+}
+
+func (s allRunsAtOnce) GetRunLease(context.Context, string) (domain.RunLeaseRecord, bool, error) {
+	s.t.Error("read the lease of a single run")
+	return domain.RunLeaseRecord{}, false, nil
+}
+
+func TestV2AdminRunsCountsAllEventsOfAllRunsAtOnce(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	mem := store.NewMemoryStore()
+	router := NewRouter(ServerDeps{Runs: runcontrol.NewService(mem, eventbus.NewMemoryBus()), Store: allRunsAtOnce{mem, t}})
+	want := map[string]int{}
+	for _, events := range []int{10_001, 2, 0} {
+		thread, threadErr := mem.CreateThread(ctx, domain.CreateThreadInput{UserID: "ada"})
+		run, runErr := mem.CreateRun(ctx, domain.CreateRunInput{ThreadID: thread.ThreadID, UserID: "ada", Goal: "count"})
+		if err := errors.Join(threadErr, runErr); err != nil {
+			t.Fatal(err)
+		}
+		for range events {
+			if _, err := mem.AppendRunEvent(ctx, domain.AppendRunEventInput{RunID: run.RunID, EventKind: domain.EventMessageDelta}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		want[run.RunID] = events
+	}
+
+	var answer adminRunListResponse
+	getJSON(t, router, "/v2/admin/runs", &answer)
+	got := map[string]int{}
+	for _, run := range answer.Runs {
+		got[run.RunID] = run.EventCount
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("events of the runs = %v, want %v", got, want)
 	}
 }
 

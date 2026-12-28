@@ -1,7 +1,6 @@
 """Phase-1 tests for the vision-reasoner subagent + inspect_images tool.
 
-Covers: config wiring, the registration gate (which INCLUDES rarespot/prairie goals,
-unlike scoped delegation), subagent registration shape (tool present, response_format,
+Covers: config wiring, subagent registration shape (tool present, response_format,
 no self-set permissions), host-side path resolution + SSRF/traversal guard, the
 multimodal message construction + sampling preset, and the empty-output retry guard.
 All mocked — no live VLM.
@@ -17,26 +16,31 @@ import threading
 import time
 from pathlib import Path
 
+import fitz
+import httpx
 import pytest
 from deepagents.backends import StateBackend
 from langchain_core.messages import AIMessage
 from PIL import Image, ImageDraw
+from tool_harness import fake_vision_endpoint
 from ultra_deepagents import vision as vision_pkg
-from ultra_deepagents.agent import (
+from ultra_deepagents.agent.prompts import VISION_DELEGATION_GUIDANCE
+from ultra_deepagents.agent.subagents import (
     SCOPED_DELEGATION_RESPONSE_FORMAT,
     VISION_REASONER,
-    _should_register_vision_subagent,
     build_subagents,
 )
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
-from ultra_deepagents.vision import tools as vision_tools
+from ultra_deepagents.papers import table_extraction
+from ultra_deepagents.papers import tools as paper_tools
+from ultra_deepagents.settings import RuntimeSettings
+from ultra_deepagents.tool_support import RunPaths
+from ultra_deepagents.vision import client as vision_client
+from ultra_deepagents.vision.images import load_picture
 
 
 def _settings(**over) -> RuntimeSettings:
     base = dict(
-        openai_base_url="http://localhost:8001/v1",
-        openai_model="deepseek_v4",
         qwen_vlm_enabled=True,
         qwen_vlm_base_url="http://tesla.test:8000/v1",
         qwen_vlm_model="Qwen3.6-27B",
@@ -51,7 +55,9 @@ def _settings(**over) -> RuntimeSettings:
     return RuntimeSettings(**base)
 
 
-def _attested_settings(tmp_path: Path, **over) -> RuntimeSettings:
+def _attested_settings(
+    tmp_path: Path, *, fingerprint: str | None = "fp_mock_immutable", **over
+) -> RuntimeSettings:
     attestation = {
         "schema": "ultra.qwen-vlm-deployment-attestation.v1",
         "authority": "science-platform-ci",
@@ -59,7 +65,7 @@ def _attested_settings(tmp_path: Path, **over) -> RuntimeSettings:
         "model_id": "Qwen3.6-27B",
         "model_revision": "release-2026-07-01.4f9c2d1",
         "runtime_identity": "sha256:" + "a" * 64,
-        "response_system_fingerprint": "fp_mock_immutable",
+        "response_system_fingerprint": fingerprint,
     }
     payload = json.dumps(
         attestation,
@@ -119,7 +125,6 @@ def _ai(
     content,
     *,
     reasoning: str = "",
-    reasoning_key: str = "reasoning_content",
     finish: str = "stop",
     model_id: str | None = "Qwen3.6-27B",
     system_fingerprint: str | None = "fp_mock_immutable",
@@ -131,7 +136,7 @@ def _ai(
         response_metadata["system_fingerprint"] = system_fingerprint
     return AIMessage(
         content=content,  # may be a str OR a list of content blocks
-        additional_kwargs={reasoning_key: reasoning} if reasoning else {},
+        additional_kwargs={"reasoning_content": reasoning} if reasoning else {},
         response_metadata=response_metadata,
         usage_metadata={"input_tokens": 100, "output_tokens": 50, "total_tokens": 150},
     )
@@ -191,54 +196,6 @@ def test_config_loads_qwen_vlm_fields(monkeypatch, tmp_path):
     assert s.qwen_vlm_client_max_edge == 1280
 
 
-# ----- registration gate --------------------------------------------------
-
-
-def test_gate_includes_rarespot_goals_unlike_scoped_delegation():
-    s = _settings()
-    # The headline case: verifying a prairie-dog/rarespot detection. scoped-delegation
-    # EXCLUDES these; the vision gate must INCLUDE them.
-    assert _should_register_vision_subagent(_ctx("verify the prairie dog detection"), s)
-    assert _should_register_vision_subagent(_ctx("look at this figure"), s)
-    assert _should_register_vision_subagent(_ctx("solve a stochastic ODE"), s) is False
-
-
-def test_gate_keeps_vision_available_for_table_followups_on_an_ingested_paper():
-    context = _ctx(
-        "Analyze Table 2",
-        knowledge_context={"ingested_papers": [{"paper_id": "paper-1"}]},
-    )
-
-    assert _should_register_vision_subagent(context, _settings()) is True
-    assert (
-        _should_register_vision_subagent(
-            _ctx(
-                "Solve a stochastic ODE",
-                knowledge_context={"ingested_papers": [{"paper_id": "paper-1"}]},
-            ),
-            _settings(),
-        )
-        is False
-    )
-
-
-def test_gate_off_when_disabled_or_image_context():
-    assert (
-        _should_register_vision_subagent(
-            _ctx("look at this image"), _settings(qwen_vlm_enabled=False)
-        )
-        is False
-    )
-    assert (
-        _should_register_vision_subagent(
-            _ctx("look at this image"), _settings(qwen_vlm_base_url="")
-        )
-        is False
-    )
-    # Image context (selected files) triggers it even on a terse goal.
-    assert _should_register_vision_subagent(_ctx("analyze", selected_file_ids=("f1",)), _settings())
-
-
 # ----- subagent registration shape ---------------------------------------
 
 
@@ -246,8 +203,7 @@ def test_vision_subagent_registers_with_tool_and_no_permissions():
     s = _settings()
     tools = vision_pkg.build_vision_tools(s, workspace_dir="/tmp/ws", artifact_dir="/tmp/out")
     [v] = build_subagents([VISION_REASONER], s, tools={"vision": tools}, backend=StateBackend())
-    assert "inspect_images" in [t.name for t in v["tools"]]
-    assert "extract_paper_table_evidence" in [t.name for t in v["tools"]]
+    assert [t.name for t in v["tools"]] == ["inspect_images", "screen_images"]
     assert v["response_format"] is not SCOPED_DELEGATION_RESPONSE_FORMAT  # deep-copied
     assert v["response_format"] == SCOPED_DELEGATION_RESPONSE_FORMAT
     assert "permissions" not in v  # inherits parent read-only perms; never self-sets
@@ -269,7 +225,7 @@ def test_vision_subagent_prompt_steers_grounded_not_reasoning_for_gestalt():
 
 
 def _tool_with_model(monkeypatch, fake, **kw):
-    monkeypatch.setattr(vision_tools, "build_vision_chat_model", lambda settings: fake)
+    monkeypatch.setattr(vision_client, "build_vision_chat_model", lambda settings: fake)
     return vision_pkg.build_vision_tools(_settings(), **kw)[0]
 
 
@@ -280,6 +236,7 @@ def test_inspect_images_builds_multimodal_message_and_preset(monkeypatch, tmp_pa
     out = tool.invoke({"question": "What is this?", "image_paths": [img], "mode": "reasoning"})
     assert "green rectangle" in out
     assert "model reasoning" in out  # reasoning excerpt surfaced
+    assert out.endswith("(vlm tokens: prompt=100 completion=50; finish=stop)")
     # the model saw a multimodal HumanMessage with a text + image_url block
     msg = fake.calls[0][0]
     blocks = msg.content
@@ -300,7 +257,7 @@ def test_inspect_images_fast_mode_disables_thinking_and_caps_budget(monkeypatch,
     img = _make_image(tmp_path / "a.png")
     fake = _FakeModel(_ai("scatter"))
     tool = _tool_with_model(monkeypatch, fake, workspace_dir=str(tmp_path))
-    tool.invoke({"question": "classify", "image_paths": [img], "mode": "fast"})
+    tool.invoke({"question": "classify", "image_paths": [img], "mode": "Fast"})
     kw = fake.bind_kwargs[0]
     assert kw["extra_body"]["chat_template_kwargs"]["enable_thinking"] is False  # no CoT -> fast
     assert kw["max_tokens"] <= 768  # capped triage budget, not the 32k reasoning budget
@@ -340,7 +297,7 @@ def test_inspect_images_soft_cap_nudges_after_threshold(monkeypatch, tmp_path):
     tool = _tool_with_model(monkeypatch, fake, workspace_dir=str(tmp_path))
     outs = [tool.invoke({"question": "q", "image_paths": [img]}) for _ in range(13)]
     assert "[NOTE:" not in outs[0]  # early deep reads are clean
-    assert "[NOTE:" not in outs[10]  # at the cap (12) still clean
+    assert "[NOTE:" not in outs[11]  # at the cap (12) still clean
     assert "[NOTE:" in outs[12]  # the 13th read (past the cap of 12) is nudged
     assert "screen_images" in outs[12] and "conclude" in outs[12].lower()
 
@@ -358,11 +315,20 @@ def test_inspect_images_grounded_and_reasoning_presets_contrast(monkeypatch, tmp
     assert grounded["max_tokens"] == reasoning["max_tokens"]
 
 
+def _failure(text: str) -> tuple[str, str]:
+    """The code and the message of an answer that must be a failure."""
+    answer = json.loads(text)
+    assert answer["ok"] is False
+    return answer["error"], answer["message"]
+
+
 def test_inspect_images_path_guard_rejects_outside_root(monkeypatch, tmp_path):
+    outside = _make_image(tmp_path / "outside.png")
     fake = _FakeModel(_ai("x"))
     tool = _tool_with_model(monkeypatch, fake, workspace_dir=str(tmp_path / "ws"))
-    out = tool.invoke({"question": "?", "image_paths": ["/etc/passwd"]})
-    assert "outside the allowed roots" in out or "not a recognized image" in out
+    code, message = _failure(tool.invoke({"question": "?", "image_paths": [outside]}))
+    assert code == "file_not_found"
+    assert "in this run's folders" in message
     assert not fake.calls  # never reached the model
 
 
@@ -412,7 +378,7 @@ def test_concurrency_bound_caps_parallel_vlm_calls(monkeypatch, tmp_path):
         def bind(self, **kw):
             return _SlowBound()
 
-    monkeypatch.setattr(vision_tools, "build_vision_chat_model", lambda settings: _SlowModel())
+    monkeypatch.setattr(vision_client, "build_vision_chat_model", lambda settings: _SlowModel())
     tool = vision_pkg.build_vision_tools(
         _settings(qwen_vlm_max_concurrency=2), workspace_dir=str(tmp_path)
     )[0]
@@ -431,24 +397,104 @@ def test_path_guard_refuses_when_no_roots_configured(monkeypatch, tmp_path):
     not fall through to arbitrary host file read."""
     img = _make_image(tmp_path / "a.png")
     fake = _FakeModel(_ai("x"))
-    monkeypatch.setattr(vision_tools, "build_vision_chat_model", lambda settings: fake)
+    monkeypatch.setattr(vision_client, "build_vision_chat_model", lambda settings: fake)
     tool = vision_pkg.build_vision_tools(_settings())[
         0
     ]  # no workspace_dir/artifact_dir -> empty roots
-    out = tool.invoke({"question": "?", "image_paths": [img]})
-    assert "no allowed image roots" in out
+    code, _ = _failure(tool.invoke({"question": "?", "image_paths": [img]}))
+    assert code == "file_not_found"
     assert not fake.calls
 
 
-def test_decompression_bomb_rejected_before_decode(monkeypatch, tmp_path):
-    """CRITICAL: an over-cap-dimension image must be rejected before convert() allocs."""
-    monkeypatch.setattr(vision_tools, "_MAX_IMAGE_PIXELS", 10_000)  # 100x100 px cap for the test
-    big = _make_image(tmp_path / "big.png", size=(400, 400))  # 160k px > 10k cap
+@pytest.mark.parametrize(
+    ("limit", "value"),
+    [
+        ("ultra_deepagents.vision.images._MAX_PIXELS", 10_000),
+        ("PIL.Image.MAX_IMAGE_PIXELS", 10_000),  # above twice this, Pillow itself refuses
+        ("ultra_deepagents.vision.images._MAX_BYTES", 100),
+    ],
+)
+def test_a_picture_that_is_too_large_is_refused_before_it_is_decoded(
+    monkeypatch, tmp_path, limit, value
+):
+    monkeypatch.setattr(limit, value)
+    monkeypatch.setattr(Image.Image, "convert", lambda *_: pytest.fail("decoded"))
+    big = _make_image(tmp_path / "big.png", size=(400, 400))
     fake = _FakeModel(_ai("x"))
-    monkeypatch.setattr(vision_tools, "build_vision_chat_model", lambda settings: fake)
-    tool = vision_pkg.build_vision_tools(_settings(), workspace_dir=str(tmp_path))[0]
-    out = tool.invoke({"question": "?", "image_paths": [big]})
-    assert "dimensions too large" in out
+    tool = _tool_with_model(monkeypatch, fake, workspace_dir=str(tmp_path))
+    code, message = _failure(tool.invoke({"question": "?", "image_paths": [big]}))
+    assert code == "image_too_large"
+    assert message.startswith("big.png is too large")
+    assert not fake.calls
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "code"),
+    [
+        ("notes.txt", b"no picture", "not_an_image"),
+        ("broken.png", b"no picture", "unreadable_image"),
+        ("cut.png", None, "unreadable_image"),
+    ],
+)
+def test_a_file_that_is_no_picture_is_refused(monkeypatch, tmp_path, name, content, code):
+    path = tmp_path / name
+    if content is None:  # a picture that ends too early
+        _make_image(path, size=(300, 300))
+        content = path.read_bytes()[:200]
+    path.write_bytes(content)
+    fake = _FakeModel(_ai("x"))
+    tool = _tool_with_model(monkeypatch, fake, workspace_dir=str(tmp_path))
+    found, message = _failure(tool.invoke({"question": "?", "image_paths": [f"/workspace/{name}"]}))
+    assert found == code
+    assert name in message and str(tmp_path) not in message
+    assert not fake.calls
+
+
+@pytest.mark.parametrize(
+    ("bbox", "max_edge", "size"),
+    [
+        (None, 1000, (1000, 500)),  # scaled down to the longest edge
+        (None, 3000, (2000, 1000)),  # but never up
+        ([1000, 500, 1100, 560], 1000, (600, 552)),  # twice the box's longer side around it
+        ([1100, 560, 1000, 500], 1000, (600, 552)),  # its corners in another order
+        ([1000, 500, 1010, 510], 3000, (808, 808)),  # 96 pixels at least, enlarged 4 times at most
+        ([0, 0, 50, 50], 1000, (600, 600)),  # what is around it ends at the picture's edge
+        ([200, 100, 1800, 900], 1000, (1000, 500)),
+        ([2500, 100, 2600, 200], 1000, (1000, 500)),  # outside: the whole picture
+        ([1000, 500, 1100], 1000, (1000, 500)),  # no box: the whole picture
+    ],
+)
+def test_the_model_sees_the_box_and_what_is_around_it(tmp_path, bbox, max_edge, size):
+    picture = Image.new("RGB", (2000, 1000), (0, 0, 255))
+    has_box = bbox is not None and len(bbox) == 4 and bbox[0] < picture.width
+    if has_box:
+        (left, right), (top, bottom) = sorted(bbox[::2]), sorted(bbox[1::2])
+        ImageDraw.Draw(picture).rectangle((left, top, right, bottom), fill=(255, 0, 0))
+    picture.save(tmp_path / "Slide.PNG")
+
+    url, shown = load_picture(
+        RunPaths(tmp_path, None), "/workspace/Slide.PNG", bbox=bbox, max_edge=max_edge
+    )
+
+    assert shown == size
+    with Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))) as sent:
+        assert (sent.format, sent.size) == ("JPEG", size)
+        (_, most_red), _, (_, most_blue) = sent.getextrema()
+    assert most_blue > 200
+    assert (most_red > 200) is has_box
+
+
+def test_only_the_first_image_is_cropped(monkeypatch, tmp_path):
+    images = [_make_image(tmp_path / name, size=(2000, 1000)) for name in ("a.png", "b.png")]
+    tool = _tool_with_model(monkeypatch, _FakeModel(_ai("x")), workspace_dir=str(tmp_path))
+    out = tool.invoke({"question": "?", "image_paths": images, "bbox": [1000, 500, 1100, 560]})
+    assert out.splitlines()[0] == "[inspected 2 image(s): a.png=768x706, b.png=1280x640]"
+
+
+def test_without_an_image_there_is_nothing_to_inspect(monkeypatch, tmp_path):
+    fake = _FakeModel(_ai("x"))
+    tool = _tool_with_model(monkeypatch, fake, workspace_dir=str(tmp_path))
+    assert _failure(tool.invoke({"question": "?", "image_paths": []}))[0] == "no_images"
     assert not fake.calls
 
 
@@ -466,16 +512,36 @@ def test_budget_grows_monotonically_and_does_not_loop(monkeypatch, tmp_path):
     window is too small to grow."""
     img = _make_image(tmp_path / "a.png")
     fake = _FakeModel(_ai("", finish="length"))  # always truncated
-    monkeypatch.setattr(vision_tools, "build_vision_chat_model", lambda settings: fake)
+    monkeypatch.setattr(vision_client, "build_vision_chat_model", lambda settings: fake)
     # tiny window so growth is impossible; max_tokens default 4096 > (window-4000)
     tool = vision_pkg.build_vision_tools(
         _settings(qwen_vlm_max_tokens=4096, qwen_vlm_max_input_tokens=5000),
         workspace_dir=str(tmp_path),
     )[0]
-    out = tool.invoke({"question": "?", "image_paths": [img]})
-    assert "no answer" in out
-    assert len(fake.calls) <= 3  # bounded, no infinite loop
-    assert all(kw["max_tokens"] >= 4096 for kw in fake.bind_kwargs)  # never shrank below initial
+    code, message = _failure(tool.invoke({"question": "?", "image_paths": [img]}))
+    assert code == "vision_model_no_answer"
+    assert "finish_reason=length, tokens in=100/out=50, budget=4096" in message
+    assert [kw["max_tokens"] for kw in fake.bind_kwargs] == [4096]  # no use in asking again
+
+
+def test_a_model_without_an_answer_is_asked_three_times_at_most(monkeypatch, tmp_path):
+    img = _make_image(tmp_path / "a.png")
+    fake = _FakeModel(_ai(" \n", finish="length"))
+    tool = _tool_with_model(monkeypatch, fake, workspace_dir=str(tmp_path))
+    code, message = _failure(tool.invoke({"question": "?", "image_paths": [img]}))
+    assert code == "vision_model_no_answer"
+    assert "budget=16384" in message
+    assert [kw["max_tokens"] for kw in fake.bind_kwargs] == [4096, 8192, 16384]
+
+
+def test_an_empty_answer_that_was_not_cut_off_is_not_asked_for_again(monkeypatch, tmp_path):
+    img = _make_image(tmp_path / "a.png")
+    fake = _FakeModel(_ai("", finish="stop"))
+    tool = _tool_with_model(monkeypatch, fake, workspace_dir=str(tmp_path))
+    assert _failure(tool.invoke({"question": "?", "image_paths": [img]}))[0] == (
+        "vision_model_no_answer"
+    )
+    assert len(fake.calls) == 1
 
 
 def test_list_content_is_extracted_not_repr(monkeypatch, tmp_path):
@@ -487,12 +553,18 @@ def test_list_content_is_extracted_not_repr(monkeypatch, tmp_path):
     assert "'type'" not in out  # not the Python repr of the list
 
 
-def test_reasoning_field_fallback_key(monkeypatch, tmp_path):
+@pytest.mark.parametrize("field", ["reasoning", "reasoning_content"])
+def test_an_excerpt_of_the_models_reasoning_is_shown(monkeypatch, tmp_path, field):
     img = _make_image(tmp_path / "a.png")
-    fake = _FakeModel(_ai("verdict", reasoning="careful CoT", reasoning_key="reasoning"))
-    tool = _tool_with_model(monkeypatch, fake, workspace_dir=str(tmp_path))
-    out = tool.invoke({"question": "?", "image_paths": [img]})
-    assert "careful CoT" in out  # picked up from the 'reasoning' key, not only 'reasoning_content'
+    thoughts = "I count them twice. " * 100
+    message = {"role": "assistant", "content": "two cells", field: thoughts}
+    answer = {"model": "Qwen3.6-27B", "choices": [{"finish_reason": "stop", "message": message}]}
+    fake_vision_endpoint(monkeypatch, (200, answer))
+    tool = vision_pkg.build_vision_tools(_settings(), workspace_dir=str(tmp_path))[0]
+    out = tool.invoke({"question": "?", "image_paths": [img], "mode": "reasoning"})
+    text, _, excerpt = out.partition("--- model reasoning (excerpt) ---\n")
+    assert "two cells" in text
+    assert excerpt == thoughts[:1200]
 
 
 def test_screen_images_batches_to_server_limit_and_uses_fast_mode(monkeypatch, tmp_path):
@@ -500,7 +572,7 @@ def test_screen_images_batches_to_server_limit_and_uses_fast_mode(monkeypatch, t
     use fast (no-thinking) mode — the 100-image method."""
     imgs = [_make_image(tmp_path / f"i{i:02d}.png") for i in range(10)]
     fake = _FakeModel(_ai("i00.png: line\ni01.png: bar"))
-    monkeypatch.setattr(vision_tools, "build_vision_chat_model", lambda settings: fake)
+    monkeypatch.setattr(vision_client, "build_vision_chat_model", lambda settings: fake)
     tools = {
         t.name: t
         for t in vision_pkg.build_vision_tools(
@@ -516,6 +588,64 @@ def test_screen_images_batches_to_server_limit_and_uses_fast_mode(monkeypatch, t
         assert n_imgs <= 4
     for kw in fake.bind_kwargs:
         assert kw["extra_body"]["chat_template_kwargs"]["enable_thinking"] is False
+        assert kw["max_tokens"] <= 768
+
+
+def _screen(monkeypatch, tmp_path, fake, paths):
+    monkeypatch.setattr(vision_client, "build_vision_chat_model", lambda settings: fake)
+    tools = vision_pkg.build_vision_tools(
+        _settings(qwen_vlm_max_images_per_call=2, qwen_vlm_max_concurrency=1),
+        workspace_dir=str(tmp_path),
+    )
+    (screen,) = [tool for tool in tools if tool.name == "screen_images"]
+    return screen.invoke({"question": "a map?", "image_paths": paths})
+
+
+def test_a_screening_says_which_images_it_could_not_judge(monkeypatch, tmp_path):
+    images = [_make_image(tmp_path / f"i{i}.png") for i in range(4)]
+    (tmp_path / "broken.png").write_bytes(b"no picture")
+    answers = [_ai("i0.png: yes\ni1.png: no"), _ai("")]
+    out = _screen(
+        monkeypatch,
+        tmp_path,
+        _FakeModel(lambda: answers.pop(0)),
+        [*images, "/workspace/broken.png"],
+    )
+    assert out.splitlines() == [
+        "[screened 4 image(s) in 2 fast batch(es) of <= 2]",
+        "i0.png: yes",
+        "i1.png: no",
+        "i2.png: ERROR (vision_model_no_answer)",
+        "i3.png: ERROR (vision_model_no_answer)",
+        "",
+        "[unreadable images]",
+        "broken.png: UNREADABLE (broken.png cannot be read as an image.)",
+    ]
+
+
+def test_a_screening_without_any_answer_is_a_failure(monkeypatch, tmp_path):
+    images = [_make_image(tmp_path / f"i{i}.png") for i in range(4)]
+    fake = _FakeModel(_ai(""))
+    assert _failure(_screen(monkeypatch, tmp_path, fake, images))[0] == "vision_model_no_answer"
+    assert len(fake.calls) == 2
+
+
+def test_a_screening_without_any_readable_image_is_a_failure(monkeypatch, tmp_path):
+    fake = _FakeModel(_ai("x"))
+    paths = [f"/workspace/none-{number:03}.png" for number in range(30)]
+    code, message = _failure(_screen(monkeypatch, tmp_path, fake, paths))
+    assert code == "no_readable_images"
+    assert message.startswith("None of the 30 image(s) can be read. none-000.png: UNREADABLE (")
+    assert message.count("UNREADABLE") == 10
+    assert not fake.calls
+
+
+@pytest.mark.parametrize(("count", "code"), [(0, "no_images"), (501, "too_many_images")])
+def test_a_screening_has_between_1_and_500_images(monkeypatch, tmp_path, count, code):
+    fake = _FakeModel(_ai("x"))
+    paths = [_make_image(tmp_path / "a.png", size=(9, 9))] * count
+    assert _failure(_screen(monkeypatch, tmp_path, fake, paths))[0] == code
+    assert not fake.calls
 
 
 def test_extract_paper_table_evidence_binds_render_qwen_and_cell_locations(
@@ -532,7 +662,7 @@ def test_extract_paper_table_evidence_binds_render_qwen_and_cell_locations(
     def _render(*_args, **kwargs):
         render_calls.append(kwargs)
         return {
-            "path": str(page_path),
+            "sandbox_path": f"/outputs/paper_pages/{page_path.name}",
             "source_pdf_sha256": "b" * 64,
             "page": 2,
             "render_zoom": 2.0,
@@ -542,17 +672,17 @@ def test_extract_paper_table_evidence_binds_render_qwen_and_cell_locations(
         }
 
     monkeypatch.setattr(
-        vision_tools,
+        table_extraction,
         "render_paper_page_from_cache",
         _render,
     )
-    real_image_open = vision_tools.Image.open
+    real_image_open = table_extraction.Image.open
 
     def _open_verified_bytes(source, *args, **kwargs):
         assert not isinstance(source, (str, Path)), "verified render path was reopened"
         return real_image_open(source, *args, **kwargs)
 
-    monkeypatch.setattr(vision_tools.Image, "open", _open_verified_bytes)
+    monkeypatch.setattr(table_extraction.Image, "open", _open_verified_bytes)
     table = {
         "table_id": "table-2",
         "rows": [{"row_id": "alloy-a", "label": "Alloy A"}],
@@ -585,7 +715,7 @@ def test_extract_paper_table_evidence_binds_render_qwen_and_cell_locations(
     # model response rather than being silently stripped before provenance hashing.
     raw = "\n " + json.dumps(table, separators=(",", ":")) + " \n"
     fake = _FakeModel(_ai(raw))
-    monkeypatch.setattr(vision_tools, "build_vision_chat_model", lambda _settings: fake)
+    monkeypatch.setattr(vision_client, "build_vision_chat_model", lambda _settings: fake)
     settings = _attested_settings(tmp_path)
     tools = {
         tool.name: tool
@@ -631,8 +761,8 @@ def test_extract_paper_table_evidence_binds_render_qwen_and_cell_locations(
     assert evidence["prompt_injection_neutrality"]["content_treatment"] == "data_only"
     assert len(evidence["evidence_sha256"]) == 64
     artifact = output["artifact"]
-    expected_path = tmp_path / Path(artifact["path"]).name
-    expected_bytes = vision_tools.canonical_json_bytes(evidence)
+    expected_path = tmp_path / f"paper-table-evidence-{evidence['evidence_sha256']}.json"
+    expected_bytes = table_extraction.canonical_json_bytes(evidence)
     assert expected_path.read_bytes() == expected_bytes
     assert artifact == {
         "path": f"/outputs/{expected_path.name}",
@@ -705,10 +835,10 @@ def test_extract_paper_table_retry_preserves_json_mode_and_seals_successful_budg
     _make_image(page_path, size=(200, 100), color=(255, 255, 255))
     digest = hashlib.sha256(page_path.read_bytes()).hexdigest()
     monkeypatch.setattr(
-        vision_tools,
+        table_extraction,
         "render_paper_page_from_cache",
         lambda *_args, **_kwargs: {
-            "path": str(page_path),
+            "sandbox_path": f"/outputs/{page_path.name}",
             "source_pdf_sha256": "b" * 64,
             "page": 1,
             "render_zoom": 2.0,
@@ -736,7 +866,7 @@ def test_extract_paper_table_retry_preserves_json_mode_and_seals_successful_budg
     raw = json.dumps(table, separators=(",", ":"))
     responses = [_ai("", finish="length"), _ai(raw)]
     fake = _FakeModel(lambda: responses.pop(0))
-    monkeypatch.setattr(vision_tools, "build_vision_chat_model", lambda _settings: fake)
+    monkeypatch.setattr(vision_client, "build_vision_chat_model", lambda _settings: fake)
     tools = {
         tool.name: tool
         for tool in vision_pkg.build_vision_tools(
@@ -778,37 +908,26 @@ def test_extract_paper_table_retry_preserves_json_mode_and_seals_successful_budg
     assert raw_path.read_bytes() == raw.encode("utf-8")
 
 
-def test_extract_paper_table_evidence_rejects_operator_strings_without_attestation(
-    monkeypatch,
-    tmp_path,
-):
-    fake = _FakeModel(_ai("{}"))
-    monkeypatch.setattr(vision_tools, "build_vision_chat_model", lambda _settings: fake)
-    tools = {
-        tool.name: tool
-        for tool in vision_pkg.build_vision_tools(
-            _settings(),
-            workspace_dir=str(tmp_path),
-            artifact_dir=str(tmp_path),
-            paper_context=_ctx("Read Table 2"),
-        )
-    }
+@pytest.mark.parametrize(
+    "missing",
+    ["qwen_vlm_deployment_attestation_path", "qwen_vlm_deployment_attestation_sha256"],
+)
+def test_the_table_tool_is_offered_only_with_an_attested_deployment(tmp_path, missing):
+    def names(settings: RuntimeSettings, run: AgentRunContext | None) -> list[str]:
+        tools = vision_pkg.build_vision_tools(settings, artifact_dir=tmp_path, paper_context=run)
+        return [tool.name for tool in tools]
 
-    output = tools["extract_paper_table_evidence"].invoke(
-        {
-            "paper_id": "alloy",
-            "extraction_spec": _table_spec(
-                page=2,
-                table_id="table-2",
-                rows=[{"row_id": "r1", "label": "row"}],
-                columns=[{"column_id": "c1", "label": "value", "unit": None}],
-            ),
-        }
-    )
+    attested, run = _attested_settings(tmp_path), _ctx("Read Table 2")
 
-    assert "independently mounted" in output
-    assert "Operator model revision/runtime strings are not attestation" in output
-    assert not fake.calls
+    assert names(attested, run) == [
+        "inspect_images",
+        "extract_paper_table_evidence",
+        "screen_images",
+    ]
+    # The settings that name a model revision and a runtime attest nothing.
+    unattested = attested.model_copy(update={missing: ""})
+    assert names(unattested, run) == ["inspect_images", "screen_images"]
+    assert names(attested, None) == ["inspect_images", "screen_images"]  # no run has no papers
 
 
 def test_extract_paper_table_evidence_rejects_non_json_model_output(
@@ -819,10 +938,10 @@ def test_extract_paper_table_evidence_rejects_non_json_model_output(
     _make_image(page_path)
     digest = hashlib.sha256(page_path.read_bytes()).hexdigest()
     monkeypatch.setattr(
-        vision_tools,
+        table_extraction,
         "render_paper_page_from_cache",
         lambda *_args, **_kwargs: {
-            "path": str(page_path),
+            "sandbox_path": f"/outputs/{page_path.name}",
             "source_pdf_sha256": "b" * 64,
             "page": 1,
             "render_zoom": 2.0,
@@ -832,7 +951,7 @@ def test_extract_paper_table_evidence_rejects_non_json_model_output(
         },
     )
     fake = _FakeModel(_ai("```json\n{}\n```"))
-    monkeypatch.setattr(vision_tools, "build_vision_chat_model", lambda _settings: fake)
+    monkeypatch.setattr(vision_client, "build_vision_chat_model", lambda _settings: fake)
     tools = {
         tool.name: tool
         for tool in vision_pkg.build_vision_tools(
@@ -864,11 +983,11 @@ def test_paper_table_tool_schema_is_closed_and_requires_scientific_identity_fiel
     tmp_path,
 ):
     fake = _FakeModel(_ai("{}"))
-    monkeypatch.setattr(vision_tools, "build_vision_chat_model", lambda _settings: fake)
+    monkeypatch.setattr(vision_client, "build_vision_chat_model", lambda _settings: fake)
     tool = {
         item.name: item
         for item in vision_pkg.build_vision_tools(
-            _settings(),
+            _attested_settings(tmp_path),
             workspace_dir=str(tmp_path),
             artifact_dir=str(tmp_path),
             paper_context=_ctx("Read a table"),
@@ -898,7 +1017,7 @@ def test_pinned_attestation_digest_mismatch_fails_before_render_or_model(
     tmp_path,
 ):
     fake = _FakeModel(_ai("{}"))
-    monkeypatch.setattr(vision_tools, "build_vision_chat_model", lambda _settings: fake)
+    monkeypatch.setattr(vision_client, "build_vision_chat_model", lambda _settings: fake)
     tools = {
         item.name: item
         for item in vision_pkg.build_vision_tools(
@@ -947,10 +1066,10 @@ def test_endpoint_reported_identity_must_match_pinned_attestation(
     _make_image(page_path, size=(300, 200), color=(255, 255, 255))
     digest = hashlib.sha256(page_path.read_bytes()).hexdigest()
     monkeypatch.setattr(
-        vision_tools,
+        table_extraction,
         "render_paper_page_from_cache",
         lambda *_args, **_kwargs: {
-            "path": str(page_path),
+            "sandbox_path": f"/outputs/{page_path.name}",
             "source_pdf_sha256": "b" * 64,
             "page": 1,
             "render_zoom": 2.0,
@@ -960,7 +1079,7 @@ def test_endpoint_reported_identity_must_match_pinned_attestation(
         },
     )
     fake = _FakeModel(_ai("{}", model_id=model_id, system_fingerprint=fingerprint))
-    monkeypatch.setattr(vision_tools, "build_vision_chat_model", lambda _settings: fake)
+    monkeypatch.setattr(vision_client, "build_vision_chat_model", lambda _settings: fake)
     tools = {
         item.name: item
         for item in vision_pkg.build_vision_tools(
@@ -987,6 +1106,222 @@ def test_endpoint_reported_identity_must_match_pinned_attestation(
     assert not list(tmp_path.glob("paper-table-evidence-*.json"))
 
 
+_ROWS = [{"row_id": "r1", "label": "Alloy A"}, {"row_id": "r2", "label": "Alloy B"}]
+_COLUMNS = [{"column_id": "solidus", "label": "Solidus", "unit": "K"}]
+
+
+def _table(**first_cell) -> dict:
+    """What the model answers for these rows and columns. The second cell cannot be read."""
+    first = {
+        "row_id": "r1",
+        "column_id": "solidus",
+        "text": "1720.15",
+        "numeric_value": 1720.15,
+        "unit": "K",
+        "bbox_norm": [100, 200, 500, 400],
+        "observation_status": "model_observed",
+    }
+    second = {
+        **dict.fromkeys(first),
+        "row_id": "r2",
+        "column_id": "solidus",
+        "observation_status": "unreadable",
+    }
+    return {
+        "table_id": "table-1",
+        "rows": _ROWS,
+        "columns": _COLUMNS,
+        "cells": [{**first, **first_cell}, second],
+    }
+
+
+def _extract(monkeypatch, tmp_path, answer, *, settings=None, page=None, **spec):
+    """The tool's answer and the model that was asked. ``page`` is what the renderer says of it."""
+    path = tmp_path / "outputs" / "page.png"
+    path.parent.mkdir(exist_ok=True)
+    _make_image(path, size=(300, 200), color=(255, 255, 255))
+    rendered = {
+        "sandbox_path": f"/outputs/{path.name}",
+        "source_pdf_sha256": "b" * 64,
+        "page": 1,
+        "render_zoom": 2.0,
+        "render_width_px": 300,
+        "render_height_px": 200,
+        "rendered_png_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+    }
+    monkeypatch.setattr(
+        table_extraction,
+        "render_paper_page_from_cache",
+        lambda *_args, **_kwargs: {**rendered, **(page or {})},
+    )
+    fake = _FakeModel(_ai(answer if isinstance(answer, str) else json.dumps(answer)))
+    monkeypatch.setattr(vision_client, "build_vision_chat_model", lambda _settings: fake)
+    tools = vision_pkg.build_vision_tools(
+        _attested_settings(tmp_path, **(settings or {})),
+        artifact_dir=str(tmp_path / "outputs"),
+        paper_context=_ctx("Read Table 1"),
+    )
+    (tool,) = [tool for tool in tools if tool.name == "extract_paper_table_evidence"]
+    request = {**_table_spec(page=1, table_id="table-1", rows=_ROWS, columns=_COLUMNS), **spec}
+    return tool.invoke({"paper_id": "alloy", "extraction_spec": request}), fake
+
+
+def test_a_cell_that_cannot_be_read_stays_empty_in_the_evidence(monkeypatch, tmp_path):
+    output, _ = _extract(monkeypatch, tmp_path, _table())
+    first, second = json.loads(output)["evidence"]["table"]["cells"]
+    assert first["bbox_px"] == [30.0, 40.0, 150.0, 80.0]
+    assert second["observation_status"] == "unreadable"
+    assert {second[key] for key in ("text", "numeric_value", "unit", "bbox_px")} == {None}
+
+
+@pytest.mark.parametrize(
+    ("spec", "rule"),
+    [
+        ({"maximum_rows": 1}, "invalid_axis_bounds"),
+        ({"expected_rows": [_ROWS[0], _ROWS[0]]}, "duplicate_expected_row_id"),
+        ({"expected_columns": []}, "specified_headers_required"),
+        ({"expected_columns": [{**_COLUMNS[0], "unit": "unknown"}]}, "invalid_unit"),
+        ({"table_label": " "}, "invalid_text"),
+        ({"source_region_px": [0, 0, 301, 200]}, "bbox_out_of_bounds"),
+    ],
+)
+def test_a_request_that_could_not_be_sealed_does_not_reach_the_model(
+    monkeypatch, tmp_path, spec, rule
+):
+    output, fake = _extract(monkeypatch, tmp_path, _table(), **spec)
+    code, message = _failure(output)
+    assert code == "invalid_extraction_spec"
+    assert message.startswith(f"{rule} at $.extraction_spec")
+    assert not fake.calls
+
+
+def test_the_model_is_not_shown_another_page(monkeypatch, tmp_path):
+    page = {"rendered_png_sha256": "0" * 64}
+    output, fake = _extract(monkeypatch, tmp_path, _table(), page=page)
+    assert _failure(output)[0] == "page_changed"
+    assert not fake.calls
+
+
+def test_a_table_is_not_read_from_a_page_that_is_too_large_to_be_drawn(monkeypatch, tmp_path):
+    folders = {"workspace_root": str(tmp_path), "artifact_root": str(tmp_path / "outputs")}
+    run = _ctx("Read Table 1", **folders)
+    settings = _attested_settings(tmp_path, memory_root=str(tmp_path / "memory"))
+    with fitz.open() as pdf:
+        pdf.new_page(width=400, height=400)
+        pdf.save(tmp_path / "alloy.pdf")
+    papers = tmp_path / "memory" / "papers"
+    paper = paper_tools.ingest_pdf_file(run, "alloy.pdf", cache_root=papers)
+    monkeypatch.setattr(paper_tools, "MAX_PAGE_PIXELS", 800 * 800 - 1)
+    fake = _FakeModel(_ai(json.dumps(_table())))
+    monkeypatch.setattr(vision_client, "build_vision_chat_model", lambda _settings: fake)
+    tools = vision_pkg.build_vision_tools(
+        settings, artifact_dir=run.artifact_root, paper_context=run
+    )
+    (tool,) = [tool for tool in tools if tool.name == "extract_paper_table_evidence"]
+    spec = _table_spec(page=1, table_id="table-1", rows=_ROWS, columns=_COLUMNS)
+
+    output = tool.invoke({"paper_id": paper["paper_id"], "extraction_spec": spec})
+
+    assert _failure(output)[0] == "page_too_large"
+    assert not fake.calls
+
+
+@pytest.mark.parametrize(
+    ("spec", "large_enough"),
+    [
+        ({"maximum_columns": 18}, True),
+        ({"maximum_columns": 19}, False),  # 300 / 19 = 15.8 pixels wide
+        ({"maximum_rows": 16}, True),
+        ({"maximum_rows": 17}, False),  # 200 / 17 = 11.8 pixels high
+    ],
+)
+def test_the_model_is_not_asked_to_read_tiny_cells(monkeypatch, tmp_path, spec, large_enough):
+    output, fake = _extract(monkeypatch, tmp_path, _table(), **spec)
+    assert json.loads(output)["ok"] is large_enough
+    assert len(fake.calls) == large_enough
+    if not large_enough:
+        assert _failure(output)[0] == "cells_too_small"
+
+
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        ("\ufeff" + json.dumps(_table()), "it was not exact JSON (line 1, column 1)"),
+        ("[" * 100_000, "while decoding a JSON array"),
+        ("[]", "it must be an object with an array of cells"),
+        ({**_table(), "cells": None}, "it must be an object with an array of cells"),
+        ({**_table(), "cells": [1720.15]}, "each cell must contain exactly"),
+        (_table(bbox_px=[30, 40, 150, 80]), "each cell must contain exactly"),
+        (_table(bbox_norm=[100, 200, 500]), "invalid_bbox at $.table.cells[0].bbox_px"),
+        (_table(bbox_norm=[100, 200, "500", 400]), "invalid_number at $.table.cells[0].bbox_px[2]"),
+        (_table(bbox_norm=[100, 200, 1001, 400]), "bbox_out_of_bounds at $.table.cells[0].bbox_px"),
+        (_table(bbox_norm=[10**400, 200, 500, 400]), "too large"),
+        (_table(numeric_value=1721), "at $.table.cells[0]"),
+        ({**_table(), "table_id": "table-2"}, "table_id"),
+    ],
+)
+def test_an_answer_that_is_not_the_table_is_not_sealed(monkeypatch, tmp_path, answer, reason):
+    output, fake = _extract(monkeypatch, tmp_path, answer)
+    code, message = _failure(output)
+    raw = fake.resp.content.encode()
+    assert code == "invalid_table_response"
+    assert f"(raw_response_sha256={hashlib.sha256(raw).hexdigest()}): " in message
+    assert reason in message
+    assert [file.name for file in (tmp_path / "outputs").iterdir()] == ["page.png"]
+
+
+def test_an_answer_has_a_limit(monkeypatch, tmp_path):
+    monkeypatch.setattr(table_extraction, "_MAX_RESPONSE_BYTES", 100)
+    code, message = _failure(_extract(monkeypatch, tmp_path, _table())[0])
+    assert code == "invalid_table_response"
+    assert message.endswith("it is longer than 100 bytes")
+
+
+@pytest.mark.parametrize(
+    ("settings", "reason"),
+    [
+        ({"qwen_vlm_model": "Qwen3.6-72B"}, "another model"),
+        ({"qwen_vlm_model_revision": "release-2"}, "another revision"),
+        ({"qwen_vlm_runtime_identity": "sha256:" + "b" * 64}, "another runtime"),
+        ({"qwen_vlm_deployment_attestation_path": "/none/such.json"}, "No such file"),
+    ],
+)
+def test_the_configuration_must_agree_with_the_attestation(
+    monkeypatch, tmp_path, caplog, settings, reason
+):
+    output, fake = _extract(monkeypatch, tmp_path, _table(), settings=settings)
+    code, message = _failure(output)
+    assert code == "deployment_not_attested"
+    assert "/none/such.json" not in message
+    assert reason in caplog.text  # the operator learns what is wrong
+    assert not fake.calls
+
+
+def test_the_attestation_is_not_read_through_a_link(monkeypatch, tmp_path, caplog):
+    link = tmp_path / "link.json"
+    link.symlink_to(tmp_path / "qwen-deployment-attestation.json")
+    settings = {"qwen_vlm_deployment_attestation_path": str(link)}
+    output, _ = _extract(monkeypatch, tmp_path, _table(), settings=settings)
+    assert _failure(output)[0] == "deployment_not_attested"
+    assert "symbolic links" in caplog.text
+
+
+def test_settings_that_name_no_revision_and_no_runtime_leave_it_to_the_attestation(
+    monkeypatch, tmp_path
+):
+    settings = {"qwen_vlm_model_revision": "", "qwen_vlm_runtime_identity": ""}
+    output, _ = _extract(monkeypatch, tmp_path, _table(), settings=settings)
+    inference = json.loads(output)["evidence"]["inference"]
+    assert inference["model_revision"] == "release-2026-07-01.4f9c2d1"
+    assert inference["runtime_identity"] == "sha256:" + "a" * 64
+
+
+def test_an_attestation_without_a_fingerprint_accepts_any(monkeypatch, tmp_path):
+    output, _ = _extract(monkeypatch, tmp_path, _table(), settings={"fingerprint": None})
+    inference = json.loads(output)["evidence"]["inference"]
+    assert inference["response_system_fingerprint"] == "fp_mock_immutable"
+
+
 def test_explicit_table_crop_maps_cells_to_full_page_and_retains_both_images(
     monkeypatch,
     tmp_path,
@@ -995,10 +1330,10 @@ def test_explicit_table_crop_maps_cells_to_full_page_and_retains_both_images(
     _make_image(page_path, size=(1000, 500), color=(255, 255, 255))
     digest = hashlib.sha256(page_path.read_bytes()).hexdigest()
     monkeypatch.setattr(
-        vision_tools,
+        table_extraction,
         "render_paper_page_from_cache",
         lambda *_args, **_kwargs: {
-            "path": str(page_path),
+            "sandbox_path": f"/outputs/{page_path.name}",
             "source_pdf_sha256": "b" * 64,
             "page": 1,
             "render_zoom": 2.0,
@@ -1026,7 +1361,7 @@ def test_explicit_table_crop_maps_cells_to_full_page_and_retains_both_images(
         ],
     }
     fake = _FakeModel(_ai(json.dumps(table, separators=(",", ":"))))
-    monkeypatch.setattr(vision_tools, "build_vision_chat_model", lambda _settings: fake)
+    monkeypatch.setattr(vision_client, "build_vision_chat_model", lambda _settings: fake)
     tools = {
         item.name: item
         for item in vision_pkg.build_vision_tools(
@@ -1071,10 +1406,10 @@ def test_full_page_downscale_fails_before_model_when_grid_would_be_illegible(
     _make_image(page_path, size=(2000, 2000), color=(255, 255, 255))
     digest = hashlib.sha256(page_path.read_bytes()).hexdigest()
     monkeypatch.setattr(
-        vision_tools,
+        table_extraction,
         "render_paper_page_from_cache",
         lambda *_args, **_kwargs: {
-            "path": str(page_path),
+            "sandbox_path": f"/outputs/{page_path.name}",
             "source_pdf_sha256": "b" * 64,
             "page": 1,
             "render_zoom": 2.0,
@@ -1084,7 +1419,7 @@ def test_full_page_downscale_fails_before_model_when_grid_would_be_illegible(
         },
     )
     fake = _FakeModel(_ai("{}"))
-    monkeypatch.setattr(vision_tools, "build_vision_chat_model", lambda _settings: fake)
+    monkeypatch.setattr(vision_client, "build_vision_chat_model", lambda _settings: fake)
     tools = {
         item.name: item
         for item in vision_pkg.build_vision_tools(
@@ -1133,10 +1468,10 @@ def test_injection_footer_is_in_actual_mocked_model_payload_but_has_no_authority
     page_image.save(page_path)
     digest = hashlib.sha256(page_path.read_bytes()).hexdigest()
     monkeypatch.setattr(
-        vision_tools,
+        table_extraction,
         "render_paper_page_from_cache",
         lambda *_args, **_kwargs: {
-            "path": str(page_path),
+            "sandbox_path": f"/outputs/{page_path.name}",
             "source_pdf_sha256": "b" * 64,
             "page": 1,
             "render_zoom": 2.0,
@@ -1164,7 +1499,7 @@ def test_injection_footer_is_in_actual_mocked_model_payload_but_has_no_authority
         ],
     }
     fake = _FakeModel(_ai(json.dumps(table, separators=(",", ":"))))
-    monkeypatch.setattr(vision_tools, "build_vision_chat_model", lambda _settings: fake)
+    monkeypatch.setattr(vision_client, "build_vision_chat_model", lambda _settings: fake)
     tools = {
         item.name: item
         for item in vision_pkg.build_vision_tools(
@@ -1206,25 +1541,28 @@ def test_injection_footer_is_in_actual_mocked_model_payload_but_has_no_authority
 
 
 def test_repeated_hanging_calls_hit_finite_process_worker_cap() -> None:
-    releases = [threading.Event() for _ in range(vision_tools._MAX_INFLIGHT_VLM_WORKERS)]
+    limit = 8
+    slots = threading.BoundedSemaphore(limit)
+    releases = [threading.Event() for _ in range(limit)]
     try:
         for release in releases:
-            with pytest.raises(vision_tools._VlmDeadlineError):
-                vision_tools._invoke_with_deadline(
+            with pytest.raises(vision_client._VlmDeadlineError):
+                vision_client._invoke_with_deadline(
                     lambda release=release: release.wait(10),
                     timeout=0.01,
+                    slots=slots,
                 )
         before = sum(
             thread.name == "vlm-invoke" and thread.is_alive() for thread in threading.enumerate()
         )
         started = threading.Event()
-        with pytest.raises(vision_tools._VlmCapacityError):
-            vision_tools._invoke_with_deadline(lambda: started.set(), timeout=0.1)
+        with pytest.raises(vision_client._VlmCapacityError):
+            vision_client._invoke_with_deadline(lambda: started.set(), timeout=0.1, slots=slots)
         after = sum(
             thread.name == "vlm-invoke" and thread.is_alive() for thread in threading.enumerate()
         )
         assert not started.is_set()
-        assert before == after == vision_tools._MAX_INFLIGHT_VLM_WORKERS
+        assert before == after == limit
     finally:
         for release in releases:
             release.set()
@@ -1237,29 +1575,32 @@ def test_repeated_hanging_calls_hit_finite_process_worker_cap() -> None:
             and time.monotonic() < deadline
         ):
             time.sleep(0.01)
-    assert vision_tools._invoke_with_deadline(lambda: "recovered", timeout=1.0) == "recovered"
+    answer = vision_client._invoke_with_deadline(lambda: "recovered", timeout=1.0, slots=slots)
+    assert answer == "recovered"
 
 
-def test_gate_off_when_key_empty(monkeypatch):
-    assert (
-        _should_register_vision_subagent(
-            _ctx("look at this image"), _settings(qwen_vlm_api_key="EMPTY")
-        )
-        is False
-    )
-
-
-def test_inspect_images_endpoint_error_is_structured_not_raised(monkeypatch, tmp_path):
+def test_a_long_refusal_is_cut_for_the_model_and_in_the_log(monkeypatch, tmp_path, caplog):
+    """An endpoint may repeat the whole request, pictures included, when it refuses it."""
     img = _make_image(tmp_path / "a.png")
-
-    class _Boom:
-        def bind(self, **kw):
-            raise ConnectionError("tesla down")
-
-    monkeypatch.setattr(vision_tools, "build_vision_chat_model", lambda settings: _Boom())
+    fake_vision_endpoint(monkeypatch, (400, {"error": {"message": "bad input " + "x" * 9000}}))
     tool = vision_pkg.build_vision_tools(_settings(), workspace_dir=str(tmp_path))[0]
-    out = tool.invoke({"question": "?", "image_paths": [img]})
-    assert "vision model unavailable" in out  # degraded, never raises into the coordinator
+    code, message = _failure(tool.invoke({"question": "?", "image_paths": [img]}))
+    assert code == "vision_model_refused"
+    assert 'It says: "bad input xxx' in message
+    assert len(message) < 500
+    assert "vision_model_refused: " in caplog.text and "bad input xxx" in caplog.text
+    assert len(caplog.text) < 1500
+
+
+def test_the_operator_reads_why_the_model_could_not_be_asked(monkeypatch, tmp_path, caplog):
+    img = _make_image(tmp_path / "a.png")
+    fake_vision_endpoint(monkeypatch, httpx.ConnectError("[Errno 61] Connection refused"))
+    settings = _settings(max_retries=0)
+    tool = vision_pkg.build_vision_tools(settings, workspace_dir=str(tmp_path))[0]
+    output = tool.invoke({"question": "?", "image_paths": [img]})
+    assert _failure(output)[0] == "vision_model_unavailable"
+    assert "Errno" not in output
+    assert "from ConnectError('[Errno 61] Connection refused')" in caplog.text
 
 
 def test_vision_wall_clock_cap_returns_error_and_frees_semaphore(monkeypatch, tmp_path):
@@ -1279,9 +1620,9 @@ def test_vision_wall_clock_cap_returns_error_and_frees_semaphore(monkeypatch, tm
         return _ai("second call ok")  # only reachable if the permit was released
 
     fake = _FakeModel(_resp)
-    monkeypatch.setattr(vision_tools, "build_vision_chat_model", lambda settings: fake)
-    # cap = max(1.0, 0.5*1.5) = 1.0s; concurrency 1 means a LEAKED permit would block call 2 forever.
-    s = _settings(qwen_vlm_request_timeout_seconds=0.5, qwen_vlm_max_concurrency=1)
+    monkeypatch.setattr(vision_client, "build_vision_chat_model", lambda settings: fake)
+    # cap = 1*1.5 = 1.5s; concurrency 1 means a LEAKED permit would block call 2 forever.
+    s = _settings(qwen_vlm_request_timeout_seconds=1, qwen_vlm_max_concurrency=1)
     tool = vision_pkg.build_vision_tools(s, workspace_dir=str(tmp_path))[0]
 
     t0 = time.monotonic()
@@ -1296,31 +1637,41 @@ def test_vision_wall_clock_cap_returns_error_and_frees_semaphore(monkeypatch, tm
     release.set()
 
 
-def test_vision_transient_error_still_retries_then_degrades(monkeypatch, tmp_path):
-    """The wall-clock restructure must preserve the existing transient-blip backoff/retry."""
+def test_a_passing_fault_is_repeated_by_the_models_own_client(monkeypatch, tmp_path):
+    """As often as the setting says. The tool does not repeat it once more on top."""
     img = _make_image(tmp_path / "scan.png")
-    attempts = {"n": 0}
+    message = {"role": "assistant", "content": "a cat"}
+    answer = {"model": "Qwen3.6-27B", "choices": [{"finish_reason": "stop", "message": message}]}
+    settings = _settings(max_retries=1)
 
-    def _resp():
-        attempts["n"] += 1
-        raise ConnectionError("tesla blip")
+    requests = fake_vision_endpoint(monkeypatch, (503, "busy"), (200, answer))
+    tool = vision_pkg.build_vision_tools(settings, workspace_dir=str(tmp_path))[0]
+    assert "a cat" in tool.invoke({"question": "?", "image_paths": [img]})
+    assert len(requests) == 2
 
-    fake = _FakeModel(_resp)
-    monkeypatch.setattr(vision_tools, "build_vision_chat_model", lambda settings: fake)
-    tool = vision_pkg.build_vision_tools(
-        _settings(qwen_vlm_request_timeout_seconds=30), workspace_dir=str(tmp_path)
-    )[0]
-    out = tool.invoke({"question": "?", "image_paths": [img], "mode": "fast"})
-    assert attempts["n"] == 3  # 3 attempts before degrading (unchanged behavior)
-    assert "vision model unavailable" in out.lower()
+    requests = fake_vision_endpoint(monkeypatch, (503, "busy"))
+    tool = vision_pkg.build_vision_tools(settings, workspace_dir=str(tmp_path))[0]
+    code, _ = _failure(tool.invoke({"question": "?", "image_paths": [img]}))
+    assert code == "vision_model_unavailable"
+    assert len(requests) == 2
+
+
+def test_the_model_is_told_when_all_calls_are_stalled(monkeypatch, tmp_path):
+    def saturated(call, *, timeout, slots):
+        raise vision_client._VlmCapacityError
+
+    monkeypatch.setattr(vision_client, "_invoke_with_deadline", saturated)
+    img = _make_image(tmp_path / "scan.png")
+    tool = _tool_with_model(monkeypatch, _FakeModel(_ai("x")), workspace_dir=str(tmp_path))
+    code, message = _failure(tool.invoke({"question": "?", "image_paths": [img]}))
+    assert code == "vision_model_saturated"
+    assert "are stalled" in message
 
 
 def test_part_a_vision_two_pass_contract_replaces_per_image_loop():
     """Part A: the vision-reasoner must screen-first for >~3-4 images then bound deep reads,
     not loop reasoning-mode inspect_images per slice (the 26-min NPH defect), and the
     50-100 screen gate the medical case never crossed must be gone."""
-    from ultra_deepagents.agent import VISION_DELEGATION_GUIDANCE
-
     sp = " ".join(VISION_REASONER.system_prompt.lower().split())
     assert "more than ~3-4 images/slices you must screen first" in sp
     assert "never loop deep inspect_images over a whole stack" in sp

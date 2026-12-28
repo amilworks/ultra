@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 SANDBOX_ROOT = "/workspace"
@@ -20,8 +21,9 @@ def resolve_workspace_file(workspace_dir: str | Path, requested_path: str) -> Pa
             raise ValueError("Path is outside /workspace.")
         relative = candidate
 
-    workspace = Path(workspace_dir).resolve()
-    resolved = (workspace / relative).resolve()
+    # Unlike Path.resolve, this does not raise for links that lead in a circle.
+    workspace = Path(os.path.realpath(workspace_dir))
+    resolved = Path(os.path.realpath(workspace / relative))
     if resolved != workspace and workspace not in resolved.parents:
         raise ValueError("Path is outside /workspace.")
     return resolved

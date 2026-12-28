@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
+import contextvars
 import math
 import os
 import queue
@@ -10,19 +12,30 @@ import stat
 import subprocess
 import threading
 import time
+import uuid
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from deepagents.backends.protocol import ExecuteResponse, FileDownloadResponse, FileUploadResponse
+from deepagents.backends.protocol import (
+    EditResult,
+    ExecuteResponse,
+    FileDownloadResponse,
+    FileUploadResponse,
+    WriteResult,
+)
 from deepagents.backends.sandbox import BaseSandbox
+from deepagents.backends.utils import perform_string_replacement
 
+from ultra_deepagents.code_execution.cleanup import stop_sandbox_container
 from ultra_deepagents.code_execution.paths import resolve_workspace_file
 from ultra_deepagents.code_execution.progress import (
     ExecuteProgressEvent,
     current_execute_progress_sink,
 )
+from ultra_deepagents.run_folders import RunFolder
 
 if TYPE_CHECKING:
     from ultra_deepagents.training.serving import RunWeights
@@ -36,6 +49,9 @@ savefig.dpi: 300
 # EX_TEMPFAIL: the sandbox is saturated but the request itself is fine — the caller
 # (the model, or a retry) may try again shortly. Distinct from a real failure exit.
 _SANDBOX_BUSY_EXIT_CODE = 75
+# A command can take hours. In asyncio's own pool it would hold one of the threads that every
+# other blocking call of the worker needs.
+_command_threads = ThreadPoolExecutor(thread_name_prefix="sandbox-command")
 _DOCKER_IMAGE_ID_PATTERN = re.compile(r"^sha256:[0-9a-fA-F]{64}$")
 _docker_image_id_cache: dict[str, str] = {}
 _docker_image_id_cache_lock = threading.Lock()
@@ -91,88 +107,38 @@ def _reset_docker_image_id_cache_for_tests() -> None:
         _docker_image_id_cache.clear()
 
 
-# Process-wide admission control for sandbox containers. A single worker runs up to
-# worker_max_concurrency (default 64) runs at once, and each run can launch a code-exec
-# container; with N worker replicas pointed at ONE Docker daemon the in-flight container
-# count is N x that. Without a shared ceiling, a burst of (by default unbounded-memory)
-# sandboxes can OOM the host. This semaphore bounds simultaneous `docker run`s per worker
-# PROCESS, so it is the guard to set before running multiple workers against one daemon.
-# 0 (the default) disables it, leaving single-worker behaviour unchanged. Mirrors the
-# git-clone semaphore in git_staging.py.
-_sandbox_slot_lock = threading.Lock()
-_sandbox_semaphore: threading.BoundedSemaphore | None = None
-_sandbox_semaphore_ready = False
+# A worker has many runs at once, and each of them can start containers. All of them share the slots
+# for one limit, or together they could use up the memory of the machine.
+_slots: dict[int, threading.BoundedSemaphore] = {}
 
 
-def _sandbox_max_concurrency_from_env() -> int:
-    try:
-        return max(0, int(os.getenv("ULTRA_DEEPAGENTS_SANDBOX_MAX_CONCURRENCY", "0")))
-    except ValueError:
-        return 0
-
-
-def _sandbox_queue_timeout_seconds() -> float:
-    """How long execute() waits for a free slot before returning a retryable busy
-    result. Bounded so a saturated cap can never block a worker thread forever; <=0
-    waits indefinitely (only safe when execute runs on a dedicated, not shared, pool)."""
-    try:
-        return max(0.0, float(os.getenv("ULTRA_DEEPAGENTS_SANDBOX_QUEUE_TIMEOUT_SECONDS", "120")))
-    except ValueError:
-        return 120.0
-
-
-def _get_sandbox_semaphore() -> threading.BoundedSemaphore | None:
-    """Lazily build the process-wide sandbox semaphore from the env (None = disabled).
-
-    Built once and cached so every per-run DockerSandboxBackend shares one ceiling.
-    """
-    global _sandbox_semaphore, _sandbox_semaphore_ready
-    if not _sandbox_semaphore_ready:
-        with _sandbox_slot_lock:
-            if not _sandbox_semaphore_ready:
-                limit = _sandbox_max_concurrency_from_env()
-                _sandbox_semaphore = threading.BoundedSemaphore(limit) if limit > 0 else None
-                _sandbox_semaphore_ready = True
-    return _sandbox_semaphore
-
-
-def _reset_sandbox_semaphore_for_tests() -> None:
-    """Test-only: drop the cached semaphore so the next call re-reads the env."""
-    global _sandbox_semaphore, _sandbox_semaphore_ready
-    with _sandbox_slot_lock:
-        _sandbox_semaphore = None
-        _sandbox_semaphore_ready = False
+def command_slots(limit: int) -> threading.BoundedSemaphore | None:
+    """The slots of this process for commands, or None without a limit."""
+    if limit <= 0:
+        return None
+    return _slots.setdefault(limit, threading.BoundedSemaphore(limit))
 
 
 @dataclass(frozen=True)
 class DockerSandboxConfig:
+    """The limits of a sandbox, which ``settings.py`` explains, and whose it is. 0 is no limit."""
+
     image: str
     network: str = "none"
     cpus: float = 0.0
     memory: str = ""
     pids_limit: int = 0
-    # None preserves the generic sandbox's environment-controlled compatibility
-    # behavior. Security-sensitive typed primitives clone the backend with True,
-    # so a process-level opt-out cannot weaken their container after registration.
-    no_new_privileges: bool | None = None
-    # Size of /dev/shm inside the container. Docker's default is a tiny 64MB, which
-    # makes torch DataLoader(num_workers>0), OpenCV, joblib/loky, and any
-    # multiprocessing shared-memory array crash with an opaque "Bus error (core
-    # dumped)" the moment it fills. Scientific parallelism needs real shared memory,
-    # so set this generously (e.g. "8g"). Empty keeps the Docker default.
     shm_size: str = ""
-    # GPU passthrough for in-sandbox code (e.g. "all" or "device=0"). Empty = no GPU
-    # in the sandbox (the default). Opt-in per deployment: only set on a node whose
-    # Docker daemon has the NVIDIA container runtime, or `docker run` fails outright.
     gpus: str = ""
+    no_new_privileges: bool = True
     timeout_seconds: int = 0
     output_limit_bytes: int = 0
-    # Identity stamped onto every container as Docker labels so the reaper
-    # (code_execution/cleanup.reap_orphaned_sandbox_containers) can find and remove
-    # leftover/orphaned sandbox containers WITHOUT ever touching a non-Ultra container
-    # on a shared daemon. worker_id/run_id are diagnostic-only (let an operator trace a
-    # leaked container back to its run); the reaper's kill set is gated by the
-    # ultra.sandbox=1 label plus the per-container ultra.sandbox.cap (= timeout_seconds).
+    progress_interval_seconds: float = 0.0
+    progress_max_line_chars: int = 0
+    max_concurrency: int = 0
+    queue_timeout_seconds: float = 0.0
+    # Labels of the container, for whoever traces one back. The reaper (cleanup.py) does not go by
+    # them: it takes containers with the label ultra.sandbox=1 that are older than their time limit.
     worker_id: str = ""
     run_id: str = ""
 
@@ -294,7 +260,12 @@ class DockerSandboxBackend(BaseSandbox):
         # bind-mounted container sees it.
         self._ensure_workspace_subdirectory(".tmp")
 
-    def build_docker_command(self, command: str) -> list[str]:
+    def build_docker_command(
+        self, command: str, *, name: str | None = None, timeout_seconds: int | None = None
+    ) -> list[str]:
+        """``docker run`` for one command. ``timeout_seconds``: None = the operator's ceiling."""
+        if timeout_seconds is None:
+            timeout_seconds = self.config.timeout_seconds
         workspace_mount = f"{self.workspace_dir.resolve()}:/workspace:rw"
         docker_command = [
             "docker",
@@ -303,14 +274,18 @@ class DockerSandboxBackend(BaseSandbox):
             # --rm is the primary cleanup (daemon-side AutoRemove fires on exit even if
             # our docker CLI is killed). These labels make the container self-identifying
             # so the reaper can back-stop the residual leak classes (running orphans whose
-            # launching execute() timed out; rare stopped residue after a daemon restart)
-            # while NEVER touching a non-Ultra container on a shared daemon. ultra.sandbox.cap
-            # records THIS container's wall-clock cap so the reaper's age>cap+grace orphan test
-            # uses the container's own cap even if the admin default changed since launch.
+            # worker died; rare stopped residue after a daemon restart) while NEVER
+            # touching a non-Ultra container on a shared daemon. ultra.sandbox.cap records
+            # the time limit of THIS command, so the reaper's age>cap+grace orphan test
+            # does not wait for the operator's ceiling when the command asked for less.
             "--label",
             "ultra.sandbox=1",
             "--label",
-            f"ultra.sandbox.cap={self.config.timeout_seconds}",
+            f"ultra.sandbox.cap={timeout_seconds}",
+            # The code runs as the user of the worker: each of them can change and remove the
+            # files of the other, and the code may do nothing that the worker may not do.
+            "--user",
+            f"{os.getuid()}:{os.getgid()}",
             "--network",
             self.config.network,
             "--cap-drop",
@@ -330,23 +305,19 @@ class DockerSandboxBackend(BaseSandbox):
             "NUMBA_CACHE_DIR=/workspace/.cache/numba",
             "--env",
             "XDG_CACHE_HOME=/workspace/.cache",
-            # HOME defaults to read-only /root on this rootfs, which breaks libraries
-            # that write to ~ directly (astropy, numba, fontconfig, torch hub). Point it
-            # and TMPDIR at the writable, disk-backed /workspace bind mount.
+            # The image knows neither a home folder nor a name for this user. Libraries write
+            # to ~ (astropy, numba, fontconfig, torch hub) and ask for the name (torch, while
+            # it is imported). Point HOME and TMPDIR at the writable, disk-backed /workspace.
             "--env",
             "HOME=/workspace",
             "--env",
+            "USER=ultra",
+            "--env",
             "TMPDIR=/workspace/.tmp",
         ]
-        # no-new-privileges blocks setuid escalation, but snap-packaged docker (e.g. stitch)
-        # denies exec under it ("operation not permitted"). Allow a per-node opt-out via env
-        # while keeping --cap-drop ALL / --network none / --read-only / tmpfs intact.
-        no_new_privileges = self.config.no_new_privileges
-        if no_new_privileges is None:
-            no_new_privileges = os.getenv(
-                "ULTRA_DEEPAGENTS_SANDBOX_NO_NEW_PRIVILEGES", "true"
-            ).strip().lower() not in ("0", "false", "no")
-        if no_new_privileges:
+        if name is not None:
+            docker_command.extend(["--name", name])
+        if self.config.no_new_privileges:
             docker_command.extend(["--security-opt", "no-new-privileges"])
         if self.outputs_dir is not None:
             docker_command.extend(
@@ -379,6 +350,26 @@ class DockerSandboxBackend(BaseSandbox):
         return docker_command
 
     def execute(self, command: str, *, timeout: int | None = None) -> ExecuteResponse:
+        return self._execute(command, timeout, threading.Event())
+
+    async def aexecute(self, command: str, *, timeout: int | None = None) -> ExecuteResponse:
+        """As ``execute``, and a command that nobody waits for any more is stopped."""
+        canceled = threading.Event()
+        try:
+            return await asyncio.get_running_loop().run_in_executor(
+                _command_threads,
+                contextvars.copy_context().run,
+                self._execute,
+                command,
+                timeout,
+                canceled,
+            )
+        finally:
+            canceled.set()
+
+    def _execute(
+        self, command: str, timeout: int | None, canceled: threading.Event
+    ) -> ExecuteResponse:
         # A simple leading `timeout N cmd` is TRANSLATED into the tool's own
         # timeout parameter instead of rejected. Rejecting it mid-incident once
         # knocked a hung run off its only self-rescue: the model wrapped its
@@ -414,50 +405,58 @@ class DockerSandboxBackend(BaseSandbox):
         # traced failure mode: a model-authored infinite loop inside a call
         # that DECLARED timeout=120 held a sandbox at 100% CPU until killed by
         # hand, because only the multi-hour admin ceiling applied
-        # (run_10bb3712, 2026-08-01). On expiry subprocess.run kills the
-        # docker process (exit 124, recoverable by the model).
+        # (run_10bb3712, 2026-08-01). On expiry the container is stopped
+        # (exit 124, recoverable by the model).
         timeout_seconds = resolve_execute_timeout(timeout, self.config.timeout_seconds)
         timeout_hint_applied = timeout_seconds != max(0, int(self.config.timeout_seconds))
 
-        # Aggregate, process-wide admission control: when an operator sets a cap
-        # (ULTRA_DEEPAGENTS_SANDBOX_MAX_CONCURRENCY > 0) bound how many sandbox
-        # containers this worker can have in flight at once. Acquire BEFORE launching,
-        # release in finally, and fail fast with a retryable busy result rather than
-        # blocking a worker thread forever when the cap is saturated.
-        semaphore = _get_sandbox_semaphore()
-        acquired = False
-        if semaphore is not None:
-            queue_timeout = _sandbox_queue_timeout_seconds()
-            acquired = semaphore.acquire(timeout=queue_timeout if queue_timeout > 0 else None)
-            if not acquired:
-                return ExecuteResponse(
-                    output=(
-                        "Sandbox is at capacity: the per-worker concurrency cap "
-                        "(ULTRA_DEEPAGENTS_SANDBOX_MAX_CONCURRENCY) is full. No code was "
-                        "run; retry shortly."
-                    ),
-                    exit_code=_SANDBOX_BUSY_EXIT_CODE,
-                )
+        slots = command_slots(self.config.max_concurrency)
+        if slots and not slots.acquire(timeout=self.config.queue_timeout_seconds or None):
+            return ExecuteResponse(
+                output=(
+                    "Sandbox is at capacity: the per-worker concurrency cap "
+                    "(ULTRA_DEEPAGENTS_SANDBOX_MAX_CONCURRENCY) is full. No code was "
+                    "run; retry shortly."
+                ),
+                exit_code=_SANDBOX_BUSY_EXIT_CODE,
+            )
+        name = f"ultra-sandbox-{uuid.uuid4().hex}"
         try:
+            if canceled.is_set():
+                return ExecuteResponse(output="Canceled before it started.", exit_code=130)
             try:
                 completed = _run_command_with_progress(
-                    self.build_docker_command(command),
+                    self.build_docker_command(command, name=name, timeout_seconds=timeout_seconds),
                     timeout=timeout_seconds if timeout_seconds > 0 else None,
+                    canceled=canceled,
                     source_command=command,
                     progress_callback=self._emit_execute_progress,
+                    progress_interval=self.config.progress_interval_seconds,
+                    max_line_chars=self.config.progress_max_line_chars,
                 )
             except FileNotFoundError:
                 return ExecuteResponse(output="Docker executable not found.", exit_code=127)
             except subprocess.TimeoutExpired as exc:
+                # The client is gone by now, so nothing can start the container after this.
+                stopped = stop_sandbox_container(name)
                 output = _combine_output(exc.stdout, exc.stderr)
-                source_note = (
-                    " (the timeout this call requested)" if timeout_hint_applied else ""
+                source_note = " (the timeout this call requested)" if timeout_hint_applied else ""
+                outcome = (
+                    "It was stopped."
+                    if stopped
+                    else "Docker did not confirm that it was stopped, so it may still be "
+                    "running and writing to /workspace: use new file names if you run it again."
+                )
+                longer = (
+                    "raise or omit the timeout parameter"
+                    if timeout_hint_applied
+                    else "split it into commands that each save their results, because "
+                    "no command may take longer than this"
                 )
                 guidance = (
-                    "The process was killed. If the work legitimately needs longer, "
-                    "raise or omit the timeout parameter; if this duration should "
-                    "have been enough, check for an unterminated loop or a process "
-                    "waiting on input before retrying."
+                    f"{outcome} If the work legitimately needs longer, {longer}; "
+                    "if this duration should have been enough, check for an "
+                    "unterminated loop or a process waiting on input before retrying."
                 )
                 truncated_output, truncated = _truncate_output(
                     f"{translation_note}"
@@ -491,8 +490,8 @@ class DockerSandboxBackend(BaseSandbox):
                 truncated=truncated,
             )
         finally:
-            if acquired:
-                semaphore.release()
+            if slots:
+                slots.release()
 
     def _emit_execute_progress(self, event: ExecuteProgressEvent) -> None:
         payload = event.to_payload()
@@ -508,26 +507,72 @@ class DockerSandboxBackend(BaseSandbox):
             except Exception:
                 pass
 
+    def write(self, file_path: str, content: str) -> WriteResult:
+        """Write a text file from here. The library would start a container to make its folder."""
+        [written] = self.upload_files([(file_path, content.encode())])
+        if written.error:
+            return WriteResult(error=f"Failed to write file '{file_path}': {written.error}")
+        return WriteResult(path=file_path)
+
+    async def awrite(self, file_path: str, content: str) -> WriteResult:
+        return await asyncio.to_thread(self.write, file_path, content)
+
+    def _edit_via_upload(
+        self, file_path: str, old_string: str, new_string: str, replace_all: bool
+    ) -> EditResult:
+        """What ``edit`` does with long texts. The library would hand them over in ``/tmp``, but
+        every container has a ``/tmp`` of its own."""
+        [read] = self.download_files([file_path])
+        if read.error:
+            return EditResult(error=f"Error editing file '{file_path}': {read.error}")
+        try:
+            text = (read.content or b"").decode()
+        except UnicodeDecodeError:
+            return EditResult(error=f"Error: File '{file_path}' is not a text file")
+        # The model has read every line end as \n, whatever the file has.
+        old_crlf, new_crlf = (re.sub("\r?\n", "\r\n", part) for part in (old_string, new_string))
+        if old_string not in text and old_crlf in text:
+            old_string, new_string = old_crlf, new_crlf
+        replaced = perform_string_replacement(text, old_string, new_string, replace_all)
+        if isinstance(replaced, str):
+            return EditResult(error=replaced)
+        text, occurrences = replaced
+        written = self.write(file_path, text)
+        if written.error:
+            return EditResult(error=written.error)
+        return EditResult(path=file_path, occurrences=occurrences)
+
+    async def _aedit_via_upload(
+        self, file_path: str, old_string: str, new_string: str, replace_all: bool
+    ) -> EditResult:
+        return await asyncio.to_thread(
+            self._edit_via_upload, file_path, old_string, new_string, replace_all
+        )
+
     def upload_files(self, files: list[tuple[str, bytes]]) -> list[FileUploadResponse]:
+        workspace = RunFolder(self.workspace_dir)
         responses: list[FileUploadResponse] = []
         for requested_path, content in files:
+            error: str | None = None
             try:
-                target = resolve_workspace_file(self.workspace_dir, requested_path)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(content)
+                target = resolve_workspace_file(workspace.path, requested_path)
+                if target.is_dir():
+                    error = "is_directory"
+                else:
+                    workspace.write(str(target.relative_to(workspace.path)), content)
             except ValueError:
-                responses.append(FileUploadResponse(path=requested_path, error="permission_denied"))
+                error = "permission_denied"
             except OSError as exc:
-                responses.append(FileUploadResponse(path=requested_path, error=str(exc)))
-            else:
-                responses.append(FileUploadResponse(path=requested_path, error=None))
+                error = str(exc)
+            responses.append(FileUploadResponse(path=requested_path, error=error))
         return responses
 
     def download_files(self, paths: list[str]) -> list[FileDownloadResponse]:
+        workspace = RunFolder(self.workspace_dir)
         responses: list[FileDownloadResponse] = []
         for requested_path in paths:
             try:
-                target = resolve_workspace_file(self.workspace_dir, requested_path)
+                target = resolve_workspace_file(workspace.path, requested_path)
                 if not target.exists():
                     responses.append(
                         FileDownloadResponse(path=requested_path, error="file_not_found")
@@ -536,7 +581,8 @@ class DockerSandboxBackend(BaseSandbox):
                 if not target.is_file():
                     responses.append(FileDownloadResponse(path=requested_path, error="not_a_file"))
                     continue
-                content = target.read_bytes()
+                with workspace.open(str(target.relative_to(workspace.path))) as file:
+                    content = file.read()
             except ValueError:
                 responses.append(
                     FileDownloadResponse(path=requested_path, error="permission_denied")
@@ -554,9 +600,16 @@ def _run_command_with_progress(
     command: list[str],
     *,
     timeout: int | float | None,
+    canceled: threading.Event,
     source_command: str,
     progress_callback: Callable[[ExecuteProgressEvent], None],
+    progress_interval: float,
+    max_line_chars: int,
 ) -> subprocess.CompletedProcess[str]:
+    """Run the docker client. TimeoutExpired: the time is up, or ``canceled`` was set.
+
+    The client is dead then, but its container may go on.
+    """
     process = subprocess.Popen(
         command,
         stdout=subprocess.PIPE,
@@ -590,7 +643,6 @@ def _run_command_with_progress(
     last_emit_at = 0.0
     pending_line: tuple[str, str] | None = None
     pending_line_count = 0
-    progress_interval = _sandbox_progress_interval_seconds()
 
     def emit_progress(
         stream: str,
@@ -605,7 +657,7 @@ def _run_command_with_progress(
             ExecuteProgressEvent(
                 command=source_command,
                 stream=stream,
-                text=_progress_line_text(line),
+                text=_progress_line_text(line, max_line_chars),
                 elapsed_seconds=max(0.0, last_emit_at - started),
                 output_size_chars=output_size_chars,
                 progress_index=progress_index,
@@ -626,10 +678,10 @@ def _run_command_with_progress(
         pending_line = None
         pending_line_count = 0
 
-    timed_out = False
+    has_to_end = False
     while active_readers > 0:
-        if deadline is not None and time.monotonic() >= deadline:
-            timed_out = True
+        if canceled.is_set() or (deadline is not None and time.monotonic() >= deadline):
+            has_to_end = True
             break
         queue_timeout = 0.1
         if deadline is not None:
@@ -656,7 +708,7 @@ def _run_command_with_progress(
             pending_line = (stream, line)
             pending_line_count += 1
 
-    if timed_out:
+    if has_to_end:
         try:
             process.kill()
         except OSError:
@@ -700,30 +752,9 @@ def _join_readers(readers: list[threading.Thread]) -> None:
         reader.join(timeout=1)
 
 
-def _sandbox_progress_interval_seconds() -> float:
-    try:
-        return max(
-            0.0,
-            float(os.getenv("ULTRA_DEEPAGENTS_SANDBOX_PROGRESS_INTERVAL_SECONDS", "5")),
-        )
-    except ValueError:
-        return 5.0
-
-
-def _sandbox_progress_max_line_chars() -> int:
-    try:
-        return max(
-            80,
-            int(os.getenv("ULTRA_DEEPAGENTS_SANDBOX_PROGRESS_MAX_LINE_CHARS", "1200")),
-        )
-    except ValueError:
-        return 1200
-
-
-def _progress_line_text(line: str) -> str:
+def _progress_line_text(line: str, limit: int) -> str:
     text = line.rstrip("\r\n")
-    limit = _sandbox_progress_max_line_chars()
-    if len(text) <= limit:
+    if limit <= 0 or len(text) <= limit:
         return text
     return text[: max(0, limit - 24)] + "... [line truncated]"
 

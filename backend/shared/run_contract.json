@@ -4,7 +4,8 @@
     "Each side writes them out once, and a test on each side compares them with this file: backend/controlplane/internal/app/run_contract_test.go, backend/deepagents_runtime/tests/test_run_contract.py, frontend/src/lib/runContract.parity.test.ts. To add or rename one, change this file and every side that uses it.",
     "run_events: `from` is who writes the event. `sign_of_life` means that the control plane takes the event as proof that a worker is at work on the run. `ends_run_as` is the status that the run gets.",
     "queue: the names that both sides use when no setting changes them. A setting that changes one must reach both sides.",
-    "job_fields: the top level of each job message.",
+    "control_plane_port: where the control plane listens and where a worker looks for it, on the same machine, when no setting says otherwise.",
+    "job_fields: the top level of each job message. A run job with `messages_omitted` is one whose messages were too long for the queue. The worker gets them with GET /v2/runs/{run_id}/job.",
     "worker_headers: what a worker sends with its requests to the control plane."
   ],
   "run_statuses": {
@@ -36,6 +37,7 @@
     "artifact.created": { "from": ["worker"], "sign_of_life": true },
     "trace.message.delta": { "from": ["worker"], "sign_of_life": true },
     "trace.reasoning.delta": { "from": ["worker"], "sign_of_life": true },
+    "trace.model.prompt": { "from": ["worker"], "sign_of_life": true },
     "trace.model.stalled": { "from": ["worker"], "sign_of_life": true },
     "trace.model.terminal": { "from": ["worker"], "sign_of_life": true },
     "trace.history.quarantined": { "from": ["worker"], "sign_of_life": true },
@@ -54,9 +56,11 @@
     "run_event_partitions": 64,
     "run_cancel": "ultra.runs.cancel",
     "image_jobs": "ultra.data_agent.jobs",
+    "image_worker": "ultra-image-convert-worker",
     "training_jobs": "ultra.training.jobs",
     "training_worker": "ultra-training-worker"
   },
+  "control_plane_port": 8000,
   "job_fields": {
     "run": [
       "run_id",
@@ -67,6 +71,7 @@
       "workflow_kind",
       "remote_mutation_intents",
       "messages",
+      "messages_omitted",
       "file_ids",
       "resource_uris",
       "dataset_uris",
@@ -78,6 +83,7 @@
       "budgets",
       "benchmark",
       "resource_descriptors",
+      "earlier_files",
       "metadata"
     ],
     "image": ["job_id", "owner_user_id", "owner_org_id", "job_type", "resource_ids", "metadata"],

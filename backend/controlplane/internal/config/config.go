@@ -33,6 +33,7 @@ type Config struct {
 	NATSStreamMaxAge           time.Duration
 	NATSStreamMaxBytes         int64
 	NATSWorkerDurable          string
+	NATSImageWorkerDurable     string
 	NATSTrainingJobsSubject    string
 	NATSTrainingWorkerDurable  string
 	ArtifactRoot               string
@@ -107,7 +108,7 @@ func Load() Config {
 			"ULTRA_CONTROL_DEFAULT_USER_TIMEZONE",
 			envString("TZ", "UTC"),
 		),
-		HTTPAddr:          envString("ULTRA_CONTROL_HTTP_ADDR", "127.0.0.1:8088"),
+		HTTPAddr:          envString("ULTRA_CONTROL_HTTP_ADDR", "127.0.0.1:8000"),
 		ReadHeaderTimeout: envDurationSeconds("ULTRA_CONTROL_READ_HEADER_TIMEOUT_SECONDS", 10),
 		ReadTimeout:       envDurationSeconds("ULTRA_CONTROL_READ_TIMEOUT_SECONDS", 0),
 		WriteTimeout:      envDurationSeconds("ULTRA_CONTROL_WRITE_TIMEOUT_SECONDS", 0),
@@ -123,14 +124,14 @@ func Load() Config {
 		NATSURL:                  envString("ULTRA_CONTROL_NATS_URL", ""),
 		NATSStream:               envString("ULTRA_CONTROL_NATS_STREAM", "ULTRA_RUNS"),
 		NATSJobsSubject:          envString("ULTRA_CONTROL_NATS_JOBS_SUBJECT", "ultra.runs.jobs"),
-		// The variable and the subject keep their old names because hosts set them.
-		NATSImageJobsSubject: envString("ULTRA_CONTROL_NATS_DATA_AGENT_JOBS_SUBJECT", "ultra.data_agent.jobs"),
+		// The subject keeps its old name, by which the workers on other servers know it.
+		NATSImageJobsSubject: envString("ULTRA_CONTROL_NATS_IMAGE_JOBS_SUBJECT", "ultra.data_agent.jobs"),
 		NATSEventsSubject:    envString("ULTRA_CONTROL_NATS_EVENTS_SUBJECT", "ultra.runs.events"),
 		NATSCancelSubject:    envString("ULTRA_CONTROL_NATS_CANCEL_SUBJECT", "ultra.runs.cancel"),
 		NATSEventConsumer:    envString("ULTRA_CONTROL_NATS_EVENT_CONSUMER", "ultra-control-event-ingest"),
 		// Must match the worker's partition count, or events published to a
 		// partition the control plane has no consumer for are stored but never
-		// ingested (runs look hung). The worker (config.py) reads
+		// ingested (runs look hung). The worker (settings.py) reads
 		// ULTRA_NATS_EVENT_PARTITIONS first, then ULTRA_CONTROL_NATS_EVENT_PARTITIONS;
 		// mirror that precedence exactly so a single shared var keeps both sides
 		// in agreement.
@@ -141,6 +142,7 @@ func Load() Config {
 		NATSStreamMaxAge:           time.Duration(envInt("ULTRA_CONTROL_NATS_STREAM_MAX_AGE_HOURS", 72)) * time.Hour,
 		NATSStreamMaxBytes:         int64(envInt("ULTRA_CONTROL_NATS_STREAM_MAX_BYTES", 8<<30)),
 		NATSWorkerDurable:          envString("ULTRA_CONTROL_NATS_WORKER_DURABLE", "ultra-deepagents-worker"),
+		NATSImageWorkerDurable:     envString("ULTRA_CONTROL_NATS_IMAGE_WORKER_DURABLE", "ultra-image-convert-worker"),
 		NATSTrainingJobsSubject:    envString("ULTRA_CONTROL_NATS_TRAINING_JOBS_SUBJECT", "ultra.training.jobs"),
 		NATSTrainingWorkerDurable:  envString("ULTRA_CONTROL_NATS_TRAINING_WORKER_DURABLE", "ultra-training-worker"),
 		ArtifactRoot:               envString("ULTRA_CONTROL_ARTIFACT_ROOT", envString("ARTIFACT_ROOT", "data/artifacts")),
@@ -176,6 +178,11 @@ func Load() Config {
 		// forever / disabled). The durable answer is in control_thread_messages, so this is lossless.
 		RunEventDeltaRetention: envDurationSeconds("ULTRA_CONTROL_RUN_EVENT_DELTA_TTL_SECONDS", 0),
 		WorkerToken:            envString("ULTRA_CONTROL_WORKER_TOKEN", ""),
+	}
+	// Under its old name the subject would not count, and no worker would get the image jobs.
+	if envString("ULTRA_CONTROL_NATS_DATA_AGENT_JOBS_SUBJECT", cfg.NATSImageJobsSubject) != cfg.NATSImageJobsSubject {
+		note(errors.New("ULTRA_CONTROL_NATS_DATA_AGENT_JOBS_SUBJECT must be renamed to " +
+			"ULTRA_CONTROL_NATS_IMAGE_JOBS_SUBJECT, which has another value"))
 	}
 	for _, check := range settings {
 		note(check())

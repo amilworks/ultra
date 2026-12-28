@@ -1,111 +1,86 @@
-"""ServingWeightsResolver: the two calls and their failures.
-
-The urlopen monkeypatch pins the actual wire (URL, method, worker-token
-header, timeout) rather than a private helper.
-"""
+"""ServingWeightsResolver: its two requests, and what a failure of each means for the run."""
 
 from __future__ import annotations
 
 import json
-from types import SimpleNamespace
+import logging
 
-from ultra_deepagents.training import resolver as resolver_module
+import httpx
+import pytest
+from tool_harness import FakeControlPlane
+from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.training.resolver import ServingWeightsResolver
 
+MODEL = "yolov5_rarespot"
+RESOLVE = f"/v2/training/models/{MODEL}/resolve"
+OBSERVATIONS = f"/v2/training/models/{MODEL}/canary-observations"
+OBSERVATION = {
+    "run_id": "run-1",
+    "canary_version_id": "v1",
+    "canary_metrics": {"detection_count": 3},
+}
 RESOLUTION = {
-    "model_key": "yolov5_rarespot",
+    "model_key": MODEL,
     "weights_uri": "/srv/training-store/weights/yolov5_rarespot/v1/weights.pt",
     "weights_sha256": "a" * 64,
     "version_id": "yolov5_rarespot-v1",
-    "is_canary": False,
+    "is_canary": True,
     "is_baked": False,
 }
 
 
-def _settings(**overrides):
-    values = {
-        "control_base_url": "http://control.test:8088",
-        "control_worker_token": "worker-token",
-        "control_status_timeout_seconds": 2.0,
-    }
-    values.update(overrides)
-    return SimpleNamespace(**values)
-
-
-class _FakeResponse:
-    def __init__(self, payload):
-        self._raw = json.dumps(payload).encode("utf-8")
-
-    def read(self):
-        return self._raw
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *args):
-        return False
-
-
-def _pin_urlopen(monkeypatch, payload=RESOLUTION):
-    calls: list[tuple[object, float | None]] = []
-
-    def fake_urlopen(request, timeout=None):
-        calls.append((request, timeout))
-        return _FakeResponse(payload)
-
-    monkeypatch.setattr(resolver_module.urllib_request, "urlopen", fake_urlopen)
-    return calls
-
-
-def test_resolve_happy_path_pins_wire(monkeypatch):
-    calls = _pin_urlopen(monkeypatch)
-    resolver = ServingWeightsResolver(_settings())
-    resolution = resolver.resolve("yolov5_rarespot", "run-123")
-    assert resolution == RESOLUTION
-    request, timeout = calls[0]
-    assert (
-        request.full_url
-        == "http://control.test:8088/v2/training/models/yolov5_rarespot/resolve?run_id=run-123"
+def _resolver() -> ServingWeightsResolver:
+    return ServingWeightsResolver(
+        RuntimeSettings(
+            control_base_url="http://control.test:8088",
+            control_worker_token="worker-token",
+            control_status_timeout_seconds=2.0,
+        )
     )
-    assert request.get_method() == "GET"
-    assert request.data is None
-    assert request.headers["X-ultra-worker-token"] == "worker-token"
-    assert timeout == 2.0
 
 
-def test_resolve_passes_canary_flag_through(monkeypatch):
-    _pin_urlopen(monkeypatch, {**RESOLUTION, "is_canary": True})
-    resolution = ServingWeightsResolver(_settings()).resolve("yolov5_rarespot", "run-0")
-    assert resolution is not None
-    assert resolution["is_canary"] is True
+def test_the_worker_asks_which_version_answers_a_run(monkeypatch) -> None:
+    control = FakeControlPlane(monkeypatch, {RESOLVE: RESOLUTION})
+    assert _resolver().resolve(MODEL, "run 1&2") == RESOLUTION
+
+    [request] = control.requests
+    assert request.method == "GET"
+    assert str(request.url) == f"http://control.test:8088{RESOLVE}?run_id=run+1%262"
+    assert request.headers["X-Ultra-Worker-Token"] == "worker-token"
+    assert set(request.extensions["timeout"].values()) == {2.0}
 
 
-def test_resolve_never_raises_and_fails_open(monkeypatch):
-    def broken_urlopen(request, timeout=None):
-        raise OSError("control plane unreachable")
+def test_a_run_on_the_version_of_a_live_trial_is_reported(monkeypatch) -> None:
+    control = FakeControlPlane(monkeypatch, {OBSERVATIONS: (201, {"observation_id": "obs-1"})})
+    assert _resolver().record_canary_observation(MODEL, OBSERVATION) == {"observation_id": "obs-1"}
 
-    monkeypatch.setattr(resolver_module.urllib_request, "urlopen", broken_urlopen)
-    assert ServingWeightsResolver(_settings()).resolve("yolov5_rarespot", "run-1") is None
-    # Unconfigured resolver (no base URL) also fails open.
-    assert ServingWeightsResolver(_settings(control_base_url="")).resolve("x", "run-1") is None
+    [request] = control.requests
+    assert request.method == "POST"
+    assert json.loads(request.content) == OBSERVATION
 
 
-def test_record_canary_observation_posts_and_swallows_errors(monkeypatch):
-    calls = _pin_urlopen(monkeypatch, {"observation_id": "obs-1"})
-    resolver = ServingWeightsResolver(_settings())
-    payload = {"run_id": "run-1", "canary_version_id": "v1", "canary_metrics": {"detection_count": 3}}
-    result = resolver.record_canary_observation("yolov5_rarespot", payload)
-    assert result == {"observation_id": "obs-1"}
-    request, _ = calls[0]
-    assert (
-        request.full_url
-        == "http://control.test:8088/v2/training/models/yolov5_rarespot/canary-observations"
-    )
-    assert request.get_method() == "POST"
-    assert json.loads(request.data.decode("utf-8")) == payload
+@pytest.mark.parametrize(
+    ("answer", "said"),
+    [
+        (httpx.ConnectError("refused"), "No answer from the control plane (ConnectError)"),
+        (httpx.ReadTimeout("late"), "The control plane did not answer in time"),
+        ((404, {"error": "unknown model"}), "unknown model (HTTP 404)"),
+        ((500, {}), "Internal Server Error (HTTP 500)"),
+    ],
+)
+def test_a_run_goes_on_without_an_answer_and_the_log_says_why(
+    monkeypatch, caplog, answer, said
+) -> None:
+    FakeControlPlane(monkeypatch, {RESOLVE: answer, OBSERVATIONS: answer})
+    with caplog.at_level(logging.WARNING):
+        assert _resolver().resolve(MODEL, "run-1") is None
+        assert _resolver().record_canary_observation(MODEL, OBSERVATION) is None
+    assert [record.getMessage() for record in caplog.records] == [
+        f"GET {RESOLVE}?run_id=run-1 did not work: {said}",
+        f"POST {OBSERVATIONS} did not work: {said}",
+    ]
 
-    def broken_urlopen(request, timeout=None):
-        raise OSError("control plane unreachable")
 
-    monkeypatch.setattr(resolver_module.urllib_request, "urlopen", broken_urlopen)
-    assert resolver.record_canary_observation("yolov5_rarespot", payload) is None
+def test_an_answer_that_is_no_object_counts_as_none(monkeypatch) -> None:
+    FakeControlPlane(monkeypatch, {RESOLVE: ["v1"]})
+    assert _resolver().resolve(MODEL, "run-1") is None

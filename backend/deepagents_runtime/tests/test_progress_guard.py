@@ -10,20 +10,33 @@ bearing ones: the guard must NEVER fire on genuinely progressing long work
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any, cast
 
+import pytest
+from fake_agent import (
+    AgentCall,
+    FakeAgent,
+    Published,
+    run_job_with,
+    text_delta,
+    tool_failed,
+    tool_started,
+)
 from langchain.agents.middleware import ModelRequest
 from langchain.agents.middleware.types import ModelResponse
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, SystemMessage
-
-from ultra_deepagents.agent import UltraAttemptLedgerMiddleware, attempt_ledger_path
+from ultra_deepagents.agent.middleware import UltraAttemptLedgerMiddleware
+from ultra_deepagents.code_execution.cleanup import remove_run_folders
 from ultra_deepagents.progress_guard import (
     AttemptLedger,
     ProgressStallDetector,
+    attempt_ledger_path,
     read_attempt_ledger_digest,
 )
+from ultra_deepagents.settings import RuntimeSettings
 
 
 def _exec_pair(
@@ -116,9 +129,7 @@ def test_fires_on_cycling_over_small_command_set() -> None:
     call = 0
     for cycle in range(5):  # cycle 0 is all-novel; cycles 1+ are pure repeats
         for command in commands:
-            events.extend(
-                _exec_pair(f"c{call}", command, output=f"static output of {command}")
-            )
+            events.extend(_exec_pair(f"c{call}", command, output=f"static output of {command}"))
             call += 1
     verdict = _drive(detector, events)
     assert verdict is not None
@@ -158,9 +169,7 @@ def test_polling_with_changing_output_never_fires() -> None:
     detector = ProgressStallDetector(threshold=12)
     events: list[dict[str, Any]] = []
     for index in range(40):
-        events.extend(
-            _exec_pair(f"c{index}", "squeue -j 42", output=f"job 42 running {index}s")
-        )
+        events.extend(_exec_pair(f"c{index}", "squeue -j 42", output=f"job 42 running {index}s"))
     assert _drive(detector, events) is None
 
 
@@ -281,7 +290,7 @@ def test_exec_without_any_input_stays_neutral() -> None:
 
 
 def test_ledger_records_and_digest_aggregates(tmp_path: Path) -> None:
-    ledger = AttemptLedger(tmp_path / ".ultra" / "attempt_ledger.jsonl")
+    ledger = AttemptLedger(attempt_ledger_path(tmp_path / "run-1"))
     for _ in range(7):
         ledger.record(
             scope="code-runner",
@@ -318,8 +327,42 @@ def test_ledger_write_failure_never_raises(tmp_path: Path) -> None:
     ledger.record(scope="", command_preview="cmd", kind="error", detail="")  # no raise
 
 
+def test_ledger_does_not_bring_back_the_folder_of_a_deleted_run(tmp_path: Path) -> None:
+    ledger = AttemptLedger(attempt_ledger_path(tmp_path / "run-1"))
+    assert remove_run_folders("run-1", tmp_path) == []
+
+    ledger.record(scope="", command_preview="cmd", kind="error", detail="")
+
+    assert not ledger.path.parent.exists()
+
+
+def test_a_run_that_starts_again_is_told_what_failed_before(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspaces" / "run-1"
+    digests: list[str] = []
+
+    async def fail_and_crash(_call: AgentCall):
+        digests.append(read_attempt_ledger_digest(attempt_ledger_path(workspace)))
+        yield tool_started("execute", "call-1", {"command": "python count.py"})
+        yield tool_failed("call-1", "No module named cells")
+        raise ConnectionError("the worker is gone")
+
+    async def answer(_call: AgentCall):
+        digests.append(read_attempt_ledger_digest(attempt_ledger_path(workspace)))
+        yield text_delta("There are 12 cells.")
+
+    settings = RuntimeSettings(workspace_root=str(workspace.parent))
+
+    with pytest.raises(ConnectionError):
+        run_job_with(FakeAgent(fail_and_crash), Published(), "Count the cells.", settings=settings)
+    run_job_with(FakeAgent(answer), Published(), "Count the cells.", settings=settings)
+
+    assert digests[0] == ""
+    assert "- 1x: python count.py  [last: No module named cells]" in digests[1]
+    assert list(workspace.iterdir()) == []
+
+
 def test_middleware_appends_digest_to_system_message(tmp_path: Path) -> None:
-    ledger_path = attempt_ledger_path(tmp_path)
+    ledger_path = attempt_ledger_path(tmp_path / "run-1")
     AttemptLedger(ledger_path).record(
         scope="",
         command_preview="python run_experiment.py",
@@ -347,7 +390,7 @@ def test_middleware_appends_digest_to_system_message(tmp_path: Path) -> None:
 
 
 def test_middleware_no_ledger_no_prompt_change(tmp_path: Path) -> None:
-    middleware = UltraAttemptLedgerMiddleware(attempt_ledger_path(tmp_path))
+    middleware = UltraAttemptLedgerMiddleware(attempt_ledger_path(tmp_path / "run-1"))
     captured: list[Any] = []
 
     def handler(request: ModelRequest) -> ModelResponse:
@@ -365,15 +408,16 @@ def test_middleware_no_ledger_no_prompt_change(tmp_path: Path) -> None:
 
 
 def test_middleware_digest_cache_refreshes_on_write(tmp_path: Path) -> None:
-    ledger_path = attempt_ledger_path(tmp_path)
+    ledger_path = attempt_ledger_path(tmp_path / "run-1")
     ledger = AttemptLedger(ledger_path)
     ledger.record(scope="", command_preview="cmd-a", kind="error", detail="")
     middleware = UltraAttemptLedgerMiddleware(ledger_path)
-    assert "cmd-a" in middleware._digest()
+    assert "cmd-a" in middleware.text(None)
+    before = ledger_path.stat()
     ledger.record(scope="", command_preview="cmd-b", kind="error", detail="")
-    # mtime moved -> re-derived.
-    refreshed = middleware._digest()
-    assert "cmd-b" in refreshed
+    # Linux may give the second entry the same time as the first.
+    os.utime(ledger_path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert "cmd-b" in middleware.text(None)
 
 
 def test_ledger_entries_are_json_lines(tmp_path: Path) -> None:

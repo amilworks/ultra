@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
 from pathlib import Path
 
 import pytest
-from ultra_deepagents.config import RuntimeSettings
+from ultra_deepagents import run_contract
 from ultra_deepagents.imaging import worker as image_worker
 from ultra_deepagents.run_contract import ENDING_EVENTS, FINISHED_STATUSES, EventKind, RunStatus
 from ultra_deepagents.schemas import RunJobEnvelope
+from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.training.envelope import TrainingJobEnvelope
 from ultra_deepagents.training.worker import TrainingWorkerSettings
 
@@ -33,11 +35,33 @@ def test_run_events():
     assert {kind for kind, event in sent.items() if "ends_run_as" in event} == ENDING_EVENTS
 
 
-def test_queue_names(monkeypatch):
+def test_every_event_kind_written_out_in_the_code_is_in_the_list():
+    source = Path(run_contract.__file__).parent
+    kinds = {
+        keyword.value.value
+        for path in source.rglob("*.py")
+        for call in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(call, ast.Call)
+        for keyword in call.keywords
+        if keyword.arg == "event_kind" and isinstance(keyword.value, ast.Constant)
+    }
+    assert kinds <= set(EventKind)
+
+
+@pytest.fixture
+def settings(monkeypatch) -> RuntimeSettings:
+    """What a worker goes by when nobody has set anything."""
     for name in list(os.environ):
         if name.startswith("ULTRA_"):
             monkeypatch.delenv(name)
-    settings = RuntimeSettings.from_env()
+    return RuntimeSettings.from_env()
+
+
+def test_control_plane_port(settings):
+    assert settings.control_base_url == f"http://127.0.0.1:{_CONTRACT['control_plane_port']}"
+
+
+def test_queue_names(settings):
     training = TrainingWorkerSettings.from_env(settings)
     assert _CONTRACT["queue"] == {
         "stream": settings.nats_stream,
@@ -47,12 +71,11 @@ def test_queue_names(monkeypatch):
         "run_event_partitions": settings.nats_event_partitions,
         "run_cancel": settings.nats_cancel_subject,
         "image_jobs": image_worker.DEFAULT_SUBJECT,
+        "image_worker": image_worker.DEFAULT_DURABLE,
         "training_jobs": training.jobs_subject,
         "training_worker": training.durable,
     }
-    assert {settings.nats_stream, training.stream, image_worker.DEFAULT_STREAM} == {
-        _CONTRACT["queue"]["stream"]
-    }
+    assert training.stream == settings.nats_stream
 
 
 class _Recorder(dict):

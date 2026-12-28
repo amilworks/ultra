@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import json
 import logging
 import os
-import stat
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, BinaryIO, Concatenate, ParamSpec
@@ -15,7 +15,7 @@ from langgraph.errors import GraphBubbleUp
 
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.control_plane import ControlPlaneError, TimedOut, Unavailable
-from ultra_deepagents.safe_storage import open_directory_chain_no_follow
+from ultra_deepagents.run_folders import RunFolder
 
 logger = logging.getLogger(__name__)
 
@@ -101,12 +101,26 @@ def _as_text(value: Any) -> str:
     return json.dumps(value, indent=2, sort_keys=True, default=str)
 
 
+def string_list(value: Iterable[Any] | str | None, *, separator: str = "") -> list[str]:
+    """The items of a list, which the model may also write as one item or as a JSON array.
+
+    With ``separator``, a text such as ``a, b`` is a list too.
+    """
+    if isinstance(value, str):
+        text = value.strip()
+        value = text.split(separator) if separator else [text]
+        if text.startswith("["):
+            with contextlib.suppress(json.JSONDecodeError):
+                value = json.loads(text)
+    return [item for item in (str(item).strip() for item in value or ()) if item]
+
+
 class RunPaths:
     """The files of one run, from the paths that the model writes to the files on this host.
 
-    The model knows the run's two folders as ``/workspace`` and ``/outputs``. It may also write the
-    host path of a file in them, or in one of the ``uploads`` folders, because some tools answer with
-    such paths. No other file can be reached: links are followed only as far as they stay inside.
+    The model knows the run's two folders as ``/workspace`` and ``/outputs``. The worker itself also
+    asks with the host path of a file in them, or in one of the ``uploads`` folders. No other file can
+    be reached: links are followed only as far as they stay inside.
     """
 
     def __init__(
@@ -139,18 +153,24 @@ class RunPaths:
         """Open a file that ``find`` returned, but not a link that has taken its place since."""
         root = self._root_of(file)
         if root is not None:
-            *folders, name = file.relative_to(root).parts
-            # O_NONBLOCK: opening a pipe would wait for somebody to write to it.
-            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
-            try:
-                with open_directory_chain_no_follow(root, folders) as folder:
-                    descriptor = os.open(name, flags, dir_fd=folder)
-            except OSError:
-                raise _no_such_file(file.name) from None
-            if stat.S_ISREG(os.fstat(descriptor).st_mode):
-                return os.fdopen(descriptor, "rb")
-            os.close(descriptor)
+            with contextlib.suppress(OSError):
+                return RunFolder(root).open(str(file.relative_to(root)))
         raise _no_such_file(file.name)
+
+    def write_output(self, name: str, data: bytes, *, once: bool = False) -> Path:
+        """Write ``/outputs/<name>``, in place of a file or a link that has this name.
+
+        With ``once`` nothing is replaced: what has this name must be a file with the same bytes.
+        """
+        if self._outputs is None:
+            raise ToolFailure("no_output_folder", "This run has no /outputs folder.")
+        folder = RunFolder(self._outputs)
+        if not once:
+            return folder.write(name, data)
+        try:
+            return folder.write_once(name, data)
+        except FileExistsError:
+            raise ToolFailure("file_exists", f"There is another /outputs/{name}.") from None
 
     def _candidates(self, path: str) -> list[Path]:
         """Where the file may be. What is saved in /workspace/outputs is collected into

@@ -79,7 +79,7 @@ request, so JetStream redelivered into the doomed buffer and the run stayed
 checked out to a ghost until AckWait expired (5 minutes at production
 settings), with a 30s DrainTimeoutError on every such shutdown. Fixed by
 delaying the shutdown NAK past the pull max-wait
-(`_SHUTDOWN_NAK_DELAY_SECONDS`); teardown is now instant and the redelivery
+(`_STOP_RETRY_SECONDS` in `worker/loop.py`); teardown is now instant and the redelivery
 reaches a live worker.
 
 Gotchas encoded in the harness: control-plane status vocabulary is

@@ -23,10 +23,11 @@ def slug_token(value: str) -> str:
 
 
 def sha256_file(path: Path) -> str:
+    # The GPU image runs this too: its Python 3.10 has no hashlib.file_digest.
     digest = hashlib.sha256()
     with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
+        while block := handle.read(1024 * 1024):
+            digest.update(block)
     return digest.hexdigest()
 
 

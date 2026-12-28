@@ -35,6 +35,8 @@ const (
 	videoExportFPS                = 24
 	videoExportPreviewFrameLimit  = 240
 	videoExportCompleteFrameLimit = 1200
+	videoExportFrameEdge          = 1024
+	videoExportEnhancementLimit   = 128
 	videoExportMarkerMaxBytes     = 1 << 20
 
 	// A marker that has not changed for this long belongs to a job that is gone. The worker writes its marker again
@@ -339,7 +341,7 @@ func canonicalVideoExportRecipe(record resourceRecord, axes videoExportAxes, req
 		request.ScalarThresholdValue = nil
 		request.ScalarThresholdForeground = ""
 	}
-	if len(request.Enhancement) > 128 {
+	if len(request.Enhancement) > videoExportEnhancementLimit {
 		return videoExportRecipe{}, "", errors.New("enhancement selector is too long")
 	}
 	if !strictScalar {
@@ -390,7 +392,7 @@ func canonicalVideoExportRecipe(record resourceRecord, axes videoExportAxes, req
 		ScalarThresholdValue:      (*videoExportNumber)(request.ScalarThresholdValue),
 		ScalarThresholdForeground: request.ScalarThresholdForeground,
 		FullResolution:            false,
-		MaxFrameEdge:              1024,
+		MaxFrameEdge:              videoExportFrameEdge,
 	}
 	canonical, err := canonicalVideoExportJSON(recipe)
 	if err != nil {

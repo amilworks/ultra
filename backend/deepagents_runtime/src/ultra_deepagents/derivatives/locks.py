@@ -6,7 +6,7 @@ lock, one per resource, covers only the moment a result becomes visible. Deletin
 takes the publication lock and leaves a tombstone: it never waits for the long part, and no
 job publishes anything afterwards. Whoever needs both takes the work lock first.
 
-The file names are a contract with ``resource_lifecycle.go``.
+The file names are a contract with the package ``internal/resources`` of the control plane.
 """
 
 from __future__ import annotations
@@ -55,18 +55,8 @@ class DerivativeTarget:
     def require_present(self) -> None:
         """Stop when the resource was deleted or its source is gone."""
         for kind in ("permanent", "deleted"):
-            try:
-                with open_directory_chain_no_follow(
-                    self.upload_root, (".tombstones", kind)
-                ) as tombstones:
-                    marker = os.stat(self.resource_id, dir_fd=tombstones, follow_symlinks=False)
-            except FileNotFoundError:
-                continue
-            except OSError as exc:
-                raise TransientDerivativeError("publication_tombstone_unavailable") from exc
-            if not stat.S_ISREG(marker.st_mode):
-                raise TransientDerivativeError("publication_tombstone_invalid")
-            raise StaleDerivativeJobError("resource_deleted")
+            if has_tombstone(self.upload_root, self.resource_id, kind):
+                raise StaleDerivativeJobError("resource_deleted")
         try:
             os.lstat(self.source)
         except OSError as exc:
@@ -81,6 +71,21 @@ class DerivativeTarget:
             raise _source_failure(exc) from exc
         if current != generation:
             raise StaleDerivativeJobError("source_generation_changed")
+
+
+def has_tombstone(upload_root: Path, resource_id: str, kind: str) -> bool:
+    """Whether a resource is deleted: for good ("permanent"), or so that it can be restored
+    ("deleted"). A permanent tombstone is there before the files go, and it stays."""
+    try:
+        with open_directory_chain_no_follow(upload_root, (".tombstones", kind)) as tombstones:
+            marker = os.stat(resource_id, dir_fd=tombstones, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise TransientDerivativeError("publication_tombstone_unavailable") from exc
+    if not stat.S_ISREG(marker.st_mode):
+        raise TransientDerivativeError("publication_tombstone_invalid")
+    return True
 
 
 def _source_failure(exc: Exception) -> StaleDerivativeJobError | TransientDerivativeError:

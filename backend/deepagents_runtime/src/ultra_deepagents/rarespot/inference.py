@@ -21,7 +21,7 @@ from ultra_deepagents.rarespot.artifacts import (
     write_prediction_xml,
     write_report,
 )
-from ultra_deepagents.rarespot.config import RareSpotConfig
+from ultra_deepagents.rarespot.config import RareSpotConfig, number_from_env
 from ultra_deepagents.rarespot.geospatial import build_geospatial_summary
 from ultra_deepagents.rarespot.recipe import RECIPE
 from ultra_deepagents.rarespot.stability import run_detection_stability
@@ -345,13 +345,6 @@ def prepare_tiles(
     return prepared
 
 
-def _env_int(name: str, default: int) -> int:
-    try:
-        return int(str(os.getenv(name, str(default))).strip() or default)
-    except (TypeError, ValueError):
-        return default
-
-
 def _effective_cpu_budget() -> int:
     """Cores this process may actually use — the cgroup CPU quota, NOT ``os.cpu_count()``,
     which reports every host core even inside a ``docker run --cpus=N`` container. Sizing
@@ -392,9 +385,9 @@ def _plan_detect_shards(num_tiles: int, cpu_budget: int) -> tuple[int, int]:
       - K==1 (few tiles, or a 1-core quota) => the original single-process pass, unchanged.
     Fully adaptive: any tile-size/overlap the model chose only changes ``num_tiles``; an
     operator can pin K via ULTRA_RARESPOT_DETECT_WORKERS or the threads knob."""
-    threads_per = max(1, _env_int("ULTRA_RARESPOT_DETECT_THREADS_PER_WORKER", 2))
-    min_tiles_per = max(1, _env_int("ULTRA_RARESPOT_MIN_TILES_PER_WORKER", 8))
-    forced = _env_int("ULTRA_RARESPOT_DETECT_WORKERS", 0)  # 0 = auto from the CPU quota
+    threads_per = max(1, number_from_env("ULTRA_RARESPOT_DETECT_THREADS_PER_WORKER", 2))
+    min_tiles_per = max(1, number_from_env("ULTRA_RARESPOT_MIN_TILES_PER_WORKER", 8))
+    forced = number_from_env("ULTRA_RARESPOT_DETECT_WORKERS", 0)  # 0 = auto from the CPU quota
     k_cap = forced if forced > 0 else max(1, max(1, cpu_budget) // threads_per)
     k_by_tiles = max(1, num_tiles // min_tiles_per)
     k = max(1, min(k_cap, k_by_tiles, max(1, num_tiles)))

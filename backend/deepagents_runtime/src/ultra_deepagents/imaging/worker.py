@@ -30,13 +30,13 @@ from ultra_deepagents.imaging.derivative_manifest import pyramid_target
 from ultra_deepagents.imaging.job import run_derive_pyramid_job
 from ultra_deepagents.imaging.video_export import run_video_export_job, write_video_failure_marker
 from ultra_deepagents.scene3d.job import run_scene3d_derive_job
+from ultra_deepagents.settings import QueueSettings
 from ultra_deepagents.worker.loop import Ack, Delivery, Drop, Outcome, Retry, WorkerLoop
 
 logger = logging.getLogger(__name__)
 
 # The defaults of the control plane, which sends the jobs.
 DEFAULT_SUBJECT = "ultra.data_agent.jobs"
-DEFAULT_STREAM = "ULTRA_RUNS"
 DEFAULT_DURABLE = "ultra-image-convert-worker"
 # Failed tries after which a job is given up. Override with ULTRA_IMGSVC_MAX_DELIVER.
 DEFAULT_MAX_DELIVER = 5
@@ -49,18 +49,11 @@ _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 def _resolve_meta_fn() -> Callable[[str], dict[str, Any]] | None:
-    """Return the real engine's ``meta`` if the native lib is present, else None."""
+    """Return the ``meta`` of libbioimage if the library is installed, else None."""
     try:
-        from ultra_deepagents.imaging.engine import build_engine
         from ultra_deepagents.imaging.native_engine import LibBioImageEngine
 
-        engine = build_engine(prefer_real=True)
-        if isinstance(engine, LibBioImageEngine):
-
-            def resolved(path: str) -> dict[str, Any]:
-                return dict(engine.meta(path))
-
-            return resolved
+        return LibBioImageEngine().meta
     except Exception:
         logger.warning("imaging worker: real engine unavailable; pyramid metadata will be skipped")
     return None
@@ -290,7 +283,7 @@ async def _handle(
         derived_path = result.get("derived_path")
         if derived_path:
             try:
-                from ultra_deepagents.imaging.service import localize_pyramid
+                from ultra_deepagents.imaging.pyramid_cache import localize_pyramid
 
                 await asyncio.to_thread(localize_pyramid, str(derived_path))
             except Exception:
@@ -337,9 +330,10 @@ async def run_worker_loop(
         ack_wait=ACK_WAIT_SECONDS,
         max_deliver=max_deliver + EXTRA_DELIVERIES,
     )
+    queue = QueueSettings.from_env()
     await WorkerLoop(
-        nats_url or os.environ.get("ULTRA_CONTROL_NATS_URL", "nats://127.0.0.1:4222"),
-        os.environ.get("ULTRA_CONTROL_NATS_STREAM", DEFAULT_STREAM),
+        nats_url or queue.nats_url,
+        queue.nats_stream,
         consumer,
         functools.partial(
             _handle,

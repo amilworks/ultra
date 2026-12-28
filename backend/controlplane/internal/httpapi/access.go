@@ -6,8 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-
-	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 )
 
 // access says who may call a route.
@@ -144,22 +142,4 @@ func namedPrincipal(r *http.Request) requestPrincipal {
 		OrgID:  firstNonEmpty(strings.TrimSpace(r.Header.Get("X-Ultra-Org-Id")), "local-org"),
 		Role:   firstNonEmpty(strings.TrimSpace(r.Header.Get("X-Ultra-Role")), "researcher"),
 	}
-}
-
-// runForWorkerOrUser loads a run for a worker, or for the user it belongs to. When there is
-// none, it answers the request.
-func (deps ServerDeps) runForWorkerOrUser(w http.ResponseWriter, r *http.Request, runID string) (domain.RunRecord, bool) {
-	by := callerFromRequest(r)
-	var run domain.RunRecord
-	var err error
-	if by.worker {
-		run, err = deps.Store.GetRun(r.Context(), runID)
-	} else {
-		run, err = deps.Store.GetRunForUser(r.Context(), runID, by.UserID)
-	}
-	if err != nil {
-		writeStoreError(w, err)
-		return domain.RunRecord{}, false
-	}
-	return run, true
 }

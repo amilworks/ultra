@@ -15,6 +15,8 @@ class RunJobEnvelope:
     remote_mutation_intents: tuple[str, ...] = field(default_factory=tuple)
     goal: str = ""
     messages: list[dict[str, Any]] = field(default_factory=list)
+    # The chat was too long for the queue. The control plane has it.
+    messages_omitted: bool = False
     file_ids: list[str] = field(default_factory=list)
     resource_uris: list[str] = field(default_factory=list)
     dataset_uris: list[str] = field(default_factory=list)
@@ -26,6 +28,7 @@ class RunJobEnvelope:
     benchmark: dict[str, Any] = field(default_factory=dict)
     metadata: dict[str, Any] = field(default_factory=dict)
     resource_descriptors: list[dict[str, Any]] = field(default_factory=list)
+    earlier_files: list[dict[str, Any]] = field(default_factory=list)
     reasoning_mode: str = "auto"
 
     def __post_init__(self) -> None:
@@ -46,6 +49,7 @@ class RunJobEnvelope:
             ),
             goal=_string(payload.get("goal")),
             messages=_message_list(payload.get("messages")),
+            messages_omitted=payload.get("messages_omitted") is True,
             file_ids=_string_list(payload.get("file_ids")),
             resource_uris=_string_list(payload.get("resource_uris")),
             dataset_uris=_string_list(payload.get("dataset_uris")),
@@ -57,6 +61,7 @@ class RunJobEnvelope:
             benchmark=_dict(payload.get("benchmark")),
             metadata=_dict(payload.get("metadata")),
             resource_descriptors=_dict_list(payload.get("resource_descriptors")),
+            earlier_files=_dict_list(payload.get("earlier_files")),
             reasoning_mode=_string(payload.get("reasoning_mode")) or "auto",
         )
 
@@ -86,6 +91,12 @@ class RunJobEnvelope:
             thread_id=self.thread_id,
             run_id=self.run_id,
             goal=self.goal,
+            user_messages=tuple(
+                _string(message.get("content"))
+                for message in self.messages
+                if message.get("role") == "user"
+            ),
+            earlier_files=tuple(self.earlier_files),
             model_profile=_string(self.metadata.get("model_profile")) or "vllm",
             remote_mutation_intents=tuple(self.remote_mutation_intents),
             selected_file_ids=tuple(self.file_ids),

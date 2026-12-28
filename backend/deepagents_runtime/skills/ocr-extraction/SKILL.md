@@ -10,7 +10,7 @@ description: Verbatim text extraction from images and video (text, tables, plot 
   screenshots, photographed documents, tables rendered as images, plot axis
   labels/ticks/legends, signage, handwriting, video subtitles or on-screen text.
 - NOT for born-digital PDFs or ingested papers — the paper tools own those
-  (`extract_paper_table_evidence` for tables). NOT for visual judgment
+  (`extract_paper_table_evidence` for tables, if you have it). NOT for visual judgment
   (vision-reasoner) or object counting/measurement (specialist detectors).
 
 ## Routing

@@ -20,6 +20,7 @@ type Job struct {
 	WorkflowKind          string                        `json:"workflow_kind,omitempty"`
 	RemoteMutationIntents []domain.RemoteMutationIntent `json:"remote_mutation_intents,omitempty"`
 	Messages              []domain.ThreadMessage        `json:"messages,omitempty"`
+	MessagesOmitted       bool                          `json:"messages_omitted,omitempty"` // The worker has to ask for them.
 	FileIDs               []string                      `json:"file_ids,omitempty"`
 	ResourceURIs          []string                      `json:"resource_uris,omitempty"`
 	DatasetURIs           []string                      `json:"dataset_uris,omitempty"`
@@ -31,6 +32,7 @@ type Job struct {
 	Budgets               domain.JSONMap                `json:"budgets,omitempty"`
 	Benchmark             domain.JSONMap                `json:"benchmark,omitempty"`
 	ResourceDescriptors   []domain.JSONMap              `json:"resource_descriptors,omitempty"`
+	EarlierFiles          []domain.JSONMap              `json:"earlier_files,omitempty"` // Name and kind of the files on the messages before this one.
 	Metadata              domain.JSONMap                `json:"metadata,omitempty"`
 }
 

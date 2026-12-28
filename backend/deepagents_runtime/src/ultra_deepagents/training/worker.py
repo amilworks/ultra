@@ -32,8 +32,8 @@ from typing import Any
 
 from nats.js.api import ConsumerConfig
 
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.control_plane import Conflict, ControlPlaneError, Unavailable
+from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.training.adapters import (
     MaterializeContext,
     ModelAdapter,
@@ -646,11 +646,8 @@ def _aggregate_gold_label_stats(items: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _sha256_path(path: Path) -> str:
-    digest = hashlib.sha256()
     with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+        return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
 def _load_json_file(path: Path) -> dict[str, Any]:

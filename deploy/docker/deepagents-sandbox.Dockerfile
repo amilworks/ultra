@@ -135,15 +135,14 @@ RUN python -m pip install --no-cache-dir --constraint /opt/constraints.txt \
 
 # Bake the RareSpot prairie-dog detection assets so the prairie-dog-detection Skill
 # runs entirely in the --network none sandbox (which mounts only /workspace+/outputs).
-# A minimal ultra_deepagents tree (empty __init__, standalone config.py, the rarespot
-# package) preserves the ultra_deepagents.rarespot import path WITHOUT dragging
-# nats/langgraph; yolov5 is the vendored runtime (IPython import made optional). The
-# 88MB weights are lab data (data/ is untracked except a .gitkeep), so they bake in
-# only when present in the build context: production/lab builds have them, a clean
-# clone builds a weights-less sandbox and the Skill fails fast at runtime instead of
-# the image failing to build. The CLI imports the package and the detect subprocess
-# sets YOLOv5_AUTOINSTALL=false (no offline pip).
-COPY backend/deepagents_runtime/src/ultra_deepagents/config.py /opt/rarespot/ultra_deepagents/config.py
+# A minimal ultra_deepagents tree (empty __init__, the rarespot package) preserves the
+# ultra_deepagents.rarespot import path WITHOUT dragging nats/langgraph; yolov5 is the
+# vendored runtime (IPython import made optional). The 88MB weights are lab data (data/
+# is untracked except a .gitkeep), so they bake in only when present in the build
+# context: production/lab builds have them, a clean clone builds a weights-less sandbox
+# and the Skill fails fast at runtime instead of the image failing to build. The CLI
+# imports the package and the detect subprocess sets YOLOv5_AUTOINSTALL=false (no
+# offline pip).
 COPY backend/deepagents_runtime/src/ultra_deepagents/rarespot /opt/rarespot/ultra_deepagents/rarespot
 COPY backend/deepagents_runtime/skills/prairie-dog-detection/rarespot_detect.py /opt/rarespot/rarespot_detect.py
 COPY third_party/yolov5 /opt/rarespot/yolov5
@@ -184,7 +183,7 @@ RUN python -m pip install --no-cache-dir --constraint /opt/constraints.txt \
         python-igraph \
         liana \
         torch-geometric \
-    && python -c "import numpy, zarr, dask, torch, torchvision, cv2, bioio_ome_zarr; assert numpy.__version__ == '1.26.4', numpy.__version__; print('bio main-env no-regression OK: numpy', numpy.__version__, 'zarr', zarr.__version__, 'dask', dask.__version__)" \
+    && python -c "import numpy, pyarrow, zarr, dask, torch, torchvision, cv2, bioio_ome_zarr; assert numpy.__version__ == '1.26.4', numpy.__version__; print('bio main-env no-regression OK: numpy', numpy.__version__, 'zarr', zarr.__version__, 'dask', dask.__version__)" \
     && python -c "import scanpy, anndata, leidenalg, igraph, liana; from torch_geometric.nn import GCNConv; print('bio main-env imports OK: scanpy', scanpy.__version__, 'liana', liana.__version__)"
 
 # OCR + video toolchain for the ocr-reader subagent. Deliberately a LATE layer:
@@ -266,19 +265,20 @@ RUN python -m pip install --no-cache-dir --constraint /opt/constraints.txt \
         movingpandas \
         contextily \
         mapclassify \
-    && python -c "import numpy, zarr, dask, torch, torchvision, cv2, bioio_ome_zarr; assert numpy.__version__ == '1.26.4', numpy.__version__; print('geo main-env no-regression OK: numpy', numpy.__version__, 'zarr', zarr.__version__)" \
+    && python -c "import numpy, pyarrow, zarr, dask, torch, torchvision, cv2, bioio_ome_zarr; assert numpy.__version__ == '1.26.4', numpy.__version__; print('geo main-env no-regression OK: numpy', numpy.__version__, 'zarr', zarr.__version__)" \
     && python -c "import geopandas, pyogrio, shapely, pyproj, rasterio, rioxarray, libpysal, esda, pointpats, spreg, spopt, pylandstats, rasterstats, xrspatial, pysheds, movingpandas, contextily, mapclassify; print('geo main-env imports OK: geopandas', geopandas.__version__, 'esda', esda.__version__)"
 
 # Headless Chromium for the report-preview skill: the agent renders its own
-# outputs/report.html to a screenshot + console log (skills/report-preview)
-# before delivery, catching broken figure refs and script errors the reader
-# would otherwise hit. Browsers download at BUILD time (runtime stays
-# network-isolated; the renderer drives file:// only and aborts every
-# outbound request). Verified end-to-end in this image lineage before this
-# line landed: pip playwright + install --with-deps chromium, then
-# render_report.py returns 0/2/3 semantics with a correct findings log.
+# outputs/report.html to a screenshot + console log before delivery, catching
+# broken figure refs and script errors the reader would otherwise hit. Browsers
+# download at BUILD time (runtime stays network-isolated; the renderer drives
+# file:// only and aborts every outbound request). Playwright finds them by the
+# variable, and every user can read them there. Its own choice would be the home
+# folder, which is another one at runtime.
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
 RUN python -m pip install --no-cache-dir --constraint /opt/constraints.txt playwright \
     && playwright install --with-deps chromium
+COPY backend/deepagents_runtime/skills/report-preview/scripts/render_report.py /opt/report-preview/render_report.py
 
 # Report-authoring extras (both offline-safe for the reader's sandboxed
 # canvas, which blocks all network):

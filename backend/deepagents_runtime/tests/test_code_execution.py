@@ -1,8 +1,11 @@
+import asyncio
 import base64
 import concurrent.futures
+import errno
 import io
 import os
 import subprocess
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,9 +15,32 @@ from ultra_deepagents.code_execution import cleanup, docker
 from ultra_deepagents.code_execution.cleanup import (
     cleanup_expired_code_workspaces,
     reap_orphaned_sandbox_containers,
+    stop_sandbox_container,
 )
 from ultra_deepagents.code_execution.docker import DockerSandboxBackend, DockerSandboxConfig
 from ultra_deepagents.code_execution.paths import resolve_workspace_file
+from ultra_deepagents.code_execution.progress import set_execute_progress_sink
+from ultra_deepagents.run_folders import PRIVATE_FOLDER, private_run_folder
+from worker_stand_ins import Docker, until
+
+
+@pytest.fixture
+def containers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Docker:
+    stand_in = Docker(tmp_path)
+    monkeypatch.setenv("PATH", f"{stand_in.path}{os.pathsep}{os.environ['PATH']}")
+    return stand_in
+
+
+def _sandbox(tmp_path: Path, timeout_seconds: int = 21600) -> DockerSandboxBackend:
+    return DockerSandboxBackend(
+        workspace_dir=tmp_path / "workspace",
+        config=DockerSandboxConfig(image="sandbox:test", timeout_seconds=timeout_seconds),
+    )
+
+
+def _container_name(containers: Docker) -> str:
+    [arguments] = containers.calls("run")
+    return arguments.split("--name ")[1].split()[0]
 
 
 def _rfc3339(epoch: float) -> str:
@@ -133,6 +159,7 @@ def test_docker_sandbox_command_enforces_isolation_and_limits(tmp_path: Path):
     command = backend.build_docker_command("python analysis.py")
 
     assert command[:3] == ["docker", "run", "--rm"]
+    assert command[command.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}"
     assert "--network" in command
     assert command[command.index("--network") + 1] == "none"
     assert "--cpus" in command
@@ -158,6 +185,7 @@ def test_docker_sandbox_command_enforces_isolation_and_limits(tmp_path: Path):
     # /workspace mount (rootfs is read-only; /tmp is a small RAM-backed tmpfs).
     assert "--env" in command
     assert "HOME=/workspace" in command
+    assert "USER=ultra" in command
     assert "TMPDIR=/workspace/.tmp" in command
     assert "NUMBA_CACHE_DIR=/workspace/.cache/numba" in command
     assert (tmp_path / "workspace" / ".tmp").is_dir()
@@ -203,13 +231,10 @@ def test_docker_sandbox_rejects_matplotlibrc_symlink_without_overwriting_target(
     assert outside.read_text(encoding="utf-8") == "keep me"
 
 
-def test_docker_sandbox_can_disable_no_new_privileges_for_snap_docker(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    monkeypatch.setenv("ULTRA_DEEPAGENTS_SANDBOX_NO_NEW_PRIVILEGES", "false")
+def test_docker_sandbox_can_disable_no_new_privileges_for_snap_docker(tmp_path: Path):
     backend = DockerSandboxBackend(
         workspace_dir=tmp_path / "workspace",
-        config=DockerSandboxConfig(image="ultra-agent-sandbox:test"),
+        config=DockerSandboxConfig(image="ultra-agent-sandbox:test", no_new_privileges=False),
     )
 
     command = backend.build_docker_command("python analysis.py")
@@ -262,8 +287,7 @@ def test_docker_sandbox_honors_tool_timeout_when_admin_timeout_is_disabled(
         command: list[str],
         *,
         timeout: int | None,
-        source_command: str,
-        progress_callback,
+        **_options,
     ) -> subprocess.CompletedProcess[str]:
         captured["timeout"] = timeout
         return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
@@ -294,8 +318,7 @@ def test_docker_sandbox_tool_timeout_shrinks_admin_ceiling(
         command: list[str],
         *,
         timeout: int | None,
-        source_command: str,
-        progress_callback,
+        **_options,
     ) -> subprocess.CompletedProcess[str]:
         captured["timeout"] = timeout
         return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
@@ -322,8 +345,7 @@ def test_docker_sandbox_admin_timeout_still_caps_large_tool_timeout(
         command: list[str],
         *,
         timeout: int | None,
-        source_command: str,
-        progress_callback,
+        **_options,
     ) -> subprocess.CompletedProcess[str]:
         captured["timeout"] = timeout
         return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
@@ -361,12 +383,8 @@ def test_resolve_execute_timeout_contract():
 def test_sandbox_concurrency_cap_returns_busy_when_saturated(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    monkeypatch.setenv("ULTRA_DEEPAGENTS_SANDBOX_MAX_CONCURRENCY", "1")
-    monkeypatch.setenv("ULTRA_DEEPAGENTS_SANDBOX_QUEUE_TIMEOUT_SECONDS", "0.05")
-    docker._reset_sandbox_semaphore_for_tests()
-    semaphore = docker._get_sandbox_semaphore()
-    assert semaphore is not None
-    assert semaphore.acquire(timeout=1)  # occupy the only slot
+    slots = docker.command_slots(1)
+    assert slots.acquire(timeout=1)  # occupy the only slot
 
     def _must_not_run(*_args, **_kwargs):
         raise AssertionError("subprocess.run must not be called when the sandbox is saturated")
@@ -374,13 +392,14 @@ def test_sandbox_concurrency_cap_returns_busy_when_saturated(
     monkeypatch.setattr(docker.subprocess, "run", _must_not_run)
     backend = DockerSandboxBackend(
         workspace_dir=tmp_path / "workspace",
-        config=DockerSandboxConfig(image="ultra-agent-sandbox:test"),
+        config=DockerSandboxConfig(
+            image="ultra-agent-sandbox:test", max_concurrency=1, queue_timeout_seconds=0.05
+        ),
     )
     try:
         result = backend.execute("python train.py")
     finally:
-        semaphore.release()
-        docker._reset_sandbox_semaphore_for_tests()
+        slots.release()
 
     assert result.exit_code == docker._SANDBOX_BUSY_EXIT_CODE
     assert "capacity" in result.output.lower()
@@ -389,24 +408,20 @@ def test_sandbox_concurrency_cap_returns_busy_when_saturated(
 def test_sandbox_concurrency_cap_releases_slot_between_runs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    monkeypatch.setenv("ULTRA_DEEPAGENTS_SANDBOX_MAX_CONCURRENCY", "1")
-    monkeypatch.setenv("ULTRA_DEEPAGENTS_SANDBOX_QUEUE_TIMEOUT_SECONDS", "1")
-    docker._reset_sandbox_semaphore_for_tests()
-
-    def fake_run(command, *, timeout, source_command, progress_callback):
+    def fake_run(command, **_options):
         return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
 
     monkeypatch.setattr(docker, "_run_command_with_progress", fake_run)
     backend = DockerSandboxBackend(
         workspace_dir=tmp_path / "workspace",
-        config=DockerSandboxConfig(image="ultra-agent-sandbox:test"),
+        config=DockerSandboxConfig(
+            image="ultra-agent-sandbox:test", max_concurrency=1, queue_timeout_seconds=1
+        ),
     )
-    try:
-        # A cap of 1 must still allow back-to-back runs: the slot is released after each.
-        first = backend.execute("python a.py")
-        second = backend.execute("python b.py")
-    finally:
-        docker._reset_sandbox_semaphore_for_tests()
+
+    # A cap of 1 must still allow back-to-back runs: the slot is released after each.
+    first = backend.execute("python a.py")
+    second = backend.execute("python b.py")
 
     assert first.exit_code == 0
     assert second.exit_code == 0
@@ -439,10 +454,11 @@ def test_docker_sandbox_streams_throttled_execute_progress(
         return FakeProcess()
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
-    monkeypatch.setenv("ULTRA_DEEPAGENTS_SANDBOX_PROGRESS_INTERVAL_SECONDS", "999")
     backend = DockerSandboxBackend(
         workspace_dir=tmp_path / "workspace",
-        config=DockerSandboxConfig(image="ultra-agent-sandbox:test", timeout_seconds=60),
+        config=DockerSandboxConfig(
+            image="ultra-agent-sandbox:test", timeout_seconds=60, progress_interval_seconds=999
+        ),
         progress_callback=progress_events.append,
     )
 
@@ -567,6 +583,123 @@ def test_docker_sandbox_upload_and_download_use_workspace_paths(tmp_path: Path):
     assert download.content == b"x,y\n1,2\n"
 
 
+def test_the_model_reads_and_writes_through_a_link_that_stays_in_the_workspace(tmp_path: Path):
+    backend = _sandbox(tmp_path)
+    workspace = tmp_path / "workspace"
+    (workspace / "results").mkdir()
+    (workspace / "results" / "first.csv").write_bytes(b"old")
+    (workspace / "latest.csv").symlink_to("results/first.csv")
+
+    [written] = backend.upload_files([("/workspace/latest.csv", b"new")])
+    [read] = backend.download_files(["/workspace/latest.csv"])
+
+    assert (written.error, read.content) == (None, b"new")
+    assert (workspace / "latest.csv").is_symlink()
+    assert (workspace / "results" / "first.csv").read_bytes() == b"new"
+
+
+def test_writing_a_file_starts_no_container(tmp_path: Path, containers: Docker):
+    backend = _sandbox(tmp_path, timeout_seconds=1)
+
+    answers = [
+        backend.write("/workspace/pkg/first.py", "x = 1\n"),
+        asyncio.run(backend.awrite("/workspace/pkg/second.py", "x = 2\n")),
+        backend.write("/etc/hosts", "no"),
+    ]
+
+    assert [answer.path for answer in answers] == [
+        "/workspace/pkg/first.py",
+        "/workspace/pkg/second.py",
+        None,
+    ]
+    assert answers[2].error == "Failed to write file '/etc/hosts': permission_denied"
+    assert (tmp_path / "workspace" / "pkg" / "first.py").read_text() == "x = 1\n"
+    assert (tmp_path / "workspace" / "pkg" / "second.py").read_text() == "x = 2\n"
+    assert containers.calls("run") == []
+
+
+@pytest.mark.parametrize("line_end", ["\n", "\r\n"])
+def test_the_model_replaces_a_long_part_of_a_file(tmp_path: Path, line_end: str):
+    backend = _sandbox(tmp_path)
+    report = tmp_path / "workspace" / "report.html"
+    # The library hands texts of more than 50 KB over in files. The model reads every line end
+    # as \n.
+    long = "<p>One of many paragraphs of a report</p>\n" * 2000
+    first, second = "<p>First</p>\n<p>try</p>\n", "<p>Second</p>\n<p>try</p>\n"
+    report.write_text(f"<h1>Title</h1>\n{long}<p>End</p>\n", newline=line_end)
+
+    shorter = backend.edit("/workspace/report.html", long, first)
+    longer = asyncio.run(backend.aedit("/workspace/report.html", first, second + long))
+
+    assert (shorter.error, shorter.path, shorter.occurrences) == (None, "/workspace/report.html", 1)
+    assert (longer.error, longer.path, longer.occurrences) == (None, "/workspace/report.html", 1)
+    written = f"<h1>Title</h1>\n{second}{long}<p>End</p>\n"
+    assert report.read_bytes().decode() == written.replace("\n", line_end)
+
+
+def test_the_model_reads_why_a_long_part_cannot_be_replaced(tmp_path: Path):
+    backend = _sandbox(tmp_path)
+    workspace = tmp_path / "workspace"
+    long = "a line of text\n" * 4000
+    (workspace / "twice.txt").write_text(f"{long}between\n{long}")
+    (workspace / "picture.png").write_bytes(b"\x89PNG")
+
+    def reason(name: str, old: str = long, **options: bool) -> str:
+        answer = backend.edit(f"/workspace/{name}", old, "", **options)
+        assert (answer.path is None) == (answer.error is not None)
+        return (answer.error or "").replace(old, "<text>")
+
+    assert reason("gone.txt") == "Error editing file '/workspace/gone.txt': file_not_found"
+    assert reason("picture.png") == "Error: File '/workspace/picture.png' is not a text file"
+    assert reason("twice.txt", long + "x") == "Error: String not found in file: '<text>'"
+    assert "appears 2 times in file" in reason("twice.txt")
+    assert (workspace / "twice.txt").read_text() == f"{long}between\n{long}"
+    assert reason("twice.txt", replace_all=True) == ""
+    assert (workspace / "twice.txt").read_text() == "between\n"
+
+
+def test_a_script_stays_executable_when_the_model_writes_it_again(tmp_path: Path):
+    backend = _sandbox(tmp_path)
+    script = tmp_path / "workspace" / "run.sh"
+    script.write_text("exit 1")
+    script.chmod(0o755)
+
+    [answer] = backend.upload_files([("/workspace/run.sh", b"exit 0")])
+
+    assert answer.error is None
+    assert (script.read_text(), script.stat().st_mode & 0o777) == ("exit 0", 0o755)
+
+
+@pytest.mark.parametrize(
+    ("path", "read", "written"),
+    [
+        ("/workspace/gone.csv", "file_not_found", None),
+        ("/workspace/folder", "not_a_file", "is_directory"),
+        ("/workspace", "not_a_file", "is_directory"),
+        ("/workspace/circle", "file_not_found", None),
+        ("/workspace/outside.csv", "permission_denied", "permission_denied"),
+        ("/etc/hosts", "permission_denied", "permission_denied"),
+        (
+            "/workspace/file/a.csv",
+            "file_not_found",
+            f"[Errno {errno.ENOTDIR}] Not a directory: 'file/a.csv'",
+        ),
+    ],
+)
+def test_the_model_reads_why_a_file_cannot_be_read_or_written(
+    tmp_path: Path, path: str, read: str, written: str | None
+):
+    backend = _sandbox(tmp_path)
+    workspace = tmp_path / "workspace"
+    (workspace / "folder").mkdir()
+    (workspace / "file").write_bytes(b"")
+    (workspace / "circle").symlink_to("circle")
+    (workspace / "outside.csv").symlink_to(tmp_path / "outside.csv")
+
+    assert backend.download_files([path])[0].error == read
+    assert backend.upload_files([(path, b"new")])[0].error == written
+
+
 def test_cleanup_expired_code_workspaces_removes_old_run_dirs(tmp_path: Path):
     # Live layout is flat: <workspace_root>/<run_id> per run.
     old_run = tmp_path / "old-run"
@@ -591,6 +724,65 @@ def test_cleanup_expired_code_workspaces_removes_old_run_dirs(tmp_path: Path):
     assert fresh_run.exists()
 
 
+def test_clean_up_removes_what_a_killed_worker_had_not_finished(tmp_path: Path):
+    kept, expired = [], []
+    for root in (tmp_path / "workspaces", tmp_path / "artifacts"):
+        for name, age, folders in (("old", 200, expired), ("new", 10, kept)):
+            folder = root / PRIVATE_FOLDER / name
+            folder.mkdir(parents=True)
+            (folder / "half.bin").write_bytes(b"half")
+            os.utime(folder, (1_000 - age, 1_000 - age))
+            folders.append(folder)
+        os.utime(root / PRIVATE_FOLDER, (1.0, 1.0))
+    outputs = tmp_path / "artifacts" / "old-run"
+    outputs.mkdir()
+    os.utime(outputs, (1.0, 1.0))
+
+    removed = cleanup_expired_code_workspaces(
+        root_dir=tmp_path / "workspaces",
+        other_roots=(tmp_path / "artifacts", tmp_path / "missing"),
+        retention_seconds=100,
+        now_seconds=1_000,
+    )
+
+    assert removed == expired
+    assert not any(folder.exists() for folder in expired)
+    assert all(folder.exists() for folder in (*kept, outputs))
+
+
+def test_the_clean_up_logs_once_what_it_cannot_remove(tmp_path: Path, monkeypatch, caplog):
+    answers = {
+        "run-1": PermissionError("results"),
+        "run-2": PermissionError("models"),
+        "run-3": FileNotFoundError("Another worker removes it too"),
+    }
+    for name in answers:
+        (tmp_path / name).mkdir()
+        os.utime(tmp_path / name, (1.0, 1.0))
+
+    def rmtree(folder: Path) -> None:
+        raise answers[folder.name]
+
+    monkeypatch.setattr(cleanup.shutil, "rmtree", rmtree)
+
+    assert cleanup_expired_code_workspaces(root_dir=tmp_path, retention_seconds=60) == []
+
+    [record] = caplog.records
+    assert (record.count, record.example) == (2, f"{tmp_path / 'run-1'}: results")
+
+
+def test_the_clean_up_keeps_the_private_folder_of_a_run_that_is_taken_up_again(tmp_path: Path):
+    workspace = tmp_path / "run-1"
+    workspace.mkdir()
+    folder = private_run_folder(workspace)
+    os.utime(folder, (1.0, 1.0))
+
+    private_run_folder(workspace)
+
+    assert cleanup_expired_code_workspaces(root_dir=tmp_path, retention_seconds=60) == []
+    assert folder.is_dir()
+
+
 def test_cleanup_expired_code_workspaces_disabled_when_retention_not_positive(tmp_path: Path):
     run_dir = tmp_path / "ancient-run"
     run_dir.mkdir(parents=True)
@@ -600,7 +792,7 @@ def test_cleanup_expired_code_workspaces_disabled_when_retention_not_positive(tm
     assert run_dir.exists()
 
 
-def test_armed_admin_default_bounds_a_hung_execute(monkeypatch, tmp_path: Path):
+def test_armed_admin_default_bounds_a_hung_execute(monkeypatch, tmp_path: Path, containers: Docker):
     """The execute() hang fix, generation two. Generation one armed the admin
     ceiling so a call that never returns is bounded (exit 124) instead of
     awaiting forever, and IGNORED the model's per-call timeout entirely.
@@ -609,10 +801,10 @@ def test_armed_admin_default_bounds_a_hung_execute(monkeypatch, tmp_path: Path):
     16+ minutes until killed by hand). The hint is now SHRINK-ONLY: it bounds
     the call when below the ceiling (floored), and can never extend past the
     ceiling — admin precedence over extension is still the security boundary."""
-    from ultra_deepagents.config import RuntimeSettings
+    from ultra_deepagents.settings import RuntimeSettings
 
     # the default admin ceiling is armed (was 0 = unbounded -> a latent infinite hang)
-    assert RuntimeSettings(openai_base_url="x", openai_model="m").sandbox_timeout_seconds == 21600
+    assert RuntimeSettings().sandbox_timeout_seconds == 21600
 
     backend = DockerSandboxBackend(
         workspace_dir=tmp_path / "ws",
@@ -631,7 +823,120 @@ def test_armed_admin_default_bounds_a_hung_execute(monkeypatch, tmp_path: Path):
     assert seen["timeout"] == docker._MIN_REQUESTED_TIMEOUT_SECONDS
     assert resp.exit_code == 124     # the hung call is surfaced as a recoverable error
     assert "the timeout this call requested" in resp.output
+    assert "raise or omit the timeout parameter" in resp.output
     assert "check for an unterminated loop" in resp.output
+
+
+def test_a_command_is_stopped_when_its_time_is_up(tmp_path: Path, containers: Docker):
+    result = _sandbox(tmp_path, timeout_seconds=1).execute("sleep 3600")
+
+    assert result.exit_code == 124
+    assert "Command timed out after 1 seconds. It was stopped." in result.output
+    # This limit is the operator's: the timeout parameter cannot extend it.
+    assert "raise or omit the timeout parameter" not in result.output
+    assert result.output.endswith("the command runs\n")
+    assert containers.calls("rm") == [f"rm -f {_container_name(containers)}"]
+    assert not containers.running
+
+
+def test_the_model_learns_that_a_command_may_still_run(tmp_path: Path, containers: Docker):
+    containers.refuse_removal()
+    # On a busy computer the second can be over before the stand-in has started its container.
+    (containers.path / "running").touch()
+
+    result = _sandbox(tmp_path, timeout_seconds=1).execute("sleep 3600")
+
+    assert result.exit_code == 124
+    assert "it may still be running and writing to /workspace" in result.output
+    assert "It was stopped" not in result.output
+
+
+@pytest.mark.parametrize("runs", [True, False])
+def test_a_container_that_docker_does_not_remove_has_ended_or_not(containers: Docker, runs: bool):
+    containers.refuse_removal()
+    if runs:
+        (containers.path / "running").touch()
+
+    assert stop_sandbox_container("ultra-sandbox-1") is not runs
+
+
+def test_a_command_is_stopped_when_nobody_waits_for_it_any_more(tmp_path: Path, containers: Docker):
+    async def scenario() -> None:
+        command = asyncio.create_task(_sandbox(tmp_path).aexecute("sleep 3600"))
+        await until(lambda: containers.running)
+        command.cancel()
+        await asyncio.wait([command])
+        assert command.cancelled()
+        await until(lambda: not containers.running)
+
+    asyncio.run(scenario())
+
+    assert containers.calls("rm") == [f"rm -f {_container_name(containers)}"]
+
+
+def test_a_canceled_command_does_not_start_when_its_turn_comes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    started: list[list[str]] = []
+    slot = threading.BoundedSemaphore(1)
+    threads = concurrent.futures.ThreadPoolExecutor()
+    monkeypatch.setattr(docker, "command_slots", lambda _limit: slot)
+    monkeypatch.setattr(docker, "_command_threads", threads)
+    monkeypatch.setattr(
+        docker, "_run_command_with_progress", lambda command, **_options: started.append(command)
+    )
+
+    async def scenario() -> None:
+        slot.acquire()
+        command = asyncio.create_task(_sandbox(tmp_path).aexecute("sleep 3600"))
+        await asyncio.sleep(0.05)
+        command.cancel()
+        await asyncio.wait([command])
+        slot.release()
+
+    asyncio.run(scenario())
+    threads.shutdown()
+
+    assert started == []
+
+
+def test_commands_leave_the_threads_of_other_calls_alone(tmp_path: Path, containers: Docker):
+    async def scenario() -> None:
+        asyncio.get_running_loop().set_default_executor(concurrent.futures.ThreadPoolExecutor(1))
+        command = asyncio.create_task(_sandbox(tmp_path).aexecute("sleep 3600"))
+        try:
+            await until(lambda: containers.running)
+            await asyncio.wait_for(asyncio.to_thread(time.time), timeout=1)
+        finally:
+            command.cancel()
+            (containers.path / "running").unlink(missing_ok=True)
+
+    asyncio.run(scenario())
+
+
+def test_a_command_reports_its_lines_to_the_run_that_started_it(tmp_path: Path, containers: Docker):
+    lines: list[str] = []
+
+    async def scenario() -> None:
+        set_execute_progress_sink(lambda event: lines.append(event.text))
+        command = asyncio.create_task(_sandbox(tmp_path).aexecute("sleep 3600"))
+        await until(lambda: lines)
+        command.cancel()
+        await until(lambda: not containers.running)
+
+    asyncio.run(scenario())
+
+    assert lines == ["the command runs"]
+
+
+def test_a_container_carries_the_limit_of_its_command(tmp_path: Path, containers: Docker):
+    sandbox = _sandbox(tmp_path, timeout_seconds=21600)
+
+    sandbox.execute("true")
+    sandbox.execute("true", timeout=120)
+
+    limits = [call.split("ultra.sandbox.cap=")[1].split()[0] for call in containers.calls("run")]
+    assert limits == ["21600", "120"]
 
 
 def test_docker_sandbox_command_stamps_reaper_labels(tmp_path: Path):
@@ -767,8 +1072,7 @@ def test_execute_translates_leading_shell_timeout_into_tool_bound(
         command: list[str],
         *,
         timeout: int | None,
-        source_command: str,
-        progress_callback,
+        **_options,
     ) -> subprocess.CompletedProcess[str]:
         captured["timeout"] = timeout
         captured["command"] = command
@@ -799,8 +1103,7 @@ def test_execute_translation_merges_with_explicit_hint_taking_the_minimum(
         command: list[str],
         *,
         timeout: int | None,
-        source_command: str,
-        progress_callback,
+        **_options,
     ) -> subprocess.CompletedProcess[str]:
         captured["timeout"] = timeout
         return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")

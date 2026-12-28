@@ -3,10 +3,9 @@
 Why this exists: a live comp-bio run livelocked to 6.7M tokens over ~3h by
 cycling over a small set of sandbox commands whose outputs never changed
 (measured: 114 executes / 22 distinct in one 20-minute window — ~80% repeats).
-Every anti-churn guard the runner has (the completion-guard no-progress break,
-the model-stream idle recovery) lives in the BETWEEN-turn loop and only runs
-after ``_stream_agent_attempt`` returns — a turn that never ends is invisible
-to them. The idle watchdog cannot help either: it is a dead-transport detector
+Every other anti-churn guard of a run (the completion-guard no-progress break,
+the model-stream idle recovery: see ``run/recovery.py``) decides BETWEEN two
+turns — a turn that never ends is invisible to them. The idle watchdog cannot help either: it is a dead-transport detector
 that resets on every event, and a busy livelock emits a perfectly healthy event
 stream. This module supplies the missing WITHIN-turn signal.
 
@@ -24,13 +23,13 @@ never interrupt genuinely progressing long scientific work:
 Only a monotone run of repeats-with-unchanged-output advances the counter, and
 the states are kept PER AGENT SCOPE (coordinator vs. each subagent namespace)
 so one healthy stream cannot mask another scope's churn. Even when the guard
-fires it ends the TURN, not the run: the runner injects a corrective prompt
+fires it ends the TURN, not the run: the run injects a corrective prompt
 (capped recoveries) and finally falls through to finalization with the partial
 results — mirroring the proven model-stream idle recovery arm.
 
 The ``AttemptLedger`` is the durable, compaction-proof memory of what already
-failed: the runner appends an entry whenever an execute errors or repeats with
-unchanged output, and ``UltraAttemptLedgerMiddleware`` (agent.py) re-derives a
+failed: the run appends an entry whenever an execute errors or repeats with
+unchanged output, and ``UltraAttemptLedgerMiddleware`` (agent/middleware.py) re-derives a
 compact digest into the system prompt on every model call. Advisory by design —
 a previously failing command may succeed after the environment changes, so
 nothing is ever blocked; the model is only reminded of what it already tried.
@@ -44,6 +43,8 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from ultra_deepagents.run_folders import private_run_folder
 
 logger = logging.getLogger(__name__)
 
@@ -166,7 +167,7 @@ class ProgressStallDetector:
                     sorted(state.repeats.items(), key=lambda kv: -kv[1])[:5]
                 ),
             )
-            # Re-arm: the runner aborts the turn and injects a corrective prompt;
+            # Re-arm: the run ends the turn and injects a corrective prompt;
             # the next window starts clean (bounded overall by max recoveries).
             state.stall_count = 0
             state.repeats.clear()
@@ -182,7 +183,7 @@ class ProgressStallDetector:
 class AttemptLedger:
     """Append-only, per-run JSONL record of failed/stagnant sandbox attempts.
 
-    Written by the runner as tool events stream; read back (mtime-cached) by
+    Written by the run as tool events stream; read back (mtime-cached) by
     ``UltraAttemptLedgerMiddleware`` to inject a bounded digest into the system
     prompt each model call — so the memory of what already failed survives
     SummarizationMiddleware compaction, which rewrites ``messages`` but never
@@ -215,12 +216,21 @@ class AttemptLedger:
             "detail": detail[:_ERROR_PREVIEW_CHARS],
         }
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
+            # Without making the folder: it is gone when the run was deleted meanwhile.
             with self._path.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
             self._entries_written += 1
         except OSError:
             logger.debug("attempt ledger write failed (ignored)", exc_info=True)
+
+
+def attempt_ledger_path(workspace_dir: Path) -> Path:
+    """Where the run writes the ledger and the middleware reads it.
+
+    Every attempt of a run finds the same file. It is the worker's own: the sandbox
+    does not see it, and it is no output of the run.
+    """
+    return private_run_folder(workspace_dir) / "attempt_ledger.jsonl"
 
 
 def read_attempt_ledger_digest(path: Path, *, max_commands: int = _DIGEST_MAX_COMMANDS) -> str:

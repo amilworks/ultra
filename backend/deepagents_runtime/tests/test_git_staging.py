@@ -4,7 +4,8 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from ultra_deepagents.agent import _should_register_git_tools, git_staging_config
+from ultra_deepagents.agent.routing import needs_git
+from ultra_deepagents.agent.surface import git_staging_config
 from ultra_deepagents.code_execution.git_staging import (
     GitStageError,
     GitStagingConfig,
@@ -14,8 +15,8 @@ from ultra_deepagents.code_execution.git_staging import (
     validate_git_repo_url,
     validate_ref,
 )
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
+from ultra_deepagents.settings import RuntimeSettings
 
 ALLOWED = ("github.com",)
 # The default cap asks for 4 GiB of free disk.
@@ -137,18 +138,16 @@ def test_clone_repo_to_dir_default_protocol_blocks_file_url(tmp_path: Path):
     assert not (tmp_path / "ws" / "repo").exists()
 
 
-def test_clone_repo_to_dir_enforces_size_cap_and_cleans_up(tmp_path: Path):
+def test_clone_repo_to_dir_enforces_size_cap(tmp_path: Path):
     _make_local_repo(tmp_path / "src", {"big.txt": "x" * 5000})
-    dest = tmp_path / "ws" / "repo"
     with pytest.raises(GitStageError) as excinfo:
         clone_repo_to_dir(
             f"file://{(tmp_path / 'src').resolve()}",
-            dest,
+            tmp_path / "ws" / "repo",
             config=GitStagingConfig(max_bytes=100),
             allowed_protocols="https:file",
         )
     assert excinfo.value.code == "repo_too_large"
-    assert not dest.exists()
 
 
 def test_clone_repo_to_dir_refuses_on_low_free_disk(tmp_path: Path, monkeypatch):
@@ -178,12 +177,12 @@ def test_clone_repo_to_dir_caps_concurrent_clones(tmp_path: Path, monkeypatch):
     # Saturate a single-slot semaphore so the next clone is refused, not blocked.
     busy = threading.BoundedSemaphore(1)
     busy.acquire()
-    monkeypatch.setattr(gs, "_CLONE_SEMAPHORE", busy)
+    monkeypatch.setitem(gs._slots, 1, busy)
     with pytest.raises(GitStageError) as excinfo:
         clone_repo_to_dir(
             "https://github.com/o/r.git",
             tmp_path / "ws" / "repo",
-            config=GitStagingConfig(timeout_seconds=1),
+            config=GitStagingConfig(timeout_seconds=1, max_concurrent_clones=1),
         )
     assert excinfo.value.code == "staging_busy"
 
@@ -191,18 +190,15 @@ def test_clone_repo_to_dir_caps_concurrent_clones(tmp_path: Path, monkeypatch):
 def test_stage_git_repo_redacts_host_path_from_failure_message(tmp_path: Path, monkeypatch):
     import ultra_deepagents.context_tools as ct
 
-    ctx = _context(tmp_path)
-    ws_root = str(Path(ctx.workspace_root).expanduser().resolve())
-
     def boom(url, dest, *, ref="", commit="", config, allowed_protocols="https"):
-        raise GitStageError(
-            "git_clone_failed", f"fatal: could not write to {ws_root}/staged_repos/owner_repo/x"
-        )
+        raise GitStageError("git_clone_failed", f"fatal: could not write to {dest}/x")
 
     monkeypatch.setattr(ct, "clone_repo_to_dir", boom)
-    result = ct.stage_git_repo(ctx, repo_url="https://github.com/owner/repo.git", config=GitStagingConfig())
+    result = ct.stage_git_repo(
+        _context(tmp_path), repo_url="https://github.com/owner/repo.git", config=GitStagingConfig()
+    )
     assert result["ok"] is False
-    assert ws_root not in result["message"]
+    assert str(tmp_path) not in result["message"]
     assert "/workspace/staged_repos/owner_repo/x" in result["message"]
 
 
@@ -254,6 +250,40 @@ def test_stage_git_repo_rejects_bad_url_before_any_clone(tmp_path: Path):
     assert result["error"] == "scheme_not_allowed"
 
 
+def test_a_repository_replaces_its_older_clone_only_when_it_is_complete(
+    tmp_path: Path, monkeypatch
+):
+    import ultra_deepagents.context_tools as ct
+
+    def clone_locally(_url, dest, **options):
+        source = f"file://{(tmp_path / 'src').resolve()}"
+        return clone_repo_to_dir(source, dest, allowed_protocols="https:file", **options)
+
+    def stage(max_bytes: int):
+        return ct.stage_git_repo(
+            _context(tmp_path),
+            repo_url="https://github.com/owner/repo.git",
+            config=GitStagingConfig(max_bytes=max_bytes),
+        )
+
+    monkeypatch.setattr(ct, "clone_repo_to_dir", clone_locally)
+    _make_local_repo(tmp_path / "src", {"run.py": "1\n"})
+    clone = Path(stage(max_bytes=1000)["staged_path"])
+    (clone / "result.txt").write_text("from the run")
+    _make_local_repo(tmp_path / "src", {"run.py": "2\n", "data.txt": "x" * 5000})
+
+    too_large = stage(max_bytes=1000)
+    kept = sorted(path.name for path in clone.iterdir())
+    cloned = stage(max_bytes=10_000)
+
+    assert too_large["error"] == "repo_too_large"
+    assert kept == [".git", "result.txt", "run.py"]
+    assert (cloned["ok"], cloned["file_count"]) == (True, 2)
+    assert sorted(path.name for path in clone.iterdir()) == [".git", "data.txt", "run.py"]
+    assert (clone / "run.py").read_text() == "2\n"
+    assert not list((tmp_path / ".private").iterdir())
+
+
 def test_stage_git_repo_for_analysis_text_redacts_host_paths(tmp_path: Path, monkeypatch):
     import json
 
@@ -282,10 +312,6 @@ def test_stage_git_repo_for_analysis_text_redacts_host_paths(tmp_path: Path, mon
 # --------------------------------------------------------------------------- #
 # Registration gating + config plumbing.                                        #
 # --------------------------------------------------------------------------- #
-def _settings(**kw) -> RuntimeSettings:
-    return RuntimeSettings(openai_base_url="http://x/v1", openai_model="deepseek_v4", **kw)
-
-
 @pytest.mark.parametrize(
     "goal, expected",
     [
@@ -301,7 +327,7 @@ def test_should_register_git_tools_gates_on_goal(goal, expected, tmp_path):
         assistant_id="a", org_id="o", user_id="u", project_id="p",
         thread_id="t", run_id="r", goal=goal, workspace_root=str(tmp_path),
     )
-    assert _should_register_git_tools(ctx, _settings()) is expected
+    assert needs_git(ctx, RuntimeSettings()) is expected
 
 
 def test_should_register_git_tools_respects_disable_flag(tmp_path):
@@ -310,11 +336,11 @@ def test_should_register_git_tools_respects_disable_flag(tmp_path):
         thread_id="t", run_id="r", goal="clone https://github.com/o/r",
         workspace_root=str(tmp_path),
     )
-    assert _should_register_git_tools(ctx, _settings(git_staging_enabled=False)) is False
+    assert needs_git(ctx, RuntimeSettings(git_staging_enabled=False)) is False
 
 
 def test_git_staging_config_from_settings():
-    cfg = git_staging_config(_settings(
+    cfg = git_staging_config(RuntimeSettings(
         git_staging_allowed_hosts=("github.com", "gitlab.com"),
         git_staging_max_bytes=123,
         git_staging_timeout_seconds=45,

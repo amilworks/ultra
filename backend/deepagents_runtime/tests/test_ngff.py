@@ -551,6 +551,25 @@ def test_a_missing_value_is_drawn_black(tmp_path):
     assert pixels[2, 2] > 0 and pixels[2, 4] > pixels[2, 2]
 
 
+def test_ngff_colors_that_cannot_be_read_get_a_default(tmp_path):
+    import zarr
+    from ultra_deepagents.ngff.reader import open_ngff
+    from ultra_deepagents.ngff.render import render_slice_png
+    from ultra_deepagents.ngff.viewerinfo import build_ngff_viewer_info
+
+    path = str(tmp_path / "colors.ome.zarr")
+    _make_zarr(path, [16], channels=4)
+    group = zarr.open_group(path, mode="a")
+    group.attrs["omero"] = {
+        "channels": [{"color": color} for color in ("#1E90FF80", "orange", "00GG00", 255)]
+    }
+
+    image = open_ngff(path)
+    colors = build_ngff_viewer_info(image)["display_defaults"]["channel_colors"]
+    assert colors == ["#1E90FF", "#FF0000", "#00FF00", "#0000FF"]
+    assert render_slice_png(image).startswith(b"\x89PNG")
+
+
 def test_ngff_default_policy_caps_viewer_and_thumbnail_plane_reads(tmp_path, monkeypatch):
     from ultra_deepagents.ngff.reader import open_ngff
     from ultra_deepagents.ngff.render import render_thumbnail_png

@@ -13,6 +13,10 @@ class AgentRunContext:
     thread_id: str
     run_id: str
     goal: str = ""
+    # What the user wrote in the thread so far, this request included.
+    user_messages: tuple[str, ...] = field(default_factory=tuple)
+    # The name and the kind of each file on the messages before this one.
+    earlier_files: tuple[dict[str, Any], ...] = field(default_factory=tuple)
     model_profile: str = "vllm"
     remote_mutation_intents: tuple[str, ...] = field(default_factory=tuple)
     selected_file_ids: tuple[str, ...] = field(default_factory=tuple)
@@ -27,6 +31,10 @@ class AgentRunContext:
     runtime_facts: dict[str, Any] = field(default_factory=dict)
     run_metadata: dict[str, Any] = field(default_factory=dict)
     resource_descriptors: tuple[dict[str, Any], ...] = field(default_factory=tuple)
+    # What the run has to do without: the run brief names these files and papers.
+    arxiv_papers_not_loaded: tuple[str, ...] = field(default_factory=tuple)
+    arxiv_papers_not_read: tuple[str, ...] = field(default_factory=tuple)
+    uploads_not_read: tuple[str, ...] = field(default_factory=tuple)
     budget: dict[str, Any] = field(default_factory=dict)
     auth_claims: dict[str, Any] = field(default_factory=dict)
     artifact_root: str = "/outputs"

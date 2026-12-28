@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import logging
 import threading
 from collections.abc import Callable
@@ -12,6 +13,9 @@ from ultra_deepagents.control_plane import Conflict
 
 logger = logging.getLogger(__name__)
 
+# For the request that takes a lease. When its answer comes too late, nobody can use the lease, and it
+# keeps the job from every worker until it runs out. A worker that stops waits for this answer, too.
+ACQUIRE_TIMEOUT_SECONDS = 10.0
 _STOP_SECONDS = 5.0
 
 
@@ -31,11 +35,11 @@ class LeaseKeepalive:
     def __init__(
         self,
         job_id: str,
-        renew: Callable[[], None],
+        renew: Callable[[], object],
         *,
         every: float,
         on_lost: Callable[[], object],
-        each_time: Callable[[], None] | None = None,
+        each_time: Callable[[], object] | None = None,
     ) -> None:
         self.lost = False
         self._job_id = job_id
@@ -44,7 +48,13 @@ class LeaseKeepalive:
         self._on_lost = on_lost
         self._loop = asyncio.get_running_loop()
         self._stopped = threading.Event()
-        self._thread = threading.Thread(target=self._run, name=f"lease-{job_id}", daemon=True)
+        # As with asyncio.to_thread, the thread sees the context of its creator: whose job this is.
+        self._thread = threading.Thread(
+            target=contextvars.copy_context().run,
+            args=(self._run,),
+            name=f"lease-{job_id}",
+            daemon=True,
+        )
         self._thread.start()
 
     def _run(self) -> None:

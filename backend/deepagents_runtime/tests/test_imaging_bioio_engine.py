@@ -7,6 +7,7 @@ unreadable input to the 422 "decode" class rather than a 500.
 
 from __future__ import annotations
 
+import dataclasses
 import io
 import os
 import pathlib
@@ -21,36 +22,83 @@ np = pytest.importorskip("numpy")
 tifffile = pytest.importorskip("tifffile")
 pytest.importorskip("PIL")
 
+from imaging_stand_ins import draw_atlas, read_volume  # noqa: E402
+from ultra_deepagents.derivatives.files import FileIdentity  # noqa: E402
 from ultra_deepagents.imaging import bioio_engine as bioio_engine_module  # noqa: E402
+from ultra_deepagents.imaging import engine as engine_module  # noqa: E402
 from ultra_deepagents.imaging.bioio_engine import (  # noqa: E402
     BioioEngine,
+    _admit_mask_surfaces,
     _BioioPlane,
+    _ChunkGeometry,
+    _mask_plane,
     _max_chunk_bytes,
+    _Plane,
     _tiff_spacing_with_units,
     _TiffPlane,
+    is_tiff,
 )
-from ultra_deepagents.imaging.errors import ImageRequestError, SourceDecodeError  # noqa: E402
+from ultra_deepagents.imaging.engine import RoutingEngine  # noqa: E402
+from ultra_deepagents.imaging.engine_api import XYZ, EngineUnavailable, View  # noqa: E402
+from ultra_deepagents.imaging.errors import (  # noqa: E402
+    ImageRequestError,
+    SourceDecodeError,
+    SourceTooLargeError,
+)
 from ultra_deepagents.imaging.scalar_semantics import (  # noqa: E402
     _histogram,
     canonical_mask_threshold,
     profile_z_indices,
 )
+from ultra_deepagents.imaging.stub_engine import StubEngine  # noqa: E402
 
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
 
-def test_high_channel_viewerinfo_signal_scoring_reads_no_planes(monkeypatch):
-    engine = BioioEngine()
+class _Source:
+    """An open file as the engine sees it, without a file."""
 
-    class HighChannelSource:
-        c = 260
+    path = "image.tif"
+    identity = FileIdentity(1, 2, 3, 4, 5)
+    reader = "tifffile"
+    dtype = np.dtype("uint8")
+    t = c = z = 1
+    scene_count = 1
+    is_photo = False
+    spacing_zyx = (1.0, 1.0, 1.0)
+    max_decoded_chunk_bytes = 1024
+    reads = 0
+    estimates = 0
 
-        def read(self, **_kwargs):
-            raise AssertionError("high-channel viewer-info must stay metadata-only")
+    @property
+    def level_shapes(self):
+        return [(self.y, self.x)]
 
-    monkeypatch.setattr(engine, "_source", lambda _path: HighChannelSource())
+    def estimate_read_work(self, *, box=None, **_plane):
+        self.estimates += 1
+        top, bottom, left, right = box or (0, self.y, 0, self.x)
+        return (bottom - top) * (right - left) * self.dtype.itemsize
 
-    assert engine._channel_signal_scores("hyperspectral.ome.tiff") is None
+    def read(self, **_plane):
+        self.reads += 1
+        raise AssertionError("this has to be refused before the first read")
+
+
+def _open_instead(monkeypatch, engine, source):
+    """Let the engine find ``source`` behind every path."""
+    monkeypatch.setattr(engine, "_source", lambda _path: source)
+    monkeypatch.setattr(bioio_engine_module, "_identity", lambda _path: source.identity)
+    return source
+
+
+def test_high_channel_viewerinfo_signal_scoring_reads_no_planes():
+    class HighChannelSource(_Source):
+        x, y, c = 64, 64, 260
+
+    source = HighChannelSource()
+
+    assert BioioEngine()._channel_signal_scores(source) is None
+    assert source.reads == 0
 
 
 def test_decoder_chunk_shape_accounting_handles_zarr_and_dask_layouts():
@@ -71,7 +119,7 @@ def test_decoder_chunk_shape_accounting_handles_zarr_and_dask_layouts():
 def test_intersected_chunk_accounting_includes_edges_and_every_touched_chunk():
     # A crop spanning the tail of the first Y chunk and both X chunks charges
     # both complete decoded chunks, including the short edge chunk.
-    geometry = bioio_engine_module._prepare_decoded_chunk_geometry(
+    geometry = _ChunkGeometry.of(
         (1, 1, 1, 7, 9),
         ((1,), (1,), (1,), (4, 3), (5, 4)),
         np.dtype("uint16"),
@@ -118,56 +166,36 @@ def _naive_decoded_selection_work(shape, chunks, itemsize, selection):
         ),
     ],
 )
-def test_prepared_decoded_chunk_geometry_matches_naive_oracle(shape, chunks, selection):
-    prepared = bioio_engine_module._prepare_decoded_chunk_geometry(
-        shape,
-        chunks,
-        np.dtype("uint16"),
-    )
+def test_chunk_geometry_matches_naive_oracle(shape, chunks, selection):
+    geometry = _ChunkGeometry.of(shape, chunks, np.dtype("uint16"))
 
-    assert prepared.estimate(selection) == _naive_decoded_selection_work(
+    assert geometry.estimate(selection) == _naive_decoded_selection_work(
         shape, chunks, 2, selection
     )
 
 
-def test_uniform_chunks_charge_nominal_tail_and_oversized_buffers():
-    nominal_tail = bioio_engine_module._prepare_decoded_chunk_geometry(
-        (10,),
-        (4,),
-        np.dtype("uint16"),
-    )
-    oversized = bioio_engine_module._prepare_decoded_chunk_geometry(
-        (2,),
-        (4,),
-        np.dtype("uint16"),
-    )
-    explicit_tail = bioio_engine_module._prepare_decoded_chunk_geometry(
-        (10,),
-        ((4, 4, 2),),
-        np.dtype("uint16"),
-    )
+@pytest.mark.parametrize(
+    ("size", "chunks", "last_chunk", "largest_chunk"),
+    [
+        (10, 4, 8, 8),  # the buffer of the last chunk is as long as the others
+        (2, 4, 8, 8),
+        (10, (4, 4, 2), 4, 8),
+    ],
+)
+def test_uniform_chunks_charge_nominal_tail_and_oversized_buffers(
+    size, chunks, last_chunk, largest_chunk
+):
+    geometry = _ChunkGeometry.of((size,), (chunks,), np.dtype("uint16"))
 
-    assert nominal_tail.estimate((9,)) == 8
-    assert nominal_tail.max_chunk_bytes == 8
-    assert oversized.estimate((1,)) == 8
-    assert oversized.max_chunk_bytes == 8
-    assert explicit_tail.estimate((9,)) == 4
-    assert explicit_tail.max_chunk_bytes == 8
+    assert geometry.estimate((size - 1,)) == last_chunk
+    assert _max_chunk_bytes((chunks,), np.dtype("uint16")) == largest_chunk
 
 
-def test_prepared_decoded_chunk_geometry_snapshots_inputs_and_keeps_uniform_axes_arithmetic():
-    shape = [1_000_000_000]
-    chunks = [1]
-    prepared = bioio_engine_module._prepare_decoded_chunk_geometry(
-        shape,
-        chunks,
-        np.dtype("uint8"),
-    )
-    shape[0] = 1
-    chunks[0] = True
+def test_chunk_geometry_does_not_list_a_billion_uniform_chunks():
+    geometry = _ChunkGeometry.of((1_000_000_000,), (1,), np.dtype("uint8"))
 
-    assert prepared.estimate((slice(999_999_998, 1_000_000_000),)) == 2
-    assert prepared.axes[0].boundaries is None
+    assert geometry.estimate((slice(999_999_998, 1_000_000_000),)) == 2
+    assert isinstance(geometry.ends[0], range)
 
 
 @pytest.mark.parametrize(
@@ -177,13 +205,14 @@ def test_prepared_decoded_chunk_geometry_snapshots_inputs_and_keeps_uniform_axes
         ((4,), (True,), np.dtype("uint8")),
         ((4,), ((2, True, 1),), np.dtype("uint8")),
         ((4,), ((2, 1),), np.dtype("uint8")),
+        ((4,), ((2, float("nan")),), np.dtype("uint8")),
         ((4, 4), (2,), np.dtype("uint8")),
         ((4,), (2,), np.dtype("V0")),
     ],
 )
-def test_prepared_decoded_chunk_geometry_rejects_invalid_descriptors(shape, chunks, dtype):
+def test_chunk_geometry_rejects_invalid_descriptors(shape, chunks, dtype):
     with pytest.raises(ValueError, match="decoded chunk geometry is invalid"):
-        bioio_engine_module._prepare_decoded_chunk_geometry(shape, chunks, dtype)
+        _ChunkGeometry.of(shape, chunks, dtype)
 
 
 class _FakeChunkedArray:
@@ -198,30 +227,28 @@ class _FakeChunkedArray:
         raise AssertionError("geometry admission must not read pixels")
 
 
-def _synthetic_tiff_plane(array):
-    source = object.__new__(_TiffPlane)
-    source.t = source.c = source.z = 1
-    source.y, source.x = 8192, 2
-    source.dtype = array.dtype
-    source.level_shapes = [(8192, 2)]
-    source._axes = "TCZYX"
-    source._samples_as_channels = False
-    source._decoded_chunk_geometry_cache = {}
+def _plane_over(kind, array):
+    source = object.__new__(kind)
+    _Plane.__init__(
+        source,
+        "image",
+        _Source.identity,
+        shape=array.shape,
+        dtype=array.dtype,
+        level_shapes=[array.shape[3:]],
+        channel_names=[],
+        spacing_zyx=(1.0, 1.0, 1.0),
+        spacing_units_zyx=("voxel", "voxel", "voxel"),
+        file_format="",
+        scene_count=1,
+        source_order="TCZYX",
+        max_decoded_chunk_bytes=1,
+    )
     source._level_array = lambda _level: array
     return source
 
 
-def _synthetic_bioio_plane(array):
-    source = object.__new__(_BioioPlane)
-    source.t = source.c = source.z = 1
-    source.y, source.x = 8192, 2
-    source.level_shapes = [(8192, 2)]
-    source._dask = array
-    source._decoded_chunk_geometry_cache = None
-    return source
-
-
-@pytest.mark.parametrize("factory", [_synthetic_tiff_plane, _synthetic_bioio_plane])
+@pytest.mark.parametrize("kind", [_TiffPlane, _BioioPlane])
 @pytest.mark.parametrize(
     ("chunks", "expected_work"),
     [
@@ -229,58 +256,33 @@ def _synthetic_bioio_plane(array):
         (((1,), (1,), (1,), (1,) * 8192, (2,)), 4),
     ],
 )
-def test_plane_adapters_normalize_geometry_once(
-    factory,
-    chunks,
-    expected_work,
-    monkeypatch,
-):
+def test_the_chunks_of_a_level_are_gone_through_once(kind, chunks, expected_work, monkeypatch):
     array = _FakeChunkedArray(chunks)
-    source = factory(array)
-    prepare_calls = 0
-    original_prepare = bioio_engine_module._prepare_decoded_chunk_geometry
-
-    def counted_prepare(*args, **kwargs):
-        nonlocal prepare_calls
-        prepare_calls += 1
-        return original_prepare(*args, **kwargs)
-
+    source = _plane_over(kind, array)
+    prepared = []
+    prepare = _ChunkGeometry.of
     monkeypatch.setattr(
-        bioio_engine_module,
-        "_prepare_decoded_chunk_geometry",
-        counted_prepare,
+        _ChunkGeometry, "of", lambda *array: prepared.append(array) or prepare(*array)
     )
+
     for y in (0, 1024, 4096, 8191):
         assert (
             source.estimate_read_work(t=0, c=0, z=0, level=0, box=(y, y + 1, 0, 1)) == expected_work
         )
 
-    assert prepare_calls == 1
+    assert len(prepared) == 1
     assert array.reads == 0
 
 
-@pytest.mark.parametrize("factory", [_synthetic_tiff_plane, _synthetic_bioio_plane])
-def test_plane_adapters_cache_invalid_geometry_failure_without_reads(factory, monkeypatch):
+@pytest.mark.parametrize("kind", [_TiffPlane, _BioioPlane])
+def test_invalid_chunks_are_refused_without_reads(kind):
     array = _FakeChunkedArray(((1,), (1,), (1,), (1,) * 8191 + (True,), (2,)))
-    source = factory(array)
-    prepare_calls = 0
-    original_prepare = bioio_engine_module._prepare_decoded_chunk_geometry
+    source = _plane_over(kind, array)
 
-    def counted_prepare(*args, **kwargs):
-        nonlocal prepare_calls
-        prepare_calls += 1
-        return original_prepare(*args, **kwargs)
-
-    monkeypatch.setattr(
-        bioio_engine_module,
-        "_prepare_decoded_chunk_geometry",
-        counted_prepare,
-    )
     for _attempt in range(2):
         with pytest.raises(ValueError, match="decoded chunk geometry is invalid"):
             source.estimate_read_work(t=0, c=0, z=0, level=0, box=(0, 1, 0, 1))
 
-    assert prepare_calls == 1
     assert array.reads == 0
 
 
@@ -452,14 +454,10 @@ def _which_channel(png: bytes) -> str:
     return "none"
 
 
-@pytest.mark.parametrize("wire_index,expected", [(0, "top"), (1, "left"), (2, "centre")])
-def test_channel_indices_are_one_based_on_this_interface(
-    engine, signature_tiff, wire_index, expected
-):
-    # selectors.parse_fusion shifts the 0-based wire request into
-    # libbioimage's 1-based -remap space before calling the engine. Indexing those
-    # values 0-based renders a NEIGHBOURING channel, silently, with a 200.
-    png = engine.slice_plane(signature_tiff, z=0, channels=[wire_index + 1])
+@pytest.mark.parametrize("channel,expected", [(0, "top"), (1, "left"), (2, "centre")])
+def test_a_slice_shows_the_selected_channel(engine, signature_tiff, channel, expected):
+    # An index that is off by one renders a NEIGHBOURING channel, silently, with a 200.
+    png = engine.slice_plane(signature_tiff, View(z=0, channels=[channel]))
     assert _which_channel(png) == expected
 
 
@@ -471,14 +469,14 @@ def test_planar_rgb_is_not_transposed(engine, tmp_path):
     tifffile.imwrite(path, rgb, photometric="rgb", planarconfig="separate")
     meta = engine.meta(path)
     assert (meta["image_num_x"], meta["image_num_y"]) == (48, 32)
-    assert _size(engine.thumbnail(path, max_size=256)) == (48, 32)
+    assert _size(engine.thumbnail(path, View(), max_size=256)) == (48, 32)
 
 
 def test_gray_plus_alpha_is_not_transposed(engine, tmp_path):
     path = str(tmp_path / "gray_alpha.tif")
     data = (np.random.default_rng(2).random((40, 60, 2)) * 255).astype("uint8")
     tifffile.imwrite(path, data, photometric="minisblack", extrasamples="unassalpha")
-    assert _size(engine.thumbnail(path, max_size=256)) == (60, 40)
+    assert _size(engine.thumbnail(path, View(), max_size=256)) == (60, 40)
 
 
 def test_plain_multipage_tiff_exposes_pages_as_depth(engine, tmp_path):
@@ -486,7 +484,7 @@ def test_plain_multipage_tiff_exposes_pages_as_depth(engine, tmp_path):
     path = str(tmp_path / "pages.tif")
     tifffile.imwrite(path, (np.random.default_rng(3).random((12, 30, 40)) * 255).astype("uint8"))
     assert engine.meta(path)["image_num_z"] == 12
-    assert engine.slice_plane(path, z=0) != engine.slice_plane(path, z=7)
+    assert engine.slice_plane(path, View(z=0)) != engine.slice_plane(path, View(z=7))
 
 
 def test_rgb_photo_keeps_colour_fidelity(engine, tmp_path):
@@ -495,7 +493,8 @@ def test_rgb_photo_keeps_colour_fidelity(engine, tmp_path):
     tifffile.imwrite(path, np.full((20, 30, 3), 128, dtype="uint8"), photometric="rgb")
     from PIL import Image
 
-    pixels = np.asarray(Image.open(io.BytesIO(engine.thumbnail(path, max_size=64))).convert("RGB"))
+    thumbnail = engine.thumbnail(path, View(), max_size=64)
+    pixels = np.asarray(Image.open(io.BytesIO(thumbnail)).convert("RGB"))
     assert 120 <= pixels.mean() <= 136
 
 
@@ -506,56 +505,26 @@ def test_atlas_matches_the_advertised_scheme(engine, ome_tiff):
 
     meta = engine.meta(ome_tiff)
     scheme = viewerinfo.build_atlas_scheme(meta, depth=meta["image_num_z"])
-    plan = engine.atlas_plan(ome_tiff)
-    assert (plan["columns"], plan["rows"], plan["cell_w"], plan["cell_h"]) == (
+    plan = engine.atlas_plan(ome_tiff, View())
+    assert (plan.columns, plan.rows, plan.cell_width, plan.cell_height) == (
         scheme["columns"],
         scheme["rows"],
         scheme["slice_width"],
         scheme["slice_height"],
     )
-    assert _size(engine.atlas(ome_tiff)) == (scheme["atlas_width"], scheme["atlas_height"])
+    assert _size(draw_atlas(engine, ome_tiff)) == (scheme["atlas_width"], scheme["atlas_height"])
 
 
-def test_pool_fanout_methods_exist_and_agree(engine, ome_tiff):
-    # imaging/atlas.py's orchestrator calls these in every multi-process service;
-    # missing them is a hard 500 on /atlas + /scalar-volume.
-    for name in (
-        "atlas_plan",
-        "atlas_windows",
-        "atlas_cell",
-        "atlas_cells",
-        "scalar_plan",
-        "scalar_planes",
-    ):
-        assert callable(getattr(engine, name, None)), f"missing {name}"
-    plan = engine.atlas_plan(ome_tiff)
-    windows = engine.atlas_windows(
-        ome_tiff,
-        depth=plan["depth"],
-        level=plan["read_level"],
-        channels=plan["read_channels"],
-        paged=plan["paged"],
-    )
-    cells = engine.atlas_cells(
-        ome_tiff,
-        zs=[0, 1],
-        level=plan["read_level"],
-        channels=plan["read_channels"],
-        colors=plan["cell_colors"],
-        windows=windows,
-        cell_w=plan["cell_w"],
-        cell_h=plan["cell_h"],
-        paged=plan["paged"],
-    )
-    assert all(c.shape[:2] == (plan["cell_h"], plan["cell_w"]) for c in cells)
+def test_atlas_cells_have_the_planned_size(engine, ome_tiff):
+    plan = engine.atlas_plan(ome_tiff, View())
+    windows = engine.atlas_windows(ome_tiff, plan)
+    cells = engine.atlas_cells(ome_tiff, plan, windows, [0, 1])
+    assert [cell.shape for cell in cells] == [(plan.cell_height, plan.cell_width, 3)] * 2
 
 
-def test_scalar_plan_is_validated_before_materializing(engine, ome_tiff):
-    from ultra_deepagents.imaging import atlas as atlas_mod
-
-    plan = engine.scalar_plan(ome_tiff, channel=0)
-    assert atlas_mod.validate_scalar_plan(plan) > 0  # raises if over budget/degenerate
-    assert plan["depth"] == 8 and plan["dtype"] == "uint16"
+def test_scalar_plan_keeps_the_depth_and_the_number_type(engine, ome_tiff):
+    plan = engine.scalar_plan(ome_tiff, channel=0, t=0, sampling="box")
+    assert plan.size.z == 8 and plan.dtype == "uint16"
 
 
 def test_real_ome_tiff_preserves_tczyx_identity_and_signal_defaults(engine, seven_channel_ome_tiff):
@@ -593,98 +562,77 @@ def test_coordinate_tiff_preserves_internal_and_source_order(engine, coordinate_
 
 
 def test_native_engine_routes_tiff_semantics_through_tifffile(engine, coordinate_tiff):
-    """The native-present path must keep the same authoritative T/C/Z pixels."""
-    from ultra_deepagents.imaging.native_engine import LibBioImageEngine
-
+    """Where libbioimage is installed, the T/C/Z pixels of a TIFF file still come from tifffile."""
     path, data = coordinate_tiff
-    native = object.__new__(LibBioImageEngine)
-    native._semantic_tiff_engine = engine
+    native = RoutingEngine(StubEngine(), engine)
 
-    volume = native.scalar_volume(path, channel=1, t=1)
-    assert volume["data"] == np.asarray(data[1, 1], dtype="<u2").tobytes(order="C")
+    volume = read_volume(native, path, channel=1, t=1)
+    assert volume.data == np.asarray(data[1, 1], dtype="<u2").tobytes(order="C")
     assert native.viewer_info(path)["metadata"]["reader"] == "tifffile"
-    assert native.slice_plane(path, z=2, t=1, channels=[2]).startswith(_PNG_MAGIC)
-    assert native.thumbnail(path, z=1, t=1, channels=[2]).startswith(_PNG_MAGIC)
+    view = View(z=2, t=1, channels=[1])
+    assert native.slice_plane(path, view) == engine.slice_plane(path, view)
+    assert native.thumbnail(path, view, max_size=4) == engine.thumbnail(path, view, max_size=4)
+    options = {"t": 1, "bins": 8}
+    assert native.display_histogram(path, channels=[1], **options) == engine.display_histogram(
+        path, channels=[1], **options
+    )
+    assert native.volume_histogram(path, channel=1, **options) == engine.volume_histogram(
+        path, channel=1, **options
+    )
 
 
 def test_coordinate_tiff_threads_exact_t_c_z_across_semantic_reads(engine, coordinate_tiff):
     path, data = coordinate_tiff
 
-    volume = engine.scalar_volume(path, channel=1, t=1)
-    assert volume["data"] == np.asarray(data[1, 1], dtype="<u2").tobytes(order="C")
-    assert (volume["channel"], volume["t"]) == (1, 1)
+    volume = read_volume(engine, path, channel=1, t=1)
+    assert volume.data == np.asarray(data[1, 1], dtype="<u2").tobytes(order="C")
+    assert (volume.plan.channel, volume.plan.t) == (1, 1)
 
-    slice_png = engine.slice_plane(path, z=2, t=1, channels=[2])
+    slice_png = engine.slice_plane(path, View(z=2, t=1, channels=[1]))
     from PIL import Image
 
     slice_pixels = np.asarray(Image.open(io.BytesIO(slice_png)).convert("L"))
     assert slice_pixels.shape == (4, 6)
     mask_threshold = 1370
-    mask_png = engine.slice_plane(
-        path,
-        z=1,
-        t=1,
-        channels=[2],
-        scalar_render_mode="mask",
-        scalar_threshold_value=mask_threshold,
-        scalar_threshold_foreground="above",
-    )
+    mask_png = engine.slice_plane(path, View(z=1, t=1, channels=[1]), mask_above=mask_threshold)
     mask_pixels = np.asarray(Image.open(io.BytesIO(mask_png)).convert("L"))
     expected_mask = np.where(data[1, 1, 1] > mask_threshold, 255, 0).astype("uint8")
     np.testing.assert_array_equal(mask_pixels, expected_mask)
-    histogram = engine.histogram(path, bins=4, channels=[2], t=1)
+    histogram = engine.volume_histogram(path, channel=1, t=1, bins=4)
     assert [entry["index"] for entry in histogram["channels"]] == [1]
     assert histogram["channels"][0]["min"] == pytest.approx(float(data[1, 1].min()))
     assert histogram["channels"][0]["max"] == pytest.approx(float(data[1, 1].max()))
     assert histogram["t"] == 1
     assert histogram["scope"] == "volume"
     assert len(histogram["channels"][0]["edges"]) == 5
-    display_histogram = engine.histogram(path, bins=4, channels=[1, 2], t=1, scope="display")
+    display_histogram = engine.display_histogram(path, channels=[0, 1], t=1, bins=4)
     assert display_histogram["scope"] == "display"
     assert [entry["index"] for entry in display_histogram["channels"]] == [0, 1]
     assert display_histogram["channels"][0]["edges"] == display_histogram["channels"][1]["edges"]
     assert "threshold" not in display_histogram
 
-    plan = engine.atlas_plan(path, channels=[2], t=1)
-    assert plan["t"] == 1 and plan["read_channels"] == [2]
-    windows = engine.atlas_windows(
-        path,
-        depth=plan["depth"],
-        level=plan["read_level"],
-        channels=plan["read_channels"],
-        paged=plan["paged"],
-        t=plan["t"],
-    )
-    cells = engine.atlas_cells(
-        path,
-        zs=[0, 1, 2],
-        level=plan["read_level"],
-        channels=plan["read_channels"],
-        colors=plan["cell_colors"],
-        windows=windows,
-        cell_w=plan["cell_w"],
-        cell_h=plan["cell_h"],
-        paged=plan["paged"],
-        t=plan["t"],
-    )
+    plan = engine.atlas_plan(path, View(t=1, channels=[1]))
+    assert plan.t == 1 and plan.channels == [1]
+    windows = engine.atlas_windows(path, plan)
+    cells = engine.atlas_cells(path, plan, windows, [0, 1, 2])
     assert [int(cell.mean()) for cell in cells] == sorted(int(cell.mean()) for cell in cells)
 
 
 @pytest.mark.parametrize(
-    ("operation", "kwargs"),
+    ("operation", "arguments", "options"),
     [
-        ("slice_plane", {"z": 3, "t": 1, "channels": [2]}),
-        ("slice_plane", {"z": 0, "t": 2, "channels": [2]}),
-        ("slice_plane", {"z": 0, "t": 1, "channels": [0]}),
-        ("thumbnail", {"z": 3, "t": 1, "channels": [2]}),
-        ("atlas_plan", {"t": 2, "channels": [2]}),
-        ("atlas_plan", {"t": 1, "channels": [3]}),
-        ("histogram", {"t": 2, "channels": [2]}),
-        ("histogram", {"t": 1, "channels": [2, 2]}),
+        ("slice_plane", [View(z=3, t=1, channels=[1])], {}),
+        ("slice_plane", [View(z=0, t=2, channels=[1])], {}),
+        ("slice_plane", [View(z=0, t=1, channels=[2])], {}),
+        ("thumbnail", [View(z=3, t=1, channels=[1])], {"max_size": 256}),
+        ("atlas_plan", [View(t=2, channels=[1])], {}),
+        ("atlas_plan", [View(t=1, channels=[2])], {}),
+        ("volume_histogram", [], {"t": 2, "channel": 1, "bins": 256}),
+        ("display_histogram", [], {"t": 1, "channels": [1, 2], "bins": 256}),
     ],
 )
-def test_semantic_reads_reject_invalid_or_duplicate_indices_before_read(
-    engine, coordinate_tiff, monkeypatch, operation, kwargs
+def test_semantic_reads_reject_invalid_indices_before_read(
+    engine, coordinate_tiff, monkeypatch, operation, arguments, options
 ):
     path, _data = coordinate_tiff
     source = engine._source(path)
@@ -697,22 +645,23 @@ def test_semantic_reads_reject_invalid_or_duplicate_indices_before_read(
         return original_read(**read_kwargs)
 
     monkeypatch.setattr(source, "read", counted_read)
-    with pytest.raises(ValueError, match="out of range|duplicate"):
-        getattr(engine, operation)(path, **kwargs)
+    with pytest.raises(ImageRequestError, match="out of range"):
+        getattr(engine, operation)(path, *arguments, **options)
     assert reads == 0
 
 
 def test_scalar_volume_is_native_little_endian_and_zero_based(engine, seven_channel_ome_tiff):
-    volume = engine.scalar_volume(seven_channel_ome_tiff, channel=3, t=0)
+    volume = read_volume(engine, seven_channel_ome_tiff, channel=3)
     loaded = tifffile.imread(seven_channel_ome_tiff)
     expected = loaded[0, 3] if loaded.ndim == 5 else loaded[3]
 
-    assert volume["dtype"] == "uint16"
-    assert volume["bytes_per_voxel"] == 2
-    assert volume["channel"] == 3
-    assert volume["t"] == 0
-    assert volume["scl_slope"] == 1.0 and volume["scl_inter"] == 0.0
-    assert volume["data"] == np.asarray(expected, dtype="<u2", order="C").tobytes(order="C")
+    headers = volume.headers()
+    assert headers["x-volume-dtype"] == "uint16"
+    assert headers["x-volume-bytes-per-voxel"] == "2"
+    assert headers["x-volume-channel"] == "3"
+    assert headers["x-volume-time"] == "0"
+    assert headers["x-volume-scl-slope"] == "1.0" and headers["x-volume-scl-inter"] == "0.0"
+    assert volume.data == np.asarray(expected, dtype="<u2", order="C").tobytes(order="C")
 
 
 @pytest.mark.parametrize(
@@ -724,12 +673,12 @@ def test_scalar_volume_preserves_supported_native_dtype(engine, tmp_path, dtype,
     values = np.arange(2 * 3 * 4, dtype=dtype).reshape(2, 3, 4)
     tifffile.imwrite(path, values, ome=True, photometric="minisblack", metadata={"axes": "ZYX"})
 
-    volume = engine.scalar_volume(path)
+    volume = read_volume(engine, path)
 
     expected_dtype = np.dtype(dtype).newbyteorder("<")
-    assert volume["dtype"] == wire_dtype
-    assert volume["bytes_per_voxel"] == expected_dtype.itemsize
-    assert volume["data"] == np.asarray(values, dtype=expected_dtype, order="C").tobytes(order="C")
+    assert volume.plan.dtype == wire_dtype
+    assert volume.plan.wire_dtype.itemsize == expected_dtype.itemsize
+    assert volume.data == np.asarray(values, dtype=expected_dtype, order="C").tobytes(order="C")
     info = engine.viewer_info(path)
     if dtype == "float32":
         assert "scalar_mask_capability" not in info
@@ -752,208 +701,120 @@ def test_scalar_volume_rejects_invalid_channel_and_time_before_plane_reads(
 
     monkeypatch.setattr(source, "read", counted_read)
     with pytest.raises(ValueError, match="out of range"):
-        engine.scalar_volume(seven_channel_ome_tiff, channel=channel, t=time)
+        read_volume(engine, seven_channel_ome_tiff, channel=channel, t=time)
     assert reads == 0
 
 
 def test_scalar_preview_plan_is_bounded_spacing_aware_and_preserves_z(engine, monkeypatch):
-    class SyntheticSource:
+    class SyntheticSource(_Source):
         x, y, z, c, t = 924, 624, 80, 7, 1
         dtype = np.dtype("uint16")
         spacing_zyx = (0.29, 0.1083333333333, 0.1083333333333)
 
-    monkeypatch.setattr(engine, "_source", lambda _path: SyntheticSource())
-    plan = engine.scalar_plan("synthetic.ome.tiff", channel=5, t=0)
+    _open_instead(monkeypatch, engine, SyntheticSource())
+    plan = engine.scalar_plan("synthetic.ome.tiff", channel=5, t=0, sampling="box")
 
-    assert (plan["width"], plan["height"], plan["depth"]) == (462, 312, 80)
-    assert (plan["downsample_x"], plan["downsample_y"], plan["downsample_z"]) == (2, 2, 1)
-    assert (plan["source_width"], plan["source_height"], plan["source_depth"]) == (924, 624, 80)
-    assert plan["preview_policy"] == "auto-v1"
-    assert plan["width"] * plan["height"] * plan["depth"] <= 16_777_216
-    assert plan["width"] * (0.1083333333333 * plan["downsample_x"]) == pytest.approx(
-        100.1, rel=1e-3
-    )
-    assert plan["height"] * (0.1083333333333 * plan["downsample_y"]) == pytest.approx(
-        67.6, rel=1e-3
-    )
-    assert plan["depth"] * (0.29 * plan["downsample_z"]) == pytest.approx(23.2)
+    assert plan.size == (462, 312, 80)
+    assert plan.downsample == (2, 2, 1)
+    assert plan.source_size == (924, 624, 80)
+    assert plan.preview_policy == "auto-v1"
+    assert plan.size.x * plan.size.y * plan.size.z <= 16_777_216
+    assert plan.size.x * (0.1083333333333 * plan.downsample.x) == pytest.approx(100.1, rel=1e-3)
+    assert plan.size.y * (0.1083333333333 * plan.downsample.y) == pytest.approx(67.6, rel=1e-3)
+    assert plan.size.z * (0.29 * plan.downsample.z) == pytest.approx(23.2)
 
 
 @pytest.mark.parametrize(("depth", "dtype"), [(65, "uint8"), (70, "uint16")])
 def test_nearest_integer_mask_plan_is_native_and_exact(engine, monkeypatch, depth, dtype):
-    class SyntheticSource:
-        x, y, z, c, t = 924, 624, depth, 1, 1
-        spacing_zyx = (1.0, 1.0, 1.0)
-        scene_count = 1
-        max_decoded_chunk_bytes = 924 * np.dtype(dtype).itemsize
-        is_photo = False
+    source = _Source()
+    source.x, source.y, source.z = 924, 624, depth
+    source.dtype = np.dtype(dtype)
+    _open_instead(monkeypatch, engine, source)
 
-        def __init__(self):
-            self.dtype = np.dtype(dtype)
+    plan = engine.scalar_plan("mask.tif", channel=0, t=0, sampling="nearest")
 
-        def estimate_read_work(self, *, box=None, **_kwargs):
-            assert box is not None
-            return (box[1] - box[0]) * (box[3] - box[2]) * self.dtype.itemsize
-
-    monkeypatch.setattr(engine, "_source", lambda _path: SyntheticSource())
-    monkeypatch.setattr(
-        bioio_engine_module,
-        "_source_generation",
-        lambda _path: (1, 1, 2, 3, 4, 5),
-    )
-
-    plan = engine.scalar_plan("mask.tif", sampling="nearest")
-
-    assert (plan["width"], plan["height"], plan["depth"]) == (924, 624, depth)
-    assert (plan["downsample_x"], plan["downsample_y"], plan["downsample_z"]) == (1, 1, 1)
-    assert plan["preview_policy"] == "mask-native-integer-v1"
+    assert plan.size == (924, 624, depth)
+    assert plan.downsample == (1, 1, 1)
+    assert plan.preview_policy == "mask-native-integer-v1"
 
 
 def test_nearest_integer_mask_plan_rejects_over_traversal_before_read(engine, monkeypatch):
-    class SyntheticSource:
-        x, y, z, c, t = 1_000, 1_000, 100, 1, 1
-        dtype = np.dtype("uint8")
-        spacing_zyx = (1.0, 1.0, 1.0)
-        scene_count = 1
-        max_decoded_chunk_bytes = 1_000
-        is_photo = False
-        reads = 0
+    class SyntheticSource(_Source):
+        x, y, z = 1_000, 1_000, 100
 
-        def estimate_read_work(self, *, box=None, **_kwargs):
-            assert box is not None
-            return (box[1] - box[0]) * (box[3] - box[2])
-
-        def read(self, **_kwargs):
-            self.reads += 1
-            raise AssertionError("over-budget exact Mask must reject before reading")
-
-    source = SyntheticSource()
-    monkeypatch.setattr(engine, "_source", lambda _path: source)
+    source = _open_instead(monkeypatch, engine, SyntheticSource())
 
     with pytest.raises(ValueError, match="DDA crossing"):
-        engine.scalar_volume("mask-too-wide.tif", sampling="nearest")
+        read_volume(engine, "mask-too-wide.tif", sampling="nearest")
     assert source.reads == 0
 
 
 def test_nearest_integer_mask_plan_sums_complete_decoder_work_before_fanout(engine, monkeypatch):
-    class SyntheticSource:
-        x, y, z, c, t = 8, 8, 16, 1, 1
+    class SyntheticSource(_Source):
+        x, y, z = 8, 8, 16
         dtype = np.dtype("uint16")
-        spacing_zyx = (1.0, 1.0, 1.0)
-        scene_count = 1
         max_decoded_chunk_bytes = 64 * 1024 * 1024
-        is_photo = False
-        reads = 0
 
-        def estimate_read_work(self, **_kwargs):
-            return 64 * 1024 * 1024
+        def estimate_read_work(self, **_plane):
+            return self.max_decoded_chunk_bytes
 
-        def read(self, **_kwargs):
-            self.reads += 1
-            raise AssertionError("aggregate exact Mask work must reject before worker reads")
-
-    source = SyntheticSource()
-    monkeypatch.setattr(engine, "_source", lambda _path: source)
-    generation = (1, 1, 2, 3, 4, 5)
-    monkeypatch.setattr(
-        bioio_engine_module,
-        "_source_generation",
-        lambda _path: generation,
-    )
+    source = _open_instead(monkeypatch, engine, SyntheticSource())
 
     with pytest.raises(ValueError, match="decode work"):
-        engine.scalar_plan(
-            "aggregate-mask.ome.tiff",
-            channel=0,
-            t=0,
-            sampling="nearest",
-        )
+        engine.scalar_plan("aggregate-mask.ome.tiff", channel=0, t=0, sampling="nearest")
     assert source.reads == 0
 
 
 def test_float_nearest_is_rejected_before_estimate_or_read(engine, monkeypatch):
-    class SyntheticSource:
-        x, y, z, c, t = 8, 8, 4, 1, 1
+    class SyntheticSource(_Source):
+        x, y, z = 8, 8, 4
         dtype = np.dtype("float32")
-        spacing_zyx = (1.0, 1.0, 1.0)
-        scene_count = 1
-        max_decoded_chunk_bytes = 256
-        estimates = 0
-        reads = 0
 
-        def estimate_read_work(self, **_kwargs):
-            self.estimates += 1
-            return 256
-
-        def read(self, **_kwargs):
-            self.reads += 1
-            raise AssertionError("non-exact nearest must reject before reading")
-
-    source = SyntheticSource()
-    monkeypatch.setattr(engine, "_source", lambda _path: source)
+    source = _open_instead(monkeypatch, engine, SyntheticSource())
 
     with pytest.raises(ValueError, match="nearest.*exact Mask"):
-        engine.scalar_plan("float.tif", sampling="nearest")
+        engine.scalar_plan("float.tif", channel=0, t=0, sampling="nearest")
     assert source.estimates == 0
     assert source.reads == 0
 
 
-def test_exact_mask_worker_recomputes_complete_admission_and_rejects_forged_totals(
-    engine, tmp_path, monkeypatch
+@pytest.mark.parametrize("sampling", ["box", "nearest"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"source_size": XYZ(5, 4, 30)},
+        {"downsample": XYZ(1, 1, 3)},
+        {"dtype": "float32"},
+        {"preview_policy": "other"},
+    ],
+)
+def test_a_worker_reads_only_the_plan_that_it_would_make_itself(
+    engine, tmp_path, monkeypatch, sampling, change
 ):
-    path = str(tmp_path / "forged-mask.tif")
+    path = str(tmp_path / "mask.tif")
     tifffile.imwrite(path, np.arange(3 * 4 * 5, dtype="uint8").reshape(3, 4, 5))
-    plan = engine.scalar_plan(path, sampling="nearest")
+    plan = engine.scalar_plan(path, channel=0, t=0, sampling=sampling)
     source = engine._source(path)
     reads = 0
 
     def forbidden_read(**_kwargs):
         nonlocal reads
         reads += 1
-        raise AssertionError("forged admission must reject before reading")
+        raise AssertionError("another plan must be refused before reading")
 
     monkeypatch.setattr(source, "read", forbidden_read)
-    forged = {
-        **plan,
-        "admitted_decode_work_bytes": int(plan["admitted_decode_work_bytes"]) + 1,
-    }
-    with pytest.raises(ValueError, match="decode work.*match|admission.*match"):
-        engine.scalar_planes(
-            path,
-            zs=[0],
-            channel=0,
-            t=0,
-            pages=0,
-            sampling="nearest",
-            plan=forged,
-        )
-    assert reads == 0
-
-    forged = {
-        **plan,
-        "admitted_decode_read_count": int(plan["admitted_decode_read_count"]) + 1,
-    }
-    with pytest.raises(ValueError, match="read count.*match|admission.*match"):
-        engine.scalar_planes(
-            path,
-            zs=[0],
-            channel=0,
-            t=0,
-            pages=0,
-            sampling="nearest",
-            plan=forged,
-        )
+    with pytest.raises(SourceDecodeError, match="changed after its volume was planned"):
+        engine.scalar_planes(path, dataclasses.replace(plan, **change), [0])
     assert reads == 0
 
 
-def test_exact_mask_plan_rejects_replaced_source_and_dtype_before_read(
-    engine, tmp_path, monkeypatch
-):
+@pytest.mark.parametrize("dtype", ["uint8", "uint16"])
+def test_exact_mask_plan_rejects_replaced_source_before_read(engine, tmp_path, monkeypatch, dtype):
     path = tmp_path / "replace-mask.tif"
     replacement = tmp_path / "replacement.tif"
     tifffile.imwrite(path, np.zeros((2, 4, 5), dtype="uint8"))
-    plan = engine.scalar_plan(str(path), sampling="nearest")
-    tifffile.imwrite(replacement, np.zeros((2, 4, 5), dtype="uint16"))
+    plan = engine.scalar_plan(str(path), channel=0, t=0, sampling="nearest")
+    tifffile.imwrite(replacement, np.ones((2, 4, 5), dtype=dtype))
     os.replace(replacement, path)
     replacement_source = engine._source(str(path))
     reads = 0
@@ -964,16 +825,8 @@ def test_exact_mask_plan_rejects_replaced_source_and_dtype_before_read(
         raise AssertionError("replaced source must reject before reading")
 
     monkeypatch.setattr(replacement_source, "read", forbidden_read)
-    with pytest.raises(ValueError, match="generation|dtype|byte width"):
-        engine.scalar_planes(
-            str(path),
-            zs=[0],
-            channel=0,
-            t=0,
-            pages=0,
-            sampling="nearest",
-            plan=plan,
-        )
+    with pytest.raises(SourceDecodeError, match="changed after its volume was planned"):
+        engine.scalar_planes(str(path), plan, [0])
     assert reads == 0
 
 
@@ -995,8 +848,7 @@ def test_exact_mask_worker_never_reads_a_source_older_than_its_generated_plan(
         **write_options,
     )
     os.replace(replacement, path)
-    new_source = engine._source(str(path))
-    new_plan = engine.scalar_plan(str(path), sampling="nearest")
+    new_plan = engine.scalar_plan(str(path), channel=0, t=0, sampling="nearest")
     old_reads = 0
     original_old_read = old_source.read
 
@@ -1006,38 +858,17 @@ def test_exact_mask_worker_never_reads_a_source_older_than_its_generated_plan(
         return original_old_read(**kwargs)
 
     monkeypatch.setattr(old_source, "read", counted_old_read)
-    sources = iter((old_source, new_source))
-    monkeypatch.setattr(engine, "_source", lambda _path: next(sources))
-
-    with pytest.raises(ValueError, match="generation.*changed|selected source"):
-        engine.scalar_planes(
-            str(path),
-            zs=[0],
-            channel=0,
-            t=0,
-            pages=0,
-            sampling="nearest",
-        )
-    assert old_reads == 0
-
     monkeypatch.setattr(engine, "_source", lambda _path: old_source)
-    with pytest.raises(ValueError, match="generation.*match|selected source"):
-        engine.scalar_planes(
-            str(path),
-            zs=[0],
-            channel=0,
-            t=0,
-            pages=0,
-            sampling="nearest",
-            plan=new_plan,
-        )
+
+    with pytest.raises(SourceDecodeError, match="changed after its volume was planned"):
+        engine.scalar_planes(str(path), new_plan, [0])
     assert old_reads == 0
 
 
 def test_exact_mask_worker_detects_source_mutation_after_reads(engine, tmp_path, monkeypatch):
     path = str(tmp_path / "mutating-mask.tif")
     tifffile.imwrite(path, np.arange(2 * 4 * 5, dtype="uint8").reshape(2, 4, 5))
-    plan = engine.scalar_plan(path, sampling="nearest")
+    plan = engine.scalar_plan(path, channel=0, t=0, sampling="nearest")
     source = engine._source(path)
     original_read = source.read
     reads = 0
@@ -1052,16 +883,8 @@ def test_exact_mask_worker_detects_source_mutation_after_reads(engine, tmp_path,
         return result
 
     monkeypatch.setattr(source, "read", mutating_read)
-    with pytest.raises(ValueError, match="generation.*changed|source.*changed"):
-        engine.scalar_planes(
-            path,
-            zs=[0, 1],
-            channel=0,
-            t=0,
-            pages=0,
-            sampling="nearest",
-            plan=plan,
-        )
+    with pytest.raises(SourceDecodeError, match="changed while it was read"):
+        engine.scalar_planes(path, plan, [0, 1])
 
 
 def test_exact_mask_admission_estimates_only_selected_time_channel_across_all_z(
@@ -1083,15 +906,13 @@ def test_exact_mask_admission_estimates_only_selected_time_channel_across_all_z(
         return original_estimate(t=t, c=c, z=z, **kwargs)
 
     monkeypatch.setattr(source, "estimate_read_work", recorded_estimate)
-    plan = engine.scalar_plan(path, channel=0, t=1, sampling="nearest")
+    engine.scalar_plan(path, channel=0, t=1, sampling="nearest")
 
-    assert plan["admitted_decode_read_count"] == len(estimates)
-    assert {entry[:2] for entry in estimates} == {(1, 0)}
-    assert {entry[2] for entry in estimates} == {0, 1, 2}
+    assert estimates == [(1, 0, 0), (1, 0, 1), (1, 0, 2)]
 
 
 @pytest.mark.parametrize("dtype", ["uint8", "float32"])
-def test_box_scalar_plan_and_bytes_remain_unstamped_and_exact(engine, tmp_path, dtype):
+def test_box_scalar_volume_of_a_small_stack_is_exact(engine, tmp_path, dtype):
     path = str(tmp_path / f"box-{dtype}.tif")
     values = np.arange(2 * 3 * 4, dtype=dtype).reshape(2, 3, 4)
     tifffile.imwrite(
@@ -1101,15 +922,11 @@ def test_box_scalar_plan_and_bytes_remain_unstamped_and_exact(engine, tmp_path, 
         metadata={"axes": "ZYX"},
     )
 
-    plan = engine.scalar_plan(path, sampling="box")
-    volume = engine.scalar_volume(path, sampling="box")
+    volume = read_volume(engine, path, sampling="box")
 
-    assert not any(
-        key.startswith("admitted_") or key in {"decode_admission", "source_generation"}
-        for key in plan
-    )
+    assert volume.plan.source is None  # a preview may be of a file that is replaced meanwhile
     expected_dtype = np.dtype("<f4") if dtype == "float32" else np.dtype("u1")
-    assert volume["data"] == values.astype(expected_dtype).tobytes(order="C")
+    assert volume.data == values.astype(expected_dtype).tobytes(order="C")
 
 
 def test_ome_physical_size_units_are_honoured(engine, tmp_path):
@@ -1239,16 +1056,17 @@ def test_multiple_tiff_series_report_scenes_and_withhold_volume(engine, tmp_path
     assert info["kind"] == "unsupported" and info["decodable"] is False
     assert info["viewer"]["available_surfaces"] == ["metadata"]
     assert "slice_axes" not in info["viewer"]
-    for operation, kwargs in [
-        ("tile", {"level": 0, "col": 0, "row": 0}),
-        ("slice_plane", {"z": 0}),
-        ("thumbnail", {}),
-        ("histogram", {}),
-        ("scalar_plan", {}),
-        ("atlas_plan", {}),
+    for pixels in [
+        lambda: engine.tile(path, View(level=0), col=0, row=0, size=8),
+        lambda: engine.slice_plane(path, View(z=0)),
+        lambda: engine.thumbnail(path, View(), max_size=8),
+        lambda: engine.display_histogram(path, channels=[0], t=0, bins=8),
+        lambda: engine.volume_histogram(path, channel=0, t=0, bins=8),
+        lambda: engine.scalar_plan(path, channel=0, t=0, sampling="box"),
+        lambda: engine.atlas_plan(path, View()),
     ]:
         with pytest.raises(ValueError, match="multiple.*scene|scene.*explicit"):
-            getattr(engine, operation)(path, **kwargs)
+            pixels()
 
 
 def test_bioio_multiscene_metadata_binds_the_first_source_scene(engine, monkeypatch, tmp_path):
@@ -1309,20 +1127,12 @@ def test_bioio_multiscene_metadata_binds_the_first_source_scene(engine, monkeypa
 
 
 def test_scalar_preview_reads_bounded_regions_and_emits_exact_box_bytes(engine, monkeypatch):
-    class SyntheticSource:
+    class SyntheticSource(_Source):
         x, y, z, c, t = 924, 624, 80, 3, 2
         dtype = np.dtype(">u2")
         spacing_zyx = (0.29, 0.1083333333333, 0.1083333333333)
-        scene_count = 1
-        source_order = "XYZCT"
-        source_generation = (1, 1, 2, 3, 4, 5)
         max_read_bytes = 0
         total_read_bytes = 0
-
-        def estimate_read_work(self, *, box=None, **_kwargs):
-            assert box is not None
-            y0, y1, x0, x1 = box
-            return (y1 - y0) * (x1 - x0) * 2
 
         def read(self, *, t, c, z, level, box=None):
             assert box is not None, "scalar preview must never materialize a native plane"
@@ -1334,21 +1144,11 @@ def test_scalar_preview_reads_bounded_regions_and_emits_exact_box_bytes(engine, 
             xx = np.arange(x0, x1, dtype="uint32")[None, :]
             return (t * 10_000 + c * 2_000 + z * 20 + yy * 2 + xx).astype(">u2")
 
-    source = SyntheticSource()
-    monkeypatch.setattr(engine, "_source", lambda _path: source)
-    monkeypatch.setattr(
-        bioio_engine_module,
-        "_source_generation",
-        lambda _path: (1, 1, 2, 3, 4, 5),
-    )
+    source = _open_instead(monkeypatch, engine, SyntheticSource())
+    path = "synthetic.ome.tiff"
 
-    planes = engine.scalar_planes(
-        "synthetic.ome.tiff",
-        zs=range(80),
-        channel=2,
-        t=1,
-        pages=0,
-    )
+    plan = engine.scalar_plan(path, channel=2, t=1, sampling="box")
+    planes = engine.scalar_planes(path, plan, range(80))
     assert len(planes) == 80
     assert planes[0].shape == (312, 462)
     assert planes[40].shape == (312, 462)
@@ -1361,33 +1161,19 @@ def test_scalar_preview_reads_bounded_regions_and_emits_exact_box_bytes(engine, 
     assert source.max_read_bytes <= 4 * 1024 * 1024
     assert source.total_read_bytes == 924 * 624 * 80 * 2
 
-    nearest = engine.scalar_planes(
-        "synthetic.ome.tiff",
-        zs=[0],
-        channel=2,
-        t=1,
-        pages=0,
-        sampling="nearest",
-    )
+    exact = engine.scalar_plan(path, channel=2, t=1, sampling="nearest")
+    nearest = engine.scalar_planes(path, exact, [0])
     assert nearest[0].shape == (624, 924)
     assert int(nearest[0][0, 0]) == 14_000
 
     source.total_read_bytes = 0
-    volume = engine.scalar_volume("synthetic.ome.tiff", channel=2, t=1)
-    assert (volume["width"], volume["height"], volume["depth"]) == (462, 312, 80)
-    assert (volume["source_width"], volume["source_height"], volume["source_depth"]) == (
-        924,
-        624,
-        80,
-    )
-    assert (volume["downsample_x"], volume["downsample_y"], volume["downsample_z"]) == (
-        2,
-        2,
-        1,
-    )
-    assert volume["preview_policy"] == "auto-v1"
-    assert volume["channel"] == 2 and volume["t"] == 1
-    assert volume["data"] == b"".join(plane.tobytes(order="C") for plane in planes)
+    volume = read_volume(engine, path, channel=2, t=1)
+    assert volume.plan.size == (462, 312, 80)
+    assert volume.plan.source_size == (924, 624, 80)
+    assert volume.plan.downsample == (2, 2, 1)
+    assert volume.plan.preview_policy == "auto-v1"
+    assert volume.plan.channel == 2 and volume.plan.t == 1
+    assert volume.data == b"".join(plane.tobytes(order="C") for plane in planes)
     assert source.total_read_bytes == 924 * 624 * 80 * 2
 
 
@@ -1418,20 +1204,14 @@ def test_binary_mask_semantics_and_raw_threshold_slice_agree(engine, tmp_path):
     assert info["display_defaults"]["scalar_render_mode"] == "auto"
     assert info["display_defaults"]["scalar_threshold_value"] == 0
 
-    histogram = engine.histogram(path, bins=256, channels=[1], t=0)
+    histogram = engine.volume_histogram(path, channel=0, t=0, bins=256)
     assert histogram["threshold"]["method"] == "otsu-256-v1"
     assert histogram["threshold"]["value"] == 0
     assert histogram["sampling"]["strategy"] == "exact"
 
     from PIL import Image
 
-    png = engine.slice_plane(
-        path,
-        z=2,
-        channels=[1],
-        scalar_render_mode="mask",
-        scalar_threshold_value=0,
-    )
+    png = engine.slice_plane(path, View(z=2, channels=[0]), mask_above=0)
     pixels = np.asarray(Image.open(io.BytesIO(png)).convert("L"))
     assert np.array_equal(pixels > 0, data[2] > 0)
 
@@ -1469,7 +1249,7 @@ def test_tomm_like_probability_volume_is_suggested_as_mask_near_120(engine, tmp_
     assert semantics["recommended_view"] == "intensity"
     assert semantics["threshold"]["value"] == 120
 
-    histogram = engine.histogram(path, bins=256, channels=[1], t=0)
+    histogram = engine.volume_histogram(path, channel=0, t=0, bins=256)
     assert histogram["threshold"]["value"] == 120
     assert histogram["data_semantics"] == semantics
 
@@ -1506,18 +1286,10 @@ def test_intensity_distributions_are_not_advertised_as_masks(engine, tmp_path, d
 
 
 def test_scalar_preview_chunks_source_planes_larger_than_four_mib(engine, monkeypatch):
-    class SyntheticSource:
-        x, y, z, c, t = 4096, 2048, 2, 1, 1
+    class SyntheticSource(_Source):
+        x, y, z = 4096, 2048, 2
         dtype = np.dtype("uint16")
-        spacing_zyx = (1.0, 1.0, 1.0)
-        scene_count = 1
-        max_decoded_chunk_bytes = 4096 * 2
         read_sizes: list[int] = []
-
-        def estimate_read_work(self, *, box=None, **_kwargs):
-            assert box is not None
-            y0, y1, x0, x1 = box
-            return (y1 - y0) * (x1 - x0) * 2
 
         def read(self, *, t, c, z, level, box=None):
             assert box is not None
@@ -1526,10 +1298,9 @@ def test_scalar_preview_chunks_source_planes_larger_than_four_mib(engine, monkey
             self.read_sizes.append(read_bytes)
             return np.full((y1 - y0, x1 - x0), z + 1, dtype="uint16")
 
-    source = SyntheticSource()
-    monkeypatch.setattr(engine, "_source", lambda _path: source)
-    plan = engine.scalar_plan("wide.ome.tiff")
-    planes = engine.scalar_planes("wide.ome.tiff", zs=range(plan["depth"]), channel=0, t=0, pages=0)
+    source = _open_instead(monkeypatch, engine, SyntheticSource())
+    plan = engine.scalar_plan("wide.ome.tiff", channel=0, t=0, sampling="box")
+    planes = engine.scalar_planes("wide.ome.tiff", plan, range(plan.size.z))
 
     assert max(source.read_sizes) <= 4 * 1024 * 1024
     assert len(source.read_sizes) > source.z
@@ -1537,53 +1308,22 @@ def test_scalar_preview_chunks_source_planes_larger_than_four_mib(engine, monkey
     assert [int(plane[0, 0]) for plane in planes] == [1, 2]
 
 
-def test_nearest_preview_chunks_both_source_axes(engine, monkeypatch):
-    class SyntheticSource:
-        x, y, z, c, t = 3_000_000, 2, 1, 1, 1
+def test_nearest_preview_of_an_image_wider_than_a_texture_is_refused(engine, monkeypatch):
+    class SyntheticSource(_Source):
+        x, y = 3_000_000, 2
         dtype = np.dtype("uint16")
-        spacing_zyx = (1.0, 1.0, 1.0)
-        scene_count = 1
-        max_decoded_chunk_bytes = 2
-        read_sizes: list[int] = []
 
-        def estimate_read_work(self, *, box=None, **_kwargs):
-            assert box is not None
-            y0, y1, x0, x1 = box
-            return (y1 - y0) * (x1 - x0) * 2
-
-        def read(self, *, t, c, z, level, box=None):
-            assert box is not None
-            y0, y1, x0, x1 = box
-            read_bytes = (y1 - y0) * (x1 - x0) * 2
-            self.read_sizes.append(read_bytes)
-            yy = np.arange(y0, y1, dtype="uint16")[:, None]
-            xx = np.arange(x0, x1, dtype="uint32")[None, :]
-            return (yy + xx).astype("uint16")
-
-    source = SyntheticSource()
-    monkeypatch.setattr(engine, "_source", lambda _path: source)
-    with pytest.raises(ValueError, match="DDA crossing|dimension|bytes"):
-        engine.scalar_planes(
-            "wide.ome.tiff",
-            zs=[0],
-            channel=0,
-            t=0,
-            pages=0,
-            sampling="nearest",
-        )
-    assert source.read_sizes == []
+    source = _open_instead(monkeypatch, engine, SyntheticSource())
+    with pytest.raises(SourceTooLargeError, match="larger than a texture"):
+        engine.scalar_plan("wide.ome.tiff", channel=0, t=0, sampling="nearest")
+    assert source.reads == source.estimates == 0
 
 
-def test_exact_mask_plane_chunks_source_reads(engine):
-    class SyntheticSource:
-        x, y, z, c, t = 3_000_000, 2, 1, 1, 1
+def test_exact_mask_plane_chunks_source_reads():
+    class SyntheticSource(_Source):
+        x, y = 3_000_000, 2
         dtype = np.dtype("uint16")
         read_sizes: list[int] = []
-
-        def estimate_read_work(self, *, box=None, **_kwargs):
-            assert box is not None
-            y0, y1, x0, x1 = box
-            return (y1 - y0) * (x1 - x0) * 2
 
         def read(self, *, t, c, z, level, box=None):
             assert box is not None
@@ -1594,7 +1334,7 @@ def test_exact_mask_plane_chunks_source_reads(engine):
             return np.broadcast_to(values, (y1 - y0, x1 - x0)).astype("uint16")
 
     source = SyntheticSource()
-    rendered = engine._bounded_mask_plane(source, t=0, channel=0, z=0, threshold=120)
+    rendered = _mask_plane(source, t=0, channel=0, z=0, above=120)
 
     assert rendered.shape == (2, 3_000_000)
     assert rendered[0, 120] == 0
@@ -1602,108 +1342,59 @@ def test_exact_mask_plane_chunks_source_reads(engine):
     assert max(source.read_sizes) <= 4 * 1024 * 1024
 
 
-def test_exact_mask_plane_sums_all_decode_work_before_first_read(engine):
-    class SyntheticSource:
-        x, y, z, c, t = 3_000_000, 2, 1, 1, 1
+def test_exact_mask_plane_sums_all_decode_work_before_first_read():
+    class SyntheticSource(_Source):
+        x, y = 3_000_000, 2
         dtype = np.dtype("uint16")
-        reads = 0
 
-        def estimate_read_work(self, **_kwargs):
+        def estimate_read_work(self, **_plane):
             # Every small intersection re-decodes the same oversized source chunk.
             return 256 * 1024 * 1024
 
-        def read(self, **_kwargs):
-            self.reads += 1
-            raise AssertionError("over-budget mask work must reject before reading")
-
     source = SyntheticSource()
     with pytest.raises(ValueError, match="decode work"):
-        engine._bounded_mask_plane(
-            source,
-            t=0,
-            channel=0,
-            z=0,
-            threshold=120,
-        )
+        _mask_plane(source, t=0, channel=0, z=0, above=120)
     assert source.reads == 0
 
 
-def test_float32_mask_membership_is_rejected_before_source_read(engine):
-    class SyntheticSource:
-        x, y, z, c, t = 1, 1, 1, 1, 1
-        dtype = np.dtype("float32")
-        reads = 0
-
-        def read(self, **_kwargs):
-            self.reads += 1
-            return np.asarray([[1.0]], dtype="float32")
+def test_exact_mask_of_a_huge_plane_is_refused_before_estimate_or_read():
+    class SyntheticSource(_Source):
+        x, y = 32_768, 16_384
 
     source = SyntheticSource()
-    with pytest.raises(ValueError, match="exact mask membership"):
-        engine._bounded_mask_plane(
-            source,
-            t=0,
-            channel=0,
-            z=0,
-            threshold=0.9999999701976776,
-        )
-    assert source.reads == 0
+    with pytest.raises(SourceTooLargeError, match="the plane and its mask"):
+        _mask_plane(source, t=0, channel=0, z=0, above=120)
+    assert source.reads == source.estimates == 0
 
 
-def test_float64_mask_membership_is_rejected_before_source_read(engine):
-    class SyntheticSource:
-        x, y, z, c, t = 1, 1, 1, 1, 1
-        dtype = np.dtype("float64")
-        reads = 0
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+def test_float_mask_membership_is_rejected_before_source_read(dtype):
+    source = _Source()
+    source.x = source.y = 1
+    source.dtype = np.dtype(dtype)
 
-        def read(self, **_kwargs):
-            self.reads += 1
-            return np.asarray([[1.0]], dtype="float64")
-
-    source = SyntheticSource()
-    with pytest.raises(ValueError, match="exact mask membership"):
-        engine._bounded_mask_plane(
-            source,
-            t=0,
-            channel=0,
-            z=0,
-            threshold=0.5,
-        )
-    assert source.reads == 0
+    with pytest.raises(ImageRequestError, match="exact mask membership"):
+        _mask_plane(source, t=0, channel=0, z=0, above=0.9999999701976776)
+    assert source.reads == source.estimates == 0
 
 
-@pytest.mark.parametrize("chunk_bytes", [None, 5 * 1024 * 1024])
-def test_scalar_profile_rejects_unbounded_decoder_work_before_read(
-    engine, monkeypatch, chunk_bytes
-):
-    class SyntheticSource:
-        x, y, z, c, t = 1, 1, 32, 1, 1
+def test_scalar_profile_rejects_unbounded_decoder_work_before_read(engine, monkeypatch):
+    class SyntheticSource(_Source):
+        x, y, z = 1, 1, 32
         dtype = np.dtype("uint16")
-        scene_count = 1
-        max_decoded_chunk_bytes = chunk_bytes
-        reads = 0
 
-        def read(self, **_kwargs):
-            self.reads += 1
-            return np.zeros((1, 1), dtype="uint16")
+        def estimate_read_work(self, **_plane):
+            return 5 * 1024 * 1024
 
-    source = SyntheticSource()
-    monkeypatch.setattr(engine, "_source", lambda _path: source)
-    with pytest.raises(ValueError, match="chunk geometry|decode work"):
-        engine.histogram("unbounded-profile.ome.tiff", channels=[1])
+    source = _open_instead(monkeypatch, engine, SyntheticSource())
+    with pytest.raises(ValueError, match="decode work"):
+        engine.volume_histogram("unbounded-profile.ome.tiff", channel=0, t=0, bins=256)
     assert source.reads == 0
 
 
 def test_scalar_profile_samples_exact_xy_center(engine, monkeypatch):
-    class SyntheticSource:
-        x, y, z, c, t = 4096, 4096, 3, 1, 1
-        dtype = np.dtype("uint8")
-        scene_count = 1
-        max_decoded_chunk_bytes = 64 * 1024
-
-        def estimate_read_work(self, *, box=None, **_kwargs):
-            assert box is not None
-            return (box[1] - box[0]) * (box[3] - box[2])
+    class SyntheticSource(_Source):
+        x, y, z = 4096, 4096, 3
 
         def read(self, *, box=None, **_kwargs):
             assert box is not None
@@ -1712,186 +1403,104 @@ def test_scalar_profile_samples_exact_xy_center(engine, monkeypatch):
                 output[:, output.shape[1] // 2 :] = 255
             return output
 
-    monkeypatch.setattr(engine, "_source", lambda _path: SyntheticSource())
-    histogram = engine.histogram("center-signal.ome.tiff", channels=[1])
+    _open_instead(monkeypatch, engine, SyntheticSource())
+    histogram = engine.volume_histogram("center-signal.ome.tiff", channel=0, t=0, bins=256)
     assert histogram["data_semantics"]["kind"] == "binary_mask"
 
 
 def test_scalar_profile_sums_intersected_chunk_work_before_read(engine, monkeypatch):
-    class SyntheticSource:
-        x, y, z, c, t = 4096, 4096, 3, 1, 1
+    class SyntheticSource(_Source):
+        x, y, z = 4096, 4096, 3
         dtype = np.dtype("uint16")
-        scene_count = 1
         max_decoded_chunk_bytes = 32 * 1024 * 1024
-        reads = 0
 
-        def estimate_read_work(self, **_kwargs):
+        def estimate_read_work(self, **_plane):
             return self.max_decoded_chunk_bytes
 
-        def read(self, **_kwargs):
-            self.reads += 1
-            raise AssertionError("over-budget plan must fail before pixel reads")
-
-    source = SyntheticSource()
-    monkeypatch.setattr(engine, "_source", lambda _path: source)
+    source = _open_instead(monkeypatch, engine, SyntheticSource())
     with pytest.raises(ValueError, match="decode work"):
-        engine.histogram("over-budget.ome.tiff", channels=[1])
+        engine.volume_histogram("over-budget.ome.tiff", channel=0, t=0, bins=256)
     assert source.reads == 0
 
 
 @pytest.mark.parametrize("estimated_work", [1024, 256 * 1024 * 1024])
-def test_scalar_mask_capability_admission_is_preplanned_without_reads(
-    engine, monkeypatch, estimated_work
-):
-    class SyntheticSource:
-        x, y, z, c, t = 32, 24, 5, 1, 1
+def test_scalar_mask_capability_admission_is_preplanned_without_reads(estimated_work):
+    class SyntheticSource(_Source):
+        x, y, z = 32, 24, 5
         dtype = np.dtype("uint16")
-        spacing_zyx = (1.0, 1.0, 1.0)
-        scene_count = 1
-        max_decoded_chunk_bytes = 1024
-        is_photo = False
-        reads = 0
 
-        def estimate_read_work(self, **_kwargs):
+        def estimate_read_work(self, **_plane):
+            self.estimates += 1
             return estimated_work
 
-        def read(self, **_kwargs):
-            self.reads += 1
-            raise AssertionError("capability admission must not read pixels")
-
     source = SyntheticSource()
-    monkeypatch.setattr(engine, "_source", lambda _path: source)
-    monkeypatch.setattr(
-        bioio_engine_module,
-        "_source_generation",
-        lambda _path: (1, 1, 2, 3, 4, 5),
-    )
     if estimated_work > 1024:
         with pytest.raises(ValueError, match="decode work"):
-            engine._admit_scalar_mask_surfaces("mask.ome.tiff", source)
+            _admit_mask_surfaces(source)
     else:
-        admission = engine._admit_scalar_mask_surfaces("mask.ome.tiff", source)
-        assert admission["surfaces"]["exact_plane"]["admitted_decode_work_bytes"] > 0
-        assert admission["surfaces"]["nearest_volume"]["read_count"] > 0
+        _admit_mask_surfaces(source)
+        assert source.estimates > source.z
     assert source.reads == 0
 
 
-def test_scalar_mask_capability_admits_each_surface_independently(engine, monkeypatch):
-    class SyntheticSource:
-        x, y, z, c, t = 1, 1, 200, 1, 1
-        dtype = np.dtype("uint8")
-        spacing_zyx = (1.0, 1.0, 1.0)
-        scene_count = 1
+def test_scalar_mask_capability_admits_each_surface_independently():
+    # The volume and the histogram each stay below the limit, both together would not.
+    class SyntheticSource(_Source):
+        x, y, z = 1, 1, 200
         max_decoded_chunk_bytes = 2 * 1024 * 1024
-        is_photo = False
-        reads = 0
 
-        def estimate_read_work(self, **_kwargs):
+        def estimate_read_work(self, **_plane):
+            self.estimates += 1
             return self.max_decoded_chunk_bytes
 
-        def read(self, **_kwargs):
-            self.reads += 1
-            raise AssertionError("capability admission must not read pixels")
-
     source = SyntheticSource()
-    monkeypatch.setattr(engine, "_source", lambda _path: source)
-    monkeypatch.setattr(
-        bioio_engine_module,
-        "_source_generation",
-        lambda _path: (1, 1, 2, 3, 4, 5),
-    )
+    _admit_mask_surfaces(source)
 
-    admission = engine._admit_scalar_mask_surfaces("mask.ome.tiff", source)
-
-    assert set(admission["surfaces"]) == {"exact_plane", "histogram", "nearest_volume"}
-    assert admission["surfaces"]["exact_plane"]["read_count"] == 1
-    assert admission["surfaces"]["histogram"]["read_count"] <= 160
-    assert admission["surfaces"]["nearest_volume"]["read_count"] == 200
+    volume_reads = 200
+    assert volume_reads < source.estimates <= volume_reads + 160
     assert source.reads == 0
 
 
-def test_scalar_mask_capability_admission_is_bounded_for_skinny_huge_z(engine, monkeypatch):
-    class SyntheticSource:
-        x, y, z, c, t = 1, 1, 100_000, 1, 1
-        dtype = np.dtype("uint8")
-        spacing_zyx = (1.0, 1.0, 1.0)
-        scene_count = 1
-        max_decoded_chunk_bytes = 1
-        is_photo = False
-        estimate_calls = 0
-
-        def estimate_read_work(self, **_kwargs):
-            self.estimate_calls += 1
-            return 1
+def test_scalar_mask_capability_admission_is_bounded_for_skinny_huge_z():
+    class SyntheticSource(_Source):
+        x, y, z = 1, 1, 100_000
 
     source = SyntheticSource()
-    monkeypatch.setattr(engine, "_source", lambda _path: source)
-
-    with pytest.raises(ValueError, match="dimension|DDA crossing"):
-        engine._admit_scalar_mask_surfaces("skinny-mask.ome.tiff", source)
-    assert source.estimate_calls == 0
+    with pytest.raises(SourceTooLargeError, match="larger than a texture"):
+        _admit_mask_surfaces(source)
+    assert source.estimates == source.reads == 0
 
 
 def test_box_scalar_volume_preplans_cumulative_chunk_work_before_first_read(engine, monkeypatch):
-    class SyntheticSource:
-        x, y, z, c, t = 8, 8, 16, 1, 1
+    class SyntheticSource(_Source):
+        x, y, z = 8, 8, 16
         dtype = np.dtype("uint16")
-        spacing_zyx = (1.0, 1.0, 1.0)
-        scene_count = 1
         max_decoded_chunk_bytes = 64 * 1024 * 1024
-        reads = 0
 
-        def estimate_read_work(self, **_kwargs):
+        def estimate_read_work(self, **_plane):
             return self.max_decoded_chunk_bytes
 
-        def read(self, **_kwargs):
-            self.reads += 1
-            raise AssertionError("over-budget box work must reject before reading")
-
-    source = SyntheticSource()
-    monkeypatch.setattr(engine, "_source", lambda _path: source)
+    source = _open_instead(monkeypatch, engine, SyntheticSource())
 
     with pytest.raises(ValueError, match="decode work"):
-        engine.scalar_planes(
-            "repeated-chunk.ome.tiff",
-            zs=range(source.z),
-            channel=0,
-            t=0,
-            pages=0,
-            sampling="box",
-        )
+        read_volume(engine, "repeated-chunk.ome.tiff")
     assert source.reads == 0
 
 
 def test_box_scalar_volume_safe_admission_reads_each_output_once(engine, monkeypatch):
-    class SyntheticSource:
-        x, y, z, c, t = 4, 3, 5, 1, 1
+    class SyntheticSource(_Source):
+        x, y, z = 4, 3, 5
         dtype = np.dtype("uint16")
-        spacing_zyx = (1.0, 1.0, 1.0)
-        scene_count = 1
-        max_decoded_chunk_bytes = 24
-        reads = 0
-
-        def estimate_read_work(self, *, box=None, **_kwargs):
-            assert box is not None
-            return (box[1] - box[0]) * (box[3] - box[2]) * 2
 
         def read(self, *, z, box=None, **_kwargs):
             assert box is not None
             self.reads += 1
             return np.full((box[1] - box[0], box[3] - box[2]), z, dtype="uint16")
 
-    source = SyntheticSource()
-    monkeypatch.setattr(engine, "_source", lambda _path: source)
+    source = _open_instead(monkeypatch, engine, SyntheticSource())
 
-    planes = engine.scalar_planes(
-        "safe-box.ome.tiff",
-        zs=range(source.z),
-        channel=0,
-        t=0,
-        pages=0,
-        sampling="box",
-    )
+    plan = engine.scalar_plan("safe-box.ome.tiff", channel=0, t=0, sampling="box")
+    planes = engine.scalar_planes("safe-box.ome.tiff", plan, range(source.z))
 
     assert [int(plane[0, 0]) for plane in planes] == list(range(source.z))
     assert source.reads == source.z
@@ -1900,25 +1509,19 @@ def test_box_scalar_volume_safe_admission_reads_each_output_once(engine, monkeyp
 def test_scalar_volume_rejects_oversize_decoder_chunk_and_total_source_work_before_read(
     engine, monkeypatch
 ):
-    class SyntheticSource:
-        x, y, z, c, t = 8192, 8192, 5, 1, 1
+    class SyntheticSource(_Source):
+        x, y, z = 8192, 8192, 5
         dtype = np.dtype("uint16")
-        spacing_zyx = (1.0, 1.0, 1.0)
-        scene_count = 1
-        max_decoded_chunk_bytes = 1
 
-        def read(self, **_kwargs):
-            raise AssertionError("source-work rejection must happen before read")
-
-    source = SyntheticSource()
-    monkeypatch.setattr(engine, "_source", lambda _path: source)
+    source = _open_instead(monkeypatch, engine, SyntheticSource())
     with pytest.raises(ValueError, match="source work"):
-        engine.scalar_plan("too-much-work.ome.tiff")
+        engine.scalar_plan("too-much-work.ome.tiff", channel=0, t=0, sampling="box")
 
     source.x, source.y, source.z = 8, 8, 8
     source.max_decoded_chunk_bytes = 64 * 1024 * 1024 + 1
     with pytest.raises(ValueError, match="decoded chunk"):
-        engine.scalar_plan("oversize-chunk.ome.tiff")
+        engine.scalar_plan("oversize-chunk.ome.tiff", channel=0, t=0, sampling="box")
+    assert source.reads == source.estimates == 0
 
 
 def test_rowsperstrip_one_tiff_with_ninety_two_mib_channel_is_plan_eligible(engine, tmp_path):
@@ -1933,13 +1536,9 @@ def test_rowsperstrip_one_tiff_with_ninety_two_mib_channel_is_plan_eligible(engi
 
     source = engine._source(path)
     assert source.max_decoded_chunk_bytes == 924 * 2
-    plan = engine.scalar_plan(path)
-    assert (plan["source_width"], plan["source_height"], plan["source_depth"]) == (
-        924,
-        624,
-        80,
-    )
-    histogram = engine.histogram(path, channels=[1])
+    plan = engine.scalar_plan(path, channel=0, t=0, sampling="box")
+    assert plan.source_size == (924, 624, 80)
+    histogram = engine.volume_histogram(path, channel=0, t=0, bins=256)
     sampling = histogram["sampling"]
     assert sampling["declared_max_decoded_chunk_bytes"] == 924 * 2
     assert sampling["admitted_decode_work_bytes"] <= sampling["max_decode_work_bytes"]
@@ -1956,7 +1555,7 @@ def test_tiff_resolution_unit_inch_is_converted(engine, tmp_path):
 
 @pytest.mark.parametrize("name", ["slide.svs", "scan.ndpi", "multiplex.qptiff", "leica.scn"])
 def test_whole_slide_tiff_extensions_are_accepted(name):
-    assert bioio_engine_module._lower_ext(name) in bioio_engine_module.TIFF_EXTENSIONS
+    assert is_tiff(name)
 
 
 def test_meta_is_libbioimage_shaped(engine, ome_tiff):
@@ -1980,7 +1579,7 @@ def test_viewer_info_matches_real_geometry(engine, ome_tiff):
 
 
 def test_thumbnail_is_real_pixels_bounded_to_max_size(engine, ome_tiff):
-    png = engine.thumbnail(ome_tiff, max_size=64)
+    png = engine.thumbnail(ome_tiff, View(), max_size=64)
     assert png.startswith(_PNG_MAGIC)
     width, height = _size(png)
     assert max(width, height) <= 64
@@ -1989,15 +1588,15 @@ def test_thumbnail_is_real_pixels_bounded_to_max_size(engine, ome_tiff):
 
 
 def test_slice_frames_differ_by_z(engine, ome_tiff):
-    a = engine.slice_plane(ome_tiff, z=1)
-    b = engine.slice_plane(ome_tiff, z=5)
+    a = engine.slice_plane(ome_tiff, View(z=1))
+    b = engine.slice_plane(ome_tiff, View(z=5))
     assert _size(a) == (320, 256)
     assert a != b
 
 
 def test_scrub_frame_is_bounded_but_settled_is_native(engine, ome_tiff):
-    scrub = engine.slice_plane(ome_tiff, z=2, full_resolution=False)
-    settled = engine.slice_plane(ome_tiff, z=2, full_resolution=True)
+    scrub = engine.slice_plane(ome_tiff, View(z=2), full_resolution=False)
+    settled = engine.slice_plane(ome_tiff, View(z=2), full_resolution=True)
     assert max(_size(scrub)) <= 1024
     assert _size(settled) == (320, 256)
 
@@ -2009,19 +1608,20 @@ def test_rgb_tiff_takes_the_photo_path(engine, rgb_tiff):
     assert vi["axis_sizes"]["C"] == 3
     from PIL import Image
 
-    assert Image.open(io.BytesIO(engine.thumbnail(rgb_tiff, max_size=64))).mode == "RGB"
+    thumbnail = engine.thumbnail(rgb_tiff, View(), max_size=64)
+    assert Image.open(io.BytesIO(thumbnail)).mode == "RGB"
 
 
 def test_tile_atlas_and_volume(engine, ome_tiff):
-    assert _size(engine.tile(ome_tiff, level=0, col=0, row=0, tile_size=128)) == (128, 128)
-    assert engine.atlas(ome_tiff).startswith(_PNG_MAGIC)
-    vol = engine.scalar_volume(ome_tiff, channel=0)
-    assert (vol["width"], vol["height"], vol["depth"]) == (320, 256, 8)
-    assert len(vol["data"]) == vol["width"] * vol["height"] * vol["depth"] * 2
+    assert _size(engine.tile(ome_tiff, View(level=0), col=0, row=0, size=128)) == (128, 128)
+    assert draw_atlas(engine, ome_tiff).startswith(_PNG_MAGIC)
+    volume = read_volume(engine, ome_tiff)
+    assert volume.plan.size == (320, 256, 8)
+    assert len(volume.data) == 320 * 256 * 8 * 2
 
 
 def test_histogram_per_channel(engine, ome_tiff):
-    hist = engine.histogram(ome_tiff, bins=8)
+    hist = engine.display_histogram(ome_tiff, channels=[0, 1, 2], t=0, bins=8)
     assert hist["bins"] == 8
     assert len(hist["channels"]) == 3
     assert sum(hist["channels"][0]["counts"]) > 0
@@ -2029,7 +1629,7 @@ def test_histogram_per_channel(engine, ome_tiff):
 
 def test_tile_past_the_grid_edge_is_a_wrong_request(engine, ome_tiff):
     with pytest.raises(ImageRequestError):
-        engine.tile(ome_tiff, level=0, col=99, row=99, tile_size=128)
+        engine.tile(ome_tiff, View(level=0), col=99, row=99, size=128)
 
 
 def test_unsupported_extension_cannot_be_decoded(engine, tmp_path):
@@ -2039,7 +1639,7 @@ def test_unsupported_extension_cannot_be_decoded(engine, tmp_path):
         engine.viewer_info(path)
 
 
-def test_hdf5_still_forks_to_the_h5py_path(engine, tmp_path):
+def test_hdf5_files_are_read_with_h5py(tmp_path):
     h5py = pytest.importorskip("h5py")
     path = str(tmp_path / "vol.h5")
     with h5py.File(path, "w") as f:
@@ -2047,46 +1647,46 @@ def test_hdf5_still_forks_to_the_h5py_path(engine, tmp_path):
         grp.create_dataset(
             "ct", data=(np.random.default_rng(1).random((10, 20, 25)) * 4000).astype("int16")
         )
+    engine = RoutingEngine(None, None)
     info = engine.viewer_info(path)
     assert info["kind"] == "hdf5"
-    assert _size(engine.thumbnail(path, max_size=512)) == (25, 20)
+    assert _size(engine.thumbnail(path, View(), max_size=512)) == (25, 20)
+    assert _size(engine.slice_plane(path, View(z=3))) == (25, 20)
+    # The stored file can have lost its extension.
+    blob = tmp_path / "3f1c"
+    os.rename(path, blob)
+    assert engine.viewer_info(str(blob), name="vol.h5")["kind"] == "hdf5"
+
+
+def _not_installed(**_options):
+    raise EngineUnavailable("not installed here")
 
 
 def test_build_engine_prefers_bioio_over_stub_when_native_is_missing(monkeypatch):
     # The load-bearing tier order: without the native wheel a user-facing service
     # must get REAL decoding, never the placeholder stub.
-    from ultra_deepagents.imaging import engine as engine_mod
-
-    def _unavailable(*_args, **_kwargs):
-        raise engine_mod.EngineUnavailable("no native wheel in this environment")
-
-    monkeypatch.setattr(engine_mod, "LibBioImageEngine", _unavailable)
-    built = engine_mod.build_engine(prefer_real=True)
-    assert isinstance(built, BioioEngine)
+    monkeypatch.setattr(engine_module, "LibBioImageEngine", _not_installed)
+    built = engine_module.build_engine(prefer_real=True)
+    assert isinstance(built._raster, BioioEngine)
+    assert built._tiff is built._raster  # which also shares its open files
 
 
-def test_build_engine_falls_to_hdf5_only_when_bioio_is_missing(monkeypatch):
-    from ultra_deepagents.imaging import engine as engine_mod
+def test_without_an_image_reader_images_are_refused(monkeypatch, ome_tiff):
+    monkeypatch.setattr(engine_module, "LibBioImageEngine", _not_installed)
+    monkeypatch.setattr(engine_module, "BioioEngine", _not_installed)
+    built = engine_module.build_engine(prefer_real=True)
+    for path in (ome_tiff, "scan.czi"):
+        with pytest.raises(SourceDecodeError, match="unsupported format"):
+            built.viewer_info(path)
 
-    def _unavailable(*_args, **_kwargs):
-        raise engine_mod.EngineUnavailable("no native wheel")
 
-    monkeypatch.setattr(engine_mod, "LibBioImageEngine", _unavailable)
-    real_import = (
-        __builtins__["__import__"] if isinstance(__builtins__, dict) else __builtins__.__import__
-    )
-
-    def _blocked_import(name, *args, **kwargs):
-        if name.endswith("bioio_engine"):
-            raise ImportError("bioio not installed")
-        return real_import(name, *args, **kwargs)
-
-    monkeypatch.setattr("builtins.__import__", _blocked_import)
-    built = engine_mod.build_engine(prefer_real=True)
-    assert type(built).__name__ == "Hdf5OnlyEngine"
+def test_a_tiff_is_refused_rather_than_read_by_the_native_library(ome_tiff):
+    native_only = RoutingEngine(StubEngine(), None)
+    with pytest.raises(SourceDecodeError, match="unsupported format"):
+        native_only.slice_plane(ome_tiff, View(z=0))
+    pyramid = "/data/uploads/derived/scan__pyramid.tif"
+    assert native_only.slice_plane(pyramid, View(z=0)).startswith(_PNG_MAGIC)
 
 
 def test_stub_is_only_reachable_by_explicit_opt_out():
-    from ultra_deepagents.imaging import engine as engine_mod
-
-    assert type(engine_mod.build_engine(prefer_real=False)).__name__ == "StubEngine"
+    assert isinstance(engine_module.build_engine(prefer_real=False)._raster, StubEngine)

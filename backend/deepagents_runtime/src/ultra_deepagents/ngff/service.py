@@ -18,20 +18,19 @@ from typing import Any
 from fastapi import FastAPI, Response
 from starlette.concurrency import run_in_threadpool
 
-from ultra_deepagents.imaging.selectors import (
-    check_indices,
-    check_thumbnail_size,
-    check_tile_size,
-    parse_channel_colors,
-    parse_channels,
+from ultra_deepagents.imaging.engine_api import SCRUB_MAX_DIMENSION
+from ultra_deepagents.imaging.web import (
+    Fusion,
+    Index,
+    PngResponse,
+    ThumbnailSize,
+    TileSize,
+    image_app,
 )
-from ultra_deepagents.imaging.web import image_app
 from ultra_deepagents.ngff.reader import NgffImage, open_ngff, process_plane_cache_info
 from ultra_deepagents.ngff.render import render_slice_png, render_thumbnail_png, render_tile_png
 from ultra_deepagents.ngff.viewerinfo import build_ngff_viewer_info
 
-# Transient z-scrub / pan frame long-edge cap (matches the libbioimage scrub bound).
-SCRUB_MAX_DIMENSION = 1024
 # How many opened images (parsed metadata + window cache + zarr handles) to keep warm.
 _OPEN_CACHE_MAX = int(os.environ.get("ULTRA_NGFF_OPEN_CACHE", "64"))
 
@@ -89,47 +88,40 @@ def create_app() -> FastAPI:
     @app.get("/slice")
     async def slice_plane(
         path: str,
-        t: int = 0,
-        z: int = 0,
-        level: int = 0,
-        channels: str | None = None,
-        channel_colors: str | None = None,
+        fusion: Fusion,
+        t: Index = 0,
+        z: Index = 0,
+        level: Index = 0,
         full_resolution: bool = True,
     ) -> Response:
-        check_indices(level=level, t=t, z=z)
-        selected = parse_channels(channels)
-        colors = parse_channel_colors(channel_colors, selected)
         img = await run_in_threadpool(_get_image, path)
+        channels, colors = fusion
         png = await run_in_threadpool(
             render_slice_png,
             img,
             t=t,
             z=z,
             level=level,
-            channels=selected,
-            channel_colors=colors,
+            channels=channels,
+            colors=colors,
             max_dim=None if full_resolution else SCRUB_MAX_DIMENSION,
         )
-        return Response(content=png, media_type="image/png")
+        return PngResponse(png)
 
     @app.get("/tile")
     async def tile(
         path: str,
-        level: int = 0,
-        col: int = 0,
-        row: int = 0,
-        size: int = 256,
-        t: int = 0,
-        z: int = 0,
-        channels: str | None = None,
-        channel_colors: str | None = None,
+        fusion: Fusion,
+        level: Index = 0,
+        col: Index = 0,
+        row: Index = 0,
+        size: TileSize = 256,
+        t: Index = 0,
+        z: Index = 0,
     ) -> Response:
         # One DeepZoom tile, reading ONLY the chunks covering the tile region (gigapixel-safe).
-        check_indices(level=level, col=col, row=row, t=t, z=z)
-        check_tile_size(size)
-        selected = parse_channels(channels)
-        colors = parse_channel_colors(channel_colors, selected)
         img = await run_in_threadpool(_get_image, path)
+        channels, colors = fusion
         png = await run_in_threadpool(
             render_tile_png,
             img,
@@ -139,17 +131,17 @@ def create_app() -> FastAPI:
             tile_size=size,
             t=t,
             z=z,
-            channels=selected,
-            channel_colors=colors,
+            channels=channels,
+            colors=colors,
         )
-        return Response(content=png, media_type="image/png")
+        return PngResponse(png)
 
     @app.get("/thumbnail")
-    async def thumbnail(path: str, max_size: int = 256, t: int = 0, z: int = 0) -> Response:
-        check_indices(t=t, z=z)
-        check_thumbnail_size(max_size)
+    async def thumbnail(
+        path: str, max_size: ThumbnailSize = 256, t: Index = 0, z: Index = 0
+    ) -> Response:
         img = await run_in_threadpool(_get_image, path)
         png = await run_in_threadpool(render_thumbnail_png, img, max_size=max_size, t=t, z=z)
-        return Response(content=png, media_type="image/png")
+        return PngResponse(png)
 
     return app

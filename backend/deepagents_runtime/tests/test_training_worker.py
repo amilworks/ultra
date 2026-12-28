@@ -15,8 +15,8 @@ from typing import Any
 
 import nats
 import pytest
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.control_plane import Conflict, ControlPlane, Refused, Unavailable
+from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.training.adapters import (
     ADAPTERS,
     MaterializeContext,
@@ -42,11 +42,7 @@ from worker_stand_ins import ControlPlane as ControlPlaneStandIn
 
 
 def _runtime_settings(**overrides) -> RuntimeSettings:
-    values = {
-        "openai_base_url": "http://example.test/v1",
-        "openai_model": "deepseek_v4",
-        "control_base_url": "",
-    }
+    values = {"control_base_url": ""}
     values.update(overrides)
     return RuntimeSettings(**values)
 
@@ -774,22 +770,29 @@ def test_a_job_that_runs_again_registers_the_same_version() -> None:
     )
 
 
-def test_only_results_may_take_long(monkeypatch) -> None:
+def test_only_the_lease_and_results_may_take_long(monkeypatch) -> None:
     timeouts: dict[str, float] = {}
 
     def request(self, method: str, path: str, body: Any = None, *, timeout: float, headers=None):
-        timeouts[path.rpartition("/")[2]] = timeout
+        timeouts[f"{method} {path.rpartition('/')[2]}"] = timeout
         return {"lease_token": "lease-1"}
 
     monkeypatch.setattr(ControlPlane, "request", request)
     with ControlPlaneStandIn() as control:
         client = _client(control, control_status_timeout_seconds=2.0)
     client.acquire_lease()
+    client.renew_lease()
     client.append_event("training.progress", "epoch 1/30")
     client.finish_job("succeeded")
     client.finalize_gold_set({})
 
-    assert timeouts == {"lease": 2.0, "events": 2.0, "status": 30.0, "gold-result": 30.0}
+    assert timeouts == {
+        "POST lease": 10.0,
+        "PATCH lease": 2.0,
+        "POST events": 2.0,
+        "PATCH status": 30.0,
+        "POST gold-result": 30.0,
+    }
 
 
 # --------------------------------------------------------------- RareSpot review

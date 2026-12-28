@@ -10,17 +10,8 @@ import os
 import time
 from pathlib import Path
 
-from ultra_deepagents.config import RuntimeSettings
-from ultra_deepagents.runner import _missing_render_proof_kinds
-
-_BASE_SETTINGS = dict(
-    openai_base_url="http://example.test/v1",
-    openai_model="test-model",
-)
-
-
-def _settings(**overrides) -> RuntimeSettings:
-    return RuntimeSettings(**_BASE_SETTINGS, **overrides)
+from ultra_deepagents.run.completion import missing_render_proof
+from ultra_deepagents.settings import RuntimeSettings
 
 
 def _html_event(path: str) -> dict:
@@ -54,8 +45,8 @@ def _write_proof(
 
 
 def test_no_html_artifacts_demands_nothing(tmp_path: Path):
-    missing = _missing_render_proof_kinds(
-        _settings(),
+    missing = missing_render_proof(
+        RuntimeSettings(),
         [{"payload": {"path": "figure.png", "kind": "figure"}}],
         workspace_dir=tmp_path / "ws",
         artifact_dir=tmp_path / "art",
@@ -66,8 +57,8 @@ def test_no_html_artifacts_demands_nothing(tmp_path: Path):
 def test_html_without_proof_is_missing_render_proof(tmp_path: Path):
     workspace = tmp_path / "ws"
     _write_page(workspace)
-    missing = _missing_render_proof_kinds(
-        _settings(),
+    missing = missing_render_proof(
+        RuntimeSettings(),
         [_html_event("page.html")],
         workspace_dir=workspace,
         artifact_dir=tmp_path / "art",
@@ -79,8 +70,8 @@ def test_fresh_passing_proof_satisfies_the_gate(tmp_path: Path):
     workspace = tmp_path / "ws"
     _write_page(workspace)
     _write_proof(workspace, console_errors=[], page_errors=[])
-    missing = _missing_render_proof_kinds(
-        _settings(),
+    missing = missing_render_proof(
+        RuntimeSettings(),
         [_html_event("page.html")],
         workspace_dir=workspace,
         artifact_dir=tmp_path / "art",
@@ -92,8 +83,8 @@ def test_proof_with_errors_does_not_satisfy(tmp_path: Path):
     workspace = tmp_path / "ws"
     _write_page(workspace)
     _write_proof(workspace, console_errors=["TypeError: boom"], page_errors=[])
-    missing = _missing_render_proof_kinds(
-        _settings(),
+    missing = missing_render_proof(
+        RuntimeSettings(),
         [_html_event("page.html")],
         workspace_dir=workspace,
         artifact_dir=tmp_path / "art",
@@ -105,8 +96,8 @@ def test_proof_missing_error_keys_does_not_satisfy(tmp_path: Path):
     workspace = tmp_path / "ws"
     _write_page(workspace)
     _write_proof(workspace)  # empty JSON object: keys absent, contract unmet
-    missing = _missing_render_proof_kinds(
-        _settings(),
+    missing = missing_render_proof(
+        RuntimeSettings(),
         [_html_event("page.html")],
         workspace_dir=workspace,
         artifact_dir=tmp_path / "art",
@@ -122,8 +113,8 @@ def test_stale_proof_predating_the_page_does_not_satisfy(tmp_path: Path):
     old = time.time() - 600
     os.utime(proof, (old, old))
     _write_page(workspace)  # page written AFTER the proof
-    missing = _missing_render_proof_kinds(
-        _settings(),
+    missing = missing_render_proof(
+        RuntimeSettings(),
         [_html_event("page.html")],
         workspace_dir=workspace,
         artifact_dir=tmp_path / "art",
@@ -138,8 +129,8 @@ def test_browser_verify_variant_in_outputs_is_accepted(tmp_path: Path):
     proof = artifact_dir / "torus_browser_verify.json"
     proof.parent.mkdir(parents=True, exist_ok=True)
     proof.write_text(json.dumps({"console_errors": [], "page_errors": []}))
-    missing = _missing_render_proof_kinds(
-        _settings(),
+    missing = missing_render_proof(
+        RuntimeSettings(),
         [_html_event("page.html")],
         workspace_dir=workspace,
         artifact_dir=artifact_dir,
@@ -150,8 +141,8 @@ def test_browser_verify_variant_in_outputs_is_accepted(tmp_path: Path):
 def test_gate_disabled_by_settings_demands_nothing(tmp_path: Path):
     workspace = tmp_path / "ws"
     _write_page(workspace)
-    missing = _missing_render_proof_kinds(
-        _settings(render_proof_required=False),
+    missing = missing_render_proof(
+        RuntimeSettings(render_proof_required=False),
         [_html_event("page.html")],
         workspace_dir=workspace,
         artifact_dir=tmp_path / "art",

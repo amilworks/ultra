@@ -18,7 +18,7 @@ from ultra_deepagents.control_plane import (
     TimedOut,
     Unavailable,
 )
-from ultra_deepagents.tool_support import RunPaths, ToolFailure, tool_result
+from ultra_deepagents.tool_support import RunPaths, ToolFailure, string_list, tool_result
 
 
 class _Tools:
@@ -119,6 +119,28 @@ def test_a_result_that_cannot_be_written_as_json_is_a_fault_too() -> None:
 def test_the_graph_and_a_cancellation_can_leave_a_tool(way_out: BaseException) -> None:
     with pytest.raises(type(way_out)):
         _Tools(way_out).look_up()
+
+
+@pytest.mark.parametrize(
+    ("value", "items"),
+    [
+        (None, []),
+        ("", []),
+        (" a ", ["a"]),
+        ("a, b", ["a, b"]),
+        (["a", " ", " b ", 3], ["a", "b", "3"]),
+        ('["a", " ", "b"]', ["a", "b"]),
+        ("[a, b", ["[a, b"]),
+    ],
+)
+def test_a_list_may_come_as_one_item_or_as_json(value, items: list[str]) -> None:
+    assert string_list(value) == items
+
+
+def test_a_list_may_be_separated() -> None:
+    assert string_list("a, b,, c ", separator=",") == ["a", "b", "c"]
+    assert string_list('["a", "b"]', separator=",") == ["a", "b"]
+    assert string_list(["a, b"], separator=",") == ["a, b"]
 
 
 @pytest.fixture
@@ -282,6 +304,67 @@ def test_only_the_file_that_was_found_is_opened(folders: Path, change) -> None:
     assert raised.value.code == "file_not_found"
     assert str(folders) not in str(raised.value)
     assert len(os.listdir("/dev/fd")) == open_before
+
+
+def test_an_output_is_written_in_place_of_what_has_its_name(folders: Path) -> None:
+    paths = _paths(folders)
+    shutil.rmtree(folders / "outputs")
+
+    first = paths.write_output("pages/one/page.png", b"first")
+    assert first == folders / "outputs/pages/one/page.png"
+    assert first.read_bytes() == b"first"
+    assert paths.write_output("pages/one/page.png", b"second").read_bytes() == b"second"
+
+    other = _write(folders / "elsewhere/page.png", "another file")
+    _link_the_file(first, other)
+    assert paths.write_output("pages/one/page.png", b"third").read_bytes() == b"third"
+    assert not first.is_symlink()
+    assert other.read_text() == "another file"
+
+
+def test_an_output_that_is_written_once_is_never_replaced(folders: Path) -> None:
+    paths = _paths(folders)
+    file = paths.write_output("evidence.json", b"sealed", once=True)
+    before = file.stat()
+
+    assert paths.write_output("evidence.json", b"sealed", once=True) == file
+    after = file.stat()
+    assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+
+    for other in (b"other", b"sealed and more", b""):
+        with pytest.raises(ToolFailure) as failure:
+            paths.write_output("evidence.json", other, once=True)
+        assert failure.value.code == "file_exists"
+        assert str(folders) not in str(failure.value)
+    assert file.read_bytes() == b"sealed"
+
+
+@pytest.mark.parametrize("change", [_link_the_file, _make_a_pipe, _make_a_folder])
+def test_only_a_file_counts_as_written_before(folders: Path, change) -> None:
+    paths = _paths(folders)
+    file = paths.write_output("evidence.json", b"sealed", once=True)
+    other = _write(folders / "outputs" / "other.json", "sealed")
+    change(file, other)
+
+    with pytest.raises(ToolFailure):
+        paths.write_output("evidence.json", b"sealed", once=True)
+
+    assert other.read_text() == "sealed"
+
+
+def test_an_output_is_not_written_through_a_linked_folder(folders: Path) -> None:
+    (folders / "outputs/pages").symlink_to(folders / "elsewhere")
+
+    with pytest.raises(OSError):
+        _paths(folders).write_output("pages/page.png", b"page")
+
+    assert not (folders / "elsewhere/page.png").exists()
+
+
+def test_a_run_without_an_output_folder_writes_nothing(folders: Path) -> None:
+    with pytest.raises(ToolFailure) as raised:
+        RunPaths(folders / "workspace", None).write_output("page.png", b"page")
+    assert raised.value.code == "no_output_folder"
 
 
 def test_a_file_outside_the_run_is_not_opened(folders: Path) -> None:

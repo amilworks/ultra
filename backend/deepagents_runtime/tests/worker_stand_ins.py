@@ -23,6 +23,8 @@ from ultra_deepagents.worker.loop import WorkerLoop
 
 
 async def until(condition: Callable[[], object]) -> None:
+    """Wait for this, but not for longer than five seconds."""
+
     async def wait() -> None:
         while not condition():
             await asyncio.sleep(0.005)
@@ -71,10 +73,20 @@ class NATS:
         self.consumer: ConsumerConfig | None = None
         self.consumer_updates = 0
         self.connections: list[Connection] = []
+        # nats-py ends a request that brought no job with this one or with its own subclass.
+        self.no_job: type[Exception] = asyncio.TimeoutError
+        self.takes_events = True
+        self.published: list[Any] = []
+        # JetStream stores one of the messages that have the same ID.
+        self.message_ids: list[str | None] = []
+        self._subscribers: dict[str, Callable[[Any], Awaitable[None]]] = {}
 
     async def connect(self, _url: str, **_options: Any) -> Connection:
         self.connections.append(Connection(self))
         return self.connections[-1]
+
+    async def send(self, subject: str, data: bytes) -> None:
+        await self._subscribers[subject](SimpleNamespace(subject=subject, data=data))
 
 
 def settle(loop: WorkerLoop, *messages: Message) -> None:
@@ -108,9 +120,6 @@ class Connection:
     def jetstream(self) -> Connection:
         return self
 
-    async def add_stream(self, **_config: Any) -> None:
-        pass
-
     async def consumer_info(self, _stream: str, _durable: str) -> SimpleNamespace:
         if self._server.consumer is None:
             raise NotFoundError
@@ -122,18 +131,20 @@ class Connection:
         self._server.consumer = config
         self._server.consumer_updates += 1
 
-    async def pull_subscribe(self, *_args: Any, config: Any = None, **_options: Any) -> Connection:
-        self._server.consumer = config or ConsumerConfig()
-        return self
-
     async def pull_subscribe_bind(self, **_options: Any) -> Connection:
         return self
 
-    async def subscribe(self, _subject: str, cb: Callable[[Any], Awaitable[None]]) -> Connection:
+    async def subscribe(self, subject: str, cb: Callable[[Any], Awaitable[None]]) -> Connection:
+        self._server._subscribers[subject] = cb
         return self
 
-    async def publish(self, *_args: Any, **_kwargs: Any) -> None:
-        pass
+    async def publish(
+        self, _subject: str, payload: bytes, headers: dict[str, str] | None = None, **_options: Any
+    ) -> None:
+        if not self._server.takes_events:
+            raise ServiceUnavailableError
+        self._server.published.append(json.loads(payload))
+        self._server.message_ids.append((headers or {}).get("Nats-Msg-Id"))
 
     async def fetch(self, batch: int, timeout: float) -> list[Message]:
         deadline = time.monotonic() + timeout
@@ -145,11 +156,8 @@ class Connection:
             if self._server.jobs:
                 return [self._server.jobs.pop(0)]
             if time.monotonic() > deadline:
-                raise asyncio.TimeoutError
+                raise self._server.no_job
             await asyncio.sleep(0.005)
-
-    async def unsubscribe(self) -> None:
-        pass
 
     async def flush(self, timeout: float) -> None:
         pass
@@ -165,6 +173,10 @@ class Request:
     query: str
     body: Any
     headers: Headers
+
+
+# For ``ControlPlane.plan``: the connection ends, and the request has no answer.
+NO_ANSWER = (0, None)
 
 
 class ControlPlane(ThreadingHTTPServer):
@@ -219,6 +231,9 @@ class _ControlPlaneHandler(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or "null")
         self.server.requests.append(Request(self.command, path, query, body, self.headers))
         status, answer = self.server.answer(self.command, path)
+        if (status, answer) == NO_ANSWER:
+            self.close_connection = True
+            return
         content = json.dumps(answer).encode()
         self.send_response(status)
         self.send_header("Content-Length", str(len(content)))
@@ -231,24 +246,32 @@ class _ControlPlaneHandler(BaseHTTPRequestHandler):
 _DOCKER = """\
 #!/bin/sh
 echo "$@" >> "{folder}/calls"
-case "$1" in
-  run) : > "{folder}/running"
-       while [ -e "{folder}/running" ]; do sleep 0.05; done
-       exit 137 ;;
-  ps) case "$*" in *ultra.sandbox.run=*) [ -e "{folder}/running" ] && echo container-1 ;; esac ;;
-  rm) rm -f "{folder}/running" ;;
+case "$*" in
+  "run "*" -lc true") exit 0 ;;
+  "run "*) : > "{folder}/running"
+           echo "the command runs"
+           while [ -e "{folder}/running" ]; do sleep 0.05; done
+           exit 137 ;;
+  "ps "*ultra.sandbox.run=*|"ps "*name=*) [ ! -e "{folder}/running" ] || echo container-1 ;;
+  "rm "*) [ ! -e "{folder}/refuses" ] && rm -f "{folder}/running" ;;
 esac
 """
 
 
 class Docker:
-    """A ``docker`` command whose one container runs until it is removed. Put ``path`` in PATH."""
+    """A ``docker`` command whose one container runs until it is removed. Put ``path`` in PATH.
+
+    Its client can be killed without it, as with the real one. The command ``true`` ends at once.
+    """
 
     def __init__(self, folder: Path) -> None:
         self.path = folder
         command = folder / "docker"
         command.write_text(_DOCKER.format(folder=folder))
         command.chmod(0o755)
+
+    def refuse_removal(self) -> None:
+        (self.path / "refuses").touch()
 
     def calls(self, name: str) -> list[str]:
         """What was asked of ``docker <name>``."""

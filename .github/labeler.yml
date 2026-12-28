@@ -41,7 +41,7 @@
   - changed-files:
       - any-glob-to-any-file:
           - "backend/deepagents_runtime/skills/**"
-          - "backend/deepagents_runtime/src/ultra_deepagents/agent*.py"
+          - "backend/deepagents_runtime/src/ultra_deepagents/agent/**"
 
 "area: infra":
   - changed-files:

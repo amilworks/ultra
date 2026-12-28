@@ -152,7 +152,7 @@ NIfTI decompress, etc.) are package variables next to their use instead,
 `config.Setting(name, default, config.Switch)`; `Load` checks these too. Do not parse
 `os.Getenv` by hand.
 
-Key defaults: HTTP `127.0.0.1:8088` (container: `0.0.0.0:8000`); stream `ULTRA_RUNS`;
+Key defaults: HTTP `127.0.0.1:8000` (container: `0.0.0.0:8000`); stream `ULTRA_RUNS`;
 subjects `ultra.runs.jobs` / `ultra.runs.events` / `ultra.runs.cancel` /
 `ultra.data_agent.jobs` (image jobs) / `ultra.training.jobs`; ingest consumer
 `ultra-control-event-ingest`; worker durable `ultra-deepagents-worker`; partitions 64 (env chain
@@ -165,8 +165,8 @@ data); delta TTL 0 = disabled.
 
 - IDs: `domain.NewID("prefix")` → `prefix_<32 hex>`. Time: `domain.Now()` = UTC.
 - Run statuses: `queued/running/waiting_for_input/waiting_for_task/succeeded/failed/canceled`;
-  terminal check `isTerminalRunStatus`. The "live" set is ALSO hard-coded in the
-  append SQL (postgres.go ~1925) — keep them in sync.
+  terminal check `RunStatus.Finished()`. The terminal set is ALSO written out in SQL
+  (`appendRunEventIfRunActiveSQL` and others in postgres.go, queries.sql) — keep them in sync.
 - Errors: wrap with `fmt.Errorf("context: %w", err)`; classify with
   `errors.Is/As` against sentinels (`store.ErrNotFound`, `store.ErrConflict`,
   `runcontrol.ErrRunEventPredecessorPending`, `runcontrol.ErrRunEventFanoutUnavailable`).

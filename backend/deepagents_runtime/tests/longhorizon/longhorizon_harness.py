@@ -53,15 +53,15 @@ from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from langchain_core.runnables import Runnable
 from langchain_core.utils.function_calling import convert_to_openai_tool
-
 from ultra_deepagents.agent import build_research_agent
 from ultra_deepagents.checkpointing import DurableCheckpointer, InMemoryCheckpointStateStore
-from ultra_deepagents.config import RuntimeSettings
-from ultra_deepagents.runner import run_job
+from ultra_deepagents.run.events import RunEventSequencer
+from ultra_deepagents.run.job import run_job
 from ultra_deepagents.schemas import RunJobEnvelope
+from ultra_deepagents.settings import RuntimeSettings
 
-# Stable substrings of the runner's corrective prompts (asserted in runner.py's
-# own text; policies key on them to react the way a real model would).
+# What `run/prompts.py` tells an agent whose turn went wrong. The policies look for
+# it, to react the way a real model would.
 IDLE_RECOVERY_MARKER = "model stream went idle"
 STALL_RECOVERY_MARKER = "Progress stall detected"
 STALL_EXHAUSTED_MARKER = "Progress-stall guard"
@@ -72,6 +72,10 @@ STALL_EXHAUSTED_MARKER = "Progress-stall guard"
 # summarize -> keep -> next-prompt pipeline.
 CANARY_PATTERN = re.compile(r"ULTRA_CONSTRAINT_[A-Z0-9]+")
 SUMMARY_STAMP = "[scripted-summary]"
+
+# The longest scenario makes about 420 calls. A policy that waits for something that never comes
+# would go on until the memory of the machine is full, because every call keeps its prompt.
+MAX_MODEL_CALLS = 1_000
 
 _SUMMARY_MARKER: str = ""
 
@@ -246,6 +250,8 @@ class ScriptedChatModel(BaseChatModel):
 
     def _decide_message(self, messages: list[BaseMessage]) -> AIMessage:
         world: LongHorizonWorld = self.world
+        if len(world.model_calls) >= MAX_MODEL_CALLS:
+            raise AssertionError(f"the scenario did not end within {MAX_MODEL_CALLS} model calls")
         full_text = "\n".join(_message_text(message) for message in messages)
         conversation = [message for message in messages if not _is_system(message)]
         tool_result_count = sum(isinstance(message, ToolMessage) for message in conversation)
@@ -472,7 +478,7 @@ class LongHorizonWorld:
             goal=goal,
         )
         with mock.patch(
-            "ultra_deepagents.agent.build_sandbox_backend",
+            "ultra_deepagents.agent.backends.build_sandbox_backend",
             return_value=self.sandbox,
         ):
             try:
@@ -482,7 +488,7 @@ class LongHorizonWorld:
                     publish_event=self.log.publish,
                     agent_factory=factory,
                     checkpointer=checkpointer,
-                    sequence_floor=self.log.max_sequence(),
+                    sequencer=RunEventSequencer(self.run_id, start=self.log.max_sequence()),
                 )
             finally:
                 await checkpointer.flush()

@@ -8,8 +8,9 @@ test name or copy historical envelope fields without reading their consumers.
 
 - Go: `internal/eventbus/bus.go` and `nats.go`, `internal/runcontrol/service.go`,
   `internal/domain`, `internal/config/config.go`, and store append queries.
-- Python: `src/ultra_deepagents/nats_worker.py`, `events.py`, `runner.py`,
-  `schemas.py`, and `config.py`.
+- Python: `src/ultra_deepagents/worker/` (shared by all queue workers),
+  `nats_worker.py`, `run_control.py`, `run_events.py`, `run/job.py`, `run/events.py`,
+  `schemas.py`, and `settings.py`.
 - Go paths are relative to `backend/controlplane`; Python paths to
   `backend/deepagents_runtime`.
 
@@ -23,17 +24,16 @@ test name or copy historical envelope fields without reading their consumers.
 | Events base | `ULTRA_CONTROL_NATS_EVENTS_SUBJECT` | `ULTRA_NATS_EVENTS_SUBJECT`, then control variable |
 | Partitions | `ULTRA_NATS_EVENT_PARTITIONS`, then `ULTRA_CONTROL_NATS_EVENT_PARTITIONS` | Same precedence |
 | Cancel | `ULTRA_CONTROL_NATS_CANCEL_SUBJECT` | `ULTRA_NATS_CANCEL_SUBJECT`, then control variable |
-| Worker durable | Control-plane diagnostic setting | `ULTRA_DEEPAGENTS_WORKER_DURABLE` |
+| Worker durable | `ULTRA_CONTROL_NATS_WORKER_DURABLE`, only to show the queue to admins | `ULTRA_CONTROL_NATS_WORKER_DURABLE` |
 
 Run-event subjects are `<events>.p.<fnv1a32(run_id) % N>`. Both languages hash
 UTF-8 bytes with FNV-1a-32. Verify default, clamping, and invalid-value behavior on
 both sides when changing configuration, not just the happy path. Partition count
 changes require a coordinated rollout: an unconsumed partition strands events.
 
-Go owns stream policy and event-ingest consumers. Existing Python startup
-`_ensure_stream` and `_reconcile_consumer` ensure the stream and reconcile the
-worker's pull consumer. Do not confuse that existing startup behavior with
-permission for diagnostic helpers or agent tools to alter shared topology.
+Go owns the stream and the event-ingest consumers. `WorkerLoop` waits for the
+stream, and creates or updates only its own pull consumer. That is no permission
+for diagnostic helpers or agent tools to alter shared topology.
 
 ## Jobs and message identity
 
@@ -50,6 +50,17 @@ A new input is therefore stored by `buildRunMetadata`, and its key is listed in
 The first job holds the chat as the request sent it, a repeated one takes it from the
 thread. The thread also keeps what the person has removed from the chat since; the run
 names those messages (`removed_messages`), and `conversation` leaves them out.
+
+A chat that is too long for one message stays out of the job, which then says
+`messages_omitted`. The worker asks for the messages with `GET /v2/runs/{run_id}/job`
+once it has the lease. Until it has them the agent does not start: with an empty chat
+it would take the goal for all that was said. A worker from before this field does
+exactly that, so update the workers before the control plane.
+
+`earlier_files` has the name and the kind of each file on the messages before, the newest
+first (`original_name` and `resource_kind`, as in `resource_descriptors`). The run cannot
+open these files. The worker reads from them which tools and helpers a follow-up needs.
+A server from before this field sends none, and the words of the chat decide alone.
 
 Dispatch IDs distinguish deliberate requeues from a duplicate publish:
 
@@ -110,15 +121,16 @@ resume code together before changing either meaning.
 
 ## Retry, ACK, and checkpoint completion
 
-Python transient NAKs carry a delay. The shutdown delay exceeds the outstanding
-pull request's max wait so the dying worker cannot consume its own redelivery.
-The old immediate-NAK exceptions are fixed; do not reintroduce them.
+A Python worker answers each delivery with `Ack`, `Retry(delay)` or
+`Drop(reason)`, so transient NAKs carry a delay. The shutdown delay exceeds the
+outstanding pull request's max wait so the dying worker cannot consume its own
+redelivery. The old immediate-NAK exceptions are fixed; do not reintroduce them.
 
 Persist resumable work, settle terminal publication, then confirm the broker
-ACK. Delete checkpoint state only after confirmation. The current
-`_ack_message` returns success/failure; terminal paths retain and flush the
-checkpoint on failure. A lost ACK must not force an expensive run to restart
-without its resumable state.
+ACK. Delete checkpoint state only after confirmation: `Ack(after=...)` tells the
+next step whether the server confirmed it, and without a confirmation terminal
+paths retain and flush the checkpoint. A lost ACK must not force an expensive run
+to restart without its resumable state.
 
 Go ingest uses `InProgress` with explicit error classes. Transient errors
 retain events until recovery or shutdown; deterministic/unknown errors and

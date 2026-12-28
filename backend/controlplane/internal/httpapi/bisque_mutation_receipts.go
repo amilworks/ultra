@@ -89,7 +89,7 @@ func (deps ServerDeps) beginWorkerBisqueMutation(
 		EventID:   receipt.StartedID,
 		RunID:     receipt.RunID,
 		ThreadID:  receipt.ThreadID,
-		EventKind: "remote_mutation.started",
+		EventKind: domain.EventRemoteMutationStarted,
 		EventType: "bisque",
 		Level:     "info",
 		Message:   "Run-bound BisQue mutation started.",
@@ -129,7 +129,7 @@ func (deps ServerDeps) completeWorkerBisqueMutation(
 		EventID:   receipt.CompletedID,
 		RunID:     receipt.RunID,
 		ThreadID:  receipt.ThreadID,
-		EventKind: "remote_mutation.completed",
+		EventKind: domain.EventRemoteMutationCompleted,
 		EventType: "bisque",
 		Level:     "info",
 		Message:   "Run-bound BisQue mutation completed.",
@@ -163,7 +163,7 @@ func (deps ServerDeps) markWorkerBisqueMutationAmbiguous(
 		EventID:   receipt.AmbiguousID,
 		RunID:     receipt.RunID,
 		ThreadID:  receipt.ThreadID,
-		EventKind: "remote_mutation.ambiguous",
+		EventKind: domain.EventRemoteMutationAmbiguous,
 		EventType: "bisque",
 		Level:     "error",
 		Message:   "BisQue mutation outcome requires reconciliation.",
@@ -213,7 +213,7 @@ func (deps ServerDeps) workerBisqueUploadedResourceURIs(ctx context.Context, run
 			if event.Sequence > cursor {
 				cursor = event.Sequence
 			}
-			if event.EventKind != "remote_mutation.completed" || event.Payload["action"] != "bisque.upload" {
+			if event.EventKind != domain.EventRemoteMutationCompleted || event.Payload["action"] != "bisque.upload" {
 				continue
 			}
 			response, ok := jsonMapValue(event.Payload["response"])

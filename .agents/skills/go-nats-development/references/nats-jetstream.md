@@ -46,8 +46,7 @@ rules (each one a past incident):
   silently no-ops on already-deployed streams (this is exactly how the stream once
   grew unbounded to 372MB despite retention "being configured").
 
-The Python worker ALSO ensures the stream at startup (nats_worker.py:747-758),
-tolerating only "stream name already in use".
+Python workers wait for the stream and never create or change it (worker/loop.py).
 
 ## Publishers
 
@@ -76,10 +75,11 @@ when the connection is back. So a run whose first message was not confirmed stay
 and the recovery loop sends it two minutes later; a training job fails, and its caller
 is told.
 
-A message must fit the server's `max_payload` (8 MB, `deploy/nats/nats-server.conf`),
-and a job carries the whole conversation. Above it `publish` returns
-`ErrMessageTooLarge`: the run fails at once with a text for the person, HTTP answers
-413, and the recovery loop does not send the job again.
+A message must fit the server's `max_payload` (8 MB, `deploy/nats/nats-server.conf`).
+Above it `publish` returns `ErrMessageTooLarge`, and the job of a run goes out again
+without its messages (see worker-contract.md). A job that is too large even then ends
+the run at once with a text for the person: HTTP answers 413, and the recovery loop
+does not send the job again.
 
 ## Consumers
 

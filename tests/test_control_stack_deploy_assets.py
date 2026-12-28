@@ -450,12 +450,12 @@ def test_only_pr_and_release_ci_check_the_pinned_worker_lock() -> None:
         "\ndeepagents-worker-lock-check:", 1
     )[0]
     assert "uv lock --check" in lock_recipe
-    assert "uv export --quiet --frozen --no-dev --no-hashes --no-header" in lock_recipe
+    assert "uv export --quiet --frozen --no-dev --extra agent --no-hashes --no-header" in lock_recipe
     assert "--no-emit-project --no-annotate" in lock_recipe
     assert "awk" in lock_recipe
     assert "/^numpy==/" in lock_recipe
     assert "numpy_count != 1" in lock_recipe
-    assert "pyproject.toml requirements.worker-build.txt" in lock_recipe
+    assert "pyproject.toml requirements.worker-build.txt --extra agent" in lock_recipe
     assert lock_recipe.count("--constraint") == 2
     assert lock_recipe.count("--no-annotate") == 2
     assert "requirements.worker-constraints.txt" in lock_recipe

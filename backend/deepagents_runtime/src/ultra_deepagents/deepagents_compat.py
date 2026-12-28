@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
 from deepagents import FilesystemPermission
 from deepagents.backends.protocol import BackendProtocol
+from deepagents.middleware._utils import append_to_system_message
 from deepagents.middleware.filesystem import FilesystemMiddleware, FsToolName
-from langchain.agents.middleware import TodoListMiddleware
+from langchain.agents.middleware import ModelRequest, TodoListMiddleware
+from langchain.agents.middleware.types import AgentMiddleware, ModelResponse
 
 # Explicit 0.7 policy decision: writable routes adopt upstream whole-file
 # replacement semantics. Enforced permissions, not prose, protect read-only routes.
@@ -51,3 +53,34 @@ def build_deepagents_07_middleware(
         _permissions=list(permissions),
     )
     return [TodoListMiddleware(), filesystem]
+
+
+class SystemPromptAddition(AgentMiddleware[Any, Any, Any]):
+    """Adds a text to the end of the system message of each model call.
+
+    It adds and never replaces, because Deep Agents puts the list of skills and the guidance for its
+    own tools into the same message. The text outlives the summary of a long history, which rewrites
+    all other messages.
+    """
+
+    def text(self, request: ModelRequest) -> str:
+        """What to add to this call. An empty text adds nothing."""
+        raise NotImplementedError
+
+    def wrap_model_call(
+        self, request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]
+    ) -> ModelResponse:
+        return handler(self._extended(request))
+
+    async def awrap_model_call(
+        self, request: ModelRequest, handler: Callable[[ModelRequest], Awaitable[ModelResponse]]
+    ) -> ModelResponse:
+        return await handler(self._extended(request))
+
+    def _extended(self, request: ModelRequest) -> ModelRequest:
+        text = self.text(request)
+        if not text:
+            return request
+        return request.override(
+            system_message=append_to_system_message(request.system_message, text)
+        )

@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import io
-import operator
 from typing import Any
 
+from ultra_deepagents.imaging.engine_api import XYZ, ScalarPlan, ScalarVolume
 from ultra_deepagents.imaging.errors import ImageRequestError, SourceDecodeError
 from ultra_deepagents.imaging.hdf5.attrs import _is_integer_dtype, _is_numeric_dtype
 from ultra_deepagents.imaging.hdf5.dream3d import (
@@ -267,7 +267,6 @@ def atlas_png(
     *,
     component: int = 0,
     feature_ids: str | None = None,
-    **_ignored: Any,
 ) -> bytes:
     """The Z-atlas mosaic PNG matching the summary's ``atlas_scheme``.
 
@@ -368,43 +367,24 @@ def _validate_feature_identity_values(values: Any) -> tuple[int, int]:
     return minimum, maximum
 
 
-def scalar_volume(path: str, dataset_path: str, *, channel: int = 0) -> dict[str, Any]:
-    """Raw voxel buffer + ``x-volume-*`` metadata for the GPU volume renderer. The
-    preview grid is downsampled to :data:`PREVIEW_MAX_VOXELS`; ``raw_min``/``raw_max``
-    are the sampled data range so windowing works."""
-    import numpy as np
-
-    h5, dset, dt, vol, kind = _volume_context(path, dataset_path)
+def scalar_volume(path: str, dataset_path: str, *, channel: int = 0) -> ScalarVolume:
+    """The voxels of the preview grid for the 3D view."""
+    h5, dset, _dt, vol, _kind = _volume_context(path, dataset_path)
     try:
-        arr = _read_preview_volume(dset, vol, channel)
-        if arr.ndim != 3:
-            arr = np.atleast_3d(arr)
-        raw_min, raw_max = value_range(arr)
-        if not raw_max > raw_min:
-            raw_max = raw_min + 1.0
-        return {
-            "data": np.ascontiguousarray(arr, dtype="float32").tobytes(),
-            "width": int(arr.shape[2]),
-            "height": int(arr.shape[1]),
-            "depth": int(arr.shape[0]),
-            "dtype": "float32",
-            "bytes_per_voxel": 4,
-            "raw_min": raw_min,
-            "raw_max": raw_max,
-            # Identity rescale: HDF5 scalar arrays are used as raw values (no
-            # NIfTI-style scl_slope/scl_inter header). The scalar-volume envelope
-            # in imaging/service.py requires both keys, so emit the identity pair.
-            "scl_slope": 1.0,
-            "scl_inter": 0.0,
-            "channel": operator.index(channel),
-            "t": 0,
-            "source_width": int(vol["x"]),
-            "source_height": int(vol["y"]),
-            "source_depth": int(vol["z"]),
-            "downsample_x": int(vol["sx"]),
-            "downsample_y": int(vol["sy"]),
-            "downsample_z": int(vol["sz"]),
-            "preview_policy": "stride-v1",
-        }
+        voxels = _read_preview_volume(dset, vol, channel)
     finally:
         _safe_close(h5)
+    raw_min, raw_max = value_range(voxels)
+    plan = ScalarPlan(
+        channel=channel,
+        t=0,
+        source_size=XYZ(vol["x"], vol["y"], vol["z"]),
+        downsample=XYZ(vol["sx"], vol["sy"], vol["sz"]),
+        dtype="float32",
+        sampling="box",
+        preview_policy="stride-v1",
+    )
+    # A range is never empty, so that the values can be stretched over it.
+    return ScalarVolume(
+        plan, voxels.tobytes(), raw_min, raw_max if raw_max > raw_min else raw_min + 1.0
+    )

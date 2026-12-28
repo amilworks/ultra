@@ -1,21 +1,11 @@
-"""libbioimage-backed image engine for BisQue Ultra.
+"""Images, volumes and videos: what the image service answers, and what the worker derives.
 
-This package wraps the ViQi/BisQue ``libbioimage`` (``imgcnv``) engine as the
-single decode + convert backend behind the V2 image endpoints. It provides:
-
-- :mod:`~ultra_deepagents.imaging.pipelines` — pure pipeline-string builders
-  encoding the engine's read-pipeline grammar (tile/region/slice/atlas/...).
-- :mod:`~ultra_deepagents.imaging.engine` — an :class:`ImageEngine` protocol with
-  a ``LibBioImageEngine`` (real, requires ``libimgcnv.so``) and a ``StubEngine``
-  (deterministic, dependency-light) for tests and CI without the native lib.
-
-See ``planning/2026-06-11-libbioimage-engine-understanding.md`` for the engine
-contract and ``planning/2026-06-11-libbioimage-image-engine-design.md`` for how
-this fits the platform.
+- ``service`` is the HTTP service behind the image routes of the control plane, ``routes`` has
+  the routes and ``web`` what every route needs. Each read goes to a ``pool`` of processes,
+  because a decoder does one thing at a time and can crash. Derived pyramids are read from the
+  local copies of ``pyramid_cache``.
+- ``engine`` decides which reader opens a file: ``native_engine`` (libbioimage), ``bioio_engine``
+  (tifffile and bioio), ``hdf5`` or, for tests, ``stub_engine``. ``engine_api`` is what they have
+  in common.
+- ``worker`` runs the jobs: ``job`` makes tiled pyramids and ``video_export`` renders videos.
 """
-
-from __future__ import annotations
-
-from ultra_deepagents.imaging import pipelines
-
-__all__ = ["pipelines"]

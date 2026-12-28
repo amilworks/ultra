@@ -5,165 +5,187 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
-from ultra_deepagents.config import RuntimeSettings
+import httpx
+import pytest
+from fake_agent import agent_arguments
+from tool_harness import FakeControlPlane, call_tool
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.context_tools import (
     _public_stage_result,
     stage_catalog_resources,
     stage_uploaded_files,
 )
-from ultra_deepagents.resources.tools import (
-    CATALOG_REFUSED,
-    CATALOG_UNAVAILABLE,
-    build_resource_tools,
-    lens_deep_link,
-    normalize_resource_hits,
-    resolve_catalog_resources,
-    search_resources_catalog,
-    with_lens_url,
-)
+from ultra_deepagents.resources.tools import build_resource_tools
+from ultra_deepagents.settings import RuntimeSettings
+
+_SEARCH = "/v2/runs/run-now/resource-search"
+_RESOLVE = "/v2/runs/run-now/resource-resolve"
 
 
-def _settings() -> RuntimeSettings:
-    return RuntimeSettings(
-        openai_base_url="http://localhost:8001/v1",
-        openai_model="deepseek_v4",
-        control_base_url="http://control.test",
-        control_worker_token="trace-worker-secret",
-    )
-
-
-def _context(tmp: Path, *, user_id: str = "user-1", run_id: str = "run-now") -> AgentRunContext:
+def _context(tmp: Path) -> AgentRunContext:
     ws = tmp / "ws"
     ws.mkdir(parents=True, exist_ok=True)
     return AgentRunContext(
         assistant_id="ultra-research-agent",
         org_id="org-1",
-        user_id=user_id,
+        user_id="user-1",
         project_id="proj",
         thread_id="thread-now",
-        run_id=run_id,
+        run_id="run-now",
         goal="plot the middle slice of the norm CT scans",
         workspace_root=str(ws),
+        run_lease_worker_id="worker-a",
+        run_lease_token="lease-secret",
     )
 
 
-def _fake_httpx(monkeypatch, captured: dict, payload: dict) -> None:
-    class FakeResponse:
-        def raise_for_status(self):
-            return None
-
-        def json(self):
-            return payload
-
-    class FakeClient:
-        def __init__(self, timeout):
-            captured["timeout"] = timeout
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc, tb):
-            return False
-
-        def post(self, url, json, headers=None):
-            captured["url"] = url
-            captured["json"] = json
-            captured["headers"] = headers or {}
-            return FakeResponse()
-
-    monkeypatch.setattr("httpx.Client", FakeClient)
-
-
-def _fake_httpx_status_error(monkeypatch, status: int) -> None:
-    """Every POST answers `status` and raise_for_status raises the real
-    httpx.HTTPStatusError, exactly as httpx would — so _catalog_failure's
-    isinstance classification is exercised, not a lookalike."""
-    import httpx
-
-    request = httpx.Request("POST", "http://control.test/v2/runs/run-now/resource-search")
-
-    class FakeResponse:
-        def raise_for_status(self):
-            raise httpx.HTTPStatusError(
-                f"server returned {status}",
-                request=request,
-                response=httpx.Response(status, request=request),
-            )
-
-    class FakeClient:
-        def __init__(self, timeout):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc, tb):
-            return False
-
-        def post(self, url, json, headers=None):
-            return FakeResponse()
-
-    monkeypatch.setattr("httpx.Client", FakeClient)
-
-
-def test_search_resources_posts_run_anchored_request(monkeypatch, tmp_path):
-    captured: dict = {}
-    _fake_httpx(
-        monkeypatch,
-        captured,
-        {
-            "resources": [
-                {
-                    "resource_id": "file_norm_ct",
-                    "original_name": "norm_ct_1.tiff",
-                    "resource_kind": "image",
-                }
-            ],
-            "total_count": 1,
-        },
+def _call(name: str, tmp: Path, /, **arguments: Any) -> dict[str, Any]:
+    settings = RuntimeSettings(
+        control_base_url="http://control.test", control_worker_token="trace-worker-secret"
     )
-    result = search_resources_catalog(
-        _settings(), context=_context(tmp_path), query="norm", kind="image", limit=20
+    tools = build_resource_tools(settings, upload_roots=(str(tmp / "uploads"),))
+    return json.loads(call_tool(tools, name, _context(tmp), **arguments))
+
+
+def _hit(resource_id: str, name: str) -> dict[str, str]:
+    return {
+        "resource_id": resource_id,
+        "original_name": name,
+        "source_type": "upload",
+        "lens_url": f"https://ultra.example.edu/?view=lens&resource={resource_id}",
+    }
+
+
+def test_a_search_is_made_for_the_run_and_its_owner(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    found = {"resources": [_hit("file_norm_ct", "norm_ct_1.tiff")], "total_count": 7}
+    control = FakeControlPlane(monkeypatch, {_SEARCH: found})
+
+    answer = _call("search_resources", tmp_path, query=" norm ", kind="image", source=" ", limit=20)
+
+    assert answer == {"ok": True, **found}
+    assert control.sent == [
+        (f"http://control.test{_SEARCH}", {"query": "norm", "limit": 20, "kind": "image"})
+    ]
+    headers = control.requests[0].headers
+    assert {name: value for name, value in headers.items() if name.startswith("x-ultra-")} == {
+        "x-ultra-worker-token": "trace-worker-secret",
+        "x-ultra-run-id": "run-now",
+        "x-ultra-user-id": "user-1",
+        "x-ultra-org-id": "org-1",
+        "x-ultra-worker-id": "worker-a",
+        "x-ultra-run-lease-token": "lease-secret",
+    }
+
+
+def test_a_search_has_a_limit(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    control = FakeControlPlane(monkeypatch, {_SEARCH: {"resources": [], "total_count": 0}})
+
+    _call("search_resources", tmp_path, source="bisque_import")
+    for limit in (0, -5, 5000):
+        _call("search_resources", tmp_path, limit=limit)
+
+    assert [body for _, body in control.sent] == [
+        {"query": "", "limit": 50, "source": "bisque_import"},
+        {"query": "", "limit": 50},
+        {"query": "", "limit": 1},
+        {"query": "", "limit": 100},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("answer", "code", "message"),
+    [
+        ((401, {"error": "invalid worker token"}), "catalog_refused", "invalid worker token"),
+        ((404, {"error": "not found"}), "catalog_refused", "not found"),
+        ((501, {"error": "no catalog here"}), "catalog_refused", "no catalog here"),
+        ((500, {"error": "internal error"}), "catalog_unavailable", "internal error"),
+        ((503, {"error": "starting"}), "catalog_unavailable", "starting"),
+        (
+            httpx.ConnectError("http://control.test refused"),
+            "catalog_unavailable",
+            "No answer from the control plane (ConnectError)",
+        ),
+        (
+            httpx.ReadTimeout("http://control.test is slow"),
+            "catalog_unavailable",
+            "The control plane did not answer in time",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    ("name", "path", "arguments"),
+    [
+        ("search_resources", _SEARCH, {}),
+        ("stage_resource_for_analysis", _RESOLVE, {"resource_ids": "file_a"}),
+    ],
+)
+def test_a_failure_says_whether_the_catalog_refused_or_could_not_answer(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    name: str,
+    path: str,
+    arguments: dict[str, str],
+    answer: Any,
+    code: str,
+    message: str,
+) -> None:
+    FakeControlPlane(monkeypatch, {path: answer})
+
+    assert _call(name, tmp_path, **arguments) == {
+        "ok": False,
+        "error": code,
+        "message": message,
+        "retryable": code == "catalog_unavailable",
+    }
+
+
+@pytest.mark.parametrize(
+    "resource_ids", ["file_a, file_gone", '["file_a", "file_gone"]', ["file_a", " file_gone "]]
+)
+def test_staging_copies_what_the_owner_may_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, resource_ids: Any
+) -> None:
+    uploads = tmp_path / "uploads"
+    uploads.mkdir()
+    (uploads / "file_a__a.tiff").write_bytes(b"TIFF")
+    readable = [_hit("file_a", "a.tiff"), _hit("file_gone", "gone.tiff")]
+    control = FakeControlPlane(
+        monkeypatch, {_RESOLVE: {"resources": readable, "missing": ["file_other"]}}
     )
-    assert captured["url"] == "http://control.test/v2/runs/run-now/resource-search"
-    assert captured["headers"]["X-Ultra-Worker-Token"] == "trace-worker-secret"
-    assert captured["headers"]["X-Ultra-Run-Id"] == "run-now"
-    assert captured["headers"]["X-Ultra-User-Id"] == "user-1"
-    assert captured["json"] == {"query": "norm", "limit": 20, "kind": "image"}
-    assert result["ok"] is True
-    assert result["resources"][0]["resource_id"] == "file_norm_ct"
-    assert result["total_count"] == 1
+
+    answer = _call("stage_resource_for_analysis", tmp_path, resource_ids=resource_ids)
+
+    assert control.sent == [
+        (f"http://control.test{_RESOLVE}", {"resource_ids": ["file_a", "file_gone"]})
+    ]
+    assert answer["ok"] is True
+    assert answer["missing"] == ["file_other"]
+    (staged,) = answer["staged_resources"]
+    assert staged["resource_id"] == "file_a"
+    assert staged["sandbox_path"] == "/workspace/staged_resources/file_a/a.tiff"
+    assert (tmp_path / "ws" / "staged_resources" / "file_a" / "a.tiff").read_bytes() == b"TIFF"
+    # The link is for the reader of the answer. The bytes come from the upload store, by the id.
+    assert staged["lens_url"] == readable[0]["lens_url"]
+    # Unavailable records carry no link: there is nothing to open.
+    (unavailable,) = answer["unavailable"]
+    assert unavailable["resource_id"] == "file_gone"
+    assert "lens_url" not in unavailable
+    assert str(tmp_path) not in json.dumps(answer)
 
 
-def test_search_resources_handles_errors_gracefully(monkeypatch, tmp_path):
-    def boom(*a, **k):
-        raise RuntimeError("control plane down")
+def test_staging_needs_an_id(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    control = FakeControlPlane(monkeypatch, {})
 
-    monkeypatch.setattr("httpx.Client", boom)
-    result = search_resources_catalog(_settings(), context=_context(tmp_path), query="x")
-    assert result["ok"] is False
-    assert result["resources"] == []
-
-
-def test_resolve_resources_posts_resource_ids(monkeypatch, tmp_path):
-    captured: dict = {}
-    _fake_httpx(
-        monkeypatch,
-        captured,
-        {
-            "resources": [{"resource_id": "file_a", "original_name": "a.tiff"}],
-            "missing": ["file_b"],
-        },
-    )
-    result = resolve_catalog_resources(
-        _settings(), context=_context(tmp_path), resource_ids=["file_a", "file_b"]
-    )
-    assert captured["url"] == "http://control.test/v2/runs/run-now/resource-resolve"
-    assert captured["json"] == {"resource_ids": ["file_a", "file_b"]}
-    assert result["resources"][0]["resource_id"] == "file_a"
-    assert result["missing"] == ["file_b"]
+    assert _call("stage_resource_for_analysis", tmp_path, resource_ids=" , ") == {
+        "ok": False,
+        "error": "no_resource_ids",
+        "retryable": False,
+    }
+    assert control.requests == []
 
 
 def test_stage_catalog_resources_copies_owned_file_into_workspace(tmp_path):
@@ -343,38 +365,23 @@ def test_stage_catalog_resources_rejects_unsafe_resource_id_before_glob(tmp_path
 
 
 def test_resource_tools_registered_only_for_authenticated_runs(tmp_path):
-    import ultra_deepagents.agent as agent_module
-
     settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:9/v1",
-        openai_model="deepseek_v4",
         workspace_root=str(tmp_path / "ws"),
         memory_root=str(tmp_path / "mem"),
         artifact_root=str(tmp_path / "art"),
     )
 
     def names_for(user_id: str) -> set[str]:
-        captured: dict = {}
-        orig = agent_module.create_deep_agent
-        agent_module.create_deep_agent = lambda **k: captured.update(k) or "x"
-        try:
-            agent_module.build_research_agent(
-                settings,
-                model=object(),
-                workspace_dir=tmp_path / "ws" / "r",
-                context=AgentRunContext(
-                    assistant_id="a",
-                    org_id="o",
-                    user_id=user_id,
-                    project_id="p",
-                    thread_id="t",
-                    run_id="r",
-                    goal="analyze my data",
-                ),
-            )
-        finally:
-            agent_module.create_deep_agent = orig
-        return {getattr(t, "name", "") for t in captured["tools"]}
+        context = AgentRunContext(
+            assistant_id="a",
+            org_id="o",
+            user_id=user_id,
+            project_id="p",
+            thread_id="t",
+            run_id="r",
+            goal="analyze my data",
+        )
+        return {tool.name for tool in agent_arguments(settings, context)["tools"]}
 
     authed = names_for("researcher-1")
     assert "search_resources" in authed
@@ -383,313 +390,3 @@ def test_resource_tools_registered_only_for_authenticated_runs(tmp_path):
     anon = names_for("")
     assert "search_resources" not in anon
     assert "stage_resource_for_analysis" not in anon
-
-
-# ---------------------------------------------------------------------------
-# Lens deep links: the model cites the control plane's lens_url verbatim; when an
-# older control plane omits it the worker synthesizes the relative form, but only
-# for ids that pass the same safe-id charset the staging path enforces.
-# ---------------------------------------------------------------------------
-
-
-def test_with_lens_url_keeps_control_plane_link_verbatim():
-    hit = {
-        "resource_id": "file_norm_ct",
-        "original_name": "norm_ct_1.tiff",
-        "lens_url": "https://ultra.example.edu/?view=lens&resource=file_norm_ct",
-    }
-    assert with_lens_url(hit) is hit
-    # A relative control-plane link is equally authoritative — no rewriting.
-    relative = {"resource_id": "file_a", "lens_url": "/?view=lens&resource=file_a"}
-    assert with_lens_url(relative)["lens_url"] == "/?view=lens&resource=file_a"
-
-
-def test_with_lens_url_synthesizes_relative_link_for_safe_id():
-    assert with_lens_url({"resource_id": "file_norm.ct:1-2_x"}) == {
-        "resource_id": "file_norm.ct:1-2_x",
-        "lens_url": "/?view=lens&resource=file_norm.ct%3A1-2_x",
-    }
-    # Surrounding whitespace is not part of the id; the record itself is untouched.
-    padded = with_lens_url({"resource_id": "  file_b  ", "original_name": "b.tiff"})
-    assert padded["lens_url"] == "/?view=lens&resource=file_b"
-    assert padded["resource_id"] == "  file_b  "
-    assert padded["original_name"] == "b.tiff"
-
-
-def test_with_lens_url_never_synthesizes_for_unsafe_or_absent_ids():
-    for bad in ("../../etc/passwd", "a/b", "*", "id with space", "x&y=1", "id#frag", "", "   "):
-        hit = with_lens_url({"resource_id": bad, "original_name": "x"})
-        assert "lens_url" not in hit, bad
-    assert "lens_url" not in with_lens_url({"original_name": "no-id.tiff"})
-    assert "lens_url" not in with_lens_url({"resource_id": 42})
-    assert "lens_url" not in with_lens_url({"resource_id": ["file_a"]})
-
-
-def test_with_lens_url_replaces_blank_or_non_string_lens_url():
-    # A non-string lens_url cannot be emitted to the model as a link; it is dropped
-    # and re-synthesized for a safe id, or dropped outright for an unsafe one.
-    assert with_lens_url({"resource_id": "file_a", "lens_url": ""})["lens_url"] == (
-        "/?view=lens&resource=file_a"
-    )
-    assert with_lens_url({"resource_id": "file_a", "lens_url": None})["lens_url"] == (
-        "/?view=lens&resource=file_a"
-    )
-    assert with_lens_url({"resource_id": "file_a", "lens_url": {"href": "x"}})["lens_url"] == (
-        "/?view=lens&resource=file_a"
-    )
-    assert "lens_url" not in with_lens_url({"resource_id": "a/b", "lens_url": 7})
-
-
-def test_lens_deep_link_percent_encodes_every_reserved_character():
-    assert lens_deep_link("file_a") == "/?view=lens&resource=file_a"
-    assert lens_deep_link("a&b=c#d/e f") == "/?view=lens&resource=a%26b%3Dc%23d%2Fe%20f"
-
-
-def test_normalize_resource_hits_drops_non_dict_entries():
-    assert normalize_resource_hits(None) == []
-    assert normalize_resource_hits("file_a") == []
-    assert normalize_resource_hits([None, "x", 3, {"resource_id": "file_a"}]) == [
-        {"resource_id": "file_a", "lens_url": "/?view=lens&resource=file_a"}
-    ]
-
-
-def test_search_resources_passes_lens_url_through_and_synthesizes_missing(monkeypatch, tmp_path):
-    captured: dict = {}
-    _fake_httpx(
-        monkeypatch,
-        captured,
-        {
-            "resources": [
-                {
-                    "resource_id": "file_abs",
-                    "original_name": "abs.tiff",
-                    "lens_url": "https://ultra.example.edu/?view=lens&resource=file_abs",
-                },
-                {"resource_id": "file_rel", "original_name": "rel.tiff"},
-                {"resource_id": "../evil", "original_name": "evil"},
-                "not-a-hit",
-            ],
-            "total_count": 3,
-        },
-    )
-    result = search_resources_catalog(_settings(), context=_context(tmp_path), query="x")
-    assert result["ok"] is True
-    by_id = {hit["resource_id"]: hit for hit in result["resources"]}
-    assert by_id["file_abs"]["lens_url"] == (
-        "https://ultra.example.edu/?view=lens&resource=file_abs"
-    )
-    assert by_id["file_rel"]["lens_url"] == "/?view=lens&resource=file_rel"
-    assert "lens_url" not in by_id["../evil"]
-    assert len(result["resources"]) == 3
-    assert result["total_count"] == 3
-
-
-def test_search_resources_total_count_ignores_bool_and_non_int(monkeypatch, tmp_path):
-    for total in (True, "7", 3.5, None):
-        _fake_httpx(monkeypatch, {}, {"resources": [], "total_count": total})
-        result = search_resources_catalog(_settings(), context=_context(tmp_path), query="x")
-        assert result["total_count"] == 0, total
-
-
-def test_search_resources_failure_carries_machine_readable_reason_without_host_details(
-    monkeypatch, tmp_path
-):
-    class CatalogDownError(RuntimeError):
-        pass
-
-    def boom(*a, **k):
-        raise CatalogDownError("POST http://control.test/v2/runs/run-now/resource-search refused")
-
-    monkeypatch.setattr("httpx.Client", boom)
-    result = search_resources_catalog(_settings(), context=_context(tmp_path), query="x")
-    assert result == {
-        "ok": False,
-        "error": CATALOG_UNAVAILABLE,
-        "reason": "CatalogDownError",
-        "resources": [],
-    }
-    # The control-plane URL is an operator fact and never reaches the model.
-    assert "control.test" not in json.dumps(result)
-
-
-def test_resolve_resources_failure_carries_machine_readable_reason(monkeypatch, tmp_path):
-    def boom(*a, **k):
-        raise TimeoutError("http://control.test timed out")
-
-    monkeypatch.setattr("httpx.Client", boom)
-    result = resolve_catalog_resources(
-        _settings(), context=_context(tmp_path), resource_ids=["file_a", "file_b"]
-    )
-    assert result["ok"] is False
-    assert result["error"] == CATALOG_UNAVAILABLE
-    assert result["reason"] == "TimeoutError"
-    assert result["missing"] == ["file_a", "file_b"]
-    assert "control.test" not in json.dumps(result)
-
-
-def test_catalog_answer_statuses_split_refused_from_unavailable(monkeypatch, tmp_path):
-    # A status the catalog ANSWERED with is a refusal when it cannot change on
-    # retry (4xx auth/permissions/config, and 501 for an unserved endpoint) and
-    # an outage when it can (other 5xx). The status reaches the model as the
-    # reason; the host never does.
-    cases = [
-        (401, CATALOG_REFUSED),
-        (404, CATALOG_REFUSED),
-        (501, CATALOG_REFUSED),
-        (500, CATALOG_UNAVAILABLE),
-        (503, CATALOG_UNAVAILABLE),
-    ]
-    for status, expected_error in cases:
-        _fake_httpx_status_error(monkeypatch, status)
-        result = search_resources_catalog(_settings(), context=_context(tmp_path), query="x")
-        assert result == {
-            "ok": False,
-            "error": expected_error,
-            "reason": f"http_{status}",
-            "resources": [],
-        }, status
-        assert "control.test" not in json.dumps(result)
-
-
-def test_resolve_resources_refused_status_carries_http_reason(monkeypatch, tmp_path):
-    _fake_httpx_status_error(monkeypatch, 401)
-    result = resolve_catalog_resources(
-        _settings(), context=_context(tmp_path), resource_ids=["file_a"]
-    )
-    assert result["ok"] is False
-    assert result["error"] == CATALOG_REFUSED
-    assert result["reason"] == "http_401"
-    assert result["missing"] == ["file_a"]
-    assert "control.test" not in json.dumps(result)
-
-
-def test_resolve_resources_normalizes_lens_url_on_hits(monkeypatch, tmp_path):
-    _fake_httpx(
-        monkeypatch,
-        {},
-        {
-            "resources": [
-                {"resource_id": "file_a", "original_name": "a.tiff"},
-                {
-                    "resource_id": "file_b",
-                    "original_name": "b.tiff",
-                    "lens_url": "https://ultra.example.edu/?view=lens&resource=file_b",
-                },
-            ],
-            "missing": [],
-        },
-    )
-    result = resolve_catalog_resources(
-        _settings(), context=_context(tmp_path), resource_ids=["file_a", "file_b"]
-    )
-    links = {hit["resource_id"]: hit["lens_url"] for hit in result["resources"]}
-    assert links == {
-        "file_a": "/?view=lens&resource=file_a",
-        "file_b": "https://ultra.example.edu/?view=lens&resource=file_b",
-    }
-
-
-def _tool_runtime(context: AgentRunContext):
-    from langchain.tools import ToolRuntime
-
-    return ToolRuntime(
-        state={},
-        context=context,
-        config={},
-        stream_writer=lambda _: None,
-        tool_call_id="call-1",
-        store=None,
-        tools=[],
-    )
-
-
-def test_stage_tool_stamps_lens_url_on_staged_records_without_using_it_for_io(
-    monkeypatch, tmp_path
-):
-    uploads = tmp_path / "uploads"
-    uploads.mkdir()
-    (uploads / "file_a__a.tiff").write_bytes(b"TIFF")
-    # A hostile lens_url must never influence where bytes come from: the staged
-    # record still resolves through the upload store by id and keeps the link only
-    # as presentation metadata.
-    captured: dict = {}
-    _fake_httpx(
-        monkeypatch,
-        captured,
-        {
-            "resources": [
-                {
-                    "resource_id": "file_a",
-                    "original_name": "a.tiff",
-                    "source_type": "upload",
-                    "lens_url": "https://ultra.example.edu/?view=lens&resource=file_a",
-                },
-                {"resource_id": "file_gone", "original_name": "gone.tiff", "source_type": "upload"},
-            ],
-            "missing": ["file_other"],
-        },
-    )
-    tools = {t.name: t for t in build_resource_tools(_settings(), upload_roots=(str(uploads),))}
-    context = _context(tmp_path)
-    raw = tools["stage_resource_for_analysis"].invoke(
-        {"resource_ids": "file_a, file_gone", "runtime": _tool_runtime(context)}
-    )
-    public = json.loads(raw)
-    assert captured["json"] == {"resource_ids": ["file_a", "file_gone"]}
-    assert public["ok"] is True
-    assert public["missing"] == ["file_other"]
-    (staged,) = public["staged_resources"]
-    assert staged["resource_id"] == "file_a"
-    assert staged["sandbox_path"] == "/workspace/staged_resources/file_a/a.tiff"
-    assert staged["lens_url"] == "https://ultra.example.edu/?view=lens&resource=file_a"
-    assert (
-        Path(context.workspace_root) / "staged_resources" / "file_a" / "a.tiff"
-    ).read_bytes() == (b"TIFF")
-    # Unavailable records carry no link: there is nothing to open.
-    (unavailable,) = public["unavailable"]
-    assert unavailable["resource_id"] == "file_gone"
-    assert "lens_url" not in unavailable
-    assert str(uploads) not in raw
-
-
-def test_stage_tool_forwards_catalog_unavailable_error_and_reason(monkeypatch, tmp_path):
-    def boom(*a, **k):
-        raise ConnectionError("http://control.test refused")
-
-    monkeypatch.setattr("httpx.Client", boom)
-    tools = {t.name: t for t in build_resource_tools(_settings())}
-    raw = tools["stage_resource_for_analysis"].invoke(
-        {"resource_ids": ["file_a"], "runtime": _tool_runtime(_context(tmp_path))}
-    )
-    assert json.loads(raw) == {
-        "ok": False,
-        "error": CATALOG_UNAVAILABLE,
-        "reason": "ConnectionError",
-    }
-    assert "control.test" not in raw
-
-
-def test_stage_tool_forwards_catalog_refused_error_and_reason(monkeypatch, tmp_path):
-    _fake_httpx_status_error(monkeypatch, 401)
-    tools = {t.name: t for t in build_resource_tools(_settings())}
-    raw = tools["stage_resource_for_analysis"].invoke(
-        {"resource_ids": ["file_a"], "runtime": _tool_runtime(_context(tmp_path))}
-    )
-    assert json.loads(raw) == {"ok": False, "error": CATALOG_REFUSED, "reason": "http_401"}
-    assert "control.test" not in raw
-
-
-def test_search_tool_output_carries_lens_url_and_describes_it(monkeypatch, tmp_path):
-    _fake_httpx(
-        monkeypatch,
-        {},
-        {"resources": [{"resource_id": "file_a", "original_name": "a.tiff"}], "total_count": 1},
-    )
-    tools = {t.name: t for t in build_resource_tools(_settings())}
-    search = tools["search_resources"]
-    description = str(search.description).lower()
-    assert "lens_url" in description
-    assert "the resources tab" in description
-    assert "catalog_unavailable" in description
-    raw = search.invoke({"query": "a", "runtime": _tool_runtime(_context(tmp_path))})
-    assert json.loads(raw)["resources"][0]["lens_url"] == "/?view=lens&resource=file_a"

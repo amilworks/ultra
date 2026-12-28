@@ -42,6 +42,7 @@ class EventKind(StrEnum):
     ARTIFACT_CREATED = "artifact.created"
     TRACE_MESSAGE_DELTA = "trace.message.delta"
     TRACE_REASONING_DELTA = "trace.reasoning.delta"
+    TRACE_MODEL_PROMPT = "trace.model.prompt"
     TRACE_MODEL_STALLED = "trace.model.stalled"
     TRACE_MODEL_TERMINAL = "trace.model.terminal"
     TRACE_HISTORY_QUARANTINED = "trace.history.quarantined"

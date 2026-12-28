@@ -35,6 +35,7 @@ affected behavior. Personal deployment access stays in local, ignored skills.
 - Go and PostgreSQL own durable product state. NATS transports at-least-once messages; Python executes leased work; the frontend projects durable truth.
 - Trace shared fields from producer through durable consumer, API, frontend normalization, and replay tests. Preserve ownership, idempotency, ordering, lease fencing, and terminal immutability.
 - Edit the sqlc sources, then regenerate through `make control-generate`. Generated code is not the source of truth. `backend/controlplane/api/openapi.yaml` is written by hand, and tests read it.
+- `backend/shared/` has what several languages must agree on: the statuses, events, queues and headers of a run, the limits of image requests, the special image formats, and the recipes of video exports. A test on each side compares its names and numbers with these files.
 - Scientific behavior needs source identity, selectors, units, calibration, and numeric evidence. A plausible image or successful HTTP response alone cannot qualify it.
 - Use current code, tests, package manifests, and CI as authority. Local `.claude/napkin.md`, when present, is a short correction index; its topic notes are conditional context, not a task list.
 

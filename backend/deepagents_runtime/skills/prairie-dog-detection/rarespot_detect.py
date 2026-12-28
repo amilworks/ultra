@@ -150,7 +150,6 @@ def main(argv: list[str] | None = None) -> int:
         weights_path=weights_path,
         weights=weights,
         yolov5_path=args.yolov5,
-        artifact_root=out_dir,
         spectral=args.spectral,
         stability=args.stability,
         **overrides,

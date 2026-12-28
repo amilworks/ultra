@@ -679,7 +679,6 @@ LIMIT 1`,
 }
 
 func (s *PostgresStore) UpsertWorkerHeartbeat(ctx context.Context, input domain.UpsertWorkerHeartbeatInput) (domain.WorkerHeartbeatRecord, error) {
-	now := domain.Now()
 	workerID := strings.TrimSpace(input.WorkerID)
 	if workerID == "" {
 		return domain.WorkerHeartbeatRecord{}, ErrConflict
@@ -692,22 +691,14 @@ func (s *PostgresStore) UpsertWorkerHeartbeat(ctx context.Context, input domain.
 	if status == "" {
 		status = "alive"
 	}
-	heartbeatAt := input.LastHeartbeatAt
-	if heartbeatAt.IsZero() {
-		heartbeatAt = now
-	}
-	heartbeatAt = heartbeatAt.UTC()
-	startedAt := input.StartedAt
-	if startedAt.IsZero() {
-		startedAt = heartbeatAt
-	}
-	startedAt = startedAt.UTC()
+	// Like the leases, the time is that of the database.
 	row := s.pool.QueryRow(ctx, `
 INSERT INTO control_worker_heartbeats (
   worker_id, worker_kind, status, current_run_id, hostname, version,
   started_at, last_heartbeat_at, updated_at, metadata
 )
-VALUES ($1, $2, $3, NULLIF($4, ''), NULLIF($5, ''), NULLIF($6, ''), $7, $8, $9, $10)
+VALUES ($1, $2, $3, NULLIF($4, ''), NULLIF($5, ''), NULLIF($6, ''),
+        COALESCE($7, $8, clock_timestamp()), COALESCE($8, clock_timestamp()), clock_timestamp(), $9)
 ON CONFLICT (worker_id) DO UPDATE
 SET worker_kind = EXCLUDED.worker_kind,
     status = EXCLUDED.status,
@@ -725,9 +716,8 @@ RETURNING `+workerHeartbeatColumns,
 		strings.TrimSpace(input.CurrentRunID),
 		strings.TrimSpace(input.Hostname),
 		strings.TrimSpace(input.Version),
-		startedAt,
-		heartbeatAt,
-		now,
+		nullableTimestamptz(input.StartedAt),
+		nullableTimestamptz(input.LastHeartbeatAt),
 		jsonBytes(input.Metadata),
 	)
 	return scanWorkerHeartbeat(row)
@@ -1373,7 +1363,7 @@ func (s *PostgresStore) UpdateRunStatus(ctx context.Context, runID string, statu
 			if getErr != nil {
 				return domain.RunRecord{}, getErr
 			}
-			if isTerminalRunStatus(existing.Status) {
+			if existing.Status.Finished() {
 				return existing, nil
 			}
 		}
@@ -1393,7 +1383,7 @@ func (s *PostgresStore) CompleteRun(ctx context.Context, input domain.CompleteRu
 		}
 		run = runFromRow(row)
 		succeeded := run.Status == domain.RunStatusSucceeded
-		if isTerminalRunStatus(run.Status) && !succeeded {
+		if run.Status.Finished() && !succeeded {
 			return nil
 		}
 		if err := appendCompletedAssistantMessageTx(ctx, tx, run, responseText); err != nil {
@@ -1879,6 +1869,73 @@ FROM control_runs WHERE created_at >= $1 GROUP BY 1 ORDER BY 1
 		hours = append(hours, hour)
 	}
 	return hours, rows.Err()
+}
+
+// AdminRunActivity sums up the events of each of these runs.
+func (s *PostgresStore) AdminRunActivity(ctx context.Context, runIDs []string) (map[string]domain.AdminRunActivity, error) {
+	rows, err := s.pool.Query(ctx, `
+SELECT run.run_id,
+  COALESCE(events, 0), COALESCE(deltas, 0), COALESCE(tool_calls, 0), COALESCE(artifacts, 0), COALESCE(heartbeats, 0),
+  first_delta, first_tool_call, first_artifact,
+  COALESCE(latest.event_kind, ''), latest.ts, latest.sequence_number,
+  COALESCE(tool.payload->>'tool_name', ''), tool.ts,
+  worker_id, lease_token, lease_expires_at, lease.created_at, lease.updated_at, clock_timestamp()
+FROM unnest($1::text[]) AS run(run_id)
+LEFT JOIN (
+  SELECT run_id,
+    count(*)::int AS events,
+    count(*) FILTER (WHERE event_kind = 'message.delta')::int AS deltas,
+    count(*) FILTER (WHERE event_kind = 'tool_call.started')::int AS tool_calls,
+    count(*) FILTER (WHERE event_kind = 'artifact.created')::int AS artifacts,
+    count(*) FILTER (WHERE event_kind = 'run.heartbeat')::int AS heartbeats,
+    min(ts) FILTER (WHERE event_kind = 'message.delta') AS first_delta,
+    min(ts) FILTER (WHERE event_kind = 'tool_call.started') AS first_tool_call,
+    min(ts) FILTER (WHERE event_kind = 'artifact.created') AS first_artifact,
+    max(sequence_number) AS last_event,
+    max(sequence_number) FILTER (WHERE starts_with(event_kind, 'tool_call.')) AS last_tool_event
+  FROM control_run_events WHERE run_id = ANY($1) GROUP BY run_id
+) counted ON counted.run_id = run.run_id
+LEFT JOIN control_run_events latest ON latest.run_id = run.run_id AND latest.sequence_number = last_event
+LEFT JOIN control_run_events tool ON tool.run_id = run.run_id AND tool.sequence_number = last_tool_event
+LEFT JOIN control_run_leases lease ON lease.run_id = run.run_id
+`, runIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	runs := make(map[string]domain.AdminRunActivity, len(runIDs))
+	for rows.Next() {
+		var (
+			runID                     string
+			run                       domain.AdminRunActivity
+			workerID, token           pgtype.Text
+			expires, created, updated pgtype.Timestamptz
+			readAt                    time.Time
+		)
+		if err := rows.Scan(
+			&runID,
+			&run.EventCount, &run.MessageDeltaCount, &run.ToolCallCount, &run.ArtifactCount, &run.HeartbeatCount,
+			&run.FirstDeltaAt, &run.FirstToolAt, &run.FirstArtifactAt,
+			&run.LastEventKind, &run.LastEventAt, &run.LastEventSequence,
+			&run.LastToolName, &run.LastToolAt,
+			&workerID, &token, &expires, &created, &updated, &readAt,
+		); err != nil {
+			return nil, err
+		}
+		for _, at := range []*time.Time{run.FirstDeltaAt, run.FirstToolAt, run.FirstArtifactAt, run.LastEventAt, run.LastToolAt} {
+			if at != nil {
+				*at = at.UTC()
+			}
+		}
+		if token.Valid {
+			run.Lease = &domain.RunLeaseRecord{RunID: runID, Lease: domain.Lease{
+				WorkerID: workerID.String, LeaseToken: token.String, LeaseExpiresAt: expires.Time.UTC(),
+				CreatedAt: created.Time.UTC(), UpdatedAt: updated.Time.UTC(), ReadAt: readAt.UTC(),
+			}}
+		}
+		runs[runID] = run
+	}
+	return runs, rows.Err()
 }
 
 // AdminToolUsage counts, for each tool, the runs that called it since a time. The most
@@ -4455,7 +4512,7 @@ func scanRunTokenUsage(row scanner) (domain.RunTokenUsageRecord, error) {
 }
 
 const workerHeartbeatColumns = `worker_id, worker_kind, status, COALESCE(current_run_id, ''), COALESCE(hostname, ''), COALESCE(version, ''),
-  started_at, last_heartbeat_at, updated_at, metadata`
+  started_at, last_heartbeat_at, updated_at, metadata, clock_timestamp()`
 
 func scanWorkerHeartbeat(row scanner) (domain.WorkerHeartbeatRecord, error) {
 	var worker domain.WorkerHeartbeatRecord
@@ -4471,6 +4528,7 @@ func scanWorkerHeartbeat(row scanner) (domain.WorkerHeartbeatRecord, error) {
 		&worker.LastHeartbeatAt,
 		&worker.UpdatedAt,
 		&metadata,
+		&worker.ReadAt,
 	); err != nil {
 		return domain.WorkerHeartbeatRecord{}, mapPgError(err)
 	}

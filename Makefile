@@ -224,13 +224,13 @@ deepagents-worker-lock: ## Regenerate the hash-locked production Deep Agents wor
 	trap 'rm -rf -- "$$worker_lock_tmp_dir"' EXIT; \
 	cd backend/deepagents_runtime; \
 	uv lock --check; \
-	uv export --quiet --frozen --no-dev --no-hashes --no-header \
+	uv export --quiet --frozen --no-dev --extra agent --no-hashes --no-header \
 		--no-emit-project --no-annotate \
 		--output-file "$$worker_lock_tmp_dir/canonical-export.txt"; \
 	awk 'BEGIN { numpy_count = 0 } /^numpy==/ { numpy_count++; next } { print } END { if (numpy_count != 1) { print "expected exactly one canonical numpy pin" > "/dev/stderr"; exit 1 } }' \
 		"$$worker_lock_tmp_dir/canonical-export.txt" \
 		> "$$worker_lock_tmp_dir/canonical-constraints.txt"; \
-	uv pip compile pyproject.toml requirements.worker-build.txt \
+	uv pip compile pyproject.toml requirements.worker-build.txt --extra agent \
 		--constraint "$$worker_lock_tmp_dir/canonical-constraints.txt" \
 		--constraint requirements.worker-constraints.txt \
 		--python-version 3.11 \
@@ -283,16 +283,19 @@ deepagents-worker-env-check: ## Prove the hash-locked worker closure and local b
 deepagents-test: ## Run Python Deep Agents runtime tests
 	cd backend/deepagents_runtime && uv run --frozen --python 3.11 --extra dev pytest -q
 
-deepagents-worker-test: ## Run Deep Agents worker transport, lease, and redelivery tests
-	cd backend/deepagents_runtime && uv run --frozen --python 3.11 --extra dev pytest -q tests/test_worker_transport.py
+deepagents-worker-test: ## Run Deep Agents worker transport, lease, redelivery, and resume tests
+	cd backend/deepagents_runtime && uv run --frozen --python 3.11 --extra dev pytest -q tests/test_worker_*.py tests/test_run_control.py tests/test_run_events.py tests/test_checkpoint_resume.py
 
 deepagents-autonomy-test: ## Run deterministic Deep Agents autonomy quality and routing tests
 	cd backend/deepagents_runtime && uv run --frozen --python 3.11 --extra dev pytest -q \
 		tests/test_live_trace.py \
-		tests/test_runner_paper_preload.py
+		tests/test_run_job*.py \
+		tests/test_run_papers.py \
+		tests/test_run_usage.py
 
 deepagents-smoke: ## Probe the configured Python Deep Agents vLLM model endpoint
-	cd backend/deepagents_runtime && OPENAI_BASE_URL=$${OPENAI_BASE_URL:-http://127.0.0.1:8003/v1} OPENAI_MODEL=$${OPENAI_MODEL:-deepseek_v4} uv run --python 3.11 python -m ultra_deepagents.smoke
+	OPENAI_BASE_URL=$${OPENAI_BASE_URL:-http://127.0.0.1:8003/v1} OPENAI_MODEL=$${OPENAI_MODEL:-deepseek_v4} \
+		$(RUNTIME_RUN) python backend/deepagents_runtime/tools/smoke.py
 
 frontend-autonomy-test: ## Run frontend autonomous-chat recovery and artifact hydration tests
 	pnpm --dir frontend exec vitest run \
@@ -303,46 +306,40 @@ frontend-autonomy-test: ## Run frontend autonomous-chat recovery and artifact hy
 		src/features/chat/stale-conversation.test.ts \
 		src/lib/api.test.ts
 
+# A stack with WorkOS asks for a session: export ULTRA_LIVE_TRACE_COOKIE='ultra_workos_session=...'
+# or ULTRA_LIVE_TRACE_AUTHORIZATION before running one of the live targets.
+LIVE_TRACE := PYTHONPATH=backend/deepagents_runtime/tools $(RUNTIME_RUN) python -m live_trace \
+	--base-url $${ULTRA_LIVE_TRACE_BASE_URL:-http://127.0.0.1:8000}
+
 autonomy-live-smoke: ## Run opt-in live two-turn tool-autonomy trace against a running stack
-	cd backend/deepagents_runtime && uv run --python 3.11 --extra dev python -m ultra_deepagents.live_trace \
-		--base-url $${ULTRA_LIVE_TRACE_BASE_URL:-http://127.0.0.1:8000} \
+	$(LIVE_TRACE) \
 		--title "Autonomy live smoke" \
-		--prompt "Start by calling tool_capability_manifest. Then use Python to create a small matplotlib figure showing y = x^2 for x = 0..5, save the code and plot as durable outputs, and briefly explain what the plot demonstrates." \
-		--followup "Start by calling tool_capability_manifest. Using the prior code/artifacts, modify the analysis to plot y = x^3 for x = 0..5, save updated code and plot, and explain what changed." \
+		--prompt "Use Python to create a small matplotlib figure showing y = x^2 for x = 0..5, save the code and plot as durable outputs, and briefly explain what the plot demonstrates." \
+		--followup "Using the prior code/artifacts, modify the analysis to plot y = x^3 for x = 0..5, save updated code and plot, and explain what changed." \
 		--timeout $${ULTRA_LIVE_TRACE_TIMEOUT_SECONDS:-600} \
 		--poll-interval $${ULTRA_LIVE_TRACE_POLL_INTERVAL_SECONDS:-1} \
 		--http-timeout $${ULTRA_LIVE_TRACE_HTTP_TIMEOUT_SECONDS:-15} \
-		--verify-downloads \
 		--require-downloads \
 		--min-artifacts 2 \
-		--min-response-chars 50 \
+		--min-response-chars 500 \
 		--require-tool-autonomy-quality \
-		--require-tool-capability-quality \
-		--capability-matrix \
 		--require-thread-quality
 
-# For WorkOS-gated stacks, export ULTRA_LIVE_TRACE_COOKIE='ultra_workos_session=...'
-# or ULTRA_LIVE_TRACE_AUTHORIZATION before running this target.
 delegation-live-smoke: ## Run opt-in live scoped subagent delegation trace against a running stack
-	cd backend/deepagents_runtime && uv run --python 3.11 --extra dev python -m ultra_deepagents.live_trace \
-		--base-url $${ULTRA_LIVE_TRACE_BASE_URL:-http://127.0.0.1:8000} \
+	$(LIVE_TRACE) \
 		--title "Delegation live smoke" \
-		--prompt "Start by calling tool_capability_manifest. Delegate a focused data/code inspection subtask to an available subagent: create a tiny CSV with x=0..5 and y=x^2, have the subagent inspect or compute summary statistics from it, then reconcile the subagent result into a concise final answer with durable code/report outputs." \
+		--prompt "Delegate a focused data/code inspection subtask to an available subagent: create a tiny CSV with x=0..5 and y=x^2, have the subagent inspect or compute summary statistics from it, then reconcile the subagent result into a concise final answer with durable code/report outputs." \
 		--timeout $${ULTRA_LIVE_TRACE_TIMEOUT_SECONDS:-600} \
 		--poll-interval $${ULTRA_LIVE_TRACE_POLL_INTERVAL_SECONDS:-1} \
 		--http-timeout $${ULTRA_LIVE_TRACE_HTTP_TIMEOUT_SECONDS:-15} \
-		--verify-downloads \
 		--require-downloads \
 		--min-artifacts 1 \
-		--min-response-chars 50 \
+		--min-response-chars 500 \
 		--require-delegation-quality \
-		--require-tool-capability-quality \
-		--capability-matrix \
 		--require-thread-quality
 
 rigor-live-smoke: ## Run opt-in live Intelligence-Pro rigor results-contract trace against a running stack
-	cd backend/deepagents_runtime && uv run --python 3.11 --extra dev python -m ultra_deepagents.live_trace \
-		--base-url $${ULTRA_LIVE_TRACE_BASE_URL:-http://127.0.0.1:8000} \
+	$(LIVE_TRACE) \
 		--title "Rigor live smoke" \
 		--workflow-hint-id pro_mode \
 		--prompt "Run a small computational study: integrate the logistic map x_{n+1} = r x_n (1 - x_n) for r in {2.8, 3.2, 3.5, 3.9}, estimate the Lyapunov exponent for each r, classify each regime, save a metrics CSV, a bifurcation figure at 300 DPI, the analysis code, and a short markdown report, and finish with a concise summary." \
@@ -352,8 +349,7 @@ rigor-live-smoke: ## Run opt-in live Intelligence-Pro rigor results-contract tra
 		--min-response-chars 400
 
 episodic-live-smoke: ## Run opt-in live episodic-memory recall trace (seed a conclusion, recall it in a new thread)
-	cd backend/deepagents_runtime && uv run --python 3.11 --extra dev python -m ultra_deepagents.live_trace \
-		--base-url $${ULTRA_LIVE_TRACE_BASE_URL:-http://127.0.0.1:8000} \
+	$(LIVE_TRACE) \
 		--title "Episodic seed" \
 		--prompt "Record for later: in my synthetic benchmark, method Foo reached 91.2% accuracy and method Bar reached 87.5%. Acknowledge in one sentence." \
 		--followup "Search my past sessions: which method scored higher in my earlier synthetic benchmark, and by how much? Use your memory of past sessions, not a new computation." \

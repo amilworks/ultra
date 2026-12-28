@@ -11,9 +11,9 @@ harness testability.
 Contract highlights:
 - results aggregate IN ORDER; one failed item becomes an error entry, never a
   failed run;
-- full outputs are offloaded to ``<workspace>/map_task/<call>.jsonl`` and only
-  compact previews enter the transcript (the context-economics point of the
-  tool);
+- each call offloads its full outputs to a file of its own in
+  ``<workspace>/map_task/`` and only compact previews enter the transcript (the
+  context-economics point of the tool);
 - concurrency is semaphore-bounded and item counts are capped.
 """
 
@@ -21,125 +21,117 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, cast
 
-from deepagents.middleware import subagents as deepagents_subagents
-from langchain_core.messages import HumanMessage
+from deepagents import SubAgent
+from deepagents.middleware.subagents import create_sub_agent
+from langchain.tools import ToolRuntime
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import BaseTool, StructuredTool
-from pydantic import BaseModel, Field
+from pydantic import Field
+
+from ultra_deepagents.context import AgentRunContext
+from ultra_deepagents.run_folders import RunFolder
+
+logger = logging.getLogger(__name__)
 
 MAP_TASK_MAX_ITEMS = 64
 MAP_TASK_MAX_CONCURRENCY = 8
 MAP_TASK_DEFAULT_CONCURRENCY = 4
 
-# The synthetic always-available map target. Exported so the capability
-# manifest can list it truthfully: a run with zero registered specialist
-# subagents still has BOTH deepagents' built-in general-purpose (via task)
-# and this spec (via map_task) — a manifest that says available_subagents:[]
-# while map_task sits in the tool list sends the model chasing a
-# contradiction (observed live: run_69c0e07d, 2026-08-04).
-GENERAL_PURPOSE_SUBAGENT_SPEC: dict[str, object] = {
-    "name": "general-purpose",
-    "description": (
-        "General-purpose analyst for delegated items; always available to "
-        "task and map_task even when no specialist subagents are registered."
-    ),
-    "system_prompt": (
-        "You are a capable general-purpose analyst subagent. Complete the "
-        "single delegated item you are given and reply with the result, "
-        "nothing else."
-    ),
-}
+# map_task can always use this helper, so that a run without any other can still work through a
+# batch. ``task`` does not know it.
+GENERAL_PURPOSE_SUBAGENT = "general-purpose"
+_GENERAL_PURPOSE_PROMPT = (
+    "You are a capable general-purpose analyst subagent. Complete the "
+    "single delegated item you are given and reply with the result, "
+    "nothing else."
+)
 _PREVIEW_CHARS = 240
 _RESULT_MARKER = "map_task result"
 
-# Parent-state keys that must not leak into subagent state — mirror the task
-# tool's exclusions, with a defensive fallback if the private name moves.
-_EXCLUDED_STATE_KEYS: frozenset[str] = getattr(
-    deepagents_subagents, "_EXCLUDED_STATE_KEYS", frozenset({"messages", "todos"})
-)
-
-
-class MapTaskSchema(BaseModel):
-    subagent_type: str = Field(description="Which configured subagent runs every item.")
-    items: list[str] = Field(
-        description=(
-            "One self-contained delegation prompt per item (each runs in an "
-            "isolated subagent with no shared context)."
-        )
-    )
-    max_concurrency: int = Field(
-        default=MAP_TASK_DEFAULT_CONCURRENCY,
-        description=f"Simultaneous dispatches, 1..{MAP_TASK_MAX_CONCURRENCY}.",
-    )
-    item_timeout_seconds: float = Field(
-        default=0.0,
-        description="Per-item wall-clock bound; 0 inherits no per-item bound.",
-    )
-
 
 def _compile_subagent_graphs(
-    subagents: Sequence[dict[str, Any]],
+    subagents: Sequence[dict[str, Any]], model: BaseChatModel
 ) -> dict[str, Any]:
     """name -> runnable for subagent specs, mirroring the task tool.
 
     Specs compile through deepagents' own ``create_sub_agent`` so map_task and
-    task can never drift in how a subagent is materialized. Callers must pass
-    ENRICHED specs (model + tools present) — the same precondition deepagents'
-    own compile path enforces.
+    task can never drift in how a subagent is materialized. It wants the model in
+    every spec, which ``create_deep_agent`` fills in for ``task``.
     """
-    graphs: dict[str, Any] = {}
-    for spec in subagents:
-        name = str(spec.get("name") or "").strip()
-        if name:
-            graphs[name] = deepagents_subagents.create_sub_agent(spec)
-    return graphs
+    general_purpose = {
+        "name": GENERAL_PURPOSE_SUBAGENT,
+        "system_prompt": _GENERAL_PURPOSE_PROMPT,
+        "tools": [],
+    }
+    return {
+        spec["name"]: create_sub_agent(cast(SubAgent, {"model": model} | spec))
+        for spec in (*subagents, general_purpose)
+    }
 
 
-def _result_text(result: Any) -> str:
-    if isinstance(result, dict):
-        structured = result.get("structured_response")
-        if structured is not None:
-            try:
-                return json.dumps(structured, ensure_ascii=False, default=str)
-            except (TypeError, ValueError):
-                return str(structured)
-        messages = result.get("messages") or []
-        for message in reversed(messages):
-            content = getattr(message, "content", None)
-            if isinstance(content, str) and content.strip():
-                return content
-    return str(result)
+def _result_text(result: dict[str, Any]) -> str:
+    """What the subagent answered; empty when it ended without an answer."""
+    structured = result.get("structured_response")
+    if structured is not None:
+        return json.dumps(structured, ensure_ascii=False, default=str)
+    for message in reversed(result["messages"]):
+        if isinstance(message, AIMessage) and message.text.strip():
+            return message.text
+    return ""
 
 
-def _safe_call_slug(tool_call_id: str) -> str:
-    slug = re.sub(r"[^A-Za-z0-9_-]", "", str(tool_call_id or ""))[:40]
+def _safe_call_slug(tool_call_id: str | None) -> str:
+    slug = re.sub(r"[^A-Za-z0-9_-]", "", tool_call_id or "")[:40]
     return slug or "call"
 
 
 def build_map_task_tool(
     subagents: Sequence[dict[str, Any]],
     *,
+    model: BaseChatModel,
     workspace_dir: str | Path | None,
 ) -> BaseTool:
+    targets = ", ".join(
+        f"`{name}`" for name in (*(spec["name"] for spec in subagents), GENERAL_PURPOSE_SUBAGENT)
+    )
     graphs_cache: dict[str, Any] = {}
 
     def _graphs() -> dict[str, Any]:
         # Lazy: compiling shares the run's first map_task call, and runs that
         # never map pay nothing.
         if not graphs_cache:
-            graphs_cache.update(_compile_subagent_graphs(subagents))
+            graphs_cache.update(_compile_subagent_graphs(subagents, model))
         return graphs_cache
 
+    # LangChain hands the runtime in, and keeps it out of the call's trace, by its type. It looks
+    # for that type in the schema, so the schema has to come from this function.
     async def amap_task(
-        subagent_type: str,
-        items: list[str],
-        max_concurrency: int = MAP_TASK_DEFAULT_CONCURRENCY,
-        item_timeout_seconds: float = 0.0,
-        runtime: Any = None,
+        runtime: ToolRuntime[AgentRunContext],
+        subagent_type: Annotated[
+            str, Field(description="Which configured subagent runs every item.")
+        ],
+        items: Annotated[
+            list[str],
+            Field(
+                description=(
+                    "One self-contained delegation prompt per item (each runs in an "
+                    "isolated subagent with no shared context)."
+                )
+            ),
+        ],
+        max_concurrency: Annotated[
+            int, Field(description=f"Simultaneous dispatches, 1..{MAP_TASK_MAX_CONCURRENCY}.")
+        ] = MAP_TASK_DEFAULT_CONCURRENCY,
+        item_timeout_seconds: Annotated[
+            float, Field(description="Per-item wall-clock bound; 0 inherits no per-item bound.")
+        ] = 0.0,
     ) -> str:
         graphs = _graphs()
         if subagent_type not in graphs:
@@ -159,17 +151,12 @@ def build_map_task_tool(
         concurrency = max(1, min(int(max_concurrency or 1), MAP_TASK_MAX_CONCURRENCY))
         timeout = float(item_timeout_seconds or 0.0)
 
-        parent_state = {}
-        state = getattr(runtime, "state", None) or {}
-        parent_state = {
-            key: value for key, value in state.items() if key not in _EXCLUDED_STATE_KEYS
-        }
         graph = graphs[subagent_type]
         semaphore = asyncio.Semaphore(concurrency)
 
         async def dispatch(index: int, description: str) -> dict[str, Any]:
             async with semaphore:
-                subagent_state = {**parent_state, "messages": [HumanMessage(content=description)]}
+                subagent_state = {"messages": [HumanMessage(content=description)]}
                 config = {"configurable": {"ls_agent_type": "subagent"}}
                 try:
                     invocation = graph.ainvoke(subagent_state, config)
@@ -178,19 +165,24 @@ def build_map_task_tool(
                         if timeout > 0
                         else await invocation
                     )
-                except TimeoutError:
-                    return {
-                        "index": index,
-                        "status": "error",
-                        "error": f"item timed out after {timeout:g}s",
-                    }
                 except Exception as exc:  # noqa: BLE001 - one item must never fail the batch
-                    return {
-                        "index": index,
-                        "status": "error",
-                        "error": f"{type(exc).__name__}: {exc}",
-                    }
-                return {"index": index, "status": "ok", "text": _result_text(result)}
+                    logger.warning(
+                        "An item of a map_task batch failed.",
+                        extra={
+                            "run_id": runtime.context.run_id,
+                            "subagent": subagent_type,
+                            "item": index,
+                        },
+                        exc_info=True,
+                    )
+                    error = f"{type(exc).__name__}: {exc}"
+                    if isinstance(exc, TimeoutError) and timeout > 0:
+                        error = f"item timed out after {timeout:g}s"
+                    return {"index": index, "status": "error", "error": error}
+                text = _result_text(result)
+                if not text:
+                    return {"index": index, "status": "error", "error": "no answer"}
+                return {"index": index, "status": "ok", "text": text}
 
         results = await asyncio.gather(
             *(dispatch(position + 1, item) for position, item in enumerate(cleaned))
@@ -198,17 +190,17 @@ def build_map_task_tool(
 
         jsonl_note = ""
         if workspace_dir is not None:
+            name = f"map_task/{subagent_type}_{_safe_call_slug(runtime.tool_call_id)}.jsonl"
+            lines = "".join(json.dumps(entry, ensure_ascii=False) + "\n" for entry in results)
             try:
-                out_dir = Path(workspace_dir) / "map_task"
-                out_dir.mkdir(parents=True, exist_ok=True)
-                call_id = _safe_call_slug(getattr(runtime, "tool_call_id", "") or "")
-                jsonl_path = out_dir / f"{subagent_type}_{call_id}.jsonl"
-                with jsonl_path.open("w", encoding="utf-8") as handle:
-                    for entry in results:
-                        handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
-                jsonl_note = str(jsonl_path)
-            except OSError:
-                jsonl_note = ""  # offload is best-effort; previews still return
+                RunFolder(workspace_dir).write(name, lines.encode())
+                jsonl_note = f"/workspace/{name}"
+            except OSError:  # offload is best-effort; previews still return
+                logger.warning(
+                    "The full results of a map_task batch could not be written.",
+                    extra={"run_id": runtime.context.run_id},
+                    exc_info=True,
+                )
 
         ok_count = sum(1 for entry in results if entry["status"] == "ok")
         compact = [
@@ -243,15 +235,15 @@ def build_map_task_tool(
         description=(
             "Deterministically fan one subagent out over MANY independent items "
             "and get one aggregated, order-preserving result. Use this instead "
-            "of serial task calls whenever you have three or more similar, "
+            "of delegating one by one whenever you have three or more similar, "
             "independent delegations (per-paper review, per-claim verification, "
             "per-image reads): it dispatches concurrently under a cap, isolates "
             "per-item failures as error entries, writes full outputs to a "
             "workspace JSONL, and returns only compact previews so the batch "
-            "never floods your context. The `general-purpose` subagent type is ALWAYS available as a map target, even when no specialist subagents are registered. Items must be self-contained prompts — "
-            "subagents share no state. For a single delegation, or steps that "
-            "depend on each other's outputs, keep using task."
+            f"never floods your context. Subagent types in this run: {targets}. "
+            f"`{GENERAL_PURPOSE_SUBAGENT}` is ALWAYS available; it has no tools and sees "
+            "only the text of its item. Items must be self-contained prompts — "
+            "subagents share no state. Not for a single delegation, or for steps "
+            "that depend on each other's outputs."
         ),
-        args_schema=MapTaskSchema,
-        infer_schema=False,
     )

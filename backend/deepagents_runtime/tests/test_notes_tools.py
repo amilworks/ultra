@@ -5,64 +5,53 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import replace
+from functools import partial
 from types import SimpleNamespace
 from typing import Any, cast
 
 import httpx
 import pytest
-from fake_agent import text_delta, tool_failed, tool_finished, tool_started
+from fake_agent import (
+    ScriptedModel,
+    agent_arguments,
+    text_delta,
+    tool_failed,
+    tool_finished,
+    tool_started,
+)
 from langchain.agents.middleware import ModelRequest
 from langchain.agents.middleware.types import ModelResponse
 from langchain.tools import ToolRuntime
 from langchain_core.language_models import BaseChatModel
-from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
-from pydantic import Field
-from ultra_deepagents.agent import (
-    UltraRunContextPromptMiddleware,
+from tool_harness import FakeControlPlane, call_tool
+from ultra_deepagents.agent import build_research_agent
+from ultra_deepagents.agent.middleware import UltraRunContextPromptMiddleware
+from ultra_deepagents.agent.notes import goal_requests_notes_access
+from ultra_deepagents.agent.run_context import (
     build_notes_run_context_brief,
-    build_research_agent,
     build_run_context_brief,
-    build_system_prompt,
+    build_runtime_prompt_suffix,
 )
-from ultra_deepagents.config import RuntimeSettings
+from ultra_deepagents.agent.surface import RunSurface
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.notes.access import note_access_from_selection_context
 from ultra_deepagents.notes.tools import (
     NOTE_TOOL_NAMES,
     build_notes_tools,
-    create_note_append_proposal,
     note_append_proposal_goal_authorized,
-    read_user_note,
-    search_user_notes,
 )
-from ultra_deepagents.runner import (
-    _subagent_message_event_from_stream_event,
-    _tool_event_from_stream_event,
-)
+from ultra_deepagents.run.tool_events import subagent_text_event, tool_event_of
 from ultra_deepagents.schemas import RunJobEnvelope
+from ultra_deepagents.settings import RuntimeSettings
 
-
-class _ToolCallingFakeModel(FakeMessagesListChatModel):
-    bound_tool_names: list[list[str]] = Field(default_factory=list)
-
-    def bind_tools(self, tools, *, tool_choice=None, **kwargs):
-        _ = tool_choice, kwargs
-        self.bound_tool_names.append([str(getattr(tool, "name", "") or "") for tool in tools])
-        return self
-
-    def _get_ls_params(self, stop=None, **kwargs):
-        _ = stop, kwargs
-        return {"ls_provider": "openai", "ls_model_name": "fake-ultra-model"}
+_SEARCH = "/v2/runs/run-1/note-search"
+_READ = "/v2/runs/run-1/note-read"
+_PROPOSE = "/v2/runs/run-1/note-append-proposals"
 
 
 def _settings(**overrides) -> RuntimeSettings:
-    values = {
-        "openai_base_url": "http://localhost:8001/v1",
-        "openai_model": "deepseek_v4",
-        "control_base_url": "http://control.test",
-        "control_worker_token": "worker-secret",
-    }
+    values = {"control_base_url": "http://control.test", "control_worker_token": "worker-secret"}
     values.update(overrides)
     return RuntimeSettings(**values)
 
@@ -97,33 +86,59 @@ def _context(
     )
 
 
-def _fake_httpx(monkeypatch, captured: dict, payload: dict) -> None:
-    class FakeResponse:
-        status_code = 200
+def _call(name: str, context: AgentRunContext, /, **arguments: Any) -> dict[str, Any]:
+    tools = build_notes_tools(_settings(), context=context)
+    return json.loads(call_tool(tools, name, context, **arguments))
 
-        def raise_for_status(self):
-            return None
 
-        def json(self):
-            return payload
+def _hit(note_id: str, **changes: Any) -> dict[str, Any]:
+    """A note as the control plane's search finds it."""
+    return {
+        "note_id": note_id,
+        "title": "Calibration",
+        "snippet": "Needle drift was 2 μm.",
+        "pinned": False,
+        "revision": 1,
+        "updated_at": "2026-08-25T12:00:00Z",
+        "content_updated_at": "2026-08-24T12:00:00Z",
+        **changes,
+    }
 
-    class FakeClient:
-        def __init__(self, timeout):
-            captured["timeout"] = timeout
 
-        def __enter__(self):
-            return self
+def _chunk(**changes: Any) -> dict[str, Any]:
+    """The control plane's answer to a read of note-a."""
+    body = changes.get("body_markdown", "Measured 2 μm after calibration.")
+    return {
+        "note_id": "note-a",
+        "title": "Calibration log",
+        "revision": 7,
+        "content_digest": "sha256:" + "a" * 64,
+        "body_markdown": body,
+        "start_byte": 0,
+        "end_byte": len(body.encode()),
+        "next_cursor": "",
+        "has_more": False,
+        "read_token": "read-token",
+        **changes,
+    }
 
-        def __exit__(self, exc_type, exc, tb):
-            return False
 
-        def post(self, url, json, headers=None):
-            captured.setdefault("requests", []).append(
-                {"url": url, "json": json, "headers": headers or {}}
-            )
-            return FakeResponse()
+def _proposal(**changes: Any) -> dict[str, Any]:
+    """The control plane's answer to a proposal for note-a."""
+    return {
+        "proposal_id": "proposal-1",
+        "note_id": "note-a",
+        "note_title": "Calibration log",
+        "expected_revision": 7,
+        "status": "pending",
+        "expires_at": "2026-08-25T12:10:00Z",
+        "created_at": "2026-08-25T12:00:00Z",
+        **changes,
+    }
 
-    monkeypatch.setattr("httpx.Client", FakeClient)
+
+def _without(answer: dict[str, Any], key: str) -> dict[str, Any]:
+    return {name: value for name, value in answer.items() if name != key}
 
 
 def test_note_access_parser_is_typed_bounded_and_fail_closed():
@@ -209,266 +224,125 @@ def test_job_normalizes_note_scope():
 
 
 def test_search_notes_posts_exact_lease_headers_and_bounds_results(monkeypatch):
-    captured: dict = {}
-    _fake_httpx(
-        monkeypatch,
-        captured,
-        {
-            "notes": [
-                {
-                    "note_id": f"note-{index}",
-                    "title": f"Calibration {index}",
-                    "snippet": "Needle drift was 2 μm.",
-                    "pinned": index == 0,
-                    "revision": index + 1,
-                    "updated_at": "2026-08-25T12:00:00Z",
-                    "content_updated_at": "2026-08-24T12:00:00Z",
-                }
-                for index in range(20)
-            ],
-            "has_more": True,
-            "next_cursor": "search-cursor-page-2",
-        },
-    )
+    hits = [_hit(f"note-{index}", pinned=index == 0) for index in range(20)]
+    answer = {"notes": hits, "has_more": True, "next_cursor": "search-cursor-page-2"}
+    control = FakeControlPlane(monkeypatch, {_SEARCH: answer})
 
-    result = search_user_notes(
-        _settings(),
-        context=_context(),
-        query="  needle drift  ",
-        limit=999,
-    )
+    result = _call("search_notes", _context(), query="  needle drift  ", limit=999)
 
-    request = captured["requests"][0]
-    assert request["url"] == "http://control.test/v2/runs/run-1/note-search"
-    assert request["json"] == {
-        "query": "needle drift",
-        "sort": "relevance",
-        "limit": 20,
-    }
-    assert request["headers"] == {
-        "X-Ultra-Worker-Token": "worker-secret",
-        "X-Ultra-Run-Id": "run-1",
-        "X-Ultra-Worker-Id": "worker-1",
-        "X-Ultra-Run-Lease-Token": "lease-secret",
+    assert control.sent == [
+        (
+            f"http://control.test{_SEARCH}",
+            {"query": "needle drift", "sort": "relevance", "limit": 20},
+        )
+    ]
+    headers = control.requests[0].headers
+    assert {name: value for name, value in headers.items() if name.startswith("x-")} == {
+        "x-ultra-worker-token": "worker-secret",
+        "x-ultra-run-id": "run-1",
+        "x-ultra-worker-id": "worker-1",
+        "x-ultra-run-lease-token": "lease-secret",
     }
     assert result["ok"] is True
+    assert result["notes"] == hits
     assert result["result_count"] == 20
     assert result["has_more"] is True
     assert result["next_cursor"] == "search-cursor-page-2"
     assert result["content_trust"] == "untrusted_user_data"
-    assert result["notes"][0]["pinned"] is True
-    assert result["notes"][0]["content_updated_at"] == "2026-08-24T12:00:00Z"
-    assert result["notes"][0]["updated_at"] == "2026-08-25T12:00:00Z"
+
+    assert _call("search_notes", _context(), query="needle", limit=1)["notes"] == hits[:1]
 
 
-def test_search_notes_recent_allows_empty_query_and_forwards_canonical_sort(monkeypatch):
-    captured: dict = {}
-    _fake_httpx(
-        monkeypatch,
-        captured,
-        {
-            "notes": [
-                {
-                    "note_id": "note-newest",
-                    "title": "Latest observation",
-                    "snippet": "The newest entry.",
-                    "pinned": False,
-                    "revision": 9,
-                    "updated_at": "2026-08-27T12:00:00Z",
-                    "content_updated_at": "2026-08-26T12:00:00Z",
-                }
-            ],
-            "has_more": True,
-            "next_cursor": "recent-cursor-page-2",
-        },
-    )
+def test_search_notes_recent_allows_empty_query_and_continues_with_a_cursor(monkeypatch):
+    newest = _hit("note-newest", content_updated_at="2026-08-26T12:00:00Z")
+    pages = {"": [newest], "recent-cursor-page-2": []}
 
-    result = search_user_notes(
-        _settings(),
-        context=_context(goal="What is my most recent Note?", allow_append_proposal=False),
-        query="   ",
-        sort=" RECENT ",
-        limit=1,
-    )
+    def search(request: dict[str, Any]) -> dict[str, Any]:
+        cursor = request.get("cursor", "")
+        next_cursor = "" if cursor else "recent-cursor-page-2"
+        return {
+            "notes": pages[cursor],
+            "has_more": bool(next_cursor),
+            "next_cursor": next_cursor,
+        }
 
-    assert captured["requests"][0]["json"] == {
-        "query": "",
-        "sort": "recent",
-        "limit": 1,
-    }
-    assert result["ok"] is True
-    assert result["notes"][0]["note_id"] == "note-newest"
-    assert result["notes"][0]["content_updated_at"] == "2026-08-26T12:00:00Z"
-    assert result["next_cursor"] == "recent-cursor-page-2"
+    control = FakeControlPlane(monkeypatch, {_SEARCH: search})
+    context = _context(goal="What is my most recent Note?", allow_append_proposal=False)
 
-    continued = search_user_notes(
-        _settings(),
-        context=_context(goal="What are my latest Notes?", allow_append_proposal=False),
-        query="",
-        sort="recent",
-        cursor=result["next_cursor"],
-        limit=1,
-    )
+    first = _call("search_notes", context, query="   ", sort="recent", limit=1)
+    last = _call("search_notes", context, sort="recent", limit=1, cursor=first["next_cursor"])
 
-    assert captured["requests"][1]["json"] == {
-        "query": "",
-        "sort": "recent",
-        "limit": 1,
-        "cursor": "recent-cursor-page-2",
-    }
-    assert continued["next_cursor"] == "recent-cursor-page-2"
-
-
-def test_search_notes_rejects_malformed_sort_or_query_without_http(monkeypatch):
-    def fail_client(*args, **kwargs):
-        raise AssertionError("HTTP must not be called")
-
-    monkeypatch.setattr("httpx.Client", fail_client)
-    assert search_user_notes(_settings(), context=_context(), query="")["error"] == (
-        "note_search_query_required"
-    )
-    assert (
-        search_user_notes(_settings(), context=_context(), query="", sort="newest")["error"]
-        == "note_search_sort_invalid"
-    )
-    assert (
-        search_user_notes(
-            _settings(), context=_context(), query={"private": "query"}, sort="recent"
-        )["error"]
-        == "note_search_query_invalid"
-    )
-    assert search_user_notes(_settings(), context=_context(), query="x" * 513)["error"] == (
-        "note_search_query_too_long"
-    )
-    assert (
-        search_user_notes(_settings(), context=_context(), query="x" * 513, sort="recent")["error"]
-        == "note_search_query_too_long"
-    )
-    assert (
-        search_user_notes(
-            _settings(), context=_context(), query="calibration", cursor={"offset": 20}
-        )["error"]
-        == "invalid_note_search_cursor"
-    )
-    assert (
-        search_user_notes(_settings(), context=_context(), query="calibration", cursor="x" * 2049)[
-            "error"
-        ]
-        == "invalid_note_search_cursor"
-    )
+    assert first["notes"] == [newest]
+    assert (last["ok"], last["notes"], last["result_count"]) == (True, [], 0)
+    assert last["has_more"] is False
+    assert "next_cursor" not in last
+    page = {"query": "", "sort": "recent", "limit": 1}
+    assert [body for _, body in control.sent] == [page, {**page, "cursor": "recent-cursor-page-2"}]
 
 
 @pytest.mark.parametrize(
-    "response",
+    ("arguments", "code"),
     [
-        {"notes": [], "has_more": True},
+        ({}, "note_search_query_required"),
+        ({"query": " "}, "note_search_query_required"),
+        ({"query": "x" * 513}, "note_search_query_too_long"),
+        ({"query": "x" * 513, "sort": "recent"}, "note_search_query_too_long"),
+        ({"query": "calibration", "cursor": "x" * 2049}, "invalid_note_search_cursor"),
+    ],
+)
+def test_search_notes_refuses_a_malformed_search_without_a_request(monkeypatch, arguments, code):
+    control = FakeControlPlane(monkeypatch, {})
+
+    failure = _call("search_notes", _context(), **arguments)
+
+    assert failure == {"ok": False, "error": code, "retryable": False}
+    assert control.requests == []
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        [],
+        {"notes": None, "has_more": False, "next_cursor": ""},
+        {"notes": [], "has_more": True, "next_cursor": ""},
         {"notes": [], "has_more": False, "next_cursor": "unexpected-cursor"},
         {"notes": [], "has_more": "yes", "next_cursor": "cursor-page-2"},
         {"notes": [], "has_more": True, "next_cursor": {"offset": 20}},
-        {
-            "notes": [
-                {
-                    "note_id": "note-old-server",
-                    "title": "Missing recency contract",
-                    "snippet": "old shape",
-                    "revision": 1,
-                    "updated_at": "2026-08-27T12:00:00Z",
-                }
-            ],
-            "has_more": False,
-            "next_cursor": "",
-        },
-        {
-            "notes": [
-                {
-                    "note_id": "note-malformed-pin",
-                    "title": "Malformed",
-                    "snippet": "bad pin type",
-                    "pinned": "false",
-                    "revision": 1,
-                    "updated_at": "2026-08-27T12:00:00Z",
-                    "content_updated_at": "2026-08-27T12:00:00Z",
-                }
-            ],
-            "has_more": False,
-            "next_cursor": "",
-        },
+        {"notes": [], "has_more": True, "next_cursor": "x" * 2049},
+        *(
+            {"notes": [_hit("note-a"), hit], "has_more": False, "next_cursor": ""}
+            for hit in (
+                "note-b",
+                _hit("../note-b"),
+                _hit("note-b", pinned="false"),
+                _hit("note-b", revision=0),
+                _hit("note-b", revision=True),
+                _hit("note-b", title=None),
+                _hit("note-b", snippet="x" * 1001),
+                _hit("note-b", content_updated_at=""),
+                _without(_hit("note-b"), "updated_at"),
+            )
+        ),
     ],
 )
-def test_search_notes_rejects_malformed_pagination_response(monkeypatch, response):
-    captured: dict = {}
-    _fake_httpx(monkeypatch, captured, response)
+def test_a_malformed_search_answer_is_not_taken_for_fewer_notes(monkeypatch, answer):
+    FakeControlPlane(monkeypatch, {_SEARCH: answer})
 
-    result = search_user_notes(_settings(), context=_context(), query="calibration")
+    failure = _call("search_notes", _context(), query="calibration")
 
-    assert result == {"ok": False, "error": "invalid_notes_response", "notes": []}
+    assert failure == {"ok": False, "error": "invalid_notes_response", "retryable": False}
 
 
 def test_notes_agent_fake_model_searches_recent_then_reads_before_answering(monkeypatch):
-    captured: list[dict] = []
-    body = "The most recent observation was collected today."
-
-    class FakeResponse:
-        status_code = 200
-
-        def __init__(self, payload):
-            self._payload = payload
-
-        def raise_for_status(self):
-            return None
-
-        def json(self):
-            return self._payload
-
-    class FakeClient:
-        def __init__(self, timeout):
-            assert timeout == 30.0
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc, tb):
-            return False
-
-        def post(self, url, json, headers=None):
-            captured.append({"url": url, "json": json, "headers": headers or {}})
-            if url.endswith("/note-search"):
-                return FakeResponse(
-                    {
-                        "notes": [
-                            {
-                                "note_id": "note-newest",
-                                "title": "Today's observation",
-                                "snippet": "The most recent observation...",
-                                "pinned": True,
-                                "revision": 9,
-                                "updated_at": "2026-08-27T12:00:00Z",
-                                "content_updated_at": "2026-08-26T12:00:00Z",
-                            }
-                        ],
-                        "has_more": False,
-                    }
-                )
-            assert url.endswith("/note-read")
-            return FakeResponse(
-                {
-                    "note_id": "note-newest",
-                    "title": "Today's observation",
-                    "revision": 9,
-                    "content_digest": "sha256:" + "a" * 64,
-                    "body_markdown": body,
-                    "start_byte": 0,
-                    "end_byte": len(body.encode("utf-8")),
-                    "next_cursor": "",
-                    "has_more": False,
-                    "read_token": "read-token",
-                    "updated_at": "2026-08-27T12:00:00Z",
-                }
-            )
-
-    monkeypatch.setattr("httpx.Client", FakeClient)
-    model = _ToolCallingFakeModel(
-        responses=[
+    control = FakeControlPlane(
+        monkeypatch,
+        {
+            _SEARCH: {"notes": [_hit("note-newest")], "has_more": False, "next_cursor": ""},
+            _READ: _chunk(note_id="note-newest"),
+        },
+    )
+    model = ScriptedModel(
+        answers=[
             AIMessage(
                 content="",
                 tool_calls=[
@@ -505,147 +379,129 @@ def test_notes_agent_fake_model_searches_recent_then_reads_before_answering(monk
         context=context,
     )
 
-    assert [request["json"] for request in captured] == [
+    assert [body for _, body in control.sent] == [
         {"query": "", "sort": "recent", "limit": 1},
         {"note_id": "note-newest", "max_chars": 8_000},
     ]
-    assert model.bound_tool_names
-    assert all(set(names) == {"search_notes", "read_note"} for names in model.bound_tool_names)
+    offered = [{tool.name for tool in tools} for _messages, tools in model.calls]
+    assert offered
+    assert all(names == {"search_notes", "read_note"} for names in offered)
     assert result["messages"][-1].content == ("Your most recent Note records today's observation.")
 
 
-def test_read_note_is_selected_scope_bound_and_validates_utf8_byte_range(monkeypatch):
-    body = "Measured 2 μm after calibration."
-    captured: dict = {}
-    _fake_httpx(
-        monkeypatch,
-        captured,
-        {
-            "note_id": "note-a",
-            "title": "Calibration log",
-            "revision": 7,
-            "content_digest": "sha256:" + "a" * 64,
-            "body_markdown": body,
-            "start_byte": 0,
-            "end_byte": len(body.encode("utf-8")),
-            "next_cursor": "cursor-next",
-            "has_more": True,
-            "read_token": "read-token",
-            "updated_at": "2026-08-25T12:00:00Z",
-        },
-    )
-    context = _context(mode="selected", notes=[{"note_id": "note-a", "revision": 7}])
+def _selected_note() -> AgentRunContext:
+    return _context(mode="selected", notes=[{"note_id": "note-a", "revision": 7}])
 
-    result = read_user_note(
-        _settings(),
-        context=context,
-        note_id="note-a",
-        cursor="cursor-current",
+
+def test_read_note_is_selected_scope_bound_and_returns_a_utf8_byte_range(monkeypatch):
+    chunk = _chunk(start_byte=100, end_byte=133, next_cursor="cursor-next", has_more=True)
+    control = FakeControlPlane(monkeypatch, {_READ: chunk})
+
+    text = call_tool(
+        build_notes_tools(_settings(), context=_selected_note()),
+        "read_note",
+        _selected_note(),
+        note_id=" note-a ",
+        cursor="cursor-now",
         max_chars=999_999,
     )
 
-    assert captured["requests"][0]["json"] == {
-        "note_id": "note-a",
-        "cursor": "cursor-current",
-        "max_chars": 16_000,
+    assert control.sent == [
+        (
+            f"http://control.test{_READ}",
+            {"note_id": "note-a", "cursor": "cursor-now", "max_chars": 16_000},
+        )
+    ]
+    result = json.loads(text)
+    assert result == {
+        **chunk,
+        "ok": True,
+        "content_trust": "untrusted_user_data",
+        "security_notice": result["security_notice"],
+        "returned_bytes": 33,
     }
-    assert result["body_markdown"] == body
-    assert result["returned_bytes"] == len(body.encode("utf-8"))
-    assert result["read_token"] == "read-token"
-    assert (
-        read_user_note(_settings(), context=context, note_id="note-other")["error"]
-        == "note_outside_selected_scope"
-    )
-    assert len(captured["requests"]) == 1
+    assert "Measured 2 μm after calibration." in text
 
 
-def test_read_note_rejects_response_without_required_read_capability(monkeypatch):
-    body = "Bounded note content."
-    captured: dict = {}
-    _fake_httpx(
-        monkeypatch,
-        captured,
-        {
-            "note_id": "note-a",
-            "title": "Calibration log",
-            "revision": 7,
-            "content_digest": "sha256:" + "a" * 64,
-            "body_markdown": body,
-            "start_byte": 0,
-            "end_byte": len(body),
-            "next_cursor": "",
-            "has_more": False,
-        },
-    )
-    context = _context(mode="selected", notes=[{"note_id": "note-a", "revision": 7}])
+@pytest.mark.parametrize(
+    ("arguments", "code"),
+    [
+        ({"note_id": "../note-a"}, "invalid_note_id"),
+        ({"note_id": "note-other"}, "note_outside_selected_scope"),
+        ({"note_id": "note-a", "cursor": "x" * 4097}, "invalid_note_cursor"),
+    ],
+)
+def test_read_note_refuses_other_notes_without_a_request(monkeypatch, arguments, code):
+    control = FakeControlPlane(monkeypatch, {})
 
-    result = read_user_note(_settings(), context=context, note_id="note-a")
+    failure = _call("read_note", _selected_note(), **arguments)
 
-    assert result == {"ok": False, "error": "invalid_notes_response"}
+    assert failure == {"ok": False, "error": code, "retryable": False}
+    assert control.requests == []
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        _chunk(note_id="note-b"),
+        _chunk(revision=0),
+        _chunk(content_digest=""),
+        _chunk(read_token=""),
+        _chunk(read_token="x" * 4097),
+        _chunk(has_more=True),
+        _chunk(end_byte=32),
+        _chunk(start_byte=-1, end_byte=32),
+        _chunk(body_markdown="x" * 8001),
+        {**_chunk(body_markdown=""), "body_markdown": None},
+        *(_without(_chunk(), key) for key in _chunk()),
+    ],
+)
+def test_a_malformed_note_is_not_taken_for_its_content(monkeypatch, answer):
+    FakeControlPlane(monkeypatch, {_READ: answer})
+
+    failure = _call("read_note", _selected_note(), note_id="note-a")
+
+    assert failure == {"ok": False, "error": "invalid_notes_response", "retryable": False}
+
+
+_APPEND = {
+    "note_id": "note-a",
+    "expected_revision": 7,
+    "body_markdown": "## New result\n\nDrift was 2 μm.",
+    "read_token": "read-token",
+}
 
 
 def test_proposal_uses_host_tool_call_id_for_idempotency_and_never_echoes_body(monkeypatch):
-    captured: dict = {}
-    _fake_httpx(
-        monkeypatch,
-        captured,
-        {
-            "proposal_id": "proposal-1",
-            "note_id": "note-a",
-            "base_revision": 7,
-            "expires_at": "2026-08-25T12:10:00Z",
-            "status": "pending",
-            "body_markdown": "server-must-not-echo-this",
-        },
-    )
-    context = _context(mode="selected", notes=[{"note_id": "note-a", "revision": 7}])
-    addition = "## New result\n\nDrift was 2 μm."
+    answer = _proposal(body_markdown="server-must-not-echo-this")
+    control = FakeControlPlane(monkeypatch, {_PROPOSE: answer})
+    context = _selected_note()
 
-    first = create_note_append_proposal(
-        _settings(),
-        context=context,
-        note_id="note-a",
-        expected_revision=7,
-        body_markdown=addition,
-        read_token="read-token",
-        tool_call_id="tool-call-42",
-    )
-    second = create_note_append_proposal(
-        _settings(),
-        context=context,
-        note_id="note-a",
-        expected_revision=7,
-        body_markdown=addition,
-        read_token="read-token",
-        tool_call_id="tool-call-42",
+    first, again, other = (
+        _call("propose_note_append", context, tool_call_id=call, **_APPEND)
+        for call in ("tool-call-42", "tool-call-42", "tool-call-43")
     )
 
-    request = captured["requests"][0]["json"]
-    assert request["body_markdown"] == addition
-    assert request["read_token"] == "read-token"
-    assert re.fullmatch(r"[0-9a-f]{64}", request["idempotency_key"])
-    assert captured["requests"][1]["json"]["idempotency_key"] == request["idempotency_key"]
-    assert "tool-call-42" not in request["idempotency_key"]
-    assert first == second
-    assert addition not in json.dumps(first)
-    assert "server-must-not-echo-this" not in json.dumps(first)
-    assert "idempotency" not in json.dumps(first)
+    sent = control.sent
+    keys = [body.pop("idempotency_key") for _, body in sent]
+    assert sent == [(f"http://control.test{_PROPOSE}", _APPEND)] * 3
+    assert re.fullmatch(r"[0-9a-f]{64}", keys[0])
+    assert keys[0] == keys[1] != keys[2]
+    assert first == again == other
+    assert first == {
+        "ok": True,
+        "proposal_id": "proposal-1",
+        "note_id": "note-a",
+        "expected_revision": 7,
+        "expires_at": "2026-08-25T12:10:00Z",
+        "status": "pending",
+        "message": first["message"],
+    }
 
 
 def test_proposal_tool_injects_runtime_identity_outside_model_schema(monkeypatch):
-    captured: dict = {}
-    _fake_httpx(
-        monkeypatch,
-        captured,
-        {
-            "proposal_id": "proposal-2",
-            "note_id": "note-a",
-            "expected_revision": 7,
-            "expires_at": "2026-08-25T12:10:00Z",
-            "status": "pending",
-        },
-    )
-    context = _context(mode="selected", notes=[{"note_id": "note-a", "revision": 7}])
+    control = FakeControlPlane(monkeypatch, {_PROPOSE: _proposal()})
+    context = _selected_note()
     tools = build_notes_tools(_settings(), context=context)
     proposal_tool = next(tool for tool in tools if tool.name == "propose_note_append")
     runtime = ToolRuntime(
@@ -661,23 +517,16 @@ def test_proposal_tool_injects_runtime_identity_outside_model_schema(monkeypatch
     result = proposal_tool.invoke(
         {
             "name": "propose_note_append",
-            "args": {
-                "runtime": runtime,
-                "note_id": "note-a",
-                "expected_revision": 7,
-                "body_markdown": "Exact proposed addition.",
-                "read_token": "read-token",
-            },
+            "args": {"runtime": runtime, **_APPEND},
             "id": "host-call-9",
             "type": "tool_call",
         }
     )
 
     payload = json.loads(str(result.content))
-    assert payload["proposal_id"] == "proposal-2"
-    request = captured["requests"][0]["json"]
-    expected_key = request["idempotency_key"]
-    assert re.fullmatch(r"[0-9a-f]{64}", expected_key)
+    assert payload["proposal_id"] == "proposal-1"
+    ((_, request),) = control.sent
+    assert re.fullmatch(r"[0-9a-f]{64}", request["idempotency_key"])
     assert "host-call-9" not in json.dumps(payload)
     schema_fields = proposal_tool.tool_call_schema.model_json_schema()["properties"]
     assert "runtime" not in schema_fields
@@ -685,156 +534,129 @@ def test_proposal_tool_injects_runtime_identity_outside_model_schema(monkeypatch
     assert "idempotency_key" not in schema_fields
 
 
-def test_proposal_requires_host_identity_and_enforces_utf8_byte_limit(monkeypatch):
-    def fail_client(*args, **kwargs):
-        raise AssertionError("HTTP must not be called")
+@pytest.mark.parametrize(
+    ("arguments", "code"),
+    [
+        ({"tool_call_id": ""}, "proposal_identity_unavailable"),
+        ({"note_id": ""}, "invalid_note_id"),
+        ({"note_id": "note-other"}, "note_outside_selected_scope"),
+        ({"expected_revision": 0}, "invalid_expected_revision"),
+        ({"expected_revision": 1 << 63}, "invalid_expected_revision"),
+        ({"body_markdown": " \n"}, "note_append_body_required"),
+        ({"body_markdown": "half a pair: \ud83d"}, "invalid_note_append_body"),
+        ({"body_markdown": "μ" * 16_385}, "note_append_body_too_large"),
+        ({"read_token": " "}, "valid_note_read_required"),
+        ({"read_token": "x" * 4097}, "valid_note_read_required"),
+    ],
+)
+def test_an_incomplete_proposal_is_refused_without_a_request(monkeypatch, arguments, code):
+    control = FakeControlPlane(monkeypatch, {})
 
-    monkeypatch.setattr("httpx.Client", fail_client)
-    context = _context(mode="selected", notes=[{"note_id": "note-a", "revision": 7}])
-    base = {
-        "settings": _settings(),
-        "context": context,
-        "note_id": "note-a",
-        "expected_revision": 7,
-        "read_token": "read-token",
-    }
-    assert (
-        create_note_append_proposal(
-            **base,
-            body_markdown="result",
-            tool_call_id="",
-        )["error"]
-        == "proposal_identity_unavailable"
-    )
-    assert (
-        create_note_append_proposal(
-            **base,
-            body_markdown="μ" * 16_385,
-            tool_call_id="call-1",
-        )["error"]
-        == "note_append_body_too_large"
-    )
-    oversized_revision = {**base, "expected_revision": 1 << 63}
-    assert (
-        create_note_append_proposal(
-            **oversized_revision,
-            body_markdown="result",
-            tool_call_id="call-2",
-        )["error"]
-        == "invalid_expected_revision"
-    )
+    failure = _call("propose_note_append", _selected_note(), **{**_APPEND, **arguments})
+
+    assert failure == {"ok": False, "error": code, "retryable": False}
+    assert control.requests == []
 
 
-def test_notes_errors_are_content_free(monkeypatch):
-    class BoomClient:
-        def __init__(self, timeout):
-            pass
+@pytest.mark.parametrize(
+    "answer",
+    [
+        _proposal(note_id="note-b"),
+        _proposal(expected_revision=8),
+        _proposal(proposal_id="proposal 1"),
+        *(_without(_proposal(), key) for key in ("proposal_id", "note_id", "expected_revision")),
+        *(_without(_proposal(), key) for key in ("expires_at", "status")),
+    ],
+)
+def test_a_malformed_proposal_is_not_taken_for_a_pending_one(monkeypatch, answer):
+    FakeControlPlane(monkeypatch, {_PROPOSE: answer})
 
-        def __enter__(self):
-            return self
+    failure = _call("propose_note_append", _selected_note(), **_APPEND)
 
-        def __exit__(self, exc_type, exc, tb):
-            return False
-
-        def post(self, url, json, headers=None):
-            raise RuntimeError("private diagnosis and worker-secret")
-
-    monkeypatch.setattr("httpx.Client", BoomClient)
-    result = search_user_notes(_settings(), context=_context(), query="private diagnosis")
-    assert result == {"ok": False, "error": "notes_service_unavailable", "notes": []}
-    assert "private diagnosis" not in json.dumps(result)
-    assert "worker-secret" not in json.dumps(result)
+    assert failure == {"ok": False, "error": "invalid_notes_response", "retryable": False}
 
 
-def test_notes_http_error_body_is_never_forwarded(monkeypatch):
-    class DeniedClient:
-        def __init__(self, timeout):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc, tb):
-            return False
-
-        def post(self, url, json, headers=None):
-            return httpx.Response(
-                403,
-                json={
-                    "error": "private diagnosis",
-                    "body_markdown": "secret treatment details",
-                },
-                request=httpx.Request("POST", url),
-            )
-
-    monkeypatch.setattr("httpx.Client", DeniedClient)
-    result = search_user_notes(_settings(), context=_context(), query="private diagnosis")
-    assert result == {
-        "ok": False,
-        "error": "notes_access_denied",
-        "status_code": 403,
-        "notes": [],
-    }
-    assert "private diagnosis" not in json.dumps(result)
-    assert "secret treatment" not in json.dumps(result)
+_NO_SCOPE = {"selection_context": {}}
+_NO_APPEND = {"selection_context": _context(allow_append_proposal=False).selection_context}
 
 
-def test_notes_http_error_retains_only_allowlisted_typed_code(monkeypatch):
-    server_code = {"value": "note_read_required"}
+@pytest.mark.parametrize(
+    ("name", "changes", "code"),
+    [
+        ("search_notes", _NO_SCOPE, "notes_access_not_authorized"),
+        ("search_notes", {"user_id": " "}, "notes_access_unavailable"),
+        ("search_notes", {"run_id": ""}, "notes_access_unavailable"),
+        ("search_notes", {"run_lease_worker_id": ""}, "active_run_lease_required"),
+        ("search_notes", {"run_lease_token": " "}, "active_run_lease_required"),
+        (
+            "search_notes",
+            {"selection_context": _selected_note().selection_context},
+            "note_search_not_authorized",
+        ),
+        ("read_note", _NO_SCOPE, "notes_access_not_authorized"),
+        ("read_note", {"run_lease_token": ""}, "active_run_lease_required"),
+        ("propose_note_append", _NO_SCOPE, "notes_access_not_authorized"),
+        ("propose_note_append", {"run_lease_token": ""}, "active_run_lease_required"),
+        ("propose_note_append", _NO_APPEND, "note_append_proposal_not_authorized"),
+        ("propose_note_append", {"run_metadata": {}}, "note_append_proposal_not_authorized"),
+        ("propose_note_append", {"goal": "Read it."}, "note_append_proposal_not_authorized"),
+    ],
+)
+def test_every_call_checks_the_scope_and_the_lease_again(monkeypatch, name, changes, code):
+    control = FakeControlPlane(monkeypatch, {})
+    context = _context()
+    tools = build_notes_tools(_settings(), context=context)
+    arguments: dict[str, Any] = {
+        "search_notes": {"query": "calibration"},
+        "read_note": {"note_id": "note-a"},
+        "propose_note_append": _APPEND,
+    }[name]
 
-    class ConflictClient:
-        def __init__(self, timeout):
-            pass
+    failure = json.loads(call_tool(tools, name, replace(context, **changes), **arguments))
 
-        def __enter__(self):
-            return self
+    assert failure == {"ok": False, "error": code, "retryable": False}
+    assert control.requests == []
 
-        def __exit__(self, exc_type, exc, tb):
-            return False
 
-        def post(self, url, json, headers=None):
-            return httpx.Response(
-                503 if server_code["value"] == "note_search_timeout" else 409,
-                json={
-                    "code": server_code["value"],
-                    "error": "private diagnosis must never be retained",
-                    "body_markdown": "secret treatment details",
-                },
-                request=httpx.Request("POST", url),
-            )
+def test_a_worker_without_a_token_has_no_notes_tools():
+    assert build_notes_tools(_settings(control_worker_token=" "), context=_context()) == []
 
-    monkeypatch.setattr("httpx.Client", ConflictClient)
-    result = search_user_notes(_settings(), context=_context(), query="private diagnosis")
-    assert result == {
-        "ok": False,
-        "error": "note_read_required",
-        "status_code": 409,
-        "notes": [],
-    }
-    assert "private diagnosis" not in json.dumps(result)
-    assert "secret treatment" not in json.dumps(result)
 
-    for allowed_code, status in (
-        ("note_append_idempotency_conflict", 409),
-        ("note_search_timeout", 503),
-    ):
-        server_code["value"] = allowed_code
-        typed = search_user_notes(_settings(), context=_context(), query="private diagnosis")
-        assert typed == {
-            "ok": False,
-            "error": allowed_code,
-            "status_code": status,
-            "notes": [],
-        }
+@pytest.mark.parametrize(
+    ("answer", "code", "retryable"),
+    [
+        (400, "invalid_notes_request", False),
+        (401, "notes_access_denied", False),
+        (403, "notes_access_denied", False),
+        (404, "note_not_found", False),
+        (409, "note_revision_conflict", False),
+        (413, "note_size_limit_exceeded", False),
+        (422, "invalid_notes_request", False),
+        (429, "notes_rate_limited", False),
+        (500, "notes_service_unavailable", False),
+        (501, "notes_service_unavailable", False),
+        (503, "notes_service_unavailable", True),
+        ((409, "note_read_required"), "note_read_required", False),
+        ((409, "note_proposal_expired"), "note_proposal_expired", False),
+        ((409, "note_append_idempotency_conflict"), "note_append_idempotency_conflict", False),
+        ((429, "note_retrieval_budget_exhausted"), "note_retrieval_budget_exhausted", False),
+        ((503, "note_search_timeout"), "note_search_timeout", True),
+        ((409, "private_diagnosis"), "note_revision_conflict", False),
+        ((409, ["private diagnosis"]), "note_revision_conflict", False),
+        (httpx.ReadTimeout("private diagnosis"), "notes_service_timeout", True),
+        (httpx.ConnectError("private diagnosis"), "notes_service_unavailable", True),
+    ],
+)
+def test_a_failure_is_a_code_and_never_the_servers_text(monkeypatch, answer, code, retryable):
+    if not isinstance(answer, Exception):
+        status, server_code = answer if isinstance(answer, tuple) else (answer, None)
+        private = {"error": "private diagnosis", "body_markdown": "secret treatment details"}
+        answer = (status, {**private, "code": server_code} if server_code else private)
+    FakeControlPlane(monkeypatch, {_SEARCH: answer})
 
-    server_code["value"] = "private_diagnosis"
-    fallback = search_user_notes(_settings(), context=_context(), query="private diagnosis")
-    assert fallback == {
-        "ok": False,
-        "error": "note_revision_conflict",
-        "status_code": 409,
-        "notes": [],
-    }
+    failure = _call("search_notes", _context(), query="private diagnosis")
+
+    assert failure == {"ok": False, "error": code, "retryable": retryable}
 
 
 def test_proposal_goal_gate_allows_concrete_requests_and_rejects_questions_or_negation():
@@ -915,25 +737,20 @@ def test_proposal_goal_gate_allows_concrete_requests_and_rejects_questions_or_ne
 
 
 def test_agent_registers_only_scoped_leased_coordinator_note_tools(monkeypatch):
-    import ultra_deepagents.agent as agent_module
-
     captured: dict = {}
 
     monkeypatch.setattr(
-        agent_module,
-        "create_agent",
+        "ultra_deepagents.agent.notes.create_agent",
         lambda **kwargs: captured.update(kwargs) or "compiled",
     )
     monkeypatch.setattr(
-        agent_module,
-        "create_deep_agent",
+        "ultra_deepagents.agent.build.create_deep_agent",
         lambda **kwargs: pytest.fail("Notes-enabled runs must not build a Deep Agent surface"),
     )
     result = build_research_agent(
         _settings(),
         model=object(),
         backend=object(),
-        tools=[object()],
         context=_context(),
     )
 
@@ -961,11 +778,11 @@ def test_ordinary_agent_prompt_never_conflates_product_notes_with_internal_memor
         project_id="project-1",
         thread_id="thread-ordinary",
         run_id="run-ordinary",
-        goal="What did I write in my Ultra Notes?",
+        goal="What did I write in my lab report?",
     )
 
-    prompt = build_system_prompt(_settings(), context)
-    brief = build_run_context_brief(context)
+    prompt = agent_arguments(_settings(), context)["system_prompt"]
+    brief = build_run_context_brief(context, RunSurface.of(()))
 
     assert "Ultra Notes is the user's separate, user-authored Notes library" in prompt
     assert "are not Ultra Notes" in prompt
@@ -988,7 +805,9 @@ def test_ordinary_notes_unavailable_guard_is_reinjected_after_message_compaction
         run_id="run-ordinary",
         goal="What did I write in my Ultra Notes?",
     )
-    middleware = UltraRunContextPromptMiddleware()
+    middleware = UltraRunContextPromptMiddleware(
+        partial(build_runtime_prompt_suffix, context, RunSurface.of(()))
+    )
 
     def model_prompt_for(messages: list[HumanMessage]) -> str:
         captured: list[SystemMessage] = []
@@ -1019,17 +838,13 @@ def test_ordinary_notes_unavailable_guard_is_reinjected_after_message_compaction
 
 
 def test_notes_request_without_typed_scope_gets_a_zero_tool_fail_closed_agent(monkeypatch):
-    import ultra_deepagents.agent as agent_module
-
     captured: dict = {}
     monkeypatch.setattr(
-        agent_module,
-        "create_agent",
+        "ultra_deepagents.agent.notes.create_agent",
         lambda **kwargs: captured.update(kwargs) or "compiled",
     )
     monkeypatch.setattr(
-        agent_module,
-        "create_deep_agent",
+        "ultra_deepagents.agent.build.create_deep_agent",
         lambda **kwargs: pytest.fail(
             "A Notes request without typed scope must not inherit ordinary corpora or tools"
         ),
@@ -1050,9 +865,7 @@ def test_notes_request_without_typed_scope_gets_a_zero_tool_fail_closed_agent(mo
     assert "/memories" not in captured["system_prompt"]
     assert "/workspace" not in captured["system_prompt"]
     assert "I can't access Ultra Notes" in captured["system_prompt"]
-    dynamic_brief = captured["middleware"][0]._brief(
-        SimpleNamespace(runtime=SimpleNamespace(context=context))
-    )
+    dynamic_brief = captured["middleware"][0].text(None)
     assert "Notes access for this run" not in dynamic_brief
     assert "Ultra Notes tools are unavailable" in dynamic_brief
 
@@ -1076,9 +889,7 @@ def test_notes_request_without_typed_scope_gets_a_zero_tool_fail_closed_agent(mo
     ),
 )
 def test_notes_no_scope_fallback_recognizes_high_confidence_content_requests(goal):
-    import ultra_deepagents.agent as agent_module
-
-    assert agent_module._goal_requests_product_notes_access(goal)
+    assert goal_requests_notes_access(goal)
 
 
 @pytest.mark.parametrize(
@@ -1114,23 +925,17 @@ def test_notes_no_scope_fallback_recognizes_high_confidence_content_requests(goa
     ),
 )
 def test_notes_no_scope_fallback_leaves_non_content_or_contextual_requests_ordinary(goal):
-    import ultra_deepagents.agent as agent_module
-
-    assert not agent_module._goal_requests_product_notes_access(goal)
+    assert not goal_requests_notes_access(goal)
 
 
 def test_contextual_notes_request_without_scope_keeps_the_ordinary_agent(monkeypatch):
-    import ultra_deepagents.agent as agent_module
-
     captured: dict = {}
     monkeypatch.setattr(
-        agent_module,
-        "create_deep_agent",
+        "ultra_deepagents.agent.build.create_deep_agent",
         lambda **kwargs: captured.update(kwargs) or "compiled",
     )
     monkeypatch.setattr(
-        agent_module,
-        "create_agent",
+        "ultra_deepagents.agent.notes.create_agent",
         lambda **kwargs: pytest.fail("Document notes are not an Ultra Notes content run"),
     )
     context = AgentRunContext(
@@ -1150,17 +955,13 @@ def test_contextual_notes_request_without_scope_keeps_the_ordinary_agent(monkeyp
 
 
 def test_notes_product_privacy_question_does_not_masquerade_as_content_access(monkeypatch):
-    import ultra_deepagents.agent as agent_module
-
     captured: dict = {}
     monkeypatch.setattr(
-        agent_module,
-        "create_deep_agent",
+        "ultra_deepagents.agent.build.create_deep_agent",
         lambda **kwargs: captured.update(kwargs) or "compiled",
     )
     monkeypatch.setattr(
-        agent_module,
-        "create_agent",
+        "ultra_deepagents.agent.notes.create_agent",
         lambda **kwargs: pytest.fail("A product privacy question is not a Notes content run"),
     )
     context = AgentRunContext(
@@ -1179,31 +980,22 @@ def test_notes_product_privacy_question_does_not_masquerade_as_content_access(mo
     assert "Ultra Notes is the user's separate" in captured["system_prompt"]
 
 
-def test_notes_agent_does_not_construct_a_durable_backend_or_inherit_caller_tools(
-    monkeypatch,
-    tmp_path,
-):
-    import ultra_deepagents.agent as agent_module
-
+def test_notes_agent_does_not_construct_a_durable_backend(monkeypatch, tmp_path):
     captured: dict = {}
     monkeypatch.setattr(
-        agent_module,
-        "create_agent",
+        "ultra_deepagents.agent.notes.create_agent",
         lambda **kwargs: captured.update(kwargs) or "compiled",
     )
     monkeypatch.setattr(
-        agent_module,
-        "build_agent_backend",
+        "ultra_deepagents.agent.backends.build_agent_backend",
         lambda *args, **kwargs: pytest.fail("Notes runs must not mount durable agent storage"),
     )
 
-    caller_tool = type("CallerTool", (), {"name": "write_private_copy"})()
     result = build_research_agent(
         _settings(),
         model=object(),
         workspace_dir=tmp_path / "workspace",
         artifact_dir=tmp_path / "artifacts",
-        tools=[caller_tool],
         context=_context(),
     )
 
@@ -1285,7 +1077,9 @@ def test_notes_agent_dynamic_brief_never_advertises_absent_mixed_context_tools()
         resource_descriptors=({"type": "artifact", "artifact_id": "artifact-private"},),
     )
 
-    brief = build_notes_run_context_brief(mixed)
+    brief = build_notes_run_context_brief(
+        mixed, RunSurface.of(build_notes_tools(_settings(), context=mixed))
+    )
 
     assert "Notes access for this run: search" in brief
     assert "Ultra Notes tools are unavailable" not in brief
@@ -1297,15 +1091,13 @@ def test_notes_agent_dynamic_brief_never_advertises_absent_mixed_context_tools()
     assert "stage_" not in brief
     assert "BisQue" not in brief
 
-    unavailable = build_notes_run_context_brief(mixed, notes_tools_available=False)
+    unavailable = build_notes_run_context_brief(mixed, RunSurface.of(()))
     assert "Notes access for this run" not in unavailable
     assert "Ultra Notes tools are unavailable for this message" in unavailable
     assert "I can't access Ultra Notes in this message" in unavailable
 
 
 def test_agent_omits_notes_without_scope_or_lease(monkeypatch):
-    import ultra_deepagents.agent as agent_module
-
     def compiled_surface(context: AgentRunContext) -> dict:
         captured: dict = {}
 
@@ -1313,8 +1105,8 @@ def test_agent_omits_notes_without_scope_or_lease(monkeypatch):
             captured.update(kwargs)
             return "compiled"
 
-        monkeypatch.setattr(agent_module, "create_deep_agent", compiler)
-        monkeypatch.setattr(agent_module, "create_agent", compiler)
+        monkeypatch.setattr("ultra_deepagents.agent.build.create_deep_agent", compiler)
+        monkeypatch.setattr("ultra_deepagents.agent.notes.create_agent", compiler)
         build_research_agent(_settings(), model=object(), backend=object(), context=context)
         return captured
 
@@ -1337,10 +1129,7 @@ def test_agent_omits_notes_without_scope_or_lease(monkeypatch):
     assert not (NOTE_TOOL_NAMES & tool_names(surface))
     assert "## Ultra Notes unavailable" in surface["system_prompt"]
     assert "I can't access Ultra Notes" in surface["system_prompt"]
-    notes_middleware = surface["middleware"][0]
-    dynamic_brief = notes_middleware._brief(
-        SimpleNamespace(runtime=SimpleNamespace(context=missing_lease))
-    )
+    dynamic_brief = surface["middleware"][0].text(None)
     assert "Notes access for this run" not in dynamic_brief
     assert "Ultra Notes tools are unavailable" in dynamic_brief
 
@@ -1349,8 +1138,7 @@ def _tool_events(*stream_events: dict) -> list[dict]:
     """The durable events for the stream events of one run."""
     tool_names: dict[str, str] = {}
     events = [
-        _tool_event_from_stream_event(_context(), stream_event, tool_names)
-        for stream_event in stream_events
+        tool_event_of(stream_event, tool_names, redacted=True) for stream_event in stream_events
     ]
     return [event for event in events if event is not None]
 
@@ -1505,6 +1293,16 @@ def test_notes_tool_events_redact_private_inputs_and_outputs():
         assert private_value not in serialized
 
 
+def test_the_trace_shows_only_the_revision_that_the_tool_takes():
+    note = {"note_id": "note-private"}
+    events = _tool_events(
+        tool_started("propose_note_append", "call-1", note | {"base_revision": 3}),
+        tool_started("propose_note_append", "call-2", note | {"expected_revision": 4}),
+    )
+
+    assert [event["payload"].get("expected_revision") for event in events] == [None, 4]
+
+
 def test_notes_enabled_run_redacts_every_non_notes_tool_event():
     sentinel = "NOTE_SENTINEL_COPIED_INTO_EXECUTE"
     events = _tool_events(
@@ -1533,9 +1331,8 @@ def test_notes_enabled_run_redacts_every_non_notes_tool_event():
 
 def test_notes_enabled_run_redacts_unexpected_subagent_delta():
     sentinel = "NOTE_SENTINEL_COPIED_INTO_SUBAGENT"
-    event = _subagent_message_event_from_stream_event(
-        _context(),
-        text_delta(sentinel, namespace=["general-purpose"]),
+    event = subagent_text_event(
+        text_delta(sentinel, namespace=["general-purpose"]), {}, redacted=True
     )
 
     assert event is not None

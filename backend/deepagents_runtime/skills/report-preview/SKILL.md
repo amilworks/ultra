@@ -1,6 +1,6 @@
 ---
 name: report-preview
-description: Verify an HTML report renders correctly BEFORE finishing the run — headless render of outputs/report.html to a screenshot plus a console/broken-image log, inspected with inspect_images. Use after writing or revising any .html deliverable; not for markdown reports (they render natively) and not a substitute for reading your own numbers.
+description: Verify an HTML report renders correctly BEFORE finishing the run — headless render of outputs/report.html to a screenshot plus a console/broken-image log. Use after writing or revising any .html deliverable; not for markdown reports (they render natively) and not a substitute for reading your own numbers.
 ---
 
 # Report preview (HTML self-check)
@@ -15,7 +15,7 @@ Markdown reports do not need this; the platform renders them natively.
 ## How
 1. Render:
    ```bash
-   python3 /skills/report-preview/scripts/render_report.py outputs/report.html
+   python3 /opt/report-preview/render_report.py /outputs/report.html
    ```
 2. Read the exit code and stdout. Exit 0 = clean. Exit 2 = findings — open
    `/workspace/diagnostics/report_preview/report.console.json`, fix the
@@ -31,7 +31,7 @@ Markdown reports do not need this; the platform renders them natively.
    never frame it as a complaint — the reader is a scientist, not the
    platform operator. Capability details belong in run diagnostics, not in
    deliverables.
-3. Inspect the screenshot with `inspect_images` on
+3. If you have the `vision-reasoner` subagent, have it open
    `/workspace/diagnostics/report_preview/report.png` and look at it the way
    a reader would: figures present, numbers legible, sections in order,
    nothing overlapping or truncated.

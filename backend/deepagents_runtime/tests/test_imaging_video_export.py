@@ -2,16 +2,17 @@ from __future__ import annotations
 
 import errno
 import hashlib
-import io
 import itertools
 import json
 import os
 import threading
-import urllib.error
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qsl
 
 import pytest
 from ultra_deepagents.derivatives.errors import (
@@ -116,18 +117,47 @@ def test_recipes_of_the_control_plane_keep_their_identity() -> None:
     assert cases
     for case in cases:
         recipe = case["recipe"]
-        assert video_export._validate_recipe(recipe, case["render_id"], recipe["resource_id"]) == recipe
+        assert (
+            video_export._validate_recipe(recipe, case["render_id"], recipe["resource_id"])
+            == recipe
+        )
 
 
-def test_frame_url_freezes_selected_channels_time_and_depth() -> None:
-    recipe = _recipe("file_stack", "a" * 64, 10)
-    url = video_export._frame_url("http://control-plane:8000", "file_stack", recipe, 3, "b" * 64)
-    assert url.startswith("http://control-plane:8000/v2/internal/uploads/file_stack/render-frame?")
-    assert "z=3" in url
-    assert "t=1" in url
-    assert "channels=0%2C2" in url
-    assert "channel_colors=%23ff0000%2C%2300ffff" in url
-    assert "full_resolution=false" in url
+def _frames(count: int) -> dict[str, Any]:
+    return {
+        "axes": {"T": 2, "C": 3, "Z": count},
+        "source_frame_count": count,
+        "frame_indices": list(range(count)),
+    }
+
+
+def _channels(count: int) -> dict[str, Any]:
+    axes = {"T": 2, "C": count, "Z": 4}
+    return {"axes": axes, "channels": list(range(count)), "channel_colors": []}
+
+
+@pytest.mark.parametrize(
+    ("within", "beyond", "code"),
+    [
+        (_frames(1200), _frames(1201), "invalid_video_recipe"),
+        (_channels(8), _channels(9), "invalid_video_recipe"),
+        ({"enhancement": "x" * 128}, {"enhancement": "x" * 129}, "invalid_video_recipe"),
+        ({"fps": 24}, {"fps": 25}, "unsupported_video_recipe"),
+        ({"max_frame_edge": 1024}, {"max_frame_edge": 2048}, "unsupported_video_recipe"),
+    ],
+)
+def test_a_recipe_stays_within_the_limits(
+    within: dict[str, Any], beyond: dict[str, Any], code: str
+) -> None:
+    def validate(change: dict[str, Any]) -> None:
+        recipe = _recipe("file_stack", "a" * 64, 10) | change
+        written = json.dumps(recipe, separators=(",", ":")).encode()
+        video_export._validate_recipe(recipe, hashlib.sha256(written).hexdigest(), "file_stack")
+
+    validate(within)
+    with pytest.raises(DeterministicDerivativeError) as refused:
+        validate(beyond)
+    assert refused.value.code == code
 
 
 # A PNG header with a stable 7x5 geometry. The stand-in for ffmpeg never decodes the frames.
@@ -138,6 +168,120 @@ FRAME = (
     + (5).to_bytes(4, "big")
     + b"\x08\x06\x00\x00\x00"
 )
+
+
+class _FrameRoute(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *_args: Any) -> None:
+        pass
+
+    def do_GET(self) -> None:
+        server: Any = self.server
+        server.asked.append((self.path, self.headers))
+        status, media_type, body = server.answer
+        self.send_response(status)
+        self.send_header("Content-Type", media_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+@pytest.fixture
+def control_plane(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
+    """Gives every request for a frame its ``answer``, and keeps what it was ``asked``."""
+    with ThreadingHTTPServer(("127.0.0.1", 0), _FrameRoute) as server:
+        server.answer, server.asked = (200, "image/png", FRAME), []  # type: ignore[attr-defined]
+        threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
+        monkeypatch.setenv("ULTRA_CONTROL_BASE_URL", f"http://127.0.0.1:{server.server_port}")
+        monkeypatch.setenv("ULTRA_CONTROL_WORKER_TOKEN", "worker-secret")
+        yield server
+        server.shutdown()
+
+
+def test_a_frame_is_asked_for_as_the_viewer_shows_it(tmp_path: Path, control_plane) -> None:
+    job = _job(tmp_path)
+
+    assert video_export._frame_reader(job)(3) == FRAME
+
+    [(path, headers)] = control_plane.asked
+    route, _, query = path.partition("?")
+    assert route == "/v2/internal/uploads/file_stack/render-frame"
+    assert dict(parse_qsl(query)) == {
+        "axis": "z",
+        "z": "3",
+        "t": "1",
+        "channels": "0,2",
+        "channel_colors": "#ff0000,#00ffff",
+        "scalar_render_mode": "intensity",
+        "full_resolution": "false",
+        "cache_key": f"video-v1:{job['render_id']}",
+    }
+    assert headers["X-Ultra-Worker-Token"] == "worker-secret"
+    for name in ("user_id", "org_id", "role"):
+        assert headers[f"X-Ultra-{name.replace('_', '-')}"] == job[f"owner_{name}"]
+
+
+@pytest.mark.parametrize(
+    ("answer", "error"),
+    [
+        ((404, "application/json", b"{}"), StaleDerivativeJobError("source_generation_changed")),
+        *(
+            (
+                (status, "application/json", b"{}"),
+                DeterministicDerivativeError("video_frame_request_rejected"),
+            )
+            for status in (400, 413, 415, 422)
+        ),
+        *(
+            (
+                (status, "application/json", b"{}"),
+                TransientDerivativeError("video_frame_service_unavailable"),
+            )
+            for status in (302, 401, 409, 429, 500, 503)
+        ),
+        *(
+            ((200, media_type, body), DeterministicDerivativeError("invalid_video_frame"))
+            for media_type, body in [
+                ("text/html", FRAME),
+                ("image/png", b""),
+                ("image/png", FRAME + b"x"),
+            ]
+        ),
+    ],
+)
+def test_the_answer_decides_whether_a_video_is_tried_again(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    control_plane,
+    answer: tuple[int, str, bytes],
+    error: DerivativeJobError,
+) -> None:
+    monkeypatch.setattr(video_export, "MAX_FRAME_BYTES", len(FRAME))
+    control_plane.answer = answer
+    with pytest.raises(type(error), match=f"^{error}$"):
+        video_export._frame_reader(_job(tmp_path))(0)
+
+
+@pytest.mark.parametrize(
+    ("setting", "value", "code"),
+    [
+        ("ULTRA_CONTROL_WORKER_TOKEN", " ", "video_frame_service_not_configured"),
+        ("ULTRA_CONTROL_BASE_URL", "http://control.test", "video_frame_service_unavailable"),
+    ],
+)
+def test_a_video_is_tried_again_when_the_control_plane_is_not_there(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    control_plane,
+    setting: str,
+    value: str,
+    code: str,
+) -> None:
+    monkeypatch.setenv(setting, value)
+    with pytest.raises(TransientDerivativeError, match=f"^{code}$"):
+        video_export._frame_reader(_job(tmp_path))(0)
+    assert control_plane.asked == []
 
 
 @pytest.fixture
@@ -333,30 +477,3 @@ def test_the_log_says_why_ffmpeg_failed_and_the_job_only_that_it_did(
     assert message.endswith(reason)
     assert len(message) < 2200
     assert _derived(job) == {".progress.json"}
-
-
-@pytest.mark.parametrize(
-    ("status", "error"),
-    [
-        (404, StaleDerivativeJobError),
-        (400, DeterministicDerivativeError),
-        (413, DeterministicDerivativeError),
-        (415, DeterministicDerivativeError),
-        (422, DeterministicDerivativeError),
-        (500, TransientDerivativeError),
-        (503, TransientDerivativeError),
-    ],
-)
-def test_the_status_of_a_frame_decides_whether_the_video_is_tried_again(monkeypatch, status, error):
-    def refuse(request, timeout):
-        raise urllib.error.HTTPError(request.full_url, status, "", {}, io.BytesIO())
-
-    monkeypatch.setattr(video_export.urllib.request, "urlopen", refuse)
-    with pytest.raises(error):
-        video_export._fetch_frame(
-            "http://control/frame",
-            worker_token="token",
-            owner_user_id="user",
-            owner_org_id="",
-            owner_role="member",
-        )

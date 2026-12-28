@@ -11,40 +11,20 @@ from __future__ import annotations
 from pathlib import Path
 
 from deepagents.middleware.filesystem import _check_fs_permission
-from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
+from fake_agent import ScriptedModel
 from langchain_core.messages import AIMessage
-from pydantic import Field
-from ultra_deepagents.agent import (
+from ultra_deepagents.agent import build_research_agent
+from ultra_deepagents.agent.backends import (
     MEMORY_PERMISSIONS,
-    build_research_agent,
     resolve_org_policies_root,
     resolve_user_memory_root,
 )
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
-
-
-class _PromptCapturingModel(FakeMessagesListChatModel):
-    """Fake model that records the system prompt of the first model call."""
-
-    system_prompts: list[str] = Field(default_factory=list)
-
-    def bind_tools(self, tools, **kwargs):  # noqa: ANN001, ANN002, ANN003
-        return self
-
-    def _get_ls_params(self, stop=None, **kwargs):  # noqa: ANN001, ANN002, ANN003
-        return {"ls_provider": "openai", "ls_model_name": "fake"}
-
-    def _generate(self, messages, stop=None, run_manager=None, **kwargs):  # noqa: ANN001, ANN002, ANN003
-        if messages:
-            self.system_prompts.append(str(messages[0].content))
-        return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+from ultra_deepagents.settings import RuntimeSettings
 
 
 def _settings(tmp_path: Path) -> RuntimeSettings:
     return RuntimeSettings(
-        openai_base_url="http://127.0.0.1:9/v1",
-        openai_model="deepseek_v4",
         workspace_root=str(tmp_path / "ws"),
         memory_root=str(tmp_path / "mem"),
         artifact_root=str(tmp_path / "art"),
@@ -61,6 +41,20 @@ def _context(*, user_id: str, org_id: str, run_id: str, goal: str = "Analyze a d
         run_id=run_id,
         goal=goal,
     )
+
+
+def _system_prompt(settings: RuntimeSettings, context: AgentRunContext) -> str:
+    """The system prompt that the model of a run gets."""
+    model = ScriptedModel(answers=[AIMessage(content="ok")])
+    agent = build_research_agent(
+        settings,
+        model=model,
+        workspace_dir=Path(settings.workspace_root) / context.run_id,
+        context=context,
+    )
+    agent.invoke({"messages": [{"role": "user", "content": "hi"}]}, context=context)
+    [(messages, _tools)] = model.calls
+    return messages[0].text
 
 
 # --- C1: app/org-owned memory is read-only to the agent ----------------------
@@ -98,15 +92,9 @@ def test_user_memory_roundtrip_reloads_persisted_preference(tmp_path: Path):
         f"# Preferences\n\n## Uncertainty\n{preference}\n", encoding="utf-8"
     )
 
-    model = _PromptCapturingModel(responses=[AIMessage(content="ok")])
-    ctx = _context(user_id=user_id, org_id="org-1", run_id="run-read")
-    agent = build_research_agent(
-        settings, model=model, workspace_dir=tmp_path / "ws" / "run-read", context=ctx
-    )
-    agent.invoke({"messages": [{"role": "user", "content": "hi"}]}, context=ctx)
+    prompt = _system_prompt(settings, _context(user_id=user_id, org_id="org-1", run_id="run-read"))
 
-    assert model.system_prompts, "model was never called"
-    assert preference in model.system_prompts[0], "persisted preference not reloaded into prompt"
+    assert preference in prompt, "persisted preference not reloaded into prompt"
 
 
 # --- W3: org policy is shared within an org and isolated across orgs ---------
@@ -120,17 +108,9 @@ def test_org_policy_loaded_and_isolated_across_orgs(tmp_path: Path):
     (org_a_root / "lab_policy.md").write_text(policy_text, encoding="utf-8")
 
     # User in org-alpha sees the policy.
-    model_a = _PromptCapturingModel(responses=[AIMessage(content="ok")])
-    ctx_a = _context(user_id="alice", org_id="org-alpha", run_id="run-a")
-    build_research_agent(
-        settings, model=model_a, workspace_dir=tmp_path / "ws" / "run-a", context=ctx_a
-    ).invoke({"messages": [{"role": "user", "content": "hi"}]}, context=ctx_a)
-    assert policy_text in model_a.system_prompts[0]
+    alice = _context(user_id="alice", org_id="org-alpha", run_id="run-a")
+    assert policy_text in _system_prompt(settings, alice)
 
     # User in a different org does not.
-    model_b = _PromptCapturingModel(responses=[AIMessage(content="ok")])
-    ctx_b = _context(user_id="bob", org_id="org-beta", run_id="run-b")
-    build_research_agent(
-        settings, model=model_b, workspace_dir=tmp_path / "ws" / "run-b", context=ctx_b
-    ).invoke({"messages": [{"role": "user", "content": "hi"}]}, context=ctx_b)
-    assert policy_text not in model_b.system_prompts[0]
+    bob = _context(user_id="bob", org_id="org-beta", run_id="run-b")
+    assert policy_text not in _system_prompt(settings, bob)

@@ -71,7 +71,7 @@ def _staged_policy(world: ChaosWorld, rounds: int, final_answer: str):
 
 def _sandbox_patch(world: ChaosWorld):
     return mock.patch(
-        "ultra_deepagents.agent.build_sandbox_backend",
+        "ultra_deepagents.agent.backends.build_sandbox_backend",
         return_value=world.sandbox,
     )
 
@@ -171,7 +171,7 @@ def test_worker_death_redelivery_and_fresh_worker_resume(tmp_path, nats_server) 
                 raise AssertionError("run never reached stage 6 on worker one")
             await asyncio.sleep(0.05)
         # Kill worker one mid-model-call. Cancellation drives the worker's own
-        # shutdown classification: should_ack=False -> NAK -> redelivery.
+        # shutdown classification: not settled -> NAK -> redelivery.
         await stop_worker(worker_one_task)
 
         world.invocation = 2

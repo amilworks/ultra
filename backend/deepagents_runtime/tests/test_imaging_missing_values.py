@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from imaging_stand_ins import native_library  # noqa: E402
 from PIL import Image  # noqa: E402
 from ultra_deepagents.imaging.bioio_engine import BioioEngine  # noqa: E402
+from ultra_deepagents.imaging.engine import RoutingEngine  # noqa: E402
 from ultra_deepagents.imaging.native_engine import LibBioImageEngine  # noqa: E402
 from ultra_deepagents.imaging.pixels import value_range  # noqa: E402
 from ultra_deepagents.imaging.pool import InlineRunner  # noqa: E402
@@ -58,7 +59,7 @@ def ask(tmp_path, monkeypatch):
 
     def get(name, route, **params):
         engine = LibBioImageEngine() if name.endswith(".czi") else BioioEngine()
-        with TestClient(create_app(InlineRunner(engine=engine))) as client:
+        with TestClient(create_app(InlineRunner(engine=RoutingEngine(engine, engine)))) as client:
             response = client.get(route, params={"path": str(tmp_path / name), **params})
         assert response.status_code == 200, response.text
         return response

@@ -9,10 +9,14 @@ an image asset no guidance names is dead weight nobody uses.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
+
+from ultra_deepagents.agent.prompts import SANDBOX_VERIFICATION_TOOLCHAIN_GUIDANCE
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DOCKERFILE = REPO_ROOT / "deploy" / "docker" / "deepagents-sandbox.Dockerfile"
+RUNTIME = REPO_ROOT / "backend" / "deepagents_runtime"
 SKILL = (
     REPO_ROOT
     / "backend"
@@ -21,15 +25,6 @@ SKILL = (
     / "scientific-reporting"
     / "SKILL.md"
 )
-AGENT = (
-    REPO_ROOT
-    / "backend"
-    / "deepagents_runtime"
-    / "src"
-    / "ultra_deepagents"
-    / "agent.py"
-)
-
 VENDORED_ASSETS = (
     "/opt/report-assets/three.iife.min.js",
     "/opt/report-assets/chart.iife.min.js",
@@ -54,12 +49,29 @@ def test_dockerfile_builds_and_ships_every_promised_asset() -> None:
 
 def test_skill_and_prompt_teach_every_shipped_asset() -> None:
     skill = SKILL.read_text()
-    agent = AGENT.read_text()
     for asset in VENDORED_ASSETS:
         assert asset in skill, f"SKILL.md never mentions {asset}"
-        assert asset in agent, f"agent.py prompt never mentions {asset}"
+        assert asset in SANDBOX_VERIFICATION_TOOLCHAIN_GUIDANCE, f"the prompt never mentions {asset}"
     # The consumption contract is inline-the-file-contents; a path/src
     # reference is a dead tag under the reading canvas CSP.
     assert "FILE CONTENTS" in skill
     # Chart.js pages must know the global shape they get.
     assert "new Chart(ctx, config)" in skill
+
+
+def test_what_a_skill_or_prompt_runs_in_the_sandbox_is_in_the_image() -> None:
+    texts = [*RUNTIME.glob("skills/**/SKILL.md"), *RUNTIME.glob("src/**/prompts.py")]
+    # What lies in /workspace is written by the agent itself.
+    program = re.compile(r"python3? (/(?!workspace/)[\w./-]+\.py)")
+    named = {name for text in texts for name in program.findall(text.read_text())}
+    shipped = re.findall(r"^COPY \S+ (/opt/\S+\.py)$", DOCKERFILE.read_text(), re.MULTILINE)
+
+    assert "/opt/report-preview/render_report.py" in named
+    assert named <= set(shipped)
+
+
+def test_the_browser_is_where_every_user_finds_it() -> None:
+    dockerfile = DOCKERFILE.read_text()
+
+    place = dockerfile.index("ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright")
+    assert place < dockerfile.index("playwright install")

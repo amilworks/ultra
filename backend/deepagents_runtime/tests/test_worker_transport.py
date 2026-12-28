@@ -1,84 +1,154 @@
+"""What the chat worker makes of a job: its answers to NATS, its events, its lease, its checkpoint."""
+
 from __future__ import annotations
 
 import asyncio
-import contextlib
-import inspect
 import json
 import threading
+from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
-from urllib import error as urllib_error
 
-import httpx
+import nats
 import nats.errors
 import pytest
 import ultra_deepagents.nats_worker as nats_worker_module
-from fake_agent import (
-    AgentCall,
-    FakeAgent,
-    answer,
-    graph_state,
-    model_finished,
-    text_delta,
-    tool_failed,
-    tool_finished,
-    tool_started,
-)
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from fake_agent import Checkpointer, Published
 from nats.js.api import AckPolicy
-from openai import APIConnectionError
-from PIL import Image
-from ultra_deepagents.config import RuntimeSettings
-from ultra_deepagents.model import thinking_fallback_armed
 from ultra_deepagents.nats_worker import (
-    _RECOVERABLE_NATS_ERRORS,
-    ControlPlaneRunLease,
     NATSDeepAgentsWorker,
-    RunLeaseConflict,
-    RunLeaseUnavailable,
     build_job_consumer_config,
-    fetch_control_plane_run_max_sequence,
-    fetch_control_plane_run_status,
-    fetch_control_plane_run_usage_summary,
-    fetch_job_messages,
     job_ack_extension_interval,
-    post_control_plane_worker_heartbeat,
     try_acquire_run_lock,
 )
-from ultra_deepagents.runner import (
-    CheckpointReconciliationPendingError,
-    ModelStreamDisconnectedError,
-    run_job,
-)
+from ultra_deepagents.run.errors import CheckpointReconciliationPendingError
+from ultra_deepagents.run_control import ControlPlaneRunLease
+from ultra_deepagents.run_events import EventPublishError
 from ultra_deepagents.schemas import RunJobEnvelope
+from ultra_deepagents.settings import RuntimeSettings
+from worker_stand_ins import NATS, NO_ANSWER, ControlPlane, Message, until
 
-_REAL_RUN_EVENTS_SNAPSHOT = NATSDeepAgentsWorker._run_events_snapshot
-_REAL_ACQUIRE_RUN_LEASE_FOR_DELIVERY = NATSDeepAgentsWorker._acquire_run_lease_for_delivery
+JOB = {"run_id": "run-1", "thread_id": "thread-1", "user_id": "user-1", "goal": "Count the cells."}
+STARTED = {
+    "event_id": "evt-run-1-started",
+    "sequence": 5,
+    "run_id": "run-1",
+    "thread_id": "thread-1",
+    "event_kind": "run.started",
+    "payload": {},
+}
+
+# What the control plane is asked about the run of that job, and two of its answers.
+RUN = "/v2/runs/run-1"
+EVENTS = f"{RUN}/events"
+LEASE = f"{RUN}/lease"
+UP_TO_EVENT_42 = (200, {"events": [{"sequence": 1, "source_sequence": 42}]})
+LEASE_MOVED = (409, {"error": "lease moved to another worker"})
+
+# How often a worker renews its lease, extends the deadline of its job and sends a heartbeat of the
+# run: here so often that no test has to wait for it.
+OFTEN = {"worker_ack_progress_interval_seconds": 0.01}
 
 
-@pytest.fixture(autouse=True)
-def _make_worker_transport_tests_independent_of_control_plane(monkeypatch, request):
-    """Most transport tests exercise one lifecycle branch, not HTTP replay.
+@pytest.fixture
+def control() -> Iterator[ControlPlane]:
+    with ControlPlane() as server:
+        yield server
 
-    Resume-specific tests restore or override the real method explicitly. This
-    keeps the rest hermetic now that production correctly waits for durable
-    event authority instead of degrading to a fresh floor on connection error.
-    """
 
-    async def empty_snapshot(_self, _run_id):
-        return 0, None
+async def _answers(*_args: Any, **_kwargs: Any) -> str:
+    """An agent that is done at once."""
+    return "There are 12 cells."
 
-    async def no_control_plane_lease(_self, _run_id):
-        return None
 
-    monkeypatch.setattr(NATSDeepAgentsWorker, "_run_events_snapshot", empty_snapshot)
-    if "lease" not in request.node.name:
-        monkeypatch.setattr(
-            NATSDeepAgentsWorker,
-            "_acquire_run_lease_for_delivery",
-            no_control_plane_lease,
-        )
+async def _must_not_start(*_args: Any, **_kwargs: Any) -> str:
+    """The agent of a job that must not be done."""
+    pytest.fail("the worker has started the agent")
+
+
+def _settings(control: ControlPlane | None = None, **values: Any) -> RuntimeSettings:
+    """Those of a worker with this control plane, or with none."""
+    return RuntimeSettings(
+        control_base_url=control.url if control else "", worker_id="worker-1", **values
+    )
+
+
+def _worker(
+    run_job: Callable[..., Awaitable[str]],
+    control: ControlPlane | None = None,
+    *,
+    checkpointer: Checkpointer | None = None,
+    **settings: Any,
+) -> NATSDeepAgentsWorker:
+    worker = NATSDeepAgentsWorker(_settings(control, **settings), run_job_func=run_job)
+    worker._checkpointer = checkpointer
+    return worker
+
+
+async def _deliver(worker: NATSDeepAgentsWorker, message: Message, server: NATS) -> None:
+    """Let the worker deal with one delivery, as its loop does."""
+    worker.loop.js = await server.connect("")
+    await worker.loop._work(message)
+
+
+async def _end_of(delivery: asyncio.Task[None]) -> None:
+    """Wait for it, but never cancel it: to the worker, that is somebody who ends the run."""
+    await until(delivery.done)
+    await delivery
+
+
+def _do_job(
+    worker: NATSDeepAgentsWorker, message: Message | None = None, server: NATS | None = None
+) -> tuple[Message, Published]:
+    """Deliver a job to the worker. Returns the delivery, and the events that the worker sent."""
+    message, server = message or Message(JOB), server or NATS()
+
+    async def scenario() -> None:
+        await _end_of(asyncio.create_task(_deliver(worker, message, server)))
+
+    asyncio.run(scenario())
+    return message, Published(server.published)
+
+
+def _status(status: str) -> tuple[int, Any]:
+    """How the control plane tells that a run has this status."""
+    return (404, {"error": "not found"}) if status == "not_found" else (200, {"status": status})
+
+
+def _lease_requests(control: ControlPlane) -> list[tuple[str, str | None]]:
+    """What the worker did with its lease, as method and token."""
+    return [(r.method, r.body.get("lease_token")) for r in control.requests if r.path == LEASE]
+
+
+def _skipped(control_status: str, stage: str) -> dict[str, Any]:
+    """The event of a worker that does not do a job, because its run is over."""
+    return {
+        "event_id": "evt_run-1_worker_skipped",
+        "sequence": 1,
+        "run_id": "run-1",
+        "thread_id": "thread-1",
+        "event_kind": "run.worker_skipped",
+        "event_type": "run",
+        "node_name": "worker",
+        "agent_role": "worker",
+        "level": "warning",
+        "message": "Worker skipped job because the control plane run is not runnable.",
+        "payload": {
+            "ack_action": "ack",
+            "control_status": control_status,
+            "reason": "control_plane_not_runnable",
+            "stage": stage,
+            "worker_id": "worker-1",
+        },
+    }
+
+
+def _is_locked(settings: RuntimeSettings) -> bool:
+    """Whether a worker has the run in hand."""
+    lock = try_acquire_run_lock(settings, "run-1")
+    if lock is not None:
+        lock.release()
+    return lock is None
 
 
 def test_run_job_envelope_preserves_control_plane_context(tmp_path: Path):
@@ -214,2733 +284,8 @@ def test_run_job_envelope_ignores_fields_it_does_not_know():
     assert RunJobEnvelope.from_dict(older) == RunJobEnvelope.from_dict(payload)
 
 
-class FakeConversationTitleResponse:
-    content = '{"title": "RareSpot Prairie Dog Analysis"}'
-
-
-class FakeConversationTitleModel:
-    async def ainvoke(self, messages):
-        joined = "\n".join(str(message.get("content", "")) for message in messages)
-        assert "Run RareSpot on this prairie dog image" in joined
-        # The title call runs concurrently with the run, so its prompt contains
-        # only the request — never the assistant result.
-        assert "RareSpot completed with burrow overlays." not in joined
-        return FakeConversationTitleResponse()
-
-
-async def _run_fake_job(tmp_path: Path):
-    settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        workspace_root=str(tmp_path / "workspaces"),
-        artifact_root=str(tmp_path / "artifacts"),
-    )
-    job = RunJobEnvelope(
-        run_id="run-1",
-        thread_id="thread-1",
-        user_id="researcher-1",
-        goal="Say hello.",
-        messages=[{"role": "user", "content": "Say hello."}],
-    )
-    published = []
-
-    async def publish(event):
-        published.append(event)
-
-    agent = FakeAgent([text_delta("Hello")])
-    await run_job(
-        job,
-        settings,
-        publish_event=publish,
-        agent_factory=lambda *_args, **_kwargs: agent,
-    )
-    [call] = agent.calls
-    assert call.context.run_id == "run-1"
-    assert call.prompt == "Say hello."
-    return published
-
-
-def test_run_job_streams_started_delta_and_completed(tmp_path: Path):
-    events = asyncio.run(_run_fake_job(tmp_path))
-
-    assert [event["event_kind"] for event in events] == [
-        "run.started",
-        "message.delta",
-        "run.completed",
-    ]
-    assert [event["sequence"] for event in events] == [1, 2, 3]
-    assert [event["event_id"] for event in events] == [
-        "evt_run-1_000001",
-        "evt_run-1_000002",
-        "evt_run-1_000003",
-    ]
-    assert events[1]["payload"]["text"] == "Hello"
-    assert events[-1]["payload"]["response_text"] == "Hello"
-
-
-def _two_model_calls_agent() -> FakeAgent:
-    """Usage is reported per model call and must be summed for the run."""
-    return FakeAgent(
-        [
-            model_finished(usage=(100, 20), step="model:call-1"),
-            text_delta("Hello"),
-            model_finished(usage=(50, 10), step="model:call-2"),
-            answer("Hello from the model."),
-        ]
-    )
-
-
-def test_run_job_completed_event_carries_summed_token_usage(tmp_path: Path):
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Say hello.",
-            messages=[{"role": "user", "content": "Say hello."}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: _two_model_calls_agent(),
-        )
-        return published
-
-    events = asyncio.run(scenario())
-
-    completed = events[-1]
-    assert completed["event_kind"] == "run.completed"
-    assert completed["payload"]["response_text"] == "Hello from the model."
-    assert completed["payload"]["usage"] == {
-        "input_tokens": 150,
-        "output_tokens": 30,
-        "total_tokens": 180,
-        "model": "deepseek_v4",
-    }
-    usage_events = [event for event in events if event["event_kind"] == "run.token_usage"]
-    assert [event["payload"]["usage_event_id"] for event in usage_events] == [
-        "run-1:model:model:call-1",
-        "run-1:model:model:call-2",
-    ]
-    assert all(event["payload"]["usage_event_id"] != event["event_id"] for event in usage_events)
-    assert [event["payload"]["total_tokens"] for event in usage_events] == [120, 60]
-    assert all(event["message"] == "" for event in usage_events)
-
-
-def test_run_job_scopes_subagent_token_usage_events(tmp_path: Path):
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Analyze the staged data.",
-            messages=[{"role": "user", "content": "Analyze the staged data."}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeAgent(
-                [
-                    model_finished(usage=(30, 12), namespace=["data-analyst"]),
-                    answer("Analysis complete."),
-                ]
-            ),
-        )
-        return published
-
-    events = asyncio.run(scenario())
-
-    usage_event = next(event for event in events if event["event_kind"] == "run.token_usage")
-    assert usage_event["agent_role"] == "data-analyst"
-    assert usage_event["node_name"] == "data-analyst:model"
-    assert usage_event["payload"]["subagent_name"] == "data-analyst"
-    assert usage_event["payload"]["namespace"] == ["data-analyst"]
-    assert usage_event["payload"]["total_tokens"] == 42
-
-
-def test_run_job_captures_v3_message_finish_token_usage(tmp_path: Path):
-    first_call = model_finished(usage=(6940, 20), step="model:aaaa1111-2222")
-    agent = FakeAgent(
-        [
-            first_call,
-            # A helper's model call streams under its own namespace.
-            model_finished(usage=(500, 40), step="model:bbbb1111-2222", namespace=["data-analyst"]),
-            # The same call again, as after a redelivery.
-            first_call,
-            answer("Done."),
-        ]
-    )
-
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            model_provider_id="self-hosted-vllm",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Analyze the staged data.",
-            messages=[{"role": "user", "content": "Analyze the staged data."}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: agent,
-        )
-        return published
-
-    events = asyncio.run(scenario())
-
-    usage_events = [event for event in events if event["event_kind"] == "run.token_usage"]
-    # Two distinct model calls captured; the redelivered duplicate dedupes by
-    # the checkpoint-ns-derived usage_event_id.
-    ids = [event["payload"]["usage_event_id"] for event in usage_events]
-    assert len(usage_events) == 3
-    assert ids[0] == ids[2] != ids[1]
-    assert {event["payload"]["provider"] for event in usage_events} == {"self-hosted-vllm"}
-    # Coordinator call is unscoped; the subagent call is scoped by namespace.
-    scoped = {
-        event["payload"]["usage_event_id"]: event["payload"].get("subagent_name")
-        for event in usage_events
-    }
-    assert scoped[ids[1]] == "data-analyst"
-
-    completed = events[-1]
-    assert completed["event_kind"] == "run.completed"
-    # 6960 (coordinator) + 540 (subagent) + 6960 (duplicate, still summed in the
-    # attempt total) — the control plane dedupes persistence by usage_event_id.
-    assert completed["payload"]["usage"]["total_tokens"] == 14460
-    assert completed["payload"]["usage"]["model"] == "deepseek_v4"
-
-
-def test_run_job_completed_usage_includes_prior_persisted_usage(tmp_path: Path):
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Say hello.",
-            messages=[{"role": "user", "content": "Say hello."}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: _two_model_calls_agent(),
-            prior_usage={
-                "input_tokens": 25,
-                "output_tokens": 5,
-                "total_tokens": 30,
-                "model": "deepseek_v4",
-            },
-        )
-        return published
-
-    events = asyncio.run(scenario())
-
-    completed = events[-1]
-    assert completed["event_kind"] == "run.completed"
-    assert completed["payload"]["usage"] == {
-        "input_tokens": 175,
-        "output_tokens": 35,
-        "total_tokens": 210,
-        "model": "deepseek_v4",
-    }
-
-
-def test_seed_user_profile_memory_writes_profile_without_clobbering_preferences(tmp_path: Path):
-    from ultra_deepagents.runner import _seed_user_profile_memory
-
-    memory_root = tmp_path / "users" / "ada"
-    learned_preferences = memory_root / "preferences.md"
-    memory_root.mkdir(parents=True)
-    learned_preferences.write_text(
-        "## Learned preference\nUse concise equations.\n", encoding="utf-8"
-    )
-    _seed_user_profile_memory(
-        memory_root,
-        {
-            "display_name": "Ada Lovelace",
-            "title": "Principal Investigator",
-            "institution": "Analytical Engine Lab",
-            "research_interests": "symbolic computation",
-            "bio": "Studies general-purpose computation.",
-        },
-    )
-    profile = (memory_root / "user_profile.md").read_text()
-    assert profile.startswith("# User profile")
-    assert "Ada Lovelace" in profile
-    assert "Analytical Engine Lab" in profile
-    assert "symbolic computation" in profile
-    assert (
-        learned_preferences.read_text(encoding="utf-8")
-        == "## Learned preference\nUse concise equations.\n"
-    )
-
-
-def test_seed_user_profile_memory_skips_empty_or_blank_profiles(tmp_path: Path):
-    from ultra_deepagents.runner import _seed_user_profile_memory
-
-    memory_root = tmp_path / "users" / "ada"
-    _seed_user_profile_memory(memory_root, None)
-    _seed_user_profile_memory(memory_root, {})
-    _seed_user_profile_memory(memory_root, {"display_name": "   ", "bio": ""})
-    assert not (memory_root / "user_profile.md").exists()
-
-
-def test_run_job_seeds_user_profile_into_per_user_memory(tmp_path: Path):
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-            memory_root=str(tmp_path / "memory"),
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-7",
-            goal="Say hello.",
-            messages=[{"role": "user", "content": "Say hello."}],
-        )
-
-        async def publish(event):
-            return None
-
-        await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeAgent([text_delta("Hello")]),
-            user_profile={
-                "display_name": "Dr. Test",
-                "research_interests": "astrobiology",
-            },
-        )
-        return settings
-
-    settings = asyncio.run(scenario())
-    profile = Path(settings.memory_root) / "users" / "researcher-7" / "user_profile.md"
-    assert profile.exists()
-    text = profile.read_text()
-    assert "Dr. Test" in text
-    assert "astrobiology" in text
-
-
-def test_run_job_streams_deepagents_v3_raw_protocol_messages(tmp_path: Path):
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Say hello.",
-            messages=[{"role": "user", "content": "Say hello."}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        result = await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeAgent(
-                [
-                    text_delta("Hello"),
-                    text_delta(" subagent scratch", namespace=["general-purpose"]),
-                ]
-            ),
-        )
-        return result, published
-
-    result, events = asyncio.run(scenario())
-
-    assert result == "Hello"
-    assert [event["event_kind"] for event in events] == [
-        "run.started",
-        "message.delta",
-        "subagent.message.delta",
-        "run.completed",
-    ]
-    assert events[1]["payload"]["text"] == "Hello"
-    assert events[2]["payload"]["text"] == " subagent scratch"
-    assert events[2]["payload"]["source"] == "general-purpose"
-    assert events[-1]["payload"]["response_text"] == "Hello"
-
-
-def test_run_job_scopes_subagent_tool_events_in_stream(tmp_path: Path):
-    helper = ["data-analyst"]
-    agent = FakeAgent(
-        [
-            text_delta("Delegating"),
-            tool_started(
-                "task",
-                "task-call-1",
-                {
-                    "subagent_type": "data-analyst",
-                    "description": "Inspect the staged data and summarize shape.",
-                },
-            ),
-            tool_started(
-                "execute",
-                "execute-call-1",
-                {"command": "python inspect_data.py"},
-                namespace=helper,
-            ),
-            text_delta(" saw 128 rows", namespace=helper),
-            tool_finished("execute-call-1", "shape=(128, 6)", namespace=helper),
-            tool_finished("task-call-1", "Data analyst inspected staged data: shape=(128, 6)."),
-            text_delta(" and reconciling."),
-        ]
-    )
-
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Analyze the staged data.",
-            messages=[{"role": "user", "content": "Analyze the staged data."}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        result = await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: agent,
-        )
-        return result, published
-
-    result, events = asyncio.run(scenario())
-
-    assert result == " and reconciling."
-    execute_started = next(
-        event
-        for event in events
-        if event["event_kind"] == "tool_call.started" and event["payload"]["tool_name"] == "execute"
-    )
-    assert execute_started["agent_role"] == "data-analyst"
-    assert execute_started["node_name"] == "data-analyst:tool:execute"
-    assert execute_started["payload"]["subagent_name"] == "data-analyst"
-    assert execute_started["payload"]["namespace"] == ["data-analyst"]
-    assert execute_started["payload"]["tool_call_id"] == "execute-call-1"
-
-    subagent_delta = next(
-        event for event in events if event["event_kind"] == "subagent.message.delta"
-    )
-    assert subagent_delta["agent_role"] == "data-analyst"
-    assert subagent_delta["payload"]["text"] == " saw 128 rows"
-
-    task_started = next(
-        event
-        for event in events
-        if event["event_kind"] == "tool_call.started" and event["payload"]["tool_name"] == "task"
-    )
-    assert task_started["agent_role"] == "tool"
-    assert task_started["payload"]["subagent_type"] == "data-analyst"
-    assert events[-1]["payload"]["response_text"] == " and reconciling."
-
-
-def test_run_job_maps_dynamic_task_namespace_to_parent_subagent_type(tmp_path: Path):
-    dynamic_namespace = "tools:f9fde1a0-7bf1-5231-cabb-b5815b5fbb51"
-    helper = [dynamic_namespace]
-    agent = FakeAgent(
-        [
-            tool_started(
-                "task",
-                "task-call-1",
-                {
-                    "subagent_type": "code-runner",
-                    "description": "Compute the requested statistics.",
-                },
-            ),
-            tool_started(
-                "execute",
-                "execute-call-1",
-                {"command": "python compute_stats.py"},
-                namespace=helper,
-            ),
-            text_delta(" computed regression", namespace=helper),
-            model_finished(usage=(12, 4), namespace=helper),
-            tool_finished("execute-call-1", "mean_y=4.0 slope=0.6 intercept=2.2", namespace=helper),
-            tool_finished("task-call-1", "code-runner computed the statistics."),
-            text_delta(" done"),
-        ]
-    )
-
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Compute statistics.",
-            messages=[{"role": "user", "content": "Compute statistics."}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        result = await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: agent,
-        )
-        return result, published
-
-    result, events = asyncio.run(scenario())
-
-    assert result == " done"
-    task_started = next(
-        event
-        for event in events
-        if event["event_kind"] == "tool_call.started" and event["payload"]["tool_name"] == "task"
-    )
-    assert task_started["payload"]["subagent_type"] == "code-runner"
-
-    execute_started = next(
-        event
-        for event in events
-        if event["event_kind"] == "tool_call.started" and event["payload"]["tool_name"] == "execute"
-    )
-    assert execute_started["agent_role"] == "code-runner"
-    assert execute_started["node_name"] == "code-runner:tool:execute"
-    assert execute_started["payload"]["subagent_name"] == "code-runner"
-    assert execute_started["payload"]["namespace"] == [dynamic_namespace]
-
-    subagent_delta = next(
-        event for event in events if event["event_kind"] == "subagent.message.delta"
-    )
-    assert subagent_delta["agent_role"] == "code-runner"
-    assert subagent_delta["node_name"] == "code-runner"
-    assert subagent_delta["payload"]["source"] == "code-runner"
-    assert subagent_delta["payload"]["namespace"] == [dynamic_namespace]
-
-    usage_event = next(event for event in events if event["event_kind"] == "run.token_usage")
-    assert usage_event["agent_role"] == "code-runner"
-    assert usage_event["node_name"] == "code-runner:model"
-    assert usage_event["payload"]["subagent_name"] == "code-runner"
-    assert usage_event["payload"]["namespace"] == [dynamic_namespace]
-
-
-def test_run_job_passes_configured_langgraph_recursion_limit(tmp_path: Path):
-    agent = FakeAgent([answer("Hello with high recursion limit.")])
-
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-            langgraph_recursion_limit=1234,
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Say hello.",
-            messages=[{"role": "user", "content": "Say hello."}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        result = await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: agent,
-        )
-        return result, published
-
-    result, events = asyncio.run(scenario())
-
-    assert agent.calls[0].config["recursion_limit"] == 1234
-    assert agent.calls[0].config["configurable"]["thread_id"] == "run-1"
-    assert result == "Hello with high recursion limit."
-    assert [event["event_kind"] for event in events] == ["run.started", "run.completed"]
-    assert events[-1]["payload"]["response_text"] == result
-
-
-def test_run_job_includes_generated_conversation_title_in_completed_event(tmp_path: Path):
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-            title_generation_enabled=True,
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Run RareSpot on this prairie dog image and summarize burrow detections.",
-            messages=[
-                {
-                    "role": "user",
-                    "content": "Run RareSpot on this prairie dog image and summarize burrow detections.",
-                }
-            ],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeAgent(
-                [answer("RareSpot completed with burrow overlays.")]
-            ),
-            title_model_factory=lambda _settings: FakeConversationTitleModel(),
-        )
-        return published
-
-    events = asyncio.run(scenario())
-
-    assert events[-1]["event_kind"] == "run.completed"
-    assert events[-1]["payload"]["conversation_title"] == "RareSpot Prairie Dog Analysis"
-    assert events[-1]["payload"]["title_generation"] == {
-        "strategy": "llm",
-        "model": "deepseek_v4",
-    }
-
-
-def test_notes_run_title_generation_never_receives_note_derived_answer(tmp_path: Path):
-    sentinel = "NOTE_ONLY_SENTINEL_MUST_STAY_OUT_OF_TITLE"
-    title_prompts: list[str] = []
-
-    class CapturingTitleModel:
-        model_name = "deepseek_v4"
-
-        async def ainvoke(self, messages):
-            title_prompts.append("\n".join(str(message.get("content", "")) for message in messages))
-            return SimpleNamespace(content='{"title": "Data Analysis"}')
-
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-            title_generation_enabled=True,
-        )
-        job = RunJobEnvelope(
-            run_id="run-notes-title",
-            thread_id="thread-notes-title",
-            user_id="researcher-1",
-            goal="Use my attached note as context.",
-            messages=[{"role": "user", "content": "Use my attached note as context."}],
-            selection_context={
-                "note_access": {
-                    "mode": "selected",
-                    "notes": [{"note_id": "note-private", "revision": 1}],
-                }
-            },
-        )
-        published: list[dict[str, Any]] = []
-
-        async def publish(event):
-            published.append(event)
-
-        response = await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeAgent([text_delta(sentinel)]),
-            title_model_factory=lambda _settings: CapturingTitleModel(),
-        )
-        return response, published
-
-    response, events = asyncio.run(scenario())
-
-    assert response == sentinel
-    assert title_prompts
-    assert all(sentinel not in prompt for prompt in title_prompts)
-    completed = events[-1]
-    assert completed["event_kind"] == "run.completed"
-    assert completed["payload"]["response_text"] == sentinel
-    assert sentinel not in completed["payload"]["conversation_title"]
-    assert len(title_prompts) == 1
-
-
-def test_notes_run_ignores_checkpoint_and_steering_while_general_run_retains_them(
-    tmp_path: Path,
-    monkeypatch,
-):
-    factory_kwargs: dict[str, dict[str, Any]] = {}
-    hydrated_runs: list[str] = []
-    steering_inbox_runs: list[str] = []
-
-    class TrackingCheckpointer:
-        async def hydrate(self, run_id: str) -> bool:
-            hydrated_runs.append(run_id)
-            return False
-
-    class EmptySteeringInbox:
-        async def reopen_barrier(self) -> None:
-            return None
-
-        async def close_barrier(self) -> list[dict[str, Any]]:
-            return []
-
-    def build_inbox(_settings, *, run_id: str):
-        steering_inbox_runs.append(run_id)
-        return EmptySteeringInbox()
-
-    def agent_factory(_settings, **kwargs):
-        context = kwargs["context"]
-        factory_kwargs[context.run_id] = kwargs
-        return FakeAgent([text_delta("done")])
-
-    monkeypatch.setattr("ultra_deepagents.runner.build_steering_inbox", build_inbox)
-    settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        workspace_root=str(tmp_path / "workspaces"),
-        artifact_root=str(tmp_path / "artifacts"),
-        memory_root=str(tmp_path / "memory"),
-        title_generation_enabled=False,
-    )
-    notes_job = RunJobEnvelope(
-        run_id="run-notes-private-state",
-        thread_id="thread-notes-private-state",
-        user_id="researcher-1",
-        goal="Use my Note.",
-        messages=[{"role": "user", "content": "Use my Note."}],
-        selection_context={
-            "note_access": {
-                "mode": "selected",
-                "notes": [{"note_id": "note-private", "revision": 1}],
-            }
-        },
-    )
-    general_job = RunJobEnvelope(
-        run_id="run-general-durable-state",
-        thread_id="thread-general-durable-state",
-        user_id="researcher-1",
-        goal="Analyze this.",
-        messages=[{"role": "user", "content": "Analyze this."}],
-    )
-    checkpointer = TrackingCheckpointer()
-
-    async def scenario() -> None:
-        async def publish(_event):
-            return None
-
-        await run_job(
-            notes_job,
-            settings,
-            publish_event=publish,
-            agent_factory=agent_factory,
-            checkpointer=checkpointer,
-        )
-        await run_job(
-            general_job,
-            settings,
-            publish_event=publish,
-            agent_factory=agent_factory,
-            checkpointer=checkpointer,
-        )
-
-    asyncio.run(scenario())
-
-    assert factory_kwargs[notes_job.run_id]["checkpointer"] is None
-    assert factory_kwargs[notes_job.run_id]["steering_inbox"] is None
-    assert notes_job.run_id not in hydrated_runs
-    assert notes_job.run_id not in steering_inbox_runs
-
-    assert factory_kwargs[general_job.run_id]["checkpointer"] is checkpointer
-    assert factory_kwargs[general_job.run_id]["steering_inbox"] is not None
-    assert hydrated_runs == [general_job.run_id]
-    assert steering_inbox_runs == [general_job.run_id]
-
-
-def test_notes_run_failure_redacts_exception(tmp_path: Path):
-    sentinel = "NOTE_SENTINEL_ECHOED_BY_PROVIDER_ERROR"
-
-    async def failing_turn(_call: AgentCall):
-        raise RuntimeError(sentinel)
-        yield  # pragma: no cover
-
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-            title_generation_enabled=False,
-        )
-        job = RunJobEnvelope(
-            run_id="run-notes-failed",
-            thread_id="thread-notes-failed",
-            user_id="researcher-1",
-            goal="Use my attached note as context.",
-            messages=[{"role": "user", "content": "Use my attached note as context."}],
-            selection_context={
-                "note_access": {
-                    "mode": "selected",
-                    "notes": [{"note_id": "note-private", "revision": 1}],
-                }
-            },
-        )
-        published: list[dict[str, Any]] = []
-
-        async def publish(event):
-            published.append(event)
-
-        with pytest.raises(RuntimeError, match=sentinel):
-            await run_job(
-                job,
-                settings,
-                publish_event=publish,
-                agent_factory=lambda *_args, **_kwargs: FakeAgent(failing_turn),
-            )
-        return published
-
-    events = asyncio.run(scenario())
-
-    failed = events[-1]
-    assert failed["event_kind"] == "run.failed"
-    assert failed["message"] == "Notes-enabled run failed."
-    assert failed["payload"] == {
-        "error": "Notes-enabled run failed.",
-        "error_type": "RuntimeError",
-        "redacted": True,
-    }
-    assert sentinel not in json.dumps(events)
-
-
-def test_run_job_publishes_tool_lifecycle_without_polluting_response(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    image_id = "sha256:" + "b" * 64
-    monkeypatch.setattr(
-        "ultra_deepagents.runner.resolve_docker_image_id",
-        lambda _image_ref: image_id,
-    )
-
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Run analysis.",
-            messages=[{"role": "user", "content": "Run analysis."}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        result = await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeAgent(
-                [
-                    tool_started("execute", "tool-run-1", {"command": "python analysis.py"}),
-                    tool_finished(
-                        "tool-run-1",
-                        "analysis complete\nsaved plot.png\n[Command succeeded with exit code 0]",
-                    ),
-                    answer("Finished analysis."),
-                ]
-            ),
-        )
-        return result, published
-
-    result, events = asyncio.run(scenario())
-
-    assert result == "Finished analysis."
-    assert [event["event_kind"] for event in events] == [
-        "run.started",
-        "tool_call.started",
-        "tool_call.completed",
-        "run.completed",
-    ]
-    assert events[1]["payload"]["tool_name"] == "execute"
-    assert events[1]["payload"]["command"] == "python analysis.py"
-    assert events[1]["payload"]["tool_call_id"] == "tool-run-1"
-    assert events[1]["payload"]["runtime_image_digest"] == image_id
-    assert events[2]["payload"]["output_preview"] == (
-        "analysis complete\nsaved plot.png\n[Command succeeded with exit code 0]"
-    )
-    assert events[2]["payload"]["exit_code"] == 0
-    assert events[2]["payload"]["runtime_image_digest"] == image_id
-    assert events[-1]["payload"]["response_text"] == "Finished analysis."
-
-
-def test_run_job_publishes_deepagents_tools_protocol_events(tmp_path: Path):
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Write analysis code.",
-            messages=[{"role": "user", "content": "Write analysis code."}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        result = await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeAgent(
-                [
-                    tool_started(
-                        "write_file",
-                        "call-write-1",
-                        {"file_path": "/workspace/analysis.py", "content": "print('hello')"},
-                    ),
-                    tool_finished(
-                        "call-write-1",
-                        ToolMessage(
-                            "Updated file /workspace/analysis.py", tool_call_id="call-write-1"
-                        ),
-                    ),
-                    answer("Saved the analysis script."),
-                ]
-            ),
-        )
-        return result, published
-
-    result, events = asyncio.run(scenario())
-
-    assert result == "Saved the analysis script."
-    assert [event["event_kind"] for event in events] == [
-        "run.started",
-        "tool_call.started",
-        "tool_call.completed",
-        "run.completed",
-    ]
-    assert events[1]["payload"]["tool_name"] == "write_file"
-    assert events[1]["payload"]["file_path"] == "/workspace/analysis.py"
-    assert events[1]["payload"]["tool_call_id"] == "call-write-1"
-    assert events[2]["payload"]["tool_name"] == "write_file"
-    assert events[2]["payload"]["output_preview"] == "Updated file /workspace/analysis.py"
-    assert events[-1]["payload"]["response_text"] == "Saved the analysis script."
-
-
-def test_run_job_fails_terminal_when_deepagents_stream_goes_idle(tmp_path: Path):
-    async def silent_after_a_tool(_call: AgentCall):
-        yield tool_started("execute", "call-hang-1", {"command": "python plot.py"})
-        yield tool_finished("call-hang-1", "script completed")
-        await asyncio.Event().wait()
-
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-            model_stream_idle_timeout_seconds=0.01,
-            model_stream_idle_max_recoveries=0,
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Create a plot.",
-            messages=[{"role": "user", "content": "Create a plot."}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        with pytest.raises(TimeoutError, match="Deep Agents stream produced no events"):
-            await asyncio.wait_for(
-                run_job(
-                    job,
-                    settings,
-                    publish_event=publish,
-                    agent_factory=lambda *_args, **_kwargs: FakeAgent(silent_after_a_tool),
-                ),
-                timeout=1.0,
-            )
-        return published
-
-    events = asyncio.run(scenario())
-
-    assert [event["event_kind"] for event in events] == [
-        "run.started",
-        "tool_call.started",
-        "tool_call.completed",
-        "trace.model.stalled",
-        "run.failed",
-    ]
-    assert events[-2]["payload"]["idle_scope"] == "stream"
-    assert events[-2]["payload"]["recoveries_exhausted"] is True
-    assert "Deep Agents stream produced no events" in events[-1]["message"]
-
-
-def test_run_job_does_not_label_underlying_timeout_as_idle_recovery(tmp_path: Path):
-    async def upstream_timeout(_call: AgentCall):
-        raise TimeoutError("upstream subagent stream timed out")
-        yield  # pragma: no cover
-
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-            model_stream_idle_timeout_seconds=0.0,
-            model_stream_idle_max_recoveries=2,
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Run a delegated audit.",
-            messages=[{"role": "user", "content": "Run a delegated audit."}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        with pytest.raises(TimeoutError, match="upstream subagent stream timed out"):
-            await run_job(
-                job,
-                settings,
-                publish_event=publish,
-                agent_factory=lambda *_args, **_kwargs: FakeAgent(upstream_timeout),
-            )
-        return published
-
-    events = asyncio.run(scenario())
-
-    assert [event["event_kind"] for event in events] == ["run.started", "run.failed"]
-    assert events[-1]["payload"]["error"] == "upstream subagent stream timed out"
-    assert not any(
-        event.get("payload", {}).get("reason") == "model_stream_idle" for event in events
-    )
-
-
-def test_run_job_recovers_from_one_idle_model_stream_before_failing(tmp_path: Path):
-    async def silent_after_a_tool(_call: AgentCall):
-        yield tool_started("execute", "call-plot-1", {"command": "python plot.py"})
-        yield tool_finished("call-plot-1", "saved /workspace/outputs/plot.png")
-        await asyncio.Event().wait()
-
-    async def scenario():
-        fake_agent = FakeAgent(
-            silent_after_a_tool,
-            [answer("Recovered from the idle stream and summarized the saved plot.")],
-        )
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-            model_stream_idle_timeout_seconds=0.01,
-            model_stream_idle_max_recoveries=1,
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Run the analysis and explain it.",
-            messages=[{"role": "user", "content": "Run the analysis and explain it."}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        result = await asyncio.wait_for(
-            run_job(
-                job,
-                settings,
-                publish_event=publish,
-                agent_factory=lambda *_args, **_kwargs: fake_agent,
-            ),
-            timeout=1.0,
-        )
-        return result, published, fake_agent
-
-    result, events, fake_agent = asyncio.run(scenario())
-
-    [_, recovery] = fake_agent.calls
-    assert "model stream went idle" in recovery.prompt
-    assert "same workspace" in recovery.prompt
-    # Steers away from re-running work that already produced its output.
-    assert "do NOT re-run a step whose output already exists" in recovery.prompt
-    assert "KNOWN failure" in recovery.prompt
-    assert result == "Recovered from the idle stream and summarized the saved plot."
-    assert [event["event_kind"] for event in events] == [
-        "run.started",
-        "tool_call.started",
-        "tool_call.completed",
-        "trace.model.stalled",
-        "trace.message.delta",
-        "run.completed",
-    ]
-    assert events[3]["payload"]["idle_scope"] == "stream"
-    assert events[4]["payload"]["recovery_index"] == 1
-    assert events[4]["payload"]["reason"] == "model_stream_idle"
-    assert events[-1]["payload"]["response_text"] == result
-
-
-def test_run_job_recovers_reasoning_only_dead_open_model_stream(tmp_path: Path):
-    async def silent_after_reasoning(call: AgentCall):
-        await call.reason("Reasoning without answering. " * 8, finished=False)
-        await asyncio.Event().wait()
-        yield  # pragma: no cover
-
-    async def scenario():
-        fake_agent = FakeAgent(
-            silent_after_reasoning,
-            [answer("Recovered and returned the complete delta-attention answer.")],
-        )
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-            model_stream_idle_timeout_seconds=1.0,
-            model_output_idle_timeout_seconds=0.02,
-            model_stream_idle_max_recoveries=1,
-        )
-        prompt = "Can you provide real computations for delta attention?"
-        job = RunJobEnvelope(
-            run_id="run-reasoning-dead-open",
-            thread_id="thread-reasoning-dead-open",
-            user_id="researcher-1",
-            goal=prompt,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        result = await asyncio.wait_for(
-            run_job(
-                job,
-                settings,
-                publish_event=publish,
-                agent_factory=lambda *_args, **_kwargs: fake_agent,
-            ),
-            timeout=1.0,
-        )
-        return result, published, fake_agent
-
-    result, events, fake_agent = asyncio.run(scenario())
-
-    assert len(fake_agent.calls) == 2
-    assert result == "Recovered and returned the complete delta-attention answer."
-    assert "model stream went idle" in fake_agent.calls[1].prompt
-    recovery = next(
-        event for event in events if event.get("payload", {}).get("reason") == "model_stream_idle"
-    )
-    assert recovery["payload"]["timeout_seconds"] == 0.02
-    stalled = next(event for event in events if event["event_kind"] == "trace.model.stalled")
-    assert stalled["payload"]["idle_scope"] == "model_output"
-    assert stalled["payload"]["output_classification"] == "reasoning_only"
-    assert [
-        event["payload"]["status"]
-        for event in events
-        if event["event_kind"] == "trace.reasoning.delta"
-    ] == ["running", "completed"]
-    assert events[-1]["event_kind"] == "run.completed"
-    assert events[-1]["payload"]["response_text"] == result
-
-
-async def _degenerate_reasoning(call: AgentCall):
-    await call.reason(*["the — wait — the — — continue — " * 24] * 8)
-    yield  # pragma: no cover
-
-
-def test_run_job_aborts_degenerate_reasoning_and_returns_full_recovery(tmp_path: Path):
-    async def scenario():
-        fake_agent = FakeAgent(
-            _degenerate_reasoning, [answer("Recovered with one complete, coherent answer.")]
-        )
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-            model_stream_idle_max_recoveries=1,
-        )
-        prompt = "Can you provide real computations for delta attention?"
-        job = RunJobEnvelope(
-            run_id="run-degenerate-reasoning",
-            thread_id="thread-degenerate-reasoning",
-            user_id="researcher-1",
-            goal=prompt,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        result = await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: fake_agent,
-        )
-        return result, published, fake_agent
-
-    result, events, fake_agent = asyncio.run(scenario())
-
-    assert len(fake_agent.calls) == 2
-    assert "malformed repetitive token loop" in fake_agent.calls[1].prompt
-    assert result == "Recovered with one complete, coherent answer."
-    stalled = next(event for event in events if event["event_kind"] == "trace.model.stalled")
-    assert stalled["payload"]["idle_scope"] == "reasoning_quality"
-    assert stalled["payload"]["quality_signal"] == "dashlike_density"
-    assert stalled["payload"]["recoveries_exhausted"] is False
-    recovery = next(
-        event
-        for event in events
-        if event.get("payload", {}).get("reason") == "reasoning_degeneration"
-    )
-    assert recovery["payload"]["recovery_index"] == 1
-    assert events[-1]["event_kind"] == "run.completed"
-    assert events[-1]["payload"]["response_text"] == result
-    assert not any(event["event_kind"] == "run.failed" for event in events)
-
-
-def test_run_job_aborts_repeated_word_reasoning_and_returns_full_recovery(tmp_path: Path):
-    async def repeated_reasoning(call: AgentCall):
-        await call.reason(("Retrieval Retrieval Retrieval Retrieval | Delta " * 180).strip())
-        yield  # pragma: no cover
-
-    async def scenario():
-        fake_agent = FakeAgent(
-            repeated_reasoning, [answer("Recovered with a coherent explanation of the plot.")]
-        )
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-            model_stream_idle_max_recoveries=1,
-        )
-        prompt = "Explain the delta-attention retrieval calculation."
-        job = RunJobEnvelope(
-            run_id="run-repeated-reasoning",
-            thread_id="thread-repeated-reasoning",
-            user_id="researcher-1",
-            goal=prompt,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        result = await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: fake_agent,
-        )
-        return result, published, fake_agent
-
-    result, events, fake_agent = asyncio.run(scenario())
-
-    assert len(fake_agent.calls) == 2
-    assert result == "Recovered with a coherent explanation of the plot."
-    stalled = next(event for event in events if event["event_kind"] == "trace.model.stalled")
-    assert stalled["payload"]["idle_scope"] == "reasoning_quality"
-    assert stalled["payload"]["quality_signal"] == "lexical_repetition"
-    assert stalled["payload"]["quality_max_repeated_trigram"] >= 48
-    assert stalled["payload"]["quality_token_diversity"] <= 0.08
-    assert "Retrieval Retrieval Retrieval" not in json.dumps(events)
-    assert events[-1]["event_kind"] == "run.completed"
-    assert events[-1]["payload"]["response_text"] == result
-
-
-def test_run_job_recovers_malformed_protocol_after_idle_budget_is_exhausted(tmp_path: Path):
-    """Exact live failure shape: two dead-open turns, then raw DSML text."""
-
-    async def silent(_call: AgentCall):
-        await asyncio.Event().wait()
-        yield  # pragma: no cover
-
-    async def scenario():
-        fake_agent = FakeAgent(
-            silent,
-            silent,
-            [
-                text_delta("Computation verified. Now the figures.\n\n</｜DS"),
-                text_delta('ML｜tool_calls>\n<｜DSML｜invoke name="execute">'),
-            ],
-            [
-                answer(
-                    "For q=(1,0), k=(1,0), and v=(2,3), the retrieval is (2,3); the delta "
-                    "update subtracts the current prediction before adding the residual "
-                    "outer product."
-                )
-            ],
-        )
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-            model_stream_idle_timeout_seconds=0.01,
-            model_stream_idle_max_recoveries=2,
-            model_protocol_max_recoveries=1,
-        )
-        prompt = "Can you provide real computations for delta attention?"
-        job = RunJobEnvelope(
-            run_id="run-malformed-protocol",
-            thread_id="thread-malformed-protocol",
-            user_id="researcher-1",
-            goal=prompt,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        result = await asyncio.wait_for(
-            run_job(
-                job,
-                settings,
-                publish_event=publish,
-                agent_factory=lambda *_args, **_kwargs: fake_agent,
-            ),
-            timeout=1.0,
-        )
-        return result, published, fake_agent
-
-    result, events, fake_agent = asyncio.run(scenario())
-
-    assert len(fake_agent.calls) == 4
-    assert "malformed internal tool protocol" in fake_agent.calls[-1].prompt
-    assert "DSML" not in json.dumps(fake_agent.calls[-1].payload["messages"][:-1])
-    assert result.startswith("For q=(1,0), k=(1,0), and v=(2,3)")
-    stalled = [event for event in events if event["event_kind"] == "trace.model.stalled"]
-    assert [event["payload"]["idle_scope"] for event in stalled] == [
-        "stream",
-        "stream",
-        "model_protocol",
-    ]
-    protocol_stall = stalled[-1]
-    assert protocol_stall["payload"]["quality_signal"] == "deepseek_dsml_control_token"
-    assert protocol_stall["payload"]["recoveries_exhausted"] is False
-    protocol_recovery = next(
-        event for event in events if event.get("payload", {}).get("reason") == "model_protocol_leak"
-    )
-    assert protocol_recovery["payload"]["recovery_index"] == 1
-    terminal = events[-1]
-    assert terminal["event_kind"] == "run.completed"
-    assert terminal["payload"]["response_text"] == result
-    assert "DSML" not in result
-    assert "tool_calls" not in result
-    assert "DSML" not in json.dumps(events)
-    assert not any(event["event_kind"] == "run.failed" for event in events)
-
-
-def test_run_job_fails_closed_instead_of_completing_with_protocol_text(tmp_path: Path):
-    agent = FakeAgent(
-        [text_delta("Results follow.\n\n</｜DS"), text_delta("ML｜tool_calls>")],
-    )
-
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-            model_protocol_max_recoveries=0,
-        )
-        job = RunJobEnvelope(
-            run_id="run-malformed-protocol-exhausted",
-            thread_id="thread-malformed-protocol-exhausted",
-            user_id="researcher-1",
-            goal="Return the calculation.",
-            messages=[{"role": "user", "content": "Return the calculation."}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        with pytest.raises(
-            RuntimeError,
-            match="malformed internal tool protocol text",
-        ):
-            await run_job(
-                job,
-                settings,
-                publish_event=publish,
-                agent_factory=lambda *_args, **_kwargs: agent,
-            )
-        return published
-
-    events = asyncio.run(scenario())
-
-    stalled = next(event for event in events if event["event_kind"] == "trace.model.stalled")
-    assert stalled["payload"]["idle_scope"] == "model_protocol"
-    assert stalled["payload"]["recoveries_exhausted"] is True
-    assert events[-1]["event_kind"] == "run.failed"
-    assert not any(event["event_kind"] == "run.completed" for event in events)
-    visible = "".join(
-        str(event.get("payload", {}).get("text") or "")
-        for event in events
-        if event["event_kind"] == "message.delta"
-    )
-    assert visible == "Results follow.\n\n"
-    assert "DSML" not in visible
-    assert "DSML" not in json.dumps(events)
-
-
-def test_run_job_quarantines_legacy_protocol_response_from_model_history(tmp_path: Path):
-    async def scenario():
-        agent = FakeAgent([answer("The first plot shows the retrieval residual.")])
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-            completion_max_continuations=0,
-        )
-        job = RunJobEnvelope(
-            run_id="run-legacy-protocol-history",
-            thread_id="thread-legacy-protocol-history",
-            user_id="researcher-1",
-            goal="Explain the first plot.",
-            messages=[
-                {"role": "user", "content": "Compute delta attention."},
-                {
-                    "role": "assistant",
-                    "content": (
-                        "Computation verified.\n\n</｜DSML｜tool_calls>"
-                        '<｜DSML｜invoke name="execute">'
-                    ),
-                },
-                {"role": "user", "content": "Explain the first plot."},
-            ],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        result = await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: agent,
-        )
-        return result, published, agent
-
-    result, events, agent = asyncio.run(scenario())
-
-    assert result == "The first plot shows the retrieval residual."
-    messages = agent.calls[0].payload["messages"]
-    assert [message["role"] for message in messages] == ["user", "user"]
-    assert "DSML" not in json.dumps(messages)
-    quarantine = next(
-        event for event in events if event["event_kind"] == "trace.history.quarantined"
-    )
-    assert quarantine["payload"] == {
-        "reason": "model_protocol",
-        "message_count": 1,
-    }
-    assert events[-1]["event_kind"] == "run.completed"
-
-
-def test_run_job_preserves_partial_response_across_idle_recovery(tmp_path: Path):
-    async def silent_after_text(_call: AgentCall):
-        yield text_delta("First complete numerical section.")
-        await asyncio.Event().wait()
-
-    async def scenario():
-        fake_agent = FakeAgent(silent_after_text, [answer("Second recovered numerical section.")])
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-            model_stream_idle_timeout_seconds=1.0,
-            model_output_idle_timeout_seconds=0.02,
-            model_stream_idle_max_recoveries=1,
-        )
-        job = RunJobEnvelope(
-            run_id="run-partial-response-idle",
-            thread_id="thread-partial-response-idle",
-            user_id="researcher-1",
-            goal="Return both numerical sections.",
-            messages=[{"role": "user", "content": "Return both numerical sections."}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        result = await asyncio.wait_for(
-            run_job(
-                job,
-                settings,
-                publish_event=publish,
-                agent_factory=lambda *_args, **_kwargs: fake_agent,
-            ),
-            timeout=1.0,
-        )
-        return result, published, fake_agent
-
-    result, events, fake_agent = asyncio.run(scenario())
-
-    assert len(fake_agent.calls) == 2
-    assert result == ("First complete numerical section.\n\nSecond recovered numerical section.")
-    stalled = next(event for event in events if event["event_kind"] == "trace.model.stalled")
-    assert stalled["payload"]["idle_scope"] == "model_output"
-    assert stalled["payload"]["output_classification"] == "partial_response"
-    assert stalled["payload"]["visible_response_observed"] is True
-    assert events[-1]["event_kind"] == "run.completed"
-    assert events[-1]["payload"]["response_text"] == result
-
-
-def _repeats(command: str, output: str):
-    """A turn that runs one command again and again, then waits for the guard."""
-
-    async def turn(_call: AgentCall):
-        for index in range(10):
-            yield tool_started("execute", f"call-{index}", {"command": command})
-            yield tool_finished(f"call-{index}", output)
-        await asyncio.Event().wait()
-
-    return turn
-
-
-def test_run_job_recovers_from_within_turn_progress_stall(tmp_path: Path):
-    """The 6.7M-token livelock class: a turn that keeps re-running the same command
-    with unchanged output must be ENDED (not the run) and corrected via one
-    injected prompt — the within-turn complement to the idle recovery above."""
-
-    async def scenario():
-        fake_agent = FakeAgent(
-            _repeats("python run_experiment.py", "results.csv is empty"),
-            [answer("Diagnosed the empty CSV and finalized with current results.")],
-        )
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-            progress_stall_threshold=3,
-            progress_stall_max_recoveries=1,
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Run the analysis and explain it.",
-            messages=[{"role": "user", "content": "Run the analysis and explain it."}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        result = await asyncio.wait_for(
-            run_job(
-                job,
-                settings,
-                publish_event=publish,
-                agent_factory=lambda *_args, **_kwargs: fake_agent,
-            ),
-            timeout=2.0,
-        )
-        return result, published, fake_agent
-
-    result, events, fake_agent = asyncio.run(scenario())
-
-    [_, recovery] = fake_agent.calls
-    assert "Progress stall detected" in recovery.prompt
-    assert "python run_experiment.py" in recovery.prompt
-    assert "Do not re-run any repeated command" in recovery.prompt
-    assert result == "Diagnosed the empty CSV and finalized with current results."
-    stall_events = [
-        event for event in events if event.get("payload", {}).get("reason") == "progress_stall"
-    ]
-    assert len(stall_events) == 1
-    payload = stall_events[0]["payload"]
-    assert payload["recovery_index"] == 1
-    assert payload["recoveries_exhausted"] is False
-    assert payload["stall_count"] == 3
-    assert payload["repeated_commands"][0]["command"] == "python run_experiment.py"
-    assert events[-1]["event_kind"] == "run.completed"
-    # The turn was aborted at the threshold: 1 novel + 3 repeats = 4 exec pairs,
-    # never the fake's full 10 (the guard, not the hang, ended the turn).
-    tool_completed = [e for e in events if e["event_kind"] == "tool_call.completed"]
-    assert len(tool_completed) == 4
-
-
-def test_run_job_progress_stall_recoveries_exhausted_fail_without_empty_success(
-    tmp_path: Path,
-):
-    """A model that ignores recovery is bounded and never reports empty success."""
-
-    async def scenario():
-        fake_agent = FakeAgent(*[_repeats("python broken.py", "no output")] * 4)
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-            progress_stall_threshold=3,
-            progress_stall_max_recoveries=1,
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Run the analysis.",
-            messages=[{"role": "user", "content": "Run the analysis."}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        with pytest.raises(RuntimeError, match="without a user-visible response"):
-            await asyncio.wait_for(
-                run_job(
-                    job,
-                    settings,
-                    publish_event=publish,
-                    agent_factory=lambda *_args, **_kwargs: fake_agent,
-                ),
-                timeout=2.0,
-            )
-        return published, fake_agent
-
-    events, fake_agent = asyncio.run(scenario())
-
-    stall_events = [
-        event for event in events if event.get("payload", {}).get("reason") == "progress_stall"
-    ]
-    assert len(stall_events) >= 2
-    assert stall_events[-1]["payload"]["recoveries_exhausted"] is True
-    assert "finalizing the run honestly" in stall_events[-1]["message"]
-    kinds = [event["event_kind"] for event in events]
-    assert "run.completed" not in kinds
-    assert kinds[-1] == "run.failed"
-    # Bounded: initial attempt + 1 recovery (+ possibly bounded completion-guard
-    # continuations that re-trip the guard and exhaust immediately).
-    assert len(fake_agent.calls) <= 4
-
-
-def test_run_job_uses_deepagents_v3_final_values_when_no_delta_stream(tmp_path: Path):
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Say hello.",
-            messages=[{"role": "user", "content": "Say hello."}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        result = await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeAgent([answer("Hello from final state")]),
-        )
-        return result, published
-
-    result, events = asyncio.run(scenario())
-
-    assert result == "Hello from final state"
-    assert [event["event_kind"] for event in events] == ["run.started", "run.completed"]
-    assert events[-1]["payload"]["response_text"] == "Hello from final state"
-
-
-def test_run_job_prefers_final_values_answer_over_process_stream(tmp_path: Path):
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-            completion_max_continuations=0,
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Change the plot color.",
-            messages=[{"role": "user", "content": "Change the plot color."}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        result = await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeAgent(
-                [
-                    text_delta("Let me recreate the script."),
-                    answer(
-                        "Updated the plot to use a green line and saved the revised code and figure."
-                    ),
-                ]
-            ),
-        )
-        return result, published
-
-    result, events = asyncio.run(scenario())
-
-    assert result == "Updated the plot to use a green line and saved the revised code and figure."
-    assert events[1]["event_kind"] == "message.delta"
-    assert events[1]["payload"]["text"] == "Let me recreate the script."
-    assert events[-1]["event_kind"] == "run.completed"
-    assert events[-1]["payload"]["response_text"] == result
-
-
-def test_run_job_ignores_prior_assistant_when_followup_final_state_has_no_new_answer(
-    tmp_path: Path,
-):
-    agent = FakeAgent(
-        [
-            text_delta("Updated the plot with a dashed y=10 reference line."),
-            graph_state(
-                HumanMessage("Create the first plot."),
-                AIMessage("Created the first plot."),
-                HumanMessage("Add a reference line."),
-            ),
-        ]
-    )
-
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Add a reference line.",
-            messages=[
-                {"role": "user", "content": "Create the first plot."},
-                {"role": "assistant", "content": "Created the first plot."},
-                {"role": "user", "content": "Add a reference line."},
-            ],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        result = await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: agent,
-        )
-        return result, published
-
-    result, events = asyncio.run(scenario())
-
-    assert agent.calls[0].prompt == "Add a reference line."
-    assert result == "Updated the plot with a dashed y=10 reference line."
-    assert events[-1]["event_kind"] == "run.completed"
-    assert events[-1]["payload"]["response_text"] == result
-
-
-_PNG = b"\x89PNG\r\n\x1a\nplot"
-
-
-def _write_files(call: AgentCall, files: dict[str, bytes]) -> None:
-    """Save files in the run's workspace, as a tool of the turn would."""
-    for name, content in files.items():
-        path = Path(call.context.workspace_root, name)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)
-
-
-def test_run_job_ignores_leading_whitespace_and_falls_back_to_saved_outputs(tmp_path: Path):
-    async def save_a_script_and_say_nothing(call: AgentCall):
-        _write_files(call, {"outputs/plot_x_squared.py": b"print('plot')\n"})
-        yield text_delta("\n\n")
-        yield answer("\n\n")
-
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-            completion_max_continuations=0,
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Create a plot.",
-            messages=[{"role": "user", "content": "Create a plot."}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        result = await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeAgent(save_a_script_and_say_nothing),
-        )
-        return result, published
-
-    result, events = asyncio.run(scenario())
-
-    assert result == (
-        "Saved durable outputs:\n- Code: Plot X Squared "
-        "([`outputs/plot_x_squared.py`]"
-        "(/v2/artifacts/artifact_run_1_5d21e99b3940252f/download))"
-    )
-    assert [event["event_kind"] for event in events] == [
-        "run.started",
-        "trace.model.terminal",
-        "artifact.created",
-        "run.completed",
-    ]
-    assert events[-1]["payload"]["response_text"] == result
-
-
-def test_link_response_artifact_paths_uses_unique_download_ids():
-    from ultra_deepagents.runner import _link_response_artifact_paths
-
-    response = (
-        "Download `/outputs/results/report.md` and `predictions.jsonl`; "
-        "leave `/outputs/results/` as a directory reference and `report.md` ambiguous."
-    )
-    artifacts = [
-        {
-            "payload": {
-                "artifact_id": "artifact-run-report",
-                "path": "results/report.md",
-            }
-        },
-        {
-            "payload": {
-                "artifact_id": "artifact-run-predictions",
-                "path": "results/predictions.jsonl",
-            }
-        },
-        {"payload": {"artifact_id": "artifact-run-report-2", "path": "other/report.md"}},
-        {"payload": {"artifact_id": "artifact-run-report-3", "path": "third/report.md"}},
-    ]
-
-    assert _link_response_artifact_paths(response, artifacts) == (
-        "Download [`/outputs/results/report.md`]"
-        "(/v2/artifacts/artifact-run-report/download) and "
-        "[`predictions.jsonl`](/v2/artifacts/artifact-run-predictions/download); "
-        "leave `/outputs/results/` as a directory reference and `report.md` ambiguous."
-    )
-
-
-def test_run_job_publishes_artifacts_from_explicit_outputs_directory(tmp_path: Path):
-    async def plot(call: AgentCall):
-        _write_files(
-            call,
-            {
-                "outputs/plot_squared.py": b"print('plot')\n",
-                "outputs/plot_squared.png": _PNG,
-                "outputs/frame_006.png": b"\x89PNG\r\n\x1a\nframe",
-                "matplotlibrc": b"savefig.dpi: 300\n",
-                "frame_007.png": b"\x89PNG\r\n\x1a\nframe",
-            },
-        )
-        yield text_delta("Created plot.")
-
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Create a plot.",
-            messages=[{"role": "user", "content": "Create a plot."}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        result = await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeAgent(plot),
-        )
-        return result, published
-
-    result, events = asyncio.run(scenario())
-
-    assert result == "Created plot."
-    assert [event["event_kind"] for event in events] == [
-        "run.started",
-        "message.delta",
-        "artifact.created",
-        "artifact.created",
-        "run.completed",
-    ]
-    artifact_payloads = [
-        event["payload"] for event in events if event["event_kind"] == "artifact.created"
-    ]
-    assert [payload["path"] for payload in artifact_payloads] == [
-        "outputs/plot_squared.png",
-        "outputs/plot_squared.py",
-    ]
-    assert [payload["kind"] for payload in artifact_payloads] == ["figure", "code"]
-    for payload in artifact_payloads:
-        copied = tmp_path / "artifacts" / "run-1" / payload["path"]
-        assert copied.exists()
-        assert payload["relative_path"] == payload["path"]
-        assert payload["source_path"] == str(copied)
-        assert payload["storage_uri"] == f"file://{copied}"
-        assert payload["sha256"]
-        assert payload["size_bytes"] == copied.stat().st_size
-    assert not (tmp_path / "artifacts" / "run-1" / "outputs" / "frame_006.png").exists()
-    assert not (tmp_path / "artifacts" / "run-1" / "frame_007.png").exists()
-
-
-def test_run_job_preserves_collected_plot_bytes_and_reports_source_ppi(tmp_path: Path):
-    async def low_dpi_plot(call: AgentCall):
-        output_dir = Path(call.context.workspace_root) / "outputs"
-        output_dir.mkdir()
-        Image.new("RGB", (600, 400), "white").save(output_dir / "low_dpi_plot.png", dpi=(72, 72))
-        yield text_delta("Created plot.")
-
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Create a publication-quality plot.",
-            messages=[{"role": "user", "content": "Create a publication-quality plot."}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        result = await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeAgent(low_dpi_plot),
-        )
-        return result, published
-
-    result, events = asyncio.run(scenario())
-
-    assert result == "Created plot."
-    artifact_payload = next(
-        event["payload"] for event in events if event["event_kind"] == "artifact.created"
-    )
-    copied = tmp_path / "artifacts" / "run-1" / artifact_payload["path"]
-    source = tmp_path / "workspaces" / "run-1" / "outputs" / "low_dpi_plot.png"
-    with Image.open(copied) as image:
-        dpi = image.info.get("dpi")
-
-    assert dpi is not None
-    assert dpi[0] == pytest.approx(72.0, abs=0.5)
-    assert dpi[1] == pytest.approx(72.0, abs=0.5)
-    assert copied.read_bytes() == source.read_bytes()
-    quality = artifact_payload["metadata"]["figure_quality"]
-    assert quality["minimum_ppi"] == 300
-    assert quality["dpi_metadata_normalized"] is False
-    assert quality["meets_minimum_ppi"] is False
-    assert quality["original_ppi"] == pytest.approx([72.0, 72.0], abs=0.5)
-    assert quality["final_ppi"] == pytest.approx([72.0, 72.0], abs=0.5)
-
-
-def test_run_job_collects_markdown_reports_with_markdown_mime_type(tmp_path: Path):
-    async def write_report(call: AgentCall):
-        report = b"# RareSpot report\n\nMetrics table.\n"
-        _write_files(call, {"outputs/rarespot_combined_report.md": report})
-        yield text_delta("Saved report.")
-
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Write a combined research report.",
-            messages=[{"role": "user", "content": "Write a combined research report."}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeAgent(write_report),
-        )
-        return published
-
-    events = asyncio.run(scenario())
-
-    [artifact_payload] = [
-        event["payload"] for event in events if event["event_kind"] == "artifact.created"
-    ]
-    assert artifact_payload["path"] == "outputs/rarespot_combined_report.md"
-    assert artifact_payload["kind"] == "report"
-    assert artifact_payload["mime_type"] == "text/markdown"
-
-
-def test_run_job_deduplicates_same_file_saved_in_workspace_root_and_outputs(tmp_path: Path):
-    async def save_everything_twice(call: AgentCall):
-        files = {"plot_squared.py": b"print('plot')\n", "plot_squared.png": _PNG}
-        _write_files(call, files)
-        _write_files(call, {f"outputs/{name}": content for name, content in files.items()})
-        yield text_delta("Created plot.")
-
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Create a plot.",
-            messages=[{"role": "user", "content": "Create a plot."}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeAgent(save_everything_twice),
-        )
-        return published
-
-    events = asyncio.run(scenario())
-
-    artifact_payloads = [
-        event["payload"] for event in events if event["event_kind"] == "artifact.created"
-    ]
-    assert [payload["path"] for payload in artifact_payloads] == [
-        "outputs/plot_squared.png",
-        "outputs/plot_squared.py",
-    ]
-    assert not (tmp_path / "artifacts" / "run-1" / "plot_squared.png").exists()
-    assert not (tmp_path / "artifacts" / "run-1" / "plot_squared.py").exists()
-
-
-def test_run_job_collects_top_level_workspace_deliverables_without_frames(tmp_path: Path):
-    async def save_at_top_level(call: AgentCall):
-        _write_files(
-            call,
-            {
-                "plot_squared.py": b"print('plot')\n",
-                "plot_squared.png": _PNG,
-                "frame_007.png": b"\x89PNG\r\n\x1a\nframe",
-            },
-        )
-        yield answer("Created root-level deliverables: plot_squared.png and plot_squared.py.")
-
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Create a plot.",
-            messages=[{"role": "user", "content": "Create a plot."}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeAgent(save_at_top_level),
-        )
-        return published
-
-    events = asyncio.run(scenario())
-
-    artifact_payloads = [
-        event["payload"] for event in events if event["event_kind"] == "artifact.created"
-    ]
-    assert [payload["path"] for payload in artifact_payloads] == [
-        "plot_squared.png",
-        "plot_squared.py",
-    ]
-    assert [payload["kind"] for payload in artifact_payloads] == ["figure", "code"]
-    assert (tmp_path / "artifacts" / "run-1" / "plot_squared.png").exists()
-    assert (tmp_path / "artifacts" / "run-1" / "plot_squared.py").exists()
-    assert not (tmp_path / "artifacts" / "run-1" / "frame_007.png").exists()
-
-
-def test_run_job_continues_when_explicit_plot_request_only_saves_code(tmp_path: Path):
-    async def save_only_the_script(call: AgentCall):
-        _write_files(call, {"plot_x2.py": b"plt.savefig('/workspace/plot_x2.png')\n"})
-        yield answer("Saved the script plot_x2.py.")
-
-    async def save_the_figure(call: AgentCall):
-        _write_files(call, {"plot_x2.png": _PNG})
-        yield answer(
-            "Executed the plotting script and saved the code (plot_x2.py) and figure (plot_x2.png)."
-        )
-
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-            completion_max_continuations=1,
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Create a matplotlib plot, save the code and plot as durable outputs.",
-            messages=[
-                {
-                    "role": "user",
-                    "content": "Create a matplotlib plot, save the code and plot as durable outputs.",
-                }
-            ],
-        )
-        fake_agent = FakeAgent(save_only_the_script, save_the_figure)
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        result = await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: fake_agent,
-        )
-        return result, published, fake_agent
-
-    result, events, fake_agent = asyncio.run(scenario())
-
-    [_, continuation] = fake_agent.calls
-    # Terminal assembly stitches the pre-continuation answer in front of the
-    # continuation's delta reply — the guard must not erase attempt 1's answer.
-    assert result == (
-        "Saved the script plot_x2.py.\n\n"
-        "Executed the plotting script and saved the code (plot_x2.py) and figure (plot_x2.png)."
-    )
-    assert "missing requested durable outputs" in continuation.prompt
-    assert "figure" in continuation.prompt
-    assert "execute" in continuation.prompt
-    assert [event["event_kind"] for event in events] == [
-        "run.started",
-        "trace.message.delta",
-        "artifact.created",
-        "artifact.created",
-        "run.completed",
-    ]
-    artifact_payloads = [
-        event["payload"] for event in events if event["event_kind"] == "artifact.created"
-    ]
-    assert [payload["kind"] for payload in artifact_payloads] == ["figure", "code"]
-    assert {payload["path"] for payload in artifact_payloads} == {"plot_x2.png", "plot_x2.py"}
-
-
-def test_run_job_continues_when_training_request_omits_model_weights(tmp_path: Path):
-    async def train_without_saving_the_model(call: AgentCall):
-        _write_files(
-            call,
-            {"outputs/train_unet.py": b"print('train')\n", "outputs/training_curves.png": _PNG},
-        )
-        yield answer("Saved the training script and training curves.")
-
-    async def save_the_model(call: AgentCall):
-        _write_files(call, {"outputs/best_model.pth": b"model weights"})
-        yield answer("Saved the trained model weights, code, and figures.")
-
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-            completion_max_continuations=1,
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal=(
-                "Train a UNet model, save the trained model weights, save plots, "
-                "and save the training code as durable outputs."
-            ),
-            messages=[
-                {
-                    "role": "user",
-                    "content": (
-                        "Train a UNet model, save the trained model weights, save plots, "
-                        "and save the training code as durable outputs."
-                    ),
-                }
-            ],
-        )
-        fake_agent = FakeAgent(train_without_saving_the_model, save_the_model)
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        result = await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: fake_agent,
-        )
-        return result, published, fake_agent
-
-    result, events, fake_agent = asyncio.run(scenario())
-
-    [_, continuation] = fake_agent.calls
-    # Attempt 1's answer survives the completion-guard continuation.
-    assert result == (
-        "Saved the training script and training curves.\n\n"
-        "Saved the trained model weights, code, and figures."
-    )
-    assert "missing requested durable outputs" in continuation.prompt
-    assert "model" in continuation.prompt
-    assert "execute" in continuation.prompt
-    trace_events = [event for event in events if event["event_kind"] == "trace.message.delta"]
-    assert [event["payload"]["missing_artifact_kinds"] for event in trace_events] == [["model"]]
-    artifact_payloads = [
-        event["payload"] for event in events if event["event_kind"] == "artifact.created"
-    ]
-    assert {payload["kind"] for payload in artifact_payloads} == {"code", "figure", "model"}
-    assert {payload["path"] for payload in artifact_payloads} == {
-        "outputs/best_model.pth",
-        "outputs/train_unet.py",
-        "outputs/training_curves.png",
-    }
-
-
-def test_run_job_continues_when_requested_explanation_is_missing(tmp_path: Path):
-    async def save_files_and_say_nothing(call: AgentCall):
-        _write_files(
-            call,
-            {"outputs/plot_x_squared.py": b"print('plot')\n", "outputs/plot_x_squared.png": _PNG},
-        )
-        return
-        yield  # pragma: no cover
-
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-            completion_max_continuations=1,
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal=(
-                "Use Python to create a small matplotlib figure showing y = x^2 "
-                "for x = 0..5. Save the plotting code and plot as durable outputs, "
-                "and briefly explain what the plot demonstrates."
-            ),
-            messages=[
-                {
-                    "role": "user",
-                    "content": (
-                        "Use Python to create a small matplotlib figure showing y = x^2 "
-                        "for x = 0..5. Save the plotting code and plot as durable outputs, "
-                        "and briefly explain what the plot demonstrates."
-                    ),
-                }
-            ],
-        )
-        fake_agent = FakeAgent(
-            save_files_and_say_nothing,
-            [
-                answer(
-                    "The plot demonstrates quadratic growth: y = x^2 rises slowly near zero "
-                    "and faster as x increases."
-                )
-            ],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        result = await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: fake_agent,
-        )
-        return result, published, fake_agent
-
-    result, events, fake_agent = asyncio.run(scenario())
-
-    [_, continuation] = fake_agent.calls
-    assert "quadratic growth" in result
-    assert "Saved durable outputs:" not in result
-    assert "missing requested final response" in continuation.prompt
-    assert "explain" in continuation.prompt
-    trace_events = [event for event in events if event["event_kind"] == "trace.message.delta"]
-    assert [event["payload"]["missing_artifact_kinds"] for event in trace_events] == [["response"]]
-    artifact_payloads = [
-        event["payload"] for event in events if event["event_kind"] == "artifact.created"
-    ]
-    assert {payload["kind"] for payload in artifact_payloads} == {"code", "figure"}
-
-
-def test_run_job_continues_when_only_process_text_precedes_final_tool(tmp_path: Path):
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-            completion_max_continuations=1,
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Can you explain more of the theory?",
-            messages=[
-                {"role": "user", "content": "Write code and visualize how bubble sort works"},
-                {"role": "assistant", "content": "Created code and visualizations."},
-                {"role": "user", "content": "Can you explain more of the theory?"},
-            ],
-        )
-        fake_agent = FakeAgent(
-            [
-                text_delta("Let me inspect the script and fix the visualization."),
-                tool_started("edit_file", "call-edit-1", {"file_path": "/workspace/analysis.py"}),
-                tool_finished("call-edit-1", "Successfully replaced 1 instance."),
-            ],
-            [
-                answer(
-                    "Bubble sort works by repeatedly comparing adjacent elements, swapping "
-                    "inverted pairs, and shrinking the unsorted suffix after each pass."
-                )
-            ],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        result = await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: fake_agent,
-        )
-        return result, published, fake_agent
-
-    result, events, fake_agent = asyncio.run(scenario())
-
-    [_, continuation] = fake_agent.calls
-    assert "missing requested final response" in continuation.prompt
-    assert "repeatedly comparing adjacent elements" in result
-    assert "Let me inspect" not in result
-    assert events[-1]["event_kind"] == "run.completed"
-    assert events[-1]["payload"]["response_text"] == result
-    trace_events = [event for event in events if event["event_kind"] == "trace.message.delta"]
-    assert [event["payload"]["missing_artifact_kinds"] for event in trace_events] == [["response"]]
-
-
-def test_run_job_recovers_empty_response_for_generic_visible_prompt(tmp_path: Path):
-    prompt = "Can you provide some real computations on how delta attention is computed"
-
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-            completion_max_continuations=2,
-        )
-        job = RunJobEnvelope(
-            run_id="run-empty-recovery",
-            thread_id="thread-empty-recovery",
-            user_id="researcher-1",
-            goal=prompt,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        agent = FakeAgent(
-            [model_finished()],
-            [
-                answer(
-                    "Delta attention updates its fast-weight matrix with the prediction error "
-                    "before reading the next output."
-                )
-            ],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        result = await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: agent,
-        )
-        return result, published, agent
-
-    result, events, agent = asyncio.run(scenario())
-
-    assert len(agent.calls) == 2
-    assert "Delta attention updates" in result
-    assert "missing requested final response" in agent.calls[1].prompt
-    assert [
-        event["payload"]["missing_artifact_kinds"]
-        for event in events
-        if event["event_kind"] == "trace.message.delta"
-    ] == [["response"]]
-    terminal_traces = [event for event in events if event["event_kind"] == "trace.model.terminal"]
-    assert [event["payload"]["output_classification"] for event in terminal_traces] == ["empty"]
-    assert terminal_traces[0]["payload"]["finish_reason"] == "stop"
-    assert events[-1]["event_kind"] == "run.completed"
-    assert events[-1]["payload"]["response_text"] == result
-
-
-def test_run_job_fails_closed_when_visible_response_recovery_is_exhausted(tmp_path: Path):
-    prompt = "Can you provide some real computations on how delta attention is computed"
-
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-            completion_max_continuations=8,
-        )
-        job = RunJobEnvelope(
-            run_id="run-empty-exhausted",
-            thread_id="thread-empty-exhausted",
-            user_id="researcher-1",
-            goal=prompt,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        agent = FakeAgent([], [])
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        with pytest.raises(RuntimeError, match="without a user-visible response"):
-            await run_job(
-                job,
-                settings,
-                publish_event=publish,
-                agent_factory=lambda *_args, **_kwargs: agent,
-            )
-        return published, agent
-
-    events, agent = asyncio.run(scenario())
-
-    assert len(agent.calls) == 2
-    assert not [event for event in events if event["event_kind"] == "run.completed"]
-    assert events[-1]["event_kind"] == "run.failed"
-    assert events[-1]["payload"]["error_type"] == "AgentEmptyResponseError"
-    assert [
-        event["payload"]["output_classification"]
-        for event in events
-        if event["event_kind"] == "trace.model.terminal"
-    ] == ["empty", "empty"]
-
-
-def test_run_job_preserves_empty_completion_for_explicit_internal_run(tmp_path: Path):
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-        )
-        job = RunJobEnvelope(
-            run_id="run-internal-empty",
-            thread_id="thread-internal-empty",
-            user_id="researcher-1",
-            goal="Perform the internal tool handoff.",
-            messages=[{"role": "tool", "content": "Internal tool handoff."}],
-            metadata={"internal": True, "visible_in_thread": False},
-        )
-        agent = FakeAgent([])
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        result = await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: agent,
-        )
-        return result, published, agent
-
-    result, events, agent = asyncio.run(scenario())
-
-    assert result == ""
-    assert len(agent.calls) == 1
-    assert not [event for event in events if event["event_kind"] == "run.failed"]
-    assert events[-1]["event_kind"] == "run.completed"
-    assert events[-1]["payload"]["response_text"] == ""
-
-
-def test_run_job_replay_produces_same_event_ids_for_deduplication(tmp_path: Path):
-    first = asyncio.run(_run_fake_job(tmp_path))
-    replay = asyncio.run(_run_fake_job(tmp_path))
-
-    assert [event["event_id"] for event in replay] == [event["event_id"] for event in first]
-
-
-def test_run_job_publishes_failed_terminal_event_on_agent_error(tmp_path: Path):
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Fail cleanly.",
-            messages=[{"role": "user", "content": "Fail cleanly."}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        def failing_agent_factory(*_args, **_kwargs):
-            raise RuntimeError("sandbox unavailable")
-
-        with pytest.raises(RuntimeError, match="sandbox unavailable"):
-            await run_job(
-                job,
-                settings,
-                publish_event=publish,
-                agent_factory=failing_agent_factory,
-            )
-        return published
-
-    events = asyncio.run(scenario())
-
-    assert [event["event_kind"] for event in events] == ["run.started", "run.failed"]
-    assert events[-1]["payload"]["error"] == "sandbox unavailable"
-
-
-class TimeoutSubscription:
-    async def fetch(self, *_args, **_kwargs):
-        raise nats.errors.TimeoutError
-
-
-class BareAsyncioTimeoutSubscription:
-    """What JetStream's own _fetch_n raises when an idle pull finds nothing:
-    a BARE asyncio.TimeoutError, not the nats.errors flavour."""
-
-    async def fetch(self, *_args, **_kwargs):
-        raise asyncio.TimeoutError
-
-
-class ConnectionClosedSubscription:
-    async def fetch(self, *_args, **_kwargs):
-        raise nats.errors.ConnectionClosedError
-
-
-def test_fetch_job_messages_treats_nats_timeout_as_empty_poll():
-    assert asyncio.run(fetch_job_messages(TimeoutSubscription())) == []
-
-
-def test_fetch_job_messages_treats_bare_asyncio_timeout_as_empty_poll():
-    """Regression: an idle JetStream fetch raises a bare asyncio.TimeoutError, which is
-    NOT a nats.errors.TimeoutError. It used to escape this helper and then match the
-    OSError arm of _RECOVERABLE_NATS_ERRORS (asyncio.TimeoutError is builtin
-    TimeoutError, an OSError subclass, on 3.11+), so every idle poll was misreported as
-    'NATS connection lost' and reconnected the pump."""
-
-    assert asyncio.run(fetch_job_messages(BareAsyncioTimeoutSubscription())) == []
-
-
-def test_bare_asyncio_timeout_would_be_mistaken_for_a_recoverable_nats_error():
-    """Pins the hazard the fix guards against: if a bare timeout ever escapes a call
-    site, the supervisor's OSError arm swallows it as a connection failure. This is why
-    timeouts must be caught where they are raised, not left to the supervisor."""
-
-    assert issubclass(asyncio.TimeoutError, OSError)
-    assert not issubclass(asyncio.TimeoutError, nats.errors.TimeoutError)
-    assert isinstance(asyncio.TimeoutError(), _RECOVERABLE_NATS_ERRORS)
-
-
-def test_fetch_job_messages_still_propagates_real_connection_failures():
-    """The pump must NOT go silent-busy-loop on a dead link: a closed connection is a
-    genuine transport failure and has to reach the supervisor so it reconnects."""
-
-    with pytest.raises(nats.errors.ConnectionClosedError):
-        asyncio.run(fetch_job_messages(ConnectionClosedSubscription()))
-
-
 def test_job_consumer_config_uses_long_running_ack_settings():
     settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
         nats_worker_durable="worker-a",
         nats_jobs_subject="ultra.test.jobs",
         worker_ack_wait_seconds=300.0,
@@ -2960,284 +305,21 @@ def test_job_consumer_config_uses_long_running_ack_settings():
     assert job_ack_extension_interval(settings) == 60.0
 
 
-def test_job_consumer_config_match_rejects_non_explicit_ack_policy():
-    settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        nats_worker_durable="worker-a",
-        nats_jobs_subject="ultra.test.jobs",
-    )
-    desired = build_job_consumer_config(settings)
-    existing = SimpleNamespace(
-        filter_subject=desired.filter_subject,
-        ack_wait=desired.ack_wait,
-        max_deliver=desired.max_deliver,
-        max_ack_pending=desired.max_ack_pending,
-        ack_policy=AckPolicy.NONE,
-    )
-
-    assert not nats_worker_module._consumer_config_matches(existing, desired)
-
-
 def test_job_ack_extension_interval_stays_below_ack_wait_for_long_running_leases():
     settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        worker_ack_wait_seconds=300.0,
-        worker_ack_progress_interval_seconds=600.0,
+        worker_ack_wait_seconds=300.0, worker_ack_progress_interval_seconds=600.0
     )
 
     assert job_ack_extension_interval(settings) == 150.0
 
 
-class FakeNATSMessage:
-    def __init__(self, payload: bytes):
-        self.data = payload
-        self.acked = 0
-        self.naked = 0
-        self.nak_delays = []
-        self.in_progress_calls = 0
-
-    async def ack(self):
-        self.acked += 1
-
-    async def nak(self, delay=None):
-        self.naked += 1
-        self.nak_delays.append(delay)
-
-    async def in_progress(self):
-        self.in_progress_calls += 1
-
-
-class FailingAckNATSMessage(FakeNATSMessage):
-    def __init__(self, payload: bytes):
-        super().__init__(payload)
-        self.ack_attempts = 0
-
-    async def ack(self):
-        self.ack_attempts += 1
-        raise RuntimeError("simulated acknowledgement loss")
-
-
-class CapturingJetStream:
-    def __init__(self):
-        self.published = []
-
-    async def publish(self, subject: str, payload: bytes, **kwargs):
-        self.published.append((subject, payload, kwargs.get("headers") or {}))
-
-
-class StreamConfigCapturingJetStream:
-    def __init__(self):
-        self.stream_name = ""
-        self.subjects = []
-
-    async def add_stream(self, *, name: str, subjects: list[str]):
-        self.stream_name = name
-        self.subjects = subjects
-
-
-class HeartbeatCapturingJetStream(CapturingJetStream):
-    def __init__(self):
-        super().__init__()
-        self.heartbeat_seen = asyncio.Event()
-
-    async def publish(self, subject: str, payload: bytes, **kwargs):
-        await super().publish(subject, payload, **kwargs)
-        event = json.loads(payload.decode("utf-8"))
-        if event.get("event_kind") == "run.heartbeat":
-            self.heartbeat_seen.set()
-
-
-class FailingJetStream:
-    async def publish(self, subject: str, payload: bytes, **_kwargs):
-        raise RuntimeError("nats publish unavailable")
-
-
-def _published_events(js: CapturingJetStream):
-    return [json.loads(payload.decode("utf-8")) for _subject, payload, _headers in js.published]
-
-
-def _published_headers(js: CapturingJetStream):
-    return [headers for _subject, _payload, headers in js.published]
-
-
-def _published_subjects(js: CapturingJetStream):
-    return [subject for subject, _payload, _headers in js.published]
-
-
-def _assert_worker_skipped_event(
-    event,
-    *,
-    run_id: str,
-    thread_id: str,
-    control_status: str,
-    stage: str,
-):
-    assert event == {
-        "event_id": f"evt_{run_id}_worker_skipped",
-        "sequence": 1,
-        "run_id": run_id,
-        "thread_id": thread_id,
-        "event_kind": "run.worker_skipped",
-        "event_type": "run",
-        "node_name": "worker",
-        "agent_role": "worker",
-        "level": "warning",
-        "message": "Worker skipped job because the control plane run is not runnable.",
-        "payload": {
-            "ack_action": "ack",
-            "control_status": control_status,
-            "reason": "control_plane_not_runnable",
-            "stage": stage,
-            "worker_id": "ultra-deepagents-worker",
-        },
-    }
-
-
-def test_worker_publishes_events_with_deterministic_jetstream_message_id():
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="test-model",
-            nats_url="nats://example.test:4222",
-            nats_events_subject="ultra.runs.events",
-        )
-        worker = NATSDeepAgentsWorker(settings)
-        js = CapturingJetStream()
-        await worker._publish_event(
-            js,
-            {
-                "event_id": "evt-run-1-started",
-                "run_id": "run-1",
-                "sequence": 1,
-                "event_kind": "run.started",
-            },
-        )
-        return js
-
-    js = asyncio.run(scenario())
-
-    assert _published_headers(js)[0]["Nats-Msg-Id"] == "event:evt-run-1-started"
-
-
-def test_worker_sanitizes_nul_bytes_before_publishing_run_events():
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="test-model",
-            nats_url="nats://example.test:4222",
-            nats_events_subject="ultra.runs.events",
-        )
-        worker = NATSDeepAgentsWorker(settings)
-        js = CapturingJetStream()
-        await worker._publish_event(
-            js,
-            {
-                "event_id": "evt-run-nul-progress",
-                "run_id": "run-nul-progress",
-                "sequence": 1,
-                "event_kind": "tool_call.progress",
-                "message": "/workspace/train.py\x00155:def train():",
-                "payload": {
-                    "text": "/workspace/train.py\x00155:def train():",
-                    "nested": ["safe", {"key\x00suffix": "value\x00suffix"}],
-                },
-            },
-        )
-        return js
-
-    js = asyncio.run(scenario())
-
-    raw_payload = js.published[0][1].decode("utf-8")
-    event = _published_events(js)[0]
-    assert "\\u0000" not in raw_payload
-    assert "\x00" not in raw_payload
-    assert event["message"] == "/workspace/train.py\\0155:def train():"
-    assert event["payload"]["text"] == "/workspace/train.py\\0155:def train():"
-    assert event["payload"]["nested"][1] == {"key\\0suffix": "value\\0suffix"}
-
-
-def test_worker_publishes_run_events_to_deterministic_partition_subject():
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="test-model",
-            nats_url="nats://example.test:4222",
-            nats_events_subject="ultra.runs.events",
-            nats_event_partitions=8,
-        )
-        worker = NATSDeepAgentsWorker(settings)
-        js = CapturingJetStream()
-        event = {
-            "event_id": "evt-run-partition-started",
-            "run_id": "run-partitioned",
-            "sequence": 1,
-            "event_kind": "run.started",
-        }
-
-        await worker._publish_event(js, event)
-        await worker._publish_event(
-            js, {**event, "event_id": "evt-run-partition-second", "sequence": 2}
-        )
-
-        return js
-
-    js = asyncio.run(scenario())
-
-    subjects = _published_subjects(js)
-    assert subjects == [subjects[0], subjects[0]]
-    assert subjects[0].startswith("ultra.runs.events.p.")
-    partition = int(subjects[0].removeprefix("ultra.runs.events.p."))
-    assert 0 <= partition < 8
-
-
-def test_worker_stream_includes_partitioned_run_event_subjects():
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="test-model",
-            nats_stream="ULTRA_TEST",
-            nats_jobs_subject="ultra.runs.jobs",
-            nats_events_subject="ultra.runs.events",
-            nats_cancel_subject="ultra.runs.cancel",
-        )
-        worker = NATSDeepAgentsWorker(settings)
-        js = StreamConfigCapturingJetStream()
-
-        await worker._ensure_stream(js)
-
-        return js
-
-    js = asyncio.run(scenario())
-
-    assert js.stream_name == "ULTRA_TEST"
-    assert "ultra.runs.events" in js.subjects
-    assert "ultra.runs.events.p.*" in js.subjects
-
-
 def test_worker_acks_failed_job_without_crashing_loop():
-    async def failing_run_job(*_args, **_kwargs):
+    async def run_job(*_args, **_kwargs):
         raise RuntimeError("agent failed")
 
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            worker_ack_progress_interval_seconds=30.0,
-        )
-        worker = NATSDeepAgentsWorker(settings, run_job_func=failing_run_job)
-        message = FakeNATSMessage(
-            b'{"run_id":"run-1","thread_id":"thread-1","user_id":"user-1","goal":"fail"}'
-        )
-        js = CapturingJetStream()
-        await worker._process_message(message, js)
-        return message, _published_events(js)
+    message, events = _do_job(_worker(run_job))
 
-    message, events = asyncio.run(scenario())
-
-    assert message.acked == 1
-    assert message.naked == 0
+    assert message.answers == ["ack"]
     assert events == [
         {
             "event_id": "evt_run-1_worker_failed",
@@ -3261,41 +343,17 @@ def test_worker_acks_failed_job_without_crashing_loop():
 
 def test_worker_redacts_notes_failure_fallback_and_logs(caplog):
     sentinel = "NOTE_SENTINEL_IN_WORKER_EXCEPTION"
+    note_access = {"mode": "selected", "notes": [{"note_id": "note-private", "revision": 1}]}
 
-    async def failing_run_job(*_args, **_kwargs):
+    async def run_job(*_args, **_kwargs):
         raise RuntimeError(sentinel)
 
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            worker_ack_progress_interval_seconds=30.0,
-        )
-        worker = NATSDeepAgentsWorker(settings, run_job_func=failing_run_job)
-        message = FakeNATSMessage(
-            json.dumps(
-                {
-                    "run_id": "run-notes-failed",
-                    "thread_id": "thread-notes-failed",
-                    "user_id": "user-1",
-                    "goal": "Use my attached note.",
-                    "selection_context": {
-                        "note_access": {
-                            "mode": "selected",
-                            "notes": [{"note_id": "note-private", "revision": 1}],
-                        }
-                    },
-                }
-            ).encode()
-        )
-        js = CapturingJetStream()
-        await worker._process_message(message, js)
-        return message, _published_events(js)
-
     with caplog.at_level("ERROR"):
-        message, events = asyncio.run(scenario())
+        message, events = _do_job(
+            _worker(run_job), Message({**JOB, "selection_context": {"note_access": note_access}})
+        )
 
-    assert message.acked == 1
+    assert message.answers == ["ack"]
     assert events[-1]["payload"] == {
         "error": "Notes-enabled run failed.",
         "error_type": "RuntimeError",
@@ -3307,8 +365,8 @@ def test_worker_redacts_notes_failure_fallback_and_logs(caplog):
 
 
 def test_worker_does_not_publish_fallback_failure_after_terminal_event_then_cleanup_error():
-    async def run_job_publishes_terminal_then_raises(*_args, **kwargs):
-        await kwargs["publish_event"](
+    async def run_job(*_args, publish_event, **_kwargs):
+        await publish_event(
             {
                 "event_id": "evt-run-1-completed",
                 "run_id": "run-1",
@@ -3319,1408 +377,531 @@ def test_worker_does_not_publish_fallback_failure_after_terminal_event_then_clea
         )
         raise RuntimeError("cleanup failed after terminal event")
 
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            worker_ack_progress_interval_seconds=30.0,
-        )
-        worker = NATSDeepAgentsWorker(
-            settings,
-            run_job_func=run_job_publishes_terminal_then_raises,
-        )
-        message = FakeNATSMessage(
-            b'{"run_id":"run-1","thread_id":"thread-1","user_id":"user-1","goal":"finish"}'
-        )
-        js = CapturingJetStream()
-        await worker._process_message(message, js)
-        return message, _published_events(js)
+    message, events = _do_job(_worker(run_job))
 
-    message, events = asyncio.run(scenario())
-
-    assert message.acked == 1
-    assert message.naked == 0
-    assert [event["event_kind"] for event in events] == ["run.completed"]
+    assert message.answers == ["ack"]
+    assert events.kinds == ["run.completed"]
     assert events[0]["event_id"] == "evt-run-1-completed"
 
 
 def test_worker_publishes_fallback_failure_after_nonterminal_event_then_error():
-    async def run_job_publishes_nonterminal_then_raises(*_args, **kwargs):
-        await kwargs["publish_event"](
-            {
-                "event_id": "evt-run-1-started",
-                "sequence": 5,
-                "run_id": "run-1",
-                "thread_id": "thread-1",
-                "event_kind": "run.started",
-                "payload": {},
-            }
-        )
+    async def run_job(*_args, publish_event, **_kwargs):
+        await publish_event(STARTED)
         raise RuntimeError("agent failed after start")
 
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            worker_ack_progress_interval_seconds=30.0,
-        )
-        worker = NATSDeepAgentsWorker(
-            settings,
-            run_job_func=run_job_publishes_nonterminal_then_raises,
-        )
-        message = FakeNATSMessage(
-            b'{"run_id":"run-1","thread_id":"thread-1","user_id":"user-1","goal":"fail"}'
-        )
-        js = CapturingJetStream()
-        await worker._process_message(message, js)
-        return message, _published_events(js)
+    message, events = _do_job(_worker(run_job))
 
-    message, events = asyncio.run(scenario())
-
-    assert message.acked == 1
-    assert message.naked == 0
-    assert [event["event_kind"] for event in events] == ["run.started", "run.failed"]
+    assert message.answers == ["ack"]
+    assert events.kinds == ["run.started", "run.failed"]
     assert [event["sequence"] for event in events] == [5, 6]
     assert events[-1]["event_id"] == "evt_run-1_worker_failed"
     assert events[-1]["payload"]["error"] == "agent failed after start"
 
 
 def test_worker_publishes_completion_if_runner_returns_without_terminal_event():
-    async def run_job_returns_without_terminal(*_args, **kwargs):
-        await kwargs["publish_event"](
-            {
-                "event_id": "evt-run-1-started",
-                "sequence": 5,
-                "run_id": "run-1",
-                "thread_id": "thread-1",
-                "event_kind": "run.started",
-                "payload": {},
-            }
-        )
+    async def run_job(*_args, publish_event, **_kwargs):
+        await publish_event(STARTED)
         return "runner returned a final answer"
 
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            worker_ack_progress_interval_seconds=30.0,
-        )
-        worker = NATSDeepAgentsWorker(
-            settings,
-            run_job_func=run_job_returns_without_terminal,
-        )
-        message = FakeNATSMessage(
-            b'{"run_id":"run-1","thread_id":"thread-1","user_id":"user-1","goal":"finish"}'
-        )
-        js = CapturingJetStream()
-        await worker._process_message(message, js)
-        return message, _published_events(js)
+    message, events = _do_job(_worker(run_job))
 
-    message, events = asyncio.run(scenario())
-
-    assert message.acked == 1
-    assert message.naked == 0
-    assert [event["event_kind"] for event in events] == ["run.started", "run.completed"]
+    assert message.answers == ["ack"]
+    assert events.kinds == ["run.started", "run.completed"]
     assert [event["sequence"] for event in events] == [5, 6]
     assert events[-1]["event_id"] == "evt_run-1_worker_completed"
     assert events[-1]["payload"]["response_text"] == "runner returned a final answer"
 
 
-def test_worker_seeds_sequence_floor_without_checkpointer():
-    async def run_job_returns_without_terminal(*_args, **_kwargs):
-        return "runner returned after redelivery"
+def test_worker_seeds_sequence_floor_without_checkpointer(control: ControlPlane):
+    control.plan("GET", EVENTS, UP_TO_EVENT_42)
 
-    class SnapshotWorker(NATSDeepAgentsWorker):
-        async def _ensure_checkpointer(self):
-            return None
+    message, events = _do_job(_worker(_answers, control))
 
-        async def _run_events_snapshot(self, run_id: str):
-            assert run_id == "run-redelivered"
-            return 42, None
-
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            worker_ack_progress_interval_seconds=0,
-        )
-        worker = SnapshotWorker(
-            settings,
-            run_job_func=run_job_returns_without_terminal,
-        )
-        message = FakeNATSMessage(
-            b'{"run_id":"run-redelivered","thread_id":"thread-1","user_id":"user-1","goal":"finish"}'
-        )
-        js = CapturingJetStream()
-        await worker._process_message(message, js)
-        return message, _published_events(js)
-
-    message, events = asyncio.run(scenario())
-
-    assert message.acked == 1
-    assert message.naked == 0
-    assert [event["event_kind"] for event in events] == ["run.completed"]
+    assert message.answers == ["ack"]
+    assert events.kinds == ["run.completed"]
     assert events[-1]["sequence"] == 43
 
 
-@pytest.mark.parametrize("status_code", [404, 500])
+@pytest.mark.parametrize(
+    "answer",
+    [
+        NO_ANSWER,
+        (404, {"error": "not found"}),
+        (429, {"error": "too many requests"}),
+        (500, {"error": "the store is not ready"}),
+    ],
+)
 def test_worker_waits_without_compute_when_resume_snapshot_is_temporarily_unavailable(
-    monkeypatch,
-    status_code,
+    monkeypatch, control: ControlPlane, answer: tuple[int, Any]
 ):
-    monkeypatch.setattr(
-        NATSDeepAgentsWorker,
-        "_run_events_snapshot",
-        _REAL_RUN_EVENTS_SNAPSHOT,
-    )
-    run_job_calls = 0
-    snapshot_calls = 0
-    js = CapturingJetStream()
+    monkeypatch.setattr(nats_worker_module, "_authority_retry_delay", lambda _attempt: 0.005)
+    control.plan("GET", EVENTS, *[answer] * 6, UP_TO_EVENT_42)
+    asked_before: list[int] = []
 
-    async def run_job_starts_after_snapshot(*_args, **_kwargs):
-        nonlocal run_job_calls
-        assert snapshot_calls == 7
-        run_job_calls += 1
+    async def run_job(*_args, **_kwargs):
+        asked_before.append(len(control.sent("GET", EVENTS)))
         return "safe resumed compute"
 
-    async def snapshot_temporarily_unavailable(_run_id, _settings):
-        nonlocal snapshot_calls
-        snapshot_calls += 1
-        if snapshot_calls <= 6:
-            assert _published_events(js) == []
-            raise urllib_error.HTTPError(
-                "http://control.test/v2/runs/run-redelivered/events",
-                status_code,
-                "temporarily unavailable",
-                {},
-                None,
-            )
-        return 42, None
+    message, events = _do_job(_worker(run_job, control, **OFTEN))
 
-    async def run_status(_run_id, _settings):
-        return None
+    assert asked_before == [7]
+    assert message.answers == ["ack"]
+    assert message.extended > 0
+    assert events.kinds == ["run.completed"]
+    assert events[0]["sequence"] == 43
 
-    async def run_lease(_run_id, _settings):
-        return None
 
-    async def worker_heartbeat(_settings, *, status, current_run_id=None, metadata=None):
-        return None
+@pytest.mark.parametrize("answer", [(401, {"error": "unauthorized"}), (200, {"events": None})])
+def test_worker_redelivers_nonretryable_snapshot_authority_failure(
+    control: ControlPlane, answer: tuple[int, Any]
+):
+    control.plan("GET", EVENTS, answer)
 
-    async def user_profile(_run_id, _settings):
-        return None
+    message, events = _do_job(_worker(_must_not_start, control))
 
-    monkeypatch.setattr(
-        nats_worker_module,
-        "fetch_control_plane_run_events_snapshot",
-        snapshot_temporarily_unavailable,
-    )
-    monkeypatch.setattr(
-        nats_worker_module,
-        "_run_events_snapshot_retry_delay",
-        lambda _attempt: 0.002,
-    )
+    assert len(control.sent("GET", EVENTS)) == 1
+    assert message.answers == ["nak 60.0"]
+    assert events == []
 
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            control_base_url="http://control.test",
-            worker_ack_progress_interval_seconds=0.001,
-        )
-        worker = NATSDeepAgentsWorker(
-            settings,
-            run_job_func=run_job_starts_after_snapshot,
-            run_status_func=run_status,
-            run_lease_func=run_lease,
-            worker_heartbeat_func=worker_heartbeat,
-            user_profile_func=user_profile,
-        )
-        message = FakeNATSMessage(
-            b'{"run_id":"run-redelivered","thread_id":"thread-1","user_id":"user-1","goal":"resume"}'
-        )
-        await worker._process_message(message, js)
-        return message, _published_events(js)
 
-    message, events = asyncio.run(scenario())
+def test_worker_redelivers_after_transient_snapshot_authority_budget_expires(
+    monkeypatch, control: ControlPlane
+):
+    monkeypatch.setattr(nats_worker_module, "_AUTHORITY_WAIT_SECONDS", 0)
+    control.plan("GET", EVENTS, (500, {"error": "the store is not ready"}))
 
-    assert snapshot_calls == 7
-    assert run_job_calls == 1
-    assert message.acked == 1
-    assert message.naked == 0
-    assert message.in_progress_calls > 0
-    assert events[-1]["event_kind"] == "run.completed"
-    assert events[-1]["sequence"] >= 43
+    message, events = _do_job(_worker(_must_not_start, control))
+
+    assert message.answers == ["nak 60.0"]
+    assert events == []
 
 
 @pytest.mark.parametrize(
-    "failure",
+    ("mode", "ending"),
     [
-        urllib_error.HTTPError("http://control.test/events", 401, "unauthorized", {}, None),
-        ValueError("malformed authority page"),
+        ("success", "run.completed"),
+        ("failure", "run.failed"),
+        ("canceled", "run.canceled"),
     ],
 )
-def test_worker_redelivers_nonretryable_snapshot_authority_failure(
-    monkeypatch,
-    failure,
-):
-    monkeypatch.setattr(
-        NATSDeepAgentsWorker,
-        "_run_events_snapshot",
-        _REAL_RUN_EVENTS_SNAPSHOT,
-    )
-    run_job_calls = 0
+def test_worker_clears_checkpoint_runtime_state_after_terminal_job(mode: str, ending: str):
+    checkpointer = Checkpointer()
+    given: list[Any] = []
 
-    async def fail_snapshot(_run_id, _settings):
-        raise failure
-
-    async def run_job(*_args, **_kwargs):
-        nonlocal run_job_calls
-        run_job_calls += 1
-
-    monkeypatch.setattr(
-        nats_worker_module,
-        "fetch_control_plane_run_events_snapshot",
-        fail_snapshot,
-    )
-    settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        control_base_url="http://control.test",
-    )
-    worker = NATSDeepAgentsWorker(settings, run_job_func=run_job)
-    message = FakeNATSMessage(
-        b'{"run_id":"run-authority","thread_id":"thread-1","user_id":"user-1","goal":"resume"}'
-    )
-    js = CapturingJetStream()
-
-    asyncio.run(worker._process_message(message, js))
-
-    assert run_job_calls == 0
-    assert message.acked == 0
-    assert message.naked == 1
-    assert _published_events(js) == []
-
-
-def test_worker_redelivers_after_transient_snapshot_authority_budget_expires(monkeypatch):
-    monkeypatch.setattr(
-        NATSDeepAgentsWorker,
-        "_run_events_snapshot",
-        _REAL_RUN_EVENTS_SNAPSHOT,
-    )
-    monotonic_values = iter([0.0, 301.0])
-
-    async def fail_snapshot(_run_id, _settings):
-        raise urllib_error.HTTPError("http://control.test/events", 500, "unavailable", {}, None)
-
-    monkeypatch.setattr(
-        nats_worker_module, "fetch_control_plane_run_events_snapshot", fail_snapshot
-    )
-    monkeypatch.setattr(nats_worker_module, "_authority_monotonic", lambda: next(monotonic_values))
-    settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        control_base_url="http://control.test",
-    )
-    worker = NATSDeepAgentsWorker(settings, run_job_func=lambda *_args, **_kwargs: None)
-    message = FakeNATSMessage(
-        b'{"run_id":"run-budget","thread_id":"thread-1","user_id":"user-1","goal":"resume"}'
-    )
-
-    asyncio.run(worker._process_message(message, CapturingJetStream()))
-
-    assert message.acked == 0
-    assert message.naked == 1
-
-
-@pytest.mark.parametrize("mode", ["success", "failure", "canceled"])
-def test_worker_clears_checkpoint_runtime_state_after_terminal_job(mode: str, tmp_path: Path):
-    class CleanupTrackingCheckpointer:
-        def __init__(self) -> None:
-            self.cleared: list[str] = []
-
-        def clear_thread(self, thread_id: str) -> None:
-            self.cleared.append(thread_id)
-
-    checkpointer = CleanupTrackingCheckpointer()
-    run_job_calls = 0
-
-    async def run_job_func(*_args, **kwargs):
-        nonlocal run_job_calls
-        run_job_calls += 1
-        assert kwargs["checkpointer"] is checkpointer
+    async def run_job(*_args, **kwargs):
+        given.append(kwargs["checkpointer"])
         if mode == "failure":
             raise RuntimeError("agent failed")
         return "ok"
 
-    async def run_status(_run_id, _settings):
-        return None
-
-    async def run_lease(_run_id, _settings):
-        return None
-
-    async def worker_heartbeat(_settings, *, status, current_run_id=None, metadata=None):
-        return None
-
-    class CleanupWorker(NATSDeepAgentsWorker):
-        async def _ensure_checkpointer(self):
-            return checkpointer
-
-        async def _run_events_snapshot(self, run_id: str):
-            assert run_id == "run-cleanup"
-            return 0, None
-
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / f"workspaces-{mode}"),
-            worker_ack_progress_interval_seconds=0,
-        )
-        worker = CleanupWorker(
-            settings,
-            run_job_func=run_job_func,
-            run_status_func=run_status,
-            run_lease_func=run_lease,
-            worker_heartbeat_func=worker_heartbeat,
-        )
-        worker._checkpointer = checkpointer
-        if mode == "canceled":
-            worker._canceled_run_reasons["run-cleanup"] = "user requested cancel"
-        message = FakeNATSMessage(
-            b'{"run_id":"run-cleanup","thread_id":"thread-1","user_id":"user-1","goal":"cleanup"}'
-        )
-        js = CapturingJetStream()
-        await worker._process_message(message, js)
-        return message, _published_events(js)
-
-    message, events = asyncio.run(scenario())
-
-    assert message.acked == 1
-    assert message.naked == 0
-    assert checkpointer.cleared == ["run-cleanup"]
+    worker = _worker(run_job, checkpointer=checkpointer)
     if mode == "canceled":
-        assert run_job_calls == 0
-        assert [event["event_kind"] for event in events] == ["run.canceled"]
-    elif mode == "failure":
-        assert run_job_calls == 1
-        assert [event["event_kind"] for event in events] == ["run.failed"]
-    else:
-        assert run_job_calls == 1
-        assert [event["event_kind"] for event in events] == ["run.completed"]
+        worker._canceled_run_reasons["run-1"] = "user requested cancel"
+
+    message, events = _do_job(worker)
+
+    assert message.answers == ["ack"]
+    assert checkpointer.calls == [("delete", "run-1")]
+    assert events.kinds == [ending]
+    assert given == ([] if mode == "canceled" else [checkpointer])
 
 
 def test_worker_retains_checkpoint_when_terminal_ack_fails_then_cleans_on_redelivery(
-    tmp_path: Path,
+    control: ControlPlane,
 ):
-    calls: list[tuple[str, str]] = []
-    compute_calls = 0
-    terminal = False
+    class LostAck(Message):
+        async def ack_sync(self, timeout: float = 1.0) -> None:
+            self.answers.append("lost ack")
+            raise nats.errors.TimeoutError
 
-    class TrackingCheckpointer:
-        async def flush(self, run_id: str) -> bool:
-            calls.append(("flush", run_id))
-            return True
+    checkpointer = Checkpointer()
+    started: list[str] = []
 
-        def clear_thread(self, run_id: str) -> None:
-            calls.append(("clear", run_id))
-
-        async def delete_thread(self, run_id: str) -> None:
-            calls.append(("delete", run_id))
-
-    checkpointer = TrackingCheckpointer()
-
-    async def run_job_func(*_args, **_kwargs):
-        nonlocal compute_calls, terminal
-        compute_calls += 1
-        terminal = True
+    async def run_job(job: RunJobEnvelope, *_args, **_kwargs):
+        started.append(job.run_id)
         return "ok"
 
-    async def run_status(_run_id, _settings):
-        return "succeeded" if terminal else None
+    worker = _worker(run_job, control, checkpointer=checkpointer)
+    first, _events = _do_job(worker, LostAck(JOB))
+    assert first.answers == ["lost ack"]
+    assert checkpointer.calls == [("flush", "run-1"), ("clear", "run-1")]
 
-    async def run_lease(_run_id, _settings):
-        return None
+    control.plan("GET", RUN, _status("succeeded"))
+    second, _events = _do_job(worker)
 
-    async def worker_heartbeat(_settings, *, status, current_run_id=None, metadata=None):
-        return None
-
-    class TrackingWorker(NATSDeepAgentsWorker):
-        async def _ensure_checkpointer(self):
-            return checkpointer
-
-        async def _run_events_snapshot(self, run_id: str):
-            assert run_id == "run-ack-loss"
-            return 0, None
-
-    async def scenario():
-        worker = TrackingWorker(
-            RuntimeSettings(
-                openai_base_url="http://example.test/v1",
-                openai_model="deepseek_v4",
-                workspace_root=str(tmp_path / "workspaces"),
-                worker_ack_progress_interval_seconds=0,
-            ),
-            run_job_func=run_job_func,
-            run_status_func=run_status,
-            run_lease_func=run_lease,
-            worker_heartbeat_func=worker_heartbeat,
-        )
-        worker._checkpointer = checkpointer
-        payload = (
-            b'{"run_id":"run-ack-loss","thread_id":"thread-1",'
-            b'"user_id":"user-1","goal":"resume safely"}'
-        )
-        first = FailingAckNATSMessage(payload)
-        await worker._process_message(first, CapturingJetStream())
-        second = FakeNATSMessage(payload)
-        await worker._process_message(second, CapturingJetStream())
-        return first, second
-
-    first, second = asyncio.run(scenario())
-
-    assert compute_calls == 1
-    assert first.ack_attempts == 1
-    assert first.acked == 0
-    assert second.acked == 1
-    assert calls == [
-        ("flush", "run-ack-loss"),
-        ("clear", "run-ack-loss"),
-        ("delete", "run-ack-loss"),
-    ]
+    assert started == ["run-1"]
+    assert second.answers == ["ack"]
+    assert checkpointer.calls == [("flush", "run-1"), ("clear", "run-1"), ("delete", "run-1")]
 
 
 def test_completed_checkpoint_waits_for_terminal_ingest_without_restarting_graph(
-    tmp_path: Path,
+    control: ControlPlane,
 ):
-    calls: list[tuple[str, str]] = []
-    run_job_calls = 0
-    control_status = "running"
+    checkpointer = Checkpointer()
+    started: list[str] = []
 
-    class TrackingCheckpointer:
-        async def flush(self, run_id: str) -> bool:
-            calls.append(("flush", run_id))
-            return True
-
-        def clear_thread(self, run_id: str) -> None:
-            calls.append(("clear", run_id))
-
-        async def delete_thread(self, run_id: str) -> None:
-            calls.append(("delete", run_id))
-
-    checkpointer = TrackingCheckpointer()
-
-    async def completed_checkpoint_guard(*_args, **_kwargs):
-        nonlocal run_job_calls
-        run_job_calls += 1
+    async def run_job(job: RunJobEnvelope, *_args, **_kwargs):
+        started.append(job.run_id)
         # Let several enabled heartbeat intervals elapse before completed-state
-        # reconciliation returns. The runner has not signaled event authority,
+        # reconciliation returns. The run has not signaled event authority,
         # so no heartbeat may claim the terminal event's source sequence.
         await asyncio.sleep(0.05)
         raise CheckpointReconciliationPendingError(
             "completed checkpoint is awaiting terminal reconciliation"
         )
 
-    async def run_status(_run_id, _settings):
-        return control_status
+    worker = _worker(run_job, control, checkpointer=checkpointer, **OFTEN)
+    first, first_events = _do_job(worker)
+    control.plan("GET", RUN, _status("succeeded"))
+    second, second_events = _do_job(worker)
 
-    async def worker_heartbeat(_settings, *, status, current_run_id=None, metadata=None):
-        return None
-
-    class ReconciliationWorker(NATSDeepAgentsWorker):
-        async def _ensure_checkpointer(self):
-            self._checkpointer = checkpointer
-            return checkpointer
-
-    async def scenario():
-        nonlocal control_status
-        worker = ReconciliationWorker(
-            RuntimeSettings(
-                openai_base_url="http://example.test/v1",
-                openai_model="deepseek_v4",
-                workspace_root=str(tmp_path / "workspaces-terminal-lag"),
-                worker_ack_wait_seconds=1.0,
-                worker_ack_progress_interval_seconds=0.01,
-            ),
-            run_job_func=completed_checkpoint_guard,
-            run_status_func=run_status,
-            worker_heartbeat_func=worker_heartbeat,
-        )
-        payload = (
-            b'{"run_id":"run-terminal-lag","thread_id":"thread-1",'
-            b'"user_id":"user-1","goal":"do not replay"}'
-        )
-        first = FakeNATSMessage(payload)
-        first_events = CapturingJetStream()
-        await worker._process_message(first, first_events)
-        control_status = "succeeded"
-        second = FakeNATSMessage(payload)
-        second_events = CapturingJetStream()
-        await worker._process_message(second, second_events)
-        return first, second, _published_events(first_events), _published_events(second_events)
-
-    first, second, first_events, second_events = asyncio.run(scenario())
-
-    assert run_job_calls == 1
-    assert first.acked == 0
-    assert first.naked == 1
+    assert started == ["run-1"]
+    assert first.answers == ["nak 1.0"]
     assert first_events == []
-    assert second.acked == 1
-    assert second.naked == 0
-    assert [event["event_kind"] for event in second_events] == ["run.worker_skipped"]
-    assert calls == [
-        ("flush", "run-terminal-lag"),
-        ("clear", "run-terminal-lag"),
-        ("delete", "run-terminal-lag"),
-    ]
+    assert second.answers == ["ack"]
+    assert second_events.kinds == ["run.worker_skipped"]
+    assert checkpointer.calls == [("flush", "run-1"), ("clear", "run-1"), ("delete", "run-1")]
 
 
 def test_worker_periodically_reaps_abandoned_checkpoints():
-    class TrackingCheckpointer:
-        def __init__(self) -> None:
-            self.retentions: list[int] = []
-            self.reaped_twice = asyncio.Event()
+    checkpointer = Checkpointer()
+    worker = _worker(
+        _must_not_start, checkpointer=checkpointer, checkpoint_retention_seconds=72 * 3600
+    )
+    # More often than a deployment may ask for.
+    worker.settings = worker.settings.model_copy(update={"checkpoint_gc_interval_seconds": 0.01})
 
-        async def gc(self, retention_seconds: int) -> int:
-            self.retentions.append(retention_seconds)
-            if len(self.retentions) >= 2:
-                self.reaped_twice.set()
-            return 1
-
-    checkpointer = TrackingCheckpointer()
-
-    class CheckpointGCWorker(NATSDeepAgentsWorker):
-        async def _ensure_checkpointer(self):
-            return checkpointer
-
-    async def scenario() -> list[int]:
-        worker = CheckpointGCWorker(
-            RuntimeSettings(
-                openai_base_url="http://example.test/v1",
-                openai_model="deepseek_v4",
-                checkpoint_retention_seconds=72 * 3600,
-                checkpoint_gc_interval_seconds=0.01,
-            )
-        )
-        task = asyncio.create_task(worker._checkpoint_gc_loop())
-        await asyncio.wait_for(checkpointer.reaped_twice.wait(), timeout=1.0)
-        task.cancel()
+    async def scenario() -> None:
+        reaping = asyncio.create_task(worker._checkpoint_gc_loop())
+        await until(lambda: len(checkpointer.calls) >= 2)
+        reaping.cancel()
         with pytest.raises(asyncio.CancelledError):
-            await task
-        return checkpointer.retentions
+            await reaping
 
-    assert asyncio.run(scenario())[:2] == [72 * 3600, 72 * 3600]
+    asyncio.run(scenario())
+
+    assert checkpointer.calls[:2] == [("gc", 72 * 3600), ("gc", 72 * 3600)]
 
 
 def test_worker_flushes_then_clears_resumable_checkpoint_from_memory():
-    calls: list[tuple[str, str]] = []
+    checkpointer = Checkpointer()
+    worker = _worker(_must_not_start, checkpointer=checkpointer)
 
-    class TrackingCheckpointer:
-        async def flush(self, run_id: str) -> bool:
-            calls.append(("flush", run_id))
-            return True
+    asyncio.run(worker._release_checkpointer_thread("run-1"))
 
-        def clear_thread(self, run_id: str) -> None:
-            calls.append(("clear", run_id))
-
-    worker = NATSDeepAgentsWorker(
-        RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-        )
-    )
-    worker._checkpointer = TrackingCheckpointer()
-
-    asyncio.run(worker._release_checkpointer_thread("run-resumable"))
-
-    assert calls == [("flush", "run-resumable"), ("clear", "run-resumable")]
+    assert checkpointer.calls == [("flush", "run-1"), ("clear", "run-1")]
 
 
 def test_worker_retains_freshest_runtime_checkpoint_when_flush_fails():
-    calls: list[tuple[str, str]] = []
+    checkpointer = Checkpointer(saves=False)
+    worker = _worker(_must_not_start, checkpointer=checkpointer)
 
-    class FailingFlushCheckpointer:
-        async def flush(self, run_id: str) -> bool:
-            calls.append(("flush", run_id))
-            return False
+    asyncio.run(worker._release_checkpointer_thread("run-1"))
 
-        def clear_thread(self, run_id: str) -> None:
-            calls.append(("clear", run_id))
-
-    worker = NATSDeepAgentsWorker(
-        RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-        )
-    )
-    worker._checkpointer = FailingFlushCheckpointer()
-
-    asyncio.run(worker._release_checkpointer_thread("run-flush-failed"))
-
-    assert calls == [("flush", "run-flush-failed")]
+    assert checkpointer.calls == [("flush", "run-1")]
 
 
-def test_worker_claims_and_releases_control_plane_run_lease_around_compute(tmp_path: Path):
-    calls: list[tuple[str, str]] = []
-    run_job_kwargs: dict[str, Any] = {}
+def _do_job_of_a_long_chat(
+    control: ControlPlane | None,
+) -> tuple[Message, list[RunJobEnvelope], Published]:
+    """Deliver a job without its messages. Returns it, the jobs an agent got, and the events."""
+    started: list[RunJobEnvelope] = []
 
-    async def run_job_returns(*_args, **kwargs):
-        calls.append(("run_job", "run-1"))
-        run_job_kwargs.update(kwargs)
+    async def run_job(job: RunJobEnvelope, *_args: Any, **_kwargs: Any) -> str:
+        started.append(job)
         return "ok"
 
-    async def acquire_lease(run_id, settings):
-        calls.append(("acquire", run_id))
-        return ControlPlaneRunLease(
-            run_id=run_id,
-            worker_id="worker-a",
-            lease_token="lease-token-1",
-        )
-
-    def renew_lease_sync(lease, settings):
-        calls.append(("renew", lease.lease_token))
-        return lease
-
-    async def release_lease(lease, settings):
-        calls.append(("release", lease.lease_token))
-
-    async def run_status(_run_id, _settings):
-        return None
-
-    async def worker_heartbeat(_settings, **_kwargs):
-        return None
-
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            control_base_url="http://control.test",
-            worker_id="worker-a",
-            workspace_root=str(tmp_path / "workspaces"),
-            worker_ack_progress_interval_seconds=0,
-        )
-        worker = NATSDeepAgentsWorker(
-            settings,
-            run_job_func=run_job_returns,
-            run_status_func=run_status,
-            run_lease_func=acquire_lease,
-            lease_renew_sync_func=renew_lease_sync,
-            release_run_lease_func=release_lease,
-            worker_heartbeat_func=worker_heartbeat,
-        )
-        message = FakeNATSMessage(
-            b'{"run_id":"run-1","thread_id":"thread-1","user_id":"user-1","goal":"lease"}'
-        )
-        await worker._process_message(message, CapturingJetStream())
-        return message
-
-    message = asyncio.run(scenario())
-
-    assert message.acked == 1
-    assert message.naked == 0
-    assert calls == [
-        ("acquire", "run-1"),
-        ("run_job", "run-1"),
-        ("release", "lease-token-1"),
-    ]
-    assert run_job_kwargs["run_lease_worker_id"] == "worker-a"
-    assert run_job_kwargs["run_lease_token"] == "lease-token-1"
+    message = Message({**JOB, "goal": "Go on.", "messages_omitted": True})
+    _message, events = _do_job(_worker(run_job, control), message)
+    return message, started, events
 
 
-def test_worker_retries_optional_control_plane_lease_before_snapshot_or_compute(
-    monkeypatch,
-    tmp_path: Path,
+def test_worker_with_the_lease_gets_the_chat_that_was_too_long_for_the_queue(
+    monkeypatch, control: ControlPlane
 ):
-    monkeypatch.setattr(
-        NATSDeepAgentsWorker,
-        "_acquire_run_lease_for_delivery",
-        _REAL_ACQUIRE_RUN_LEASE_FOR_DELIVERY,
-    )
-    monkeypatch.setattr(
-        nats_worker_module,
-        "_run_events_snapshot_retry_delay",
-        lambda _attempt: 0,
-    )
-    lease_calls = 0
-    snapshot_calls = 0
-    compute_calls = 0
+    monkeypatch.setattr(nats_worker_module, "_authority_retry_delay", lambda _attempt: 0.002)
+    chat = [{"role": "user", "content": "A long story."}, {"role": "user", "content": "Go on."}]
+    not_now = (503, {"error": "the store is not ready"})
+    control.plan("GET", f"{RUN}/job", not_now, (200, {"messages": chat}))
 
-    async def acquire_lease(run_id, _settings):
-        nonlocal lease_calls
-        lease_calls += 1
-        if lease_calls <= 2:
-            return None
-        return ControlPlaneRunLease(run_id, "worker-a", "lease-token")
+    message, started, _events = _do_job_of_a_long_chat(control)
 
-    async def release_lease(_lease, _settings):
-        return None
-
-    class SnapshotWorker(NATSDeepAgentsWorker):
-        async def _run_events_snapshot(self, _run_id):
-            nonlocal snapshot_calls
-            snapshot_calls += 1
-            assert lease_calls == 3
-            return 0, None
-
-    async def run_job(*_args, **_kwargs):
-        nonlocal compute_calls
-        compute_calls += 1
-        return "ok"
-
-    settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        control_base_url="http://control.test",
-        worker_id="worker-a",
-        workspace_root=str(tmp_path / "workspaces"),
-    )
-    worker = SnapshotWorker(
-        settings,
-        run_job_func=run_job,
-        run_lease_func=acquire_lease,
-        release_run_lease_func=release_lease,
-    )
-    message = FakeNATSMessage(
-        b'{"run_id":"run-lease-retry","thread_id":"thread-1","user_id":"user-1","goal":"resume"}'
-    )
-
-    asyncio.run(worker._process_message(message, CapturingJetStream()))
-
-    assert lease_calls == 3
-    assert snapshot_calls == 1
-    assert compute_calls == 1
-    assert message.acked == 1
-    assert message.naked == 0
-
-
-def test_worker_retries_required_transient_lease_failure_in_same_delivery(
-    monkeypatch,
-    tmp_path: Path,
-):
-    monkeypatch.setattr(
-        NATSDeepAgentsWorker,
-        "_acquire_run_lease_for_delivery",
-        _REAL_ACQUIRE_RUN_LEASE_FOR_DELIVERY,
-    )
-    monkeypatch.setattr(nats_worker_module, "_run_events_snapshot_retry_delay", lambda _: 0.002)
-    calls = 0
-
-    async def acquire_lease(run_id, _settings):
-        nonlocal calls
-        calls += 1
-        if calls <= 6:
-            raise RunLeaseUnavailable("connection refused", retryable=True)
-        return ControlPlaneRunLease(run_id, "worker-a", "lease-token")
-
-    async def release_lease(_lease, _settings):
-        return None
-
-    settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        control_base_url="http://control.test",
-        control_run_lease_required=True,
-        worker_id="worker-a",
-        workspace_root=str(tmp_path / "workspaces"),
-        worker_ack_progress_interval_seconds=0.001,
-    )
-    worker = NATSDeepAgentsWorker(
-        settings,
-        run_job_func=lambda *_args, **_kwargs: asyncio.sleep(0, result="ok"),
-        run_lease_func=acquire_lease,
-        release_run_lease_func=release_lease,
-    )
-    message = FakeNATSMessage(
-        b'{"run_id":"run-required-lease","thread_id":"thread-1","user_id":"user-1","goal":"resume"}'
-    )
-
-    asyncio.run(worker._process_message(message, CapturingJetStream()))
-
-    assert calls == 7
-    assert message.in_progress_calls > 0
-    assert message.acked == 1
-    assert message.naked == 0
-
-
-def test_worker_rejects_nonretryable_required_lease_failure_without_compute(
-    monkeypatch,
-    tmp_path: Path,
-):
-    monkeypatch.setattr(
-        NATSDeepAgentsWorker,
-        "_acquire_run_lease_for_delivery",
-        _REAL_ACQUIRE_RUN_LEASE_FOR_DELIVERY,
-    )
-    lease_calls = 0
-    compute_calls = 0
-
-    async def acquire_lease(_run_id, _settings):
-        nonlocal lease_calls
-        lease_calls += 1
-        raise RunLeaseUnavailable("HTTP 401", retryable=False)
-
-    async def run_job(*_args, **_kwargs):
-        nonlocal compute_calls
-        compute_calls += 1
-        return "unsafe"
-
-    settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        control_base_url="http://control.test",
-        control_run_lease_required=True,
-        worker_id="worker-a",
-        workspace_root=str(tmp_path / "workspaces"),
-    )
-    worker = NATSDeepAgentsWorker(
-        settings,
-        run_job_func=run_job,
-        run_lease_func=acquire_lease,
-    )
-    message = FakeNATSMessage(
-        b'{"run_id":"run-lease-auth","thread_id":"thread-1","user_id":"user-1","goal":"resume"}'
-    )
-    js = CapturingJetStream()
-
-    asyncio.run(worker._process_message(message, js))
-
-    assert lease_calls == 1
-    assert compute_calls == 0
-    assert message.acked == 0
-    assert message.naked == 1
-    assert _published_events(js) == []
-
-
-def test_worker_requires_control_url_when_run_leases_are_required(tmp_path: Path):
-    required_settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        control_base_url="",
-        control_run_lease_required=True,
-        workspace_root=str(tmp_path / "required-workspaces"),
-    )
-
-    with pytest.raises(ValueError, match="control_base_url"):
-        NATSDeepAgentsWorker(required_settings)
-
-    local_settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        control_base_url="",
-        control_run_lease_required=False,
-        workspace_root=str(tmp_path / "local-workspaces"),
-    )
-    assert NATSDeepAgentsWorker(local_settings).settings.control_base_url == ""
+    assert message.answers == ["ack"]
+    assert [(job.goal, job.messages) for job in started] == [("Go on.", chat)]
+    asked = [r for r in control.requests if r.path == f"{RUN}/job"]
+    assert [r.headers["X-Ultra-Run-Lease-Token"] for r in asked] == ["lease-1", "lease-1"]
 
 
 @pytest.mark.parametrize(
-    "lease",
+    "answer",
     [
-        ControlPlaneRunLease("wrong-run", "worker-a", "token"),
-        ControlPlaneRunLease("run-malformed-lease", "wrong-worker", "token"),
-        ControlPlaneRunLease("run-malformed-lease", "worker-a", ""),
-        ControlPlaneRunLease("run-malformed-lease", "worker-a", 123),
+        (503, {"error": "the store is not ready"}),
+        (401, {"error": "active run lease required"}),
+        (200, {"run_id": "run-1", "messages": []}),
     ],
 )
-def test_worker_rejects_malformed_or_mismatched_lease_authority(
-    monkeypatch,
-    tmp_path: Path,
-    lease,
+def test_worker_with_the_lease_does_not_start_without_the_chat(
+    monkeypatch, control: ControlPlane, answer: tuple[int, Any]
 ):
-    monkeypatch.setattr(
-        NATSDeepAgentsWorker,
-        "_acquire_run_lease_for_delivery",
-        _REAL_ACQUIRE_RUN_LEASE_FOR_DELIVERY,
+    monkeypatch.setattr(nats_worker_module, "_AUTHORITY_WAIT_SECONDS", 0)
+    control.plan("GET", f"{RUN}/job", answer)
+
+    message, started, events = _do_job_of_a_long_chat(control)
+
+    assert len(control.sent("GET", f"{RUN}/job")) == 1
+    assert (message.answers, started, events) == (["nak 60.0"], [], [])
+
+
+def test_worker_without_a_control_plane_does_not_start_a_run_without_its_chat():
+    message, started, events = _do_job_of_a_long_chat(None)
+
+    assert (message.answers, started, events) == (["nak 60.0"], [], [])
+
+
+@pytest.mark.parametrize(
+    ("answer", "deleted"),
+    [
+        ((404, {"error": "not found"}), True),
+        ((404, None), False),  # not from the control plane, which gives a reason
+        ((503, {"error": "the store is not ready"}), False),
+        ((200, {"released": True}), False),
+    ],
+)
+def test_worker_with_the_lease_removes_the_files_of_a_deleted_run(
+    tmp_path: Path, control: ControlPlane, answer: tuple[int, Any], deleted: bool
+):
+    workspaces, artifacts = tmp_path / "workspaces", tmp_path / "artifacts"
+    folders = [
+        root / each for root in (workspaces, artifacts) for each in ("run-1", ".private/run-1")
+    ]
+    of_another_run = workspaces / "run-2" / "notes.txt"
+
+    async def run_job(*_args: Any, **_kwargs: Any) -> str:
+        for file in (*(folder / "figure.png" for folder in folders), of_another_run):
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(b"content")
+        return "ok"
+
+    control.plan("DELETE", LEASE, answer)
+
+    message, _events = _do_job(
+        _worker(run_job, control, workspace_root=str(workspaces), artifact_root=str(artifacts))
     )
+
+    assert message.answers == ["ack"]
+    assert [folder.exists() for folder in folders] == [not deleted] * 4
+    assert of_another_run.exists()
+
+
+def test_worker_claims_and_releases_control_plane_run_lease_around_compute(control: ControlPlane):
+    during_the_run: list[tuple[str, str | None]] = []
+    given: dict[str, Any] = {}
+
+    async def run_job(*_args, **kwargs):
+        during_the_run.extend(_lease_requests(control))
+        given.update(kwargs)
+        return "ok"
+
+    message, _events = _do_job(_worker(run_job, control))
+
+    assert message.answers == ["ack"]
+    assert during_the_run == [("POST", None)]
+    assert _lease_requests(control) == [("POST", None), ("DELETE", "lease-1")]
+    assert given["run_lease_worker_id"] == "worker-1"
+    assert given["run_lease_token"] == "lease-1"
+
+
+def test_worker_retries_optional_control_plane_lease_before_snapshot_or_compute(
+    monkeypatch, control: ControlPlane
+):
+    monkeypatch.setattr(nats_worker_module, "_authority_retry_delay", lambda _attempt: 0)
+    leases = [None, None, ControlPlaneRunLease("run-1", "worker-1", "lease-1")]
+    snapshots_before: list[int] = []
 
     async def acquire_lease(_run_id, _settings):
-        return lease
+        snapshots_before.append(len(control.sent("GET", EVENTS)))
+        return leases.pop(0)
 
-    settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        control_base_url="http://control.test",
-        worker_id="worker-a",
-        workspace_root=str(tmp_path / "workspaces"),
+    worker = NATSDeepAgentsWorker(
+        _settings(control), run_job_func=_answers, run_lease_func=acquire_lease
     )
-    worker = NATSDeepAgentsWorker(settings, run_lease_func=acquire_lease)
-    message = FakeNATSMessage(
-        b'{"run_id":"run-malformed-lease","thread_id":"thread-1","user_id":"user-1","goal":"resume"}'
-    )
-    js = CapturingJetStream()
 
-    asyncio.run(worker._process_message(message, js))
+    message, events = _do_job(worker)
 
-    assert message.acked == 0
-    assert message.naked == 1
-    assert _published_events(js) == []
+    assert snapshots_before == [0, 0, 0]
+    assert len(control.sent("GET", EVENTS)) == 1
+    assert events.kinds == ["run.completed"]
+    assert message.answers == ["ack"]
 
 
-def test_worker_releases_late_lease_despite_repeated_cancellation(
-    monkeypatch,
-    tmp_path: Path,
+def test_worker_retries_required_transient_lease_failure_in_same_delivery(
+    monkeypatch, control: ControlPlane
 ):
-    monkeypatch.setattr(
-        NATSDeepAgentsWorker,
-        "_acquire_run_lease_for_delivery",
-        _REAL_ACQUIRE_RUN_LEASE_FOR_DELIVERY,
-    )
-    acquisition_started = threading.Event()
-    grant_lease = threading.Event()
-    release_started = threading.Event()
-    finish_release = threading.Event()
+    monkeypatch.setattr(nats_worker_module, "_authority_retry_delay", lambda _attempt: 0.005)
+    control.plan("POST", LEASE, *[NO_ANSWER] * 6)
+
+    message, _events = _do_job(_worker(_answers, control, **OFTEN))
+
+    assert len(control.sent("POST", LEASE)) == 7
+    assert message.extended > 0
+    assert message.answers == ["ack"]
+
+
+def test_worker_rejects_nonretryable_required_lease_failure_without_compute(control: ControlPlane):
+    control.plan("POST", LEASE, (401, {"error": "unauthorized"}))
+
+    message, events = _do_job(_worker(_must_not_start, control))
+
+    assert len(control.sent("POST", LEASE)) == 1
+    assert message.answers == ["nak 60.0"]
+    assert events == []
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    [{"run_id": "run-2"}, {"worker_id": "worker-2"}, {"lease_token": ""}, {"lease_token": 123}],
+)
+def test_worker_rejects_malformed_or_mismatched_lease_authority(
+    control: ControlPlane, wrong: dict[str, Any]
+):
+    lease = {"run_id": "run-1", "worker_id": "worker-1", "lease_token": "lease-1", **wrong}
+    control.plan("POST", LEASE, (200, lease))
+
+    message, events = _do_job(_worker(_must_not_start, control))
+
+    assert message.answers == ["nak 60.0"]
+    assert events == []
+
+
+def test_worker_releases_late_lease_despite_repeated_cancellation(control: ControlPlane):
+    acquisition_started, grant_lease = threading.Event(), threading.Event()
+    release_started, finish_release = threading.Event(), threading.Event()
     lease_requests: list[tuple[str, str | None]] = []
-    deleted: list[str] = []
-    compute_calls = 0
 
-    def request_lease(_url, method, payload, _settings):
-        lease_requests.append((method, payload.get("lease_token")))
-        if method == "DELETE":
-            release_started.set()
-            assert finish_release.wait(timeout=1.0)
-            return None
+    def request_lease() -> ControlPlaneRunLease:
+        lease_requests.append(("POST", None))
         acquisition_started.set()
-        assert grant_lease.wait(timeout=1.0)
-        return ControlPlaneRunLease("run-late-lease", "worker-a", "late-token")
+        assert grant_lease.wait(timeout=5)
+        return ControlPlaneRunLease("run-1", "worker-1", "late-token")
 
-    class CleanupTrackingWorker(NATSDeepAgentsWorker):
-        async def _delete_checkpointer_thread(self, run_id):
-            deleted.append(run_id)
+    def request_release(lease: ControlPlaneRunLease) -> None:
+        lease_requests.append(("DELETE", lease.lease_token))
+        release_started.set()
+        assert finish_release.wait(timeout=5)
 
-    async def run_job(*_args, **_kwargs):
-        nonlocal compute_calls
-        compute_calls += 1
-        return "unsafe"
+    worker = NATSDeepAgentsWorker(
+        _settings(control),
+        run_job_func=_must_not_start,
+        run_lease_func=lambda _run_id, _settings: asyncio.to_thread(request_lease),
+        release_run_lease_func=lambda lease, _settings: asyncio.to_thread(request_release, lease),
+    )
+    checkpointer = worker._checkpointer = Checkpointer()
+    message, server = Message(JOB), NATS()
 
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            control_base_url="http://control.test",
-            worker_id="worker-a",
-            workspace_root=str(tmp_path / "workspaces"),
-        )
-        worker = CleanupTrackingWorker(
-            settings,
-            run_job_func=run_job,
-        )
-        message = FakeNATSMessage(
-            b'{"run_id":"run-late-lease","thread_id":"thread-1","user_id":"user-1","goal":"resume"}'
-        )
-        js = CapturingJetStream()
-        task = asyncio.create_task(worker._process_message(message, js))
-        async with asyncio.timeout(1.0):
-            while not acquisition_started.is_set():
-                await asyncio.sleep(0)
-        worker._shutting_down = True
-        task.cancel()
-        await asyncio.sleep(0)
+    async def scenario() -> None:
+        delivery = asyncio.create_task(_deliver(worker, message, server))
+        await until(acquisition_started.is_set)
+        worker.loop.stopping = True
         # Repeated shutdown/cancel signals while the retained POST is still in
         # flight must not cancel its cleanup waiter or leak the returned lease.
-        for _ in range(3):
-            task.cancel()
+        for _ in range(4):
+            delivery.cancel()
             await asyncio.sleep(0)
         grant_lease.set()
-        async with asyncio.timeout(1.0):
-            while not release_started.is_set():
-                await asyncio.sleep(0)
+        await until(release_started.is_set)
         # The compensating DELETE is also a to_thread call and needs the same
         # protection from repeated cancellation.
         for _ in range(3):
-            task.cancel()
+            delivery.cancel()
             await asyncio.sleep(0)
         finish_release.set()
-        await asyncio.wait_for(task, timeout=1.0)
-        return worker, message, js
+        await _end_of(delivery)
 
-    monkeypatch.setattr(
-        nats_worker_module,
-        "_request_control_plane_run_lease",
-        request_lease,
-    )
-    worker, message, js = asyncio.run(scenario())
+    asyncio.run(scenario())
 
-    assert compute_calls == 0
-    assert _published_events(js) == []
+    assert server.published == []
     assert lease_requests == [("POST", None), ("DELETE", "late-token")]
-    assert deleted == []
-    assert message.acked == 0
-    assert message.naked == 1
-    assert message.nak_delays == [nats_worker_module._SHUTDOWN_NAK_DELAY_SECONDS]
-    lock = try_acquire_run_lock(worker.settings, "run-late-lease")
-    assert lock is not None
-    lock.release()
+    assert checkpointer.calls == [("flush", "run-1"), ("clear", "run-1")]
+    assert message.answers == ["nak 3.0"]
+    assert not _is_locked(worker.settings)
 
 
-def test_worker_naks_when_control_plane_run_lease_is_held(tmp_path: Path):
-    calls = 0
+def test_worker_naks_when_control_plane_run_lease_is_held(control: ControlPlane):
+    control.plan("POST", LEASE, (409, {"error": "run already leased"}))
 
-    async def run_job_should_not_start(*_args, **_kwargs):
-        nonlocal calls
-        calls += 1
+    message, events = _do_job(_worker(_must_not_start, control))
 
-    async def acquire_lease(_run_id, _settings):
-        raise RunLeaseConflict("run already leased")
-
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            worker_id="worker-a",
-            workspace_root=str(tmp_path / "workspaces"),
-            worker_ack_progress_interval_seconds=30.0,
-        )
-        worker = NATSDeepAgentsWorker(
-            settings,
-            run_job_func=run_job_should_not_start,
-            run_lease_func=acquire_lease,
-        )
-        message = FakeNATSMessage(
-            b'{"run_id":"run-1","thread_id":"thread-1","user_id":"user-1","goal":"lease"}'
-        )
-        await worker._process_message(message, CapturingJetStream())
-        return message
-
-    message = asyncio.run(scenario())
-
-    assert calls == 0
-    assert message.acked == 0
-    assert message.naked == 1
-    assert message.nak_delays == [30.0]
+    assert message.answers == ["nak 60.0"]
+    assert events == []
 
 
-def test_worker_naks_and_stops_compute_when_control_plane_run_lease_is_lost(tmp_path: Path):
-    calls: list[str] = []
+def test_worker_naks_and_stops_compute_when_control_plane_run_lease_is_lost(control: ControlPlane):
     compute_cancelled = asyncio.Event()
 
-    async def long_running_run_job(*_args, **_kwargs):
+    async def run_job(*_args, **_kwargs):
+        # The run is handed to another worker, and this one must stop.
+        control.plan("PATCH", LEASE, LEASE_MOVED)
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:
             compute_cancelled.set()
             raise
 
-    async def acquire_lease(run_id, settings):
-        calls.append(f"acquire:{run_id}")
-        return ControlPlaneRunLease(
-            run_id=run_id,
-            worker_id="worker-a",
-            lease_token="lease-token-1",
-        )
-
-    def renew_lost_lease_sync(lease, settings):
-        # Called from the keepalive thread; a 409 means the run was handed to
-        # another worker and this worker must stop.
-        calls.append(f"renew:{lease.lease_token}")
-        raise RunLeaseConflict("lease moved to another worker")
-
-    async def release_lease(lease, settings):
-        calls.append(f"release:{lease.lease_token}")
-
-    async def run_status(_run_id, _settings):
-        return None
-
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            worker_id="worker-a",
-            workspace_root=str(tmp_path / "workspaces"),
-            worker_ack_wait_seconds=1.0,
-            worker_ack_progress_interval_seconds=0.01,
-        )
-        worker = NATSDeepAgentsWorker(
-            settings,
-            run_job_func=long_running_run_job,
-            run_status_func=run_status,
-            run_lease_func=acquire_lease,
-            lease_renew_sync_func=renew_lost_lease_sync,
-            release_run_lease_func=release_lease,
-        )
-        message = FakeNATSMessage(
-            b'{"run_id":"run-1","thread_id":"thread-1","user_id":"user-1","goal":"lease"}'
-        )
-        js = CapturingJetStream()
-        await asyncio.wait_for(worker._process_message(message, js), timeout=2.0)
-        return message, _published_events(js)
-
-    message, events = asyncio.run(scenario())
+    message, events = _do_job(_worker(run_job, control, **OFTEN))
 
     assert compute_cancelled.is_set()
-    assert calls == ["acquire:run-1", "renew:lease-token-1", "release:lease-token-1"]
-    assert message.acked == 0
-    assert message.naked == 1
-    assert message.nak_delays == [0.01]
-    # Lease lost -> NAK so another worker picks the run up; this worker must NOT
-    # publish any terminal event. Best-effort progress heartbeats may have fired
-    # before the loop-independent keepalive observed the 409, which is fine.
-    terminal_kinds = {"run.completed", "run.failed", "run.canceled", "run.skipped"}
-    assert terminal_kinds.isdisjoint(event["event_kind"] for event in events)
+    taken, *renewals, given_back = _lease_requests(control)
+    assert taken == ("POST", None)
+    assert set(renewals) == {("PATCH", "lease-1")}
+    assert given_back == ("DELETE", "lease-1")
+    # Another worker picks the run up, and says how it ends.
+    assert message.answers == ["nak 1.0"]
+    assert events == []
 
 
-def test_worker_keeps_computing_through_transient_lease_renewal_outage(tmp_path: Path):
+def test_worker_without_the_lease_says_nothing_about_a_canceled_run(control: ControlPlane):
+    async def run_job(*_args, **_kwargs):
+        worker._canceled_run_reasons["run-1"] = "user stop"
+        control.plan("PATCH", LEASE, LEASE_MOVED)
+        await asyncio.Event().wait()
+
+    worker = _worker(run_job, control, **OFTEN)
+
+    message, events = _do_job(worker)
+
+    assert events == []
+    assert message.answers == ["nak 1.0"]
+
+
+def test_worker_keeps_computing_through_transient_lease_renewal_outage(control: ControlPlane):
     # A control-plane replica restart must not abort hours of compute: the
     # stored lease stays valid for its TTL, so failed renewals are retried
     # until the validity window closes instead of cancelling the job.
-    renewal_attempts = 0
-    renewals_seen = asyncio.Event()
+    control.plan("PATCH", LEASE, *[NO_ANSWER] * 10)
 
-    async def long_running_run_job(*_args, **_kwargs):
-        await asyncio.wait_for(renewals_seen.wait(), timeout=2.0)
+    async def run_job(*_args, **_kwargs):
+        await until(lambda: len(control.sent("PATCH", LEASE)) >= 3)
         return "completed despite renewal outage"
 
-    async def acquire_lease(run_id, settings):
-        return ControlPlaneRunLease(
-            run_id=run_id,
-            worker_id="worker-a",
-            lease_token="lease-token-1",
-        )
+    message, events = _do_job(_worker(run_job, control, **OFTEN))
 
-    def renew_unreachable_lease_sync(lease, settings):
-        nonlocal renewal_attempts
-        renewal_attempts += 1
-        if renewal_attempts >= 3:
-            renewals_seen.set()
-        # Transient outage (control-plane replica restart): NOT a 409, so the
-        # keepalive keeps the run alive on the still-valid lease and retries.
-        raise RunLeaseUnavailable("control plane connection refused")
-
-    async def release_lease(lease, settings):
-        return None
-
-    async def run_status(_run_id, _settings):
-        return None
-
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            control_base_url="http://control.test",
-            worker_id="worker-a",
-            workspace_root=str(tmp_path / "workspaces"),
-            worker_ack_wait_seconds=1.0,
-            worker_ack_progress_interval_seconds=0.01,
-            control_run_lease_ttl_seconds=600.0,
-        )
-        worker = NATSDeepAgentsWorker(
-            settings,
-            run_job_func=long_running_run_job,
-            run_status_func=run_status,
-            run_lease_func=acquire_lease,
-            lease_renew_sync_func=renew_unreachable_lease_sync,
-            release_run_lease_func=release_lease,
-        )
-        message = FakeNATSMessage(
-            b'{"run_id":"run-1","thread_id":"thread-1","user_id":"user-1","goal":"lease"}'
-        )
-        js = CapturingJetStream()
-        await asyncio.wait_for(worker._process_message(message, js), timeout=3.0)
-        return message, _published_events(js)
-
-    message, events = asyncio.run(scenario())
-
-    assert renewal_attempts >= 3
-    assert message.acked == 1
-    assert message.naked == 0
-    assert "run.completed" in [event["event_kind"] for event in events]
-
-
-def _keepalive_settings() -> RuntimeSettings:
-    return RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-    )
-
-
-def test_lease_keepalive_renews_rotates_token_and_posts_worker_heartbeat():
-    # The keepalive is the sole renewer: it must follow a rotating lease token
-    # forward AND post the worker heartbeat each tick (the heartbeat is what
-    # keeps the run out of the "stale worker heartbeat" recovery path).
-    def scenario():
-        async def body():
-            loop = asyncio.get_running_loop()
-            seen: list[str] = []
-            heartbeats: list[str | None] = []
-            rotated_twice = asyncio.Event()
-
-            def renew_rotates(lease, _settings):
-                index = len(seen)
-                seen.append(lease.lease_token)
-                if index + 1 >= 2:
-                    loop.call_soon_threadsafe(rotated_twice.set)
-                return ControlPlaneRunLease(
-                    run_id=lease.run_id,
-                    worker_id=lease.worker_id,
-                    lease_token=f"t{index + 1}",
-                )
-
-            def record_heartbeat(_settings, *, status, current_run_id, metadata=None):
-                heartbeats.append((status, current_run_id))
-
-            keepalive = nats_worker_module._LeaseKeepalive(
-                ControlPlaneRunLease(run_id="run-x", worker_id="w", lease_token="t0"),
-                _keepalive_settings(),
-                loop=loop,
-                interval_seconds=0.02,
-                on_lost=lambda: None,
-                renew_func=renew_rotates,
-                heartbeat_func=record_heartbeat,
-            )
-            keepalive.start()
-            await asyncio.wait_for(rotated_twice.wait(), timeout=2.0)
-            await asyncio.to_thread(keepalive.stop)
-            return seen, heartbeats, keepalive.current_lease(), keepalive.lost
-
-        return asyncio.run(body())
-
-    seen, heartbeats, current, lost = scenario()
-    assert lost is False
-    assert seen[:2] == ["t0", "t1"]  # first renewal used the seed token, then followed the rotation
-    assert current.lease_token != "t0"
-    assert heartbeats  # posted the worker heartbeat alongside renewal
-    assert heartbeats[0] == ("busy", "run-x")
-
-
-def test_lease_keepalive_aborts_the_run_on_lease_conflict():
-    # A 409 means the control plane handed the run to another worker: the
-    # keepalive must fire on_lost exactly once and stop renewing.
-    def scenario():
-        async def body():
-            loop = asyncio.get_running_loop()
-            lost_signal = asyncio.Event()
-            renew_calls = 0
-            heartbeats = 0
-
-            def renew_conflict(_lease, _settings):
-                nonlocal renew_calls
-                renew_calls += 1
-                raise RunLeaseConflict("handed to another worker")
-
-            def count_heartbeat(_settings, *, status, current_run_id, metadata=None):
-                nonlocal heartbeats
-                heartbeats += 1
-
-            keepalive = nats_worker_module._LeaseKeepalive(
-                ControlPlaneRunLease(run_id="run-x", worker_id="w", lease_token="t0"),
-                _keepalive_settings(),
-                loop=loop,
-                interval_seconds=0.02,
-                on_lost=lost_signal.set,
-                renew_func=renew_conflict,
-                heartbeat_func=count_heartbeat,
-            )
-            keepalive.start()
-            await asyncio.wait_for(lost_signal.wait(), timeout=2.0)
-            # Give the thread a beat to prove it does not keep renewing.
-            await asyncio.sleep(0.1)
-            await asyncio.to_thread(keepalive.stop)
-            return renew_calls, heartbeats, keepalive.lost
-
-        return asyncio.run(body())
-
-    renew_calls, heartbeats, lost = scenario()
-    assert lost is True
-    assert renew_calls == 1  # stopped after the conflict, no further renewals
-    assert heartbeats == 0  # the conflict aborts before the heartbeat post
-
-
-def test_lease_keepalive_survives_transient_renewal_failures():
-    # A control-plane replica restart (not a 409) must not abort the run: the
-    # lease is still valid for its TTL, so the keepalive retries and keeps the
-    # last-good token.
-    def scenario():
-        async def body():
-            loop = asyncio.get_running_loop()
-            enough = asyncio.Event()
-            attempts = 0
-            heartbeats = 0
-            lost_called = False
-
-            def renew_flaky(_lease, _settings):
-                nonlocal attempts
-                attempts += 1
-                if attempts >= 3:
-                    loop.call_soon_threadsafe(enough.set)
-                raise RunLeaseUnavailable("control plane connection refused")
-
-            def count_heartbeat(_settings, *, status, current_run_id, metadata=None):
-                nonlocal heartbeats
-                heartbeats += 1
-
-            def on_lost():
-                nonlocal lost_called
-                lost_called = True
-
-            keepalive = nats_worker_module._LeaseKeepalive(
-                ControlPlaneRunLease(run_id="run-x", worker_id="w", lease_token="t0"),
-                _keepalive_settings(),
-                loop=loop,
-                interval_seconds=0.02,
-                on_lost=on_lost,
-                renew_func=renew_flaky,
-                heartbeat_func=count_heartbeat,
-            )
-            keepalive.start()
-            await asyncio.wait_for(enough.wait(), timeout=2.0)
-            current = keepalive.current_lease()
-            await asyncio.to_thread(keepalive.stop)
-            return attempts, heartbeats, current, keepalive.lost, lost_called
-
-        return asyncio.run(body())
-
-    attempts, heartbeats, current, lost, lost_called = scenario()
-    assert attempts >= 3
-    assert lost is False
-    assert lost_called is False
-    assert current.lease_token == "t0"  # kept the last-good token through the outage
-    # The worker heartbeat is independent of lease renewal: it keeps posting even
-    # while renewals transiently fail, so the run stays out of the stale-heartbeat
-    # recovery path.
-    assert heartbeats >= 1
-
-
-def test_lease_keepalive_interval_stays_inside_the_ttl():
-    # Production defaults renew every 60s against a 600s TTL (ample headroom);
-    # the interval never exceeds the configured progress cadence.
-    default_interval = nats_worker_module.lease_keepalive_interval(
-        RuntimeSettings(openai_base_url="http://example.test/v1", openai_model="deepseek_v4")
-    )
-    assert default_interval == 60.0
-    fast = nats_worker_module.lease_keepalive_interval(
-        RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            worker_ack_progress_interval_seconds=0.01,
-        )
-    )
-    assert fast == pytest.approx(0.1)
+    assert message.answers == ["ack"]
+    assert events.kinds == ["run.completed"]
+    assert events[0]["payload"]["response_text"] == "completed despite renewal outage"
 
 
 def test_worker_publishes_run_heartbeat_during_silent_long_running_compute():
-    async def scenario():
-        js = HeartbeatCapturingJetStream()
+    server = NATS()
 
-        async def long_running_run_job(*_args, **kwargs):
-            kwargs["on_event_emission_ready"]()
-            await asyncio.wait_for(js.heartbeat_seen.wait(), timeout=1.0)
-            return "finished after heartbeat"
+    async def run_job(*_args, on_event_emission_ready, **_kwargs):
+        on_event_emission_ready()
+        await until(lambda: server.published)
+        return "finished after heartbeat"
 
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            worker_ack_wait_seconds=1.0,
-            worker_ack_progress_interval_seconds=0.01,
-        )
-        worker = NATSDeepAgentsWorker(settings, run_job_func=long_running_run_job)
-        message = FakeNATSMessage(
-            b'{"run_id":"run-1","thread_id":"thread-1","user_id":"user-1","goal":"silent compute"}'
-        )
-        await worker._process_message(message, js)
-        return message, _published_events(js)
+    worker = _worker(run_job, **OFTEN)
+    message, events = _do_job(worker, server=server)
 
-    message, events = asyncio.run(scenario())
-
-    assert message.acked == 1
-    assert message.naked == 0
+    assert message.answers == ["ack"]
     assert events[0]["event_kind"] == "run.heartbeat"
     assert events[0]["event_id"] == "evt_run-1_worker_heartbeat_000001"
     assert events[-1]["event_kind"] == "run.completed"
@@ -4730,528 +911,162 @@ def test_worker_publishes_run_heartbeat_during_silent_long_running_compute():
     assert len(sequences) == len(set(sequences))
 
 
-def test_resumed_worker_heartbeat_id_uses_the_seeded_sequence_floor():
-    class ResumedWorker(NATSDeepAgentsWorker):
-        async def _run_events_snapshot(self, run_id: str):
-            assert run_id == "run-resumed"
-            return 42, None
+def test_resumed_worker_heartbeat_id_uses_the_seeded_sequence_floor(control: ControlPlane):
+    control.plan("GET", EVENTS, UP_TO_EVENT_42)
+    server = NATS()
 
-    async def scenario():
-        js = HeartbeatCapturingJetStream()
+    async def run_job(*_args, on_event_emission_ready, **_kwargs):
+        on_event_emission_ready()
+        await until(lambda: server.published)
+        return "finished after resumed heartbeat"
 
-        async def long_running_run_job(*_args, **kwargs):
-            kwargs["on_event_emission_ready"]()
-            await asyncio.wait_for(js.heartbeat_seen.wait(), timeout=1.0)
-            return "finished after resumed heartbeat"
+    worker = _worker(run_job, control, **OFTEN)
+    message, events = _do_job(worker, server=server)
 
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            worker_ack_wait_seconds=1.0,
-            worker_ack_progress_interval_seconds=0.01,
-        )
-        worker = ResumedWorker(settings, run_job_func=long_running_run_job)
-        message = FakeNATSMessage(
-            b'{"run_id":"run-resumed","thread_id":"thread-1","user_id":"user-1","goal":"resume"}'
-        )
-        await worker._process_message(message, js)
-        return message, _published_events(js), _published_headers(js)
-
-    message, events, headers = asyncio.run(scenario())
-
-    assert message.acked == 1
+    assert message.answers == ["ack"]
     assert events[0]["event_kind"] == "run.heartbeat"
     assert events[0]["sequence"] == 43
-    assert events[0]["event_id"] == "evt_run-resumed_worker_heartbeat_000043"
-    assert headers[0]["Nats-Msg-Id"] == "event:evt_run-resumed_worker_heartbeat_000043"
+    assert events[0]["event_id"] == "evt_run-1_worker_heartbeat_000043"
+    assert server.message_ids[0] == "event:evt_run-1_worker_heartbeat_000043"
 
 
-def test_worker_posts_control_plane_heartbeats_around_compute(tmp_path: Path):
-    heartbeat_calls: list[dict[str, object]] = []
+def test_worker_posts_control_plane_heartbeats_around_compute(control: ControlPlane):
+    path = "/v2/workers/heartbeat"
+    during_the_run: list[str] = []
 
-    async def run_job_returns(*_args, **_kwargs):
-        assert heartbeat_calls[-1]["status"] == "busy"
-        assert heartbeat_calls[-1]["current_run_id"] == "run-1"
+    async def run_job(*_args, **_kwargs):
+        during_the_run.extend(heartbeat["status"] for heartbeat in control.sent("POST", path))
         return "ok"
 
-    async def post_worker_heartbeat(settings, *, status, current_run_id=None, metadata=None):
-        heartbeat_calls.append(
-            {
-                "worker_id": settings.worker_id,
-                "status": status,
-                "current_run_id": current_run_id,
-                "metadata": metadata or {},
-            }
-        )
+    message, _events = _do_job(_worker(run_job, control))
 
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            worker_id="worker-test-1",
-            worker_ack_progress_interval_seconds=30.0,
-        )
-        worker = NATSDeepAgentsWorker(
-            settings,
-            run_job_func=run_job_returns,
-            worker_heartbeat_func=post_worker_heartbeat,
-        )
-        message = FakeNATSMessage(
-            b'{"run_id":"run-1","thread_id":"thread-1","user_id":"user-1","goal":"heartbeat"}'
-        )
-        js = CapturingJetStream()
-        await worker._process_message(message, js)
-        return message
-
-    message = asyncio.run(scenario())
-
-    assert message.acked == 1
-    assert [call["status"] for call in heartbeat_calls] == ["busy", "idle"]
-    assert heartbeat_calls[0]["current_run_id"] == "run-1"
-    assert heartbeat_calls[0]["metadata"] == {"active_tasks": 1, "max_concurrency": 64}
-    assert heartbeat_calls[1]["current_run_id"] is None
-    assert heartbeat_calls[1]["metadata"] == {"active_tasks": 0, "max_concurrency": 64}
-
-
-def test_control_plane_worker_heartbeat_posts_json(monkeypatch):
-    captured: dict[str, object] = {}
-
-    class FakeResponse:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return False
-
-        def read(self):
-            return b'{"worker_id":"worker-test-1","status":"busy"}'
-
-    def fake_urlopen(request, timeout):
-        captured["url"] = request.full_url
-        captured["method"] = request.get_method()
-        captured["timeout"] = timeout
-        captured["headers"] = dict(request.header_items())
-        captured["payload"] = json.loads(request.data.decode("utf-8"))
-        return FakeResponse()
-
-    monkeypatch.setattr(nats_worker_module.urllib_request, "urlopen", fake_urlopen)
-    settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        control_base_url="http://control.test",
-        control_status_timeout_seconds=3.5,
-        worker_id="worker-test-1",
-        worker_kind="deepagents",
-    )
-
-    asyncio.run(
-        post_control_plane_worker_heartbeat(
-            settings,
-            status="busy",
-            current_run_id="run-1",
-            metadata={"active_tasks": 1},
-        )
-    )
-
-    assert captured["url"] == "http://control.test/v2/workers/heartbeat"
-    assert captured["method"] == "POST"
-    assert captured["timeout"] == 3.5
-    payload = captured["payload"]
-    assert payload["worker_id"] == "worker-test-1"
-    assert payload["worker_kind"] == "deepagents"
-    assert payload["status"] == "busy"
-    assert payload["current_run_id"] == "run-1"
-    assert payload["metadata"] == {"active_tasks": 1}
+    assert message.answers == ["ack"]
+    assert during_the_run == ["busy"]
+    heartbeats = control.sent("POST", path)
+    assert [(h["worker_id"], h["status"], h["current_run_id"]) for h in heartbeats] == [
+        ("worker-1", "busy", "run-1"),
+        ("worker-1", "idle", None),
+    ]
+    assert [h["metadata"] for h in heartbeats] == [
+        {"active_tasks": 1, "max_concurrency": 64},
+        {"active_tasks": 0, "max_concurrency": 64},
+    ]
 
 
 def test_worker_naks_job_when_fallback_failed_event_publish_fails():
-    async def failing_run_job(*_args, **_kwargs):
+    async def run_job(*_args, **_kwargs):
         raise RuntimeError("agent failed")
 
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            worker_ack_progress_interval_seconds=30.0,
-        )
-        worker = NATSDeepAgentsWorker(settings, run_job_func=failing_run_job)
-        message = FakeNATSMessage(
-            b'{"run_id":"run-1","thread_id":"thread-1","user_id":"user-1","goal":"fail"}'
-        )
-        await worker._process_message(message, FailingJetStream())
-        return message
+    server = NATS()
+    server.takes_events = False
 
-    message = asyncio.run(scenario())
+    message, _events = _do_job(_worker(run_job), server=server)
 
-    assert message.acked == 0
-    assert message.naked == 1
+    assert message.answers == ["nak 60.0"]
 
 
 def test_worker_naks_job_when_event_publish_fails():
-    async def run_job_that_publishes(*_args, **kwargs):
-        await kwargs["publish_event"](
-            {
-                "event_id": "evt-run-1-started",
-                "run_id": "run-1",
-                "thread_id": "thread-1",
-                "event_kind": "run.started",
-                "payload": {},
-            }
-        )
+    async def run_job(*_args, publish_event, **_kwargs):
+        await publish_event(STARTED)
         return "ok"
 
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            worker_ack_progress_interval_seconds=30.0,
-        )
-        worker = NATSDeepAgentsWorker(settings, run_job_func=run_job_that_publishes)
-        message = FakeNATSMessage(
-            b'{"run_id":"run-1","thread_id":"thread-1","user_id":"user-1","goal":"publish"}'
-        )
-        await worker._process_message(message, FailingJetStream())
-        return message
+    server = NATS()
+    server.takes_events = False
 
-    message = asyncio.run(scenario())
+    message, _events = _do_job(_worker(run_job), server=server)
 
-    assert message.acked == 0
-    assert message.naked == 1
+    assert message.answers == ["nak 60.0"]
+
+
+def _deliver_again_during_the_run(*, to_another_worker: bool) -> tuple[Message, Message]:
+    """Deliver a job a second time while its run is in hand. Returns both deliveries."""
+    started, go_on = asyncio.Event(), asyncio.Event()
+    first, second = Message(JOB), Message(JOB)
+    runs: list[str] = []
+
+    async def run_job(job: RunJobEnvelope, *_args, **_kwargs):
+        runs.append(job.run_id)
+        started.set()
+        await go_on.wait()
+        return "ok"
+
+    worker, other = _worker(run_job), _worker(run_job)
+
+    async def scenario() -> None:
+        running = asyncio.create_task(_deliver(worker, first, NATS()))
+        await until(started.is_set)
+        again = _deliver(other if to_another_worker else worker, second, NATS())
+        await _end_of(asyncio.create_task(again))
+        go_on.set()
+        await _end_of(running)
+
+    asyncio.run(scenario())
+    assert runs == ["run-1"]
+    return first, second
 
 
 def test_worker_naks_duplicate_delivery_for_active_run_without_starting_second_compute():
-    async def scenario():
-        calls = 0
-        first_started = asyncio.Event()
-        release_first = asyncio.Event()
+    first, duplicate = _deliver_again_during_the_run(to_another_worker=False)
 
-        async def blocking_run_job(*_args, **_kwargs):
-            nonlocal calls
-            calls += 1
-            if calls == 1:
-                first_started.set()
-                await release_first.wait()
-            return "ok"
-
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            worker_ack_progress_interval_seconds=30.0,
-        )
-        worker = NATSDeepAgentsWorker(settings, run_job_func=blocking_run_job)
-        first_message = FakeNATSMessage(
-            b'{"run_id":"run-1","thread_id":"thread-1","user_id":"user-1","goal":"long"}'
-        )
-        duplicate_message = FakeNATSMessage(
-            b'{"run_id":"run-1","thread_id":"thread-1","user_id":"user-1","goal":"long"}'
-        )
-        first_task = asyncio.create_task(
-            worker._process_message(first_message, CapturingJetStream())
-        )
-        await asyncio.wait_for(first_started.wait(), timeout=1.0)
-
-        await worker._process_message(duplicate_message, CapturingJetStream())
-        release_first.set()
-        await asyncio.wait_for(first_task, timeout=1.0)
-
-        return calls, first_message, duplicate_message
-
-    calls, first_message, duplicate_message = asyncio.run(scenario())
-
-    assert calls == 1
-    assert first_message.acked == 1
-    assert first_message.naked == 0
-    assert duplicate_message.acked == 0
-    assert duplicate_message.naked == 1
-    assert duplicate_message.nak_delays == [30.0]
+    assert first.answers == ["ack"]
+    assert duplicate.answers == ["nak 60.0"]
 
 
-def test_worker_naks_cross_worker_duplicate_delivery_for_locked_run(tmp_path: Path):
-    async def scenario():
-        calls = 0
-        first_started = asyncio.Event()
-        release_first = asyncio.Event()
+def test_worker_naks_cross_worker_duplicate_delivery_for_locked_run():
+    first, duplicate = _deliver_again_during_the_run(to_another_worker=True)
 
-        async def blocking_run_job(*_args, **_kwargs):
-            nonlocal calls
-            calls += 1
-            if calls == 1:
-                first_started.set()
-                await release_first.wait()
-            return "ok"
-
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            worker_ack_progress_interval_seconds=30.0,
-        )
-        first_worker = NATSDeepAgentsWorker(settings, run_job_func=blocking_run_job)
-        second_worker = NATSDeepAgentsWorker(settings, run_job_func=blocking_run_job)
-        first_message = FakeNATSMessage(
-            b'{"run_id":"run-1","thread_id":"thread-1","user_id":"user-1","goal":"long"}'
-        )
-        duplicate_message = FakeNATSMessage(
-            b'{"run_id":"run-1","thread_id":"thread-1","user_id":"user-1","goal":"long"}'
-        )
-
-        first_task = asyncio.create_task(
-            first_worker._process_message(first_message, CapturingJetStream())
-        )
-        await asyncio.wait_for(first_started.wait(), timeout=1.0)
-
-        await second_worker._process_message(duplicate_message, CapturingJetStream())
-        release_first.set()
-        await asyncio.wait_for(first_task, timeout=1.0)
-
-        return calls, first_message, duplicate_message
-
-    calls, first_message, duplicate_message = asyncio.run(scenario())
-
-    assert calls == 1
-    assert first_message.acked == 1
-    assert first_message.naked == 0
-    assert duplicate_message.acked == 0
-    assert duplicate_message.naked == 1
-    assert duplicate_message.nak_delays == [30.0]
+    assert first.answers == ["ack"]
+    assert duplicate.answers == ["nak 60.0"]
 
 
-def test_worker_fetches_new_jobs_while_previous_job_is_still_running(monkeypatch):
-    async def scenario():
-        first_started = asyncio.Event()
-        second_started = asyncio.Event()
-        release_first = asyncio.Event()
+def _run_forever_with(worker: NATSDeepAgentsWorker, server: NATS, scenario: Any) -> None:
+    """Run the worker against a stand-in for NATS until ``scenario`` has ended."""
 
-        first_message = FakeNATSMessage(
-            b'{"run_id":"run-1","thread_id":"thread-1","user_id":"user-1","goal":"long"}'
-        )
-        second_message = FakeNATSMessage(
-            b'{"run_id":"run-2","thread_id":"thread-2","user_id":"user-1","goal":"short"}'
-        )
-
-        class FakeSubscription:
-            def __init__(self):
-                self.fetch_calls = 0
-
-            async def fetch(self, *_args, **_kwargs):
-                self.fetch_calls += 1
-                if self.fetch_calls == 1:
-                    return [first_message]
-                if self.fetch_calls == 2:
-                    return [second_message]
-                await asyncio.sleep(0.01)
-                return []
-
-        class FakeConnection:
-            def __init__(self):
-                self.subscription = FakeSubscription()
-
-            def jetstream(self):
-                return CapturingJetStream()
-
-            async def subscribe(self, *_args, **_kwargs):
-                return None
-
-            async def close(self):
-                pass
-
-        class ConcurrentWorker(NATSDeepAgentsWorker):
-            def __init__(self, settings):
-                super().__init__(settings)
-                self.connection = FakeConnection()
-
-            async def _ensure_stream(self, _js):
-                pass
-
-            async def _reap_sandbox_containers_once(self):
-                pass
-
-            async def _subscribe(self, _js):
-                return self.connection.subscription
-
-            async def _process_message(self, message, _js):
-                payload = json.loads(message.data.decode("utf-8"))
-                if payload["run_id"] == "run-1":
-                    first_started.set()
-                    await release_first.wait()
-                if payload["run_id"] == "run-2":
-                    second_started.set()
-
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            worker_max_concurrency=2,
-            worker_ack_progress_interval_seconds=0,
-        )
-        worker = ConcurrentWorker(settings)
-
-        async def fake_connect(_url):
-            return worker.connection
-
-        monkeypatch.setattr(nats_worker_module.nats, "connect", fake_connect)
-
-        worker_task = asyncio.create_task(worker.run_forever())
+    async def run() -> None:
+        running = asyncio.create_task(worker.run_forever())
         try:
-            await asyncio.wait_for(first_started.wait(), timeout=1.0)
-            await asyncio.wait_for(second_started.wait(), timeout=0.25)
+            await scenario()
         finally:
-            release_first.set()
-            worker_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await worker_task
+            running.cancel()
+            await asyncio.wait([running], timeout=5)
 
-    asyncio.run(scenario())
-
-
-def test_worker_reconnects_after_recoverable_nats_error(monkeypatch):
-    async def scenario():
-        sleeps: list[float] = []
-
-        class ReconnectingWorker(NATSDeepAgentsWorker):
-            def __init__(self, settings):
-                super().__init__(settings)
-                self.serve_calls = 0
-
-            async def _serve_one_connection(self):
-                self.serve_calls += 1
-                if self.serve_calls == 1:
-                    raise nats.errors.ConnectionClosedError()
-
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-        )
-        worker = ReconnectingWorker(settings)
-
-        async def fake_sleep(delay):
-            sleeps.append(delay)
-
-        monkeypatch.setattr(nats_worker_module.asyncio, "sleep", fake_sleep)
-
-        await asyncio.wait_for(worker.run_forever(), timeout=1.0)
-
-        return worker.serve_calls, sleeps
-
-    serve_calls, sleeps = asyncio.run(scenario())
-
-    assert serve_calls == 2
-    assert sleeps == [1.0]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(nats, "connect", server.connect)
+        patch.setattr(nats_worker_module, "reap_orphaned_sandbox_containers", lambda **_: [])
+        asyncio.run(run())
 
 
-def test_worker_shutdown_naks_active_job_without_marking_user_canceled(monkeypatch):
-    async def scenario():
-        started = asyncio.Event()
-        message = FakeNATSMessage(
-            b'{"run_id":"run-1","thread_id":"thread-1","user_id":"user-1","goal":"long"}'
-        )
-        js = CapturingJetStream()
+def _worker_with_a_long_run() -> tuple[NATSDeepAgentsWorker, asyncio.Event]:
+    started = asyncio.Event()
 
-        class FakeSubscription:
-            def __init__(self):
-                self.sent = False
+    async def run_job(*_args, **_kwargs):
+        started.set()
+        await asyncio.Event().wait()
 
-            async def fetch(self, *_args, **_kwargs):
-                if not self.sent:
-                    self.sent = True
-                    return [message]
-                await asyncio.sleep(0.05)
-                return []
+    return _worker(run_job), started
 
-        class FakeConnection:
-            def __init__(self):
-                self.subscription = FakeSubscription()
 
-            def jetstream(self):
-                return js
+def test_worker_shutdown_naks_active_job_without_marking_user_canceled():
+    message = Message(JOB)
+    server = NATS(message)
+    worker, started = _worker_with_a_long_run()
 
-            async def subscribe(self, *_args, **_kwargs):
-                return None
+    _run_forever_with(worker, server, lambda: until(started.is_set))
 
-            async def close(self):
-                pass
-
-        async def blocking_run_job(*_args, **_kwargs):
-            started.set()
-            await asyncio.Event().wait()
-
-        class ShutdownWorker(NATSDeepAgentsWorker):
-            def __init__(self, settings):
-                super().__init__(settings, run_job_func=blocking_run_job)
-                self.connection = FakeConnection()
-
-            async def _ensure_stream(self, _js):
-                pass
-
-            async def _reap_sandbox_containers_once(self):
-                pass
-
-            async def _subscribe(self, _js):
-                return self.connection.subscription
-
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            worker_ack_progress_interval_seconds=0,
-        )
-        worker = ShutdownWorker(settings)
-
-        async def fake_connect(_url):
-            return worker.connection
-
-        monkeypatch.setattr(nats_worker_module.nats, "connect", fake_connect)
-
-        worker_task = asyncio.create_task(worker.run_forever())
-        await asyncio.wait_for(started.wait(), timeout=1.0)
-        worker_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await worker_task
-        return message, _published_events(js)
-
-    message, events = asyncio.run(scenario())
-
-    assert message.acked == 0
-    assert message.naked == 1
-    # The shutdown NAK must delay redelivery beyond the dying worker's last
-    # outstanding pull request; an immediate NAK redelivers into this worker's
-    # own doomed buffer and wedges the run until AckWait expires.
-    assert message.nak_delays == [nats_worker_module._SHUTDOWN_NAK_DELAY_SECONDS]
-    assert [event["event_kind"] for event in events] == []
+    # The delay outlasts the last request for a job of the worker that stops. Sent again
+    # at once, the job would come back to that worker and be lost until its deadline.
+    assert message.answers == ["nak 3.0"]
+    assert server.published == []
 
 
 @pytest.mark.parametrize("window", ["busy_heartbeat", "snapshot"])
 def test_worker_shutdown_during_authority_startup_retains_checkpoint_and_redelivers(
-    monkeypatch,
-    tmp_path: Path,
-    window,
+    control: ControlPlane, window: str
 ):
-    monkeypatch.setattr(
-        NATSDeepAgentsWorker,
-        "_acquire_run_lease_for_delivery",
-        _REAL_ACQUIRE_RUN_LEASE_FOR_DELIVERY,
-    )
     entered = asyncio.Event()
-    released: list[str] = []
-    deleted: list[str] = []
-    compute_calls = 0
-
-    async def acquire_lease(run_id, _settings):
-        return ControlPlaneRunLease(run_id, "worker-a", "current-token")
-
-    async def release_lease(lease, _settings):
-        released.append(lease.lease_token)
-
-    async def run_status(_run_id, _settings):
-        return None
 
     class WindowWorker(NATSDeepAgentsWorker):
-        async def _post_worker_heartbeat(
-            self,
-            status,
-            *,
-            current_run_id=None,
-            metadata=None,
-        ):
+        async def _post_worker_heartbeat(self, status, *, current_run_id=None):
             if window == "busy_heartbeat" and status == "busy":
                 entered.set()
                 await asyncio.Event().wait()
@@ -5262,2181 +1077,268 @@ def test_worker_shutdown_during_authority_startup_retains_checkpoint_and_redeliv
                 await asyncio.Event().wait()
             return 0, None
 
-        async def _delete_checkpointer_thread(self, run_id):
-            deleted.append(run_id)
+    worker = WindowWorker(_settings(control), run_job_func=_must_not_start)
+    checkpointer = worker._checkpointer = Checkpointer()
+    message, server = Message(JOB), NATS()
 
-    async def run_job(*_args, **_kwargs):
-        nonlocal compute_calls
-        compute_calls += 1
-        return "unsafe"
-
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            control_base_url="http://control.test",
-            worker_id="worker-a",
-            workspace_root=str(tmp_path / "workspaces"),
-            worker_ack_progress_interval_seconds=0,
-        )
-        worker = WindowWorker(
-            settings,
-            run_job_func=run_job,
-            run_status_func=run_status,
-            run_lease_func=acquire_lease,
-            release_run_lease_func=release_lease,
-        )
-        message = FakeNATSMessage(
-            b'{"run_id":"run-startup-cancel","thread_id":"thread-1","user_id":"user-1","goal":"resume"}'
-        )
-        js = CapturingJetStream()
-        task = asyncio.create_task(worker._process_message(message, js))
-        await asyncio.wait_for(entered.wait(), timeout=1.0)
-        worker._shutting_down = True
-        task.cancel()
-        await asyncio.wait_for(task, timeout=1.0)
-        return worker, message, js
-
-    worker, message, js = asyncio.run(scenario())
-
-    assert compute_calls == 0
-    assert _published_events(js) == []
-    assert message.acked == 0
-    assert message.naked == 1
-    assert message.nak_delays == [nats_worker_module._SHUTDOWN_NAK_DELAY_SECONDS]
-    assert deleted == []
-    assert released == ["current-token"]
-    assert worker._active_tasks == {}
-    lock = try_acquire_run_lock(worker.settings, "run-startup-cancel")
-    assert lock is not None
-    lock.release()
-
-
-def test_worker_registers_async_cancel_subscription_callback(monkeypatch):
-    async def scenario():
-        callback_was_coroutine = asyncio.Event()
-
-        class EmptySubscription:
-            async def fetch(self, *_args, **_kwargs):
-                await asyncio.sleep(0.05)
-                return []
-
-        class FakeConnection:
-            def jetstream(self):
-                return CapturingJetStream()
-
-            async def subscribe(self, *_args, **kwargs):
-                callback = kwargs.get("cb")
-                assert inspect.iscoroutinefunction(callback)
-                callback_was_coroutine.set()
-                return None
-
-            async def close(self):
-                pass
-
-        class SubscribeWorker(NATSDeepAgentsWorker):
-            async def _ensure_stream(self, _js):
-                pass
-
-            async def _reap_sandbox_containers_once(self):
-                pass
-
-            async def _subscribe(self, _js):
-                return EmptySubscription()
-
-        async def fake_connect(_url):
-            return FakeConnection()
-
-        monkeypatch.setattr(nats_worker_module.nats, "connect", fake_connect)
-        worker = SubscribeWorker(
-            RuntimeSettings(openai_base_url="http://example.test/v1", openai_model="deepseek_v4")
-        )
-
-        worker_task = asyncio.create_task(worker.run_forever())
-        try:
-            await asyncio.wait_for(callback_was_coroutine.wait(), timeout=1.0)
-        finally:
-            worker_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await worker_task
+    async def scenario() -> None:
+        delivery = asyncio.create_task(_deliver(worker, message, server))
+        await until(entered.is_set)
+        worker.loop.stopping = True
+        delivery.cancel()
+        await _end_of(delivery)
 
     asyncio.run(scenario())
 
+    assert server.published == []
+    assert message.answers == ["nak 3.0"]
+    assert checkpointer.calls == [("flush", "run-1"), ("clear", "run-1")]
+    assert _lease_requests(control) == [("POST", None), ("DELETE", "lease-1")]
+    assert worker._active_tasks == {}
+    assert not _is_locked(worker.settings)
+
+
+def test_worker_saves_the_checkpoint_before_it_releases_the_lease(control: ControlPlane):
+    async def run_job(*_args, **_kwargs):
+        raise EventPublishError("NATS is away")
+
+    async def release_lease(_lease, _settings):
+        steps.append("lease released")
+
+    worker = NATSDeepAgentsWorker(
+        _settings(control), run_job_func=run_job, release_run_lease_func=release_lease
+    )
+    checkpointer = worker._checkpointer = Checkpointer()
+    message = Message(JOB)
+    steps: list[Any] = []
+    checkpointer.calls = message.answers = steps
+
+    _do_job(worker, message)
+
+    # The next worker starts from what this one has saved.
+    assert steps == [("flush", "run-1"), ("clear", "run-1"), "lease released", "nak 60.0"]
+
+
+@pytest.mark.parametrize(("who_cancels", "answer"), [("user", "ack"), ("shutdown", "nak 3.0")])
+def test_worker_gives_back_the_lease_when_a_cancel_comes_during_the_clean_up(
+    control: ControlPlane, who_cancels: str, answer: str
+):
+    cleaning_up, go_on = asyncio.Event(), asyncio.Event()
+
+    class SlowWorker(NATSDeepAgentsWorker):
+        async def _post_worker_heartbeat(self, status, *, current_run_id=None):
+            if status == "idle":
+                cleaning_up.set()
+                await go_on.wait()
+
+    worker = SlowWorker(_settings(control), run_job_func=_answers)
+    message, server = Message(JOB), NATS()
+
+    async def scenario() -> None:
+        delivery = asyncio.create_task(_deliver(worker, message, server))
+        await until(cleaning_up.is_set)
+        if who_cancels == "user":
+            await worker._handle_cancel_payload({"run_id": "run-1"})
+        else:
+            worker.loop.stopping = True
+            delivery.cancel()
+        await asyncio.sleep(0.01)
+        go_on.set()
+        await _end_of(delivery)
+
+    asyncio.run(scenario())
+
+    assert _lease_requests(control) == [("POST", None), ("DELETE", "lease-1")]
+    assert [event["event_kind"] for event in server.published] == ["run.completed"]
+    assert message.answers == [answer]
+    assert not _is_locked(worker.settings)
+
+
+def test_worker_cancels_the_run_that_a_cancel_message_names():
+    message = Message(JOB)
+    server = NATS(message)
+    worker, started = _worker_with_a_long_run()
+
+    async def scenario() -> None:
+        await until(started.is_set)
+        await server.send(worker.settings.nats_cancel_subject, b"not a cancel")
+        await server.send(
+            worker.settings.nats_cancel_subject, b'{"run_id":"run-1","reason":"user stop"}'
+        )
+        await until(lambda: message.answers)
+
+    _run_forever_with(worker, server, scenario)
+
+    assert message.answers == ["ack"]
+    assert [(e["event_kind"], e["payload"]) for e in server.published] == [
+        ("run.canceled", {"reason": "user stop"})
+    ]
+
 
 def test_worker_cancel_signal_cancels_active_run_and_publishes_canceled():
-    started = asyncio.Event()
-
-    async def blocking_run_job(*_args, **kwargs):
-        await kwargs["publish_event"](
-            {
-                "event_id": "evt-run-1-started",
-                "sequence": 3,
-                "run_id": "run-1",
-                "thread_id": "thread-1",
-                "event_kind": "run.started",
-                "payload": {},
-            }
-        )
-        started.set()
+    async def run_job(*_args, publish_event, **_kwargs):
+        await publish_event(STARTED)
+        await worker._handle_cancel_payload({"run_id": "run-1", "reason": "user stop"})
         await asyncio.Event().wait()
 
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            worker_ack_progress_interval_seconds=0,
-        )
-        worker = NATSDeepAgentsWorker(settings, run_job_func=blocking_run_job)
-        message = FakeNATSMessage(
-            b'{"run_id":"run-1","thread_id":"thread-1","user_id":"user-1","goal":"wait"}'
-        )
-        js = CapturingJetStream()
-        task = asyncio.create_task(worker._process_message(message, js))
-        await asyncio.wait_for(started.wait(), timeout=1.0)
-        await worker._handle_cancel_payload({"run_id": "run-1", "reason": "user stop"})
-        await asyncio.wait_for(task, timeout=1.0)
-        return message, _published_events(js)
+    worker = _worker(run_job)
 
-    message, events = asyncio.run(scenario())
+    message, events = _do_job(worker)
 
-    assert message.acked == 1
+    assert message.answers == ["ack"]
     assert events[-1]["event_kind"] == "run.canceled"
     assert events[-1]["event_id"] == "evt_run-1_canceled"
-    assert events[-1]["sequence"] == 4
+    assert events[-1]["sequence"] == 6
     assert events[-1]["payload"]["reason"] == "user stop"
 
 
 def test_worker_does_not_start_previously_canceled_run():
-    calls = 0
+    worker = _worker(_must_not_start)
+    asyncio.run(worker._handle_cancel_payload({"run_id": "run-1", "reason": "pre-canceled"}))
 
-    async def run_job_should_not_start(*_args, **_kwargs):
-        nonlocal calls
-        calls += 1
+    message, events = _do_job(worker)
 
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            worker_ack_progress_interval_seconds=0,
-        )
-        worker = NATSDeepAgentsWorker(settings, run_job_func=run_job_should_not_start)
-        js = CapturingJetStream()
-        await worker._handle_cancel_payload({"run_id": "run-1", "reason": "pre-canceled"})
-        message = FakeNATSMessage(
-            b'{"run_id":"run-1","thread_id":"thread-1","user_id":"user-1","goal":"skip"}'
-        )
-        await worker._process_message(message, js)
-        return message, _published_events(js)
-
-    message, events = asyncio.run(scenario())
-
-    assert calls == 0
-    assert message.acked == 1
-    assert events[-1]["event_kind"] == "run.canceled"
+    assert message.answers == ["ack"]
+    assert events.kinds == ["run.canceled"]
     assert events[-1]["event_id"] == "evt_run-1_canceled"
 
 
-def test_worker_acks_terminal_control_plane_run_without_starting_compute():
-    calls = 0
-    deleted: list[str] = []
+def test_worker_acks_terminal_control_plane_run_without_starting_compute(control: ControlPlane):
+    control.plan("GET", RUN, _status("canceled"))
+    checkpointer = Checkpointer()
 
-    async def run_job_should_not_start(*_args, **_kwargs):
-        nonlocal calls
-        calls += 1
+    message, events = _do_job(_worker(_must_not_start, control, checkpointer=checkpointer))
 
-    async def terminal_status(_run_id, _settings):
-        return "canceled"
-
-    class CleanupWorker(NATSDeepAgentsWorker):
-        async def _delete_checkpointer_thread(self, run_id):
-            deleted.append(run_id)
-
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            worker_ack_progress_interval_seconds=0,
-        )
-        worker = CleanupWorker(
-            settings,
-            run_job_func=run_job_should_not_start,
-            run_status_func=terminal_status,
-        )
-        js = CapturingJetStream()
-        message = FakeNATSMessage(
-            b'{"run_id":"run-1","thread_id":"thread-1","user_id":"user-1","goal":"skip"}'
-        )
-        await worker._process_message(message, js)
-        return message, _published_events(js)
-
-    message, events = asyncio.run(scenario())
-
-    assert calls == 0
-    assert message.acked == 1
-    assert message.naked == 0
-    assert deleted == ["run-1"]
-    assert len(events) == 1
-    _assert_worker_skipped_event(
-        events[0],
-        run_id="run-1",
-        thread_id="thread-1",
-        control_status="canceled",
-        stage="initial_status_check",
-    )
+    assert message.answers == ["ack"]
+    assert checkpointer.calls == [("delete", "run-1")]
+    assert events == [_skipped("canceled", "initial_status_check")]
 
 
-def test_fresh_worker_initializes_checkpoint_store_after_terminal_ack_for_cleanup():
-    calls: list[tuple[str, str]] = []
-
-    async def terminal_status(_run_id, _settings):
-        return "succeeded"
-
-    async def run_job_should_not_start(*_args, **_kwargs):
-        raise AssertionError("terminal redelivery must not restart compute")
-
-    class CleanupCheckpointer:
-        async def delete_thread(self, run_id: str) -> None:
-            assert message.acked == 1, "checkpoint deletion must remain ACK-after-confirmation"
-            calls.append(("delete", run_id))
-
-    checkpointer = CleanupCheckpointer()
+def test_fresh_worker_initializes_checkpoint_store_after_terminal_ack_for_cleanup(
+    control: ControlPlane,
+):
+    control.plan("GET", RUN, _status("succeeded"))
+    checkpointer, message = Checkpointer(), Message(JOB)
+    steps: list[Any] = []
+    checkpointer.calls = message.answers = steps
 
     class FreshWorker(NATSDeepAgentsWorker):
         async def _ensure_checkpointer(self):
             assert self._checkpointer is None
-            calls.append(("initialize", "run-terminal-fresh"))
+            steps.append("checkpoints opened")
             self._checkpointer = checkpointer
             return checkpointer
 
-    settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        worker_ack_progress_interval_seconds=0,
-    )
-    worker = FreshWorker(
-        settings,
-        run_job_func=run_job_should_not_start,
-        run_status_func=terminal_status,
-    )
-    message = FakeNATSMessage(
-        b'{"run_id":"run-terminal-fresh","thread_id":"thread-1",'
-        b'"user_id":"user-1","goal":"do not replay"}'
-    )
+    _do_job(FreshWorker(_settings(control), run_job_func=_must_not_start), message)
 
-    asyncio.run(worker._process_message(message, CapturingJetStream()))
-
-    assert message.acked == 1
-    assert message.naked == 0
-    assert calls == [
-        ("initialize", "run-terminal-fresh"),
-        ("delete", "run-terminal-fresh"),
-    ]
+    # Until the ACK is confirmed, the job can come again and need its checkpoint.
+    assert steps == ["ack", "checkpoints opened", ("delete", "run-1")]
 
 
-def test_worker_rechecks_control_plane_status_after_acquiring_run_lock(tmp_path: Path):
-    calls = 0
-    statuses = iter([None, "canceled"])
+def test_the_lock_of_a_run_is_not_in_the_folder_that_its_code_can_write(tmp_path: Path):
+    settings = _settings(workspace_root=str(tmp_path))
+    workspace = tmp_path / "run-1"
+    workspace.mkdir()
 
-    async def run_job_should_not_start(*_args, **_kwargs):
-        nonlocal calls
-        calls += 1
+    lock = try_acquire_run_lock(settings, "run-1")
 
-    async def status_changes_after_first_check(_run_id, _settings):
-        return next(statuses)
-
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            worker_ack_progress_interval_seconds=0,
-        )
-        worker = NATSDeepAgentsWorker(
-            settings,
-            run_job_func=run_job_should_not_start,
-            run_status_func=status_changes_after_first_check,
-        )
-        js = CapturingJetStream()
-        message = FakeNATSMessage(
-            b'{"run_id":"run-1","thread_id":"thread-1","user_id":"user-1","goal":"skip"}'
-        )
-        await worker._process_message(message, js)
-        return message, _published_events(js)
-
-    message, events = asyncio.run(scenario())
-
-    assert calls == 0
-    assert message.acked == 1
-    assert message.naked == 0
-    assert len(events) == 1
-    _assert_worker_skipped_event(
-        events[0],
-        run_id="run-1",
-        thread_id="thread-1",
-        control_status="canceled",
-        stage="pre_compute_recheck",
-    )
+    assert lock is not None
+    assert try_acquire_run_lock(settings, "run-1") is None
+    assert list(workspace.iterdir()) == []
+    lock.release()
+    next_lock = try_acquire_run_lock(settings, "run-1")
+    assert next_lock is not None
+    next_lock.release()
 
 
-def test_worker_starts_compute_when_initial_control_status_lookup_fails(tmp_path: Path):
-    calls = 0
+def test_worker_rechecks_control_plane_status_after_acquiring_run_lock(control: ControlPlane):
+    control.plan("GET", RUN, _status("running"), _status("canceled"))
 
-    async def run_job_should_start(*_args, **_kwargs):
-        nonlocal calls
-        calls += 1
-        return "ok"
+    message, events = _do_job(_worker(_must_not_start, control))
 
+    assert message.answers == ["ack"]
+    assert events == [_skipped("canceled", "pre_compute_recheck")]
+
+
+def test_worker_starts_compute_when_initial_control_status_lookup_fails():
     async def status_lookup_fails(_run_id, _settings):
         raise RuntimeError("control plane temporarily unavailable")
 
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            worker_ack_progress_interval_seconds=0,
-        )
-        worker = NATSDeepAgentsWorker(
-            settings,
-            run_job_func=run_job_should_start,
-            run_status_func=status_lookup_fails,
-        )
-        js = CapturingJetStream()
-        message = FakeNATSMessage(
-            b'{"run_id":"run-1","thread_id":"thread-1","user_id":"user-1","goal":"keep going"}'
-        )
-        await worker._process_message(message, js)
-        return message
+    worker = NATSDeepAgentsWorker(
+        _settings(), run_job_func=_answers, run_status_func=status_lookup_fails
+    )
 
-    message = asyncio.run(scenario())
+    message, events = _do_job(worker)
 
-    assert calls == 1
-    assert message.acked == 1
-    assert message.naked == 0
+    assert message.answers == ["ack"]
+    assert events.kinds == ["run.completed"]
 
 
-def test_worker_starts_compute_when_rechecked_control_status_lookup_fails(tmp_path: Path):
-    calls = 0
-    status_calls = 0
+def test_worker_starts_compute_when_rechecked_control_status_lookup_fails():
+    asked: list[str] = []
 
-    async def run_job_should_start(*_args, **_kwargs):
-        nonlocal calls
-        calls += 1
-        return "ok"
+    async def status_lookup_fails_on_recheck(run_id, _settings):
+        asked.append(run_id)
+        if len(asked) == 2:
+            raise RuntimeError("control plane temporarily unavailable")
 
-    async def status_lookup_fails_on_recheck(_run_id, _settings):
-        nonlocal status_calls
-        status_calls += 1
-        if status_calls == 1:
-            return None
-        raise RuntimeError("control plane temporarily unavailable")
+    worker = NATSDeepAgentsWorker(
+        _settings(), run_job_func=_answers, run_status_func=status_lookup_fails_on_recheck
+    )
 
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            worker_ack_progress_interval_seconds=0,
-        )
-        worker = NATSDeepAgentsWorker(
-            settings,
-            run_job_func=run_job_should_start,
-            run_status_func=status_lookup_fails_on_recheck,
-        )
-        js = CapturingJetStream()
-        message = FakeNATSMessage(
-            b'{"run_id":"run-1","thread_id":"thread-1","user_id":"user-1","goal":"keep going"}'
-        )
-        await worker._process_message(message, js)
-        return message
+    message, events = _do_job(worker)
 
-    message = asyncio.run(scenario())
-
-    assert calls == 1
-    assert status_calls == 2
-    assert message.acked == 1
-    assert message.naked == 0
+    assert asked == ["run-1", "run-1"]
+    assert message.answers == ["ack"]
+    assert events.kinds == ["run.completed"]
 
 
 def test_worker_status_monitor_cancels_active_run_when_control_plane_becomes_terminal(
-    tmp_path: Path,
+    control: ControlPlane,
 ):
-    started = asyncio.Event()
-    status_calls = 0
-
-    async def blocking_run_job(*_args, **_kwargs):
-        started.set()
+    async def run_job(*_args, **_kwargs):
+        control.plan("GET", RUN, _status("canceled"))
         await asyncio.Event().wait()
 
-    async def status_becomes_canceled(_run_id, _settings):
-        nonlocal status_calls
-        status_calls += 1
-        if started.is_set() and status_calls >= 3:
-            return "canceled"
-        return None
+    message, events = _do_job(_worker(run_job, control, control_status_poll_interval_seconds=0.01))
 
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            worker_ack_progress_interval_seconds=0,
-            control_status_poll_interval_seconds=0.01,
-        )
-        worker = NATSDeepAgentsWorker(
-            settings,
-            run_job_func=blocking_run_job,
-            run_status_func=status_becomes_canceled,
-        )
-        js = CapturingJetStream()
-        message = FakeNATSMessage(
-            b'{"run_id":"run-1","thread_id":"thread-1","user_id":"user-1","goal":"long"}'
-        )
-        await worker._process_message(message, js)
-        return message, _published_events(js)
-
-    message, events = asyncio.run(scenario())
-
-    assert started.is_set()
-    assert message.acked == 1
-    assert message.naked == 0
-    assert events[-1]["event_kind"] == "run.canceled"
+    assert message.answers == ["ack"]
+    assert events.kinds == ["run.canceled"]
     assert events[-1]["event_id"] == "evt_run-1_canceled"
 
 
 @pytest.mark.parametrize("terminal_status", ["failed", "succeeded", "not_found"])
 def test_worker_status_monitor_stops_without_publishing_cancel_for_non_cancel_terminal_status(
-    tmp_path: Path,
-    terminal_status: str,
+    control: ControlPlane, terminal_status: str
 ):
-    started = asyncio.Event()
-    status_calls = 0
-
-    async def blocking_run_job(*_args, **_kwargs):
-        started.set()
+    async def run_job(*_args, **_kwargs):
+        control.plan("GET", RUN, _status(terminal_status))
         await asyncio.Event().wait()
 
-    async def status_becomes_terminal(_run_id, _settings):
-        nonlocal status_calls
-        status_calls += 1
-        if started.is_set() and status_calls >= 3:
-            return terminal_status
-        return None
+    message, events = _do_job(_worker(run_job, control, control_status_poll_interval_seconds=0.01))
 
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            worker_ack_progress_interval_seconds=0,
-            control_status_poll_interval_seconds=0.01,
-        )
-        worker = NATSDeepAgentsWorker(
-            settings,
-            run_job_func=blocking_run_job,
-            run_status_func=status_becomes_terminal,
-        )
-        js = CapturingJetStream()
-        message = FakeNATSMessage(
-            b'{"run_id":"run-1","thread_id":"thread-1","user_id":"user-1","goal":"long"}'
-        )
-        await worker._process_message(message, js)
-        return message, _published_events(js)
-
-    message, events = asyncio.run(scenario())
-
-    assert started.is_set()
-    assert message.acked == 1
-    assert message.naked == 0
-    assert len(events) == 1
-    _assert_worker_skipped_event(
-        events[0],
-        run_id="run-1",
-        thread_id="thread-1",
-        control_status=terminal_status,
-        stage="status_monitor",
-    )
+    assert message.answers == ["ack"]
+    assert events == [_skipped(terminal_status, "status_monitor")]
 
 
-def test_control_plane_status_lookup_reads_v2_run_status(monkeypatch):
-    captured = {}
+def test_worker_acks_missing_control_plane_run_without_starting_compute(control: ControlPlane):
+    control.plan("GET", RUN, _status("not_found"))
 
-    class FakeResponse:
-        def __enter__(self):
-            return self
+    message, events = _do_job(_worker(_must_not_start, control))
 
-        def __exit__(self, *_args):
-            return None
-
-        def read(self):
-            return b'{"status":"succeeded"}'
-
-    def fake_urlopen(request, timeout):
-        captured["url"] = request.full_url
-        captured["timeout"] = timeout
-        return FakeResponse()
-
-    monkeypatch.setattr(nats_worker_module.urllib_request, "urlopen", fake_urlopen)
-
-    settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        control_base_url="http://control.test",
-        control_status_timeout_seconds=0.5,
-    )
-
-    status = asyncio.run(fetch_control_plane_run_status("run with space", settings))
-
-    assert status == "succeeded"
-    assert captured == {
-        "url": "http://control.test/v2/runs/run%20with%20space",
-        "timeout": 0.5,
-    }
-
-
-def test_worker_acks_missing_control_plane_run_without_starting_compute():
-    calls = 0
-
-    async def run_job_should_not_start(*_args, **_kwargs):
-        nonlocal calls
-        calls += 1
-
-    async def missing_status(_run_id, _settings):
-        return "not_found"
-
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            worker_ack_progress_interval_seconds=0,
-        )
-        worker = NATSDeepAgentsWorker(
-            settings,
-            run_job_func=run_job_should_not_start,
-            run_status_func=missing_status,
-        )
-        js = CapturingJetStream()
-        message = FakeNATSMessage(
-            b'{"run_id":"run-missing","thread_id":"thread-1","user_id":"user-1","goal":"stale"}'
-        )
-        await worker._process_message(message, js)
-        return message, _published_events(js)
-
-    message, events = asyncio.run(scenario())
-
-    assert calls == 0
-    assert message.acked == 1
-    assert message.naked == 0
-    assert len(events) == 1
-    _assert_worker_skipped_event(
-        events[0],
-        run_id="run-missing",
-        thread_id="thread-1",
-        control_status="not_found",
-        stage="initial_status_check",
-    )
-
-
-def test_control_plane_status_lookup_maps_authenticated_404_to_not_found(monkeypatch):
-    def fake_urlopen(_request, timeout=None):
-        _ = timeout
-        raise urllib_error.HTTPError(
-            url="http://control.test/v2/runs/run-missing",
-            code=404,
-            msg="not found",
-            hdrs=None,
-            fp=None,
-        )
-
-    monkeypatch.setattr(nats_worker_module.urllib_request, "urlopen", fake_urlopen)
-
-    settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        control_base_url="http://control.test",
-        control_worker_token="trace-worker-secret",
-    )
-
-    status = asyncio.run(fetch_control_plane_run_status("run-missing", settings))
-
-    assert status == "not_found"
-
-
-def test_control_plane_status_lookup_treats_anonymous_404_as_unknown(monkeypatch):
-    # Without any worker identity a 404 is indistinguishable from an auth
-    # failure (the control plane hides runs it cannot scope to the caller).
-    # Treating it as authoritative would ack and silently drop the job.
-    def fake_urlopen(_request, timeout=None):
-        _ = timeout
-        raise urllib_error.HTTPError(
-            url="http://control.test/v2/runs/run-missing",
-            code=404,
-            msg="not found",
-            hdrs=None,
-            fp=None,
-        )
-
-    monkeypatch.setattr(nats_worker_module.urllib_request, "urlopen", fake_urlopen)
-
-    settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        control_base_url="http://control.test",
-    )
-
-    status = asyncio.run(fetch_control_plane_run_status("run-missing", settings))
-
-    assert status is None
-
-
-def test_control_plane_requests_attach_worker_token_and_job_user(monkeypatch):
-    captured = {}
-
-    class FakeResponse:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return None
-
-        def read(self):
-            return b'{"status":"running"}'
-
-    def fake_urlopen(request, timeout=None):
-        _ = timeout
-        captured["headers"] = {key.lower(): value for key, value in request.header_items()}
-        return FakeResponse()
-
-    monkeypatch.setattr(nats_worker_module.urllib_request, "urlopen", fake_urlopen)
-
-    settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        control_base_url="http://control.test",
-        control_worker_token="trace-worker-secret",
-    )
-
-    async def scenario() -> str | None:
-        token = nats_worker_module._control_plane_user_id.set("bisque:researcher")
-        try:
-            return await fetch_control_plane_run_status("run-1", settings)
-        finally:
-            nats_worker_module._control_plane_user_id.reset(token)
-
-    status = asyncio.run(scenario())
-
-    assert status == "running"
-    assert captured["headers"]["x-ultra-worker-token"] == "trace-worker-secret"
-    assert captured["headers"]["x-ultra-user-id"] == "bisque:researcher"
-
-
-def test_control_plane_run_sequence_floor_uses_source_sequence_while_pagination_uses_store_sequence(
-    monkeypatch,
-):
-    calls: list[dict[str, object]] = []
-
-    class FakeResponse:
-        def __init__(self, payload: dict[str, object]) -> None:
-            self._payload = payload
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return None
-
-        def read(self):
-            return json.dumps(self._payload).encode("utf-8")
-
-    def fake_urlopen(request, timeout=None):
-        call_index = len(calls)
-        calls.append(
-            {
-                "url": request.full_url,
-                "headers": {key.lower(): value for key, value in request.header_items()},
-                "timeout": timeout,
-            }
-        )
-        if call_index == 0:
-            return FakeResponse(
-                {
-                    "events": [
-                        {"sequence": sequence, "source_sequence": sequence}
-                        for sequence in range(1, 501)
-                    ]
-                }
-            )
-        return FakeResponse(
-            {
-                "events": [
-                    # Source sequences can be sparse and exceed the store
-                    # cursor after gate bypass/replay. Producer authority is
-                    # independent of reader pagination order.
-                    {"sequence": 501, "source_sequence": 900},
-                    # A later control-plane-authored event has no producer
-                    # source sequence. It advances the reader pagination
-                    # cursor, but must not make the resumed worker skip 502-513.
-                    {"sequence": 513, "event_kind": "run.requeued"},
-                ]
-            }
-        )
-
-    monkeypatch.setattr(nats_worker_module.urllib_request, "urlopen", fake_urlopen)
-
-    settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        control_base_url="http://control.test",
-        control_worker_token="trace-worker-secret",
-        control_status_timeout_seconds=4.0,
-    )
-
-    async def scenario() -> int:
-        token = nats_worker_module._control_plane_user_id.set("bisque:researcher")
-        try:
-            return await fetch_control_plane_run_max_sequence("run with space", settings)
-        finally:
-            nats_worker_module._control_plane_user_id.reset(token)
-
-    max_sequence = asyncio.run(scenario())
-
-    assert max_sequence == 900
-    assert [call["url"] for call in calls] == [
-        "http://control.test/v2/runs/run%20with%20space/events?limit=500&after_sequence=0",
-        "http://control.test/v2/runs/run%20with%20space/events?limit=500&after_sequence=500",
-    ]
-    for call in calls:
-        assert call["timeout"] == 4.0
-        headers = call["headers"]
-        assert headers["x-ultra-worker-token"] == "trace-worker-secret"
-        assert headers["x-ultra-user-id"] == "bisque:researcher"
+    assert message.answers == ["ack"]
+    assert events == [_skipped("not_found", "initial_status_check")]
 
 
 @pytest.mark.parametrize(
     "payload",
     [
-        "not-an-object",
-        {},
-        {"events": "not-a-list"},
-        {"events": [{"sequence": 1}, "not-an-event"]},
-        {"events": [{"sequence": 0, "source_sequence": 9}]},
-        {"events": [{"sequence": 1, "source_sequence": "9"}]},
-        {"events": [{"sequence": 1, "source_sequence": True}]},
+        b"not-json",
+        b'{"thread_id":"thread-1","user_id":"user-1","goal":"no run"}',
     ],
 )
-def test_control_plane_run_sequence_floor_rejects_malformed_authority_pages(
-    monkeypatch,
-    payload,
-):
-    class FakeResponse:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return None
-
-        def read(self):
-            return json.dumps(payload).encode("utf-8")
-
-    monkeypatch.setattr(
-        nats_worker_module.urllib_request,
-        "urlopen",
-        lambda _request, timeout=None: FakeResponse(),
-    )
-    settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        control_base_url="http://control.test",
-    )
-
-    with pytest.raises(ValueError):
-        asyncio.run(fetch_control_plane_run_max_sequence("run-1", settings))
-
-
-def test_control_plane_run_usage_summary_dedupes_token_usage_events(monkeypatch):
-    calls: list[str] = []
-
-    class FakeResponse:
-        def __init__(self, payload: dict[str, object]) -> None:
-            self._payload = payload
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return None
-
-        def read(self):
-            return json.dumps(self._payload).encode("utf-8")
-
-    def fake_urlopen(request, timeout=None):
-        _ = timeout
-        calls.append(request.full_url)
-        if len(calls) == 1:
-            return FakeResponse(
-                {
-                    "events": [
-                        {
-                            "sequence": 1,
-                            "event_kind": "run.token_usage",
-                            "event_id": "evt-1",
-                            "payload": {
-                                "usage_event_id": "usage-1",
-                                "input_tokens": 100,
-                                "output_tokens": 20,
-                                "total_tokens": 120,
-                                "model": "deepseek_v4",
-                            },
-                        },
-                        {
-                            "sequence": 2,
-                            "event_kind": "run.token_usage",
-                            "event_id": "evt-duplicate",
-                            "payload": {
-                                "usage_event_id": "usage-1",
-                                "input_tokens": 100,
-                                "output_tokens": 20,
-                                "total_tokens": 120,
-                                "model": "deepseek_v4",
-                            },
-                        },
-                    ]
-                    + [
-                        {"sequence": sequence, "event_kind": "trace.message.delta", "payload": {}}
-                        for sequence in range(3, 501)
-                    ]
-                }
-            )
-        return FakeResponse(
-            {
-                "events": [
-                    {
-                        "sequence": 503,
-                        "event_kind": "run.token_usage",
-                        "event_id": "evt-2",
-                        "payload": {
-                            "usage_event_id": "usage-2",
-                            "input_tokens": 50,
-                            "output_tokens": 10,
-                            "total_tokens": 60,
-                            "model": "deepseek_v4",
-                        },
-                    }
-                ]
-            }
-        )
-
-    monkeypatch.setattr(nats_worker_module.urllib_request, "urlopen", fake_urlopen)
-
-    settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        control_base_url="http://control.test",
-        control_worker_token="trace-worker-secret",
-    )
-
-    async def scenario() -> dict[str, object] | None:
-        token = nats_worker_module._control_plane_user_id.set("bisque:researcher")
-        try:
-            return await fetch_control_plane_run_usage_summary("run-1", settings)
-        finally:
-            nats_worker_module._control_plane_user_id.reset(token)
-
-    usage = asyncio.run(scenario())
-
-    assert usage == {
-        "input_tokens": 150,
-        "output_tokens": 30,
-        "total_tokens": 180,
-        "model": "deepseek_v4",
-    }
-    assert calls == [
-        "http://control.test/v2/runs/run-1/events?limit=500&after_sequence=0",
-        "http://control.test/v2/runs/run-1/events?limit=500&after_sequence=500",
-    ]
-
-
-def test_worker_acks_malformed_job_without_crashing_loop():
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            worker_ack_progress_interval_seconds=0,
-        )
-        worker = NATSDeepAgentsWorker(settings)
-        message = FakeNATSMessage(b"not-json")
-        await worker._process_message(message, CapturingJetStream())
-        return message
-
-    message = asyncio.run(scenario())
-
-    assert message.acked == 1
-
-
-# --- Rigor results-contract enforcement (Intelligence: Pro) -----------------
-
-
-def _attempt(text: str):
-    from ultra_deepagents.runner import AgentAttemptResult
-
-    return AgentAttemptResult(
-        final_response_text=text,
-        streamed_response_text="",
-        post_tool_streamed_response_text="",
-    )
-
-
-def _study_job(workflow_hint: dict | None = None) -> RunJobEnvelope:
-    return RunJobEnvelope(
-        run_id="run-rigor",
-        thread_id="thread-rigor",
-        user_id="researcher-1",
-        goal=(
-            "Simulate the Duffing oscillator and classify dynamical regimes from "
-            "Lyapunov exponents and Poincare sections."
-        ),
-        messages=[
-            {
-                "role": "user",
-                "content": (
-                    "Simulate the Duffing oscillator and classify dynamical regimes from "
-                    "Lyapunov exponents and Poincare sections."
-                ),
-            }
-        ],
-        workflow_hint=dict(workflow_hint or {}),
-    )
-
-
-def _context_for_job(job: RunJobEnvelope, tmp_path: Path):
-    from ultra_deepagents.context import AgentRunContext
-
-    return AgentRunContext(
-        assistant_id="ultra-research-agent",
-        org_id="org-1",
-        user_id=job.user_id,
-        project_id="proj-1",
-        thread_id=job.thread_id,
-        run_id=job.run_id,
-        goal=job.goal,
-        workflow_hint=dict(job.workflow_hint),
-        workspace_root=str(tmp_path / "ws"),
-        artifact_root=str(tmp_path / "art"),
-    )
-
-
-def test_missing_rigor_contract_kinds_flags_absent_markers(tmp_path: Path):
-    from ultra_deepagents.runner import _missing_rigor_contract_kinds
-
-    job = _study_job({"id": "pro_mode"})
-    context = _context_for_job(job, tmp_path)
-
-    missing = _missing_rigor_contract_kinds(context, job, _attempt("Only A=1.5 is chaotic. Done."))
-    assert missing == [
-        "rigor:uncertainty",
-        "rigor:sampling",
-        "rigor:step_size",
-        "rigor:decision_rule",
-        "rigor:discriminator",
-        "rigor:limitations",
-    ]
-
-    satisfied = _attempt(
-        "Classification table: ICs=6, seeds=2, durations=500 and 1000 periods, "
-        "step size h=T/200. lambda = 0.112 ± 0.005. Decision rule: classified "
-        "only when |lambda| > 3× spread and an independent Poincare discriminator "
-        "agrees; otherwise label the row marginal.\n\nLimitations: finite observation time."
-    )
-    assert _missing_rigor_contract_kinds(context, job, satisfied) == []
-
-
-def test_missing_rigor_contract_kinds_rejects_keyword_only_rigor(tmp_path: Path):
-    from ultra_deepagents.runner import _missing_rigor_contract_kinds
-
-    job = _study_job({"id": "pro_mode"})
-    context = _context_for_job(job, tmp_path)
-    keyword_only = _attempt(
-        "Classification table: ICs and seeds were considered across durations. "
-        "The step size was documented. lambda = 0.112 ± 0.005. Decision rule: "
-        "use the 3× spread threshold. Poincare section. Limitations: finite time."
-    )
-
-    assert _missing_rigor_contract_kinds(context, job, keyword_only) == [
-        "rigor:sampling",
-        "rigor:step_size",
-        "rigor:decision_rule",
-        "rigor:discriminator",
-    ]
-
-
-def test_missing_rigor_contract_kinds_accepts_structured_quantitative_summary(tmp_path: Path):
-    from ultra_deepagents.runner import _missing_rigor_contract_kinds
-
-    job = _study_job({"id": "pro_mode"})
-    context = _context_for_job(job, tmp_path)
-    structured = _attempt(
-        "Decision rule: definitive chaotic only when |lambda| > 3× spread and "
-        "the independent Poincare discriminator agrees; otherwise marginal.\n\n"
-        "| A | ICs/seeds | durations | step size | lambda ± spread | discriminator | class |\n"
-        "| 1.50 | 3 initial conditions | 80 and 160 drive periods | h=T/200 | "
-        "0.112 ± 0.005 | Poincare section agrees | chaotic |\n\n"
-        "Artifacts: /outputs/metrics.csv and /outputs/report.md.\n\n"
-        "Limitations: finite observation time and limited IC coverage."
-    )
-    artifact_events = [{"payload": {"kind": "table", "path": "outputs/metrics.csv"}}]
-
-    assert (
-        _missing_rigor_contract_kinds(
-            context,
-            job,
-            structured,
-            artifact_events=artifact_events,
-        )
-        == []
-    )
-
-
-def test_missing_rigor_contract_kinds_accepts_markdown_sampling_table(tmp_path: Path):
-    from ultra_deepagents.runner import _missing_rigor_contract_kinds
-
-    job = _study_job({"id": "pro_mode"})
-    context = _context_for_job(job, tmp_path)
-    answer = _attempt(
-        "Classification table:\n\n"
-        "| A | N_obs | ICs | lambda +/- spread | discriminator | class |\n"
-        "|---|---|---|---|---|---|\n"
-        "| 1.35 | 6T | 3 | -0.241 +/- 0.004 | Poincare agrees 0/3 | marginal |\n"
-        "| 1.50 | 9T | 3 | 0.120 +/- 0.033 | Poincare agrees 3/3 | chaotic |\n\n"
-        "Step size h = T/80. Decision rule: definitive chaotic only when "
-        "|estimate| > 3× spread and an independent discriminator agrees; "
-        "otherwise label marginal.\n\n"
-        "Artifacts: /outputs/metrics.csv and /outputs/report.md.\n\n"
-        "Limitations: finite observation time and small IC coverage."
-    )
-    artifact_events = [{"payload": {"kind": "table", "path": "metrics.csv"}}]
-
-    assert (
-        _missing_rigor_contract_kinds(
-            context,
-            job,
-            answer,
-            artifact_events=artifact_events,
-        )
-        == []
-    )
-
-
-def test_missing_rigor_contract_kinds_requires_artifact_references(tmp_path: Path):
-    from ultra_deepagents.runner import _missing_rigor_contract_kinds
-
-    job = _study_job({"id": "pro_mode"})
-    context = _context_for_job(job, tmp_path)
-    artifact_events = [{"payload": {"kind": "table", "path": "metrics.csv"}}]
-    answer = _attempt(
-        "Classification table: ICs=6, seeds=2, durations=500 and 1000 periods, "
-        "step size h=T/200. lambda = 0.112 ± 0.005. Decision rule: classified "
-        "only when |lambda| > 3× spread and an independent Poincare discriminator "
-        "agrees; otherwise label the row marginal.\n\nLimitations: finite observation time."
-    )
-
-    assert _missing_rigor_contract_kinds(
-        context,
-        job,
-        answer,
-        artifact_events=artifact_events,
-    ) == ["rigor:artifact_references"]
-
-    referenced = _attempt(answer.final_response_text + "\n\nArtifacts: /outputs/metrics.csv")
-    assert (
-        _missing_rigor_contract_kinds(
-            context,
-            job,
-            referenced,
-            artifact_events=artifact_events,
-        )
-        == []
-    )
-
-
-def test_missing_rigor_contract_kinds_gates_on_intelligence_and_goal(tmp_path: Path):
-    from ultra_deepagents.runner import _missing_rigor_contract_kinds
-
-    bare_answer = _attempt("Only A=1.5 is chaotic.")
-
-    high_job = _study_job()
-    high_context = _context_for_job(high_job, tmp_path)
-    assert _missing_rigor_contract_kinds(high_context, high_job, bare_answer) == []
-
-    chat_job = RunJobEnvelope(
-        run_id="run-chat",
-        thread_id="thread-chat",
-        user_id="researcher-1",
-        goal="Say hello.",
-        messages=[{"role": "user", "content": "Say hello."}],
-        workflow_hint={"id": "pro_mode"},
-    )
-    chat_context = _context_for_job(chat_job, tmp_path)
-    assert _missing_rigor_contract_kinds(chat_context, chat_job, bare_answer) == []
-
-    code_debug_job = RunJobEnvelope(
-        run_id="run-code-debug",
-        thread_id="thread-code-debug",
-        user_id="researcher-1",
-        goal="Analyze this Python code and debug the workflow.",
-        messages=[{"role": "user", "content": "Analyze this Python code and debug the workflow."}],
-        workflow_hint={"id": "pro_mode"},
-    )
-    code_debug_context = _context_for_job(code_debug_job, tmp_path)
-    assert _missing_rigor_contract_kinds(code_debug_context, code_debug_job, bare_answer) == []
-
-    diagram_review_job = RunJobEnvelope(
-        run_id="run-dynamics-diagram-review",
-        thread_id="thread-dynamics-diagram-review",
-        user_id="researcher-1",
-        goal="Analyze the attached bifurcation diagram for the Lorenz system.",
-        messages=[
-            {
-                "role": "user",
-                "content": "Analyze the attached bifurcation diagram for the Lorenz system.",
-            }
-        ],
-        workflow_hint={"id": "pro_mode"},
-    )
-    diagram_review_context = _context_for_job(diagram_review_job, tmp_path)
-    assert (
-        _missing_rigor_contract_kinds(
-            diagram_review_context,
-            diagram_review_job,
-            bare_answer,
-        )
-        == []
-    )
-
-    incidental_nph_goal = (
-        "Quantitatively assess this CT, estimate the Evans index, and classify NPH; "
-        "the radiology report mentions a bifurcation in the disease course."
-    )
-    dynamics_request = (
-        "Simulate the Duffing oscillator and classify dynamical regimes from "
-        "Lyapunov exponents and Poincare sections."
-    )
-    nph_job = RunJobEnvelope(
-        run_id="run-nph",
-        thread_id="thread-nph",
-        user_id="researcher-1",
-        goal=incidental_nph_goal,
-        messages=[
-            {"role": "user", "content": dynamics_request},
-            {
-                "role": "user",
-                "content": dynamics_request,
-                "metadata": {"kind": "steering"},
-                "run_id": "run-nph",
-            },
-        ],
-        workflow_hint={"id": "pro_mode"},
-    )
-    nph_context = _context_for_job(nph_job, tmp_path)
-    assert _missing_rigor_contract_kinds(nph_context, nph_job, bare_answer) == []
-
-    dynamics_job = RunJobEnvelope(
-        run_id="run-dynamics-base-goal",
-        thread_id="thread-dynamics-base-goal",
-        user_id="researcher-1",
-        goal=dynamics_request,
-        messages=[
-            {"role": "user", "content": incidental_nph_goal},
-            {
-                "role": "user",
-                "content": "Do not run a dynamics study.",
-                "metadata": {"kind": "steering"},
-                "run_id": "run-dynamics-base-goal",
-            },
-        ],
-        workflow_hint={"id": "pro_mode"},
-    )
-    dynamics_context = _context_for_job(dynamics_job, tmp_path)
-    assert _missing_rigor_contract_kinds(dynamics_context, dynamics_job, bare_answer) == [
-        "rigor:uncertainty",
-        "rigor:sampling",
-        "rigor:step_size",
-        "rigor:decision_rule",
-        "rigor:discriminator",
-        "rigor:limitations",
-    ]
-
-    pro_job = _study_job({"id": "pro_mode"})
-    pro_context = _context_for_job(pro_job, tmp_path)
-    assert _missing_rigor_contract_kinds(pro_context, pro_job, _attempt("")) == []
-
-
-@pytest.mark.parametrize(
-    "goal",
-    [
-        ("Simulate the Lorenz system, then inspect HRV metrics and classify oscillatory regimes."),
-        ("Simulate the Lorenz system, then process RNA-seq data and classify stable regimes."),
-        (
-            "Simulate the Lorenz system, then interpret the attached paper and classify "
-            "its chaotic regimes."
-        ),
-        ("Simulate the Lorenz system, then evaluate the CT and classify stable regimes of NPH."),
-        (
-            "Simulate the Lorenz system, then inspect an attached bifurcation diagram "
-            "and classify its regimes."
-        ),
-        (
-            "Simulate the Lorenz system, then inspect an HRV Poincare map and classify "
-            "oscillatory regimes."
-        ),
-        (
-            "Simulate the Lorenz system, then inspect ECG Lyapunov exponents and classify "
-            "oscillatory regimes."
-        ),
-        (
-            "Simulate the Lorenz system, then inspect a bifurcation diagram from the "
-            "attached paper and classify its regimes."
-        ),
-        (
-            "Simulate the Lorenz system, then inspect Poincare maps from an HRV recording "
-            "and classify oscillatory regimes."
-        ),
-        (
-            "Simulate the Lorenz system, then inspect Lyapunov exponents from an ECG "
-            "recording and classify oscillatory regimes."
-        ),
-        (
-            "Simulate the Lorenz system, then analyze Lyapunov exponents from the attached "
-            "article and classify chaotic regimes."
-        ),
-        (
-            "Simulate the Lorenz system, then measure Lyapunov exponents for this ECG signal "
-            "and classify oscillatory regimes."
-        ),
-        (
-            "Simulate the Lorenz system, then inspect the Duffing oscillator from the "
-            "attached paper and classify chaotic regimes."
-        ),
-    ],
-)
-def test_missing_rigor_contract_kinds_rejects_coordinated_foreign_segments(
-    tmp_path: Path,
-    goal: str,
-):
-    from ultra_deepagents.runner import _missing_rigor_contract_kinds
-
-    job = RunJobEnvelope(
-        run_id="run-coordinated-foreign-segment",
-        thread_id="thread-coordinated-foreign-segment",
-        user_id="researcher-1",
-        goal=goal,
-        messages=[{"role": "user", "content": goal}],
-        workflow_hint={"id": "pro_mode"},
-    )
-    context = _context_for_job(job, tmp_path)
-
-    assert _missing_rigor_contract_kinds(context, job, _attempt("Only one result.")) == []
-
-
-@pytest.mark.parametrize(
-    "goal",
-    [
-        (
-            "Simulate the Lorenz system, then analyze the Lyapunov spectrum and classify "
-            "chaotic regimes."
-        ),
-        (
-            "Simulate the Lorenz system, then measure Lyapunov exponents and classify "
-            "chaotic regimes."
-        ),
-        (
-            "Simulate the Lorenz system, then compute Lyapunov exponents and Poincare "
-            "sections, then classify chaotic regimes."
-        ),
-        (
-            "Simulate the Lorenz system, then analyze its Lyapunov spectrum and classify "
-            "chaotic regimes."
-        ),
-        (
-            "Simulate the Lorenz system, then compute Lyapunov exponents from its trajectories "
-            "and classify chaotic regimes."
-        ),
-        (
-            "Simulate the Lorenz system, then measure Lyapunov exponents for the Lorenz "
-            "attractor and classify chaotic regimes."
-        ),
-        (
-            "Simulate the logistic map, then compute Lyapunov exponents over parameter "
-            "values and classify chaotic regimes."
-        ),
-        (
-            "Simulate the logistic map, then measure Lyapunov exponents across the parameter "
-            "range and classify chaotic regimes."
-        ),
-        (
-            "Simulate the logistic map, then compute Lyapunov exponents at r=3.9 and "
-            "classify chaotic regimes."
-        ),
-    ],
-)
-def test_missing_rigor_contract_kinds_accepts_coordinated_dynamics_evidence(
-    tmp_path: Path,
-    goal: str,
-):
-    from ultra_deepagents.runner import _missing_rigor_contract_kinds
-
-    job = RunJobEnvelope(
-        run_id="run-coordinated-dynamics-evidence",
-        thread_id="thread-coordinated-dynamics-evidence",
-        user_id="researcher-1",
-        goal=goal,
-        messages=[{"role": "user", "content": goal}],
-        workflow_hint={"id": "pro_mode"},
-    )
-    context = _context_for_job(job, tmp_path)
-
-    assert _missing_rigor_contract_kinds(context, job, _attempt("Only one result.")) == [
-        "rigor:uncertainty",
-        "rigor:sampling",
-        "rigor:step_size",
-        "rigor:decision_rule",
-        "rigor:discriminator",
-        "rigor:limitations",
-    ]
-
-
-def test_requested_artifacts_ignore_code_blocks_and_negated_plot_requests():
-    from ultra_deepagents.runner import _requested_artifact_kinds
-
-    prompt = """Pro mode debug request. Analyze this Python function for correctness.
-Do not run a numerical experiment and do not create plots or CSVs.
-
-```python
-def normalize_rows(rows):
-    totals = [sum(row) for row in rows]
-    return [[x / totals[i] for x in row] for i, row in enumerate(rows)]
-```
-
-Please answer with findings and a corrected implementation."""
-
-    assert _requested_artifact_kinds(prompt) == []
-
-
-def test_requested_artifacts_do_not_treat_inference_inputs_or_tool_names_as_outputs():
-    from ultra_deepagents.runner import _requested_artifact_kinds
-
-    prompt = """Run bulk inference using the attached user-trained YOLO model checkpoint.
-Provide a report, predictions, summary, verification, and annotated-image archive as durable
-outputs. Delegate implementation review to qwen-code-runner if available, but continue locally
-if that tool is unavailable. Do not copy the input checkpoint into the outputs."""
-
-    assert _requested_artifact_kinds(prompt) == []
-
-
-def test_requested_artifacts_require_direct_durable_code_and_model_requests():
-    from ultra_deepagents.runner import _requested_artifact_kinds
-
-    prompt = (
-        "Train a UNet, save the training code, and return the trained model weights "
-        "as durable outputs."
-    )
-
-    assert _requested_artifact_kinds(prompt) == ["code", "model"]
-
-
-def test_completion_continuation_prompt_renders_rigor_requirements():
-    from ultra_deepagents.runner import _completion_continuation_prompt
-
-    rigor_only = _completion_continuation_prompt(
-        missing_kinds=["rigor:uncertainty", "rigor:limitations", "rigor:step_size"],
-        artifact_events=[],
-    )
-    assert "results contract" in rigor_only
-    assert "mean ± spread" in rigor_only
-    assert "Limitations paragraph" in rigor_only
-    assert "step size" in rigor_only
-    assert "missing requested durable outputs" not in rigor_only
-
-    mixed = _completion_continuation_prompt(
-        missing_kinds=["figure", "rigor:decision_rule"],
-        artifact_events=[],
-    )
-    assert "missing artifact kinds exist: figure" in mixed
-    assert "decision rule" in mixed
-
-
-def test_collect_output_artifacts_skips_unreferenced_top_level_scripts(tmp_path: Path):
-    from ultra_deepagents.runner import (
-        _artifact_reference_text,
-        _collect_output_artifacts,
-    )
-
-    job = _study_job({"id": "pro_mode"})
-    context = _context_for_job(job, tmp_path)
-    workspace = Path(context.workspace_root)
-    artifact_dir = Path(context.artifact_root)
-    (workspace / "outputs").mkdir(parents=True)
-    artifact_dir.mkdir(parents=True)
-    (workspace / "final_sim.py").write_text("print('final')\n")
-    (workspace / "scratch_v2.py").write_text("print('scratch')\n")
-    (workspace / "diagnostics").mkdir()
-    (workspace / "diagnostics" / "probe.py").write_text("print('probe')\n")
-    (workspace / "outputs" / "report.md").write_text("# Report\nFinal code: final_sim.py\n")
-
-    reference_text = _artifact_reference_text(_attempt("Study complete; see report.md."), workspace)
-    events = _collect_output_artifacts(
-        context, workspace, artifact_dir, reference_text=reference_text
-    )
-    paths = [event["payload"]["path"] for event in events]
-
-    assert "final_sim.py" in paths
-    assert "scratch_v2.py" not in paths
-    assert all("diagnostics" not in path for path in paths)
-    assert "outputs/report.md" in paths
-
-
-def test_collect_output_artifacts_skips_unreferenced_scratch_crops(tmp_path: Path):
-    from ultra_deepagents.runner import (
-        _artifact_reference_text,
-        _collect_output_artifacts,
-    )
-
-    job = _study_job({"id": "pro_mode"})
-    context = _context_for_job(job, tmp_path)
-    workspace = Path(context.workspace_root)
-    artifact_dir = Path(context.artifact_root)
-    ocr_dir = workspace / "outputs" / "ocr"
-    (ocr_dir / "crops").mkdir(parents=True)
-    artifact_dir.mkdir(parents=True)
-
-    def _write_png(path: Path, color: str) -> None:
-        Image.new("RGB", (8, 8), color).save(path)
-
-    _write_png(ocr_dir / "crop_350_450.png", "red")
-    _write_png(ocr_dir / "crop_x5.png", "green")
-    _write_png(ocr_dir / "crops" / "quote.png", "blue")
-    _write_png(ocr_dir / "crop_referenced.png", "yellow")
-    _write_png(workspace / "outputs" / "cropland_yield.png", "white")
-    (ocr_dir / "crop_notes.txt").write_text("engine vs VLM disagreements\n")
-
-    reference_text = _artifact_reference_text(
-        _attempt(
-            "Transcription in outputs/ocr/page.txt; the disputed glyph is shown "
-            "in crop_referenced.png."
-        ),
-        workspace,
-    )
-    events = _collect_output_artifacts(
-        context, workspace, artifact_dir, reference_text=reference_text
-    )
-    paths = [event["payload"]["path"] for event in events]
-
-    assert "outputs/ocr/crop_350_450.png" not in paths
-    assert "outputs/ocr/crop_x5.png" not in paths
-    assert "outputs/ocr/crops/quote.png" not in paths
-    assert "outputs/ocr/crop_referenced.png" in paths
-    assert "outputs/cropland_yield.png" in paths
-    assert "outputs/ocr/crop_notes.txt" in paths
-
-
-def test_run_job_enforces_rigor_contract_with_one_continuation(tmp_path: Path):
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-        )
-        job = RunJobEnvelope(
-            run_id="run-rigor-e2e",
-            thread_id="thread-rigor-e2e",
-            user_id="researcher-1",
-            goal=(
-                "Simulate the Duffing oscillator and classify dynamical regimes from "
-                "Lyapunov exponents and Poincare sections."
-            ),
-            messages=[
-                {
-                    "role": "user",
-                    "content": (
-                        "Simulate the Duffing oscillator and classify dynamical regimes from "
-                        "Lyapunov exponents and Poincare sections."
-                    ),
-                }
-            ],
-            workflow_hint={"id": "pro_mode"},
-        )
-        agent = FakeAgent(
-            [answer("Only A=1.5 is chaotic. Saved everything.")],
-            [
-                answer(
-                    "Classification table: ICs=3, seeds=2, durations=500 and 1000 periods, "
-                    "step size h=T/200. lambda = 0.112 ± 0.005, classified by the "
-                    "decision rule |lambda| > 3× spread with independent Poincare "
-                    "discriminator agreement; otherwise label the row marginal.\n\n"
-                    "Limitations: finite observation window."
-                )
-            ],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: agent,
-        )
-        return agent, published
-
-    agent, events = asyncio.run(scenario())
-
-    assert len(agent.calls) == 2
-    assert "results contract" in agent.calls[1].prompt
-    completed = next(event for event in events if event["event_kind"] == "run.completed")
-    assert "±" in completed["payload"]["response_text"]
-    assert "Limitations" in completed["payload"]["response_text"]
-
-
-def test_run_job_does_not_force_dynamics_rigor_for_nph_prompt(tmp_path: Path):
-    response = (
-        "The measured Evans index is 0.34 on the selected axial slice. "
-        "That measurement can support ventriculomegaly, but it does not by itself "
-        "establish normal-pressure hydrocephalus; clinical correlation is required."
-    )
-
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-        )
-        prompt = (
-            "Quantitatively assess this CT, estimate the Evans index, and classify NPH; "
-            "the radiology report mentions a bifurcation in the disease course."
-        )
-        job = RunJobEnvelope(
-            run_id="run-nph-e2e",
-            thread_id="thread-nph-e2e",
-            user_id="researcher-1",
-            goal=prompt,
-            messages=[{"role": "user", "content": prompt}],
-            workflow_hint={"id": "pro_mode"},
-        )
-        agent = FakeAgent([answer(response)])
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        result = await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: agent,
-        )
-        return result, agent, published
-
-    result, agent, events = asyncio.run(scenario())
-
-    assert len(agent.calls) == 1
-    assert not [event for event in events if event.get("node_name") == "completion_guard"]
-    assert result == response
-    completed = next(event for event in events if event["event_kind"] == "run.completed")
-    assert completed["payload"]["response_text"] == response
-
-
-def test_run_job_does_not_force_dynamics_rigor_for_lorenz_literature_review(
-    tmp_path: Path,
-):
-    response = (
-        "The reviewed sources use the Lorenz system as a canonical example of deterministic "
-        "chaos and discuss sensitivity to initial conditions. This is a literature summary, "
-        "not a new numerical regime classification."
-    )
-
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-        )
-        prompt = "Run a literature review of the Lorenz chaos study."
-        job = RunJobEnvelope(
-            run_id="run-lorenz-literature-review",
-            thread_id="thread-lorenz-literature-review",
-            user_id="researcher-1",
-            goal=prompt,
-            messages=[{"role": "user", "content": prompt}],
-            workflow_hint={"id": "pro_mode"},
-        )
-        agent = FakeAgent([answer(response)])
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        result = await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: agent,
-        )
-        return result, agent, published
-
-    result, agent, events = asyncio.run(scenario())
-
-    assert len(agent.calls) == 1
-    assert not [event for event in events if event.get("node_name") == "completion_guard"]
-    assert result == response
-    completed = next(event for event in events if event["event_kind"] == "run.completed")
-    assert completed["payload"]["response_text"] == response
-
-
-def test_run_job_does_not_force_dynamics_rigor_for_hrv_with_lorenz_citation(
-    tmp_path: Path,
-):
-    response = (
-        "The HRV feature summary shows an oscillatory component in the measured signal. "
-        "The cited Lorenz example is contextual and does not turn this into a new "
-        "dynamical-system regime experiment."
-    )
-
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-        )
-        prompt = (
-            "Compute HRV metrics and classify oscillatory regimes while citing the "
-            "Lorenz system chaos study."
-        )
-        job = RunJobEnvelope(
-            run_id="run-hrv-lorenz-citation",
-            thread_id="thread-hrv-lorenz-citation",
-            user_id="researcher-1",
-            goal=prompt,
-            messages=[{"role": "user", "content": prompt}],
-            workflow_hint={"id": "pro_mode"},
-        )
-        agent = FakeAgent([answer(response)])
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        result = await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: agent,
-        )
-        return result, agent, published
-
-    result, agent, events = asyncio.run(scenario())
-
-    assert len(agent.calls) == 1
-    assert not [event for event in events if event.get("node_name") == "completion_guard"]
-    assert result == response
-    completed = next(event for event in events if event["event_kind"] == "run.completed")
-    assert completed["payload"]["response_text"] == response
-
-
-@pytest.mark.parametrize(
-    "prompt",
-    [
-        (
-            "Simulate the Lorenz system for illustration, and compute HRV metrics and "
-            "classify oscillatory regimes."
-        ),
-        ("Simulate the Lorenz system, then inspect HRV metrics and classify oscillatory regimes."),
-    ],
-)
-def test_run_job_does_not_force_dynamics_rigor_across_same_sentence_task_switch(
-    tmp_path: Path,
-    prompt: str,
-):
-    response = (
-        "The Lorenz simulation is illustrative only. The HRV calculation reports the "
-        "requested signal metrics without treating them as a Lorenz-regime experiment."
-    )
-
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-        )
-        job = RunJobEnvelope(
-            run_id="run-cross-object-task-switch",
-            thread_id="thread-cross-object-task-switch",
-            user_id="researcher-1",
-            goal=prompt,
-            messages=[{"role": "user", "content": prompt}],
-            workflow_hint={"id": "pro_mode"},
-        )
-        agent = FakeAgent([answer(response)])
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        result = await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: agent,
-        )
-        return result, agent, published
-
-    result, agent, events = asyncio.run(scenario())
-
-    assert len(agent.calls) == 1
-    assert not [event for event in events if event.get("node_name") == "completion_guard"]
-    assert result == response
-    completed = next(event for event in events if event["event_kind"] == "run.completed")
-    assert completed["payload"]["response_text"] == response
-
-
-def test_run_job_does_not_force_rigor_or_artifacts_for_negated_code_debug_prompt(tmp_path: Path):
-    response = (
-        "Findings: the function divides by zero for empty or zero-sum rows "
-        "and has unclear input validation.\n\n"
-        "Corrected implementation:\n"
-        "```python\n"
-        "def normalize_rows(rows):\n"
-        "    out = []\n"
-        "    for row in rows:\n"
-        "        total = sum(row)\n"
-        "        if total == 0:\n"
-        "            raise ZeroDivisionError('row sum is zero')\n"
-        "        out.append([x / total for x in row])\n"
-        "    return out\n"
-        "```"
-    )
-
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-        )
-        prompt = """Pro mode debug request. Analyze this Python function for correctness.
-Do not run a numerical experiment and do not create plots or CSVs.
-
-```python
-def normalize_rows(rows):
-    totals = [sum(row) for row in rows]
-    return [[x / totals[i] for x in row] for i, row in enumerate(rows)]
-```
-
-Please answer with findings and a corrected implementation."""
-        job = RunJobEnvelope(
-            run_id="run-code-debug-negated",
-            thread_id="thread-code-debug-negated",
-            user_id="researcher-1",
-            goal=prompt,
-            messages=[{"role": "user", "content": prompt}],
-            workflow_hint={"id": "pro_mode"},
-        )
-        agent = FakeAgent([answer(response)])
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: agent,
-        )
-        return agent, published
-
-    agent, events = asyncio.run(scenario())
-
-    assert len(agent.calls) == 1
-    assert not [event for event in events if event.get("node_name") == "completion_guard"]
-    completed = next(event for event in events if event["event_kind"] == "run.completed")
-    assert "Corrected implementation" in completed["payload"]["response_text"]
-
-
-def test_run_job_requires_failed_task_delegation_fallback_disclosure(tmp_path: Path):
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-        )
-        job = RunJobEnvelope(
-            run_id="run-delegation-fallback",
-            thread_id="thread-delegation-fallback",
-            user_id="researcher-1",
-            goal="Run a simulation and verify the classification.",
-            messages=[
-                {"role": "user", "content": "Run a simulation and verify the classification."}
-            ],
-            workflow_hint={"id": "pro_mode"},
-        )
-        study = (
-            "Classification table: ICs=3, seeds=2, durations=500 and 1000 periods, "
-            "step size h=T/200. lambda = 0.112 ± 0.005. Decision rule: classified "
-            "only when |lambda| > 3× spread and an independent Poincare discriminator "
-            "agrees; otherwise label the row marginal.\n\nLimitations: finite observation time.\n\n"
-        )
-        agent = FakeAgent(
-            [
-                tool_started(
-                    "task",
-                    "task-call-1",
-                    {
-                        "subagent_type": "code-runner",
-                        "description": "Verify the Lyapunov estimate.",
-                    },
-                ),
-                tool_failed("task-call-1", "subagent stream closed"),
-                answer(study + "Delegated verification confirms the chaotic classification."),
-            ],
-            [
-                answer(
-                    "Task delegation failed, so I used local fallback verification instead. "
-                    f"{study}"
-                    "The local fallback verification confirms the chaotic classification."
-                )
-            ],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: agent,
-        )
-        return agent, published
-
-    agent, events = asyncio.run(scenario())
-
-    assert len(agent.calls) == 2
-    assert "task delegation failed" in agent.calls[1].prompt.lower()
-    [task_failed] = [event for event in events if event["event_kind"] == "tool_call.failed"]
-    assert task_failed["payload"]["tool_name"] == "task"
-    assert task_failed["payload"]["error"] == "subagent stream closed"
-    completed = next(event for event in events if event["event_kind"] == "run.completed")
-    response_text = completed["payload"]["response_text"]
-    assert "Task delegation failed" in response_text
-    assert "local fallback verification" in response_text
-
-
-def test_run_job_treats_invalid_subagent_task_output_as_failed_delegation(tmp_path: Path):
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-        )
-        job = RunJobEnvelope(
-            run_id="run-invalid-subagent-fallback",
-            thread_id="thread-invalid-subagent-fallback",
-            user_id="researcher-1",
-            goal="Analyze this debug workflow and verify the delegation handling.",
-            messages=[
-                {
-                    "role": "user",
-                    "content": "Analyze this debug workflow and verify the delegation handling.",
-                }
-            ],
-            workflow_hint={"id": "pro_mode"},
-        )
-        agent = FakeAgent(
-            [
-                tool_started(
-                    "task",
-                    "task-call-invalid",
-                    {
-                        "subagent_type": "missing-agent-fallback-probe",
-                        "description": "Intentional invalid subagent probe.",
-                    },
-                ),
-                tool_finished(
-                    "task-call-invalid",
-                    "We cannot invoke subagent missing-agent-fallback-probe because it does not "
-                    "exist; the only allowed types are `code-runner`, `data-analyst`.",
-                ),
-                answer("Delegated verification confirms the debug workflow is safe."),
-            ],
-            [
-                answer(
-                    "Task delegation failed, so I used local fallback verification instead. "
-                    "The tool output says the requested subagent type does not exist."
-                )
-            ],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: agent,
-        )
-        return agent, published
-
-    agent, events = asyncio.run(scenario())
-
-    assert len(agent.calls) == 2
-    assert "task delegation failed" in agent.calls[1].prompt.lower()
-    task_completed = [
-        event
-        for event in events
-        if event["event_kind"] == "tool_call.completed" and event["payload"]["tool_name"] == "task"
-    ]
-    assert task_completed[0]["payload"]["delegation_failure"] is True
-    completed = next(event for event in events if event["event_kind"] == "run.completed")
-    response_text = completed["payload"]["response_text"]
-    assert "Task delegation failed" in response_text
-    assert "local fallback verification" in response_text
-
-
-def _fallback_observing_agent(armed_per_turn: list[bool]) -> FakeAgent:
-    """Records for each turn whether the thinking fallback was armed."""
-
-    async def degenerate(call: AgentCall):
-        armed_per_turn.append(thinking_fallback_armed())
-        async for event in _degenerate_reasoning(call):
-            yield event
-
-    async def recover(_call: AgentCall):
-        armed_per_turn.append(thinking_fallback_armed())
-        yield answer("Recovered with one complete, coherent answer.")
-
-    return FakeAgent(degenerate, recover)
-
-
-def test_degeneration_recovery_arms_thinking_fallback_run_scoped(tmp_path: Path):
-    """Attempt 1 runs unarmed; the retry after a degeneration recovery runs with
-    the thinking fallback armed; a FRESH run starts unarmed again (run-scoped
-    reset), and the recovery event advertises the escalation."""
-
-    first_run: list[bool] = []
-    fresh_run: list[bool] = []
-
-    async def scenario():
-        fake_agent = _fallback_observing_agent(first_run)
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-            model_stream_idle_max_recoveries=1,
-        )
-        prompt = "Can you provide real computations for delta attention?"
-        job = RunJobEnvelope(
-            run_id="run-fallback-escalation",
-            thread_id="thread-fallback-escalation",
-            user_id="researcher-1",
-            goal=prompt,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        result = await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: fake_agent,
-        )
-
-        # A brand-new run on the same task context must start unarmed.
-        fresh_agent = _fallback_observing_agent(fresh_run)
-        fresh_job = RunJobEnvelope(
-            run_id="run-fallback-reset",
-            thread_id="thread-fallback-reset",
-            user_id="researcher-1",
-            goal=prompt,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        await run_job(
-            fresh_job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: fresh_agent,
-        )
-        return result, published
-
-    result, events = asyncio.run(scenario())
-
-    assert result == "Recovered with one complete, coherent answer."
-    assert first_run == [False, True]
-    assert fresh_run[0] is False
-    recovery = next(
-        event
-        for event in events
-        if event.get("payload", {}).get("reason") == "reasoning_degeneration"
-    )
-    assert recovery["payload"]["thinking_fallback_armed"] is True
-
-
-def test_degeneration_recovery_respects_disabled_fallback(tmp_path: Path):
-    armed_per_turn: list[bool] = []
-
-    async def scenario():
-        fake_agent = _fallback_observing_agent(armed_per_turn)
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-            model_stream_idle_max_recoveries=1,
-            degeneration_thinking_fallback=False,
-        )
-        prompt = "Can you provide real computations for delta attention?"
-        job = RunJobEnvelope(
-            run_id="run-fallback-disabled",
-            thread_id="thread-fallback-disabled",
-            user_id="researcher-1",
-            goal=prompt,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: fake_agent,
-        )
-        return published
-
-    events = asyncio.run(scenario())
-
-    assert armed_per_turn == [False, False]
-    recovery = next(
-        event
-        for event in events
-        if event.get("payload", {}).get("reason") == "reasoning_degeneration"
-    )
-    assert recovery["payload"]["thinking_fallback_armed"] is False
-
-
-def test_run_job_recovers_from_mid_stream_connection_drop(tmp_path: Path):
-    """The live 2026-08-16 failure: an ``httpx.ReadError`` in the middle of a turn."""
-
-    async def drop_after_a_tool(_call: AgentCall):
-        yield tool_started("execute", "call-eig-1", {"command": "python eig.py"})
-        yield tool_finished("call-eig-1", "eigenvalues: [-2.14, -0.87, 0.13, 1.02, 2.55, 3.31]")
-        raise APIConnectionError(request=httpx.Request("POST", "http://example.test/v1"))
-
-    recovered = (
-        "Resumed after the connection drop: the eigenvalues are "
-        "[-2.14, -0.87, 0.13, 1.02, 2.55, 3.31]."
-    )
-
-    async def scenario():
-        fake_agent = FakeAgent(drop_after_a_tool, [answer(recovered)])
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-            model_stream_idle_max_recoveries=1,
-        )
-        prompt = "Compute the eigenvalues of the matrix and report them."
-        job = RunJobEnvelope(
-            run_id="run-disconnect-recovery",
-            thread_id="thread-disconnect-recovery",
-            user_id="researcher-1",
-            goal=prompt,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        result = await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: fake_agent,
-        )
-        return result, published, fake_agent
-
-    result, events, fake_agent = asyncio.run(scenario())
-
-    assert result == recovered
-    [_, retry] = fake_agent.calls
-    assert "transient provider connection drop" in retry.prompt
-    assert "do NOT re-run a step whose output already exists" in retry.prompt
-    stalled = next(event for event in events if event["event_kind"] == "trace.model.stalled")
-    assert stalled["payload"]["idle_scope"] == "model_disconnect"
-    recovery = next(
-        event
-        for event in events
-        if event.get("payload", {}).get("reason") == "model_stream_disconnect"
-    )
-    assert recovery["payload"]["recovery_index"] == 1
-    # A pure transport drop is NOT a thinking-path collapse: no escalation.
-    assert recovery["payload"]["thinking_fallback_armed"] is False
-    assert events[-1]["event_kind"] == "run.completed"
-
-
-def test_run_job_fails_after_exhausting_disconnect_recoveries(tmp_path: Path):
-    async def drop(_call: AgentCall):
-        raise APIConnectionError(request=httpx.Request("POST", "http://example.test/v1"))
-        yield  # pragma: no cover
-
-    async def scenario():
-        fake_agent = FakeAgent(drop, drop)
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-            model_stream_idle_max_recoveries=1,
-        )
-        job = RunJobEnvelope(
-            run_id="run-disconnect-exhausted",
-            thread_id="thread-disconnect-exhausted",
-            user_id="researcher-1",
-            goal="anything",
-            messages=[{"role": "user", "content": "anything"}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        with pytest.raises(ModelStreamDisconnectedError):
-            await run_job(
-                job,
-                settings,
-                publish_event=publish,
-                agent_factory=lambda *_args, **_kwargs: fake_agent,
-            )
-        return fake_agent
-
-    fake_agent = asyncio.run(scenario())
-    # initial attempt + exactly one bounded recovery, never an infinite loop
-    assert len(fake_agent.calls) == 2
+def test_worker_drops_a_job_that_no_try_can_run(payload: bytes):
+    message, events = _do_job(_worker(_must_not_start), Message(payload))
+
+    assert message.answers == ["term"]
+    assert events == []

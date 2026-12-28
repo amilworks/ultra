@@ -1,106 +1,233 @@
-"""What every image engine has in common: the operations the image service calls, the error for
-a decoder that is not installed, and small helpers of the decoding engines.
+"""What the image service asks of a decoder: the operations, and the requests and answers that
+cross the worker pool with them. Planes, times, levels and channels count from zero.
 """
 
 from __future__ import annotations
 
+import math
 import os
+from abc import ABC, abstractmethod
 from collections.abc import Sequence
-from typing import Any, Protocol, runtime_checkable
+from dataclasses import dataclass
+from typing import Any, NamedTuple
 
-from ultra_deepagents.imaging import hdf5
-from ultra_deepagents.imaging.errors import ImageRequestError, decoding
+import numpy as np
 
-__all__ = ["EngineUnavailable", "ImageEngine"]
+from ultra_deepagents.derivatives.files import FileIdentity
+from ultra_deepagents.imaging.errors import ImageRequestError
+from ultra_deepagents.imaging.pixels import RGB, Window
+
+__all__ = [
+    "SCRUB_MAX_DIMENSION",
+    "XYZ",
+    "AtlasPlan",
+    "Engine",
+    "EngineUnavailable",
+    "ScalarPlan",
+    "ScalarVolume",
+    "View",
+    "check_index",
+    "check_view",
+    "wire_dtype",
+]
+
+# Long edge in pixels of a picture that is shown only while somebody moves through a stack: still
+# sharp in a usual window, and far less to decode and send than a whole plane.
+SCRUB_MAX_DIMENSION = 1024
+
+# The number types that the browser reads; everything else is sent as float32.
+_WIRE_DTYPES = {"uint8": "u1", "uint16": "<u2", "int16": "<i2", "float32": "<f4"}
 
 
-class _Hdf5EngineMixin:
-    """HDF5 data-viewer operations, shared by both engines.
+class EngineUnavailable(RuntimeError):  # noqa: N818 - stable public exception name
+    """The libraries of this decoder are not installed."""
 
-    Unlike raster decode (libbioimage vs stub), an HDF5 file is opened directly with
-    :mod:`h5py`, so the implementation is identical regardless of engine backend. Each
-    op is a thin delegation to :mod:`ultra_deepagents.imaging.hdf5` and runs in the
-    process pool (via ``runner.call``) so a poison file is crash/timeout isolated. The
-    ``name`` hint lets the caller pass the upload's original filename when the on-disk
-    blob path has lost its extension (see :meth:`_maybe_hdf5_viewer_info`)."""
 
-    def _maybe_hdf5_viewer_info(self, path: str, name: str | None = None) -> dict[str, Any] | None:
-        basename = name or os.path.basename(path)
-        if not hdf5.is_hdf5_data_file(basename):
-            return None
-        with decoding(path):
-            return hdf5.build_hdf5_viewer_info(path, original_name=basename)
+class XYZ(NamedTuple):
+    x: int
+    y: int
+    z: int
 
-    def _maybe_hdf5_thumbnail(self, path: str, max_size: int) -> bytes | None:
-        if not hdf5.is_hdf5_data_file(os.path.basename(path)):
-            return None
-        with decoding(path):
-            return hdf5.thumbnail_png(path, max_size=max_size)
+    def __str__(self) -> str:
+        return f"{self.x} x {self.y} x {self.z}"
 
-    def _maybe_hdf5_slice(self, path: str, z: Any) -> bytes | None:
-        if not hdf5.is_hdf5_data_file(os.path.basename(path)):
-            return None
-        with decoding(path):
-            dataset = hdf5.default_dataset_path(path)
-            if not dataset:
-                raise ImageRequestError("no renderable dataset in HDF5 file")
-            return hdf5.slice_png(path, dataset, axis="z", index=None if z is None else int(z))
 
-    def hdf5_dataset_summary(
-        self, path: str, dataset_path: str, *, file_id: str = ""
-    ) -> dict[str, Any]:
-        with decoding(path):
-            return hdf5.dataset_summary(path, dataset_path, file_id=file_id)
+@dataclass(frozen=True)
+class View:
+    """What to show of an image. None leaves the choice to the engine."""
 
-    def hdf5_materials_dashboard(self, path: str, *, file_id: str = "") -> dict[str, Any]:
-        with decoding(path):
-            return hdf5.materials_dashboard(path, file_id=file_id)
+    z: int | None = None
+    t: int | None = None
+    level: int | None = None
+    channels: list[int] | None = None
+    colors: list[RGB] | None = None  # one for each channel, to overlay them
 
-    def hdf5_slice_png(
+
+@dataclass(frozen=True)
+class AtlasPlan:
+    """A stack as a grid of small pictures, plane after plane from left to right."""
+
+    t: int
+    level: int
+    channels: list[int]
+    colors: list[RGB]
+    depth: int
+    columns: int
+    rows: int
+    cell_width: int
+    cell_height: int
+
+
+@dataclass(frozen=True)
+class ScalarPlan:
+    """The numbers of one channel at one time, with one value for every ``downsample`` source
+    values along each axis."""
+
+    channel: int
+    t: int
+    source_size: XYZ
+    downsample: XYZ
+    dtype: str
+    sampling: str  # "nearest" gives stored values, "box" may give the means of several
+    preview_policy: str
+    source: FileIdentity | None = None  # the file must still be this one when it is read
+
+    @property
+    def size(self) -> XYZ:
+        steps = zip(self.source_size, self.downsample, strict=True)
+        return XYZ(*((count + step - 1) // step for count, step in steps))
+
+    @property
+    def wire_dtype(self) -> np.dtype[Any]:
+        return np.dtype(_WIRE_DTYPES[self.dtype])
+
+    @property
+    def byte_count(self) -> int:
+        return math.prod(self.size) * self.wire_dtype.itemsize
+
+
+@dataclass(frozen=True)
+class ScalarVolume:
+    """The numbers of a plan as the browser gets them: little-endian, x fastest."""
+
+    plan: ScalarPlan
+    data: bytes
+    raw_min: float
+    raw_max: float
+
+    def __post_init__(self) -> None:
+        if len(self.data) != self.plan.byte_count:
+            raise ValueError(
+                f"the volume has {len(self.data)} bytes, its plan {self.plan.byte_count}"
+            )
+
+    def headers(self) -> dict[str, str]:
+        plan = self.plan
+        values = {
+            "width": plan.size.x,
+            "height": plan.size.y,
+            "depth": plan.size.z,
+            "dtype": plan.dtype,
+            "bytes-per-voxel": plan.wire_dtype.itemsize,
+            "raw-min": self.raw_min,
+            "raw-max": self.raw_max,
+            "scl-slope": 1.0,
+            "scl-inter": 0.0,
+            "channel": plan.channel,
+            "time": plan.t,
+            "source-width": plan.source_size.x,
+            "source-height": plan.source_size.y,
+            "source-depth": plan.source_size.z,
+            "downsample-x": plan.downsample.x,
+            "downsample-y": plan.downsample.y,
+            "downsample-z": plan.downsample.z,
+            "preview-policy": plan.preview_policy,
+            "sampling": plan.sampling,
+        }
+        return {f"x-volume-{name}": str(value) for name, value in values.items()}
+
+
+class Engine(ABC):
+    """Reads the pixels of image files."""
+
+    @abstractmethod
+    def viewer_info(self, path: str) -> dict[str, Any]:
+        """What the viewer has to know before it asks for pixels."""
+
+    @abstractmethod
+    def tile(self, path: str, view: View, *, col: int, row: int, size: int) -> bytes:
+        """One square of a pyramid level as PNG."""
+
+    @abstractmethod
+    def slice_plane(
         self,
         path: str,
-        dataset_path: str,
+        view: View,
         *,
-        axis: str = "z",
-        index: int | None = None,
-        component: int = 0,
-        feature_ids: str | None = None,
+        full_resolution: bool = True,
+        mask_above: float | None = None,
     ) -> bytes:
-        with decoding(path):
-            return hdf5.slice_png(
-                path,
-                dataset_path,
-                axis=axis,
-                index=index,
-                component=component,
-                feature_ids=feature_ids,
-            )
+        """One plane as PNG. Without ``full_resolution`` it may be smaller, for a picture that is
+        shown only while somebody moves through the stack. ``mask_above`` draws the stored values
+        above it white and all others black."""
 
-    def hdf5_atlas_png(self, path: str, dataset_path: str, **kwargs: Any) -> bytes:
-        with decoding(path):
-            return hdf5.atlas_png(path, dataset_path, **kwargs)
+    @abstractmethod
+    def thumbnail(self, path: str, view: View, *, max_size: int) -> bytes:
+        """One plane as PNG, with ``max_size`` pixels along its long edge at most."""
 
-    def hdf5_scalar_volume(
-        self, path: str, dataset_path: str, *, channel: int = 0
+    @abstractmethod
+    def display_histogram(
+        self, path: str, *, channels: list[int], t: int, bins: int
     ) -> dict[str, Any]:
-        with decoding(path):
-            return hdf5.scalar_volume(path, dataset_path, channel=channel)
+        """Counts over one representative plane, with the same edges for every channel."""
 
-    def hdf5_histogram(
-        self, path: str, dataset_path: str, *, component: int = 0, bins: int = 24, file_id: str = ""
-    ) -> dict[str, Any]:
-        with decoding(path):
-            return hdf5.dataset_histogram(
-                path, dataset_path, component=component, bins=bins, file_id=file_id
-            )
+    @abstractmethod
+    def volume_histogram(self, path: str, *, channel: int, t: int, bins: int) -> dict[str, Any]:
+        """Counts over the stored values of a stack, and the threshold that they suggest."""
 
-    def hdf5_table(
-        self, path: str, dataset_path: str, *, offset: int = 0, limit: int = 12, file_id: str = ""
-    ) -> dict[str, Any]:
-        with decoding(path):
-            return hdf5.table_preview(
-                path, dataset_path, offset=offset, limit=limit, file_id=file_id
-            )
+    @abstractmethod
+    def atlas_plan(self, path: str, view: View) -> AtlasPlan: ...
+
+    @abstractmethod
+    def atlas_windows(self, path: str, plan: AtlasPlan) -> list[Window]:
+        """One window per channel for the whole stack, so that the brightness does not jump from
+        plane to plane."""
+
+    @abstractmethod
+    def atlas_cells(
+        self, path: str, plan: AtlasPlan, windows: Sequence[Window], zs: Sequence[int]
+    ) -> list[Any]:
+        """The pictures of these planes, (cell height, cell width, 3) in 8 bits."""
+
+    @abstractmethod
+    def scalar_plan(self, path: str, *, channel: int, t: int, sampling: str) -> ScalarPlan: ...
+
+    @abstractmethod
+    def scalar_planes(self, path: str, plan: ScalarPlan, zs: Sequence[int]) -> list[Any]:
+        """These planes of the plan, (height, width) in its number type."""
+
+
+def check_index(index: int, field: str, count: int) -> None:
+    if not 0 <= index < count:
+        raise ImageRequestError(
+            f"{field} index {index} is out of range for {field.upper()}={count}"
+        )
+
+
+def check_view(view: View, *, z: int, t: int, channels: int) -> None:
+    """Refuse a plane, a time or a channel that an image with so many of them does not have."""
+    if view.z is not None:
+        check_index(view.z, "z", z)
+    if view.t is not None:
+        check_index(view.t, "time", t)
+    for channel in view.channels or ():
+        check_index(channel, "channel", channels)
+
+
+def wire_dtype(dtype: Any) -> str:
+    """The number type in which stored values of ``dtype`` are sent."""
+    name = np.dtype(dtype).name
+    return name if name in _WIRE_DTYPES else "float32"
 
 
 def _engine_cache_entries() -> int:
@@ -127,142 +254,3 @@ class _BoundedDict(dict):
         super().__setitem__(key, value)
         while len(self) > self._max:
             super().__delitem__(next(iter(self)))
-
-
-# Target long-edge (px) for a non-full-resolution z-scrub frame: the engine reads
-# the smallest pyramid level whose long edge is still >= this, so a transient scrub
-# frame stays crisp at typical viewports while decoding/transferring far less than
-# a native plane. Sub-target planes stay native (no downscale).
-SCRUB_MAX_DIMENSION = 1024
-
-
-class EngineUnavailable(RuntimeError):  # noqa: N818 - stable public exception name
-    """Raised when a backend's native dependencies are not installed."""
-
-
-@runtime_checkable
-class ImageEngine(Protocol):
-    """Decode/convert operations the image service needs from the engine."""
-
-    def meta(self, path: str) -> dict[str, Any]:
-        """Image metadata dict (dims, channels, resolution, ...)."""
-        ...
-
-    def tile(
-        self,
-        path: str,
-        *,
-        level: int,
-        col: int,
-        row: int,
-        tile_size: int = 512,
-        t: int = 0,
-        z: int = 0,
-        channels: Sequence[int] | None = None,
-        colors: Any = None,
-    ) -> bytes:
-        """One embedded tile as PNG (bounded read). ``colors`` enables additive
-        multi-channel LUT compositing."""
-        ...
-
-    def slice_plane(
-        self,
-        path: str,
-        *,
-        z: int | None = None,
-        t: int | None = None,
-        level: int | None = None,
-        channels: Sequence[int] | None = None,
-        colors: Any = None,
-        full_resolution: bool = True,
-        scalar_render_mode: str = "intensity",
-        scalar_threshold_value: float | None = None,
-        scalar_threshold_foreground: str = "above",
-    ) -> bytes:
-        """A 2D plane (z/t) as PNG. ``full_resolution=False`` may read a bounded level."""
-        ...
-
-    def thumbnail(
-        self,
-        path: str,
-        *,
-        max_size: int = 256,
-        z: int | None = None,
-        t: int | None = None,
-        level: int | None = None,
-        channels: Sequence[int] | None = None,
-        colors: Any = None,
-    ) -> bytes:
-        """A thumbnail (or one z-scrub frame when ``z`` is set) as PNG."""
-        ...
-
-    def atlas(
-        self,
-        path: str,
-        *,
-        level: int | None = None,
-        t: int = 0,
-        channels: Sequence[int] | None = None,
-        colors: Any = None,
-    ) -> bytes:
-        """A texture atlas (z-stack -> 2D grid) as PNG. ``colors`` enables
-        additive multi-channel LUT compositing of the stack."""
-        ...
-
-    def histogram(
-        self,
-        path: str,
-        *,
-        bins: int = 256,
-        channels: Sequence[int] | None = None,
-        t: int = 0,
-        scope: str = "volume",
-    ) -> dict[str, Any]:
-        """Per-channel intensity histogram."""
-        ...
-
-    def viewer_info(self, path: str, name: str | None = None) -> dict[str, Any]:
-        """Structured viewer metadata (axis_sizes, channels, spacing, tile_scheme).
-
-        ``name`` is the upload's original filename, used to detect HDF5-data files
-        when the on-disk blob path has lost its extension."""
-        ...
-
-    def scalar_volume(
-        self, path: str, *, channel: int = 0, t: int = 0, sampling: str = "box"
-    ) -> dict[str, Any]:
-        """Raw float volume bytes + dims/dtype/min/max for client-side rendering."""
-        ...
-
-
-def _robust_window(values, np) -> tuple[float, float]:
-    """A robust [p1, p99] intensity window for a 1-D value array — the same
-    convention the atlas/fusion paths use. Missing (NaN) and infinite values do not count.
-    Guarantees hi > lo so the mapping never divides by zero on a constant region."""
-    values = values[np.isfinite(values)]
-    if values.size == 0:
-        return (0.0, 1.0)
-    lo, hi = (float(v) for v in np.percentile(values, (1.0, 99.0)))
-    if not hi > lo:
-        hi = lo + 1.0
-    return (lo, hi)
-
-
-def _window_to_uint8(arr, windows, np):
-    """Map a float array — (H,W) or (C,H,W) — to uint8 by applying a per-channel
-    [lo,hi] window: ``out = clip((v - lo) / (hi - lo), 0, 1) * 255``.
-
-    The window is supplied by the caller (one GLOBAL window per image), so EVERY tile
-    of an image maps identically — this is what kills the per-tile contrast stretch
-    (the checkerboard) that libbioimage's ``-depth 8,D,U`` produces on tiled reads.
-    A missing value (NaN) is black. Pure + unit-tested. Preserves the input rank (2-D
-    stays 2-D)."""
-    single = arr.ndim == 2
-    a = arr[np.newaxis, ...] if single else arr
-    out = np.empty(a.shape, dtype="uint8")
-    for c in range(a.shape[0]):
-        lo, hi = windows[c] if c < len(windows) else (windows[-1] if windows else (0.0, 1.0))
-        scale = 255.0 / max(float(hi) - float(lo), 1e-6)
-        scaled = (a[c].astype("float32") - float(lo)) * scale
-        out[c] = np.fmin(np.fmax(scaled, 0.0), 255.0).astype("uint8")
-    return out[0] if single else out

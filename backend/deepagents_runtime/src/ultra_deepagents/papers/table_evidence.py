@@ -37,6 +37,7 @@ from enum import Enum
 from typing import Any, NoReturn, cast
 
 PAPER_TABLE_EVIDENCE_SCHEMA = "ultra.paper-table-evidence.v2"
+DEPLOYMENT_ATTESTATION_SCHEMA = "ultra.qwen-vlm-deployment-attestation.v1"
 CANONICAL_JSON_PROFILE = "ultra.canonical-json.v1"
 
 PROMPT_INJECTION_NEUTRALITY = {
@@ -479,6 +480,13 @@ def _unit(value: Any, path: str) -> str | None:
     return unit
 
 
+def _qwen_model(value: Any, path: str) -> str:
+    model_id = _text(value, path, maximum=256)
+    if _QWEN_MODEL_RE.search(model_id) is None:
+        _fail("non_qwen_model", path, "model ID must identify a Qwen model")
+    return model_id
+
+
 def _immutable_revision(value: Any, path: str) -> str:
     revision = _text(value, path, maximum=256)
     if revision.casefold() in _MUTABLE_REVISIONS:
@@ -648,9 +656,7 @@ def _parse_inference(value: Any) -> QwenInferenceBinding:
             "model_input_height_px",
         },
     )
-    model_id = _text(inference["model_id"], "$.inference.model_id", maximum=256)
-    if _QWEN_MODEL_RE.search(model_id) is None:
-        _fail("non_qwen_model", "$.inference.model_id", "model ID must identify a Qwen model")
+    model_id = _qwen_model(inference["model_id"], "$.inference.model_id")
     response_model_id = _text(
         inference["response_model_id"], "$.inference.response_model_id", maximum=256
     )
@@ -763,7 +769,9 @@ def _parse_expected_columns(value: Any) -> tuple[ExpectedColumnIdentity, ...]:
     return tuple(parsed)
 
 
-def _parse_extraction_spec(value: Any, *, render: RenderBinding) -> ExtractionSpecBinding:
+def parse_extraction_spec(value: Any, *, width_px: int, height_px: int) -> ExtractionSpecBinding:
+    """Validate what is asked for, on a page that is rendered in this size."""
+
     spec = _mapping(value, "$.extraction_spec")
     _require_exact_keys(
         spec,
@@ -840,8 +848,8 @@ def _parse_extraction_spec(value: Any, *, render: RenderBinding) -> ExtractionSp
     source_region = _bbox(
         spec["source_region_px"],
         "$.extraction_spec.source_region_px",
-        width_px=render.width_px,
-        height_px=render.height_px,
+        width_px=width_px,
+        height_px=height_px,
     )
     return ExtractionSpecBinding(
         identity_mode=cast(str, mode),
@@ -1279,7 +1287,7 @@ def _validate_cell_geometry(
     inference: QwenInferenceBinding,
 ) -> None:
     located = [cell for cell in table.cells if cell.bbox_px is not None]
-    bbox_owner: dict[tuple[float, float, float, float], tuple[str, str]] = {}
+    bbox_owner: dict[tuple[float, ...], tuple[str, str]] = {}
     for cell in located:
         assert cell.bbox_px is not None
         key = tuple(cell.bbox_px.as_list())
@@ -1580,6 +1588,42 @@ def canonical_json_bytes(value: Any) -> bytes:
         )
 
 
+def parse_deployment_attestation(payload: bytes) -> dict[str, Any]:
+    """Validate the statement of which model and runtime an endpoint serves."""
+
+    try:
+        document = json.loads(payload)
+    except ValueError:
+        _fail("invalid_attestation", "$", "expected JSON")
+    attestation = dict(_mapping(document, "$"))
+    _require_exact_keys(
+        attestation,
+        "$",
+        required={
+            "schema",
+            "authority",
+            "request_model_id",
+            "model_id",
+            "model_revision",
+            "runtime_identity",
+            "response_system_fingerprint",
+        },
+    )
+    if attestation["schema"] != DEPLOYMENT_ATTESTATION_SCHEMA:
+        _fail("unsupported_schema", "$.schema", f"expected {DEPLOYMENT_ATTESTATION_SCHEMA!r}")
+    _identifier(attestation["authority"], "$.authority")
+    _text(attestation["request_model_id"], "$.request_model_id", maximum=256)
+    _qwen_model(attestation["model_id"], "$.model_id")
+    _immutable_revision(attestation["model_revision"], "$.model_revision")
+    _runtime_identity(attestation["runtime_identity"], "$.runtime_identity")
+    _optional_text(
+        attestation["response_system_fingerprint"], "$.response_system_fingerprint", maximum=256
+    )
+    if canonical_json_bytes(attestation) != payload:  # also when a key was given twice
+        _fail("noncanonical_json", "$", f"expected {CANONICAL_JSON_PROFILE}")
+    return attestation
+
+
 def seal_paper_table_evidence(payload: Mapping[str, Any]) -> dict[str, Any]:
     """Validate an unsealed closed-schema payload and append its canonical digest."""
 
@@ -1601,7 +1645,11 @@ def seal_paper_table_evidence(payload: Mapping[str, Any]) -> dict[str, Any]:
     )
     source = _parse_source(payload["source"])
     inference = _parse_inference(payload["inference"])
-    extraction_spec = _parse_extraction_spec(payload["extraction_spec"], render=source.render)
+    extraction_spec = parse_extraction_spec(
+        payload["extraction_spec"],
+        width_px=source.render.width_px,
+        height_px=source.render.height_px,
+    )
     table = _parse_table(payload["table"], render=source.render, region=source.region)
     prompt_metadata = _parse_prompt_injection_neutrality(payload["prompt_injection_neutrality"])
     cross_check = (

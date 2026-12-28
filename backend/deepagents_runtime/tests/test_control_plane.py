@@ -19,7 +19,6 @@ from typing import Any
 
 import pytest
 from ultra_deepagents import control_plane
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.control_plane import (
     Conflict,
@@ -32,6 +31,7 @@ from ultra_deepagents.control_plane import (
     is_temporary,
     with_retries,
 )
+from ultra_deepagents.settings import RuntimeSettings
 
 TOKEN = "worker-secret"
 
@@ -135,12 +135,7 @@ def _sent_identity(server: _Server) -> dict[str, str]:
 
 
 def test_a_run_sends_its_owner_its_lease_and_the_worker_token(server: _Server) -> None:
-    settings = RuntimeSettings(
-        openai_base_url="http://model.test/v1",
-        openai_model="model",
-        control_base_url=server.url + "/",
-        control_worker_token=TOKEN,
-    )
+    settings = RuntimeSettings(control_base_url=server.url + "/", control_worker_token=TOKEN)
 
     ControlPlane.for_run(settings, _context()).request("GET", "/v2/runs/run-1")
 

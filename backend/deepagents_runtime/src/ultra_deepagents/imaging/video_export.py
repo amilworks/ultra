@@ -16,14 +16,13 @@ import secrets
 import subprocess
 import tempfile
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
 from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, urlencode
 
+from ultra_deepagents.control_plane import ControlPlane, ControlPlaneError, Identity
 from ultra_deepagents.derivatives.errors import (
     PROGRAM_OUTPUT_LIMIT,
     DeterministicDerivativeError,
@@ -42,6 +41,9 @@ from ultra_deepagents.derivatives.files import (
     write_atomic,
 )
 from ultra_deepagents.derivatives.locks import DerivativeTarget, publication_lock, work_lock
+from ultra_deepagents.imaging.constants import MAX_COMPOSITE_CHANNELS
+from ultra_deepagents.imaging.engine_api import SCRUB_MAX_DIMENSION
+from ultra_deepagents.settings import RuntimeSettings
 
 VIDEO_MANIFEST_SCHEMA = "ultra.image-video-export-manifest.v1"
 VIDEO_RECIPE_SCHEMA = "ultra.image-video-export-recipe.v1"
@@ -49,6 +51,17 @@ VIDEO_RENDERER_REVISION = "ultra.slice-video-renderer.v1"
 VIDEO_STATUS_SCHEMA = "ultra.image-video-export-status.v1"
 MAX_FRAME_BYTES = 64 << 20
 MAX_MARKER_BYTES = 1 << 20
+
+# The control plane writes its recipes within the same limits: backend/shared/imaging_limits.json.
+FRAMES_PER_SECOND = 24
+MAX_FRAMES = 1200
+MAX_ENHANCEMENT_LENGTH = 128
+# x264 takes no larger picture.
+MAX_ENCODED_EDGE = 16_384
+# The control plane starts a video again that shows no progress for ten minutes.
+FRAME_TIMEOUT_SECONDS = 180
+ENCODER_TIMEOUT_SECONDS = 300
+
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _RESOURCE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
@@ -151,14 +164,14 @@ def _validate_recipe(recipe: dict[str, Any], render_id: str, resource_id: str) -
         "complete",
     }:
         raise DeterministicDerivativeError("invalid_video_recipe")
-    if _strict_int(ordered["fps"], minimum=1, field="fps") != 24:
+    if _strict_int(ordered["fps"], minimum=1, field="fps") != FRAMES_PER_SECOND:
         raise DeterministicDerivativeError("unsupported_video_recipe")
     source_count = _strict_int(ordered["source_frame_count"], minimum=2, field="source_frame_count")
     expected_source_count = axes["Z"] if ordered["mode"] == "z_sweep" else axes["T"]
     if source_count != expected_source_count:
         raise DeterministicDerivativeError("invalid_video_recipe")
     raw_indices = ordered["frame_indices"]
-    if not isinstance(raw_indices, list) or not raw_indices or len(raw_indices) > 1200:
+    if not isinstance(raw_indices, list) or not 1 <= len(raw_indices) <= MAX_FRAMES:
         raise DeterministicDerivativeError("invalid_video_recipe")
     indices = [_strict_int(value, field="frame_indices") for value in raw_indices]
     if indices != sorted(set(indices)) or indices[0] != 0 or indices[-1] != source_count - 1:
@@ -170,7 +183,7 @@ def _validate_recipe(recipe: dict[str, Any], render_id: str, resource_id: str) -
     if fixed_z >= axes["Z"] or fixed_t >= axes["T"]:
         raise DeterministicDerivativeError("invalid_video_recipe")
     channels = ordered["channels"]
-    if not isinstance(channels, list) or not (1 <= len(channels) <= 8):
+    if not isinstance(channels, list) or not 1 <= len(channels) <= MAX_COMPOSITE_CHANNELS:
         raise DeterministicDerivativeError("invalid_video_recipe")
     normalized_channels = [_strict_int(value, field="channels") for value in channels]
     if len(set(normalized_channels)) != len(normalized_channels) or any(
@@ -188,11 +201,14 @@ def _validate_recipe(recipe: dict[str, Any], render_id: str, resource_id: str) -
         raise DeterministicDerivativeError("invalid_video_recipe")
     if ordered["strict_scalar_slice"] and len(normalized_channels) != 1:
         raise DeterministicDerivativeError("invalid_video_recipe")
-    if not isinstance(ordered["enhancement"], str) or len(ordered["enhancement"]) > 128:
+    enhancement = ordered["enhancement"]
+    if not isinstance(enhancement, str) or len(enhancement) > MAX_ENHANCEMENT_LENGTH:
         raise DeterministicDerivativeError("invalid_video_recipe")
     if not isinstance(ordered["negative"], bool) or ordered["full_resolution"] is not False:
         raise DeterministicDerivativeError("invalid_video_recipe")
-    if _strict_int(ordered["max_frame_edge"], minimum=1, field="max_frame_edge") != 1024:
+    # Frames are asked for without their full resolution, and then have this size at most.
+    frame_edge = _strict_int(ordered["max_frame_edge"], minimum=1, field="max_frame_edge")
+    if frame_edge != SCRUB_MAX_DIMENSION:
         raise DeterministicDerivativeError("unsupported_video_recipe")
     mode = ordered["scalar_render_mode"]
     if mode not in {"intensity", "mask"}:
@@ -305,22 +321,17 @@ def _png_dimensions(data: bytes) -> tuple[int, int]:
         raise DeterministicDerivativeError("invalid_video_frame")
     width = int.from_bytes(data[16:20], "big")
     height = int.from_bytes(data[20:24], "big")
-    if width < 1 or height < 1 or width > 16384 or height > 16384:
+    if not (1 <= width <= MAX_ENCODED_EDGE and 1 <= height <= MAX_ENCODED_EDGE):
         raise DeterministicDerivativeError("invalid_video_frame")
     return width, height
 
 
-def _frame_url(
-    control_base_url: str,
-    resource_id: str,
-    recipe: dict[str, Any],
-    source_index: int,
-    render_id: str,
-) -> str:
+def _frame_path(job: dict[str, Any], source_index: int) -> str:
+    recipe = job["recipe"]
     query: dict[str, str] = {
         "axis": "z",
         "full_resolution": "false",
-        "cache_key": f"video-v1:{render_id}",
+        "cache_key": f"video-v1:{job['render_id']}",
     }
     if recipe["mode"] == "z_sweep":
         query.update({"z": str(source_index), "t": str(recipe["fixed_t"])})
@@ -342,45 +353,29 @@ def _frame_url(
             )
             query["scalar_threshold_foreground"] = "above"
     return (
-        control_base_url.rstrip("/")
-        + "/v2/internal/uploads/"
-        + urllib.parse.quote(resource_id, safe="")
-        + "/render-frame?"
-        + urllib.parse.urlencode(query)
+        f"/v2/internal/uploads/{quote(job['resource_id'], safe='')}/render-frame?{urlencode(query)}"
     )
 
 
-def _fetch_frame(
-    url: str, *, worker_token: str, owner_user_id: str, owner_org_id: str, owner_role: str
-) -> bytes:
-    request = urllib.request.Request(
-        url,
-        headers={
-            "Accept": "image/png",
-            "X-Ultra-Worker-Token": worker_token,
-            "X-Ultra-User-Id": owner_user_id,
-            "X-Ultra-Org-Id": owner_org_id,
-            "X-Ultra-Role": owner_role,
-        },
-        method="GET",
-    )
+def _fetch_frame(control: ControlPlane, path: str) -> bytes:
     try:
-        with urllib.request.urlopen(request, timeout=180) as response:
-            content_type = response.headers.get_content_type()
-            data = response.read(MAX_FRAME_BYTES + 1)
-    except urllib.error.HTTPError as exc:
-        with suppress(Exception):
-            exc.read(4096)
-        if exc.code == 404:
+        frame, media_type = control.download(
+            path,
+            max_bytes=MAX_FRAME_BYTES,
+            timeout=FRAME_TIMEOUT_SECONDS,
+            headers={"Accept": "image/png"},
+        )
+    except ControlPlaneError as exc:
+        if exc.status == 404:
             raise StaleDerivativeJobError("source_generation_changed") from exc
-        if exc.code in {400, 413, 415, 422}:
+        if exc.status in {400, 413, 415, 422}:
             raise DeterministicDerivativeError("video_frame_request_rejected") from exc
+        if exc.status == 200:  # more bytes than any frame has
+            raise DeterministicDerivativeError("invalid_video_frame") from exc
         raise TransientDerivativeError("video_frame_service_unavailable") from exc
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise TransientDerivativeError("video_frame_service_unavailable") from exc
-    if content_type != "image/png" or len(data) == 0 or len(data) > MAX_FRAME_BYTES:
+    if media_type != "image/png" or not frame:
         raise DeterministicDerivativeError("invalid_video_frame")
-    return data
+    return frame
 
 
 def _manifest_ready(job: dict[str, Any]) -> bool:
@@ -436,22 +431,14 @@ def _manifest_ready(job: dict[str, Any]) -> bool:
 
 def _frame_reader(job: dict[str, Any]) -> Callable[[int], bytes]:
     """How this job gets one PNG frame from the control plane, by its index in the source."""
-    base_url = os.environ.get("ULTRA_CONTROL_BASE_URL", "").strip()
-    worker_token = os.environ.get("ULTRA_CONTROL_WORKER_TOKEN", "").strip()
-    parsed = urllib.parse.urlparse(base_url)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc or not worker_token:
+    settings = RuntimeSettings.from_env()
+    if not settings.control_worker_token:
         raise TransientDerivativeError("video_frame_service_not_configured")
-
-    def read(source_index: int) -> bytes:
-        return _fetch_frame(
-            _frame_url(base_url, job["resource_id"], job["recipe"], source_index, job["render_id"]),
-            worker_token=worker_token,
-            owner_user_id=job["owner_user_id"],
-            owner_org_id=job["owner_org_id"],
-            owner_role=job["owner_role"],
-        )
-
-    return read
+    owner = Identity(
+        user_id=job["owner_user_id"], org_id=job["owner_org_id"], role=job["owner_role"]
+    )
+    control = ControlPlane(settings.control_base_url, settings.control_worker_token, owner)
+    return lambda source_index: _fetch_frame(control, _frame_path(job, source_index))
 
 
 class _Encoder:
@@ -546,7 +533,8 @@ class _Encoder:
         """Wait until the video is complete."""
         try:
             self._frames.close()
-            complete = self._process.wait(timeout=300) == 0 and self._output.stat().st_size > 0
+            finished = self._process.wait(timeout=ENCODER_TIMEOUT_SECONDS) == 0
+            complete = finished and self._output.stat().st_size > 0
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise self._failure() from exc
         if not complete:

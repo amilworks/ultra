@@ -666,6 +666,25 @@ type AdminHourRuns struct {
 	Failed    int
 }
 
+// AdminRunActivity sums up the events of a run, and holds its lease. A field is nil or empty
+// when there is no such event, or no lease.
+type AdminRunActivity struct {
+	EventCount        int
+	MessageDeltaCount int
+	ToolCallCount     int
+	ArtifactCount     int
+	HeartbeatCount    int
+	FirstDeltaAt      *time.Time
+	FirstToolAt       *time.Time
+	FirstArtifactAt   *time.Time
+	LastEventKind     string
+	LastEventAt       *time.Time
+	LastEventSequence *int64
+	LastToolName      string
+	LastToolAt        *time.Time
+	Lease             *RunLeaseRecord
+}
+
 // AdminToolUsage counts the runs that called a tool, and how these runs ended.
 type AdminToolUsage struct {
 	ToolName  string
@@ -1139,6 +1158,9 @@ type WorkerHeartbeatRecord struct {
 	LastHeartbeatAt time.Time `json:"last_heartbeat_at"`
 	UpdatedAt       time.Time `json:"updated_at"`
 	Metadata        JSONMap   `json:"metadata"`
+	// ReadAt is when the store read the heartbeat, by the clock that it stamps
+	// heartbeats with.
+	ReadAt time.Time `json:"-"`
 }
 
 type CreateUserInput struct {

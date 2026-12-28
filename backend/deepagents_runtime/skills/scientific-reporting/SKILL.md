@@ -132,10 +132,9 @@ genuinely empty, and then say so explicitly:
 - **Render proof is required, not optional.** The completion guard withholds
   completion while an `.html` deliverable lacks passing headless-render
   evidence. Verify the FINAL built file (not a draft): load it in headless
-  Chromium (`PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright`) with
-  network disabled, require zero console errors and zero page errors, and
-  exercise at least one interaction, asserting its effect (a readout changes,
-  canvas pixels change). Only on a pass, write the evidence JSON — at minimum
+  Chromium (Playwright finds it by itself) with network disabled, require
+  zero console errors and zero page errors, and exercise at least one
+  interaction, asserting its effect (a readout changes, canvas pixels change). Only on a pass, write the evidence JSON — at minimum
   `{"console_errors": [], "page_errors": []}` — to
   `/workspace/diagnostics/report_preview/<page>.console.json`. Never write
   the evidence file for a failing page; fix the page instead.

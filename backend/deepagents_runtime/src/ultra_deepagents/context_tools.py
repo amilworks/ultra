@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 import shutil
 from collections.abc import Iterable
+from io import BufferedReader
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -21,7 +23,10 @@ from ultra_deepagents.code_execution.git_staging import (
     validate_ref,
 )
 from ultra_deepagents.context import AgentRunContext
-from ultra_deepagents.deepagents_compat import DEEPAGENTS_WRITE_FILE_DESCRIPTION
+from ultra_deepagents.run_folders import RunFolder, copy_open_file
+from ultra_deepagents.tool_support import ToolFailure
+
+logger = logging.getLogger(__name__)
 
 # Uploads a mid-run steer attached, keyed by run id. AgentRunContext is frozen
 # at run start, so files that arrive later need a second authority source —
@@ -78,16 +83,20 @@ def artifact_manifest_text(context: AgentRunContext) -> str:
     return json.dumps(build_prior_artifact_manifest(context), indent=2, sort_keys=True)
 
 
+def selected_upload_ids(context: AgentRunContext) -> list[str]:
+    """The uploads a run may read: those of the request, then those of its steering messages."""
+    return _unique_upload_file_ids(
+        (*context.selected_file_ids, *sorted(steer_authorized_file_ids(context.run_id)))
+    )
+
+
 def stage_uploaded_files(
     context: AgentRunContext,
     *,
     upload_roots: Iterable[str | Path] = (),
     file_ids: Iterable[str] | str | None = None,
 ) -> dict[str, Any]:
-    steer_authorized = steer_authorized_file_ids(context.run_id)
-    selected = _unique_upload_file_ids(
-        tuple(context.selected_file_ids) + tuple(sorted(steer_authorized))
-    )
+    selected = selected_upload_ids(context)
     requested = _unique_upload_file_ids(file_ids if file_ids is not None else selected)
     selected_set = set(selected)
     rejected = [file_id for file_id in requested if file_id not in selected_set]
@@ -111,8 +120,7 @@ def stage_uploaded_files(
             "rejected_file_ids": [],
         }
 
-    roots = _resolved_upload_roots(upload_roots)
-    stage_root = Path(context.workspace_root).expanduser().resolve() / "staged_uploads"
+    roots = resolved_upload_roots(upload_roots)
     staged_files: list[dict[str, Any]] = []
     missing: list[str] = []
     for file_id in requested:
@@ -121,16 +129,8 @@ def stage_uploaded_files(
             missing.append(file_id)
             continue
         target_name = _uploaded_original_name(source.name, file_id)
-        token = _safe_path_token(file_id)
-        target = stage_root / token / target_name
-        is_bundle = _stage_source_into(source, target)
-        staged_file = {
-            "file_id": file_id,
-            "source_path": str(source),
-            "staged_path": str(target),
-            "sandbox_path": f"/workspace/staged_uploads/{token}/{target_name}",
-            "kind": "directory" if is_bundle else "file",
-        }
+        name = f"staged_uploads/{_safe_path_token(file_id)}/{target_name}"
+        staged_file = {"file_id": file_id, **_stage_upload(context, source, name)}
         if binding := _selected_resource_binding(context, file_id=file_id):
             staged_file.update(binding)
         staged_files.append(staged_file)
@@ -156,15 +156,14 @@ def stage_catalog_resources(
     the run owner's read access is already enforced there. Each resource is located
     in the shared upload store by id (same store ``stage_uploaded_files`` reads) and
     copied in — either a single-file blob OR a directory bundle (e.g. an OME-Zarr
-    committed under ``bundles/{id}/``), which is staged as a whole tree via
-    ``copytree`` (see :func:`_stage_source_into`); resources with no locally stored
+    committed under ``bundles/{id}/``), which is staged as a whole tree
+    (see :func:`_stage_upload`); resources with no locally stored
     file are reported under ``unavailable`` so the agent can fall back (e.g. to
     BisQue) instead of silently missing data. The resource id is re-validated against
     the safe id charset before it reaches any filesystem glob — defense-in-depth so
     the worker enforces its own invariant rather than trusting the upstream id shape.
     """
-    roots = _resolved_upload_roots(upload_roots)
-    stage_root = Path(context.workspace_root).expanduser().resolve() / "staged_resources"
+    roots = resolved_upload_roots(upload_roots)
     staged: list[dict[str, Any]] = []
     unavailable: list[dict[str, Any]] = []
     for resource in resources:
@@ -185,16 +184,11 @@ def stage_catalog_resources(
             )
             continue
         target_name = _uploaded_original_name(source.name, resource_id)
-        token = _safe_path_token(resource_id)
-        target = stage_root / token / target_name
-        is_bundle = _stage_source_into(source, target)
+        name = f"staged_resources/{_safe_path_token(resource_id)}/{target_name}"
         staged_resource = {
             "resource_id": resource_id,
             "original_name": target_name,
-            "source_path": str(source),
-            "staged_path": str(target),
-            "sandbox_path": f"/workspace/staged_resources/{token}/{target_name}",
-            "kind": "directory" if is_bundle else "file",
+            **_stage_upload(context, source, name),
         }
         staged_resource.update(_catalog_resource_binding(resource, resource_id=resource_id))
         staged.append(staged_resource)
@@ -203,6 +197,16 @@ def stage_catalog_resources(
         "staged_resources": staged,
         "unavailable": unavailable,
     }
+
+
+def staged_upload_id(context: AgentRunContext, file: Path) -> str:
+    """The id of the upload that a file of the run was copied from. Empty for any other file."""
+    workspace = RunFolder(context.workspace_root).path
+    if file.is_relative_to(workspace):
+        match file.relative_to(workspace).parts:
+            case ("staged_uploads" | "staged_resources", upload_id, _, *_):
+                return upload_id
+    return ""
 
 
 def stage_git_repo(
@@ -229,16 +233,14 @@ def stage_git_repo(
     except GitStageError as exc:
         return {"ok": False, "error": exc.code, "message": exc.message}
 
-    slug = repo_slug(url)
-    workspace_root = Path(context.workspace_root).expanduser().resolve()
-    stage_root = workspace_root / "staged_repos"
-    target = stage_root / slug
+    name = f"staged_repos/{repo_slug(url)}"
+    workspace = RunFolder(context.workspace_root)
     try:
-        info = clone_repo_to_dir(url, target, ref=clean_ref, commit=clean_commit, config=config)
+        with workspace.replace(name) as new:
+            info = clone_repo_to_dir(url, new, ref=clean_ref, commit=clean_commit, config=config)
     except GitStageError as exc:
-        # git stderr can carry absolute host paths; relativize them to the sandbox
-        # mapping so a deliberately-failing clone cannot leak host filesystem layout.
-        message = exc.message.replace(str(workspace_root), "/workspace")
+        # What git says can hold the path of the clone on this host.
+        message = exc.message.replace(str(new), f"/workspace/{name}")
         return {"ok": False, "error": exc.code, "message": message, "repo_url": url}
 
     return {
@@ -248,8 +250,8 @@ def stage_git_repo(
         "resolved_commit": info["resolved_commit"],
         "file_count": info["file_count"],
         "total_bytes": info["total_bytes"],
-        "staged_path": str(target),
-        "sandbox_path": f"/workspace/staged_repos/{slug}",
+        "staged_path": str(workspace.path / name),
+        "sandbox_path": f"/workspace/{name}",
     }
 
 
@@ -283,33 +285,22 @@ def stage_artifact(
             "path": path,
         }
 
-    source = _artifact_source_path(context, descriptor)
-    if source is None:
-        return {
-            "ok": False,
-            "error": "artifact_source_not_resolved",
-            "artifact": _public_descriptor(descriptor),
-        }
-    if not source.exists() or not source.is_file():
-        return {
-            "ok": False,
-            "error": "artifact_file_missing",
-            "source_path": str(source),
-            "artifact": _public_descriptor(descriptor),
-        }
+    artifact = _public_descriptor(descriptor)
+    try:
+        source_name, source = _open_artifact(context, descriptor)
+    except ToolFailure as failure:
+        return {"ok": False, "error": failure.code, "artifact": artifact}
 
-    stage_root = Path(context.workspace_root).expanduser().resolve() / "staged_artifacts"
     run_id = _safe_path_token(str(descriptor.get("run_id") or "prior_run"))
-    target_name = _safe_path_token(source.name) or "artifact"
-    target = stage_root / run_id / target_name
-    target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source, target)
+    name = f"staged_artifacts/{run_id}/{_safe_path_token(source_name) or 'artifact'}"
+    workspace = RunFolder(context.workspace_root)
+    with source, workspace.replace(name) as new:
+        copy_open_file(source, new)
     return {
         "ok": True,
-        "artifact": _public_descriptor(descriptor),
-        "source_path": str(source),
-        "staged_path": str(target),
-        "sandbox_path": f"/workspace/staged_artifacts/{run_id}/{target_name}",
+        "artifact": artifact,
+        "staged_path": str(workspace.path / name),
+        "sandbox_path": f"/workspace/{name}",
     }
 
 
@@ -399,170 +390,6 @@ def build_git_tools(config: GitStagingConfig) -> list[Any]:
     return [stage_git_repo_for_analysis]
 
 
-def build_tool_capability_manifest(
-    registered_tools: Iterable[Any],
-    *,
-    available_subagents: Iterable[dict[str, Any]] = (),
-    compute_resources: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Build the model-visible manifest for the active Deep Agents tool surface."""
-    registered_tool_names = sorted(
-        {
-            str(getattr(tool_obj, "name", "") or "").strip()
-            for tool_obj in registered_tools
-            if str(getattr(tool_obj, "name", "") or "").strip()
-        }
-    )
-    subagent_descriptors = _public_subagent_descriptors(available_subagents)
-    builtin_tools = [
-        {
-            "name": "execute",
-            "category": "sandbox",
-            "purpose": "Run shell or Python commands in the per-run /workspace sandbox.",
-        },
-        {
-            "name": "write_file",
-            "category": "filesystem",
-            "purpose": DEEPAGENTS_WRITE_FILE_DESCRIPTION,
-        },
-        {
-            "name": "read_file",
-            "category": "filesystem",
-            "purpose": "Read text files from /workspace, /outputs, /memories, or staged artifacts.",
-        },
-        {
-            "name": "edit_file",
-            "category": "filesystem",
-            "purpose": "Patch existing text files without rewriting them from scratch.",
-        },
-        {
-            "name": "ls",
-            "category": "filesystem",
-            "purpose": "Inspect directory contents under the active backend routes.",
-        },
-        {
-            "name": "glob",
-            "category": "filesystem",
-            "purpose": "Find files by pattern under the active backend routes.",
-        },
-        {
-            "name": "grep",
-            "category": "filesystem",
-            "purpose": "Search text files under the active backend routes.",
-        },
-        {
-            "name": "write_todos",
-            "category": "planning",
-            "purpose": "Track multi-step task progress during autonomous work.",
-        },
-    ]
-    if subagent_descriptors:
-        builtin_tools.append(
-            {
-                "name": "task",
-                "category": "delegation",
-                "purpose": (
-                    "Launch one of the available scoped subagents for isolated, "
-                    "multi-step work and reconcile its final report."
-                ),
-            }
-        )
-    manifest: dict[str, Any] = {
-        "deepagents_builtin_tools": builtin_tools,
-        "registered_tools": registered_tool_names,
-        "available_subagents": subagent_descriptors,
-        "selected_tool_names": (
-            "The current run may include selected_tool_names in runtime context. "
-            "Use domain tools only when they are relevant to the user goal."
-        ),
-        "storage": {
-            "workspace": "/workspace",
-            "outputs": "/outputs",
-            "memories": "/memories",
-            "staged_uploads": "/workspace/staged_uploads",
-            "staged_artifacts": "/workspace/staged_artifacts",
-            "staged_repos": "/workspace/staged_repos",
-            "staged_resources": "/workspace/staged_resources",
-        },
-    }
-    if compute_resources:
-        manifest["compute_resources"] = compute_resources
-    return manifest
-
-
-def _public_subagent_descriptors(
-    subagents: Iterable[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    descriptors: list[dict[str, Any]] = []
-    for subagent in subagents:
-        name = str(subagent.get("name") or "").strip()
-        description = str(subagent.get("description") or "").strip()
-        if not name or not description:
-            continue
-        descriptor = {"name": name, "description": description}
-        tool_names = sorted(
-            {
-                str(getattr(tool_obj, "name", "") or "").strip()
-                for tool_obj in subagent.get("tools") or []
-                if str(getattr(tool_obj, "name", "") or "").strip()
-            }
-        )
-        if tool_names:
-            descriptor["tool_names"] = tool_names
-        response_format = _public_response_format_descriptor(subagent.get("response_format"))
-        if response_format:
-            descriptor["response_format"] = response_format
-        descriptors.append(descriptor)
-    return descriptors
-
-
-def _public_response_format_descriptor(response_format: Any) -> dict[str, Any]:
-    if not isinstance(response_format, dict):
-        return {}
-    schema_type = str(response_format.get("type") or "").strip()
-    raw_required = response_format.get("required")
-    required = [
-        str(item).strip()
-        for item in (raw_required if isinstance(raw_required, list | tuple) else [])
-        if str(item).strip()
-    ]
-    properties = response_format.get("properties")
-    property_names = (
-        sorted(str(key).strip() for key in properties if str(key).strip())
-        if isinstance(properties, dict)
-        else []
-    )
-    descriptor: dict[str, Any] = {}
-    if schema_type:
-        descriptor["type"] = schema_type
-    if required:
-        descriptor["required"] = required
-    if property_names:
-        descriptor["properties"] = property_names
-    return descriptor
-
-
-def build_tool_capability_manifest_tool(
-    registered_tools: Iterable[Any],
-    *,
-    available_subagents: Iterable[dict[str, Any]] = (),
-    compute_resources: dict[str, Any] | None = None,
-) -> Any:
-    """Expose a compact, model-visible manifest of the active tool surface."""
-    manifest = build_tool_capability_manifest(
-        registered_tools,
-        available_subagents=available_subagents,
-        compute_resources=compute_resources,
-    )
-
-    @tool
-    def tool_capability_manifest() -> str:
-        """Return the active Deep Agents tool categories, storage paths, and registered app tools."""
-        return json.dumps(manifest, indent=2, sort_keys=True)
-
-    return tool_capability_manifest
-
-
 def _find_artifact_descriptor(
     context: AgentRunContext,
     *,
@@ -582,7 +409,6 @@ def _find_artifact_descriptor(
         if target_path:
             candidate_paths = {
                 str(descriptor.get("path") or "").strip(),
-                str(descriptor.get("relative_path") or "").strip(),
                 str(descriptor.get("source_path") or "").strip(),
             }
             if target_path in candidate_paths:
@@ -590,29 +416,28 @@ def _find_artifact_descriptor(
     return None
 
 
-def _artifact_source_path(context: AgentRunContext, descriptor: dict[str, Any]) -> Path | None:
-    artifact_store_root = Path(context.artifact_root).expanduser().resolve().parent
-    candidates = [
-        _file_uri_path(str(descriptor.get("storage_uri") or "")),
-        str(descriptor.get("source_path") or ""),
-    ]
-    run_id = str(descriptor.get("run_id") or "").strip()
-    relative_path = str(descriptor.get("path") or descriptor.get("relative_path") or "").strip()
-    if run_id and relative_path and not relative_path.startswith("/"):
-        candidates.append(str(artifact_store_root / run_id / relative_path))
-    for candidate in candidates:
-        if not candidate:
+def _open_artifact(
+    context: AgentRunContext, descriptor: dict[str, Any]
+) -> tuple[str, BufferedReader]:
+    """The name and the file of an artifact, by the path it was announced with, or else by its place
+    in the folder of its run. No link is followed below the folder that holds all runs."""
+    runs = RunFolder(Path(context.artifact_root).parent)
+    announced = descriptor.get("source_path") or ""
+    in_the_run = f"{descriptor.get('run_id') or ''}/{descriptor.get('path') or ''}"
+    code = "artifact_source_not_resolved"
+    for path in (announced, in_the_run):
+        try:
+            name = (runs.path / path).relative_to(runs.path)
+            return name.name, runs.open(str(name))
+        except ValueError:  # this is no path to a file of a run
             continue
-        path = Path(candidate).expanduser().resolve()
-        if _is_under(path, artifact_store_root):
-            return path
-    return None
-
-
-def _file_uri_path(uri: str) -> str:
-    if not uri.startswith("file://"):
-        return ""
-    return uri.removeprefix("file://")
+        except OSError as error:
+            code = "artifact_file_missing"
+            logger.warning(
+                "The file of an artifact cannot be opened.",
+                extra={"run_id": context.run_id, "file": path, "error": str(error)},
+            )
+    raise ToolFailure(code)
 
 
 def _is_under(path: Path, root: Path) -> bool:
@@ -729,6 +554,12 @@ def _selected_resource_binding(
             binding_schema="ultra.selected_resource.v1",
         )
     return {}
+
+
+def uploaded_file_name(context: AgentRunContext, file_id: str) -> str:
+    """The name of a selected upload as its staged copy has it."""
+    binding = _selected_resource_binding(context, file_id=file_id)
+    return str(binding.get("original_name") or file_id)
 
 
 def _catalog_resource_binding(resource: dict[str, Any], *, resource_id: str) -> dict[str, Any]:
@@ -924,7 +755,7 @@ def _parse_upload_file_ids(value: str) -> list[str]:
     return [stripped]
 
 
-def _resolved_upload_roots(upload_roots: Iterable[str | Path]) -> tuple[Path, ...]:
+def resolved_upload_roots(upload_roots: Iterable[str | Path]) -> tuple[Path, ...]:
     roots: list[Path] = []
     repo_root = Path(__file__).resolve().parents[4]
     for raw in upload_roots:
@@ -979,14 +810,18 @@ def _uploaded_original_name(filename: str, file_id: str) -> str:
     return _safe_path_token(filename) or "upload"
 
 
-def _stage_source_into(source: Path, target: Path) -> bool:
-    """Copy a resolved upload source into ``target``. Returns True if the source is a
-    DIRECTORY bundle (e.g. an OME-Zarr tree), False for a single file — so callers can
-    tell the model how to read the staged path. A bundle is copied with ``copytree`` so the
-    whole .ome.zarr (.zattrs/.zgroup + chunks) lands in the sandbox; a file uses ``copy2``."""
-    target.parent.mkdir(parents=True, exist_ok=True)
-    if source.is_dir():
-        shutil.copytree(source, target, dirs_exist_ok=True)
-        return True
-    shutil.copy2(source, target)
-    return False
+def _stage_upload(context: AgentRunContext, source: Path, name: str) -> dict[str, str]:
+    """Copy an upload into the workspace: a file, or a folder such as an OME-Zarr as a whole."""
+    workspace = RunFolder(context.workspace_root)
+    is_folder = source.is_dir()
+    with workspace.replace(name) as new:
+        if is_folder:
+            shutil.copytree(source, new)
+        else:
+            shutil.copy2(source, new)
+    return {
+        "source_path": str(source),
+        "staged_path": str(workspace.path / name),
+        "sandbox_path": f"/workspace/{name}",
+        "kind": "directory" if is_folder else "file",
+    }

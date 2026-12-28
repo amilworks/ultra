@@ -3,8 +3,11 @@ package runcontrol
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
@@ -160,6 +163,76 @@ func contents(messages []domain.ThreadMessage) []string {
 	return texts
 }
 
+// queueWithLimit takes a job up to this size, as NATS does.
+type queueWithLimit struct {
+	*eventbus.MemoryBus
+	bytes int
+}
+
+func (q queueWithLimit) PublishJob(ctx context.Context, job eventbus.Job) error {
+	if encoded, err := json.Marshal(job); err != nil || len(encoded) > q.bytes {
+		return errors.Join(err, eventbus.ErrMessageTooLarge)
+	}
+	return q.MemoryBus.PublishJob(ctx, job)
+}
+
+func TestAChatThatIsTooLongForTheQueueStaysOutOfTheJob(t *testing.T) {
+	onEachStore(t, func(t *testing.T, db Store) {
+		ctx := t.Context()
+		bus := queueWithLimit{eventbus.NewMemoryBus(), 20_000}
+		service := NewService(db, bus)
+		owner := domain.NewID("owner")
+		start := func(messages ...domain.ThreadMessage) (domain.RunRecord, error) {
+			thread, err := service.CreateThread(ctx, CreateThreadRequest{UserID: owner, Title: "Cells"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return service.CreateRun(ctx, CreateRunRequest{
+				ThreadID: thread.ThreadID, UserID: owner, Goal: "And now?", FileIDs: []string{"file-1"}, Messages: messages,
+			})
+		}
+		question := domain.ThreadMessage{Role: "user", Content: "And now?"}
+		long := domain.ThreadMessage{Role: "user", Content: strings.Repeat("a", bus.bytes)}
+
+		if _, err := start(question); err != nil {
+			t.Fatal(err)
+		}
+		if job := <-bus.Jobs(); job.MessagesOmitted || len(job.Messages) != 1 {
+			t.Errorf("job of a short chat = %+v, want the message in it", job)
+		}
+
+		run, err := start(long, domain.ThreadMessage{Role: "assistant", Content: "That is long."}, question)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := service.RequeueRun(ctx, RequeueRunRequest{RunID: run.RunID}); err != nil {
+			t.Fatal(err)
+		}
+		whole, err := service.RunJob(ctx, run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(whole.Messages) != 3 || whole.Messages[0].Content != long.Content || whole.Messages[2].Content != question.Content {
+			t.Errorf("the worker can ask for %d messages, want the whole chat", len(whole.Messages))
+		}
+		for _, name := range []string{"first", "repeated"} {
+			job := <-bus.Jobs()
+			if !job.MessagesOmitted || len(job.Messages) != 0 {
+				t.Errorf("%s job of a long chat has %d messages, omitted = %v", name, len(job.Messages), job.MessagesOmitted)
+			}
+			if job.RunID != run.RunID || job.Goal != "And now?" || !slices.Equal(job.FileIDs, []string{"file-1"}) {
+				t.Errorf("%s job of a long chat = %+v, want everything but the messages", name, job)
+			}
+		}
+
+		// The thread does not hold the messages of an internal run, so nobody could ask for them.
+		long.Role = "tool"
+		if run, err := start(long); !errors.Is(err, ErrJobTooLarge) || run.Status != domain.RunStatusFailed {
+			t.Errorf("internal run = %s, %v, want ErrJobTooLarge", run.Status, err)
+		}
+	})
+}
+
 func onEachStore(t *testing.T, test func(*testing.T, Store)) {
 	t.Run("memory", func(t *testing.T) { test(t, store.NewMemoryStore()) })
 	t.Run("postgres", func(t *testing.T) {
@@ -222,4 +295,74 @@ func TestFreeFormMetadataCannotSetAnInputOfARun(t *testing.T) {
 	if free := withoutReservedMetadata(buildRunMetadata(request)); !reflect.DeepEqual(free, request.Metadata) {
 		t.Errorf("free-form metadata can set %v, want only %v", free, request.Metadata)
 	}
+}
+
+// A follow-up is often about the files of the messages before it. The worker chooses the
+// helpers of a run by its files, so every job names these, too.
+func TestAJobNamesTheFilesOfTheMessagesBefore(t *testing.T) {
+	onEachStore(t, func(t *testing.T, db Store) {
+		ctx := context.Background()
+		bus := eventbus.NewMemoryBus()
+		service := NewService(db, bus)
+		owner := domain.NewID("owner")
+		thread, err := service.CreateThread(ctx, CreateThreadRequest{UserID: owner, Title: "Cells"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		chat := []domain.ThreadMessage{}
+		ask := func(goal string, files ...domain.JSONMap) (domain.RunRecord, eventbus.Job) {
+			t.Helper()
+			chat = append(chat, domain.ThreadMessage{Role: "user", Content: goal})
+			run, err := service.CreateRun(ctx, CreateRunRequest{
+				ThreadID: thread.ThreadID, UserID: owner, Goal: goal, Messages: chat, ResourceDescriptors: files,
+				Metadata: domain.JSONMap{"earlier_files": []domain.JSONMap{{"original_name": "invented.tif"}}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			chat = append(chat, domain.ThreadMessage{Role: "assistant", Content: "Answer to: " + goal})
+			return run, <-bus.Jobs()
+		}
+		file := func(name, kind string) domain.JSONMap {
+			return domain.JSONMap{
+				"type": "selected_resource", "file_id": "file-" + name, "original_name": name, "resource_kind": kind,
+				"metadata": domain.JSONMap{"path": "/uploads/" + name},
+			}
+		}
+		plate, counts := file("plate.tif", "image"), file("counts.csv", "table")
+
+		if _, job := ask("Describe the plate.", plate); job.EarlierFiles != nil {
+			t.Errorf("the first message of a chat has earlier files: %v", job.EarlierFiles)
+		}
+		ask("Compare it with the counts.", counts, plate)
+		run, job := ask("And the second well?")
+		want := []domain.JSONMap{
+			{"original_name": "counts.csv", "resource_kind": "table"},
+			{"original_name": "plate.tif", "resource_kind": "image"},
+		}
+		if !reflect.DeepEqual(job.EarlierFiles, want) {
+			t.Errorf("earlier files = %v, want %v", job.EarlierFiles, want)
+		}
+		if _, err := service.RequeueRun(ctx, RequeueRunRequest{RunID: run.RunID}); err != nil {
+			t.Fatal(err)
+		}
+		if again := <-bus.Jobs(); !reflect.DeepEqual(again.EarlierFiles, want) {
+			t.Errorf("earlier files of the repeated job = %v, want %v", again.EarlierFiles, want)
+		}
+
+		// The person removes the message with the counts, and all that came after it.
+		chat = chat[:2]
+		if _, job := ask("Only the plate, please."); !reflect.DeepEqual(job.EarlierFiles, want[1:]) {
+			t.Errorf("earlier files after a message was removed = %v, want %v", job.EarlierFiles, want[1:])
+		}
+
+		many := make([]domain.JSONMap, 2*maxEarlierFiles)
+		for index := range many {
+			many[index] = file(fmt.Sprintf("tile-%d.tif", index), "image")
+		}
+		ask("Look at these tiles.", many...)
+		if _, job := ask("Which one is the sharpest?"); len(job.EarlierFiles) != maxEarlierFiles {
+			t.Errorf("a job names %d earlier files, want at most %d", len(job.EarlierFiles), maxEarlierFiles)
+		}
+	})
 }

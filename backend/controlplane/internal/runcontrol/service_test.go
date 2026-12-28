@@ -655,7 +655,7 @@ func (s aheadStore) GetRunLease(ctx context.Context, runID string) (domain.RunLe
 func TestServiceRecoverExpiredRunLeasesUsesTheClockOfTheStore(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// The worker of these runs sends no heartbeat.
+	// The worker of these runs sends one heartbeat, when it takes the run.
 	for ahead, want := range map[time.Duration]string{
 		0:                "",
 		30 * time.Minute: "stale_run_lease_worker_heartbeat",
@@ -673,6 +673,9 @@ func TestServiceRecoverExpiredRunLeasesUsesTheClockOfTheStore(t *testing.T) {
 		}
 		if _, err := service.AcquireRunLease(ctx, AcquireRunLeaseRequest{RunID: run.RunID, WorkerID: "worker", TTL: time.Hour}); err != nil {
 			t.Fatalf("AcquireRunLease: %v", err)
+		}
+		if _, err := mem.UpsertWorkerHeartbeat(ctx, domain.UpsertWorkerHeartbeatInput{WorkerID: "worker"}); err != nil {
+			t.Fatalf("UpsertWorkerHeartbeat: %v", err)
 		}
 		if _, err := service.RecoverExpiredRunLeases(ctx, RecoverExpiredRunLeasesRequest{Limit: 10}); err != nil {
 			t.Fatalf("RecoverExpiredRunLeases: %v", err)
@@ -1165,8 +1168,7 @@ func TestServiceRecoverExpiredRunLeasesDoesNotStormRedispatchedRun(t *testing.T)
 	_ = run
 }
 
-// A job that the queue refuses, for example because the conversation is too long for one message,
-// must not keep the runs behind it from being sent again.
+// A job that the queue refuses must not keep the runs behind it from being sent again.
 func TestServiceRecoverExpiredRunLeasesContinuesPastARunThatFails(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1209,6 +1211,49 @@ func TestServiceRecoverExpiredRunLeasesContinuesPastARunThatFails(t *testing.T) 
 				break
 			}
 		}
+	}
+}
+
+// Its events would show whether a run still has its worker. While they cannot be read, the
+// run stays where it is.
+func TestServiceRecoverExpiredRunLeasesLeavesARunWhoseEventsCannotBeRead(t *testing.T) {
+	t.Parallel()
+	for name, leaseTTL := range map[string]time.Duration{
+		"no lease": 0, "expired lease": time.Minute, "lease of a silent worker": 48 * time.Hour,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			db := &unreadableEventsStore{MemoryStore: store.NewMemoryStore()}
+			service := NewService(db, eventbus.NewMemoryBus())
+			thread, err := service.CreateThread(ctx, CreateThreadRequest{UserID: "user-1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			run, err := service.CreateRun(ctx, CreateRunRequest{ThreadID: thread.ThreadID, UserID: "user-1", Goal: "count"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.UpdateRunStatus(ctx, run.RunID, domain.RunStatusRunning, "", ""); err != nil {
+				t.Fatal(err)
+			}
+			if leaseTTL > 0 {
+				if _, err := db.AcquireRunLease(ctx, domain.AcquireRunLeaseInput{RunID: run.RunID, WorkerID: "w1", TTL: leaseTTL}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tomorrow := RecoverExpiredRunLeasesRequest{Now: domain.Now().Add(24 * time.Hour)}
+
+			db.err = errors.New("the store is away")
+			result, err := service.RecoverExpiredRunLeases(ctx, tomorrow)
+			if len(result.RequeuedRuns) != 0 || !errors.Is(err, db.err) || !strings.Contains(err.Error(), run.RunID) {
+				t.Errorf("sent again: %v, error: %v, want no run and the error with run %s", result.RequeuedRuns, err, run.RunID)
+			}
+			db.err = nil
+			result, err = service.RecoverExpiredRunLeases(ctx, tomorrow)
+			if len(result.RequeuedRuns) != 1 || err != nil {
+				t.Errorf("sent again: %v, error: %v, want the run", result.RequeuedRuns, err)
+			}
+		})
 	}
 }
 
@@ -3503,6 +3548,7 @@ func TestServiceCreateRunIdempotentRetryReconcilesStoredDispatchFailureEvent(t *
 	if run.Status == domain.RunStatusFailed {
 		t.Fatalf("run unexpectedly failed after injected status failure: %+v", run)
 	}
+	attempts := len(bus.jobs)
 	events, err := mem.ListRunEvents(ctx, run.RunID, 10)
 	if err != nil {
 		t.Fatalf("ListRunEvents: %v", err)
@@ -3534,8 +3580,8 @@ func TestServiceCreateRunIdempotentRetryReconcilesStoredDispatchFailureEvent(t *
 	if failedEvents != 1 {
 		t.Fatalf("dispatch failure event count = %d, want 1; events=%+v", failedEvents, events)
 	}
-	if len(bus.jobs) != 1 {
-		t.Fatalf("job publish attempts = %d, want original attempt only", len(bus.jobs))
+	if attempts == 0 || len(bus.jobs) != attempts {
+		t.Fatalf("job publish attempts = %d then %d, want those of the first request only", attempts, len(bus.jobs))
 	}
 }
 
@@ -4620,6 +4666,18 @@ func (unmarkableRunStore) MarkRunDispatched(context.Context, string, time.Time) 
 	return domain.RunRecord{}, errors.New("the store is away")
 }
 
+type unreadableEventsStore struct {
+	*store.MemoryStore
+	err error
+}
+
+func (s *unreadableEventsStore) ListRunEvents(ctx context.Context, runID string, limit int) ([]domain.RunEventRecord, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	return s.MemoryStore.ListRunEvents(ctx, runID, limit)
+}
+
 type failingAppendEventStore struct {
 	*store.MemoryStore
 	matchKind string
@@ -4741,7 +4799,7 @@ func drainJobs(bus *eventbus.MemoryBus) {
 	}
 }
 
-func TestServiceCreateRunTellsThePersonWhenTheConversationIsTooLong(t *testing.T) {
+func TestServiceCreateRunTellsThePersonWhenTheJobIsTooLarge(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	mem := store.NewMemoryStore()
@@ -4755,15 +4813,15 @@ func TestServiceCreateRunTellsThePersonWhenTheConversationIsTooLong(t *testing.T
 		ThreadID: thread.ThreadID, UserID: "user-1", Goal: "Go on.",
 		Messages: []domain.ThreadMessage{{Role: "user", Content: "Go on."}},
 	})
-	if !errors.Is(err, ErrConversationTooLong) {
-		t.Fatalf("CreateRun error = %v, want ErrConversationTooLong", err)
+	if !errors.Is(err, ErrJobTooLarge) {
+		t.Fatalf("CreateRun error = %v, want ErrJobTooLarge", err)
 	}
-	if run.Status != domain.RunStatusFailed || run.Error != ErrConversationTooLong.Error() {
+	if run.Status != domain.RunStatusFailed || run.Error != ErrJobTooLarge.Error() {
 		t.Fatalf("run = %s %q, want failed with the reason alone", run.Status, run.Error)
 	}
 }
 
-func TestServiceRequeueOfATooLongConversation(t *testing.T) {
+func TestServiceRequeueOfAJobThatIsTooLarge(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	mem := store.NewMemoryStore()
@@ -4783,8 +4841,8 @@ func TestServiceRequeueOfATooLongConversation(t *testing.T) {
 	bus.jobErr = eventbus.ErrMessageTooLarge
 
 	// A worker may still have the run, so a requeue by hand leaves it as it is.
-	if _, err := service.RequeueRun(ctx, RequeueRunRequest{RunID: run.RunID}); !errors.Is(err, ErrConversationTooLong) {
-		t.Fatalf("RequeueRun error = %v, want ErrConversationTooLong", err)
+	if _, err := service.RequeueRun(ctx, RequeueRunRequest{RunID: run.RunID}); !errors.Is(err, ErrJobTooLarge) {
+		t.Fatalf("RequeueRun error = %v, want ErrJobTooLarge", err)
 	}
 	if run, err = mem.GetRun(ctx, run.RunID); err != nil || run.Status != domain.RunStatusQueued {
 		t.Fatalf("run after the requeue = %s, %v, want queued", run.Status, err)
@@ -4792,10 +4850,10 @@ func TestServiceRequeueOfATooLongConversation(t *testing.T) {
 
 	// The recovery knows that no worker has it, and ends it instead of trying forever.
 	later := RecoverExpiredRunLeasesRequest{Now: domain.Now().Add(24 * time.Hour), Limit: 10}
-	if _, err := service.RecoverExpiredRunLeases(ctx, later); !errors.Is(err, ErrConversationTooLong) {
-		t.Fatalf("RecoverExpiredRunLeases error = %v, want ErrConversationTooLong", err)
+	if _, err := service.RecoverExpiredRunLeases(ctx, later); !errors.Is(err, ErrJobTooLarge) {
+		t.Fatalf("RecoverExpiredRunLeases error = %v, want ErrJobTooLarge", err)
 	}
-	if run, err = mem.GetRun(ctx, run.RunID); err != nil || run.Status != domain.RunStatusFailed || run.Error != ErrConversationTooLong.Error() {
+	if run, err = mem.GetRun(ctx, run.RunID); err != nil || run.Status != domain.RunStatusFailed || run.Error != ErrJobTooLarge.Error() {
 		t.Fatalf("run after the recovery = %s %q, %v, want failed with the reason", run.Status, run.Error, err)
 	}
 	attempts := len(bus.jobs)

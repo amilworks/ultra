@@ -3,18 +3,19 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypeVar
 
-from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.rarespot.recipe import RECIPE
 from ultra_deepagents.rarespot.tiling import tile_stride
 from ultra_deepagents.rarespot.weights import NAMED_FILE, WeightsIdentity
+
+_Number = TypeVar("_Number", int, float)
 
 
 @dataclass(frozen=True)
 class RareSpotConfig:
     weights_path: Path
     yolov5_path: Path
-    artifact_root: Path
     weights: WeightsIdentity = NAMED_FILE
     tile_size: int = RECIPE.tile_size
     tile_overlap: float = RECIPE.tile_overlap
@@ -32,26 +33,21 @@ class RareSpotConfig:
         return tile_stride(self.tile_size, self.tile_overlap)
 
     @classmethod
-    def from_settings(cls, settings: RuntimeSettings | None = None) -> RareSpotConfig:
-        settings = settings or RuntimeSettings.from_env()
+    def from_env(cls) -> RareSpotConfig:
+        """For training. Read here and not in settings.py, because the code sandbox and the GPU
+        host have this package, but not what the settings need."""
+        weights = os.getenv("YOLOV5_RARESPOT_WEIGHTS") or "data/models/yolo/RareSpotWeights.pt"
+        yolov5 = os.getenv("YOLOV5_RUNTIME_PATH") or "third_party/yolov5"
         return cls(
-            weights_path=_resolve_repo_relative(settings.rarespot_weights_path),
-            yolov5_path=_resolve_repo_relative(settings.rarespot_yolov5_path),
-            artifact_root=_resolve_repo_relative(settings.rarespot_artifact_root),
-            tile_size=int(settings.rarespot_imgsz),
-            tile_overlap=float(settings.rarespot_tile_overlap),
-            conf=float(settings.rarespot_conf_threshold),
-            iou=float(settings.rarespot_iou_threshold),
-            spectral=_env_bool("ULTRA_RARESPOT_SPECTRAL", True),
-            stability=_env_bool("ULTRA_RARESPOT_STABILITY", True),
-            stability_match_iou=float(
-                os.getenv("ULTRA_RARESPOT_STABILITY_MATCH_IOU") or RECIPE.match_iou
+            weights_path=_resolve_repo_relative(weights),
+            yolov5_path=_resolve_repo_relative(yolov5),
+            tile_size=number_from_env("PRAIRIE_FIXED_IMGSZ", RECIPE.tile_size),
+            tile_overlap=number_from_env("ULTRA_RARESPOT_TILE_OVERLAP", RECIPE.tile_overlap),
+            stability=_switch_from_env("ULTRA_RARESPOT_STABILITY", True),
+            stability_match_iou=number_from_env(
+                "ULTRA_RARESPOT_STABILITY_MATCH_IOU", RECIPE.match_iou
             ),
         )
-
-    @classmethod
-    def from_env(cls) -> RareSpotConfig:
-        return cls.from_settings(RuntimeSettings.from_env())
 
     @classmethod
     def from_paths(
@@ -59,7 +55,6 @@ class RareSpotConfig:
         *,
         weights_path: str | Path,
         yolov5_path: str | Path,
-        artifact_root: str | Path,
         weights: WeightsIdentity = NAMED_FILE,
         tile_size: int = RECIPE.tile_size,
         tile_overlap: float = RECIPE.tile_overlap,
@@ -76,7 +71,6 @@ class RareSpotConfig:
         return cls(
             weights_path=Path(weights_path).expanduser().resolve(),
             yolov5_path=Path(yolov5_path).expanduser().resolve(),
-            artifact_root=Path(artifact_root).expanduser().resolve(),
             weights=weights,
             tile_size=int(tile_size),
             tile_overlap=float(tile_overlap),
@@ -88,9 +82,24 @@ class RareSpotConfig:
         )
 
 
-def serves_promoted_versions() -> bool:
-    """Whether runs ask the control plane for the promoted version (training/serving.py)."""
-    return _env_bool("ULTRA_RARESPOT_SERVING_RESOLVER", False)
+def number_from_env(name: str, default: _Number) -> _Number:
+    text = os.getenv(name, "").strip()
+    try:
+        return type(default)(text) if text else default
+    except ValueError:
+        kind = "a whole number" if isinstance(default, int) else "a number"
+        raise ValueError(f"{name} has to be {kind}") from None
+
+
+def _switch_from_env(name: str, default: bool) -> bool:
+    text = os.getenv(name, "").strip().lower()
+    if text in ("1", "true", "yes", "y", "on"):
+        return True
+    if text in ("0", "false", "no", "n", "off"):
+        return False
+    if text:
+        raise ValueError(f"{name} has to be true or false")
+    return default
 
 
 def _repo_root() -> Path:
@@ -102,15 +111,3 @@ def _resolve_repo_relative(value: str) -> Path:
     if not path.is_absolute():
         path = _repo_root() / path
     return path.resolve()
-
-
-def _env_bool(name: str, default: bool) -> bool:
-    value = os.getenv(name)
-    if value is None:
-        return default
-    token = value.strip().lower()
-    if token in {"1", "true", "yes", "y", "on"}:
-        return True
-    if token in {"0", "false", "no", "n", "off"}:
-        return False
-    return default

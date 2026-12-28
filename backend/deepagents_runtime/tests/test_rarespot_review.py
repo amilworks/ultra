@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 from PIL import Image, ImageDraw
-from ultra_deepagents.config import RuntimeSettings
+from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.training.adapters import MaterializeContext, TrainContext
 from ultra_deepagents.training.envelope import TrainingJobEnvelope
 from ultra_deepagents.training.rarespot import finetune as finetune_module
@@ -97,7 +97,7 @@ DOG = ("prairie_dog", 100, 100, 20, 20)
 
 def _processor(tmp_path: Path, client: object) -> TrainingJobProcessor:
     settings = TrainingWorkerSettings(
-        runtime=RuntimeSettings(openai_base_url="http://x/v1", openai_model="m"),
+        runtime=RuntimeSettings(),
         workdir_root=str(tmp_path / "work"),
     )
     return TrainingJobProcessor(settings, client)

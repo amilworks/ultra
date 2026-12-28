@@ -3750,13 +3750,46 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2RunRecord"
+  /v2/runs/{run_id}/job:
+    get:
+      operationId: getRunJob
+      summary: The job of a run with the messages of its chat, for the worker that holds the run
+      description: >-
+        The queue carries a job whole as long as it fits into one message. The
+        job of a longer chat says messages_omitted there, and the worker asks
+        for the messages here once it has the lease of the run.
+      security:
+        - UltraWorkerToken: []
+      parameters:
+        - $ref: "#/components/parameters/RunID"
+        - $ref: "#/components/parameters/ConditionalUltraWorkerRunID"
+        - $ref: "#/components/parameters/ConditionalUltraWorkerID"
+        - $ref: "#/components/parameters/ConditionalUltraRunLeaseToken"
+      responses:
+        "200":
+          description: The job, in the form that the queue carries
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [run_id, thread_id, user_id, goal]
+                additionalProperties: true
+                properties:
+                  run_id: { type: string }
+                  thread_id: { type: string }
+                  user_id: { type: string }
+                  goal: { type: string }
+                  messages:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/V2ThreadMessage"
+        "401": { description: The request does not show the active lease of this run }
   /v2/runs/{run_id}/user-profile:
     get:
       operationId: getRunUserProfile
       summary: Profile of the run's owner, for the worker that executes the run
       security:
         - UltraWorkerToken: []
-        - UltraWorkOSSession: []
       parameters:
         - $ref: "#/components/parameters/RunID"
       responses:
@@ -3773,7 +3806,6 @@ paths:
       summary: Search the earlier conversations of the run's owner
       security:
         - UltraWorkerToken: []
-        - UltraWorkOSSession: []
       parameters:
         - $ref: "#/components/parameters/RunID"
       requestBody:
@@ -3814,7 +3846,6 @@ paths:
       summary: Search the resources the run's owner can read
       security:
         - UltraWorkerToken: []
-        - UltraWorkOSSession: []
       parameters:
         - $ref: "#/components/parameters/RunID"
       requestBody:
@@ -3850,7 +3881,6 @@ paths:
       summary: Look up resources by id before the worker copies their files
       security:
         - UltraWorkerToken: []
-        - UltraWorkOSSession: []
       parameters:
         - $ref: "#/components/parameters/RunID"
       requestBody:
@@ -4013,7 +4043,6 @@ paths:
     post:
       operationId: acquireRunLease
       security:
-        - UltraWorkOSSession: []
         - UltraWorkerToken: []
       parameters:
         - $ref: "#/components/parameters/RunID"
@@ -4035,7 +4064,6 @@ paths:
     patch:
       operationId: renewRunLease
       security:
-        - UltraWorkOSSession: []
         - UltraWorkerToken: []
       parameters:
         - $ref: "#/components/parameters/RunID"
@@ -4057,7 +4085,6 @@ paths:
     delete:
       operationId: releaseRunLease
       security:
-        - UltraWorkOSSession: []
         - UltraWorkerToken: []
       parameters:
         - $ref: "#/components/parameters/RunID"
@@ -4793,7 +4820,6 @@ paths:
     get:
       operationId: resolveV2TrainingServingWeights
       security:
-        - UltraWorkOSSession: []
         - UltraWorkerToken: []
       parameters:
         - name: model_key

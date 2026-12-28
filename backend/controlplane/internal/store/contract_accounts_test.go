@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 
@@ -156,6 +157,29 @@ var accountContract = []contractCase{
 		}
 		if _, ok, err := c.store.GetWorkerHeartbeat(c.Context(), "missing-"+worker); err != nil || ok {
 			c.Fatalf("unknown worker found = %v, %v", ok, err)
+		}
+	}},
+
+	{"a beat that names no time is from now", func(c contract) {
+		worker := domain.NewID("worker")
+		sent, err := c.store.UpsertWorkerHeartbeat(c.Context(), domain.UpsertWorkerHeartbeatInput{WorkerID: worker})
+		c.must(err)
+		if age := sent.ReadAt.Sub(sent.LastHeartbeatAt); age < 0 || age > time.Minute || sent.StartedAt.After(sent.LastHeartbeatAt) {
+			c.Errorf("a new heartbeat is %s old: %+v", age, sent)
+		}
+		time.Sleep(time.Millisecond)
+		read, _, err := c.store.GetWorkerHeartbeat(c.Context(), worker)
+		c.must(err)
+		listed, err := c.store.ListWorkerHeartbeats(c.Context(), 0)
+		c.must(err)
+		listed = slices.DeleteFunc(listed, func(beat domain.WorkerHeartbeatRecord) bool { return beat.WorkerID != worker })
+		for _, beat := range append(listed, read) {
+			if !beat.LastHeartbeatAt.Equal(sent.LastHeartbeatAt) || !beat.ReadAt.After(sent.ReadAt) {
+				c.Errorf("heartbeat = %+v, want that of %+v read later", beat, sent)
+			}
+		}
+		if len(listed) != 1 {
+			c.Errorf("the worker is listed %d times", len(listed))
 		}
 	}},
 

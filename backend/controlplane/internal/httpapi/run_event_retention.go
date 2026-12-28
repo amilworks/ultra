@@ -3,6 +3,8 @@ package httpapi
 import (
 	"context"
 	"time"
+
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 )
 
 // RunEventRetentionStore is the surface the run-event delta retention sweep needs.
@@ -15,7 +17,7 @@ type RunEventRetentionStore interface {
 // the live stream — the final answer lives in control_thread_messages and the structural trace
 // (run.*, tool_call.*, trace.reasoning.*, artifact.*, run.token_usage) is retained — so they are
 // safe to prune for completed runs after a grace TTL.
-var prunableRunEventDeltaKinds = []string{"message.delta", "subagent.message.delta"}
+var prunableRunEventDeltaKinds = []string{domain.EventMessageDelta, domain.EventSubagentMessageDelta}
 
 // PruneRunEventDeltas removes the per-token delta events of runs that completed more than
 // `retention` ago. It only ever removes prunableRunEventDeltaKinds from TERMINAL runs, so

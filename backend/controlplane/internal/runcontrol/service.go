@@ -71,9 +71,9 @@ var ErrRunEventPredecessorPending = errors.New("run event predecessor pending")
 // (empty or oversized text). Handlers map it to 400.
 var ErrInvalidSteer = errors.New("invalid steering message")
 
-// ErrConversationTooLong reports a run whose job is too large for the queue: the
-// job carries the whole conversation. Its text is meant for the person.
-var ErrConversationTooLong = errors.New("this conversation is too long to send to the agent; start a new chat")
+// ErrJobTooLarge reports a run whose job does not fit into the queue even without the
+// messages of the chat. Its text is meant for the person.
+var ErrJobTooLarge = errors.New("this request is too large to send to the agent; attach a long text as a file, or start a new chat")
 
 // ErrRunEventFanoutUnavailable wraps a failure to publish an already-stored
 // event to the local fanout bus. The event is durably in the store, so the
@@ -328,6 +328,13 @@ func (s *Service) CreateRun(ctx context.Context, req CreateRunRequest) (domain.R
 	if len(resourceDescriptors) > 0 {
 		metadata["resource_descriptors"] = copyJSONMaps(resourceDescriptors)
 	}
+	earlierFiles, err := s.earlierFiles(ctx, req.UserID, chat.kept)
+	if err != nil {
+		return domain.RunRecord{}, err
+	}
+	if len(earlierFiles) > 0 {
+		metadata["earlier_files"] = earlierFiles
+	}
 	internalRun := isInternalToolRunRequest(req)
 	if internalRun {
 		metadata["internal"] = true
@@ -390,9 +397,17 @@ func jobForRun(run domain.RunRecord, messages []domain.ThreadMessage, dispatchID
 		ReasoningMode:         strings.TrimSpace(anyString(run.Metadata["reasoning_mode"])),
 		Budgets:               metadataJSONMap(run.Metadata["budgets"]),
 		Benchmark:             metadataJSONMap(run.Metadata["benchmark"]),
-		ResourceDescriptors:   metadataResourceDescriptors(run.Metadata),
+		ResourceDescriptors:   metadataJSONMaps(run.Metadata["resource_descriptors"]),
+		EarlierFiles:          metadataJSONMaps(run.Metadata["earlier_files"]),
 		Metadata:              metadata,
 	}
+}
+
+// RunJob is the job of a run with the messages of the chat, for the worker that got it
+// without them.
+func (s *Service) RunJob(ctx context.Context, run domain.RunRecord) (eventbus.Job, error) {
+	messages, err := s.conversation(ctx, run)
+	return jobForRun(run, messages, "", nil), err
 }
 
 func (s *Service) recoverConflictingIdempotentRun(ctx context.Context, req CreateRunRequest, idempotencyKey string) (domain.RunRecord, error) {
@@ -433,7 +448,7 @@ func (s *Service) recoverQueuedRunDispatch(ctx context.Context, run domain.RunRe
 			return domain.RunRecord{}, err
 		}
 		for _, event := range events {
-			if event.EventKind == "run.accepted" {
+			if event.EventKind == domain.EventRunAccepted {
 				acceptedEvent = event
 				found = true
 				break
@@ -457,9 +472,9 @@ func (s *Service) recoverQueuedRunDispatch(ctx context.Context, run domain.RunRe
 // the run stays queued, and RecoverExpiredRunLeases sends it later. The message
 // may also have arrived without an answer; then a worker already starts the run.
 func (s *Service) sendNewRun(ctx context.Context, run domain.RunRecord, job eventbus.Job, accepted domain.RunEventRecord) (domain.RunRecord, error) {
-	err := s.publishRunJob(ctx, job)
-	if errors.Is(err, ErrConversationTooLong) {
-		return s.failTooLongRun(ctx, run)
+	err := s.publishRunJob(ctx, run, job)
+	if errors.Is(err, ErrJobTooLarge) {
+		return s.failTooLargeRun(ctx, run)
 	}
 	if err != nil {
 		slog.WarnContext(ctx, "run not sent, it stays queued", "run_id", run.RunID, "error", err)
@@ -499,7 +514,7 @@ func (s *Service) appendAcceptedRunEvent(ctx context.Context, run domain.RunReco
 		SourceSequence: 1,
 		RunID:          run.RunID,
 		ThreadID:       run.ThreadID,
-		EventKind:      "run.accepted",
+		EventKind:      domain.EventRunAccepted,
 		Message:        "Run accepted.",
 		Payload:        payload,
 	})
@@ -541,7 +556,7 @@ func (s *Service) CancelRun(ctx context.Context, req CancelRunRequest) (domain.R
 	if err != nil {
 		return domain.RunRecord{}, err
 	}
-	if isTerminalRunStatus(existing.Status) {
+	if existing.Status.Finished() {
 		return existing, nil
 	}
 
@@ -549,7 +564,7 @@ func (s *Service) CancelRun(ctx context.Context, req CancelRunRequest) (domain.R
 		EventID:   canceledRunEventID(existing.RunID),
 		RunID:     existing.RunID,
 		ThreadID:  existing.ThreadID,
-		EventKind: "run.canceled",
+		EventKind: domain.EventRunCanceled,
 		EventType: "run",
 		Level:     "info",
 		Message:   "Run canceled.",
@@ -678,7 +693,7 @@ func (s *Service) SteerRun(ctx context.Context, req SteerRunRequest) (domain.Run
 	if err != nil {
 		return domain.RunSteerMessageRecord{}, err
 	}
-	s.appendSteerLifecycleEvent(ctx, run.RunID, run.ThreadID, record, "steer.received", "Steering message received.")
+	s.appendSteerLifecycleEvent(ctx, run.RunID, run.ThreadID, record, domain.EventSteerReceived, "Steering message received.")
 	return record, nil
 }
 
@@ -699,12 +714,8 @@ func (s *Service) ListRunSteerMessages(ctx context.Context, runID string) ([]dom
 		}
 	}
 	if hasPending {
-		if run, err := s.store.GetRun(ctx, runID); err == nil && isTerminalRunStatus(run.Status) {
-			s.sweepMissedSteerMessages(ctx, domain.AppendRunEventInput{
-				RunID:     runID,
-				ThreadID:  run.ThreadID,
-				EventKind: "run." + string(run.Status),
-			})
+		if run, err := s.store.GetRun(ctx, runID); err == nil && run.Status.Finished() {
+			s.sweepMissedSteerMessages(ctx, runID, run.Status)
 			return s.store.ListRunSteerMessages(ctx, runID)
 		}
 	}
@@ -727,7 +738,7 @@ func (s *Service) AckRunSteerMessage(ctx context.Context, req AckRunSteerRequest
 		return domain.RunSteerMessageRecord{}, err
 	}
 	if changed {
-		s.appendSteerLifecycleEvent(ctx, req.RunID, record.ThreadID, record, "steer.applied", "Steering message applied to the running agent.")
+		s.appendSteerLifecycleEvent(ctx, req.RunID, record.ThreadID, record, domain.EventSteerApplied, "Steering message applied to the running agent.")
 	}
 	return record, nil
 }
@@ -750,7 +761,7 @@ func (s *Service) ReopenRunSteerBarrier(ctx context.Context, runID string) error
 	if err != nil {
 		return err
 	}
-	if isTerminalRunStatus(run.Status) {
+	if run.Status.Finished() {
 		return store.ErrConflict
 	}
 	return s.store.OpenRunSteerBarrier(ctx, runID)
@@ -761,21 +772,21 @@ func (s *Service) ReopenRunSteerBarrier(ctx context.Context, runID string) error
 // so finding one is an invariant violation worth shouting about; failed and
 // canceled runs legitimately strand steers (the transcript still carries
 // them into the next turn). Never fails terminal processing.
-func (s *Service) sweepMissedSteerMessages(ctx context.Context, input domain.AppendRunEventInput) {
-	missed, err := s.store.MarkPendingRunSteerMessagesMissed(ctx, input.RunID, domain.Now())
+func (s *Service) sweepMissedSteerMessages(ctx context.Context, runID string, endedAs domain.RunStatus) {
+	missed, err := s.store.MarkPendingRunSteerMessagesMissed(ctx, runID, domain.Now())
 	if err != nil {
-		slog.Error("steer terminal sweep failed", "run_id", input.RunID, "error", err)
+		slog.Error("steer terminal sweep failed", "run_id", runID, "error", err)
 		return
 	}
 	for _, record := range missed {
-		if input.EventKind == "run.completed" {
+		if endedAs == domain.RunStatusSucceeded {
 			slog.Error(
 				"steer barrier invariant violated: pending steer at successful completion",
-				"run_id", input.RunID,
+				"run_id", runID,
 				"steer_id", record.SteerID,
 			)
 		}
-		s.appendSteerLifecycleEvent(ctx, input.RunID, record.ThreadID, record, "steer.missed", "Run ended before this steering message was read.")
+		s.appendSteerLifecycleEvent(ctx, runID, record.ThreadID, record, domain.EventSteerMissed, "Run ended before this steering message was read.")
 	}
 }
 
@@ -818,7 +829,7 @@ func (s *Service) RequeueRun(ctx context.Context, req RequeueRunRequest) (domain
 	if err != nil {
 		return domain.RunRecord{}, err
 	}
-	if isTerminalRunStatus(run.Status) {
+	if run.Status.Finished() {
 		return domain.RunRecord{}, store.ErrConflict
 	}
 	messages, err := s.conversation(ctx, run)
@@ -839,7 +850,7 @@ func (s *Service) RequeueRun(ctx context.Context, req RequeueRunRequest) (domain
 	if err := s.store.OpenRunSteerBarrier(ctx, run.RunID); err != nil {
 		return run, fmt.Errorf("reopen steer barrier for requeue: %w", err)
 	}
-	if err := s.publishRunJob(ctx, job); err != nil {
+	if err := s.publishRunJob(ctx, run, job); err != nil {
 		return run, fmt.Errorf("publish requeued run job: %w", err)
 	}
 	evictedLease, leaseEvicted, err := s.store.ClearRunLease(ctx, run.RunID)
@@ -857,7 +868,7 @@ func (s *Service) RequeueRun(ctx context.Context, req RequeueRunRequest) (domain
 	event, err := s.store.AppendRunEvent(ctx, domain.AppendRunEventInput{
 		RunID:     run.RunID,
 		ThreadID:  run.ThreadID,
-		EventKind: "run.requeued",
+		EventKind: domain.EventRunRequeued,
 		EventType: "run",
 		Level:     "info",
 		Message:   "Run requeued.",
@@ -870,12 +881,12 @@ func (s *Service) RequeueRun(ctx context.Context, req RequeueRunRequest) (domain
 	return run, nil
 }
 
-// requeueLostRun sends a run whose worker is gone again. A conversation that is too
-// long stays too long, so such a run fails now instead of on every later pass.
+// requeueLostRun sends a run whose worker is gone again. A job that is too large stays
+// too large, so such a run fails now instead of on every later pass.
 func (s *Service) requeueLostRun(ctx context.Context, req RequeueRunRequest) (domain.RunRecord, error) {
 	run, err := s.RequeueRun(ctx, req)
-	if errors.Is(err, ErrConversationTooLong) {
-		return s.failTooLongRun(ctx, run)
+	if errors.Is(err, ErrJobTooLarge) {
+		return s.failTooLargeRun(ctx, run)
 	}
 	return run, err
 }
@@ -911,6 +922,15 @@ func (s *Service) RecoverExpiredRunLeases(ctx context.Context, req RecoverExpire
 	failed := func(run domain.RunRecord, err error) {
 		failures = append(failures, fmt.Errorf("run %s: %w", run.RunID, err))
 	}
+	// A run whose events cannot be read may still have its worker, so it is left alone.
+	mayBeAtWork := func(run domain.RunRecord, heartbeat domain.WorkerHeartbeatRecord) bool {
+		atWork, err := s.runHasRecentWorkerProgress(ctx, run.RunID, heartbeat, now, workerHeartbeatStaleAfter)
+		if err != nil {
+			failed(run, err)
+			return true
+		}
+		return atWork
+	}
 	for _, run := range runs {
 		if !isRecoverableRunStatus(run.Status) {
 			continue
@@ -937,7 +957,7 @@ func (s *Service) RecoverExpiredRunLeases(ctx context.Context, req RecoverExpire
 				if dispatchedAt.IsZero() || now.Sub(dispatchedAt) < zombieRunRequeueAfter {
 					continue
 				}
-				if s.runHasRecentWorkerProgress(ctx, run.RunID, domain.WorkerHeartbeatRecord{}, now, workerHeartbeatStaleAfter) {
+				if mayBeAtWork(run, domain.WorkerHeartbeatRecord{}) {
 					continue
 				}
 				requeued, err := s.requeueLostRun(ctx, RequeueRunRequest{
@@ -979,7 +999,7 @@ func (s *Service) RecoverExpiredRunLeases(ctx context.Context, req RecoverExpire
 			continue
 		}
 		if lease.Live() {
-			heartbeat, stale, err := s.staleRunLeaseOwnerHeartbeat(ctx, lease, now, workerHeartbeatStaleAfter)
+			heartbeat, stale, err := s.staleRunLeaseOwnerHeartbeat(ctx, lease, workerHeartbeatStaleAfter)
 			if err != nil {
 				failed(run, err)
 				continue
@@ -987,7 +1007,7 @@ func (s *Service) RecoverExpiredRunLeases(ctx context.Context, req RecoverExpire
 			if !stale {
 				continue
 			}
-			if s.runHasRecentWorkerProgress(ctx, run.RunID, heartbeat, now, workerHeartbeatStaleAfter) {
+			if mayBeAtWork(run, heartbeat) {
 				continue
 			}
 			metadata := domain.JSONMap{
@@ -1019,7 +1039,7 @@ func (s *Service) RecoverExpiredRunLeases(ctx context.Context, req RecoverExpire
 		// mid-renewal against a briefly unreachable control plane while its
 		// events still flow. Fresh worker-progress events veto the requeue;
 		// a truly dead worker stops emitting and is requeued next pass.
-		if s.runHasRecentWorkerProgress(ctx, run.RunID, domain.WorkerHeartbeatRecord{}, now, workerHeartbeatStaleAfter) {
+		if mayBeAtWork(run, domain.WorkerHeartbeatRecord{}) {
 			continue
 		}
 		requeued, err := s.requeueLostRun(ctx, RequeueRunRequest{
@@ -1057,17 +1077,17 @@ func (s *Service) listRecoverableRuns(ctx context.Context, limit int) ([]domain.
 	return runs, nil
 }
 
-func (s *Service) runHasRecentWorkerProgress(ctx context.Context, runID string, heartbeat domain.WorkerHeartbeatRecord, now time.Time, staleAfter time.Duration) bool {
+func (s *Service) runHasRecentWorkerProgress(ctx context.Context, runID string, heartbeat domain.WorkerHeartbeatRecord, now time.Time, staleAfter time.Duration) (bool, error) {
 	if staleAfter <= 0 {
-		return false
+		return false, nil
 	}
 	events, err := s.store.ListRunEvents(ctx, runID, 32)
 	if err != nil {
-		return false
+		return false, err
 	}
 	for index := len(events) - 1; index >= 0; index-- {
 		event := events[index]
-		if !isWorkerProgressRunEvent(event.EventKind) {
+		if !domain.IsSignOfLife(event.EventKind) {
 			continue
 		}
 		if event.TS.IsZero() {
@@ -1078,30 +1098,15 @@ func (s *Service) runHasRecentWorkerProgress(ctx context.Context, runID string, 
 			continue
 		}
 		if now.Sub(eventTS) <= staleAfter {
-			return true
+			return true, nil
 		}
 	}
-	return false
-}
-
-func isWorkerProgressRunEvent(eventKind string) bool {
-	switch strings.TrimSpace(eventKind) {
-	// steer.received/steer.missed are control-plane-originated (user actions
-	// and terminal sweeps): counting them as progress would let a user keep a
-	// dead worker's run alive by steering it. steer.applied is genuine worker
-	// activity and deliberately counts.
-	case "", "run.accepted", "run.requeued", "run.completed", "run.failed", "run.canceled",
-		"steer.received", "steer.missed":
-		return false
-	default:
-		return true
-	}
+	return false, nil
 }
 
 func (s *Service) staleRunLeaseOwnerHeartbeat(
 	ctx context.Context,
 	lease domain.RunLeaseRecord,
-	now time.Time,
 	staleAfter time.Duration,
 ) (domain.WorkerHeartbeatRecord, bool, error) {
 	if staleAfter <= 0 {
@@ -1117,7 +1122,7 @@ func (s *Service) staleRunLeaseOwnerHeartbeat(
 	if !found {
 		return domain.WorkerHeartbeatRecord{}, true, nil
 	}
-	if now.Sub(heartbeat.LastHeartbeatAt) < staleAfter {
+	if lease.ReadAt.Sub(heartbeat.LastHeartbeatAt) < staleAfter {
 		return heartbeat, false, nil
 	}
 	return heartbeat, true, nil
@@ -1147,44 +1152,52 @@ func isRecoverableRunStatus(status domain.RunStatus) bool {
 	}
 }
 
-func (s *Service) publishRunJob(ctx context.Context, job eventbus.Job) error {
+// publishRunJob sends the job of a run to the workers. A chat that is too long for one
+// message stays here, and the worker that takes the run asks for it (RunJob). The messages of
+// an internal run have to travel, because the thread does not hold them.
+func (s *Service) publishRunJob(ctx context.Context, run domain.RunRecord, job eventbus.Job) error {
 	err := s.bus.PublishJob(ctx, job)
+	if errors.Is(err, eventbus.ErrMessageTooLarge) && !isInternalRunRecord(run) {
+		slog.Info("run job sent without its messages", "run_id", job.RunID, "messages", len(job.Messages), "reason", err)
+		job.Messages, job.MessagesOmitted = nil, true
+		err = s.bus.PublishJob(ctx, job)
+	}
 	if errors.Is(err, eventbus.ErrMessageTooLarge) {
-		slog.Warn("run job refused", "run_id", job.RunID, "messages", len(job.Messages), "error", err)
-		return ErrConversationTooLong
+		slog.Warn("run job refused", "run_id", job.RunID, "error", err)
+		return ErrJobTooLarge
 	}
 	return err
 }
 
-// failTooLongRun ends a run that no queue takes, now or later.
-func (s *Service) failTooLongRun(ctx context.Context, run domain.RunRecord) (domain.RunRecord, error) {
+// failTooLargeRun ends a run that no queue takes, now or later.
+func (s *Service) failTooLargeRun(ctx context.Context, run domain.RunRecord) (domain.RunRecord, error) {
 	event, err := s.appendControlEvent(ctx, domain.AppendRunEventInput{
 		EventID:   failedDispatchRunEventID(run.RunID),
 		RunID:     run.RunID,
 		ThreadID:  run.ThreadID,
-		EventKind: "run.failed",
+		EventKind: domain.EventRunFailed,
 		EventType: "run",
 		Level:     "error",
 		Message:   "Run failed before worker dispatch.",
 		Payload: domain.JSONMap{
-			"error": ErrConversationTooLong.Error(),
+			"error": ErrJobTooLarge.Error(),
 			"stage": "job_enqueue",
 		},
 	})
 	if err != nil {
-		return run, fmt.Errorf("%w; additionally failed to store failure event: %v", ErrConversationTooLong, err)
+		return run, fmt.Errorf("%w; additionally failed to store failure event: %v", ErrJobTooLarge, err)
 	}
 	if err := s.applyRunEventSideEffects(ctx, appendInputFromEventRecord(event)); err != nil {
-		return run, fmt.Errorf("%w; additionally failed to mark run failed: %v", ErrConversationTooLong, err)
+		return run, fmt.Errorf("%w; additionally failed to mark run failed: %v", ErrJobTooLarge, err)
 	}
 	failedRun, err := s.store.GetRun(ctx, run.RunID)
 	if err != nil {
-		return run, fmt.Errorf("%w; additionally failed to load failed run: %v", ErrConversationTooLong, err)
+		return run, fmt.Errorf("%w; additionally failed to load failed run: %v", ErrJobTooLarge, err)
 	}
 	if publishErr := s.bus.PublishRunEvent(ctx, event); publishErr != nil {
-		return failedRun, fmt.Errorf("%w; additionally failed to fan out failure event: %v", ErrConversationTooLong, publishErr)
+		return failedRun, fmt.Errorf("%w; additionally failed to fan out failure event: %v", ErrJobTooLarge, publishErr)
 	}
-	return failedRun, ErrConversationTooLong
+	return failedRun, ErrJobTooLarge
 }
 
 func (s *Service) AcquireRunLease(ctx context.Context, req AcquireRunLeaseRequest) (domain.RunLeaseRecord, error) {
@@ -1259,7 +1272,7 @@ func (s *Service) IngestRunEvent(ctx context.Context, input domain.AppendRunEven
 // retained, so duplicate delivery replays the stored failure and cannot mutate
 // terminal state. Explicit internal/hidden runs retain their existing contract.
 func (s *Service) normalizeEmptyVisibleRunCompletion(ctx context.Context, input domain.AppendRunEventInput) (domain.AppendRunEventInput, error) {
-	if input.EventKind != "run.completed" || completedRunResponseText(input) != "" {
+	if input.EventKind != domain.EventRunCompleted || completedRunResponseText(input) != "" {
 		return input, nil
 	}
 	run, err := s.store.GetRun(ctx, input.RunID)
@@ -1276,7 +1289,7 @@ func (s *Service) normalizeEmptyVisibleRunCompletion(ctx context.Context, input 
 	delete(payload, "response_text")
 	payload["error"] = emptyFinalResponseFailureMessage
 	payload["error_type"] = "AgentEmptyResponseError"
-	input.EventKind = "run.failed"
+	input.EventKind = domain.EventRunFailed
 	input.EventType = "run"
 	input.Level = "error"
 	input.Message = emptyFinalResponseFailureMessage
@@ -1321,7 +1334,7 @@ func (s *Service) ensureRunEventSourcePredecessor(ctx context.Context, input dom
 		}
 		return err
 	}
-	if isTerminalRunStatus(run.Status) {
+	if run.Status.Finished() {
 		return nil
 	}
 	return ErrRunEventPredecessorPending
@@ -1370,18 +1383,18 @@ func (s *Service) resolveIngestConflict(ctx context.Context, input domain.Append
 
 func (s *Service) applyRunEventSideEffects(ctx context.Context, input domain.AppendRunEventInput) error {
 	switch input.EventKind {
-	case "run.started":
+	case domain.EventRunStarted:
 		if _, err := s.store.UpdateRunStatus(ctx, input.RunID, domain.RunStatusRunning, "", ""); err != nil {
 			return err
 		}
-	case "run.heartbeat":
+	case domain.EventRunHeartbeat:
 		if !s.shouldWriteHeartbeatStatus(input.RunID) {
 			return nil
 		}
 		if _, err := s.store.UpdateRunStatus(ctx, input.RunID, domain.RunStatusRunning, "", ""); err != nil {
 			return err
 		}
-	case "run.token_usage":
+	case domain.EventRunTokenUsage:
 		run, err := s.store.GetRun(ctx, input.RunID)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
@@ -1392,7 +1405,7 @@ func (s *Service) applyRunEventSideEffects(ctx context.Context, input domain.App
 		if err := s.recordRunTokenUsageDelta(ctx, run, input, false); err != nil {
 			return err
 		}
-	case "run.completed":
+	case domain.EventRunCompleted:
 		responseText := completedRunResponseText(input)
 		completedRun, err := s.store.CompleteRun(ctx, domain.CompleteRunInput{
 			RunID:        input.RunID,
@@ -1415,8 +1428,7 @@ func (s *Service) applyRunEventSideEffects(ctx context.Context, input domain.App
 				return err
 			}
 		}
-		s.sweepMissedSteerMessages(ctx, input)
-	case "run.failed":
+	case domain.EventRunFailed:
 		errorText := stringFromPayload(input.Payload, "error")
 		if errorText == "" {
 			errorText = input.Message
@@ -1424,8 +1436,7 @@ func (s *Service) applyRunEventSideEffects(ctx context.Context, input domain.App
 		if _, err := s.store.UpdateRunStatus(ctx, input.RunID, domain.RunStatusFailed, "", errorText); err != nil {
 			return err
 		}
-		s.sweepMissedSteerMessages(ctx, input)
-	case "run.canceled":
+	case domain.EventRunCanceled:
 		reason := stringFromPayload(input.Payload, "reason")
 		if reason == "" {
 			reason = input.Message
@@ -1433,11 +1444,13 @@ func (s *Service) applyRunEventSideEffects(ctx context.Context, input domain.App
 		if _, err := s.store.UpdateRunStatus(ctx, input.RunID, domain.RunStatusCanceled, "", reason); err != nil {
 			return err
 		}
-		s.sweepMissedSteerMessages(ctx, input)
-	case "artifact.created":
+	case domain.EventArtifactCreated:
 		if _, err := s.store.CreateArtifact(ctx, artifactInputFromEvent(input)); err != nil {
 			return err
 		}
+	}
+	if status, ended := domain.StatusAfter(input.EventKind); ended {
+		s.sweepMissedSteerMessages(ctx, input.RunID, status)
 	}
 	return nil
 }
@@ -1542,7 +1555,7 @@ func (s *Service) ensureTerminalRunTokenUsageFinalized(ctx context.Context, run 
 }
 
 func (s *Service) reconcileStoredTerminalEvent(ctx context.Context, run domain.RunRecord) (domain.RunRecord, error) {
-	if isTerminalRunStatus(run.Status) {
+	if run.Status.Finished() {
 		return run, nil
 	}
 	events, err := s.store.ListRunEvents(ctx, run.RunID, 1000)
@@ -1550,7 +1563,7 @@ func (s *Service) reconcileStoredTerminalEvent(ctx context.Context, run domain.R
 		return domain.RunRecord{}, err
 	}
 	for _, event := range events {
-		if !isTerminalRunEventKind(event.EventKind) {
+		if _, ended := domain.StatusAfter(event.EventKind); !ended {
 			continue
 		}
 		if err := s.applyRunEventSideEffects(ctx, appendInputFromEventRecord(event)); err != nil {
@@ -1703,6 +1716,41 @@ func (s *Service) priorArtifactResourceDescriptors(
 	return descriptors, nil
 }
 
+// maxEarlierFiles keeps the job of a chat with very many files small enough for the queue.
+const maxEarlierFiles = 100
+
+// earlierFiles tells the name and the kind of the files on the messages that are still in
+// the chat, the newest first. A follow-up is often about them, and the worker chooses the
+// tools and helpers of a run by its files.
+func (s *Service) earlierFiles(ctx context.Context, userID string, messages []domain.ThreadMessage) ([]domain.JSONMap, error) {
+	files := []domain.JSONMap{}
+	for _, runID := range priorRunIDsFromMessages(messages) {
+		run, err := s.store.GetRunForUser(ctx, runID, userID)
+		if errors.Is(err, store.ErrNotFound) {
+			continue // A message can name any run.
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, descriptor := range metadataJSONMaps(run.Metadata["resource_descriptors"]) {
+			if descriptor["type"] != "selected_resource" {
+				continue
+			}
+			file := domain.JSONMap{
+				"original_name": anyString(descriptor["original_name"]),
+				"resource_kind": anyString(descriptor["resource_kind"]),
+			}
+			if slices.ContainsFunc(files, func(known domain.JSONMap) bool { return maps.Equal(known, file) }) {
+				continue
+			}
+			if files = append(files, file); len(files) == maxEarlierFiles {
+				return files, nil
+			}
+		}
+	}
+	return files, nil
+}
+
 func withoutCallerArtifactDescriptors(descriptors []domain.JSONMap) []domain.JSONMap {
 	filtered := make([]domain.JSONMap, 0, len(descriptors))
 	for _, descriptor := range descriptors {
@@ -1831,6 +1879,7 @@ var reservedMetadataKeys = []string{
 	// What the server notes itself.
 	domain.NotePrivacyLineageMetadataKey,
 	"bisque_session_id",
+	"earlier_files",
 	"internal",
 	"job_dispatched_at",
 	"requeue_dispatch_id",
@@ -2030,8 +2079,8 @@ func metadataStringSlice(value any) []string {
 	}
 }
 
-func metadataResourceDescriptors(metadata domain.JSONMap) []domain.JSONMap {
-	switch typed := metadata["resource_descriptors"].(type) {
+func metadataJSONMaps(value any) []domain.JSONMap {
+	switch typed := value.(type) {
 	case []domain.JSONMap:
 		return copyJSONMaps(typed)
 	case []map[string]any:
@@ -2177,18 +2226,6 @@ func cloneMap(value domain.JSONMap) domain.JSONMap {
 		out[key] = item
 	}
 	return out
-}
-
-func isTerminalRunStatus(status domain.RunStatus) bool {
-	return status == domain.RunStatusSucceeded ||
-		status == domain.RunStatusFailed ||
-		status == domain.RunStatusCanceled
-}
-
-func isTerminalRunEventKind(eventKind string) bool {
-	return eventKind == "run.completed" ||
-		eventKind == "run.failed" ||
-		eventKind == "run.canceled"
 }
 
 func stringFromPayload(payload domain.JSONMap, key string) string {

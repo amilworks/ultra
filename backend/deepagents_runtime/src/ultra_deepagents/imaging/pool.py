@@ -6,9 +6,7 @@ pool of worker processes, each holding one engine instance (one in-flight decode
 per process). :class:`InlineRunner` runs the engine in-process — used by tests
 and by deployments that front the service with an external process manager.
 
-Both expose the same minimal async interface the FastAPI app depends on:
-``await runner.call(method, *args, **kwargs)``, a ``workers`` count, and
-``shutdown()``.
+Both are a :class:`Runner`, which is all that the web side knows of them.
 """
 
 from __future__ import annotations
@@ -17,9 +15,9 @@ import asyncio
 import logging
 import os
 from concurrent.futures import BrokenExecutor, ProcessPoolExecutor
-from typing import Any
+from typing import Any, Protocol
 
-__all__ = ["ImagePool", "InlineRunner", "default_workers"]
+__all__ = ["ImagePool", "InlineRunner", "Runner", "bulk_slots", "default_workers"]
 
 logger = logging.getLogger("ultra_deepagents.imaging.pool")
 
@@ -27,8 +25,31 @@ logger = logging.getLogger("ultra_deepagents.imaging.pool")
 _ENGINE: Any = None
 
 
+class Runner(Protocol):
+    #: How many calls run at the same time.
+    workers: int
+    #: Held by a call that reads a part of a whole volume.
+    bulk: asyncio.Semaphore
+
+    async def call(self, method: str, *args: Any, **kwargs: Any) -> Any:
+        """The answer of the engine's ``method``."""
+
+
 def default_workers() -> int:
     return max(1, os.cpu_count() or 2)
+
+
+def bulk_slots(workers: int) -> asyncio.Semaphore:
+    """How many workers may read for whole volumes and atlases at once.
+
+    Such a read takes seconds and would like all of them. A few are kept free, so that a slice or
+    a tile that is asked for meanwhile does not have to wait for its end.
+    """
+    try:
+        reserve = max(0, int(os.getenv("ULTRA_IMAGE_INTERACTIVE_RESERVE", "") or "1"))
+    except ValueError:
+        reserve = 1
+    return asyncio.Semaphore(max(1, workers - reserve))
 
 
 def _init_worker(prefer_real: bool, cache_size: int) -> None:
@@ -69,6 +90,7 @@ class ImagePool:
         call_timeout: float | None = None,
     ) -> None:
         self.workers = workers or default_workers()
+        self.bulk = bulk_slots(self.workers)
         self._prefer_real = prefer_real
         self._cache_size = cache_size
         # Far more than any tile, slice, atlas or volume needs: it only ends a call that hangs.
@@ -135,6 +157,7 @@ class InlineRunner:
             engine = build_engine(prefer_real=prefer_real, cache_size=cache_size)
         self._engine = engine
         self.workers = 1
+        self.bulk = bulk_slots(self.workers)
 
     async def call(self, method: str, *args: Any, **kwargs: Any) -> Any:
         return getattr(self._engine, method)(*args, **kwargs)

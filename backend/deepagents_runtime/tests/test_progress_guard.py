@@ -10,6 +10,7 @@ bearing ones: the guard must NEVER fire on genuinely progressing long work
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any, cast
 
@@ -412,10 +413,11 @@ def test_middleware_digest_cache_refreshes_on_write(tmp_path: Path) -> None:
     ledger.record(scope="", command_preview="cmd-a", kind="error", detail="")
     middleware = UltraAttemptLedgerMiddleware(ledger_path)
     assert "cmd-a" in middleware.text(None)
+    before = ledger_path.stat()
     ledger.record(scope="", command_preview="cmd-b", kind="error", detail="")
-    # mtime moved -> re-derived.
-    refreshed = middleware.text(None)
-    assert "cmd-b" in refreshed
+    # Linux may give the second entry the same time as the first.
+    os.utime(ledger_path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert "cmd-b" in middleware.text(None)
 
 
 def test_ledger_entries_are_json_lines(tmp_path: Path) -> None:

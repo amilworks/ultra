@@ -40,14 +40,16 @@ class UltraAttemptLedgerMiddleware(SystemPromptAddition):
         super().__init__()
         self._ledger_path = ledger_path
         self._digest = ""
-        self._digest_mtime_ns = -1
+        self._digest_version = (0, 0)
 
     def text(self, request: ModelRequest) -> str:
         try:
-            mtime_ns = self._ledger_path.stat().st_mtime_ns
+            ledger = self._ledger_path.stat()
         except OSError:  # nothing has failed so far
             return ""
-        if mtime_ns != self._digest_mtime_ns:
+        # The size as well: two entries that follow each other at once can have the same time.
+        version = (ledger.st_mtime_ns, ledger.st_size)
+        if version != self._digest_version:
             self._digest = read_attempt_ledger_digest(self._ledger_path)
-            self._digest_mtime_ns = mtime_ns
+            self._digest_version = version
         return self._digest

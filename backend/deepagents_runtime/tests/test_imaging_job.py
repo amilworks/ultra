@@ -18,13 +18,14 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import pytest
 from ultra_deepagents import safe_storage
-from ultra_deepagents.imaging import derivative_manifest
-from ultra_deepagents.imaging.convert import ConvertResult
-from ultra_deepagents.imaging.derivative_manifest import (
+from ultra_deepagents.derivatives.errors import (
     DeterministicDerivativeError,
     StaleDerivativeJobError,
     TransientDerivativeError,
 )
+from ultra_deepagents.derivatives.locks import DerivativeTarget, publication_lock
+from ultra_deepagents.imaging import derivative_manifest
+from ultra_deepagents.imaging.convert import ConvertResult
 from ultra_deepagents.imaging.job import DerivePyramidJob, run_derive_pyramid_job
 from ultra_deepagents.imaging.transcode import TranscodeResult
 from ultra_deepagents.imaging.worker import extract_derive_pyramid_payload
@@ -274,7 +275,7 @@ def test_strict_derivative_conversion_does_not_block_delete_and_fails_closed(tmp
     # This is the deletion critical section: it must acquire the same lock while
     # conversion is still blocked, publish the tombstone, and remove the source.
     tombstone = upload_root / ".tombstones" / "permanent" / "file-1"
-    with derivative_manifest._publication_lock(dst, src):
+    with publication_lock(DerivativeTarget(upload_root, "file-1", src)):
         tombstone.parent.mkdir(parents=True)
         tombstone.write_text("deleted\n", encoding="utf-8")
         src.unlink()
@@ -298,7 +299,7 @@ def test_catalog_hashing_does_not_hold_lifecycle_lock(monkeypatch, tmp_path):
     dst = upload_root / "derived" / "file-1__pyramid.tif"
     hashing_started = threading.Event()
     release_hashing = threading.Event()
-    original_verify = derivative_manifest._verify_catalog_source
+    original_verify = DerivativeTarget.verify_source
 
     def blocking_verify(*args, **kwargs):
         result = original_verify(*args, **kwargs)
@@ -306,7 +307,7 @@ def test_catalog_hashing_does_not_hold_lifecycle_lock(monkeypatch, tmp_path):
         assert release_hashing.wait(timeout=5)
         return result
 
-    monkeypatch.setattr(derivative_manifest, "_verify_catalog_source", blocking_verify)
+    monkeypatch.setattr(DerivativeTarget, "verify_source", blocking_verify)
     outcome = []
 
     def publish():
@@ -324,7 +325,7 @@ def test_catalog_hashing_does_not_hold_lifecycle_lock(monkeypatch, tmp_path):
     publisher.start()
     assert hashing_started.wait(timeout=5)
     tombstone = upload_root / ".tombstones" / "permanent" / "file-1"
-    with derivative_manifest._publication_lock(dst, src):
+    with publication_lock(DerivativeTarget(upload_root, "file-1", src)):
         tombstone.parent.mkdir(parents=True)
         tombstone.write_text("deleted\n", encoding="utf-8")
         src.unlink()
@@ -374,7 +375,7 @@ def test_artifact_hashing_does_not_hold_lifecycle_lock(monkeypatch, tmp_path):
     publisher.start()
     assert hashing_started.wait(timeout=5)
     tombstone = upload_root / ".tombstones" / "permanent" / "file-1"
-    with derivative_manifest._publication_lock(dst, src):
+    with publication_lock(DerivativeTarget(upload_root, "file-1", src)):
         tombstone.parent.mkdir(parents=True)
         tombstone.write_text("deleted\n", encoding="utf-8")
         src.unlink()
@@ -387,15 +388,6 @@ def test_artifact_hashing_does_not_hold_lifecycle_lock(monkeypatch, tmp_path):
     assert outcome[0].code == "resource_deleted"
     assert not dst.with_suffix(".manifest.json").exists()
     assert not any(".tmp-" in entry.name for entry in dst.parent.iterdir())
-
-
-def test_derivative_tombstone_identity_is_injective_for_dotted_resource_ids(tmp_path):
-    destination = tmp_path / "uploads" / "derived" / "file-1__pyramid.tif"
-    permanent, reversible = derivative_manifest._publication_tombstone_paths(destination)
-
-    assert permanent == tmp_path / "uploads" / ".tombstones" / "permanent" / "file-1"
-    assert reversible == tmp_path / "uploads" / ".tombstones" / "deleted" / "file-1"
-    assert permanent != tmp_path / "uploads" / ".tombstones" / "permanent" / "file-1.deleted"
 
 
 @pytest.mark.parametrize("ancestor", [".locks", ".tombstones"])
@@ -568,7 +560,6 @@ run_strict_publication(
 def test_publication_lock_is_cross_process_and_rechecks_source_after_wait(tmp_path):
     src = tmp_path / "source.ome.tif"
     src.write_bytes(b"source-generation-one")
-    dst = tmp_path / "derived" / "file-1__pyramid.tif"
     lock_path = tmp_path / ".locks" / ".file-1__pyramid.lock"
     ready = tmp_path / "lock-ready"
     release = tmp_path / "lock-release"
@@ -597,7 +588,7 @@ os.close(descriptor)
 
         def wait_for_lock():
             try:
-                with derivative_manifest._publication_lock(dst, src):
+                with publication_lock(DerivativeTarget(tmp_path, "file-1", src)):
                     entered.set()
             except BaseException as exc:  # capture the worker-visible typed result
                 outcome.append(exc)
@@ -1176,18 +1167,14 @@ def test_transient_force_record_read_failure_retries_without_conversion(monkeypa
     }
     first = run_derive_pyramid_job(job, **kwargs)
     assert first["status"] == "succeeded"
-    original_read_at = derivative_manifest._read_stable_regular_file_at
+    original_read = derivative_manifest.read_regular
 
-    def fail_force_record_read(directory, name, *, label, max_bytes):
-        if name == "request.json":
+    def fail_force_record_read(path, **kwargs):
+        if path == "request.json":
             raise OSError(errno.EIO, "injected force-record read failure")
-        return original_read_at(directory, name, label=label, max_bytes=max_bytes)
+        return original_read(path, **kwargs)
 
-    monkeypatch.setattr(
-        derivative_manifest,
-        "_read_stable_regular_file_at",
-        fail_force_record_read,
-    )
+    monkeypatch.setattr(derivative_manifest, "read_regular", fail_force_record_read)
 
     with pytest.raises(TransientDerivativeError) as excinfo:
         run_derive_pyramid_job(job, **kwargs)

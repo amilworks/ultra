@@ -13,22 +13,35 @@ import json
 import os
 import re
 import secrets
-import stat
 import subprocess
+import tempfile
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from ultra_deepagents.imaging.derivative_manifest import (
+from ultra_deepagents.derivatives.errors import (
+    PROGRAM_OUTPUT_LIMIT,
     DeterministicDerivativeError,
     StaleDerivativeJobError,
     TransientDerivativeError,
-    _publication_lock,
+    is_transient_io_error,
+    log_program_failure,
 )
+from ultra_deepagents.derivatives.files import (
+    FileIdentity,
+    digest_file,
+    encode_record,
+    fsync_directory,
+    parse_strict_json,
+    read_regular,
+    write_atomic,
+)
+from ultra_deepagents.derivatives.locks import DerivativeTarget, publication_lock, work_lock
 
 VIDEO_MANIFEST_SCHEMA = "ultra.image-video-export-manifest.v1"
 VIDEO_RECIPE_SCHEMA = "ultra.image-video-export-recipe.v1"
@@ -39,6 +52,8 @@ MAX_MARKER_BYTES = 1 << 20
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _RESOURCE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+# What ffmpeg says when it was built without libx264, whose options it then does not know either.
+_ENCODER_MISSING_RE = re.compile(r"Unknown encoder|Unrecognized option")
 
 
 def _strict_int(value: Any, *, minimum: int = 0, field: str) -> int:
@@ -53,7 +68,9 @@ def _strict_string(value: Any, *, field: str) -> str:
     return value
 
 
-def _exact_dict(value: Any, expected: set[str], *, code: str = "invalid_video_recipe") -> dict[str, Any]:
+def _exact_dict(
+    value: Any, expected: set[str], *, code: str = "invalid_video_recipe"
+) -> dict[str, Any]:
     if not isinstance(value, dict) or set(value) != expected:
         raise DeterministicDerivativeError(code)
     return dict(value)
@@ -115,7 +132,10 @@ def _recipe_in_canonical_order(recipe: dict[str, Any]) -> dict[str, Any]:
 
 def _validate_recipe(recipe: dict[str, Any], render_id: str, resource_id: str) -> dict[str, Any]:
     ordered = _recipe_in_canonical_order(recipe)
-    if ordered["schema"] != VIDEO_RECIPE_SCHEMA or ordered["renderer_revision"] != VIDEO_RENDERER_REVISION:
+    if (
+        ordered["schema"] != VIDEO_RECIPE_SCHEMA
+        or ordered["renderer_revision"] != VIDEO_RENDERER_REVISION
+    ):
         raise DeterministicDerivativeError("unsupported_video_recipe")
     if ordered["resource_id"] != resource_id:
         raise DeterministicDerivativeError("invalid_video_recipe")
@@ -126,7 +146,10 @@ def _validate_recipe(recipe: dict[str, Any], render_id: str, resource_id: str) -
     axes = ordered["axes"]
     for axis in ("T", "C", "Z"):
         _strict_int(axes[axis], minimum=1, field=f"axes.{axis}")
-    if ordered["mode"] not in {"z_sweep", "time_series"} or ordered["profile"] not in {"preview", "complete"}:
+    if ordered["mode"] not in {"z_sweep", "time_series"} or ordered["profile"] not in {
+        "preview",
+        "complete",
+    }:
         raise DeterministicDerivativeError("invalid_video_recipe")
     if _strict_int(ordered["fps"], minimum=1, field="fps") != 24:
         raise DeterministicDerivativeError("unsupported_video_recipe")
@@ -150,12 +173,16 @@ def _validate_recipe(recipe: dict[str, Any], render_id: str, resource_id: str) -
     if not isinstance(channels, list) or not (1 <= len(channels) <= 8):
         raise DeterministicDerivativeError("invalid_video_recipe")
     normalized_channels = [_strict_int(value, field="channels") for value in channels]
-    if len(set(normalized_channels)) != len(normalized_channels) or any(value >= axes["C"] for value in normalized_channels):
+    if len(set(normalized_channels)) != len(normalized_channels) or any(
+        value >= axes["C"] for value in normalized_channels
+    ):
         raise DeterministicDerivativeError("invalid_video_recipe")
     colors = ordered["channel_colors"]
     if not isinstance(colors, list) or (colors and len(colors) != len(normalized_channels)):
         raise DeterministicDerivativeError("invalid_video_recipe")
-    if any(not isinstance(value, str) or _HEX_COLOR_RE.fullmatch(value) is None for value in colors):
+    if any(
+        not isinstance(value, str) or _HEX_COLOR_RE.fullmatch(value) is None for value in colors
+    ):
         raise DeterministicDerivativeError("invalid_video_recipe")
     if not isinstance(ordered["strict_scalar_slice"], bool):
         raise DeterministicDerivativeError("invalid_video_recipe")
@@ -173,7 +200,11 @@ def _validate_recipe(recipe: dict[str, Any], render_id: str, resource_id: str) -
     threshold = ordered["scalar_threshold_value"]
     foreground = ordered["scalar_threshold_foreground"]
     if mode == "mask":
-        if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not float("-inf") < float(threshold) < float("inf"):
+        if (
+            isinstance(threshold, bool)
+            or not isinstance(threshold, (int, float))
+            or not float("-inf") < float(threshold) < float("inf")
+        ):
             raise DeterministicDerivativeError("invalid_video_recipe")
         if foreground != "above" or ordered["strict_scalar_slice"]:
             raise DeterministicDerivativeError("invalid_video_recipe")
@@ -203,7 +234,11 @@ def _validate_job(job: dict[str, Any]) -> dict[str, Any]:
         "owner_org_id",
         "force_id",
     }
-    if not isinstance(job, dict) or not set(job).issubset(expected) or not expected.difference({"force_id"}).issubset(job):
+    if (
+        not isinstance(job, dict)
+        or not set(job).issubset(expected)
+        or not expected.difference({"force_id"}).issubset(job)
+    ):
         raise DeterministicDerivativeError("invalid_video_job")
     resource_id = _strict_string(job["resource_id"], field="resource_id")
     render_id = _strict_string(job["render_id"], field="render_id")
@@ -256,60 +291,13 @@ def _validate_job(job: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _regular_source_snapshot(path: Path) -> tuple[int, int, int, int, int]:
+def _write_record(path: Path, record: dict[str, Any]) -> None:
     try:
-        info = path.lstat()
-    except FileNotFoundError as exc:
-        raise StaleDerivativeJobError("source_generation_changed") from exc
-    except OSError as exc:
-        raise TransientDerivativeError("source_unavailable") from exc
-    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
-        raise StaleDerivativeJobError("source_generation_changed")
-    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-
-
-def _verify_source(path: Path, expected_sha256: str, expected_size: int) -> tuple[int, int, int, int, int]:
-    before = _regular_source_snapshot(path)
-    if before[2] != expected_size:
-        raise StaleDerivativeJobError("catalog_source_size_mismatch")
-    digest = hashlib.sha256()
-    try:
-        with path.open("rb") as stream:
-            while chunk := stream.read(1024 * 1024):
-                digest.update(chunk)
-    except FileNotFoundError as exc:
-        raise StaleDerivativeJobError("source_generation_changed") from exc
-    except OSError as exc:
-        raise TransientDerivativeError("source_unavailable") from exc
-    after = _regular_source_snapshot(path)
-    if before != after:
-        raise StaleDerivativeJobError("source_generation_changed")
-    if digest.hexdigest() != expected_sha256:
-        raise StaleDerivativeJobError("catalog_source_digest_mismatch")
-    return after
-
-
-def _atomic_json(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    temporary = path.parent / f".{path.name}.tmp-{secrets.token_hex(8)}"
-    data = json.dumps(payload, allow_nan=False, separators=(",", ":"), sort_keys=True).encode("utf-8") + b"\n"
-    try:
-        descriptor = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        with os.fdopen(descriptor, "wb") as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-        directory = os.open(path.parent, os.O_RDONLY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_atomic(path, encode_record(record), mode=0o600, infix="tmp-")
+        fsync_directory(path.parent)
     except OSError as exc:
         raise TransientDerivativeError("video_status_publication_failed") from exc
-    finally:
-        with suppress(OSError):
-            temporary.unlink()
 
 
 def _png_dimensions(data: bytes) -> tuple[int, int]:
@@ -322,8 +310,18 @@ def _png_dimensions(data: bytes) -> tuple[int, int]:
     return width, height
 
 
-def _frame_url(control_base_url: str, resource_id: str, recipe: dict[str, Any], source_index: int, render_id: str) -> str:
-    query: dict[str, str] = {"axis": "z", "full_resolution": "false", "cache_key": f"video-v1:{render_id}"}
+def _frame_url(
+    control_base_url: str,
+    resource_id: str,
+    recipe: dict[str, Any],
+    source_index: int,
+    render_id: str,
+) -> str:
+    query: dict[str, str] = {
+        "axis": "z",
+        "full_resolution": "false",
+        "cache_key": f"video-v1:{render_id}",
+    }
     if recipe["mode"] == "z_sweep":
         query.update({"z": str(source_index), "t": str(recipe["fixed_t"])})
     else:
@@ -339,7 +337,9 @@ def _frame_url(control_base_url: str, resource_id: str, recipe: dict[str, Any], 
             query["channel_colors"] = ",".join(recipe["channel_colors"])
         query["scalar_render_mode"] = recipe["scalar_render_mode"]
         if recipe["scalar_render_mode"] == "mask":
-            query["scalar_threshold_value"] = format(float(recipe["scalar_threshold_value"]), ".17g")
+            query["scalar_threshold_value"] = format(
+                float(recipe["scalar_threshold_value"]), ".17g"
+            )
             query["scalar_threshold_foreground"] = "above"
     return (
         control_base_url.rstrip("/")
@@ -350,7 +350,9 @@ def _frame_url(control_base_url: str, resource_id: str, recipe: dict[str, Any], 
     )
 
 
-def _fetch_frame(url: str, *, worker_token: str, owner_user_id: str, owner_org_id: str, owner_role: str) -> bytes:
+def _fetch_frame(
+    url: str, *, worker_token: str, owner_user_id: str, owner_org_id: str, owner_role: str
+) -> bytes:
     request = urllib.request.Request(
         url,
         headers={
@@ -371,7 +373,7 @@ def _fetch_frame(url: str, *, worker_token: str, owner_user_id: str, owner_org_i
             exc.read(4096)
         if exc.code == 404:
             raise StaleDerivativeJobError("source_generation_changed") from exc
-        if exc.code in {400, 415, 422}:
+        if exc.code in {400, 413, 415, 422}:
             raise DeterministicDerivativeError("video_frame_request_rejected") from exc
         raise TransientDerivativeError("video_frame_service_unavailable") from exc
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
@@ -381,27 +383,17 @@ def _fetch_frame(url: str, *, worker_token: str, owner_user_id: str, owner_org_i
     return data
 
 
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    try:
-        with path.open("rb") as stream:
-            while chunk := stream.read(1024 * 1024):
-                digest.update(chunk)
-    except OSError as exc:
-        raise TransientDerivativeError("video_artifact_unavailable") from exc
-    return digest.hexdigest()
-
-
 def _manifest_ready(job: dict[str, Any]) -> bool:
-    manifest_path: Path = job["manifest_path"]
     try:
-        info = manifest_path.lstat()
-        if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode) or not (2 <= info.st_size <= MAX_MARKER_BYTES):
-            return False
-        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, json.JSONDecodeError):
+        payload = parse_strict_json(
+            read_regular(job["manifest_path"], label="video manifest", max_bytes=MAX_MARKER_BYTES)
+        )
+    except (OSError, ValueError):
         return False
-    if not isinstance(payload, dict) or payload.get("schema") != VIDEO_MANIFEST_SCHEMA or payload.get("render_id") != job["render_id"]:
+    if (
+        payload.get("schema") != VIDEO_MANIFEST_SCHEMA
+        or payload.get("render_id") != job["render_id"]
+    ):
         return False
     source = payload.get("source")
     artifact = payload.get("artifact")
@@ -411,7 +403,16 @@ def _manifest_ready(job: dict[str, Any]) -> bool:
         or payload.get("recipe") != job["recipe"]
         or not isinstance(artifact, dict)
         or set(artifact)
-        != {"basename", "sha256", "size_bytes", "media_type", "width", "height", "frame_count", "fps"}
+        != {
+            "basename",
+            "sha256",
+            "size_bytes",
+            "media_type",
+            "width",
+            "height",
+            "frame_count",
+            "fps",
+        }
         or artifact.get("basename") != job["output_path"].name
         or artifact.get("media_type") != "video/mp4"
         or artifact.get("frame_count") != len(job["recipe"]["frame_indices"])
@@ -427,193 +428,266 @@ def _manifest_ready(job: dict[str, Any]) -> bool:
     ):
         return False
     try:
-        output_info = job["output_path"].lstat()
-        if (
-            stat.S_ISLNK(output_info.st_mode)
-            or not stat.S_ISREG(output_info.st_mode)
-            or output_info.st_size != artifact["size_bytes"]
-        ):
-            return False
-        return _sha256_file(job["output_path"]) == artifact["sha256"]
-    except (OSError, TransientDerivativeError):
+        digest, identity = digest_file(job["output_path"], label="video")
+    except (OSError, ValueError):
         return False
+    return bool(digest == artifact["sha256"] and identity.size_bytes == artifact["size_bytes"])
+
+
+def _frame_reader(job: dict[str, Any]) -> Callable[[int], bytes]:
+    """How this job gets one PNG frame from the control plane, by its index in the source."""
+    base_url = os.environ.get("ULTRA_CONTROL_BASE_URL", "").strip()
+    worker_token = os.environ.get("ULTRA_CONTROL_WORKER_TOKEN", "").strip()
+    parsed = urllib.parse.urlparse(base_url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc or not worker_token:
+        raise TransientDerivativeError("video_frame_service_not_configured")
+
+    def read(source_index: int) -> bytes:
+        return _fetch_frame(
+            _frame_url(base_url, job["resource_id"], job["recipe"], source_index, job["render_id"]),
+            worker_token=worker_token,
+            owner_user_id=job["owner_user_id"],
+            owner_org_id=job["owner_org_id"],
+            owner_role=job["owner_role"],
+        )
+
+    return read
+
+
+class _Encoder:
+    """An ffmpeg that turns PNG frames into one MP4.
+
+    Its error output goes to a file without a name, so ffmpeg never waits for a reader.
+    """
+
+    def __init__(self, output: Path, *, fps: int) -> None:
+        self._output = output
+        self._errors = tempfile.TemporaryFile()
+        command = [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "png",
+            "-framerate",
+            str(fps),
+            "-i",
+            "pipe:0",
+            "-an",
+            "-vf",
+            (
+                "pad=ceil(iw/2)*2:ceil(ih/2)*2,"
+                "scale=in_range=pc:out_range=tv:out_color_matrix=bt709,"
+                "format=yuv420p"
+            ),
+            "-c:v",
+            "libx264",
+            "-preset",
+            "medium",
+            "-crf",
+            "18",
+            "-pix_fmt",
+            "yuv420p",
+            "-color_range",
+            "tv",
+            "-colorspace",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "iec61966-2-1",
+            "-movflags",
+            "+faststart",
+            "-map_metadata",
+            "-1",
+            "-threads",
+            "2",
+            "-y",
+            str(output),
+        ]
+        try:
+            self._process = subprocess.Popen(
+                command,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=self._errors,
+            )
+        except OSError as exc:
+            self._errors.close()
+            log_program_failure("ffmpeg", None, str(exc))
+            if is_transient_io_error(exc):
+                raise TransientDerivativeError("video_encoder_unavailable") from exc
+            raise DeterministicDerivativeError("video_encoder_unavailable") from exc
+        assert self._process.stdin is not None
+        self._frames = self._process.stdin
+
+    def __enter__(self) -> _Encoder:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._process.kill()
+        with suppress(OSError):
+            self._frames.close()
+        with suppress(subprocess.TimeoutExpired):
+            self._process.wait(timeout=10)
+        self._errors.close()
+
+    def write(self, frame: bytes) -> None:
+        try:
+            self._frames.write(frame)
+        except OSError as exc:
+            raise self._failure() from exc
+
+    def finish(self) -> None:
+        """Wait until the video is complete."""
+        try:
+            self._frames.close()
+            complete = self._process.wait(timeout=300) == 0 and self._output.stat().st_size > 0
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise self._failure() from exc
+        if not complete:
+            raise self._failure()
+
+    def _failure(self) -> DeterministicDerivativeError | TransientDerivativeError:
+        """Log why ffmpeg failed, and tell whether it would fail the same way again."""
+        with suppress(subprocess.TimeoutExpired):
+            self._process.wait(timeout=5)  # it may still be writing what went wrong
+        size = self._errors.seek(0, os.SEEK_END)
+        self._errors.seek(max(0, size - PROGRAM_OUTPUT_LIMIT))
+        errors = self._errors.read(PROGRAM_OUTPUT_LIMIT).decode("utf-8", "replace")
+        log_program_failure("ffmpeg", self._process.poll(), errors)
+        if _ENCODER_MISSING_RE.search(errors):
+            return DeterministicDerivativeError("video_encoder_unavailable")
+        return TransientDerivativeError("video_encoding_failed")
+
+
+def _target(job: dict[str, Any]) -> DerivativeTarget:
+    return DerivativeTarget(job["output_path"].parent.parent, job["resource_id"], job["src_path"])
+
+
+def _status(job: dict[str, Any], *, frames_completed: int) -> dict[str, Any]:
+    recipe = job["recipe"]
+    return {
+        "schema": VIDEO_STATUS_SCHEMA,
+        "render_id": job["render_id"],
+        "resource_id": job["resource_id"],
+        "source": recipe["source"],
+        "mode": recipe["mode"],
+        "profile": recipe["profile"],
+        "source_frame_count": recipe["source_frame_count"],
+        "frames_total": len(recipe["frame_indices"]),
+        "frames_completed": frames_completed,
+        "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+
+
+def _remove(*paths: Path) -> None:
+    for path in paths:
+        with suppress(OSError):
+            path.unlink()
+
+
+def _publish_progress(
+    job: dict[str, Any], target: DerivativeTarget, *, frames_completed: int
+) -> None:
+    with publication_lock(target):
+        _write_record(job["progress_path"], _status(job, frames_completed=frames_completed))
+        _remove(job["queued_path"], job["failed_path"])
+
+
+def _encode(
+    job: dict[str, Any], target: DerivativeTarget, output: Path, read_frame: Callable[[int], bytes]
+) -> tuple[int, int]:
+    """Draw and encode every frame into ``output``; returns the width and height of a frame."""
+    indices = job["recipe"]["frame_indices"]
+    geometry: tuple[int, int] | None = None
+    _publish_progress(job, target, frames_completed=0)
+    reported = time.monotonic()
+    with _Encoder(output, fps=job["recipe"]["fps"]) as encoder:
+        for completed, source_index in enumerate(indices, start=1):
+            frame = read_frame(source_index)
+            dimensions = _png_dimensions(frame)
+            if geometry not in (None, dimensions):
+                raise DeterministicDerivativeError("video_frame_geometry_changed")
+            geometry = dimensions
+            encoder.write(frame)
+            if completed == len(indices) or time.monotonic() - reported >= 1:
+                _publish_progress(job, target, frames_completed=completed)
+                reported = time.monotonic()
+        encoder.finish()
+    assert geometry is not None  # a recipe names at least one frame
+    return geometry
+
+
+def _publish(
+    job: dict[str, Any],
+    target: DerivativeTarget,
+    generation: FileIdentity,
+    encoded: Path,
+    geometry: tuple[int, int],
+) -> None:
+    """Make an encoded video visible: first the file, then the manifest that vouches for it."""
+    output: Path = job["output_path"]
+    recipe = job["recipe"]
+    width, height = geometry
+    with encoded.open("rb") as stream:
+        os.fsync(stream.fileno())
+    digest, identity = digest_file(encoded, label="video")
+    manifest = {
+        "schema": VIDEO_MANIFEST_SCHEMA,
+        "render_id": job["render_id"],
+        "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "source": recipe["source"],
+        "recipe": recipe,
+        "artifact": {
+            "basename": output.name,
+            "sha256": digest,
+            "size_bytes": identity.size_bytes,
+            "media_type": "video/mp4",
+            "width": width + (width % 2),
+            "height": height + (height % 2),
+            "frame_count": len(recipe["frame_indices"]),
+            "fps": recipe["fps"],
+        },
+    }
+    with publication_lock(target):
+        target.require_unchanged(generation)
+        os.replace(encoded, output)
+        fsync_directory(output.parent)
+        _write_record(job["manifest_path"], manifest)
+        _remove(job["queued_path"], job["progress_path"], job["failed_path"])
 
 
 def run_video_export_job(raw_job: dict[str, Any]) -> dict[str, Any]:
+    """Draw, encode and publish one video.
+
+    Drawing takes minutes and holds only the work lock, so the resource can be deleted
+    meanwhile. The publication lock then refuses the next progress record or the result, and
+    the job ends.
+    """
     job = _validate_job(raw_job)
-    control_base_url = os.environ.get("ULTRA_CONTROL_BASE_URL", "").strip()
-    worker_token = os.environ.get("ULTRA_CONTROL_WORKER_TOKEN", "").strip()
-    parsed_base = urllib.parse.urlparse(control_base_url)
-    if parsed_base.scheme not in {"http", "https"} or not parsed_base.netloc or not worker_token:
-        raise TransientDerivativeError("video_frame_service_not_configured")
-    source: Path = job["src_path"]
+    read_frame = _frame_reader(job)
+    target = _target(job)
+    generation = target.verify_source(job["source_sha256"], job["source_size_bytes"])
     output: Path = job["output_path"]
-    recipe: dict[str, Any] = job["recipe"]
-    _verify_source(source, job["source_sha256"], job["source_size_bytes"])
-    # Reuse the resource-wide lifecycle lock used by strict pyramid publication.
-    # A dummy __pyramid destination intentionally maps to the same resource lock;
-    # no pyramid artifact is created here.
-    lifecycle_destination = output.parent / f"{job['resource_id']}__pyramid.tif"
-    with _publication_lock(lifecycle_destination, source):
-        _verify_source(source, job["source_sha256"], job["source_size_bytes"])
-        if _manifest_ready(job):
-            return {"resource_id": job["resource_id"], "render_id": job["render_id"], "status": "ready"}
-        output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        for marker in (job["queued_path"], job["progress_path"], job["failed_path"]):
-            with suppress(OSError):
-                marker.unlink()
-        progress = {
-            "schema": VIDEO_STATUS_SCHEMA,
-            "render_id": job["render_id"],
-            "resource_id": job["resource_id"],
-            "source": recipe["source"],
-            "mode": recipe["mode"],
-            "profile": recipe["profile"],
-            "source_frame_count": recipe["source_frame_count"],
-            "frames_total": len(recipe["frame_indices"]),
-            "frames_completed": 0,
-            "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        }
-        _atomic_json(job["progress_path"], progress)
-        temporary = output.parent / f".{output.stem}.tmp-{secrets.token_hex(8)}.mp4"
-        stderr_file = None
-        process: subprocess.Popen[bytes] | None = None
-        width = height = 0
-        try:
-            stderr_file = open(os.devnull, "wb")
-            command = [
-                "ffmpeg",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-nostdin",
-                "-f",
-                "image2pipe",
-                "-vcodec",
-                "png",
-                "-framerate",
-                str(recipe["fps"]),
-                "-i",
-                "pipe:0",
-                "-an",
-                "-vf",
-                (
-                    "pad=ceil(iw/2)*2:ceil(ih/2)*2,"
-                    "scale=in_range=pc:out_range=tv:out_color_matrix=bt709,"
-                    "format=yuv420p"
-                ),
-                "-c:v",
-                "libx264",
-                "-preset",
-                "medium",
-                "-crf",
-                "18",
-                "-pix_fmt",
-                "yuv420p",
-                "-color_range",
-                "tv",
-                "-colorspace",
-                "bt709",
-                "-color_primaries",
-                "bt709",
-                "-color_trc",
-                "iec61966-2-1",
-                "-movflags",
-                "+faststart",
-                "-map_metadata",
-                "-1",
-                "-threads",
-                "2",
-                "-y",
-                str(temporary),
-            ]
+    with work_lock(target, "video"):
+        target.require_unchanged(generation)
+        if not _manifest_ready(job):
+            encoded = output.with_name(f".{output.stem}.tmp-{secrets.token_hex(8)}.mp4")
             try:
-                process = subprocess.Popen(
-                    command,
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.DEVNULL,
-                    stderr=stderr_file,
-                )
-            except (FileNotFoundError, OSError) as exc:
-                raise TransientDerivativeError("video_encoder_unavailable") from exc
-            assert process.stdin is not None
-            last_progress = time.monotonic()
-            for completed, source_index in enumerate(recipe["frame_indices"], start=1):
-                frame = _fetch_frame(
-                    _frame_url(control_base_url, job["resource_id"], recipe, source_index, job["render_id"]),
-                    worker_token=worker_token,
-                    owner_user_id=job["owner_user_id"],
-                    owner_org_id=job["owner_org_id"],
-                    owner_role=job["owner_role"],
-                )
-                dimensions = _png_dimensions(frame)
-                if completed == 1:
-                    width, height = dimensions
-                elif dimensions != (width, height):
-                    raise DeterministicDerivativeError("video_frame_geometry_changed")
-                try:
-                    process.stdin.write(frame)
-                except (BrokenPipeError, OSError) as exc:
-                    raise TransientDerivativeError("video_encoding_failed") from exc
-                if completed == len(recipe["frame_indices"]) or time.monotonic() - last_progress >= 1:
-                    progress["frames_completed"] = completed
-                    progress["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-                    _atomic_json(job["progress_path"], progress)
-                    last_progress = time.monotonic()
-            process.stdin.close()
-            return_code = process.wait(timeout=300)
-            if return_code != 0:
-                raise TransientDerivativeError("video_encoding_failed")
-            process = None
-            temporary_info = temporary.lstat()
-            if stat.S_ISLNK(temporary_info.st_mode) or not stat.S_ISREG(temporary_info.st_mode) or temporary_info.st_size <= 0:
-                raise TransientDerivativeError("video_encoding_failed")
-            artifact_sha256 = _sha256_file(temporary)
-            _verify_source(source, job["source_sha256"], job["source_size_bytes"])
-            os.replace(temporary, output)
-            with output.open("rb") as artifact_stream:
-                os.fsync(artifact_stream.fileno())
-            directory = os.open(output.parent, os.O_RDONLY)
-            try:
-                os.fsync(directory)
+                geometry = _encode(job, target, encoded, read_frame)
+                _publish(job, target, generation, encoded, geometry)
+            except StaleDerivativeJobError:
+                # Given up for good. A progress record would hold back a new request.
+                _remove(job["progress_path"])
+                raise
             finally:
-                os.close(directory)
-            output_info = output.stat()
-            manifest = {
-                "schema": VIDEO_MANIFEST_SCHEMA,
-                "render_id": job["render_id"],
-                "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                "source": recipe["source"],
-                "recipe": recipe,
-                "artifact": {
-                    "basename": output.name,
-                    "sha256": artifact_sha256,
-                    "size_bytes": output_info.st_size,
-                    "media_type": "video/mp4",
-                    "width": width + (width % 2),
-                    "height": height + (height % 2),
-                    "frame_count": len(recipe["frame_indices"]),
-                    "fps": recipe["fps"],
-                },
-            }
-            _atomic_json(job["manifest_path"], manifest)
-            for marker in (job["queued_path"], job["progress_path"], job["failed_path"]):
-                with suppress(OSError):
-                    marker.unlink()
-            return {"resource_id": job["resource_id"], "render_id": job["render_id"], "status": "ready"}
-        finally:
-            if process is not None:
-                with suppress(Exception):
-                    if process.stdin is not None:
-                        process.stdin.close()
-                with suppress(Exception):
-                    process.kill()
-                with suppress(Exception):
-                    process.wait(timeout=10)
-            if stderr_file is not None:
-                stderr_file.close()
-            with suppress(OSError):
-                temporary.unlink()
+                _remove(encoded)
+    return {"resource_id": job["resource_id"], "render_id": job["render_id"], "status": "ready"}
 
 
 def write_video_failure_marker(raw_job: dict[str, Any] | None, code: str) -> str:
@@ -623,25 +697,11 @@ def write_video_failure_marker(raw_job: dict[str, Any] | None, code: str) -> str
         if raw_job is None:
             return "not_applicable"
         job = _validate_job(raw_job)
-        marker = {
-            "schema": VIDEO_STATUS_SCHEMA,
-            "render_id": job["render_id"],
-            "resource_id": job["resource_id"],
-            "source": job["recipe"]["source"],
-            "mode": job["recipe"]["mode"],
-            "profile": job["recipe"]["profile"],
-            "source_frame_count": job["recipe"]["source_frame_count"],
-            "frames_total": len(job["recipe"]["frame_indices"]),
-            "frames_completed": 0,
-            "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "code": code if re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code) else "video_export_failed",
-        }
-        lifecycle_destination = job["output_path"].parent / f"{job['resource_id']}__pyramid.tif"
-        with _publication_lock(lifecycle_destination, job["src_path"]):
-            _atomic_json(job["failed_path"], marker)
-            for stale in (job["queued_path"], job["progress_path"]):
-                with suppress(OSError):
-                    stale.unlink()
+        if re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code) is None:
+            code = "video_export_failed"
+        with publication_lock(_target(job)):
+            _write_record(job["failed_path"], {**_status(job, frames_completed=0), "code": code})
+            _remove(job["queued_path"], job["progress_path"])
         return "written"
     except StaleDerivativeJobError:
         return "stale"

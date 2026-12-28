@@ -7,23 +7,39 @@ derivative from the legacy ``__pyramid.tif`` path alone.
 
 from __future__ import annotations
 
-import errno
-import fcntl
 import hashlib
-import json
 import math
 import os
 import re
 import secrets
 import stat
-import tempfile
-import threading
 from collections.abc import Callable
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ultra_deepagents.derivatives.errors import (
+    DerivativeJobError,
+    DeterministicDerivativeError,
+    TransientDerivativeError,
+    is_transient_io_error,
+)
+from ultra_deepagents.derivatives.files import (
+    FileIdentity,
+    current_identity,
+    digest_file,
+    digest_open_file,
+    encode_record,
+    fsync_directory,
+    open_regular,
+    parse_strict_json,
+    read_regular,
+    same_open_file,
+    write_atomic,
+    write_new,
+)
+from ultra_deepagents.derivatives.locks import DerivativeTarget, publication_lock, work_lock
 from ultra_deepagents.safe_storage import open_directory_chain_no_follow
 
 SCHEMA_V1 = "ultra.image-derived-pyramid-manifest.v1"
@@ -46,50 +62,9 @@ _FORCE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _PYRAMID_COMPRESSIONS = frozenset({"none", "packbits", "lzw", "jpeg", "zip", "lzma", "jxr"})
 _PYRAMID_LAYOUTS = frozenset({"subdirs", "topdirs"})
 _PYRAMID_FORMATS = frozenset({"bigtiff", "ome-bigtiff"})
-_TRANSIENT_IO_ERRNOS = frozenset(
-    error
-    for error in (
-        errno.EAGAIN,
-        errno.EBUSY,
-        errno.EIO,
-        errno.EMFILE,
-        errno.ENFILE,
-        errno.ENOMEM,
-        errno.ENOSPC,
-        getattr(errno, "ESTALE", None),
-        getattr(errno, "ETIMEDOUT", None),
-    )
-    if error is not None
-)
 
 ViewerInfoFn = Callable[[str], dict[str, Any]]
 ProduceFn = Callable[[str], dict[str, Any]]
-
-
-class DerivativeJobError(RuntimeError):
-    """Sanitized worker-visible failure with a stable, non-sensitive code."""
-
-    def __init__(self, code: str) -> None:
-        if not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code):
-            raise ValueError("invalid derivative failure code")
-        self.code = code
-        super().__init__(code)
-
-
-class StaleDerivativeJobError(DerivativeJobError):
-    """The queued catalog generation is no longer current; retire without a marker."""
-
-
-class DeterministicDerivativeError(DerivativeJobError):
-    """The same immutable source/spec will fail again; terminate and mark it."""
-
-
-class TransientDerivativeError(DerivativeJobError):
-    """A dependency or temporary runtime condition should be retried."""
-
-
-def _is_transient_io_error(exc: BaseException) -> bool:
-    return isinstance(exc, OSError) and exc.errno in _TRANSIENT_IO_ERRNOS
 
 
 def _strict_int(value: Any, *, field: str, minimum: int = 0) -> int:
@@ -118,190 +93,41 @@ def _publication_request(value: Any) -> dict[str, str]:
     return {"force_id": force_id}
 
 
-def _sha256_file_with_identity(path: Path) -> tuple[str, dict[str, int]]:
-    descriptor, identity = _open_regular_no_follow(path, label="digest input")
-    try:
-        digest = hashlib.sha256()
-        while chunk := os.read(descriptor, 1024 * 1024):
-            digest.update(chunk)
-        if _stat_identity(os.fstat(descriptor)) != identity:
-            raise ValueError("digest input changed while hashing")
-    finally:
-        os.close(descriptor)
-    if _source_snapshot(path, label="digest input") != identity:
-        raise ValueError("digest input changed after hashing")
-    return digest.hexdigest(), identity
+def pyramid_target(destination: Path, source: Path) -> DerivativeTarget:
+    """The resource whose pyramid is published as ``<root>/derived/<resource id>__pyramid.tif``."""
+    resource_id = destination.name.removesuffix("__pyramid.tif")
+    if not resource_id or resource_id == destination.name or destination.parent.name != "derived":
+        raise DeterministicDerivativeError("publication_destination_invalid")
+    return DerivativeTarget(destination.parent.parent, resource_id, source)
 
 
-def _sha256_file(path: Path) -> str:
-    digest, _ = _sha256_file_with_identity(path)
-    return digest
-
-
-def _reject_duplicate_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError(f"duplicate derivative manifest key {key!r}")
-        result[key] = value
-    return result
-
-
-def _regular_file_stat(path: Path, *, label: str) -> os.stat_result:
-    info = path.lstat()
-    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
-        raise ValueError(f"{label} must be a regular file")
-    return info
-
-
-def _stat_identity(info: os.stat_result) -> dict[str, int]:
-    return {
-        "device": info.st_dev,
-        "inode": info.st_ino,
-        "size_bytes": info.st_size,
-        "mtime_ns": info.st_mtime_ns,
-        "ctime_ns": info.st_ctime_ns,
-    }
-
-
-def _open_regular_no_follow(path: Path, *, label: str) -> tuple[int, dict[str, int]]:
-    before = _regular_file_stat(path, label=label)
-    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        descriptor = os.open(path, flags)
-    except OSError as exc:
-        if _is_transient_io_error(exc):
-            raise
-        raise ValueError(f"{label} must be a regular file") from exc
-    try:
-        opened = os.fstat(descriptor)
-        if not stat.S_ISREG(opened.st_mode) or _stat_identity(opened) != _stat_identity(before):
-            raise ValueError("source generation changed while opening")
-        return descriptor, _stat_identity(opened)
-    except Exception:
-        os.close(descriptor)
-        raise
-
-
-def _open_source_no_follow(path: Path) -> tuple[int, dict[str, int]]:
-    return _open_regular_no_follow(path, label="source image")
-
-
-def _source_snapshot(path: Path, *, label: str = "source image") -> dict[str, int]:
-    descriptor, opened = _open_regular_no_follow(path, label=label)
-    try:
-        after = _regular_file_stat(path, label=label)
-        if _stat_identity(after) != opened:
-            raise ValueError("source generation changed while inspecting")
-        return opened
-    finally:
-        os.close(descriptor)
-
-
-def _read_stable_regular_file(path: Path, *, label: str, max_bytes: int) -> bytes:
-    descriptor, identity = _open_regular_no_follow(path, label=label)
-    try:
-        if identity["size_bytes"] <= 0 or identity["size_bytes"] > max_bytes:
-            raise ValueError(f"{label} size is invalid")
-        chunks: list[bytes] = []
-        remaining = max_bytes + 1
-        while remaining > 0:
-            chunk = os.read(descriptor, min(1024 * 1024, remaining))
-            if not chunk:
-                break
-            chunks.append(chunk)
-            remaining -= len(chunk)
-        data = b"".join(chunks)
-        if len(data) != identity["size_bytes"] or _stat_identity(os.fstat(descriptor)) != identity:
-            raise ValueError(f"{label} changed while reading")
-    finally:
-        os.close(descriptor)
-    if _source_snapshot(path, label=label) != identity:
-        raise ValueError(f"{label} changed after reading")
-    return data
-
-
-def _read_stable_regular_file_at(
-    directory: int,
-    name: str,
-    *,
-    label: str,
-    max_bytes: int,
-) -> bytes:
-    """Read one exact child through an already no-follow directory handle."""
-
-    if Path(name).name != name:
-        raise ValueError(f"{label} name is invalid")
-    before = os.stat(name, dir_fd=directory, follow_symlinks=False)
-    if stat.S_ISLNK(before.st_mode) or not stat.S_ISREG(before.st_mode):
-        raise ValueError(f"{label} must be a regular file")
-    identity = _stat_identity(before)
-    if identity["size_bytes"] <= 0 or identity["size_bytes"] > max_bytes:
-        raise ValueError(f"{label} size is invalid")
-    descriptor = os.open(
-        name,
-        os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0),
-        dir_fd=directory,
-    )
-    try:
-        if _stat_identity(os.fstat(descriptor)) != identity:
-            raise ValueError(f"{label} changed while opening")
-        chunks: list[bytes] = []
-        remaining = max_bytes + 1
-        while remaining > 0:
-            chunk = os.read(descriptor, min(1024 * 1024, remaining))
-            if not chunk:
-                break
-            chunks.append(chunk)
-            remaining -= len(chunk)
-        data = b"".join(chunks)
-        if len(data) != identity["size_bytes"] or _stat_identity(os.fstat(descriptor)) != identity:
-            raise ValueError(f"{label} changed while reading")
-    finally:
-        os.close(descriptor)
-    after = os.stat(name, dir_fd=directory, follow_symlinks=False)
-    if _stat_identity(after) != identity:
-        raise ValueError(f"{label} changed after reading")
-    return data
-
-
-def _normalize_regular_file_permissions(path: Path, *, label: str) -> dict[str, int]:
-    descriptor, _ = _open_regular_no_follow(path, label=label)
+def _normalize_regular_file_permissions(path: Path, *, label: str) -> FileIdentity:
+    descriptor, _ = open_regular(path, label=label)
     try:
         os.fchmod(descriptor, 0o644)
-        identity = _stat_identity(os.fstat(descriptor))
+        identity = FileIdentity.of(os.fstat(descriptor))
     finally:
         os.close(descriptor)
-    if _source_snapshot(path, label=label) != identity:
+    if current_identity(path, label=label) != identity:
         raise ValueError(f"{label} changed while setting permissions")
     return identity
 
 
 def _open_digest_and_sync_regular_file(
-    path: Path, *, label: str, expected_identity: dict[str, int]
+    path: Path, *, label: str, expected_identity: FileIdentity
 ) -> tuple[int, int, str]:
-    descriptor, identity = _open_regular_no_follow(path, label=label)
+    descriptor, identity = open_regular(path, label=label)
     try:
         if identity != expected_identity:
             raise ValueError(f"{label} changed before publication")
-        digest = hashlib.sha256()
-        while chunk := os.read(descriptor, 1024 * 1024):
-            digest.update(chunk)
-        if _stat_identity(os.fstat(descriptor)) != identity:
-            raise ValueError(f"{label} changed while preparing publication")
+        digest = digest_open_file(descriptor)
         os.fsync(descriptor)
-        if _source_snapshot(path, label=label) != identity:
+        if current_identity(path, label=label) != identity:
             raise ValueError(f"{label} changed before publication")
-        return descriptor, identity["size_bytes"], digest.hexdigest()
+        return descriptor, identity.size_bytes, digest
     except Exception:
         os.close(descriptor)
         raise
-
-
-def _same_open_file(descriptor: int, path: Path) -> bool:
-    opened = os.fstat(descriptor)
-    candidate = path.lstat()
-    return stat.S_ISREG(candidate.st_mode) and _stat_identity(candidate) == _stat_identity(opened)
 
 
 @dataclass
@@ -309,7 +135,7 @@ class _ArtifactRecovery:
     artifact_path: Path
     link_path: Path | None
     descriptor: int
-    identity: dict[str, int]
+    identity: FileIdentity
     size_bytes: int
     sha256: str
     owns_descriptor: bool = False
@@ -321,28 +147,14 @@ class _ManifestSnapshot:
     artifact: _ArtifactRecovery
 
 
-def _descriptor_sha256(descriptor: int, size_bytes: int) -> str:
-    digest = hashlib.sha256()
-    offset = 0
-    while offset < size_bytes:
-        chunk = os.pread(descriptor, min(1024 * 1024, size_bytes - offset), offset)
-        if not chunk:
-            break
-        digest.update(chunk)
-        offset += len(chunk)
-    if offset != size_bytes:
-        raise ValueError("artifact recovery descriptor changed while hashing")
-    return digest.hexdigest()
-
-
 def _artifact_descriptor_matches(recovery: _ArtifactRecovery) -> bool:
     opened = os.fstat(recovery.descriptor)
     return (
         stat.S_ISREG(opened.st_mode)
-        and _stat_identity(opened) == recovery.identity
+        and FileIdentity.of(opened) == recovery.identity
         and opened.st_size == recovery.size_bytes
-        and _descriptor_sha256(recovery.descriptor, recovery.size_bytes) == recovery.sha256
-        and _stat_identity(os.fstat(recovery.descriptor)) == recovery.identity
+        and digest_open_file(recovery.descriptor) == recovery.sha256
+        and FileIdentity.of(os.fstat(recovery.descriptor)) == recovery.identity
     )
 
 
@@ -353,11 +165,11 @@ def _artifact_recovery_tracks_target_quick(recovery: _ArtifactRecovery) -> bool:
         opened = os.fstat(recovery.descriptor)
         return (
             stat.S_ISREG(opened.st_mode)
-            and _stat_identity(opened) == recovery.identity
+            and FileIdentity.of(opened) == recovery.identity
             and opened.st_size == recovery.size_bytes
             and recovery.link_path is not None
-            and _same_open_file(recovery.descriptor, recovery.link_path)
-            and _same_open_file(recovery.descriptor, recovery.artifact_path)
+            and same_open_file(recovery.descriptor, recovery.link_path)
+            and same_open_file(recovery.descriptor, recovery.artifact_path)
         )
     except (FileNotFoundError, ValueError):
         return False
@@ -372,19 +184,19 @@ def _recover_artifact_path_quick(recovery: _ArtifactRecovery) -> bool:
         opened = os.fstat(recovery.descriptor)
         if (
             not stat.S_ISREG(opened.st_mode)
-            or _stat_identity(opened) != recovery.identity
+            or FileIdentity.of(opened) != recovery.identity
             or opened.st_size != recovery.size_bytes
-            or not _same_open_file(recovery.descriptor, recovery.link_path)
+            or not same_open_file(recovery.descriptor, recovery.link_path)
         ):
             return False
         try:
-            if _same_open_file(recovery.descriptor, recovery.artifact_path):
+            if same_open_file(recovery.descriptor, recovery.artifact_path):
                 return True
         except (FileNotFoundError, ValueError):
             pass
         os.replace(recovery.link_path, recovery.artifact_path)
         recovery.link_path = None
-        return _same_open_file(recovery.descriptor, recovery.artifact_path)
+        return same_open_file(recovery.descriptor, recovery.artifact_path)
     except (FileNotFoundError, ValueError):
         return False
 
@@ -403,9 +215,9 @@ def _retain_artifact_recovery_link_quick(
     opened = os.fstat(recovery.descriptor)
     if (
         not stat.S_ISREG(opened.st_mode)
-        or _stat_identity(opened) != recovery.identity
+        or FileIdentity.of(opened) != recovery.identity
         or opened.st_size != recovery.size_bytes
-        or not _same_open_file(recovery.descriptor, recovery.artifact_path)
+        or not same_open_file(recovery.descriptor, recovery.artifact_path)
     ):
         raise ValueError("artifact changed before recovery retention")
     candidates = (
@@ -428,7 +240,7 @@ def _retain_artifact_recovery_link_quick(
         break
     if recovery.link_path is None:
         raise TransientDerivativeError("artifact_publication_unavailable")
-    recovery.identity = _stat_identity(os.fstat(recovery.descriptor))
+    recovery.identity = FileIdentity.of(os.fstat(recovery.descriptor))
     if not _artifact_recovery_tracks_target_quick(recovery):
         recovery.link_path.unlink(missing_ok=True)
         recovery.link_path = None
@@ -457,12 +269,12 @@ def _remove_superseded_artifact_quick(
     opened = os.fstat(recovery.descriptor)
     if (
         not stat.S_ISREG(opened.st_mode)
-        or _stat_identity(opened) != recovery.identity
-        or not _same_open_file(recovery.descriptor, recovery.artifact_path)
+        or FileIdentity.of(opened) != recovery.identity
+        or not same_open_file(recovery.descriptor, recovery.artifact_path)
     ):
         raise ValueError("superseded derivative artifact changed before reclamation")
     recovery.artifact_path.unlink()
-    _fsync_directory(recovery.artifact_path.parent)
+    fsync_directory(recovery.artifact_path.parent)
 
 
 def _refresh_retained_recovery_after_owned_replacement(recovery: _ArtifactRecovery) -> None:
@@ -477,36 +289,23 @@ def _refresh_retained_recovery_after_owned_replacement(recovery: _ArtifactRecove
         raise ValueError("artifact recovery link is unavailable")
     opened = os.fstat(recovery.descriptor)
     previous = recovery.identity
-    current = _stat_identity(opened)
-    for field in ("device", "inode", "size_bytes", "mtime_ns"):
-        if current[field] != previous[field]:
-            raise ValueError("artifact changed during owned replacement")
-    if not stat.S_ISREG(opened.st_mode) or not _same_open_file(
+    current = FileIdentity.of(opened)
+    if current._replace(ctime_ns=previous.ctime_ns) != previous:
+        raise ValueError("artifact changed during owned replacement")
+    if not stat.S_ISREG(opened.st_mode) or not same_open_file(
         recovery.descriptor, recovery.link_path
     ):
         raise ValueError("artifact recovery link changed during owned replacement")
     recovery.identity = current
 
 
-class _PublicationLockEntry:
-    def __init__(self) -> None:
-        self.lock = threading.Lock()
-        self.references = 0
-
-
-_PUBLICATION_LOCKS_GUARD = threading.Lock()
-_PUBLICATION_LOCKS: dict[str, _PublicationLockEntry] = {}
-_DERIVATION_LOCKS_GUARD = threading.Lock()
-_DERIVATION_LOCKS: dict[str, _PublicationLockEntry] = {}
-
-
-def _derivation_lock_path(destination: Path) -> Path:
-    return destination.parent.parent / ".locks" / f".{destination.stem}.work.lock"
-
-
-def _publication_workspace_path(destination: Path) -> Path:
-    resource_id = _publication_resource_id(destination)
-    return destination.parent.parent / ".staging" / resource_id / "pyramid"
+def _open_publication_workspace(destination: Path) -> Path:
+    """The private staging directory of one resource, empty of what a killed job left there."""
+    upload_root = destination.parent.parent
+    components = (".staging", _publication_resource_id(destination), "pyramid")
+    with open_directory_chain_no_follow(upload_root, components, create=True):
+        _cleanup_publication_workspace(destination)
+    return upload_root.joinpath(*components)
 
 
 def _force_record_matches(destination: Path, force_id: str, manifest_payload: bytes) -> bool:
@@ -516,18 +315,14 @@ def _force_record_matches(destination: Path, force_id: str, manifest_payload: by
             destination.parent.parent,
             (".staging", resource_id, "pyramid"),
         ) as workspace_directory:
-            raw = _read_stable_regular_file_at(
-                workspace_directory,
+            payload = read_regular(
                 "request.json",
                 label="derivative force record",
                 max_bytes=4096,
-            ).decode("utf-8")
-        decoder = json.JSONDecoder(object_pairs_hook=_reject_duplicate_pairs)
-        value, end = decoder.raw_decode(raw)
-        if raw[end:].strip():
-            return False
+                dir_fd=workspace_directory,
+            )
         record = _exact_keys(
-            value,
+            parse_strict_json(payload),
             {"schema", "force_id", "manifest_sha256"},
             field="force record",
         )
@@ -539,28 +334,22 @@ def _force_record_matches(destination: Path, force_id: str, manifest_payload: by
     except FileNotFoundError:
         return False
     except OSError as exc:
-        if _is_transient_io_error(exc):
+        if is_transient_io_error(exc):
             raise TransientDerivativeError("manifest_io_unavailable") from exc
         return False
-    except (UnicodeError, ValueError, json.JSONDecodeError):
+    except ValueError:
         return False
 
 
 def _force_record_payload(force_id: str, manifest_sha256: str) -> bytes:
     if _SHA256_RE.fullmatch(manifest_sha256) is None:
         raise ValueError("invalid derivative force record manifest digest")
-    return (
-        json.dumps(
-            {
-                "schema": FORCE_RECORD_SCHEMA,
-                "force_id": _publication_request({"force_id": force_id})["force_id"],
-                "manifest_sha256": manifest_sha256,
-            },
-            allow_nan=False,
-            separators=(",", ":"),
-            sort_keys=True,
-        ).encode("utf-8")
-        + b"\n"
+    return encode_record(
+        {
+            "schema": FORCE_RECORD_SCHEMA,
+            "force_id": _publication_request({"force_id": force_id})["force_id"],
+            "manifest_sha256": manifest_sha256,
+        }
     )
 
 
@@ -570,23 +359,7 @@ def _write_force_record_at(
     manifest_sha256: str,
 ) -> None:
     payload = _force_record_payload(force_id, manifest_sha256)
-    descriptor = os.open(
-        "request.tmp",
-        os.O_CREAT
-        | os.O_EXCL
-        | os.O_WRONLY
-        | getattr(os, "O_CLOEXEC", 0)
-        | getattr(os, "O_NOFOLLOW", 0),
-        0o600,
-        dir_fd=workspace_directory,
-    )
-    try:
-        with os.fdopen(descriptor, "wb", closefd=False) as stream:
-            stream.write(payload)
-            stream.flush()
-            os.fsync(stream.fileno())
-    finally:
-        os.close(descriptor)
+    write_new("request.tmp", payload, mode=0o600, dir_fd=workspace_directory)
     os.replace(
         "request.tmp",
         "request.json",
@@ -630,20 +403,15 @@ def _committed_manifest_state(
         return None
     manifest_name = destination.with_suffix(".manifest.json").name
     try:
-        payload = _read_stable_regular_file_at(
-            derived_directory,
+        payload = read_regular(
             manifest_name,
             label="derivative manifest",
             max_bytes=MAX_MANIFEST_BYTES,
+            dir_fd=derived_directory,
         )
     except FileNotFoundError:
         return None
-    raw = payload.decode("utf-8")
-    decoder = json.JSONDecoder(object_pairs_hook=_reject_duplicate_pairs)
-    manifest, end = decoder.raw_decode(raw)
-    if raw[end:].strip() or not isinstance(manifest, dict):
-        raise ValueError("invalid committed derivative manifest")
-    artifact = manifest.get("artifact")
+    artifact = parse_strict_json(payload).get("artifact")
     if not isinstance(artifact, dict):
         raise ValueError("invalid committed derivative manifest artifact")
     return _publication_artifact_basename(destination, artifact.get("basename")), payload
@@ -671,18 +439,14 @@ def _cleanup_publication_workspace(destination: Path) -> None:
 
             journal: dict[str, Any] | None = None
             try:
-                raw = _read_stable_regular_file_at(
-                    workspace_directory,
-                    "journal.json",
-                    label="derivative publication journal",
-                    max_bytes=4096,
-                ).decode("utf-8")
-                decoder = json.JSONDecoder(object_pairs_hook=_reject_duplicate_pairs)
-                value, end = decoder.raw_decode(raw)
-                if raw[end:].strip():
-                    raise ValueError("publication journal has trailing content")
-                if not isinstance(value, dict):
-                    raise ValueError("invalid publication journal")
+                value = parse_strict_json(
+                    read_regular(
+                        "journal.json",
+                        label="derivative publication journal",
+                        max_bytes=4096,
+                        dir_fd=workspace_directory,
+                    )
+                )
                 schema = value.get("schema")
                 journal_keys = {
                     "schema",
@@ -782,7 +546,7 @@ def _cleanup_publication_workspace(destination: Path) -> None:
             os.fsync(workspace_directory)
     except FileNotFoundError:
         return
-    except (OSError, UnicodeError, ValueError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:
         raise TransientDerivativeError("publication_recovery_unavailable") from exc
 
 
@@ -795,154 +559,23 @@ def _write_publication_journal(
     force_id: str,
     manifest_payload: bytes,
 ) -> None:
-    payload = (
-        json.dumps(
-            {
-                "schema": PUBLICATION_JOURNAL_SCHEMA_V2,
-                "artifact_basename": _publication_artifact_basename(
-                    destination, artifact_path.name
-                ),
-                "previous_artifact_basename": (
-                    _publication_artifact_basename(destination, previous_artifact_path.name)
-                    if previous_artifact_path is not None
-                    else ""
-                ),
-                "force_id": _publication_request({"force_id": force_id})["force_id"],
-                "manifest_sha256": hashlib.sha256(manifest_payload).hexdigest(),
-            },
-            allow_nan=False,
-            separators=(",", ":"),
-            sort_keys=True,
-        ).encode("utf-8")
-        + b"\n"
+    payload = encode_record(
+        {
+            "schema": PUBLICATION_JOURNAL_SCHEMA_V2,
+            "artifact_basename": _publication_artifact_basename(destination, artifact_path.name),
+            "previous_artifact_basename": (
+                _publication_artifact_basename(destination, previous_artifact_path.name)
+                if previous_artifact_path is not None
+                else ""
+            ),
+            "force_id": _publication_request({"force_id": force_id})["force_id"],
+            "manifest_sha256": hashlib.sha256(manifest_payload).hexdigest(),
+        }
     )
     temporary = workspace / "journal.tmp"
-    final = workspace / "journal.json"
-    descriptor = os.open(
-        temporary,
-        os.O_CREAT
-        | os.O_EXCL
-        | os.O_WRONLY
-        | getattr(os, "O_CLOEXEC", 0)
-        | getattr(os, "O_NOFOLLOW", 0),
-        0o600,
-    )
-    try:
-        with os.fdopen(descriptor, "wb", closefd=False) as stream:
-            stream.write(payload)
-            stream.flush()
-            os.fsync(stream.fileno())
-    finally:
-        os.close(descriptor)
-    os.replace(temporary, final)
-    _fsync_directory(workspace)
-
-
-@contextmanager
-def _derivation_singleflight(destination: Path, source: Path):
-    """Serialize heavyweight work across processes without blocking deletion."""
-
-    key = os.path.abspath(destination)
-    with _DERIVATION_LOCKS_GUARD:
-        entry = _DERIVATION_LOCKS.setdefault(key, _PublicationLockEntry())
-        entry.references += 1
-    entry.lock.acquire()
-    descriptor = -1
-    try:
-        upload_root = destination.parent.parent
-        if destination.parent != upload_root / "derived":
-            raise TransientDerivativeError("publication_destination_unavailable")
-        with open_directory_chain_no_follow(
-            upload_root, (".locks",), create=True
-        ) as lock_directory:
-            lock_name = _derivation_lock_path(destination).name
-            while True:
-                if _resource_deleted_for_publication(destination):
-                    raise StaleDerivativeJobError("resource_deleted")
-                if not _source_exists_for_publication(source):
-                    raise StaleDerivativeJobError("source_generation_changed")
-                try:
-                    descriptor = os.open(
-                        lock_name,
-                        os.O_CREAT
-                        | os.O_RDWR
-                        | getattr(os, "O_CLOEXEC", 0)
-                        | getattr(os, "O_NOFOLLOW", 0),
-                        0o600,
-                        dir_fd=lock_directory,
-                    )
-                    fcntl.flock(descriptor, fcntl.LOCK_EX)
-                    opened = os.fstat(descriptor)
-                    visible = os.stat(lock_name, dir_fd=lock_directory, follow_symlinks=False)
-                except FileNotFoundError:
-                    if descriptor >= 0:
-                        with suppress(OSError):
-                            fcntl.flock(descriptor, fcntl.LOCK_UN)
-                        os.close(descriptor)
-                        descriptor = -1
-                    continue
-                except OSError as exc:
-                    if descriptor >= 0:
-                        with suppress(OSError):
-                            fcntl.flock(descriptor, fcntl.LOCK_UN)
-                        os.close(descriptor)
-                        descriptor = -1
-                    raise TransientDerivativeError("publication_lock_unavailable") from exc
-                if (
-                    stat.S_ISREG(opened.st_mode)
-                    and stat.S_ISREG(visible.st_mode)
-                    and (opened.st_dev, opened.st_ino) == (visible.st_dev, visible.st_ino)
-                ):
-                    break
-                with suppress(OSError):
-                    fcntl.flock(descriptor, fcntl.LOCK_UN)
-                os.close(descriptor)
-                descriptor = -1
-            if _resource_deleted_for_publication(destination):
-                raise StaleDerivativeJobError("resource_deleted")
-            if not _source_exists_for_publication(source):
-                raise StaleDerivativeJobError("source_generation_changed")
-            resource_id = _publication_resource_id(destination)
-            with open_directory_chain_no_follow(
-                upload_root,
-                (".staging", resource_id, "pyramid"),
-                create=True,
-            ):
-                workspace = _publication_workspace_path(destination)
-                _cleanup_publication_workspace(destination)
-                yield workspace
-    except DerivativeJobError:
-        raise
-    except (OSError, ValueError) as exc:
-        raise TransientDerivativeError("publication_lock_unavailable") from exc
-    finally:
-        if descriptor >= 0:
-            with suppress(OSError):
-                fcntl.flock(descriptor, fcntl.LOCK_UN)
-            os.close(descriptor)
-        entry.lock.release()
-        with _DERIVATION_LOCKS_GUARD:
-            entry.references -= 1
-            if entry.references == 0 and _DERIVATION_LOCKS.get(key) is entry:
-                del _DERIVATION_LOCKS[key]
-
-
-def _publication_lock_path(destination: Path) -> Path:
-    return destination.parent.parent / ".locks" / f".{destination.stem}.lock"
-
-
-def _publication_tombstone_paths(destination: Path) -> tuple[Path, Path]:
-    suffix = "__pyramid"
-    if not destination.stem.endswith(suffix):
-        raise ValueError("derivative destination does not match resource identity")
-    resource_id = destination.stem[: -len(suffix)]
-    if not resource_id:
-        raise ValueError("derivative destination does not match resource identity")
-    tombstone_root = destination.parent.parent / ".tombstones"
-    return (
-        tombstone_root / "permanent" / resource_id,
-        tombstone_root / "deleted" / resource_id,
-    )
+    write_new(temporary, payload, mode=0o600)
+    os.replace(temporary, workspace / "journal.json")
+    fsync_directory(workspace)
 
 
 def _publication_resource_id(destination: Path) -> str:
@@ -953,183 +586,6 @@ def _publication_resource_id(destination: Path) -> str:
     if not resource_id or Path(resource_id).name != resource_id:
         raise ValueError("derivative destination does not match resource identity")
     return resource_id
-
-
-def _resource_deleted_for_publication(destination: Path) -> bool:
-    upload_root = destination.parent.parent
-    resource_id = _publication_resource_id(destination)
-    for marker_kind in ("permanent", "deleted"):
-        try:
-            with open_directory_chain_no_follow(
-                upload_root, (".tombstones", marker_kind)
-            ) as marker_directory:
-                info = os.stat(resource_id, dir_fd=marker_directory, follow_symlinks=False)
-        except FileNotFoundError:
-            continue
-        except OSError as exc:
-            raise TransientDerivativeError("publication_tombstone_unavailable") from exc
-        if not stat.S_ISREG(info.st_mode):
-            raise TransientDerivativeError("publication_tombstone_invalid")
-        return True
-    return False
-
-
-def _source_exists_for_publication(source: Path) -> bool:
-    try:
-        os.lstat(source)
-    except FileNotFoundError:
-        return False
-    return True
-
-
-@contextmanager
-def _publication_lock(destination: Path, source: Path):
-    key = os.path.abspath(destination)
-    with _PUBLICATION_LOCKS_GUARD:
-        entry = _PUBLICATION_LOCKS.setdefault(key, _PublicationLockEntry())
-        entry.references += 1
-    entry.lock.acquire()
-    descriptor = -1
-    try:
-        lock_path = _publication_lock_path(destination)
-        upload_root = destination.parent.parent
-        if destination.parent != upload_root / "derived":
-            raise TransientDerivativeError("publication_destination_unavailable")
-        if _resource_deleted_for_publication(destination):
-            raise StaleDerivativeJobError("resource_deleted")
-        if not _source_exists_for_publication(source):
-            raise StaleDerivativeJobError("source_generation_changed")
-        try:
-            try:
-                with open_directory_chain_no_follow(upload_root, ("derived",)):
-                    pass
-            except FileNotFoundError:
-                # Admission failures must not create the derivative namespace.
-                # The producer creates it only after all immutable preflight.
-                pass
-            with open_directory_chain_no_follow(
-                upload_root, (".locks",), create=True
-            ) as lock_directory:
-                lock_name = lock_path.name
-                while True:
-                    if _resource_deleted_for_publication(destination):
-                        raise StaleDerivativeJobError("resource_deleted")
-                    if not _source_exists_for_publication(source):
-                        raise StaleDerivativeJobError("source_generation_changed")
-                    try:
-                        descriptor = os.open(
-                            lock_name,
-                            os.O_CREAT
-                            | os.O_RDWR
-                            | getattr(os, "O_CLOEXEC", 0)
-                            | getattr(os, "O_NOFOLLOW", 0),
-                            0o600,
-                            dir_fd=lock_directory,
-                        )
-                        fcntl.flock(descriptor, fcntl.LOCK_EX)
-                        opened = os.fstat(descriptor)
-                        visible = os.stat(lock_name, dir_fd=lock_directory, follow_symlinks=False)
-                    except FileNotFoundError:
-                        if descriptor >= 0:
-                            with suppress(OSError):
-                                fcntl.flock(descriptor, fcntl.LOCK_UN)
-                            os.close(descriptor)
-                            descriptor = -1
-                        continue
-                    except OSError as exc:
-                        if descriptor >= 0:
-                            with suppress(OSError):
-                                fcntl.flock(descriptor, fcntl.LOCK_UN)
-                            os.close(descriptor)
-                            descriptor = -1
-                        raise TransientDerivativeError("publication_lock_unavailable") from exc
-                    if (
-                        stat.S_ISREG(opened.st_mode)
-                        and stat.S_ISREG(visible.st_mode)
-                        and (opened.st_dev, opened.st_ino) == (visible.st_dev, visible.st_ino)
-                    ):
-                        break
-                    with suppress(OSError):
-                        fcntl.flock(descriptor, fcntl.LOCK_UN)
-                    os.close(descriptor)
-                    descriptor = -1
-                if _resource_deleted_for_publication(destination):
-                    raise StaleDerivativeJobError("resource_deleted")
-                if not _source_exists_for_publication(source):
-                    raise StaleDerivativeJobError("source_generation_changed")
-                yield
-        except (OSError, ValueError) as exc:
-            raise TransientDerivativeError("publication_lock_unavailable") from exc
-    finally:
-        if descriptor >= 0:
-            with suppress(OSError):
-                fcntl.flock(descriptor, fcntl.LOCK_UN)
-            os.close(descriptor)
-        entry.lock.release()
-        with _PUBLICATION_LOCKS_GUARD:
-            entry.references -= 1
-            if entry.references == 0 and _PUBLICATION_LOCKS.get(key) is entry:
-                del _PUBLICATION_LOCKS[key]
-
-
-def _verify_catalog_source(
-    path: Path, catalog_sha256: str, catalog_size_bytes: int
-) -> dict[str, int]:
-    if not _SHA256_RE.fullmatch(catalog_sha256):
-        raise ValueError("catalog source sha256 must be a lowercase SHA-256 digest")
-    if isinstance(catalog_size_bytes, bool) or catalog_size_bytes < 0:
-        raise ValueError("catalog source size must be a non-negative integer")
-    try:
-        descriptor, before = _open_source_no_follow(path)
-    except (OSError, ValueError) as exc:
-        if _is_transient_io_error(exc):
-            raise TransientDerivativeError("source_io_unavailable") from exc
-        raise StaleDerivativeJobError("source_generation_changed") from exc
-    try:
-        digest = hashlib.sha256()
-        while chunk := os.read(descriptor, 1024 * 1024):
-            digest.update(chunk)
-        opened_after = _stat_identity(os.fstat(descriptor))
-    except OSError as exc:
-        if _is_transient_io_error(exc):
-            raise TransientDerivativeError("source_io_unavailable") from exc
-        raise StaleDerivativeJobError("source_generation_changed") from exc
-    finally:
-        os.close(descriptor)
-    try:
-        path_after = _source_snapshot(path)
-    except OSError as exc:
-        if _is_transient_io_error(exc):
-            raise TransientDerivativeError("source_io_unavailable") from exc
-        raise StaleDerivativeJobError("source_generation_changed") from exc
-    if before != opened_after or before != path_after:
-        raise StaleDerivativeJobError("source_generation_changed")
-    if path_after["size_bytes"] != catalog_size_bytes:
-        raise StaleDerivativeJobError("catalog_source_size_mismatch")
-    if digest.hexdigest() != catalog_sha256:
-        raise StaleDerivativeJobError("catalog_source_digest_mismatch")
-    return path_after
-
-
-def _require_source_generation(path: Path, expected: dict[str, int]) -> None:
-    try:
-        current = _source_snapshot(path)
-    except OSError as exc:
-        if _is_transient_io_error(exc):
-            raise TransientDerivativeError("source_io_unavailable") from exc
-        raise StaleDerivativeJobError("source_generation_changed") from exc
-    except ValueError as exc:
-        raise StaleDerivativeJobError("source_generation_changed") from exc
-    if current != expected:
-        raise StaleDerivativeJobError("source_generation_changed")
-
-
-def _require_publication_generation(
-    destination: Path, source: Path, expected: dict[str, int]
-) -> None:
-    if _resource_deleted_for_publication(destination):
-        raise StaleDerivativeJobError("resource_deleted")
-    _require_source_generation(source, expected)
 
 
 def _read_semantic_viewer_info(
@@ -1370,7 +826,7 @@ def _validate_manifest_shape(
     semantics: dict[str, Any],
     conversion_spec: dict[str, Any],
     producer: dict[str, Any],
-) -> tuple[Path, dict[str, Any], dict[str, int]]:
+) -> tuple[Path, dict[str, Any], FileIdentity]:
     if not isinstance(manifest, dict):
         raise ValueError("invalid derivative manifest root")
     schema = manifest.get("schema")
@@ -1438,13 +894,8 @@ def _validate_manifest_shape(
         raise ValueError("invalid derivative manifest capabilities")
 
     artifact_path = destination.parent / basename
-    artifact_stat = _regular_file_stat(artifact_path, label="derivative artifact")
-    actual_sha256, artifact_identity = _sha256_file_with_identity(artifact_path)
-    if (
-        _stat_identity(artifact_stat) != artifact_identity
-        or artifact_stat.st_size != artifact_size
-        or actual_sha256 != artifact_sha256
-    ):
+    actual_sha256, artifact_identity = digest_file(artifact_path, label="derivative artifact")
+    if artifact_identity.size_bytes != artifact_size or actual_sha256 != artifact_sha256:
         raise ValueError("derivative artifact does not match manifest")
     return artifact_path, root, artifact_identity
 
@@ -1459,20 +910,13 @@ def _load_replay(
     conversion_spec: dict[str, Any],
     producer: dict[str, Any],
     required_force_id: str | None = None,
-) -> tuple[Path, dict[str, Any], dict[str, int]] | None:
+) -> tuple[Path, dict[str, Any], FileIdentity] | None:
     try:
-        payload = _read_stable_regular_file(
-            manifest_path,
-            label="derivative manifest",
-            max_bytes=MAX_MANIFEST_BYTES,
+        payload = read_regular(
+            manifest_path, label="derivative manifest", max_bytes=MAX_MANIFEST_BYTES
         )
-        raw = payload.decode("utf-8")
-        decoder = json.JSONDecoder(object_pairs_hook=_reject_duplicate_pairs)
-        manifest, end = decoder.raw_decode(raw)
-        if raw[end:].strip():
-            raise ValueError("derivative manifest has trailing content")
         validated = _validate_manifest_shape(
-            manifest,
+            parse_strict_json(payload),
             destination=destination,
             source_sha256=source_sha256,
             source_size_bytes=source_size_bytes,
@@ -1488,10 +932,10 @@ def _load_replay(
                 return None
         return validated
     except OSError as exc:
-        if _is_transient_io_error(exc):
+        if is_transient_io_error(exc):
             raise TransientDerivativeError("artifact_io_unavailable") from exc
         return None
-    except (UnicodeError, ValueError, json.JSONDecodeError):
+    except ValueError:
         return None
 
 
@@ -1511,18 +955,10 @@ def _prior_manifest_snapshot(
     artifact_recovery: _ArtifactRecovery | None = None
     snapshot: _ManifestSnapshot | None = None
     try:
-        payload = _read_stable_regular_file(
-            manifest_path,
-            label="derivative manifest",
-            max_bytes=MAX_MANIFEST_BYTES,
+        payload = read_regular(
+            manifest_path, label="derivative manifest", max_bytes=MAX_MANIFEST_BYTES
         )
-        raw = payload.decode("utf-8")
-        decoder = json.JSONDecoder(object_pairs_hook=_reject_duplicate_pairs)
-        manifest, end = decoder.raw_decode(raw)
-        if raw[end:].strip():
-            raise ValueError("derivative manifest has trailing content")
-        if not isinstance(manifest, dict):
-            raise ValueError("invalid prior derivative manifest root")
+        manifest = parse_strict_json(payload)
         schema = manifest.get("schema")
         root_keys = {
             "schema",
@@ -1566,7 +1002,7 @@ def _prior_manifest_snapshot(
         if basename != expected_basename or Path(basename).name != basename:
             raise ValueError("unsafe prior artifact basename")
         artifact_path = destination.parent / basename
-        artifact_identity = _source_snapshot(artifact_path, label="prior derivative artifact")
+        artifact_identity = current_identity(artifact_path, label="prior derivative artifact")
         artifact_descriptor, artifact_size, artifact_sha256 = _open_digest_and_sync_regular_file(
             artifact_path,
             label="prior derivative artifact",
@@ -1578,12 +1014,12 @@ def _prior_manifest_snapshot(
             artifact_path=artifact_path,
             link_path=None,
             descriptor=artifact_descriptor,
-            identity=_stat_identity(os.fstat(artifact_descriptor)),
+            identity=FileIdentity.of(os.fstat(artifact_descriptor)),
             size_bytes=artifact_size,
             sha256=artifact_sha256,
             owns_descriptor=True,
         )
-        if not _artifact_descriptor_matches(artifact_recovery) or not _same_open_file(
+        if not _artifact_descriptor_matches(artifact_recovery) or not same_open_file(
             artifact_descriptor, artifact_path
         ):
             raise ValueError("prior derivative artifact changed while retaining rollback")
@@ -1595,36 +1031,16 @@ def _prior_manifest_snapshot(
     except DerivativeJobError:
         raise
     except OSError as exc:
-        if _is_transient_io_error(exc):
+        if is_transient_io_error(exc):
             raise TransientDerivativeError("manifest_io_unavailable") from exc
         return None
-    except (UnicodeError, ValueError, json.JSONDecodeError):
+    except ValueError:
         return None
     finally:
         if snapshot is None:
             _release_artifact_recovery(artifact_recovery)
             if artifact_descriptor is not None:
                 os.close(artifact_descriptor)
-
-
-def _write_manifest_snapshot(manifest_path: Path, payload: bytes) -> None:
-    """Atomically write one already-validated manifest payload."""
-
-    descriptor, temp_name = tempfile.mkstemp(
-        prefix=f".{manifest_path.name}.rollback-",
-        dir=manifest_path.parent,
-    )
-    temp_path = Path(temp_name)
-    try:
-        with os.fdopen(descriptor, "wb") as stream:
-            os.fchmod(stream.fileno(), 0o644)
-            stream.write(payload)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temp_path, manifest_path)
-    finally:
-        with suppress(OSError):
-            temp_path.unlink(missing_ok=True)
 
 
 def _restore_manifest_snapshot_quick(
@@ -1641,7 +1057,7 @@ def _restore_manifest_snapshot_quick(
             restored_prior = _recover_artifact_path_quick(snapshot.artifact)
             if not restored_prior:
                 raise ValueError("prior artifact recovery is no longer valid")
-            _write_manifest_snapshot(manifest_path, snapshot.payload)
+            write_atomic(manifest_path, snapshot.payload, infix="rollback-")
         except (OSError, ValueError):
             restored_prior = False
     if not restored_prior:
@@ -1650,25 +1066,11 @@ def _restore_manifest_snapshot_quick(
         snapshot is None or current_artifact.artifact_path != snapshot.artifact.artifact_path
     ):
         try:
-            if _same_open_file(current_artifact.descriptor, current_artifact.artifact_path):
+            if same_open_file(current_artifact.descriptor, current_artifact.artifact_path):
                 current_artifact.artifact_path.unlink(missing_ok=True)
         except (FileNotFoundError, ValueError):
             pass
-    _fsync_directory(manifest_path.parent)
-
-
-def _fsync_directory(path: Path) -> None:
-    flags = (
-        os.O_RDONLY
-        | getattr(os, "O_CLOEXEC", 0)
-        | getattr(os, "O_DIRECTORY", 0)
-        | getattr(os, "O_NOFOLLOW", 0)
-    )
-    descriptor = os.open(path, flags)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
+    fsync_directory(manifest_path.parent)
 
 
 def _effective_pyramid_spec(
@@ -1743,25 +1145,13 @@ def _prospective_manifest_size(
     }
     if SCHEMA == SCHEMA_V2:
         prospective["request"] = request
-    return (
-        len(
-            json.dumps(
-                prospective,
-                allow_nan=False,
-                ensure_ascii=False,
-                separators=(",", ":"),
-                sort_keys=True,
-            ).encode("utf-8")
-        )
-        + 1
-    )
+    return len(encode_record(prospective))
 
 
 def _run_strict_publication(
+    target: DerivativeTarget,
+    destination: Path,
     *,
-    resource_id: str,
-    src_path: str,
-    dst_path: str,
     source_sha256: str,
     source_size_bytes: int,
     viewer_info_fn: ViewerInfoFn,
@@ -1774,10 +1164,6 @@ def _run_strict_publication(
     force_id: str | None = None,
 ) -> dict[str, Any]:
     """Produce and atomically publish one source-bound derivative generation."""
-    source = Path(src_path)
-    destination = Path(dst_path)
-    if destination.name != f"{resource_id}__pyramid.tif":
-        raise ValueError("derivative destination does not match resource identity")
     manifest_path = destination.with_suffix(".manifest.json")
     request = _publication_request({"force_id": force_id or ""})
     try:
@@ -1788,13 +1174,13 @@ def _run_strict_publication(
         )
     except ValueError as exc:
         raise DeterministicDerivativeError("invalid_conversion_spec") from exc
-    source_stat = _verify_catalog_source(source, source_sha256, source_size_bytes)
+    source_stat = target.verify_source(source_sha256, source_size_bytes)
     source_info, source_semantics = _read_semantic_viewer_info(
         source_viewer_info_fn or viewer_info_fn,
-        str(source),
+        str(target.source),
         role="source",
     )
-    _require_publication_generation(destination, source, source_stat)
+    target.require_unchanged(source_stat)
     producer = _producer_from_source(source_info, source_semantics, source_reader)
     conversion_spec = _publication_conversion_spec(
         requested_spec,
@@ -1837,13 +1223,13 @@ def _run_strict_publication(
         except Exception:  # Invalid replay falls through to regeneration.
             replay_semantics = None
             replay_capabilities = None
-        _require_publication_generation(destination, source, source_stat)
+        target.require_unchanged(source_stat)
         try:
             replay_generation_matches = (
-                _source_snapshot(replay_path, label="derivative artifact") == replay_identity
+                current_identity(replay_path, label="derivative artifact") == replay_identity
             )
         except OSError as exc:
-            if _is_transient_io_error(exc):
+            if is_transient_io_error(exc):
                 raise TransientDerivativeError("artifact_io_unavailable") from exc
             replay_generation_matches = False
         except ValueError:
@@ -1857,17 +1243,17 @@ def _run_strict_publication(
             replay = None
     if replay is not None:
         replay_path, _, replay_identity = replay
-        with _publication_lock(destination, source):
-            _require_publication_generation(destination, source, source_stat)
+        with publication_lock(target):
+            target.require_unchanged(source_stat)
             try:
                 replay_current = (
-                    _source_snapshot(replay_path, label="derivative artifact") == replay_identity
+                    current_identity(replay_path, label="derivative artifact") == replay_identity
                 )
             except (FileNotFoundError, ValueError):
                 replay_current = False
             if replay_current:
                 return {
-                    "resource_id": resource_id,
+                    "resource_id": target.resource_id,
                     "derived_path": str(replay_path),
                     "manifest_path": str(manifest_path),
                     "status": "replayed",
@@ -1875,16 +1261,7 @@ def _run_strict_publication(
 
     destination.parent.mkdir(parents=True, exist_ok=True)
     temp_path = workspace / "artifact.tif"
-    descriptor = os.open(
-        temp_path,
-        os.O_CREAT
-        | os.O_EXCL
-        | os.O_WRONLY
-        | getattr(os, "O_CLOEXEC", 0)
-        | getattr(os, "O_NOFOLLOW", 0),
-        0o600,
-    )
-    os.close(descriptor)
+    temp_path.touch(mode=0o600, exist_ok=False)
     manifest_temp: Path | None = None
     artifact_descriptor: int | None = None
     artifact_recovery: _ArtifactRecovery | None = None
@@ -1896,8 +1273,8 @@ def _run_strict_publication(
     try:
         result = produce_fn(str(temp_path))
         if result.get("status") == "skipped_native_pyramid_no_manifest":
-            with _publication_lock(destination, source):
-                _require_publication_generation(destination, source, source_stat)
+            with publication_lock(target):
+                target.require_unchanged(source_stat)
                 return result
         if result.get("source_reader") not in (None, producer["reader"]):
             raise DeterministicDerivativeError("producer_reader_mismatch")
@@ -1922,7 +1299,7 @@ def _run_strict_publication(
             raise DeterministicDerivativeError("effective_conversion_spec_mismatch")
 
         # Publication is fenced to the exact source generation observed before work.
-        _require_publication_generation(destination, source, source_stat)
+        target.require_unchanged(source_stat)
         if not temp_path.exists():
             raise DeterministicDerivativeError("conversion_artifact_missing")
         try:
@@ -1931,7 +1308,7 @@ def _run_strict_publication(
                 label="temporary derivative artifact",
             )
         except OSError as exc:
-            if _is_transient_io_error(exc):
+            if is_transient_io_error(exc):
                 raise TransientDerivativeError("artifact_io_unavailable") from exc
             raise DeterministicDerivativeError("conversion_artifact_changed") from exc
         derived_info, derived_semantics = _read_semantic_viewer_info(
@@ -1939,14 +1316,14 @@ def _run_strict_publication(
             str(temp_path),
             role="derived",
         )
-        _require_publication_generation(destination, source, source_stat)
+        target.require_unchanged(source_stat)
         try:
             artifact_matches = (
-                _source_snapshot(temp_path, label="temporary derivative artifact")
+                current_identity(temp_path, label="temporary derivative artifact")
                 == artifact_identity
             )
         except OSError as exc:
-            if _is_transient_io_error(exc):
+            if is_transient_io_error(exc):
                 raise TransientDerivativeError("artifact_io_unavailable") from exc
             artifact_matches = False
         if not artifact_matches:
@@ -1963,7 +1340,7 @@ def _run_strict_publication(
                 )
             )
         except OSError as exc:
-            if _is_transient_io_error(exc):
+            if is_transient_io_error(exc):
                 raise TransientDerivativeError("artifact_io_unavailable") from exc
             raise DeterministicDerivativeError("conversion_artifact_changed") from exc
         except ValueError as exc:
@@ -1990,12 +1367,7 @@ def _run_strict_publication(
         }
         if SCHEMA == SCHEMA_V2:
             manifest["request"] = request
-        payload = (
-            json.dumps(
-                manifest, allow_nan=False, ensure_ascii=False, separators=(",", ":"), sort_keys=True
-            ).encode("utf-8")
-            + b"\n"
-        )
+        payload = encode_record(manifest)
         if len(payload) > MAX_MANIFEST_BYTES:
             raise DeterministicDerivativeError("manifest_too_large")
         previous_manifest = _prior_manifest_snapshot(
@@ -2011,28 +1383,15 @@ def _run_strict_publication(
             manifest_payload=payload,
         )
         manifest_temp = workspace / "manifest.tmp"
-        manifest_descriptor = os.open(
-            manifest_temp,
-            os.O_CREAT
-            | os.O_EXCL
-            | os.O_WRONLY
-            | getattr(os, "O_CLOEXEC", 0)
-            | getattr(os, "O_NOFOLLOW", 0),
-            0o600,
-        )
         try:
-            with os.fdopen(manifest_descriptor, "wb") as stream:
-                os.fchmod(stream.fileno(), 0o644)
-                stream.write(payload)
-                stream.flush()
-                os.fsync(stream.fileno())
+            write_new(manifest_temp, payload, mode=0o644)
         except OSError as exc:
             raise TransientDerivativeError("manifest_io_unavailable") from exc
 
-        publication_guard = _publication_lock(destination, source)
+        publication_guard = publication_lock(target)
         publication_guard.__enter__()
         publication_locked = True
-        _require_publication_generation(destination, source, source_stat)
+        target.require_unchanged(source_stat)
         if previous_manifest is not None:
             try:
                 _retain_artifact_recovery_link_quick(
@@ -2040,7 +1399,7 @@ def _run_strict_publication(
                     link_path=workspace / "recovery.link",
                 )
             except OSError as exc:
-                if _is_transient_io_error(exc):
+                if is_transient_io_error(exc):
                     raise TransientDerivativeError("artifact_io_unavailable") from exc
                 raise DeterministicDerivativeError("immutable_artifact_conflict") from exc
             except ValueError as exc:
@@ -2048,7 +1407,7 @@ def _run_strict_publication(
         link_candidate = workspace / "publish.link"
         try:
             os.link(temp_path, link_candidate, follow_symlinks=False)
-            if not _same_open_file(artifact_descriptor, link_candidate):
+            if not same_open_file(artifact_descriptor, link_candidate):
                 raise DeterministicDerivativeError("conversion_artifact_changed")
 
             # The staged descriptor was content-hashed before the lifecycle lock.
@@ -2061,33 +1420,33 @@ def _run_strict_publication(
                 and previous_manifest.artifact.artifact_path == artifact_path
             ):
                 _refresh_retained_recovery_after_owned_replacement(previous_manifest.artifact)
-            if not _same_open_file(artifact_descriptor, artifact_path):
+            if not same_open_file(artifact_descriptor, artifact_path):
                 raise DeterministicDerivativeError("immutable_artifact_conflict")
         finally:
             link_candidate.unlink(missing_ok=True)
         try:
-            _fsync_directory(destination.parent)
+            fsync_directory(destination.parent)
         except OSError as exc:
             raise TransientDerivativeError("artifact_io_unavailable") from exc
         artifact_recovery = _ArtifactRecovery(
             artifact_path=artifact_path,
             link_path=temp_path,
             descriptor=artifact_descriptor,
-            identity=_stat_identity(os.fstat(artifact_descriptor)),
+            identity=FileIdentity.of(os.fstat(artifact_descriptor)),
             size_bytes=artifact_size,
             sha256=artifact_sha256,
         )
         if not _artifact_recovery_tracks_target_quick(artifact_recovery):
             raise DeterministicDerivativeError("conversion_artifact_changed")
 
-        _require_publication_generation(destination, source, source_stat)
+        target.require_unchanged(source_stat)
         try:
             artifact_valid = (
                 artifact_recovery is not None
                 and _artifact_recovery_tracks_target_quick(artifact_recovery)
             )
         except OSError as exc:
-            if _is_transient_io_error(exc):
+            if is_transient_io_error(exc):
                 raise TransientDerivativeError("artifact_io_unavailable") from exc
             artifact_valid = False
         if not artifact_valid:
@@ -2096,7 +1455,7 @@ def _run_strict_publication(
             # The manifest is the commit record and therefore the final rename.
             os.replace(manifest_temp, manifest_path)
             manifest_temp = None
-            _require_publication_generation(destination, source, source_stat)
+            target.require_unchanged(source_stat)
             try:
                 artifact_valid = (
                     artifact_recovery is not None
@@ -2106,7 +1465,7 @@ def _run_strict_publication(
                 raise TransientDerivativeError("artifact_io_unavailable") from exc
             if not artifact_valid:
                 raise TransientDerivativeError("artifact_publication_changed")
-            _fsync_directory(destination.parent)
+            fsync_directory(destination.parent)
             # Keep rollout publications on the public v1 contract. The private
             # record is committed only after the manifest is durable, so it can
             # never authorize replay of an older manifest generation.
@@ -2118,7 +1477,7 @@ def _run_strict_publication(
         except (DerivativeJobError, OSError, ValueError) as exc:
             if isinstance(exc, DerivativeJobError):
                 raise
-            if isinstance(exc, OSError) and _is_transient_io_error(exc):
+            if isinstance(exc, OSError) and is_transient_io_error(exc):
                 raise TransientDerivativeError("manifest_io_unavailable") from exc
             raise DeterministicDerivativeError("conversion_artifact_changed") from exc
 
@@ -2196,12 +1555,14 @@ def run_strict_publication(
     """Serialize work cross-process; fence only replay and final publication."""
 
     destination = Path(dst_path)
-    source = Path(src_path)
-    with _derivation_singleflight(destination, source) as workspace:
+    target = pyramid_target(destination, Path(src_path))
+    if target.resource_id != resource_id:
+        raise DeterministicDerivativeError("publication_destination_invalid")
+    with work_lock(target, "pyramid"):
+        workspace = _open_publication_workspace(destination)
         return _run_strict_publication(
-            resource_id=resource_id,
-            src_path=src_path,
-            dst_path=dst_path,
+            target,
+            destination,
             source_sha256=source_sha256,
             source_size_bytes=source_size_bytes,
             viewer_info_fn=viewer_info_fn,

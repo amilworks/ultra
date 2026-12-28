@@ -5,10 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -136,5 +138,100 @@ func TestAnUploadThatExceedsTheQuotaIsRefusedAtItsStart(t *testing.T) {
 		if refused := strings.Contains(answer.Body.String(), "resource_quota_exceeded"); refused != (test.want != http.StatusCreated) {
 			t.Fatalf("%s: %s", test.name, answer.Body.String())
 		}
+	}
+}
+
+// refusingCatalog enters no file as long as it has an error.
+type refusingCatalog struct {
+	*store.MemoryStore
+	err error
+}
+
+func (c *refusingCatalog) AdoptResource(ctx context.Context, input domain.AdoptResourceInput) (domain.AdoptResourceResult, error) {
+	if c.err != nil {
+		return domain.AdoptResourceResult{}, c.err
+	}
+	return c.MemoryStore.AdoptResource(ctx, input)
+}
+
+func TestAFileThatTheCatalogRefusedCanBeCompletedAgain(t *testing.T) {
+	t.Parallel()
+	root, catalog := t.TempDir(), &refusingCatalog{MemoryStore: store.NewMemoryStore()}
+	router := NewRouter(ServerDeps{Runs: runcontrol.NewService(catalog, eventbus.NewMemoryBus()), Store: catalog, UploadRoot: root})
+	files, body, _ := largeFolderUploadFixture(t, 1, "complete-again")
+	session := createUploadSessionForTest(t, router, string(body), "ada", "lab", http.StatusCreated).Session.SessionID
+	uploadChunkForTest(t, router, session, files[0].token, 0, 0, files[0].payload, files[0].sha, "ada", "lab")
+
+	for _, test := range []struct {
+		refusal error
+		want    int
+	}{
+		{errors.New("the database is away"), http.StatusInternalServerError},
+		{&domain.ResourceQuotaError{ScopeType: "user", ScopeID: "ada"}, http.StatusRequestEntityTooLarge},
+	} {
+		catalog.err = test.refusal
+		if answer := completeUploadSessionFileRaw(t, router, session, files[0].token, "ada", "lab"); answer.Code != test.want {
+			t.Fatalf("%v: %d %s, want %d", test.refusal, answer.Code, answer.Body.String(), test.want)
+		}
+		if left := filesInFolder(t, root); len(left) != 0 {
+			t.Fatalf("%v: %v stays on disk", test.refusal, left)
+		}
+	}
+	catalog.err = nil
+	completed := completeUploadSessionFileForTest(t, router, session, files[0].token, "ada", "lab", http.StatusOK)
+	if stored := filesInFolder(t, root); len(stored) != 1 || !strings.HasPrefix(stored[0], completed.Resource.FileID+"__") {
+		t.Fatalf("on disk: %v, want the file %s", stored, completed.Resource.FileID)
+	}
+}
+
+func TestAFolderThatTheCatalogRefusedCanBeFinalizedAgain(t *testing.T) {
+	t.Parallel()
+	catalog := &refusingCatalog{MemoryStore: store.NewMemoryStore()}
+	router := NewRouter(ServerDeps{Runs: runcontrol.NewService(catalog, eventbus.NewMemoryBus()), Store: catalog, UploadRoot: t.TempDir()})
+	body, files := folderUploadBody(t, "finalize-again", "scan.ome.zarr", map[string]string{".zgroup": `{"zarr_format":2}`, "0/0": "0123"})
+	session := createUploadSessionForTest(t, router, body, "ada", "lab", http.StatusCreated).Session.SessionID
+	for _, file := range files {
+		uploadChunkForTest(t, router, session, file.token, 0, 0, file.payload, file.sha, "ada", "lab")
+		completeUploadSessionFileForTest(t, router, session, file.token, "ada", "lab", http.StatusOK)
+	}
+	finalize := func(want int) []uploadedFileRecord {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodPost, "/v2/upload-sessions/"+session+"/finalize-bundle", nil)
+		request.Header.Set("X-Ultra-User-Id", "ada")
+		request.Header.Set("X-Ultra-Org-Id", "lab")
+		answer := httptest.NewRecorder()
+		router.ServeHTTP(answer, request)
+		if answer.Code != want {
+			t.Fatalf("finalize = %d %s, want %d", answer.Code, answer.Body.String(), want)
+		}
+		var folders struct {
+			Bundles []uploadedFileRecord `json:"bundles"`
+		}
+		if err := json.Unmarshal(answer.Body.Bytes(), &folders); err != nil {
+			t.Fatal(err)
+		}
+		return folders.Bundles
+	}
+	catalog.err = &domain.ResourceQuotaError{ScopeType: "user", ScopeID: "ada"}
+	finalize(http.StatusRequestEntityTooLarge)
+	catalog.err = store.ErrConflict
+	finalize(http.StatusConflict)
+	catalog.err = nil
+	first, again := finalize(http.StatusOK), finalize(http.StatusOK)
+	if len(first) != 1 || first[0].OriginalName != "scan.ome.zarr" || !slices.Equal(first, again) {
+		t.Fatalf("folders = %+v, then %+v, want the same one", first, again)
+	}
+	events, err := catalog.ListUploadSessionEvents(context.Background(), session, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finalized := 0
+	for _, event := range events {
+		if event.EventType == "upload_session.bundle_finalized" {
+			finalized++
+		}
+	}
+	if finalized != 1 {
+		t.Fatalf("%d events say that the folder is finalized, want 1", finalized)
 	}
 }

@@ -1,27 +1,22 @@
 package httpapi
 
 import (
-	"archive/zip"
-	"bytes"
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"math"
 	"net/http"
 	"net/url"
 	"os"
-	pathpkg "path"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/scene3d"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -38,42 +33,11 @@ import (
 //	{root}/derived/{file_id}__scene3d.v5.sha256-{digest}.failed
 //
 // The control plane NEVER parses a scene file in the request path. The real
-// files are 3.4 GB with 14.5M splats; everything here is a bounded 64 KiB header
-// sniff plus os.Stat, and the derived bytes are streamed with http.ServeContent
-// so Range and conditional requests cost nothing.
-//
-// Property offsets are ALWAYS derived from the PLY header. The two measured
-// reference files disagree with the canonical layout — Postshot omits nx/ny/nz
-// and writes a 236-byte stride where INRIA's writer writes 248 — so a hardcoded
-// layout silently misreads every field.
-//
-// A COLMAP reconstruction is the third species and it is not a file at all: it
-// is a DIRECTORY (or a zip of one) holding cameras/images/points3D. Recognition
-// is structural — the model's member NAMES, at the four roots COLMAP itself
-// writes — and never parses a record. It cannot: an images.bin record carries a
-// NUL-terminated name of arbitrary length followed by a variable number of
-// 24-byte 2D observations, so there is no stride and no way to reach image N
-// without walking 0..N-1 (1000 images x 8000 keypoints is ~192 MB of
-// observations we would read only to throw away). The derive job does that work
-// once, off the request path.
+// files are 3.4 GB with 14.5M splats; it only recognizes them (see package
+// internal/imaging/scene3d), and the derived bytes are streamed with
+// http.ServeContent so Range and conditional requests cost nothing.
 
 const (
-	// plyHeaderPeekMaxBytes bounds the header sniff. A PLY header is ASCII and
-	// ends at "end_header"; the largest real one (degree-3 SH, 62 properties) is
-	// ~1.5 KiB, so 64 KiB is generous and still O(1) against a 3.4 GB source.
-	plyHeaderPeekMaxBytes = int64(64 << 10)
-
-	// colmapZipMaxEntries and colmapZipMaxCentralDirectoryBytes bound the archive
-	// probe. archive/zip parses the WHOLE central directory eagerly, and this probe
-	// runs on every viewer, manifest and chunk request for the resource, so an
-	// archive with a hostile — or merely enormous — member count has to be refused
-	// BEFORE that parse rather than re-paid on every request. 20k members covers a
-	// sparse model plus a few thousand source photographs; a larger archive is not
-	// recognized here at all (it stays an ordinary file resource) rather than
-	// turning the request path into an unbounded directory walk.
-	colmapZipMaxEntries               = 20_000
-	colmapZipMaxCentralDirectoryBytes = int64(8 << 20)
-
 	scene3dManifestName    = "manifest.json"
 	scene3dChunkNameFormat = "chunk_%05d.bin"
 	scene3dLodHeaderName   = "scene-lod.rad"
@@ -103,837 +67,19 @@ const (
 	scene3dFailureBackoff = time.Hour
 )
 
-var errScene3dChunkAdmission = errors.New("scene chunk in-flight byte budget is exhausted")
-
-func newScene3dChunkInFlightBudgetFromEnv() *byteAdmissionBudget {
-	maxBytes := defaultScene3dChunkInFlightBytes
-	if raw := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_SCENE3D_INFLIGHT_BYTES")); raw != "" {
-		if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil && parsed >= 0 {
-			maxBytes = parsed
-		}
-	}
-	return newByteAdmissionBudget(maxBytes)
-}
+var (
+	errScene3dChunkAdmission = errors.New("scene chunk in-flight byte budget is exhausted")
+	errScene3dCalibration    = errors.New("3D scene calibration metadata is invalid for this source")
+)
 
 // scene3dChunkInFlightBudget bounds concurrent chunk delivery so ten simultaneous
 // scene opens (each streaming megabyte-class chunks) cannot exhaust the edge node.
-var scene3dChunkInFlightBudget = newScene3dChunkInFlightBudgetFromEnv()
+var scene3dChunkInFlightBudget = byteAdmissionBudgetFromEnv("ULTRA_CONTROL_SCENE3D_INFLIGHT_BYTES", defaultScene3dChunkInFlightBytes)
 
 var scene3dDerivationThrottle = newDerivationThrottle(derivationThrottleWindow)
 
-// --- header sniffing ---------------------------------------------------------
-
-// plyProperty is one fixed-width scalar property of an element. List properties
-// are not representable here: an element containing one has no fixed stride.
-type plyProperty struct {
-	name string
-	size int
-}
-
-type plyElementInfo struct {
-	name          string
-	count         int64
-	propertyNames []string
-	strideBytes   int64
-	hasList       bool
-}
-
-// plyInfo is everything the bounded header peek can PROVE about a PLY file.
-// declaredSHDegree is what the header allocates, never what the data contains —
-// the measured degree is scanned by the derive job and reported in the manifest
-// (the reference splat file declares degree 3 and measures degree 0).
-type plyInfo struct {
-	species          string // "splat" | "pointcloud"
-	byteOrder        string // "binary_little_endian" | "binary_big_endian" | "ascii"
-	vertexCount      int64
-	strideBytes      int // 0 for ascii, which has no fixed stride
-	dataOffset       int64
-	declaredSHDegree int
-	restCount        int // f_rest_* property count the degree was derived from
-	propertyCount    int
-	propertyNames    []string
-	elements         []plyElementInfo
-	writer           string // parsed from PLY comments when recognizable
-}
-
-// scene3dInfo is the viewer-facing summary of a scene resource: the container
-// format plus, for PLY, the header facts and, for COLMAP, the model layout.
-type scene3dInfo struct {
-	format    string // "ply" | "colmap"
-	sceneKind string // "splat" | "pointcloud" | "colmap"
-	ply       plyInfo
-	hasPly    bool
-	colmap    colmapInfo
-	hasColmap bool
-	// unsupportedReason is non-empty only for a named Scene3D container whose
-	// schema Lens can identify but cannot decode without scientific ambiguity.
-	// Such a file must stay on the Scene3D path so it never falls through to the
-	// image service or a worker that will reject it later.
-	unsupportedReason string
-}
-
-var (
-	errPlyASCII              = errors.New("ASCII PLY is not supported; re-export it as binary_little_endian or binary_big_endian PLY")
-	errPlyIncompleteSplat    = errors.New("incomplete Gaussian-splat schema")
-	errPlyVariablePrefix     = errors.New("variable-width element precedes the vertex element")
-	errPlyUnsupportedPayload = errors.New("PLY header or payload cannot be addressed safely")
-)
-
-// plyScalarSizes is the PLY scalar type table (both the modern and legacy names).
-var plyScalarSizes = map[string]int{
-	"char": 1, "int8": 1,
-	"uchar": 1, "uint8": 1,
-	"short": 2, "int16": 2,
-	"ushort": 2, "uint16": 2,
-	"int": 4, "int32": 4,
-	"uint": 4, "uint32": 4,
-	"float": 4, "float32": 4,
-	"double": 8, "float64": 8,
-}
-
-// plyKnownWriters maps a marker found in a PLY comment to the writer name the
-// manifest reports. Postshot's own marker is "postshot.anti_aliasing=1"; nothing
-// is inferred from a comment we do not recognize (an unknown writer stays empty
-// rather than becoming a guess presented as provenance).
-var plyKnownWriters = []struct {
-	marker string
-	writer string
-}{
-	{marker: "postshot", writer: "postshot"},
-	{marker: "supersplat", writer: "supersplat"},
-	{marker: "playcanvas", writer: "playcanvas"},
-	{marker: "nerfstudio", writer: "nerfstudio"},
-	{marker: "opensplat", writer: "opensplat"},
-	{marker: "colmap", writer: "colmap"},
-	{marker: "meshlab", writer: "meshlab"},
-	{marker: "open3d", writer: "open3d"},
-}
-
-// parsePlyHeader reads the ASCII header out of the peeked prefix and derives the
-// vertex element's stride and data offset FROM THE HEADER. The boolean wrapper
-// is retained for the existing bounded-probe API; the detailed parser carries a
-// stable reason to the viewer when a named PLY is unsupported.
-func parsePlyHeader(head []byte) (plyInfo, bool) {
-	info, err := parsePlyHeaderDetailed(head)
-	return info, err == nil
-}
-
-func parsePlyHeaderDetailed(head []byte) (plyInfo, error) {
-	if !bytes.HasPrefix(head, []byte("ply")) {
-		return plyInfo{}, fmt.Errorf("%w: missing PLY magic", errPlyUnsupportedPayload)
-	}
-	info := plyInfo{}
-	var elements []plyElementInfo
-	currentElement := -1
-	vertexElementIndex := -1
-	var properties []plyProperty
-	sawMagic := false
-	offset := 0
-	for offset < len(head) {
-		newline := bytes.IndexByte(head[offset:], '\n')
-		if newline < 0 {
-			return plyInfo{}, fmt.Errorf("%w: header exceeds the bounded peek", errPlyUnsupportedPayload)
-		}
-		line := strings.TrimRight(string(head[offset:offset+newline]), "\r")
-		offset += newline + 1
-		fields := strings.Fields(line)
-		if len(fields) == 0 {
-			continue
-		}
-		switch fields[0] {
-		case "ply":
-			if sawMagic || len(fields) != 1 {
-				return plyInfo{}, fmt.Errorf("%w: malformed PLY magic", errPlyUnsupportedPayload)
-			}
-			sawMagic = true
-		case "format":
-			if len(fields) != 3 || fields[2] != "1.0" {
-				return plyInfo{}, fmt.Errorf("%w: unsupported PLY format declaration", errPlyUnsupportedPayload)
-			}
-			info.byteOrder = fields[1]
-		case "comment":
-			if writer := plyWriterFromComment(line); writer != "" && info.writer == "" {
-				info.writer = writer
-			}
-		case "element":
-			if len(fields) != 3 {
-				return plyInfo{}, fmt.Errorf("%w: malformed element declaration", errPlyUnsupportedPayload)
-			}
-			if info.byteOrder == "" {
-				return plyInfo{}, fmt.Errorf("%w: element declared before format", errPlyUnsupportedPayload)
-			}
-			count, err := strconv.ParseInt(fields[2], 10, 64)
-			if err != nil || count < 0 {
-				return plyInfo{}, fmt.Errorf("%w: invalid element count", errPlyUnsupportedPayload)
-			}
-			elements = append(elements, plyElementInfo{name: fields[1], count: count})
-			currentElement = len(elements) - 1
-			if fields[1] == "vertex" {
-				if vertexElementIndex >= 0 {
-					return plyInfo{}, fmt.Errorf("%w: duplicate vertex element", errPlyUnsupportedPayload)
-				}
-				vertexElementIndex = currentElement
-				info.vertexCount = count
-			}
-		case "property":
-			if currentElement < 0 {
-				return plyInfo{}, fmt.Errorf("%w: property declared before an element", errPlyUnsupportedPayload)
-			}
-			element := &elements[currentElement]
-			if len(fields) >= 2 && fields[1] == "list" {
-				if len(fields) != 5 {
-					return plyInfo{}, fmt.Errorf("%w: malformed list property", errPlyUnsupportedPayload)
-				}
-				if _, known := plyScalarSizes[fields[2]]; !known {
-					return plyInfo{}, fmt.Errorf("%w: unknown list-count scalar type", errPlyUnsupportedPayload)
-				}
-				if _, known := plyScalarSizes[fields[3]]; !known {
-					return plyInfo{}, fmt.Errorf("%w: unknown list-item scalar type", errPlyUnsupportedPayload)
-				}
-				for _, existing := range element.propertyNames {
-					if existing == fields[4] {
-						return plyInfo{}, fmt.Errorf("%w: duplicate property %q", errPlyUnsupportedPayload, fields[4])
-					}
-				}
-				element.hasList = true
-				element.propertyNames = append(element.propertyNames, fields[4])
-				if element.name == "vertex" {
-					return plyInfo{}, fmt.Errorf("%w: variable-width vertex records", errPlyUnsupportedPayload)
-				}
-				continue
-			}
-			if len(fields) != 3 {
-				return plyInfo{}, fmt.Errorf("%w: malformed scalar property", errPlyUnsupportedPayload)
-			}
-			size, known := plyScalarSizes[fields[1]]
-			if !known {
-				return plyInfo{}, fmt.Errorf("%w: unknown scalar type", errPlyUnsupportedPayload)
-			}
-			for _, existing := range element.propertyNames {
-				if existing == fields[2] {
-					return plyInfo{}, fmt.Errorf("%w: duplicate property %q", errPlyUnsupportedPayload, fields[2])
-				}
-			}
-			element.propertyNames = append(element.propertyNames, fields[2])
-			element.strideBytes += int64(size)
-			if element.name == "vertex" {
-				properties = append(properties, plyProperty{name: fields[2], size: size})
-			}
-		case "end_header":
-			if !sawMagic || vertexElementIndex < 0 || len(properties) == 0 {
-				return plyInfo{}, fmt.Errorf("%w: no fixed-width vertex element", errPlyUnsupportedPayload)
-			}
-			if info.byteOrder == "ascii" {
-				return plyInfo{}, errPlyASCII
-			}
-			if info.byteOrder != "binary_little_endian" && info.byteOrder != "binary_big_endian" {
-				return plyInfo{}, fmt.Errorf("%w: unsupported byte order", errPlyUnsupportedPayload)
-			}
-			dataOffset := int64(offset)
-			for index := 0; index < vertexElementIndex; index++ {
-				prefix := elements[index]
-				if prefix.hasList {
-					return plyInfo{}, errPlyVariablePrefix
-				}
-				prefixBytes, exact := checkedNonNegativeProduct(prefix.count, prefix.strideBytes)
-				if !exact || prefixBytes > math.MaxInt64-dataOffset {
-					return plyInfo{}, fmt.Errorf("%w: element offsets overflow", errPlyUnsupportedPayload)
-				}
-				dataOffset += prefixBytes
-			}
-			info.dataOffset = dataOffset
-			info.propertyCount = len(properties)
-			for _, property := range properties {
-				info.strideBytes += property.size
-				info.propertyNames = append(info.propertyNames, property.name)
-			}
-			species, err := classifyPlyPropertiesDetailed(properties)
-			if err != nil {
-				return plyInfo{}, err
-			}
-			info.species = species
-			info.restCount, info.declaredSHDegree = plyDeclaredSHDegree(properties)
-			info.elements = elements
-			return info, nil
-		}
-	}
-	return plyInfo{}, fmt.Errorf("%w: missing end_header", errPlyUnsupportedPayload)
-}
-
-// classifyPlyProperties names the species from the property set. Splats carry
-// the INRIA parameter block (DC colour, opacity, log scales, rotation quat);
-// anything else with coordinates is a point cloud.
-func classifyPlyProperties(properties []plyProperty) (string, bool) {
-	species, err := classifyPlyPropertiesDetailed(properties)
-	return species, err == nil
-}
-
-func classifyPlyPropertiesDetailed(properties []plyProperty) (string, error) {
-	present := make(map[string]bool, len(properties))
-	for _, property := range properties {
-		present[property.name] = true
-	}
-	if !present["x"] || !present["y"] || !present["z"] {
-		return "", fmt.Errorf("%w: missing x/y/z coordinates", errPlyUnsupportedPayload)
-	}
-	required := []string{
-		"x", "y", "z", "f_dc_0", "f_dc_1", "f_dc_2", "opacity",
-		"scale_0", "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3",
-	}
-	completeSplat := true
-	for _, name := range required {
-		completeSplat = completeSplat && present[name]
-	}
-	if completeSplat {
-		return "splat", nil
-	}
-	for name := range present {
-		if name == "opacity" || strings.HasPrefix(name, "f_dc_") || strings.HasPrefix(name, "f_rest_") ||
-			strings.HasPrefix(name, "scale_") || strings.HasPrefix(name, "rot_") {
-			return "", errPlyIncompleteSplat
-		}
-	}
-	return "pointcloud", nil
-}
-
-// plyDeclaredSHDegree derives the DECLARED spherical-harmonic degree from the
-// f_rest_* allocation: 3 channels × ((degree+1)² − 1) coefficients. A count that
-// does not fit that identity leaves the degree at 0 rather than rounding to a
-// number the file does not actually describe.
-func plyDeclaredSHDegree(properties []plyProperty) (restCount, degree int) {
-	for _, property := range properties {
-		if strings.HasPrefix(property.name, "f_rest_") {
-			restCount++
-		}
-	}
-	if restCount == 0 || restCount%3 != 0 {
-		return restCount, 0
-	}
-	perChannel := restCount / 3
-	for candidate := 1; candidate <= 8; candidate++ {
-		if (candidate+1)*(candidate+1)-1 == perChannel {
-			return restCount, candidate
-		}
-	}
-	return restCount, 0
-}
-
-func plyWriterFromComment(line string) string {
-	lower := strings.ToLower(line)
-	for _, known := range plyKnownWriters {
-		if strings.Contains(lower, known.marker) {
-			return known.writer
-		}
-	}
-	return ""
-}
-
-// plyPeek reads at most plyHeaderPeekMaxBytes and reports what the header proves.
-// It also verifies the payload is actually present (size ≥ offset + count×stride):
-// a truncated splat file must not be advertised as renderable.
-func plyPeek(path string) (plyInfo, bool) {
-	info, err := plyPeekDetailed(path)
-	return info, err == nil
-}
-
-func plyPeekDetailed(path string) (plyInfo, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return plyInfo{}, err
-	}
-	defer func() { _ = file.Close() }()
-	stat, err := file.Stat()
-	if err != nil || !stat.Mode().IsRegular() {
-		return plyInfo{}, fmt.Errorf("%w: PLY is not a regular file", errPlyUnsupportedPayload)
-	}
-	head := make([]byte, plyHeaderPeekMaxBytes)
-	read, err := io.ReadFull(file, head)
-	if read == 0 || (err != nil && err != io.ErrUnexpectedEOF && err != io.EOF) {
-		return plyInfo{}, fmt.Errorf("%w: PLY header cannot be read", errPlyUnsupportedPayload)
-	}
-	info, err := parsePlyHeaderDetailed(head[:read])
-	if err != nil {
-		return plyInfo{}, err
-	}
-	payloadBytes, exact := checkedNonNegativeProduct(info.vertexCount, int64(info.strideBytes))
-	if !exact || info.dataOffset > stat.Size() || payloadBytes > stat.Size()-info.dataOffset {
-		return plyInfo{}, fmt.Errorf("%w: truncated vertex payload", errPlyUnsupportedPayload)
-	}
-	return info, nil
-}
-
-// --- COLMAP model recognition ------------------------------------------------
-
-// colmapInfo is everything the bounded probe can PROVE about a COLMAP
-// reconstruction: which container it arrived in, where inside it the model root
-// sits, whether the records are binary or text, and which optional products are
-// present. Nothing here is parsed from a record — see the file header for why.
-type colmapInfo struct {
-	variant        string // "directory" | "zip" | "bundle"
-	modelPath      string // slash-separated model root relative to the resource ("" = at the root)
-	modelCount     int
-	modelPaths     []string
-	recordFormat   string // "bin" | "txt" | "mixed"
-	camerasName    string // the member name as it actually appears
-	imagesName     string
-	points3DName   string
-	hasPoints3D    bool
-	hasRigs        bool // modern COLMAP writes rigs/frames; a legacy model has neither
-	hasFrames      bool
-	bundlePlyPath  string
-	bundlePlyCount int
-	imageMembers   int
-}
-
-// colmapModelRoots are the four places COLMAP itself puts a model, in the order
-// a reconstruction is most likely to be laid out. A model is recognized ONLY at
-// one of these roots (for a directory), which is what keeps an unrelated tree
-// that merely happens to contain a file called images.txt from being mistaken
-// for a reconstruction.
-var colmapModelRoots = []string{"", "sparse/0", "sparse", "dense/sparse"}
-
-var (
-	colmapCamerasCandidates = []string{"cameras.bin", "cameras.txt"}
-	colmapImagesCandidates  = []string{"images.bin", "images.txt"}
-	// COLMAP capitalizes the D in points3D; some exporters do not, and the
-	// difference decides nothing, so both spellings are probed.
-	colmapPoints3DCandidates = []string{"points3D.bin", "points3D.txt", "points3d.bin", "points3d.txt"}
-	colmapRigsCandidates     = []string{"rigs.bin", "rigs.txt"}
-	colmapFramesCandidates   = []string{"frames.bin", "frames.txt"}
-)
-
-// colmapMemberNames is the lowercased union of every member the probe cares
-// about. Zip entries outside this set are skipped by NAME, so an archive of any
-// shape costs one map lookup per central-directory entry and nothing else.
-var colmapMemberNames = func() map[string]bool {
-	names := map[string]bool{}
-	for _, group := range [][]string{
-		colmapCamerasCandidates, colmapImagesCandidates,
-		colmapPoints3DCandidates, colmapRigsCandidates, colmapFramesCandidates,
-	} {
-		for _, name := range group {
-			names[strings.ToLower(name)] = true
-		}
-	}
-	return names
-}()
-
-// colmapMemberLookup resolves one candidate member inside a model root and
-// returns the name AS IT ACTUALLY APPEARS plus whether it is there.
-type colmapMemberLookup func(candidate string) (string, bool)
-
-func firstColmapMember(lookup colmapMemberLookup, candidates []string) string {
-	for _, candidate := range candidates {
-		if actual, present := lookup(candidate); present {
-			return actual
-		}
-	}
-	return ""
-}
-
-// colmapModelFromMembers decides whether one model root holds a reconstruction.
-// cameras + images are REQUIRED (they are what makes it a posed reconstruction);
-// points3D is optional, and so are the rigs/frames a modern COLMAP writes —
-// their presence must never turn a model into a non-model.
-func colmapModelFromMembers(modelPath string, lookup colmapMemberLookup) (colmapInfo, bool) {
-	cameras := firstColmapMember(lookup, colmapCamerasCandidates)
-	images := firstColmapMember(lookup, colmapImagesCandidates)
-	if cameras == "" || images == "" {
-		return colmapInfo{}, false
-	}
-	info := colmapInfo{
-		modelPath:    modelPath,
-		recordFormat: colmapRecordFormat(cameras, images),
-		camerasName:  cameras,
-		imagesName:   images,
-		points3DName: firstColmapMember(lookup, colmapPoints3DCandidates),
-		hasRigs:      firstColmapMember(lookup, colmapRigsCandidates) != "",
-		hasFrames:    firstColmapMember(lookup, colmapFramesCandidates) != "",
-	}
-	info.hasPoints3D = info.points3DName != ""
-	return info, true
-}
-
-// colmapRecordFormat reports the encoding of the two required members. A model
-// half-converted between the binary and text serializations is still a model, so
-// it is reported as "mixed" rather than rejected.
-func colmapRecordFormat(cameras, images string) string {
-	camerasBinary := strings.HasSuffix(strings.ToLower(cameras), ".bin")
-	imagesBinary := strings.HasSuffix(strings.ToLower(images), ".bin")
-	switch {
-	case camerasBinary && imagesBinary:
-		return "bin"
-	case !camerasBinary && !imagesBinary:
-		return "txt"
-	default:
-		return "mixed"
-	}
-}
-
-// colmapPeek recognizes a COLMAP reconstruction with a bounded probe: at most a
-// handful of os.Stat calls for a directory, or a 4-byte magic read plus the
-// archive's central directory for a zip. It NEVER opens a model member and never
-// inflates an archive member.
-func colmapPeek(path string) (colmapInfo, bool) {
-	stat, err := os.Stat(path)
-	if err != nil {
-		return colmapInfo{}, false
-	}
-	if stat.IsDir() {
-		return colmapDirectoryPeek(path)
-	}
-	if !stat.Mode().IsRegular() {
-		return colmapInfo{}, false
-	}
-	return colmapZipPeek(path, stat.Size())
-}
-
-// colmapDirectoryPeek probes the four known model roots. Worst case is 4 roots x
-// 13 stats, and a root that is not a model costs 2 (cameras.bin, cameras.txt) —
-// which is what makes this affordable in the request path.
-func colmapDirectoryPeek(root string) (colmapInfo, bool) {
-	models := []colmapInfo{}
-	for _, modelPath := range colmapModelRoots {
-		directory := root
-		if modelPath != "" {
-			directory = filepath.Join(root, filepath.FromSlash(modelPath))
-		}
-		// Only a REGULAR file counts. Following a symlink is safe here because no
-		// byte of the target is read — the probe decides on names alone, and the
-		// derive job, not this path, is what later opens the model.
-		lookup := func(candidate string) (string, bool) {
-			stat, err := os.Stat(filepath.Join(directory, candidate))
-			return candidate, err == nil && stat.Mode().IsRegular()
-		}
-		if info, ok := colmapModelFromMembers(modelPath, lookup); ok {
-			info.variant = "directory"
-			models = append(models, info)
-		}
-	}
-	return summarizeColmapModels("directory", models)
-}
-
-// colmapZipPeek recognizes a zipped model from the archive's CENTRAL DIRECTORY
-// ALONE. zip.File.Open is never called, so no member is ever inflated: a 4 GB
-// bomb declared inside a 40 KB archive costs exactly the same as an empty one.
-// The two required members must live in the SAME directory — a cameras.txt in
-// one branch of the tree and an images.txt in another is not a model.
-func colmapZipPeek(path string, size int64) (colmapInfo, bool) {
-	file, err := os.Open(path)
-	if err != nil {
-		return colmapInfo{}, false
-	}
-	defer func() { _ = file.Close() }()
-	if !hasZipMagic(file) {
-		return colmapInfo{}, false // cheap rejection: 4 bytes, and every non-archive stops here
-	}
-	entries, centralDirectoryBytes, ok := zipCentralDirectoryExtent(file, size)
-	if !ok || entries <= 0 || entries > colmapZipMaxEntries || centralDirectoryBytes > colmapZipMaxCentralDirectoryBytes {
-		return colmapInfo{}, false
-	}
-	reader, err := zip.NewReader(file, size)
-	if err != nil {
-		return colmapInfo{}, false
-	}
-	// Names only. Nothing below reads, decompresses or even opens a member.
-	members := map[string]map[string]string{}
-	plyPaths := []string{}
-	imageMembers := 0
-	for _, entry := range reader.File {
-		directory, base, valid := colmapZipEntryPath(entry.Name)
-		if !valid {
-			continue
-		}
-		lower := strings.ToLower(base)
-		if strings.HasSuffix(lower, ".ply") {
-			plyPaths = append(plyPaths, pathpkg.Join(directory, base))
-		}
-		if scene3dBundleImageName(lower) {
-			imageMembers++
-		}
-		if !colmapMemberNames[lower] {
-			continue
-		}
-		if members[directory] == nil {
-			members[directory] = map[string]string{}
-		}
-		if _, duplicate := members[directory][lower]; !duplicate {
-			members[directory][lower] = base
-		}
-	}
-	models := []colmapInfo{}
-	for directory, names := range members {
-		lookup := func(candidate string) (string, bool) {
-			actual, present := names[strings.ToLower(candidate)]
-			return actual, present
-		}
-		info, ok := colmapModelFromMembers(directory, lookup)
-		if !ok {
-			continue
-		}
-		models = append(models, info)
-	}
-	info, recognized := summarizeColmapModels("zip", models)
-	if !recognized || len(plyPaths) == 0 {
-		return info, recognized
-	}
-	sort.Strings(plyPaths)
-	info.variant = "bundle"
-	info.bundlePlyCount = len(plyPaths)
-	info.bundlePlyPath = plyPaths[0]
-	info.imageMembers = imageMembers
-	return info, true
-}
-
-func scene3dBundleImageName(lowerBase string) bool {
-	switch filepath.Ext(lowerBase) {
-	case ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp":
-		return true
-	default:
-		return false
-	}
-}
-
-// summarizeColmapModels preserves every candidate root. A unique model exposes
-// its detailed layout; an ambiguous resource deliberately exposes only the
-// sorted candidate paths so neither the request path nor the worker silently
-// decides which reconstruction represents the scientist's data.
-func summarizeColmapModels(variant string, models []colmapInfo) (colmapInfo, bool) {
-	if len(models) == 0 {
-		return colmapInfo{}, false
-	}
-	sort.Slice(models, func(left, right int) bool {
-		return colmapModelRootPrecedes(models[left].modelPath, models[right].modelPath)
-	})
-	paths := make([]string, 0, len(models))
-	for _, model := range models {
-		paths = append(paths, model.modelPath)
-	}
-	if len(models) == 1 {
-		info := models[0]
-		info.variant = variant
-		info.modelCount = 1
-		info.modelPaths = paths
-		return info, true
-	}
-	return colmapInfo{
-		variant:    variant,
-		modelCount: len(models),
-		modelPaths: paths,
-	}, true
-}
-
-// colmapModelRootPrecedes orders candidate model roots: shallower first, then
-// lexicographically.
-func colmapModelRootPrecedes(candidate, incumbent string) bool {
-	candidateDepth, incumbentDepth := colmapPathDepth(candidate), colmapPathDepth(incumbent)
-	if candidateDepth != incumbentDepth {
-		return candidateDepth < incumbentDepth
-	}
-	return candidate < incumbent
-}
-
-func colmapPathDepth(value string) int {
-	if value == "" {
-		return 0
-	}
-	return strings.Count(value, "/") + 1
-}
-
-// colmapZipEntryPath splits a zip entry name into its directory and base name,
-// rejecting anything that is not a plain relative file path. A traversal or
-// absolute member is refused outright: the model path it produced would be
-// handed to the derive job, and a "../.." there is a path the worker should
-// never be told to join.
-func colmapZipEntryPath(name string) (directory, base string, ok bool) {
-	if name == "" || strings.HasSuffix(name, "/") || strings.HasPrefix(name, "/") {
-		return "", "", false
-	}
-	if strings.ContainsAny(name, "\\\x00") {
-		return "", "", false
-	}
-	if cut := strings.LastIndexByte(name, '/'); cut >= 0 {
-		directory, base = name[:cut], name[cut+1:]
-	} else {
-		base = name
-	}
-	if base == "" {
-		return "", "", false
-	}
-	for _, segment := range strings.Split(directory, "/") {
-		if segment == ".." || segment == "." {
-			return "", "", false
-		}
-	}
-	return directory, base, true
-}
-
-// zip end-of-central-directory constants (APPNOTE 4.3.16 / 4.3.14 / 4.3.15).
-const (
-	zipEOCDSignature       = uint32(0x06054b50)
-	zip64LocatorSignature  = uint32(0x07064b50)
-	zip64EOCDSignature     = uint32(0x06064b50)
-	zipEOCDMinBytes        = 22
-	zipEOCDMaxCommentBytes = 0xFFFF
-	zip64LocatorBytes      = 20
-	zip64EOCDBytes         = 56
-)
-
-// hasZipMagic reads the 4-byte local-file-header signature. This is the gate that
-// keeps the archive path off every non-archive resource: a TIFF or a NIfTI pays
-// one 4-byte read and stops.
-func hasZipMagic(file *os.File) bool {
-	magic := make([]byte, 4)
-	if _, err := file.ReadAt(magic, 0); err != nil {
-		return false
-	}
-	switch binary.LittleEndian.Uint32(magic) {
-	case 0x04034b50, // PK\x03\x04 local file header
-		0x06054b50, // PK\x05\x06 empty archive (EOCD only)
-		0x08074b50: // PK\x07\x08 spanned marker
-		return true
-	}
-	return false
-}
-
-// zipCentralDirectoryExtent reads the end-of-central-directory record from a
-// BOUNDED tail read and reports how many entries the central directory holds and
-// how many bytes it occupies — before archive/zip is asked to parse any of it.
-// Without this, "cheap probe" would mean "parse an attacker-chosen number of
-// central-directory records on every request".
-func zipCentralDirectoryExtent(file *os.File, size int64) (entries, centralDirectoryBytes int64, ok bool) {
-	if size < zipEOCDMinBytes {
-		return 0, 0, false
-	}
-	window := int64(zipEOCDMinBytes + zipEOCDMaxCommentBytes)
-	if window > size {
-		window = size
-	}
-	tail := make([]byte, window)
-	if _, err := file.ReadAt(tail, size-window); err != nil {
-		return 0, 0, false
-	}
-	index := -1
-	for offset := len(tail) - zipEOCDMinBytes; offset >= 0; offset-- {
-		if binary.LittleEndian.Uint32(tail[offset:]) != zipEOCDSignature {
-			continue
-		}
-		// The declared comment length must consume exactly the rest of the file, or
-		// this is archive bytes that merely look like a signature.
-		if int(binary.LittleEndian.Uint16(tail[offset+20:]))+offset+zipEOCDMinBytes != len(tail) {
-			continue
-		}
-		index = offset
-		break
-	}
-	if index < 0 {
-		return 0, 0, false
-	}
-	entries = int64(binary.LittleEndian.Uint16(tail[index+10:]))
-	centralDirectoryBytes = int64(binary.LittleEndian.Uint32(tail[index+12:]))
-	centralDirectoryOffset := int64(binary.LittleEndian.Uint32(tail[index+16:]))
-	if entries != 0xFFFF && centralDirectoryBytes != 0xFFFFFFFF && centralDirectoryOffset != 0xFFFFFFFF {
-		return entries, centralDirectoryBytes, true
-	}
-	// A zip64 sentinel: the real counts live in the zip64 EOCD record, reached via
-	// the 20-byte locator immediately before the EOCD.
-	locatorAt := size - window + int64(index) - zip64LocatorBytes
-	if locatorAt < 0 {
-		return 0, 0, false
-	}
-	locator := make([]byte, zip64LocatorBytes)
-	if _, err := file.ReadAt(locator, locatorAt); err != nil {
-		return 0, 0, false
-	}
-	if binary.LittleEndian.Uint32(locator) != zip64LocatorSignature {
-		return 0, 0, false
-	}
-	recordAt := binary.LittleEndian.Uint64(locator[8:])
-	if recordAt > math.MaxInt64 || int64(recordAt)+zip64EOCDBytes > size {
-		return 0, 0, false
-	}
-	record := make([]byte, zip64EOCDBytes)
-	if _, err := file.ReadAt(record, int64(recordAt)); err != nil {
-		return 0, 0, false
-	}
-	if binary.LittleEndian.Uint32(record) != zip64EOCDSignature {
-		return 0, 0, false
-	}
-	entries64 := binary.LittleEndian.Uint64(record[32:])
-	bytes64 := binary.LittleEndian.Uint64(record[40:])
-	if entries64 > math.MaxInt64 || bytes64 > math.MaxInt64 {
-		return 0, 0, false
-	}
-	return int64(entries64), int64(bytes64), true
-}
-
-// isScene3dName reports whether a resource name is one of the 3D scene
-// containers. PLY is additionally header-verified by scene3dPeek. COLMAP is
-// deliberately absent: a reconstruction has no distinguishing name at all (it is a folder, often just
-// "sparse" or the dataset's own name), so it is recognized STRUCTURALLY by
-// colmapPeek instead.
-func isScene3dName(name string) bool {
-	return scene3dFormatFromName(name) != ""
-}
-
-func scene3dFormatFromName(name string) string {
-	lower := strings.ToLower(strings.TrimSpace(name))
-	if strings.HasSuffix(lower, ".ply") {
-		return "ply"
-	}
-	return ""
-}
-
-// scene3dPeek classifies a resource as a 3D scene. A named PLY stays on this
-// path even when its schema is unsupported, so Lens can show the precise format
-// failure instead of handing the file to the image service or drawing an empty
-// canvas.
-//
-// A COLMAP reconstruction carries no name signal, so it is probed structurally
-// once the name has proven to be none of the single-file containers. That order
-// matters twice over: it keeps the per-request cost of every ordinary resource
-// at one os.Stat plus (for a regular file) a 4-byte magic read, and it means a
-// COLMAP DIRECTORY is classified here — before the libbioimage probe and before
-// enqueuePyramidDerivation — so a directory of camera poses can never be handed
-// to an imaging engine or queued for an imgcnv pyramid transcode.
-func scene3dPeek(record resourceRecord, path string) (scene3dInfo, bool) {
-	format := scene3dFormatFromName(record.OriginalName)
-	if format == "" {
-		if colmap, isColmap := colmapPeek(path); isColmap {
-			if colmap.variant == "bundle" {
-				return scene3dInfo{
-					format: "reconstruction_bundle", sceneKind: "reconstruction",
-					colmap: colmap, hasColmap: true,
-				}, true
-			}
-			return scene3dInfo{format: "colmap", sceneKind: "colmap", colmap: colmap, hasColmap: true}, true
-		}
-		return scene3dInfo{}, false
-	}
-	ply, err := plyPeekDetailed(path)
-	if err != nil {
-		return scene3dInfo{
-			format:            "ply",
-			sceneKind:         "unknown",
-			unsupportedReason: plyUnsupportedReason(err),
-		}, true
-	}
-	return scene3dInfo{format: format, sceneKind: ply.species, ply: ply, hasPly: true}, true
-}
-
-func plyUnsupportedReason(err error) string {
-	switch {
-	case errors.Is(err, errPlyASCII):
-		return errPlyASCII.Error() + "."
-	case errors.Is(err, errPlyIncompleteSplat):
-		return "The PLY declares Gaussian-splat properties but its schema is incomplete; export x/y/z, f_dc_0..2, opacity, scale_0..2, and rot_0..3."
-	default:
-		return "This PLY header or payload cannot be addressed safely by Lens."
-	}
-}
-
 func resourceIsScene3d(record resourceRecord, path string) bool {
-	_, ok := scene3dPeek(record, path)
+	_, ok := scene3d.Peek(record.OriginalName, path)
 	return ok
 }
 
@@ -943,18 +89,18 @@ func resourceIsScene3d(record resourceRecord, path string) bool {
 // stream to hash or revalidate, so accepting one here would let a changing tree
 // publish under a stale identity. Directory models remain recognizable — which
 // keeps them away from the image service — but must be archived before deriving.
-func scene3dCanDerive(record resourceRecord, info scene3dInfo) bool {
+func scene3dCanDerive(record resourceRecord, info scene3d.Info) bool {
 	if !isSHA256Hex(strings.ToLower(strings.TrimSpace(record.SHA256))) || record.SizeBytes < 0 {
 		return false
 	}
-	if info.unsupportedReason != "" {
+	if info.UnsupportedReason != "" {
 		return false
 	}
-	if info.hasColmap {
-		if info.colmap.variant == "bundle" {
-			return info.colmap.modelCount == 1 && info.colmap.bundlePlyCount == 1
+	if info.HasColmap {
+		if info.Colmap.Variant == "bundle" {
+			return info.Colmap.ModelCount == 1 && info.Colmap.BundlePlyCount == 1
 		}
-		return info.colmap.variant != "directory" && info.colmap.modelCount == 1
+		return info.Colmap.Variant != "directory" && info.Colmap.ModelCount == 1
 	}
 	return true
 }
@@ -1095,7 +241,7 @@ func (deps ServerDeps) handleGetUploadScene3dManifest(w http.ResponseWriter, r *
 	if !ok {
 		return
 	}
-	info, _ := scene3dPeek(record, path)
+	info, _ := scene3d.Peek(record.OriginalName, path)
 	if !scene3dCanDerive(record, info) {
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusAccepted, map[string]any{
@@ -1271,7 +417,7 @@ func (deps ServerDeps) handleGetUploadScene3dLodArtifact(w http.ResponseWriter, 
 // fetch it. It reports only header-declared facts — the MEASURED spherical-
 // harmonic degree comes from the derive job, in the manifest, because measuring
 // it means scanning gigabytes and this path never does that.
-func (deps ServerDeps) writeScene3dViewer(w http.ResponseWriter, record resourceRecord, info scene3dInfo, path string) {
+func (deps ServerDeps) writeScene3dViewer(w http.ResponseWriter, record resourceRecord, info scene3d.Info, path string) {
 	fileIDSegment := url.PathEscape(record.FileID)
 	status := "deriving"
 	if !scene3dCanDerive(record, info) {
@@ -1286,47 +432,47 @@ func (deps ServerDeps) writeScene3dViewer(w http.ResponseWriter, record resource
 		sizeBytes = stat.Size()
 	}
 	source := map[string]any{
-		"format": info.format,
+		"format": info.Format,
 		"bytes":  sizeBytes,
 	}
-	if info.hasPly {
-		source["vertex_count"] = info.ply.vertexCount
-		source["declared_sh_degree"] = info.ply.declaredSHDegree
-		source["property_count"] = info.ply.propertyCount
-		source["byte_order"] = info.ply.byteOrder
-		source["data_offset"] = info.ply.dataOffset
-		if info.ply.strideBytes > 0 {
-			source["stride_bytes"] = info.ply.strideBytes
+	if info.HasPly {
+		source["vertex_count"] = info.Ply.VertexCount
+		source["declared_sh_degree"] = info.Ply.DeclaredSHDegree
+		source["property_count"] = info.Ply.PropertyCount
+		source["byte_order"] = info.Ply.ByteOrder
+		source["data_offset"] = info.Ply.DataOffset
+		if info.Ply.StrideBytes > 0 {
+			source["stride_bytes"] = info.Ply.StrideBytes
 		}
-		if info.ply.writer != "" {
-			source["writer"] = info.ply.writer
+		if info.Ply.Writer != "" {
+			source["writer"] = info.Ply.Writer
 		}
-		source["vertex_properties"] = append([]string(nil), info.ply.propertyNames...)
+		source["vertex_properties"] = append([]string(nil), info.Ply.PropertyNames...)
 	}
-	if info.hasColmap {
+	if info.HasColmap {
 		// Layout facts only: which container, where the model root is, how its
 		// records are encoded, and which products exist. Camera and point COUNTS are
 		// absent on purpose — both require walking a variable-stride file, which is
 		// the derive job's work and never this path's.
-		source["variant"] = info.colmap.variant
-		source["model_count"] = info.colmap.modelCount
-		source["model_paths"] = append([]string(nil), info.colmap.modelPaths...)
-		if info.colmap.modelCount == 1 {
-			source["model_path"] = info.colmap.modelPath
-			source["record_format"] = info.colmap.recordFormat
-			source["cameras_file"] = info.colmap.camerasName
-			source["images_file"] = info.colmap.imagesName
-			source["has_points3d"] = info.colmap.hasPoints3D
-			if info.colmap.hasPoints3D {
-				source["points3d_file"] = info.colmap.points3DName
+		source["variant"] = info.Colmap.Variant
+		source["model_count"] = info.Colmap.ModelCount
+		source["model_paths"] = append([]string(nil), info.Colmap.ModelPaths...)
+		if info.Colmap.ModelCount == 1 {
+			source["model_path"] = info.Colmap.ModelPath
+			source["record_format"] = info.Colmap.RecordFormat
+			source["cameras_file"] = info.Colmap.CamerasName
+			source["images_file"] = info.Colmap.ImagesName
+			source["has_points3d"] = info.Colmap.HasPoints3D
+			if info.Colmap.HasPoints3D {
+				source["points3d_file"] = info.Colmap.Points3DName
 			}
-			source["has_rigs"] = info.colmap.hasRigs
-			source["has_frames"] = info.colmap.hasFrames
+			source["has_rigs"] = info.Colmap.HasRigs
+			source["has_frames"] = info.Colmap.HasFrames
 		}
-		if info.colmap.variant == "bundle" {
-			source["geometry_member"] = info.colmap.bundlePlyPath
-			source["geometry_member_count"] = info.colmap.bundlePlyCount
-			source["image_member_count"] = info.colmap.imageMembers
+		if info.Colmap.Variant == "bundle" {
+			source["geometry_member"] = info.Colmap.BundlePlyPath
+			source["geometry_member_count"] = info.Colmap.BundlePlyCount
+			source["image_member_count"] = info.Colmap.ImageMembers
 		}
 	}
 	decodable := scene3dCanDerive(record, info)
@@ -1335,9 +481,9 @@ func (deps ServerDeps) writeScene3dViewer(w http.ResponseWriter, record resource
 		"decodable":     decodable,
 		"file_id":       record.FileID,
 		"original_name": record.OriginalName,
-		"format":        info.format,
+		"format":        info.Format,
 		"modality":      "scene3d",
-		"scene_kind":    info.sceneKind,
+		"scene_kind":    info.Kind,
 		"status":        status,
 		"source":        source,
 		"limitations":   scene3dLimitations(info, status),
@@ -1356,110 +502,65 @@ func (deps ServerDeps) writeScene3dViewer(w http.ResponseWriter, record resource
 	writeJSON(w, http.StatusOK, response)
 }
 
-func validateScene3dCalibrationMetadata(value any, sourceSHA string) (map[string]any, int, error) {
-	raw, ok := jsonObject(value)
-	if !ok || !hasOnlyJSONKeys(
-		raw,
-		"version",
-		"source_sha256",
-		"expected_revision",
-		"signed_up_axis",
-		"handedness",
-		"units",
-		"units_per_source_unit",
-	) {
-		return nil, 0, errors.New("3D scene calibration metadata is malformed")
-	}
-	version, versionOK := jsonInt(raw["version"])
-	expectedRevision, revisionOK := jsonInt(raw["expected_revision"])
-	calibrationSHA, shaOK := raw["source_sha256"].(string)
-	axis, axisOK := raw["signed_up_axis"].(string)
-	handedness, handednessOK := raw["handedness"].(string)
-	units, unitsOK := raw["units"].(string)
-	scale, scaleOK := jsonFiniteFloat(raw["units_per_source_unit"])
-	if !versionOK || version != 1 || !revisionOK || expectedRevision < 0 ||
-		!shaOK || strings.TrimSpace(calibrationSHA) != strings.TrimSpace(sourceSHA) ||
-		!axisOK || !scene3dSignedAxisAllowed(axis) ||
-		!handednessOK || (handedness != "right" && handedness != "left") ||
-		!unitsOK || !scene3dUnitAllowed(units) ||
-		!scaleOK || scale < 1e-12 || scale > 1e12 {
-		return nil, 0, errors.New("3D scene calibration metadata is invalid for this source")
-	}
-	return map[string]any{
-		"version":               1,
-		"source_sha256":         strings.TrimSpace(calibrationSHA),
-		"revision":              expectedRevision + 1,
-		"signed_up_axis":        axis,
-		"handedness":            handedness,
-		"units":                 units,
-		"units_per_source_unit": scale,
-	}, expectedRevision, nil
+// scene3dCalibration is what a person said about the axes and the size of a scene. A client names the revision that it
+// replaces, a stored calibration names its own.
+type scene3dCalibration struct {
+	Version            int     `json:"version"`
+	SourceSHA256       string  `json:"source_sha256"`
+	ExpectedRevision   *int    `json:"expected_revision,omitempty"`
+	Revision           *int    `json:"revision,omitempty"`
+	SignedUpAxis       string  `json:"signed_up_axis"`
+	Handedness         string  `json:"handedness"`
+	Units              string  `json:"units"`
+	UnitsPerSourceUnit float64 `json:"units_per_source_unit"`
 }
 
-func scene3dCalibrationForViewer(record resourceRecord) (map[string]any, bool) {
-	raw, ok := jsonObject(record.Metadata["ultra_scene3d_calibration_v1"])
-	if !ok || !hasOnlyJSONKeys(
-		raw,
-		"version",
-		"source_sha256",
-		"revision",
-		"signed_up_axis",
-		"handedness",
-		"units",
-		"units_per_source_unit",
-	) {
-		return nil, false
+// readScene3dCalibration accepts a calibration only for the file that it was made for.
+func readScene3dCalibration(value any, sourceSHA string) (scene3dCalibration, error) {
+	var calibration scene3dCalibration
+	if !readExactJSONObject(value, &calibration) {
+		return scene3dCalibration{}, errors.New("3D scene calibration metadata is malformed")
 	}
-	version, versionOK := jsonInt(raw["version"])
-	revision, revisionOK := jsonInt(raw["revision"])
-	calibrationSHA, shaOK := raw["source_sha256"].(string)
-	axis, axisOK := raw["signed_up_axis"].(string)
-	handedness, handednessOK := raw["handedness"].(string)
-	units, unitsOK := raw["units"].(string)
-	scale, scaleOK := jsonFiniteFloat(raw["units_per_source_unit"])
-	if !versionOK || version != 1 || !revisionOK || revision < 1 ||
-		!shaOK || strings.TrimSpace(calibrationSHA) != strings.TrimSpace(record.SHA256) ||
-		!axisOK || !scene3dSignedAxisAllowed(axis) ||
-		!handednessOK || (handedness != "right" && handedness != "left") ||
-		!unitsOK || !scene3dUnitAllowed(units) ||
-		!scaleOK || scale < 1e-12 || scale > 1e12 {
-		return nil, false
+	calibration.SourceSHA256 = strings.TrimSpace(calibration.SourceSHA256)
+	if calibration.Version != 1 || calibration.SourceSHA256 != strings.TrimSpace(sourceSHA) ||
+		!slices.Contains([]string{"+x", "-x", "+y", "-y", "+z", "-z"}, calibration.SignedUpAxis) ||
+		!slices.Contains([]string{"right", "left"}, calibration.Handedness) ||
+		!slices.Contains([]string{"arbitrary", "m", "cm", "mm", "um", "nm"}, calibration.Units) ||
+		calibration.UnitsPerSourceUnit < 1e-12 || calibration.UnitsPerSourceUnit > 1e12 {
+		return scene3dCalibration{}, errScene3dCalibration
 	}
-	return map[string]any{
-		"version":               1,
-		"source_sha256":         strings.TrimSpace(calibrationSHA),
-		"revision":              revision,
-		"signed_up_axis":        axis,
-		"handedness":            handedness,
-		"units":                 units,
-		"units_per_source_unit": scale,
-	}, true
+	return calibration, nil
 }
 
-func scene3dSignedAxisAllowed(value string) bool {
-	switch value {
-	case "+x", "-x", "+y", "-y", "+z", "-z":
-		return true
-	default:
-		return false
+// validateScene3dCalibrationMetadata returns what to store for the calibration that a client sent, and the revision that
+// it replaces.
+func validateScene3dCalibrationMetadata(value any, sourceSHA string) (domain.JSONMap, int, error) {
+	calibration, err := readScene3dCalibration(value, sourceSHA)
+	if err != nil {
+		return nil, 0, err
 	}
+	if calibration.Revision != nil || calibration.ExpectedRevision == nil || *calibration.ExpectedRevision < 0 {
+		return nil, 0, errScene3dCalibration
+	}
+	replaced := *calibration.ExpectedRevision
+	next := replaced + 1
+	calibration.ExpectedRevision, calibration.Revision = nil, &next
+	stored, err := storedJSON(calibration)
+	return stored, replaced, err
 }
 
-func scene3dUnitAllowed(value string) bool {
-	switch value {
-	case "arbitrary", "m", "cm", "mm", "um", "nm":
-		return true
-	default:
-		return false
-	}
+func scene3dCalibrationForViewer(record resourceRecord) (scene3dCalibration, bool) {
+	calibration, err := readScene3dCalibration(record.Metadata["ultra_scene3d_calibration_v1"], record.SHA256)
+	return calibration, err == nil && calibration.ExpectedRevision == nil &&
+		calibration.Revision != nil && *calibration.Revision >= 1
 }
 
-func scene3dMessage(info scene3dInfo, status string) string {
-	if info.unsupportedReason != "" {
-		return info.unsupportedReason
+func scene3dMessage(info scene3d.Info, status string) string {
+	if info.UnsupportedReason != "" {
+		return info.UnsupportedReason
 	}
 	subject := "Point-cloud scene"
-	switch info.sceneKind {
+	switch info.Kind {
 	case "splat":
 		subject = "3D Gaussian-splat scene"
 	case "colmap":
@@ -1472,14 +573,14 @@ func scene3dMessage(info scene3dInfo, status string) string {
 		return subject + " — streamed as derived, chunked geometry in the source world frame. " +
 			"The original file is never sent to the browser; download it to open it in a desktop tool."
 	case "failed":
-		if info.hasColmap && info.colmap.modelCount > 1 {
+		if info.HasColmap && info.Colmap.ModelCount > 1 {
 			return subject + " — this archive contains multiple COLMAP models, so Lens does not choose one. " +
 				"Export or upload one reconstruction per archive."
 		}
-		if info.hasColmap && info.colmap.variant == "bundle" && info.colmap.bundlePlyCount != 1 {
+		if info.HasColmap && info.Colmap.Variant == "bundle" && info.Colmap.BundlePlyCount != 1 {
 			return subject + " — this archive must contain exactly one primary PLY geometry member."
 		}
-		if info.hasColmap && info.colmap.variant == "directory" {
+		if info.HasColmap && info.Colmap.Variant == "directory" {
 			return subject + " — archive the model directory as a zip before uploading it. " +
 				"That gives every camera and point record one immutable source identity for accurate derivation."
 		}
@@ -1491,50 +592,50 @@ func scene3dMessage(info scene3dInfo, status string) string {
 
 // scene3dLimitations is the CIFTI honesty field: plain sentences stating what the
 // viewer is NOT doing, rendered verbatim in the provenance panel.
-func scene3dLimitations(info scene3dInfo, status string) []string {
+func scene3dLimitations(info scene3d.Info, status string) []string {
 	limitations := []string{}
-	if info.unsupportedReason != "" {
-		return []string{info.unsupportedReason}
+	if info.UnsupportedReason != "" {
+		return []string{info.UnsupportedReason}
 	}
 	switch status {
 	case "deriving":
 		limitations = append(limitations, "The streamable scene is still being derived; nothing is rendered until its manifest exists.")
 	case "failed":
-		if !(info.hasColmap && (info.colmap.variant == "directory" || info.colmap.modelCount > 1)) {
+		if !(info.HasColmap && (info.Colmap.Variant == "directory" || info.Colmap.ModelCount > 1)) {
 			limitations = append(limitations, "Deriving the streamable scene failed permanently for this file; nothing is rendered.")
 		}
 	}
-	if info.hasColmap {
-		if info.colmap.modelCount > 1 {
+	if info.HasColmap {
+		if info.Colmap.ModelCount > 1 {
 			limitations = append(limitations,
-				fmt.Sprintf("This resource contains %d COLMAP models. Lens reports every model root and does not choose one because they may represent different reconstructions.", info.colmap.modelCount),
+				fmt.Sprintf("This resource contains %d COLMAP models. Lens reports every model root and does not choose one because they may represent different reconstructions.", info.Colmap.ModelCount),
 				"Upload one reconstruction per archive to derive and render it.",
 			)
 			return limitations
 		}
 		limitations = append(limitations,
 			"The reconstruction is recognized from its layout alone; no camera, image or point record is read until the derive job runs.")
-		if info.colmap.variant == "bundle" {
+		if info.Colmap.Variant == "bundle" {
 			limitations = append(limitations,
 				"This reconstruction bundle was recognized from one COLMAP model and one PLY geometry member; member bytes are validated only by the derive job.",
 				"Source-image previews are published only when an archive member uniquely matches a registered COLMAP image name; ambiguous names are never guessed.",
 			)
-			if info.colmap.bundlePlyCount != 1 {
+			if info.Colmap.BundlePlyCount != 1 {
 				limitations = append(limitations,
-					fmt.Sprintf("The archive contains %d PLY geometry members. Lens requires exactly one and does not choose among them.", info.colmap.bundlePlyCount),
+					fmt.Sprintf("The archive contains %d PLY geometry members. Lens requires exactly one and does not choose among them.", info.Colmap.BundlePlyCount),
 				)
 				return limitations
 			}
-		} else if info.colmap.variant == "zip" {
+		} else if info.Colmap.Variant == "zip" {
 			limitations = append(limitations,
 				"This model is a zip archive: only its central directory was read here, so nothing inside it has been decompressed or validated yet.")
-		} else if info.colmap.variant == "directory" {
+		} else if info.Colmap.Variant == "directory" {
 			limitations = append(limitations,
 				"Directory models are not derived because a mutable directory has no single cataloged byte stream to source-bind; archive this model as a zip and upload the archive.")
 		}
 		limitations = append(limitations,
 			"Per-image 2D feature observations are skipped entirely; only camera poses and, where present, the 3D points are used.")
-		if info.colmap.hasPoints3D {
+		if info.Colmap.HasPoints3D {
 			limitations = append(limitations,
 				"COLMAP points are drawn as points; no surface reconstruction, meshing or normal shading is performed.")
 		} else {
@@ -1542,13 +643,13 @@ func scene3dLimitations(info scene3dInfo, status string) []string {
 				"This model has no points3D file, so only the posed cameras are drawn — there is no scene geometry to render.")
 		}
 	}
-	if info.hasPly && info.ply.declaredSHDegree > 0 {
+	if info.HasPly && info.Ply.DeclaredSHDegree > 0 {
 		limitations = append(limitations, fmt.Sprintf(
 			"The header declares spherical-harmonic degree %d. That is an allocation, not a measurement — the derived manifest reports the measured degree, which is often lower.",
-			info.ply.declaredSHDegree,
+			info.Ply.DeclaredSHDegree,
 		))
 	}
-	if info.sceneKind == "pointcloud" {
+	if info.Kind == "pointcloud" {
 		limitations = append(limitations, "Points are drawn from the source coordinates; no surface reconstruction, meshing or normal shading is performed.")
 	}
 	limitations = append(limitations, "The scene keeps its source world frame: geometry is never rotated, and \"up\" is only a hint applied to the camera.")

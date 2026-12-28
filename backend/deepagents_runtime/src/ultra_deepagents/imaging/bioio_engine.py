@@ -14,7 +14,7 @@ placeholder generator — every pixel it returns is read from the file (contrast
 
 Conventions that MUST match the native engine (the service is shared)
 ---------------------------------------------------------------------
-* **Channel indices on this interface are 1-BASED.** ``service._parse_fusion_request``
+* **Channel indices on this interface are 1-BASED.** ``selectors.parse_fusion``
   shifts the 0-based wire request into libbioimage's ``-remap`` space before
   calling the engine, so every public method here converts 1-based -> 0-based at
   its boundary (:func:`_zero_based`). Getting this wrong renders a neighbouring
@@ -55,7 +55,7 @@ from ultra_deepagents.imaging.constants import (
     MAX_COMPOSITE_CHANNELS,
     MAX_VIEWERINFO_SIGNAL_CHANNELS,
 )
-from ultra_deepagents.imaging.engine import (
+from ultra_deepagents.imaging.engine_api import (
     SCRUB_MAX_DIMENSION,
     EngineUnavailable,
     _BoundedDict,
@@ -63,6 +63,13 @@ from ultra_deepagents.imaging.engine import (
     _Hdf5EngineMixin,
     _robust_window,
     _window_to_uint8,
+)
+from ultra_deepagents.imaging.errors import (
+    EmptyRegionError,
+    ImageRequestError,
+    SourceDecodeError,
+    SourceTooLargeError,
+    decoding,
 )
 
 __all__ = ["BioioEngine", "TIFF_EXTENSIONS", "BIOIO_EXTENSIONS"]
@@ -95,27 +102,6 @@ _VOLUME_DECODED_CHUNK_MAX_BYTES = 64 * 1024 * 1024
 _SCALAR_SOURCE_WORK_MAX_BYTES = atlas_mod.SCALAR_DECODE_WORK_MAX_BYTES
 _MAX_DECODE_ADMISSION_READS = 4096
 
-# Mirrors service.py's _DECODE_ERROR_MARKERS: a ValueError whose message carries
-# one of these maps to 422 "preview unavailable" instead of a 500 server fault.
-_DECODE_MARKERS = ("empty region", "cannot encode", "cannot decode", "unsupported")
-
-
-def _has_decode_marker(message: str) -> bool:
-    lowered = str(message).lower()
-    return any(marker in lowered for marker in _DECODE_MARKERS)
-
-
-def _as_decode_error(path: str, exc: BaseException) -> ValueError:
-    """Wrap any reader failure so it carries a 422 marker.
-
-    Without this a raw tifffile/bioio error ("not a TIFF file") surfaces as a 500
-    server fault, which the control plane never caches — so a single bad file is
-    re-decoded on every grid render.
-    """
-    if isinstance(exc, ValueError) and _has_decode_marker(str(exc)):
-        return exc
-    return ValueError(f"cannot decode {os.path.basename(path)} (unsupported or corrupt): {exc}")
-
 
 def _lower_ext(path: str) -> str:
     name = os.path.basename(str(path)).strip().lower()
@@ -134,11 +120,11 @@ def _lower_ext(path: str) -> str:
 
 def _exact_index(value: Any, field: str) -> int:
     if isinstance(value, bool):
-        raise ValueError(f"scalar volume {field} index is out of range")
+        raise ImageRequestError(f"scalar volume {field} index is out of range")
     try:
         return operator.index(value)
     except TypeError as exc:
-        raise ValueError(f"scalar volume {field} index is out of range") from exc
+        raise ImageRequestError(f"scalar volume {field} index is out of range") from exc
 
 
 def _scalar_dtype(dtype: Any) -> tuple[str, int, Any]:
@@ -162,28 +148,28 @@ def _max_chunk_bytes(chunks: Any, dtype: Any) -> int:
     import numpy as np
 
     if not isinstance(chunks, (tuple, list)) or not chunks:
-        raise ValueError("decoded chunk geometry is unavailable")
+        raise SourceDecodeError("decoded chunk geometry is unavailable")
     shape: list[int] = []
     for axis in chunks:
         values = axis if isinstance(axis, (tuple, list)) else (axis,)
         sizes: list[int] = []
         for raw in values:
             if isinstance(raw, bool):
-                raise ValueError("decoded chunk geometry is invalid")
+                raise SourceDecodeError("decoded chunk geometry is invalid")
             try:
                 size = operator.index(raw)
             except TypeError as exc:
-                raise ValueError("decoded chunk geometry is invalid") from exc
+                raise SourceDecodeError("decoded chunk geometry is invalid") from exc
             if size <= 0:
-                raise ValueError("decoded chunk geometry is invalid")
+                raise SourceDecodeError("decoded chunk geometry is invalid")
             sizes.append(size)
         shape.append(max(sizes))
     try:
         itemsize = operator.index(np.dtype(dtype).itemsize)
     except (TypeError, ValueError) as exc:
-        raise ValueError("decoded chunk geometry is invalid") from exc
+        raise SourceDecodeError("decoded chunk geometry is invalid") from exc
     if isinstance(itemsize, bool) or itemsize <= 0:
-        raise ValueError("decoded chunk geometry is invalid")
+        raise SourceDecodeError("decoded chunk geometry is invalid")
     return int(math.prod(shape)) * itemsize
 
 
@@ -203,7 +189,7 @@ class _PreparedChunkAxis:
 
         boundaries = self.boundaries
         if boundaries is None:
-            raise ValueError("decoded chunk geometry is invalid")
+            raise SourceDecodeError("decoded chunk geometry is invalid")
         first_chunk = bisect.bisect_right(boundaries, start)
         last_chunk = bisect.bisect_left(boundaries, stop)
         first_chunk_start = boundaries[first_chunk - 1] if first_chunk else 0
@@ -266,18 +252,18 @@ class _PreparedGeometryFailure:
     message: str
 
     def raise_error(self) -> NoReturn:
-        raise ValueError(self.message)
+        raise SourceDecodeError(self.message)
 
 
 def _positive_geometry_integer(value: Any) -> int:
     if isinstance(value, bool):
-        raise ValueError("decoded chunk geometry is invalid")
+        raise SourceDecodeError("decoded chunk geometry is invalid")
     try:
         normalized = operator.index(value)
     except TypeError as exc:
-        raise ValueError("decoded chunk geometry is invalid") from exc
+        raise SourceDecodeError("decoded chunk geometry is invalid") from exc
     if normalized <= 0:
-        raise ValueError("decoded chunk geometry is invalid")
+        raise SourceDecodeError("decoded chunk geometry is invalid")
     return normalized
 
 
@@ -295,20 +281,20 @@ def _prepare_decoded_chunk_geometry(
         or not isinstance(chunks, (tuple, list))
         or len(chunks) != len(shape)
     ):
-        raise ValueError("decoded chunk geometry is invalid")
+        raise SourceDecodeError("decoded chunk geometry is invalid")
     axis_sizes = tuple(_positive_geometry_integer(value) for value in shape)
     try:
         itemsize = operator.index(np.dtype(dtype).itemsize)
     except (TypeError, ValueError) as exc:
-        raise ValueError("decoded chunk geometry is invalid") from exc
+        raise SourceDecodeError("decoded chunk geometry is invalid") from exc
     if isinstance(itemsize, bool) or itemsize <= 0:
-        raise ValueError("decoded chunk geometry is invalid")
+        raise SourceDecodeError("decoded chunk geometry is invalid")
 
     axes: list[_PreparedChunkAxis] = []
     for size, raw_chunks in zip(axis_sizes, chunks, strict=True):
         if isinstance(raw_chunks, (tuple, list)):
             if not raw_chunks:
-                raise ValueError("decoded chunk geometry is invalid")
+                raise SourceDecodeError("decoded chunk geometry is invalid")
             boundaries: list[int] = []
             total = 0
             maximum = 0
@@ -318,7 +304,7 @@ def _prepare_decoded_chunk_geometry(
                 maximum = max(maximum, chunk_size)
                 boundaries.append(total)
             if total != size:
-                raise ValueError("decoded chunk geometry is invalid")
+                raise SourceDecodeError("decoded chunk geometry is invalid")
             axes.append(
                 _PreparedChunkAxis(
                     size=size,
@@ -360,17 +346,19 @@ def _zero_based(channels: Sequence[int] | None, count: int) -> list[int]:
         return list(range(max(count, 1)))
     values = list(channels)
     if not values:
-        raise ValueError("channel selection must not be empty")
+        raise ImageRequestError("channel selection must not be empty")
     if len(values) > MAX_COMPOSITE_CHANNELS:
-        raise ValueError(f"channel selection supports at most {MAX_COMPOSITE_CHANNELS} channels")
+        raise ImageRequestError(
+            f"channel selection supports at most {MAX_COMPOSITE_CHANNELS} channels"
+        )
     out: list[int] = []
     seen: set[int] = set()
     for raw in values:
         channel = _exact_index(raw, "channel")
         if channel < 1 or channel > count:
-            raise ValueError(f"channel index {channel} is out of range for C={count}")
+            raise ImageRequestError(f"channel index {channel} is out of range for C={count}")
         if channel in seen:
-            raise ValueError(f"duplicate channel index {channel}")
+            raise ImageRequestError(f"duplicate channel index {channel}")
         seen.add(channel)
         out.append(channel - 1)
     return out
@@ -379,20 +367,26 @@ def _zero_based(channels: Sequence[int] | None, count: int) -> list[int]:
 def _axis_index(value: Any, field: str, count: int) -> int:
     index = _exact_index(value, field)
     if index < 0 or index >= count:
-        raise ValueError(f"{field} index {index} is out of range for {field.upper()}={count}")
+        raise ImageRequestError(
+            f"{field} index {index} is out of range for {field.upper()}={count}"
+        )
     return index
 
 
 def _require_single_scene(source: Any) -> None:
     if int(getattr(source, "scene_count", 1) or 1) != 1:
-        raise ValueError("multiple scenes require an explicit scene identity for pixel preview")
+        raise ImageRequestError(
+            "multiple scenes require an explicit scene identity for pixel preview"
+        )
 
 
 def _require_bounded_volume_source(source: Any) -> None:
     _require_single_scene(source)
     chunk_bytes = getattr(source, "max_decoded_chunk_bytes", None)
     if chunk_bytes is not None and int(chunk_bytes) > _VOLUME_DECODED_CHUNK_MAX_BYTES:
-        raise ValueError("decoded chunk exceeds the bounded volume limit; preview is unsupported")
+        raise SourceTooLargeError(
+            "decoded chunk exceeds the bounded volume limit; preview is unsupported"
+        )
     source_work = (
         int(source.x)
         * int(source.y)
@@ -400,7 +394,7 @@ def _require_bounded_volume_source(source: Any) -> None:
         * int(getattr(source.dtype, "itemsize", 0) or 0)
     )
     if source_work <= 0 or source_work > _SCALAR_SOURCE_WORK_MAX_BYTES:
-        raise ValueError("scalar volume source work exceeds the bounded per-channel limit")
+        raise SourceTooLargeError("scalar volume source work exceeds the bounded per-channel limit")
 
 
 def _exact_plane_regions(source: Any) -> list[tuple[int, int, int, int]]:
@@ -474,10 +468,10 @@ def _admit_decode_reads(
         or expected_read_count <= 0
         or expected_read_count > _MAX_DECODE_ADMISSION_READS
     ):
-        raise ValueError(f"{label} read count exceeds its bounded envelope")
+        raise SourceTooLargeError(f"{label} read count exceeds its bounded envelope")
     estimate_read_work = getattr(source, "estimate_read_work", None)
     if not callable(estimate_read_work):
-        raise ValueError(f"{label} decoded chunk geometry is unavailable")
+        raise SourceDecodeError(f"{label} decoded chunk geometry is unavailable")
     total = 0
     actual_read_count = 0
     for t, channel, z, region in reads:
@@ -486,20 +480,17 @@ def _admit_decode_reads(
             raise ValueError(f"{label} read plan does not match its bounded envelope")
         work = estimate_read_work(t=t, c=channel, z=z, level=0, box=region)
         if isinstance(work, bool) or not isinstance(work, int) or work <= 0:
-            raise ValueError(f"{label} decoded chunk geometry is invalid")
+            raise SourceDecodeError(f"{label} decoded chunk geometry is invalid")
         total += work
         if total > max_work_bytes:
-            raise ValueError(f"{label} decode work exceeds its bounded envelope")
+            raise SourceTooLargeError(f"{label} decode work exceeds its bounded envelope")
     if actual_read_count != expected_read_count:
         raise ValueError(f"{label} read plan does not match its bounded envelope")
     return total
 
 
 def _source_generation(path: str) -> tuple[int, int, int, int, int, int]:
-    try:
-        stat = os.stat(path)
-    except OSError as exc:
-        raise ValueError(f"cannot decode {os.path.basename(path)}: {exc}") from exc
+    stat = os.stat(path)
     return (
         atlas_mod.SCALAR_SOURCE_GENERATION_VERSION,
         operator.index(stat.st_dev),
@@ -516,7 +507,7 @@ def _require_source_generation(
 ) -> tuple[int, int, int, int, int, int]:
     generation = atlas_mod.validate_scalar_source_generation(expected)
     if _source_generation(path) != generation:
-        raise ValueError("exact Mask source generation changed")
+        raise SourceDecodeError("exact Mask source generation changed")
     return generation
 
 
@@ -627,7 +618,7 @@ class _Plane:
         level: int,
         box: tuple[int, int, int, int] | None = None,
     ) -> int:  # pragma: no cover - overridden
-        raise ValueError("decoded chunk geometry is unavailable")
+        raise SourceDecodeError("decoded chunk geometry is unavailable")
 
     def close(self) -> None:  # pragma: no cover - overridden
         pass
@@ -1173,23 +1164,25 @@ class BioioEngine(_Hdf5EngineMixin):
         if cached is not None:
             return cached
         ext = _lower_ext(path)
-        try:
+        with decoding(path):
             if ext in TIFF_EXTENSIONS:
                 source: _Plane = _TiffPlane(path)
             elif ext in BIOIO_EXTENSIONS:
                 source = _BioioPlane(path)
             else:
-                raise ValueError(f"unsupported format for the bioio engine: {ext or 'unknown'}")
-        except Exception as exc:  # noqa: BLE001
-            raise _as_decode_error(path, exc) from exc
+                raise SourceDecodeError(
+                    f"unsupported format for the bioio engine: {ext or 'unknown'}"
+                )
         generation_after = _source_generation(path)
         if generation_after != generation_before:
             source.close()
-            raise ValueError("cannot decode source because its generation changed while opening")
+            raise SourceDecodeError(
+                "cannot decode source because its generation changed while opening"
+            )
         source.source_generation = generation_after
         if source.x <= 0 or source.y <= 0:
             source.close()
-            raise ValueError(
+            raise SourceDecodeError(
                 f"image reports no pixel geometry ({source.x}x{source.y}); cannot decode"
             )
         # Bounded, and CLOSE what we evict — an open TiffFile pins parsed page
@@ -1270,7 +1263,7 @@ class BioioEngine(_Hdf5EngineMixin):
         np = self._np
         planes = [source.read(t=t, c=c, z=z, level=level, box=box) for c in zero_based]
         if not planes or any(getattr(p, "size", 0) == 0 for p in planes):
-            raise ValueError("engine returned an empty region")
+            raise EmptyRegionError("engine returned an empty region")
         stack = np.stack([np.asarray(p) for p in planes], axis=0).astype("float32")
         if colors:
             windows = [self._window_for(source, path, level, c, t=t) for c in zero_based]
@@ -1328,7 +1321,7 @@ class BioioEngine(_Hdf5EngineMixin):
         np = self._np
         a = np.asarray(arr)
         if 0 in getattr(a, "shape", ()):
-            raise ValueError(f"engine returned an empty region (shape {a.shape})")
+            raise EmptyRegionError(f"engine returned an empty region (shape {a.shape})")
         if a.dtype != np.uint8:
             mx = float(a.max()) or 1.0
             a = (a.astype("float32") / mx * 255.0).clip(0, 255).astype("uint8")
@@ -1436,9 +1429,7 @@ class BioioEngine(_Hdf5EngineMixin):
             scalar_mask_capability=scalar_mask_capability,
         )
 
-    def strict_publication_viewer_info(
-        self, path: str, name: str | None = None
-    ) -> dict[str, Any]:
+    def strict_publication_viewer_info(self, path: str, name: str | None = None) -> dict[str, Any]:
         """Describe the explicitly selected scene 0 for strict derivative publication.
 
         The public descriptor remains metadata-only for a multi-scene container. The
@@ -1483,7 +1474,7 @@ class BioioEngine(_Hdf5EngineMixin):
             or source.z <= 1
             or scalar_semantics.mask_membership_dtype(source.dtype) is None
         ):
-            raise ValueError("source cannot preserve exact mask membership")
+            raise ImageRequestError("source cannot preserve exact mask membership")
         plan = self.scalar_plan(path, channel=0, t=0, sampling="nearest")
         atlas_mod.validate_scalar_plan(plan)
         exact_regions = _exact_plane_regions(source)
@@ -1613,9 +1604,11 @@ class BioioEngine(_Hdf5EngineMixin):
         height, width = source.level_shapes[lvl]
         y0, x0 = int(row) * int(tile_size), int(col) * int(tile_size)
         if y0 >= height or x0 >= width:
-            raise ValueError(f"engine returned an empty region (tile {col},{row} past level {lvl})")
+            raise ImageRequestError(
+                f"engine returned an empty region (tile {col},{row} past level {lvl})"
+            )
         box = (y0, min(y0 + int(tile_size), height), x0, min(x0 + int(tile_size), width))
-        try:
+        with decoding(path):
             return self._render(
                 source,
                 path,
@@ -1626,8 +1619,6 @@ class BioioEngine(_Hdf5EngineMixin):
                 colors=colors,
                 box=box,
             )
-        except Exception as exc:  # noqa: BLE001
-            raise _as_decode_error(path, exc) from exc
 
     def slice_plane(
         self,
@@ -1654,18 +1645,18 @@ class BioioEngine(_Hdf5EngineMixin):
         mask_mode = str(scalar_render_mode or "intensity").strip().lower() == "mask"
         if mask_mode:
             if not isinstance(source, _TiffPlane):
-                raise ValueError("unsupported mask slice for this source decoder")
+                raise ImageRequestError("unsupported mask slice for this source decoder")
             if len(selected_channels) != 1:
-                raise ValueError("mask slice requires exactly one selected channel")
+                raise ImageRequestError("mask slice requires exactly one selected channel")
             if scalar_threshold_foreground != "above":
-                raise ValueError("unsupported mask threshold foreground")
+                raise ImageRequestError("unsupported mask threshold foreground")
             try:
                 threshold = float(scalar_threshold_value)
             except (TypeError, ValueError) as exc:
-                raise ValueError("mask slice threshold must be finite") from exc
+                raise ImageRequestError("mask slice threshold must be finite") from exc
             if not math.isfinite(threshold):
-                raise ValueError("mask slice threshold must be finite")
-            try:
+                raise ImageRequestError("mask slice threshold must be finite")
+            with decoding(path):
                 source_itemsize = max(1, self._np.dtype(source.dtype).itemsize)
                 work_bytes = (
                     int(source.x)
@@ -1673,7 +1664,9 @@ class BioioEngine(_Hdf5EngineMixin):
                     * (source_itemsize + self._np.dtype("uint8").itemsize)
                 )
                 if work_bytes > _SCALAR_SOURCE_WORK_MAX_BYTES:
-                    raise ValueError("mask slice exceeds the bounded exact source-read envelope")
+                    raise SourceTooLargeError(
+                        "mask slice exceeds the bounded exact source-read envelope"
+                    )
                 rendered = self._bounded_mask_plane(
                     source,
                     t=time_index,
@@ -1684,15 +1677,13 @@ class BioioEngine(_Hdf5EngineMixin):
                 if not full_resolution:
                     rendered = self._downscale(rendered, SCRUB_MAX_DIMENSION, sampling="nearest")
                 return self._encode_png(rendered)
-            except Exception as exc:  # noqa: BLE001
-                raise _as_decode_error(path, exc) from exc
         lvl = (
             int(level)
             if level is not None
             else (0 if full_resolution else self._level_for_size(source, SCRUB_MAX_DIMENSION))
         )
         lvl = max(0, min(lvl, source.level_count - 1))
-        try:
+        with decoding(path):
             return self._render(
                 source,
                 path,
@@ -1703,8 +1694,6 @@ class BioioEngine(_Hdf5EngineMixin):
                 colors=colors,
                 max_dim=None if full_resolution else SCRUB_MAX_DIMENSION,
             )
-        except Exception as exc:  # noqa: BLE001
-            raise _as_decode_error(path, exc) from exc
 
     def thumbnail(
         self,
@@ -1727,7 +1716,7 @@ class BioioEngine(_Hdf5EngineMixin):
         _zero_based(channels, source.c)
         lvl = int(level) if level is not None else self._level_for_size(source, int(max_size))
         lvl = max(0, min(lvl, source.level_count - 1))
-        try:
+        with decoding(path):
             return self._render(
                 source,
                 path,
@@ -1738,8 +1727,6 @@ class BioioEngine(_Hdf5EngineMixin):
                 colors=colors,
                 max_dim=int(max_size),
             )
-        except Exception as exc:  # noqa: BLE001
-            raise _as_decode_error(path, exc) from exc
 
     # -- atlas / scalar-volume: plan + cell methods -----------------------------
     # These mirror the native engine so the POOL orchestrator
@@ -1771,7 +1758,7 @@ class BioioEngine(_Hdf5EngineMixin):
             level_height * level_width * self._np.dtype(source.dtype).itemsize * len(read_channels)
         )
         if input_bytes > _ATLAS_SOURCE_PLANE_MAX_BYTES:
-            raise ValueError(
+            raise SourceTooLargeError(
                 "source plane input exceeds the bounded atlas limit; preview is unsupported"
             )
         return {
@@ -1791,10 +1778,11 @@ class BioioEngine(_Hdf5EngineMixin):
         source = self._source(path)
         _require_bounded_volume_source(source)
         time_index = _axis_index(t, "time", source.t)
-        return [
-            self._window_for(source, path, level, c, t=time_index)
-            for c in _zero_based(channels, source.c)
-        ]
+        with decoding(path):
+            return [
+                self._window_for(source, path, level, c, t=time_index)
+                for c in _zero_based(channels, source.c)
+            ]
 
     def atlas_cell(self, path, *, z, level, channels, colors, windows, cell_w, cell_h, paged, t=0):
         np = self._np
@@ -1825,21 +1813,22 @@ class BioioEngine(_Hdf5EngineMixin):
     def atlas_cells(
         self, path, *, zs, level, channels, colors, windows, cell_w, cell_h, paged, t=0
     ):
-        return [
-            self.atlas_cell(
-                path,
-                z=z,
-                level=level,
-                channels=channels,
-                colors=colors,
-                windows=windows,
-                cell_w=cell_w,
-                cell_h=cell_h,
-                paged=paged,
-                t=t,
-            )
-            for z in zs
-        ]
+        with decoding(path):
+            return [
+                self.atlas_cell(
+                    path,
+                    z=z,
+                    level=level,
+                    channels=channels,
+                    colors=colors,
+                    windows=windows,
+                    cell_w=cell_w,
+                    cell_h=cell_h,
+                    paged=paged,
+                    t=t,
+                )
+                for z in zs
+            ]
 
     def atlas(
         self,
@@ -1851,31 +1840,28 @@ class BioioEngine(_Hdf5EngineMixin):
         t=0,
     ) -> bytes:
         """Sequential atlas — same plan/cells as the parallel path, so both agree."""
-        try:
-            plan = self.atlas_plan(path, channels=channels, colors=colors, level=level, t=t)
-            cell_windows = self.atlas_windows(
-                path,
-                depth=plan["depth"],
-                level=plan["read_level"],
-                channels=plan["read_channels"],
-                paged=plan["paged"],
-                t=plan["t"],
-            )
-            cells = self.atlas_cells(
-                path,
-                zs=range(plan["depth"]),
-                level=plan["read_level"],
-                channels=plan["read_channels"],
-                colors=plan["cell_colors"],
-                windows=cell_windows,
-                cell_w=plan["cell_w"],
-                cell_h=plan["cell_h"],
-                paged=plan["paged"],
-                t=plan["t"],
-            )
-            return atlas_mod.compose_atlas_png(cells, plan)
-        except Exception as exc:  # noqa: BLE001
-            raise _as_decode_error(path, exc) from exc
+        plan = self.atlas_plan(path, channels=channels, colors=colors, level=level, t=t)
+        cell_windows = self.atlas_windows(
+            path,
+            depth=plan["depth"],
+            level=plan["read_level"],
+            channels=plan["read_channels"],
+            paged=plan["paged"],
+            t=plan["t"],
+        )
+        cells = self.atlas_cells(
+            path,
+            zs=range(plan["depth"]),
+            level=plan["read_level"],
+            channels=plan["read_channels"],
+            colors=plan["cell_colors"],
+            windows=cell_windows,
+            cell_w=plan["cell_w"],
+            cell_h=plan["cell_h"],
+            paged=plan["paged"],
+            t=plan["t"],
+        )
+        return atlas_mod.compose_atlas_png(cells, plan)
 
     def scalar_plan(self, path, *, channel=0, t=0, sampling="box") -> dict[str, Any]:
         source = self._source(path)
@@ -1883,22 +1869,22 @@ class BioioEngine(_Hdf5EngineMixin):
         channel_index = _exact_index(0 if channel is None else channel, "channel")
         time_index = _exact_index(0 if t is None else t, "time")
         if channel_index < 0 or channel_index >= source.c:
-            raise ValueError(
+            raise ImageRequestError(
                 f"scalar volume channel index {channel_index} is out of range for C={source.c}"
             )
         if time_index < 0 or time_index >= source.t:
-            raise ValueError(
+            raise ImageRequestError(
                 f"scalar volume time index {time_index} is out of range for T={source.t}"
             )
         sampling_mode = str(sampling or "box").strip().lower()
         if sampling_mode not in {"box", "nearest"}:
-            raise ValueError("unsupported scalar volume sampling")
+            raise ImageRequestError("unsupported scalar volume sampling")
         dtype, bytes_per_voxel, _canonical_dtype = _scalar_dtype(source.dtype)
         if (
             sampling_mode == "nearest"
             and scalar_semantics.mask_membership_dtype(source.dtype) is None
         ):
-            raise ValueError(
+            raise ImageRequestError(
                 "unsupported nearest scalar sampling: exact Mask integer source required"
             )
         preview = (
@@ -2018,7 +2004,7 @@ class BioioEngine(_Hdf5EngineMixin):
                         )
                     )
                     if raw.shape != (y1 - y0, x1 - x0) or raw.nbytes > _SOURCE_REGION_MAX_BYTES:
-                        raise ValueError("cannot decode a bounded nearest source region")
+                        raise SourceDecodeError("cannot decode a bounded nearest source region")
                     output[output_y0:output_y1, output_x0:output_x1] = raw[selected_y - y0][
                         :, selected_x - x0
                     ]
@@ -2051,7 +2037,7 @@ class BioioEngine(_Hdf5EngineMixin):
                         dtype="float64",
                     )
                     if raw.shape != (y1 - y0, x1 - x0):
-                        raise ValueError(
+                        raise SourceDecodeError(
                             "cannot decode bounded source region with the advertised geometry"
                         )
                     x_bins = np.arange(x0, x1, dtype="int64") // factor_x
@@ -2062,7 +2048,7 @@ class BioioEngine(_Hdf5EngineMixin):
                         np.add.at(counts[delivered_y], x_bins, rows.shape[0])
 
         if np.any(counts == 0):
-            raise ValueError("cannot decode scalar preview with empty delivery cells")
+            raise SourceDecodeError("cannot decode scalar preview with empty delivery cells")
         return accumulator / counts
 
     def _bounded_mask_plane(
@@ -2077,7 +2063,7 @@ class BioioEngine(_Hdf5EngineMixin):
         """Threshold one exact source plane while bounding every decoder region."""
         np = self._np
         if scalar_semantics.mask_membership_dtype(source.dtype) is None:
-            raise ValueError("source dtype cannot preserve exact mask membership")
+            raise ImageRequestError("source dtype cannot preserve exact mask membership")
         canonical_threshold = scalar_semantics.canonical_mask_threshold(threshold, source.dtype)
         regions = _exact_plane_regions(source)
         _admit_decode_reads(
@@ -2098,7 +2084,7 @@ class BioioEngine(_Hdf5EngineMixin):
                 )
             )
             if raw.shape != (y1 - y0, x1 - x0) or raw.nbytes > _SOURCE_REGION_MAX_BYTES:
-                raise ValueError("cannot decode a bounded exact mask region")
+                raise SourceDecodeError("cannot decode a bounded exact mask region")
             output[y0:y1, x0:x1] = np.where(raw > canonical_threshold, 255, 0)
         return output
 
@@ -2124,7 +2110,9 @@ class BioioEngine(_Hdf5EngineMixin):
                 getattr(source, "source_generation", None)
             )
             if source_generation != generation:
-                raise ValueError("exact Mask selected source generation does not match its plan")
+                raise SourceDecodeError(
+                    "exact Mask selected source generation does not match its plan"
+                )
             source_dtype, source_bytes_per_voxel, _canonical_dtype = _scalar_dtype(source.dtype)
             plan_channel = _exact_index(plan.get("channel"), "channel")
             plan_time = _exact_index(plan.get("t"), "time")
@@ -2150,12 +2138,12 @@ class BioioEngine(_Hdf5EngineMixin):
                 or str(plan["admitted_source_dtype"]).strip().lower() != source_dtype
                 or int(plan["admitted_source_bytes_per_voxel"]) != source_bytes_per_voxel
             ):
-                raise ValueError("exact Mask worker plan does not match the selected source")
+                raise SourceDecodeError("exact Mask worker plan does not match the selected source")
             complete_work, complete_read_count = _complete_exact_mask_decode_admission(source, plan)
             if complete_work != int(plan["admitted_decode_work_bytes"]):
-                raise ValueError("exact Mask decode work does not match its admission plan")
+                raise SourceDecodeError("exact Mask decode work does not match its admission plan")
             if complete_read_count != int(plan["admitted_decode_read_count"]):
-                raise ValueError("exact Mask read count does not match its admission plan")
+                raise SourceDecodeError("exact Mask read count does not match its admission plan")
         _dtype_name, _bytes_per_voxel, canonical_dtype = _scalar_dtype(source.dtype)
         output_indices = _bounded_output_indices(zs, int(plan["depth"]))
         if plan["sampling"] == "nearest":
@@ -2205,43 +2193,39 @@ class BioioEngine(_Hdf5EngineMixin):
                 label="box scalar volume",
             )
         out: list[Any] = []
-        for output_z in output_indices:
-            plane = self._bounded_scalar_plane(source, plan, output_z)
-            if canonical_dtype.kind in ("u", "i"):
-                limits = np.iinfo(canonical_dtype)
-                plane = np.clip(np.rint(plane), limits.min, limits.max)
-            out.append(np.ascontiguousarray(plane, dtype=canonical_dtype))
+        with decoding(path):
+            for output_z in output_indices:
+                plane = self._bounded_scalar_plane(source, plan, output_z)
+                if canonical_dtype.kind in ("u", "i"):
+                    limits = np.iinfo(canonical_dtype)
+                    plane = np.clip(np.rint(plane), limits.min, limits.max)
+                out.append(np.ascontiguousarray(plane, dtype=canonical_dtype))
         if plan["sampling"] == "nearest":
             _require_source_generation(path, generation)
         return out
 
     def scalar_volume(self, path, *, channel=0, t=0, sampling="box") -> dict[str, Any]:
-        try:
-            plan = self.scalar_plan(path, channel=channel, t=t, sampling=sampling)
-            # Validate BEFORE materializing: an over-budget volume must be refused
-            # up front, not after allocating hundreds of megabytes.
-            atlas_mod.validate_scalar_plan(plan)
-            planes = self.scalar_planes(
-                path,
-                zs=range(plan["depth"]),
-                channel=plan["channel"],
-                t=plan["t"],
-                pages=plan["pages"],
-                sampling=plan["sampling"],
-                plan=(
-                    plan if plan["preview_policy"] == atlas_mod.SCALAR_MASK_NATIVE_POLICY else None
-                ),
-            )
-            return atlas_mod.build_scalar_volume_dict(planes, plan["channel"], plan)
-        except Exception as exc:  # noqa: BLE001
-            raise _as_decode_error(path, exc) from exc
+        plan = self.scalar_plan(path, channel=channel, t=t, sampling=sampling)
+        # Validate BEFORE materializing: an over-budget volume must be refused
+        # up front, not after allocating hundreds of megabytes.
+        atlas_mod.validate_scalar_plan(plan)
+        planes = self.scalar_planes(
+            path,
+            zs=range(plan["depth"]),
+            channel=plan["channel"],
+            t=plan["t"],
+            pages=plan["pages"],
+            sampling=plan["sampling"],
+            plan=(plan if plan["preview_policy"] == atlas_mod.SCALAR_MASK_NATIVE_POLICY else None),
+        )
+        return atlas_mod.build_scalar_volume_dict(planes, plan["channel"], plan)
 
     def histogram(self, path, *, bins=256, channels=None, t=0, scope="volume") -> dict[str, Any]:
         source = self._source(path)
         _require_single_scene(source)
         normalized_scope = str(scope).strip().lower()
         if normalized_scope not in {"display", "volume"}:
-            raise ValueError("unsupported histogram scope")
+            raise ImageRequestError("unsupported histogram scope")
         time_index = _axis_index(t, "time", source.t)
         zero_based = _zero_based(channels, source.c)
         if normalized_scope == "display":
@@ -2273,20 +2257,14 @@ class BioioEngine(_Hdf5EngineMixin):
                 )
                 or sum(planned_work) > scalar_semantics.MAX_PROFILE_DECODE_WORK_BYTES
             ):
-                raise ValueError("display histogram decode work exceeds its bounded envelope")
-            samples = [
-                (
-                    channel,
-                    source.read(
-                        t=time_index,
-                        c=channel,
-                        z=z_index,
-                        level=level,
-                        box=box,
-                    ),
+                raise SourceTooLargeError(
+                    "display histogram decode work exceeds its bounded envelope"
                 )
-                for channel in zero_based
-            ]
+            with decoding(path):
+                samples = [
+                    (channel, source.read(t=time_index, c=channel, z=z_index, level=level, box=box))
+                    for channel in zero_based
+                ]
             return scalar_semantics.display_histogram(
                 samples,
                 dtype=source.dtype,
@@ -2294,7 +2272,7 @@ class BioioEngine(_Hdf5EngineMixin):
                 t=time_index,
                 algorithm="bounded-center-plane-v1",
             )
-        try:
+        with decoding(path):
             profiles = [
                 self._scalar_profile(path, channel=channel, t=time_index, bins=int(bins))
                 for channel in zero_based
@@ -2304,8 +2282,6 @@ class BioioEngine(_Hdf5EngineMixin):
                 **first,
                 "channels": [profile["channels"][0] for profile in profiles],
             }
-        except Exception as exc:  # noqa: BLE001
-            raise _as_decode_error(path, exc) from exc
 
 
 def _parse_colors(colors: Any, count: int) -> list[tuple[float, float, float] | None]:

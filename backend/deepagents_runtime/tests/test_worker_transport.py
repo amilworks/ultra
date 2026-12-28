@@ -5053,7 +5053,7 @@ def test_worker_fetches_new_jobs_while_previous_job_is_still_running(monkeypatch
             async def subscribe(self, *_args, **_kwargs):
                 return None
 
-            async def drain(self):
+            async def close(self):
                 pass
 
         class ConcurrentWorker(NATSDeepAgentsWorker):
@@ -5168,7 +5168,7 @@ def test_worker_shutdown_naks_active_job_without_marking_user_canceled(monkeypat
             async def subscribe(self, *_args, **_kwargs):
                 return None
 
-            async def drain(self):
+            async def close(self):
                 pass
 
         async def blocking_run_job(*_args, **_kwargs):
@@ -5331,7 +5331,7 @@ def test_worker_registers_async_cancel_subscription_callback(monkeypatch):
                 callback_was_coroutine.set()
                 return None
 
-            async def drain(self):
+            async def close(self):
                 pass
 
         class SubscribeWorker(NATSDeepAgentsWorker):

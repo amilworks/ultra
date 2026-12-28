@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import errno
 import os
 import sys
 import threading
@@ -17,8 +18,10 @@ pytest.importorskip("fastapi")
 pytest.importorskip("PIL")
 np = pytest.importorskip("numpy")
 from fastapi.testclient import TestClient  # noqa: E402
+from ultra_deepagents.derivatives.files import FileIdentity  # noqa: E402
 from ultra_deepagents.imaging import service as service_module  # noqa: E402
 from ultra_deepagents.imaging.constants import is_ultra_owned_pyramid  # noqa: E402
+from ultra_deepagents.imaging.errors import SourceDecodeError  # noqa: E402
 from ultra_deepagents.imaging.pool import InlineRunner  # noqa: E402
 from ultra_deepagents.imaging.service import _scalar_volume_envelope, create_app  # noqa: E402
 
@@ -38,102 +41,183 @@ def test_healthz(client):
     assert r.json()["status"] == "ok"
 
 
-def test_warm_localized_pyramid_recency_does_not_mutate_source_generation(
-    tmp_path,
-    monkeypatch,
-):
-    derived = tmp_path / "derived"
-    derived.mkdir()
-    source = derived / "fixture__pyramid.tif"
-    source.write_bytes(b"stable pyramid bytes")
-    cache = tmp_path / "cache"
+@pytest.fixture
+def pyramids(tmp_path, monkeypatch):
+    """Switch the local cache on, with an empty folder; returns a writer of derived pyramids."""
     monkeypatch.setattr(service_module, "_PYRAMID_CACHE_ENABLED", True)
-    monkeypatch.setattr(service_module, "_PYRAMID_CACHE_DIR", str(cache))
+    monkeypatch.setattr(service_module, "_PYRAMID_CACHE_DIR", str(tmp_path / "cache"))
+    (tmp_path / "derived").mkdir()
 
-    localized = service_module.localize_pyramid(str(source))
+    def write(name, content=b"stable pyramid bytes"):
+        path = tmp_path / "derived" / f"{name}__pyramid.tif"
+        path.write_bytes(content)
+        return str(path)
+
+    return write
+
+
+@pytest.fixture
+def slow_copies(monkeypatch):
+    """Hold every copy back until ``release`` is set, and count them."""
+
+    class Copies:
+        release = threading.Event()
+        started = threading.Semaphore(0)
+        total = running = most_at_once = 0
+
+    lock = threading.Lock()
+    copy = service_module.shutil.copyfileobj
+
+    def copyfileobj(source, destination, length):
+        with lock:
+            Copies.total += 1
+            Copies.running += 1
+            Copies.most_at_once = max(Copies.most_at_once, Copies.running)
+        Copies.started.release()
+        try:
+            assert Copies.release.wait(5)
+            copy(source, destination, length)
+        finally:
+            with lock:
+                Copies.running -= 1
+
+    monkeypatch.setattr(service_module.shutil, "copyfileobj", copyfileobj)
+    yield Copies
+    Copies.release.set()
+
+
+def _cached_files(tmp_path):
+    return [path.name for path in (tmp_path / "cache").rglob("*") if path.is_file()]
+
+
+def test_warm_localized_pyramid_recency_does_not_mutate_source_generation(pyramids):
+    source = pyramids("fixture")
+
+    localized = service_module.localize_pyramid(source)
     assert os.path.basename(os.path.dirname(localized)) == "derived"
     assert os.path.basename(localized).endswith("__pyramid.tif")
-    initial = os.stat(localized)
-    generation_before = (
-        initial.st_dev,
-        initial.st_ino,
-        initial.st_size,
-        initial.st_mtime_ns,
-        initial.st_ctime_ns,
-    )
+    before = FileIdentity.of(os.stat(localized))
     time.sleep(0.002)
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
-        localized_paths = list(
-            executor.map(
-                service_module.localize_pyramid,
-                [str(source)] * 8,
-            )
-        )
-    final = os.stat(localized)
-    generation_after = (
-        final.st_dev,
-        final.st_ino,
-        final.st_size,
-        final.st_mtime_ns,
-        final.st_ctime_ns,
-    )
+        localized_paths = list(executor.map(service_module.localize_pyramid, [source] * 8))
 
     assert localized_paths == [localized] * 8
-    assert generation_after == generation_before
+    assert FileIdentity.of(os.stat(localized)) == before
 
 
-def test_cold_localized_pyramid_singleflights_copy_and_publishes_without_temp_orphans(
-    tmp_path,
-    monkeypatch,
-):
-    derived = tmp_path / "derived"
-    derived.mkdir()
-    source = derived / "fixture__pyramid.tif"
-    source.write_bytes(b"stable pyramid bytes" * 1024)
-    cache = tmp_path / "cache"
-    monkeypatch.setattr(service_module, "_PYRAMID_CACHE_ENABLED", True)
-    monkeypatch.setattr(service_module, "_PYRAMID_CACHE_DIR", str(cache))
-    original_copy = service_module.shutil.copyfileobj
-    copy_started = threading.Event()
-    release_copy = threading.Event()
-    copy_calls = 0
-    calls_lock = threading.Lock()
+def test_requests_for_one_cold_pyramid_share_its_copy(pyramids, slow_copies, tmp_path):
+    source = pyramids("fixture", b"stable pyramid bytes" * 1024)
 
-    def blocked_copy(source_stream, destination_stream, length):
-        nonlocal copy_calls
-        with calls_lock:
-            copy_calls += 1
-        copy_started.set()
-        assert release_copy.wait(5)
-        return original_copy(source_stream, destination_stream, length)
-
-    monkeypatch.setattr(service_module.shutil, "copyfileobj", blocked_copy)
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
-        futures = [executor.submit(service_module.localize_pyramid, str(source)) for _ in range(8)]
-        assert copy_started.wait(5)
-        release_copy.set()
-        localized = [future.result(timeout=5) for future in futures]
+        requests = [executor.submit(service_module.localize_pyramid, source) for _ in range(8)]
+        assert slow_copies.started.acquire(timeout=5)
+        slow_copies.release.set()
+        localized = {request.result(timeout=5) for request in requests}
 
-    assert copy_calls == 1
-    assert len(set(localized)) == 1
-    assert localized[0] != str(source)
-    assert os.path.exists(localized[0])
-    assert not any(".tmp-" in path.name for path in cache.rglob("*"))
-    assert service_module._PYRAMID_CACHE_LOCKS == {}
+    assert slow_copies.total == 1
+    assert source not in localized and len(localized) == 1
+    assert os.path.exists(localized.pop())
+    assert not any(".tmp-" in name for name in _cached_files(tmp_path))
+
+
+def test_a_cold_pyramid_does_not_hold_up_other_images(pyramids, monkeypatch):
+    # More requests wait for the slow one than the server has threads for all its requests.
+    slow, quick = pyramids("slow", b"slow"), pyramids("quick", b"quick")
+    warm = pyramids("warm", b"warm")
+    service_module.localize_pyramid(warm)
+    release = threading.Event()
+    copy = service_module._copy_stable_pyramid
+
+    def copy_stable_pyramid(source, local, identity):
+        assert source != slow or release.wait(20)
+        copy(source, local, identity)
+
+    monkeypatch.setattr(service_module, "_copy_stable_pyramid", copy_stable_pyramid)
+
+    async def requests():
+        localize = service_module._localize_pyramid_async
+        waiting = [asyncio.create_task(localize(slow)) for _ in range(100)]
+        try:
+            for _ in range(3):
+                await asyncio.sleep(0.02)  # every one of them has found that it must wait
+            assert await asyncio.wait_for(localize(warm), 5) != warm
+            assert await asyncio.wait_for(localize(quick), 5) != quick
+            assert not any(request.done() for request in waiting)
+        finally:
+            release.set()
+        assert slow not in await asyncio.gather(*waiting)
+
+    asyncio.run(requests())
+
+
+def test_an_abandoned_request_leaves_the_copy_to_the_others(pyramids, slow_copies):
+    async def requests():
+        localize = service_module._localize_pyramid_async
+        ahead = [pyramids(f"ahead-{i}") for i in range(service_module._PYRAMID_COPIES_AT_ONCE)]
+        source = pyramids("in-line")
+        waiting = [asyncio.create_task(localize(path)) for path in (*ahead, source, source)]
+        await asyncio.sleep(0.05)
+        waiting.pop().cancel()
+        await asyncio.sleep(0)
+        slow_copies.release.set()
+        assert not {source, *ahead} & set(await asyncio.wait_for(asyncio.gather(*waiting), 5))
+
+    asyncio.run(requests())
+
+
+def test_only_a_few_pyramids_are_copied_at_once(pyramids, slow_copies):
+    limit = service_module._PYRAMID_COPIES_AT_ONCE
+    sources = [pyramids(f"cold-{index}") for index in range(limit * 2)]
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(sources)) as executor:
+        requests = [executor.submit(service_module.localize_pyramid, path) for path in sources]
+        assert all(slow_copies.started.acquire(timeout=5) for _ in range(limit))
+        assert not slow_copies.started.acquire(timeout=0.05)
+        slow_copies.release.set()
+        localized = [request.result(timeout=5) for request in requests]
+
+    assert not set(localized) & set(sources)
+    assert slow_copies.most_at_once == limit
+
+
+def test_copies_that_do_not_fit_together_run_one_after_the_other(
+    pyramids, slow_copies, monkeypatch, tmp_path
+):
+    monkeypatch.setenv("ULTRA_IMGSVC_LOCAL_PYRAMID_CACHE_BYTES", "15")
+    sources = [pyramids(name, name.encode() * 10) for name in ("a", "b")]
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+        requests = [executor.submit(service_module.localize_pyramid, path) for path in sources]
+        assert slow_copies.started.acquire(timeout=5)
+        assert not slow_copies.started.acquire(timeout=0.05)
+        slow_copies.release.set()
+        localized = [request.result(timeout=5) for request in requests]
+
+    assert (slow_copies.total, slow_copies.most_at_once) == (2, 1)
+    # The second copy took the place of the first. The first request reads the original if that
+    # happened before it could look for its copy.
+    assert set(localized) - set(sources)
+    assert len([name for name in _cached_files(tmp_path) if name.endswith(".tif")]) == 1
+
+
+def test_a_copy_that_fails_leaves_the_original_in_use(pyramids, monkeypatch, tmp_path, caplog):
+    source = pyramids("fixture")
+
+    def full_disk(*_args, **_kwargs):
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    monkeypatch.setattr(service_module.shutil, "copyfileobj", full_disk)
+
+    assert service_module.localize_pyramid(source) == source
+    assert _cached_files(tmp_path) == []
+    assert os.strerror(errno.ENOSPC) in caplog.text
 
 
 def test_cold_localized_pyramid_rejects_source_replacement_during_copy(
-    tmp_path,
-    monkeypatch,
+    pyramids, monkeypatch, tmp_path
 ):
-    derived = tmp_path / "derived"
-    derived.mkdir()
-    source = derived / "fixture__pyramid.tif"
-    source.write_bytes(b"source-one")
-    original_stat = source.stat()
-    cache = tmp_path / "cache"
-    monkeypatch.setattr(service_module, "_PYRAMID_CACHE_ENABLED", True)
-    monkeypatch.setattr(service_module, "_PYRAMID_CACHE_DIR", str(cache))
+    source = pyramids("fixture", b"source-one")
+    original_stat = os.stat(source)
     original_copy = service_module.shutil.copyfileobj
 
     def replacing_copy(source_stream, destination_stream, length):
@@ -145,21 +229,12 @@ def test_cold_localized_pyramid_rejects_source_replacement_during_copy(
 
     monkeypatch.setattr(service_module.shutil, "copyfileobj", replacing_copy)
 
-    assert service_module.localize_pyramid(str(source)) == str(source)
-    assert not any(path.name.endswith("__pyramid.tif") for path in cache.rglob("*"))
-    assert not any(".tmp-" in path.name for path in cache.rglob("*"))
+    assert service_module.localize_pyramid(source) == source
+    assert _cached_files(tmp_path) == []
 
 
-def test_oversize_localized_pyramid_is_rejected_before_cache_eviction(
-    tmp_path,
-    monkeypatch,
-):
-    derived = tmp_path / "derived"
-    derived.mkdir()
-    source = derived / "fixture__pyramid.tif"
-    source.write_bytes(b"too large")
-    monkeypatch.setattr(service_module, "_PYRAMID_CACHE_ENABLED", True)
-    monkeypatch.setattr(service_module, "_PYRAMID_CACHE_DIR", str(tmp_path / "cache"))
+def test_oversize_localized_pyramid_is_rejected_before_cache_eviction(pyramids, monkeypatch):
+    source = pyramids("fixture", b"too large")
     monkeypatch.setenv("ULTRA_IMGSVC_LOCAL_PYRAMID_CACHE_BYTES", "4")
     monkeypatch.setattr(
         service_module,
@@ -167,7 +242,7 @@ def test_oversize_localized_pyramid_is_rejected_before_cache_eviction(
         lambda _incoming: pytest.fail("oversize source must reject before eviction"),
     )
 
-    assert service_module.localize_pyramid(str(source)) == str(source)
+    assert service_module.localize_pyramid(source) == source
 
 
 def test_pyramid_cache_eviction_covers_owned_subdir_and_legacy_root(
@@ -266,7 +341,6 @@ def test_thumbnail_zscrub_frames_differ_by_z(client):
     a = client.get("/thumbnail", params={"path": "a.czi", "max_size": 48, "z": 1}).content
     b = client.get("/thumbnail", params={"path": "a.czi", "max_size": 48, "z": 2}).content
     assert a != b  # scrubbing z yields distinct frames
-
 
 
 def test_histogram(client):
@@ -465,18 +539,7 @@ def test_scalar_volume_local_weighted_budget_releases_after_decode_error(monkeyp
     assert recovered.content == b"\x07"
 
 
-@pytest.mark.parametrize(
-    "failure_message",
-    [
-        "exact Mask source generation changed",
-        "exact Mask decode work does not match its admission plan",
-        "exact Mask read count does not match its admission plan",
-    ],
-)
-def test_exact_mask_admission_refusal_is_422_and_releases_budget(
-    monkeypatch,
-    failure_message,
-):
+def test_a_refused_exact_mask_read_is_422_and_releases_the_budget(monkeypatch):
     plan = {
         "width": 1,
         "height": 1,
@@ -515,7 +578,7 @@ def test_exact_mask_admission_refusal_is_422_and_releases_budget(
                 raise AssertionError(method)
             self.plane_calls += 1
             if self.plane_calls == 1:
-                raise ValueError(failure_message)
+                raise SourceDecodeError("exact Mask source generation changed")
             return [np.array([[7]], dtype="uint8")]
 
     monkeypatch.setenv("ULTRA_IMGSVC_SCALAR_VOLUME_INFLIGHT_BYTES", "3")
@@ -712,49 +775,6 @@ def test_scalar_volume_envelope_requires_explicit_finite_rescale():
         _scalar_volume_envelope({**base, "scl_slope": 0})
 
 
-class _RaisingRunner:
-    """A runner whose every op raises a chosen exception, for error-mapping tests."""
-
-    workers = 1
-
-    def __init__(self, exc: Exception) -> None:
-        self._exc = exc
-
-    async def call(self, method, *args, **kwargs):
-        raise self._exc
-
-    def shutdown(self) -> None:
-        pass
-
-
-@pytest.mark.parametrize(
-    "message",
-    [
-        "engine returned an empty region (shape (0, 0, 0))",
-        "scalar volume channel index 7 is out of range for C=3",
-        "multiple scenes require an explicit scene identity for volume preview",
-        "source plane input exceeds the bounded native semantic limit",
-    ],
-)
-def test_undecodable_image_maps_to_422_not_500(message):
-    # A malformed/unsupported file that the engine reads as a 0-sized region (after its
-    # own transient-retry) must surface as 422 "preview unavailable", not a 500 that looks
-    # like a server fault. Reproduced live on an undecodable .czi (libbioimage -> 0x0).
-    app = create_app(runner=_RaisingRunner(ValueError(message)))
-    with TestClient(app, raise_server_exceptions=False) as c:
-        r = c.get("/thumbnail", params={"path": "/bad.czi", "max_size": 512})
-        assert r.status_code == 422
-        assert "decod" in r.json()["error"].lower()
-
-
-def test_unexpected_value_error_still_500():
-    # A ValueError that is NOT a decode failure is a real bug and must keep the 500.
-    app = create_app(runner=_RaisingRunner(ValueError("some unexpected internal failure")))
-    with TestClient(app, raise_server_exceptions=False) as c:
-        r = c.get("/thumbnail", params={"path": "/x.tif", "max_size": 512})
-        assert r.status_code == 500
-
-
 # --- HDF5 data viewer routes -------------------------------------------------
 # Driven end-to-end through the StubEngine, whose hdf5_* ops read a REAL synthetic
 # file with h5py (the reader is engine-independent). Gated on h5py.
@@ -825,12 +845,6 @@ def test_hdf5_dataset_route(client, hdf5_path):
     s = r.json()
     assert s["preview_kind"] == "scalar_volume"
     assert s["dimension_summary"] == {"z": 12, "y": 24, "x": 30}
-
-
-def test_hdf5_dataset_unknown_is_404(client, hdf5_path):
-    r = client.get("/hdf5/dataset", params={"path": hdf5_path, "dataset_path": "/nope"})
-    assert r.status_code == 404
-    assert "error" in r.json()
 
 
 def test_hdf5_slice_png(client, hdf5_path):

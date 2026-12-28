@@ -104,15 +104,11 @@ func TestSQLCThreadListContractIncludesPaginationAndCount(t *testing.T) {
 	}
 }
 
-func TestModelNotesSchemaIsMirroredAndPrivacyBounded(t *testing.T) {
+func TestModelNotesSchemaIsPrivacyBounded(t *testing.T) {
 	t.Parallel()
 	schema, err := os.ReadFile("schema.sql")
 	if err != nil {
 		t.Fatalf("read schema.sql: %v", err)
-	}
-	migration, err := os.ReadFile("../../migrations/000014_model_note_context.up.sql")
-	if err != nil {
-		t.Fatalf("read Notes migration: %v", err)
 	}
 	for _, marker := range []string{
 		"revision bigint NOT NULL DEFAULT 1",
@@ -129,9 +125,6 @@ func TestModelNotesSchemaIsMirroredAndPrivacyBounded(t *testing.T) {
 	} {
 		if !strings.Contains(string(schema), marker) {
 			t.Fatalf("schema.sql missing %q", marker)
-		}
-		if !strings.Contains(string(migration), marker) {
-			t.Fatalf("migration missing %q", marker)
 		}
 	}
 	operationStart := strings.Index(string(schema), "CREATE TABLE IF NOT EXISTS control_note_append_operations")
@@ -151,15 +144,11 @@ func TestModelNotesSchemaIsMirroredAndPrivacyBounded(t *testing.T) {
 	}
 }
 
-func TestNoteRecencyAndDirectAppendSchemaIsMirrored(t *testing.T) {
+func TestNoteRecencyAndDirectAppendSchema(t *testing.T) {
 	t.Parallel()
 	schema, err := os.ReadFile("schema.sql")
 	if err != nil {
 		t.Fatalf("read schema.sql: %v", err)
-	}
-	migration, err := os.ReadFile("../../migrations/000015_note_recency_direct_append.up.sql")
-	if err != nil {
-		t.Fatalf("read Note recency migration: %v", err)
 	}
 	for _, marker := range []string{
 		"content_updated_at timestamptz",
@@ -178,9 +167,6 @@ func TestNoteRecencyAndDirectAppendSchemaIsMirrored(t *testing.T) {
 		if !strings.Contains(string(schema), marker) {
 			t.Fatalf("schema.sql missing %q", marker)
 		}
-		if !strings.Contains(string(migration), marker) {
-			t.Fatalf("migration missing %q", marker)
-		}
 	}
 	if !strings.Contains(string(schema), "content_updated_at timestamptz NOT NULL DEFAULT now()") {
 		t.Fatal("fresh schema does not keep content_updated_at strict with a rolling-writer default")
@@ -189,7 +175,7 @@ func TestNoteRecencyAndDirectAppendSchemaIsMirrored(t *testing.T) {
 		"ALTER TABLE control_notes ADD COLUMN content_updated_at timestamptz;",
 		"ALTER TABLE control_notes ALTER COLUMN content_updated_at SET DEFAULT now()",
 	} {
-		if !strings.Contains(string(schema), marker) || !strings.Contains(string(migration), marker) {
+		if !strings.Contains(string(schema), marker) {
 			t.Fatalf("lazy Notes upgrade missing phased marker %q", marker)
 		}
 	}
@@ -199,7 +185,7 @@ func TestNoteRecencyAndDirectAppendSchemaIsMirrored(t *testing.T) {
 		"idx_control_notes_user_content_updated",
 		"idx_control_notes_user_browse_order",
 	} {
-		if strings.Contains(string(schema), forbidden) || strings.Contains(string(migration), forbidden) {
+		if strings.Contains(string(schema), forbidden) {
 			t.Fatalf("lazy Notes upgrade contains blocking/rewrite marker %q", forbidden)
 		}
 	}
@@ -235,22 +221,17 @@ func TestNoteRecencyAndDirectAppendSchemaIsMirrored(t *testing.T) {
 	} {
 		unconditional := "CREATE INDEX IF NOT EXISTS " + indexName
 		unconditionalUnique := "CREATE UNIQUE INDEX IF NOT EXISTS " + indexName
-		if strings.Contains(string(schema), unconditional) || strings.Contains(string(schema), unconditionalUnique) ||
-			strings.Contains(string(migration), unconditional) || strings.Contains(string(migration), unconditionalUnique) {
+		if strings.Contains(string(schema), unconditional) || strings.Contains(string(schema), unconditionalUnique) {
 			t.Fatalf("new index %s is unconditionally reconciled on schema replay", indexName)
 		}
 	}
 }
 
-func TestDeepagentsCheckpointRunCascadeIsMirrored(t *testing.T) {
+func TestDeepagentsCheckpointRunCascadeSchema(t *testing.T) {
 	t.Parallel()
 	schema, err := os.ReadFile("schema.sql")
 	if err != nil {
 		t.Fatalf("read schema.sql: %v", err)
-	}
-	migration, err := os.ReadFile("../../migrations/000014_model_note_context.up.sql")
-	if err != nil {
-		t.Fatalf("read model Notes migration: %v", err)
 	}
 	for _, marker := range []string{
 		"CREATE TABLE IF NOT EXISTS deepagents_checkpoint_threads",
@@ -262,9 +243,6 @@ func TestDeepagentsCheckpointRunCascadeIsMirrored(t *testing.T) {
 	} {
 		if !strings.Contains(string(schema), marker) {
 			t.Fatalf("schema.sql missing checkpoint ownership marker %q", marker)
-		}
-		if !strings.Contains(string(migration), marker) {
-			t.Fatalf("migration missing checkpoint ownership marker %q", marker)
 		}
 	}
 	schemaText := string(schema)
@@ -313,59 +291,27 @@ func TestDeepagentsCheckpointRunCascadeIsMirrored(t *testing.T) {
 	if strings.Contains(schemaText[:doStart], "LOCK TABLE deepagents_checkpoint_threads") {
 		t.Fatal("schema.sql takes a checkpoint write-conflicting lock before checking catalog state")
 	}
-	down, err := os.ReadFile("../../migrations/000014_model_note_context.down.sql")
-	if err != nil {
-		t.Fatalf("read model Notes down migration: %v", err)
-	}
-	if strings.Contains(string(down), "DROP TABLE IF EXISTS deepagents_checkpoint_threads") ||
-		strings.Contains(string(down), "DROP TABLE deepagents_checkpoint_threads") {
-		t.Fatal("rollback destroys temporary run checkpoint durability")
-	}
 }
 
-func TestResourceRetentionClaimIndexesAreMirrored(t *testing.T) {
+func TestSchemaHasResourceRetentionObjects(t *testing.T) {
 	t.Parallel()
 
 	schema, err := os.ReadFile("schema.sql")
 	if err != nil {
 		t.Fatalf("read schema.sql: %v", err)
 	}
-	migration, err := os.ReadFile("../../migrations/000013_resource_retention_claim_indexes.up.sql")
-	if err != nil {
-		t.Fatalf("read retention claim migration: %v", err)
-	}
-	for _, ddl := range []struct {
-		name string
-		text string
-	}{
-		{name: "schema.sql", text: string(schema)},
-		{name: "retention migration", text: string(migration)},
+	for _, object := range []string{
+		"control_resources_retention_expiry_idx",
+		"control_resources_purging_lease_idx",
+		"control_resources_retention_claim_idx",
+		"control_resources_purging_claim_idx",
+		"control_resources_retention_blocked_idx",
+		"control_resources_lifecycle_fence_idx",
+		"control_resource_purge_tombstones",
 	} {
-		for _, object := range []string{
-			"control_resources_retention_expiry_idx",
-			"control_resources_purging_lease_idx",
-			"control_resources_retention_claim_idx",
-			"control_resources_purging_claim_idx",
-			"control_resources_retention_blocked_idx",
-			"control_resources_lifecycle_fence_idx",
-			"control_resource_purge_tombstones",
-		} {
-			if !strings.Contains(ddl.text, object) {
-				t.Fatalf("%s missing retention schema object %q", ddl.name, object)
-			}
+		if !strings.Contains(string(schema), object) {
+			t.Fatalf("schema.sql missing retention object %q", object)
 		}
-	}
-}
-
-func TestResourceRetentionDownMigrationPreservesPurgeTombstones(t *testing.T) {
-	t.Parallel()
-
-	down, err := os.ReadFile("../../migrations/000013_resource_retention_claim_indexes.down.sql")
-	if err != nil {
-		t.Fatalf("read retention down migration: %v", err)
-	}
-	if strings.Contains(strings.ToUpper(string(down)), "DROP TABLE IF EXISTS CONTROL_RESOURCE_PURGE_TOMBSTONES") {
-		t.Fatal("retention down migration destroys globally-single-use resource tombstones")
 	}
 }
 
@@ -424,10 +370,6 @@ func TestResourceSearchQueriesUseMetadataValuesNotSerializedJSONKeys(t *testing.
 	if err != nil {
 		t.Fatalf("read schema.sql: %v", err)
 	}
-	migration, err := os.ReadFile("../../migrations/000001_run_control.up.sql")
-	if err != nil {
-		t.Fatalf("read migration: %v", err)
-	}
 	for _, file := range []struct {
 		name string
 		text string
@@ -466,28 +408,20 @@ func TestResourceSearchQueriesUseMetadataValuesNotSerializedJSONKeys(t *testing.
 			t.Fatalf("%s missing indexed fact candidate filter", file.name)
 		}
 	}
-	for _, ddl := range []struct {
-		name string
-		text string
-	}{
-		{name: "schema.sql", text: string(schema)},
-		{name: "migration", text: string(migration)},
+	for _, want := range []string{
+		"CREATE TABLE IF NOT EXISTS control_resource_search_documents",
+		"search_vector tsvector NOT NULL",
+		"control_resource_search_documents_vector_idx",
+		"control_resource_search_documents_owner_status_idx",
+		"CREATE TABLE IF NOT EXISTS control_resource_search_facts",
+		"fact_number double precision",
+		"control_resource_search_facts_number_idx",
+		"control_resource_search_facts_text_idx",
+		"control_resource_search_facts_owner_number_idx",
+		"control_resource_search_facts_owner_text_idx",
 	} {
-		for _, want := range []string{
-			"CREATE TABLE IF NOT EXISTS control_resource_search_documents",
-			"search_vector tsvector NOT NULL",
-			"control_resource_search_documents_vector_idx",
-			"control_resource_search_documents_owner_status_idx",
-			"CREATE TABLE IF NOT EXISTS control_resource_search_facts",
-			"fact_number double precision",
-			"control_resource_search_facts_number_idx",
-			"control_resource_search_facts_text_idx",
-			"control_resource_search_facts_owner_number_idx",
-			"control_resource_search_facts_owner_text_idx",
-		} {
-			if !strings.Contains(ddl.text, want) {
-				t.Fatalf("%s missing resource search-document DDL %q", ddl.name, want)
-			}
+		if !strings.Contains(string(schema), want) {
+			t.Fatalf("schema.sql missing resource search-document DDL %q", want)
 		}
 	}
 }
@@ -499,24 +433,13 @@ func TestSchemaDoesNotCarryRedundantSequenceIndexes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read schema.sql: %v", err)
 	}
-	migration, err := os.ReadFile("../../migrations/000001_run_control.up.sql")
-	if err != nil {
-		t.Fatalf("read migration: %v", err)
-	}
-	for _, ddl := range []struct {
-		name string
-		text string
-	}{
-		{name: "schema.sql", text: string(schema)},
-		{name: "migration", text: string(migration)},
+	for _, redundant := range []string{
+		"CREATE INDEX IF NOT EXISTS control_run_events_run_sequence_idx",
+		"CREATE INDEX IF NOT EXISTS control_run_events_run_event_idx",
+		"CREATE INDEX IF NOT EXISTS control_data_agent_job_events_job_sequence_idx",
 	} {
-		for _, redundant := range []string{
-			"CREATE INDEX IF NOT EXISTS control_run_events_run_sequence_idx",
-			"CREATE INDEX IF NOT EXISTS control_run_events_run_event_idx",
-		} {
-			if strings.Contains(ddl.text, redundant) {
-				t.Fatalf("%s still creates redundant hot-path index %q", ddl.name, redundant)
-			}
+		if strings.Contains(string(schema), redundant) {
+			t.Fatalf("schema.sql still creates redundant hot-path index %q", redundant)
 		}
 	}
 }

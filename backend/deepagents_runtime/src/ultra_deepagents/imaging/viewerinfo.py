@@ -10,9 +10,11 @@ makes the viewer use the bounded DeepZoom tile path. Pure functions, unit-tested
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 from typing import Any
 
 from ultra_deepagents.imaging.constants import MAX_TILE_EDGE
+from ultra_deepagents.imaging.errors import SourceDecodeError
 
 __all__ = [
     "build_viewer_info",
@@ -463,6 +465,14 @@ def default_visible_channels(
     return chosen if chosen else [0]
 
 
+def units_mode(units: Iterable[str]) -> str:
+    """ "physical" if all axes share a length unit, "voxel" if none has one, else "mixed"."""
+    distinct = set(units)
+    if distinct <= {"voxel", "pixel"}:
+        return "voxel"
+    return "physical" if len(distinct) == 1 else "mixed"
+
+
 def build_viewer_info(
     meta: dict[str, Any],
     signal_scores: list[float] | None = None,
@@ -486,11 +496,9 @@ def build_viewer_info(
     # Fail closed on degenerate geometry. libbioimage will sometimes OPEN a malformed
     # or unsupported-but-recognized container yet report a 0-sized canvas. Without this
     # guard build_viewer_info would emit a 0x0 viewer that the frontend renders as a
-    # blank canvas with no error (a C2 "blank canvas" failure). Raise instead so the
-    # service maps it to a clean 422 "preview unavailable" — service.py keys the 422 on
-    # the "cannot decode" marker, and monitoring won't count an undecodable file as a 500.
+    # blank canvas with no error (a C2 "blank canvas" failure).
     if x <= 0 or y <= 0:
-        raise ValueError(f"image reports no pixel geometry ({x}x{y}); cannot decode")
+        raise SourceDecodeError(f"image reports no pixel geometry ({x}x{y}); cannot decode")
     z = _int(meta, "image_num_z", 1)
     c = _int(meta, "image_num_c", 1)
     t = _int(meta, "image_num_t", 1)
@@ -604,14 +612,6 @@ def build_viewer_info(
         return "um" if f"pixel_resolution_{axis}" in meta else "voxel"
 
     spacing_units = {axis: _axis_unit(axis) for axis in ("x", "y", "z")}
-    unit_values = list(spacing_units.values())
-    if all(unit == "um" for unit in unit_values):
-        units_mode = "physical"
-    elif len(set(unit_values)) == 1 and unit_values[0] in {"voxel", "pixel"}:
-        units_mode = "voxel"
-    else:
-        units_mode = "mixed"
-
     phys = {
         "x": x,
         "y": y,
@@ -625,7 +625,7 @@ def build_viewer_info(
         "channel_names": names,
         "display_channels": visible_channels,
         "channel_colors": colors,
-        "units": units_mode,
+        "units": units_mode(spacing_units.values()),
     }
     display_defaults = {
         "enhancement": "d",

@@ -12,10 +12,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
@@ -63,6 +65,158 @@ func TestCanonicalVideoRecipeUsesCrossLanguageUTF8Identity(t *testing.T) {
 	if bytes.Contains(canonical, []byte(`\u003c`)) || !bytes.Contains(canonical, []byte("\u03bc")) {
 		t.Fatalf("canonical recipe JSON = %s", canonical)
 	}
+}
+
+// The imaging worker hashes the recipe again. test_imaging_video_export.py reads the same file.
+func TestVideoRecipesMatchTheSharedCases(t *testing.T) {
+	t.Parallel()
+
+	content, err := os.ReadFile("../../../shared/video_export_recipes.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shared struct {
+		Cases []struct {
+			Name     string                   `json:"name"`
+			Request  videoExportCreateRequest `json:"request"`
+			Recipe   json.RawMessage          `json:"recipe"`
+			RenderID string                   `json:"render_id"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(content, &shared); err != nil {
+		t.Fatal(err)
+	}
+	if len(shared.Cases) == 0 {
+		t.Fatal("there are no shared cases")
+	}
+	for _, test := range shared.Cases {
+		var want videoExportRecipe
+		if err := json.Unmarshal(test.Recipe, &want); err != nil {
+			t.Fatal(err)
+		}
+		record := resourceRecord{
+			FileID: want.ResourceID, OriginalName: "stack.ome.tiff", SHA256: want.Source.SHA256, SizeBytes: want.Source.SizeBytes,
+		}
+		recipe, renderID, err := canonicalVideoExportRecipe(record, want.Axes, test.Request)
+		if err != nil {
+			t.Fatalf("%s: %v", test.Name, err)
+		}
+		sent, err := canonicalVideoExportJSON(recipe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(sent) != string(test.Recipe) || renderID != test.RenderID {
+			t.Errorf("%s: Go sends\n%s\nas %s, want\n%s\nas %s", test.Name, sent, renderID, test.Recipe, test.RenderID)
+		}
+	}
+}
+
+func TestAVideoWithoutChannelColorsIsSentWithAnEmptyList(t *testing.T) {
+	t.Parallel()
+
+	imageService := httptest.NewServer(http.NotFoundHandler())
+	defer imageService.Close()
+	control := newImagingTest(t, imageService.URL, "")
+	fileID := uploadNamedFileForProxyTest(t, control.router, "cells.nd2", []byte("content"))
+	setAuthoritativeImageAxesForTest(t, control.store, fileID, 3, 3, 3)
+	request := httptest.NewRequest(http.MethodPost, "/v2/uploads/"+fileID+"/video-exports", strings.NewReader(
+		`{"mode":"z_sweep","profile":"preview","fixed_z":0,"fixed_t":0,"channels":[0],"scalar_render_mode":"intensity"}`,
+	))
+	request.Header.Set("Content-Type", "application/json")
+	setProxyOwnerHeaders(request)
+	answer := httptest.NewRecorder()
+	control.jobs.jobs = nil
+	control.router.ServeHTTP(answer, request)
+	if answer.Code != http.StatusAccepted || len(control.jobs.jobs) != 1 {
+		t.Fatalf("status = %d, body = %s, jobs = %+v", answer.Code, answer.Body, control.jobs.jobs)
+	}
+	message, err := json.Marshal(control.jobs.jobs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sent struct {
+		Metadata struct {
+			RenderID string          `json:"render_id"`
+			Recipe   json.RawMessage `json:"recipe"`
+		} `json:"metadata"`
+	}
+	if err := json.Unmarshal(message, &sent); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(sent.Metadata.Recipe, []byte(`"channel_colors":[]`)) {
+		t.Errorf("the worker accepts only a list of colors: %s", sent.Metadata.Recipe)
+	}
+	if digest := fmt.Sprintf("%x", sha256.Sum256(sent.Metadata.Recipe)); digest != sent.Metadata.RenderID {
+		t.Errorf("render id = %s, the SHA-256 of the recipe is %s", sent.Metadata.RenderID, digest)
+	}
+}
+
+func TestAVideoWhoseJobIsGoneIsReportedAsFailed(t *testing.T) {
+	t.Parallel()
+
+	imageService := httptest.NewServer(http.NotFoundHandler())
+	defer imageService.Close()
+	control := newImagingTest(t, imageService.URL, "")
+	fileID := uploadNamedFileForProxyTest(t, control.router, "cells.nd2", []byte("content"))
+	setAuthoritativeImageAxesForTest(t, control.store, fileID, 3, 3, 3)
+	ask := func(method, target string, body []byte) (int, videoExportResponse) {
+		request := httptest.NewRequest(method, "/v2/uploads/"+fileID+"/video-exports"+target, bytes.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		setProxyOwnerHeaders(request)
+		answer := httptest.NewRecorder()
+		control.router.ServeHTTP(answer, request)
+		var response videoExportResponse
+		if err := json.Unmarshal(answer.Body.Bytes(), &response); err != nil {
+			t.Fatalf("%s %s: %d %s", method, target, answer.Code, answer.Body)
+		}
+		return answer.Code, response
+	}
+	create := func() string {
+		code, response := ask(http.MethodPost, "", videoExportRequestBody("z_sweep", "preview"))
+		if code != http.StatusAccepted || response.Status != "queued" || response.ErrorCode != "" {
+			t.Fatalf("create: status = %d, %+v", code, response)
+		}
+		return response.RenderID
+	}
+	renderID := create()
+	published := len(control.jobs.jobs)
+	marker := func(state string) string {
+		return filepath.Join(control.root, resources.DerivedDir, videoExportMarkerName(fileID, renderID, state))
+	}
+	setAge := func(state string, age time.Duration) {
+		changed := time.Now().Add(-age)
+		if err := os.Chtimes(marker(state), changed, changed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect := func(when, status, code string) {
+		t.Helper()
+		if _, response := ask(http.MethodGet, "/"+renderID, nil); response.Status != status || response.ErrorCode != code || response.FramesTotal != 3 {
+			t.Errorf("%s: %+v, want status %q and code %q", when, response, status, code)
+		}
+	}
+
+	const recent, old = videoExportRequeueAfter - time.Minute, videoExportRequeueAfter + time.Second
+	setAge("queued", recent)
+	expect("waiting", "queued", "")
+	if create(); len(control.jobs.jobs) != published {
+		t.Error("a video that is waiting was sent to the worker again")
+	}
+	setAge("queued", old)
+	expect("nobody took the job", "failed", "video_export_stalled")
+
+	if err := os.Rename(marker("queued"), marker("progress")); err != nil { // as the worker does
+		t.Fatal(err)
+	}
+	expect("the worker is gone", "failed", "video_export_stalled")
+	setAge("progress", recent)
+	expect("rendering", "progress", "")
+
+	setAge("progress", old)
+	if again := create(); again != renderID || len(control.jobs.jobs) != published+1 {
+		t.Errorf("a video whose worker is gone was not sent to the worker again")
+	}
+	expect("started again", "queued", "")
 }
 
 func TestCreateUploadVideoExportPublishesSourceBoundRecipe(t *testing.T) {
@@ -244,7 +398,7 @@ func TestDownloadVideoExportRejectsChangedSourceGeneration(t *testing.T) {
 	}
 	artifactBytes := []byte("strict-mp4-artifact")
 	artifactDigest := sha256.Sum256(artifactBytes)
-	derived := filepath.Join(uploadRoot, resourceDerivedDir)
+	derived := filepath.Join(uploadRoot, resources.DerivedDir)
 	if err := os.MkdirAll(derived, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -287,29 +441,5 @@ func TestDownloadVideoExportRejectsChangedSourceGeneration(t *testing.T) {
 	router.ServeHTTP(changedResponse, changedRequest)
 	if changedResponse.Code != http.StatusConflict {
 		t.Fatalf("changed-source download status=%d body=%s", changedResponse.Code, changedResponse.Body.String())
-	}
-}
-
-func TestVideoDerivativeNamesAreOwnedByResource(t *testing.T) {
-	t.Parallel()
-
-	digest := string(bytes.Repeat([]byte{'b'}, 64))
-	matcher, err := derivativeNameMatcher("file_stack")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{
-		"file_stack__video." + digest + ".mp4",
-		"file_stack__video." + digest + ".manifest.json",
-		"file_stack__video." + digest + ".progress.json",
-		".file_stack__video." + digest + ".tmp-abcdef12.mp4",
-		".file_stack__video." + digest + ".queued.json.tmp-abcdef12",
-	} {
-		if !matcher.MatchString(name) {
-			t.Fatalf("video derivative %q is not cleanup-owned", name)
-		}
-	}
-	if matcher.MatchString("file_stack_neighbor__video." + digest + ".mp4") {
-		t.Fatal("matcher claimed a neighboring resource video")
 	}
 }

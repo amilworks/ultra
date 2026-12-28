@@ -2,8 +2,140 @@ package store
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"slices"
 	"time"
+
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store/sqlc"
+	"github.com/jackc/pgx/v5"
 )
+
+// ErrOutcomeUnknown means that a change may have been made although the database did not confirm it.
+var ErrOutcomeUnknown = errors.New("the database did not confirm the change")
+
+const resourceScopeAdvisorySeed int64 = 0x554c53434f
+
+// The columns that say which files count for a limit.
+var resourceScopeColumns = map[string]string{"user": "owner_user_id", "org": "owner_org_id", "project": "project_id"}
+
+// AdoptResource checks the limits, looks for a file with the same content, and enters the new one with its event, all
+// in one transaction. The locks make files that finish together wait for each other, so that they neither pass a limit
+// nor become duplicates. A repeat returns the file that was entered the first time.
+func (s *PostgresStore) AdoptResource(ctx context.Context, input domain.AdoptResourceInput) (domain.AdoptResourceResult, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return domain.AdoptResourceResult{}, err
+	}
+	defer tx.Rollback(ctx)
+	if err := lockResourceScopesTx(ctx, tx, input.Resource.OwnerUserID, input.Limits); err != nil {
+		return domain.AdoptResourceResult{}, err
+	}
+	result, err := s.adoptResourceTx(ctx, tx, input)
+	if err != nil {
+		return domain.AdoptResourceResult{}, mapPgError(err)
+	}
+	if err := commitTx(ctx, tx); err != nil {
+		return domain.AdoptResourceResult{}, err
+	}
+	return result, nil
+}
+
+func (s *PostgresStore) adoptResourceTx(ctx context.Context, tx pgx.Tx, input domain.AdoptResourceInput) (domain.AdoptResourceResult, error) {
+	queries := s.queries.WithTx(tx)
+	resource := input.Resource
+	row, err := queries.GetResourceForOwner(ctx, sqlc.GetResourceForOwnerParams{
+		ResourceID: resource.ResourceID, OwnerUserID: resource.OwnerUserID, OwnerOrgID: nullableText(resource.OwnerOrgID),
+	})
+	if err == nil {
+		existing := resourceFromRow(row)
+		if !sameStoredFile(existing, resource) {
+			return domain.AdoptResourceResult{}, ErrConflict
+		}
+		return domain.AdoptResourceResult{Resource: existing, Existing: true}, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return domain.AdoptResourceResult{}, err
+	}
+	if input.DuplicateEvent != nil {
+		row, err := queries.FindActiveResourceByShaForUser(ctx, sqlc.FindActiveResourceByShaForUserParams{
+			OwnerUserID: resource.OwnerUserID, OwnerOrgID: nullableText(resource.OwnerOrgID),
+			Sha256: nullableText(resource.SHA256), SizeBytes: resource.SizeBytes,
+		})
+		if err == nil {
+			event := *input.DuplicateEvent
+			event.ResourceID = row.ResourceID
+			_, err = createResourceEvent(ctx, queries, event)
+			return domain.AdoptResourceResult{Resource: resourceFromRow(row), Existing: true}, err
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return domain.AdoptResourceResult{}, err
+		}
+	}
+	if err := checkResourceLimits(ctx, tx, input.Limits, resourceRequest(resource)); err != nil {
+		return domain.AdoptResourceResult{}, err
+	}
+	record, err := s.upsertResourceTx(ctx, tx, resource)
+	if err != nil {
+		return domain.AdoptResourceResult{}, err
+	}
+	event := input.Event
+	event.ResourceID = record.ResourceID
+	_, err = createResourceEvent(ctx, queries, event)
+	return domain.AdoptResourceResult{Resource: record}, err
+}
+
+// CheckResourceLimits refuses files that do not fit into one of the limits now.
+func (s *PostgresStore) CheckResourceLimits(ctx context.Context, limits []domain.ResourceLimit, request domain.ResourceRequest) error {
+	return checkResourceLimits(ctx, s.pool, limits, request)
+}
+
+func checkResourceLimits(ctx context.Context, db sqlc.DBTX, limits []domain.ResourceLimit, request domain.ResourceRequest) error {
+	for _, limit := range limits {
+		column, ok := resourceScopeColumns[limit.ScopeType]
+		if !ok {
+			return fmt.Errorf("unknown scope of a limit: %q", limit.ScopeType)
+		}
+		var resources int
+		var bytes int64
+		if err := db.QueryRow(ctx, `
+SELECT count(*), COALESCE(sum(size_bytes), 0)::bigint
+FROM control_resources
+WHERE status = 'active' AND `+column+` = $1`, limit.ScopeID).Scan(&resources, &bytes); err != nil {
+			return mapPgError(err)
+		}
+		if err := limit.Check(resources, bytes, request); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// lockResourceScopesTx lets one transaction at a time change how much an owner, an organization or a project keeps.
+// Everyone takes these locks in the same order, and before the lock of a file.
+func lockResourceScopesTx(ctx context.Context, tx pgx.Tx, ownerUserID string, limits []domain.ResourceLimit) error {
+	scopes := []string{"user:" + ownerUserID}
+	for _, limit := range limits {
+		scopes = append(scopes, limit.ScopeType+":"+limit.ScopeID)
+	}
+	slices.Sort(scopes)
+	for _, scope := range slices.Compact(scopes) {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, $2))`, scope, resourceScopeAdvisorySeed); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// commitTx tells a commit that failed from one whose answer got lost.
+func commitTx(ctx context.Context, tx pgx.Tx) error {
+	err := tx.Commit(ctx)
+	if err == nil || errors.Is(err, pgx.ErrTxCommitRollback) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrOutcomeUnknown, err)
+}
 
 // CloseIdleUploadSessions cancels those of the uploads that are open but saw no activity for the time idle. It
 // returns the status of each upload it knows.

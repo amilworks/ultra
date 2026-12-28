@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
 
@@ -87,14 +88,13 @@ func (deps ServerDeps) beginWorkerBisqueMutation(
 		return receipt, nil, false, fmt.Errorf("%w: prior BisQue mutation outcome requires reconciliation", store.ErrConflict)
 	}
 	_, err = deps.Store.AppendRunEvent(ctx, domain.AppendRunEventInput{
-		NoSourceSequence: true,
-		EventID:          receipt.StartedID,
-		RunID:            receipt.RunID,
-		ThreadID:         receipt.ThreadID,
-		EventKind:        "remote_mutation.started",
-		EventType:        "bisque",
-		Level:            "info",
-		Message:          "Run-bound BisQue mutation started.",
+		EventID:   receipt.StartedID,
+		RunID:     receipt.RunID,
+		ThreadID:  receipt.ThreadID,
+		EventKind: "remote_mutation.started",
+		EventType: "bisque",
+		Level:     "info",
+		Message:   "Run-bound BisQue mutation started.",
 		Payload: domain.JSONMap{
 			"action":         action,
 			"request_sha256": requestSHA,
@@ -128,14 +128,13 @@ func (deps ServerDeps) completeWorkerBisqueMutation(
 		return err
 	}
 	_, err = deps.Store.AppendRunEvent(ctx, domain.AppendRunEventInput{
-		NoSourceSequence: true,
-		EventID:          receipt.CompletedID,
-		RunID:            receipt.RunID,
-		ThreadID:         receipt.ThreadID,
-		EventKind:        "remote_mutation.completed",
-		EventType:        "bisque",
-		Level:            "info",
-		Message:          "Run-bound BisQue mutation completed.",
+		EventID:   receipt.CompletedID,
+		RunID:     receipt.RunID,
+		ThreadID:  receipt.ThreadID,
+		EventKind: "remote_mutation.completed",
+		EventType: "bisque",
+		Level:     "info",
+		Message:   "Run-bound BisQue mutation completed.",
 		Payload: domain.JSONMap{
 			"action":         receipt.Action,
 			"request_sha256": receipt.RequestSHA,
@@ -163,15 +162,14 @@ func (deps ServerDeps) markWorkerBisqueMutationAmbiguous(
 		"failure_class":           fmt.Sprintf("%T", err),
 	}
 	_, _ = deps.Store.AppendRunEvent(ctx, domain.AppendRunEventInput{
-		NoSourceSequence: true,
-		EventID:          receipt.AmbiguousID,
-		RunID:            receipt.RunID,
-		ThreadID:         receipt.ThreadID,
-		EventKind:        "remote_mutation.ambiguous",
-		EventType:        "bisque",
-		Level:            "error",
-		Message:          "BisQue mutation outcome requires reconciliation.",
-		Payload:          payload,
+		EventID:   receipt.AmbiguousID,
+		RunID:     receipt.RunID,
+		ThreadID:  receipt.ThreadID,
+		EventKind: "remote_mutation.ambiguous",
+		EventType: "bisque",
+		Level:     "error",
+		Message:   "BisQue mutation outcome requires reconciliation.",
+		Payload:   payload,
 	})
 }
 
@@ -276,7 +274,7 @@ func verifiedBisqueMutationTarget(kind string, name string, path string, expecte
 	}
 	return bisqueMutationUploadTarget{
 		Kind:      kind,
-		Name:      safeOriginalFilename(name),
+		Name:      resources.SafeFilename(name),
 		SHA256:    digest,
 		SizeBytes: int64(len(content)),
 	}, content, nil

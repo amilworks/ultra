@@ -10,7 +10,7 @@ Type=simple
 # the image-jobs subject). Running this on N nodes auto-shares convert load via
 # the JetStream queue group. No published port.
 EnvironmentFile=/etc/ultra/ultra-imgsvc.env
-ExecStartPre=/bin/mkdir -p ${ULTRA_IMGSVC_SCRATCH:-/srv/ultra-local/scratch}
+ExecStartPre=/bin/sh -lc '/bin/mkdir -p "${ULTRA_IMGSVC_SCRATCH:-/srv/ultra-local/scratch}"'
 ExecStartPre=-/usr/bin/docker rm -f ultra-image-convert-worker
 ExecStart=/bin/sh -lc '/usr/bin/docker run --rm --name ultra-image-convert-worker \
   --env-file /etc/ultra/ultra-imgsvc.env \

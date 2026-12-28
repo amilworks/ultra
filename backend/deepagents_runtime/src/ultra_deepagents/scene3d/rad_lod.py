@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ultra_deepagents.imaging.derivative_manifest import TransientDerivativeError
+from ultra_deepagents.derivatives.errors import TransientDerivativeError, log_program_failure
 
 __all__ = [
     "RAD_BUILDER_REVISION",
@@ -194,6 +194,7 @@ def build_paged_rad(
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
+                errors="replace",
                 timeout=_timeout_seconds(),
                 check=False,
             )
@@ -201,7 +202,8 @@ def build_paged_rad(
             raise TransientDerivativeError("scene_lod_builder_timeout") from exc
         except OSError as exc:
             raise TransientDerivativeError("scene_lod_builder_unavailable") from exc
-        if int(getattr(completed, "returncode", 1)) != 0:
+        if completed.returncode != 0:
+            log_program_failure(Path(executable).name, completed.returncode, completed.stdout)
             raise TransientDerivativeError("scene_lod_builder_failed")
     finally:
         with suppress(OSError):

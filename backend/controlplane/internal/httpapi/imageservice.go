@@ -3,6 +3,9 @@ package httpapi
 import (
 	"errors"
 	"fmt"
+	"io/fs"
+	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -18,8 +21,12 @@ import (
 
 const (
 	defaultScalarVolumeInFlightBytes int64 = 256 << 20
-	maxImageTileEdge                       = 1024
-	maxCompositeImageChannels              = 8
+	defaultPreviewInFlightBytes      int64 = 512 << 20 // a photo of 67 megapixels
+	decodedBytesPerPixel             int64 = 8         // four samples of 16 bits, or a photo and its adjusted copy
+
+	// The image services refuse the same: backend/shared/imaging_limits.json.
+	maxImageTileEdge          = 1024
+	maxCompositeImageChannels = 8
 )
 
 func copyQueryValueIfPresent(dst, src url.Values, key string) {
@@ -411,43 +418,87 @@ func (budget *byteAdmissionBudget) release(size int64) {
 	}
 }
 
-func newScalarVolumeInFlightBudgetFromEnv() *byteAdmissionBudget {
-	maxBytes := defaultScalarVolumeInFlightBytes
-	if raw := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_SCALAR_VOLUME_INFLIGHT_BYTES")); raw != "" {
-		if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil && parsed >= 0 {
-			maxBytes = parsed
-		}
+// admit reserves bytes until release is called. Waiting does not help what never fits, so that is another error.
+func (budget *byteAdmissionBudget) admit(size int64) (release func(), err error) {
+	if !budget.fits(size) {
+		return nil, errImageTooLarge
 	}
-	return newByteAdmissionBudget(maxBytes)
+	if !budget.tryAcquire(size) {
+		return nil, errImagesBusy
+	}
+	return func() { budget.release(size) }, nil
 }
 
-var scalarVolumeInFlightBudget = newScalarVolumeInFlightBudgetFromEnv()
+// fits reports whether there is room for so many bytes when nothing else is in use.
+func (budget *byteAdmissionBudget) fits(size int64) bool { return size <= budget.maxBytes }
 
 var (
-	errScalarVolumesBusy    = errors.New("other volumes are on their way, try again in a moment")
-	errScalarVolumeTooLarge = errors.New("this volume is too large to be shown in 3D")
+	errImagesBusy    = errors.New("the server is busy with other images, try again in a moment")
+	errImageTooLarge = errors.New("this image is too large to be shown in one piece")
 )
 
-// admitScalarVolume reserves the bytes of a volume until release is called. Waiting does not help a volume that is
-// larger than the whole budget, so that is another error.
-func admitScalarVolume(size int64) (release func(), err error) {
-	if size > scalarVolumeInFlightBudget.maxBytes {
-		return nil, errScalarVolumeTooLarge
-	}
-	if !scalarVolumeInFlightBudget.tryAcquire(size) {
-		return nil, errScalarVolumesBusy
-	}
-	return func() { scalarVolumeInFlightBudget.release(size) }, nil
+// writeImageError answers for an image that could not be read or drawn. The viewer decides by the status whether it
+// asks again.
+func writeImageError(w http.ResponseWriter, r *http.Request, err error) {
+	writeError(w, imageErrorStatus(w, r, err), err)
 }
 
-// imageServiceConfigured reports whether an image-service base URL is set. When
-// it is not, the tile/atlas endpoints report "not configured" exactly as before,
-// preserving current behavior until the sidecar is deployed.
-func (deps ServerDeps) imageServiceConfigured() bool {
-	return strings.TrimSpace(deps.ImageServiceURL) != ""
+// imageErrorStatus finds the status for an error of a service or of Go's own readers. It says when to ask again, if
+// that helps.
+func imageErrorStatus(w http.ResponseWriter, r *http.Request, err error) int {
+	status := http.StatusUnsupportedMediaType
+	var service *imageServiceError
+	var file *fs.PathError
+	switch {
+	case errors.Is(err, errImagesBusy):
+		status = http.StatusServiceUnavailable
+		w.Header().Set("Retry-After", "1")
+	case errors.Is(err, errImageTooLarge):
+		status = http.StatusRequestEntityTooLarge
+	case errors.As(err, &service):
+		status = http.StatusBadGateway
+		if service.status >= http.StatusBadRequest {
+			status = service.status
+		}
+		if service.retryAfter != "" {
+			w.Header().Set("Retry-After", service.retryAfter)
+		}
+	case errors.As(err, &file): // the disk failed, not the format
+		status = http.StatusInternalServerError
+	}
+	if status < http.StatusInternalServerError { // guardResponseWriter logs the others
+		slog.WarnContext(r.Context(), "an image request was refused", "status", status, "error", err)
+	}
+	return status
 }
 
-// handleServeUploadTiles proxies a single pyramid tile to the image service.
+func checkedNonNegativeProduct(a, b int64) (int64, bool) {
+	if a < 0 || b < 0 {
+		return 0, false
+	}
+	if a == 0 || b == 0 {
+		return 0, true
+	}
+	if a > math.MaxInt64/b {
+		return 0, false
+	}
+	return a * b, true
+}
+
+// byteAdmissionBudgetFromEnv reads the size of a budget in bytes. 0 turns off what the budget is for.
+func byteAdmissionBudgetFromEnv(name string, fallback int64) *byteAdmissionBudget {
+	if parsed, err := strconv.ParseInt(strings.TrimSpace(os.Getenv(name)), 10, 64); err == nil && parsed >= 0 {
+		return newByteAdmissionBudget(parsed)
+	}
+	return newByteAdmissionBudget(fallback)
+}
+
+var (
+	scalarVolumeInFlightBudget = byteAdmissionBudgetFromEnv("ULTRA_CONTROL_SCALAR_VOLUME_INFLIGHT_BYTES", defaultScalarVolumeInFlightBytes)
+	previewInFlightBudget      = byteAdmissionBudgetFromEnv("ULTRA_CONTROL_PREVIEW_INFLIGHT_BYTES", defaultPreviewInFlightBytes)
+)
+
+// handleServeUploadTiles proxies a single pyramid tile to the service that reads the image.
 // Auth and ownership are enforced here (identically to every other upload
 // handler) before the internal sidecar is reached.
 func (deps ServerDeps) handleServeUploadTiles(w http.ResponseWriter, r *http.Request) {
@@ -470,16 +521,16 @@ func (deps ServerDeps) handleServeUploadTiles(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusUnprocessableEntity, sizeErr)
 		return
 	}
-	path, ok := resolveAuthorizedUploadStorage(w, authorization)
+	source, ok := deps.resolveImageSource(w, r, authorization, opTile)
 	if !ok {
 		return
 	}
-	root := authorization.root
+	root, path := authorization.root, source.path
 	// OME-Zarr: a tile is a bounded DeepZoom read of the store at a multiscale level,
 	// served natively by the ngff-service (only the tile's covering chunks are decoded —
 	// a gigapixel/1 TB level-0 plane is never materialized). level maps 1:1 to the zarr
 	// multiscale level advertised in the tile_scheme.
-	if deps.servesViaNgff(record, path) {
+	if source.reader == readerNgff {
 		q := url.Values{}
 		q.Set("level", chi.URLParam(r, "level"))
 		q.Set("col", chi.URLParam(r, "tile_x"))
@@ -490,10 +541,6 @@ func (deps ServerDeps) handleServeUploadTiles(w http.ResponseWriter, r *http.Req
 		selectors.apply(q)
 		copyQueryValueIfPresent(q, r.URL.Query(), "cache_key")
 		deps.ngffService().proxyPicture(w, r, deps.imageCache, "/tile", q, "", path)
-		return
-	}
-	if !deps.imageServiceConfigured() {
-		deps.handleNotConfigured("upload tile pyramid delivery requires the image service (set ULTRA_CONTROL_IMAGE_SERVICE_URL)")(w, r)
 		return
 	}
 	// libbioimage tiles read the derived tiled pyramid (its native level 0 is a bounded read).
@@ -540,15 +587,11 @@ func (deps ServerDeps) handleServeUploadAtlas(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusUnprocessableEntity, levelErr)
 		return
 	}
-	sourcePath, ok := resolveAuthorizedUploadStorage(w, authorization)
+	source, ok := deps.resolveImageSource(w, r, authorization, opAtlas)
 	if !ok {
 		return
 	}
-	root := authorization.root
-	if !deps.imageServiceConfigured() {
-		deps.handleNotConfigured("upload atlas delivery requires the image service (set ULTRA_CONTROL_IMAGE_SERVICE_URL)")(w, r)
-		return
-	}
+	root, sourcePath := authorization.root, source.path
 	derivedPath, _, _ := deps.compatibleDerivedPyramid(
 		r.Context(), root, record, sourcePath, nil, derivativeUse{
 			capability:      "atlas",

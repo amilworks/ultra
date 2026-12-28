@@ -29,6 +29,7 @@ from ultra_deepagents.imaging.bioio_engine import (  # noqa: E402
     _tiff_spacing_with_units,
     _TiffPlane,
 )
+from ultra_deepagents.imaging.errors import ImageRequestError, SourceDecodeError  # noqa: E402
 from ultra_deepagents.imaging.scalar_semantics import (  # noqa: E402
     _histogram,
     canonical_mask_threshold,
@@ -36,7 +37,6 @@ from ultra_deepagents.imaging.scalar_semantics import (  # noqa: E402
 )
 
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
-_DECODE_MARKERS = ("empty region", "cannot encode", "cannot decode", "unsupported")
 
 
 def test_high_channel_viewerinfo_signal_scoring_reads_no_planes(monkeypatch):
@@ -456,7 +456,7 @@ def _which_channel(png: bytes) -> str:
 def test_channel_indices_are_one_based_on_this_interface(
     engine, signature_tiff, wire_index, expected
 ):
-    # service._parse_fusion_request shifts the 0-based wire request into
+    # selectors.parse_fusion shifts the 0-based wire request into
     # libbioimage's 1-based -remap space before calling the engine. Indexing those
     # values 0-based renders a NEIGHBOURING channel, silently, with a 200.
     png = engine.slice_plane(signature_tiff, z=0, channels=[wire_index + 1])
@@ -594,7 +594,7 @@ def test_coordinate_tiff_preserves_internal_and_source_order(engine, coordinate_
 
 def test_native_engine_routes_tiff_semantics_through_tifffile(engine, coordinate_tiff):
     """The native-present path must keep the same authoritative T/C/Z pixels."""
-    from ultra_deepagents.imaging.engine import LibBioImageEngine
+    from ultra_deepagents.imaging.native_engine import LibBioImageEngine
 
     path, data = coordinate_tiff
     native = object.__new__(LibBioImageEngine)
@@ -2027,30 +2027,16 @@ def test_histogram_per_channel(engine, ome_tiff):
     assert sum(hist["channels"][0]["counts"]) > 0
 
 
-def test_tile_past_the_grid_edge_is_decode_class(engine, ome_tiff):
-    with pytest.raises(ValueError) as excinfo:
+def test_tile_past_the_grid_edge_is_a_wrong_request(engine, ome_tiff):
+    with pytest.raises(ImageRequestError):
         engine.tile(ome_tiff, level=0, col=99, row=99, tile_size=128)
-    assert any(m in str(excinfo.value).lower() for m in _DECODE_MARKERS)
 
 
-@pytest.mark.parametrize("op", ["thumbnail", "slice_plane", "viewer_info", "histogram"])
-def test_corrupt_file_maps_to_the_422_decode_class(engine, tmp_path, op):
-    # A raw tifffile ValueError ("not a TIFF file") carries no marker, so it would
-    # surface as a 500 and be retried on every grid render — must be wrapped.
-    path = str(tmp_path / "broken.tif")
-    with open(path, "wb") as fh:
-        fh.write(b"not a tiff at all")
-    with pytest.raises(ValueError) as excinfo:
-        getattr(engine, op)(path)
-    assert any(m in str(excinfo.value).lower() for m in _DECODE_MARKERS)
-
-
-def test_unsupported_extension_is_decode_class(engine, tmp_path):
+def test_unsupported_extension_cannot_be_decoded(engine, tmp_path):
     path = str(tmp_path / "scan.lsm")
     tifffile.imwrite(path, np.zeros((8, 8), dtype="uint8"))
-    with pytest.raises(ValueError) as excinfo:
+    with pytest.raises(SourceDecodeError, match="unsupported"):
         engine.viewer_info(path)
-    assert "unsupported" in str(excinfo.value).lower()
 
 
 def test_hdf5_still_forks_to_the_h5py_path(engine, tmp_path):

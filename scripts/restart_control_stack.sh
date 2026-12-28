@@ -295,7 +295,11 @@ ensure_nats() {
     fi
   else
     log "Creating NATS JetStream container ultra-nats-dev"
-    docker run -d --name ultra-nats-dev -p "$nats_port:4222" nats:2-alpine -js >/dev/null
+    # The settings of the production server; an empty token means no sign-in.
+    docker run -d --name ultra-nats-dev -p "$nats_port:4222" \
+      -e ULTRA_NATS_TOKEN='""' \
+      -v "$ROOT/deploy/nats/nats-server.conf:/etc/nats/nats-server.conf:ro" \
+      nats:2-alpine -c /etc/nats/nats-server.conf >/dev/null
   fi
   wait_for_tcp 127.0.0.1 "$nats_port" "NATS"
 }

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 import math
 import operator
 import os
@@ -21,16 +22,26 @@ import shutil
 import stat
 import tempfile
 import threading
+from collections.abc import Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager, suppress
+from pathlib import Path
 from typing import Any, cast
 
-from ultra_deepagents.imaging.constants import (
-    MAX_COMPOSITE_CHANNELS,
-    MAX_TILE_EDGE,
-    is_ultra_owned_pyramid,
+from ultra_deepagents.derivatives.files import FileIdentity, fsync_directory, same_open_file
+from ultra_deepagents.imaging.constants import is_ultra_owned_pyramid
+from ultra_deepagents.imaging.errors import ImageRequestError, SourceTooLargeError
+from ultra_deepagents.imaging.selectors import (
+    check_indices,
+    check_thumbnail_size,
+    check_tile_size,
+    parse_channels,
+    parse_fusion,
 )
 
-__all__ = ["MAX_COMPOSITE_CHANNELS", "create_app"]
+__all__ = ["create_app"]
+
+logger = logging.getLogger("ultra_deepagents.imaging.service")
 
 _PNG = "image/png"
 _SCALAR_VOLUME_MAX_BYTES = 256 * 1024 * 1024
@@ -54,15 +65,13 @@ class _WeightedByteBudget:
     """Fail-fast process-local admission for large scalar response residency."""
 
     def __init__(self, capacity: int) -> None:
-        self._capacity = capacity
+        self.capacity = capacity
         self._used = 0
         self._lock = asyncio.Lock()
 
     async def try_acquire(self, weight: int) -> bool:
-        if weight <= 0 or weight > self._capacity:
-            return False
         async with self._lock:
-            if self._used + weight > self._capacity:
+            if self._used + weight > self.capacity:
                 return False
             self._used += weight
             return True
@@ -181,9 +190,15 @@ _PYRAMID_CACHE_ENABLED = os.environ.get(
 _PYRAMID_CACHE_DIR = os.environ.get(
     "ULTRA_IMGSVC_LOCAL_PYRAMID_CACHE_DIR", ""
 ).strip() or os.path.join(tempfile.gettempdir(), "ultra-pyramid-cache")
-_PYRAMID_CACHE_LOCKS_GUARD = threading.Lock()
-_PYRAMID_CACHE_MUTATION_LOCK = threading.Lock()
-_PYRAMID_CACHE_LOCKS: dict[str, tuple[threading.Lock, int]] = {}
+# One copy per pyramid, however many requests wait for it, and only a few at once: they all
+# share one network link.
+_PYRAMID_COPIES_AT_ONCE = 4
+_pyramid_copiers = ThreadPoolExecutor(_PYRAMID_COPIES_AT_ONCE, thread_name_prefix="pyramid-copy")
+_pyramid_copies: dict[str, Future[str]] = {}
+_pyramid_copies_lock = threading.Lock()
+# Bytes that the running copies will add to the cache.
+_pyramid_bytes_arriving = 0
+_pyramid_space = threading.Condition()
 
 
 def _pyramid_cache_budget_bytes() -> int:
@@ -200,84 +215,66 @@ def _pyramid_access_marker(path: str) -> str:
     return f"{path}.access"
 
 
-def _regular_file_identity(path: str) -> tuple[int, int, int, int, int]:
-    info = os.lstat(path)
-    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
-        raise OSError("pyramid cache source must be a regular file")
-    return (
-        info.st_dev,
-        info.st_ino,
-        info.st_size,
-        info.st_mtime_ns,
-        info.st_ctime_ns,
-    )
+def _pyramid_cache_slot(path: str) -> tuple[str, FileIdentity] | None:
+    """Where the local copy of this generation of a pyramid belongs, and which one it is.
 
-
-@contextmanager
-def _pyramid_cache_flight(local_path: str):
-    with _PYRAMID_CACHE_LOCKS_GUARD:
-        lock, references = _PYRAMID_CACHE_LOCKS.get(local_path, (threading.Lock(), 0))
-        _PYRAMID_CACHE_LOCKS[local_path] = (lock, references + 1)
-    lock.acquire()
+    None for a file that is read where it is: no derived pyramid, not readable, or larger than
+    the whole cache.
+    """
+    if not _PYRAMID_CACHE_ENABLED or not is_ultra_owned_pyramid(path):
+        return None
     try:
-        yield
-    finally:
-        lock.release()
-        with _PYRAMID_CACHE_LOCKS_GUARD:
-            current_lock, current_references = _PYRAMID_CACHE_LOCKS[local_path]
-            if current_references == 1:
-                del _PYRAMID_CACHE_LOCKS[local_path]
-            else:
-                _PYRAMID_CACHE_LOCKS[local_path] = (
-                    current_lock,
-                    current_references - 1,
-                )
+        info = os.lstat(path)
+    except OSError:
+        return None
+    identity = FileIdentity.of(info)
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or not 0 < identity.size_bytes <= _pyramid_cache_budget_bytes()
+    ):
+        return None
+    key = hashlib.sha256(f"{path}|{identity}".encode()).hexdigest()
+    return os.path.join(_PYRAMID_CACHE_DIR, "derived", f"{key}__pyramid.tif"), identity
 
 
 def _cached_pyramid_ready(path: str, expected_size: int) -> bool:
     try:
-        identity = _regular_file_identity(path)
+        info = os.lstat(path)
     except OSError:
         return False
-    return identity[2] == expected_size
+    return stat.S_ISREG(info.st_mode) and info.st_size == expected_size
 
 
-def _fsync_cache_directory(path: str) -> None:
-    flags = (
-        os.O_RDONLY
-        | getattr(os, "O_CLOEXEC", 0)
-        | getattr(os, "O_DIRECTORY", 0)
-        | getattr(os, "O_NOFOLLOW", 0)
-    )
-    descriptor = os.open(path, flags)
+@contextmanager
+def _pyramid_cache_space(size: int) -> Iterator[None]:
+    """Room for one more copy, which waits if the cache cannot hold all that are running."""
+    global _pyramid_bytes_arriving
+    budget = _pyramid_cache_budget_bytes()
+    with _pyramid_space:
+        _pyramid_space.wait_for(
+            lambda: not _pyramid_bytes_arriving or _pyramid_bytes_arriving + size <= budget
+        )
+        _pyramid_bytes_arriving += size
+        _evict_pyramid_cache(_pyramid_bytes_arriving)
     try:
-        os.fsync(descriptor)
+        yield
     finally:
-        os.close(descriptor)
+        with _pyramid_space:
+            _pyramid_bytes_arriving -= size
+            _pyramid_space.notify_all()
 
 
 def _copy_stable_pyramid(
     source_path: str,
     local_path: str,
-    expected_identity: tuple[int, int, int, int, int],
-) -> bool:
-    source_flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-    source_descriptor = os.open(source_path, source_flags)
+    expected_identity: FileIdentity,
+) -> None:
+    """Publish a complete copy, or none if the source changed meanwhile."""
+    source_descriptor = os.open(source_path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
     temp_path: str | None = None
     try:
-        opened = os.fstat(source_descriptor)
-        opened_identity = (
-            opened.st_dev,
-            opened.st_ino,
-            opened.st_size,
-            opened.st_mtime_ns,
-            opened.st_ctime_ns,
-        )
-        if (
-            opened_identity != expected_identity
-            or _regular_file_identity(source_path) != opened_identity
-        ):
-            return False
+        if FileIdentity.of(os.fstat(source_descriptor)) != expected_identity:
+            return
         temp_descriptor, temp_path = tempfile.mkstemp(
             prefix=f".{os.path.basename(local_path)}.tmp-",
             dir=os.path.dirname(local_path),
@@ -290,24 +287,15 @@ def _copy_stable_pyramid(
             destination_stream.flush()
             os.fchmod(destination_stream.fileno(), 0o600)
             os.fsync(destination_stream.fileno())
-        source_after = os.fstat(source_descriptor)
-        source_after_identity = (
-            source_after.st_dev,
-            source_after.st_ino,
-            source_after.st_size,
-            source_after.st_mtime_ns,
-            source_after.st_ctime_ns,
-        )
         if (
-            source_after_identity != expected_identity
-            or _regular_file_identity(source_path) != expected_identity
-            or os.stat(temp_path).st_size != expected_identity[2]
+            FileIdentity.of(os.fstat(source_descriptor)) != expected_identity
+            or not same_open_file(source_descriptor, Path(source_path))
+            or os.stat(temp_path).st_size != expected_identity.size_bytes
         ):
-            return False
+            return
         os.replace(temp_path, local_path)
         temp_path = None
-        _fsync_cache_directory(os.path.dirname(local_path))
-        return True
+        fsync_directory(Path(local_path).parent)
     finally:
         os.close(source_descriptor)
         if temp_path is not None:
@@ -366,208 +354,102 @@ def _evict_pyramid_cache(incoming: int) -> None:
         pass
 
 
-def localize_pyramid(path: str) -> str:
-    """Return a local-disk copy of a derived pyramid (see module note); the original
-    path for anything else or on any error (so reads never hard-fail)."""
-    if not _PYRAMID_CACHE_ENABLED or not is_ultra_owned_pyramid(path):
+def _localized_pyramid(path: str) -> str | None:
+    """What to read instead of ``path``, or None if a copy has to be made first."""
+    slot = _pyramid_cache_slot(path)
+    if slot is None:
         return path
-    try:
-        source_identity = _regular_file_identity(path)
-    except OSError:
-        return path
-    source_size = source_identity[2]
-    budget = _pyramid_cache_budget_bytes()
-    if source_size <= 0 or source_size > budget:
-        return path
-    key = hashlib.sha256(f"{path}|{source_identity}".encode()).hexdigest()
-    local = os.path.join(
-        _PYRAMID_CACHE_DIR,
-        "derived",
-        f"{key}__pyramid.tif",
-    )
-    try:
-        if _cached_pyramid_ready(local, source_size):
-            with suppress(OSError):
-                # Keep LRU recency in a companion marker. Even an atime-only utime changes
-                # ctime on the TIFF itself, which invalidates exact Mask plans while
-                # another request is decoding the same warm localized source.
-                _touch_pyramid_access_marker(local)
-            return local
-        with _pyramid_cache_flight(local):
-            if _cached_pyramid_ready(local, source_size):
-                with suppress(OSError):
-                    _touch_pyramid_access_marker(local)
-                return local
-            with _PYRAMID_CACHE_MUTATION_LOCK:
-                if _cached_pyramid_ready(local, source_size):
-                    with suppress(OSError):
-                        _touch_pyramid_access_marker(local)
-                    return local
-                if _regular_file_identity(path) != source_identity:
-                    return path
+    local, source = slot
+    if not _cached_pyramid_ready(local, source.size_bytes):
+        return None
+    with suppress(OSError):
+        # Keep LRU recency in a companion marker. Even an atime-only utime changes
+        # ctime on the TIFF itself, which invalidates exact Mask plans while
+        # another request is decoding the same warm localized source.
+        _touch_pyramid_access_marker(local)
+    return local
+
+
+def _copy_pyramid(path: str) -> str:
+    slot = _pyramid_cache_slot(path)
+    if slot is not None:
+        local, source = slot
+        try:
+            if not _cached_pyramid_ready(local, source.size_bytes):
                 os.makedirs(os.path.dirname(local), exist_ok=True)
-                _evict_pyramid_cache(source_size)
-                if not _copy_stable_pyramid(path, local, source_identity):
-                    return path
-                with suppress(OSError):
-                    _touch_pyramid_access_marker(local)
-                return local
-    except OSError:
-        return path  # degrade to the NFS path; never hard-fail
+                with _pyramid_cache_space(source.size_bytes):
+                    _copy_stable_pyramid(path, local, source)
+        except OSError as exc:
+            logger.warning("no local copy of pyramid %s: %s", path, exc)
+    return _localized_pyramid(path) or path
+
+
+def _pyramid_copy(path: str) -> Future[str]:
+    """The copy of this pyramid that is running or waiting its turn, or a new one."""
+    with _pyramid_copies_lock:
+        copy = _pyramid_copies.get(path)
+        if copy is None:
+            copy = _pyramid_copies[path] = _pyramid_copiers.submit(_copy_pyramid, path)
+            copy.add_done_callback(lambda _: _pyramid_copies.pop(path))
+        return copy
+
+
+def localize_pyramid(path: str) -> str:
+    """The local copy of a derived pyramid (see the note above); the original path for
+    anything else, and after any error, so that serving never fails here."""
+    return _localized_pyramid(path) or _pyramid_copy(path).result()
 
 
 async def _localize_pyramid_async(path: str) -> str:
-    """``localize_pyramid`` off the event loop. A cold populate copies a multi-GB
-    pyramid over NFS (~60s at the measured ~21MB/s barrel read rate); done inline
-    in an ``async def`` handler that blocks this worker's entire event loop, so
-    every other request routed to the process freezes for the duration. The warm
-    path is a couple of stats — the threadpool hop costs microseconds."""
+    """``localize_pyramid`` for a request. A cold multi-GB pyramid takes about a minute over
+    NFS; the requests that wait for it hold neither the event loop nor one of the threads
+    that all requests share."""
     from starlette.concurrency import run_in_threadpool  # lazy: service-only dep
 
-    return str(await run_in_threadpool(localize_pyramid, path))
+    localized = await run_in_threadpool(_localized_pyramid, path)
+    if localized is not None:
+        return localized
+    return await asyncio.shield(asyncio.wrap_future(_pyramid_copy(path)))
 
 
-def _parse_fusion_request(channels: str | None, channel_colors: str | None):
-    """Parse the multi-channel fusion query params shared by the image endpoints.
-
-    ``channels`` is a comma list of 0-based channel indices (the engine's -remap
-    is 1-based, so they are shifted). ``channel_colors`` is a comma list of hex LUT
-    colors already projected into the same selected-channel order.
-
-    Additive fusion is enabled ONLY for genuine multi-channel composites (2+
-    selected channels with at least one color): single-channel and grayscale
-    views keep the fast native display path. Composite channel/color cardinality
-    must match exactly. Returns (remap_channels_1based | None, selected_colors | None).
-    """
-    from ultra_deepagents.imaging import fusion
-
-    requested: list[int] | None = None
-    if channels is not None:
-        parts = channels.split(",")
-        if not parts or any(not part.strip() for part in parts):
-            raise ValueError("channel selection must be a comma-separated integer list")
-        try:
-            requested = [int(part.strip()) for part in parts]
-        except ValueError as exc:
-            raise ValueError("channel selection must contain only integers") from exc
-        if any(channel < 0 for channel in requested):
-            raise ValueError("channel selection indices must be nonnegative")
-        if len(set(requested)) != len(requested):
-            raise ValueError("channel selection must not contain duplicates")
-        if len(requested) > MAX_COMPOSITE_CHANNELS:
-            raise ValueError(
-                f"channel selection supports at most {MAX_COMPOSITE_CHANNELS} channels"
-            )
-    selected_colors: list | None = None
-    if channel_colors is not None:
-        color_parts = channel_colors.split(",")
-        if requested is None or any(not part.strip() for part in color_parts):
-            raise ValueError("channel colors require an explicit channel selection")
-        normalized_colors = [part.strip().removeprefix("#") for part in color_parts]
-        if any(
-            len(color) != 6 or any(character not in "0123456789abcdefABCDEF" for character in color)
-            for color in normalized_colors
-        ):
-            raise ValueError("channel colors must be six-digit hexadecimal colors")
-        selected_colors = [fusion.parse_hex_color(color) for color in normalized_colors]
-        if any(color is None for color in selected_colors):
-            raise ValueError("channel colors must be valid hexadecimal colors")
-
-    remap = [c + 1 for c in requested] if requested else None
-    if (
-        requested is not None
-        and selected_colors is not None
-        and len(selected_colors) != len(requested)
-    ):
-        raise ValueError("channel colors must match the selected channel count")
-    fuse = (
-        requested is not None
-        and len(requested) >= 1
-        and selected_colors is not None
-        and any(color is not None for color in selected_colors)
-    )
-    if not fuse:
-        return remap, None
-    return remap, selected_colors
-
-
-def _reject_repeated_selectors(request: Any, selectors: tuple[str, ...]) -> None:
-    """Reject repeated scientific selectors before localization or decoder work.
-
-    FastAPI otherwise keeps one value for scalar query parameters, which would make
-    ``t=0&t=1`` or two channel lists silently ambiguous.
-    """
-    query = request.query_params
-    for selector in selectors:
-        if len(query.getlist(selector)) > 1:
-            raise ValueError(f"repeated {selector} selector is not allowed")
-
-
-def _validate_tile_size(size: int) -> int:
-    if isinstance(size, bool) or size <= 0 or size > MAX_TILE_EDGE:
-        raise ValueError(f"tile size must be between 1 and {MAX_TILE_EDGE} pixels")
-    return size
-
-
-async def _validate_channel_range(runner: Any, path: str, remap: list[int] | None) -> None:
-    if remap is None:
+async def _check_channels(runner: Any, path: str, channels: list[int] | None) -> None:
+    if channels is None:
         return
     meta = await runner.call("meta", path)
-    channel_count = int(meta.get("image_num_c", 1) or 1)
-    if any(channel < 1 or channel > channel_count for channel in remap):
-        raise ValueError(f"channel selection is out of range for source C={channel_count}")
+    count = int(meta.get("image_num_c", 1) or 1)
+    if max(channels) > count:
+        raise ImageRequestError(f"channel selection is out of range for source C={count}")
 
 
-def _parse_histogram_channels(
-    *,
-    channel: int | None,
-    channels: str | None,
-    scope: str,
-) -> list[int]:
+def _histogram_channels(channel: int | None, channels: str | None, scope: str) -> list[int]:
     if channel is not None and channels is not None:
-        raise ValueError("histogram channel selectors are ambiguous")
-    if channels is not None:
-        parts = channels.split(",")
-        if not parts or any(part.strip() == "" for part in parts):
-            raise ValueError("histogram channels must be a comma-separated integer list")
-        try:
-            selected = [int(part) for part in parts]
-        except ValueError as exc:
-            raise ValueError("histogram channels must be integers") from exc
-    else:
-        selected = [0 if channel is None else int(channel)]
-    if any(value < 0 for value in selected):
-        raise ValueError("histogram channel indices must be nonnegative")
-    if len(set(selected)) != len(selected):
-        raise ValueError("duplicate histogram channel indices are not allowed")
+        raise ImageRequestError("histogram channel selectors are ambiguous")
+    check_indices(channel=channel)
+    selected = parse_channels(channels) or [channel or 0]
     if scope == "volume" and len(selected) != 1:
-        raise ValueError("volume histogram requires exactly one channel")
-    return selected
+        raise ImageRequestError("volume histogram requires exactly one channel")
+    return [index + 1 for index in selected]
 
 
 def create_app(runner: Any = None, *, prefer_real: bool = True):
     try:
-        from fastapi import FastAPI, HTTPException, Request, Response
+        from fastapi import HTTPException, Response
+
+        from ultra_deepagents.imaging.web import image_app
     except Exception as exc:  # pragma: no cover - exercised only without fastapi
         raise RuntimeError(
             "image service requires fastapi/uvicorn (install the 'imaging' extra)"
         ) from exc
-    # Endpoint annotations are postponed by ``from __future__ import annotations``;
-    # expose the lazily imported request type so FastAPI can resolve it without making
-    # FastAPI/Starlette an import-time dependency of this module.
-    globals()["Request"] = Request
 
     if runner is None:
         from ultra_deepagents.imaging.pool import ImagePool
 
         runner = ImagePool(prefer_real=prefer_real)
 
-    app = FastAPI(title="Ultra Image Service", version="0.1.0")
+    app = image_app("Ultra Image Service")
     app.state.runner = runner
     scalar_volume_budget = _WeightedByteBudget(_scalar_volume_inflight_budget_bytes())
     app.state.scalar_volume_budget = scalar_volume_budget
-
-    from fastapi.responses import JSONResponse
 
     class _ScalarBudgetResponse(Response):
         def __init__(self, *, budget: _WeightedByteBudget, weight: int, **kwargs: Any) -> None:
@@ -581,47 +463,12 @@ def create_app(runner: Any = None, *, prefer_real: bool = True):
             finally:
                 await self._budget.release(self._weight)
 
-    # The engine raises ValueError for inputs it cannot decode or render — most often a
-    # malformed/unsupported file that libbioimage reads as a 0-sized region (after the
-    # engine's own transient-retry). That is a property of the FILE, not a server fault,
-    # so map it to 422 instead of a 500: the client shows a clean "preview unavailable"
-    # and monitoring doesn't count an undecodable upload as a server error. Genuine bugs
-    # (any other exception) keep the default 500.
-    decode_error_markers = (
-        "empty region",
-        "cannot encode",
-        "cannot decode",
-        "unsupported",
-        "out of range",
-        "channel selection",
-        "channel colors",
-        "tile size",
-        "duplicate channel",
-        "repeated",
-        "multiple scenes",
-        "source plane input",
-        "source generation",
-        "decode work does not match",
-        "read count does not match",
-    )
-
-    @app.exception_handler(ValueError)
-    async def _engine_value_error(_request, exc: ValueError) -> Any:
-        message = str(exc)
-        if any(marker in message.lower() for marker in decode_error_markers):
-            return JSONResponse(
-                status_code=422,
-                content={"error": "image could not be decoded or rendered", "detail": message},
-            )
-        return JSONResponse(status_code=500, content={"error": "internal error", "detail": message})
-
     @app.get("/healthz")
     async def healthz() -> dict[str, Any]:
         return {"status": "ok", "workers": runner.workers}
 
     @app.get("/tile")
     async def tile(
-        request: Request,
         path: str,
         level: int = 0,
         col: int = 0,
@@ -632,19 +479,11 @@ def create_app(runner: Any = None, *, prefer_real: bool = True):
         channels: str | None = None,
         channel_colors: str | None = None,
     ):
-        _reject_repeated_selectors(
-            request,
-            ("level", "col", "row", "size", "t", "z", "channels", "channel_colors"),
-        )
-        if min(level, col, row, t, z) < 0:
-            raise HTTPException(
-                status_code=422,
-                detail="tile level, coordinates, time, and z must be nonnegative",
-            )
-        size = _validate_tile_size(size)
-        remap, fuse_colors = _parse_fusion_request(channels, channel_colors)
+        check_indices(level=level, col=col, row=row, t=t, z=z)
+        check_tile_size(size)
+        remap, fuse_colors = parse_fusion(channels, channel_colors)
         path = await _localize_pyramid_async(path)
-        await _validate_channel_range(runner, path, remap)
+        await _check_channels(runner, path, remap)
         png = await runner.call(
             "tile",
             path,
@@ -661,7 +500,6 @@ def create_app(runner: Any = None, *, prefer_real: bool = True):
 
     @app.get("/slice")
     async def slice_plane(
-        request: Request,
         path: str,
         z: int | None = None,
         t: int | None = None,
@@ -673,28 +511,10 @@ def create_app(runner: Any = None, *, prefer_real: bool = True):
         scalar_threshold_value: float | None = None,
         scalar_threshold_foreground: str = "above",
     ):
-        _reject_repeated_selectors(
-            request,
-            (
-                "z",
-                "t",
-                "level",
-                "channels",
-                "channel_colors",
-                "full_resolution",
-                "scalar_render_mode",
-                "scalar_threshold_value",
-                "scalar_threshold_foreground",
-            ),
-        )
-        if any(value is not None and value < 0 for value in (z, t, level)):
-            raise HTTPException(
-                status_code=422,
-                detail="slice level, time, and z must be nonnegative",
-            )
-        remap, fuse_colors = _parse_fusion_request(channels, channel_colors)
+        check_indices(z=z, t=t, level=level)
+        remap, fuse_colors = parse_fusion(channels, channel_colors)
         path = await _localize_pyramid_async(path)
-        await _validate_channel_range(runner, path, remap)
+        await _check_channels(runner, path, remap)
         # full_resolution=False (transient z-scrub frame) lets the engine pick a
         # bounded pyramid level; the settled view (True) reads the native plane so
         # pixel measurements stay exact. An explicit level always wins.
@@ -722,9 +542,11 @@ def create_app(runner: Any = None, *, prefer_real: bool = True):
         channels: str | None = None,
         channel_colors: str | None = None,
     ):
-        remap, fuse_colors = _parse_fusion_request(channels, channel_colors)
+        check_indices(z=z, level=level)
+        check_thumbnail_size(max_size)
+        remap, fuse_colors = parse_fusion(channels, channel_colors)
         path = await _localize_pyramid_async(path)
-        await _validate_channel_range(runner, path, remap)
+        await _check_channels(runner, path, remap)
         png = await runner.call(
             "thumbnail",
             path,
@@ -738,22 +560,16 @@ def create_app(runner: Any = None, *, prefer_real: bool = True):
 
     @app.get("/atlas")
     async def atlas(
-        request: Request,
         path: str,
         level: int | None = None,
         t: int = 0,
         channels: str | None = None,
         channel_colors: str | None = None,
     ):
-        _reject_repeated_selectors(request, ("level", "t", "channels", "channel_colors"))
-        if (level is not None and level < 0) or t < 0:
-            raise HTTPException(
-                status_code=422,
-                detail="atlas level and time must be nonnegative",
-            )
-        remap, fuse_colors = _parse_fusion_request(channels, channel_colors)
+        check_indices(level=level, t=t)
+        remap, fuse_colors = parse_fusion(channels, channel_colors)
         path = await _localize_pyramid_async(path)
-        await _validate_channel_range(runner, path, remap)
+        await _check_channels(runner, path, remap)
         if getattr(runner, "workers", 1) > 1:
             # Multiple worker processes: fan the per-plane reads out across the pool
             # (the binding's global lock serializes them within one worker, so this is
@@ -786,19 +602,15 @@ def create_app(runner: Any = None, *, prefer_real: bool = True):
     ) -> dict[str, Any]:
         normalized_scope = str(scope).strip().lower()
         if normalized_scope not in {"display", "volume"}:
-            raise ValueError("unsupported histogram scope")
-        selected = _parse_histogram_channels(
-            channel=channel,
-            channels=channels,
-            scope=normalized_scope,
-        )
+            raise ImageRequestError("unsupported histogram scope")
+        selected = _histogram_channels(channel, channels, normalized_scope)
         return cast(
             dict[str, Any],
             await runner.call(
                 "histogram",
                 await _localize_pyramid_async(path),
                 bins=bins,
-                channels=[value + 1 for value in selected],
+                channels=selected,
                 t=t,
                 scope=normalized_scope,
             ),
@@ -822,10 +634,7 @@ def create_app(runner: Any = None, *, prefer_real: bool = True):
         # ffmpeg runs as a bounded subprocess, off the libbioimage decode pool.
         from ultra_deepagents.imaging import video
 
-        try:
-            png = await video.extract_poster(path, time_seconds=t, max_size=max_size)
-        except video.VideoError as exc:
-            return Response(content=str(exc), media_type="text/plain", status_code=415)
+        png = await video.extract_poster(path, time_seconds=t, max_size=max_size)
         return Response(
             content=png, media_type=_PNG, headers={"Cache-Control": "private, max-age=3600"}
         )
@@ -841,6 +650,11 @@ def create_app(runner: Any = None, *, prefer_real: bool = True):
         plan = await runner.call("scalar_plan", path, channel=channel, t=t, sampling=sampling)
         output_bytes = validate_scalar_plan(plan)
         resident_bytes = output_bytes * _SCALAR_VOLUME_RESIDENT_MULTIPLIER
+        if resident_bytes > scalar_volume_budget.capacity:
+            raise SourceTooLargeError(
+                f"scalar volume needs {resident_bytes} bytes of memory; the service may use "
+                f"{scalar_volume_budget.capacity} for all volumes"
+            )
         if not await scalar_volume_budget.try_acquire(resident_bytes):
             raise HTTPException(
                 status_code=503,
@@ -882,30 +696,15 @@ def create_app(runner: Any = None, *, prefer_real: bool = True):
     # These serve the frontend HDF5 explorer (frontend/src/components/viewer/hdf5).
     # The Go control plane resolves file_id -> path + forwards dataset_path (+ the
     # per-endpoint params). Response shapes are the frozen FE wire contract
-    # (frontend/src/types.ts Hdf5* types). An unknown dataset -> 404; a non-numeric/
-    # non-tabular/unsupported dataset -> 422 (via the ValueError handler above; the
-    # reader raises messages carrying an "unsupported" marker). Heavy reads run in the
-    # pool (runner.call), bounded + downsampled inside imaging/hdf5.py.
-    from ultra_deepagents.imaging.hdf5 import Hdf5DatasetNotFound
-
-    def _not_found(exc: Exception):
-        return JSONResponse(
-            status_code=404, content={"error": "dataset not found", "detail": str(exc)}
-        )
-
+    # (frontend/src/types.ts Hdf5* types). Heavy reads run in the pool (runner.call), bounded +
+    # downsampled inside imaging/hdf5/.
     @app.get("/hdf5/dataset")
     async def hdf5_dataset(path: str, dataset_path: str, file_id: str = ""):
-        try:
-            return await runner.call("hdf5_dataset_summary", path, dataset_path, file_id=file_id)
-        except Hdf5DatasetNotFound as exc:
-            return _not_found(exc)
+        return await runner.call("hdf5_dataset_summary", path, dataset_path, file_id=file_id)
 
     @app.get("/hdf5/materials/dashboard")
     async def hdf5_materials_dashboard(path: str, file_id: str = ""):
-        try:
-            return await runner.call("hdf5_materials_dashboard", path, file_id=file_id)
-        except Hdf5DatasetNotFound as exc:
-            return _not_found(exc)
+        return await runner.call("hdf5_materials_dashboard", path, file_id=file_id)
 
     @app.get("/hdf5/preview/slice")
     async def hdf5_slice(
@@ -916,18 +715,15 @@ def create_app(runner: Any = None, *, prefer_real: bool = True):
         component: int = 0,
         feature_ids: str | None = None,
     ):
-        try:
-            png = await runner.call(
-                "hdf5_slice_png",
-                path,
-                dataset_path,
-                axis=axis,
-                index=index,
-                component=component,
-                feature_ids=feature_ids,
-            )
-        except Hdf5DatasetNotFound as exc:
-            return _not_found(exc)
+        png = await runner.call(
+            "hdf5_slice_png",
+            path,
+            dataset_path,
+            axis=axis,
+            index=index,
+            component=component,
+            feature_ids=feature_ids,
+        )
         return Response(
             content=png, media_type=_PNG, headers={"Cache-Control": "private, max-age=3600"}
         )
@@ -943,26 +739,20 @@ def create_app(runner: Any = None, *, prefer_real: bool = True):
         component: int = 0,
         feature_ids: str | None = None,
     ):
-        try:
-            png = await runner.call(
-                "hdf5_atlas_png",
-                path,
-                dataset_path,
-                component=component,
-                feature_ids=feature_ids,
-            )
-        except Hdf5DatasetNotFound as exc:
-            return _not_found(exc)
+        png = await runner.call(
+            "hdf5_atlas_png",
+            path,
+            dataset_path,
+            component=component,
+            feature_ids=feature_ids,
+        )
         return Response(
             content=png, media_type=_PNG, headers={"Cache-Control": "private, max-age=3600"}
         )
 
     @app.get("/hdf5/preview/scalar-volume")
     async def hdf5_scalar_volume(path: str, dataset_path: str, channel: int = 0):
-        try:
-            vol = await runner.call("hdf5_scalar_volume", path, dataset_path, channel=channel)
-        except Hdf5DatasetNotFound as exc:
-            return _not_found(exc)
+        vol = await runner.call("hdf5_scalar_volume", path, dataset_path, channel=channel)
         data, headers = _scalar_volume_envelope(vol)
         return Response(content=data, media_type="application/octet-stream", headers=headers)
 
@@ -970,32 +760,26 @@ def create_app(runner: Any = None, *, prefer_real: bool = True):
     async def hdf5_histogram(
         path: str, dataset_path: str, component: int = 0, bins: int = 24, file_id: str = ""
     ):
-        try:
-            return await runner.call(
-                "hdf5_histogram",
-                path,
-                dataset_path,
-                component=component,
-                bins=bins,
-                file_id=file_id,
-            )
-        except Hdf5DatasetNotFound as exc:
-            return _not_found(exc)
+        return await runner.call(
+            "hdf5_histogram",
+            path,
+            dataset_path,
+            component=component,
+            bins=bins,
+            file_id=file_id,
+        )
 
     @app.get("/hdf5/preview/table")
     async def hdf5_table(
         path: str, dataset_path: str, offset: int = 0, limit: int = 12, file_id: str = ""
     ):
-        try:
-            return await runner.call(
-                "hdf5_table",
-                path,
-                dataset_path,
-                offset=offset,
-                limit=limit,
-                file_id=file_id,
-            )
-        except Hdf5DatasetNotFound as exc:
-            return _not_found(exc)
+        return await runner.call(
+            "hdf5_table",
+            path,
+            dataset_path,
+            offset=offset,
+            limit=limit,
+            file_id=file_id,
+        )
 
     return app

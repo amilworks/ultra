@@ -369,6 +369,11 @@ type ControlRunTokenUsageFinalized struct {
 	FinalizedAt pgtype.Timestamptz `json:"finalized_at"`
 }
 
+type ControlSchemaVersion struct {
+	OnlyRow bool  `json:"only_row"`
+	Version int32 `json:"version"`
+}
+
 type ControlThread struct {
 	ThreadID     string             `json:"thread_id"`
 	UserID       string             `json:"user_id"`

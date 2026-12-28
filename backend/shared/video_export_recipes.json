@@ -1,0 +1,23 @@
+{
+  "_comment": "Requests for a video, the recipe that Go sends to the imaging worker, and its id: the SHA-256 of the recipe as Go writes it. The worker writes the recipe again and must arrive at the same id. A test in each language checks its side.",
+  "cases": [
+    {
+      "name": "channels without colors",
+      "request": {"mode":"z_sweep","profile":"complete","fixed_z":1,"fixed_t":1,"channels":[0,2],"scalar_render_mode":"intensity"},
+      "recipe": {"schema":"ultra.image-video-export-recipe.v1","renderer_revision":"ultra.slice-video-renderer.v1","resource_id":"file_stack","source":{"sha256":"5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef","size_bytes":4096},"axes":{"T":2,"C":3,"Z":4},"mode":"z_sweep","profile":"complete","fps":24,"source_frame_count":4,"frame_indices":[0,1,2,3],"fixed_z":1,"fixed_t":1,"strict_scalar_slice":false,"channels":[0,2],"channel_colors":[],"enhancement":"","negative":false,"scalar_render_mode":"intensity","scalar_threshold_value":null,"scalar_threshold_foreground":"","full_resolution":false,"max_frame_edge":1024},
+      "render_id": "9f33a3c55b87ad796247d2981d9983c1d61de42b53dbe004f5a8b0d510be2027"
+    },
+    {
+      "name": "channels with colors",
+      "request": {"mode":"time_series","profile":"preview","fixed_z":3,"fixed_t":0,"channels":[2,0],"channel_colors":["#FF0000","#00ffff"],"scalar_render_mode":"intensity"},
+      "recipe": {"schema":"ultra.image-video-export-recipe.v1","renderer_revision":"ultra.slice-video-renderer.v1","resource_id":"file_stack","source":{"sha256":"5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef","size_bytes":4096},"axes":{"T":2,"C":3,"Z":4},"mode":"time_series","profile":"preview","fps":24,"source_frame_count":2,"frame_indices":[0,1],"fixed_z":3,"fixed_t":0,"strict_scalar_slice":false,"channels":[2,0],"channel_colors":["#ff0000","#00ffff"],"enhancement":"","negative":false,"scalar_render_mode":"intensity","scalar_threshold_value":null,"scalar_threshold_foreground":"","full_resolution":false,"max_frame_edge":1024},
+      "render_id": "bf2fc95fd3de9262ec6be131d8cc661310bc89c17896ecdcd917f52d679ac443"
+    },
+    {
+      "name": "a mask above a small threshold",
+      "request": {"mode":"z_sweep","profile":"complete","fixed_z":0,"fixed_t":0,"channels":[1],"scalar_render_mode":"mask","scalar_threshold_value":5e-05,"scalar_threshold_foreground":"above"},
+      "recipe": {"schema":"ultra.image-video-export-recipe.v1","renderer_revision":"ultra.slice-video-renderer.v1","resource_id":"file_stack","source":{"sha256":"5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef","size_bytes":4096},"axes":{"T":2,"C":3,"Z":4},"mode":"z_sweep","profile":"complete","fps":24,"source_frame_count":4,"frame_indices":[0,1,2,3],"fixed_z":0,"fixed_t":0,"strict_scalar_slice":false,"channels":[1],"channel_colors":[],"enhancement":"","negative":false,"scalar_render_mode":"mask","scalar_threshold_value":5e-05,"scalar_threshold_foreground":"above","full_resolution":false,"max_frame_edge":1024},
+      "render_id": "4f7b365f0a67d67bca8739aa47fffe69c301bc00aa7dcd6806a058739ca16868"
+    }
+  ]
+}

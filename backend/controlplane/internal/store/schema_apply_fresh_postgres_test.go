@@ -1,8 +1,10 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"strings"
 	"testing"
@@ -12,27 +14,24 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// TestApplyPostgresSchemaOnFreshDatabase applies the consolidated schema.sql
-// to a brand-new, empty database. The routine store Postgres tests reuse an
-// already-migrated database, which can hide ordering defects between dependent
-// DDL statements. Only a truly fresh apply exercises the statement order end
-// to end.
-func TestApplyPostgresSchemaOnFreshDatabase(t *testing.T) {
+// freshPostgresDatabase creates an empty database that is dropped after the test.
+func freshPostgresDatabase(t *testing.T) (context.Context, *pgxpool.Pool) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	defer cancel()
+	t.Cleanup(cancel)
 	admin := testdb.Pool(t)
 
 	name := fmt.Sprintf("ultra_fresh_apply_%d", time.Now().UnixNano())
 	if _, err := admin.Exec(ctx, "CREATE DATABASE "+name); err != nil {
 		t.Fatalf("create fresh database: %v", err)
 	}
-	defer func() {
+	t.Cleanup(func() {
 		dropCtx, dropCancel := context.WithTimeout(context.Background(), time.Minute)
 		defer dropCancel()
 		if _, err := admin.Exec(dropCtx, "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)"); err != nil {
 			t.Errorf("drop fresh database %s: %v", name, err)
 		}
-	}()
+	})
 
 	parsed, err := url.Parse(testdb.DatabaseURL(t))
 	if err != nil {
@@ -43,8 +42,87 @@ func TestApplyPostgresSchemaOnFreshDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pgxpool.New(fresh): %v", err)
 	}
-	defer fresh.Close()
+	t.Cleanup(fresh.Close)
+	return ctx, fresh
+}
 
+func TestPostgresSchemaVersionDecidesWhetherTheProgramStarts(t *testing.T) {
+	ctx, db := freshPostgresDatabase(t)
+	var logs bytes.Buffer
+	defaultLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(defaultLogger)
+
+	migrate := func() {
+		t.Helper()
+		if err := ApplyPostgresSchema(ctx, db); err != nil {
+			t.Fatalf("ApplyPostgresSchema: %v", err)
+		}
+	}
+	record := func(version int) {
+		t.Helper()
+		if _, err := db.Exec(ctx, "UPDATE control_schema_version SET version = $1", version); err != nil {
+			t.Fatalf("record version %d: %v", version, err)
+		}
+	}
+	requireVersion := func(want int) {
+		t.Helper()
+		version, recorded, err := recordedSchemaVersion(ctx, db)
+		if err != nil || !recorded || version != want {
+			t.Fatalf("recorded version = %d (recorded %v, err %v), want %d", version, recorded, err, want)
+		}
+	}
+	requireStart := func() {
+		t.Helper()
+		if err := VerifyPostgresSchema(ctx, db); err != nil {
+			t.Fatalf("VerifyPostgresSchema: %v", err)
+		}
+	}
+
+	if err := VerifyPostgresSchema(ctx, db); err == nil || !strings.Contains(err.Error(), "ultra-control migrate") {
+		t.Fatalf("empty database: err = %v, want a refusal that names the command", err)
+	}
+
+	migrate()
+	requireVersion(SchemaVersion)
+	logs.Reset()
+	requireStart()
+	if logs.Len() != 0 {
+		t.Fatalf("a database with a recorded version logs %q, want nothing", logs.String())
+	}
+
+	record(SchemaVersion - 1)
+	if err := VerifyPostgresSchema(ctx, db); err == nil || !strings.Contains(err.Error(), "ultra-control migrate") {
+		t.Fatalf("older database: err = %v, want a refusal that names the command", err)
+	}
+	migrate()
+	requireVersion(SchemaVersion)
+	requireStart()
+
+	// After a rollback the program is older than the database, and it migrates first.
+	record(SchemaVersion + 1)
+	requireStart()
+	migrate()
+	requireVersion(SchemaVersion + 1)
+	requireStart()
+
+	if _, err := db.Exec(ctx, "DROP TABLE control_schema_version"); err != nil {
+		t.Fatalf("drop version table: %v", err)
+	}
+	logs.Reset()
+	requireStart()
+	if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "ultra-control migrate") {
+		t.Fatalf("a database without a version logs %q, want a warning that names the command", logs.String())
+	}
+}
+
+// TestApplyPostgresSchemaOnFreshDatabase applies the consolidated schema.sql
+// to a brand-new, empty database. The routine store Postgres tests reuse an
+// already-migrated database, which can hide ordering defects between dependent
+// DDL statements. Only a truly fresh apply exercises the statement order end
+// to end.
+func TestApplyPostgresSchemaOnFreshDatabase(t *testing.T) {
+	ctx, fresh := freshPostgresDatabase(t)
 	if err := ApplyPostgresSchema(ctx, fresh); err != nil {
 		t.Fatalf("ApplyPostgresSchema on a fresh database: %v", err)
 	}

@@ -135,7 +135,7 @@ const ISSUE_NAMES: Record<string, string> = {
 
 /** Healthy consumers that are waiting for work fold away after this many. */
 const CONSUMERS_SHOWN = 6;
-/** How many runs Admin asks the server for. The server searches in no more than these either. */
+/** How many runs Admin asks the server for. */
 const RUNS_ASKED_FOR = 250;
 /** The events worth reading in place are the latest ones. */
 const EVENTS_SHOWN = 12;
@@ -214,16 +214,12 @@ const eventDetail = (event: RunEvent): string | null => {
   return null;
 };
 
-/** By the hour. A server that sends the whole day as one amount has nothing to draw: the figures below say it. */
 function UsageCard({ buckets }: { buckets: AdminUsageBucket[] }) {
   const series = useMemo(
     () => buckets.map((bucket) => ({ ...bucket, hour: formatHour(bucket.bucket_start) })),
     [buckets]
   );
   const busy = series.some((row) => USAGE_SERIES.some((key) => row[key] > 0));
-  if (series.length < 2) {
-    return null;
-  }
   return (
     <AdminCard title="Runs and uploads, last 24 hours" note="Counted by the hour they started.">
       {busy ? (
@@ -648,7 +644,7 @@ function RunsCard(props: AdminOperationsProps) {
       )}
       {runs.length >= RUNS_ASKED_FOR && !runQuery.trim() ? (
         <p className="mt-3 pl-3 text-small text-muted-foreground">
-          {`The ${formatCount(runs.length)} most recently updated. Search looks only in these.`}
+          {`The ${formatCount(runs.length)} most recently updated. Search finds the older ones too.`}
         </p>
       ) : null}
     </AdminCard>
@@ -695,7 +691,7 @@ function ActivityCard({ activity }: { activity: AdminActivityPeriod[] }) {
 function ToolsCard({ tools }: { tools: AdminOverviewResponse["tool_usage_7d"] }) {
   const most = Math.max(0, ...tools.map((tool) => tool.count));
   return (
-    <AdminCard title="Tools chosen for runs" note="All runs that had each tool, and how many of those runs failed.">
+    <AdminCard title="Tools used, last 7 days" note="Runs that called each tool, and how many of those runs failed.">
       {most > 0 ? (
         <AdminBars
           bars={tools.map((tool) => ({
@@ -707,7 +703,7 @@ function ToolsCard({ tools }: { tools: AdminOverviewResponse["tool_usage_7d"] })
           }))}
         />
       ) : (
-        <NoData className="h-24">No run has had a tool chosen for it</NoData>
+        <NoData className="h-24">No run has called a tool in the last 7 days</NoData>
       )}
     </AdminCard>
   );

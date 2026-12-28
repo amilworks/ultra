@@ -6,10 +6,10 @@ this directory. The skill routes to architecture, transport, and incident detail
 only when they apply.
 
 - Run Go commands from this module. Root `make control-*` targets delegate here.
-- Wiring belongs in `internal/app`; HTTP in `internal/httpapi`; durable behavior in `internal/runcontrol` and `internal/store`; transport in `internal/eventbus`.
+- Wiring belongs in `internal/app`; HTTP in `internal/httpapi`; durable behavior in `internal/runcontrol` (runs), `internal/resources` (files) and `internal/store`; transport in `internal/eventbus`.
 - Derive the principal from authenticated context. Use owner-scoped store methods for user paths. An invalid presented worker token must not fall through to user access.
 - Keep shared behavior consistent across PostgreSQL and memory implementations. A memory test does not establish PostgreSQL transaction, constraint, or locking behavior.
-- `internal/store/schema.sql` is applied as a whole. Make DDL repeatable, bound one-time work, and keep migration mirrors and sqlc sources consistent. A down migration removes only what its paired up migration creates.
+- `internal/store/schema.sql` is applied as a whole. Make DDL repeatable, bound one-time work, raise `store.SchemaVersion` with every change, and keep the sqlc sources consistent.
 - Preserve durable-commit-before-ACK, idempotent replay, store sequence ordering, fenced leases, and transient-error retention. Review matching Python producers when changing event fields or transport configuration.
 - Regenerate sqlc after editing its sources. Use the [verification guide](../../.agents/guidance/verification.md) to select unit, real PostgreSQL/NATS, and generation checks.
 

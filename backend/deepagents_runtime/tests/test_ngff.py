@@ -213,6 +213,45 @@ def test_reader_composes_dataset_then_global_transforms_and_exposes_units(tmp_pa
     assert viewer["phys"]["pixel_units"][:2] == ["nanometer", "micrometer"]
 
 
+@pytest.mark.parametrize(
+    ("units", "sent", "mode"),
+    [
+        (("nanometer", "micrometer", "micrometer"), None, "mixed"),
+        (("micrometer", "micrometer", "micrometer"), None, "physical"),
+        ((None, "micrometer", "micrometer"), ("voxel", "micrometer", "micrometer"), "mixed"),
+        ((None, None, None), ("voxel", "voxel", "voxel"), "voxel"),
+    ],
+)
+def test_viewer_info_names_the_unit_of_every_axis(tmp_path, units, sent, mode):
+    from ultra_deepagents.ngff.reader import open_ngff
+    from ultra_deepagents.ngff.viewerinfo import build_ngff_viewer_info
+
+    path = str(tmp_path / "volume.ome.zarr")
+    group = zarr.open_group(path, mode="w", zarr_format=2)
+    group.create_array("0", shape=(4, 8, 8), chunks=(4, 8, 8), dtype="uint8")
+    group.attrs["multiscales"] = [
+        {
+            "version": "0.4",
+            "axes": [
+                {"name": name, "type": "space", **({"unit": unit} if unit else {})}
+                for name, unit in zip("zyx", units, strict=True)
+            ],
+            "datasets": [
+                {
+                    "path": "0",
+                    "coordinateTransformations": [{"type": "scale", "scale": [300, 0.25, 0.25]}],
+                }
+            ],
+        }
+    ]
+
+    info = build_ngff_viewer_info(open_ngff(path))
+    assert info["decodable"] is True and info["preview_supported"] is True
+    assert info["metadata"]["physical_spacing"] == {"x": 0.25, "y": 0.25, "z": 300.0}
+    assert info["metadata"]["spacing_units"] == dict(zip("zyx", sent or units, strict=True))
+    assert info["phys"]["units"] == mode
+
+
 def test_reader_rejects_unsupported_order_or_dimension(tmp_path):
     from ultra_deepagents.ngff.reader import NgffError, open_ngff
 
@@ -392,7 +431,8 @@ def test_reader_rejects_custom_non_singleton_axis_but_drops_lossless_singleton(t
 
 
 def test_reader_rejects_out_of_range_plane_and_level_indices(tmp_path):
-    from ultra_deepagents.ngff.reader import NgffError, open_ngff
+    from ultra_deepagents.imaging.errors import ImageRequestError
+    from ultra_deepagents.ngff.reader import open_ngff
     from ultra_deepagents.ngff.render import render_slice_png, render_tile_png
 
     path = str(tmp_path / "strict-indices.ome.zarr")
@@ -406,29 +446,15 @@ def test_reader_rejects_out_of_range_plane_and_level_indices(tmp_path):
         ({"level": 1}, "multiscale level 1"),
         ({"level": -1}, "multiscale level -1"),
     ]:
-        with pytest.raises(NgffError, match=message):
+        with pytest.raises(ImageRequestError, match=message):
             image.read_plane(**kwargs)
 
-    with pytest.raises(NgffError, match="region.*outside"):
+    with pytest.raises(ImageRequestError, match="region.*outside"):
         image.read_region(level=0, y0=0, y1=9, x0=0, x1=1)
-    with pytest.raises(NgffError, match="c index 2"):
+    with pytest.raises(ImageRequestError, match="c index 2"):
         render_slice_png(image, channels=[2])
-    with pytest.raises(NgffError, match="multiscale level 3"):
+    with pytest.raises(ImageRequestError, match="multiscale level 3"):
         render_tile_png(image, level=3, col=0, row=0)
-
-
-def test_service_channel_parser_rejects_malformed_tokens_instead_of_selecting_all():
-    from ultra_deepagents.imaging.constants import MAX_COMPOSITE_CHANNELS
-    from ultra_deepagents.ngff.service import _parse_channels
-
-    assert _parse_channels("0, 2") == [0, 2]
-    for malformed in ("", ",", "abc", "0,bad", "-1", "0,,1"):
-        with pytest.raises(ValueError):
-            _parse_channels(malformed)
-    with pytest.raises(ValueError, match="duplicates"):
-        _parse_channels("0,0")
-    with pytest.raises(ValueError, match=rf"at most {MAX_COMPOSITE_CHANNELS}"):
-        _parse_channels(",".join(str(index) for index in range(MAX_COMPOSITE_CHANNELS + 1)))
 
 
 @pytest.mark.parametrize("route", ["/slice", "/tile"])
@@ -504,6 +530,25 @@ def test_ngff_viewerinfo_preserves_ome_channel_defaults_in_canonical_shape(tmp_p
     assert viewer["display_defaults"]["channel_colors"] == ["#0000FF", "#00FF00", "#FF0000"]
     assert "channel_color" in viewer["viewer"]["display_capabilities"]
     assert "channel_lut_transport" in viewer["viewer"]["display_capabilities"]
+
+
+def test_a_missing_value_is_drawn_black(tmp_path):
+    import zarr
+    from PIL import Image
+    from ultra_deepagents.ngff.reader import open_ngff
+    from ultra_deepagents.ngff.render import render_slice_png
+
+    path = str(tmp_path / "missing.ome.zarr")
+    _write_single_level_ngff(path, dataset_transforms=[{"type": "scale", "scale": [1, 1]}])
+    values = np.linspace(0.0, 1.0, 24, dtype="float32").reshape(4, 6)
+    values[2, 3] = np.nan
+    zarr.open_group(path, mode="a").create_array("0", data=values, overwrite=True)
+
+    with np.errstate(invalid="raise"):  # what NaN is as a byte depends on the processor
+        pixels = np.asarray(Image.open(io.BytesIO(render_slice_png(open_ngff(path)))))
+
+    assert pixels[2, 3] == 0
+    assert pixels[2, 2] > 0 and pixels[2, 4] > pixels[2, 2]
 
 
 def test_ngff_default_policy_caps_viewer_and_thumbnail_plane_reads(tmp_path, monkeypatch):
@@ -823,6 +868,9 @@ def test_first_tile_contrast_reads_only_bounded_smallest_level_patches(tmp_path)
     accesses = []
 
     class TrackingArray:
+        def __getattr__(self, name):
+            return getattr(underlying, name)
+
         def __getitem__(self, index):
             accesses.append(index)
             return underlying[index]

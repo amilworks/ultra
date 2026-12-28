@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 
+# The Go server refuses the same: backend/shared/imaging_limits.json.
 MAX_COMPOSITE_CHANNELS = 8
 MAX_TILE_EDGE = 1024
 MAX_VIEWERINFO_SIGNAL_CHANNELS = 8

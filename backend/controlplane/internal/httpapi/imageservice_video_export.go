@@ -17,11 +17,14 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/nifti"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -33,7 +36,11 @@ const (
 	videoExportPreviewFrameLimit  = 240
 	videoExportCompleteFrameLimit = 1200
 	videoExportMarkerMaxBytes     = 1 << 20
-	videoExportRequeueAfter       = 10 * time.Minute
+
+	// A marker that has not changed for this long belongs to a job that is gone. The worker writes its marker again
+	// as frames are done; its longest wait, for the encoder, is five minutes.
+	videoExportRequeueAfter = 10 * time.Minute
+	videoExportStalledCode  = "video_export_stalled"
 )
 
 var videoExportRenderIDPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -82,10 +89,24 @@ type videoExportRecipe struct {
 	Enhancement               string                    `json:"enhancement"`
 	Negative                  bool                      `json:"negative"`
 	ScalarRenderMode          string                    `json:"scalar_render_mode"`
-	ScalarThresholdValue      *float64                  `json:"scalar_threshold_value"`
+	ScalarThresholdValue      *videoExportNumber        `json:"scalar_threshold_value"`
 	ScalarThresholdForeground string                    `json:"scalar_threshold_foreground"`
 	FullResolution            bool                      `json:"full_resolution"`
 	MaxFrameEdge              int                       `json:"max_frame_edge"`
+}
+
+// videoExportNumber is written as Python writes a number, because the worker hashes the recipe again.
+type videoExportNumber float64
+
+func (number videoExportNumber) MarshalJSON() ([]byte, error) {
+	value := float64(number)
+	if value == 0 {
+		return []byte("0"), nil // without the sign of a negative zero
+	}
+	if math.Abs(value) < 1e-4 {
+		return strconv.AppendFloat(nil, value, 'e', -1, 64), nil
+	}
+	return json.Marshal(value)
 }
 
 type videoExportArtifact struct {
@@ -245,23 +266,23 @@ func canonicalVideoExportJSON(value any) ([]byte, error) {
 	return bytes.TrimSuffix(buffer.Bytes(), []byte{'\n'}), nil
 }
 
-func (deps ServerDeps) resolveVideoExportAxes(ctx context.Context, authorization uploadServingAuthorization, sourcePath string) (videoExportAxes, error) {
-	if t, c, z, ok := catalogImageSelectorLimits(authorization.record); ok {
+func (deps ServerDeps) resolveVideoExportAxes(ctx context.Context, source imageSource) (videoExportAxes, error) {
+	if t, c, z, ok := catalogImageSelectorLimits(source.record); ok {
 		return videoExportAxes{T: t, C: c, Z: z}, nil
 	}
-	if isNiftiUpload(authorization.record.OriginalName, authorization.record.ContentType) {
-		geometry, err := readNiftiHeaderGeometry(sourcePath)
+	if source.reader == readerGo {
+		geometry, err := nifti.ReadGeometry(source.path)
 		if err != nil {
 			return videoExportAxes{}, err
 		}
-		return videoExportAxes{T: geometry.timeCount, C: geometry.channelCount, Z: geometry.depth}, nil
+		return videoExportAxes{T: geometry.TimeCount, C: geometry.ChannelCount, Z: geometry.Depth}, nil
 	}
 	var info map[string]any
 	var err error
-	if deps.servesViaNgff(authorization.record, sourcePath) {
-		info, err = deps.ngffService().viewerInfo(ctx, sourcePath, deps.imageCache)
+	if source.reader == readerNgff {
+		info, err = deps.ngffService().viewerInfo(ctx, source.path, deps.imageCache)
 	} else {
-		info, _, _, _, err = deps.sourceImageServiceViewerInfo(ctx, sourcePath)
+		info, _, _, _, err = deps.sourceImageServiceViewerInfo(ctx, source.path)
 	}
 	if err != nil {
 		return videoExportAxes{}, err
@@ -290,8 +311,9 @@ func canonicalVideoExportRecipe(record resourceRecord, axes videoExportAxes, req
 	if err := validateVideoExportChannels(request.Channels, request.ChannelColors, axes.C); err != nil {
 		return videoExportRecipe{}, "", err
 	}
-	for index := range request.ChannelColors {
-		request.ChannelColors[index] = strings.ToLower(request.ChannelColors[index])
+	colors := make([]string, len(request.ChannelColors)) // never null: the worker accepts only a list
+	for index, color := range request.ChannelColors {
+		colors[index] = strings.ToLower(color)
 	}
 	strictScalar := isNiftiUpload(record.OriginalName, record.ContentType)
 	if strictScalar && len(request.Channels) != 1 {
@@ -361,11 +383,11 @@ func canonicalVideoExportRecipe(record resourceRecord, axes videoExportAxes, req
 		FixedT:                    request.FixedT,
 		StrictScalarSlice:         strictScalar,
 		Channels:                  append([]int(nil), request.Channels...),
-		ChannelColors:             append([]string(nil), request.ChannelColors...),
+		ChannelColors:             colors,
 		Enhancement:               strings.TrimSpace(request.Enhancement),
 		Negative:                  request.Negative,
 		ScalarRenderMode:          request.ScalarRenderMode,
-		ScalarThresholdValue:      request.ScalarThresholdValue,
+		ScalarThresholdValue:      (*videoExportNumber)(request.ScalarThresholdValue),
 		ScalarThresholdForeground: request.ScalarThresholdForeground,
 		FullResolution:            false,
 		MaxFrameEdge:              1024,
@@ -479,12 +501,12 @@ func validVideoExportManifest(manifest videoExportManifest, record resourceRecor
 		Profile:                   manifest.Recipe.Profile,
 		FixedZ:                    manifest.Recipe.FixedZ,
 		FixedT:                    manifest.Recipe.FixedT,
-		Channels:                  append([]int(nil), manifest.Recipe.Channels...),
-		ChannelColors:             append([]string(nil), manifest.Recipe.ChannelColors...),
+		Channels:                  manifest.Recipe.Channels,
+		ChannelColors:             manifest.Recipe.ChannelColors,
 		Enhancement:               manifest.Recipe.Enhancement,
 		Negative:                  manifest.Recipe.Negative,
 		ScalarRenderMode:          manifest.Recipe.ScalarRenderMode,
-		ScalarThresholdValue:      manifest.Recipe.ScalarThresholdValue,
+		ScalarThresholdValue:      (*float64)(manifest.Recipe.ScalarThresholdValue),
 		ScalarThresholdForeground: manifest.Recipe.ScalarThresholdForeground,
 	})
 	if err != nil || rebuiltID != renderID || !reflect.DeepEqual(rebuilt, manifest.Recipe) {
@@ -494,7 +516,7 @@ func validVideoExportManifest(manifest videoExportManifest, record resourceRecor
 }
 
 func (deps ServerDeps) videoExportStatus(root string, record resourceRecord, renderID string) (videoExportResponse, bool) {
-	derived := filepath.Join(root, resourceDerivedDir)
+	derived := filepath.Join(root, resources.DerivedDir)
 	manifestPath := filepath.Join(derived, videoExportManifestName(record.FileID, renderID))
 	var manifest videoExportManifest
 	if readStrictVideoExportJSON(manifestPath, &manifest) == nil && validVideoExportManifest(manifest, record, renderID) {
@@ -507,9 +529,12 @@ func (deps ServerDeps) videoExportStatus(root string, record resourceRecord, ren
 			return response, true
 		}
 	}
+	var stalled *videoExportResponse
 	for _, state := range []string{"failed", "progress", "queued"} {
+		path := filepath.Join(derived, videoExportMarkerName(record.FileID, renderID, state))
+		info, err := regularFileInfo(path)
 		var marker videoExportMarker
-		if readStrictVideoExportJSON(filepath.Join(derived, videoExportMarkerName(record.FileID, renderID, state)), &marker) != nil {
+		if err != nil || readStrictVideoExportJSON(path, &marker) != nil {
 			continue
 		}
 		if marker.RenderID != renderID || marker.ResourceID != record.FileID || marker.Source.SHA256 != strings.ToLower(strings.TrimSpace(record.SHA256)) || marker.Source.SizeBytes != record.SizeBytes || marker.FramesTotal < 1 || marker.SourceFrames < marker.FramesTotal {
@@ -527,14 +552,32 @@ func (deps ServerDeps) videoExportStatus(root string, record resourceRecord, ren
 			Sampled:         marker.FramesTotal < marker.SourceFrames,
 			ErrorCode:       marker.Code,
 		}
-		return response, true
+		if state == "failed" || time.Since(info.ModTime()) < videoExportRequeueAfter {
+			return response, true
+		}
+		if stalled == nil {
+			response.Status, response.ErrorCode = "failed", videoExportStalledCode
+			stalled = &response
+		}
+	}
+	if stalled != nil {
+		return *stalled, true
 	}
 	return videoExportResponse{}, false
 }
 
-func videoExportMarkerFresh(path string, now time.Time) bool {
-	info, err := regularFileInfo(path)
-	return err == nil && now.Sub(info.ModTime()) < videoExportRequeueAfter
+// answerExistingVideoExport answers with the video that is ready or on its way. One that failed can be made again.
+func (deps ServerDeps) answerExistingVideoExport(w http.ResponseWriter, authorization uploadServingAuthorization, renderID string) bool {
+	response, found := deps.videoExportStatus(authorization.root, authorization.record, renderID)
+	if !found || response.Status == "failed" {
+		return false
+	}
+	status := http.StatusAccepted
+	if response.Status == "ready" {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, response)
+	return true
 }
 
 func (deps ServerDeps) handleCreateUploadVideoExport(w http.ResponseWriter, r *http.Request) {
@@ -542,30 +585,19 @@ func (deps ServerDeps) handleCreateUploadVideoExport(w http.ResponseWriter, r *h
 	if !ok {
 		return
 	}
-	sourcePath, ok := resolveAuthorizedUploadStorage(w, authorization)
-	if !ok {
-		return
-	}
 	if deps.ImageJobs == nil {
 		deps.handleNotConfigured("video export requires the background image job queue")(w, r)
 		return
-	}
-	if !isNiftiUpload(authorization.record.OriginalName, authorization.record.ContentType) {
-		if deps.servesViaNgff(authorization.record, sourcePath) {
-			if strings.TrimSpace(deps.NgffServiceURL) == "" {
-				writeError(w, http.StatusServiceUnavailable, errNgffServiceNotConfigured)
-				return
-			}
-		} else if !deps.imageServiceConfigured() {
-			deps.handleNotConfigured("video export requires the configured scientific image service")(w, r)
-			return
-		}
 	}
 	var request videoExportCreateRequest
 	if !decodeStrictVideoExportRequest(w, r, &request) {
 		return
 	}
-	axes, err := deps.resolveVideoExportAxes(r.Context(), authorization, sourcePath)
+	source, ok := deps.resolveImageSource(w, r, authorization, opVideo)
+	if !ok {
+		return
+	}
+	axes, err := deps.resolveVideoExportAxes(r.Context(), source)
 	if err != nil {
 		writeImageSourceAuthorityError(w, r, err)
 		return
@@ -575,8 +607,7 @@ func (deps ServerDeps) handleCreateUploadVideoExport(w http.ResponseWriter, r *h
 		writeError(w, http.StatusUnprocessableEntity, err)
 		return
 	}
-	if response, found := deps.videoExportStatus(authorization.root, authorization.record, renderID); found && response.Status == "ready" {
-		writeJSON(w, http.StatusOK, response)
+	if deps.answerExistingVideoExport(w, authorization, renderID) {
 		return
 	}
 	rootHandle, err := os.OpenRoot(authorization.root)
@@ -585,24 +616,18 @@ func (deps ServerDeps) handleCreateUploadVideoExport(w http.ResponseWriter, r *h
 		return
 	}
 	defer rootHandle.Close()
-	lifecycleLock, err := acquireResourceLifecycleLock(r.Context(), rootHandle, authorization.record.FileID, "")
+	lifecycleLock, err := resources.AcquireLock(r.Context(), rootHandle, authorization.record.FileID, "")
 	if err != nil {
 		writeError(w, http.StatusConflict, errors.New("resource is no longer available for video export"))
 		return
 	}
-	defer lifecycleLock.release()
-	derived := filepath.Join(authorization.root, resourceDerivedDir)
-	queuedPath := filepath.Join(derived, videoExportMarkerName(authorization.record.FileID, renderID, "queued"))
-	progressPath := filepath.Join(derived, videoExportMarkerName(authorization.record.FileID, renderID, "progress"))
-	now := time.Now().UTC()
-	if videoExportMarkerFresh(queuedPath, now) || videoExportMarkerFresh(progressPath, now) {
-		response := videoExportResponseForRecipe(renderID, "queued", recipe)
-		if existing, found := deps.videoExportStatus(authorization.root, authorization.record, renderID); found {
-			response = existing
-		}
-		writeJSON(w, http.StatusAccepted, response)
+	defer lifecycleLock.Release()
+	if deps.answerExistingVideoExport(w, authorization, renderID) { // the worker held the lock until it was done
 		return
 	}
+	derived := filepath.Join(authorization.root, resources.DerivedDir)
+	queuedPath := filepath.Join(derived, videoExportMarkerName(authorization.record.FileID, renderID, "queued"))
+	progressPath := filepath.Join(derived, videoExportMarkerName(authorization.record.FileID, renderID, "progress"))
 	for _, state := range []string{"queued", "progress", "failed"} {
 		_ = os.Remove(filepath.Join(derived, videoExportMarkerName(authorization.record.FileID, renderID, state)))
 	}
@@ -615,7 +640,7 @@ func (deps ServerDeps) handleCreateUploadVideoExport(w http.ResponseWriter, r *h
 		Profile:      recipe.Profile,
 		SourceFrames: recipe.SourceFrameCount,
 		FramesTotal:  len(recipe.FrameIndices),
-		UpdatedAt:    now.Format(time.RFC3339Nano),
+		UpdatedAt:    time.Now().UTC().Format(time.RFC3339Nano),
 	}
 	if err := atomicWriteVideoExportJSON(queuedPath, marker); err != nil {
 		writeError(w, http.StatusInternalServerError, errors.New("video export queue marker could not be published"))
@@ -631,7 +656,7 @@ func (deps ServerDeps) handleCreateUploadVideoExport(w http.ResponseWriter, r *h
 		ResourceIDs: []string{authorization.record.FileID},
 		Metadata: domain.JSONMap{
 			"resource_id":       authorization.record.FileID,
-			"src_path":          sourcePath,
+			"src_path":          source.path,
 			"source_sha256":     recipe.Source.SHA256,
 			"source_size_bytes": recipe.Source.SizeBytes,
 			"render_id":         renderID,
@@ -684,7 +709,7 @@ func (deps ServerDeps) handleDownloadUploadVideoExport(w http.ResponseWriter, r 
 		writeError(w, http.StatusUnprocessableEntity, errors.New("invalid video export id"))
 		return
 	}
-	manifestPath := filepath.Join(authorization.root, resourceDerivedDir, videoExportManifestName(authorization.record.FileID, renderID))
+	manifestPath := filepath.Join(authorization.root, resources.DerivedDir, videoExportManifestName(authorization.record.FileID, renderID))
 	var manifest videoExportManifest
 	if readStrictVideoExportJSON(manifestPath, &manifest) != nil || !validVideoExportManifest(manifest, authorization.record, renderID) {
 		writeError(w, http.StatusNotFound, errors.New("video export not found"))
@@ -695,7 +720,7 @@ func (deps ServerDeps) handleDownloadUploadVideoExport(w http.ResponseWriter, r 
 		writeError(w, http.StatusConflict, errors.New("video export source failed integrity verification"))
 		return
 	}
-	artifactPath := filepath.Join(authorization.root, resourceDerivedDir, manifest.Artifact.Basename)
+	artifactPath := filepath.Join(authorization.root, resources.DerivedDir, manifest.Artifact.Basename)
 	info, err := regularFileInfo(artifactPath)
 	if err != nil || info.Size() != manifest.Artifact.SizeBytes || !verifiedFileDigest(artifactPath, manifest.Artifact.SHA256, info) {
 		writeError(w, http.StatusConflict, errors.New("video export failed integrity verification"))

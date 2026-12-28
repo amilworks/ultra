@@ -2,15 +2,11 @@ package httpapi
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/crc32"
 	"image"
-	"image/color"
 	_ "image/gif"
 	_ "image/jpeg"
 	"image/png"
@@ -30,6 +26,10 @@ import (
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/cifti"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/nifti"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/rasterhead"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/scene3d"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 	"github.com/go-chi/chi/v5"
 	_ "golang.org/x/image/bmp"
@@ -45,32 +45,16 @@ const pyramidPlainImageMinBytes = 16 << 20 // 16 MiB
 const (
 	thumbnailMaxDimension    = 512
 	thumbnailMaxEncodedBytes = int64(8 << 20)
-	rasterThumbnailMaxInput  = int64(32 << 20)
-	rasterThumbnailMaxPixels = int64(32_000_000)
-	rasterThumbnailMaxAxis   = 32_768
-	rasterThumbnailHeaderCap = int64(256 << 10)
-	rasterThumbnailMaxChunks = 1_024
 
 	niftiThumbnailMaxPlaneBytes   = int64(24 << 20)
 	niftiThumbnailMaxAxis         = 16_384
 	niftiThumbnailMaxGzipWork     = int64(256 << 20)
-	thumbnailDecodeBytesPerPixel  = int64(8)
 	defaultThumbnailInFlightBytes = int64(256 << 20)
 )
 
 var errThumbnailAdmission = errors.New("thumbnail in-flight byte budget is exhausted")
 
-func newThumbnailInFlightBudgetFromEnv() *byteAdmissionBudget {
-	maxBytes := defaultThumbnailInFlightBytes
-	if raw := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_THUMBNAIL_INFLIGHT_BYTES")); raw != "" {
-		if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil && parsed >= 0 {
-			maxBytes = parsed
-		}
-	}
-	return newByteAdmissionBudget(maxBytes)
-}
-
-var thumbnailInFlightBudget = newThumbnailInFlightBudgetFromEnv()
+var thumbnailInFlightBudget = byteAdmissionBudgetFromEnv("ULTRA_CONTROL_THUMBNAIL_INFLIGHT_BYTES", defaultThumbnailInFlightBytes)
 
 // This file routes the viewer-facing image endpoints (/viewer, /slice,
 // /scalar-volume) through the libbioimage image service when it is configured.
@@ -508,7 +492,7 @@ func preferredReaderDisplayChannels(value any, channelCount int) []int {
 func writeImageSourceAuthorityError(w http.ResponseWriter, r *http.Request, err error) {
 	status := http.StatusUnprocessableEntity
 	if !errors.Is(err, errMalformedImageViewerAxes) {
-		status = imageServiceErrorStatus(w, r, err)
+		status = imageErrorStatus(w, r, err)
 	}
 	writeError(w, status, &publicError{text: "authoritative source image metadata is unavailable", cause: err})
 }
@@ -518,24 +502,35 @@ func writeImageSourceAuthorityError(w http.ResponseWriter, r *http.Request, err 
 // when the source is not natively pyramidal, a derived pyramid's tile scheme is
 // folded in so the viewer can use the bounded DeepZoom path.
 func (deps ServerDeps) handleGetUploadViewerService(w http.ResponseWriter, r *http.Request) {
-	if !deps.imageServiceConfigured() {
-		deps.handleGetUploadViewer(w, r)
-		return
-	}
 	root, record, path, ok := deps.resolveUploadServingRequest(w, r)
 	if !ok {
 		return
 	}
+	source, err := deps.imageSource(record, path, opViewer)
+	if errors.Is(err, errNgffServiceNotConfigured) {
+		deps.writeImageSourceError(w, r, err)
+		return
+	}
+	if err != nil { // nobody here can show the file, but it can be downloaded
+		deps.writeUnsupportedFormatViewer(w, record)
+		return
+	}
+	// CIFTI is stored as NIfTI-2, but holds a matrix of brain places, not a volume. See cifti.go.
+	if source.format == formatCifti {
+		deps.writeCiftiViewer(w, record, path)
+		return
+	}
 	// NIfTI keeps the dedicated, volume-specialized medical viewer.
-	if isNiftiUpload(record.OriginalName, record.ContentType) {
-		deps.writeNiftiUploadViewer(w, root, record, path)
+	if source.format == formatNifti {
+		deps.writeNiftiUploadViewer(w, r, root, record, path)
 		return
 	}
 	// 3D scenes (Gaussian splats / point clouds) are served from a derived, chunked
 	// stream and must be routed BEFORE the libbioimage probe below: a .ply has no
 	// pixel geometry, so the engine can only 415 it and the undecodable path would
 	// then enqueue a pointless imgcnv transcode of a multi-gigabyte scene. See scene3d.go.
-	if info, isScene := scene3dPeek(record, path); isScene {
+	if source.format == formatScene {
+		info, _ := scene3d.Peek(record.OriginalName, path)
 		if scene3dCanDerive(record, info) {
 			deps.enqueueScene3dDerivation(r.Context(), root, record, path, "view")
 		}
@@ -545,7 +540,7 @@ func (deps ServerDeps) handleGetUploadViewerService(w http.ResponseWriter, r *ht
 	// OME-Zarr (and other ngff-served special formats) is served natively by the
 	// ngff-service — its viewer-info comes from the zarr store, and the Lens viewer
 	// consumes it identically to a libbioimage image.
-	if deps.servesViaNgff(record, path) {
+	if source.reader == readerNgff {
 		core, err := deps.ngffService().viewerInfo(r.Context(), path, deps.imageCache)
 		if err != nil {
 			if imageServiceUndecodable(err) {
@@ -559,11 +554,13 @@ func (deps ServerDeps) handleGetUploadViewerService(w http.ResponseWriter, r *ht
 		writeJSON(w, http.StatusOK, core)
 		return
 	}
-	if deps.ngffServiceUnavailable(record, path) {
-		writeError(w, http.StatusServiceUnavailable, errNgffServiceNotConfigured)
+	if source.reader == readerGo {
+		if !deps.writeNativeUploadViewer(w, record, path) {
+			deps.writeUnsupportedFormatViewer(w, record)
+		}
 		return
 	}
-	if prefersBioioReader(record.OriginalName) {
+	if source.format == formatMicroscope {
 		if preferred, admitted := deps.preferredBioioDerivedViewerInfo(r.Context(), root, record, path); admitted {
 			injectControlPlaneViewerFields(preferred, record)
 			writeJSON(w, http.StatusOK, preferred)
@@ -575,30 +572,23 @@ func (deps ServerDeps) handleGetUploadViewerService(w http.ResponseWriter, r *ht
 	}
 	core, err := deps.imageService().viewerInfo(r.Context(), path, deps.imageCache)
 	if err != nil {
-		// The engine recognized the file but cannot decode it (415/422): a permanent,
-		// format-level failure (e.g. a Leica .lif — registered but non-functional in
-		// this libbioimage build). The legacy native Go viewer supports only a small
-		// raster subset, so probe whether it can produce a real plane; if not, surface
-		// an explicit "unsupported" descriptor so the viewer shows a clear message +
-		// download instead of a broken 1x1 canvas with an endless spinner.
-		if imageServiceUndecodable(err) {
-			// Without authoritative source axes, an existing derivative cannot prove
-			// that it preserved C/T/Z shape. The legacy native Go viewer reads only a
-			// small raster subset; if it can produce a real plane, use it.
-			if info := uploadImageDescriptorForPath(path, record.ContentType); info.Width >= 2 && info.Height >= 2 {
-				deps.handleGetUploadViewer(w, r)
-				return
-			}
-			// Kick off a bioio transcode->pyramid conversion so a later open renders it
-			// (bypassing the extension allowlist — the engine already recognized but
-			// couldn't decode this image, e.g. a series-suffixed ".lif_15" name), and
-			// meanwhile show a calm "preview unavailable" card.
-			deps.enqueuePyramidDerivation(r.Context(), root, record, path, "transcode")
-			deps.writeUnsupportedFormatViewer(w, record)
+		// Without authoritative source axes, an existing derivative cannot prove
+		// that it preserved C/T/Z shape.
+		if source.standIn == readerGo && deps.writeNativeUploadViewer(w, record, path) {
 			return
 		}
-		// Transport error / sidecar outage: graceful fallback to the legacy native viewer.
-		deps.handleGetUploadViewer(w, r)
+		if !imageServiceUndecodable(err) {
+			writeImageError(w, r, err)
+			return
+		}
+		// The engine recognized the file but cannot decode it (415/422), e.g. a Leica
+		// .lif in this libbioimage build. Kick off a bioio transcode->pyramid conversion
+		// so a later open renders it (bypassing the extension allowlist), and meanwhile
+		// show a calm "preview unavailable" card. The browser plays videos itself.
+		if source.format != formatVideo {
+			deps.enqueuePyramidDerivation(r.Context(), root, record, path, "transcode")
+		}
+		deps.writeUnsupportedFormatViewer(w, record)
 		return
 	}
 	derivedPath, derivedInfo, derivedCompatible := deps.compatibleDerivedPyramid(
@@ -637,12 +627,16 @@ func (deps ServerDeps) handleGetUploadViewerService(w http.ResponseWriter, r *ht
 // rather than a broken 1x1 canvas stuck on "Loading…". axis_sizes is kept (zeroed) so
 // existing viewer-info parsers that read it unconditionally don't choke.
 func (deps ServerDeps) writeUnsupportedFormatViewer(w http.ResponseWriter, record resourceRecord) {
-	fileIDSegment := url.PathEscape(record.FileID)
-	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(record.OriginalName)), ".")
-	label := strings.ToUpper(ext)
+	label := strings.ToUpper(strings.TrimPrefix(filepath.Ext(record.OriginalName), "."))
 	if label == "" {
 		label = "this format"
 	}
+	deps.writeUndecodableViewer(w, record, fmt.Sprintf("%s files can't be previewed by the image engine yet. Download the original to open it in a desktop tool.", label))
+}
+
+func (deps ServerDeps) writeUndecodableViewer(w http.ResponseWriter, record resourceRecord, message string) {
+	fileIDSegment := url.PathEscape(record.FileID)
+	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(record.OriginalName)), ".")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"kind":             "unsupported",
 		"decodable":        false,
@@ -660,7 +654,7 @@ func (deps ServerDeps) writeUnsupportedFormatViewer(w http.ResponseWriter, recor
 		"service_urls": map[string]any{
 			"download": "/v2/resources/" + fileIDSegment + "/download",
 		},
-		"message": fmt.Sprintf("%s files can't be previewed by the image engine yet. Download the original to open it in a desktop tool.", label),
+		"message": message,
 	})
 }
 
@@ -696,32 +690,33 @@ func (deps ServerDeps) handleServeUploadSliceService(w http.ResponseWriter, r *h
 			writeError(w, http.StatusUnprocessableEntity, boundsErr)
 			return
 		}
-		path, resolved := resolveAuthorizedUploadStorage(w, authorization)
+		source, resolved := deps.resolveImageSource(w, r, authorization, opSlice)
 		if !resolved {
 			return
 		}
+		path := source.path
 		if !catalogBounds {
-			geometry, geometryErr := readNiftiHeaderGeometry(path)
+			geometry, geometryErr := nifti.ReadGeometry(path)
 			if geometryErr != nil {
-				writeError(w, http.StatusUnsupportedMediaType, geometryErr)
+				writeImageError(w, r, geometryErr)
 				return
 			}
 			if boundsErr := validateNiftiMPRBounds(
 				selection,
-				geometry.width,
-				geometry.height,
-				geometry.depth,
-				geometry.timeCount,
-				geometry.channelCount,
+				geometry.Width,
+				geometry.Height,
+				geometry.Depth,
+				geometry.TimeCount,
+				geometry.ChannelCount,
 			); boundsErr != nil {
 				writeError(w, http.StatusUnprocessableEntity, boundsErr)
 				return
 			}
 		}
-		if err := serveNiftiSliceAsPNG(w, path, r, niftiDecompressedSidecarIdentity{
+		if err := deps.serveNiftiSliceAsPNG(w, r, path, niftiDecompressedSidecarIdentity{
 			root: authorization.root, resourceID: record.FileID, sourceSHA256: record.SHA256,
 		}); err != nil {
-			writeError(w, http.StatusUnsupportedMediaType, err)
+			writeImageError(w, r, err)
 		}
 		return
 	}
@@ -740,25 +735,21 @@ func (deps ServerDeps) handleServeUploadSliceService(w http.ResponseWriter, r *h
 		writeError(w, http.StatusUnprocessableEntity, maskErr)
 		return
 	}
-	path, ok := resolveAuthorizedUploadStorage(w, authorization)
+	source, ok := deps.resolveImageSource(w, r, authorization, opSlice)
 	if !ok {
 		return
 	}
-	root := authorization.root
-	if !deps.imageServiceConfigured() && strings.TrimSpace(deps.NgffServiceURL) == "" {
-		if maskRequest.enabled {
-			deps.handleNotConfigured("mask slices require the configured source image service")(w, r)
+	root, path := authorization.root, source.path
+	if source.reader == readerGo {
+		if maskRequest.enabled || !legacyDisplayPhotoSliceAllowed(record, selectors, sliceOptions) {
+			deps.writeImageSourceError(w, r, fmt.Errorf("slices with selectors %w", errImageServiceNotConfigured))
 			return
 		}
-		if !legacyDisplayPhotoSliceAllowed(record, selectors, sliceOptions) {
-			deps.handleNotConfigured("scientific slices require the configured image service")(w, r)
-			return
-		}
-		deps.handleServeUpload(w, r)
+		serveUploadFile(w, r, record, path)
 		return
 	}
 	// OME-Zarr is rendered natively by the ngff-service from the store (bundle dir path).
-	if deps.servesViaNgff(record, path) {
+	if source.reader == readerNgff {
 		if maskRequest.enabled {
 			writeError(w, http.StatusUnprocessableEntity, errors.New("mask slices are unsupported for NGFF sources"))
 			return
@@ -770,22 +761,6 @@ func (deps ServerDeps) handleServeUploadSliceService(w http.ResponseWriter, r *h
 		selectors.apply(q)
 		copyQueryValueIfPresent(q, r.URL.Query(), "cache_key")
 		deps.ngffService().proxyPicture(w, r, deps.imageCache, "/slice", q, "", path)
-		return
-	}
-	if deps.ngffServiceUnavailable(record, path) {
-		writeError(w, http.StatusServiceUnavailable, errNgffServiceNotConfigured)
-		return
-	}
-	if !deps.imageServiceConfigured() {
-		if maskRequest.enabled {
-			deps.handleNotConfigured("mask slices require the configured source image service")(w, r)
-			return
-		}
-		if !legacyDisplayPhotoSliceAllowed(record, selectors, sliceOptions) {
-			deps.handleNotConfigured("scientific slices require the configured image service")(w, r)
-			return
-		}
-		deps.handleServeUpload(w, r)
 		return
 	}
 	maskMode := maskRequest.enabled
@@ -981,10 +956,6 @@ func parseMaskSliceRequest(r *http.Request) (maskSliceRequest, error) {
 // (microscopy z-stacks) by streaming the image service's raw scalar grid plus
 // its x-volume-* headers. NIfTI keeps its native loader.
 func (deps ServerDeps) handleGetUploadScalarVolumeService(w http.ResponseWriter, r *http.Request) {
-	if !deps.imageServiceConfigured() {
-		deps.handleGetUploadScalarVolume(w, r)
-		return
-	}
 	authorization, ok := deps.authorizeUploadServingRequest(w, r)
 	if !ok {
 		return
@@ -992,10 +963,6 @@ func (deps ServerDeps) handleGetUploadScalarVolumeService(w http.ResponseWriter,
 	record := authorization.record
 	if isNiftiUpload(record.OriginalName, record.ContentType) {
 		deps.serveAuthorizedNiftiScalarVolume(w, r, authorization)
-		return
-	}
-	path, ok := resolveAuthorizedUploadStorage(w, authorization)
-	if !ok {
 		return
 	}
 	channelIndex, err := parseExactScalarIndex(r, []string{"channel", "c"})
@@ -1008,9 +975,28 @@ func (deps ServerDeps) handleGetUploadScalarVolumeService(w http.ResponseWriter,
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
+	sampling, _, samplingErr := exactRawQueryValue(
+		r.URL.Query(),
+		[]string{"sampling"},
+		"scalar volume sampling",
+	)
+	if samplingErr != nil {
+		writeError(w, http.StatusBadRequest, samplingErr)
+		return
+	}
+	if sampling == "" {
+		sampling = "box"
+	} else if sampling != "box" && sampling != "nearest" {
+		writeError(w, http.StatusBadRequest, errors.New("scalar volume sampling must be box or nearest"))
+		return
+	}
+	source, ok := deps.resolveImageSource(w, r, authorization, opVolume)
+	if !ok {
+		return
+	}
 	_, timeCount, channelCount, _, authorityErr := deps.sourceImageServiceViewerInfo(
 		r.Context(),
-		path,
+		source.path,
 	)
 	if authorityErr != nil {
 		writeImageSourceAuthorityError(w, r, authorityErr)
@@ -1041,28 +1027,13 @@ func (deps ServerDeps) handleGetUploadScalarVolumeService(w http.ResponseWriter,
 		return
 	}
 	query := url.Values{
-		"path":    {path},
-		"channel": {strconv.Itoa(channelIndex)},
-		"t":       {strconv.Itoa(timeIndex)},
+		"path":     {source.path},
+		"channel":  {strconv.Itoa(channelIndex)},
+		"t":        {strconv.Itoa(timeIndex)},
+		"sampling": {sampling},
 	}
-	sampling, _, samplingErr := exactRawQueryValue(
-		r.URL.Query(),
-		[]string{"sampling"},
-		"scalar volume sampling",
-	)
-	if samplingErr != nil {
-		writeError(w, http.StatusBadRequest, samplingErr)
-		return
-	}
-	if sampling == "" {
-		sampling = "box"
-	} else if sampling != "box" && sampling != "nearest" {
-		writeError(w, http.StatusBadRequest, errors.New("scalar volume sampling must be box or nearest"))
-		return
-	}
-	query.Set("sampling", sampling)
 	if err := deps.imageService().proxy(w, r, nil, "/scalar-volume", query, volumeLimits); err != nil {
-		writeImageServiceError(w, r, err)
+		writeImageError(w, r, err)
 	}
 }
 
@@ -1243,505 +1214,25 @@ func writeThumbnailPNG(w http.ResponseWriter, body []byte) error {
 	return nil
 }
 
-func boundedRasterThumbnailConfig(file *os.File) (image.Config, string, error) {
-	info, err := file.Stat()
-	if err != nil {
-		return image.Config{}, "", err
-	}
-	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > rasterThumbnailMaxInput {
-		return image.Config{}, "", errors.New("raster thumbnail source exceeds the 32 MiB input limit")
-	}
-	width, height, format, err := boundedRasterThumbnailDimensions(file, info.Size())
-	if err != nil {
-		return image.Config{}, "", fmt.Errorf("raster thumbnail header could not be validated: %w", err)
-	}
-	if width <= 0 || height <= 0 || width > rasterThumbnailMaxAxis || height > rasterThumbnailMaxAxis {
-		return image.Config{}, "", errors.New("raster thumbnail dimensions are invalid")
-	}
-	pixels, ok := checkedNonNegativeProduct(int64(width), int64(height))
-	if !ok || pixels > rasterThumbnailMaxPixels {
-		return image.Config{}, "", errors.New("raster thumbnail exceeds the 32 megapixel limit")
-	}
-	return image.Config{Width: width, Height: height}, format, nil
-}
-
-func boundedRasterThumbnailPreflight(path string) error {
-	file, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = file.Close() }()
-	_, _, err = boundedRasterThumbnailConfig(file)
-	return err
-}
-
-func boundedRasterThumbnailDimensions(file *os.File, size int64) (int, int, string, error) {
-	prefixSize := int(min(size, int64(12)))
-	prefix := make([]byte, prefixSize)
-	if _, err := file.ReadAt(prefix, 0); err != nil && !errors.Is(err, io.EOF) {
-		return 0, 0, "", err
-	}
-	switch {
-	case len(prefix) >= 8 && bytes.Equal(prefix[:8], []byte("\x89PNG\r\n\x1a\n")):
-		width, height, err := boundedPNGThumbnailDimensions(file, size)
-		return width, height, "png", err
-	case len(prefix) >= 2 && prefix[0] == 0xff && prefix[1] == 0xd8:
-		width, height, err := boundedJPEGThumbnailDimensions(file, size)
-		return width, height, "jpeg", err
-	case len(prefix) >= 6 && (string(prefix[:6]) == "GIF87a" || string(prefix[:6]) == "GIF89a"):
-		width, height, err := boundedGIFThumbnailDimensions(file, size)
-		return width, height, "gif", err
-	case len(prefix) >= 2 && string(prefix[:2]) == "BM":
-		width, height, err := boundedBMPThumbnailDimensions(file, size)
-		return width, height, "bmp", err
-	case len(prefix) >= 12 && string(prefix[:4]) == "RIFF" && string(prefix[8:12]) == "WEBP":
-		width, height, err := boundedWebPThumbnailDimensions(file, size)
-		return width, height, "webp", err
-	default:
-		return 0, 0, "", errors.New("unsupported raster thumbnail format")
-	}
-}
-
-func readRasterHeaderAt(file *os.File, offset int64, body []byte) error {
-	if offset < 0 || int64(len(body)) > math.MaxInt64-offset {
-		return errors.New("raster thumbnail header offset overflows")
-	}
-	if _, err := file.ReadAt(body, offset); err != nil {
-		if errors.Is(err, io.EOF) {
-			return io.ErrUnexpectedEOF
-		}
-		return err
-	}
-	return nil
-}
-
-func boundedPNGThumbnailDimensions(file *os.File, size int64) (int, int, error) {
-	const signatureSize = int64(8)
-	offset := signatureSize
-	headerBytes := signatureSize
-	sawHeader := false
-	sawImageData := false
-	width, height := 0, 0
-	for chunk := 0; chunk < rasterThumbnailMaxChunks; chunk++ {
-		if offset > size-12 || headerBytes > rasterThumbnailHeaderCap-8 {
-			return 0, 0, errors.New("PNG chunk header is truncated or exceeds the structural scan limit")
-		}
-		var header [8]byte
-		if err := readRasterHeaderAt(file, offset, header[:]); err != nil {
-			return 0, 0, err
-		}
-		headerBytes += 8
-		length := int64(binary.BigEndian.Uint32(header[0:4]))
-		if length > math.MaxInt64-offset-12 {
-			return 0, 0, errors.New("PNG chunk length overflows")
-		}
-		next := offset + 12 + length
-		if next > size {
-			return 0, 0, errors.New("PNG chunk is truncated")
-		}
-		chunkType := string(header[4:8])
-		switch chunkType {
-		case "IHDR":
-			if sawHeader || chunk != 0 || length != 13 || headerBytes > rasterThumbnailHeaderCap-17 {
-				return 0, 0, errors.New("PNG IHDR is invalid")
-			}
-			var body [13]byte
-			if err := readRasterHeaderAt(file, offset+8, body[:]); err != nil {
-				return 0, 0, err
-			}
-			var checksum [4]byte
-			if err := readRasterHeaderAt(file, offset+8+int64(len(body)), checksum[:]); err != nil {
-				return 0, 0, err
-			}
-			hash := crc32.NewIEEE()
-			_, _ = hash.Write(header[4:8])
-			_, _ = hash.Write(body[:])
-			if hash.Sum32() != binary.BigEndian.Uint32(checksum[:]) {
-				return 0, 0, errors.New("PNG IHDR checksum is invalid")
-			}
-			headerBytes += 17
-			width64 := int64(binary.BigEndian.Uint32(body[0:4]))
-			height64 := int64(binary.BigEndian.Uint32(body[4:8]))
-			if width64 <= 0 || height64 <= 0 || width64 > math.MaxInt32 || height64 > math.MaxInt32 || !validPNGHeaderFields(body) {
-				return 0, 0, errors.New("PNG IHDR fields are invalid")
-			}
-			width, height = int(width64), int(height64)
-			sawHeader = true
-		case "IDAT":
-			if !sawHeader {
-				return 0, 0, errors.New("PNG image data precedes IHDR")
-			}
-			if length > 0 {
-				sawImageData = true
-			}
-		case "IEND":
-			if length != 0 || !sawHeader || !sawImageData || next != size {
-				return 0, 0, errors.New("PNG IEND is invalid or the source is truncated")
-			}
-			var checksum [4]byte
-			if err := readRasterHeaderAt(file, offset+8, checksum[:]); err != nil {
-				return 0, 0, err
-			}
-			if crc32.ChecksumIEEE(header[4:8]) != binary.BigEndian.Uint32(checksum[:]) {
-				return 0, 0, errors.New("PNG IEND checksum is invalid")
-			}
-			return width, height, nil
-		}
-		offset = next
-	}
-	return 0, 0, errors.New("PNG has too many chunks")
-}
-
-func validPNGHeaderFields(body [13]byte) bool {
-	bitDepth := body[8]
-	colorType := body[9]
-	validDepth := false
-	switch colorType {
-	case 0:
-		validDepth = bitDepth == 1 || bitDepth == 2 || bitDepth == 4 || bitDepth == 8 || bitDepth == 16
-	case 2, 4, 6:
-		validDepth = bitDepth == 8 || bitDepth == 16
-	case 3:
-		validDepth = bitDepth == 1 || bitDepth == 2 || bitDepth == 4 || bitDepth == 8
-	}
-	return validDepth && body[10] == 0 && body[11] == 0 && body[12] <= 1
-}
-
-func boundedJPEGThumbnailDimensions(file *os.File, size int64) (int, int, error) {
-	offset := int64(2)
-	width, height := 0, 0
-	sawStartOfFrame := false
-	for markerCount := 0; markerCount < rasterThumbnailMaxChunks; markerCount++ {
-		if offset >= size || offset >= rasterThumbnailHeaderCap {
-			return 0, 0, errors.New("JPEG header is truncated or exceeds the structural scan limit")
-		}
-		var markerPrefix [1]byte
-		if err := readRasterHeaderAt(file, offset, markerPrefix[:]); err != nil {
-			return 0, 0, err
-		}
-		offset++
-		if markerPrefix[0] != 0xff {
-			return 0, 0, errors.New("JPEG marker prefix is invalid")
-		}
-		marker := byte(0xff)
-		for marker == 0xff {
-			if offset >= size || offset >= rasterThumbnailHeaderCap {
-				return 0, 0, errors.New("JPEG marker is truncated")
-			}
-			if err := readRasterHeaderAt(file, offset, markerPrefix[:]); err != nil {
-				return 0, 0, err
-			}
-			marker = markerPrefix[0]
-			offset++
-		}
-		if marker == 0x00 || marker == 0xd8 || marker == 0xd9 {
-			return 0, 0, errors.New("JPEG marker sequence is invalid")
-		}
-		if marker == 0x01 || (marker >= 0xd0 && marker <= 0xd7) {
-			continue
-		}
-		var lengthBytes [2]byte
-		if err := readRasterHeaderAt(file, offset, lengthBytes[:]); err != nil {
-			return 0, 0, err
-		}
-		segmentLength := int64(binary.BigEndian.Uint16(lengthBytes[:]))
-		if segmentLength < 2 || segmentLength > math.MaxInt64-offset {
-			return 0, 0, errors.New("JPEG segment length is invalid")
-		}
-		segmentEnd := offset + segmentLength
-		if segmentEnd > size || segmentEnd > rasterThumbnailHeaderCap {
-			return 0, 0, errors.New("JPEG segment is truncated or exceeds the structural scan limit")
-		}
-		if jpegStartOfFrameMarker(marker) {
-			if segmentLength < 8 {
-				return 0, 0, errors.New("JPEG start-of-frame segment is truncated")
-			}
-			var dimensions [5]byte
-			if err := readRasterHeaderAt(file, offset+2, dimensions[:]); err != nil {
-				return 0, 0, err
-			}
-			height = int(binary.BigEndian.Uint16(dimensions[1:3]))
-			width = int(binary.BigEndian.Uint16(dimensions[3:5]))
-			sawStartOfFrame = width > 0 && height > 0
-		}
-		if marker == 0xda {
-			if !sawStartOfFrame || segmentLength < 6 || size <= segmentEnd+2 {
-				return 0, 0, errors.New("JPEG scan header is invalid")
-			}
-			var end [2]byte
-			if err := readRasterHeaderAt(file, size-2, end[:]); err != nil {
-				return 0, 0, err
-			}
-			if end != [2]byte{0xff, 0xd9} {
-				return 0, 0, errors.New("JPEG end marker is missing")
-			}
-			return width, height, nil
-		}
-		offset = segmentEnd
-	}
-	return 0, 0, errors.New("JPEG has too many header segments")
-}
-
-func jpegStartOfFrameMarker(marker byte) bool {
-	return marker >= 0xc0 && marker <= 0xcf && marker != 0xc4 && marker != 0xc8 && marker != 0xcc
-}
-
-func boundedGIFThumbnailDimensions(file *os.File, size int64) (int, int, error) {
-	if size < 14 {
-		return 0, 0, errors.New("GIF header is truncated")
-	}
-	var header [13]byte
-	if err := readRasterHeaderAt(file, 0, header[:]); err != nil {
-		return 0, 0, err
-	}
-	width := int(binary.LittleEndian.Uint16(header[6:8]))
-	height := int(binary.LittleEndian.Uint16(header[8:10]))
-	offset := int64(13)
-	if header[10]&0x80 != 0 {
-		offset += int64(3 * (1 << ((header[10] & 0x07) + 1)))
-	}
-	if offset >= size {
-		return 0, 0, errors.New("GIF color table is truncated")
-	}
-	sawImage := false
-	operations := 0
-	for operations < rasterThumbnailMaxChunks {
-		operations++
-		var introducer [1]byte
-		if err := readRasterHeaderAt(file, offset, introducer[:]); err != nil {
-			return 0, 0, err
-		}
-		offset++
-		switch introducer[0] {
-		case 0x2c:
-			var descriptor [9]byte
-			if err := readRasterHeaderAt(file, offset, descriptor[:]); err != nil {
-				return 0, 0, err
-			}
-			offset += int64(len(descriptor))
-			if descriptor[8]&0x80 != 0 {
-				offset += int64(3 * (1 << ((descriptor[8] & 0x07) + 1)))
-			}
-			if offset >= size {
-				return 0, 0, errors.New("GIF image descriptor is truncated")
-			}
-			offset++ // LZW minimum code size.
-			var err error
-			offset, operations, err = skipGIFSubBlocks(file, size, offset, operations)
-			if err != nil {
-				return 0, 0, err
-			}
-			sawImage = true
-		case 0x21:
-			if offset >= size {
-				return 0, 0, errors.New("GIF extension is truncated")
-			}
-			offset++ // Extension label.
-			var err error
-			offset, operations, err = skipGIFSubBlocks(file, size, offset, operations)
-			if err != nil {
-				return 0, 0, err
-			}
-		case 0x3b:
-			if !sawImage || offset != size {
-				return 0, 0, errors.New("GIF trailer is invalid or the source is truncated")
-			}
-			return width, height, nil
-		default:
-			return 0, 0, errors.New("GIF block introducer is invalid")
-		}
-	}
-	return 0, 0, errors.New("GIF has too many structural blocks")
-}
-
-func skipGIFSubBlocks(file *os.File, size, offset int64, operations int) (int64, int, error) {
-	for operations < rasterThumbnailMaxChunks {
-		operations++
-		var length [1]byte
-		if err := readRasterHeaderAt(file, offset, length[:]); err != nil {
-			return 0, operations, err
-		}
-		offset++
-		if length[0] == 0 {
-			return offset, operations, nil
-		}
-		if int64(length[0]) > size-offset {
-			return 0, operations, errors.New("GIF data sub-block is truncated")
-		}
-		offset += int64(length[0])
-	}
-	return 0, operations, errors.New("GIF has too many data sub-blocks")
-}
-
-func boundedBMPThumbnailDimensions(file *os.File, size int64) (int, int, error) {
-	if size < 26 || size > math.MaxUint32 {
-		return 0, 0, errors.New("BMP header is truncated")
-	}
-	var prefix [26]byte
-	if err := readRasterHeaderAt(file, 0, prefix[:]); err != nil {
-		return 0, 0, err
-	}
-	if string(prefix[0:2]) != "BM" || int64(binary.LittleEndian.Uint32(prefix[2:6])) != size {
-		return 0, 0, errors.New("BMP file-size declaration is invalid")
-	}
-	pixelOffset := int64(binary.LittleEndian.Uint32(prefix[10:14]))
-	dibSize := int64(binary.LittleEndian.Uint32(prefix[14:18]))
-	if dibSize < 12 || dibSize > rasterThumbnailHeaderCap || pixelOffset < 14+dibSize || pixelOffset >= size {
-		return 0, 0, errors.New("BMP data offset or DIB header is invalid")
-	}
-	if dibSize == 12 {
-		width := int(binary.LittleEndian.Uint16(prefix[18:20]))
-		height := int(binary.LittleEndian.Uint16(prefix[20:22]))
-		bitsPerPixel := binary.LittleEndian.Uint16(prefix[24:26])
-		if binary.LittleEndian.Uint16(prefix[22:24]) != 1 || !validBMPBitsPerPixel(bitsPerPixel) || width <= 0 || height <= 0 {
-			return 0, 0, errors.New("BMP core header is invalid")
-		}
-		return width, height, nil
-	}
-	if dibSize < 40 {
-		return 0, 0, errors.New("unsupported BMP DIB header")
-	}
-	var info [40]byte
-	if err := readRasterHeaderAt(file, 14, info[:]); err != nil {
-		return 0, 0, err
-	}
-	width64 := int64(int32(binary.LittleEndian.Uint32(info[4:8])))
-	height64 := int64(int32(binary.LittleEndian.Uint32(info[8:12])))
-	if height64 == math.MinInt32 {
-		return 0, 0, errors.New("BMP height overflows")
-	}
-	if height64 < 0 {
-		height64 = -height64
-	}
-	if width64 <= 0 || height64 <= 0 || width64 > math.MaxInt32 || height64 > math.MaxInt32 || binary.LittleEndian.Uint16(info[12:14]) != 1 || !validBMPBitsPerPixel(binary.LittleEndian.Uint16(info[14:16])) {
-		return 0, 0, errors.New("BMP info header dimensions are invalid")
-	}
-	return int(width64), int(height64), nil
-}
-
-func validBMPBitsPerPixel(bits uint16) bool {
-	switch bits {
-	case 1, 2, 4, 8, 16, 24, 32:
-		return true
-	default:
-		return false
-	}
-}
-
-func boundedWebPThumbnailDimensions(file *os.File, size int64) (int, int, error) {
-	if size < 20 || size > math.MaxUint32+8 {
-		return 0, 0, errors.New("WebP RIFF header is truncated")
-	}
-	var riff [12]byte
-	if err := readRasterHeaderAt(file, 0, riff[:]); err != nil {
-		return 0, 0, err
-	}
-	declaredSize := int64(binary.LittleEndian.Uint32(riff[4:8])) + 8
-	if string(riff[0:4]) != "RIFF" || string(riff[8:12]) != "WEBP" || declaredSize != size {
-		return 0, 0, errors.New("WebP RIFF size is invalid")
-	}
-	offset := int64(12)
-	canvasWidth, canvasHeight := 0, 0
-	imageWidth, imageHeight := 0, 0
-	for chunk := 0; chunk < rasterThumbnailMaxChunks; chunk++ {
-		if offset > size-8 || offset > rasterThumbnailHeaderCap {
-			return 0, 0, errors.New("WebP chunk header is truncated or exceeds the structural scan limit")
-		}
-		var header [8]byte
-		if err := readRasterHeaderAt(file, offset, header[:]); err != nil {
-			return 0, 0, err
-		}
-		chunkSize := int64(binary.LittleEndian.Uint32(header[4:8]))
-		dataOffset := offset + 8
-		paddedSize := chunkSize + chunkSize%2
-		if paddedSize > math.MaxInt64-dataOffset || dataOffset+paddedSize > size {
-			return 0, 0, errors.New("WebP chunk is truncated")
-		}
-		switch string(header[0:4]) {
-		case "VP8X":
-			if chunkSize < 10 {
-				return 0, 0, errors.New("WebP VP8X header is truncated")
-			}
-			var body [10]byte
-			if err := readRasterHeaderAt(file, dataOffset, body[:]); err != nil {
-				return 0, 0, err
-			}
-			if body[0]&0x02 != 0 {
-				return 0, 0, errors.New("animated WebP thumbnails require a derived raster")
-			}
-			canvasWidth = 1 + int(uint24LittleEndian(body[4:7]))
-			canvasHeight = 1 + int(uint24LittleEndian(body[7:10]))
-		case "VP8 ":
-			if chunkSize < 10 {
-				return 0, 0, errors.New("WebP VP8 header is truncated")
-			}
-			var body [10]byte
-			if err := readRasterHeaderAt(file, dataOffset, body[:]); err != nil {
-				return 0, 0, err
-			}
-			if body[3] != 0x9d || body[4] != 0x01 || body[5] != 0x2a {
-				return 0, 0, errors.New("WebP VP8 frame signature is invalid")
-			}
-			imageWidth = int(binary.LittleEndian.Uint16(body[6:8]) & 0x3fff)
-			imageHeight = int(binary.LittleEndian.Uint16(body[8:10]) & 0x3fff)
-		case "VP8L":
-			if chunkSize < 5 {
-				return 0, 0, errors.New("WebP VP8L header is truncated")
-			}
-			var body [5]byte
-			if err := readRasterHeaderAt(file, dataOffset, body[:]); err != nil {
-				return 0, 0, err
-			}
-			if body[0] != 0x2f {
-				return 0, 0, errors.New("WebP VP8L signature is invalid")
-			}
-			imageWidth = 1 + int(body[1]) + int(body[2]&0x3f)<<8
-			imageHeight = 1 + int(body[2]>>6) + int(body[3])<<2 + int(body[4]&0x0f)<<10
-		}
-		offset = dataOffset + paddedSize
-		if offset == size {
-			if imageWidth <= 0 || imageHeight <= 0 {
-				return 0, 0, errors.New("WebP image payload is missing")
-			}
-			if canvasWidth > 0 || canvasHeight > 0 {
-				if canvasWidth <= 0 || canvasHeight <= 0 || imageWidth > canvasWidth || imageHeight > canvasHeight {
-					return 0, 0, errors.New("WebP canvas dimensions are invalid")
-				}
-				return canvasWidth, canvasHeight, nil
-			}
-			return imageWidth, imageHeight, nil
-		}
-	}
-	return 0, 0, errors.New("WebP has too many chunks")
-}
-
-func uint24LittleEndian(body []byte) uint32 {
-	return uint32(body[0]) | uint32(body[1])<<8 | uint32(body[2])<<16
-}
-
 func renderBoundedRasterThumbnailPNG(path string, budget *byteAdmissionBudget) ([]byte, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = file.Close() }()
-	config, format, err := boundedRasterThumbnailConfig(file)
+	config, format, err := rasterhead.Read(file)
 	if err != nil {
 		return nil, err
 	}
-	pixels, ok := checkedNonNegativeProduct(int64(config.Width), int64(config.Height))
-	if !ok {
-		return nil, errors.New("raster thumbnail pixel count overflows")
-	}
-	reservation, ok := checkedNonNegativeProduct(pixels, thumbnailDecodeBytesPerPixel)
-	if !ok || !budget.tryAcquire(reservation) {
+	reservation := int64(config.Width) * int64(config.Height) * decodedBytesPerPixel
+	if !budget.tryAcquire(reservation) {
 		return nil, errThumbnailAdmission
 	}
 	defer budget.release(reservation)
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}
-	source, decodedFormat, err := image.Decode(io.LimitReader(file, rasterThumbnailMaxInput+1))
+	source, decodedFormat, err := image.Decode(io.LimitReader(file, rasterhead.MaxFileBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("raster thumbnail pixels could not be decoded: %w", err)
 	}
@@ -1750,15 +1241,14 @@ func renderBoundedRasterThumbnailPNG(path string, budget *byteAdmissionBudget) (
 	}
 	bounds := source.Bounds()
 	width, height := bounds.Dx(), bounds.Dy()
-	decodedPixels, ok := checkedNonNegativeProduct(int64(width), int64(height))
-	if !ok || width <= 0 || height <= 0 || width > rasterThumbnailMaxAxis || height > rasterThumbnailMaxAxis || decodedPixels > rasterThumbnailMaxPixels {
+	if width <= 0 || height <= 0 || width > config.Width || height > config.Height {
 		return nil, errors.New("decoded raster thumbnail dimensions are invalid")
 	}
 	targetWidth, targetHeight := boundedThumbnailDimensions(width, height)
 	target := image.NewRGBA(image.Rect(0, 0, targetWidth, targetHeight))
 	xdraw.ApproxBiLinear.Scale(target, target.Bounds(), source, bounds, xdraw.Src, nil)
 	var encoded bytes.Buffer
-	if err := png.Encode(&encoded, target); err != nil {
+	if err := png.Encode(&encoded, uprightPhoto(target, path)); err != nil {
 		return nil, err
 	}
 	body := encoded.Bytes()
@@ -1781,151 +1271,50 @@ func boundedThumbnailDimensions(width, height int) (int, int) {
 	return max(1, int(int64(width)*thumbnailMaxDimension/int64(height))), thumbnailMaxDimension
 }
 
+// niftiThumbnailPlan is what the thumbnail of a NIfTI file costs. It shows the plane in the middle, and in a packed file
+// all that comes before it has to be unpacked.
 type niftiThumbnailPlan struct {
-	path              string
-	geometry          niftiGeometry
-	gzipped           bool
-	headerConsumed    int
-	planeOffset       int64
 	planeBytes        int64
 	decompressionWork int64
 	reservation       int64
 }
 
 func niftiThumbnailPreflight(path string) (niftiThumbnailPlan, error) {
-	gzipped := isGzipPath(path)
-	file, err := os.Open(path)
+	geometry, err := nifti.ReadGeometry(path)
 	if err != nil {
 		return niftiThumbnailPlan{}, err
 	}
-	defer func() { _ = file.Close() }()
-	var reader io.Reader = file
-	var gzipReader *gzip.Reader
-	if gzipped {
-		gzipReader, err = gzip.NewReader(file)
-		if err != nil {
-			return niftiThumbnailPlan{}, err
+	return planNiftiThumbnail(path, geometry)
+}
+
+func planNiftiThumbnail(path string, geometry nifti.Geometry) (niftiThumbnailPlan, error) {
+	pixels := int64(geometry.Width) * int64(geometry.Height)
+	plan := niftiThumbnailPlan{planeBytes: pixels * int64(geometry.BytesPerVoxel)}
+	if max(geometry.Width, geometry.Height) > niftiThumbnailMaxAxis || plan.planeBytes > niftiThumbnailMaxPlaneBytes {
+		return niftiThumbnailPlan{}, errors.New("NIfTI thumbnail plane exceeds the limit")
+	}
+	planeEnd := geometry.VoxelOffset + int64(geometry.Depth/2+1)*plan.planeBytes
+	if nifti.IsGzip(path) {
+		if planeEnd > niftiThumbnailMaxGzipWork {
+			return niftiThumbnailPlan{}, errors.New("NIfTI thumbnail gzip work exceeds the limit")
 		}
-		defer func() { _ = gzipReader.Close() }()
-		reader = gzipReader
-	}
-	header, consumed, err := readNiftiHeaderBytes(reader)
-	if err != nil {
-		return niftiThumbnailPlan{}, fmt.Errorf("read NIfTI thumbnail header: %w", err)
-	}
-	geometry, err := parseNiftiGeometry(header)
-	if err != nil {
+		plan.decompressionWork = planeEnd
+	} else if info, err := os.Stat(path); err != nil {
 		return niftiThumbnailPlan{}, err
+	} else if planeEnd > info.Size() {
+		return niftiThumbnailPlan{}, errors.New("NIfTI thumbnail plane is truncated")
 	}
-	if geometry.width > niftiThumbnailMaxAxis || geometry.height > niftiThumbnailMaxAxis {
-		return niftiThumbnailPlan{}, errors.New("NIfTI thumbnail plane dimensions exceed the limit")
-	}
-	planePixels, ok := checkedNonNegativeProduct(int64(geometry.width), int64(geometry.height))
-	if !ok || planePixels <= 0 {
-		return niftiThumbnailPlan{}, errors.New("NIfTI thumbnail plane dimensions overflow")
-	}
-	planeBytes, ok := checkedNonNegativeProduct(planePixels, int64(geometry.bytesPerVoxel))
-	if !ok || planeBytes <= 0 || planeBytes > niftiThumbnailMaxPlaneBytes {
-		return niftiThumbnailPlan{}, errors.New("NIfTI thumbnail plane exceeds the byte limit")
-	}
-	zOffset, ok := checkedNonNegativeProduct(int64(geometry.depth/2), planeBytes)
-	if !ok || geometry.voxOffset > math.MaxInt64-zOffset {
-		return niftiThumbnailPlan{}, errors.New("NIfTI thumbnail plane offset overflows")
-	}
-	planeOffset := geometry.voxOffset + zOffset
-	if planeOffset > math.MaxInt64-planeBytes {
-		return niftiThumbnailPlan{}, errors.New("NIfTI thumbnail work estimate overflows")
-	}
-	workBytes := planeOffset + planeBytes
-	decompressionWork := int64(0)
-	if gzipped && workBytes > niftiThumbnailMaxGzipWork {
-		return niftiThumbnailPlan{}, errors.New("NIfTI thumbnail gzip work exceeds the limit")
-	}
-	if gzipped {
-		decompressionWork = workBytes
-	}
-	if !gzipped {
-		info, err := file.Stat()
-		if err != nil {
-			return niftiThumbnailPlan{}, err
-		}
-		if !info.Mode().IsRegular() || workBytes > info.Size() {
-			return niftiThumbnailPlan{}, errors.New("NIfTI thumbnail plane is truncated")
-		}
-	}
-	decodedEstimate, ok := checkedNonNegativeProduct(planePixels, thumbnailDecodeBytesPerPixel)
-	if !ok {
-		return niftiThumbnailPlan{}, errors.New("NIfTI thumbnail decode estimate overflows")
-	}
-	reservation, ok := checkedThumbnailReservation(decodedEstimate, planeBytes, decompressionWork)
-	if !ok {
-		return niftiThumbnailPlan{}, errors.New("NIfTI thumbnail admission estimate overflows")
-	}
-	return niftiThumbnailPlan{
-		path: path, geometry: geometry, gzipped: gzipped, headerConsumed: consumed,
-		planeOffset: planeOffset, planeBytes: planeBytes, decompressionWork: decompressionWork,
-		reservation: reservation,
-	}, nil
-}
-
-func checkedThumbnailReservation(costs ...int64) (int64, bool) {
-	total := int64(0)
-	for _, cost := range costs {
-		if cost < 0 || cost > math.MaxInt64-total {
-			return 0, false
-		}
-		total += cost
-	}
-	return total, total > 0
-}
-
-func readNiftiThumbnailPlane(plan niftiThumbnailPlan) ([]byte, error) {
-	file, err := os.Open(plan.path)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = file.Close() }()
-	if !plan.gzipped {
-		plane := make([]byte, int(plan.planeBytes))
-		if _, err := file.ReadAt(plane, plan.planeOffset); err != nil {
-			return nil, fmt.Errorf("read NIfTI thumbnail plane: %w", err)
-		}
-		return plane, nil
-	}
-	gzipReader, err := gzip.NewReader(file)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = gzipReader.Close() }()
-	header, consumed, err := readNiftiHeaderBytes(gzipReader)
-	if err != nil {
-		return nil, fmt.Errorf("read NIfTI thumbnail header: %w", err)
-	}
-	geometry, err := parseNiftiGeometry(header)
-	if err != nil {
-		return nil, err
-	}
-	if geometry.width != plan.geometry.width || geometry.height != plan.geometry.height || geometry.depth != plan.geometry.depth || geometry.bytesPerVoxel != plan.geometry.bytesPerVoxel || consumed != plan.headerConsumed {
-		return nil, errors.New("NIfTI thumbnail geometry changed during read")
-	}
-	skip := plan.planeOffset - int64(consumed)
-	if skip < 0 || plan.decompressionWork <= 0 || plan.decompressionWork > niftiThumbnailMaxGzipWork {
-		return nil, errors.New("NIfTI thumbnail gzip work exceeds the limit")
-	}
-	if skip > 0 {
-		if _, err := io.CopyN(io.Discard, gzipReader, skip); err != nil {
-			return nil, fmt.Errorf("skip to NIfTI thumbnail plane: %w", err)
-		}
-	}
-	plane := make([]byte, int(plan.planeBytes))
-	if _, err := io.ReadFull(gzipReader, plane); err != nil {
-		return nil, fmt.Errorf("read NIfTI thumbnail plane: %w", err)
-	}
-	return plane, nil
+	plan.reservation = pixels*decodedBytesPerPixel + plan.planeBytes + plan.decompressionWork
+	return plan, nil
 }
 
 func renderNiftiThumbnailPNG(path string, request *http.Request, budget *byteAdmissionBudget) ([]byte, error) {
-	plan, err := niftiThumbnailPreflight(path)
+	volume, err := nifti.OpenVolume(path, 0, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = volume.Close() }()
+	plan, err := planNiftiThumbnail(path, volume.Geometry)
 	if err != nil {
 		return nil, err
 	}
@@ -1933,66 +1322,29 @@ func renderNiftiThumbnailPNG(path string, request *http.Request, budget *byteAdm
 		return nil, errThumbnailAdmission
 	}
 	defer budget.release(plan.reservation)
-	plane, err := readNiftiThumbnailPlane(plan)
+	plane, err := volume.Plane("z", volume.Depth/2)
 	if err != nil {
 		return nil, err
 	}
-	if plan.geometry.bytesPerVoxel > 1 && plan.geometry.order != binary.LittleEndian {
-		normalizeScalarPayloadToLittleEndian(plane, plan.geometry.bytesPerVoxel)
-	}
-	minValue, maxValue := niftiScalarRange(plane, plan.geometry.dtype, plan.geometry.bytesPerVoxel)
-	volume := niftiScalarVolume{
-		Width: plan.geometry.width, Height: plan.geometry.height, Depth: 1,
-		DType: plan.geometry.dtype, BytesPerVoxel: plan.geometry.bytesPerVoxel, Data: plane,
-		RawMin: minValue, RawMax: maxValue, SclSlope: plan.geometry.sclSlope, SclInter: plan.geometry.sclInter,
-	}
+	codes := plane.Range()
 	transform := uploadPreviewTransformFromRequest(request)
-	if !transform.WindowActive && !transform.FullRange && niftiScalarRangeLooksCTLike(volume) {
-		transform.WindowMin = 0
-		transform.WindowMax = 80
-		transform.WindowActive = true
-		transform.WindowIsPhysical = true
+	if !transform.WindowActive && !transform.FullRange && volume.Physical(codes).LooksLikeCT() {
+		transform.WindowMin, transform.WindowMax = 0, 80 // the brain window, as in the viewer
+		transform.WindowActive, transform.WindowIsPhysical = true, true
 	}
-	windowCodeMin, windowCodeMax := scalarPreviewWindow(volume, transform)
-	windowMin := volume.physical(windowCodeMin)
-	windowMax := volume.physical(windowCodeMax)
-	if windowMax < windowMin {
-		windowMin, windowMax = windowMax, windowMin
+	window, err := niftiWindow(volume.Geometry, transform, func() (nifti.Range, error) { return codes, nil })
+	if err != nil {
+		return nil, err
 	}
-	source := image.NewGray(image.Rect(0, 0, volume.Width, volume.Height))
-	gamma := transform.Gamma
-	if gamma <= 0 {
-		gamma = 1
-	}
-	scale := windowMax - windowMin
-	for y := 0; y < volume.Height; y++ {
-		for x := 0; x < volume.Width; x++ {
-			code := niftiScalarDataValue(plane, (y*volume.Width+x)*volume.BytesPerVoxel, volume.DType, volume.BytesPerVoxel)
-			value := volume.physical(code)
-			normalized := 0.0
-			if scale > 0 && numberIsFinite(value) {
-				normalized = (value - windowMin) / scale
-			}
-			normalized = math.Max(0, math.Min(1, normalized))
-			if gamma != 1 {
-				normalized = math.Pow(normalized, 1/gamma)
-			}
-			pixel := uint8(math.Round(normalized * 255))
-			if transform.Negative {
-				pixel = 255 - pixel
-			}
-			source.SetGray(x, y, color.Gray{Y: pixel})
-		}
-	}
-	targetWidth, targetHeight := boundedThumbnailDimensions(volume.Width, volume.Height)
-	var output image.Image = source
-	if targetWidth != volume.Width || targetHeight != volume.Height {
+	picture := plane.Draw(window, transform.Gamma, transform.Negative)
+	targetWidth, targetHeight := boundedThumbnailDimensions(plane.Width, plane.Height)
+	if targetWidth != plane.Width || targetHeight != plane.Height {
 		target := image.NewGray(image.Rect(0, 0, targetWidth, targetHeight))
-		xdraw.ApproxBiLinear.Scale(target, target.Bounds(), source, source.Bounds(), xdraw.Src, nil)
-		output = target
+		xdraw.ApproxBiLinear.Scale(target, target.Bounds(), picture, picture.Bounds(), xdraw.Src, nil)
+		picture = target
 	}
 	var encoded bytes.Buffer
-	if err := png.Encode(&encoded, output); err != nil {
+	if err := png.Encode(&encoded, picture); err != nil {
 		return nil, err
 	}
 	body := encoded.Bytes()
@@ -2051,24 +1403,6 @@ func (deps ServerDeps) proxyThumbnail(w http.ResponseWriter, r *http.Request, se
 	}
 }
 
-func resourceIsCifti(record resourceRecord, path string) bool {
-	if isCiftiName(record.OriginalName) {
-		return true
-	}
-	if !isNiftiUpload(record.OriginalName, record.ContentType) {
-		return false
-	}
-	_, ok := niftiCiftiPeek(path, record.OriginalName)
-	return ok
-}
-
-func isScientificThumbnailCandidate(record resourceRecord) bool {
-	return isTIFFUpload(record.OriginalName, record.ContentType) ||
-		hasPyramidMicroscopyExtension(record.OriginalName) ||
-		strings.EqualFold(strings.TrimSpace(record.ResourceKind), "image") ||
-		strings.HasPrefix(strings.ToLower(strings.TrimSpace(record.ContentType)), "image/")
-}
-
 // handleServeResourceThumbnail authenticates and resolves the resource before
 // dispatch. Every successful response is a bounded PNG; no failure path serves
 // or falls back to the original upload bytes.
@@ -2088,16 +1422,24 @@ func (deps ServerDeps) handleServeResourceThumbnail(w http.ResponseWriter, r *ht
 		writeResourceThumbnailError(w, resourceID, "resource_resolution", http.StatusServiceUnavailable, err)
 		return
 	}
-	if resourceIsCifti(record, path) {
-		body, err := renderCiftiThumbnailPNG(path)
+	source, err := deps.imageSource(record, path, opThumbnail)
+	if err != nil {
+		status := http.StatusServiceUnavailable
+		if errors.Is(err, errNoImageReader) {
+			status = http.StatusUnsupportedMediaType
+		}
+		writeResourceThumbnailError(w, record.FileID, "none", status, err)
+		return
+	}
+	switch source.format {
+	case formatCifti:
+		body, err := cifti.RenderThumbnail(path)
 		if err != nil {
 			writeResourceThumbnailError(w, record.FileID, "cifti", http.StatusUnsupportedMediaType, err)
 			return
 		}
 		writeRenderedThumbnailPNG(w, record.FileID, "cifti", body)
-		return
-	}
-	if isNiftiUpload(record.OriginalName, record.ContentType) {
+	case formatNifti:
 		body, err := renderNiftiThumbnailPNG(path, r, thumbnailInFlightBudget)
 		if err != nil {
 			status := http.StatusUnsupportedMediaType
@@ -2108,15 +1450,13 @@ func (deps ServerDeps) handleServeResourceThumbnail(w http.ResponseWriter, r *ht
 			return
 		}
 		writeRenderedThumbnailPNG(w, record.FileID, "nifti", body)
-		return
-	}
-	if goNativeThumbnailable(record) {
+	case formatPhoto:
 		body, err := renderBoundedRasterThumbnailPNG(path, thumbnailInFlightBudget)
 		if err == nil {
 			writeRenderedThumbnailPNG(w, record.FileID, "native_raster", body)
 			return
 		}
-		if deps.imageServiceConfigured() {
+		if source.standIn == readerImage {
 			if derivative, committed := committedThumbnailDerivative(root, record, path); committed {
 				deps.proxyThumbnail(w, r, deps.imageService(), record.FileID, "derived_raster", "/thumbnail", derivative)
 				return
@@ -2127,60 +1467,26 @@ func (deps ServerDeps) handleServeResourceThumbnail(w http.ResponseWriter, r *ht
 			status = http.StatusServiceUnavailable
 		}
 		writeResourceThumbnailError(w, record.FileID, "native_raster", status, err)
-		return
-	}
-	if isVideoUpload(record.OriginalName, record.ContentType) {
-		if !deps.imageServiceConfigured() {
-			writeResourceThumbnailError(w, record.FileID, "video_poster", http.StatusServiceUnavailable, errors.New("video thumbnail service is not configured"))
+	case formatOMEZarr:
+		// OME-Zarr thumbnails come from the ngff-service (smallest multiscale level).
+		deps.proxyThumbnail(w, r, deps.ngffService(), record.FileID, "ngff", "/thumbnail", path)
+	case formatVideo:
+		deps.proxyThumbnail(w, r, deps.imageService(), record.FileID, "video_poster", "/video-poster", path)
+	default:
+		servePath, committed := committedThumbnailDerivative(root, record, path)
+		if !committed {
+			writeResourceThumbnailError(w, record.FileID, "derived_scientific", http.StatusUnsupportedMediaType, errors.New("scientific thumbnail derivative is not ready"))
 			return
 		}
-		deps.proxyThumbnail(w, r, deps.imageService(), record.FileID, "video_poster", "/video-poster", path)
-		return
+		deps.proxyThumbnail(w, r, deps.imageService(), record.FileID, "derived_scientific", "/thumbnail", servePath)
 	}
-	// OME-Zarr thumbnails come from the ngff-service (smallest multiscale level).
-	if deps.servesViaNgff(record, path) {
-		deps.proxyThumbnail(w, r, deps.ngffService(), record.FileID, "ngff", "/thumbnail", path)
-		return
-	}
-	if deps.ngffServiceUnavailable(record, path) {
-		writeResourceThumbnailError(w, record.FileID, "ngff", http.StatusServiceUnavailable, errNgffServiceNotConfigured)
-		return
-	}
-	if !isScientificThumbnailCandidate(record) {
-		writeResourceThumbnailError(w, record.FileID, "unsupported", http.StatusUnsupportedMediaType, errors.New("resource format does not support thumbnails"))
-		return
-	}
-	if !deps.imageServiceConfigured() {
-		writeResourceThumbnailError(w, record.FileID, "derived_scientific", http.StatusServiceUnavailable, errors.New("scientific thumbnail service is not configured"))
-		return
-	}
-	servePath, committed := committedThumbnailDerivative(root, record, path)
-	if !committed {
-		writeResourceThumbnailError(w, record.FileID, "derived_scientific", http.StatusUnsupportedMediaType, errors.New("scientific thumbnail derivative is not ready"))
-		return
-	}
-	deps.proxyThumbnail(w, r, deps.imageService(), record.FileID, "derived_scientific", "/thumbnail", servePath)
-}
-
-// goCanDecodeHistogram reports whether the native Go decoder can read this
-// resource's pixels for a histogram (standard rasters + TIFF). Microscopy
-// containers (CZI/ND2/…) cannot and are routed to libbioimage.
-func goCanDecodeHistogram(record resourceRecord) bool {
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(record.ContentType)), "image/") {
-		return true
-	}
-	return isTIFFUpload(record.OriginalName, record.ContentType)
 }
 
 // handleGetUploadHistogramService obtains volume calibration from the original
 // source. A display pyramid or Go's first-page decoder cannot be semantic
 // authority for C/T/Z selection.
 func (deps ServerDeps) handleGetUploadHistogramService(w http.ResponseWriter, r *http.Request) {
-	if !deps.imageServiceConfigured() {
-		deps.handleGetUploadHistogram(w, r)
-		return
-	}
-	_, record, path, ok := deps.resolveUploadServingRequest(w, r)
+	authorization, ok := deps.authorizeUploadServingRequest(w, r)
 	if !ok {
 		return
 	}
@@ -2193,9 +1499,22 @@ func (deps ServerDeps) handleGetUploadHistogramService(w http.ResponseWriter, r 
 		writeError(w, http.StatusBadRequest, scopeErr)
 		return
 	}
+	operation := opHistogram
+	if scopePresent {
+		if scope != "volume" {
+			writeError(w, http.StatusBadRequest, errors.New("histogram scope must be volume when supplied"))
+			return
+		}
+		operation = opVolumeHistogram
+	}
+	source, ok := deps.resolveImageSource(w, r, authorization, operation)
+	if !ok {
+		return
+	}
+	service, record, path := deps.imageService(), source.record, source.path
 	if !scopePresent {
-		if isNiftiUpload(record.OriginalName, record.ContentType) || !isTIFFUpload(record.OriginalName, record.ContentType) && goCanDecodeHistogram(record) {
-			deps.handleGetUploadHistogram(w, r)
+		if source.reader == readerGo {
+			deps.writeNativeUploadHistogram(w, r, authorization.root, source)
 			return
 		}
 		sourceInfo, timeCount, channelCount, depth, authorityErr :=
@@ -2206,9 +1525,9 @@ func (deps ServerDeps) handleGetUploadHistogramService(w http.ResponseWriter, r 
 		}
 		viewer, _ := jsonObject(sourceInfo["viewer"])
 		renderPolicy, _ := viewer["render_policy"].(string)
-		if isTIFFUpload(record.OriginalName, record.ContentType) &&
+		if source.format == formatTIFF &&
 			timeCount == 1 && channelCount <= 4 && depth == 1 && renderPolicy == "display" {
-			deps.handleGetUploadHistogram(w, r)
+			deps.writeNativeUploadHistogram(w, r, authorization.root, source)
 			return
 		}
 		selectedChannels, timeIndex, selectionErr :=
@@ -2225,7 +1544,7 @@ func (deps ServerDeps) handleGetUploadHistogramService(w http.ResponseWriter, r 
 			"channels": {joinIntCSV(selectedChannels)},
 			"t":        {strconv.Itoa(timeIndex)},
 		}
-		core, err := deps.imageService().getJSON(r.Context(), "/histogram", query)
+		core, err := service.getJSON(r.Context(), "/histogram", query)
 		if err != nil {
 			writeImageSourceAuthorityError(w, r, err)
 			return
@@ -2238,18 +1557,10 @@ func (deps ServerDeps) handleGetUploadHistogramService(w http.ResponseWriter, r 
 			timeIndex,
 		)
 		if err != nil {
-			writeImageSourceAuthorityError(w, r, err)
+			writeImageSourceAuthorityError(w, r, service.failed("sent an answer that cannot be used", err))
 			return
 		}
 		writeJSON(w, http.StatusOK, mapped)
-		return
-	}
-	if scope != "volume" {
-		writeError(w, http.StatusBadRequest, errors.New("histogram scope must be volume when supplied"))
-		return
-	}
-	if isNiftiUpload(record.OriginalName, record.ContentType) {
-		writeError(w, http.StatusUnprocessableEntity, errors.New("source volume calibration is unsupported for NIfTI"))
 		return
 	}
 	bins := parseUploadHistogramBins(r)
@@ -2275,7 +1586,7 @@ func (deps ServerDeps) handleGetUploadHistogramService(w http.ResponseWriter, r 
 		writeError(w, http.StatusBadRequest, errors.New("histogram channel/time selection is out of range"))
 		return
 	}
-	core, err := deps.imageService().getJSON(r.Context(), "/histogram", url.Values{
+	core, err := service.getJSON(r.Context(), "/histogram", url.Values{
 		"path":    {path},
 		"bins":    {strconv.Itoa(bins)},
 		"channel": {strconv.Itoa(channelIdx)},
@@ -2295,7 +1606,7 @@ func (deps ServerDeps) handleGetUploadHistogramService(w http.ResponseWriter, r 
 		bins,
 	)
 	if err != nil {
-		writeImageSourceAuthorityError(w, r, err)
+		writeImageSourceAuthorityError(w, r, service.failed("sent an answer that cannot be used", err))
 		return
 	}
 	writeJSON(w, http.StatusOK, mapped)
@@ -2601,7 +1912,7 @@ func sanitizeImageServiceDataSemantics(
 		"t",
 		"sampling_algorithm",
 	} {
-		if fmt.Sprint(threshold[key]) != fmt.Sprint(validatedThreshold[key]) {
+		if !sameJSONValue(threshold[key], validatedThreshold[key]) {
 			return nil
 		}
 	}
@@ -2760,8 +2071,8 @@ func jsonNonNegativeIntSlice(value any) ([]int, bool) {
 	return out, true
 }
 
-// jsonInt/jsonFloat coerce decoded JSON numbers to Go numerics. Integer fields
-// reject fractions, infinities, and values outside the platform int range.
+// jsonInt coerces a decoded JSON number to an int. It rejects fractions,
+// infinities, and values outside the platform int range.
 func jsonInt(v any) (int, bool) {
 	switch n := v.(type) {
 	case float64:
@@ -2786,14 +2097,14 @@ func jsonInt(v any) (int, bool) {
 	return 0, false
 }
 
-func jsonFloat(v any) float64 {
-	switch n := v.(type) {
-	case float64:
-		return n
-	case int:
-		return float64(n)
+// sameJSONValue compares texts and numbers. A number is a float64 where it was just decoded and an int where it was
+// checked.
+func sameJSONValue(a, b any) bool {
+	if number, ok := jsonFiniteFloat(a); ok {
+		other, ok := jsonFiniteFloat(b)
+		return ok && number == other
 	}
-	return 0
+	return a == b
 }
 
 // injectControlPlaneViewerFields stamps the control-plane-owned fields the image
@@ -3324,16 +2635,18 @@ func hasPyramidMicroscopyExtension(name string) bool {
 	return false
 }
 
+// bioioExtensions are the microscopy formats that libbioimage cannot read or reads
+// wrongly. The convert worker has the same list: backend/shared/imaging_limits.json.
+var bioioExtensions = []string{".czi", ".dv", ".lif", ".nd2", ".r3d"}
+
 // prefersBioioReader reports whether a resource's format should be read via bioio (the
-// convert worker transcodes it to a pyramid) in preference to libbioimage's native read:
-// Proprietary microscopy readers whose native path is absent or semantically
-// unreliable. Mirrors the Python
-// PREFER_BIOIO_EXTENSIONS default in imaging/job.py. (.zarr is intentionally excluded:
-// OME-Zarr directory bundles are served natively by the ngff-service from the store, so
-// they never enter the bioio transcode lane — see shouldDerivePyramid / servesViaNgff.)
+// convert worker transcodes it to a pyramid) in preference to libbioimage's native read.
+// .zarr is intentionally not among them: OME-Zarr directory bundles are served natively
+// by the ngff-service from the store, so they never enter the bioio transcode lane — see
+// shouldDerivePyramid.
 func prefersBioioReader(name string) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
-	for _, ext := range []string{".czi", ".nd2", ".lif", ".dv", ".r3d"} {
+	for _, ext := range bioioExtensions {
 		if strings.HasSuffix(lower, ext) || strings.Contains(lower, ext+"_") {
 			return true
 		}
@@ -3443,7 +2756,7 @@ func (deps ServerDeps) ensurePyramidDerivation(ctx context.Context, root string,
 // not list — e.g. a series-suffixed ".lif_15"), since the engine has already proven it
 // recognized-but-couldn't-decode the image.
 func (deps ServerDeps) enqueuePyramidDerivation(ctx context.Context, root string, record resourceRecord, path, trigger string) {
-	if deps.ImageJobs == nil || !deps.imageServiceConfigured() {
+	if deps.ImageJobs == nil || !deps.imageService().configured() {
 		return
 	}
 	if !lowercaseSHA256Pattern.MatchString(strings.ToLower(strings.TrimSpace(record.SHA256))) || record.SizeBytes < 0 {

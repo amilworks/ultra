@@ -9,6 +9,7 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
+from ultra_deepagents.imaging.errors import SourceDecodeError
 from ultra_deepagents.imaging.viewerinfo import (
     atlas_layout,
     build_acquisition,
@@ -197,10 +198,9 @@ def test_viewer_info_multichannel_zstack_defaults_to_composite_channels():
 )
 def test_viewer_info_fails_closed_on_degenerate_geometry(meta):
     # A file libbioimage opens but can't characterize (0-sized canvas) must fail
-    # closed with a decode error (service.py maps the "cannot decode" marker -> 422,
-    # a clean "preview unavailable") rather than emit a 0x0 viewer that the frontend
+    # closed with a decode error rather than emit a 0x0 viewer that the frontend
     # renders as a blank canvas with no message.
-    with pytest.raises(ValueError, match="cannot decode"):
+    with pytest.raises(SourceDecodeError):
         build_viewer_info(meta)
 
 

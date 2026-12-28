@@ -14,8 +14,10 @@ from typing import TYPE_CHECKING, cast
 
 import numpy as np
 
-from ultra_deepagents.imaging.constants import MAX_COMPOSITE_CHANNELS, MAX_TILE_EDGE
-from ultra_deepagents.ngff.reader import NgffChannel, NgffError, NgffImage
+from ultra_deepagents.imaging.constants import MAX_COMPOSITE_CHANNELS
+from ultra_deepagents.imaging.errors import ImageRequestError, SourceTooLargeError
+from ultra_deepagents.imaging.selectors import check_tile_size
+from ultra_deepagents.ngff.reader import NgffChannel, NgffImage
 
 if TYPE_CHECKING:
     from PIL import Image
@@ -92,30 +94,21 @@ def _global_window(img: NgffImage, ci: int) -> tuple[float, float]:
 
 
 def _window_to_uint8(plane: np.ndarray, start: float, end: float) -> np.ndarray:
-    """Map a 2D plane to uint8 using a resolved [start, end] window."""
+    """Map a 2D plane to uint8 using a resolved [start, end] window. A missing value is black."""
     p = plane.astype(np.float32, copy=False)
     if end <= start:
         end = start + 1.0
     scaled = (p - float(start)) / (float(end) - float(start))
-    np.clip(scaled, 0.0, 1.0, out=scaled)
+    np.fmin(np.fmax(scaled, 0.0, out=scaled), 1.0, out=scaled)
     return cast(np.ndarray, (scaled * 255.0 + 0.5).astype(np.uint8))
 
 
 def _selected_channels(img: NgffImage, channels: list[int] | None) -> list[int]:
     if channels:
-        if len(channels) > MAX_COMPOSITE_CHANNELS:
-            raise NgffError(f"channel selection supports at most {MAX_COMPOSITE_CHANNELS} channels")
-        selected: list[int] = []
-        for channel in channels:
-            if isinstance(channel, (bool, np.bool_)) or not isinstance(channel, (int, np.integer)):
-                raise NgffError("channel indices must be integers")
-            index = int(channel)
-            if index < 0 or index >= img.num_c:
-                raise NgffError(f"c index {index} is outside [0, {img.num_c - 1}]")
-            if index in selected:
-                raise NgffError(f"channel index {index} is duplicated")
-            selected.append(index)
-        return selected
+        for index in channels:
+            if index >= img.num_c:
+                raise ImageRequestError(f"c index {index} is outside [0, {img.num_c - 1}]")
+        return channels
     active = [i for i, ch in enumerate(img.channels[: img.num_c]) if ch.active]
     defaults = active or list(range(img.num_c))
     return defaults[:MAX_COMPOSITE_CHANNELS]
@@ -127,7 +120,7 @@ def _validate_full_render_budget(img: NgffImage, level: int, channel_count: int)
     source_bytes = pixels * int(img.dtype.itemsize) * channel_count
     estimated_working_bytes = source_bytes + pixels * _FULL_RENDER_INTERMEDIATE_BYTES_PER_PIXEL
     if estimated_working_bytes > _MAX_FULL_RENDER_WORKING_BYTES:
-        raise NgffError(
+        raise SourceTooLargeError(
             f"full-plane composite at level {level} requires an estimated "
             f"{estimated_working_bytes} bytes, exceeding the "
             f"{_MAX_FULL_RENDER_WORKING_BYTES}-byte render working-set budget; request a "
@@ -191,7 +184,7 @@ def _render(
 ) -> Image.Image:
     selected = _selected_channels(img, channels)
     if channel_colors is not None and len(channel_colors) != len(selected):
-        raise NgffError("channel colors must match the selected channel count")
+        raise ImageRequestError("channel colors must match the selected channel count")
     _validate_full_render_budget(img, level, len(selected))
     planes = {ci: img.read_plane(t=t, c=ci, z=z, level=level) for ci in selected}
     return _compose_channels(img, planes, selected, channel_colors)
@@ -248,14 +241,7 @@ def render_tile_png(
     (the tile_scheme advertises the same level list). Edge tiles return the cropped region."""
     from PIL import Image
 
-    if (
-        isinstance(tile_size, (bool, np.bool_))
-        or not isinstance(tile_size, (int, np.integer))
-        or tile_size <= 0
-        or tile_size > MAX_TILE_EDGE
-    ):
-        raise NgffError(f"tile size must be an integer between 1 and {MAX_TILE_EDGE} pixels")
-    tile_size = int(tile_size)
+    check_tile_size(tile_size)
     h, w = img.level_yx(level)
     y0, x0 = int(row) * tile_size, int(col) * tile_size
     if y0 >= h or x0 >= w or y0 < 0 or x0 < 0:
@@ -263,7 +249,7 @@ def render_tile_png(
     y1, x1 = min(y0 + tile_size, h), min(x0 + tile_size, w)
     selected = _selected_channels(img, channels)
     if channel_colors is not None and len(channel_colors) != len(selected):
-        raise NgffError("channel colors must match the selected channel count")
+        raise ImageRequestError("channel colors must match the selected channel count")
     planes = {
         ci: img.read_region(level=level, y0=y0, y1=y1, x0=x0, x1=x1, t=t, c=ci, z=z)
         for ci in selected

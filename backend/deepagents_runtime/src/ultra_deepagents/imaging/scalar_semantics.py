@@ -11,6 +11,12 @@ import math
 import os
 from typing import Any
 
+from ultra_deepagents.imaging.errors import (
+    ImageRequestError,
+    SourceDecodeError,
+    SourceTooLargeError,
+)
+
 PROFILE_ALGORITHM = "scalar-profile-otsu-256-v1"
 MAX_PROFILE_Z_PLANES = 32
 MAX_PROFILE_DECODED_BYTES = 32 * 1024 * 1024
@@ -92,7 +98,7 @@ def profile_decode_plan(
         itemsize=itemsize,
     )
     if len(z_indices) * len(regions) > MAX_PROFILE_READS:
-        raise ValueError("scalar profile exceeds its bounded read envelope")
+        raise SourceTooLargeError("scalar profile exceeds its bounded read envelope")
     return z_indices, regions
 
 
@@ -198,7 +204,7 @@ def display_histogram(
     import numpy as np
 
     if not samples or isinstance(bins, bool) or int(bins) <= 0:
-        raise ValueError("display histogram selection is empty or invalid")
+        raise ImageRequestError("display histogram selection is empty or invalid")
     finite_samples: list[tuple[int, Any]] = []
     minimum = math.inf
     maximum = -math.inf
@@ -206,7 +212,7 @@ def display_histogram(
         values = np.asarray(raw).reshape(-1)
         finite = values[np.isfinite(values)]
         if finite.size == 0:
-            raise ValueError("display histogram channel contains no finite samples")
+            raise ImageRequestError("display histogram channel contains no finite samples")
         minimum = min(minimum, float(finite.min()))
         maximum = max(maximum, float(finite.max()))
         finite_samples.append((int(channel), finite))
@@ -267,7 +273,7 @@ def strict_above_threshold(edges: Any, threshold_index: int, dtype: Any) -> floa
         if float(first_above) < upper_edge:
             first_above = np.nextafter(first_above, np.float32(math.inf), dtype=np.float32)
         return float(np.nextafter(first_above, np.float32(-math.inf), dtype=np.float32))
-    raise ValueError("source dtype cannot preserve exact mask membership")
+    raise ImageRequestError("source dtype cannot preserve exact mask membership")
 
 
 def mask_membership_dtype(dtype: Any) -> str | None:
@@ -290,14 +296,14 @@ def canonical_mask_threshold(value: float, dtype: Any) -> float:
     dtype_name = mask_membership_dtype(source_dtype)
     threshold = float(value)
     if not math.isfinite(threshold):
-        raise ValueError("source dtype cannot preserve exact mask membership")
+        raise ImageRequestError("source dtype cannot preserve exact mask membership")
     if source_dtype.kind == "f" and source_dtype.itemsize == 4:
         # Float32 masking is withheld for now because NaN/Inf membership cannot
         # be made identical across PNG slices, CPU extraction, and WebGL.
         # Preserve the caller's finite value here rather than silently rounding it.
         return threshold
     if dtype_name is None:
-        raise ValueError("source dtype cannot preserve exact mask membership")
+        raise ImageRequestError("source dtype cannot preserve exact mask membership")
     limits: Any = np.iinfo(source_dtype)
     return float(min(limits.max, max(int(limits.min) - 1, math.floor(threshold))))
 
@@ -352,20 +358,20 @@ def profile_scalar_volume(
         or not isinstance(decoded_chunk_bytes, int)
         or decoded_chunk_bytes <= 0
     ):
-        raise ValueError("scalar profile decoded chunk geometry is unavailable")
+        raise SourceDecodeError("scalar profile decoded chunk geometry is unavailable")
     estimate_read_work = getattr(source, "estimate_read_work", None)
     if not callable(estimate_read_work):
-        raise ValueError("scalar profile decoded chunk geometry is unavailable")
+        raise SourceDecodeError("scalar profile decoded chunk geometry is unavailable")
     planned_work: list[int] = []
     for z in z_indices:
         for region in regions:
             work = estimate_read_work(t=t, c=channel, z=z, level=0, box=region)
             if isinstance(work, bool) or not isinstance(work, int) or work <= 0:
-                raise ValueError("scalar profile decoded chunk geometry is invalid")
+                raise SourceDecodeError("scalar profile decoded chunk geometry is invalid")
             planned_work.append(work)
     admitted_decode_work_bytes = sum(planned_work)
     if admitted_decode_work_bytes > MAX_PROFILE_DECODE_WORK_BYTES:
-        raise ValueError("scalar profile decode work exceeds its bounded envelope")
+        raise SourceTooLargeError("scalar profile decode work exceeds its bounded envelope")
     chunks = []
     returned_bytes = 0
     read_count = 0
@@ -382,8 +388,12 @@ def profile_scalar_volume(
         returned_bytes += returned
         read_count += reads
         if returned_bytes > MAX_PROFILE_DECODED_BYTES or read_count > MAX_PROFILE_READS:
-            raise ValueError("scalar profile exceeded its bounded read envelope")
+            raise SourceTooLargeError("scalar profile exceeded its bounded read envelope")
     values = np.concatenate(chunks)
+    if values.dtype.kind == "f":
+        values = values[np.isfinite(values)]
+        if values.size == 0:
+            raise ImageRequestError("the volume contains no finite values")
     if values.size > MAX_PROFILE_SAMPLES:
         indices = np.linspace(0, values.size - 1, MAX_PROFILE_SAMPLES, dtype="int64")
         values = values[indices]

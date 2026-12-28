@@ -1,4 +1,4 @@
-"""Unit tests for the h5py-backed HDF5 data viewer (imaging/hdf5.py).
+"""Unit tests for the h5py-backed HDF5 data viewer (imaging/hdf5/).
 
 Fixtures generate tiny synthetic ``.h5`` / ``.dream3d`` files in-test (no committed
 binary fixtures), then exercise every reader entry point + edge cases + the
@@ -12,6 +12,7 @@ import io
 import json
 import os
 import sys
+import tracemalloc
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
@@ -22,6 +23,22 @@ h5py = pytest.importorskip("h5py")
 pytest.importorskip("PIL")
 
 from ultra_deepagents.imaging import hdf5  # noqa: E402
+from ultra_deepagents.imaging.errors import (  # noqa: E402
+    DatasetNotFoundError,
+    ImageRequestError,
+    SourceDecodeError,
+    SourceTooLargeError,
+)
+from ultra_deepagents.imaging.hdf5 import (  # noqa: E402
+    dream3d,
+    explorer,
+    limits,
+    links,
+    reading,
+    render,
+    tables,
+    volume,
+)
 
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
@@ -29,6 +46,20 @@ _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
+@pytest.fixture()
+def make_h5(tmp_path):
+    """Write one file from ``name=array`` or ``name=dict(<create_dataset arguments>)``."""
+
+    def make(**datasets):
+        path = tmp_path / "made.h5"
+        with h5py.File(path, "w") as f:
+            for name, data in datasets.items():
+                f.create_dataset(name, **(data if isinstance(data, dict) else {"data": data}))
+        return str(path)
+
+    return make
+
+
 @pytest.fixture()
 def general_h5(tmp_path):
     """A general HDF5 file: 2D image, 3D scalar/label/vector/rgb volumes, a compound
@@ -175,8 +206,8 @@ def dream3d_real_layout_h5(tmp_path):
 
 def _assert_json(obj):
     """Every response is cast directly by the FE (no normalizer), so it must be strict
-    JSON — no NaN/Inf/bytes/numpy scalars leaking through."""
-    json.dumps(obj, allow_nan=False)
+    JSON — no NaN/Inf/bytes/numpy scalars leaking through, and text that UTF-8 can hold."""
+    json.dumps(obj, allow_nan=False, ensure_ascii=False).encode()
 
 
 # ---------------------------------------------------------------------------
@@ -298,17 +329,17 @@ def test_attribute_metadata_is_count_array_and_byte_bounded(tmp_path):
     path = str(tmp_path / "bounded-attributes.h5")
     with h5py.File(path, "w") as f:
         f.attrs["description"] = "small"
-        f.attrs["oversized_vlen"] = "X" * (hdf5.MAX_METADATA_ITEM_BYTES + 1)
-        f.attrs["oversized_array"] = np.arange(hdf5.MAX_ATTR_ARRAY + 1, dtype="i8")
-        for index in range(hdf5.MAX_ATTRS + 20):
+        f.attrs["oversized_vlen"] = "X" * (limits.MAX_METADATA_ITEM_BYTES + 1)
+        f.attrs["oversized_array"] = np.arange(limits.MAX_ATTR_ARRAY + 1, dtype="i8")
+        for index in range(limits.MAX_ATTRS + 20):
             f.attrs[f"small_{index:03d}"] = index
         dset = f.create_dataset("values", data=np.arange(8, dtype="i4"))
         dset.attrs["units"] = "count"
-        dset.attrs["oversized_array"] = np.arange(hdf5.MAX_ATTR_ARRAY + 1, dtype="i8")
+        dset.attrs["oversized_array"] = np.arange(limits.MAX_ATTR_ARRAY + 1, dtype="i8")
 
     viewer_attrs = hdf5.build_hdf5_viewer_info(path)["hdf5"]["root_attributes"]
     summary_attrs = hdf5.dataset_summary(path, "/values")["attributes"]
-    assert len(viewer_attrs) <= hdf5.MAX_ATTRS
+    assert len(viewer_attrs) <= limits.MAX_ATTRS
     assert "oversized_vlen" not in viewer_attrs
     assert "oversized_array" not in viewer_attrs
     assert summary_attrs == {"units": "count"}
@@ -446,11 +477,11 @@ def test_summary_series_and_string(general_h5):
 
 
 def test_summary_unknown_dataset_raises_not_found(general_h5):
-    with pytest.raises(hdf5.Hdf5DatasetNotFound):
+    with pytest.raises(DatasetNotFoundError):
         hdf5.dataset_summary(general_h5, "/nope/missing")
-    with pytest.raises(hdf5.Hdf5DatasetNotFound):
+    with pytest.raises(DatasetNotFoundError):
         hdf5.dataset_summary(general_h5, "")  # empty dataset_path
-    with pytest.raises(hdf5.Hdf5DatasetNotFound):
+    with pytest.raises(DatasetNotFoundError):
         hdf5.dataset_summary(general_h5, "/volume")  # a group, not a dataset
 
 
@@ -497,8 +528,8 @@ def test_vector_slice_rejects_component_before_plane_read(general_h5, monkeypatc
     def fail_read(*_args, **_kwargs):
         raise AssertionError("invalid component reached the HDF5 plane read")
 
-    monkeypatch.setattr(hdf5, "_read_preview_plane", fail_read)
-    with pytest.raises(hdf5.Hdf5Error, match="component"):
+    monkeypatch.setattr(render, "_read_preview_plane", fail_read)
+    with pytest.raises(ImageRequestError, match="component"):
         hdf5.slice_png(general_h5, "/volume/euler", axis="z", index=3, component=component)
 
 
@@ -512,21 +543,53 @@ def test_default_dataset_path_prefers_materials_recommendation(general_h5, dream
 
 
 def test_default_dataset_path_is_memoized(general_h5, monkeypatch):
-    # The grid z-scrub resolves the default dataset once per FRAME; the walk +
-    # DREAM.3D materials probe (a full FeatureIds scan) must not rerun per call.
-    hdf5._DEFAULT_DATASET_CACHE.clear()
+    # The grid z-scrub resolves the default dataset once per FRAME.
     opens = {"n": 0}
-    real_open = hdf5._open
+    real_open = links._open
 
     def counting_open(path):
         opens["n"] += 1
         return real_open(path)
 
-    monkeypatch.setattr(hdf5, "_open", counting_open)
+    monkeypatch.setattr(explorer, "_open", counting_open)
     first = hdf5.default_dataset_path(general_h5)
     second = hdf5.default_dataset_path(general_h5)
     assert first == second
     assert opens["n"] == 1
+
+
+def test_the_cells_of_a_map_are_scanned_once_and_only_to_count_its_features(
+    dream3d_h5, monkeypatch
+):
+    scanned = []
+    scan = dream3d._scan_feature_ids
+    monkeypatch.setattr(
+        dream3d, "_scan_feature_ids", lambda dset: scanned.append(dset.name) or scan(dset)
+    )
+    hdf5.thumbnail_png(dream3d_h5)
+    assert scanned == []
+
+    materials = hdf5.build_hdf5_viewer_info(dream3d_h5)["hdf5"]["materials"]
+    overview = hdf5.materials_dashboard(dream3d_h5)["overview"]
+    assert len(scanned) == 1
+    assert materials["feature_id_scan_complete"] is overview["feature_id_scan_complete"] is True
+
+    os.utime(dream3d_h5, ns=(0, 0))  # another version of the file
+    hdf5.build_hdf5_viewer_info(dream3d_h5)
+    assert len(scanned) == 2
+
+
+def test_a_scan_that_failed_is_tried_again(dream3d_h5, monkeypatch):
+    def fail(_dset):
+        raise OSError("Input/output error")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(dream3d, "_scan_feature_ids", fail)
+        overview = hdf5.materials_dashboard(dream3d_h5)["overview"]
+        assert overview["feature_id_scan_complete"] is False
+        assert overview["grain_count"] is None
+    overview = hdf5.materials_dashboard(dream3d_h5)["overview"]
+    assert overview["feature_id_scan_complete"] is True
 
 
 def test_open_uses_locking_false_for_nfs_safety(general_h5, monkeypatch):
@@ -542,7 +605,7 @@ def test_open_uses_locking_false_for_nfs_safety(general_h5, monkeypatch):
         return real_file(path, mode, *args, **kwargs)
 
     monkeypatch.setattr(h5py, "File", spy_file)
-    handle = hdf5._open(general_h5)
+    handle = links._open(general_h5)
     handle.close()
     assert captured["mode"] == "r"
     assert captured["locking"] is False
@@ -552,10 +615,8 @@ def test_default_dataset_path_corrupt_file_maps_to_decode_class(tmp_path):
     path = str(tmp_path / "not-really.h5")
     with open(path, "wb") as f:
         f.write(b"junk that is not HDF5")
-    with pytest.raises(hdf5.Hdf5Error) as excinfo:
+    with pytest.raises(SourceDecodeError):
         hdf5.default_dataset_path(path)
-    # "unsupported" is a service _DECODE_ERROR_MARKERS token -> 422, not 500.
-    assert "unsupported" in str(excinfo.value)
 
 
 def test_viewer_info_top_level_axis_sizes(general_h5, dream3d_h5):
@@ -594,9 +655,8 @@ def test_thumbnail_png_no_renderable_dataset_raises(tmp_path):
     with h5py.File(path, "w") as f:
         comp_dt = np.dtype([("id", "i4"), ("size", "f4")])
         f.create_dataset("table", data=np.zeros(10, dtype=comp_dt))
-    with pytest.raises(hdf5.Hdf5Error) as excinfo:
+    with pytest.raises(ImageRequestError):
         hdf5.thumbnail_png(path)
-    assert "unsupported" in str(excinfo.value)  # -> 422 through the service mapping
 
 
 def test_atlas_png_matches_scheme(general_h5):
@@ -622,7 +682,7 @@ def test_vector_atlas_renders_the_requested_component(general_h5):
 
 @pytest.mark.parametrize("component", [-1, 3, 1.5, True])
 def test_vector_atlas_rejects_invalid_component(general_h5, component):
-    with pytest.raises(hdf5.Hdf5Error, match="component"):
+    with pytest.raises(ImageRequestError, match="component"):
         hdf5.atlas_png(general_h5, "/volume/euler", component=component)
 
 
@@ -644,7 +704,7 @@ def test_large_label_atlas_resizes_with_palette_preserving_nearest_neighbor(tmp_
 
     decoded = np.asarray(Image.open(_io.BytesIO(first)).convert("RGB"), dtype="uint8")
     actual_colors = {tuple(int(channel) for channel in pixel) for pixel in decoded.reshape(-1, 3)}
-    palette = hdf5._label_to_rgb(np.arange(8, dtype="i4"))
+    palette = render._label_to_rgb(np.arange(8, dtype="i4"))
     expected_colors = {tuple(int(channel) for channel in pixel) for pixel in palette.reshape(-1, 3)}
     assert actual_colors == expected_colors
     assert actual_colors - {(0, 0, 0)}
@@ -676,7 +736,7 @@ def test_large_ipf_atlas_resizes_without_inventing_orientation_colors(tmp_path):
     ["", "0", "-1", "+1", "1,,2", "1 2", "4294967296", "1,"],
 )
 def test_feature_filter_rejects_malformed_or_nonpositive_ids(feature_filter_h5, raw):
-    with pytest.raises(hdf5.Hdf5Error):
+    with pytest.raises(ImageRequestError):
         hdf5.atlas_png(
             feature_filter_h5,
             "/DataContainers/Image/CellData/IPFColor",
@@ -685,7 +745,7 @@ def test_feature_filter_rejects_malformed_or_nonpositive_ids(feature_filter_h5, 
 
 
 def test_feature_filter_rejects_more_than_64_unique_ids(feature_filter_h5):
-    with pytest.raises(hdf5.Hdf5Error, match="at most 64"):
+    with pytest.raises(ImageRequestError, match="at most 64"):
         hdf5.atlas_png(
             feature_filter_h5,
             "/DataContainers/Image/CellData/IPFColor",
@@ -771,7 +831,7 @@ def test_feature_filter_fails_closed_for_soft_linked_identity(tmp_path):
     summary = hdf5.dataset_summary(path, "/DataContainers/Image/CellData/IPFColor")
     assert "feature_filter" not in summary["capabilities"]
     assert summary["feature_filter"] is None
-    with pytest.raises(hdf5.Hdf5Error, match="hard-linked"):
+    with pytest.raises(ImageRequestError, match="hard-linked"):
         hdf5.atlas_png(path, "/DataContainers/Image/CellData/IPFColor", feature_ids="1")
 
 
@@ -781,7 +841,7 @@ def test_feature_filter_rejects_distinct_feature_and_grain_identities(feature_fi
         cell.create_dataset("GrainIds", data=np.asarray(cell["FeatureIds"]))
     summary = hdf5.dataset_summary(feature_filter_h5, "/DataContainers/Image/CellData/IPFColor")
     assert summary["feature_filter"] is None
-    with pytest.raises(hdf5.Hdf5Error, match="ambiguous"):
+    with pytest.raises(ImageRequestError, match="ambiguous"):
         hdf5.atlas_png(
             feature_filter_h5,
             "/DataContainers/Image/CellData/IPFColor",
@@ -840,8 +900,8 @@ def test_dataset_summary_calibrates_preview_spacing_to_native_geometry_extent(
 
         file.create_group("Other").create_dataset("Scalar", data=np.ones(native_zyx, dtype="f4"))
 
-    monkeypatch.setattr(hdf5, "ATLAS_CELL_CAP", 4)
-    monkeypatch.setattr(hdf5, "PREVIEW_MAX_PLANE", 5)
+    monkeypatch.setattr(volume, "ATLAS_CELL_CAP", 4)
+    monkeypatch.setattr(volume, "PREVIEW_MAX_PLANE", 5)
 
     summary = hdf5.dataset_summary(path, "/DataContainers/Image/CellData/FeatureIds")
     assert summary["geometry"]["path"].endswith("/Image/_SIMPL_GEOMETRY")
@@ -908,8 +968,8 @@ def test_dataset_summary_rejects_overflowed_effective_preview_spacing(tmp_path, 
         cell = image.create_group("CellData")
         cell.create_dataset("FeatureIds", data=np.ones((*native_zyx, 1), dtype="u4"))
 
-    monkeypatch.setattr(hdf5, "ATLAS_CELL_CAP", 4)
-    monkeypatch.setattr(hdf5, "PREVIEW_MAX_PLANE", 5)
+    monkeypatch.setattr(volume, "ATLAS_CELL_CAP", 4)
+    monkeypatch.setattr(volume, "PREVIEW_MAX_PLANE", 5)
 
     summary = hdf5.dataset_summary(path, "/DataContainers/Image/CellData/FeatureIds")
     assert summary["geometry"]["spacing"][0] == np.finfo("f8").max
@@ -975,7 +1035,7 @@ def test_dataset_summary_rejects_cross_container_hard_link_geometry_alias(tmp_pa
         assert summary["measurement_policy"] == "pixel-only"
         assert summary["feature_filter"] is None
         assert "feature_filter" not in summary["capabilities"]
-        with pytest.raises(hdf5.Hdf5Error, match="ownership"):
+        with pytest.raises(ImageRequestError, match="ownership"):
             hdf5.atlas_png(
                 path,
                 f"/DataContainers/{container_name}/CellData/FeatureIds",
@@ -1006,7 +1066,7 @@ def test_feature_filter_rejects_cross_container_aliased_target_map(tmp_path):
         summary = hdf5.dataset_summary(path, dataset_path)
         assert summary["feature_filter"] is None
         assert "feature_filter" not in summary["capabilities"]
-        with pytest.raises(hdf5.Hdf5Error, match="ownership"):
+        with pytest.raises(ImageRequestError, match="ownership"):
             hdf5.atlas_png(path, dataset_path, feature_ids="1")
 
 
@@ -1039,24 +1099,24 @@ def test_dataset_summary_rejects_geometry_group_shared_across_containers(tmp_pat
 
 def test_preview_stride_selection_is_algebraic_for_huge_sparse_shapes():
     shape = (10**12, 10**12, 10**12)
-    volume = hdf5._interpret_volume(shape, np.dtype("u1"), exact_zyx=shape)
-    assert volume is not None
-    assert volume["pz"] * volume["py"] * volume["px"] <= hdf5.PREVIEW_MAX_VOXELS
-    assert min(volume["sz"], volume["sy"], volume["sx"]) > 1
+    grid = volume._interpret_volume(shape, np.dtype("u1"), exact_zyx=shape)
+    assert grid is not None
+    assert grid["pz"] * grid["py"] * grid["px"] <= limits.PREVIEW_MAX_VOXELS
+    assert min(grid["sz"], grid["sy"], grid["sx"]) > 1
 
 
 def test_delivery_grid_is_bounded_to_256_per_axis_for_deep_wide_metadata():
     shape = (1000, 300, 513)
-    volume = hdf5._interpret_volume(shape, np.dtype("u4"), exact_zyx=shape)
-    assert volume is not None
-    scheme = hdf5._atlas_scheme(volume["px"], volume["py"], volume["pz"])
-    assert volume["sz"] >= 4
-    assert scheme["slice_count"] <= hdf5.ATLAS_CELL_CAP
-    assert scheme["slice_height"] <= hdf5.ATLAS_CELL_CAP
-    assert scheme["slice_width"] <= hdf5.ATLAS_CELL_CAP
+    grid = volume._interpret_volume(shape, np.dtype("u4"), exact_zyx=shape)
+    assert grid is not None
+    scheme = volume._atlas_scheme(grid["px"], grid["py"], grid["pz"])
+    assert grid["sz"] >= 4
+    assert scheme["slice_count"] <= limits.ATLAS_CELL_CAP
+    assert scheme["slice_height"] <= limits.ATLAS_CELL_CAP
+    assert scheme["slice_width"] <= limits.ATLAS_CELL_CAP
     assert (
         scheme["slice_count"] + scheme["slice_height"] + scheme["slice_width"]
-        <= 3 * hdf5.ATLAS_CELL_CAP
+        <= 3 * limits.ATLAS_CELL_CAP
     )
     assert (
         scheme["slice_count"]
@@ -1086,7 +1146,7 @@ def test_deep_feature_filter_downsamples_z_and_stays_aligned(tmp_path):
 
     summary = hdf5.dataset_summary(path, "/DataContainers/Image/CellData/IPFColor")
     registration = summary["feature_filter"]
-    assert registration["preview_shape"][0] <= hdf5.ATLAS_CELL_CAP
+    assert registration["preview_shape"][0] <= limits.ATLAS_CELL_CAP
     assert registration["preview_stride"]["z"] == 4
     assert summary["atlas_scheme"]["slice_count"] == registration["preview_shape"][0]
 
@@ -1122,20 +1182,20 @@ def test_nonintegral_nearest_grid_aligns_label_atlas_and_filter(tmp_path, monkey
         cell.create_dataset("FeatureIds", data=ids)
         cell.create_dataset("IPFColor", data=colors)
 
-    real_atlas_scheme = hdf5._atlas_scheme
+    real_atlas_scheme = volume._atlas_scheme
     monkeypatch.setattr(
-        hdf5,
+        render,
         "_atlas_scheme",
         lambda px, py, pz, **_kwargs: real_atlas_scheme(px, py, pz, cell_cap=5),
     )
-    delivered_ids = hdf5._resize_nearest(ids[0, :, :, 0], 1, 5)
+    delivered_ids = render._resize_nearest(ids[0, :, :, 0], 1, 5)
 
     label_atlas = np.asarray(
         Image.open(
             io.BytesIO(hdf5.atlas_png(path, "/DataContainers/Image/CellData/FeatureIds"))
         ).convert("RGB")
     )
-    assert np.array_equal(label_atlas[0, :5], hdf5._label_to_rgb(delivered_ids[0]))
+    assert np.array_equal(label_atlas[0, :5], render._label_to_rgb(delivered_ids[0]))
 
     filtered = np.asarray(
         Image.open(
@@ -1180,22 +1240,20 @@ def test_scalar_volume_headers_and_size(general_h5):
 
 @pytest.mark.parametrize("channel", [-1, 1, 1.5, True])
 def test_scalar_volume_rejects_nonexact_or_out_of_range_channel(general_h5, channel):
-    with pytest.raises((ValueError, hdf5.Hdf5Error), match="channel|component|integer|range"):
+    with pytest.raises((ValueError, ImageRequestError), match="channel|component|integer|range"):
         hdf5.scalar_volume(general_h5, "/volume/ct", channel=channel)
 
 
 def test_slice_and_scalar_volume_not_found(general_h5):
-    with pytest.raises(hdf5.Hdf5DatasetNotFound):
+    with pytest.raises(DatasetNotFoundError):
         hdf5.slice_png(general_h5, "/missing")
-    with pytest.raises(hdf5.Hdf5DatasetNotFound):
+    with pytest.raises(DatasetNotFoundError):
         hdf5.scalar_volume(general_h5, "/missing")
 
 
 def test_non_numeric_slice_is_unsupported(general_h5):
-    # A string dataset cannot be rendered; the message carries the 422-mapped marker.
-    with pytest.raises(hdf5.Hdf5Error) as exc:
+    with pytest.raises(ImageRequestError, match="not numeric"):
         hdf5.slice_png(general_h5, "/strings")
-    assert "unsupported" in str(exc.value)
 
 
 # ---------------------------------------------------------------------------
@@ -1238,22 +1296,22 @@ def test_histogram_rejects_vector_component_before_sample_read(general_h5, monke
     def fail_read(*_args, **_kwargs):
         raise AssertionError("invalid component reached the HDF5 sample read")
 
-    monkeypatch.setattr(hdf5, "_strided_sample", fail_read)
-    with pytest.raises(hdf5.Hdf5Error, match="component"):
+    monkeypatch.setattr(tables, "_strided_sample", fail_read)
+    with pytest.raises(ImageRequestError, match="component"):
         hdf5.dataset_histogram(general_h5, "/volume/euler", component=component, bins=16)
 
 
 def test_histogram_fails_closed_when_volume_kind_is_unavailable(general_h5, monkeypatch):
-    monkeypatch.setattr(hdf5, "_classify_shallow", lambda *_args: None)
+    monkeypatch.setattr(tables, "_classify_shallow", lambda *_args: None)
     monkeypatch.setattr(
-        hdf5,
+        tables,
         "_strided_sample",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             AssertionError("unclassified volume reached the sample read")
         ),
     )
 
-    with pytest.raises(hdf5.Hdf5Error, match="preview kind.*unavailable"):
+    with pytest.raises(ImageRequestError, match="preview kind.*unavailable"):
         hdf5.dataset_histogram(general_h5, "/volume/euler", component=0, bins=16)
 
 
@@ -1280,6 +1338,58 @@ def test_table_compound_pagination_and_charts(general_h5):
             assert chart["x_key"] in row and chart["y_key"] in row
         if chart["kind"] == "scatter":
             assert chart["y_key"] == "value"
+
+
+def test_table_with_several_axes_keeps_every_value_in_its_column(make_h5):
+    point = np.dtype([("x", "f4"), ("label", "S3")])
+    records = np.zeros((2, 3), [("id", "i4"), ("name", "S4"), ("box", "f4", 2), ("point", point)])
+    records["id"] = [[1, 2, 3], [4, 5, 6]]
+    records["name"] = [[b"a", b"b", b"c"], [b"d", b"e", b"f"]]
+    records["box"] = [[[0, 1], [2, 3], [4, 5]], [[6, 7], [8, 9], [np.nan, 11]]]
+    records["point"]["label"] = b"p"
+    path = make_h5(records=records)
+
+    first, last = hdf5.table_preview(path, "/records")["rows"]
+    assert (first["id"], first["name"]) == ([1, 2, 3], ["a", "b", "c"])
+    assert last["box"] == [[6.0, 7.0], [8.0, 9.0], [None, 11.0]]
+    assert last["point"] == [[0.0, "p"]] * 3
+    assert last["row_index"] == 1
+    _assert_json([first, last])
+
+    sample = hdf5.dataset_summary(path, "/records")["sample_values"]
+    assert sample[0]["name"] == ["a", "b", "c"]
+    _assert_json(sample)
+
+
+def test_table_of_texts_with_several_axes(make_h5):
+    names = np.array([["a", "b"], ["c", "\u00b5"]], dtype=object)
+    path = make_h5(names={"data": names, "dtype": h5py.string_dtype()})
+    assert [row["value"] for row in hdf5.table_preview(path, "/names")["rows"]] == names.tolist()
+
+
+def test_lists_of_different_lengths_have_a_summary(tmp_path):
+    path = str(tmp_path / "lists.h5")
+    with h5py.File(path, "w") as f:
+        lists = f.create_dataset("lists", (3,), dtype=h5py.vlen_dtype("i4"))
+        for index in range(3):
+            lists[index] = np.arange(index + 1)
+
+    summary = hdf5.dataset_summary(path, "/lists")
+    assert (summary["sample_values"], summary["sample_shape"]) == ([[0], [0, 1], [0, 1, 2]], [3])
+    assert hdf5.table_preview(path, "/lists")["rows"][1]["value"] == [0, 1]
+
+
+def test_attributes_that_are_not_utf8_do_not_hide_the_dataset(make_h5):
+    """Old programs write a unit like this in Latin-1."""
+    path = make_h5(volume=np.zeros((2, 3, 4), "f4"))
+    with h5py.File(path, "a") as f:
+        for item in (f, f["volume"]):
+            item.attrs.create("units", b"\xb5m", dtype=h5py.string_dtype())
+
+    summary = hdf5.dataset_summary(path, "/volume")
+    assert summary["attributes"]["units"] == "\ufffdm"
+    _assert_json(summary)
+    _assert_json(hdf5.build_hdf5_viewer_info(path))
 
 
 def test_table_pagination_offset_echo(general_h5):
@@ -1474,7 +1584,7 @@ def test_untrusted_links_are_never_dereferenced(tmp_path):
         "/DataContainers/Image/CellData/ExternalSecret",
         "/DataContainers/Image/CellData/FeatureIds",
     ):
-        with pytest.raises(hdf5.Hdf5DatasetNotFound):
+        with pytest.raises(DatasetNotFoundError):
             hdf5.dataset_summary(source, linked_path)
 
     # An INTERNAL soft link (NeXus-style, staying inside this file) resolves to its
@@ -1509,15 +1619,17 @@ def test_phase_metadata_requires_string_ensemble_data_and_is_byte_bounded(tmp_pa
                 [
                     b"Invalid Phase",
                     b"Nickel",
-                    b"X" * (hdf5.MATERIAL_PHASE_MAX_ITEM_BYTES + 1),
+                    b"X" * (limits.MATERIAL_PHASE_MAX_ITEM_BYTES + 1),
                 ],
-                dtype=f"S{hdf5.MATERIAL_PHASE_MAX_ITEM_BYTES + 1}",
+                dtype=f"S{limits.MATERIAL_PHASE_MAX_ITEM_BYTES + 1}",
             ),
         )
         vlen = h5py.string_dtype(encoding="utf-8")
         ensemble.create_dataset(
             "PhaseNames",
-            data=np.array(["Copper", "Y" * (hdf5.MATERIAL_PHASE_MAX_ITEM_BYTES + 1)], dtype=object),
+            data=np.array(
+                ["Copper", "Y" * (limits.MATERIAL_PHASE_MAX_ITEM_BYTES + 1)], dtype=object
+            ),
             dtype=vlen,
         )
         scalar_ensemble = image.create_group("EnsembleData")
@@ -1526,7 +1638,7 @@ def test_phase_metadata_requires_string_ensemble_data_and_is_byte_bounded(tmp_pa
     overview = hdf5.materials_dashboard(path)["overview"]
     assert overview["phase_names"] == ["Copper", "Nickel"]
     assert sum(len(name.encode("utf-8")) for name in overview["phase_names"]) <= (
-        hdf5.MATERIAL_PHASE_MAX_TOTAL_BYTES
+        limits.MATERIAL_PHASE_MAX_TOTAL_BYTES
     )
 
 
@@ -1632,7 +1744,7 @@ def test_multiple_feature_groups_are_selected_by_feature_id_relationship(tmp_pat
 
 def test_feature_id_scan_is_complete_across_bounded_hyperslabs(tmp_path, monkeypatch):
     path = str(tmp_path / "chunked-feature-ids.dream3d")
-    monkeypatch.setattr(hdf5, "FEATURE_ID_SCAN_CHUNK_VALUES", 2)
+    monkeypatch.setattr(dream3d, "FEATURE_ID_SCAN_CHUNK_VALUES", 2)
     with h5py.File(path, "w") as f:
         f.attrs["FileVersion"] = "7.0"
         image = f.create_group("DataContainers").create_group("Image")
@@ -1655,7 +1767,7 @@ def test_feature_id_scan_is_complete_across_bounded_hyperslabs(tmp_path, monkeyp
 
 def test_feature_id_identity_cap_fails_closed(tmp_path, monkeypatch):
     path = str(tmp_path / "identity-cap.dream3d")
-    monkeypatch.setattr(hdf5, "FEATURE_ID_MAX_TRACKED_IDENTITIES", 2)
+    monkeypatch.setattr(dream3d, "FEATURE_ID_MAX_TRACKED_IDENTITIES", 2)
     with h5py.File(path, "w") as f:
         f.attrs["FileVersion"] = "7.0"
         image = f.create_group("DataContainers").create_group("Image")
@@ -1742,7 +1854,7 @@ def test_dream3d_real_layout_recognizes_grain_data_and_reserved_row(dream3d_real
         if chart["source_paths"][0].endswith("/Grain Data/Volumes")
     )
     sampled = int(volume_chart["description"].split()[0])
-    assert 1 < sampled <= hdf5.TABLE_CHART_MAX_ROWS
+    assert 1 < sampled <= limits.TABLE_CHART_MAX_ROWS
     assert sum(row["count"] for row in volume_chart["data"]) == sampled
     # The reserved first row is excluded by position, but the legitimate zero in
     # row one remains in the distribution as a singleton histogram bin.
@@ -1777,7 +1889,7 @@ def test_dream3d_phase_names_are_deduplicated_stored_metadata(dream3d_real_layou
 
 
 def test_dashboard_on_non_dream3d_raises(general_h5):
-    with pytest.raises(hdf5.Hdf5DatasetNotFound):
+    with pytest.raises(DatasetNotFoundError):
         hdf5.materials_dashboard(general_h5)
 
 
@@ -1790,3 +1902,170 @@ def test_dream3d_map_summary_and_slice(dream3d_h5):
     assert s["physical_spacing"]["x"] == 0.5
     assert s["measurement_policy"] == "spacing-aware"
     assert hdf5.slice_png(dream3d_h5, dp, axis="z", index=5).startswith(_PNG_MAGIC)
+
+
+# ---------------------------------------------------------------------------
+# What one answer may read
+# ---------------------------------------------------------------------------
+def _peak_mb(call):
+    tracemalloc.start()
+    try:
+        call()
+        return tracemalloc.get_traced_memory()[1] / 1e6
+    finally:
+        tracemalloc.stop()
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [
+        {"shape": (30_000_000,), "chunks": (65_536,)},
+        {"shape": (4, 4, 64, 128, 1024), "chunks": (1, 1, 64, 128, 128)},
+        {"shape": (1, 1, 1, 1, 30_000_000), "chunks": (1, 1, 1, 1, 65_536)},
+    ],
+    ids=["one axis", "five axes", "five axes, one long"],
+)
+def test_statistics_read_a_sample_and_not_the_dataset(make_h5, declared):
+    path = make_h5(data={**declared, "dtype": "f8"})
+    dataset_mb = np.prod(declared["shape"]) * 8 / 1e6
+    assert _peak_mb(lambda: hdf5.dataset_summary(path, "/data")) < dataset_mb / 4
+    assert _peak_mb(lambda: hdf5.dataset_histogram(path, "/data")) < dataset_mb / 4
+    count = hdf5.dataset_summary(path, "/data")["sample_statistics"]["sample_count"]
+    assert 0 < count <= limits.SAMPLE_MAX_VALUES
+
+
+def test_a_long_series_is_sampled_at_one_step(make_h5, monkeypatch):
+    monkeypatch.setattr(explorer, "SAMPLE_MAX_VALUES", 100)
+    values = np.random.default_rng(3).normal(size=1_234)
+    stats = hdf5.dataset_summary(make_h5(data=values), "/data")["sample_statistics"]
+    sample = values[::13].astype("f4")
+    assert stats["sample_count"] == sample.size
+    assert (stats["min"], stats["max"]) == (sample.min(), sample.max())
+    assert stats["mean"] == pytest.approx(sample.mean())
+
+
+def test_the_excerpt_of_a_dataset_with_many_axes_stays_small(make_h5):
+    values = np.arange(5**6).reshape((5,) * 6)
+    summary = hdf5.dataset_summary(make_h5(data=values), "/data")
+    assert summary["sample_shape"] == [1, 1, 4, 4, 4, 4]
+    assert summary["sample_values"] == values[:1, :1, :4, :4, :4, :4].tolist()
+
+
+def test_a_table_window_has_a_largest_size(make_h5):
+    table = hdf5.table_preview(make_h5(data=np.arange(2_000)), "/data", limit=1_000_000)
+    assert table["limit"] == len(table["rows"]) == limits.TABLE_MAX_ROWS
+
+
+@pytest.mark.parametrize("axis", ["z", "y", "x"])
+@pytest.mark.parametrize(
+    "shape", [(300, 260), (300, 260, 3), (9, 300, 260), (9, 300, 260, 1), (9, 300, 260, 3)]
+)
+@pytest.mark.parametrize("dtype", ["u1", "f4"])
+def test_a_plane_too_large_to_read_whole_gives_the_same_picture(
+    make_h5, monkeypatch, axis, shape, dtype
+):
+    values = np.random.default_rng(3).integers(0, 255, shape).astype(dtype)
+    path = make_h5(data={"data": values, "chunks": tuple(min(size, 64) for size in shape)})
+    monkeypatch.setattr(volume, "PREVIEW_MAX_PLANE", 100)
+    read_whole = hdf5.slice_png(path, "/data", axis=axis, index=1)
+    plane = values if shape[0] == 300 else values.take(1, "zyx".index(axis))
+    monkeypatch.setattr(reading, "READ_MAX_BYTES", plane.nbytes - 1)
+    assert hdf5.slice_png(path, "/data", axis=axis, index=1) == read_whole
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [
+        pytest.param({"shape": (2**17, 2**17), "chunks": (64, 64)}, id="many chunks"),
+        pytest.param(
+            {"shape": (2**15, 2**14), "chunks": (2**15, 2**14), "compression": "gzip"},
+            id="one large chunk",
+        ),
+    ],
+)
+def test_what_does_not_fit_in_memory_is_refused_but_still_described(make_h5, declared):
+    path = make_h5(data={**declared, "dtype": "f8"})
+    for view in (hdf5.slice_png, hdf5.atlas_png, hdf5.scalar_volume):
+        with pytest.raises(SourceTooLargeError):
+            view(path, "/data")
+    summary = hdf5.dataset_summary(path, "/data")
+    assert summary["shape"] == list(declared["shape"])
+    assert summary["preview_kind"] == "scalar_volume"
+
+
+def test_a_dataset_without_values_is_described(make_h5):
+    path = make_h5(data=h5py.Empty("f4"))
+    summary = hdf5.dataset_summary(path, "/data")
+    assert (summary["shape"], summary["dtype"]) == ([], "float32")
+    assert summary["preview_kind"] is summary["sample_values"] is None
+    assert hdf5.dataset_histogram(path, "/data")["bins"] == []
+    with pytest.raises(ImageRequestError):
+        hdf5.table_preview(path, "/data")
+    (node,) = hdf5.build_hdf5_viewer_info(path)["hdf5"]["tree"]
+    assert (node["shape"], node["dtype"]) == ([], "float32")
+
+
+# ---------------------------------------------------------------------------
+# Datasets whose values are not in the file
+# ---------------------------------------------------------------------------
+@pytest.fixture()
+def values_elsewhere_h5(tmp_path):
+    """One plain dataset, and others that keep their values somewhere else."""
+    values = np.random.default_rng(6).random((40, 50)).astype("f4")
+    (tmp_path / "raw.bin").write_bytes(values.tobytes())
+    with h5py.File(tmp_path / "other.h5", "w") as other:
+        other["values"] = values
+    path = str(tmp_path / "file.h5")
+
+    def virtual(source):
+        layout = h5py.VirtualLayout(shape=(80, 50), dtype="f4")
+        layout[:40] = layout[40:] = source
+        return layout
+
+    with h5py.File(path, "w") as f:
+        f["own"] = values
+        f.create_dataset(
+            "raw", shape=(40, 50), dtype="f4", external=[(tmp_path / "raw.bin", 0, values.nbytes)]
+        )
+        f.create_virtual_dataset("map", virtual(h5py.VirtualSource(f["own"])))
+        f["link"] = h5py.ExternalLink("other.h5", "/values")
+        for name, file_name, dataset in [
+            ("map_of_other_file", "other.h5", "values"),
+            ("map_of_raw", ".", "raw"),
+            ("map_of_map", ".", "map"),
+            ("map_of_link", ".", "link"),
+        ]:
+            source = h5py.VirtualSource(file_name, dataset, shape=(40, 50))
+            f.create_virtual_dataset(name, virtual(source))
+    return path
+
+
+@pytest.mark.parametrize(
+    "name", ["raw", "map_of_other_file", "map_of_raw", "map_of_map", "map_of_link"]
+)
+def test_a_dataset_with_values_in_another_file_is_listed_without_a_preview(
+    values_elsewhere_h5, name
+):
+    for view in (hdf5.slice_png, hdf5.atlas_png, hdf5.scalar_volume, hdf5.table_preview):
+        with pytest.raises(SourceDecodeError, match="not in this file"):
+            view(values_elsewhere_h5, f"/{name}")
+    assert hdf5.dataset_histogram(values_elsewhere_h5, f"/{name}")["sample_count"] == 0
+    summary = hdf5.dataset_summary(values_elsewhere_h5, f"/{name}")
+    assert summary["dtype"] == "float32"
+    assert summary["preview_kind"] is summary["sample_values"] is None
+    assert summary["sample_statistics"]["sample_count"] == 0
+    assert summary["volume_reason"] == "The values of this dataset are in another file"
+    tree = hdf5.build_hdf5_viewer_info(values_elsewhere_h5)["hdf5"]["tree"]
+    assert {node["name"]: node["preview_kind"] for node in tree}[name] is None
+
+
+def test_a_map_onto_datasets_of_the_same_file_is_shown(values_elsewhere_h5):
+    summary = hdf5.dataset_summary(values_elsewhere_h5, "/map")
+    assert (summary["preview_kind"], summary["shape"]) == ("scalar_volume", [80, 50])
+    with h5py.File(values_elsewhere_h5) as f:
+        own = f["own"][()]
+    pixels = hdf5.scalar_volume(values_elsewhere_h5, "/map")["data"]
+    assert pixels == np.concatenate([own, own]).tobytes()
+    # The largest dataset that can be shown is the one a thumbnail shows.
+    assert hdf5.default_dataset_path(values_elsewhere_h5) == "/map"
+    assert hdf5.thumbnail_png(values_elsewhere_h5).startswith(_PNG_MAGIC)

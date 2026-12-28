@@ -16,16 +16,17 @@ from collections import OrderedDict
 from typing import Any
 
 from fastapi import FastAPI, Response
-from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from ultra_deepagents.imaging.constants import MAX_COMPOSITE_CHANNELS, MAX_TILE_EDGE
-from ultra_deepagents.ngff.reader import (
-    NgffError,
-    NgffImage,
-    open_ngff,
-    process_plane_cache_info,
+from ultra_deepagents.imaging.selectors import (
+    check_indices,
+    check_thumbnail_size,
+    check_tile_size,
+    parse_channel_colors,
+    parse_channels,
 )
+from ultra_deepagents.imaging.web import image_app
+from ultra_deepagents.ngff.reader import NgffImage, open_ngff, process_plane_cache_info
 from ultra_deepagents.ngff.render import render_slice_png, render_thumbnail_png, render_tile_png
 from ultra_deepagents.ngff.viewerinfo import build_ngff_viewer_info
 
@@ -68,45 +69,8 @@ def _get_image(path: str) -> NgffImage:
     return img
 
 
-def _parse_channels(channels: str | None) -> list[int] | None:
-    if channels is None:
-        return None
-    out: list[int] = []
-    for tok in channels.split(","):
-        tok = tok.strip()
-        if not tok or not tok.isdigit():
-            raise ValueError("channels must be a comma-separated list of non-negative integers")
-        out.append(int(tok))
-    if len(set(out)) != len(out):
-        raise ValueError("channels must not contain duplicates")
-    if len(out) > MAX_COMPOSITE_CHANNELS:
-        raise ValueError(f"channels supports at most {MAX_COMPOSITE_CHANNELS} selections")
-    return out
-
-
-def _parse_channel_colors(
-    channel_colors: str | None, channels: list[int] | None
-) -> list[str] | None:
-    if channel_colors is None:
-        return None
-    colors = [part.strip().removeprefix("#").upper() for part in channel_colors.split(",")]
-    if any(
-        len(color) != 6 or any(char not in "0123456789ABCDEF" for char in color) for color in colors
-    ):
-        raise ValueError("channel colors must be comma-separated six-digit hex values")
-    if channels is None or len(colors) != len(channels):
-        raise ValueError("channel colors must match the selected channel count")
-    return colors
-
-
-def _validate_tile_size(size: int) -> int:
-    if isinstance(size, bool) or size <= 0 or size > MAX_TILE_EDGE:
-        raise ValueError(f"tile size must be between 1 and {MAX_TILE_EDGE} pixels")
-    return size
-
-
 def create_app() -> FastAPI:
-    app = FastAPI(title="ultra-ngff-service")
+    app = image_app("ultra-ngff-service")
 
     @app.get("/healthz")
     async def healthz() -> dict[str, Any]:  # noqa: D401
@@ -118,47 +82,35 @@ def create_app() -> FastAPI:
         }
 
     @app.get("/viewerinfo")
-    async def viewerinfo(path: str) -> Any:
-        try:
-            img = await run_in_threadpool(_get_image, path)
-            return await run_in_threadpool(build_ngff_viewer_info, img)
-        except (NgffError, ValueError) as exc:
-            return JSONResponse(
-                status_code=422, content={"error": "not a readable OME-Zarr", "detail": str(exc)}
-            )
+    async def viewerinfo(path: str) -> dict[str, Any]:
+        img = await run_in_threadpool(_get_image, path)
+        return await run_in_threadpool(build_ngff_viewer_info, img)
 
     @app.get("/slice")
     async def slice_plane(
         path: str,
         t: int = 0,
         z: int = 0,
-        level: int | None = None,
+        level: int = 0,
         channels: str | None = None,
         channel_colors: str | None = None,
         full_resolution: bool = True,
     ) -> Response:
-        try:
-            selected = _parse_channels(channels)
-            colors = _parse_channel_colors(channel_colors, selected)
-            img = await run_in_threadpool(_get_image, path)
-            lvl = 0 if level is None else int(level)
-            max_dim = None if full_resolution else SCRUB_MAX_DIMENSION
-            png = await run_in_threadpool(
-                render_slice_png,
-                img,
-                t=t,
-                z=z,
-                level=lvl,
-                channels=selected,
-                channel_colors=colors,
-                max_dim=max_dim,
-            )
-            return Response(content=png, media_type="image/png")
-        except (NgffError, ValueError) as exc:
-            return JSONResponse(
-                status_code=422,
-                content={"error": "cannot render OME-Zarr slice", "detail": str(exc)},
-            )
+        check_indices(level=level, t=t, z=z)
+        selected = parse_channels(channels)
+        colors = parse_channel_colors(channel_colors, selected)
+        img = await run_in_threadpool(_get_image, path)
+        png = await run_in_threadpool(
+            render_slice_png,
+            img,
+            t=t,
+            z=z,
+            level=level,
+            channels=selected,
+            channel_colors=colors,
+            max_dim=None if full_resolution else SCRUB_MAX_DIMENSION,
+        )
+        return Response(content=png, media_type="image/png")
 
     @app.get("/tile")
     async def tile(
@@ -173,40 +125,31 @@ def create_app() -> FastAPI:
         channel_colors: str | None = None,
     ) -> Response:
         # One DeepZoom tile, reading ONLY the chunks covering the tile region (gigapixel-safe).
-        try:
-            size = _validate_tile_size(size)
-            selected = _parse_channels(channels)
-            colors = _parse_channel_colors(channel_colors, selected)
-            img = await run_in_threadpool(_get_image, path)
-            png = await run_in_threadpool(
-                render_tile_png,
-                img,
-                level=int(level),
-                col=int(col),
-                row=int(row),
-                tile_size=int(size),
-                t=int(t),
-                z=int(z),
-                channels=selected,
-                channel_colors=colors,
-            )
-            return Response(content=png, media_type="image/png")
-        except (NgffError, ValueError) as exc:
-            return JSONResponse(
-                status_code=422,
-                content={"error": "cannot render OME-Zarr tile", "detail": str(exc)},
-            )
+        check_indices(level=level, col=col, row=row, t=t, z=z)
+        check_tile_size(size)
+        selected = parse_channels(channels)
+        colors = parse_channel_colors(channel_colors, selected)
+        img = await run_in_threadpool(_get_image, path)
+        png = await run_in_threadpool(
+            render_tile_png,
+            img,
+            level=level,
+            col=col,
+            row=row,
+            tile_size=size,
+            t=t,
+            z=z,
+            channels=selected,
+            channel_colors=colors,
+        )
+        return Response(content=png, media_type="image/png")
 
     @app.get("/thumbnail")
     async def thumbnail(path: str, max_size: int = 256, t: int = 0, z: int = 0) -> Response:
-        try:
-            img = await run_in_threadpool(_get_image, path)
-            png = await run_in_threadpool(render_thumbnail_png, img, max_size=max_size, t=t, z=z)
-            return Response(content=png, media_type="image/png")
-        except (NgffError, ValueError) as exc:
-            return JSONResponse(
-                status_code=422,
-                content={"error": "cannot render OME-Zarr thumbnail", "detail": str(exc)},
-            )
+        check_indices(t=t, z=z)
+        check_thumbnail_size(max_size)
+        img = await run_in_threadpool(_get_image, path)
+        png = await run_in_threadpool(render_thumbnail_png, img, max_size=max_size, t=t, z=z)
+        return Response(content=png, media_type="image/png")
 
     return app

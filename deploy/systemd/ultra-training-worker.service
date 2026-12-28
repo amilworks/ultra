@@ -1,0 +1,52 @@
+[Unit]
+Description=BisQue Ultra training worker (RareSpot review jobs and fine-tunes)
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+# Runs as the control plane's user, who alone can read the review snapshots under
+# the upload root. The host's network gives the addresses in the env file, which
+# this unit shares with the agent worker, the same meaning inside the container.
+User=ultra
+Group=ultra
+SupplementaryGroups=docker
+EnvironmentFile=/etc/ultra/ultra-worker.env
+ExecStartPre=/bin/sh -lc '/bin/mkdir -p "${ULTRA_TRAINING_WORKDIR_ROOT:-/srv/ultra/training-data/work}"'
+ExecStartPre=-/usr/bin/docker rm -f ultra-training-worker
+# The container gets the settings that docker-compose.yml gives this worker, no
+# others. A stop lets running jobs finish, for ten minutes at most.
+ExecStart=/bin/sh -lc '/usr/bin/docker run --rm --name ultra-training-worker \
+  --network host \
+  --user "$$(id -u):$$(id -g)" \
+  --stop-timeout 600 \
+  -e HOME=/tmp \
+  -e ULTRA_CONTROL_BASE_URL \
+  -e ULTRA_CONTROL_WORKER_TOKEN \
+  -e ULTRA_CONTROL_NATS_URL \
+  -e ULTRA_TRAINING_WORKER_MAX_CONCURRENCY=${ULTRA_TRAINING_WORKER_MAX_CONCURRENCY:-2} \
+  -e ULTRA_TRAINING_CONTROL_LEASE_TTL_SECONDS=${ULTRA_TRAINING_CONTROL_LEASE_TTL_SECONDS:-600} \
+  -e ULTRA_TRAINING_FRAME_SOURCE \
+  -e ULTRA_TRAINING_FRAME_SOURCE_DIR \
+  -e ULTRA_TRAINING_EXCLUSION_INVENTORY_URI \
+  -e ULTRA_TRAINING_EXCLUSION_INVENTORY_SHA256 \
+  -e ULTRA_TRAINING_GOLD_FRAME_SOURCE_DIR \
+  -e ULTRA_TRAINING_SLICE_ASSIGNMENTS_URI \
+  -e ULTRA_TRAINING_WORKDIR_ROOT=${ULTRA_TRAINING_WORKDIR_ROOT:-/srv/ultra/training-data/work} \
+  -e ULTRA_UPLOAD_ROOTS=${ULTRA_CONTROL_UPLOAD_ROOT:-/srv/ultra/shared/uploads} \
+  -e ULTRA_COMPUTE_SERVICE_URL \
+  -e ULTRA_COMPUTE_SERVICE_TOKEN \
+  -v /srv/ultra/models/yolo:/opt/ultra/data/models/yolo:ro \
+  -v /srv/ultra/current/third_party/yolov5:/opt/ultra/third_party/yolov5:ro \
+  -v ${ULTRA_CONTROL_UPLOAD_ROOT:-/srv/ultra/shared/uploads}:${ULTRA_CONTROL_UPLOAD_ROOT:-/srv/ultra/shared/uploads} \
+  -v ${ULTRA_COMPUTE_SHARED_ROOT:-/srv/ultra/training-data}:${ULTRA_COMPUTE_SHARED_ROOT:-/srv/ultra/training-data} \
+  ultra-training:current'
+ExecStop=/usr/bin/docker stop ultra-training-worker
+Restart=always
+RestartSec=5
+TimeoutStartSec=0
+TimeoutStopSec=660
+
+[Install]
+WantedBy=multi-user.target

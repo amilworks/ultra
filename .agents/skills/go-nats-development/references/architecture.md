@@ -12,8 +12,9 @@ manifests and executable tests override version snapshots here.
 
 ```
 cmd/ultra-control          → app, config          (main.go; subcommands: serve [default], migrate)
-internal/app               → config, domain, eventbus, httpapi, runcontrol, store
-internal/httpapi           → domain, eventbus, runcontrol, store, chi
+internal/app               → config, domain, eventbus, httpapi, resources, runcontrol, store
+internal/httpapi           → domain, eventbus, resources, runcontrol, store, chi
+internal/resources         → domain, store
 internal/runcontrol        → domain, eventbus, store
 internal/store (+store/sqlc generated) → domain, pgx
 internal/eventbus          → domain only
@@ -102,13 +103,14 @@ headers/cookie → `"local-user"`.
 - Transactions: manual — `tx, err := s.pool.Begin(ctx)`; `defer tx.Rollback(ctx)`;
   `q := s.queries.WithTx(tx)`; explicit `tx.Commit(ctx)`. Row locks via inline
   `SELECT ... FOR UPDATE`.
-- **Migrations: `schema.sql` is the applied source of truth.** `ultra-control migrate`
+- **Migrations: `schema.sql` is the only source of truth.** `ultra-control migrate`
   → `ApplyPostgresSchema` executes the ENTIRE embedded schema.sql under
   `pg_advisory_xact_lock(hashtext('ultra_control_schema_apply'))` (parallel appliers
-  deadlocked without it), then `VerifyPostgresSchema` checks the hardcoded
-  `requiredPostgresControlTables` list — startup refuses to serve if a table is
-  missing. The `migrations/` dir (numbered up/down pairs) is a mirrored record only —
-  no code executes it; `sqlc_contract_test.go` cross-checks its DDL markers.
+  deadlocked without it) and records `store.SchemaVersion` in `control_schema_version`.
+  Raise that number with every change of the file (a test compares the two).
+  `VerifyPostgresSchema` refuses to serve on a lower version and accepts a higher one,
+  so an earlier release starts again after a rollback. A database without a recorded
+  version is checked against the `requiredPostgresControlTables` list, with a warning.
 - Table naming `control_<plural>`. Everything idempotent: `CREATE TABLE IF NOT EXISTS`,
   `CREATE INDEX IF NOT EXISTS`, one-time backfills in `DO $$` blocks gated on
   column absence (see the `source_sequence` block, schema.sql:151-169).

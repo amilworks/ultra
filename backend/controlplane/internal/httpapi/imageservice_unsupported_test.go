@@ -78,3 +78,29 @@ func TestWriteUnsupportedFormatViewer(t *testing.T) {
 		t.Fatalf("axis_sizes missing: %v", out["axis_sizes"])
 	}
 }
+
+// The image service refuses a file. A conversion can still help when it holds an image in a format that the service
+// does not know, but not when it holds something else.
+func TestOnlyAFileThatMayBeAnImageIsConverted(t *testing.T) {
+	t.Parallel()
+	imageService := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "unknown format", http.StatusUnsupportedMediaType)
+	}))
+	defer imageService.Close()
+	control := newImagingTest(t, imageService.URL, "")
+	for name, want := range map[string]int{
+		"cells.csv": 0, "notes.txt": 0, "settings.json": 0, "plan.yaml": 0, "paper.pdf": 0, "sheet.xlsx": 0,
+		"files.zip": 0, "scan.tar.gz": 0, "voice.mp3": 0, "clip.mp4": 0, "part.stl": 0, "drawing.svg": 0,
+		"cells.nd2": 1, "cells.oib": 1, "photo.png": 1, "scan.unknown": 1,
+	} {
+		control.jobs.jobs = nil
+		fileID := uploadNamedFileForProxyTest(t, control.router, name, []byte("content of "+name))
+		answer := getAsOwner(t, control.router, "/v2/uploads/"+fileID+"/viewer", nil)
+		if answer.Code != http.StatusOK || !strings.Contains(answer.Body.String(), `"kind":"unsupported"`) {
+			t.Errorf("%s: status = %d, body = %s", name, answer.Code, answer.Body)
+		}
+		if got := len(control.jobs.jobs); got != want {
+			t.Errorf("%s: %d conversions, want %d", name, got, want)
+		}
+	}
+}

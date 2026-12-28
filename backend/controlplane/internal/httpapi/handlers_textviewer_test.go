@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
 
@@ -22,7 +23,7 @@ func seedTextResource(t *testing.T, mem *store.MemoryStore, root, id, name, cont
 	// Stage the bytes in a subdirectory and record StoragePath: the catalog
 	// migration only re-catalogs top-level upload-root files, so a subdir keeps it
 	// from clobbering our seeded ownership.
-	storageRel := filepath.Join("staged", id+"__"+safeOriginalFilename(name))
+	storageRel := filepath.Join("staged", id+"__"+resources.SafeFilename(name))
 	abs := filepath.Join(root, storageRel)
 	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)

@@ -1,22 +1,14 @@
 package store
 
 import (
+	"cmp"
 	"context"
-	"errors"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 )
-
-// ErrSteeringClosed reports that a run no longer accepts steering messages:
-// it is terminal, the worker has closed the finalization barrier, or the
-// per-run cap is reached. Clients fall back to Phase 0 queueing on this error.
-var ErrSteeringClosed = errors.New("run no longer accepts steering messages")
-
-// maxSteerMessagesPerRun bounds context/token amplification: every accepted
-// steer is injected into the coordinator's model context. Past the cap the
-// client's Phase 0 queue is the right home for further thoughts.
-const maxSteerMessagesPerRun = 32
 
 // CreateRunSteerMessage atomically records an accepted steer: the steer row
 // AND its thread-transcript message commit together, so a recovery requeue
@@ -86,6 +78,9 @@ func (s *MemoryStore) CreateRunSteerMessage(
 		transcriptMetadata["file_ids"] = append([]string(nil), input.FileIDs...)
 	}
 	s.steerMessages[input.RunID] = append(s.steerMessages[input.RunID], record)
+	slices.SortFunc(s.steerMessages[input.RunID], func(a, b domain.RunSteerMessageRecord) int {
+		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), strings.Compare(a.SteerID, b.SteerID))
+	})
 	s.messages[input.ThreadID] = append(s.messages[input.ThreadID], domain.ThreadMessage{
 		MessageID: input.MessageID,
 		ThreadID:  input.ThreadID,

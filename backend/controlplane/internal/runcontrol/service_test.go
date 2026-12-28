@@ -4692,6 +4692,69 @@ func drainJobs(bus *eventbus.MemoryBus) {
 	}
 }
 
+func TestServiceCreateRunTellsThePersonWhenTheConversationIsTooLong(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	mem := store.NewMemoryStore()
+	service := NewService(mem, &failingJobBus{jobErr: fmt.Errorf("%w: 9 bytes, the server accepts 8", eventbus.ErrMessageTooLarge)})
+	thread, err := service.CreateThread(ctx, CreateThreadRequest{UserID: "user-1", Title: "Long chat"})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+
+	run, err := service.CreateRun(ctx, CreateRunRequest{
+		ThreadID: thread.ThreadID, UserID: "user-1", Goal: "Go on.",
+		Messages: []domain.ThreadMessage{{Role: "user", Content: "Go on."}},
+	})
+	if !errors.Is(err, ErrConversationTooLong) {
+		t.Fatalf("CreateRun error = %v, want ErrConversationTooLong", err)
+	}
+	if run.Status != domain.RunStatusFailed || run.Error != ErrConversationTooLong.Error() {
+		t.Fatalf("run = %s %q, want failed with the reason alone", run.Status, run.Error)
+	}
+}
+
+func TestServiceRequeueOfATooLongConversation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	mem := store.NewMemoryStore()
+	bus := &failingJobBus{}
+	service := NewService(mem, bus)
+	thread, err := service.CreateThread(ctx, CreateThreadRequest{UserID: "user-1", Title: "Long chat"})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+	run, err := service.CreateRun(ctx, CreateRunRequest{
+		ThreadID: thread.ThreadID, UserID: "user-1", Goal: "Go on.",
+		Messages: []domain.ThreadMessage{{Role: "user", Content: "Go on."}},
+	})
+	if err != nil {
+		t.Fatalf("CreateRun: %v", err)
+	}
+	bus.jobErr = eventbus.ErrMessageTooLarge
+
+	// A worker may still have the run, so a requeue by hand leaves it as it is.
+	if _, err := service.RequeueRun(ctx, RequeueRunRequest{RunID: run.RunID}); !errors.Is(err, ErrConversationTooLong) {
+		t.Fatalf("RequeueRun error = %v, want ErrConversationTooLong", err)
+	}
+	if run, err = mem.GetRun(ctx, run.RunID); err != nil || run.Status != domain.RunStatusQueued {
+		t.Fatalf("run after the requeue = %s, %v, want queued", run.Status, err)
+	}
+
+	// The recovery knows that no worker has it, and ends it instead of trying forever.
+	later := RecoverExpiredRunLeasesRequest{Now: domain.Now().Add(24 * time.Hour), Limit: 10}
+	if _, err := service.RecoverExpiredRunLeases(ctx, later); !errors.Is(err, ErrConversationTooLong) {
+		t.Fatalf("RecoverExpiredRunLeases error = %v, want ErrConversationTooLong", err)
+	}
+	if run, err = mem.GetRun(ctx, run.RunID); err != nil || run.Status != domain.RunStatusFailed || run.Error != ErrConversationTooLong.Error() {
+		t.Fatalf("run after the recovery = %s %q, %v, want failed with the reason", run.Status, run.Error, err)
+	}
+	attempts := len(bus.jobs)
+	if _, err := service.RecoverExpiredRunLeases(ctx, later); err != nil || len(bus.jobs) != attempts {
+		t.Fatalf("second recovery sent %d jobs, %v, want none", len(bus.jobs)-attempts, err)
+	}
+}
+
 func twoDigit(value int) string {
 	if value < 10 {
 		return "0" + string(rune('0'+value))

@@ -1,11 +1,8 @@
 """The ``scene.derive`` batch job: convert a scene file into chunks + manifest + poster.
 
 Mirrors ``image.derive_pyramid`` (:mod:`ultra_deepagents.imaging.job`) on the same worker
-node and reuses its failure taxonomy: a
-:class:`~ultra_deepagents.imaging.derivative_manifest.DeterministicDerivativeError` means
-this immutable source will fail identically forever (mark it and stop), a
-:class:`~ultra_deepagents.imaging.derivative_manifest.TransientDerivativeError` means try
-again. The NATS worker wraps :func:`run_scene3d_derive_job`.
+node and shares its errors and locks (:mod:`ultra_deepagents.derivatives`). The NATS worker
+wraps :func:`run_scene3d_derive_job`.
 
 PLY point conversion makes two sequential passes deliberately and writes bounded additive
 density tiers. Gaussian PLY conversion measures the same source independently, then uses
@@ -22,7 +19,6 @@ whether or not the model has cameras.
 
 from __future__ import annotations
 
-import fcntl
 import io
 import json
 import os
@@ -31,9 +27,8 @@ import re
 import shutil
 import stat
 import tempfile
-import threading
 import zipfile
-from contextlib import contextmanager, suppress
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -41,13 +36,13 @@ from typing import Any
 import numpy as np
 from PIL import Image, UnidentifiedImageError
 
-from ultra_deepagents.imaging.derivative_manifest import (
+from ultra_deepagents.derivatives.errors import (
     DeterministicDerivativeError,
     StaleDerivativeJobError,
     TransientDerivativeError,
-    _require_source_generation,
-    _verify_catalog_source,
 )
+from ultra_deepagents.derivatives.files import encode_record, fsync_directory, write_atomic
+from ultra_deepagents.derivatives.locks import DerivativeTarget, publication_lock, work_lock
 from ultra_deepagents.safe_storage import open_directory_chain_no_follow
 from ultra_deepagents.scene3d import colmap, manifest, ply, poster, rad_lod, streaming
 from ultra_deepagents.scene3d.chunks import (
@@ -136,28 +131,6 @@ def failure_marker_path(dst_dir: str) -> str:
     return dst_dir.rstrip("/") + ".failed"
 
 
-def _atomic_write(path: str, payload: str | bytes) -> None:
-    """Write via a same-directory temp file and rename, so a reader never sees a partial
-    chunk or a half-written manifest."""
-    directory = os.path.dirname(path) or "."
-    descriptor, temporary = tempfile.mkstemp(prefix=f".{os.path.basename(path)}.", dir=directory)
-    try:
-        if isinstance(payload, bytes):
-            stream: Any = os.fdopen(descriptor, "wb")
-        else:
-            stream = os.fdopen(descriptor, "w", encoding="utf-8")
-        with stream:
-            os.fchmod(stream.fileno(), 0o644)
-            stream.write(payload)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-    except BaseException:
-        with suppress(OSError):
-            os.remove(temporary)
-        raise
-
-
 def _write_failure_marker(job: Scene3dDeriveJob, exc: DeterministicDerivativeError) -> None:
     """Best-effort record that this scene's derive permanently failed, so the control
     plane stops re-enqueuing a doomed conversion on every viewer open. Never raises."""
@@ -174,23 +147,18 @@ def _write_failure_marker(job: Scene3dDeriveJob, exc: DeterministicDerivativeErr
         },
         "code": exc.code,
     }
-    marker = failure_marker_path(job.dst_dir)
+    marker = Path(failure_marker_path(job.dst_dir))
     with suppress(OSError):
-        os.makedirs(os.path.dirname(marker) or ".", exist_ok=True)
-        _atomic_write(marker, json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n")
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        write_atomic(marker, encode_record(payload))
 
 
-class _ScenePublicationLockEntry:
-    def __init__(self) -> None:
-        self.lock = threading.Lock()
-        self.references = 0
+def _write_manifest(directory: str, document: dict[str, Any]) -> None:
+    text = json.dumps(document, indent=2, allow_nan=False) + "\n"
+    write_atomic(Path(directory) / MANIFEST_NAME, text.encode("utf-8"))
 
 
-_SCENE_PUBLICATION_LOCKS_GUARD = threading.Lock()
-_SCENE_PUBLICATION_LOCKS: dict[str, _ScenePublicationLockEntry] = {}
-
-
-def _validate_scene_identity(job: Scene3dDeriveJob) -> tuple[Path, dict[str, int]]:
+def _publication_target(job: Scene3dDeriveJob) -> tuple[DerivativeTarget, Path]:
     """Validate a job's immutable source identity before reading gigabytes."""
 
     if _SHA256_RE.fullmatch(job.source_sha256) is None or job.source_size_bytes < 0:
@@ -207,114 +175,8 @@ def _validate_scene_identity(job: Scene3dDeriveJob) -> tuple[Path, dict[str, int
     )
     if destination.name != expected_name or destination.parent.name != "derived":
         raise StaleDerivativeJobError("scene_destination_identity_mismatch")
-    source_stat = _verify_catalog_source(
-        Path(job.src_path), job.source_sha256, job.source_size_bytes
-    )
-    return destination, source_stat
-
-
-def _scene_resource_tombstoned(upload_root: Path, resource_id: str) -> bool:
-    for marker_kind in ("permanent", "deleted"):
-        try:
-            with open_directory_chain_no_follow(
-                upload_root, (".tombstones", marker_kind)
-            ) as marker_directory:
-                info = os.stat(resource_id, dir_fd=marker_directory, follow_symlinks=False)
-        except FileNotFoundError:
-            continue
-        except OSError as exc:
-            raise TransientDerivativeError("publication_tombstone_unavailable") from exc
-        if not stat.S_ISREG(info.st_mode):
-            raise TransientDerivativeError("publication_tombstone_invalid")
-        return True
-    return False
-
-
-@contextmanager
-def _scene_cross_process_lock(
-    destination: Path,
-    resource_id: str,
-    *,
-    lock_name: str,
-    unavailable_code: str,
-):
-    """Acquire one symlink-safe lock shared with the Go lifecycle implementation."""
-
-    upload_root = destination.parent.parent
-    if destination.parent != upload_root / "derived":
-        raise TransientDerivativeError("publication_destination_unavailable")
-    key = f"{(upload_root / resource_id).absolute()}:{lock_name}"
-    with _SCENE_PUBLICATION_LOCKS_GUARD:
-        entry = _SCENE_PUBLICATION_LOCKS.setdefault(key, _ScenePublicationLockEntry())
-        entry.references += 1
-    entry.lock.acquire()
-    descriptor = -1
-    try:
-        if _scene_resource_tombstoned(upload_root, resource_id):
-            raise StaleDerivativeJobError("resource_deleted")
-        try:
-            with open_directory_chain_no_follow(
-                upload_root, (".locks",), create=True
-            ) as lock_directory:
-                descriptor = os.open(
-                    lock_name,
-                    os.O_CREAT
-                    | os.O_RDWR
-                    | getattr(os, "O_CLOEXEC", 0)
-                    | getattr(os, "O_NOFOLLOW", 0),
-                    0o600,
-                    dir_fd=lock_directory,
-                )
-                fcntl.flock(descriptor, fcntl.LOCK_EX)
-                opened = os.fstat(descriptor)
-                visible = os.stat(lock_name, dir_fd=lock_directory, follow_symlinks=False)
-                if (
-                    not stat.S_ISREG(opened.st_mode)
-                    or not stat.S_ISREG(visible.st_mode)
-                    or (opened.st_dev, opened.st_ino) != (visible.st_dev, visible.st_ino)
-                ):
-                    raise TransientDerivativeError("publication_lock_invalid")
-                if _scene_resource_tombstoned(upload_root, resource_id):
-                    raise StaleDerivativeJobError("resource_deleted")
-                yield
-        except (OSError, ValueError) as exc:
-            raise TransientDerivativeError(unavailable_code) from exc
-    finally:
-        if descriptor >= 0:
-            with suppress(OSError):
-                fcntl.flock(descriptor, fcntl.LOCK_UN)
-            os.close(descriptor)
-        entry.lock.release()
-        with _SCENE_PUBLICATION_LOCKS_GUARD:
-            entry.references -= 1
-            if entry.references == 0 and _SCENE_PUBLICATION_LOCKS.get(key) is entry:
-                del _SCENE_PUBLICATION_LOCKS[key]
-
-
-@contextmanager
-def _scene_publication_lock(destination: Path, resource_id: str):
-    """Serialize final visibility with source deletion and every other publisher."""
-
-    with _scene_cross_process_lock(
-        destination,
-        resource_id,
-        lock_name=f".{resource_id}__pyramid.lock",
-        unavailable_code="publication_lock_unavailable",
-    ):
-        yield
-
-
-@contextmanager
-def _scene_derivation_lock(destination: Path, resource_id: str):
-    """Serialize expensive scene conversion across workers and redeliveries."""
-
-    with _scene_cross_process_lock(
-        destination,
-        resource_id,
-        lock_name=f".{resource_id}__scene3d.work.lock",
-        unavailable_code="derivation_lock_unavailable",
-    ):
-        yield
+    source = Path(job.src_path)
+    return DerivativeTarget(destination.parent.parent, job.resource_id, source), destination
 
 
 def _published_scene_matches(destination: Path, job: Scene3dDeriveJob) -> bool:
@@ -906,10 +768,7 @@ def _derive_bundle_camera_previews(
                 stats["unreadable"] += 1
                 continue
             index = len(artifacts)
-            _atomic_write(
-                os.path.join(directory, f"camera-image_{index:05d}.jpg"),
-                buffer.getvalue(),
-            )
+            write_atomic(Path(directory) / f"camera-image_{index:05d}.jpg", buffer.getvalue())
             artifacts[image.name] = {
                 "artifact_index": index,
                 "width": width,
@@ -963,10 +822,7 @@ def _run_reconstruction_bundle(
         separators=(",", ":"),
     ).encode("utf-8")
     camera_index = _next_manifest_chunk_index(document)
-    _atomic_write(
-        os.path.join(job.dst_dir, CHUNK_NAME.format(index=camera_index)),
-        camera_payload,
-    )
+    write_atomic(Path(job.dst_dir) / CHUNK_NAME.format(index=camera_index), camera_payload)
     camera_bbox = _bbox_of(model.centers)
     camera_entry = {
         "index": camera_index,
@@ -1022,7 +878,7 @@ def _run_reconstruction_bundle(
     document["service_urls"]["camera_image"] = (
         f"/v2/uploads/{job.resource_id}/scene3d/image/{{index}}"
     )
-    _atomic_write(manifest_path, json.dumps(document, indent=2, allow_nan=False) + "\n")
+    _write_manifest(job.dst_dir, document)
     result.update(
         {
             "scene_kind": "reconstruction",
@@ -1085,9 +941,7 @@ def _run_colmap(job: Scene3dDeriveJob, model_dir: str) -> dict[str, Any]:
             # cameras are present. The renderer fetches this through the same
             # /scene3d/chunk/{n} route and decodes it as UTF-8 JSON.
             index = len(entries)
-            _atomic_write(
-                os.path.join(job.dst_dir, CHUNK_NAME.format(index=index)), model.camera_payload
-            )
+            write_atomic(Path(job.dst_dir) / CHUNK_NAME.format(index=index), model.camera_payload)
             camera_entry = {
                 "index": index,
                 "count": model.camera_count,
@@ -1106,10 +960,7 @@ def _run_colmap(job: Scene3dDeriveJob, model_dir: str) -> dict[str, Any]:
         document = _build_colmap_manifest(
             job, model, derived, point_scan, entries, camera_entry, rendered
         )
-        _atomic_write(
-            os.path.join(job.dst_dir, MANIFEST_NAME),
-            json.dumps(document, indent=2, allow_nan=False) + "\n",
-        )
+        _write_manifest(job.dst_dir, document)
     except ValueError as exc:
         # `allow_nan=False` refusing a non-finite number it was handed. Point coordinates
         # and poses are filtered upstream, so reaching here means this source produced a
@@ -1260,18 +1111,16 @@ def run_scene3d_derive_job(payload: dict[str, Any]) -> dict[str, Any]:
     visible with one atomic rename.
     """
     job = Scene3dDeriveJob.from_dict(payload)
-    destination, source_stat = _validate_scene_identity(job)
-    source = Path(job.src_path)
+    target, destination = _publication_target(job)
+    generation = target.verify_source(job.source_sha256, job.source_size_bytes)
     try:
         _validate_job_options(job)
-        with _scene_derivation_lock(destination, job.resource_id):
-            _require_source_generation(source, source_stat)
+        with work_lock(target, "scene3d"):
+            target.require_unchanged(generation)
             if _published_scene_matches(destination, job):
                 return _published_scene_result(destination, job)
             try:
-                with open_directory_chain_no_follow(
-                    destination.parent.parent, ("derived",), create=True
-                ):
+                with open_directory_chain_no_follow(target.upload_root, ("derived",), create=True):
                     pass
                 temporary = Path(
                     tempfile.mkdtemp(prefix=f".{destination.name}.tmp-", dir=destination.parent)
@@ -1280,9 +1129,9 @@ def run_scene3d_derive_job(payload: dict[str, Any]) -> dict[str, Any]:
                 raise TransientDerivativeError("scene_output_unavailable") from exc
             try:
                 result = _run(replace(job, dst_dir=str(temporary)))
-                _require_source_generation(source, source_stat)
-                with _scene_publication_lock(destination, job.resource_id):
-                    _require_source_generation(source, source_stat)
+                target.require_unchanged(generation)
+                with publication_lock(target):
+                    target.require_unchanged(generation)
                     if destination.exists() or destination.is_symlink():
                         if _published_scene_matches(destination, job):
                             return _published_scene_result(destination, job)
@@ -1291,11 +1140,7 @@ def run_scene3d_derive_job(payload: dict[str, Any]) -> dict[str, Any]:
                             raise TransientDerivativeError("scene_destination_invalid")
                         shutil.rmtree(destination)
                     os.replace(temporary, destination)
-                    directory_descriptor = os.open(destination.parent, os.O_RDONLY)
-                    try:
-                        os.fsync(directory_descriptor)
-                    finally:
-                        os.close(directory_descriptor)
+                    fsync_directory(destination.parent)
                     with suppress(OSError):
                         os.remove(failure_marker_path(str(destination)))
                 result["dst_dir"] = str(destination)
@@ -1306,8 +1151,8 @@ def run_scene3d_derive_job(payload: dict[str, Any]) -> dict[str, Any]:
                 if temporary.exists():
                     shutil.rmtree(temporary, ignore_errors=True)
     except DeterministicDerivativeError as exc:
-        with _scene_publication_lock(destination, job.resource_id):
-            _require_source_generation(source, source_stat)
+        with publication_lock(target):
+            target.require_unchanged(generation)
             _write_failure_marker(job, exc)
         raise
 
@@ -1378,10 +1223,7 @@ def _run(job: Scene3dDeriveJob) -> dict[str, Any]:
                 total=analysis.total,
             )
             document = _build_rad_manifest(job, header, analysis, lod, rendered, source_bytes)
-            _atomic_write(
-                os.path.join(job.dst_dir, MANIFEST_NAME),
-                json.dumps(document, indent=2, allow_nan=False) + "\n",
-            )
+            _write_manifest(job.dst_dir, document)
             return {
                 "resource_id": job.resource_id,
                 "dst_dir": job.dst_dir,
@@ -1417,10 +1259,7 @@ def _run(job: Scene3dDeriveJob) -> dict[str, Any]:
             total=derived.total,
         )
         document = _build_point_manifest(job, header, derived, rendered, source_bytes)
-        _atomic_write(
-            os.path.join(job.dst_dir, MANIFEST_NAME),
-            json.dumps(document, indent=2, allow_nan=False) + "\n",
-        )
+        _write_manifest(job.dst_dir, document)
     except NotImplementedError as exc:
         raise DeterministicDerivativeError("unsupported_scene_encoding") from exc
     except ValueError as exc:

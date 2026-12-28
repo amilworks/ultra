@@ -11,7 +11,7 @@ Type=simple
 # sha-pinned tag (kept out of git). Bind defaults to all interfaces; restrict
 # reachability to the edge node via the host firewall / DOCKER-USER chain.
 EnvironmentFile=/etc/ultra/ultra-imgsvc.env
-ExecStartPre=/bin/mkdir -p ${ULTRA_IMGSVC_SCRATCH:-/srv/ultra-local/scratch}
+ExecStartPre=/bin/sh -lc '/bin/mkdir -p "${ULTRA_IMGSVC_SCRATCH:-/srv/ultra-local/scratch}"'
 ExecStartPre=-/usr/bin/docker rm -f ultra-imgsvc
 ExecStart=/bin/sh -lc '/usr/bin/docker run --rm --name ultra-imgsvc \
   --env-file /etc/ultra/ultra-imgsvc.env \
@@ -21,8 +21,9 @@ ExecStart=/bin/sh -lc '/usr/bin/docker run --rm --name ultra-imgsvc \
   -v ${ULTRA_IMGSVC_SCRATCH:-/srv/ultra-local/scratch}:${ULTRA_IMGSVC_SCRATCH:-/srv/ultra-local/scratch} \
   -e TMPDIR=${ULTRA_IMGSVC_SCRATCH:-/srv/ultra-local/scratch} \
   --memory=${ULTRA_IMGSVC_MEMORY:-96g} \
+  --entrypoint python \
   ${ULTRA_IMGSVC_IMAGE:-ultra-image-service:current} \
-  --workers ${ULTRA_IMGSVC_WORKERS:-12}'
+  -m ultra_deepagents.image_service --host 0.0.0.0 --port 8090 --workers ${ULTRA_IMGSVC_WORKERS:-12}'
 ExecStop=/usr/bin/docker stop ultra-imgsvc
 Restart=always
 RestartSec=5

@@ -28,6 +28,14 @@ from typing import Any, cast
 
 import numpy as np
 
+from ultra_deepagents.derivatives.files import FileIdentity
+from ultra_deepagents.imaging.errors import (
+    ImageRequestError,
+    SourceDecodeError,
+    SourceTooLargeError,
+    decoding,
+)
+
 __all__ = ["NgffError", "NgffLevel", "NgffChannel", "NgffImage", "open_ngff", "is_ome_zarr"]
 
 # Canonical dimension order Ultra's viewer-info uses.
@@ -49,8 +57,8 @@ _PLANE_CACHE_MAX_BYTES = int(
 _PLANE_CACHE_MAX_PLANE_BYTES = int(
     os.environ.get("ULTRA_NGFF_DECODE_CACHE_PLANE_BYTES", str(48 * 1024 * 1024))
 )
-# Freshness checks are proportional to the chunks that back a cacheable plane, never to
-# the size of the complete store. Pathological tiny-chunk planes skip the decoded cache.
+# A cached plane is only as good as its chunk files, which are looked at on every request.
+# A plane with more files than this is read again instead.
 _PLANE_CACHE_MAX_DEPENDENCY_FILES = int(
     os.environ.get("ULTRA_NGFF_DECODE_CACHE_DEPENDENCY_FILES", "4096")
 )
@@ -83,13 +91,12 @@ _MAX_PLANE_READ_ELEMENTS = int(
 _MAX_PLANE_READ_BYTES = int(
     os.environ.get("ULTRA_NGFF_MAX_PLANE_READ_BYTES", str(256 * 1024 * 1024))
 )
-# Zarr decodes a complete logical chunk before applying an array slice. This cap prevents a
-# hostile or accidental chunk declaration from turning one bounded tile into a multi-GB decode.
+# Zarr decodes a complete logical chunk before applying an array slice, so its declared size
+# is limited as well.
 _MAX_CHUNK_DECODED_BYTES = int(
     os.environ.get("ULTRA_NGFF_MAX_CHUNK_DECODED_BYTES", str(256 * 1024 * 1024))
 )
-# Chunk-file validation is proportional to the exact read. Tiny-chunk stores that exceed this
-# budget are rejected for that read instead of causing an unbounded filesystem walk.
+# Every read looks at the files it needs first, and is refused if there are too many.
 _MAX_CHUNK_FILES_PER_READ = int(os.environ.get("ULTRA_NGFF_MAX_CHUNK_FILES_PER_READ", str(1 << 16)))
 # Root metadata is upload-controlled. Bound bytes and nesting before json.loads so malformed
 # attributes fail as a domain error instead of exhausting memory or Python recursion.
@@ -102,12 +109,78 @@ _MAX_METADATA_JSON_DEPTH = int(os.environ.get("ULTRA_NGFF_MAX_METADATA_DEPTH", "
 _RENDERABLE_DTYPE_KINDS = frozenset("biuf")
 
 
-class NgffError(RuntimeError):
+class NgffError(SourceDecodeError):
     """The store is not a readable OME-Zarr (missing/invalid NGFF metadata)."""
 
 
-_ChunkStamp = tuple[str, int, int, int, int, int, int]
-_PlaneCacheEntry = tuple[np.ndarray, tuple[_ChunkStamp, ...]]
+_Selection = tuple[int | slice, ...]
+# One entry per chunk file of a selection; None for a chunk that has no file.
+_ChunkStamps = tuple[FileIdentity | None, ...]
+_PlaneCacheEntry = tuple[np.ndarray, _ChunkStamps]
+
+
+def _chunk_files(array: Any, selection: _Selection) -> list[str]:
+    """The file of every chunk that a selection touches (of every shard, if there are shards)."""
+    touched = []
+    for wanted, size, length in zip(
+        selection, array.shape, array.shards or array.chunks, strict=True
+    ):
+        if not isinstance(wanted, slice):
+            wanted = slice(wanted, wanted + 1)
+        start, stop, _ = wanted.indices(size)
+        touched.append(range(start // length, (stop - 1) // length + 1))
+    count = math.prod(len(chunks) for chunks in touched)
+    if count > _MAX_CHUNK_FILES_PER_READ:
+        raise SourceTooLargeError(
+            f"pixel read spans {count} chunk files, exceeding the "
+            f"{_MAX_CHUNK_FILES_PER_READ}-file chunk-file budget; use a coarser "
+            "multiscale level or a larger source chunk layout"
+        )
+    folder = os.path.join(array.store.root, array.path)
+    return [
+        os.path.join(folder, array.metadata.encode_chunk_key(chunk)) for chunk in product(*touched)
+    ]
+
+
+def _chunk_stamps(array: Any, selection: _Selection) -> _ChunkStamps:
+    """The current state of the files behind a selection: regular files inside this store."""
+    files = _chunk_files(array, selection)
+    root = array.store.root
+    real_root = os.path.realpath(root)
+    for folder in {os.path.dirname(path) for path in files}:
+        if os.path.realpath(folder) != os.path.join(real_root, os.path.relpath(folder, root)):
+            raise NgffError("refusing to decode chunks from a folder that is a symbolic link")
+    stamps: list[FileIdentity | None] = []
+    for path in files:
+        try:
+            info = os.lstat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            stamps.append(None)  # a chunk that was never written reads as the fill value
+            continue
+        if stat.S_ISLNK(info.st_mode):
+            raise NgffError("refusing to decode a chunk file that is a symbolic link")
+        if not stat.S_ISREG(info.st_mode):
+            raise NgffError("refusing to decode a chunk path that is not a regular file")
+        stamps.append(FileIdentity.of(info))
+    return tuple(stamps)
+
+
+def _read_array(array: Any, selection: _Selection) -> tuple[np.ndarray, _ChunkStamps]:
+    """The one way to read array values; also returns what the files were like just before."""
+    stamps = _chunk_stamps(array, selection)
+    with decoding(str(array.store.root)):
+        return np.asarray(array[selection]), stamps
+
+
+def _check_chunk_size(array: Any, *, name: str) -> None:
+    """Zarr decodes whole chunks, however small the selection is."""
+    decoded_bytes = math.prod(array.chunks) * int(array.dtype.itemsize)
+    if decoded_bytes > _MAX_CHUNK_DECODED_BYTES:
+        raise SourceTooLargeError(
+            f"{name} declares {decoded_bytes} decoded bytes per chunk "
+            f"(chunks={array.chunks}, dtype={array.dtype}), exceeding the "
+            f"{_MAX_CHUNK_DECODED_BYTES}-byte decoded chunk budget"
+        )
 
 
 def _drop_process_plane_cache_owner(owner_id: int) -> None:
@@ -254,19 +327,21 @@ class NgffImage:
 
     def _validated_level(self, level: int) -> int:
         if isinstance(level, (bool, np.bool_)) or not isinstance(level, (int, np.integer)):
-            raise NgffError("multiscale level must be an integer")
+            raise ImageRequestError("multiscale level must be an integer")
         value = int(level)
         if value < 0 or value >= len(self.levels):
-            raise NgffError(f"multiscale level {value} is outside [0, {len(self.levels) - 1}]")
+            raise ImageRequestError(
+                f"multiscale level {value} is outside [0, {len(self.levels) - 1}]"
+            )
         return value
 
     @staticmethod
     def _validated_axis_index(axis: str, value: int, size: int) -> int:
         if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
-            raise NgffError(f"{axis} index must be an integer")
+            raise ImageRequestError(f"{axis} index must be an integer")
         index = int(value)
         if index < 0 or index >= size:
-            raise NgffError(f"{axis} index {index} is outside [0, {size - 1}]")
+            raise ImageRequestError(f"{axis} index {index} is outside [0, {size - 1}]")
         return index
 
     def _spatial_axis_order(self) -> tuple[str, str]:
@@ -284,7 +359,7 @@ class NgffImage:
         z: int,
         y: slice = slice(None),
         x: slice = slice(None),
-    ) -> tuple[Any, ...]:
+    ) -> _Selection:
         """Build the zarr index tuple in stored axis order without substituting indices."""
         sel: dict[str, Any] = {}
         lvl_shape = self.levels[level].shape
@@ -308,181 +383,65 @@ class NgffImage:
         height, width = self.level_yx(level)
         elements = height * width
         if elements > _MAX_PLANE_READ_ELEMENTS:
-            raise NgffError(
+            raise SourceTooLargeError(
                 f"plane {width}x{height} at level {level} exceeds the "
                 f"{_MAX_PLANE_READ_ELEMENTS}-element full-plane read budget; request a "
                 "coarser multiscale level or use the tile path"
             )
         source_bytes = elements * int(self.dtype.itemsize)
         if source_bytes > _MAX_PLANE_READ_BYTES:
-            raise NgffError(
+            raise SourceTooLargeError(
                 f"plane {width}x{height} at level {level} requires {source_bytes} source "
                 f"bytes, exceeding the {_MAX_PLANE_READ_BYTES}-byte source-byte budget; "
                 "request a coarser multiscale level or use the tile path"
             )
-
-    def _local_chunk_paths(
-        self,
-        *,
-        level: int,
-        t: int,
-        c: int,
-        z: int,
-        y_range: tuple[int, int] | None = None,
-        x_range: tuple[int, int] | None = None,
-    ) -> tuple[str, ...] | None:
-        """Resolve local chunk files that cover one exact read, when cheaply enumerable.
-
-        Sharded or non-local stores do not expose a one-logical-chunk/one-file mapping and
-        return ``None``. Managed bundle ingestion independently rejects symlinks for those
-        stores. Ordinary local v2/v3 chunk layouts are screened here as defense in depth.
-        """
-
-        array = self.levels[level].array
-        chunks = getattr(array, "chunks", None)
-        metadata = getattr(array, "metadata", None)
-        encode_chunk_key = getattr(metadata, "encode_chunk_key", None)
-        store_root = getattr(getattr(array, "store", None), "root", None)
-        if (
-            not isinstance(chunks, tuple)
-            or len(chunks) != len(self.axes)
-            or not callable(encode_chunk_key)
-            or not isinstance(store_root, (str, os.PathLike))
-        ):
-            return None
-        codecs = getattr(metadata, "codecs", ())
-        if any("sharding" in type(codec).__name__.lower() for codec in codecs or ()):
-            return None
-
-        fixed = {"t": t, "c": c, "z": z}
-        coordinate_ranges: list[range] = []
-        chunk_count = 1
-        for axis, size, chunk_size in zip(self.axes, self.levels[level].shape, chunks, strict=True):
-            if not isinstance(chunk_size, int) or chunk_size <= 0:
-                return None
-            if axis == "y" and y_range is not None:
-                axis_range = range(
-                    y_range[0] // chunk_size,
-                    (y_range[1] - 1) // chunk_size + 1,
-                )
-            elif axis == "x" and x_range is not None:
-                axis_range = range(
-                    x_range[0] // chunk_size,
-                    (x_range[1] - 1) // chunk_size + 1,
-                )
-            elif axis in ("y", "x"):
-                axis_range = range((int(size) + chunk_size - 1) // chunk_size)
-            else:
-                index = fixed.get(axis, 0)
-                axis_range = range(index // chunk_size, index // chunk_size + 1)
-            chunk_count *= len(axis_range)
-            if chunk_count > _MAX_CHUNK_FILES_PER_READ:
-                raise NgffError(
-                    f"pixel read spans {chunk_count} chunk files, exceeding the "
-                    f"{_MAX_CHUNK_FILES_PER_READ}-file chunk-file budget; use a coarser "
-                    "multiscale level or a larger source chunk layout"
-                )
-            coordinate_ranges.append(axis_range)
-
-        root = os.fspath(store_root)
-        array_path = str(getattr(array, "path", ""))
-        base = os.path.join(root, *array_path.split("/")) if array_path else root
-        paths: list[str] = []
-        for coordinates in product(*coordinate_ranges):
-            try:
-                encoded = encode_chunk_key(coordinates)
-            except Exception:  # Unsupported encodings use managed-ingestion guarantees.
-                return None
-            if not isinstance(encoded, str) or not encoded or os.path.isabs(encoded):
-                return None
-            parts = encoded.split("/")
-            if any(part in ("", ".", "..") for part in parts):
-                return None
-            paths.append(os.path.join(base, *parts))
-        return tuple(paths)
-
-    def _validate_local_chunk_files(
-        self,
-        *,
-        level: int,
-        t: int,
-        c: int,
-        z: int,
-        y_range: tuple[int, int] | None = None,
-        x_range: tuple[int, int] | None = None,
-    ) -> None:
-        paths = self._local_chunk_paths(
-            level=level,
-            t=t,
-            c=c,
-            z=z,
-            y_range=y_range,
-            x_range=x_range,
-        )
-        if paths is None:
-            return
-        for chunk_path in paths:
-            try:
-                info = os.lstat(chunk_path)
-            except FileNotFoundError:
-                continue  # unwritten chunks legitimately resolve to the array fill value
-            except OSError as exc:
-                raise NgffError(f"cannot inspect a chunk file before pixel decode: {exc}") from exc
-            if stat.S_ISLNK(info.st_mode):
-                raise NgffError("refusing to decode a chunk file that is a symbolic link")
-            if not stat.S_ISREG(info.st_mode):
-                raise NgffError("refusing to decode a chunk path that is not a regular file")
 
     def read_plane(self, *, t: int = 0, c: int = 0, z: int = 0, level: int = 0) -> np.ndarray:
         """Read one full 2D (Y, X) plane for the given t/c/z at a multiscale level.
         Only the chunks covering that plane are fetched. Sub-threshold planes are cached
         (size-aware LRU) so scrub/channel re-renders skip NFS + decompression."""
         level = self._validated_level(level)
-        # Validate before cache lookup too: absent axes have size one and only index zero
-        # is meaningful; a bad request must never alias a cached valid plane.
-        for axis, value in (("t", t), ("c", c), ("z", z)):
-            pos = self._axis_pos(axis)
-            size = int(self.levels[level].shape[pos]) if pos is not None else 1
-            self._validated_axis_index(axis, value, size)
+        selection = self._index_tuple(level, t=t, c=c, z=z)
         self._validate_full_plane_read(level)
+        array = self.levels[level].array
         key = (level, int(t), int(c), int(z))
+        cached = self._cached_plane(key, array, selection)
+        if cached is not None:
+            return cached
+        pixels, stamps = _read_array(array, selection)
+        plane = _as_2d_yx(pixels, stored_spatial_order=self._spatial_axis_order())
+        # Never cache a read that raced a writer, or one with too many files to look at
+        # again on every later request.
+        if len(stamps) <= _PLANE_CACHE_MAX_DEPENDENCY_FILES and stamps == _chunk_stamps(
+            array, selection
+        ):
+            self._maybe_cache_plane(key, plane, stamps)
+        return plane
+
+    def _cached_plane(
+        self, key: tuple[int, int, int, int], array: Any, selection: _Selection
+    ) -> np.ndarray | None:
+        """The decoded plane, if none of its chunk files has changed since."""
         with self._plane_cache_lock:
             cached = self._plane_cache.get(key)
-        if cached is not None:
-            cached_plane, cached_signature = cached
-            current_signature = self._plane_dependency_signature(
-                level=level, t=int(t), c=int(c), z=int(z)
-            )
-            with self._plane_cache_lock:
-                # Another request may have refreshed the entry while filesystem stats ran.
-                current_entry = self._plane_cache.get(key)
-                if current_entry is cached and current_signature == cached_signature:
-                    self._plane_cache.move_to_end(key)
-                    process_key = (id(self), key)
-                    if process_key in _PROCESS_PLANE_CACHE_LRU:
-                        _PROCESS_PLANE_CACHE_LRU.move_to_end(process_key)
-                    return cached_plane
-                if current_entry is cached:
-                    self._evict_cached_plane(key)
-                    # A changed chunk may also invalidate a previously sampled display window.
-                    self.window_cache.clear()
-
-        before_signature = self._plane_dependency_signature(
-            level=level, t=int(t), c=int(c), z=int(z)
-        )
-        idx = self._index_tuple(level, t=t, c=c, z=z)
-        plane = _as_2d_yx(
-            np.asarray(self.levels[level].array[idx]),
-            stored_spatial_order=self._spatial_axis_order(),
-        )
-        after_signature = self._plane_dependency_signature(
-            level=level, t=int(t), c=int(c), z=int(z)
-        )
-        # Never cache a read that raced a writer or whose exact dependency set is too
-        # large/unsupported to validate cheaply on subsequent requests.
-        if before_signature is not None and before_signature == after_signature:
-            self._maybe_cache_plane(key, plane, before_signature)
-        return plane
+        if cached is None:
+            return None
+        plane, stamps = cached
+        fresh = _chunk_stamps(array, selection) == stamps
+        with self._plane_cache_lock:
+            # Another request may have refreshed the entry while the files were looked at.
+            if self._plane_cache.get(key) is not cached:
+                return None
+            if not fresh:
+                self._evict_cached_plane(key)
+                # A changed chunk may also invalidate a previously sampled display window.
+                self.window_cache.clear()
+                return None
+            self._plane_cache.move_to_end(key)
+            process_key = (id(self), key)
+            if process_key in _PROCESS_PLANE_CACHE_LRU:
+                _PROCESS_PLANE_CACHE_LRU.move_to_end(process_key)
+            return plane
 
     def _evict_cached_plane(self, key: tuple[int, int, int, int]) -> None:
         global _PROCESS_PLANE_CACHE_BYTES
@@ -494,106 +453,11 @@ class NgffImage:
             if process_entry is not None:
                 _PROCESS_PLANE_CACHE_BYTES -= process_entry[1]
 
-    def _plane_dependency_signature(
-        self, *, level: int, t: int, c: int, z: int
-    ) -> tuple[_ChunkStamp, ...] | None:
-        """Return cheap identity stamps for every local chunk backing one plane.
-
-        The signature deliberately uses only the selected plane's encoded chunk files.
-        It therefore catches ordinary in-place and atomic chunk rewrites without hashing
-        a potentially terabyte-scale store. Unsupported stores, sharded codecs, and planes
-        with pathological chunk counts simply opt out of the decoded-plane cache.
-        """
-
-        array = self.levels[level].array
-        chunks = getattr(array, "chunks", None)
-        metadata = getattr(array, "metadata", None)
-        encode_chunk_key = getattr(metadata, "encode_chunk_key", None)
-        store_root = getattr(getattr(array, "store", None), "root", None)
-        if (
-            not isinstance(chunks, tuple)
-            or len(chunks) != len(self.axes)
-            or not callable(encode_chunk_key)
-            or not isinstance(store_root, (str, os.PathLike))
-        ):
-            return None
-
-        # A logical chunk can be packed into a shared shard; encoded logical keys then do
-        # not identify the dependency file. Disable this optimization rather than guess.
-        codecs = getattr(metadata, "codecs", ())
-        if any("sharding" in type(codec).__name__.lower() for codec in codecs or ()):
-            return None
-
-        fixed = {"t": t, "c": c, "z": z}
-        coordinate_ranges: list[range] = []
-        dependency_count = 1
-        for axis, size, chunk_size in zip(self.axes, self.levels[level].shape, chunks, strict=True):
-            if not isinstance(chunk_size, int) or chunk_size <= 0:
-                return None
-            if axis in ("y", "x"):
-                count = (int(size) + chunk_size - 1) // chunk_size
-                axis_range = range(count)
-            else:
-                index = fixed.get(axis, 0)
-                axis_range = range(index // chunk_size, index // chunk_size + 1)
-            dependency_count *= len(axis_range)
-            if dependency_count > _MAX_CHUNK_FILES_PER_READ:
-                raise NgffError(
-                    f"pixel read spans {dependency_count} chunk files, exceeding the "
-                    f"{_MAX_CHUNK_FILES_PER_READ}-file chunk-file budget; use a coarser "
-                    "multiscale level or a larger source chunk layout"
-                )
-            if dependency_count > _PLANE_CACHE_MAX_DEPENDENCY_FILES:
-                return None
-            coordinate_ranges.append(axis_range)
-
-        root = os.fspath(store_root)
-        array_path = str(getattr(array, "path", ""))
-        base = os.path.join(root, *array_path.split("/")) if array_path else root
-        stamps: list[_ChunkStamp] = []
-        for coordinates in product(*coordinate_ranges):
-            try:
-                encoded = encode_chunk_key(coordinates)
-            except Exception:  # noqa: BLE001 - unsupported key encodings skip the cache
-                return None
-            if not isinstance(encoded, str) or not encoded or os.path.isabs(encoded):
-                return None
-            parts = encoded.split("/")
-            if any(part in ("", ".", "..") for part in parts):
-                return None
-            relative = "/".join((*array_path.split("/"), *parts)) if array_path else encoded
-            chunk_path = os.path.join(base, *parts)
-            try:
-                info = os.stat(chunk_path, follow_symlinks=False)
-            except FileNotFoundError:
-                # Missing chunks are valid Zarr fill-value dependencies. If a writer later
-                # creates one, the sentinel changes and invalidates the decoded plane.
-                stamps.append((relative, -1, -1, -1, -1, -1, -1))
-                continue
-            except OSError:
-                return None
-            if stat.S_ISLNK(info.st_mode):
-                raise NgffError("refusing to decode a chunk file that is a symbolic link")
-            if not stat.S_ISREG(info.st_mode):
-                return None
-            stamps.append(
-                (
-                    relative,
-                    int(info.st_mode),
-                    int(info.st_size),
-                    int(info.st_mtime_ns),
-                    int(info.st_ctime_ns),
-                    int(info.st_ino),
-                    int(info.st_dev),
-                )
-            )
-        return tuple(stamps)
-
     def _maybe_cache_plane(
         self,
         key: tuple[int, int, int, int],
         plane: np.ndarray,
-        signature: tuple[_ChunkStamp, ...],
+        stamps: _ChunkStamps,
     ) -> None:
         global _PROCESS_PLANE_CACHE_BYTES
         nbytes = int(plane.nbytes)
@@ -602,7 +466,7 @@ class NgffImage:
             return
         with _PROCESS_PLANE_CACHE_LOCK:
             self._evict_cached_plane(key)
-            self._plane_cache[key] = (plane, signature)
+            self._plane_cache[key] = (plane, stamps)
             self._plane_cache.move_to_end(key)
             self._plane_cache_bytes += nbytes
             process_key = (id(self), key)
@@ -644,23 +508,15 @@ class NgffImage:
             isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer))
             for _, value in bounds
         ):
-            raise NgffError("region bounds must be integers")
+            raise ImageRequestError("region bounds must be integers")
         y0, y1, x0, x1 = int(y0), int(y1), int(x0), int(x1)
         if not (0 <= y0 < y1 <= h and 0 <= x0 < x1 <= w):
-            raise NgffError(f"region [{y0}:{y1}, {x0}:{x1}] is outside level geometry ({h}, {w})")
-        idx = self._index_tuple(level, t=t, c=c, z=z, y=slice(y0, y1), x=slice(x0, x1))
-        self._validate_local_chunk_files(
-            level=level,
-            t=int(t),
-            c=int(c),
-            z=int(z),
-            y_range=(y0, y1),
-            x_range=(x0, x1),
-        )
-        return _as_2d_yx(
-            np.asarray(self.levels[level].array[idx]),
-            stored_spatial_order=self._spatial_axis_order(),
-        )
+            raise ImageRequestError(
+                f"region [{y0}:{y1}, {x0}:{x1}] is outside level geometry ({h}, {w})"
+            )
+        selection = self._index_tuple(level, t=t, c=c, z=z, y=slice(y0, y1), x=slice(x0, x1))
+        pixels, _ = _read_array(self.levels[level].array, selection)
+        return _as_2d_yx(pixels, stored_spatial_order=self._spatial_axis_order())
 
     def level_yx(self, level: int) -> tuple[int, int]:
         """(height, width) of a multiscale level."""
@@ -739,13 +595,17 @@ class NgffImage:
             ):
                 self._intensity_range_status = "unknown_budget_exceeded"
                 return None
-            flat = np.asarray(level.array[:]).reshape(-1)
+            values, _ = _read_array(level.array, (slice(None),) * len(level.shape))
+            flat = values.reshape(-1)
             if np.issubdtype(flat.dtype, np.floating):
                 flat = flat[np.isfinite(flat)]
             if flat.size == 0:
                 self._intensity_range_status = "unknown_no_finite_values"
                 return None
             lo, hi = float(flat.min()), float(flat.max())
+        except SourceTooLargeError:
+            self._intensity_range_status = "unknown_budget_exceeded"
+            return None
         except Exception:  # noqa: BLE001 - metadata is best-effort, never fatal
             self._intensity_range_status = "unknown_read_error"
             return None
@@ -1249,7 +1109,8 @@ def _transform_vector(
         if shape != (ndim,):
             raise NgffError(f"{context}.path array shape {shape!r} must be ({ndim},)")
         try:
-            raw_vector = np.asarray(parameter_array[:]).tolist()
+            _check_chunk_size(parameter_array, name=f"{context}.path")
+            raw_vector = _read_array(parameter_array, (slice(None),))[0].tolist()
         except Exception as exc:  # noqa: BLE001
             raise NgffError(f"could not read {context}.path parameter array") from exc
 
@@ -1352,7 +1213,7 @@ def open_ngff(path: str, *, multiscale: int | str | None = None) -> NgffImage:
     except Exception as exc:  # noqa: BLE001
         raise NgffError(f"zarr is not installed: {exc!r}") from exc
 
-    if not os.path.isdir(path):
+    if not stat.S_ISDIR(os.stat(path).st_mode):
         raise NgffError(f"not a directory: {path!r}")
     attrs = _read_attrs(path)
     multiscales, container_version, nested_ome = _ngff_metadata(attrs)
@@ -1416,19 +1277,7 @@ def open_ngff(path: str, *, multiscale: int | str | None = None) -> NgffImage:
                 f"unsupported pixel dtype {current_dtype!r}: the OME-Zarr viewer renders "
                 "only real scalar bool, integer, and floating-point arrays"
             )
-        chunk_shape = getattr(arr, "chunks", None)
-        if (
-            isinstance(chunk_shape, tuple)
-            and len(chunk_shape) == len(shape)
-            and all(isinstance(chunk_size, int) and chunk_size > 0 for chunk_size in chunk_shape)
-        ):
-            decoded_chunk_bytes = math.prod(chunk_shape) * int(current_dtype.itemsize)
-            if decoded_chunk_bytes > _MAX_CHUNK_DECODED_BYTES:
-                raise NgffError(
-                    f"multiscale level {dpath!r} declares {decoded_chunk_bytes} decoded bytes "
-                    f"per chunk (chunks={chunk_shape}, dtype={current_dtype}), exceeding the "
-                    f"{_MAX_CHUNK_DECODED_BYTES}-byte decoded chunk budget"
-                )
+        _check_chunk_size(arr, name=f"multiscale level {dpath!r}")
         if dtype is None:
             dtype = current_dtype
         elif current_dtype != dtype:

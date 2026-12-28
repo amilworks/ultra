@@ -18,7 +18,7 @@ func mustPtr(t *testing.T, p *float64) float64 {
 
 func TestBuildAdminMetricsResponse(t *testing.T) {
 	now := time.Date(2026, 6, 26, 12, 0, 0, 0, time.UTC)
-	thisWeek := isoWeekStartUTC(now)
+	thisWeek := domain.WeekStart(now)
 	prevWeek := thisWeek.AddDate(0, 0, -7)
 
 	m := domain.AdminMetrics{
@@ -199,14 +199,5 @@ func TestParseRangeDaysParam(t *testing.T) {
 		if got := parseRangeDaysParam(req); got != want {
 			t.Fatalf("parseRangeDaysParam(%q) = %d, want %d", raw, got, want)
 		}
-	}
-}
-
-func TestIsoWeekStartUTC(t *testing.T) {
-	// 2026-06-26 is a Friday; the ISO week starts Monday 2026-06-22.
-	got := isoWeekStartUTC(time.Date(2026, 6, 26, 23, 0, 0, 0, time.UTC))
-	want := time.Date(2026, 6, 22, 0, 0, 0, 0, time.UTC)
-	if !got.Equal(want) {
-		t.Fatalf("isoWeekStartUTC = %v, want %v", got, want)
 	}
 }

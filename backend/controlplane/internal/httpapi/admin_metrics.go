@@ -75,9 +75,8 @@ func normalizeModelKey(model string) string {
 	return strings.ToLower(strings.TrimSpace(model))
 }
 
-// adminMetricsStore is the optional store capability that computes the
-// value-proving metric set from grouped queries. Stores without it (the
-// in-memory dev store, test fakes) make the endpoint report available=false.
+// adminMetricsStore computes the value-proving metric set. A store without it
+// makes the endpoint report available=false.
 type adminMetricsStore interface {
 	AdminMetrics(ctx context.Context, params domain.AdminMetricsParams) (domain.AdminMetrics, error)
 }
@@ -239,7 +238,7 @@ type adminCostResponse struct {
 }
 
 func buildAdminMetricsResponse(m domain.AdminMetrics, now time.Time, rangeDays int, prices map[string]ModelPrice) adminMetricsResponse {
-	thisWeek := isoWeekStartUTC(now)
+	thisWeek := domain.WeekStart(now)
 	prevWeek := thisWeek.AddDate(0, 0, -7)
 
 	weekly := make([]adminWeekPointResponse, 0, len(m.NorthStar.Weekly))
@@ -285,15 +284,6 @@ func buildAdminMetricsResponse(m domain.AdminMetrics, now time.Time, rangeDays i
 }
 
 const dateLayout = "2006-01-02"
-
-// isoWeekStartUTC returns the Monday 00:00 UTC of the week containing t, to
-// match Postgres date_trunc('week', ...) which is ISO (Monday-anchored).
-func isoWeekStartUTC(t time.Time) time.Time {
-	t = t.UTC()
-	offset := (int(t.Weekday()) + 6) % 7
-	day := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
-	return day.AddDate(0, 0, -offset)
-}
 
 func buildRetention(cohorts []domain.AdminRetentionCohort, thisWeek time.Time) (adminRetentionResponse, *float64) {
 	out := adminRetentionResponse{Unit: "week", MaxPeriods: cohortMaxPeriods, Cohorts: []adminCohortResponse{}}

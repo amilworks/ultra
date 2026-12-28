@@ -35,6 +35,9 @@ func (deps ServerDeps) ngffService() imageServiceClient {
 	return imageServiceClient{name: "OME-Zarr service", base: strings.TrimRight(strings.TrimSpace(deps.NgffServiceURL), "/")}
 }
 
+// configured reports whether this deployment has the service.
+func (client imageServiceClient) configured() bool { return client.base != "" }
+
 // imageServiceHTTPClient is tuned for a deep-zoom tile BURST against a possibly-REMOTE node:
 //   - a warm keep-alive pool (MaxIdleConnsPerHost) so each viewport's tiles reuse
 //     connections instead of paying a TCP/TLS handshake per tile (fast comms);
@@ -186,7 +189,7 @@ func (answer *imageServiceAnswer) admit(response *http.Response, endpoint string
 		if response.ContentLength <= 0 {
 			return answer.client.failed("did not say how large the volume is", errors.New(endpoint))
 		}
-		release, err := admitScalarVolume(response.ContentLength)
+		release, err := scalarVolumeInFlightBudget.admit(response.ContentLength)
 		if err != nil {
 			return err
 		}
@@ -281,13 +284,13 @@ func (client imageServiceClient) proxyPicture(
 		}
 		var refused *imageServiceError
 		if !errors.As(err, &refused) || refused.status == 0 {
-			writeImageServiceError(w, r, err)
+			writeImageError(w, r, err)
 			return
 		}
 	}
 	query.Set("path", sourcePath)
 	if err := client.proxy(w, r, cache, endpoint, query, pictureLimits); err != nil {
-		writeImageServiceError(w, r, err)
+		writeImageError(w, r, err)
 	}
 }
 
@@ -301,32 +304,4 @@ func forwardedImageHeaders(header http.Header) http.Header {
 		}
 	}
 	return forwarded
-}
-
-// writeImageServiceError answers with the reason and the status of the service: the viewer decides by the status
-// whether it asks again.
-func writeImageServiceError(w http.ResponseWriter, r *http.Request, err error) {
-	writeError(w, imageServiceErrorStatus(w, r, err), err)
-}
-
-// imageServiceErrorStatus finds the status for an error of this file. It says when to ask again, if that helps.
-func imageServiceErrorStatus(w http.ResponseWriter, r *http.Request, err error) int {
-	status := http.StatusBadGateway
-	var refused *imageServiceError
-	switch {
-	case errors.Is(err, errScalarVolumesBusy):
-		status = http.StatusServiceUnavailable
-		w.Header().Set("Retry-After", "1")
-	case errors.Is(err, errScalarVolumeTooLarge):
-		status = http.StatusRequestEntityTooLarge
-	case errors.As(err, &refused) && refused.status >= http.StatusBadRequest:
-		status = refused.status
-		if refused.retryAfter != "" {
-			w.Header().Set("Retry-After", refused.retryAfter)
-		}
-	}
-	if status < http.StatusInternalServerError { // guardResponseWriter logs the others
-		slog.WarnContext(r.Context(), "an image request was refused", "status", status, "error", err)
-	}
-	return status
 }

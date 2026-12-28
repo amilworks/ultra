@@ -417,10 +417,9 @@ The control plane **never parses a scene file in the request path.** It sniffs h
 | `GET /v2/uploads/{id}/scene3d/lod/{artifact}` | canonical RAD/RADC bytes, authenticated `Range`, strong `ETag` |
 | `GET /v2/uploads/{id}/scene3d/image/{index}` | one bounded, source-bound camera JPEG preview (indices 0..63) |
 
-The arm must be added to **both** `handleGetUploadViewerService`
-(`imageservice_viewer.go:296`) and `handleGetUploadViewer` (`handlers.go:8069`) — the
-second runs when the image-service is unconfigured, and missing it means the modality
-works locally and breaks in production.
+Go describes a scene itself, with and without an image service: `imageReaders` in
+`image_source.go` says who reads which format, and `handleGetUploadViewerService` is the
+one viewer handler.
 
 Chunk and RAD responses are served with the same in-flight byte budget so concurrent
 scene opens cannot exhaust the edge node. RAD names accept only `scene-lod.rad` and a

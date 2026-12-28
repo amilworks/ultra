@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +15,7 @@ import (
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/httpapi"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -74,6 +74,7 @@ func New(cfg config.Config) (*App, error) {
 	var runEvents eventbus.RunEventSource
 	var imageJobs eventbus.ImageJobPublisher
 	var trainingJobs eventbus.TrainingJobPublisher
+	var queueDiagnostics eventbus.QueueDiagnosticsProvider
 	var natsBus *eventbus.NATSBus
 	runtime := httpapi.RuntimeSummary{
 		AppVersion:              cfg.AppVersion,
@@ -109,6 +110,7 @@ func New(cfg config.Config) (*App, error) {
 		runEvents = localEvents
 		imageJobs = natsBus
 		trainingJobs = natsBus
+		queueDiagnostics = natsBus
 		runtime.DispatchMode = "nats_jetstream"
 		runtime.JobTransport = "nats_jetstream"
 		runtime.EventTransport = "nats_jetstream_to_local_fanout"
@@ -138,27 +140,22 @@ func New(cfg config.Config) (*App, error) {
 			return nil
 		})
 	}
+	var files *resources.Service
 	// Backfill filesystem publication fences before any background subscribers
 	// or recovery loops can expose pre-upgrade deleted resources to a retried
 	// worker. New deletes create the same fence transactionally in the handler.
-	if lifecycleStore, ok := controlStore.(httpapi.ResourceLifecycleFenceStore); ok {
-		startFns = append(startFns, func(ctx context.Context) error {
-			root, err := retentionGCUploadRoot(cfg.UploadRoot)
-			if err != nil {
-				return err
-			}
-			reconciled, err := httpapi.ReconcileResourceLifecycleFences(ctx, lifecycleStore, root, 0)
-			if err != nil {
-				return err
-			}
-			if reconciled > 0 {
-				slog.InfoContext(ctx, "resource lifecycle fences reconciled", "resources", reconciled)
-			}
-			go httpapi.RunResourceLifecycleFenceRepair(ctx, lifecycleStore, root, time.Minute)
-			go httpapi.RunResourceLifecycleTerminalRepair(ctx, root, time.Minute)
-			return nil
-		})
-	}
+	startFns = append(startFns, func(ctx context.Context) error {
+		reconciled, err := files.ReconcileFences(ctx)
+		if err != nil {
+			return err
+		}
+		if reconciled > 0 {
+			slog.InfoContext(ctx, "resource lifecycle fences reconciled", "resources", reconciled)
+		}
+		go files.RunFenceRepair(ctx, time.Minute)
+		go files.RunTerminalRepair(ctx, time.Minute)
+		return nil
+	})
 	if natsBus != nil {
 		startFns = append(startFns, func(ctx context.Context) error {
 			return natsBus.SubscribeAllRunEvents(ctx, func(ctx context.Context, input domain.AppendRunEventInput) error {
@@ -177,16 +174,10 @@ func New(cfg config.Config) (*App, error) {
 	// Off by default (it deletes data); an operator enables it after watching the
 	// retention_backlog the admin overview reports.
 	if cfg.RetentionGCEnabled {
-		if gcStore, ok := controlStore.(httpapi.RetentionGCStore); ok {
-			startFns = append(startFns, func(ctx context.Context) error {
-				root, err := retentionGCUploadRoot(cfg.UploadRoot)
-				if err != nil {
-					return err
-				}
-				go httpapi.RunRetentionGC(ctx, gcStore, root, cfg.RetentionGCInterval, cfg.RetentionGCBatch)
-				return nil
-			})
-		}
+		startFns = append(startFns, func(ctx context.Context) error {
+			go files.RunRetention(ctx, cfg.RetentionGCInterval, cfg.RetentionGCBatch)
+			return nil
+		})
 	}
 	// Independently, prune per-token delta events for runs that completed long ago — bounds the
 	// control_run_events trace table (~96% of a heavy run is deltas) without touching active runs or
@@ -258,7 +249,7 @@ func New(cfg config.Config) (*App, error) {
 		NgffServiceURL:      cfg.NgffServiceURL,
 		DevAdminEnabled:     cfg.DevAdminEnabled,
 		Runtime:             runtime,
-		QueueDiagnostics:    natsBus,
+		QueueDiagnostics:    queueDiagnostics,
 		ImageJobs:           imageJobs,
 		TrainingJobs:        trainingJobs,
 		Bisque:              bisqueService,
@@ -268,14 +259,15 @@ func New(cfg config.Config) (*App, error) {
 		PublicURL:           explicitPublicURL(cfg),
 		DatabaseDiagnostics: databaseDiagnostics,
 	}
-	files, err := httpapi.NewResources(deps)
-	if err != nil {
+	var err error
+	if files, err = httpapi.NewResources(deps); err != nil {
 		for _, closeFn := range closeFns {
 			closeFn()
 		}
 		return nil, err
 	}
 	startFns = append(startFns, func(ctx context.Context) error {
+		go files.RunRecovery(ctx, time.Minute)
 		go files.RunUploadSweep(ctx, time.Hour)
 		return nil
 	})
@@ -319,14 +311,6 @@ func natsBusConfig(cfg config.Config) eventbus.NATSConfig {
 			{Name: cfg.NATSEventConsumer, Role: "event_ingest", Subject: cfg.NATSEventsSubject},
 		},
 	}
-}
-
-func retentionGCUploadRoot(root string) (string, error) {
-	root = strings.TrimSpace(root)
-	if root == "" {
-		root = "data/uploads"
-	}
-	return filepath.Abs(filepath.Clean(root))
 }
 
 // classifyRunEventIngestError maps ingest-handler errors to retry classes so

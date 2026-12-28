@@ -62,15 +62,15 @@ services:
 
   nats:
     image: nats:2.10-alpine
-    # -sd persists JetStream to a named volume so durable run/job state survives
-    # `docker compose down` (without a store dir + volume it is lost on restart).
-    # --auth mirrors production, where NATS requires a token. Clients MUST use the
-    # userinfo form `nats://<token>@host` (NO colon) — the `nats://:<token>@host`
-    # form sends the token as an empty-user PASSWORD and token auth rejects it.
-    command:
-      ["-js", "-sd", "/data", "-m", "8222", "--auth", "${ULTRA_NATS_TOKEN:-local-dev-nats-token}"]
+    # The settings of the production server: token sign-in, message size, disk limit.
+    # Its store is a named volume, so queued jobs survive `docker compose down`.
+    command: ["-c", "/etc/nats/nats-server.conf"]
+    environment:
+      # The double quotes are part of the value, see deploy/env/nats.env.example.
+      ULTRA_NATS_TOKEN: '"${ULTRA_NATS_TOKEN:-local-dev-nats-token}"'
     volumes:
       - ultra-nats:/data
+      - ./deploy/nats/nats-server.conf:/etc/nats/nats-server.conf:ro
     healthcheck:
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:8222/healthz"]
       interval: 5s
@@ -137,9 +137,9 @@ services:
   # OME-Zarr (NGFF) native serving — a stateless sibling to image-service, purpose-built
   # for chunked multiscale zarr (blosc/zstd decode releases the GIL → thread-scalable; no
   # Java/libbioimage, ~480MB). The control plane routes .ome.zarr resources here; it serves
-  # only the visible tiles/chunks so a 1 TB store is never fully read. Scale horizontally on
-  # the 128-core serving tier (docker compose up --scale ngff-service=N behind a local LB, or
-  # systemd ngff-service@.service replicas) — it is stateless and shares the upload volume.
+  # only the visible tiles/chunks so a 1 TB store is never fully read. It is stateless and
+  # shares the upload volume; ULTRA_NGFF_WORKERS sets its processes. Servers run it with
+  # deploy/systemd/ultra-ngff.service.
   ngff-service:
     build:
       context: backend/deepagents_runtime

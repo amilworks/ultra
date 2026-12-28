@@ -17,6 +17,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
+	"maps"
 	"math"
 	"mime/multipart"
 	"net/http"
@@ -30,11 +31,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/imagingtest"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
@@ -1174,6 +1177,41 @@ func TestV2ThreadAndRunCreationDefaultsLocalDevPrincipal(t *testing.T) {
 	runPrincipal, ok := run.Metadata["principal"].(map[string]any)
 	if !ok || runPrincipal["user_id"] != "local-user" || runPrincipal["org_id"] != "local-org" || runPrincipal["role"] != "researcher" {
 		t.Fatalf("run principal = %+v, want default local principal", run.Metadata["principal"])
+	}
+}
+
+// queueWithSizeLimit refuses every job, as NATS does with one that is too large.
+type queueWithSizeLimit struct{ *eventbus.MemoryBus }
+
+func (queueWithSizeLimit) PublishJob(context.Context, eventbus.Job) error {
+	return fmt.Errorf("%w: 9 bytes, the server accepts 8", eventbus.ErrMessageTooLarge)
+}
+
+func TestV2CreateRunAnswersWhenTheConversationIsTooLong(t *testing.T) {
+	t.Parallel()
+
+	mem := store.NewMemoryStore()
+	bus := queueWithSizeLimit{eventbus.NewMemoryBus()}
+	service := runcontrol.NewService(mem, bus)
+	router := NewRouter(ServerDeps{Version: "test-version", Runs: service, Store: mem, Bus: bus})
+	thread, err := service.CreateThread(context.Background(), runcontrol.CreateThreadRequest{UserID: "local-user", Title: "Long chat"})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/v2/threads/"+thread.ThreadID+"/runs", strings.NewReader(`{"goal":"Go on"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	var answer struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &answer); err != nil {
+		t.Fatalf("decode answer: %v", err)
+	}
+	if rec.Code != http.StatusRequestEntityTooLarge || answer.Error != runcontrol.ErrConversationTooLong.Error() {
+		t.Fatalf("create run = %d %q, want 413 and the reason alone", rec.Code, answer.Error)
 	}
 }
 
@@ -2545,6 +2583,7 @@ func TestV2AdminOverviewIncludesPeriodizedActivityMetrics(t *testing.T) {
 			Runs              int    `json:"runs"`
 			Artifacts         int    `json:"artifacts"`
 		} `json:"activity"`
+		ToolUsage7d []adminToolUsageRecord `json:"tool_usage_7d"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
 		t.Fatalf("decode admin overview: %v", err)
@@ -2579,6 +2618,9 @@ func TestV2AdminOverviewIncludesPeriodizedActivityMetrics(t *testing.T) {
 	}
 	if total := activity["Total"]; total.Window != "all" || total.Messages != 6 || total.ToolCalls != 4 || total.ActiveUsers != 2 || total.Artifacts != 2 {
 		t.Fatalf("total activity = %+v, want all-time metrics", total)
+	}
+	if want := []adminToolUsageRecord{{ToolName: "execute", Count: 1}, {ToolName: "python", Count: 1}}; !slices.Equal(payload.ToolUsage7d, want) {
+		t.Fatalf("tool usage = %+v, want the tools called in the last 7 days %+v", payload.ToolUsage7d, want)
 	}
 }
 
@@ -3309,7 +3351,7 @@ func TestV2ResourceDownloadRejectsCatalogPathOutsideUploadRoot(t *testing.T) {
 		ContentType:  "text/plain",
 		SizeBytes:    int64(len(outsideBytes)),
 		SHA256:       hex.EncodeToString(sum[:]),
-		StorageURI:   fileStorageURI(outsidePath),
+		StorageURI:   resources.StorageURI(outsidePath),
 		StoragePath:  outsidePath,
 		SourceType:   "upload",
 		ResourceKind: "table",
@@ -3401,7 +3443,7 @@ func TestResourceThumbnailMetadataIsConservative(t *testing.T) {
 	root := t.TempDir()
 	write := func(fileID, name string, body []byte) domain.ResourceRecord {
 		t.Helper()
-		storageName := fileID + "__" + safeOriginalFilename(name)
+		storageName := fileID + "__" + resources.SafeFilename(name)
 		if err := os.WriteFile(filepath.Join(root, storageName), body, 0o600); err != nil {
 			t.Fatalf("write %s: %v", name, err)
 		}
@@ -3423,7 +3465,7 @@ func TestResourceThumbnailMetadataIsConservative(t *testing.T) {
 		t.Fatalf("PNG preview URL = %q", pngRecord.PreviewURL)
 	}
 
-	_, ciftiBytes := writeCifti2Fixture(t, "metadata.dtseries.nii", 8, 300, func(row, col int) float32 {
+	_, ciftiBytes := imagingtest.WriteCifti(t, "metadata.dtseries.nii", 8, 300, func(row, col int) float32 {
 		return float32(row + col)
 	})
 	ciftiRecord := (ServerDeps{}).resourceRecordFromCatalog(root, write("file_cifti", "metadata.dtseries.nii", ciftiBytes))
@@ -3439,8 +3481,8 @@ func TestResourceThumbnailMetadataIsConservative(t *testing.T) {
 	if !genericCifti.HasThumbnail || genericCifti.ThumbnailInteraction != "static" {
 		t.Fatalf("generic-name CIFTI thumbnail metadata = %+v, want static", genericCifti)
 	}
-	_, scalarCiftiBytes := writeCifti2FixtureWithOptions(t, "metadata.dscalar.nii", 8, 3, ciftiFixtureOptions{
-		physicalRowRole: "brain_models", physicalColRole: "scalars", dim7: 1,
+	_, scalarCiftiBytes := imagingtest.WriteCiftiWithOptions(t, "metadata.dscalar.nii", 8, 3, imagingtest.CiftiOptions{
+		RowRole: "brain_models", ColRole: "scalars", Dim7: 1,
 	}, func(row, col int) float32 { return float32(row + col) })
 	scalarCifti := (ServerDeps{}).resourceRecordFromCatalog(root, write("file_dscalar", "metadata.dscalar.nii", scalarCiftiBytes))
 	if scalarCifti.HasThumbnail || scalarCifti.ThumbnailURL != "" {
@@ -3521,7 +3563,7 @@ func TestLegacyUploadResourceThumbnailMetadataIsConservative(t *testing.T) {
 	if err := os.WriteFile(pngPath, testPNGBytes(t, 10, 5), 0o600); err != nil {
 		t.Fatalf("write legacy PNG: %v", err)
 	}
-	pngRecord, err := uploadResourceFromPath(root, pngPath)
+	pngRecord, err := uploadResourceFromPathWithDeps(ServerDeps{}, root, pngPath)
 	if err != nil {
 		t.Fatalf("legacy PNG metadata: %v", err)
 	}
@@ -3532,7 +3574,7 @@ func TestLegacyUploadResourceThumbnailMetadataIsConservative(t *testing.T) {
 	if err := os.WriteFile(pdfPath, []byte("%PDF"), 0o600); err != nil {
 		t.Fatalf("write legacy PDF: %v", err)
 	}
-	pdfRecord, err := uploadResourceFromPath(root, pdfPath)
+	pdfRecord, err := uploadResourceFromPathWithDeps(ServerDeps{}, root, pdfPath)
 	if err != nil {
 		t.Fatalf("legacy PDF metadata: %v", err)
 	}
@@ -5165,21 +5207,6 @@ func TestV2UploadCatalogPersistsImageHeaderMetadataForResourceSearch(t *testing.
 	}
 }
 
-func TestParseJPEGEXIFMetadataExtractsCameraAndFocalLength(t *testing.T) {
-	t.Parallel()
-
-	metadata := parseJPEGEXIFMetadata(testJPEGWithEXIFMetadata(t))
-	if metadata["camera_make"] != "OpenAI" || metadata["camera_model"] != "UltraCam" {
-		t.Fatalf("camera metadata = %+v, want OpenAI UltraCam", metadata)
-	}
-	if metadata["iso"] != float64(800) {
-		t.Fatalf("iso = %v, want 800", metadata["iso"])
-	}
-	if metadata["focal_length_mm"] != float64(35) {
-		t.Fatalf("focal_length_mm = %v, want 35", metadata["focal_length_mm"])
-	}
-}
-
 func TestV2ResourcesListMigratesExistingUploadsOnceThenUsesCatalog(t *testing.T) {
 	t.Parallel()
 
@@ -5337,11 +5364,7 @@ func TestV2UploadRejectsResourceQuotaAndCleansBlob(t *testing.T) {
 			if page.TotalCount != 1 || len(page.Resources) != 1 || page.Resources[0].ResourceID != tc.existing.ResourceID {
 				t.Fatalf("catalog resources = %+v, want only pre-existing resource", page)
 			}
-			files, err := listUploadResources(uploadRoot)
-			if err != nil {
-				t.Fatalf("list upload root after quota failure: %v", err)
-			}
-			if len(files) != 0 {
+			if files := filesInFolder(t, uploadRoot); len(files) != 0 {
 				t.Fatalf("upload root resources after quota failure = %+v, want cleaned root", files)
 			}
 		})
@@ -5397,14 +5420,7 @@ func TestV2UploadReconcilesCommitAcknowledgementLossWithoutDeletingSource(t *tes
 func TestV2UploadRetainsDurableReconciliationIntentOnUnknownCatalogOutcome(t *testing.T) {
 	t.Parallel()
 	uploadRoot := t.TempDir()
-	// Simulate a steady-state process whose one-time filesystem migration already
-	// completed. The ambiguous write must be repaired by the durable intent
-	// worker itself, not incidentally by a later list request starting migration.
-	uploadCatalogMigrations.Store(uploadRoot, &uploadCatalogMigrationState{done: true})
-	t.Cleanup(func() { uploadCatalogMigrations.Delete(uploadRoot) })
-	catalog := &unknownOutcomeUploadStore{
-		MemoryStore: store.NewMemoryStore(), failWrites: true, failLookups: true,
-	}
+	catalog := &refusingCatalog{MemoryStore: store.NewMemoryStore(), err: store.ErrOutcomeUnknown}
 	router := NewRouter(ServerDeps{
 		Version: "test-version", Runs: runcontrol.NewService(catalog, eventbus.NewMemoryBus()),
 		Store: catalog, UploadRoot: uploadRoot,
@@ -5431,73 +5447,45 @@ func TestV2UploadRetainsDurableReconciliationIntentOnUnknownCatalogOutcome(t *te
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("upload status = %d body=%s, want ambiguous 500", rec.Code, rec.Body.String())
 	}
-	resources, err := listUploadResources(uploadRoot)
-	if err != nil || len(resources) != 1 {
-		t.Fatalf("retained upload resources = %+v err=%v, want one", resources, err)
+	files := filesInFolder(t, uploadRoot)
+	if len(files) != 1 {
+		t.Fatalf("retained files = %v, want one", files)
 	}
-	retained := resources[0]
-	source := filepath.Join(uploadRoot, retained.FileID+"__"+retained.OriginalName)
+	retained := resourceRecord{}
+	retained.FileID, retained.OriginalName = uploadNameParts(files[0])
+	source := filepath.Join(uploadRoot, files[0])
 	for _, path := range []string{
 		source,
 		uploadMetadataPath(uploadRoot, retained.FileID),
-		filepath.Join(uploadRoot, resourceCatalogReconciliationDir, resourceCatalogReconciliationIntentName(retained.FileID)),
+		filepath.Join(uploadRoot, resources.RecoveryDir, resources.RecoveryName(retained.FileID)),
 	} {
 		if _, err := os.Stat(path); err != nil {
 			t.Fatalf("ambiguous catalog outcome did not retain %q: %v", path, err)
 		}
 	}
 
-	catalog.setFailures(false, false)
-	listResources := func(activeRouter http.Handler) {
-		t.Helper()
-		request := httptest.NewRequest(http.MethodGet, "/v2/resources", nil)
-		request.Header.Set("X-Ultra-User-Id", "unknown-user")
-		request.Header.Set("X-Ultra-Org-Id", "unknown-org")
-		response := httptest.NewRecorder()
-		activeRouter.ServeHTTP(response, request)
-		if response.Code != http.StatusOK {
-			t.Fatalf("resource list status = %d body=%s", response.Code, response.Body.String())
+	catalog.err = nil
+	recovery, err := NewResources(ServerDeps{Store: catalog, UploadRoot: uploadRoot})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The second pass finds nothing left to do.
+	for range 2 {
+		if err := recovery.Recover(context.Background()); err != nil {
+			t.Fatal(err)
 		}
-	}
-	// Reconciliation runs independently of the viewer hot path. Recover the
-	// catalog and wait for the bounded worker without issuing a request that
-	// could hide a broken steady-state scheduler.
-	var resource domain.ResourceRecord
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		resource, err = catalog.GetResourceForUser(context.Background(), retained.FileID, "unknown-user", "unknown-org")
-		_, intentErr := os.Stat(filepath.Join(uploadRoot, resourceCatalogReconciliationDir, resourceCatalogReconciliationIntentName(retained.FileID)))
-		if err == nil && errors.Is(intentErr, os.ErrNotExist) {
-			break
+		page, err := catalog.ListResourcesForUser(context.Background(), domain.ResourceListInput{
+			UserID: "unknown-user", OrgID: "unknown-org", Limit: 20,
+		})
+		if err != nil || page.TotalCount != 1 || page.Resources[0].ResourceID != retained.FileID {
+			t.Fatalf("catalog after the recovery = %+v err=%v, want the uploaded file", page, err)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("background catalog reconciliation did not converge: catalog=%v intent=%v", err, intentErr)
+		if _, err := os.Stat(filepath.Join(uploadRoot, page.Resources[0].StoragePath)); err != nil {
+			t.Fatalf("recovered catalog row points at removed data: %v", err)
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if _, err := os.Stat(filepath.Join(uploadRoot, resource.StoragePath)); err != nil {
-		t.Fatalf("reconciled catalog row points at removed data: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(uploadRoot, resourceCatalogReconciliationDir, resourceCatalogReconciliationIntentName(retained.FileID))); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("reconciliation intent survived successful catalog repair: %v", err)
-	}
-	if writes := catalog.successfulWriteCount(); writes != 1 {
-		t.Fatalf("successful catalog reconciliation writes = %d, want exactly one", writes)
-	}
-	// Repeated requests and a fresh process state are idempotent: neither path
-	// duplicates nor loses the repaired resource.
-	listResources(router)
-	uploadCatalogMigrations.Delete(uploadRoot)
-	restartedRouter := NewRouter(ServerDeps{
-		Version: "test-version", Runs: runcontrol.NewService(catalog, eventbus.NewMemoryBus()),
-		Store: catalog, UploadRoot: uploadRoot,
-	})
-	listResources(restartedRouter)
-	page, err := catalog.ListResourcesForUser(context.Background(), domain.ResourceListInput{
-		UserID: "unknown-user", OrgID: "unknown-org", Limit: 20,
-	})
-	if err != nil || page.TotalCount != 1 {
-		t.Fatalf("reconciled catalog after replay/restart = %+v err=%v, want one resource", page, err)
+		if _, err := os.Stat(filepath.Join(uploadRoot, resources.RecoveryDir, resources.RecoveryName(retained.FileID))); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the recovery file survived the recovery: %v", err)
+		}
 	}
 }
 
@@ -6763,12 +6751,8 @@ func TestV2UploadSessionDeduplicatesExistingResourceByChecksum(t *testing.T) {
 	if secondComplete.Resource.FileID != firstComplete.Resource.FileID {
 		t.Fatalf("duplicate upload returned file_id %q, want existing %q", secondComplete.Resource.FileID, firstComplete.Resource.FileID)
 	}
-	resources, err := listUploadResources(uploadRoot)
-	if err != nil {
-		t.Fatalf("list upload resources: %v", err)
-	}
-	if len(resources) != 1 {
-		t.Fatalf("upload root resources = %+v, want one committed blob after dedupe", resources)
+	if files := filesInFolder(t, uploadRoot); len(files) != 1 {
+		t.Fatalf("upload root files = %v, want one committed blob after dedupe", files)
 	}
 }
 
@@ -6963,34 +6947,6 @@ func TestV2UploadSessionLargeFolderCatalogsManySmallFilesWithoutPerFileChunkScan
 	}
 }
 
-func TestOrganizationByIDUsesExactLookupWhenAvailable(t *testing.T) {
-	t.Parallel()
-
-	org := domain.Organization{
-		OrgID:     "bench-org",
-		Name:      "Benchmark Organization",
-		Status:    "active",
-		CreatedAt: domain.Now(),
-		UpdatedAt: domain.Now(),
-		Metadata:  domain.JSONMap{"source": "test"},
-	}
-	mem := store.NewMemoryStore()
-	store := &exactOrganizationLookupStore{MemoryStore: mem, org: org}
-	found, ok, err := (ServerDeps{Store: store}).organizationByID(context.Background(), " bench-org ")
-	if err != nil {
-		t.Fatalf("organizationByID: %v", err)
-	}
-	if !ok || found.OrgID != org.OrgID {
-		t.Fatalf("organizationByID = %+v found=%t, want exact org", found, ok)
-	}
-	if store.getCalls != 1 {
-		t.Fatalf("GetOrganization calls = %d, want 1", store.getCalls)
-	}
-	if store.listCalls != 0 {
-		t.Fatalf("ListOrganizations calls = %d, want exact lookup without full list scan", store.listCalls)
-	}
-}
-
 func BenchmarkV2UploadSessionManySmallFiles(b *testing.B) {
 	for _, fileCount := range []int{1000, 10000} {
 		b.Run(fmt.Sprintf("%d_files", fileCount), func(b *testing.B) {
@@ -7093,49 +7049,6 @@ func BenchmarkV2UploadSessionManySmallFilesPostgres(b *testing.B) {
 	}
 }
 
-func TestCopyWithPooledBufferAvoidsWriterToFastPath(t *testing.T) {
-	t.Parallel()
-
-	source := &writerToProbeReader{data: []byte("microscopy tile bytes")}
-	var destination bytes.Buffer
-
-	copied, err := copyWithPooledBuffer(&destination, source)
-	if err != nil {
-		t.Fatalf("copyWithPooledBuffer: %v", err)
-	}
-	if copied != int64(len(source.data)) {
-		t.Fatalf("copied = %d, want %d", copied, len(source.data))
-	}
-	if destination.String() != string(source.data) {
-		t.Fatalf("destination = %q, want %q", destination.String(), string(source.data))
-	}
-	if source.writerToCalled {
-		t.Fatalf("copyWithPooledBuffer used WriterTo fast path instead of the pooled buffer")
-	}
-}
-
-type writerToProbeReader struct {
-	data           []byte
-	offset         int
-	writerToCalled bool
-}
-
-func (r *writerToProbeReader) Read(p []byte) (int, error) {
-	if r.offset >= len(r.data) {
-		return 0, io.EOF
-	}
-	n := copy(p, r.data[r.offset:])
-	r.offset += n
-	return n, nil
-}
-
-func (r *writerToProbeReader) WriteTo(w io.Writer) (int64, error) {
-	r.writerToCalled = true
-	n, err := w.Write(r.data[r.offset:])
-	r.offset += n
-	return int64(n), err
-}
-
 func TestV2UploadSessionRejectsTamperedVerifiedChunkBeforeCommit(t *testing.T) {
 	t.Parallel()
 
@@ -7153,7 +7066,7 @@ func TestV2UploadSessionRejectsTamperedVerifiedChunkBeforeCommit(t *testing.T) {
 
 	created := createUploadSessionForTest(t, router, createBody, "tamper-user", "tamper-org", http.StatusCreated)
 	uploadChunkForTest(t, router, created.Session.SessionID, "tamper-file", 0, 0, payload, hex.EncodeToString(chunkSHA[:]), "tamper-user", "tamper-org")
-	chunkPath := resources.New(uploadRoot, mem).PiecePath(created.Session.SessionID, "tamper-file", 0)
+	chunkPath := resources.New(uploadRoot, mem, nil).PiecePath(created.Session.SessionID, "tamper-file", 0)
 	if err := os.WriteFile(chunkPath, []byte("changed-data"), 0o644); err != nil {
 		t.Fatalf("tamper staged chunk: %v", err)
 	}
@@ -7165,12 +7078,8 @@ func TestV2UploadSessionRejectsTamperedVerifiedChunkBeforeCommit(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "chunk checksum mismatch") {
 		t.Fatalf("tampered complete body = %s, want chunk checksum mismatch", rec.Body.String())
 	}
-	resources, err := listUploadResources(uploadRoot)
-	if err != nil {
-		t.Fatalf("list upload resources: %v", err)
-	}
-	if len(resources) != 0 {
-		t.Fatalf("resources after tampered commit = %+v, want none", resources)
+	if files := filesInFolder(t, uploadRoot); len(files) != 0 {
+		t.Fatalf("files after tampered commit = %v, want none", files)
 	}
 }
 
@@ -7244,19 +7153,19 @@ type commitThenErrorUploadStore struct {
 	failOnce bool
 }
 
-func (s *commitThenErrorUploadStore) UpsertResource(ctx context.Context, input domain.UpsertResourceInput) (domain.ResourceRecord, error) {
-	resource, err := s.MemoryStore.UpsertResource(ctx, input)
+func (s *commitThenErrorUploadStore) AdoptResource(ctx context.Context, input domain.AdoptResourceInput) (domain.AdoptResourceResult, error) {
+	result, err := s.MemoryStore.AdoptResource(ctx, input)
 	if err != nil {
-		return domain.ResourceRecord{}, err
+		return domain.AdoptResourceResult{}, err
 	}
 	s.mu.Lock()
 	fail := s.failOnce
 	s.failOnce = false
 	s.mu.Unlock()
 	if fail {
-		return domain.ResourceRecord{}, errors.New("catalog commit acknowledgement lost")
+		return domain.AdoptResourceResult{}, store.ErrOutcomeUnknown
 	}
-	return resource, nil
+	return result, nil
 }
 
 type commitThenErrorResourceLifecycleStore struct {
@@ -7407,73 +7316,6 @@ func (s *commitThenErrorResourceLifecycleStore) RestoreResourceForUserWithEvent(
 		return domain.ResourceLifecycleMutationResult{}, errors.New("restore commit acknowledgement lost")
 	}
 	return result, nil
-}
-
-type unknownOutcomeUploadStore struct {
-	*store.MemoryStore
-	mu               sync.RWMutex
-	failWrites       bool
-	failLookups      bool
-	successfulWrites int
-}
-
-func (s *unknownOutcomeUploadStore) setFailures(writes bool, lookups bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.failWrites = writes
-	s.failLookups = lookups
-}
-
-func (s *unknownOutcomeUploadStore) UpsertResource(ctx context.Context, input domain.UpsertResourceInput) (domain.ResourceRecord, error) {
-	s.mu.RLock()
-	fail := s.failWrites
-	s.mu.RUnlock()
-	if fail {
-		return domain.ResourceRecord{}, errors.New("catalog write outcome unavailable")
-	}
-	record, err := s.MemoryStore.UpsertResource(ctx, input)
-	if err == nil {
-		s.mu.Lock()
-		s.successfulWrites++
-		s.mu.Unlock()
-	}
-	return record, err
-}
-
-func (s *unknownOutcomeUploadStore) successfulWriteCount() int {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.successfulWrites
-}
-
-func (s *unknownOutcomeUploadStore) GetResourceForUser(ctx context.Context, resourceID string, userID string, orgID string) (domain.ResourceRecord, error) {
-	s.mu.RLock()
-	fail := s.failLookups
-	s.mu.RUnlock()
-	if fail {
-		return domain.ResourceRecord{}, errors.New("catalog reconciliation lookup unavailable")
-	}
-	return s.MemoryStore.GetResourceForUser(ctx, resourceID, userID, orgID)
-}
-
-type exactOrganizationLookupStore struct {
-	*store.MemoryStore
-	org       domain.Organization
-	getCalls  int
-	listCalls int
-}
-
-func (s *exactOrganizationLookupStore) ListOrganizations(context.Context, int, string) ([]domain.Organization, error) {
-	s.listCalls++
-	return []domain.Organization{s.org}, nil
-}
-
-func (s *exactOrganizationLookupStore) GetOrganization(_ context.Context, orgID string) (domain.Organization, bool, error) {
-	s.getCalls++
-	if strings.TrimSpace(orgID) != s.org.OrgID {
-		return domain.Organization{}, false, nil
-	}
-	return s.org, true, nil
 }
 
 type uploadFileFixture struct {
@@ -7757,10 +7599,7 @@ func TestUploadCatalogMigrationSmokeExistingRoot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve smoke upload root: %v", err)
 	}
-	before, err := listUploadResources(absRoot)
-	if err != nil {
-		t.Fatalf("list existing upload root before migration: %v", err)
-	}
+	before := filesInFolder(t, absRoot)
 	mem := store.NewMemoryStore()
 	deps := ServerDeps{
 		Version:    "test-version",
@@ -8465,16 +8304,16 @@ func TestV2ResourceDeleteIsSoftAndRestoreReactivatesCatalogRow(t *testing.T) {
 	if _, err := os.Stat(matches[0]); err != nil {
 		t.Fatalf("soft delete removed the physical blob: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(uploadRoot, resourceTombstoneDir, resourceFilesystemDeleteFenceName(fileID))); err != nil {
+	if _, err := os.Stat(filepath.Join(uploadRoot, ".tombstones", "deleted", fileID)); err != nil {
 		t.Fatalf("soft delete did not publish its reversible filesystem fence: %v", err)
 	}
 	root, err := os.OpenRoot(uploadRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if lock, lockErr := acquireResourceLifecycleLock(context.Background(), root, fileID, filepath.Base(matches[0])); !errors.Is(lockErr, errResourceLifecycleTombstoned) {
+	if lock, lockErr := resources.AcquireLock(context.Background(), root, fileID, filepath.Base(matches[0])); !errors.Is(lockErr, resources.ErrDeleted) {
 		if lock != nil {
-			_ = lock.release()
+			_ = lock.Release()
 		}
 		_ = root.Close()
 		t.Fatalf("replayed producer lock error = %v, want delete-fence rejection", lockErr)
@@ -8522,7 +8361,7 @@ func TestV2ResourceDeleteIsSoftAndRestoreReactivatesCatalogRow(t *testing.T) {
 	if restoreRec.Code != http.StatusOK {
 		t.Fatalf("restore status = %d body=%s", restoreRec.Code, restoreRec.Body.String())
 	}
-	if _, err := os.Stat(filepath.Join(uploadRoot, resourceTombstoneDir, resourceFilesystemDeleteFenceName(fileID))); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(uploadRoot, ".tombstones", "deleted", fileID)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("restore retained reversible filesystem fence: %v", err)
 	}
 	restoredBytes, err := os.ReadFile(matches[0])
@@ -8598,12 +8437,12 @@ func TestV2ResourceLifecycleMutationReturnsRetryableBusyWhilePublisherOwnsFence(
 		if retryAfter := rec.Header().Get("Retry-After"); retryAfter != "1" {
 			t.Fatalf("Retry-After = %q, want 1", retryAfter)
 		}
-		if elapsed > 2*resourceLifecycleMutationLockWait {
-			t.Fatalf("busy lifecycle request took %s, want bounded near %s", elapsed, resourceLifecycleMutationLockWait)
+		if elapsed > 2*time.Second {
+			t.Fatalf("busy lifecycle request took %s, want bounded near a second", elapsed)
 		}
 	}
 
-	publisherLock, err := acquireResourceLifecycleLock(
+	publisherLock, err := resources.AcquireLock(
 		context.Background(),
 		root,
 		fileID,
@@ -8615,21 +8454,25 @@ func TestV2ResourceLifecycleMutationReturnsRetryableBusyWhilePublisherOwnsFence(
 	started := time.Now()
 	busyDelete := request(http.MethodDelete, "/v2/resources/"+fileID)
 	assertRetryableBusy(busyDelete, time.Since(started))
-	if err := publisherLock.release(); err != nil {
+	if err := publisherLock.Release(); err != nil {
 		t.Fatal(err)
 	}
 	if deleted := request(http.MethodDelete, "/v2/resources/"+fileID); deleted.Code != http.StatusOK {
 		t.Fatalf("delete after publisher release = %d body=%s", deleted.Code, deleted.Body.String())
 	}
 
-	mutationLock, err := acquireResourceLifecycleMutationLock(context.Background(), root, fileID)
+	// The fence of the deleted file turns publishers away, so this one still holds the lock from before.
+	mutationLock, err := os.OpenFile(filepath.Join(uploadRoot, ".locks", "."+fileID+"__pyramid.lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(mutationLock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		t.Fatal(err)
 	}
 	started = time.Now()
 	busyRestore := request(http.MethodPost, "/v2/resources/"+fileID+"/restore")
 	assertRetryableBusy(busyRestore, time.Since(started))
-	if err := mutationLock.release(); err != nil {
+	if err := mutationLock.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if restored := request(http.MethodPost, "/v2/resources/"+fileID+"/restore"); restored.Code != http.StatusOK {
@@ -8840,13 +8683,11 @@ func TestV2ResourceBulkDeleteHonorsRequestWideDeadline(t *testing.T) {
 		t.Fatalf("OpenRoot: %v", err)
 	}
 	defer uploadRootHandle.Close()
-	heldLock, err := acquireResourceLifecycleMutationLock(
-		context.Background(), uploadRootHandle, "bulk_deadline_a",
-	)
+	heldLock, err := resources.AcquireLock(context.Background(), uploadRootHandle, "bulk_deadline_a", "")
 	if err != nil {
-		t.Fatalf("acquireResourceLifecycleMutationLock: %v", err)
+		t.Fatalf("AcquireLock: %v", err)
 	}
-	defer heldLock.release() //nolint:errcheck // test cleanup
+	defer heldLock.Release() //nolint:errcheck // test cleanup
 
 	router := NewRouter(ServerDeps{
 		Version:    "test-version",
@@ -9338,6 +9179,7 @@ func TestOmeTiffUploadViewerKeepsScientificMetadata(t *testing.T) {
 	uploadRoot := t.TempDir()
 	router := NewRouter(ServerDeps{
 		Version:    "test-version",
+		Store:      store.NewMemoryStore(),
 		UploadRoot: uploadRoot,
 	})
 	fileID := writeTestUploadFile(
@@ -9357,17 +9199,9 @@ func TestOmeTiffUploadViewerKeepsScientificMetadata(t *testing.T) {
 	if err != nil || len(matches) != 1 {
 		t.Fatalf("uploaded OME-TIFF matches = %v err=%v, want one file", matches, err)
 	}
-	record, err := uploadResourceFromPath(uploadRoot, matches[0])
+	record, err := uploadResourceFromPathWithDeps(ServerDeps{}, uploadRoot, matches[0])
 	if err != nil {
 		t.Fatalf("parse uploaded OME-TIFF resource: %v", err)
-	}
-	omeDescription, err := tiffImageDescription(matches[0])
-	prefixLength := len(omeDescription)
-	if prefixLength > 120 {
-		prefixLength = 120
-	}
-	if err != nil || !strings.Contains(omeDescription, `<Pixels`) {
-		t.Fatalf("OME-TIFF fixture description err=%v prefix=%q, want OME Pixels metadata", err, omeDescription[:prefixLength])
 	}
 	descriptor := uploadImageDescriptorForPath(matches[0], record.ContentType)
 	if descriptor.OME == nil {
@@ -9375,17 +9209,6 @@ func TestOmeTiffUploadViewerKeepsScientificMetadata(t *testing.T) {
 	}
 	if record.ContentType != "image/tiff" || record.ResourceKind != "image" {
 		t.Fatalf("parsed OME-TIFF record = %+v, want image/tiff image", record)
-	}
-	resources, err := listUploadResources(uploadRoot)
-	if err != nil || len(resources) != 1 {
-		t.Fatalf("listUploadResources = %v err=%v, want one resource", resources, err)
-	}
-	principal := requestPrincipal{UserID: "test-user", OrgID: "test-org", Role: "researcher"}
-	if !resourceVisibleToPrincipal(resources[0], principal) {
-		t.Fatalf("resource %+v should be visible to fixture principal %+v", resources[0], principal)
-	}
-	if !resourceMatchesQuery(resources[0], "ome") {
-		t.Fatalf("resource %+v should match q=ome", resources[0])
 	}
 
 	listReq := httptest.NewRequest(http.MethodGet, "/v2/resources?limit=20&kind=image&q=ome", nil)
@@ -9536,6 +9359,7 @@ func TestNiftiUploadViewerServesScalarVolume(t *testing.T) {
 	uploadRoot := t.TempDir()
 	router := NewRouter(ServerDeps{
 		Version:    "test-version",
+		Store:      store.NewMemoryStore(),
 		UploadRoot: uploadRoot,
 	})
 	values := []uint16{
@@ -9694,6 +9518,7 @@ func TestNiftiUploadViewerServesFloat32ScalarVolume(t *testing.T) {
 	uploadRoot := t.TempDir()
 	router := NewRouter(ServerDeps{
 		Version:    "test-version",
+		Store:      store.NewMemoryStore(),
 		UploadRoot: uploadRoot,
 	})
 	values := []float32{-1.5, 0.5, 2.5, 4.5}
@@ -9774,6 +9599,7 @@ func TestNiftiUploadViewerUsesCTLikeVolumeDefaults(t *testing.T) {
 	uploadRoot := t.TempDir()
 	router := NewRouter(ServerDeps{
 		Version:    "test-version",
+		Store:      store.NewMemoryStore(),
 		UploadRoot: uploadRoot,
 	})
 	values := []float32{-1024, -700, 40, 1200}
@@ -9827,6 +9653,7 @@ func TestNiftiUploadViewerServesSignedInt16ScalarVolume(t *testing.T) {
 	uploadRoot := t.TempDir()
 	router := NewRouter(ServerDeps{
 		Version:    "test-version",
+		Store:      store.NewMemoryStore(),
 		UploadRoot: uploadRoot,
 	})
 	values := []int16{-1024, -256, 0, 512}
@@ -9907,6 +9734,7 @@ func TestNiftiUploadHistogramServesSignedInt16ScalarVolume(t *testing.T) {
 	uploadRoot := t.TempDir()
 	router := NewRouter(ServerDeps{
 		Version:    "test-version",
+		Store:      store.NewMemoryStore(),
 		UploadRoot: uploadRoot,
 	})
 	values := []int16{-1024, -256, 0, 512}
@@ -9975,6 +9803,7 @@ func TestNiftiUploadViewerServesSelectedScalarTimepoint(t *testing.T) {
 	uploadRoot := t.TempDir()
 	router := NewRouter(ServerDeps{
 		Version:    "test-version",
+		Store:      store.NewMemoryStore(),
 		UploadRoot: uploadRoot,
 	})
 	// A 2-volume series: the NIfTI 4th dimension is time, so this is two
@@ -10093,7 +9922,7 @@ func TestNiftiUploadSliceServesExactMPRPlanesAndTimeAliases(t *testing.T) {
 	t.Parallel()
 
 	uploadRoot := t.TempDir()
-	router := NewRouter(ServerDeps{Version: "test-version", UploadRoot: uploadRoot})
+	router := NewRouter(ServerDeps{Version: "test-version", Store: store.NewMemoryStore(), UploadRoot: uploadRoot})
 	values := []uint16{
 		0, 10, 20, 30, 40, 50,
 		60, 70, 80, 90, 100, 110,
@@ -10147,7 +9976,7 @@ func TestNiftiUploadSliceRejectsInexactMPRSelectors(t *testing.T) {
 	t.Parallel()
 
 	uploadRoot := t.TempDir()
-	router := NewRouter(ServerDeps{Version: "test-version", UploadRoot: uploadRoot})
+	router := NewRouter(ServerDeps{Version: "test-version", Store: store.NewMemoryStore(), UploadRoot: uploadRoot})
 	values := make([]uint16, 3*2*2*2)
 	fileID := writeTestUploadFile(t, uploadRoot, "strict-mpr.nii", testNifti1Uint16TimeBytes(t, 3, 2, 2, 2, values))
 
@@ -10189,6 +10018,7 @@ func TestNiftiUploadViewerServesSelectedScalarChannel(t *testing.T) {
 	uploadRoot := t.TempDir()
 	router := NewRouter(ServerDeps{
 		Version:    "test-version",
+		Store:      store.NewMemoryStore(),
 		UploadRoot: uploadRoot,
 	})
 	// A genuine multi-component volume uses the NIfTI 5th dimension for channels
@@ -10285,6 +10115,7 @@ func TestOmeTiffDisplayAutoWindowsSixteenBitPreview(t *testing.T) {
 	uploadRoot := t.TempDir()
 	router := NewRouter(ServerDeps{
 		Version:    "test-version",
+		Store:      store.NewMemoryStore(),
 		UploadRoot: uploadRoot,
 	})
 	fileID := writeTestUploadFile(
@@ -10322,6 +10153,7 @@ func TestOmeTiffDisplayHonorsRequestedWindow(t *testing.T) {
 	uploadRoot := t.TempDir()
 	router := NewRouter(ServerDeps{
 		Version:    "test-version",
+		Store:      store.NewMemoryStore(),
 		UploadRoot: uploadRoot,
 	})
 	fileID := writeTestUploadFile(
@@ -10363,6 +10195,7 @@ func TestUploadedImageDisplayCanSelectRGBChannel(t *testing.T) {
 	uploadRoot := t.TempDir()
 	router := NewRouter(ServerDeps{
 		Version:    "test-version",
+		Store:      store.NewMemoryStore(),
 		UploadRoot: uploadRoot,
 	})
 	fileID := writeTestUploadFile(
@@ -10403,6 +10236,7 @@ func TestOmeTiffUploadHistogramPreservesSixteenBitValues(t *testing.T) {
 	uploadRoot := t.TempDir()
 	router := NewRouter(ServerDeps{
 		Version:    "test-version",
+		Store:      store.NewMemoryStore(),
 		UploadRoot: uploadRoot,
 	})
 	fileID := writeTestUploadFile(
@@ -10475,6 +10309,7 @@ func TestUploadHistogramPreservesCompositeChannelSelection(t *testing.T) {
 	uploadRoot := t.TempDir()
 	router := NewRouter(ServerDeps{
 		Version:    "test-version",
+		Store:      store.NewMemoryStore(),
 		UploadRoot: uploadRoot,
 	})
 	fileID := writeTestUploadFile(
@@ -10527,6 +10362,7 @@ func TestV2ResourcesUseBisqueSessionCookiePrincipal(t *testing.T) {
 	credentialStore := NewBisqueCredentialStore()
 	router := NewRouter(ServerDeps{
 		Version:           "test-version",
+		Store:             store.NewMemoryStore(),
 		UploadRoot:        uploadRoot,
 		BisqueCredentials: credentialStore,
 	})
@@ -10618,18 +10454,6 @@ func TestV2ResourcesUseBisqueSessionCookiePrincipal(t *testing.T) {
 	router.ServeHTTP(otherDisplayRec, otherDisplayReq)
 	if otherDisplayRec.Code != http.StatusNotFound {
 		t.Fatalf("other display status = %d body=%s, want 404", otherDisplayRec.Code, otherDisplayRec.Body.String())
-	}
-}
-
-func TestResourceWithoutOwnerIsOnlyVisibleToLocalDevPrincipal(t *testing.T) {
-	t.Parallel()
-
-	resource := resourceRecord{FileID: "legacy_file", OriginalName: "legacy.png"}
-	if !resourceVisibleToPrincipal(resource, requestPrincipal{UserID: "local-user", OrgID: "local-org"}) {
-		t.Fatalf("legacy resource should remain visible to local dev principal")
-	}
-	if resourceVisibleToPrincipal(resource, requestPrincipal{UserID: "bisque:amil", OrgID: "local-org"}) {
-		t.Fatalf("legacy resource without owner sidecar should not be visible to linked BisQue users")
 	}
 }
 
@@ -12608,11 +12432,11 @@ func TestV2BisqueImportDownloadsResourceIntoUploadStore(t *testing.T) {
 	if body.Imports[0].ClientViewURL == "" || body.Imports[0].ImageServiceURL == "" {
 		t.Fatalf("import links missing: %+v", body.Imports[0])
 	}
-	_, path, err := findUploadResource(uploadRoot, body.Uploaded[0].FileID)
-	if err != nil {
-		t.Fatalf("find imported upload: %v", err)
+	files := filesInFolder(t, uploadRoot)
+	if len(files) != 1 || !strings.HasPrefix(files[0], body.Uploaded[0].FileID+"__") {
+		t.Fatalf("stored files = %v, want the imported one", files)
 	}
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(filepath.Join(uploadRoot, files[0]))
 	if err != nil {
 		t.Fatalf("read imported upload: %v", err)
 	}
@@ -12676,6 +12500,7 @@ func TestV2BisqueUploadPostsLocalUploadToBisque(t *testing.T) {
 	uploadRoot := t.TempDir()
 	router := NewRouter(ServerDeps{
 		Version:    "test-version",
+		Store:      store.NewMemoryStore(),
 		UploadRoot: uploadRoot,
 		Bisque: NewBisqueService(BisqueServiceConfig{
 			RootURL:       bisque.URL,
@@ -12763,6 +12588,7 @@ func TestV2BisqueUploadParsesBQAPIUploadedWrapper(t *testing.T) {
 	uploadRoot := t.TempDir()
 	router := NewRouter(ServerDeps{
 		Version:    "test-version",
+		Store:      store.NewMemoryStore(),
 		UploadRoot: uploadRoot,
 		Bisque: NewBisqueService(BisqueServiceConfig{
 			RootURL:       bisque.URL,
@@ -12931,59 +12757,6 @@ func testJPEGBytes(t *testing.T, width int, height int) []byte {
 	return buffer.Bytes()
 }
 
-func testJPEGWithEXIFMetadata(t *testing.T) []byte {
-	t.Helper()
-	tiffData := make([]byte, 0, 128)
-	tiffData = append(tiffData, 'I', 'I')
-	tiffData = binary.LittleEndian.AppendUint16(tiffData, 42)
-	tiffData = binary.LittleEndian.AppendUint32(tiffData, 8)
-	ifd0Offset := len(tiffData)
-	tiffData = binary.LittleEndian.AppendUint16(tiffData, 3)
-	ifd0EntriesOffset := len(tiffData)
-	tiffData = append(tiffData, make([]byte, 3*12)...)
-	tiffData = binary.LittleEndian.AppendUint32(tiffData, 0)
-	appendASCII := func(value string) uint32 {
-		offset := uint32(len(tiffData))
-		tiffData = append(tiffData, value...)
-		tiffData = append(tiffData, 0)
-		return offset
-	}
-	makeOffset := appendASCII("OpenAI")
-	modelOffset := appendASCII("UltraCam")
-	exifOffset := uint32(len(tiffData))
-	tiffData = binary.LittleEndian.AppendUint16(tiffData, 2)
-	exifEntriesOffset := len(tiffData)
-	tiffData = append(tiffData, make([]byte, 2*12)...)
-	tiffData = binary.LittleEndian.AppendUint32(tiffData, 0)
-	focalOffset := uint32(len(tiffData))
-	tiffData = binary.LittleEndian.AppendUint32(tiffData, 35)
-	tiffData = binary.LittleEndian.AppendUint32(tiffData, 1)
-	putEntry := func(offset int, tag uint16, typ uint16, count uint32, value uint32) {
-		binary.LittleEndian.PutUint16(tiffData[offset:offset+2], tag)
-		binary.LittleEndian.PutUint16(tiffData[offset+2:offset+4], typ)
-		binary.LittleEndian.PutUint32(tiffData[offset+4:offset+8], count)
-		binary.LittleEndian.PutUint32(tiffData[offset+8:offset+12], value)
-	}
-	putEntry(ifd0EntriesOffset, 0x010f, 2, uint32(len("OpenAI")+1), makeOffset)
-	putEntry(ifd0EntriesOffset+12, 0x0110, 2, uint32(len("UltraCam")+1), modelOffset)
-	putEntry(ifd0EntriesOffset+24, 0x8769, 4, 1, exifOffset)
-	isoValue := make([]byte, 4)
-	binary.LittleEndian.PutUint16(isoValue, 800)
-	putEntry(exifEntriesOffset, 0x8827, 3, 1, binary.LittleEndian.Uint32(isoValue))
-	putEntry(exifEntriesOffset+12, 0x920a, 5, 1, focalOffset)
-	if ifd0Offset != 8 {
-		t.Fatalf("unexpected IFD0 offset %d", ifd0Offset)
-	}
-	payload := append([]byte("Exif\x00\x00"), tiffData...)
-	if len(payload)+2 > math.MaxUint16 {
-		t.Fatalf("EXIF payload too large")
-	}
-	jpegBytes := []byte{0xff, 0xd8, 0xff, 0xe1, byte((len(payload) + 2) >> 8), byte(len(payload) + 2)}
-	jpegBytes = append(jpegBytes, payload...)
-	jpegBytes = append(jpegBytes, 0xff, 0xd9)
-	return jpegBytes
-}
-
 func testRGBPNGBytes(t *testing.T, width int, height int, pixels []color.RGBA) []byte {
 	t.Helper()
 	if width <= 0 || height <= 0 {
@@ -13003,46 +12776,6 @@ func testRGBPNGBytes(t *testing.T, width int, height int, pixels []color.RGBA) [
 		t.Fatalf("encode test RGB PNG: %v", err)
 	}
 	return buffer.Bytes()
-}
-
-// Both claims are only a little above the limits, so that this test does no harm if they are gone.
-func TestOMEMetadataDoesNotFollowEveryClaim(t *testing.T) {
-	describe := func(claims string) (*omeTIFFMetadata, error) {
-		text := `<OME><Image><Pixels SizeX="4" SizeY="4" ` + claims + `</Pixels></Image></OME>`
-		// A TIFF whose only page has only a description. The text begins at byte 26.
-		file := append([]byte("II*\x00"), 8, 0, 0, 0, 1, 0, 14, 1, 2, 0)
-		file = binary.LittleEndian.AppendUint32(file, uint32(len(text)))
-		file = append(file, 26, 0, 0, 0, 0, 0, 0, 0)
-		path := filepath.Join(t.TempDir(), "claims.ome.tif")
-		if err := os.WriteFile(path, append(file, text...), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return omeTIFFMetadataForPath(path)
-	}
-	for channels, isFine := range map[int]bool{omeMaxChannels: true, omeMaxChannels + 1: false} {
-		meta, err := describe(fmt.Sprintf(`SizeC="%d">`, channels))
-		if (err == nil) != isFine {
-			t.Errorf("%d channels: %v", channels, err)
-		}
-		if isFine && err == nil && len(meta.ChannelNames) != channels {
-			t.Errorf("%d channels have %d names", channels, len(meta.ChannelNames))
-		}
-	}
-	const half = omeMaxPlanes/2 + 10
-	meta, err := describe(fmt.Sprintf(`DimensionOrder="XYCZT" SizeT="%d">`+
-		`<TiffData PlaneCount="%d"/><TiffData IFD="%d" FirstT="%d" PlaneCount="%d"/><TiffData IFD="7" FirstT="9"/>`,
-		2*half, half, half, half, half))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(meta.TiffData) != omeMaxPlanes {
-		t.Errorf("%d planes are kept", len(meta.TiffData))
-	}
-	for _, plane := range []int{0, half, 2*half - 1} {
-		if got := omeIFDForSelection(meta, omePlaneKey{T: plane}); got != plane {
-			t.Errorf("time %d is on page %d", plane, got)
-		}
-	}
 }
 
 func testOmeTIFFStackBytes(t *testing.T, width int, height int, depth int, channels int, channelNames []string, values []uint16) []byte {
@@ -13415,13 +13148,29 @@ func sliceContains(values []string, target string) bool {
 	return false
 }
 
+// filesInFolder names the files that stand directly in a folder.
+func filesInFolder(t testing.TB, folder string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := []string{}
+	for _, entry := range entries {
+		if entry.Type().IsRegular() {
+			files = append(files, entry.Name())
+		}
+	}
+	return files
+}
+
 func writeTestUploadFile(t *testing.T, uploadRoot string, originalName string, data []byte) string {
 	t.Helper()
 	if err := os.MkdirAll(uploadRoot, 0o755); err != nil {
 		t.Fatalf("create upload root: %v", err)
 	}
 	fileID := domain.NewID("file")
-	safeName := safeOriginalFilename(originalName)
+	safeName := resources.SafeFilename(originalName)
 	path := filepath.Join(uploadRoot, fileID+"__"+safeName)
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		t.Fatalf("write upload fixture: %v", err)
@@ -13849,17 +13598,7 @@ func TestAdminResourceReconcilerDetectsUploadCatalogDrift(t *testing.T) {
 		t.Fatalf("UpsertResource preview: %v", err)
 	}
 
-	req := httptest.NewRequest(http.MethodPost, "/v2/admin/resources/reconcile", nil)
-	req.Header.Set("X-Ultra-User-Id", "local-user")
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("reconcile status = %d body=%s", rec.Code, rec.Body.String())
-	}
-	var response resourceReconcileResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
-		t.Fatalf("decode reconcile response: %v", err)
-	}
+	response := reconcileResources(t, router)
 	issueTypes := map[string]bool{}
 	for _, issue := range response.Issues {
 		issueTypes[issue.IssueType] = true
@@ -13872,6 +13611,101 @@ func TestAdminResourceReconcilerDetectsUploadCatalogDrift(t *testing.T) {
 	if response.IssueCount != len(response.Issues) || response.Summary["checksum_drift"] != 1 {
 		t.Fatalf("reconcile response = %+v, want issue count and drift summary", response)
 	}
+}
+
+func TestAdminResourceReconcilerChecksFoldersByTheirManifest(t *testing.T) {
+	t.Parallel()
+	mem := store.NewMemoryStore()
+	uploadRoot := t.TempDir()
+	router := NewRouter(ServerDeps{
+		Runs:       runcontrol.NewService(mem, eventbus.NewMemoryBus()),
+		Store:      mem,
+		UploadRoot: uploadRoot,
+	})
+
+	addFolder := func(resourceID string) string {
+		t.Helper()
+		storagePath := filepath.Join(resources.BundlesDir, resourceID, "scan.ome.zarr")
+		manifest := filepath.Join(uploadRoot, storagePath, filepath.FromSlash(treeManifestPath))
+		if err := os.MkdirAll(filepath.Dir(manifest), 0o755); err != nil {
+			t.Fatalf("create folder %s: %v", resourceID, err)
+		}
+		if err := os.WriteFile(manifest, []byte(`{"entries":[]}`), 0o644); err != nil {
+			t.Fatalf("write manifest of %s: %v", resourceID, err)
+		}
+		digest, err := sha256File(manifest)
+		if err != nil {
+			t.Fatalf("hash manifest of %s: %v", resourceID, err)
+		}
+		if _, err := mem.UpsertResource(t.Context(), domain.UpsertResourceInput{
+			ResourceID:   resourceID,
+			OriginalName: "scan.ome.zarr",
+			StoragePath:  storagePath,
+			ResourceKind: "image",
+			OwnerUserID:  "local-user",
+			Status:       "active",
+			SHA256:       digest,
+		}); err != nil {
+			t.Fatalf("UpsertResource(%s): %v", resourceID, err)
+		}
+		return manifest
+	}
+	addFolder("folder_intact")
+	if err := os.WriteFile(addFolder("folder_changed"), []byte(`{"entries":[1]}`), 0o644); err != nil {
+		t.Fatalf("change manifest: %v", err)
+	}
+	addFolder("folder_gone")
+	if err := os.RemoveAll(filepath.Join(uploadRoot, resources.BundlesDir, "folder_gone")); err != nil {
+		t.Fatalf("remove folder: %v", err)
+	}
+
+	issues := map[string]string{}
+	for _, issue := range reconcileResources(t, router).Issues {
+		issues[issue.ResourceID] += issue.IssueType
+	}
+	want := map[string]string{"folder_changed": "checksum_drift", "folder_gone": "missing_blob"}
+	if !maps.Equal(issues, want) {
+		t.Fatalf("issues = %v, want %v", issues, want)
+	}
+}
+
+func TestAdminResourceReconcilerReadsTheWholeCatalog(t *testing.T) {
+	t.Parallel()
+	mem := store.NewMemoryStore()
+	router := NewRouter(ServerDeps{
+		Runs:       runcontrol.NewService(mem, eventbus.NewMemoryBus()),
+		Store:      mem,
+		UploadRoot: t.TempDir(),
+	})
+	const count = 10_001
+	for i := range count {
+		if _, err := mem.UpsertResource(t.Context(), domain.UpsertResourceInput{
+			ResourceID:   fmt.Sprintf("file_%05d", i),
+			OriginalName: "missing.txt",
+			Status:       "active",
+		}); err != nil {
+			t.Fatalf("UpsertResource: %v", err)
+		}
+	}
+	if got := reconcileResources(t, router).Summary["missing_blob"]; got != count {
+		t.Fatalf("missing blobs = %d, want %d", got, count)
+	}
+}
+
+func reconcileResources(t *testing.T, router http.Handler) resourceReconcileResponse {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/v2/admin/resources/reconcile", nil)
+	req.Header.Set("X-Ultra-User-Id", "local-user")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reconcile status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var response resourceReconcileResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode reconcile response: %v", err)
+	}
+	return response
 }
 
 func jsonArrayEquals(value any, want []string) bool {

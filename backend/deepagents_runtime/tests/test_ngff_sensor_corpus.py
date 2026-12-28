@@ -57,18 +57,19 @@ def test_every_adversarial_store_fails_closed(tmp_path):
     assert len(cases) >= 18
     for case in cases:
         result = exercise_adversarial(case)
-        # reject cases must PASS (raised the right NgffError); probes must not be FAIL.
+        # reject cases must PASS (raised the right refusal); probes must not be FAIL.
         assert result["status"] in ("PASS", "PROBE"), f"{case.name}: {result}"
 
 
 def test_reader_hardening_budgets_are_live(tmp_path):
     """The corpus's scale probes should be bounded by the reader's plane-read budget."""
     from ngff_sensor_corpus.scale import scale_probes
-    from ultra_deepagents.ngff.reader import NgffError, open_ngff
+    from ultra_deepagents.imaging.errors import SourceTooLargeError
+    from ultra_deepagents.ngff.reader import open_ngff
     from ultra_deepagents.ngff.render import render_slice_png
 
     giga = next(s for s in scale_probes() if s.modality == "gigapixel_single_level")
     path = write_store(giga, str(tmp_path))
     img = open_ngff(path)
-    with pytest.raises(NgffError):  # 144 MP single plane must not be read whole
+    with pytest.raises(SourceTooLargeError):  # 144 MP single plane must not be read whole
         render_slice_png(img, level=0, max_dim=1024)

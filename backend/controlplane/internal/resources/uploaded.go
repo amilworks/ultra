@@ -53,24 +53,23 @@ func (s *Service) damagedFiles(ctx context.Context, sessionID string) (map[strin
 
 // stored reports whether the content of a completed file is where it belongs, with all of its bytes.
 func (s *Service) stored(root *os.Root, file domain.UploadedFile) bool {
-	if file.Status != "completed" || !domain.IsCanonicalResourceID(file.ResourceID) {
+	if file.Status != "completed" || !SafeID(file.ResourceID) {
 		return false
 	}
 	folder := filepath.Join(BundlesDir, file.ResourceID)
-	place, err := SourcePath(s.root, domain.ResourceRecord{StorageURI: file.StorageURI, StoragePath: file.StoragePath})
+	place, err := resourceSourceRelativePath(s.root, domain.ResourceRecord{StorageURI: file.StorageURI, StoragePath: file.StoragePath})
 	if err != nil || PathIsUnderRoot(folder, place) { // the file belongs to a folder that is one resource, or becomes one
 		if !filepath.IsLocal(file.RelativePath) {
 			return false
 		}
 		place = filepath.Join(folder, file.RelativePath)
 	}
-	size, found := SizeOnDisk(root, place)
+	size, found := sizeOnDisk(root, place)
 	// The manifest of a folder is written anew by the server.
 	return found && (size == file.SizeBytes || strings.HasSuffix(place, "/"+TreeManifestPath))
 }
 
-// SizeOnDisk returns the size of a regular file below root, and whether there is one.
-func SizeOnDisk(root *os.Root, place string) (int64, bool) {
+func sizeOnDisk(root *os.Root, place string) (int64, bool) {
 	info, err := root.Lstat(place)
 	if err != nil || !info.Mode().IsRegular() {
 		return 0, false

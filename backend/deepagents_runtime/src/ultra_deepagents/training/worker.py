@@ -64,6 +64,7 @@ from ultra_deepagents.training.keepalive import (
     training_keepalive_interval,
 )
 from ultra_deepagents.training.manifests import MANIFESTS, ModelManifest
+from ultra_deepagents.worker.loop import hang_up
 from ultra_deepagents.worker.process import run_worker
 
 logger = logging.getLogger(__name__)
@@ -787,7 +788,7 @@ class NATSTrainingWorker:
             pending = {task for task in self._active_tasks if not task.done()}
             if pending:
                 await _cancel_tasks(pending)
-            await nc.drain()
+            await hang_up(nc)
 
     async def _take_jobs(self, subscription: Any) -> None:
         max_concurrency = max(1, self.settings.max_concurrency)

@@ -11,12 +11,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/imagingtest"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
@@ -74,6 +76,42 @@ func (captured *testLog) take() string {
 	defer captured.mu.Unlock()
 	defer captured.lines.Reset()
 	return captured.lines.String()
+}
+
+// The control plane reads some files itself. Where a file is on the server is for the log as well.
+func TestAFileThatCannotBeReadIsNamedInTheLogOnly(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	logged := captureLog(t)
+	control := newImagingTest(t, "", "")
+	volume := testNifti1Int16Bytes(t, 2, 2, 2, make([]int16, 8))
+	_, matrix := imagingtest.WriteCifti(t, "matrix.dtseries.nii", 4, 30, func(row, col int) float32 { return float32(row) })
+	for name, file := range map[string]struct {
+		content []byte
+		routes  []string
+	}{
+		"brain.nii":           {volume, []string{"/viewer", "/slice?axis=z&z=0", "/preview", "/display", "/scalar-volume", "/histogram"}},
+		"matrix.dtseries.nii": {matrix, []string{"/viewer"}},
+		"photo.png":           {testPNGBytes(t, 4, 4), []string{"/display?negative=true", "/histogram"}},
+		"page.tif":            {testGray16TIFFBytes(t, 4, 4, nil), []string{"/preview", "/display", "/histogram"}},
+	} {
+		fileID := uploadNamedFileForProxyTest(t, control.router, name, file.content)
+		path := uploadedSourcePathForTest(t, control.root, fileID)
+		if err := os.Chmod(path, 0); err != nil {
+			t.Fatal(err)
+		}
+		for _, route := range file.routes {
+			logged.take()
+			answer := getAsOwner(t, control.router, "/v2/uploads/"+fileID+route, nil)
+			if answer.Code != http.StatusInternalServerError || answer.Body.String() != "{\"error\":\"internal error\"}\n" {
+				t.Errorf("%s%s: status = %d, body = %s", name, route, answer.Code, answer.Body)
+			}
+			if lines := logged.take(); !strings.Contains(lines, path) {
+				t.Errorf("%s%s: the log does not say which file: %s", name, route, lines)
+			}
+		}
+	}
 }
 
 func TestAStoppedServiceIsDescribedInTheLogOnly(t *testing.T) {
@@ -169,7 +207,7 @@ func TestImageServiceAnswersKeepTheirLimits(t *testing.T) {
 		"no kind":                   {jsonLimits, map[string]string{"Content-Type": ""}, "{}", "image service sent another kind of answer"},
 		"a volume as a picture":     {volumeLimits, map[string]string{"Content-Type": "image/png"}, "voxels", "image service sent another kind of answer"},
 		"a volume without a length": {volumeLimits, map[string]string{"Content-Type": "application/octet-stream"}, "voxels", "image service did not say how large the volume is"},
-		"a volume above the budget": {volumeLimits, map[string]string{"Content-Type": "application/octet-stream", "Content-Length": "1099511627776"}, "", errScalarVolumeTooLarge.Error()},
+		"a volume above the budget": {volumeLimits, map[string]string{"Content-Type": "application/octet-stream", "Content-Length": "1099511627776"}, "", errImageTooLarge.Error()},
 		"announced too large":       {small, map[string]string{"Content-Length": "9"}, "123456789", "image service sent too much"},
 		"grows too large":           {small, nil, "123456789", "image service sent too much"},
 		"breaks off":                {small, map[string]string{"Content-Length": "8"}, "1234", "image service stopped answering"},

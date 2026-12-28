@@ -2,14 +2,11 @@ package httpapi
 
 import (
 	"archive/zip"
-	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/xml"
 	"errors"
 	"fmt"
 	"image"
@@ -32,12 +29,16 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unicode"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/cifti"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/nifti"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/rasterhead"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/scene3d"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/tiffmeta"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
@@ -375,10 +376,6 @@ type organizationStore interface {
 	ListOrganizations(context.Context, int, string) ([]domain.Organization, error)
 }
 
-type organizationLookupStore interface {
-	GetOrganization(context.Context, string) (domain.Organization, bool, error)
-}
-
 type runLeaseReader interface {
 	GetRunLease(context.Context, string) (domain.RunLeaseRecord, bool, error)
 }
@@ -421,21 +418,8 @@ type resourceCatalogAdminStore interface {
 	ListResources(context.Context, int, int) ([]domain.ResourceRecord, error)
 }
 
-// resourceQuotaUsageStore returns active-resource usage scoped to one owner/project so a
-// quota check is an indexed aggregate instead of loading (and capping) the whole catalog.
-type resourceQuotaUsageStore interface {
-	ResourceUsageForOwner(context.Context, string) (int, int64, error)
-	ResourceUsageForOrg(context.Context, string) (int, int64, error)
-	ResourceUsageForProject(context.Context, string) (int, int64, error)
-}
-
 type resourceEventStore interface {
 	CreateResourceEvent(context.Context, domain.AppendResourceEventInput) (domain.ResourceEventRecord, error)
-}
-
-type resourceLifecycleMutationStore interface {
-	SoftDeleteResourceForUserWithEvent(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
-	RestoreResourceForUserWithEvent(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
 }
 
 type resourceMetadataPatchStore interface {
@@ -456,10 +440,6 @@ type resourceCollectionShareGrantStore interface {
 	CreateResourceCollectionShareGrant(context.Context, domain.CreateResourceCollectionShareGrantInput) (domain.CreateResourceCollectionShareGrantResult, error)
 	ListResourceCollectionShareGrantsForCollection(ctx context.Context, collectionID string, ownerUserID string, ownerOrgID string) ([]domain.ResourceCollectionShareGrantRecord, error)
 	RevokeResourceCollectionShareGrant(ctx context.Context, collectionID string, grantID string, ownerUserID string, ownerOrgID string, revokedAt time.Time) (domain.ResourceCollectionShareGrantRecord, error)
-}
-
-type resourceDedupeStore interface {
-	FindActiveResourceByShaForUser(context.Context, string, string, string, int64) (domain.ResourceRecord, error)
 }
 
 type uploadSessionStore interface {
@@ -503,11 +483,9 @@ type uploadSessionOperationalMetricsStore interface {
 }
 
 type uploadCatalogMigrationState struct {
-	mu                   sync.Mutex
-	done                 bool
-	migration            *uploadCatalogMigrationAttempt
-	reconciliationNeeded bool
-	reconciliationActive bool
+	mu        sync.Mutex
+	done      bool
+	migration *uploadCatalogMigrationAttempt
 }
 
 type uploadCatalogMigrationAttempt struct {
@@ -529,29 +507,6 @@ const (
 	uploadSessionMaxFilesPerBatch  = 10_000
 	directUploadMaxBodyBytes       = int64(5) << 30
 )
-
-// 512KiB buffers cut syscall count ~16x versus 32KiB on the upload hot paths — chunk
-// receipt and the multi-GB /complete reassembly each stream the whole file through this.
-// Pooled, so memory stays bounded by upload concurrency.
-var uploadCopyBufferPool = sync.Pool{
-	New: func() any {
-		buffer := make([]byte, 512*1024)
-		return &buffer
-	},
-}
-
-// NewResources returns the service for people's files.
-func NewResources(deps ServerDeps) (*resources.Service, error) {
-	root, err := deps.resolvedUploadRoot()
-	if err != nil {
-		return nil, err
-	}
-	files, ok := deps.Store.(resources.Store)
-	if !ok {
-		return nil, errors.New("the store does not keep files")
-	}
-	return resources.New(root, files), nil
-}
 
 func NewRouter(deps ServerDeps) http.Handler {
 	if deps.BisqueCredentials == nil {
@@ -1983,17 +1938,16 @@ type artifactResponse struct {
 }
 
 type uploadedFileRecord struct {
-	FileID             string          `json:"file_id"`
-	OriginalName       string          `json:"original_name"`
-	ContentType        string          `json:"content_type,omitempty"`
-	SizeBytes          int64           `json:"size_bytes"`
-	SHA256             string          `json:"sha256"`
-	CreatedAt          string          `json:"created_at"`
-	SourceURI          string          `json:"source_uri,omitempty"`
-	ProjectID          string          `json:"project_id,omitempty"`
-	PreviewURL         string          `json:"preview_url,omitempty"`
-	Principal          principalRecord `json:"principal,omitempty"`
-	TrustedSourceRunID string          `json:"-"`
+	FileID       string          `json:"file_id"`
+	OriginalName string          `json:"original_name"`
+	ContentType  string          `json:"content_type,omitempty"`
+	SizeBytes    int64           `json:"size_bytes"`
+	SHA256       string          `json:"sha256"`
+	CreatedAt    string          `json:"created_at"`
+	SourceURI    string          `json:"source_uri,omitempty"`
+	ProjectID    string          `json:"project_id,omitempty"`
+	PreviewURL   string          `json:"preview_url,omitempty"`
+	Principal    principalRecord `json:"principal,omitempty"`
 }
 
 type uploadFilesResponse struct {
@@ -2085,7 +2039,6 @@ type resourceRecord struct {
 	Tags                 []string                    `json:"tags,omitempty"`
 	Metadata             domain.JSONMap              `json:"metadata,omitempty"`
 	ShareSummary         domain.ResourceShareSummary `json:"share_summary,omitempty"`
-	TrustedSourceRunID   string                      `json:"-"`
 }
 
 type principalRecord struct {
@@ -2332,15 +2285,6 @@ type adminUserSummary struct {
 	Uploads        int     `json:"uploads"`
 	StorageBytes   int64   `json:"storage_bytes"`
 	LastActivityAt *string `json:"last_activity_at,omitempty"`
-}
-
-type resourceAccountingSummary struct {
-	ActiveResources      int
-	SoftDeletedResources int
-	ActiveBytes          int64
-	Users                map[string]resourceOwnerAccounting
-	Orgs                 map[string]resourceOwnerAccounting
-	Projects             map[string]resourceOwnerAccounting
 }
 
 type resourceOwnerAccounting struct {
@@ -3389,20 +3333,15 @@ func (deps ServerDeps) handleUploadFiles(w http.ResponseWriter, r *http.Request)
 	if !authorized {
 		return
 	}
+	files, ok := deps.files(w)
+	if !ok {
+		return
+	}
 	if r.ContentLength > directUploadMaxBodyBytes {
 		writeDirectUploadTooLarge(w)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, directUploadMaxBodyBytes)
-	root, err := deps.resolvedUploadRoot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	if err := os.MkdirAll(root, 0o755); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
 	if err := r.ParseMultipartForm(64 << 20); err != nil {
 		var maxBytesErr *http.MaxBytesError
 		if errors.As(err, &maxBytesErr) {
@@ -3417,51 +3356,40 @@ func (deps ServerDeps) handleUploadFiles(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	principal := authority.Principal
-	projectID := strings.TrimSpace(r.FormValue("project_id"))
+	upload := resources.Upload{
+		Owner:      resources.Owner(authority.Principal),
+		ProjectID:  strings.TrimSpace(r.FormValue("project_id")),
+		SourceType: "upload",
+		Event:      "resource.uploaded",
+	}
+	if authority.Worker {
+		upload.RunID = authority.Run.RunID
+	}
 	uploaded := make([]uploadedFileRecord, 0, len(r.MultipartForm.File["files"]))
 	for _, header := range r.MultipartForm.File["files"] {
-		record, err := saveUploadedFile(root, header, principal, projectID)
+		resource, err := ingestFormFile(r.Context(), files, upload, header)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, err)
+			writeStoreError(w, err)
 			return
 		}
-		if authority.Worker {
-			record.TrustedSourceRunID = authority.Run.RunID
-		}
-		if err := deps.enforceResourceQuota(r.Context(), principal, record.ProjectID, 1, record.SizeBytes); err != nil {
-			if cleanupErr := rollbackUncatalogedUpload(r.Context(), root, record); cleanupErr != nil {
-				slog.ErrorContext(r.Context(), "quota rollback left a retryable upload deletion intent",
-					"resource_id", record.FileID, "error", cleanupErr)
-				writeError(w, http.StatusInternalServerError, fmt.Errorf("quota rollback cleanup failed: %w", cleanupErr))
-				return
-			}
-			writeResourceQuotaError(w, err)
-			return
-		}
-		if err := deps.catalogUploadedFile(r.Context(), root, record, "resource.uploaded"); err != nil {
-			var unknownOutcome *catalogWriteOutcomeUnknownError
-			if errors.As(err, &unknownOutcome) {
-				if intentErr := writeUploadCatalogReconciliationIntent(root, record); intentErr != nil {
-					err = errors.Join(err, fmt.Errorf("persist catalog reconciliation intent: %w", intentErr))
-				} else {
-					deps.requestUploadCatalogReconciliation(root)
-				}
-				slog.ErrorContext(r.Context(), "upload catalog outcome is ambiguous; retaining owned bytes for reconciliation",
-					"resource_id", record.FileID, "error", err)
-			} else if cleanupErr := rollbackUncatalogedUpload(r.Context(), root, record); cleanupErr != nil {
-				err = errors.Join(err, fmt.Errorf("uncataloged upload cleanup failed: %w", cleanupErr))
-			}
-			writeError(w, http.StatusInternalServerError, err)
-			return
-		}
-		uploaded = append(uploaded, record)
+		uploaded = append(uploaded, uploadedFileRecordFromCatalog(resource))
 	}
 	writeJSON(w, http.StatusOK, uploadFilesResponse{FileCount: len(uploaded), Uploaded: uploaded})
 }
 
+func ingestFormFile(ctx context.Context, files *resources.Service, upload resources.Upload, header *multipart.FileHeader) (domain.ResourceRecord, error) {
+	body, err := header.Open()
+	if err != nil {
+		return domain.ResourceRecord{}, err
+	}
+	defer body.Close()
+	upload.Name, upload.ContentType = header.Filename, header.Header.Get("Content-Type")
+	return files.Ingest(ctx, upload, body)
+}
+
 func (deps ServerDeps) handleCreateUploadSession(w http.ResponseWriter, r *http.Request) {
-	if !deps.ready(w) {
+	files, ok := deps.files(w)
+	if !ok {
 		return
 	}
 	sessions, ok := deps.uploadSessionStore()
@@ -3512,7 +3440,7 @@ func (deps ServerDeps) handleCreateUploadSession(w http.ResponseWriter, r *http.
 			writeError(w, http.StatusBadRequest, errors.New("declared_sha256 must be a sha256 hex digest"))
 			return
 		}
-		originalName := safeOriginalFilename(fileReq.OriginalName)
+		originalName := resources.SafeFilename(fileReq.OriginalName)
 		computedTotal += fileReq.SizeBytes
 		fileInputs = append(fileInputs, domain.UpsertUploadSessionFileInput{
 			FileToken:      fileToken,
@@ -3590,8 +3518,10 @@ func (deps ServerDeps) handleCreateUploadSession(w http.ResponseWriter, r *http.
 			return
 		}
 	}
-	if err := deps.enforceResourceQuota(r.Context(), principal, req.ProjectID, uploadResourceCount(fileInputs, bundles), totalBytes); err != nil {
-		writeResourceQuotaError(w, err)
+	if err := files.CheckRoom(r.Context(), resources.Owner(principal), domain.ResourceRequest{
+		ProjectID: strings.TrimSpace(req.ProjectID), Resources: uploadResourceCount(fileInputs, bundles), Bytes: totalBytes,
+	}); err != nil {
+		writeStoreError(w, err)
 		return
 	}
 	session, err := sessions.CreateUploadSession(r.Context(), domain.CreateUploadSessionInput{
@@ -3630,17 +3560,17 @@ func (deps ServerDeps) handleCreateUploadSession(w http.ResponseWriter, r *http.
 	for index := range fileInputs {
 		fileInputs[index].SessionID = session.SessionID
 	}
-	files, err := createUploadSessionFiles(r.Context(), sessions, fileInputs)
+	created, err := createUploadSessionFiles(r.Context(), sessions, fileInputs)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
 	deps.recordUploadSessionEvent(r.Context(), session, principal, "upload_session.created", domain.JSONMap{
-		"file_count": len(files),
+		"file_count": len(created),
 	})
 	writeJSON(w, http.StatusCreated, uploadSessionResponse{
 		Session: session,
-		Files:   files,
+		Files:   created,
 		Chunks:  []domain.UploadChunkRecord{},
 		Events:  []domain.UploadSessionEventRecord{},
 		Limits:  defaultUploadSessionLimits(),
@@ -3745,7 +3675,7 @@ func (deps ServerDeps) handleUploadSessionChunk(w http.ResponseWriter, r *http.R
 	hasher := sha256.New()
 	chunkBody := http.MaxBytesReader(w, r.Body, remainingBytes)
 	defer chunkBody.Close()
-	size, copyErr := copyWithPooledBuffer(io.MultiWriter(destination, hasher), chunkBody)
+	size, copyErr := resources.Copy(io.MultiWriter(destination, hasher), chunkBody)
 	closeErr := destination.Close()
 	if copyErr != nil {
 		_ = os.Remove(tmp)
@@ -3801,7 +3731,7 @@ func (deps ServerDeps) handleUploadSessionChunk(w http.ResponseWriter, r *http.R
 		SizeBytes:  size,
 		SHA256:     actualSHA,
 		Status:     "verified",
-		StorageURI: fileStorageURI(target),
+		StorageURI: resources.StorageURI(target),
 		ReceivedAt: now,
 		VerifiedAt: now,
 		Metadata: domain.JSONMap{
@@ -3834,15 +3764,12 @@ func (deps ServerDeps) handleUploadSessionChunk(w http.ResponseWriter, r *http.R
 }
 
 func (deps ServerDeps) handleCompleteUploadSessionFile(w http.ResponseWriter, r *http.Request) {
-	if !deps.ready(w) {
+	files, ok := deps.files(w)
+	if !ok {
 		return
 	}
 	root, err := deps.resolvedUploadRoot()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	if err := os.MkdirAll(root, 0o755); err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
@@ -3863,9 +3790,8 @@ func (deps ServerDeps) handleCompleteUploadSessionFile(w http.ResponseWriter, r 
 		writeStoreError(w, err)
 		return
 	}
-	// A genuinely-completed file returns its committed resource (idempotent re-complete),
-	// checked BEFORE the write-block — otherwise completing an already-completed file in a
-	// completed session would 409 instead of returning the resource the client asked for.
+	// A completed file is answered with its resource before the state of the session is looked at: completing it again
+	// is harmless, also when the whole session is completed.
 	if deps.respondUploadFileAlreadyCompleted(w, r, root, session, file, principal) {
 		return
 	}
@@ -3873,12 +3799,8 @@ func (deps ServerDeps) handleCompleteUploadSessionFile(w http.ResponseWriter, r 
 		writeError(w, http.StatusConflict, fmt.Errorf("upload session is %s", session.Status))
 		return
 	}
-	// Serialize concurrent completions of the SAME (session, file). A client retry or
-	// double-submit would otherwise both pass the not-completed check above and each mint
-	// a distinct resourceID for one upload — duplicate catalog entry, leaked bytes on disk,
-	// and double-charged quota. The lock is held across the whole commit, so the loser
-	// observes the winner's committed state below and returns that resource (idempotent
-	// completion) instead of duplicating it. Per-file key: distinct files never contend.
+	// A second request for the same file waits here and then finds it completed. Without this it would read pieces
+	// that the first request removes.
 	unlock := uploadCompletionLocks.Lock(session.SessionID + "\x00" + fileToken)
 	defer unlock()
 	if file, err = uploadSessionFileForToken(r.Context(), sessions, session.SessionID, fileToken); err != nil {
@@ -3893,82 +3815,9 @@ func (deps ServerDeps) handleCompleteUploadSessionFile(w http.ResponseWriter, r 
 		writeStoreError(w, err)
 		return
 	}
-	if err := validateCompleteUploadChunks(file, chunks); err != nil {
-		writeError(w, http.StatusBadRequest, err)
-		return
-	}
-	if err := deps.enforceResourceQuota(r.Context(), principal, session.ProjectID, 1, file.SizeBytes); err != nil {
-		writeResourceQuotaError(w, err)
-		return
-	}
-
-	resourceID := domain.NewID("file")
-	originalName := safeOriginalFilename(file.OriginalName)
-	target := filepath.Join(root, resourceID+"__"+originalName)
-	if !resources.PathIsUnderRoot(root, target) {
-		writeError(w, http.StatusInternalServerError, errUnsafeArtifactPath)
-		return
-	}
-	tmp := target + ".tmp-" + resources.SafePathToken(domain.NewID("commit"))
-	destination, err := os.Create(tmp)
+	staged, err := files.Assemble(file, chunks)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	hasher := sha256.New()
-	var written int64
-	for _, chunk := range chunks {
-		source, err := os.Open(deps.resources.PiecePath(session.SessionID, file.FileToken, chunk.ChunkIndex))
-		if err != nil {
-			_ = destination.Close()
-			_ = os.Remove(tmp)
-			writeError(w, http.StatusInternalServerError, err)
-			return
-		}
-		chunkHasher := sha256.New()
-		n, copyErr := copyWithPooledBuffer(io.MultiWriter(destination, hasher, chunkHasher), source)
-		closeErr := source.Close()
-		if copyErr != nil {
-			_ = destination.Close()
-			_ = os.Remove(tmp)
-			writeError(w, http.StatusInternalServerError, copyErr)
-			return
-		}
-		if closeErr != nil {
-			_ = destination.Close()
-			_ = os.Remove(tmp)
-			writeError(w, http.StatusInternalServerError, closeErr)
-			return
-		}
-		if n != chunk.SizeBytes {
-			_ = destination.Close()
-			_ = os.Remove(tmp)
-			writeError(w, http.StatusBadRequest, errors.New("chunk size changed before commit"))
-			return
-		}
-		if chunk.SHA256 != "" && !strings.EqualFold(chunk.SHA256, hex.EncodeToString(chunkHasher.Sum(nil))) {
-			_ = destination.Close()
-			_ = os.Remove(tmp)
-			writeError(w, http.StatusBadRequest, errors.New("chunk checksum mismatch before commit"))
-			return
-		}
-		written += n
-	}
-	closeErr := errors.Join(destination.Sync(), destination.Close()) // the pieces are removed soon
-	if closeErr != nil {
-		_ = os.Remove(tmp)
-		writeError(w, http.StatusInternalServerError, closeErr)
-		return
-	}
-	computedSHA := hex.EncodeToString(hasher.Sum(nil))
-	if file.DeclaredSHA256 != "" && !strings.EqualFold(file.DeclaredSHA256, computedSHA) {
-		_ = os.Remove(tmp)
-		writeError(w, http.StatusBadRequest, errors.New("completed file checksum mismatch"))
-		return
-	}
-	if written != file.SizeBytes {
-		_ = os.Remove(tmp)
-		writeError(w, http.StatusBadRequest, errors.New("completed file size mismatch"))
+		writeStoreError(w, err)
 		return
 	}
 	// Bundle member (a file inside an OME-Zarr folder upload): move it into the bundle tree
@@ -3981,17 +3830,16 @@ func (deps ServerDeps) handleCompleteUploadSessionFile(w http.ResponseWriter, r 
 		// snapshot so a late member can never mutate an already-cataloged tree.
 		bundleUnlock := uploadBundleLocks.Lock(session.SessionID + "\x00" + bundle.ID)
 		defer bundleUnlock()
-		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-			_ = os.Remove(tmp)
+		err := os.MkdirAll(filepath.Dir(dest), 0o755)
+		if err == nil {
+			err = os.Rename(staged.Path, dest)
+		}
+		if err != nil {
+			files.Discard(staged)
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
-		if err := os.Rename(tmp, dest); err != nil {
-			_ = os.Remove(tmp)
-			writeError(w, http.StatusInternalServerError, err)
-			return
-		}
-		session, completedFile, err := deps.finishUploadSessionFile(r.Context(), sessions, session, file, bundle.ID, computedSHA, principal)
+		session, completedFile, err := deps.finishUploadSessionFile(r.Context(), sessions, session, file, bundle.ID, staged.SHA256, principal)
 		if err != nil {
 			writeStoreError(w, err)
 			return
@@ -4003,92 +3851,36 @@ func (deps ServerDeps) handleCompleteUploadSessionFile(w http.ResponseWriter, r 
 		})
 		return
 	}
-	// Serialize the dedup-check-then-commit for identical content across DIFFERENT
-	// sessions. The per-(session,file) lock above does not cover this: two re-uploads of
-	// the same bytes use different session IDs, so without a content lock both could miss
-	// dedup and mint duplicate resources. Keyed on owner+sha+size, held through catalog.
-	contentUnlock := uploadContentLocks.Lock(principal.UserID + "\x00" + principal.OrgID + "\x00" + computedSHA + "\x00" + strconv.FormatInt(file.SizeBytes, 10))
-	defer contentUnlock()
-	if dedupe, ok := deps.Store.(resourceDedupeStore); ok {
-		existing, err := dedupe.FindActiveResourceByShaForUser(r.Context(), principal.UserID, principal.OrgID, computedSHA, file.SizeBytes)
-		if err == nil {
-			err = mendStoredFile(r.Context(), root, existing, tmp)
-			_ = os.Remove(tmp)
-			if err != nil {
-				writeError(w, http.StatusInternalServerError, err)
-				return
-			}
-			record := deps.uploadedFileRecordFromCatalog(root, existing)
-			session, completedFile, err := deps.finishUploadSessionFile(r.Context(), sessions, session, file, record.FileID, computedSHA, principal)
-			if err != nil {
-				writeStoreError(w, err)
-				return
-			}
-			deps.recordResourceEvent(r.Context(), record.FileID, principal, "resource.upload_deduplicated", domain.JSONMap{
-				"upload_session_id": session.SessionID,
-				"file_token":        file.FileToken,
-			})
-			writeJSON(w, http.StatusOK, uploadSessionFileCompleteResponse{Session: session, File: completedFile, Resource: record})
-			return
-		}
-		if !errors.Is(err, store.ErrNotFound) {
-			_ = os.Remove(tmp)
-			writeStoreError(w, err)
-			return
-		}
-	}
-	if err := os.Rename(tmp, target); err != nil {
-		_ = os.Remove(tmp)
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	metadata := uploadMetadataRecord{
-		Principal:  principal.record(),
-		SourceURI:  uploadSessionSourceURI(session.SessionID, file.FileToken),
-		SourceType: "upload",
-		ProjectID:  session.ProjectID,
-	}
-	if err := writeUploadMetadataRecord(root, resourceID, metadata); err != nil {
-		_ = os.Remove(target)
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	info, err := os.Stat(target)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	record := uploadedFileRecord{
-		FileID:       resourceID,
-		OriginalName: originalName,
-		ContentType:  contentTypeForUpload(originalName, file.ContentType),
-		SizeBytes:    file.SizeBytes,
-		SHA256:       computedSHA,
-		CreatedAt:    info.ModTime().UTC().Format(time.RFC3339Nano),
-		SourceURI:    metadata.SourceURI,
-		ProjectID:    session.ProjectID,
-		PreviewURL:   "/v2/uploads/" + url.PathEscape(resourceID) + "/preview",
-		Principal:    principal.record(),
-	}
-	if err := deps.catalogUploadedFileAtPath(r.Context(), root, target, record, "resource.uploaded"); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-
-	session, completedFile, err := deps.finishUploadSessionFile(r.Context(), sessions, session, file, resourceID, computedSHA, principal)
+	adopted, err := files.Adopt(r.Context(), resources.Upload{
+		Owner:       resources.Owner(principal),
+		Name:        file.OriginalName,
+		ContentType: file.ContentType,
+		ProjectID:   session.ProjectID,
+		SourceType:  "upload",
+		SourceURI:   uploadSessionSourceURI(session.SessionID, file.FileToken),
+		Event:       "resource.uploaded",
+		EventData:   domain.JSONMap{"upload_session_id": session.SessionID, "file_token": file.FileToken},
+		Dedupe:      true,
+	}, staged)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, uploadSessionFileCompleteResponse{Session: session, File: completedFile, Resource: record})
+	session, file, err = deps.finishUploadSessionFile(r.Context(), sessions, session, file, adopted.Resource.ResourceID, staged.SHA256, principal)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, uploadSessionFileCompleteResponse{Session: session, File: file, Resource: uploadedFileRecordFromCatalog(adopted.Resource)})
 }
 
 // handleFinalizeUploadBundle commits the directory-format bundle(s) of an upload session
 // (OME-Zarr folder uploads) as catalog resources — ONE resource per bundle, pointing at its
 // reconstructed tree under {root}/bundles/{id}/{name}. Members were already written there by
-// the per-file complete handler. Idempotent (UpsertResource on a stable bundle id).
+// the per-file complete handler. Idempotent: a repeat answers with the same resources.
 func (deps ServerDeps) handleFinalizeUploadBundle(w http.ResponseWriter, r *http.Request) {
-	if !deps.ready(w) {
+	files, ok := deps.files(w)
+	if !ok {
 		return
 	}
 	root, err := deps.resolvedUploadRoot()
@@ -4129,7 +3921,7 @@ func (deps ServerDeps) handleFinalizeUploadBundle(w http.ResponseWriter, r *http
 			unlockBundles[index]()
 		}
 	}()
-	files, err := sessions.ListUploadSessionFiles(r.Context(), session.SessionID)
+	members, err := sessions.ListUploadSessionFiles(r.Context(), session.SessionID)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -4143,7 +3935,7 @@ func (deps ServerDeps) handleFinalizeUploadBundle(w http.ResponseWriter, r *http
 	for _, top := range bundleTops {
 		bundle := bundles[top]
 		dir := bundleDirPath(root, bundle)
-		identity, identityErr := finalizedBundleTreeIdentity(dir, top, bundle, files)
+		identity, identityErr := finalizedBundleTreeIdentity(dir, top, bundle, members)
 		if identityErr != nil {
 			writeError(w, http.StatusConflict, fmt.Errorf("directory-format bundle %q is not finalizable: %w", bundle.Name, identityErr))
 			return
@@ -4151,66 +3943,35 @@ func (deps ServerDeps) handleFinalizeUploadBundle(w http.ResponseWriter, r *http
 		prepared = append(prepared, preparedBundle{info: bundle, dir: dir, identity: identity})
 	}
 
-	now := domain.Now().Format(time.RFC3339Nano)
 	results := make([]uploadedFileRecord, 0, len(prepared))
 	newlyCataloged := 0
-	catalog, hasCatalog := deps.resourceCatalogStore()
 	for _, bundle := range prepared {
-		b := bundle.info
-		if hasCatalog {
-			existing, lookupErr := catalog.GetResourceForUser(
-				r.Context(), b.ID, principal.UserID, principal.OrgID,
-			)
-			if lookupErr == nil {
-				existingPath, pathErr := resolveCatalogResourcePath(root, existing)
-				if pathErr != nil || filepath.Clean(existingPath) != filepath.Clean(bundle.dir) ||
-					existing.Status != "active" || existing.OriginalName != b.Name ||
-					existing.SizeBytes != bundle.identity.SizeBytes ||
-					!strings.EqualFold(existing.SHA256, bundle.identity.ManifestSHA256) {
-					writeError(w, http.StatusConflict, fmt.Errorf(
-						"directory-format bundle %q is already cataloged with a different immutable identity", b.Name,
-					))
-					return
-				}
-				results = append(results, deps.uploadedFileRecordFromCatalog(root, existing))
-				continue
-			}
-			if !errors.Is(lookupErr, store.ErrNotFound) {
-				writeStoreError(w, lookupErr)
-				return
-			}
-		}
-		// Bundle members are retained before they become one catalog resource.
-		// Enforce quota again on the final physical tree size so the generated
-		// manifest overhead and the aggregate member bytes are both charged.
-		if err := deps.enforceResourceQuota(
-			r.Context(), principal, session.ProjectID, 1, bundle.identity.SizeBytes,
-		); err != nil {
-			writeResourceQuotaError(w, err)
+		adopted, err := files.Adopt(r.Context(), resources.Upload{
+			Owner:       resources.Owner(principal),
+			Name:        bundle.info.Name,
+			ContentType: "application/octet-stream",
+			ProjectID:   session.ProjectID,
+			SourceType:  "upload",
+			SourceURI:   uploadSessionSourceURI(session.SessionID, bundle.info.ID),
+			Event:       "resource.uploaded",
+			EventData:   domain.JSONMap{"upload_session_id": session.SessionID},
+		}, resources.StagedFile{
+			ID: bundle.info.ID, Path: bundle.dir, SizeBytes: bundle.identity.SizeBytes, SHA256: bundle.identity.ManifestSHA256,
+		})
+		if errors.Is(err, store.ErrConflict) || errors.Is(err, resources.ErrDeleted) {
+			writeError(w, http.StatusConflict, fmt.Errorf(
+				"directory-format bundle %q is already cataloged with a different immutable identity", bundle.info.Name,
+			))
 			return
 		}
-		record := uploadedFileRecord{
-			FileID:       b.ID,
-			OriginalName: b.Name,
-			ContentType:  "application/octet-stream",
-			SizeBytes:    bundle.identity.SizeBytes,
-			SHA256:       bundle.identity.ManifestSHA256,
-			CreatedAt:    now,
-			SourceURI:    uploadSessionSourceURI(session.SessionID, b.ID),
-			ProjectID:    session.ProjectID,
-			PreviewURL:   "/v2/uploads/" + url.PathEscape(b.ID) + "/preview",
-			Principal:    principal.record(),
-		}
-		if err := deps.catalogUploadedFileAtPath(r.Context(), root, bundle.dir, record, "resource.uploaded"); err != nil {
-			writeError(w, http.StatusInternalServerError, err)
+		if err != nil {
+			writeStoreError(w, err)
 			return
 		}
-		results = append(results, record)
-		newlyCataloged++
-	}
-	if len(results) == 0 {
-		writeError(w, http.StatusBadRequest, errors.New("no bundle contents found to finalize"))
-		return
+		results = append(results, uploadedFileRecordFromCatalog(adopted.Resource))
+		if !adopted.Existing {
+			newlyCataloged++
+		}
 	}
 	if newlyCataloged > 0 {
 		deps.recordUploadSessionEvent(r.Context(), session, principal, "upload_session.bundle_finalized", domain.JSONMap{
@@ -4262,47 +4023,12 @@ func (k *keyedMutex) Lock(key string) func() {
 	}
 }
 
-// uploadCompletionLocks serializes /complete calls per (session, file) so a client
-// retry or double-submit can't mint two resources for one uploaded file.
+// uploadCompletionLocks lets one request at a time complete a file of an upload.
 var uploadCompletionLocks keyedMutex
 
 // uploadBundleLocks serialize member installation with the final closure/identity
 // snapshot for one directory-format resource.
 var uploadBundleLocks keyedMutex
-
-// uploadContentLocks serializes the dedup-check-then-commit for identical content
-// (owner+sha+size) across different upload sessions, so two concurrent re-uploads of the
-// same bytes cannot both miss dedup and create duplicate resources.
-var uploadContentLocks keyedMutex
-
-// mendStoredFile gives a resource its content back if its file is missing or cut off. The new file has the same bytes.
-func mendStoredFile(ctx context.Context, rootPath string, resource domain.ResourceRecord, file string) error {
-	place, err := resources.SourcePath(rootPath, resource)
-	if err != nil {
-		return nil // it is not kept in the upload folder
-	}
-	root, err := os.OpenRoot(rootPath)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	if size, found := resources.SizeOnDisk(root, place); found && size == resource.SizeBytes {
-		return nil
-	}
-	lock, err := acquireResourceLifecycleLock(ctx, root, resource.ResourceID, "")
-	if err != nil {
-		return err
-	}
-	defer lock.release()
-	if err = validateManagedSourcePath(root, place, true); err == nil {
-		err = os.Rename(file, filepath.Join(rootPath, place))
-	}
-	if err != nil {
-		return err
-	}
-	slog.WarnContext(ctx, "the file of a resource was missing or cut off; an upload of the same content has replaced it", "resource_id", resource.ResourceID)
-	return nil
-}
 
 // respondUploadFileAlreadyCompleted writes the already-committed resource for a
 // completed upload file and reports whether it handled the response. Used both on
@@ -4325,7 +4051,7 @@ func (deps ServerDeps) respondUploadFileAlreadyCompleted(w http.ResponseWriter, 
 	var record uploadedFileRecord
 	resource, err := catalog.GetResourceForUser(r.Context(), file.ResourceID, principal.UserID, principal.OrgID)
 	if err == nil {
-		record = deps.uploadedFileRecordFromCatalog(root, resource)
+		record = uploadedFileRecordFromCatalog(resource)
 	} else if _, bundle, isMember := bundleMemberTarget(root, session, file); isMember && errors.Is(err, store.ErrNotFound) {
 		// The folder this file belongs to becomes a resource only when it is finalized.
 		record = bundleMemberRecord(session, file, bundle, principal)
@@ -4538,20 +4264,6 @@ func sortUploadChunks(chunks []domain.UploadChunkRecord) {
 		}
 		return chunks[i].FileToken < chunks[j].FileToken
 	})
-}
-
-func copyWithPooledBuffer(dst io.Writer, src io.Reader) (int64, error) {
-	bufferPtr := uploadCopyBufferPool.Get().(*[]byte)
-	defer uploadCopyBufferPool.Put(bufferPtr)
-	return io.CopyBuffer(pooledCopyWriter{Writer: dst}, pooledCopyReader{Reader: src}, *bufferPtr)
-}
-
-type pooledCopyReader struct {
-	io.Reader
-}
-
-type pooledCopyWriter struct {
-	io.Writer
 }
 
 func uploadSessionFileByToken(files []domain.UploadSessionFileRecord, fileToken string) (domain.UploadSessionFileRecord, bool) {
@@ -4797,29 +4509,6 @@ func uploadSessionTotals(ctx context.Context, sessions uploadSessionStore, sessi
 	return received, verified, committed, allComplete, nil
 }
 
-func validateCompleteUploadChunks(file domain.UploadSessionFileRecord, chunks []domain.UploadChunkRecord) error {
-	if file.SizeBytes == 0 && len(chunks) == 0 {
-		return nil
-	}
-	if len(chunks) == 0 {
-		return errors.New("upload chunks are incomplete")
-	}
-	sort.Slice(chunks, func(i, j int) bool {
-		return chunks[i].ChunkIndex < chunks[j].ChunkIndex
-	})
-	expectedOffset := int64(0)
-	for expectedIndex, chunk := range chunks {
-		if chunk.ChunkIndex != expectedIndex || chunk.Status != "verified" || chunk.Offset != expectedOffset || chunk.SizeBytes <= 0 {
-			return errors.New("upload chunks are incomplete")
-		}
-		expectedOffset += chunk.SizeBytes
-	}
-	if expectedOffset != file.SizeBytes {
-		return errors.New("upload chunks are incomplete")
-	}
-	return nil
-}
-
 func parseUploadChunkIndex(value string) (int, error) {
 	index, err := strconv.Atoi(strings.TrimSpace(value))
 	if err != nil || index < 0 {
@@ -4890,98 +4579,43 @@ func (deps ServerDeps) handleListResources(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
+	catalog, ok := deps.resourceCatalogStore()
+	if !ok {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource catalog is not configured"})
+		return
+	}
 	principal := deps.principalFromRequest(r, "")
-	if catalog, ok := deps.resourceCatalogStore(); ok {
-		if err := deps.ensureUploadCatalogMigrated(r.Context(), root); err != nil {
-			writeError(w, http.StatusInternalServerError, err)
-			return
-		}
-		page, err := catalog.ListResourcesForUser(r.Context(), domain.ResourceListInput{
-			UserID:           principal.UserID,
-			OrgID:            principal.OrgID,
-			Query:            strings.TrimSpace(r.URL.Query().Get("q")),
-			Kind:             strings.ToLower(strings.TrimSpace(r.URL.Query().Get("kind"))),
-			Source:           strings.ToLower(strings.TrimSpace(r.URL.Query().Get("source"))),
-			ProjectID:        strings.TrimSpace(r.URL.Query().Get("project_id")),
-			Sharing:          strings.ToLower(strings.TrimSpace(r.URL.Query().Get("sharing"))),
-			Tags:             parseResourceTagFilters(r),
-			Descriptors:      parseResourceDescriptorFilters(r),
-			MetadataFilters:  metadataFilters,
-			CreatedAfter:     createdAfter,
-			CreatedBefore:    createdBefore,
-			ProcessingStatus: processingStatus,
-			Status:           status,
-			Offset:           parseOffset(r),
-			Limit:            clampLimit(parseLimit(r, 200), 1000),
-		})
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err)
-			return
-		}
-		records := make([]resourceRecord, 0, len(page.Resources))
-		for _, resource := range page.Resources {
-			records = append(records, deps.resourceRecordFromCatalog(root, resource))
-		}
-		writeJSON(w, http.StatusOK, resourcesResponse{Count: page.TotalCount, Resources: records})
+	if err := deps.ensureUploadCatalogMigrated(r.Context(), root); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	if status != "active" {
-		writeJSON(w, http.StatusOK, resourcesResponse{Count: 0, Resources: []resourceRecord{}})
-		return
-	}
-	resources, err := listUploadResourcesWithDeps(deps, root)
+	page, err := catalog.ListResourcesForUser(r.Context(), domain.ResourceListInput{
+		UserID:           principal.UserID,
+		OrgID:            principal.OrgID,
+		Query:            strings.TrimSpace(r.URL.Query().Get("q")),
+		Kind:             strings.ToLower(strings.TrimSpace(r.URL.Query().Get("kind"))),
+		Source:           strings.ToLower(strings.TrimSpace(r.URL.Query().Get("source"))),
+		ProjectID:        strings.TrimSpace(r.URL.Query().Get("project_id")),
+		Sharing:          strings.ToLower(strings.TrimSpace(r.URL.Query().Get("sharing"))),
+		Tags:             parseResourceTagFilters(r),
+		Descriptors:      parseResourceDescriptorFilters(r),
+		MetadataFilters:  metadataFilters,
+		CreatedAfter:     createdAfter,
+		CreatedBefore:    createdBefore,
+		ProcessingStatus: processingStatus,
+		Status:           status,
+		Offset:           parseOffset(r),
+		Limit:            clampLimit(parseLimit(r, 200), 1000),
+	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	query := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
-	kind := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("kind")))
-	source := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("source")))
-	projectID := strings.TrimSpace(r.URL.Query().Get("project_id"))
-	sharing := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("sharing")))
-	tagFilters := parseResourceTagFilters(r)
-	filtered := resources[:0]
-	for _, resource := range resources {
-		if !resourceVisibleToPrincipal(resource, principal) {
-			continue
-		}
-		if sharing != "" && sharing != "all" && sharing != "private" {
-			continue
-		}
-		if query != "" && !resourceMatchesQuery(resource, query) {
-			continue
-		}
-		if kind != "" && resource.ResourceKind != kind {
-			continue
-		}
-		if source != "" && strings.ToLower(strings.TrimSpace(resource.SourceType)) != source {
-			continue
-		}
-		if projectID != "" && resource.ProjectID != projectID {
-			continue
-		}
-		if !resourceRecordMatchesTags(resource, tagFilters) {
-			continue
-		}
-		if len(metadataFilters) > 0 {
-			continue
-		}
-		if !resourceRecordMatchesCreatedRange(resource, createdAfter, createdBefore) {
-			continue
-		}
-		filtered = append(filtered, resource)
+	records := make([]resourceRecord, 0, len(page.Resources))
+	for _, resource := range page.Resources {
+		records = append(records, deps.resourceRecordFromCatalog(root, resource))
 	}
-	offset := parseOffset(r)
-	limit := clampLimit(parseLimit(r, 200), 1000)
-	paged := []resourceRecord{}
-	if offset < len(filtered) {
-		end := offset + limit
-		if end > len(filtered) {
-			end = len(filtered)
-		}
-		paged = filtered[offset:end]
-	}
-	writeJSON(w, http.StatusOK, resourcesResponse{Count: len(filtered), Resources: paged})
+	writeJSON(w, http.StatusOK, resourcesResponse{Count: page.TotalCount, Resources: records})
 }
 
 func (deps ServerDeps) handleCreateResourceCollection(w http.ResponseWriter, r *http.Request) {
@@ -5706,21 +5340,6 @@ func validateResourceMetadataFilter(path string, operator string, value string) 
 	return nil
 }
 
-func resourceVisibleToPrincipal(resource resourceRecord, principal requestPrincipal) bool {
-	owner := resource.Principal
-	if strings.TrimSpace(owner.UserID) == "" {
-		return strings.TrimSpace(principal.UserID) == "local-user"
-	}
-	if strings.TrimSpace(owner.UserID) != strings.TrimSpace(principal.UserID) {
-		return false
-	}
-	ownerOrg := strings.TrimSpace(owner.OrgID)
-	if ownerOrg == "" {
-		return true
-	}
-	return ownerOrg == strings.TrimSpace(principal.OrgID)
-}
-
 func resourceOwnedByPrincipal(resource domain.ResourceRecord, principal requestPrincipal) bool {
 	if strings.TrimSpace(resource.OwnerUserID) != strings.TrimSpace(principal.UserID) {
 		return false
@@ -5738,71 +5357,6 @@ func sortedJSONMapKeys(value domain.JSONMap) []string {
 	}
 	sort.Strings(keys)
 	return keys
-}
-
-func resourceMatchesQuery(resource resourceRecord, query string) bool {
-	if query == "" {
-		return true
-	}
-	candidates := []string{
-		resource.OriginalName,
-		resource.FileID,
-		resource.SourceURI,
-		resource.ContentType,
-		resource.ResourceKind,
-		resource.SourceType,
-		resource.SHA256,
-		resource.ProjectID,
-	}
-	for _, candidate := range candidates {
-		if strings.Contains(strings.ToLower(strings.TrimSpace(candidate)), query) {
-			return true
-		}
-	}
-	for _, tag := range resource.Tags {
-		if strings.Contains(strings.ToLower(strings.TrimSpace(tag)), query) {
-			return true
-		}
-	}
-	return false
-}
-
-func resourceRecordMatchesTags(resource resourceRecord, tags []string) bool {
-	required := uniqueTrimmedStringValues(tags)
-	if len(required) == 0 {
-		return true
-	}
-	have := map[string]bool{}
-	for _, tag := range resource.Tags {
-		have[strings.ToLower(strings.TrimSpace(tag))] = true
-	}
-	for _, tag := range required {
-		if !have[strings.ToLower(strings.TrimSpace(tag))] {
-			return false
-		}
-	}
-	return true
-}
-
-func resourceRecordMatchesCreatedRange(resource resourceRecord, createdAfter time.Time, createdBefore time.Time) bool {
-	if createdAfter.IsZero() && createdBefore.IsZero() {
-		return true
-	}
-	createdAt, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(resource.CreatedAt))
-	if err != nil {
-		createdAt, err = time.Parse(time.RFC3339, strings.TrimSpace(resource.CreatedAt))
-	}
-	if err != nil {
-		return false
-	}
-	createdAt = createdAt.UTC()
-	if !createdAfter.IsZero() && createdAt.Before(createdAfter.UTC()) {
-		return false
-	}
-	if !createdBefore.IsZero() && createdAt.After(createdBefore.UTC()) {
-		return false
-	}
-	return true
 }
 
 func (deps ServerDeps) handleGetResource(w http.ResponseWriter, r *http.Request) {
@@ -6210,7 +5764,7 @@ func (deps ServerDeps) handlePatchResource(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		record := deps.resourceRecordFromCatalog(root, resource)
-		info, isScene := scene3dPeek(record, sourcePath)
+		info, isScene := scene3d.Peek(record.OriginalName, sourcePath)
 		if !isScene || !scene3dCanDerive(record, info) {
 			writeError(w, http.StatusUnprocessableEntity, errors.New("3D scene calibration is unsupported for this source"))
 			return
@@ -6322,124 +5876,58 @@ func (deps ServerDeps) handlePatchResource(w http.ResponseWriter, r *http.Reques
 }
 
 func (deps ServerDeps) handleDeleteResource(w http.ResponseWriter, r *http.Request) {
+	files, ok := deps.files(w)
+	if !ok {
+		return
+	}
 	root, err := deps.resolvedUploadRoot()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	fileID := chi.URLParam(r, "file_id")
-	principal := deps.principalFromRequest(r, "")
-	if _, ok := deps.resourceCatalogStore(); ok {
-		mutations, mutationsOK := deps.resourceLifecycleMutationStore()
-		if !mutationsOK {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource lifecycle mutation is not configured"})
-			return
-		}
-		ownerLookup, ownerLookupOK := deps.resourceOwnerLookupStore()
-		if !ownerLookupOK {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource owner lookup is not configured"})
-			return
-		}
-		if err := deps.ensureUploadCatalogMigrated(r.Context(), root); err != nil {
-			writeError(w, http.StatusInternalServerError, err)
-			return
-		}
-		uploadRoot, err := os.OpenRoot(root)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err)
-			return
-		}
-		defer uploadRoot.Close()
-		transitionedAt := domain.Now()
-		_, _, _, err = softDeleteCatalogResourceWithFence(
-			r.Context(),
-			uploadRoot,
-			mutations,
-			ownerLookup,
-			domain.ResourceLifecycleMutationInput{
-				ResourceID:  fileID,
-				OwnerUserID: principal.UserID,
-				OwnerOrgID:  principal.OrgID,
-				ActorUserID: principal.UserID,
-				ActorOrgID:  principal.OrgID,
-				TS:          transitionedAt,
-			},
-		)
-		if err != nil {
-			writeStoreError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "soft_deleted": true, "file_id": fileID})
-		return
-	}
-	record, path, err := deps.findUploadResourceForRequest(r.Context(), root, principal, fileID)
-	if err != nil {
-		if !errors.Is(err, store.ErrNotFound) {
-			writeStoreError(w, err)
-			return
-		}
-		path, err = pendingUploadDeletionSourceForRequest(root, fileID, principal)
-		if err != nil {
-			writeStoreError(w, err)
-			return
-		}
-	} else if err := writeUploadDeletionIntent(root, fileID, path, record.Principal); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	if err := removeUploadedFile(r.Context(), root, fileID, path); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "file_id": fileID})
-}
-
-func (deps ServerDeps) handleRestoreResource(w http.ResponseWriter, r *http.Request) {
-	root, err := deps.resolvedUploadRoot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	_, ok := deps.resourceCatalogStore()
-	if !ok {
-		writeStoreError(w, store.ErrNotFound)
-		return
-	}
-	mutations, ok := deps.resourceLifecycleMutationStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource lifecycle mutation is not configured"})
 		return
 	}
 	if err := deps.ensureUploadCatalogMigrated(r.Context(), root); err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	ownerLookup, ok := deps.resourceOwnerLookupStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource owner lookup is not configured"})
+	fileID := chi.URLParam(r, "file_id")
+	principal := deps.principalFromRequest(r, "")
+	if _, _, _, err := files.SoftDelete(r.Context(), domain.ResourceLifecycleMutationInput{
+		ResourceID:  fileID,
+		OwnerUserID: principal.UserID,
+		OwnerOrgID:  principal.OrgID,
+		ActorUserID: principal.UserID,
+		ActorOrgID:  principal.OrgID,
+		TS:          domain.Now(),
+	}); err != nil {
+		writeStoreError(w, err)
 		return
 	}
-	uploadRoot, err := os.OpenRoot(root)
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "soft_deleted": true, "file_id": fileID})
+}
+
+func (deps ServerDeps) handleRestoreResource(w http.ResponseWriter, r *http.Request) {
+	files, ok := deps.files(w)
+	if !ok {
+		return
+	}
+	root, err := deps.resolvedUploadRoot()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	defer uploadRoot.Close()
+	if err := deps.ensureUploadCatalogMigrated(r.Context(), root); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
 	principal := deps.principalFromRequest(r, "")
-	resource, _, _, err := restoreCatalogResourceWithFence(
-		r.Context(),
-		uploadRoot,
-		mutations,
-		ownerLookup,
-		domain.ResourceLifecycleMutationInput{
-			ResourceID:  chi.URLParam(r, "file_id"),
-			OwnerUserID: principal.UserID,
-			OwnerOrgID:  principal.OrgID,
-			ActorUserID: principal.UserID,
-			ActorOrgID:  principal.OrgID,
-			TS:          domain.Now(),
-		},
-	)
+	resource, _, _, err := files.Restore(r.Context(), domain.ResourceLifecycleMutationInput{
+		ResourceID:  chi.URLParam(r, "file_id"),
+		OwnerUserID: principal.UserID,
+		OwnerOrgID:  principal.OrgID,
+		ActorUserID: principal.UserID,
+		ActorOrgID:  principal.OrgID,
+		TS:          domain.Now(),
+	}, false)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -6447,18 +5935,15 @@ func (deps ServerDeps) handleRestoreResource(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, resourceResponse{Resource: deps.resourceRecordFromCatalog(root, resource)})
 }
 
+// bulkFileChangeTimeout bounds one request that deletes or restores many files.
+const bulkFileChangeTimeout = 30 * time.Second
+
 func (deps ServerDeps) handleBulkDeleteResources(w http.ResponseWriter, r *http.Request) {
-	_, ok := deps.resourceCatalogStore()
+	files, ok := deps.files(w)
 	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource catalog is not configured"})
 		return
 	}
-	mutations, ok := deps.resourceLifecycleMutationStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource lifecycle mutation is not configured"})
-		return
-	}
-	ownerLookup, ok := deps.resourceOwnerLookupStore()
+	owners, ok := deps.Store.(resourceOwnerLookupStore)
 	if !ok {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource owner lookup is not configured"})
 		return
@@ -6468,18 +5953,12 @@ func (deps ServerDeps) handleBulkDeleteResources(w http.ResponseWriter, r *http.
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	operationCtx, cancelOperation := context.WithTimeout(r.Context(), resourceLifecycleBulkMutationTimeout)
+	operationCtx, cancelOperation := context.WithTimeout(r.Context(), bulkFileChangeTimeout)
 	defer cancelOperation()
 	if err := deps.ensureUploadCatalogMigrated(operationCtx, root); err != nil {
 		writeBulkLifecycleStoreError(w, err)
 		return
 	}
-	uploadRoot, err := os.OpenRoot(root)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	defer uploadRoot.Close()
 	var request bulkLifecycleResourcesRequest
 	if !decodeJSON(w, r, &request) {
 		return
@@ -6495,7 +5974,7 @@ func (deps ServerDeps) handleBulkDeleteResources(w http.ResponseWriter, r *http.
 	}
 	principal := deps.principalFromRequest(r, "")
 	for _, resourceID := range resourceIDs {
-		resource, err := ownerLookup.GetResourceForOwner(operationCtx, resourceID, principal.UserID, principal.OrgID)
+		resource, err := owners.GetResourceForOwner(operationCtx, resourceID, principal.UserID, principal.OrgID)
 		if err != nil {
 			writeBulkLifecycleStoreError(w, err)
 			return
@@ -6509,11 +5988,8 @@ func (deps ServerDeps) handleBulkDeleteResources(w http.ResponseWriter, r *http.
 	records := make([]resourceRecord, 0, len(resourceIDs))
 	events := make([]domain.ResourceEventRecord, 0, len(resourceIDs))
 	for _, resourceID := range resourceIDs {
-		record, event, transitioned, err := softDeleteCatalogResourceWithFence(
+		record, event, transitioned, err := files.SoftDelete(
 			operationCtx,
-			uploadRoot,
-			mutations,
-			ownerLookup,
 			domain.ResourceLifecycleMutationInput{
 				ResourceID:  resourceID,
 				OwnerUserID: principal.UserID,
@@ -6548,17 +6024,11 @@ func (deps ServerDeps) handleBulkDeleteResources(w http.ResponseWriter, r *http.
 }
 
 func (deps ServerDeps) handleBulkRestoreResources(w http.ResponseWriter, r *http.Request) {
-	_, ok := deps.resourceCatalogStore()
+	files, ok := deps.files(w)
 	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource catalog is not configured"})
 		return
 	}
-	mutations, ok := deps.resourceLifecycleMutationStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource lifecycle mutation is not configured"})
-		return
-	}
-	ownerLookup, ok := deps.resourceOwnerLookupStore()
+	owners, ok := deps.Store.(resourceOwnerLookupStore)
 	if !ok {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource owner lookup is not configured"})
 		return
@@ -6568,18 +6038,12 @@ func (deps ServerDeps) handleBulkRestoreResources(w http.ResponseWriter, r *http
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	operationCtx, cancelOperation := context.WithTimeout(r.Context(), resourceLifecycleBulkMutationTimeout)
+	operationCtx, cancelOperation := context.WithTimeout(r.Context(), bulkFileChangeTimeout)
 	defer cancelOperation()
 	if err := deps.ensureUploadCatalogMigrated(operationCtx, root); err != nil {
 		writeBulkLifecycleStoreError(w, err)
 		return
 	}
-	uploadRoot, err := os.OpenRoot(root)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	defer uploadRoot.Close()
 	var request bulkLifecycleResourcesRequest
 	if !decodeJSON(w, r, &request) {
 		return
@@ -6595,7 +6059,7 @@ func (deps ServerDeps) handleBulkRestoreResources(w http.ResponseWriter, r *http
 	}
 	principal := deps.principalFromRequest(r, "")
 	for _, resourceID := range resourceIDs {
-		resource, err := ownerLookup.GetResourceForOwner(operationCtx, resourceID, principal.UserID, principal.OrgID)
+		resource, err := owners.GetResourceForOwner(operationCtx, resourceID, principal.UserID, principal.OrgID)
 		if err != nil {
 			writeBulkLifecycleStoreError(w, err)
 			return
@@ -6609,11 +6073,8 @@ func (deps ServerDeps) handleBulkRestoreResources(w http.ResponseWriter, r *http
 	records := make([]resourceRecord, 0, len(resourceIDs))
 	events := make([]domain.ResourceEventRecord, 0, len(resourceIDs))
 	for _, resourceID := range resourceIDs {
-		record, event, transitioned, err := restoreCatalogResourceWithFenceMode(
+		record, event, transitioned, err := files.Restore(
 			operationCtx,
-			uploadRoot,
-			mutations,
-			ownerLookup,
 			domain.ResourceLifecycleMutationInput{
 				ResourceID:  resourceID,
 				OwnerUserID: principal.UserID,
@@ -6850,20 +6311,19 @@ func (deps ServerDeps) handleRevokeResourceShareGrant(w http.ResponseWriter, r *
 }
 
 func (deps ServerDeps) handleServeUpload(w http.ResponseWriter, r *http.Request) {
-	root, err := deps.resolvedUploadRoot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
+	authorization, ok := deps.authorizeUploadServingRequest(w, r)
+	if !ok {
 		return
 	}
-	record, path, err := deps.findUploadResourceForRequest(r.Context(), root, deps.principalFromRequest(r, ""), chi.URLParam(r, "file_id"))
-	if err != nil {
-		writeStoreError(w, err)
+	source, ok := deps.resolveImageSource(w, r, authorization, opPreview)
+	if !ok {
 		return
 	}
+	record, path := source.record, source.path
 	// OME-Zarr is a directory, not a file — http.ServeFile below would fail on it. Render a
 	// display/preview PNG natively via the ngff-service (its /slice is the omero-aware plane
 	// render). Covers both /display and /preview, which share this handler.
-	if deps.servesViaNgff(record, path) {
+	if source.reader == readerNgff {
 		q := url.Values{}
 		for _, key := range []string{"t", "z", "channels"} {
 			if v := strings.TrimSpace(r.URL.Query().Get(key)); v != "" {
@@ -6873,17 +6333,22 @@ func (deps ServerDeps) handleServeUpload(w http.ResponseWriter, r *http.Request)
 		deps.ngffService().proxyPicture(w, r, deps.imageCache, "/slice", q, "", path)
 		return
 	}
-	if isNiftiUpload(record.OriginalName, record.ContentType) {
-		if err := serveNiftiSliceAsPNG(w, path, r, niftiDecompressedSidecarIdentity{
-			root: root, resourceID: record.FileID, sourceSHA256: record.SHA256,
+	if source.format == formatNifti {
+		if err := deps.serveNiftiSliceAsPNG(w, r, path, niftiDecompressedSidecarIdentity{
+			root: authorization.root, resourceID: record.FileID, sourceSHA256: record.SHA256,
 		}); err != nil {
-			writeError(w, http.StatusUnsupportedMediaType, err)
+			writeImageError(w, r, err)
 		}
 		return
 	}
+	serveUploadFile(w, r, record, path)
+}
+
+// serveUploadFile sends the file itself, or a PNG of it if the browser cannot show it or the request adjusts it.
+func serveUploadFile(w http.ResponseWriter, r *http.Request, record resourceRecord, path string) {
 	if uploadRequestNeedsBrowserPNG(record.OriginalName, record.ContentType, r) {
 		if err := serveUploadAsPNG(w, path, uploadPreviewTransformFromRequest(r), r); err != nil {
-			writeError(w, http.StatusUnsupportedMediaType, err)
+			writeImageError(w, r, err)
 		}
 		return
 	}
@@ -6891,28 +6356,6 @@ func (deps ServerDeps) handleServeUpload(w http.ResponseWriter, r *http.Request)
 		w.Header().Set("Content-Type", record.ContentType)
 	}
 	http.ServeFile(w, r, path)
-}
-
-func (deps ServerDeps) handleServeUploadSlice(w http.ResponseWriter, r *http.Request) {
-	// V2 direct-image uploads do not need server-side slicing; the viewer can
-	// request the original image bytes for any 2D slice plane.
-	deps.handleServeUpload(w, r)
-}
-
-func (deps ServerDeps) handleGetUploadScalarVolume(w http.ResponseWriter, r *http.Request) {
-	authorization, ok := deps.authorizeUploadServingRequest(w, r)
-	if !ok {
-		return
-	}
-	record := authorization.record
-	if !isNiftiUpload(record.OriginalName, record.ContentType) {
-		if _, ok := resolveAuthorizedUploadStorage(w, authorization); !ok {
-			return
-		}
-		writeError(w, http.StatusUnsupportedMediaType, errors.New("upload scalar volume is only available for NIfTI resources"))
-		return
-	}
-	deps.serveAuthorizedNiftiScalarVolume(w, r, authorization)
 }
 
 func (deps ServerDeps) serveAuthorizedNiftiScalarVolume(
@@ -6933,46 +6376,42 @@ func (deps ServerDeps) serveAuthorizedNiftiScalarVolume(
 		writeError(w, http.StatusBadRequest, boundsErr)
 		return
 	}
-	path, ok := resolveAuthorizedUploadStorage(w, authorization)
+	source, ok := deps.resolveImageSource(w, r, authorization, opVolume)
 	if !ok {
 		return
 	}
-	geometry, err := readNiftiHeaderGeometry(path)
+	path := source.path
+	volume, err := openNiftiVolume(path, selection.time, selection.channel, niftiDecompressedSidecarIdentity{
+		root:         authorization.root,
+		resourceID:   authorization.record.FileID,
+		sourceSHA256: authorization.record.SHA256,
+	})
 	if err != nil {
-		writeError(w, http.StatusUnsupportedMediaType, err)
+		writeImageError(w, r, err)
 		return
 	}
+	defer func() { _ = volume.Close() }()
 	if !catalogBounds {
-		if selection.time >= geometry.timeCount {
+		if selection.time >= volume.TimeCount {
 			writeError(w, http.StatusBadRequest, errors.New("NIfTI scalar volume time selector is out of range"))
 			return
 		}
-		if selection.channel >= geometry.channelCount {
+		if selection.channel >= volume.ChannelCount {
 			writeError(w, http.StatusBadRequest, errors.New("NIfTI scalar volume channel selector is out of range"))
 			return
 		}
 	}
-	sidecarIdentity := niftiDecompressedSidecarIdentity{
-		root:         authorization.root,
-		resourceID:   authorization.record.FileID,
-		sourceSHA256: authorization.record.SHA256,
-	}
-	volume, err := loadNiftiScalarVolumeAt(path, selection.time, selection.channel, sidecarIdentity)
+	release, err := scalarVolumeInFlightBudget.admit(volume.VolumeBytes())
 	if err != nil {
-		writeError(w, http.StatusUnsupportedMediaType, err)
+		writeImageError(w, r, err)
 		return
 	}
-	volumeBytes := int64(len(volume.Data))
-	if !scalarVolumeInFlightBudget.tryAcquire(volumeBytes) {
-		w.Header().Set("Retry-After", "1")
-		writeError(
-			w,
-			http.StatusServiceUnavailable,
-			errors.New("scalar volume in-flight byte budget is exhausted"),
-		)
+	defer release()
+	voxels, codes, err := volume.Load()
+	if err != nil {
+		writeImageError(w, r, err)
 		return
 	}
-	defer scalarVolumeInFlightBudget.release(volumeBytes)
 	maybeDecompressNiftiSidecar(
 		authorization.root,
 		authorization.record.FileID,
@@ -6982,16 +6421,16 @@ func (deps ServerDeps) serveAuthorizedNiftiScalarVolume(
 	)
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Cache-Control", "private, max-age=3600")
-	w.Header().Set("x-volume-time", strconv.Itoa(volume.TimeIndex))
+	w.Header().Set("x-volume-time", strconv.Itoa(volume.Time))
 	w.Header().Set("x-volume-time-count", strconv.Itoa(volume.TimeCount))
 	w.Header().Set("x-volume-width", strconv.Itoa(volume.Width))
 	w.Header().Set("x-volume-height", strconv.Itoa(volume.Height))
 	w.Header().Set("x-volume-depth", strconv.Itoa(volume.Depth))
 	w.Header().Set("x-volume-dtype", volume.DType)
 	w.Header().Set("x-volume-bytes-per-voxel", strconv.Itoa(volume.BytesPerVoxel))
-	w.Header().Set("x-volume-raw-min", formatScalarHeaderFloat(volume.RawMin))
-	w.Header().Set("x-volume-raw-max", formatScalarHeaderFloat(volume.RawMax))
-	w.Header().Set("x-volume-channel", strconv.Itoa(volume.ChannelIndex))
+	w.Header().Set("x-volume-raw-min", formatScalarHeaderFloat(codes.Min))
+	w.Header().Set("x-volume-raw-max", formatScalarHeaderFloat(codes.Max))
+	w.Header().Set("x-volume-channel", strconv.Itoa(volume.Channel))
 	w.Header().Set("x-volume-source-width", strconv.Itoa(volume.Width))
 	w.Header().Set("x-volume-source-height", strconv.Itoa(volume.Height))
 	w.Header().Set("x-volume-source-depth", strconv.Itoa(volume.Depth))
@@ -7004,89 +6443,63 @@ func (deps ServerDeps) serveAuthorizedNiftiScalarVolume(
 	// intensities: physical = slope*code + inter.
 	w.Header().Set("x-volume-scl-slope", formatScalarHeaderFloat(volume.SclSlope))
 	w.Header().Set("x-volume-scl-inter", formatScalarHeaderFloat(volume.SclInter))
-	_, _ = w.Write(volume.Data)
+	_, _ = w.Write(voxels)
 }
 
-func (deps ServerDeps) handleGetUploadHistogram(w http.ResponseWriter, r *http.Request) {
-	root, err := deps.resolvedUploadRoot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	record, path, err := deps.findUploadResourceForRequest(r.Context(), root, deps.principalFromRequest(r, ""), chi.URLParam(r, "file_id"))
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	if isNiftiUpload(record.OriginalName, record.ContentType) {
-		binCount := parseUploadHistogramBins(r)
-		channelIndex := parseUploadScalarChannelIndex(r)
-		volume, err := loadNiftiScalarVolumeAt(path, 0, channelIndex, niftiDecompressedSidecarIdentity{
+// writeNativeUploadHistogram counts what Go itself decodes: one volume of a NIfTI file or the picture of a photo or TIFF.
+func (deps ServerDeps) writeNativeUploadHistogram(w http.ResponseWriter, r *http.Request, root string, source imageSource) {
+	record, path := source.record, source.path
+	if source.format == formatNifti {
+		volume, err := openNiftiVolume(path, parseUploadHistogramTimeIndex(r), parseUploadScalarChannelIndex(r), niftiDecompressedSidecarIdentity{
 			root: root, resourceID: record.FileID, sourceSHA256: record.SHA256,
 		})
 		if err != nil {
-			writeError(w, http.StatusUnsupportedMediaType, err)
+			writeImageError(w, r, err)
 			return
 		}
-		result, err := histogramForNiftiScalarVolume(volume, binCount, parseUploadHistogramTimeIndex(r))
+		defer func() { _ = volume.Close() }()
+		codes, err := deps.niftiRange(path, volume)
 		if err != nil {
-			writeError(w, http.StatusUnsupportedMediaType, err)
+			writeImageError(w, r, err)
+			return
+		}
+		result, err := histogramForNiftiVolume(volume, codes, parseUploadHistogramBins(r))
+		if err != nil {
+			writeImageError(w, r, err)
 			return
 		}
 		result.FileID = record.FileID
 		writeJSON(w, http.StatusOK, result)
 		return
 	}
-	if !strings.HasPrefix(strings.ToLower(record.ContentType), "image/") && !isTIFFUpload(record.OriginalName, record.ContentType) {
-		writeError(w, http.StatusUnsupportedMediaType, errors.New("upload histogram is only available for image resources"))
-		return
-	}
-	img, err := decodeUploadImage(path)
+	img, release, err := decodeUploadImage(path, 0)
 	if err != nil {
-		writeError(w, http.StatusUnsupportedMediaType, err)
+		writeImageError(w, r, err)
 		return
 	}
+	defer release()
 	binCount := parseUploadHistogramBins(r)
 	channelIndices, channelsRequested := parseUploadHistogramChannels(r.URL.Query().Get("channels"), uploadHistogramDefaultChannels(img))
 	timeIndex := parseUploadHistogramTimeIndex(r)
 	result, err := histogramForUploadImage(img, binCount, channelIndices, channelsRequested, timeIndex)
 	if err != nil {
-		writeError(w, http.StatusUnsupportedMediaType, err)
+		writeImageError(w, r, err)
 		return
 	}
 	result.FileID = record.FileID
 	writeJSON(w, http.StatusOK, result)
 }
 
-func (deps ServerDeps) handleGetUploadViewer(w http.ResponseWriter, r *http.Request) {
-	root, err := deps.resolvedUploadRoot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	record, path, err := deps.findUploadResourceForRequest(r.Context(), root, deps.principalFromRequest(r, ""), chi.URLParam(r, "file_id"))
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	if isNiftiUpload(record.OriginalName, record.ContentType) {
-		deps.writeNiftiUploadViewer(w, root, record, path)
-		return
-	}
-	// The same 3D-scene arm as handleGetUploadViewerService. This path runs when
-	// the image service is unconfigured, so omitting it here would make the
-	// modality work locally and break in production. See scene3d.go.
-	if info, isScene := scene3dPeek(record, path); isScene {
-		if scene3dCanDerive(record, info) {
-			deps.enqueueScene3dDerivation(r.Context(), root, record, path, "view")
-		}
-		deps.writeScene3dViewer(w, record, info, path)
-		return
-	}
+// writeNativeUploadViewer describes what Go itself can show of an image: the first page of a TIFF, or a photo. When Go
+// cannot read the file, it writes nothing and returns false.
+func (deps ServerDeps) writeNativeUploadViewer(w http.ResponseWriter, record resourceRecord, path string) bool {
 	imageInfo := uploadImageDescriptorForPath(path, record.ContentType)
+	if imageInfo.Width == 1 && imageInfo.Height == 1 { // the placeholder for an unreadable header
+		return false
+	}
 	if imageInfo.OME != nil {
 		deps.writeOMETiffUploadViewer(w, record, imageInfo)
-		return
+		return true
 	}
 	width, height, warnings := imageInfo.Width, imageInfo.Height, imageInfo.Warnings
 	fileIDSegment := url.PathEscape(record.FileID)
@@ -7166,6 +6579,7 @@ func (deps ServerDeps) handleGetUploadViewer(w http.ResponseWriter, r *http.Requ
 			},
 		},
 	})
+	return true
 }
 
 func (deps ServerDeps) writeOMETiffUploadViewer(w http.ResponseWriter, record resourceRecord, imageInfo uploadImageDescriptor) {
@@ -7182,8 +6596,9 @@ func (deps ServerDeps) writeOMETiffUploadViewer(w http.ResponseWriter, record re
 		"histogram": "/v2/uploads/" + fileIDSegment + "/histogram",
 	}
 	selectedZ := positiveIntOr(meta.SizeZ, 1) / 2
-	selectedC := omeDefaultChannelIndex(meta)
-	channelColors := omeChannelColorStrings(meta)
+	selectedC := meta.DefaultChannel()
+	channelColors := meta.Colors()
+	spacing := meta.Spacing()
 	// OME-TIFF is non-medical microscopy: 2D-only for now. The multichannel 3D render
 	// is not shippable yet, so we lead with reliable 2D + first-class Z/T scrubbing.
 	// volume_mode stays "slice_stack" below so the 2D Z scrub still knows it is a
@@ -7193,7 +6608,7 @@ func (deps ServerDeps) writeOMETiffUploadViewer(w http.ResponseWriter, record re
 	displayCapabilities := []string{"slice_navigation", "intensity_window"}
 	viewerCapabilities := []string{"webgl_first_paint", "direct_delivery", "linear_sampling", "slice_navigation"}
 	measurementPolicy := "pixel-only"
-	if omeHasPhysicalSpacing(meta) {
+	if meta.HasSpacing() {
 		displayCapabilities = append(displayCapabilities, "physical_scale")
 		viewerCapabilities = append(viewerCapabilities, "physical_scale")
 		measurementPolicy = "spacing-aware"
@@ -7233,13 +6648,13 @@ func (deps ServerDeps) writeOMETiffUploadViewer(w http.ResponseWriter, record re
 			"z":                positiveIntOr(meta.SizeZ, 1),
 			"t":                positiveIntOr(meta.SizeT, 1),
 			"ch":               positiveIntOr(meta.SizeC, 1),
-			"pixel_depth":      omePixelDepth(meta),
-			"pixel_format":     omePixelFormat(meta),
-			"pixel_size":       []float64{positiveFloatOr(meta.PhysicalSizeX, 1), positiveFloatOr(meta.PhysicalSizeY, 1), positiveFloatOr(meta.PhysicalSizeZ, 1), 1},
+			"pixel_depth":      meta.PixelDepth(),
+			"pixel_format":     meta.PixelFormat(),
+			"pixel_size":       []float64{spacing["x"], spacing["y"], spacing["z"], 1},
 			"pixel_units":      []string{nonEmptyString(meta.PhysicalUnitX, "px"), nonEmptyString(meta.PhysicalUnitY, "px"), nonEmptyString(meta.PhysicalUnitZ, "slice"), "frame"},
 			"channel_names":    meta.ChannelNames,
 			"display_channels": []int{selectedC},
-			"channel_colors":   omeChannelColorPayload(meta),
+			"channel_colors":   omeChannelColorPayload(channelColors),
 			"units":            "physical",
 		},
 		"display_defaults": map[string]any{
@@ -7262,7 +6677,7 @@ func (deps ServerDeps) writeOMETiffUploadViewer(w http.ResponseWriter, record re
 			"dims_order":       imageInfo.DimsOrder,
 			"array_shape":      imageInfo.ArrayShape,
 			"array_dtype":      imageInfo.ArrayDType,
-			"physical_spacing": omePhysicalSpacing(meta),
+			"physical_spacing": spacing,
 			"scene":            meta.SceneName,
 			"scene_count":      positiveIntOr(meta.SceneCount, 1),
 			"header": map[string]string{
@@ -7307,27 +6722,32 @@ func (deps ServerDeps) writeOMETiffUploadViewer(w http.ResponseWriter, record re
 	})
 }
 
-func (deps ServerDeps) writeNiftiUploadViewer(w http.ResponseWriter, root string, record resourceRecord, path string) {
-	// CIFTI (.dtseries.nii et al.) is a NIfTI-2 container whose data is a
-	// grayordinate/parcel matrix, not a spatial volume. Route it to the CIFTI
-	// viewer (carpet + connectivity) instead of the slice loader. See cifti.go.
-	if info, ok := niftiCiftiPeek(path, record.OriginalName); ok {
-		deps.writeCiftiViewer(w, record, info, path)
-		return
-	}
-	sidecarIdentity := niftiDecompressedSidecarIdentity{
+func (deps ServerDeps) writeNiftiUploadViewer(w http.ResponseWriter, r *http.Request, root string, record resourceRecord, path string) {
+	volume, err := openNiftiVolume(path, 0, 0, niftiDecompressedSidecarIdentity{
 		root: root, resourceID: record.FileID, sourceSHA256: record.SHA256,
-	}
-	volume, err := loadNiftiScalarVolumeAt(path, 0, 0, sidecarIdentity)
+	})
 	if err != nil {
-		writeError(w, http.StatusUnsupportedMediaType, err)
+		writeImageError(w, r, err)
 		return
 	}
+	defer func() { _ = volume.Close() }()
+	codes, err := deps.niftiRange(path, volume)
+	if err != nil {
+		writeImageError(w, r, err)
+		return
+	}
+	physical := volume.Physical(codes)
 	// Warm the random-access sidecar for 4D series so the first time-scrub is
 	// already fast; no-op for single-timepoint or uncompressed volumes.
 	maybeDecompressNiftiSidecar(root, record.FileID, record.SHA256, path, volume.TimeCount)
-	dimsOrder := niftiScalarDimsOrder(volume)
-	arrayShape := niftiScalarArrayShape(volume)
+	dimsOrder, warnings := "ZYX", []string{}
+	if volume.TimeCount > 1 {
+		dimsOrder = "T" + dimsOrder
+		warnings = append(warnings, fmt.Sprintf("NIfTI 4D time series with %d timepoints; serving timepoint %d.", volume.TimeCount, volume.Time))
+	}
+	if volume.ChannelCount > 1 {
+		dimsOrder = "C" + dimsOrder
+	}
 	channelColors := niftiDefaultChannelColors(volume.ChannelCount)
 	displayCapabilities := []string{"slice_navigation", "histogram", "volume_context", "physical_scale", "window_level", "scalar_probe", "diagnostic_mpr", "strict_scalar_slice"}
 	viewerCapabilities := []string{"webgl_first_paint", "scalar_volume_delivery", "linear_sampling", "mpr_truth_surface", "slice_navigation", "volume_context", "physical_scale", "window_level"}
@@ -7346,27 +6766,29 @@ func (deps ServerDeps) writeNiftiUploadViewer(w http.ResponseWriter, root string
 		"slice":         "/v2/uploads/" + fileIDSegment + "/slice",
 		"scalar_volume": "/v2/uploads/" + fileIDSegment + "/scalar-volume",
 	}
+	surfaces, defaultSurface := []string{"2d", "mpr", "volume", "metadata"}, "volume"
+	if !scalarVolumeInFlightBudget.fits(volume.VolumeBytes()) {
+		delete(serviceURLs, "scalar_volume")
+		surfaces, defaultSurface = []string{"2d", "mpr", "metadata"}, "2d"
+		warnings = append(warnings, "This volume is too large for the 3D view. Its slices are shown.")
+	}
 	spacing := map[string]float64{
 		"x": volume.SpacingX,
 		"y": volume.SpacingY,
 		"z": volume.SpacingZ,
 	}
-	orientationCode, axisEnds, planeAxis := niftiOrientation(volume.Affine)
+	orientationCode, axisEnds, planeAxis := nifti.Orientation(volume.Affine)
 	orientationKnown := volume.AffineCode > 0
 	spaceUnit := volume.SpaceUnit
 	if spaceUnit == "" {
 		spaceUnit = "mm" // NIfTI's default spatial unit when xyzt_units is unset
-	}
-	effectiveSlope := volume.SclSlope
-	if effectiveSlope == 0 {
-		effectiveSlope = 1
 	}
 	orientation := map[string]any{
 		"frame":         "patient",
 		"convention":    "neurological", // on-screen left = patient left
 		"code":          orientationCode,
 		"known":         orientationKnown,
-		"affine_method": niftiAffineMethodName(volume.AffineCode),
+		"affine_method": nifti.AffineMethod(volume.AffineCode),
 		"axis_labels": map[string]any{
 			"x": map[string]string{"negative": axisEnds[0][0], "positive": axisEnds[0][1]},
 			"y": map[string]string{"negative": axisEnds[1][0], "positive": axisEnds[1][1]},
@@ -7398,29 +6820,29 @@ func (deps ServerDeps) writeNiftiUploadViewer(w http.ResponseWriter, root string
 			"Y": volume.Height,
 			"X": volume.Width,
 		},
-		"selected_indices": map[string]int{"T": volume.TimeIndex, "C": volume.ChannelIndex, "Z": volume.Depth / 2},
+		"selected_indices": map[string]int{"T": volume.Time, "C": volume.Channel, "Z": volume.Depth / 2},
 		"is_volume":        volume.Depth > 1,
 		"is_timeseries":    volume.TimeCount > 1,
 		"is_multichannel":  volume.ChannelCount > 1,
 		"service_urls":     serviceURLs,
-		"display_defaults": niftiScalarDisplayDefaults(volume, channelColors),
+		"display_defaults": niftiScalarDisplayDefaults(volume.Depth, physical, channelColors),
 		"metadata": map[string]any{
 			"reader":                   "nifti-1",
 			"dims_order":               dimsOrder,
-			"array_shape":              arrayShape,
+			"array_shape":              volume.Shape(dimsOrder),
 			"array_dtype":              volume.DType,
-			"array_min":                volume.RawMin,
-			"array_max":                volume.RawMax,
-			"intensity_stats":          map[string]float64{"min": volume.RawMin, "max": volume.RawMax},
-			"intensity_stats_physical": map[string]float64{"min": volume.physical(volume.RawMin), "max": volume.physical(volume.RawMax)},
-			"rescale_slope":            effectiveSlope,
+			"array_min":                codes.Min,
+			"array_max":                codes.Max,
+			"intensity_stats":          map[string]float64{"min": codes.Min, "max": codes.Max},
+			"intensity_stats_physical": map[string]float64{"min": physical.Min, "max": physical.Max},
+			"rescale_slope":            volume.SclSlope,
 			"rescale_intercept":        volume.SclInter,
 			"physical_spacing":         spacing,
 			"physical_spacing_unit":    spaceUnit,
 			"affine":                   affineRows,
 			"orientation_code":         orientationCode,
 			"scene_count":              1,
-			"warnings":                 volume.Warnings,
+			"warnings":                 warnings,
 			"content_type":             record.ContentType,
 			"size_bytes":               record.SizeBytes,
 			"sha256":                   record.SHA256,
@@ -7429,8 +6851,8 @@ func (deps ServerDeps) writeNiftiUploadViewer(w http.ResponseWriter, root string
 			"status":                "ready",
 			"warmup_mode":           "lazy",
 			"backend_mode":          "scalar",
-			"default_surface":       "volume",
-			"available_surfaces":    []string{"2d", "mpr", "volume", "metadata"},
+			"default_surface":       defaultSurface,
+			"available_surfaces":    surfaces,
 			"default_axis":          "z",
 			"slice_axes":            []string{"z", "y", "x"},
 			"orientation":           orientation,
@@ -7511,10 +6933,18 @@ func (deps ServerDeps) handleAdminReconcileResources(w http.ResponseWriter, r *h
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource catalog snapshot is not configured"})
 		return
 	}
-	resources, err := catalog.ListResources(r.Context(), 10000, 0)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
+	const pageSize = 1000
+	var resources []domain.ResourceRecord
+	for {
+		page, err := catalog.ListResources(r.Context(), pageSize, len(resources))
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		resources = append(resources, page...)
+		if len(page) < pageSize {
+			break
+		}
 	}
 	uploads, err := listUploadResourceEntriesWithDeps(deps, root)
 	if err != nil {
@@ -7572,7 +7002,7 @@ func (deps ServerDeps) handleAdminReconcileResources(w http.ResponseWriter, r *h
 			continue
 		}
 		info, err := os.Stat(path)
-		if err != nil || info.IsDir() {
+		if err != nil {
 			addIssue(resourceReconcileIssue{
 				IssueType:  "missing_blob",
 				Severity:   "error",
@@ -7582,13 +7012,18 @@ func (deps ServerDeps) handleAdminReconcileResources(w http.ResponseWriter, r *h
 			})
 			continue
 		}
+		// The checksum of a folder is that of the manifest that lists its files.
+		hashedPath := path
+		if info.IsDir() {
+			hashedPath = filepath.Join(path, filepath.FromSlash(treeManifestPath))
+		}
 		if strings.TrimSpace(resource.SHA256) != "" {
 			actualSHA := ""
 			if upload, ok := uploadByID[resource.ResourceID]; ok && filepath.Clean(upload.Path) == filepath.Clean(path) {
 				actualSHA = upload.SHA256
 			}
 			if actualSHA == "" {
-				actualSHA, err = sha256File(path)
+				actualSHA, err = sha256File(hashedPath)
 			}
 			if err != nil {
 				addIssue(resourceReconcileIssue{
@@ -7610,7 +7045,7 @@ func (deps ServerDeps) handleAdminReconcileResources(w http.ResponseWriter, r *h
 				})
 			}
 		}
-		if resourceNeedsPreview(resource) {
+		if !info.IsDir() && resourceNeedsPreview(resource) {
 			if err := validatePreviewSource(path); err != nil {
 				addIssue(resourceReconcileIssue{
 					IssueType:  "failed_preview",
@@ -7858,10 +7293,23 @@ func (deps ServerDeps) handleAdminOrganizations(w http.ResponseWriter, r *http.R
 		writeStoreError(w, err)
 		return
 	}
-	accounting := deps.resourceAccounting(r.Context())
+	counts, err := deps.adminStats()
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	resources, err := counts.AdminResourceStats(r.Context())
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	usageByOrg := map[string]domain.AdminResourceOwnerStats{}
+	for _, usage := range resources.Orgs {
+		usageByOrg[usage.Owner] = usage
+	}
 	summaries := make([]adminOrganizationSummary, 0, len(records))
 	for _, record := range records {
-		usage := accounting.Orgs[record.OrgID]
+		usage := usageByOrg[record.OrgID]
 		summaries = append(summaries, adminOrganizationSummary{
 			OrgID:        record.OrgID,
 			Name:         record.Name,
@@ -8017,22 +7465,20 @@ func (deps ServerDeps) handleAdminRuns(w http.ResponseWriter, r *http.Request) {
 	if !deps.ready(w) {
 		return
 	}
-	status := strings.TrimSpace(r.URL.Query().Get("status"))
-	runs, err := deps.Store.ListRuns(r.Context(), "", status, parseLimit(r, 200), parseOffset(r))
+	params := r.URL.Query()
+	runs, err := deps.Store.ListRuns(r.Context(), domain.RunListInput{
+		UserID: strings.TrimSpace(params.Get("user_id")),
+		Status: strings.TrimSpace(params.Get("status")),
+		Query:  strings.TrimSpace(params.Get("q")),
+		Limit:  parseLimit(r, 200),
+		Offset: parseOffset(r),
+	})
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	userID := strings.TrimSpace(r.URL.Query().Get("user_id"))
-	query := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
 	records := make([]adminRunRecord, 0, len(runs))
 	for _, run := range runs {
-		if userID != "" && run.UserID != userID {
-			continue
-		}
-		if query != "" && !strings.Contains(strings.ToLower(run.Goal), query) && !strings.Contains(strings.ToLower(run.RunID), query) {
-			continue
-		}
 		diagnostic, err := deps.adminRunDiagnostic(r.Context(), run, domain.Now())
 		if err != nil {
 			writeStoreError(w, err)
@@ -8173,39 +7619,12 @@ func newAdminActivityAccumulator(now time.Time) *adminActivityAccumulator {
 	return &adminActivityAccumulator{windows: windows, counters: counters}
 }
 
-func (a *adminActivityAccumulator) addMessage(ts time.Time, userID string, role string) {
-	for _, counter := range a.matchingCounters(ts) {
-		counter.messages++
-		switch strings.ToLower(strings.TrimSpace(role)) {
-		case "user":
-			counter.userMessages++
-		case "assistant":
-			counter.assistantMessages++
-		}
-		counter.addActiveUser(userID)
-	}
-}
-
 func (a *adminActivityAccumulator) addRun(ts time.Time, userID string, status domain.RunStatus) {
 	for _, counter := range a.matchingCounters(ts) {
 		counter.runs++
 		if status == domain.RunStatusFailed {
 			counter.failedRuns++
 		}
-		counter.addActiveUser(userID)
-	}
-}
-
-func (a *adminActivityAccumulator) addToolCall(ts time.Time, userID string) {
-	for _, counter := range a.matchingCounters(ts) {
-		counter.toolCalls++
-		counter.addActiveUser(userID)
-	}
-}
-
-func (a *adminActivityAccumulator) addArtifact(ts time.Time, userID string) {
-	for _, counter := range a.matchingCounters(ts) {
-		counter.artifacts++
 		counter.addActiveUser(userID)
 	}
 }
@@ -8296,14 +7715,45 @@ func (a *adminActivityAccumulator) periods() []adminActivityPeriod {
 	return periods
 }
 
-// adminAggregateStore is the store capability that lets the admin snapshot
-// be computed from grouped queries instead of per-thread and per-run fetch
-// loops. Stores without it (the in-memory dev store, test fakes) fall back
-// to the legacy loop.
-type adminAggregateStore interface {
+// adminStatsStore counts for the admin snapshot, so that it does not have to read every
+// message, event and file.
+type adminStatsStore interface {
 	AdminUserMessageStats(ctx context.Context, since24h, since7d, since30d time.Time) ([]domain.AdminUserMessageStats, error)
 	AdminUserEventStats(ctx context.Context, since24h, since7d, since30d time.Time) ([]domain.AdminUserEventStats, error)
 	AdminResourceStats(ctx context.Context) (domain.AdminResourceStats, error)
+	AdminUploadsByHour(ctx context.Context, since time.Time) ([]domain.AdminHourCount, error)
+	AdminToolUsage(ctx context.Context, since time.Time) ([]domain.AdminToolUsage, error)
+}
+
+// adminUsageHours counts hour by hour: the current one and the 23 before it.
+type adminUsageHours struct {
+	first   time.Time
+	buckets [24]adminUsageBucket
+}
+
+func newAdminUsageHours(now time.Time) *adminUsageHours {
+	hours := &adminUsageHours{first: now.UTC().Truncate(time.Hour).Add(-23 * time.Hour)}
+	for i := range hours.buckets {
+		hours.buckets[i].BucketStart = hours.first.Add(time.Duration(i) * time.Hour).Format(time.RFC3339)
+	}
+	return hours
+}
+
+// at returns the hour a time falls in, or nil when it is none of these.
+func (h *adminUsageHours) at(ts time.Time) *adminUsageBucket {
+	i := int(ts.Sub(h.first) / time.Hour)
+	if ts.Before(h.first) || i >= len(h.buckets) {
+		return nil
+	}
+	return &h.buckets[i]
+}
+
+func (deps ServerDeps) adminStats() (adminStatsStore, error) {
+	counts, ok := deps.Store.(adminStatsStore)
+	if !ok {
+		return nil, errors.New("the store cannot count for the admin screens")
+	}
+	return counts, nil
 }
 
 func (deps ServerDeps) loadAdminSnapshot(ctx context.Context) (adminSnapshot, error) {
@@ -8325,19 +7775,11 @@ func (deps ServerDeps) loadAdminSnapshot(ctx context.Context) (adminSnapshot, er
 }
 
 func (deps ServerDeps) computeAdminSnapshot(ctx context.Context) (adminSnapshot, error) {
-	if aggregates, ok := deps.Store.(adminAggregateStore); ok {
-		return deps.loadAdminSnapshotAggregate(ctx, aggregates, domain.Now())
+	counts, err := deps.adminStats()
+	if err != nil {
+		return adminSnapshot{}, err
 	}
-	return deps.loadAdminSnapshotLegacy(ctx, domain.Now())
-}
-
-// loadAdminSnapshotAggregate mirrors loadAdminSnapshotLegacy exactly (the
-// equivalence is covered by TestAdminSnapshotAggregateMatchesLegacy) but
-// sources message totals, tool/artifact activity, and resource accounting
-// from grouped store queries, and only checks staleness on watchable runs
-// from their latest event, instead of fetching every thread's messages and
-// every run's events.
-func (deps ServerDeps) loadAdminSnapshotAggregate(ctx context.Context, aggregates adminAggregateStore, now time.Time) (adminSnapshot, error) {
+	now := domain.Now()
 	since := now.Add(-24 * time.Hour)
 	since7d := now.Add(-7 * 24 * time.Hour)
 	since30d := now.Add(-30 * 24 * time.Hour)
@@ -8347,19 +7789,33 @@ func (deps ServerDeps) loadAdminSnapshotAggregate(ctx context.Context, aggregate
 		return adminSnapshot{}, err
 	}
 	threads := threadPage.Threads
-	runs, err := deps.Store.ListRuns(ctx, "", "", 10000, 0)
+	runs, err := deps.Store.ListRuns(ctx, domain.RunListInput{Limit: 10000})
 	if err != nil {
 		return adminSnapshot{}, err
 	}
-	resourceStats, err := aggregates.AdminResourceStats(ctx)
+	resourceStats, err := counts.AdminResourceStats(ctx)
 	if err != nil {
 		return adminSnapshot{}, err
 	}
-	messageStats, err := aggregates.AdminUserMessageStats(ctx, since, since7d, since30d)
+	messageStats, err := counts.AdminUserMessageStats(ctx, since, since7d, since30d)
 	if err != nil {
 		return adminSnapshot{}, err
 	}
-	eventStats, err := aggregates.AdminUserEventStats(ctx, since, since7d, since30d)
+	eventStats, err := counts.AdminUserEventStats(ctx, since, since7d, since30d)
+	if err != nil {
+		return adminSnapshot{}, err
+	}
+	hours := newAdminUsageHours(now)
+	uploadsByHour, err := counts.AdminUploadsByHour(ctx, hours.first)
+	if err != nil {
+		return adminSnapshot{}, err
+	}
+	for _, uploads := range uploadsByHour {
+		if hour := hours.at(uploads.Hour); hour != nil {
+			hour.Uploads = uploads.Count
+		}
+	}
+	toolUsage, err := counts.AdminToolUsage(ctx, since7d)
 	if err != nil {
 		return adminSnapshot{}, err
 	}
@@ -8388,6 +7844,9 @@ func (deps ServerDeps) loadAdminSnapshotAggregate(ctx context.Context, aggregate
 		for _, record := range records {
 			summary := adminUser(users, record.UserID)
 			applyAccountToAdminUser(summary, record)
+			if hour := hours.at(record.CreatedAt); hour != nil {
+				hour.NewUsers++
+			}
 		}
 	}
 	userSeen24h := map[string]bool{}
@@ -8427,7 +7886,6 @@ func (deps ServerDeps) loadAdminSnapshotAggregate(ctx context.Context, aggregate
 	runsFailed24h := 0
 	runningRuns := 0
 	staleRunningRuns := 0
-	toolUsage := map[string]*adminToolUsageRecord{}
 	issues := []adminIssueRecord{}
 	for _, run := range runs {
 		user := adminUser(users, run.UserID)
@@ -8484,6 +7942,15 @@ func (deps ServerDeps) loadAdminSnapshotAggregate(ctx context.Context, aggregate
 				runsFailed24h++
 			}
 		}
+		if hour := hours.at(run.CreatedAt); hour != nil {
+			hour.RunsTotal++
+			switch run.Status {
+			case domain.RunStatusSucceeded:
+				hour.RunsSucceeded++
+			case domain.RunStatusFailed:
+				hour.RunsFailed++
+			}
+		}
 		if run.Status == domain.RunStatusFailed {
 			issues = append(issues, adminIssueRecord{
 				IssueType:      "failed_run",
@@ -8496,36 +7963,14 @@ func (deps ServerDeps) loadAdminSnapshotAggregate(ctx context.Context, aggregate
 				Metadata:       domain.JSONMap{"status": string(run.Status)},
 			})
 		}
-		for _, toolName := range metadataStringSlice(run.Metadata["selected_tool_names"]) {
-			record := toolUsage[toolName]
-			if record == nil {
-				record = &adminToolUsageRecord{ToolName: toolName}
-				toolUsage[toolName] = record
-			}
-			record.Count++
-			if run.Status == domain.RunStatusSucceeded {
-				record.Succeeded++
-			}
-			if run.Status == domain.RunStatusFailed {
-				record.Failed++
-			}
-		}
 	}
 
-	resourceUsers := map[string]resourceOwnerAccounting{}
 	for _, owner := range resourceStats.Users {
-		resourceUsers[owner.Owner] = resourceOwnerAccounting{Uploads: owner.Uploads, StorageBytes: owner.StorageBytes}
+		user := adminUser(users, owner.Owner)
+		user.Uploads += owner.Uploads
+		user.StorageBytes += owner.StorageBytes
 	}
-	resourceProjectUsage := map[string]resourceOwnerAccounting{}
-	for _, owner := range resourceStats.Projects {
-		resourceProjectUsage[owner.Owner] = resourceOwnerAccounting{Uploads: owner.Uploads, StorageBytes: owner.StorageBytes}
-	}
-	for userID, usage := range resourceUsers {
-		user := adminUser(users, userID)
-		user.Uploads += usage.Uploads
-		user.StorageBytes += usage.StorageBytes
-	}
-	resourceProjects := resourceOwnerSummaries(resourceProjectUsage)
+	resourceProjects := resourceOwnerSummaries(resourceStats.Projects)
 	userList := make([]adminUserSummary, 0, len(users))
 	for _, user := range users {
 		userList = append(userList, *user)
@@ -8538,12 +7983,11 @@ func (deps ServerDeps) loadAdminSnapshotAggregate(ctx context.Context, aggregate
 		return issueList[i].OccurredAt > issueList[j].OccurredAt
 	})
 	toolList := make([]adminToolUsageRecord, 0, len(toolUsage))
-	for _, record := range toolUsage {
-		toolList = append(toolList, *record)
+	for _, tool := range toolUsage {
+		toolList = append(toolList, adminToolUsageRecord{
+			ToolName: tool.ToolName, Count: tool.Runs, Succeeded: tool.Succeeded, Failed: tool.Failed,
+		})
 	}
-	sort.Slice(toolList, func(i, j int) bool {
-		return toolList[i].Count > toolList[j].Count
-	})
 	successRate := 0.0
 	if runs24h > 0 {
 		successRate = float64(runsSucceeded24h) / float64(runs24h)
@@ -8574,16 +8018,9 @@ func (deps ServerDeps) loadAdminSnapshotAggregate(ctx context.Context, aggregate
 			TotalStorageBytes:          resourceStats.ActiveBytes,
 			AvgMessagesPerConversation: avgMessages,
 		},
-		UploadSessions: uploadSessionMetrics,
-		Activity:       activity.periods(),
-		UsageLast24h: []adminUsageBucket{{
-			BucketStart:   since.UTC().Format(time.RFC3339Nano),
-			RunsTotal:     runs24h,
-			RunsSucceeded: runsSucceeded24h,
-			RunsFailed:    runsFailed24h,
-			Uploads:       resourceStats.ActiveResources,
-			NewUsers:      len(userSeen24h),
-		}},
+		UploadSessions:   uploadSessionMetrics,
+		Activity:         activity.periods(),
+		UsageLast24h:     hours.buckets[:],
 		ToolUsage7d:      toolList,
 		Workers:          workers,
 		Users:            userList,
@@ -8592,268 +8029,13 @@ func (deps ServerDeps) loadAdminSnapshotAggregate(ctx context.Context, aggregate
 	}, nil
 }
 
-func (deps ServerDeps) loadAdminSnapshotLegacy(ctx context.Context, now time.Time) (adminSnapshot, error) {
-	since := now.Add(-24 * time.Hour)
-	activity := newAdminActivityAccumulator(now)
-	threadPage, err := deps.Store.ListThreads(ctx, 10000, 0, "")
-	if err != nil {
-		return adminSnapshot{}, err
-	}
-	threads := threadPage.Threads
-	runs, err := deps.Store.ListRuns(ctx, "", "", 10000, 0)
-	if err != nil {
-		return adminSnapshot{}, err
-	}
-	resourceAccounting := deps.resourceAccounting(ctx)
-	uploadSessionMetrics := domain.UploadSessionOperationalMetrics{}
-	if metricsStore, ok := deps.Store.(uploadSessionOperationalMetricsStore); ok {
-		uploadSessionMetrics, err = metricsStore.UploadSessionOperationalMetrics(ctx)
-		if err != nil {
-			return adminSnapshot{}, err
-		}
-	}
-	workers := []adminWorkerRecord{}
-	if workerStore, ok := deps.Store.(workerHeartbeatStore); ok {
-		records, err := workerStore.ListWorkerHeartbeats(ctx, 250)
-		if err != nil {
-			return adminSnapshot{}, err
-		}
-		workers = adminWorkerRecords(records, now)
-	}
-
-	users := map[string]*adminUserSummary{}
-	if accounts, ok := deps.Store.(accountStore); ok {
-		records, err := accounts.ListUsers(ctx, 10000, "")
-		if err != nil {
-			return adminSnapshot{}, err
-		}
-		for _, record := range records {
-			summary := adminUser(users, record.UserID)
-			applyAccountToAdminUser(summary, record)
-		}
-	}
-	userSeen24h := map[string]bool{}
-	totalMessages := 0
-	messages24h := 0
-	userMessages24h := 0
-	assistantMessages24h := 0
-	conversationsStarted24h := 0
-	for _, thread := range threads {
-		user := adminUser(users, thread.UserID)
-		user.Conversations++
-		updateLastActivity(user, thread.UpdatedAt)
-		if thread.CreatedAt.After(since) {
-			conversationsStarted24h++
-			userSeen24h[user.UserID] = true
-		}
-		messages, err := deps.Store.ListThreadMessages(ctx, thread.ThreadID)
-		if err != nil {
-			return adminSnapshot{}, err
-		}
-		user.Messages += len(messages)
-		totalMessages += len(messages)
-		for _, message := range messages {
-			activity.addMessage(message.CreatedAt, user.UserID, message.Role)
-			if message.CreatedAt.Before(since) {
-				continue
-			}
-			messages24h++
-			switch message.Role {
-			case "assistant":
-				assistantMessages24h++
-			case "user":
-				userMessages24h++
-			}
-			userSeen24h[user.UserID] = true
-		}
-	}
-
-	runs24h := 0
-	runsSucceeded24h := 0
-	runsFailed24h := 0
-	runningRuns := 0
-	staleRunningRuns := 0
-	toolUsage := map[string]*adminToolUsageRecord{}
-	issues := []adminIssueRecord{}
-	for _, run := range runs {
-		diagnostic, err := deps.adminRunDiagnostic(ctx, run, now)
-		if err != nil {
-			return adminSnapshot{}, err
-		}
-		user := adminUser(users, run.UserID)
-		user.RunsTotal++
-		updateLastActivity(user, run.UpdatedAt)
-		activity.addRun(run.CreatedAt, user.UserID, run.Status)
-		if run.UpdatedAt.After(since) {
-			userSeen24h[user.UserID] = true
-		}
-		switch run.Status {
-		case domain.RunStatusRunning, domain.RunStatusQueued, domain.RunStatusWaitingForInput, domain.RunStatusWaitingForTask:
-			user.RunsRunning++
-			runningRuns++
-			if diagnostic.Stale {
-				staleRunningRuns++
-			}
-		case domain.RunStatusFailed:
-			user.RunsFailed++
-		case domain.RunStatusSucceeded:
-			user.RunsSucceeded++
-		}
-		if run.CreatedAt.After(since) {
-			runs24h++
-			if run.Status == domain.RunStatusSucceeded {
-				runsSucceeded24h++
-			}
-			if run.Status == domain.RunStatusFailed {
-				runsFailed24h++
-			}
-		}
-		if run.Status == domain.RunStatusFailed {
-			issues = append(issues, adminIssueRecord{
-				IssueType:      "failed_run",
-				Severity:       "high",
-				UserID:         run.UserID,
-				RunID:          run.RunID,
-				ConversationID: run.ThreadID,
-				Message:        firstNonEmpty(run.Error, "Run failed."),
-				OccurredAt:     run.UpdatedAt.UTC().Format(time.RFC3339Nano),
-				Metadata:       domain.JSONMap{"status": string(run.Status)},
-			})
-		}
-		if diagnostic.Stale {
-			leaseWorkerID, leaseExpiresAt, _ := leaseTimeFields(diagnostic.Lease)
-			issues = append(issues, adminIssueRecord{
-				IssueType:      "stalled_run",
-				Severity:       "high",
-				UserID:         run.UserID,
-				RunID:          run.RunID,
-				ConversationID: run.ThreadID,
-				Message:        firstNonEmpty(diagnostic.StaleReason, "Run has not emitted worker progress recently."),
-				OccurredAt:     diagnostic.LastActivityAt.UTC().Format(time.RFC3339Nano),
-				Metadata: domain.JSONMap{
-					"status":                    string(run.Status),
-					"last_event_kind":           valueOrEmpty(diagnostic.LastEventKind),
-					"last_event_at":             timePtrString(diagnostic.LastEventAt),
-					"last_event_sequence":       int64PtrValue(diagnostic.LastEventSequence),
-					"last_activity_age_seconds": diagnostic.LastActivityAgeSeconds,
-					"stale_after_seconds":       adminStaleRunThreshold.Seconds(),
-					"lease_worker_id":           valueOrEmpty(leaseWorkerID),
-					"lease_expires_at":          valueOrEmpty(leaseExpiresAt),
-					"lease_active":              diagnostic.LeaseActive,
-					"lease_expired":             diagnostic.LeaseExpired,
-				},
-			})
-		}
-		for _, event := range diagnostic.Events {
-			eventTS := event.TS
-			if eventTS.IsZero() {
-				eventTS = run.CreatedAt
-			}
-			switch event.EventKind {
-			case "tool_call.started":
-				activity.addToolCall(eventTS, user.UserID)
-			case "artifact.created":
-				activity.addArtifact(eventTS, user.UserID)
-			}
-		}
-		for _, toolName := range metadataStringSlice(run.Metadata["selected_tool_names"]) {
-			record := toolUsage[toolName]
-			if record == nil {
-				record = &adminToolUsageRecord{ToolName: toolName}
-				toolUsage[toolName] = record
-			}
-			record.Count++
-			if run.Status == domain.RunStatusSucceeded {
-				record.Succeeded++
-			}
-			if run.Status == domain.RunStatusFailed {
-				record.Failed++
-			}
-		}
-	}
-
-	for userID, usage := range resourceAccounting.Users {
-		user := adminUser(users, userID)
-		user.Uploads += usage.Uploads
-		user.StorageBytes += usage.StorageBytes
-	}
-	resourceProjects := resourceOwnerSummaries(resourceAccounting.Projects)
-	userList := make([]adminUserSummary, 0, len(users))
-	for _, user := range users {
-		userList = append(userList, *user)
-	}
-	sort.Slice(userList, func(i, j int) bool {
-		return userList[i].RunsTotal > userList[j].RunsTotal
-	})
-	issueList := issues
-	sort.Slice(issueList, func(i, j int) bool {
-		return issueList[i].OccurredAt > issueList[j].OccurredAt
-	})
-	toolList := make([]adminToolUsageRecord, 0, len(toolUsage))
-	for _, record := range toolUsage {
-		toolList = append(toolList, *record)
-	}
-	sort.Slice(toolList, func(i, j int) bool {
-		return toolList[i].Count > toolList[j].Count
-	})
-	successRate := 0.0
-	if runs24h > 0 {
-		successRate = float64(runsSucceeded24h) / float64(runs24h)
-	}
-	avgMessages := 0.0
-	if len(threads) > 0 {
-		avgMessages = float64(totalMessages) / float64(len(threads))
-	}
-	return adminSnapshot{
-		GeneratedAt: now.UTC().Format(time.RFC3339Nano),
-		KPIs: adminPlatformKPIs{
-			TotalUsers:                 len(users),
-			ActiveUsers24h:             len(userSeen24h),
-			TotalConversations:         len(threads),
-			ConversationsStarted24h:    conversationsStarted24h,
-			TotalMessages:              totalMessages,
-			MessagesLast24h:            messages24h,
-			UserMessagesLast24h:        userMessages24h,
-			AssistantMessagesLast24h:   assistantMessages24h,
-			TotalRuns:                  len(runs),
-			RunsLast24h:                runs24h,
-			SuccessRateLast24h:         successRate,
-			RunningRuns:                runningRuns,
-			StaleRunningRuns:           staleRunningRuns,
-			FailedRuns24h:              runsFailed24h,
-			TotalUploads:               resourceAccounting.ActiveResources,
-			SoftDeletedUploads:         resourceAccounting.SoftDeletedResources,
-			TotalStorageBytes:          resourceAccounting.ActiveBytes,
-			AvgMessagesPerConversation: avgMessages,
-		},
-		UploadSessions: uploadSessionMetrics,
-		Activity:       activity.periods(),
-		UsageLast24h: []adminUsageBucket{{
-			BucketStart:   since.UTC().Format(time.RFC3339Nano),
-			RunsTotal:     runs24h,
-			RunsSucceeded: runsSucceeded24h,
-			RunsFailed:    runsFailed24h,
-			Uploads:       resourceAccounting.ActiveResources,
-			NewUsers:      len(userSeen24h),
-		}},
-		ToolUsage7d:      toolList,
-		Workers:          workers,
-		Users:            userList,
-		ResourceProjects: resourceProjects,
-		Issues:           issueList,
-	}, nil
-}
-
-func resourceOwnerSummaries(values map[string]resourceOwnerAccounting) []adminResourceOwnerSummary {
-	summaries := make([]adminResourceOwnerSummary, 0, len(values))
-	for id, usage := range values {
-		if strings.TrimSpace(id) == "" {
-			continue
-		}
+func resourceOwnerSummaries(owners []domain.AdminResourceOwnerStats) []adminResourceOwnerSummary {
+	summaries := make([]adminResourceOwnerSummary, 0, len(owners))
+	for _, owner := range owners {
 		summaries = append(summaries, adminResourceOwnerSummary{
-			ID:           id,
-			Uploads:      usage.Uploads,
-			StorageBytes: usage.StorageBytes,
+			ID:           owner.Owner,
+			Uploads:      owner.Uploads,
+			StorageBytes: owner.StorageBytes,
 		})
 	}
 	sort.Slice(summaries, func(i, j int) bool {
@@ -8901,7 +8083,6 @@ func adminWorkerRecords(workers []domain.WorkerHeartbeatRecord, now time.Time) [
 }
 
 type adminRunDiagnostic struct {
-	Events                     []domain.RunEventRecord
 	LastEventKind              *string
 	LastEventAt                *time.Time
 	LastEventSequence          *int64
@@ -8932,7 +8113,6 @@ func (deps ServerDeps) adminRunDiagnostic(ctx context.Context, run domain.RunRec
 		return adminRunDiagnostic{}, err
 	}
 	diagnostic := adminRunDiagnostic{
-		Events:         events,
 		LastActivityAt: run.UpdatedAt,
 		EventCount:     len(events),
 	}
@@ -9293,342 +8473,6 @@ func metadataStringSlice(value any) []string {
 	default:
 		return nil
 	}
-}
-
-func (deps ServerDeps) uploadStats() (int, int64) {
-	if catalog, ok := deps.resourceCatalogStore(); ok {
-		stats, err := catalog.ResourceStorageStats(context.Background())
-		if err == nil {
-			return stats.TotalResources, stats.TotalBytes
-		}
-	}
-	root, err := deps.resolvedUploadRoot()
-	if err != nil {
-		return 0, 0
-	}
-	resources, err := listUploadResourcesWithDeps(deps, root)
-	if err != nil {
-		return 0, 0
-	}
-	var size int64
-	for _, resource := range resources {
-		size += resource.SizeBytes
-	}
-	return len(resources), size
-}
-
-type resourceQuotaError struct {
-	ScopeType        string `json:"scope_type"`
-	ScopeID          string `json:"scope_id"`
-	ProjectID        string `json:"project_id,omitempty"`
-	LimitResources   int    `json:"limit_resources,omitempty"`
-	CurrentResources int    `json:"current_resources"`
-	LimitBytes       int64  `json:"limit_bytes,omitempty"`
-	CurrentBytes     int64  `json:"current_bytes"`
-	RequestedBytes   int64  `json:"requested_bytes"`
-}
-
-func (err *resourceQuotaError) Error() string {
-	if err == nil {
-		return "resource quota exceeded"
-	}
-	scope := strings.TrimSpace(err.ScopeType)
-	if scope == "" {
-		scope = "resource"
-	}
-	if err.ScopeID != "" {
-		return fmt.Sprintf("%s resource quota exceeded for %s", scope, err.ScopeID)
-	}
-	return fmt.Sprintf("%s resource quota exceeded", scope)
-}
-
-func writeResourceQuotaError(w http.ResponseWriter, err error) {
-	var quotaErr *resourceQuotaError
-	if errors.As(err, &quotaErr) {
-		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{
-			"error": "resource_quota_exceeded",
-			"quota": quotaErr,
-		})
-		return
-	}
-	writeError(w, http.StatusInternalServerError, err)
-}
-
-// enforceResourceQuota refuses new files that would exceed a limit of their owner, organization or project.
-func (deps ServerDeps) enforceResourceQuota(ctx context.Context, principal requestPrincipal, projectID string, requestedResources int, requestedBytes int64) error {
-	userID := strings.TrimSpace(principal.UserID)
-	if userID == "" {
-		userID = "local-user"
-	}
-	projectID = strings.TrimSpace(projectID)
-	// Lazy full-catalog accounting is the fallback for stores without scoped aggregates;
-	// the real stores implement resourceQuotaUsageStore so a quota check stays O(indexed
-	// aggregate) instead of loading (and capping at 100k) the whole catalog per upload.
-	var accounting *resourceAccountingSummary
-	loadAccounting := func() resourceAccountingSummary {
-		if accounting == nil {
-			summary := deps.resourceAccounting(ctx)
-			accounting = &summary
-		}
-		return *accounting
-	}
-	usageFor := func(scope, id string) (resourceOwnerAccounting, error) {
-		usageStore, ok := deps.Store.(resourceQuotaUsageStore)
-		if !ok {
-			switch scope {
-			case "user":
-				return loadAccounting().Users[id], nil
-			case "org":
-				return loadAccounting().Orgs[id], nil
-			default:
-				return loadAccounting().Projects[id], nil
-			}
-		}
-		var count int
-		var bytes int64
-		var err error
-		switch scope {
-		case "user":
-			count, bytes, err = usageStore.ResourceUsageForOwner(ctx, id)
-		case "org":
-			count, bytes, err = usageStore.ResourceUsageForOrg(ctx, id)
-		default:
-			count, bytes, err = usageStore.ResourceUsageForProject(ctx, id)
-		}
-		if err != nil {
-			return resourceOwnerAccounting{}, err
-		}
-		return resourceOwnerAccounting{Uploads: count, StorageBytes: bytes}, nil
-	}
-	checkScope := func(scope, scopeID string, quota resourceQuotaLimits) error {
-		usage, err := usageFor(scope, scopeID)
-		if err != nil {
-			return err
-		}
-		return checkResourceQuota(scope, scopeID, projectID, quota, usage, requestedResources, requestedBytes)
-	}
-	if accounts, ok := deps.Store.(accountStore); ok {
-		if account, found, err := accounts.GetUserByID(ctx, userID); err != nil {
-			return err
-		} else if found {
-			if quota := resourceQuotaFromMetadata(account.Metadata); resourceQuotaConfigured(quota) {
-				if err := checkScope("user", userID, quota); err != nil {
-					return err
-				}
-			}
-			if quota, ok := projectResourceQuotaFromMetadata(account.Metadata, projectID); ok && resourceQuotaConfigured(quota) {
-				if err := checkScope("project", projectID, quota); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	orgID := strings.TrimSpace(principal.OrgID)
-	if orgID != "" {
-		if org, found, err := deps.organizationByID(ctx, orgID); err != nil {
-			return err
-		} else if found {
-			if quota := resourceQuotaFromMetadata(org.Metadata); resourceQuotaConfigured(quota) {
-				if err := checkScope("org", orgID, quota); err != nil {
-					return err
-				}
-			}
-			if quota, ok := projectResourceQuotaFromMetadata(org.Metadata, projectID); ok && resourceQuotaConfigured(quota) {
-				if err := checkScope("project", projectID, quota); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	return nil
-}
-
-func (deps ServerDeps) organizationByID(ctx context.Context, orgID string) (domain.Organization, bool, error) {
-	orgID = strings.TrimSpace(orgID)
-	if orgID == "" {
-		return domain.Organization{}, false, nil
-	}
-	orgs, ok := deps.Store.(organizationStore)
-	if !ok {
-		return domain.Organization{}, false, nil
-	}
-	if lookup, ok := deps.Store.(organizationLookupStore); ok {
-		return lookup.GetOrganization(ctx, orgID)
-	}
-	records, err := orgs.ListOrganizations(ctx, 10000, "")
-	if err != nil {
-		return domain.Organization{}, false, err
-	}
-	for _, record := range records {
-		if strings.TrimSpace(record.OrgID) == orgID {
-			return record, true, nil
-		}
-	}
-	return domain.Organization{}, false, nil
-}
-
-type resourceQuotaLimits struct {
-	limitResources int
-	limitBytes     int64
-}
-
-func resourceQuotaConfigured(quota resourceQuotaLimits) bool {
-	return quota.limitResources > 0 || quota.limitBytes > 0
-}
-
-func checkResourceQuota(scopeType string, scopeID string, projectID string, quota resourceQuotaLimits, usage resourceOwnerAccounting, requestedResources int, requestedBytes int64) error {
-	if quota.limitResources > 0 && usage.Uploads+requestedResources > quota.limitResources {
-		return &resourceQuotaError{
-			ScopeType:        scopeType,
-			ScopeID:          scopeID,
-			ProjectID:        projectID,
-			LimitResources:   quota.limitResources,
-			CurrentResources: usage.Uploads,
-			CurrentBytes:     usage.StorageBytes,
-			RequestedBytes:   requestedBytes,
-		}
-	}
-	if quota.limitBytes > 0 && usage.StorageBytes+requestedBytes > quota.limitBytes {
-		return &resourceQuotaError{
-			ScopeType:        scopeType,
-			ScopeID:          scopeID,
-			ProjectID:        projectID,
-			LimitBytes:       quota.limitBytes,
-			CurrentResources: usage.Uploads,
-			CurrentBytes:     usage.StorageBytes,
-			RequestedBytes:   requestedBytes,
-		}
-	}
-	return nil
-}
-
-func resourceQuotaFromMetadata(metadata domain.JSONMap) resourceQuotaLimits {
-	return resourceQuotaLimits{
-		limitResources: metadataInt(metadata, "resource_quota_count", "resource_max_count", "max_resources"),
-		limitBytes:     metadataInt64(metadata, "resource_quota_bytes", "resource_max_bytes", "max_resource_bytes"),
-	}
-}
-
-func projectResourceQuotaFromMetadata(metadata domain.JSONMap, projectID string) (resourceQuotaLimits, bool) {
-	projectID = strings.TrimSpace(projectID)
-	if projectID == "" {
-		return resourceQuotaLimits{}, false
-	}
-	for _, key := range []string{"resource_project_quotas", "project_resource_quotas"} {
-		raw, ok := metadata[key]
-		if !ok {
-			continue
-		}
-		quotas, ok := raw.(map[string]any)
-		if !ok {
-			if typed, ok := raw.(domain.JSONMap); ok {
-				quotas = map[string]any(typed)
-			}
-		}
-		if quotas == nil {
-			continue
-		}
-		payload, ok := quotas[projectID]
-		if !ok {
-			continue
-		}
-		switch typed := payload.(type) {
-		case map[string]any:
-			return resourceQuotaFromMetadata(domain.JSONMap(typed)), true
-		case domain.JSONMap:
-			return resourceQuotaFromMetadata(typed), true
-		}
-	}
-	return resourceQuotaLimits{}, false
-}
-
-func metadataInt(metadata domain.JSONMap, keys ...string) int {
-	value := metadataInt64(metadata, keys...)
-	if value <= 0 {
-		return 0
-	}
-	if value > int64(^uint(0)>>1) {
-		return int(^uint(0) >> 1)
-	}
-	return int(value)
-}
-
-func metadataInt64(metadata domain.JSONMap, keys ...string) int64 {
-	for _, key := range keys {
-		raw, ok := metadata[key]
-		if !ok {
-			continue
-		}
-		switch typed := raw.(type) {
-		case int:
-			return int64(typed)
-		case int64:
-			return typed
-		case float64:
-			return int64(typed)
-		case json.Number:
-			parsed, _ := typed.Int64()
-			return parsed
-		case string:
-			parsed, err := strconv.ParseInt(strings.TrimSpace(typed), 10, 64)
-			if err == nil {
-				return parsed
-			}
-		}
-	}
-	return 0
-}
-
-func (deps ServerDeps) resourceAccounting(ctx context.Context) resourceAccountingSummary {
-	accounting := resourceAccountingSummary{
-		Users:    map[string]resourceOwnerAccounting{},
-		Orgs:     map[string]resourceOwnerAccounting{},
-		Projects: map[string]resourceOwnerAccounting{},
-	}
-	if catalog, ok := deps.Store.(resourceCatalogAdminStore); ok {
-		resources, err := catalog.ListResources(ctx, 100000, 0)
-		if err == nil {
-			for _, resource := range resources {
-				switch strings.TrimSpace(resource.Status) {
-				case "deleted":
-					accounting.SoftDeletedResources++
-					continue
-				case "active":
-				default:
-					continue
-				}
-				accounting.ActiveResources++
-				accounting.ActiveBytes += resource.SizeBytes
-				userID := strings.TrimSpace(resource.OwnerUserID)
-				if userID == "" {
-					userID = "local-user"
-				}
-				owner := accounting.Users[userID]
-				owner.Uploads++
-				owner.StorageBytes += resource.SizeBytes
-				accounting.Users[userID] = owner
-				orgID := strings.TrimSpace(resource.OwnerOrgID)
-				if orgID != "" {
-					org := accounting.Orgs[orgID]
-					org.Uploads++
-					org.StorageBytes += resource.SizeBytes
-					accounting.Orgs[orgID] = org
-				}
-				projectID := strings.TrimSpace(resource.ProjectID)
-				if projectID != "" {
-					project := accounting.Projects[projectID]
-					project.Uploads++
-					project.StorageBytes += resource.SizeBytes
-					accounting.Projects[projectID] = project
-				}
-			}
-			return accounting
-		}
-	}
-	uploads, bytes := deps.uploadStats()
-	accounting.ActiveResources = uploads
-	accounting.ActiveBytes = bytes
-	return accounting
 }
 
 func (deps ServerDeps) handleNotConfigured(message string) http.HandlerFunc {
@@ -10363,22 +9207,6 @@ func (deps ServerDeps) resourceCatalogStore() (resourceCatalogStore, bool) {
 	return catalog, ok
 }
 
-func (deps ServerDeps) resourceOwnerLookupStore() (resourceOwnerLookupStore, bool) {
-	if deps.Store == nil {
-		return nil, false
-	}
-	lookup, ok := deps.Store.(resourceOwnerLookupStore)
-	return lookup, ok
-}
-
-func (deps ServerDeps) resourceLifecycleMutationStore() (resourceLifecycleMutationStore, bool) {
-	if deps.Store == nil {
-		return nil, false
-	}
-	mutations, ok := deps.Store.(resourceLifecycleMutationStore)
-	return mutations, ok
-}
-
 func (deps ServerDeps) resourceCollectionStore() (resourceCollectionStore, bool) {
 	if deps.Store == nil {
 		return nil, false
@@ -10403,14 +9231,7 @@ func (deps ServerDeps) ensureUploadCatalogMigrated(ctx context.Context, root str
 	state := stateValue.(*uploadCatalogMigrationState)
 	state.mu.Lock()
 	if state.done {
-		startReconciliation := state.reconciliationNeeded && !state.reconciliationActive
-		if startReconciliation {
-			state.reconciliationActive = true
-		}
 		state.mu.Unlock()
-		if startReconciliation {
-			go deps.runUploadCatalogReconciliation(root, state)
-		}
 		return nil
 	}
 	attempt := state.migration
@@ -10441,146 +9262,14 @@ func (deps ServerDeps) runUploadCatalogMigration(
 	migrateCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	err := deps.migrateUploadCatalog(migrateCtx, root)
 	cancel()
-	startReconciliation := false
 	state.mu.Lock()
 	attempt.err = err
 	if state.migration == attempt {
 		state.migration = nil
-		if err == nil {
-			state.done = true
-			// A restart may inherit durable reconciliation intents. Process them in
-			// a bounded background worker without scanning on the request path.
-			state.reconciliationNeeded = true
-			if !state.reconciliationActive {
-				state.reconciliationActive = true
-				startReconciliation = true
-			}
-		}
+		state.done = err == nil
 	}
 	close(attempt.done)
 	state.mu.Unlock()
-	if startReconciliation {
-		go deps.runUploadCatalogReconciliation(root, state)
-	}
-}
-
-func (deps ServerDeps) requestUploadCatalogReconciliation(root string) {
-	stateValue, _ := uploadCatalogMigrations.LoadOrStore(root, &uploadCatalogMigrationState{})
-	state := stateValue.(*uploadCatalogMigrationState)
-	state.mu.Lock()
-	state.reconciliationNeeded = true
-	start := state.done && !state.reconciliationActive
-	if start {
-		state.reconciliationActive = true
-	}
-	state.mu.Unlock()
-	if start {
-		go deps.runUploadCatalogReconciliation(root, state)
-	}
-}
-
-func (deps ServerDeps) runUploadCatalogReconciliation(root string, state *uploadCatalogMigrationState) {
-	retryDelay := 100 * time.Millisecond
-	for {
-		state.mu.Lock()
-		if !state.reconciliationNeeded {
-			state.reconciliationActive = false
-			state.mu.Unlock()
-			return
-		}
-		state.reconciliationNeeded = false
-		state.mu.Unlock()
-
-		reconcileCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-		err := deps.reconcileUploadCatalogIntents(reconcileCtx, root)
-		cancel()
-		if err != nil {
-			state.mu.Lock()
-			state.reconciliationNeeded = true
-			state.mu.Unlock()
-			slog.Warn("upload catalog reconciliation retrying", "root", root, "retry_in", retryDelay, "error", err)
-			time.Sleep(retryDelay)
-			if retryDelay < time.Minute {
-				retryDelay *= 2
-				if retryDelay > time.Minute {
-					retryDelay = time.Minute
-				}
-			}
-			continue
-		}
-		retryDelay = 100 * time.Millisecond
-	}
-}
-
-func (deps ServerDeps) reconcileUploadCatalogIntents(ctx context.Context, root string) error {
-	uploadRoot, err := os.OpenRoot(root)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	defer uploadRoot.Close()
-	intentRoot, err := uploadRoot.OpenRoot(resourceCatalogReconciliationDir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	defer intentRoot.Close()
-	directory, err := intentRoot.Open(".")
-	if err != nil {
-		return err
-	}
-	defer directory.Close()
-	const suffix = ".catalog-reconcile.json"
-	var reconciliationErrors []error
-	for {
-		entries, readErr := directory.ReadDir(128)
-		for _, entry := range entries {
-			entryErr := func() error {
-				name := entry.Name()
-				if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || !strings.HasSuffix(name, suffix) {
-					return fmt.Errorf("invalid catalog reconciliation entry %q", name)
-				}
-				resourceID := strings.TrimSuffix(name, suffix)
-				if !safeResourceLifecycleID(resourceID) || resourceCatalogReconciliationIntentName(resourceID) != name {
-					return fmt.Errorf("invalid catalog reconciliation resource %q", resourceID)
-				}
-				intent, err := readUploadCatalogReconciliationIntent(root, resourceID)
-				if err != nil {
-					return err
-				}
-				if err := validateManagedSourcePath(uploadRoot, intent.SourceRelative, false); err != nil {
-					return fmt.Errorf("catalog reconciliation source %q: %w", resourceID, err)
-				}
-				path := filepath.Join(root, intent.SourceRelative)
-				record, err := uploadResourceFromPathWithDeps(deps, root, path)
-				if err != nil {
-					return fmt.Errorf("catalog reconciliation source %q: %w", resourceID, err)
-				}
-				if record.FileID != resourceID || normalizedResourcePrincipal(record.Principal) != intent.Principal {
-					return fmt.Errorf("catalog reconciliation identity mismatch for %q", resourceID)
-				}
-				if err := deps.catalogResourceRecordAtPathWithEventMetadata(
-					ctx, root, path, record, "resource.reconciled", nil,
-				); err != nil {
-					return err
-				}
-				return nil
-			}()
-			if entryErr != nil {
-				reconciliationErrors = append(reconciliationErrors, entryErr)
-			}
-		}
-		if errors.Is(readErr, io.EOF) {
-			return errors.Join(reconciliationErrors...)
-		}
-		if readErr != nil {
-			return readErr
-		}
-	}
 }
 
 func (deps ServerDeps) migrateUploadCatalog(ctx context.Context, root string) error {
@@ -10679,10 +9368,6 @@ func (deps ServerDeps) migrateUploadCatalog(ctx context.Context, root string) er
 	return nil
 }
 
-func (deps ServerDeps) catalogUploadedFile(ctx context.Context, root string, record uploadedFileRecord, eventType string) error {
-	return deps.catalogUploadedFileWithEventMetadata(ctx, root, record, eventType, nil)
-}
-
 func (deps ServerDeps) catalogUploadedFileWithEventMetadata(ctx context.Context, root string, record uploadedFileRecord, eventType string, eventMetadata domain.JSONMap) error {
 	resource, _, err := findUploadResourceWithDeps(deps, root, record.FileID)
 	if err != nil {
@@ -10700,27 +9385,7 @@ func (deps ServerDeps) catalogUploadedFileWithEventMetadata(ctx context.Context,
 		contentType != "application/octet-stream" {
 		resource.ContentType = contentType
 	}
-	resource.TrustedSourceRunID = record.TrustedSourceRunID
 	return deps.catalogResourceRecordWithEventMetadata(ctx, root, resource, eventType, eventMetadata)
-}
-
-func (deps ServerDeps) catalogUploadedFileAtPath(ctx context.Context, root string, path string, record uploadedFileRecord, eventType string) error {
-	resource := resourceRecord{
-		FileID:             record.FileID,
-		OriginalName:       record.OriginalName,
-		ContentType:        contentTypeForUpload(record.OriginalName, record.ContentType),
-		SizeBytes:          record.SizeBytes,
-		SHA256:             record.SHA256,
-		CreatedAt:          record.CreatedAt,
-		SourceType:         "upload",
-		ResourceKind:       resourceKindForContent(record.OriginalName, record.ContentType),
-		SourceURI:          record.SourceURI,
-		ProjectID:          record.ProjectID,
-		PreviewURL:         record.PreviewURL,
-		Principal:          record.Principal,
-		TrustedSourceRunID: record.TrustedSourceRunID,
-	}
-	return deps.catalogResourceRecordAtPathWithEventMetadata(ctx, root, path, resource, eventType, nil)
 }
 
 func (deps ServerDeps) catalogResourceRecordWithEventMetadata(ctx context.Context, root string, record resourceRecord, eventType string, eventMetadata domain.JSONMap) error {
@@ -10810,7 +9475,7 @@ func (deps ServerDeps) catalogResourceRecordAtPathWithEventMetadata(ctx context.
 		ContentType:  record.ContentType,
 		SizeBytes:    record.SizeBytes,
 		SHA256:       record.SHA256,
-		StorageURI:   fileStorageURI(path),
+		StorageURI:   resources.StorageURI(path),
 		StoragePath:  filepath.Base(path),
 		SourceType:   record.SourceType,
 		ResourceKind: record.ResourceKind,
@@ -10832,10 +9497,6 @@ func (deps ServerDeps) catalogResourceRecordAtPathWithEventMetadata(ctx context.
 			return err
 		}
 	}
-	if err := removeUploadCatalogReconciliationIntent(root, resource.ResourceID); err != nil {
-		slog.WarnContext(ctx, "cataloged resource retains a stale reconciliation intent",
-			"resource_id", resource.ResourceID, "error", err)
-	}
 	deps.recordResourceEvent(ctx, resource.ResourceID, requestPrincipal{
 		UserID: record.Principal.UserID,
 		OrgID:  record.Principal.OrgID,
@@ -10851,43 +9512,39 @@ func uploadCatalogMetadataForPath(path string, record resourceRecord) domain.JSO
 	metadata := domain.JSONMap{
 		"source": "upload_store",
 	}
-	if sourceRunID := strings.TrimSpace(record.TrustedSourceRunID); sourceRunID != "" {
-		metadata["source_run_id"] = sourceRunID
-		metadata["source_authority"] = "trusted_worker_run"
-	}
 	if header := uploadImageHeaderMetadataForPath(path, record); len(header) > 0 {
 		metadata["image_header"] = header
 	}
-	if exif := uploadEXIFMetadataForPath(path, record.ContentType); len(exif) > 0 {
-		metadata["exif"] = exif
+	if exif := tiffmeta.EXIF(path, record.ContentType); len(exif) > 0 {
+		metadata["exif"] = domain.JSONMap(exif)
 	}
 	return metadata
 }
 
 func uploadImageHeaderMetadataForPath(path string, record resourceRecord) domain.JSONMap {
 	if isNiftiUpload(record.OriginalName, record.ContentType) {
-		geom, err := readNiftiHeaderGeometry(path)
+		geom, err := nifti.ReadGeometry(path)
 		if err != nil {
 			return nil
 		}
-		dimsOrder := niftiGeometryDimsOrder(geom)
+		dimsOrder := geom.DimsOrder()
 		return domain.JSONMap{
 			"reader":                 "nifti-1",
-			"width":                  float64(geom.width),
-			"height":                 float64(geom.height),
-			"depth":                  float64(geom.depth),
-			"time_count":             float64(geom.timeCount),
-			"channel_count":          float64(geom.channelCount),
+			"width":                  float64(geom.Width),
+			"height":                 float64(geom.Height),
+			"depth":                  float64(geom.Depth),
+			"time_count":             float64(geom.TimeCount),
+			"channel_count":          float64(geom.ChannelCount),
 			"dims_order":             dimsOrder,
-			"array_shape":            niftiGeometryArrayShape(geom, dimsOrder),
-			"array_dtype":            geom.dtype,
-			"bytes_per_voxel":        float64(geom.bytesPerVoxel),
-			"physical_spacing":       domain.JSONMap{"x": geom.spacingX, "y": geom.spacingY, "z": geom.spacingZ},
-			"physical_spacing_unit":  geom.spaceUnit,
-			"voxel_offset":           float64(geom.voxOffset),
-			"rescale_slope":          geom.sclSlope,
-			"rescale_intercept":      geom.sclInter,
-			"affine_method":          niftiAffineMethodName(geom.affineCode),
+			"array_shape":            intsAsJSONNumbers(geom.Shape(dimsOrder)),
+			"array_dtype":            geom.DType,
+			"bytes_per_voxel":        float64(geom.BytesPerVoxel),
+			"physical_spacing":       domain.JSONMap{"x": geom.SpacingX, "y": geom.SpacingY, "z": geom.SpacingZ},
+			"physical_spacing_unit":  geom.SpaceUnit,
+			"voxel_offset":           float64(geom.VoxelOffset),
+			"rescale_slope":          geom.SclSlope,
+			"rescale_intercept":      geom.SclInter,
+			"affine_method":          nifti.AffineMethod(geom.AffineCode),
 			"content_type":           record.ContentType,
 			"size_bytes":             float64(record.SizeBytes),
 			"sha256":                 record.SHA256,
@@ -10919,7 +9576,7 @@ func uploadImageHeaderMetadataForPath(path string, record resourceRecord) domain
 		"source_metadata_reader": "catalog_header",
 	}
 	if descriptor.OME != nil {
-		header["physical_spacing"] = omePhysicalSpacing(descriptor.OME)
+		header["physical_spacing"] = descriptor.OME.Spacing()
 		header["scene"] = descriptor.OME.SceneName
 		header["scene_count"] = float64(positiveIntOr(descriptor.OME.SceneCount, 1))
 		header["microscopy"] = domain.JSONMap{
@@ -10983,10 +9640,6 @@ func parseResourceCreatedAt(value string) time.Time {
 		return domain.Now()
 	}
 	return parsed.UTC()
-}
-
-func fileStorageURI(path string) string {
-	return (&url.URL{Scheme: "file", Path: filepath.Clean(path)}).String()
 }
 
 func (deps ServerDeps) recordResourceEvent(ctx context.Context, resourceID string, principal requestPrincipal, eventType string, metadata domain.JSONMap) {
@@ -11065,108 +9718,6 @@ func uploadSessionEventMetadata(session domain.UploadSessionRecord) domain.JSONM
 	return metadata
 }
 
-func saveUploadedFile(root string, header *multipart.FileHeader, principal requestPrincipal, projectID string) (uploadedFileRecord, error) {
-	source, err := header.Open()
-	if err != nil {
-		return uploadedFileRecord{}, err
-	}
-	defer source.Close()
-
-	fileID := domain.NewID("file")
-	originalName := safeOriginalFilename(header.Filename)
-	target := filepath.Join(root, fileID+"__"+originalName)
-	if !resources.PathIsUnderRoot(root, target) {
-		return uploadedFileRecord{}, errUnsafeArtifactPath
-	}
-	destination, err := os.Create(target)
-	if err != nil {
-		return uploadedFileRecord{}, err
-	}
-	hasher := sha256.New()
-	size, copyErr := io.Copy(io.MultiWriter(destination, hasher), source)
-	closeErr := destination.Close()
-	if copyErr != nil {
-		_ = os.Remove(target)
-		return uploadedFileRecord{}, copyErr
-	}
-	if closeErr != nil {
-		_ = os.Remove(target)
-		return uploadedFileRecord{}, closeErr
-	}
-	info, err := os.Stat(target)
-	if err != nil {
-		return uploadedFileRecord{}, err
-	}
-	if info.Size() > 0 {
-		size = info.Size()
-	}
-	if err := writeUploadMetadataRecord(root, fileID, uploadMetadataRecord{Principal: principal.record(), ProjectID: strings.TrimSpace(projectID)}); err != nil {
-		_ = os.Remove(target)
-		return uploadedFileRecord{}, err
-	}
-	return uploadedFileRecord{
-		FileID:       fileID,
-		OriginalName: originalName,
-		ContentType:  contentTypeForUpload(originalName, header.Header.Get("Content-Type")),
-		SizeBytes:    size,
-		SHA256:       hex.EncodeToString(hasher.Sum(nil)),
-		CreatedAt:    info.ModTime().UTC().Format(time.RFC3339Nano),
-		PreviewURL:   "/v2/uploads/" + url.PathEscape(fileID) + "/preview",
-		ProjectID:    strings.TrimSpace(projectID),
-		Principal:    principal.record(),
-	}, nil
-}
-
-func removeUploadedFile(ctx context.Context, root string, fileID string, sourcePath string) error {
-	if !safeResourceLifecycleID(fileID) {
-		return errors.New("unsafe upload id")
-	}
-	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
-	defer cancel()
-	uploadRoot, err := os.OpenRoot(root)
-	if err != nil {
-		return err
-	}
-	defer uploadRoot.Close()
-	sourceRelative := ""
-	if strings.TrimSpace(sourcePath) != "" {
-		var ok bool
-		sourceRelative, ok = relativePathUnderRoot(root, sourcePath)
-		if !ok {
-			return errUnsafeArtifactPath
-		}
-	}
-	if err := validateManagedSourcePath(uploadRoot, sourceRelative, true); err != nil {
-		return err
-	}
-	lock, err := acquireResourceLifecycleCleanupLock(cleanupCtx, uploadRoot, fileID, "")
-	if err != nil {
-		return err
-	}
-	defer lock.release()
-	if err := validateManagedSourcePath(uploadRoot, sourceRelative, true); err != nil {
-		return err
-	}
-	if err := ensureResourceFilesystemTombstone(uploadRoot, fileID); err != nil {
-		return err
-	}
-	if err := removeResourceFilesystemDeleteFence(uploadRoot, fileID); err != nil {
-		return err
-	}
-	if _, err := removeOwnedResourceNamespace(uploadRoot, fileID, sourceRelative); err != nil {
-		return err
-	}
-	return lock.removePath()
-}
-
-func rollbackUncatalogedUpload(ctx context.Context, root string, record uploadedFileRecord) error {
-	sourcePath := filepath.Join(root, record.FileID+"__"+record.OriginalName)
-	if err := writeUploadDeletionIntent(root, record.FileID, sourcePath, record.Principal); err != nil {
-		return err
-	}
-	return removeUploadedFile(ctx, root, record.FileID, sourcePath)
-}
-
 func uploadMetadataPath(root string, fileID string) string {
 	return filepath.Join(root, ".meta", fileID+".json")
 }
@@ -11182,304 +9733,6 @@ type uploadMetadataRecord struct {
 	ProjectID  string          `json:"project_id,omitempty"`
 }
 
-type uploadDeletionIntent struct {
-	ResourceID     string          `json:"resource_id"`
-	SourceRelative string          `json:"source_relative"`
-	Principal      principalRecord `json:"principal"`
-	CreatedAt      time.Time       `json:"created_at"`
-}
-
-type uploadCatalogReconciliationIntent struct {
-	ResourceID     string          `json:"resource_id"`
-	SourceRelative string          `json:"source_relative"`
-	Principal      principalRecord `json:"principal"`
-	CreatedAt      time.Time       `json:"created_at"`
-}
-
-func readUploadCatalogReconciliationIntent(root string, resourceID string) (uploadCatalogReconciliationIntent, error) {
-	if !safeResourceLifecycleID(resourceID) {
-		return uploadCatalogReconciliationIntent{}, store.ErrNotFound
-	}
-	uploadRoot, err := os.OpenRoot(root)
-	if err != nil {
-		return uploadCatalogReconciliationIntent{}, err
-	}
-	defer uploadRoot.Close()
-	intentRoot, err := uploadRoot.OpenRoot(resourceCatalogReconciliationDir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return uploadCatalogReconciliationIntent{}, store.ErrNotFound
-		}
-		return uploadCatalogReconciliationIntent{}, err
-	}
-	defer intentRoot.Close()
-	name := resourceCatalogReconciliationIntentName(resourceID)
-	file, err := intentRoot.Open(name)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return uploadCatalogReconciliationIntent{}, store.ErrNotFound
-		}
-		return uploadCatalogReconciliationIntent{}, err
-	}
-	info, statErr := file.Stat()
-	pathInfo, pathErr := intentRoot.Lstat(name)
-	if statErr != nil || pathErr != nil || !info.Mode().IsRegular() ||
-		!pathInfo.Mode().IsRegular() || !os.SameFile(info, pathInfo) {
-		_ = file.Close()
-		return uploadCatalogReconciliationIntent{}, errors.New("invalid catalog reconciliation intent")
-	}
-	payload, readErr := io.ReadAll(io.LimitReader(file, 1<<20))
-	closeErr := file.Close()
-	if readErr != nil {
-		return uploadCatalogReconciliationIntent{}, readErr
-	}
-	if closeErr != nil {
-		return uploadCatalogReconciliationIntent{}, closeErr
-	}
-	var intent uploadCatalogReconciliationIntent
-	if err := json.Unmarshal(payload, &intent); err != nil {
-		return uploadCatalogReconciliationIntent{}, fmt.Errorf("decode catalog reconciliation intent: %w", err)
-	}
-	intent.ResourceID = strings.TrimSpace(intent.ResourceID)
-	if intent.ResourceID != resourceID {
-		return uploadCatalogReconciliationIntent{}, errors.New("catalog reconciliation intent resource mismatch")
-	}
-	intent.SourceRelative, err = cleanRootRelativePath(intent.SourceRelative)
-	if err != nil {
-		return uploadCatalogReconciliationIntent{}, errors.New("invalid catalog reconciliation source")
-	}
-	intent.Principal = normalizedResourcePrincipal(intent.Principal)
-	return intent, nil
-}
-
-func readUploadDeletionIntent(root string, resourceID string) (uploadDeletionIntent, error) {
-	if !safeResourceLifecycleID(resourceID) {
-		return uploadDeletionIntent{}, store.ErrNotFound
-	}
-	uploadRoot, err := os.OpenRoot(root)
-	if err != nil {
-		return uploadDeletionIntent{}, err
-	}
-	defer uploadRoot.Close()
-	metaRoot, err := uploadRoot.OpenRoot(resourceMetaDir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return uploadDeletionIntent{}, store.ErrNotFound
-		}
-		return uploadDeletionIntent{}, err
-	}
-	defer metaRoot.Close()
-	file, err := metaRoot.Open(resourceDeletionIntentName(resourceID))
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return uploadDeletionIntent{}, store.ErrNotFound
-		}
-		return uploadDeletionIntent{}, err
-	}
-	defer file.Close()
-	info, statErr := file.Stat()
-	pathInfo, pathErr := metaRoot.Lstat(resourceDeletionIntentName(resourceID))
-	if statErr != nil || pathErr != nil || !info.Mode().IsRegular() ||
-		!pathInfo.Mode().IsRegular() || !os.SameFile(info, pathInfo) {
-		return uploadDeletionIntent{}, errors.New("invalid upload deletion intent")
-	}
-	payload, err := io.ReadAll(io.LimitReader(file, 1<<20))
-	if err != nil {
-		return uploadDeletionIntent{}, err
-	}
-	var intent uploadDeletionIntent
-	if err := json.Unmarshal(payload, &intent); err != nil {
-		return uploadDeletionIntent{}, fmt.Errorf("decode upload deletion intent: %w", err)
-	}
-	intent.ResourceID = strings.TrimSpace(intent.ResourceID)
-	if intent.ResourceID != resourceID {
-		return uploadDeletionIntent{}, errors.New("upload deletion intent resource mismatch")
-	}
-	intent.SourceRelative, err = cleanRootRelativePath(intent.SourceRelative)
-	if err != nil {
-		return uploadDeletionIntent{}, errors.New("invalid upload deletion intent source")
-	}
-	intent.Principal = normalizedResourcePrincipal(intent.Principal)
-	return intent, nil
-}
-
-func writeUploadDeletionIntent(root string, resourceID string, sourcePath string, principal principalRecord) error {
-	if !safeResourceLifecycleID(resourceID) {
-		return errors.New("unsafe upload deletion id")
-	}
-	sourceRelative, ok := relativePathUnderRoot(root, sourcePath)
-	if !ok {
-		return errUnsafeArtifactPath
-	}
-	principal = normalizedResourcePrincipal(principal)
-	intent := uploadDeletionIntent{
-		ResourceID: resourceID, SourceRelative: sourceRelative, Principal: principal, CreatedAt: domain.Now(),
-	}
-	payload, err := json.Marshal(intent)
-	if err != nil {
-		return err
-	}
-	uploadRoot, err := os.OpenRoot(root)
-	if err != nil {
-		return err
-	}
-	defer uploadRoot.Close()
-	if err := uploadRoot.MkdirAll(resourceMetaDir, 0o700); err != nil {
-		return err
-	}
-	metaRoot, err := uploadRoot.OpenRoot(resourceMetaDir)
-	if err != nil {
-		return err
-	}
-	defer metaRoot.Close()
-	name := resourceDeletionIntentName(resourceID)
-	file, err := metaRoot.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
-	if err != nil {
-		if !errors.Is(err, os.ErrExist) {
-			return err
-		}
-		existing, readErr := readUploadDeletionIntent(root, resourceID)
-		if readErr != nil {
-			return readErr
-		}
-		if existing.SourceRelative != intent.SourceRelative || existing.Principal != intent.Principal {
-			return errors.New("upload deletion intent conflicts with existing ownership")
-		}
-		return nil
-	}
-	created := true
-	defer func() {
-		if created {
-			_ = metaRoot.Remove(name)
-		}
-	}()
-	if _, err := file.Write(append(payload, '\n')); err != nil {
-		_ = file.Close()
-		return err
-	}
-	if err := file.Sync(); err != nil {
-		_ = file.Close()
-		return err
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	if err := syncRootDirectory(metaRoot); err != nil {
-		return err
-	}
-	created = false
-	return nil
-}
-
-func writeUploadCatalogReconciliationIntent(root string, record uploadedFileRecord) error {
-	resourceID := strings.TrimSpace(record.FileID)
-	if !safeResourceLifecycleID(resourceID) {
-		return errors.New("unsafe catalog reconciliation id")
-	}
-	sourcePath := filepath.Join(root, resourceID+"__"+record.OriginalName)
-	sourceRelative, ok := relativePathUnderRoot(root, sourcePath)
-	if !ok {
-		return errUnsafeArtifactPath
-	}
-	intent := uploadCatalogReconciliationIntent{
-		ResourceID: resourceID, SourceRelative: sourceRelative,
-		Principal: normalizedResourcePrincipal(record.Principal), CreatedAt: domain.Now(),
-	}
-	payload, err := json.Marshal(intent)
-	if err != nil {
-		return err
-	}
-	uploadRoot, err := os.OpenRoot(root)
-	if err != nil {
-		return err
-	}
-	defer uploadRoot.Close()
-	if err := uploadRoot.MkdirAll(resourceCatalogReconciliationDir, 0o700); err != nil {
-		return err
-	}
-	intentRoot, err := uploadRoot.OpenRoot(resourceCatalogReconciliationDir)
-	if err != nil {
-		return err
-	}
-	defer intentRoot.Close()
-	name := resourceCatalogReconciliationIntentName(resourceID)
-	file, err := intentRoot.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
-	if err != nil {
-		if !errors.Is(err, os.ErrExist) {
-			return err
-		}
-		existing, readErr := readUploadCatalogReconciliationIntent(root, resourceID)
-		if readErr != nil {
-			return readErr
-		}
-		if existing.ResourceID != intent.ResourceID || existing.SourceRelative != intent.SourceRelative ||
-			existing.Principal != intent.Principal {
-			return errors.New("catalog reconciliation intent conflicts with existing ownership")
-		}
-		return nil
-	}
-	created := true
-	defer func() {
-		if created {
-			_ = intentRoot.Remove(name)
-		}
-	}()
-	if _, err := file.Write(append(payload, '\n')); err != nil {
-		_ = file.Close()
-		return err
-	}
-	if err := file.Sync(); err != nil {
-		_ = file.Close()
-		return err
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	if err := syncRootDirectory(intentRoot); err != nil {
-		return err
-	}
-	created = false
-	return nil
-}
-
-func removeUploadCatalogReconciliationIntent(root string, resourceID string) error {
-	if !safeResourceLifecycleID(resourceID) {
-		return errors.New("unsafe catalog reconciliation id")
-	}
-	uploadRoot, err := os.OpenRoot(root)
-	if err != nil {
-		return err
-	}
-	defer uploadRoot.Close()
-	intentRoot, err := uploadRoot.OpenRoot(resourceCatalogReconciliationDir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	defer intentRoot.Close()
-	if err := intentRoot.Remove(resourceCatalogReconciliationIntentName(resourceID)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return syncRootDirectory(intentRoot)
-}
-
-func pendingUploadDeletionSourceForRequest(
-	root string,
-	resourceID string,
-	principal requestPrincipal,
-) (string, error) {
-	intent, err := readUploadDeletionIntent(root, resourceID)
-	if err != nil {
-		return "", err
-	}
-	if !resourceVisibleToPrincipal(resourceRecord{FileID: resourceID, Principal: intent.Principal}, principal) {
-		return "", store.ErrNotFound
-	}
-	return filepath.Join(root, intent.SourceRelative), nil
-}
-
 func writeUploadMetadataRecord(root string, fileID string, payload uploadMetadataRecord) error {
 	if !safeUploadID(fileID) {
 		return errors.New("unsafe upload metadata id")
@@ -11493,10 +9746,10 @@ func writeUploadMetadataRecord(root string, fileID string, payload uploadMetadat
 		return err
 	}
 	defer uploadRoot.Close()
-	if err := uploadRoot.MkdirAll(resourceMetaDir, 0o700); err != nil {
+	if err := uploadRoot.MkdirAll(resources.MetaDir, 0o700); err != nil {
 		return err
 	}
-	metaRoot, err := uploadRoot.OpenRoot(resourceMetaDir)
+	metaRoot, err := uploadRoot.OpenRoot(resources.MetaDir)
 	if err != nil {
 		return err
 	}
@@ -11527,11 +9780,7 @@ func writeUploadMetadataRecord(root string, fileID string, payload uploadMetadat
 		return err
 	}
 	published = true
-	return syncRootDirectory(metaRoot)
-}
-
-func readUploadPrincipal(root string, fileID string) principalRecord {
-	return readUploadMetadata(root, fileID).Principal
+	return resources.SyncDirectory(metaRoot)
 }
 
 func readUploadMetadata(root string, fileID string) uploadMetadataRecord {
@@ -11556,26 +9805,6 @@ func readUploadMetadata(root string, fileID string) uploadMetadataRecord {
 type uploadResourceEntry struct {
 	resourceRecord
 	Path string
-}
-
-func listUploadResources(root string) ([]resourceRecord, error) {
-	return listUploadResourcesWithDeps(ServerDeps{}, root)
-}
-
-func listUploadResourcesWithDeps(deps ServerDeps, root string) ([]resourceRecord, error) {
-	entries, err := listUploadResourceEntriesWithDeps(deps, root)
-	if err != nil {
-		return nil, err
-	}
-	resources := make([]resourceRecord, 0, len(entries))
-	for _, entry := range entries {
-		resources = append(resources, entry.resourceRecord)
-	}
-	return resources, nil
-}
-
-func listUploadResourceEntries(root string) ([]uploadResourceEntry, error) {
-	return listUploadResourceEntriesWithDeps(ServerDeps{}, root)
 }
 
 func listUploadResourceEntriesWithDeps(deps ServerDeps, root string) ([]uploadResourceEntry, error) {
@@ -11608,10 +9837,6 @@ func listUploadResourceEntriesWithDeps(deps ServerDeps, root string) ([]uploadRe
 		return resources[i].CreatedAt > resources[j].CreatedAt
 	})
 	return resources, nil
-}
-
-func findUploadResource(root string, fileID string) (resourceRecord, string, error) {
-	return findUploadResourceWithDeps(ServerDeps{}, root, fileID)
 }
 
 func findUploadResourceWithDeps(deps ServerDeps, root string, fileID string) (resourceRecord, string, error) {
@@ -11648,30 +9873,24 @@ func findUploadResourceWithDeps(deps ServerDeps, root string, fileID string) (re
 }
 
 func (deps ServerDeps) findUploadResourceForRequest(ctx context.Context, root string, principal requestPrincipal, fileID string) (resourceRecord, string, error) {
-	if catalog, ok := deps.resourceCatalogStore(); ok {
-		if err := deps.ensureUploadCatalogMigrated(ctx, root); err != nil {
-			return resourceRecord{}, "", err
-		}
-		resource, err := catalog.GetResourceForUser(ctx, fileID, principal.UserID, principal.OrgID)
-		if err != nil {
-			return resourceRecord{}, "", err
-		}
-		record := deps.resourceRecordFromCatalog(root, resource)
-		path, err := resolveCatalogResourcePath(root, resource)
-		if err != nil {
-			return record, "", err
-		}
-		if _, err := os.Stat(path); err != nil {
-			return record, "", store.ErrNotFound
-		}
-		return record, path, nil
+	catalog, ok := deps.resourceCatalogStore()
+	if !ok {
+		return resourceRecord{}, "", store.ErrNotFound
 	}
-	record, path, err := findUploadResourceWithDeps(deps, root, fileID)
+	if err := deps.ensureUploadCatalogMigrated(ctx, root); err != nil {
+		return resourceRecord{}, "", err
+	}
+	resource, err := catalog.GetResourceForUser(ctx, fileID, principal.UserID, principal.OrgID)
 	if err != nil {
 		return resourceRecord{}, "", err
 	}
-	if !resourceVisibleToPrincipal(record, principal) {
-		return resourceRecord{}, "", store.ErrNotFound
+	record := deps.resourceRecordFromCatalog(root, resource)
+	path, err := resolveCatalogResourcePath(root, resource)
+	if err != nil {
+		return record, "", err
+	}
+	if _, err := os.Stat(path); err != nil {
+		return record, "", store.ErrNotFound
 	}
 	return record, path, nil
 }
@@ -11747,53 +9966,44 @@ func resourceRecordFromCatalogState(resource domain.ResourceRecord, stagedLocall
 	return record
 }
 
+// resourceThumbnailCapability reports whether handleServeResourceThumbnail can draw the file now, and what the thumbnail
+// does under the pointer.
 func (deps ServerDeps) resourceThumbnailCapability(root string, record resourceRecord, path string, stagedLocally bool) (bool, string) {
 	if !stagedLocally || strings.TrimSpace(path) == "" {
 		return false, ""
 	}
-	if resourceIsCifti(record, path) {
-		if _, err := ciftiThumbnailPreflight(path); err != nil {
-			return false, ""
-		}
-		return true, "static"
-	}
-	if isNiftiUpload(record.OriginalName, record.ContentType) {
-		if _, err := niftiThumbnailPreflight(path); err != nil {
-			return false, ""
-		}
-		return true, "static"
-	}
-	if goNativeThumbnailable(record) {
-		if err := boundedRasterThumbnailPreflight(path); err == nil {
-			return true, "static"
-		}
-		if _, committed := committedThumbnailDerivative(root, record, path); deps.imageServiceConfigured() && committed {
-			return true, "static"
-		}
+	source, err := deps.imageSource(record, path, opThumbnail)
+	if err != nil {
 		return false, ""
 	}
-	if format := specialFormatForResource(record, path); format != nil && format.Serve == "ngff" {
-		if strings.TrimSpace(deps.NgffServiceURL) != "" {
-			return true, "z_scrub"
-		}
+	derived := func() bool {
+		_, committed := committedThumbnailDerivative(root, record, path)
+		return committed
+	}
+	ready, interaction := true, "static"
+	switch source.format {
+	case formatCifti:
+		ready = cifti.CheckThumbnail(path) == nil
+	case formatNifti:
+		_, err := niftiThumbnailPreflight(path)
+		ready = err == nil
+	case formatPhoto:
+		ready = rasterhead.Check(path) == nil || source.standIn == readerImage && derived()
+	case formatOMEZarr:
+		interaction = "z_scrub"
+	case formatVideo:
+		interaction = "video_hover"
+	default:
+		ready, interaction = derived(), "z_scrub"
+	}
+	if !ready {
 		return false, ""
 	}
-	if isVideoUpload(record.OriginalName, record.ContentType) {
-		if deps.imageServiceConfigured() {
-			return true, "video_hover"
-		}
-		return false, ""
-	}
-	if isScientificThumbnailCandidate(record) && deps.imageServiceConfigured() {
-		if _, committed := committedThumbnailDerivative(root, record, path); committed {
-			return true, "z_scrub"
-		}
-	}
-	return false, ""
+	return true, interaction
 }
 
-func (deps ServerDeps) uploadedFileRecordFromCatalog(root string, resource domain.ResourceRecord) uploadedFileRecord {
-	record := deps.resourceRecordFromCatalog(root, resource)
+func uploadedFileRecordFromCatalog(resource domain.ResourceRecord) uploadedFileRecord {
+	record := resourceRecordFromCatalogState(resource, true)
 	return uploadedFileRecord{
 		FileID:       record.FileID,
 		OriginalName: record.OriginalName,
@@ -11823,7 +10033,7 @@ func resolveCatalogResourcePath(root string, resource domain.ResourceRecord) (st
 		}
 	}
 	if strings.TrimSpace(resource.ResourceID) != "" && strings.TrimSpace(resource.OriginalName) != "" {
-		candidates = append(candidates, filepath.Join(root, resource.ResourceID+"__"+safeOriginalFilename(resource.OriginalName)))
+		candidates = append(candidates, filepath.Join(root, resource.ResourceID+"__"+resources.SafeFilename(resource.OriginalName)))
 	}
 	for _, candidate := range candidates {
 		resolved := filepath.Clean(candidate)
@@ -11859,14 +10069,10 @@ func validatePreviewSource(path string) error {
 		return err
 	}
 	defer file.Close()
-	if _, _, err := image.DecodeConfig(file); err != nil {
+	if _, _, err := openUploadImage(file, 0); err != nil {
 		return fmt.Errorf("image preview source could not be decoded: %w", err)
 	}
 	return nil
-}
-
-func uploadResourceFromPath(root string, path string) (resourceRecord, error) {
-	return uploadResourceFromPathWithDeps(ServerDeps{}, root, path)
 }
 
 func uploadResourceFromPathWithDeps(deps ServerDeps, root string, path string) (resourceRecord, error) {
@@ -11932,95 +10138,7 @@ type uploadImageDescriptor struct {
 	ArrayShape   []int
 	ArrayDType   string
 	Warnings     []string
-	OME          *omeTIFFMetadata
-}
-
-func uploadImageDimensions(path string) (int, int, []string) {
-	descriptor := uploadImageDescriptorForPath(path, "")
-	return descriptor.Width, descriptor.Height, descriptor.Warnings
-}
-
-type omeTIFFMetadata struct {
-	DimensionOrder  string
-	SizeT           int
-	SizeC           int
-	SizeZ           int
-	SizeY           int
-	SizeX           int
-	PixelType       string
-	SignificantBits int
-	PhysicalSizeX   float64
-	PhysicalSizeY   float64
-	PhysicalSizeZ   float64
-	PhysicalUnitX   string
-	PhysicalUnitY   string
-	PhysicalUnitZ   string
-	SceneName       string
-	SceneCount      int
-	ChannelNames    []string
-	ChannelColors   []string
-	Channels        []omeChannelMetadata
-	TiffData        map[omePlaneKey]int
-}
-
-type omeChannelMetadata struct {
-	Name             string
-	Fluor            string
-	Color            string
-	IlluminationType string
-	AcquisitionMode  string
-}
-
-type omePlaneKey struct {
-	T int
-	Z int
-	C int
-}
-
-type omeXMLDocument struct {
-	Images []omeXMLImage `xml:"Image"`
-}
-
-type omeXMLImage struct {
-	ID              string       `xml:"ID,attr"`
-	Name            string       `xml:"Name,attr"`
-	AcquisitionDate string       `xml:"AcquisitionDate"`
-	Pixels          omeXMLPixels `xml:"Pixels"`
-}
-
-type omeXMLPixels struct {
-	DimensionOrder    string           `xml:"DimensionOrder,attr"`
-	Type              string           `xml:"Type,attr"`
-	SignificantBits   int              `xml:"SignificantBits,attr"`
-	SizeT             int              `xml:"SizeT,attr"`
-	SizeC             int              `xml:"SizeC,attr"`
-	SizeZ             int              `xml:"SizeZ,attr"`
-	SizeY             int              `xml:"SizeY,attr"`
-	SizeX             int              `xml:"SizeX,attr"`
-	PhysicalSizeX     float64          `xml:"PhysicalSizeX,attr"`
-	PhysicalSizeY     float64          `xml:"PhysicalSizeY,attr"`
-	PhysicalSizeZ     float64          `xml:"PhysicalSizeZ,attr"`
-	PhysicalSizeXUnit string           `xml:"PhysicalSizeXUnit,attr"`
-	PhysicalSizeYUnit string           `xml:"PhysicalSizeYUnit,attr"`
-	PhysicalSizeZUnit string           `xml:"PhysicalSizeZUnit,attr"`
-	Channels          []omeXMLChannel  `xml:"Channel"`
-	TiffData          []omeXMLTiffData `xml:"TiffData"`
-}
-
-type omeXMLChannel struct {
-	Name             string `xml:"Name,attr"`
-	Fluor            string `xml:"Fluor,attr"`
-	Color            string `xml:"Color,attr"`
-	IlluminationType string `xml:"IlluminationType,attr"`
-	AcquisitionMode  string `xml:"AcquisitionMode,attr"`
-}
-
-type omeXMLTiffData struct {
-	IFD        int `xml:"IFD,attr"`
-	FirstT     int `xml:"FirstT,attr"`
-	FirstZ     int `xml:"FirstZ,attr"`
-	FirstC     int `xml:"FirstC,attr"`
-	PlaneCount int `xml:"PlaneCount,attr"`
+	OME          *tiffmeta.OME
 }
 
 func uploadImageDescriptorForPath(path string, contentType string) uploadImageDescriptor {
@@ -12031,7 +10149,7 @@ func uploadImageDescriptorForPath(path string, contentType string) uploadImageDe
 	defer func() {
 		_ = file.Close()
 	}()
-	config, _, err := image.DecodeConfig(file)
+	config, _, err := openUploadImage(file, 0)
 	if err != nil {
 		return uploadImageDescriptorFallback(contentType, "image dimensions could not be decoded")
 	}
@@ -12045,7 +10163,7 @@ func uploadImageDescriptorForPath(path string, contentType string) uploadImageDe
 	}
 	channelCount, dtype := uploadImageProfileFromConfig(config, contentType)
 	dimsOrder, shape := uploadArrayLayout(height, width, channelCount)
-	if omeMeta, err := omeTIFFMetadataForPath(path); err == nil && omeMeta != nil {
+	if omeMeta, err := tiffmeta.ReadOME(path); err == nil {
 		return uploadImageDescriptorFromOME(config, omeMeta)
 	}
 	return uploadImageDescriptor{
@@ -12077,7 +10195,7 @@ func uploadImageDescriptorFallback(contentType string, warning string) uploadIma
 	}
 }
 
-func uploadImageDescriptorFromOME(config image.Config, meta *omeTIFFMetadata) uploadImageDescriptor {
+func uploadImageDescriptorFromOME(config image.Config, meta *tiffmeta.OME) uploadImageDescriptor {
 	width := meta.SizeX
 	if width < 1 {
 		width = config.Width
@@ -12104,7 +10222,7 @@ func uploadImageDescriptorFromOME(config image.Config, meta *omeTIFFMetadata) up
 	if channelCount < 1 {
 		channelCount = 1
 	}
-	dimsOrder := omeArrayDimsOrder(meta)
+	dimsOrder := meta.DimsOrder()
 	return uploadImageDescriptor{
 		Width:        width,
 		Height:       height,
@@ -12112,8 +10230,8 @@ func uploadImageDescriptorFromOME(config image.Config, meta *omeTIFFMetadata) up
 		TimeCount:    timeCount,
 		ChannelCount: channelCount,
 		DimsOrder:    dimsOrder,
-		ArrayShape:   omeArrayShape(meta, dimsOrder),
-		ArrayDType:   omePixelType(meta.PixelType),
+		ArrayShape:   meta.Shape(dimsOrder),
+		ArrayDType:   meta.DType(),
 		Warnings:     []string{},
 		OME:          meta,
 	}
@@ -12162,101 +10280,6 @@ func uploadArrayLayout(height int, width int, channelCount int) (string, []int) 
 	return "YXC", []int{height, width, channelCount}
 }
 
-// A description claims any size with a few characters, and each channel and each plane takes memory here.
-// No real file has so many channels. The planes above the limit are found by the order of the axes, see
-// omeIFDForSelection.
-const (
-	omeMaxChannels = 1 << 16
-	omeMaxPlanes   = 1 << 20
-)
-
-func omeTIFFMetadataForPath(path string) (*omeTIFFMetadata, error) {
-	description, err := tiffImageDescription(path)
-	if err != nil {
-		return nil, err
-	}
-	if !strings.Contains(description, "<OME") || !strings.Contains(description, "<Pixels") {
-		return nil, errors.New("OME metadata is not present")
-	}
-	var document omeXMLDocument
-	if err := xml.Unmarshal([]byte(description), &document); err != nil {
-		return nil, fmt.Errorf("OME metadata could not be parsed: %w", err)
-	}
-	if len(document.Images) == 0 {
-		return nil, errors.New("OME metadata has no images")
-	}
-	imageMeta := document.Images[0]
-	pixels := imageMeta.Pixels
-	if pixels.SizeX <= 0 || pixels.SizeY <= 0 {
-		return nil, errors.New("OME metadata has invalid pixel dimensions")
-	}
-	if pixels.SizeC > omeMaxChannels {
-		return nil, errors.New("OME metadata claims too many channels")
-	}
-	meta := &omeTIFFMetadata{
-		DimensionOrder:  strings.ToUpper(strings.TrimSpace(pixels.DimensionOrder)),
-		SizeT:           positiveIntOr(pixels.SizeT, 1),
-		SizeC:           positiveIntOr(pixels.SizeC, 1),
-		SizeZ:           positiveIntOr(pixels.SizeZ, 1),
-		SizeY:           positiveIntOr(pixels.SizeY, 1),
-		SizeX:           positiveIntOr(pixels.SizeX, 1),
-		PixelType:       strings.TrimSpace(pixels.Type),
-		SignificantBits: pixels.SignificantBits,
-		PhysicalSizeX:   pixels.PhysicalSizeX,
-		PhysicalSizeY:   pixels.PhysicalSizeY,
-		PhysicalSizeZ:   pixels.PhysicalSizeZ,
-		PhysicalUnitX:   strings.TrimSpace(pixels.PhysicalSizeXUnit),
-		PhysicalUnitY:   strings.TrimSpace(pixels.PhysicalSizeYUnit),
-		PhysicalUnitZ:   strings.TrimSpace(pixels.PhysicalSizeZUnit),
-		SceneName:       strings.TrimSpace(imageMeta.Name),
-		SceneCount:      len(document.Images),
-		TiffData:        map[omePlaneKey]int{},
-	}
-	if meta.DimensionOrder == "" {
-		meta.DimensionOrder = "XYCZT"
-	}
-	for index, channel := range pixels.Channels {
-		name := strings.TrimSpace(channel.Name)
-		if name == "" {
-			name = strings.TrimSpace(channel.Fluor)
-		}
-		if name == "" {
-			name = fmt.Sprintf("Channel %d", index+1)
-		}
-		colorHex := omeColorToHex(channel.Color, index)
-		meta.ChannelNames = append(meta.ChannelNames, name)
-		meta.ChannelColors = append(meta.ChannelColors, colorHex)
-		meta.Channels = append(meta.Channels, omeChannelMetadata{
-			Name:             name,
-			Fluor:            strings.TrimSpace(channel.Fluor),
-			Color:            colorHex,
-			IlluminationType: strings.TrimSpace(channel.IlluminationType),
-			AcquisitionMode:  strings.TrimSpace(channel.AcquisitionMode),
-		})
-	}
-	for len(meta.ChannelNames) < meta.SizeC {
-		index := len(meta.ChannelNames)
-		meta.ChannelNames = append(meta.ChannelNames, fmt.Sprintf("Channel %d", index+1))
-		meta.ChannelColors = append(meta.ChannelColors, omeColorToHex("", index))
-		meta.Channels = append(meta.Channels, omeChannelMetadata{
-			Name:  fmt.Sprintf("Channel %d", index+1),
-			Color: omeColorToHex("", index),
-		})
-	}
-	planes := 0
-	for _, entry := range pixels.TiffData {
-		planeCount := min(positiveIntOr(entry.PlaneCount, 1), omeMaxPlanes-planes)
-		planes += planeCount
-		for offset := 0; offset < planeCount; offset++ {
-			t, z, c := omePlaneCoordinatesForOffset(meta, entry.FirstT, entry.FirstZ, entry.FirstC, offset)
-			if t >= 0 && t < meta.SizeT && z >= 0 && z < meta.SizeZ && c >= 0 && c < meta.SizeC {
-				meta.TiffData[omePlaneKey{T: t, Z: z, C: c}] = entry.IFD + offset
-			}
-		}
-	}
-	return meta, nil
-}
-
 func positiveIntOr(value int, fallback int) int {
 	if value > 0 {
 		return value
@@ -12267,578 +10290,11 @@ func positiveIntOr(value int, fallback int) int {
 	return 1
 }
 
-func omePixelType(value string) string {
-	normalized := strings.ToLower(strings.TrimSpace(value))
-	switch normalized {
-	case "uint8", "uint16", "uint32", "int8", "int16", "int32", "float", "float32", "double", "float64":
-		if normalized == "float" {
-			return "float32"
-		}
-		if normalized == "double" {
-			return "float64"
-		}
-		return normalized
-	default:
-		return "unknown"
-	}
-}
-
-func omeArrayDimsOrder(meta *omeTIFFMetadata) string {
-	if meta == nil {
-		return "YX"
-	}
-	order := strings.ToUpper(strings.TrimSpace(meta.DimensionOrder))
-	if order == "" {
-		order = "XYCZT"
-	}
-	var axes []string
-	for index := len(order) - 1; index >= 0; index-- {
-		axis := order[index]
-		if axis == 'X' || axis == 'Y' {
-			continue
-		}
-		if omeAxisSize(meta, axis) > 1 {
-			axes = append(axes, string(axis))
-		}
-	}
-	axes = append(axes, "Y", "X")
-	return strings.Join(axes, "")
-}
-
-func omeArrayShape(meta *omeTIFFMetadata, dimsOrder string) []int {
-	if meta == nil {
-		return []int{1, 1}
-	}
-	shape := make([]int, 0, len(dimsOrder))
-	for _, axis := range strings.ToUpper(dimsOrder) {
-		shape = append(shape, omeAxisSize(meta, byte(axis)))
-	}
-	return shape
-}
-
-func omeAxisSize(meta *omeTIFFMetadata, axis byte) int {
-	if meta == nil {
-		return 1
-	}
-	switch axis {
-	case 'T':
-		return positiveIntOr(meta.SizeT, 1)
-	case 'C':
-		return positiveIntOr(meta.SizeC, 1)
-	case 'Z':
-		return positiveIntOr(meta.SizeZ, 1)
-	case 'Y':
-		return positiveIntOr(meta.SizeY, 1)
-	case 'X':
-		return positiveIntOr(meta.SizeX, 1)
-	default:
-		return 1
-	}
-}
-
-func omePlaneCoordinatesForOffset(meta *omeTIFFMetadata, firstT int, firstZ int, firstC int, offset int) (int, int, int) {
-	t, z, c := firstT, firstZ, firstC
-	order := strings.ToUpper(strings.TrimSpace(meta.DimensionOrder))
-	if order == "" {
-		order = "XYCZT"
-	}
-	for _, axis := range order {
-		if axis == 'X' || axis == 'Y' {
-			continue
-		}
-		switch axis {
-		case 'C':
-			c += offset
-			offset = c / meta.SizeC
-			c %= meta.SizeC
-		case 'Z':
-			z += offset
-			offset = z / meta.SizeZ
-			z %= meta.SizeZ
-		case 'T':
-			t += offset
-			offset = t / meta.SizeT
-			t %= meta.SizeT
-		}
-		if offset == 0 {
-			break
-		}
-	}
-	return t, z, c
-}
-
-func omeColorToHex(raw string, index int) string {
-	if value, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 32); err == nil {
-		bits := uint32(int32(value))
-		return fmt.Sprintf("#%06x", bits&0x00ffffff)
-	}
-	palette := []string{"#ffffff", "#00ff00", "#ff00ff", "#00ffff", "#ffcc00", "#ff4d4d", "#8fc8ff"}
-	return palette[index%len(palette)]
-}
-
-type tiffIFDEntry struct {
-	Tag        uint16
-	DataType   uint16
-	Count      uint32
-	ValueBytes [4]byte
-}
-
-func tiffImageDescription(path string) (string, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer func() {
-		_ = file.Close()
-	}()
-	order, firstIFDOffset, err := readClassicTIFFHeader(file)
-	if err != nil {
-		return "", err
-	}
-	entries, _, err := readClassicTIFFIFD(file, order, firstIFDOffset)
-	if err != nil {
-		return "", err
-	}
-	for _, entry := range entries {
-		if entry.Tag != 270 {
-			continue
-		}
-		raw, err := readTIFFEntryBytes(file, order, entry)
-		if err != nil {
-			return "", err
-		}
-		return strings.TrimRight(string(raw), "\x00"), nil
-	}
-	return "", errors.New("TIFF ImageDescription is not present")
-}
-
-func uploadEXIFMetadataForPath(path string, contentType string) domain.JSONMap {
-	normalizedType := strings.ToLower(strings.TrimSpace(contentType))
-	lowerPath := strings.ToLower(strings.TrimSpace(path))
-	if normalizedType != "image/jpeg" && normalizedType != "image/jpg" && !strings.HasSuffix(lowerPath, ".jpg") && !strings.HasSuffix(lowerPath, ".jpeg") {
-		return nil
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		return nil
-	}
-	defer func() {
-		_ = file.Close()
-	}()
-	data, err := io.ReadAll(io.LimitReader(file, 2<<20))
-	if err != nil {
-		return nil
-	}
-	return parseJPEGEXIFMetadata(data)
-}
-
-func parseJPEGEXIFMetadata(data []byte) domain.JSONMap {
-	tiffData, ok := jpegEXIFTIFFPayload(data)
-	if !ok {
-		return nil
-	}
-	metadata := parseEXIFTIFFMetadata(tiffData)
-	if len(metadata) == 0 {
-		return nil
-	}
-	return metadata
-}
-
-func jpegEXIFTIFFPayload(data []byte) ([]byte, bool) {
-	if len(data) < 4 || data[0] != 0xff || data[1] != 0xd8 {
-		return nil, false
-	}
-	offset := 2
-	for offset+4 <= len(data) {
-		for offset < len(data) && data[offset] == 0xff {
-			offset++
-		}
-		if offset >= len(data) {
-			return nil, false
-		}
-		marker := data[offset]
-		offset++
-		if marker == 0xd9 || marker == 0xda {
-			return nil, false
-		}
-		if offset+2 > len(data) {
-			return nil, false
-		}
-		segmentLength := int(binary.BigEndian.Uint16(data[offset : offset+2]))
-		if segmentLength < 2 || offset+segmentLength > len(data) {
-			return nil, false
-		}
-		payload := data[offset+2 : offset+segmentLength]
-		if marker == 0xe1 && len(payload) > 6 && string(payload[:6]) == "Exif\x00\x00" {
-			return payload[6:], true
-		}
-		offset += segmentLength
-	}
-	return nil, false
-}
-
-func parseEXIFTIFFMetadata(data []byte) domain.JSONMap {
-	if len(data) < 8 {
-		return nil
-	}
-	var order binary.ByteOrder
-	switch string(data[:2]) {
-	case "II":
-		order = binary.LittleEndian
-	case "MM":
-		order = binary.BigEndian
-	default:
-		return nil
-	}
-	if order.Uint16(data[2:4]) != 42 {
-		return nil
-	}
-	ifd0Offset := int(order.Uint32(data[4:8]))
-	entries, ok := readEXIFIFDEntries(data, order, ifd0Offset)
-	if !ok {
-		return nil
-	}
-	metadata := domain.JSONMap{}
-	var exifOffset int
-	for _, entry := range entries {
-		switch entry.Tag {
-		case 0x010f:
-			if value, ok := exifASCIIValue(data, order, entry); ok {
-				metadata["camera_make"] = value
-			}
-		case 0x0110:
-			if value, ok := exifASCIIValue(data, order, entry); ok {
-				metadata["camera_model"] = value
-			}
-		case 0x0112:
-			if value, ok := exifUnsignedValue(data, order, entry); ok {
-				metadata["orientation"] = float64(value)
-			}
-		case 0x0132:
-			if value, ok := exifASCIIValue(data, order, entry); ok {
-				metadata["datetime"] = value
-			}
-		case 0x8769:
-			if value, ok := exifUnsignedValue(data, order, entry); ok {
-				exifOffset = int(value)
-			}
-		}
-	}
-	if exifOffset > 0 {
-		if exifEntries, ok := readEXIFIFDEntries(data, order, exifOffset); ok {
-			for _, entry := range exifEntries {
-				switch entry.Tag {
-				case 0x829a:
-					if value, ok := exifRationalValue(data, order, entry); ok {
-						metadata["exposure_time_seconds"] = value
-					}
-				case 0x829d:
-					if value, ok := exifRationalValue(data, order, entry); ok {
-						metadata["f_number"] = value
-					}
-				case 0x8827:
-					if value, ok := exifUnsignedValue(data, order, entry); ok {
-						metadata["iso"] = float64(value)
-					}
-				case 0x9003:
-					if value, ok := exifASCIIValue(data, order, entry); ok {
-						metadata["datetime_original"] = value
-					}
-				case 0x920a:
-					if value, ok := exifRationalValue(data, order, entry); ok {
-						metadata["focal_length_mm"] = value
-					}
-				case 0xa434:
-					if value, ok := exifASCIIValue(data, order, entry); ok {
-						metadata["lens_model"] = value
-					}
-				}
-			}
-		}
-	}
-	return metadata
-}
-
-func readEXIFIFDEntries(data []byte, order binary.ByteOrder, offset int) ([]tiffIFDEntry, bool) {
-	if offset < 0 || offset+2 > len(data) {
-		return nil, false
-	}
-	count := int(order.Uint16(data[offset : offset+2]))
-	entriesOffset := offset + 2
-	if count < 0 || entriesOffset+count*12 > len(data) {
-		return nil, false
-	}
-	entries := make([]tiffIFDEntry, 0, count)
-	for index := 0; index < count; index++ {
-		entryOffset := entriesOffset + index*12
-		entry := tiffIFDEntry{
-			Tag:      order.Uint16(data[entryOffset : entryOffset+2]),
-			DataType: order.Uint16(data[entryOffset+2 : entryOffset+4]),
-			Count:    order.Uint32(data[entryOffset+4 : entryOffset+8]),
-		}
-		copy(entry.ValueBytes[:], data[entryOffset+8:entryOffset+12])
-		entries = append(entries, entry)
-	}
-	return entries, true
-}
-
-func exifEntryBytes(data []byte, order binary.ByteOrder, entry tiffIFDEntry) ([]byte, bool) {
-	typeSize := exifTypeSize(entry.DataType)
-	if typeSize <= 0 {
-		return nil, false
-	}
-	total := int(entry.Count) * typeSize
-	if total < 0 {
-		return nil, false
-	}
-	if total <= 4 {
-		return entry.ValueBytes[:total], true
-	}
-	offset := int(order.Uint32(entry.ValueBytes[:]))
-	if offset < 0 || offset+total > len(data) {
-		return nil, false
-	}
-	return data[offset : offset+total], true
-}
-
-func exifTypeSize(dataType uint16) int {
-	switch dataType {
-	case 1, 2, 7:
-		return 1
-	case 3:
-		return 2
-	case 4, 9:
-		return 4
-	case 5, 10:
-		return 8
-	default:
-		return 0
-	}
-}
-
-func exifASCIIValue(data []byte, order binary.ByteOrder, entry tiffIFDEntry) (string, bool) {
-	if entry.DataType != 2 {
-		return "", false
-	}
-	raw, ok := exifEntryBytes(data, order, entry)
-	if !ok {
-		return "", false
-	}
-	value := strings.TrimRight(string(raw), "\x00")
-	value = strings.TrimSpace(value)
-	return value, value != ""
-}
-
-func exifUnsignedValue(data []byte, order binary.ByteOrder, entry tiffIFDEntry) (uint32, bool) {
-	raw, ok := exifEntryBytes(data, order, entry)
-	if !ok || len(raw) == 0 {
-		return 0, false
-	}
-	switch entry.DataType {
-	case 1, 7:
-		return uint32(raw[0]), true
-	case 3:
-		if len(raw) < 2 {
-			return 0, false
-		}
-		return uint32(order.Uint16(raw[:2])), true
-	case 4:
-		if len(raw) < 4 {
-			return 0, false
-		}
-		return order.Uint32(raw[:4]), true
-	default:
-		return 0, false
-	}
-}
-
-func exifRationalValue(data []byte, order binary.ByteOrder, entry tiffIFDEntry) (float64, bool) {
-	raw, ok := exifEntryBytes(data, order, entry)
-	if !ok || len(raw) < 8 {
-		return 0, false
-	}
-	numerator := float64(order.Uint32(raw[:4]))
-	denominator := float64(order.Uint32(raw[4:8]))
-	if denominator == 0 {
-		return 0, false
-	}
-	value := numerator / denominator
-	return value, numberIsFinite(value)
-}
-
-func readClassicTIFFHeader(file *os.File) (binary.ByteOrder, uint32, error) {
-	var header [8]byte
-	if _, err := file.ReadAt(header[:], 0); err != nil {
-		return binary.LittleEndian, 0, err
-	}
-	var order binary.ByteOrder
-	switch string(header[0:2]) {
-	case "II":
-		order = binary.LittleEndian
-	case "MM":
-		order = binary.BigEndian
-	default:
-		return binary.LittleEndian, 0, errors.New("not a TIFF file")
-	}
-	if magic := order.Uint16(header[2:4]); magic != 42 {
-		if magic == 43 {
-			return order, 0, errors.New("BigTIFF is not supported by the native preview reader")
-		}
-		return order, 0, fmt.Errorf("unsupported TIFF magic %d", magic)
-	}
-	return order, order.Uint32(header[4:8]), nil
-}
-
-func readClassicTIFFIFD(file *os.File, order binary.ByteOrder, offset uint32) ([]tiffIFDEntry, uint32, error) {
-	if offset == 0 {
-		return nil, 0, errors.New("TIFF IFD offset is empty")
-	}
-	var countBytes [2]byte
-	if _, err := file.ReadAt(countBytes[:], int64(offset)); err != nil {
-		return nil, 0, err
-	}
-	count := int(order.Uint16(countBytes[:]))
-	if count < 0 || count > 4096 {
-		return nil, 0, fmt.Errorf("TIFF IFD entry count %d is out of range", count)
-	}
-	raw := make([]byte, count*12+4)
-	if _, err := file.ReadAt(raw, int64(offset)+2); err != nil {
-		return nil, 0, err
-	}
-	entries := make([]tiffIFDEntry, 0, count)
-	for index := 0; index < count; index++ {
-		entryBytes := raw[index*12 : index*12+12]
-		var valueBytes [4]byte
-		copy(valueBytes[:], entryBytes[8:12])
-		entries = append(entries, tiffIFDEntry{
-			Tag:        order.Uint16(entryBytes[0:2]),
-			DataType:   order.Uint16(entryBytes[2:4]),
-			Count:      order.Uint32(entryBytes[4:8]),
-			ValueBytes: valueBytes,
-		})
-	}
-	nextOffset := order.Uint32(raw[count*12 : count*12+4])
-	return entries, nextOffset, nil
-}
-
-func readTIFFEntryBytes(file *os.File, order binary.ByteOrder, entry tiffIFDEntry) ([]byte, error) {
-	typeSize := tiffDataTypeSize(entry.DataType)
-	if typeSize <= 0 {
-		return nil, fmt.Errorf("unsupported TIFF datatype %d", entry.DataType)
-	}
-	length64 := uint64(typeSize) * uint64(entry.Count)
-	const maxTIFFTagByteLength = 128 * 1024 * 1024
-	if length64 > maxTIFFTagByteLength {
-		return nil, fmt.Errorf("TIFF tag %d is too large", entry.Tag)
-	}
-	length := int(length64)
-	if length <= 4 {
-		return append([]byte(nil), entry.ValueBytes[:length]...), nil
-	}
-	valueOffset := order.Uint32(entry.ValueBytes[:])
-	raw := make([]byte, length)
-	if _, err := file.ReadAt(raw, int64(valueOffset)); err != nil {
-		return nil, err
-	}
-	return raw, nil
-}
-
-func tiffDataTypeSize(dataType uint16) int {
-	switch dataType {
-	case 1, 2, 6, 7:
-		return 1
-	case 3, 8:
-		return 2
-	case 4, 9, 11:
-		return 4
-	case 5, 10, 12:
-		return 8
-	default:
-		return 0
-	}
-}
-
-func readClassicTIFFIFDOffsets(file *os.File, order binary.ByteOrder, firstOffset uint32, limit int) ([]uint32, error) {
-	offsets := []uint32{}
-	seen := map[uint32]bool{}
-	offset := firstOffset
-	for offset != 0 && (limit <= 0 || len(offsets) < limit) {
-		if seen[offset] {
-			return offsets, errors.New("TIFF IFD chain contains a cycle")
-		}
-		seen[offset] = true
-		offsets = append(offsets, offset)
-		_, nextOffset, err := readClassicTIFFIFD(file, order, offset)
-		if err != nil {
-			return offsets, err
-		}
-		offset = nextOffset
-	}
-	return offsets, nil
-}
-
-type redirectedTIFFReader struct {
-	base           io.ReaderAt
-	reader         *io.SectionReader
-	order          binary.ByteOrder
-	firstIFDOffset uint32
-}
-
-func (reader *redirectedTIFFReader) Read(p []byte) (int, error) {
-	return reader.reader.Read(p)
-}
-
-func (reader *redirectedTIFFReader) ReadAt(p []byte, off int64) (int, error) {
-	n, err := reader.base.ReadAt(p, off)
-	for index := 0; index < n; index++ {
-		absolute := off + int64(index)
-		if absolute < 4 || absolute >= 8 {
-			continue
-		}
-		var encoded [4]byte
-		reader.order.PutUint32(encoded[:], reader.firstIFDOffset)
-		p[index] = encoded[int(absolute-4)]
-	}
-	return n, err
-}
-
-func decodeTIFFImageAtIFD(path string, ifdIndex int) (image.Image, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		_ = file.Close()
-	}()
-	stat, err := file.Stat()
-	if err != nil {
-		return nil, err
-	}
-	order, firstOffset, err := readClassicTIFFHeader(file)
-	if err != nil {
-		return nil, err
-	}
-	offsets, err := readClassicTIFFIFDOffsets(file, order, firstOffset, ifdIndex+1)
-	if err != nil {
-		return nil, err
-	}
-	if ifdIndex < 0 || ifdIndex >= len(offsets) {
-		return nil, fmt.Errorf("TIFF IFD %d is unavailable", ifdIndex)
-	}
-	reader := &redirectedTIFFReader{
-		base:           file,
-		reader:         io.NewSectionReader(file, 0, stat.Size()),
-		order:          order,
-		firstIFDOffset: offsets[ifdIndex],
-	}
-	return tiff.Decode(reader)
-}
-
-func selectOMEPlane(meta *omeTIFFMetadata, transform uploadPreviewTransform, request ...*http.Request) omePlaneKey {
-	selection := omePlaneKey{
+func selectOMEPlane(meta *tiffmeta.OME, transform uploadPreviewTransform, request ...*http.Request) tiffmeta.Plane {
+	selection := tiffmeta.Plane{
 		T: 0,
 		Z: positiveIntOr(meta.SizeZ, 1) / 2,
-		C: omeDefaultChannelIndex(meta),
+		C: meta.DefaultChannel(),
 	}
 	if len(transform.Channels) > 0 {
 		selection.C = transform.Channels[0]
@@ -12859,79 +10315,7 @@ func selectOMEPlane(meta *omeTIFFMetadata, transform uploadPreviewTransform, req
 	return selection
 }
 
-func omeIFDForSelection(meta *omeTIFFMetadata, selection omePlaneKey) int {
-	if meta == nil {
-		return 0
-	}
-	if meta.TiffData != nil {
-		if ifdIndex, ok := meta.TiffData[selection]; ok && ifdIndex >= 0 {
-			return ifdIndex
-		}
-	}
-	return omeLinearIFD(meta, selection)
-}
-
-func omeLinearIFD(meta *omeTIFFMetadata, selection omePlaneKey) int {
-	order := strings.ToUpper(strings.TrimSpace(meta.DimensionOrder))
-	if order == "" {
-		order = "XYCZT"
-	}
-	stride := 1
-	ifdIndex := 0
-	for _, axis := range order {
-		if axis == 'X' || axis == 'Y' {
-			continue
-		}
-		switch axis {
-		case 'C':
-			ifdIndex += selection.C * stride
-			stride *= positiveIntOr(meta.SizeC, 1)
-		case 'Z':
-			ifdIndex += selection.Z * stride
-			stride *= positiveIntOr(meta.SizeZ, 1)
-		case 'T':
-			ifdIndex += selection.T * stride
-			stride *= positiveIntOr(meta.SizeT, 1)
-		}
-	}
-	return ifdIndex
-}
-
-func omeDefaultChannelIndex(meta *omeTIFFMetadata) int {
-	if meta == nil || meta.SizeC <= 1 {
-		return 0
-	}
-	for index, channel := range meta.Channels {
-		haystack := strings.ToLower(strings.Join([]string{
-			channel.Name,
-			channel.Fluor,
-			channel.IlluminationType,
-			channel.AcquisitionMode,
-		}, " "))
-		if strings.Contains(haystack, "bright") || strings.Contains(haystack, "transmitted") {
-			return clampInt(index, 0, meta.SizeC-1)
-		}
-	}
-	return 0
-}
-
-func omeChannelColorStrings(meta *omeTIFFMetadata) []string {
-	if meta == nil || meta.SizeC <= 0 {
-		return []string{"#ffffff"}
-	}
-	colors := make([]string, meta.SizeC)
-	for index := range colors {
-		if index < len(meta.ChannelColors) && strings.TrimSpace(meta.ChannelColors[index]) != "" {
-			colors[index] = meta.ChannelColors[index]
-		} else {
-			colors[index] = omeColorToHex("", index)
-		}
-	}
-	return colors
-}
-
-func omeChannelColorPayload(meta *omeTIFFMetadata) []map[string]any {
-	colors := omeChannelColorStrings(meta)
+func omeChannelColorPayload(colors []string) []map[string]any {
 	payload := make([]map[string]any, len(colors))
 	for index, hex := range colors {
 		payload[index] = map[string]any{
@@ -12955,74 +10339,12 @@ func hexToRGBTriplet(hex string) []int {
 	return []int{int((value >> 16) & 0xff), int((value >> 8) & 0xff), int(value & 0xff)}
 }
 
-func omePhysicalSpacing(meta *omeTIFFMetadata) map[string]float64 {
-	return map[string]float64{
-		"x": positiveFloatOr(meta.PhysicalSizeX, 1),
-		"y": positiveFloatOr(meta.PhysicalSizeY, 1),
-		"z": positiveFloatOr(meta.PhysicalSizeZ, 1),
-	}
-}
-
-func omeHasPhysicalSpacing(meta *omeTIFFMetadata) bool {
-	if meta == nil {
-		return false
-	}
-	return meta.PhysicalSizeX > 0 || meta.PhysicalSizeY > 0 || meta.PhysicalSizeZ > 0
-}
-
-func positiveFloatOr(value float64, fallback float64) float64 {
-	if numberIsFinite(value) && value > 0 {
-		return value
-	}
-	if numberIsFinite(fallback) && fallback > 0 {
-		return fallback
-	}
-	return 1
-}
-
 func nonEmptyString(value string, fallback string) string {
 	trimmed := strings.TrimSpace(value)
 	if trimmed != "" {
 		return trimmed
 	}
 	return fallback
-}
-
-func omePixelDepth(meta *omeTIFFMetadata) int {
-	if meta != nil && meta.SignificantBits > 0 {
-		return meta.SignificantBits
-	}
-	pixelType := ""
-	if meta != nil {
-		pixelType = meta.PixelType
-	}
-	switch omePixelType(pixelType) {
-	case "uint8", "int8":
-		return 8
-	case "uint16", "int16":
-		return 16
-	case "uint32", "int32", "float32":
-		return 32
-	case "float64":
-		return 64
-	default:
-		return 16
-	}
-}
-
-func omePixelFormat(meta *omeTIFFMetadata) string {
-	pixelType := ""
-	if meta != nil {
-		pixelType = meta.PixelType
-	}
-	switch omePixelType(pixelType) {
-	case "int8", "int16", "int32":
-		return "s"
-	case "float32", "float64":
-		return "f"
-	default:
-		return "u"
-	}
 }
 
 func clampInt(value int, minValue int, maxValue int) int {
@@ -13054,97 +10376,78 @@ type uploadPreviewTransform struct {
 }
 
 func serveUploadAsPNG(w http.ResponseWriter, path string, transform uploadPreviewTransform, request ...*http.Request) error {
-	img, err := decodeUploadPreviewImage(path, transform, request...)
+	img, release, err := decodeUploadPreviewImage(path, transform, request...)
 	if err != nil {
-		return fmt.Errorf("image preview could not be decoded: %w", err)
+		return err
 	}
+	defer release()
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Cache-Control", "private, max-age=3600")
-	return png.Encode(w, browserPreviewImage(img, transform))
+	return png.Encode(w, browserPreviewImage(uprightPhoto(img, path), transform))
 }
 
-func decodeUploadPreviewImage(path string, transform uploadPreviewTransform, request ...*http.Request) (image.Image, error) {
-	if omeMeta, err := omeTIFFMetadataForPath(path); err == nil && omeMeta != nil {
-		selection := selectOMEPlane(omeMeta, transform, request...)
-		ifdIndex := omeIFDForSelection(omeMeta, selection)
-		return decodeTIFFImageAtIFD(path, ifdIndex)
+func decodeUploadPreviewImage(path string, transform uploadPreviewTransform, request ...*http.Request) (image.Image, func(), error) {
+	page := 0
+	if omeMeta, err := tiffmeta.ReadOME(path); err == nil {
+		page = omeMeta.Page(selectOMEPlane(omeMeta, transform, request...))
 	}
+	return decodeUploadImage(path, page)
+}
+
+// decodeUploadImage decodes a picture, or one page of a TIFF file, if its pixels fit beside those that are in use. The
+// caller releases them when it is done.
+func decodeUploadImage(path string, page int) (image.Image, func(), error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer func() {
 		_ = file.Close()
 	}()
-	img, _, err := image.Decode(file)
+	config, decode, err := openUploadImage(file, page)
 	if err != nil {
-		return nil, err
+		return nil, nil, fmt.Errorf("image could not be decoded: %w", err)
 	}
-	return img, nil
-}
-
-func decodeUploadImage(path string) (image.Image, error) {
-	file, err := os.Open(path)
+	pixels, counted := checkedNonNegativeProduct(int64(config.Width), int64(config.Height))
+	size, sized := checkedNonNegativeProduct(pixels, decodedBytesPerPixel)
+	if !counted || !sized {
+		return nil, nil, errImageTooLarge
+	}
+	release, err := previewInFlightBudget.admit(max(1, size))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	defer func() {
-		_ = file.Close()
-	}()
-	img, _, err := image.Decode(file)
+	img, err := decode()
 	if err != nil {
-		return nil, fmt.Errorf("image histogram could not be decoded: %w", err)
+		release()
+		return nil, nil, fmt.Errorf("image could not be decoded: %w", err)
 	}
-	return img, nil
+	return img, release, nil
 }
 
-type niftiScalarVolume struct {
-	Width         int
-	Height        int
-	Depth         int
-	TimeCount     int
-	TimeIndex     int
-	ChannelCount  int
-	ChannelIndex  int
-	DType         string
-	BytesPerVoxel int
-	Data          []byte
-	RawMin        float64
-	RawMax        float64
-	SpacingX      float64
-	SpacingY      float64
-	SpacingZ      float64
-	// SclSlope/SclInter rescale stored codes to physical units (HU/SUV):
-	// physical = SclSlope*code + SclInter. RawMin/RawMax stay in code space so
-	// the raw 3D payload normalizes consistently; physical values are derived.
-	SclSlope   float64
-	SclInter   float64
-	Affine     [12]float64
-	AffineCode int
-	SpaceUnit  string
-	Warnings   []string
-}
-
-// physical converts a stored code value to physical units (Hounsfield/SUV/etc.).
-func (v niftiScalarVolume) physical(code float64) float64 {
-	slope := v.SclSlope
-	if slope == 0 {
-		slope = 1
+// openUploadImage reads the header of a picture, or of one page of a TIFF file. Its pixels are read by decode.
+func openUploadImage(file *os.File, page int) (config image.Config, decode func() (image.Image, error), err error) {
+	if tiffmeta.IsTIFF(file) {
+		source := io.NewSectionReader(file, 0, math.MaxInt64)
+		if page > 0 {
+			if source, err = tiffmeta.OpenPage(file, page); err != nil {
+				return image.Config{}, nil, err
+			}
+		}
+		config, err = tiffmeta.DecodeConfig(source)
+		return config, func() (image.Image, error) { return tiff.Decode(source) }, err
 	}
-	return slope*code + v.SclInter
+	config, _, err = image.DecodeConfig(file)
+	return config, func() (image.Image, error) {
+		if _, err := file.Seek(0, io.SeekStart); err != nil {
+			return nil, err
+		}
+		img, _, err := image.Decode(file)
+		return img, err
+	}, err
 }
 
-// codeFromPhysical inverts the rescale: physical -> stored code, so a physical
-// (e.g. Hounsfield) window can be compared against raw code samples.
-func (v niftiScalarVolume) codeFromPhysical(physical float64) float64 {
-	slope := v.SclSlope
-	if slope == 0 {
-		slope = 1
-	}
-	return (physical - v.SclInter) / slope
-}
-
-func niftiScalarDisplayDefaults(volume niftiScalarVolume, channelColors []string) map[string]any {
+func niftiScalarDisplayDefaults(depth int, physical nifti.Range, channelColors []string) map[string]any {
 	defaults := map[string]any{
 		"enhancement":        "d",
 		"negative":           false,
@@ -13155,13 +10458,13 @@ func niftiScalarDisplayDefaults(volume niftiScalarVolume, channelColors []string
 		"channel_colors":     channelColors,
 		"scalar_colormap":    "grayscale",
 		"time_index":         0,
-		"z_index":            volume.Depth / 2,
+		"z_index":            depth / 2,
 		"volume_channel":     0,
 		"volume_clip_min":    map[string]float64{"x": 0, "y": 0, "z": 0},
 		"volume_clip_max":    map[string]float64{"x": 1, "y": 1, "z": 1},
 		"volume_view_preset": "iso",
 	}
-	if niftiScalarRangeLooksCTLike(volume) {
+	if physical.LooksLikeCT() {
 		// Default head CT to the diagnostic brain window (WC 40 / WW 80 HU). The
 		// previous 350/1800 (= window [-550, 1250] HU) is not a clinical window —
 		// it washed brain soft tissue into a flat gray. Bone/soft-tissue/lung
@@ -13176,557 +10479,48 @@ func niftiScalarDisplayDefaults(volume niftiScalarVolume, channelColors []string
 	return defaults
 }
 
-// niftiScalarRangeLooksCTLike detects Hounsfield-scaled CT from the PHYSICAL
-// (rescaled) intensity range, so a CT stored as unsigned codes with
-// scl_inter=-1024 is still recognized. The window spans air (~-1000 HU) to
-// soft-tissue/bone (>=300 HU).
-func niftiScalarRangeLooksCTLike(volume niftiScalarVolume) bool {
-	physMin := volume.physical(volume.RawMin)
-	physMax := volume.physical(volume.RawMax)
-	if physMax < physMin {
-		physMin, physMax = physMax, physMin
-	}
-	return physMin <= -300 && physMin >= -1100 && physMax >= 300
-}
-
-const (
-	// A NIfTI-1 header is 348 bytes; voxel data starts at vox_offset, which the
-	// single-file (n+1) format requires to be >= 352. Reading exactly this many
-	// bytes is enough to parse every geometry field without touching voxels.
-	niftiHeaderReadSize = 352
-	// A single 3D scalar volume (one timepoint, one channel) larger than this is
-	// rejected rather than risking an OOM from a malformed or hostile header. A
-	// 91x109x91 fMRI timepoint is ~3.6 MB; even a 1024^3 float32 anatomical is
-	// 4 GiB and is refused on purpose.
-	niftiMaxSingleVolumeBytes = int64(1) << 31 // 2 GiB
-)
-
-// niftiGeometry is the dimensional shape parsed from a NIfTI-1 header. The 4th
-// dimension is time and the 5th is per-voxel channels/components, per the
-// NIfTI-1 spec — so a 1200-volume fMRI BOLD series is 1200 timepoints, not 1200
-// "channels". Voxels are stored column-major (dim[1]/X fastest), which makes
-// each 3D volume a single contiguous slab.
-type niftiGeometry struct {
-	order         binary.ByteOrder
-	width         int
-	height        int
-	depth         int
-	timeCount     int
-	channelCount  int
-	dtype         string
-	bytesPerVoxel int
-	voxOffset     int64
-	spacingX      float64
-	spacingY      float64
-	spacingZ      float64
-	// affine is the row-major 3x4 voxel->world (RAS+ mm) transform: rows
-	// [0..3]=x, [4..7]=y, [8..11]=z; the implicit 4th row is [0 0 0 1]. affineCode
-	// is the NIfTI method that produced it (3=sform, 2=qform, 0=pixdim-only).
-	affine     [12]float64
-	affineCode int
-	// sclSlope/sclInter rescale stored codes to physical units (Hounsfield, SUV,
-	// etc.): physical = sclSlope*code + sclInter. sclSlope==0 means no scaling.
-	sclSlope  float64
-	sclInter  float64
-	spaceUnit string // "m" | "mm" | "um" | "" (from xyzt_units)
-}
-
-// volumeBytes is the byte length of one 3D scalar volume (one timepoint, one
-// channel). int64 throughout so a 4 GB+ dataset can't overflow the arithmetic.
-func (g niftiGeometry) volumeBytes() int64 {
-	return int64(g.width) * int64(g.height) * int64(g.depth) * int64(g.bytesPerVoxel)
-}
-
-// volumeOffset is the byte offset of the (timeIndex, channelIndex) 3D volume
-// within the file. Column-major layout means time varies before channel:
-// flat plane index = timeIndex + timeCount*channelIndex.
-func (g niftiGeometry) volumeOffset(timeIndex, channelIndex int) int64 {
-	plane := int64(timeIndex) + int64(g.timeCount)*int64(channelIndex)
-	return g.voxOffset + g.volumeBytes()*plane
-}
-
-func parseNiftiGeometry(header []byte) (niftiGeometry, error) {
-	if len(header) < niftiHeaderReadSize {
-		return niftiGeometry{}, errors.New("NIfTI file is too small")
-	}
-	order, version, err := niftiHeaderVersion(header)
-	if err != nil {
-		return niftiGeometry{}, err
-	}
-	if version == 2 {
-		// NIfTI-2 is a distinct binary layout (64-bit dims/floats, magic at
-		// offset 4); its parser produces the same niftiGeometry so the rest of
-		// the pipeline is unchanged. See nifti2.go.
-		return parseNifti2Geometry(order, header)
-	}
-	magic := string(header[344:348])
-	if magic != "n+1\x00" && magic != "ni1\x00" {
-		return niftiGeometry{}, fmt.Errorf("unsupported NIfTI magic %q", strings.TrimRight(magic, "\x00"))
-	}
-	dim0 := niftiInt16(order, header[40:42])
-	if dim0 < 2 {
-		return niftiGeometry{}, fmt.Errorf("unsupported NIfTI dimension count %d", dim0)
-	}
-	width := niftiDimension(order, header[42:44])
-	height := niftiDimension(order, header[44:46])
-	depth := 1
-	if dim0 >= 3 {
-		depth = niftiDimension(order, header[46:48])
-	}
-	timeCount := 1
-	if dim0 >= 4 {
-		timeCount = niftiDimension(order, header[48:50])
-	}
-	channelCount := 1
-	if dim0 >= 5 {
-		channelCount = niftiDimension(order, header[50:52])
-	}
-	if width <= 0 || height <= 0 || depth <= 0 {
-		return niftiGeometry{}, fmt.Errorf("invalid NIfTI dimensions %dx%dx%d", width, height, depth)
-	}
-	if timeCount <= 0 {
-		timeCount = 1
-	}
-	if channelCount <= 0 {
-		channelCount = 1
-	}
-	datatype := niftiInt16(order, header[70:72])
-	dtype, bytesPerVoxel, err := niftiScalarType(datatype)
-	if err != nil {
-		return niftiGeometry{}, err
-	}
-	voxOffset := int64(math.Round(float64(niftiFloat32(order, header[108:112]))))
-	if voxOffset < niftiHeaderReadSize {
-		voxOffset = niftiHeaderReadSize
-	}
-	spacingX := niftiSpacing(order, header[80:84])
-	spacingY := niftiSpacing(order, header[84:88])
-	spacingZ := niftiSpacing(order, header[88:92])
-	affine, affineCode := niftiAffineFromHeader(order, header, spacingX, spacingY, spacingZ)
-	sclSlope, sclInter := niftiRescaleFromHeader(order, header)
-	return niftiGeometry{
-		order:         order,
-		width:         width,
-		height:        height,
-		depth:         depth,
-		timeCount:     timeCount,
-		channelCount:  channelCount,
-		dtype:         dtype,
-		bytesPerVoxel: bytesPerVoxel,
-		voxOffset:     voxOffset,
-		spacingX:      spacingX,
-		spacingY:      spacingY,
-		spacingZ:      spacingZ,
-		affine:        affine,
-		affineCode:    affineCode,
-		sclSlope:      sclSlope,
-		sclInter:      sclInter,
-		spaceUnit:     niftiSpaceUnitFromHeader(header),
-	}, nil
-}
-
-func readNiftiHeaderGeometry(path string) (niftiGeometry, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return niftiGeometry{}, err
-	}
-	defer func() {
-		_ = file.Close()
-	}()
-	var reader io.Reader = file
-	if strings.HasSuffix(strings.ToLower(strings.TrimSpace(path)), ".gz") {
-		gzipReader, err := gzip.NewReader(file)
-		if err != nil {
-			return niftiGeometry{}, err
-		}
-		defer func() {
-			_ = gzipReader.Close()
-		}()
-		reader = gzipReader
-	}
-	header, _, err := readNiftiHeaderBytes(reader)
-	if err != nil {
-		return niftiGeometry{}, err
-	}
-	return parseNiftiGeometry(header)
-}
-
-func niftiGeometryDimsOrder(geom niftiGeometry) string {
-	axes := make([]string, 0, 5)
-	if geom.timeCount > 1 {
-		axes = append(axes, "T")
-	}
-	if geom.channelCount > 1 {
-		axes = append(axes, "C")
-	}
-	if geom.depth > 1 {
-		axes = append(axes, "Z")
-	}
-	axes = append(axes, "Y", "X")
-	return strings.Join(axes, "")
-}
-
-func niftiGeometryArrayShape(geom niftiGeometry, dimsOrder string) []any {
-	shape := make([]any, 0, len(dimsOrder))
-	for _, axis := range strings.ToUpper(dimsOrder) {
-		switch axis {
-		case 'T':
-			shape = append(shape, float64(geom.timeCount))
-		case 'C':
-			shape = append(shape, float64(geom.channelCount))
-		case 'Z':
-			shape = append(shape, float64(geom.depth))
-		case 'Y':
-			shape = append(shape, float64(geom.height))
-		case 'X':
-			shape = append(shape, float64(geom.width))
-		}
-	}
-	return shape
-}
-
-// niftiRescaleFromHeader reads scl_slope/scl_inter (header[112:120]). Per the
-// NIfTI-1 spec a zero (or non-finite) slope means "no rescaling".
-func niftiRescaleFromHeader(order binary.ByteOrder, header []byte) (float64, float64) {
-	slope := float64(niftiFloat32(order, header[112:116]))
-	inter := float64(niftiFloat32(order, header[116:120]))
-	if !numberIsFinite(slope) || slope == 0 {
-		return 1, 0
-	}
-	if !numberIsFinite(inter) {
-		inter = 0
-	}
-	return slope, inter
-}
-
-// niftiSpaceUnitFromHeader decodes the spatial bits (0x07) of xyzt_units
-// (header[123]): 1=meter, 2=millimeter, 3=micron.
-func niftiSpaceUnitFromHeader(header []byte) string {
-	if len(header) < 124 {
-		return ""
-	}
-	switch header[123] & 0x07 {
-	case 1:
-		return "m"
-	case 2:
-		return "mm"
-	case 3:
-		return "um"
-	default:
-		return ""
-	}
-}
-
-// niftiAffineFromHeader builds the voxel->RAS+ (mm) transform, preferring the
-// sform (method 3, an explicit 3x4) and falling back to the qform quaternion
-// (method 2) and finally to pixdim-only diagonal scaling (method 1, orientation
-// unknown). Returns the row-major 3x4 matrix and the method code.
-func niftiAffineFromHeader(order binary.ByteOrder, h []byte, sx, sy, sz float64) ([12]float64, int) {
-	var affine [12]float64
-	qformCode := int(niftiInt16(order, h[252:254]))
-	sformCode := int(niftiInt16(order, h[254:256]))
-	if sformCode > 0 {
-		nonZero := false
-		for c := 0; c < 4; c++ {
-			affine[0*4+c] = float64(niftiFloat32(order, h[280+c*4:284+c*4]))
-			affine[1*4+c] = float64(niftiFloat32(order, h[296+c*4:300+c*4]))
-			affine[2*4+c] = float64(niftiFloat32(order, h[312+c*4:316+c*4]))
-		}
-		for i := 0; i < 9; i++ {
-			if affine[(i/3)*4+(i%3)] != 0 {
-				nonZero = true
-				break
-			}
-		}
-		if nonZero {
-			return affine, 3
-		}
-		affine = [12]float64{}
-	}
-	if qformCode > 0 {
-		b := float64(niftiFloat32(order, h[256:260]))
-		c := float64(niftiFloat32(order, h[260:264]))
-		d := float64(niftiFloat32(order, h[264:268]))
-		a2 := 1.0 - (b*b + c*c + d*d)
-		a := 0.0
-		if a2 > 0 {
-			a = math.Sqrt(a2)
-		}
-		qfac := float64(niftiFloat32(order, h[76:80]))
-		if qfac >= 0 {
-			qfac = 1
-		} else {
-			qfac = -1
-		}
-		r := [3][3]float64{
-			{a*a + b*b - c*c - d*d, 2 * (b*c - a*d), 2 * (b*d + a*c)},
-			{2 * (b*c + a*d), a*a + c*c - b*b - d*d, 2 * (c*d - a*b)},
-			{2 * (b*d - a*c), 2 * (c*d + a*b), a*a + d*d - b*b - c*c},
-		}
-		off := [3]float64{
-			float64(niftiFloat32(order, h[268:272])),
-			float64(niftiFloat32(order, h[272:276])),
-			float64(niftiFloat32(order, h[276:280])),
-		}
-		scale := [3]float64{sx, sy, sz * qfac}
-		for i := 0; i < 3; i++ {
-			affine[i*4+0] = r[i][0] * scale[0]
-			affine[i*4+1] = r[i][1] * scale[1]
-			affine[i*4+2] = r[i][2] * scale[2]
-			affine[i*4+3] = off[i]
-		}
-		return affine, 2
-	}
-	// Method 1: pixdim scaling only; orientation is unknown (assumed RAS-ish).
-	affine[0] = sx
-	affine[5] = sy
-	affine[10] = sz
-	return affine, 0
-}
-
-func niftiAffineMethodName(code int) string {
-	switch code {
-	case 3:
-		return "sform"
-	case 2:
-		return "qform"
-	default:
-		return "pixdim"
-	}
-}
-
-var niftiAxisPositive = [3]string{"R", "A", "S"}
-var niftiAxisNegative = [3]string{"L", "P", "I"}
-
-// niftiOrientation classifies each voxel axis (i,j,k) to its dominant anatomical
-// direction from the affine's 3x3, mirroring nibabel's aff2axcodes. Returns the
-// 3-letter orientation code (e.g. "RAS"), the positive/negative anatomical end
-// label per voxel axis, and which voxel axis is normal to each standard plane.
-func niftiOrientation(affine [12]float64) (code string, ends [3][2]string, planeAxis map[string]int) {
-	used := [3]bool{}
-	var letters [3]byte
-	for j := 0; j < 3; j++ {
-		bestRow, bestAbs := -1, -1.0
-		for i := 0; i < 3; i++ {
-			if used[i] {
-				continue
-			}
-			v := math.Abs(affine[i*4+j])
-			if v > bestAbs {
-				bestAbs = v
-				bestRow = i
-			}
-		}
-		if bestRow < 0 {
-			for i := 0; i < 3; i++ {
-				if !used[i] {
-					bestRow = i
-					break
-				}
-			}
-		}
-		used[bestRow] = true
-		if affine[bestRow*4+j] >= 0 {
-			letters[j] = niftiAxisPositive[bestRow][0]
-			ends[j] = [2]string{niftiAxisNegative[bestRow], niftiAxisPositive[bestRow]}
-		} else {
-			letters[j] = niftiAxisNegative[bestRow][0]
-			ends[j] = [2]string{niftiAxisPositive[bestRow], niftiAxisNegative[bestRow]}
-		}
-	}
-	code = string(letters[:])
-	planeAxis = map[string]int{}
-	for axis := 0; axis < 3; axis++ {
-		switch letters[axis] {
-		case 'R', 'L':
-			planeAxis["sagittal"] = axis
-		case 'A', 'P':
-			planeAxis["coronal"] = axis
-		case 'S', 'I':
-			planeAxis["axial"] = axis
-		}
-	}
-	return code, ends, planeAxis
-}
-
-func clampNiftiIndex(index, count int) int {
-	if count <= 0 || index < 0 {
-		return 0
-	}
-	if index >= count {
-		return count - 1
-	}
-	return index
-}
-
-func guardNiftiVolumeBytes(length int64) error {
-	if length <= 0 {
-		return errors.New("invalid NIfTI volume size")
-	}
-	if length > niftiMaxSingleVolumeBytes {
-		return fmt.Errorf("NIfTI single-volume size %d bytes exceeds the %d byte limit", length, niftiMaxSingleVolumeBytes)
-	}
-	return nil
-}
-
-// loadNiftiScalarVolume reads timepoint 0 (channel 0 unless overridden) and
-// preserves the historical signature for callers that don't select time.
-func loadNiftiScalarVolume(path string, requestedChannel ...int) (niftiScalarVolume, error) {
-	channelIndex := 0
-	if len(requestedChannel) > 0 {
-		channelIndex = requestedChannel[0]
-	}
-	return loadNiftiScalarVolumeAt(path, 0, channelIndex)
-}
-
-// loadNiftiScalarVolumeAt reads exactly one 3D scalar volume — the
-// timeIndex-th timepoint, channelIndex-th channel — without materializing the
-// rest of the 4D payload. For a 4D fMRI this bounds memory at a single ~MB
-// timepoint instead of the whole multi-GB series, which is what previously OOM'd
-// the control plane on every viewer request.
-func loadNiftiScalarVolumeAt(
-	path string,
-	timeIndex int,
-	channelIndex int,
-	sidecarIdentity ...niftiDecompressedSidecarIdentity,
-) (niftiScalarVolume, error) {
-	gzipped := strings.HasSuffix(strings.ToLower(path), ".gz")
-	if gzipped && len(sidecarIdentity) > 0 {
-		// A one-time decompressed sidecar (when ready) turns every timepoint
-		// into an O(1) random read; until then, stream the gzip and stop at the
-		// requested slab.
-		if sidecar := readyDecompressedNiftiSidecar(sidecarIdentity[0]); sidecar != "" {
-			path = sidecar
-			gzipped = false
-		}
-	}
-	var (
-		geom niftiGeometry
-		slab []byte
-		err  error
-	)
-	if gzipped {
-		geom, slab, err = readNiftiSlabStreaming(path, timeIndex, channelIndex)
-	} else {
-		geom, slab, err = readNiftiSlabRandomAccess(path, timeIndex, channelIndex)
-	}
-	if err != nil {
-		return niftiScalarVolume{}, err
-	}
-	if geom.bytesPerVoxel > 1 && geom.order != binary.LittleEndian {
-		normalizeScalarPayloadToLittleEndian(slab, geom.bytesPerVoxel)
-	}
-	minValue, maxValue := niftiScalarRange(slab, geom.dtype, geom.bytesPerVoxel)
-	clampedTime := clampNiftiIndex(timeIndex, geom.timeCount)
-	clampedChannel := clampNiftiIndex(channelIndex, geom.channelCount)
-	warnings := []string{}
-	if geom.timeCount > 1 {
-		warnings = append(warnings, fmt.Sprintf("NIfTI 4D time series with %d timepoints; serving timepoint %d.", geom.timeCount, clampedTime))
-	}
-	return niftiScalarVolume{
-		Width:         geom.width,
-		Height:        geom.height,
-		Depth:         geom.depth,
-		TimeCount:     geom.timeCount,
-		TimeIndex:     clampedTime,
-		ChannelCount:  geom.channelCount,
-		ChannelIndex:  clampedChannel,
-		DType:         geom.dtype,
-		BytesPerVoxel: geom.bytesPerVoxel,
-		Data:          slab,
-		RawMin:        minValue,
-		RawMax:        maxValue,
-		SpacingX:      geom.spacingX,
-		SpacingY:      geom.spacingY,
-		SpacingZ:      geom.spacingZ,
-		SclSlope:      geom.sclSlope,
-		SclInter:      geom.sclInter,
-		Affine:        geom.affine,
-		AffineCode:    geom.affineCode,
-		SpaceUnit:     geom.spaceUnit,
-		Warnings:      warnings,
-	}, nil
-}
-
-// readNiftiSlabRandomAccess serves one volume from an uncompressed .nii (or a
-// decompressed sidecar) with two small reads: the header, then a single ReadAt
-// of the requested slab. Any timepoint costs one ~MB disk read, regardless of
-// series length.
-func readNiftiSlabRandomAccess(path string, timeIndex, channelIndex int) (niftiGeometry, []byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return niftiGeometry{}, nil, err
-	}
-	defer func() { _ = f.Close() }()
-	header, _, err := readNiftiHeaderBytes(f)
-	if err != nil {
-		return niftiGeometry{}, nil, fmt.Errorf("read NIfTI header: %w", err)
-	}
-	geom, err := parseNiftiGeometry(header)
-	if err != nil {
-		return niftiGeometry{}, nil, err
-	}
-	length := geom.volumeBytes()
-	if err := guardNiftiVolumeBytes(length); err != nil {
-		return niftiGeometry{}, nil, err
-	}
-	offset := geom.volumeOffset(clampNiftiIndex(timeIndex, geom.timeCount), clampNiftiIndex(channelIndex, geom.channelCount))
-	if info, statErr := f.Stat(); statErr == nil && offset+length > info.Size() {
-		return niftiGeometry{}, nil, fmt.Errorf("NIfTI voxel payload is incomplete: need %d bytes at offset %d", length, offset)
-	}
-	slab := make([]byte, length)
-	if _, err := f.ReadAt(slab, offset); err != nil {
-		return niftiGeometry{}, nil, fmt.Errorf("read NIfTI volume: %w", err)
-	}
-	return geom, slab, nil
-}
-
-// readNiftiSlabStreaming serves one volume from a .nii.gz by decompressing the
-// stream only up to the end of the requested slab and retaining just that slab.
-// Memory stays bounded to one volume; the tail of the series is never held.
-func readNiftiSlabStreaming(path string, timeIndex, channelIndex int) (niftiGeometry, []byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return niftiGeometry{}, nil, err
-	}
-	defer func() { _ = f.Close() }()
-	zr, err := gzip.NewReader(f)
-	if err != nil {
-		return niftiGeometry{}, nil, err
-	}
-	defer func() { _ = zr.Close() }()
-	header, headerConsumed, err := readNiftiHeaderBytes(zr)
-	if err != nil {
-		return niftiGeometry{}, nil, fmt.Errorf("read NIfTI header: %w", err)
-	}
-	geom, err := parseNiftiGeometry(header)
-	if err != nil {
-		return niftiGeometry{}, nil, err
-	}
-	length := geom.volumeBytes()
-	if err := guardNiftiVolumeBytes(length); err != nil {
-		return niftiGeometry{}, nil, err
-	}
-	offset := geom.volumeOffset(clampNiftiIndex(timeIndex, geom.timeCount), clampNiftiIndex(channelIndex, geom.channelCount))
-	// Skip from the number of header bytes actually consumed (352 for NIfTI-1,
-	// 544 for NIfTI-2) to the voxel payload.
-	skip := offset - int64(headerConsumed)
-	if skip < 0 {
-		return niftiGeometry{}, nil, fmt.Errorf("invalid NIfTI voxel offset %d", offset)
-	}
-	if skip > 0 {
-		if _, err := io.CopyN(io.Discard, zr, skip); err != nil {
-			return niftiGeometry{}, nil, fmt.Errorf("seek NIfTI volume: %w", err)
-		}
-	}
-	slab := make([]byte, length)
-	if _, err := io.ReadFull(zr, slab); err != nil {
-		return niftiGeometry{}, nil, fmt.Errorf("read NIfTI volume: %w", err)
-	}
-	return geom, slab, nil
-}
-
 // --- gzip random-access: decompress a 4D .nii.gz once to a sidecar -----------
+
+// openNiftiVolume opens one timepoint of one channel. Once a packed file has its unpacked copy, any timepoint is found
+// at once; until then the file is unpacked up to the timepoint.
+func openNiftiVolume(path string, time, channel int, identity niftiDecompressedSidecarIdentity) (*nifti.Volume, error) {
+	if nifti.IsGzip(path) {
+		if sidecar := readyDecompressedNiftiSidecar(identity); sidecar != "" {
+			path = sidecar
+		}
+	}
+	return nifti.OpenVolume(path, time, channel)
+}
+
+var niftiRangeFlights singleflight.Group
+
+// niftiRange finds the range of the codes in a volume of a file. That takes going through all of the volume, so it is
+// done once for as long as the file does not change.
+func (deps ServerDeps) niftiRange(path string, volume *nifti.Volume) (nifti.Range, error) {
+	cache := deps.planeCache()
+	key, cacheable := imageCacheKey("nifti-range", url.Values{
+		"path": {path}, "t": {strconv.Itoa(volume.Time)}, "c": {strconv.Itoa(volume.Channel)},
+	})
+	if cache == nil || !cacheable {
+		return volume.Range()
+	}
+	if known, ok := cache.get(key); ok {
+		var codes nifti.Range
+		err := json.Unmarshal(known.body, &codes)
+		return codes, err
+	}
+	found, err, _ := niftiRangeFlights.Do(key, func() (any, error) {
+		codes, err := volume.Range()
+		if err != nil {
+			return codes, err
+		}
+		body, err := json.Marshal(codes)
+		cache.put(key, &cachedResponse{contentType: "application/json", body: body}, int64(len(body)))
+		return codes, err
+	})
+	codes, _ := found.(nifti.Range)
+	return codes, err
+}
 
 var niftiDecompressInFlight sync.Map // sidecar path -> in-progress marker
 
@@ -13791,7 +10585,7 @@ func niftiDecompressedSidecarPath(identity niftiDecompressedSidecarIdentity) (st
 		return "", false
 	}
 	name := resourceID + "__nifti.sha256-" + digest + ".nii"
-	return filepath.Join(root, resourceDerivedDir, name), true
+	return filepath.Join(root, resources.DerivedDir, name), true
 }
 
 func readyDecompressedNiftiSidecar(identity niftiDecompressedSidecarIdentity) string {
@@ -13807,7 +10601,7 @@ func readyDecompressedNiftiSidecar(identity niftiDecompressedSidecarIdentity) st
 		return ""
 	}
 	defer uploadRoot.Close()
-	derived, err := uploadRoot.OpenRoot(resourceDerivedDir)
+	derived, err := uploadRoot.OpenRoot(resources.DerivedDir)
 	if err != nil {
 		return ""
 	}
@@ -13836,7 +10630,7 @@ func maybeDecompressNiftiSidecar(
 	if !safeUploadID(resourceID) || !strings.HasSuffix(strings.ToLower(srcPath), ".nii.gz") {
 		return
 	}
-	if _, ok := relativePathUnderRoot(root, srcPath); !ok {
+	if _, ok := resources.RelativePath(root, srcPath); !ok {
 		return
 	}
 	dst, ok := niftiDecompressedSidecarPath(niftiDecompressedSidecarIdentity{
@@ -13875,112 +10669,6 @@ func maybeDecompressNiftiSidecar(
 			ctx, root, resourceID, sourceSHA256, srcPath, dst,
 		)
 	}()
-}
-
-func buildDecompressedNiftiSidecar(ctx context.Context, srcPath, dst string) (err error) {
-	directoryPath := filepath.Clean(filepath.Dir(dst))
-	rootPath := filepath.Dir(directoryPath)
-	if filepath.Base(directoryPath) != resourceDerivedDir || !filepath.IsAbs(rootPath) {
-		return errors.New("NIfTI sidecar destination is outside the managed derived namespace")
-	}
-	uploadRoot, err := os.OpenRoot(rootPath)
-	if err != nil {
-		return err
-	}
-	defer uploadRoot.Close()
-	if err := uploadRoot.MkdirAll(resourceDerivedDir, 0o755); err != nil {
-		return err
-	}
-	directory, err := uploadRoot.OpenRoot(resourceDerivedDir)
-	if err != nil {
-		return err
-	}
-	defer directory.Close()
-	destinationName := filepath.Base(dst)
-	temporaryName := destinationName + ".tmp"
-	if info, statErr := directory.Lstat(destinationName); statErr == nil {
-		if !info.Mode().IsRegular() {
-			return errors.New("NIfTI sidecar destination is not a regular file")
-		}
-		if info.Size() > 0 {
-			return nil
-		}
-		if err := directory.Remove(destinationName); err != nil {
-			return err
-		}
-	} else if !errors.Is(statErr, os.ErrNotExist) {
-		return statErr
-	}
-	sourceRelative, ok := relativePathUnderRoot(rootPath, srcPath)
-	if !ok {
-		return errors.New("NIfTI source is outside the managed upload root")
-	}
-	if err := validateManagedSourcePath(uploadRoot, sourceRelative, false); err != nil {
-		return err
-	}
-	in, err := uploadRoot.Open(sourceRelative)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = in.Close() }()
-	// Abort a hung/slow decompress when ctx expires by closing the source, which
-	// surfaces as a read error in the io.Copy below (the tmp file is then cleaned up).
-	stop := make(chan struct{})
-	defer close(stop)
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = in.Close()
-		case <-stop:
-		}
-	}()
-	zr, err := gzip.NewReader(in)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = zr.Close() }()
-	if info, statErr := directory.Lstat(temporaryName); statErr == nil {
-		if !info.Mode().IsRegular() {
-			return errors.New("NIfTI sidecar temporary path is not a regular file")
-		}
-		if err := directory.Remove(temporaryName); err != nil {
-			return err
-		}
-	} else if !errors.Is(statErr, os.ErrNotExist) {
-		return statErr
-	}
-	out, err := directory.OpenFile(
-		temporaryName,
-		os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW,
-		0o600,
-	)
-	if err != nil {
-		return err
-	}
-	committed := false
-	defer func() {
-		_ = out.Close()
-		if !committed {
-			_ = directory.Remove(temporaryName)
-		}
-	}()
-	if _, err := io.Copy(out, zr); err != nil { // streaming copy, O(1) memory
-		return err
-	}
-	if err := out.Sync(); err != nil {
-		return err
-	}
-	if err := out.Close(); err != nil {
-		return err
-	}
-	if err := directory.Rename(temporaryName, destinationName); err != nil { // atomic publish
-		return err
-	}
-	if err := syncRootDirectory(directory); err != nil {
-		return err
-	}
-	committed = true
-	return nil
 }
 
 func parseUploadScalarChannelIndex(r *http.Request) int {
@@ -14028,32 +10716,6 @@ func parseUploadScalarTimeIndex(r *http.Request) int {
 	return 0
 }
 
-// niftiScalarDimsOrder and niftiScalarArrayShape describe the full logical
-// dataset (not the single served volume), outermost-first: channels, then time,
-// then the spatial Z/Y/X. A 4D fMRI is "TZYX"; a multi-component volume "CZYX";
-// both "CTZYX".
-func niftiScalarDimsOrder(volume niftiScalarVolume) string {
-	order := "ZYX"
-	if volume.TimeCount > 1 {
-		order = "T" + order
-	}
-	if volume.ChannelCount > 1 {
-		order = "C" + order
-	}
-	return order
-}
-
-func niftiScalarArrayShape(volume niftiScalarVolume) []int {
-	shape := []int{volume.Depth, volume.Height, volume.Width}
-	if volume.TimeCount > 1 {
-		shape = append([]int{volume.TimeCount}, shape...)
-	}
-	if volume.ChannelCount > 1 {
-		shape = append([]int{volume.ChannelCount}, shape...)
-	}
-	return shape
-}
-
 func niftiDefaultChannelColors(channelCount int) []string {
 	if channelCount <= 0 {
 		channelCount = 1
@@ -14064,113 +10726,6 @@ func niftiDefaultChannelColors(channelCount int) []string {
 		colors[index] = palette[index%len(palette)]
 	}
 	return colors
-}
-
-func niftiByteOrder(data []byte) (binary.ByteOrder, error) {
-	if len(data) < 4 {
-		return binary.LittleEndian, errors.New("NIfTI header is too small")
-	}
-	if binary.LittleEndian.Uint32(data[0:4]) == 348 {
-		return binary.LittleEndian, nil
-	}
-	if binary.BigEndian.Uint32(data[0:4]) == 348 {
-		return binary.BigEndian, nil
-	}
-	return binary.LittleEndian, errors.New("NIfTI header size is invalid")
-}
-
-func niftiInt16(order binary.ByteOrder, data []byte) int {
-	return int(int16(order.Uint16(data)))
-}
-
-func niftiDimension(order binary.ByteOrder, data []byte) int {
-	value := niftiInt16(order, data)
-	if value < 0 {
-		return 0
-	}
-	return value
-}
-
-func niftiFloat32(order binary.ByteOrder, data []byte) float32 {
-	return math.Float32frombits(order.Uint32(data))
-}
-
-func niftiSpacing(order binary.ByteOrder, data []byte) float64 {
-	value := float64(niftiFloat32(order, data))
-	if !numberIsFinite(value) || value <= 0 {
-		return 1
-	}
-	return value
-}
-
-func niftiScalarType(datatype int) (string, int, error) {
-	switch datatype {
-	case 2:
-		return "uint8", 1, nil
-	case 4:
-		return "int16", 2, nil
-	case 16:
-		return "float32", 4, nil
-	case 512:
-		return "uint16", 2, nil
-	default:
-		return "", 0, fmt.Errorf("unsupported NIfTI scalar datatype %d", datatype)
-	}
-}
-
-func normalizeScalarPayloadToLittleEndian(data []byte, bytesPerVoxel int) {
-	switch bytesPerVoxel {
-	case 2:
-		for index := 0; index+1 < len(data); index += 2 {
-			data[index], data[index+1] = data[index+1], data[index]
-		}
-	case 4:
-		for index := 0; index+3 < len(data); index += 4 {
-			data[index], data[index+1], data[index+2], data[index+3] = data[index+3], data[index+2], data[index+1], data[index]
-		}
-	}
-}
-
-func niftiScalarRange(data []byte, dtype string, bytesPerVoxel int) (float64, float64) {
-	if len(data) == 0 || bytesPerVoxel <= 0 {
-		return 0, 0
-	}
-	minValue := 0.0
-	maxValue := 0.0
-	seenFinite := false
-	for index := 0; index+bytesPerVoxel <= len(data); index += bytesPerVoxel {
-		value := niftiScalarDataValue(data, index, dtype, bytesPerVoxel)
-		if !numberIsFinite(value) {
-			continue
-		}
-		if !seenFinite || value < minValue {
-			minValue = value
-		}
-		if !seenFinite || value > maxValue {
-			maxValue = value
-		}
-		seenFinite = true
-	}
-	if !seenFinite {
-		return 0, 0
-	}
-	return minValue, maxValue
-}
-
-func niftiScalarDataValue(data []byte, offset int, dtype string, bytesPerVoxel int) float64 {
-	if offset < 0 || offset+bytesPerVoxel > len(data) {
-		return 0
-	}
-	switch dtype {
-	case "int16":
-		return float64(int16(binary.LittleEndian.Uint16(data[offset : offset+2])))
-	case "uint16":
-		return float64(binary.LittleEndian.Uint16(data[offset : offset+2]))
-	case "float32":
-		return float64(math.Float32frombits(binary.LittleEndian.Uint32(data[offset : offset+4])))
-	default:
-		return float64(data[offset])
-	}
 }
 
 func formatScalarHeaderFloat(value float64) string {
@@ -14305,125 +10860,66 @@ func channelFilteredPreviewImage(img image.Image, transform uploadPreviewTransfo
 	return output
 }
 
-func serveNiftiSliceAsPNG(
-	w http.ResponseWriter,
-	path string,
-	r *http.Request,
-	sidecarIdentity ...niftiDecompressedSidecarIdentity,
-) error {
-	volume, err := loadNiftiScalarVolumeAt(
-		path,
-		parseUploadScalarTimeIndex(r),
-		parseUploadScalarChannelIndex(r),
-		sidecarIdentity...,
-	)
+// serveNiftiSliceAsPNG draws one plane of a NIfTI file, the nearest there is to the one that the request names.
+func (deps ServerDeps) serveNiftiSliceAsPNG(w http.ResponseWriter, r *http.Request, path string, identity niftiDecompressedSidecarIdentity) error {
+	volume, err := openNiftiVolume(path, parseUploadScalarTimeIndex(r), parseUploadScalarChannelIndex(r), identity)
 	if err != nil {
 		return err
 	}
+	defer func() { _ = volume.Close() }()
+	query := r.URL.Query()
+	axis, planes := "z", volume.Depth
+	switch strings.ToLower(strings.TrimSpace(query.Get("axis"))) {
+	case "x":
+		axis, planes = "x", volume.Width
+	case "y":
+		axis, planes = "y", volume.Height
+	}
+	// In memory are the voxels of the plane and its picture.
+	width, height := volume.PlaneSize(axis)
+	release, err := previewInFlightBudget.admit(int64(width) * int64(height) * int64(volume.BytesPerVoxel+1))
+	if err != nil {
+		return err
+	}
+	defer release()
 	transform := uploadPreviewTransformFromRequest(r)
-	windowMin, windowMax := scalarPreviewWindow(volume, transform)
-	axis := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("axis")))
-	if axis != "x" && axis != "y" && axis != "z" {
-		axis = "z"
+	window, err := niftiWindow(volume.Geometry, transform, func() (nifti.Range, error) { return deps.niftiRange(path, volume) })
+	if err != nil {
+		return err
 	}
-	xIndex := parseNonNegativeInt(r.URL.Query().Get("x"), volume.Width/2)
-	yIndex := parseNonNegativeInt(r.URL.Query().Get("y"), volume.Height/2)
-	zIndex := parseNonNegativeInt(r.URL.Query().Get("z"), volume.Depth/2)
-	if xIndex >= volume.Width {
-		xIndex = volume.Width - 1
-	}
-	if yIndex >= volume.Height {
-		yIndex = volume.Height - 1
-	}
-	if zIndex >= volume.Depth {
-		zIndex = volume.Depth - 1
-	}
-	width, height := volume.Width, volume.Height
-	if axis == "x" {
-		width, height = volume.Height, volume.Depth
-	} else if axis == "y" {
-		width, height = volume.Width, volume.Depth
-	}
-	out := image.NewGray(image.Rect(0, 0, width, height))
-	gamma := transform.Gamma
-	if gamma <= 0 {
-		gamma = 1
-	}
-	scale := windowMax - windowMin
-	for row := 0; row < height; row++ {
-		for col := 0; col < width; col++ {
-			x, y, z := col, row, zIndex
-			if axis == "x" {
-				x, y, z = xIndex, col, row
-			} else if axis == "y" {
-				x, y, z = col, yIndex, row
-			}
-			value := niftiScalarValue(volume, x, y, z)
-			normalized := 0.0
-			if scale > 0 {
-				normalized = (value - windowMin) / scale
-			}
-			if normalized < 0 {
-				normalized = 0
-			} else if normalized > 1 {
-				normalized = 1
-			}
-			if gamma != 1 {
-				normalized = math.Pow(normalized, 1/gamma)
-			}
-			pixel := uint8(math.Round(normalized * 255))
-			if transform.Negative {
-				pixel = 255 - pixel
-			}
-			out.SetGray(col, row, color.Gray{Y: pixel})
-		}
+	plane, err := volume.Plane(axis, parseNonNegativeInt(query.Get(axis), planes/2))
+	if err != nil {
+		return err
 	}
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Cache-Control", "private, max-age=3600")
-	return png.Encode(w, out)
+	return png.Encode(w, plane.Draw(window, transform.Gamma, transform.Negative))
 }
 
-func scalarPreviewWindow(volume niftiScalarVolume, transform uploadPreviewTransform) (float64, float64) {
-	if transform.FullRange {
-		// "Full range" means the full span of the actual DATA, not the datatype.
-		// Windowing an int16 MRI (values ~0..1000) to the [-32768, 32767] datatype
-		// span rendered it near-black; the data range keeps it legible. uint8
-		// display data spans the full 0..255 byte range.
-		if volume.DType == "uint8" {
-			return 0, 255
-		}
-		if volume.RawMax > volume.RawMin {
-			return volume.RawMin, volume.RawMax
-		}
-		switch volume.DType {
-		case "int16":
-			return math.MinInt16, math.MaxInt16
-		case "uint16":
-			return 0, math.MaxUint16
-		}
-	}
-	if transform.WindowActive && transform.WindowMax > transform.WindowMin {
-		// niftiScalarValue samples raw stored codes, so a physical-unit (HU)
-		// window must be converted back to code space to compare correctly.
-		if transform.WindowIsPhysical {
-			lo := volume.codeFromPhysical(transform.WindowMin)
-			hi := volume.codeFromPhysical(transform.WindowMax)
-			if hi < lo {
-				lo, hi = hi, lo
+// niftiWindow gives the physical values that become black and white. Where the request does not say, they come from the
+// range of the codes, which codes finds.
+func niftiWindow(geometry nifti.Geometry, transform uploadPreviewTransform, codes func() (nifti.Range, error)) (nifti.Range, error) {
+	asked := nifti.Range{Min: transform.WindowMin, Max: transform.WindowMax}
+	switch {
+	case transform.FullRange && geometry.DType == "uint8":
+		return geometry.Physical(nifti.Range{Min: 0, Max: math.MaxUint8}), nil
+	case transform.FullRange || !transform.WindowActive || !(asked.Min < asked.Max):
+		found, err := codes()
+		// Full range means that of the data: an MRI with values up to 1000 would be nearly black in the range of int16.
+		if transform.FullRange && found.Min == found.Max {
+			switch geometry.DType {
+			case "int16":
+				found = nifti.Range{Min: math.MinInt16, Max: math.MaxInt16}
+			case "uint16":
+				found = nifti.Range{Min: 0, Max: math.MaxUint16}
 			}
-			return lo, hi
 		}
-		return transform.WindowMin, transform.WindowMax
+		return geometry.Physical(found), err
+	case transform.WindowIsPhysical:
+		return asked, nil
+	default:
+		return geometry.Physical(asked), nil
 	}
-	return volume.RawMin, volume.RawMax
-}
-
-func niftiScalarValue(volume niftiScalarVolume, x int, y int, z int) float64 {
-	if x < 0 || y < 0 || z < 0 || x >= volume.Width || y >= volume.Height || z >= volume.Depth {
-		return 0
-	}
-	offset := ((z*volume.Height+y)*volume.Width + x) * volume.BytesPerVoxel
-	return niftiScalarDataValue(volume.Data, offset, volume.DType, volume.BytesPerVoxel)
 }
 
 func parseNonNegativeInt(raw string, fallback int) int {
@@ -14608,43 +11104,32 @@ func histogramForUploadImage(img image.Image, binCount int, channelIndices []int
 	}, nil
 }
 
-func histogramForNiftiScalarVolume(volume niftiScalarVolume, binCount int, timeIndex int) (uploadHistogramResponse, error) {
-	if binCount < uploadHistogramMinBins {
-		binCount = uploadHistogramMinBins
-	}
-	if binCount > uploadHistogramMaxBins {
-		binCount = uploadHistogramMaxBins
-	}
-	if volume.BytesPerVoxel <= 0 || len(volume.Data) < volume.BytesPerVoxel {
-		return uploadHistogramResponse{}, errors.New("scalar volume histogram source has no voxels")
-	}
-	voxelCount := len(volume.Data) / volume.BytesPerVoxel
-	stride := uploadScalarVolumeHistogramStride(voxelCount)
-	counts := make([]int, binCount)
-	valueRange := volume.RawMax - volume.RawMin
-	sampleCount := 0
-	for voxelIndex := 0; voxelIndex < voxelCount; voxelIndex += stride {
-		offset := voxelIndex * volume.BytesPerVoxel
-		value := niftiScalarDataValue(volume.Data, offset, volume.DType, volume.BytesPerVoxel)
-		if !numberIsFinite(value) {
-			continue
-		}
-		binIndex := 0
-		if valueRange > 0 {
-			binIndex = int(math.Floor(((value - volume.RawMin) / valueRange) * float64(binCount)))
-			if binIndex < 0 {
-				binIndex = 0
-			} else if binIndex >= binCount {
-				binIndex = binCount - 1
+// histogramForNiftiVolume counts the codes of a volume, of a large one evenly spread samples.
+func histogramForNiftiVolume(volume *nifti.Volume, codes nifti.Range, binCount int) (uploadHistogramResponse, error) {
+	counts, sampleCount := make([]int, binCount), 0
+	stride := int64(uploadScalarVolumeHistogramStride(int(volume.VolumeBytes() / int64(volume.BytesPerVoxel))))
+	next := int64(0)
+	err := volume.Codes(func(first int64, values []float64) {
+		for ; next < first+int64(len(values)); next += stride {
+			value := values[next-first]
+			if !numberIsFinite(value) {
+				continue
 			}
+			bin := 0
+			if codes.Max > codes.Min {
+				bin = clampInt(int((value-codes.Min)/(codes.Max-codes.Min)*float64(binCount)), 0, binCount-1)
+			}
+			counts[bin]++
+			sampleCount++
 		}
-		counts[binIndex]++
-		sampleCount++
+	})
+	if err != nil {
+		return uploadHistogramResponse{}, err
 	}
 	if sampleCount == 0 {
 		return uploadHistogramResponse{}, errors.New("scalar volume histogram source has no sampled voxels")
 	}
-	channels := []int{volume.ChannelIndex}
+	channels := []int{volume.Channel}
 	return uploadHistogramResponse{
 		Bins:        binCount,
 		DType:       volume.DType,
@@ -14653,11 +11138,11 @@ func histogramForNiftiScalarVolume(volume niftiScalarVolume, binCount int, timeI
 		SampleCount: sampleCount,
 		Histogram: uploadHistogramPayload{
 			Bins:           counts,
-			Edges:          uploadHistogramEdges(volume.RawMin, volume.RawMax, binCount),
-			Min:            volume.RawMin,
-			Max:            volume.RawMax,
+			Edges:          uploadHistogramEdges(codes.Min, codes.Max, binCount),
+			Min:            codes.Min,
+			Max:            codes.Max,
 			ChannelIndices: channels,
-			TimeIndex:      timeIndex,
+			TimeIndex:      volume.Time,
 		},
 	}, nil
 }
@@ -14815,37 +11300,10 @@ func sha256File(path string) (string, error) {
 	}
 	defer file.Close()
 	hasher := sha256.New()
-	if _, err := copyWithPooledBuffer(hasher, file); err != nil {
+	if _, err := resources.Copy(hasher, file); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(hasher.Sum(nil)), nil
-}
-
-func safeOriginalFilename(value string) string {
-	name := filepath.Base(strings.TrimSpace(value))
-	if name == "." || name == "/" || name == "" {
-		name = "upload.bin"
-	}
-	var builder strings.Builder
-	for _, char := range name {
-		switch {
-		case char >= 'a' && char <= 'z':
-			builder.WriteRune(char)
-		case char >= 'A' && char <= 'Z':
-			builder.WriteRune(char)
-		case char >= '0' && char <= '9':
-			builder.WriteRune(char)
-		case char == '.' || char == '_' || char == '-':
-			builder.WriteRune(char)
-		default:
-			builder.WriteRune('_')
-		}
-	}
-	cleaned := strings.Trim(builder.String(), ".")
-	if cleaned == "" {
-		return "upload.bin"
-	}
-	return cleaned
 }
 
 func safeUploadID(value string) bool {
@@ -14873,28 +11331,66 @@ func contentTypeForUpload(originalName string, hint string) string {
 }
 
 func resourceKindForContent(originalName string, contentType string) string {
+	kind, _ := uploadContent(originalName, contentType)
+	return kind
+}
+
+// uploadContent says what kind of resource a file is, by its name and media type. known is false when neither tells,
+// as for most microscope formats.
+func uploadContent(originalName string, contentType string) (kind string, known bool) {
 	switch {
 	case detectSpecialFormatByName(originalName) != nil:
 		// OME-Zarr (and other registry special formats) render as images.
 		if sf := detectSpecialFormatByName(originalName); sf.ResourceKind != "" {
-			return sf.ResourceKind
+			return sf.ResourceKind, true
 		}
-		return "image"
+		return "image", true
 	case isTIFFUpload(originalName, contentType):
-		return "image"
+		return "image", true
 	case strings.HasPrefix(contentType, "image/"):
-		return "image"
+		return "image", true
 	case strings.HasPrefix(contentType, "video/"):
-		return "video"
+		return "video", true
 	case isTabularUpload(originalName, contentType):
-		return "table"
+		return "table", true
 	case isBinaryDocumentUpload(originalName, contentType):
-		return "document"
+		return "document", true
 	case isTextDocumentUpload(originalName, contentType):
-		return "document"
+		return "document", true
 	default:
-		return "file"
+		return "file", isVideoUpload(originalName, contentType) || isPlainFileUpload(originalName, contentType)
 	}
+}
+
+// mayHoldImage reports whether it is worth asking the image service about a file. Drawings (SVG) are images without
+// pixels.
+func mayHoldImage(originalName string, contentType string) bool {
+	kind, known := uploadContent(originalName, contentType)
+	return !known || kind == "image" && !strings.HasPrefix(contentType, "image/svg")
+}
+
+// isPlainFileUpload reports whether the file holds something that only other programs open: a spreadsheet, packed
+// files, sound, a mesh or a font.
+func isPlainFileUpload(originalName string, contentType string) bool {
+	normalizedType := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
+	switch normalizedType {
+	case "application/vnd.ms-excel", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+		"application/zip", "application/gzip", "application/x-gzip", "application/x-tar", "application/x-bzip2",
+		"application/x-xz", "application/zstd", "application/x-7z-compressed", "application/vnd.rar":
+		return true
+	}
+	if family, _, _ := strings.Cut(normalizedType, "/"); family == "audio" || family == "model" || family == "font" {
+		return true
+	}
+	switch strings.ToLower(filepath.Ext(strings.TrimSpace(originalName))) {
+	case ".xls", ".xlsx", ".ods",
+		".zip", ".gz", ".tgz", ".tar", ".bz2", ".xz", ".zst", ".7z", ".rar",
+		".mp3", ".wav", ".flac", ".ogg", ".m4a", ".aac", ".opus", ".aif", ".aiff",
+		".stl", ".obj", ".ply", ".glb", ".gltf", ".3mf", ".fbx",
+		".ttf", ".otf", ".woff", ".woff2":
+		return true
+	}
+	return false
 }
 
 func isBinaryDocumentUpload(originalName string, contentType string) bool {
@@ -15170,7 +11666,17 @@ func toString(value any) string {
 }
 
 func writeStoreError(w http.ResponseWriter, err error) {
-	if errors.Is(err, errResourceLifecycleBusy) {
+	var quota *domain.ResourceQuotaError
+	if errors.As(err, &quota) {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "resource_quota_exceeded", "quota": quota})
+		return
+	}
+	var invalid resources.InvalidError
+	if errors.As(err, &invalid) {
+		writeError(w, http.StatusBadRequest, invalid)
+		return
+	}
+	if errors.Is(err, resources.ErrBusy) {
 		w.Header().Set("Retry-After", "1")
 		writeError(w, http.StatusServiceUnavailable, err)
 		return
@@ -15183,12 +11689,16 @@ func writeStoreError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, err)
 		return
 	}
+	if errors.Is(err, runcontrol.ErrConversationTooLong) {
+		writeError(w, http.StatusRequestEntityTooLarge, runcontrol.ErrConversationTooLong)
+		return
+	}
 	writeError(w, http.StatusInternalServerError, err)
 }
 
 func writeBulkLifecycleStoreError(w http.ResponseWriter, err error) {
 	if errors.Is(err, context.DeadlineExceeded) {
-		writeStoreError(w, errResourceLifecycleBusy)
+		writeStoreError(w, resources.ErrBusy)
 		return
 	}
 	writeStoreError(w, err)

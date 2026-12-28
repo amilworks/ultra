@@ -3,7 +3,7 @@
 # Go control plane (BisQue Ultra API). Build context = backend/controlplane.
 #   docker build -t ultra-control:local backend/controlplane
 # The Postgres schema is embedded in the binary (internal/store/schema.sql via
-# go:embed), so the runtime image needs only the binary — no migrations dir.
+# go:embed), so the runtime image needs only the binary.
 
 # ---------- build ----------
 FROM golang:1.25-bookworm AS build

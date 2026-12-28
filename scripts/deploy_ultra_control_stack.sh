@@ -19,8 +19,8 @@ SYSTEMD_UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
 
 # Node role selects which units + build steps run. Default "all" preserves the
 # legacy single-node behavior (control + workers together). "edge" = control +
-# Postgres + NATS; "compute" = image-service + convert + agent workers
-# (no control, no DB migration, no Go build).
+# Postgres + NATS; "compute" = image services + convert, agent and training
+# workers (no control, no DB migration, no Go build).
 DEPLOY_ROLE="${DEPLOY_ROLE:-all}"
 case "$DEPLOY_ROLE" in
   all)     ROLE_CONTROL=1; ROLE_WORKERS=1 ;;
@@ -178,6 +178,21 @@ build_sandbox_image() {
   docker build --build-arg "VCS_REF=$RELEASE_SHA" -f "$SANDBOX_DOCKERFILE" -t "$image" "$RELEASE_DIR"
 }
 
+# Services that run from an image of this release. The revision label tells the next
+# deploy whether the image is current.
+build_service_image() {
+  local image="$1" dockerfile="$DEEPAGENTS_DIR/$2" revision
+
+  revision="$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$image" 2>/dev/null || true)"
+  if [ "$revision" = "$RELEASE_SHA" ]; then
+    echo "$image already matches release $RELEASE_SHA"
+    return 0
+  fi
+  echo "Building $image"
+  docker build --label "org.opencontainers.image.revision=$RELEASE_SHA" \
+    -f "$dockerfile" -t "$image" "$DEEPAGENTS_DIR"
+}
+
 install_systemd_units() {
   local unit units
   case "$DEPLOY_ROLE" in
@@ -188,7 +203,7 @@ install_systemd_units() {
       units="ultra-control.service ultra-postgres.service ultra-nats.service"
       ;;
     compute)
-      units="ultra-imgsvc.service ultra-image-convert-worker.service ultra-deepagents-worker-node.service"
+      units="ultra-imgsvc.service ultra-ngff.service ultra-image-convert-worker.service ultra-deepagents-worker-node.service ultra-training-worker.service"
       ;;
   esac
   for unit in $units; do
@@ -296,6 +311,11 @@ ln -sfn "$DEEPAGENTS_VENV_DIR" "$DEEPAGENTS_DIR/.venv"
 build_sandbox_image
 verify_sandbox_runtime_image_binding
 install_sandbox_identity_env
+
+if [ "$DEPLOY_ROLE" = "compute" ]; then
+  build_service_image ultra-ngff-service:current Dockerfile.ngff
+  build_service_image ultra-training:current Dockerfile.training
+fi
 fi
 
 if [ "$ROLE_CONTROL" = 1 ]; then
@@ -324,13 +344,14 @@ fi
 
 if [ "$ROLE_WORKERS" = 1 ]; then
   if [ "$DEPLOY_ROLE" = "compute" ]; then
-    for unit in ultra-imgsvc ultra-image-convert-worker ultra-deepagents-worker-node; do
+    # The training worker comes last: its restart waits for running jobs.
+    for unit in ultra-imgsvc ultra-ngff ultra-image-convert-worker ultra-deepagents-worker-node ultra-training-worker; do
       systemctl enable "$unit" >/dev/null 2>&1 || true
       systemctl restart "$unit"
     done
     wait_for_health "${ULTRA_IMGSVC_HEALTH_URL:-http://127.0.0.1:8099/healthz}" "ultra-imgsvc"
     sleep 2
-    for unit in ultra-image-convert-worker ultra-deepagents-worker-node; do
+    for unit in ultra-ngff ultra-image-convert-worker ultra-deepagents-worker-node ultra-training-worker; do
       systemctl is-active --quiet "$unit" && echo "$unit active" || echo "WARNING: $unit not active" >&2
     done
   else

@@ -26,6 +26,8 @@ import (
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/imagingtest"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/rasterhead"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
@@ -2532,6 +2534,94 @@ func TestMapImageServiceHistogramRejectsMalformedScientificEvidence(t *testing.T
 	}
 }
 
+func TestAHistogramWithoutEvidenceIsAFailureOfTheService(t *testing.T) {
+	t.Parallel()
+
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		answer := map[string]any{"axis_sizes": map[string]any{"T": 1, "C": 1, "Z": 4}}
+		if r.URL.Path == "/histogram" {
+			answer = map[string]any{"bins": 8, "channels": []any{}}
+		}
+		writeJSON(w, http.StatusOK, answer)
+	}))
+	defer service.Close()
+	control := newImagingTest(t, service.URL, "")
+	fileID := uploadNamedFileForProxyTest(t, control.router, "cells.czi", []byte("czi"))
+	for _, query := range []string{"?bins=8", "?bins=8&scope=volume"} {
+		answer := getAsOwner(t, control.router, "/v2/uploads/"+fileID+"/histogram"+query, nil)
+		if answer.Code != http.StatusBadGateway {
+			t.Errorf("%s: status = %d, body = %s, want 502", query, answer.Code, answer.Body)
+		}
+	}
+}
+
+func TestAVolumeHistogramSaysWhatTheVolumeHolds(t *testing.T) {
+	t.Parallel()
+
+	const samples = 1 << 20
+	evidence := func(value float64, count int) map[string]any {
+		return map[string]any{
+			"method": "otsu-256-v1", "value": value, "domain": "raw", "foreground": "above",
+			"sample_scope": "volume", "sample_count": count, "channel": 0, "t": 0,
+			"sampling_algorithm": "scalar-profile-otsu-256-v1", "z_samples": []int{0, 1, 2, 3},
+		}
+	}
+	for name, test := range map[string]struct {
+		threshold map[string]any
+		kept      bool
+	}{
+		"same threshold":  {evidence(0.5, samples), true},
+		"other threshold": {evidence(0.25, samples), false},
+		"other samples":   {evidence(0.5, samples-1), false},
+	} {
+		service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/viewerinfo" {
+				writeJSON(w, http.StatusOK, map[string]any{"axis_sizes": map[string]any{"T": 1, "C": 1, "Z": 4}})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"bins": 8, "channel": 0, "t": 0, "scope": "volume", "dtype": "uint8", "sample_count": samples,
+				"sampling": map[string]any{
+					"algorithm": "scalar-profile-otsu-256-v1", "scope": "volume", "strategy": "exact",
+					"sample_count": samples, "z_samples": []int{0, 1, 2, 3},
+				},
+				"threshold": evidence(0.5, samples),
+				"channels": []any{map[string]any{
+					"index": 0, "counts": []int{samples - 1000, 0, 0, 0, 0, 0, 0, 1000}, "edges": []int{0, 1, 2, 3, 4, 5, 6, 7, 8}, "min": 0, "max": 8,
+				}},
+				"data_semantics": map[string]any{
+					"kind": "binary_mask", "basis": "bounded_scalar_profile", "strength": "exact",
+					"supported_modes": []string{"intensity", "mask"}, "recommended_view": "mask", "threshold": test.threshold,
+				},
+			})
+		}))
+		defer service.Close()
+		control := newImagingTest(t, service.URL, "")
+		fileID := uploadNamedFileForProxyTest(t, control.router, "cells.czi", []byte("czi"))
+
+		answer := getAsOwner(t, control.router, "/v2/uploads/"+fileID+"/histogram?bins=8&channel=0&scope=volume", nil)
+		var histogram struct {
+			DataSemantics *struct {
+				Kind      string `json:"kind"`
+				Threshold struct {
+					SampleCount int `json:"sample_count"`
+				} `json:"threshold"`
+			} `json:"data_semantics"`
+		}
+		if err := json.Unmarshal(answer.Body.Bytes(), &histogram); err != nil || answer.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d, body = %s", name, answer.Code, answer.Body)
+		}
+		semantics := histogram.DataSemantics
+		if !test.kept {
+			if semantics != nil {
+				t.Errorf("%s: data_semantics = %+v, want none", name, semantics)
+			}
+		} else if semantics == nil || semantics.Kind != "binary_mask" || semantics.Threshold.SampleCount != samples {
+			t.Errorf("%s: data_semantics = %+v", name, semantics)
+		}
+	}
+}
+
 func TestV2UploadHistogramUsesOriginalSourceImageService(t *testing.T) {
 	t.Parallel()
 
@@ -2825,12 +2915,12 @@ func TestLegacyResourceThumbnailCapabilityMatchesImmediateEndpoint(t *testing.T)
 	if err := os.WriteFile(filepath.Join(root, "file_unready__stack.ome.tiff"), stack, 0o600); err != nil {
 		t.Fatalf("write unready scientific source: %v", err)
 	}
-	readyRecord, err := uploadResourceFromPath(root, readySourcePath)
+	readyRecord, err := uploadResourceFromPathWithDeps(ServerDeps{}, root, readySourcePath)
 	if err != nil {
 		t.Fatalf("shape ready scientific resource: %v", err)
 	}
 	artifactPath := writeCommittedThumbnailDerivativeForTest(t, root, readySourcePath, readyRecord)
-	router := NewRouter(ServerDeps{Version: "test-version", UploadRoot: root, ImageServiceURL: imageService.URL})
+	router := NewRouter(ServerDeps{Version: "test-version", Store: store.NewMemoryStore(), UploadRoot: root, ImageServiceURL: imageService.URL})
 
 	listRequest := httptest.NewRequest(http.MethodGet, "/v2/resources", nil)
 	listResponse := httptest.NewRecorder()
@@ -2895,19 +2985,19 @@ func TestResourceThumbnailLargeRasterFallsThroughOnlyToReadyDerivative(t *testin
 		_ = source.Close()
 		t.Fatalf("write large raster header: %v", err)
 	}
-	if err := source.Truncate(rasterThumbnailMaxInput + 1); err != nil {
+	if err := source.Truncate(rasterhead.MaxFileBytes + 1); err != nil {
 		_ = source.Close()
 		t.Fatalf("truncate large raster: %v", err)
 	}
 	if err := source.Close(); err != nil {
 		t.Fatalf("close large raster: %v", err)
 	}
-	record, err := uploadResourceFromPath(root, sourcePath)
+	record, err := uploadResourceFromPathWithDeps(ServerDeps{}, root, sourcePath)
 	if err != nil {
 		t.Fatalf("shape large raster resource: %v", err)
 	}
 	artifactPath := writeCommittedThumbnailDerivativeForTest(t, root, sourcePath, record)
-	router := NewRouter(ServerDeps{Version: "test-version", UploadRoot: root, ImageServiceURL: imageService.URL})
+	router := NewRouter(ServerDeps{Version: "test-version", Store: store.NewMemoryStore(), UploadRoot: root, ImageServiceURL: imageService.URL})
 	request := httptest.NewRequest(http.MethodGet, "/v2/resources/file_large/thumbnail", nil)
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, request)
@@ -2921,7 +3011,7 @@ func TestResourceThumbnailLargeRasterFallsThroughOnlyToReadyDerivative(t *testin
 
 func TestResourceCiftiThumbnailEndpoint(t *testing.T) {
 	t.Parallel()
-	_, fixture := writeCifti2Fixture(t, "route.dtseries.nii", 220, 300, func(row, col int) float32 {
+	_, fixture := imagingtest.WriteCifti(t, "route.dtseries.nii", 220, 300, func(row, col int) float32 {
 		return float32(math.Sin(float64(col)/9) + float64(row%11))
 	})
 	mem := store.NewMemoryStore()
@@ -2991,7 +3081,7 @@ func TestRenderNiftiThumbnailBoundsPlaneAndOutput(t *testing.T) {
 		t.Fatalf("NIfTI thumbnail config = %+v err=%v, want 512x128", config, err)
 	}
 
-	header := testNifti1Uint16Bytes(t, 1, 1, 1, []uint16{0})[:niftiHeaderReadSize]
+	header := testNifti1Uint16Bytes(t, 1, 1, 1, []uint16{0})[:352]
 	oversizedAxis := append([]byte(nil), header...)
 	binary.LittleEndian.PutUint16(oversizedAxis[42:44], uint16(niftiThumbnailMaxAxis+1))
 	axisPath := filepath.Join(t.TempDir(), "oversized-axis.nii")
@@ -3036,7 +3126,7 @@ func TestRenderNiftiThumbnailSupportsBoundedGzipAndRejectsDeclaredWork(t *testin
 		t.Fatalf("bounded gzip NIfTI thumbnail failed: %v", err)
 	}
 
-	header := append([]byte(nil), testNifti1Uint16Bytes(t, 1, 1, 1, []uint16{0})[:niftiHeaderReadSize]...)
+	header := append([]byte(nil), testNifti1Uint16Bytes(t, 1, 1, 1, []uint16{0})[:352]...)
 	binary.LittleEndian.PutUint16(header[42:44], 512)
 	binary.LittleEndian.PutUint16(header[44:46], 512)
 	binary.LittleEndian.PutUint16(header[46:48], 2048)
@@ -3092,8 +3182,8 @@ func TestNiftiThumbnailIgnoresLegacyDecompressedSidecar(t *testing.T) {
 	if err != nil {
 		t.Fatalf("preflight authenticated gzip source: %v", err)
 	}
-	if plan.path != path || !plan.gzipped {
-		t.Fatalf("thumbnail plan selected path=%q gzipped=%v, want authenticated gzip source", plan.path, plan.gzipped)
+	if plan.decompressionWork <= 0 {
+		t.Fatalf("thumbnail plan = %+v, want the work of unpacking the authenticated gzip source", plan)
 	}
 	if _, err := renderNiftiThumbnailPNG(path, httptest.NewRequest(http.MethodGet, "/thumbnail", nil), newByteAdmissionBudget(defaultThumbnailInFlightBytes)); err != nil {
 		t.Fatalf("render authenticated gzip source with stale sidecar present: %v", err)
@@ -3102,7 +3192,7 @@ func TestNiftiThumbnailIgnoresLegacyDecompressedSidecar(t *testing.T) {
 
 func TestNiftiThumbnailGzipAdmissionIncludesDeepDecompressionWork(t *testing.T) {
 	t.Parallel()
-	header := append([]byte(nil), testNifti1Uint16Bytes(t, 1, 1, 1, []uint16{0})[:niftiHeaderReadSize]...)
+	header := append([]byte(nil), testNifti1Uint16Bytes(t, 1, 1, 1, []uint16{0})[:352]...)
 	binary.LittleEndian.PutUint16(header[46:48], 30_000)
 	var compressed bytes.Buffer
 	writer := gzip.NewWriter(&compressed)
@@ -3120,7 +3210,7 @@ func TestNiftiThumbnailGzipAdmissionIncludesDeepDecompressionWork(t *testing.T) 
 	if err != nil {
 		t.Fatalf("preflight deep NIfTI gzip: %v", err)
 	}
-	baseReservation := plan.planeBytes + thumbnailDecodeBytesPerPixel
+	baseReservation := plan.planeBytes + decodedBytesPerPixel
 	if plan.decompressionWork <= 0 || plan.reservation <= baseReservation {
 		t.Fatalf("gzip admission plan = %+v, want decompression work charged", plan)
 	}
@@ -3156,18 +3246,18 @@ func TestRenderNiftiThumbnailAppliesPhysicalWindow(t *testing.T) {
 		t.Fatalf("physical CT window pixels = %d/%d, want 0/255", low, high)
 	}
 
-	bigEndian := make([]byte, niftiHeaderReadSize+4)
-	binary.BigEndian.PutUint32(bigEndian[0:4], nifti1HeaderSize)
+	bigEndian := make([]byte, 352+4)
+	binary.BigEndian.PutUint32(bigEndian[0:4], 348)
 	binary.BigEndian.PutUint16(bigEndian[40:42], 3)
 	binary.BigEndian.PutUint16(bigEndian[42:44], 2)
 	binary.BigEndian.PutUint16(bigEndian[44:46], 1)
 	binary.BigEndian.PutUint16(bigEndian[46:48], 1)
 	binary.BigEndian.PutUint16(bigEndian[70:72], 4)
 	binary.BigEndian.PutUint16(bigEndian[72:74], 16)
-	binary.BigEndian.PutUint32(bigEndian[108:112], math.Float32bits(float32(niftiHeaderReadSize)))
+	binary.BigEndian.PutUint32(bigEndian[108:112], math.Float32bits(352))
 	copy(bigEndian[344:348], []byte{'n', '+', '1', 0})
-	binary.BigEndian.PutUint16(bigEndian[niftiHeaderReadSize:niftiHeaderReadSize+2], 0)
-	binary.BigEndian.PutUint16(bigEndian[niftiHeaderReadSize+2:niftiHeaderReadSize+4], 100)
+	binary.BigEndian.PutUint16(bigEndian[352:354], 0)
+	binary.BigEndian.PutUint16(bigEndian[354:356], 100)
 	bigEndianPath := filepath.Join(t.TempDir(), "big-endian.nii")
 	if err := os.WriteFile(bigEndianPath, bigEndian, 0o600); err != nil {
 		t.Fatalf("write big-endian NIfTI: %v", err)
@@ -3235,7 +3325,7 @@ func TestThumbnailAdmissionRejectsConcurrentDecodedBytes(t *testing.T) {
 	if err := os.WriteFile(rasterPath, testPNGBytes(t, 4, 4), 0o600); err != nil {
 		t.Fatalf("write raster: %v", err)
 	}
-	rasterReservation := int64(4*4) * thumbnailDecodeBytesPerPixel
+	rasterReservation := int64(4*4) * decodedBytesPerPixel
 	rasterBudget := newByteAdmissionBudget(rasterReservation)
 	if !rasterBudget.tryAcquire(rasterReservation) {
 		t.Fatal("reserve simulated concurrent raster thumbnail")

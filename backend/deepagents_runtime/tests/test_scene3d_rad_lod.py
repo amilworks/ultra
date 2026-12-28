@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from ultra_deepagents.imaging.derivative_manifest import TransientDerivativeError
+from ultra_deepagents.derivatives.errors import TransientDerivativeError
 from ultra_deepagents.scene3d import rad_lod
 
 
@@ -67,6 +67,21 @@ def test_build_paged_rad_fails_closed_when_converter_publishes_no_pages(tmp_path
             str(source), str(destination), retained_sh_degree=0, run_fn=fake_run
         )
     assert not (destination / "scene.ply").exists()
+
+
+def test_build_paged_rad_logs_why_the_builder_failed(tmp_path, monkeypatch, caplog):
+    source = tmp_path / "scene.ply"
+    source.write_bytes(b"ply\n")
+    builder = tmp_path / "builder"
+    builder.write_text("#!/bin/sh\necho reading\nprintf 'no memory for \\377' >&2\nexit 3\n")
+    builder.chmod(0o755)
+    monkeypatch.setattr(rad_lod, "_resolved_executable", lambda: str(builder))
+
+    with pytest.raises(TransientDerivativeError, match="^scene_lod_builder_failed$"):
+        rad_lod.build_paged_rad(str(source), str(tmp_path / "derived"), retained_sh_degree=0)
+    assert caplog.messages == [
+        "builder failed (exit status 3): reading\nno memory for \ufffd",
+    ]
 
 
 @pytest.mark.parametrize(

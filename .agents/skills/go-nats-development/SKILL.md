@@ -94,8 +94,8 @@ coverage and skipped prerequisites; do not call unit evidence production proof.
 
 - Endpoint: owner/worker auth boundary → handler/router → store capability →
   OpenAPI → consumer normalization and behavior tests.
-- Table/query: idempotent schema → schema verification/migration mirror → sqlc →
-  both store implementations → caller and PostgreSQL tests.
+- Table/query: idempotent schema → `store.SchemaVersion` → sqlc → both store
+  implementations → caller and PostgreSQL tests.
 - Transport: inspect both languages, reconciliation and replay behavior; exercise
   the relevant ordering, duplicate, outage, and recovery cases.
 - Historical debt: reproduce against current code before treating a dated note

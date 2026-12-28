@@ -12,6 +12,8 @@ import os
 from typing import Any
 
 from ultra_deepagents.imaging.constants import MAX_COMPOSITE_CHANNELS, MAX_TILE_EDGE
+from ultra_deepagents.imaging.errors import SourceDecodeError
+from ultra_deepagents.imaging.viewerinfo import units_mode
 from ultra_deepagents.ngff.reader import NgffImage
 
 __all__ = ["build_ngff_viewer_info", "build_ngff_tile_scheme"]
@@ -72,7 +74,7 @@ def build_ngff_tile_scheme(img: NgffImage) -> dict[str, Any] | None:
 def build_ngff_viewer_info(img: NgffImage) -> dict[str, Any]:
     t, c, z, y, x = img.num_t, img.num_c, img.num_z, img.num_y, img.num_x
     if x <= 0 or y <= 0:
-        raise ValueError(f"OME-Zarr reports no pixel geometry ({x}x{y}); cannot decode")
+        raise SourceDecodeError(f"OME-Zarr reports no pixel geometry ({x}x{y}); cannot decode")
 
     names = [ch.label for ch in img.channels[:c]] or ["Channel"]
     color_hexes = ["#" + ch.color.upper() for ch in img.channels[:c]] or ["#FFFFFF"]
@@ -98,6 +100,7 @@ def build_ngff_viewer_info(img: NgffImage) -> dict[str, Any]:
         "y": img.physical.get("y") or 1.0,
         "z": img.physical.get("z") or 1.0,
     }
+    spacing_units = {axis: img.units.get(axis) or "voxel" for axis in spacing}
     # Microscopy z-stacks scrub plane-by-plane (slice_stack); a 2D/time image has no volume.
     volume_mode = "slice_stack" if is_volume else "none"
 
@@ -119,7 +122,7 @@ def build_ngff_viewer_info(img: NgffImage) -> dict[str, Any]:
         "channel_names": names,
         "display_channels": visible,
         "channel_colors": colors,
-        "units": "physical",
+        "units": units_mode(spacing_units.values()),
     }
     display_defaults = {
         "enhancement": "d",
@@ -145,6 +148,7 @@ def build_ngff_viewer_info(img: NgffImage) -> dict[str, Any]:
         "array_dtype": dtype,
         "format": fmt,
         "physical_spacing": spacing,
+        "spacing_units": spacing_units,
         "scene_count": 1,
         "multiscale_levels": len(img.levels),
         # Effective diagonal array-to-physical transforms. Dataset transforms are
@@ -243,6 +247,8 @@ def build_ngff_viewer_info(img: NgffImage) -> dict[str, Any]:
 
     return {
         "kind": "image",
+        "decodable": True,
+        "preview_supported": True,
         "modality": modality,
         "backend_mode": backend_mode,
         "dims_order": dims_order,

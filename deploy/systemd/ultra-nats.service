@@ -6,11 +6,10 @@ Requires=docker.service
 
 [Service]
 Type=simple
-# JetStream store on local disk (never NFS). Auth + bounded storage come from
-# nats-server.conf; ULTRA_NATS_TOKEN must be set in this env file before enabling
-# token auth (coordinate with the control-plane + worker NATS URLs).
-EnvironmentFile=-/etc/ultra/nats.env
-ExecStartPre=/bin/mkdir -p ${ULTRA_NATS_DATA_DIR:-/srv/ultra-local/nats-control}
+# JetStream store on local disk (never NFS). Sign-in, message size and disk limit come
+# from nats-server.conf, the token from nats.env.
+EnvironmentFile=/etc/ultra/nats.env
+ExecStartPre=/bin/sh -lc '/bin/mkdir -p "${ULTRA_NATS_DATA_DIR:-/srv/ultra-local/nats-control}"'
 ExecStartPre=-/usr/bin/docker rm -f ultra-nats
 ExecStart=/bin/sh -lc '/usr/bin/docker run --rm --name ultra-nats \
   --env-file=/etc/ultra/nats.env \

@@ -30,7 +30,8 @@ One stream, default `ULTRA_RUNS`. Subjects: `ultra.runs.jobs`, `ultra.runs.event
 Replicas/Retention/Discard left at server defaults (R1, LimitsPolicy,
 DiscardOld). Rationale (comment nats.go:146-151): **Postgres is the
 archive; the stream is transport** — retention only needs to exceed control-plane
-downtime.
+downtime. The server sets `MaxBytes` aside when the stream is created, so its
+`max_file_store` must be larger.
 
 Go is the ensure-on-boot owner: `ensureNATSStream` (nats.go:200-246) does AddStream;
 on name-already-in-use/subject-overlap → StreamInfo → merge → UpdateStream. Merge
@@ -68,6 +69,11 @@ Deterministic `Nats-Msg-Id` per payload type (24h broker dedup window):
 Requeues mint a fresh `domain.NewID("dispatch")` so deliberate requeues survive
 dedup while double-publishes of the same dispatch dedupe. Keep these formats in
 lock-step with the Python worker (see worker-contract.md §Msg-Ids).
+
+A message must fit the server's `max_payload` (8 MB, `deploy/nats/nats-server.conf`),
+and a job carries the whole conversation. Above it `publish` returns
+`ErrMessageTooLarge`: the run fails at once with a text for the person, HTTP answers
+413, and the recovery loop does not send the job again.
 
 ## Consumers
 

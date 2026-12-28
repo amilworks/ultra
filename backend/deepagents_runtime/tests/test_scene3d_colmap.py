@@ -31,7 +31,7 @@ import pytest
 from PIL import Image
 from test_scene3d_job import derive_scene, stub_rad_builder
 from test_scene3d_ply import write_postshot_splats
-from ultra_deepagents.imaging.derivative_manifest import DeterministicDerivativeError
+from ultra_deepagents.derivatives.errors import DeterministicDerivativeError
 from ultra_deepagents.scene3d import colmap
 from ultra_deepagents.scene3d import job as scene3d_job
 from ultra_deepagents.scene3d.job import POSTER_NAME

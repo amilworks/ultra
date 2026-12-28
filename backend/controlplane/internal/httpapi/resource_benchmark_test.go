@@ -13,6 +13,7 @@ import (
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
@@ -20,22 +21,6 @@ import (
 func BenchmarkResourceListingDataPlane(b *testing.B) {
 	for _, count := range []int{100, 1000} {
 		count := count
-		b.Run(fmt.Sprintf("flat-scan-hash/%d-files", count), func(b *testing.B) {
-			root, records := benchmarkUploadRoot(b, count, 4096)
-			b.ReportAllocs()
-			b.SetBytes(int64(count * 4096))
-			b.ResetTimer()
-			for range b.N {
-				resources, err := listUploadResources(root)
-				if err != nil {
-					b.Fatal(err)
-				}
-				if len(resources) != len(records) {
-					b.Fatalf("resources = %d, want %d", len(resources), len(records))
-				}
-			}
-		})
-
 		b.Run(fmt.Sprintf("catalog-store-only/%d-rows-page-200", count), func(b *testing.B) {
 			root, records := benchmarkUploadRoot(b, count, 4096)
 			mem := benchmarkCatalogStore(b, root, records)
@@ -136,29 +121,6 @@ func BenchmarkResourceReconcilerDataPlane(b *testing.B) {
 	}
 }
 
-func BenchmarkExistingUploadRootScan(b *testing.B) {
-	root := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_UPLOAD_ROOT_BENCH"))
-	if root == "" {
-		b.Skip("set ULTRA_CONTROL_UPLOAD_ROOT_BENCH to benchmark a real existing upload root")
-	}
-	root, err := filepath.Abs(root)
-	if err != nil {
-		b.Fatal(err)
-	}
-	resources, err := listUploadResources(root)
-	if err != nil {
-		b.Fatal(err)
-	}
-	b.ReportMetric(float64(len(resources)), "files")
-	b.ReportAllocs()
-	b.ResetTimer()
-	for range b.N {
-		if _, err := listUploadResources(root); err != nil {
-			b.Fatal(err)
-		}
-	}
-}
-
 func BenchmarkExistingUploadRootRawFileHash(b *testing.B) {
 	root := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_UPLOAD_ROOT_BENCH"))
 	if root == "" {
@@ -226,7 +188,7 @@ func benchmarkUploadRoot(b *testing.B, count int, size int) (string, []resourceR
 		if err := writeUploadMetadata(root, fileID, requestPrincipal{UserID: "bench-user", OrgID: "bench-org", Role: "researcher"}); err != nil {
 			b.Fatalf("write benchmark metadata: %v", err)
 		}
-		record, err := uploadResourceFromPath(root, path)
+		record, err := uploadResourceFromPathWithDeps(ServerDeps{}, root, path)
 		if err != nil {
 			b.Fatalf("read benchmark upload resource: %v", err)
 		}
@@ -247,7 +209,7 @@ func benchmarkCatalogStore(b *testing.B, root string, records []resourceRecord) 
 			ContentType:  record.ContentType,
 			SizeBytes:    record.SizeBytes,
 			SHA256:       record.SHA256,
-			StorageURI:   fileStorageURI(path),
+			StorageURI:   resources.StorageURI(path),
 			StoragePath:  filepath.Base(path),
 			SourceType:   record.SourceType,
 			ResourceKind: record.ResourceKind,
@@ -277,7 +239,7 @@ func benchmarkCatalogStoreWithCaptions(b *testing.B, root string, records []reso
 			ContentType:  record.ContentType,
 			SizeBytes:    record.SizeBytes,
 			SHA256:       record.SHA256,
-			StorageURI:   fileStorageURI(path),
+			StorageURI:   resources.StorageURI(path),
 			StoragePath:  filepath.Base(path),
 			SourceType:   record.SourceType,
 			ResourceKind: record.ResourceKind,

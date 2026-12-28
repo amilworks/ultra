@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 )
 
 type niftiSidecarStage struct {
@@ -36,7 +38,7 @@ func sameFileGenerationAcrossOwnedRename(
 }
 
 func niftiSidecarStageName(resourceID string) (string, error) {
-	if !safeResourceLifecycleID(resourceID) {
+	if !resources.SafeID(resourceID) {
 		return "", errors.New("invalid NIfTI staging target")
 	}
 	// The per-resource NIfTI work lock makes one fixed private stage sufficient.
@@ -45,7 +47,7 @@ func niftiSidecarStageName(resourceID string) (string, error) {
 }
 
 func cleanupAbandonedNiftiStages(directory *os.Root, resourceID string) error {
-	if directory == nil || !safeResourceLifecycleID(resourceID) {
+	if directory == nil || !resources.SafeID(resourceID) {
 		return errors.New("invalid NIfTI staging cleanup target")
 	}
 	stageName, err := niftiSidecarStageName(resourceID)
@@ -58,7 +60,7 @@ func cleanupAbandonedNiftiStages(directory *os.Root, resourceID string) error {
 		}
 		return err
 	}
-	return syncRootDirectory(directory)
+	return resources.SyncDirectory(directory)
 }
 
 func buildDecompressedNiftiStage(
@@ -70,7 +72,7 @@ func buildDecompressedNiftiStage(
 	destinationName string,
 	copyFn niftiSidecarCopyFunc,
 ) (_ niftiSidecarStage, err error) {
-	if uploadRoot == nil || !safeResourceLifecycleID(resourceID) || !isSHA256Hex(sourceSHA256) {
+	if uploadRoot == nil || !resources.SafeID(resourceID) || !isSHA256Hex(sourceSHA256) {
 		return niftiSidecarStage{}, errors.New("invalid NIfTI sidecar identity")
 	}
 	expectedDestination := resourceID + "__nifti.sha256-" + sourceSHA256 + ".nii"
@@ -80,7 +82,7 @@ func buildDecompressedNiftiStage(
 	if copyFn == nil {
 		copyFn = io.Copy
 	}
-	if err := validateManagedSourcePath(uploadRoot, sourceRelative, false); err != nil {
+	if err := resources.ValidateSourcePath(uploadRoot, sourceRelative, false); err != nil {
 		return niftiSidecarStage{}, err
 	}
 	beforeInfo, err := uploadRoot.Lstat(sourceRelative)
@@ -104,10 +106,10 @@ func buildDecompressedNiftiStage(
 	if !ok || openedGeneration != beforeGeneration {
 		return niftiSidecarStage{}, errors.New("NIfTI source generation changed while opening")
 	}
-	if err := uploadRoot.MkdirAll(resourceDerivedDir, 0o755); err != nil {
+	if err := uploadRoot.MkdirAll(resources.DerivedDir, 0o755); err != nil {
 		return niftiSidecarStage{}, err
 	}
-	directory, err := uploadRoot.OpenRoot(resourceDerivedDir)
+	directory, err := uploadRoot.OpenRoot(resources.DerivedDir)
 	if err != nil {
 		return niftiSidecarStage{}, err
 	}
@@ -228,20 +230,20 @@ func buildAndPublishDecompressedNiftiSidecarWithCopy(
 		return err
 	}
 	defer uploadRoot.Close()
-	sourceRelative, ok := relativePathUnderRoot(root, srcPath)
+	sourceRelative, ok := resources.RelativePath(root, srcPath)
 	if !ok {
 		return errors.New("NIfTI source is outside the managed upload root")
 	}
-	if filepath.Dir(dst) != filepath.Join(filepath.Clean(root), resourceDerivedDir) {
+	if filepath.Dir(dst) != filepath.Join(filepath.Clean(root), resources.DerivedDir) {
 		return errors.New("NIfTI destination is outside the managed derived namespace")
 	}
-	workLock, err := acquireResourceDerivationLock(
+	workLock, err := resources.AcquireDerivationLock(
 		ctx, uploadRoot, resourceID, "nifti", sourceRelative,
 	)
 	if err != nil {
 		return err
 	}
-	defer workLock.release()
+	defer workLock.Release()
 	if readyDecompressedNiftiSidecar(niftiDecompressedSidecarIdentity{
 		root: root, resourceID: resourceID, sourceSHA256: sourceSHA256,
 	}) != "" {
@@ -271,14 +273,14 @@ func publishDecompressedNiftiStage(
 	sourceRelative string,
 	stage niftiSidecarStage,
 ) error {
-	if uploadRoot == nil || !safeResourceLifecycleID(resourceID) {
+	if uploadRoot == nil || !resources.SafeID(resourceID) {
 		return errors.New("invalid NIfTI publication target")
 	}
 	expectedStage, err := niftiSidecarStageName(resourceID)
 	if err != nil || stage.name != expectedStage || filepath.Base(stage.destinationName) != stage.destinationName {
 		return errors.New("invalid NIfTI publication stage")
 	}
-	directory, err := uploadRoot.OpenRoot(resourceDerivedDir)
+	directory, err := uploadRoot.OpenRoot(resources.DerivedDir)
 	if err != nil {
 		return err
 	}
@@ -289,13 +291,13 @@ func publishDecompressedNiftiStage(
 			_ = directory.Remove(stage.name)
 		}
 	}()
-	lifecycleLock, err := acquireResourceLifecycleLock(
+	lifecycleLock, err := resources.AcquireLock(
 		ctx, uploadRoot, resourceID, sourceRelative,
 	)
 	if err != nil {
 		return err
 	}
-	defer lifecycleLock.release()
+	defer lifecycleLock.Release()
 	currentInfo, err := uploadRoot.Lstat(sourceRelative)
 	if err != nil {
 		return err
@@ -344,7 +346,7 @@ func publishDecompressedNiftiStage(
 	openedPublishedInfo, openedErr := stageFile.Stat()
 	if openedErr != nil {
 		_ = directory.Remove(stage.destinationName)
-		_ = syncRootDirectory(directory)
+		_ = resources.SyncDirectory(directory)
 		return fmt.Errorf("inspect retained NIfTI stage descriptor: %w", openedErr)
 	}
 	openedPublishedGeneration, openedOK := fileGeneration(openedPublishedInfo)
@@ -352,8 +354,8 @@ func publishDecompressedNiftiStage(
 		publishedGeneration != openedPublishedGeneration ||
 		!sameFileGenerationAcrossOwnedRename(stage.outputGeneration, openedPublishedGeneration) {
 		_ = directory.Remove(stage.destinationName)
-		_ = syncRootDirectory(directory)
+		_ = resources.SyncDirectory(directory)
 		return errors.New("published NIfTI sidecar does not match staged generation")
 	}
-	return syncRootDirectory(directory)
+	return resources.SyncDirectory(directory)
 }

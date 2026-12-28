@@ -87,6 +87,13 @@ func ann(name string) Upload {
 	}
 }
 
+func deleteFile(t *testing.T, files *Service, id string) {
+	t.Helper()
+	if _, _, _, err := files.SoftDelete(context.Background(), domain.ResourceLifecycleMutationInput{ResourceID: id, OwnerUserID: "ann", OwnerOrgID: "lab"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestIngestStoresAFileOnce(t *testing.T) {
 	files, mem := newService(t)
 	upload := ann("../a plan.txt")

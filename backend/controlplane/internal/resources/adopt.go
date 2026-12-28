@@ -104,6 +104,9 @@ func (s *Service) stage(name string, write func(io.Writer) error) (StagedFile, e
 	if err == nil {
 		staged.SizeBytes, err = file.Seek(0, io.SeekCurrent)
 	}
+	if err == nil {
+		err = file.Sync() // whatever the content was made from is removed soon
+	}
 	if err = errors.Join(err, file.Close()); err != nil {
 		s.Discard(staged)
 		return StagedFile{}, err
@@ -197,6 +200,9 @@ func (s *Service) complete(ctx context.Context, root *os.Root, entry adoption) (
 		return domain.AdoptResourceResult{}, err
 	}
 	if adopted.Resource.ResourceID != entry.ResourceID { // the owner has the same content already
+		if err := s.mend(ctx, root, entry, adopted.Resource); err != nil {
+			return domain.AdoptResourceResult{}, err
+		}
 		s.forget(ctx, root, entry)
 		return adopted, nil
 	}
@@ -207,6 +213,33 @@ func (s *Service) complete(ctx context.Context, root *os.Root, entry adoption) (
 		s.formats.Adopted(ctx, path, adopted.Resource)
 	}
 	return adopted, nil
+}
+
+// mend gives a resource its content back if its file is missing or cut off. The new file has the same bytes.
+func (s *Service) mend(ctx context.Context, root *os.Root, entry adoption, resource domain.ResourceRecord) error {
+	place, err := resourceSourceRelativePath(s.root, resource)
+	if err != nil {
+		return nil // it is not kept in the upload folder
+	}
+	if size, found := sizeOnDisk(root, place); found && size == resource.SizeBytes {
+		return nil
+	}
+	lock, err := AcquireLock(ctx, root, resource.ResourceID, "")
+	if err != nil {
+		return err
+	}
+	defer lock.drop()
+	if err = ValidateSourcePath(root, place, true); err == nil {
+		err = root.Rename(entry.Place, place)
+	}
+	if err != nil {
+		return err
+	}
+	slog.WarnContext(ctx, "the file of a resource was missing or cut off; an upload of the same content has replaced it", "resource_id", resource.ResourceID)
+	if s.formats != nil {
+		s.formats.Adopted(ctx, filepath.Join(s.root, place), resource)
+	}
+	return nil
 }
 
 func (s *Service) moveIntoPlace(root *os.Root, entry adoption) error {

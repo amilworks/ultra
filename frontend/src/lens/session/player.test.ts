@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Report, ViewportState } from "../engine/protocol";
+import { VOLUME } from "../model/layout";
 import {
   chooseDirection,
   chooseView,
@@ -18,10 +19,13 @@ const open = (like: FileLike, speed = 10) => {
   const { session, engine } = sessionFor(like, { speed });
   const { player } = session;
   const seen: { step: number; at: number }[] = [];
-  let state: ViewportState = "complete";
+  const states: ViewportState[] = [0, 1, 2, VOLUME].map(() => "complete");
   const draw = (change: Partial<Report> = {}) => {
     const report = reportOn(session, change);
-    const viewports = report.viewports.map((viewport) => ({ ...viewport, state }));
+    const viewports = report.viewports.map((viewport) => ({
+      ...viewport,
+      state: states[viewport.id],
+    }));
     session.onReport({ ...report, viewports });
     const { time, slices } = report.shown;
     const step = player.playing.get() === "time" ? time : slices[2];
@@ -44,7 +48,10 @@ const open = (like: FileLike, speed = 10) => {
     draw,
     wait,
     steps: () => seen.map(({ step }) => step),
-    become: (next: ViewportState) => (state = next),
+    /** What the engine says from now on about these pictures. */
+    become: (state: ViewportState, ids = [0, 1, 2, VOLUME]) => {
+      for (const id of ids) states[id] = state;
+    },
   };
 };
 
@@ -93,6 +100,20 @@ describe("what is played", () => {
     become("preview");
     wait(500);
     expect(steps().length).toBeGreaterThan(before + 3);
+  });
+
+  it("does not wait for the volume beside slices that play, which stays the same", () => {
+    const { session, player, wait, seen, steps, become } = open(CELLS);
+    session.apply(chooseView("slices"));
+    become("loading", [VOLUME]);
+    player.play(2);
+    wait(1000);
+    expect(steps().length).toBeGreaterThan(8);
+    // A step in time changes all pictures.
+    seen.length = 0;
+    player.play("time");
+    wait(1000);
+    expect(steps()).toHaveLength(1);
   });
 
   it("goes on after a step of which something is lost", () => {

@@ -145,7 +145,8 @@ is over and that one is on screen. So a slow line makes it slower and leaves not
 step that cannot be loaded is seen as what it is and does not end it. The one before stays until
 the next one has no holes, and for up to half a second until that is sharp. If this is not enough,
 the steps come without their details until one has them in time. Another slice that somebody takes
-while time plays does not wait for them.
+while time plays does not wait for them. Slices play although the volume beside them may have
+nothing to show yet.
 
 At first it goes as fast as the pictures were taken, `Real time`, if the file says that these are 5
 to 30 in a second. Else it is `10 per second`, or slower if so few steps would be over in less than

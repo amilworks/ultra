@@ -24,6 +24,15 @@ fn is_on_screen(browser: &Browser) -> bool {
     shown.time == view.time && shown.slices == view.focus.round().as_ivec3()
 }
 
+/// Whether there is something to see of all that a step changes. A step through slices changes only
+/// the first viewport.
+fn has_no_holes(browser: &Browser) -> bool {
+    match browser.planner.view().unwrap().playing {
+        Some(Playing::Z) => is_there(&browser.plan),
+        _ => covered(&browser.plan),
+    }
+}
+
 /// Begins to play a series at this time point, once that is there.
 fn open(info: SourceInfo, look: Look, line: Line, time: u32) -> Browser {
     let channels = info.channels.len();
@@ -43,10 +52,10 @@ fn play(browser: &mut Browser, steps: u32, beat: f64) -> Played {
             Some(Playing::Z) => view.focus.z = (view.focus.z + 1.0) % f64::from(depth),
             _ => view.time = (view.time + 1) % times,
         });
-        while browser.now < step_at + beat || !is_on_screen(browser) || !covered(&browser.plan) {
+        while browser.now < step_at + beat || !is_on_screen(browser) || !has_no_holes(browser) {
             browser.run(browser.now + FRAME);
             if is_on_screen(browser) {
-                played.holes += u32::from(!covered(&browser.plan));
+                played.holes += u32::from(!has_no_holes(browser));
                 played.coarse += u32::from(!is_sharp(&browser.plan));
             }
             assert!(browser.now < step_at + 5000.0, "it stands still: {:?}", browser.plan.report);
@@ -127,6 +136,20 @@ fn a_stack_that_plays_does_not_wait_for_the_volume_beside_it() {
         assert!(!complete(&browser.plan), "the volume is there too early to tell anything");
         assert_eq!(others.coarse, 0, "{others:?} after {first:?}");
     }
+}
+
+/// The server reads the whole file before there is anything to see of the volume.
+#[test]
+fn a_stack_plays_beside_a_volume_that_is_still_empty() {
+    let size = UVec3::new(1024, 1024, 600);
+    let info = without_levels(size, &halved(4, UVec3::ONE), TILES);
+    let mut browser = Browser::new(info, &FOUR_UP, 1, CAMPUS).with_workers(HTTP_2);
+    browser.disk = Some(DISKS[0] * 1000.0);
+    browser.run(2000.0);
+    browser.set(|view| view.playing = Some(Playing::Z));
+    let played = play(&mut browser, 4, 500.0);
+    assert!(!covered(&browser.plan), "the volume is there too early to tell anything");
+    assert!(played.longest < 1000.0, "{played:?}");
 }
 
 #[test]

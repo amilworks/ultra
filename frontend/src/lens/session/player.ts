@@ -4,6 +4,7 @@
  * the data comes slower than somebody wants to go, it goes slower. */
 import type { Report } from "../engine/protocol";
 import { coursesIn, goTo, speedOf, stepIn, stepOn, stepsAlong, type Course } from "../model/course";
+import { viewportOf } from "../model/overlay";
 import type { LensFile } from "../model/source";
 import type { Edit, LensState } from "../model/state";
 import { isEmpty, isEnd } from "../model/words";
@@ -94,7 +95,11 @@ export class Player {
     const { file, state } = this;
     const pause = 1000 / speedOf(file, state.get(), course);
     if (!this.isSeen) {
-      if (stepOn(report.shown, course) !== this.asked || isEmpty(report)) return;
+      // Time changes every picture, a slice only the one across its axis. The volume beside that
+      // may have nothing to show for long.
+      const hasHoles =
+        course === "time" ? isEmpty(report) : viewportOf(report, course)?.state === "loading";
+      if (stepOn(report.shown, course) !== this.asked || hasHoles) return;
       this.isSeen = true;
       if (now - this.due > STOOD_MS) this.due = now + pause;
     }

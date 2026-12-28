@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -685,4 +686,47 @@ func TestWorkerUploadAttributesFilesToRunOwner(t *testing.T) {
 	if uploadResponse.Uploaded[0].Principal.UserID != "workos:user_e2e" {
 		t.Fatalf("uploaded principal = %q, want run owner workos:user_e2e", uploadResponse.Uploaded[0].Principal.UserID)
 	}
+}
+
+func TestADirectUploadLeavesNoTemporaryFiles(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		query string
+		want  int
+	}{
+		{"accepted", "", http.StatusOK},
+		{"refused after the form was read", "?broken=%zz", http.StatusBadRequest},
+	} {
+		temporary := t.TempDir()
+		t.Setenv("TMPDIR", temporary)
+		mem := store.NewMemoryStore()
+		router := NewRouter(ServerDeps{Runs: runcontrol.NewService(mem, eventbus.NewMemoryBus()), Store: mem, UploadRoot: t.TempDir()})
+		reader, writer := io.Pipe()
+		form := multipart.NewWriter(writer)
+		go func() { // one byte more than a form keeps in memory
+			part, err := form.CreateFormFile("files", "large.bin")
+			if err == nil {
+				_, err = io.CopyN(part, zeros{}, 64<<20+1)
+			}
+			_ = writer.CloseWithError(errors.Join(err, form.Close()))
+		}()
+		request := httptest.NewRequest(http.MethodPost, "/v2/uploads"+test.query, reader)
+		request.Header.Set("Content-Type", form.FormDataContentType())
+		request.Header.Set("X-Ultra-User-Id", "ada")
+		answer := httptest.NewRecorder()
+		router.ServeHTTP(answer, request)
+		if answer.Code != test.want {
+			t.Fatalf("%s: answer = %d %s, want %d", test.name, answer.Code, answer.Body, test.want)
+		}
+		if left := filesInFolder(t, temporary); len(left) != 0 {
+			t.Fatalf("%s: temporary files left behind: %v", test.name, left)
+		}
+	}
+}
+
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
 }

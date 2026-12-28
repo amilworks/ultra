@@ -83,6 +83,13 @@ func (deps ServerDeps) handleUploadFiles(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, directUploadMaxBodyBytes)
+	// Large files of a form wait in temporary files. The server removes those of the request that it made itself, not
+	// those of the copy that a middleware passes on.
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
 	if err := r.ParseMultipartForm(64 << 20); err != nil {
 		var maxBytesErr *http.MaxBytesError
 		if errors.As(err, &maxBytesErr) {
@@ -92,7 +99,7 @@ func (deps ServerDeps) handleUploadFiles(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	if r.MultipartForm == nil || len(r.MultipartForm.File["files"]) == 0 {
+	if len(r.MultipartForm.File["files"]) == 0 {
 		writeError(w, http.StatusBadRequest, errors.New("multipart upload must include at least one files entry"))
 		return
 	}

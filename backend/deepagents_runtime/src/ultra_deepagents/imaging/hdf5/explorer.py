@@ -20,13 +20,14 @@ from ultra_deepagents.imaging.hdf5.attrs import (
     _to_jsonable,
     _units_hint,
 )
-from ultra_deepagents.imaging.hdf5.dream3d import (
-    _dataset_local_geometry,
-    _feature_evidence,
+from ultra_deepagents.imaging.hdf5.dream3d import _feature_evidence, _find_materials
+from ultra_deepagents.imaging.hdf5.dream3d_features import (
     _feature_filter_metadata,
-    _find_materials,
     _resolve_feature_registration,
     _semantic_role,
+)
+from ultra_deepagents.imaging.hdf5.dream3d_geometry import (
+    _dataset_local_geometry,
     _valid_geometry_vector,
 )
 from ultra_deepagents.imaging.hdf5.limits import (

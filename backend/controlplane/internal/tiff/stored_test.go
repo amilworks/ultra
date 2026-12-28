@@ -3,6 +3,7 @@ package tiff
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"io"
 	"testing"
 )
@@ -89,6 +90,31 @@ func TestOnlyTheRowsOfATileAreRead(t *testing.T) {
 	into, source := watch(t, plain, page, [5]int64{0, 0, 0, 3, 24}, [5]int64{1, 1, 1, 2, 4}, nil)
 	is(t, "the samples", into, []byte{56, 57, 58, 59, 72, 73, 74, 75})
 	is(t, "the number of bytes that were read", source.bytes, 16+4)
+}
+
+func TestAFewColumnsOfManyPlanesNeedLittleMemory(t *testing.T) {
+	const planes, rows, width = 100, 256, 512
+	pages := make([]sheet, planes)
+	for z := range pages {
+		pages[z] = grey(width, make([]byte, rows*width)...).with(map[uint16]any{tagBits: uint16(16)})
+		pages[z].blocks = [][]byte{bytes.Repeat([]byte{byte(z), 1}, rows*width)}
+	}
+	picture := only(t, form{order: binary.BigEndian}.file(pages...))
+	var got []byte
+	used := allocated(func() {
+		var err error
+		if got, err = box(picture, 0, [5]int64{4: 77}, [5]int64{1, 1, planes, rows, 3}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	for i := range planes * rows * 3 {
+		if sample := little.Uint16(got[2*i:]); sample != uint16(i/(rows*3)<<8+1) {
+			t.Fatalf("sample %d is %d", i, sample)
+		}
+	}
+	if used > 2_000_000 { // These planes have 26 MB.
+		t.Errorf("%d bytes were allocated", used)
+	}
 }
 
 func TestStripsSideBySideAreReadAtOnce(t *testing.T) {

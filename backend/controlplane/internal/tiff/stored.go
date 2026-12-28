@@ -42,17 +42,25 @@ func (reader *reader) rows(layout *layout, extra []byte, part block, target *tar
 	if row-length <= maxGap {
 		atOnce = max((maxRead-length)/row+1, 1)
 	}
-	buffer := make([]byte, (min(atOnce, wanted.height)-1)*row+length)
+	if most := (min(atOnce, wanted.height)-1)*row + length; int64(len(reader.raw)) < most {
+		reader.raw = make([]byte, most)
+	}
 	for y := wanted.y; y < wanted.y+wanted.height; y += atOnce {
 		count := min(atOnce, wanted.y+wanted.height-y)
-		raw := buffer[:(count-1)*row+length]
+		raw := reader.raw[:(count-1)*row+length]
 		if err := reader.parser.source.readFull(raw, part.at+(y-part.area.y)*row+before); err != nil {
 			return err
 		}
+		if length < row {
+			// Nobody needs the rest of the rows to be made ready.
+			for i := int64(1); i < count; i++ {
+				copy(raw[i*length:], raw[i*row:][:length])
+			}
+		}
 		target.put(ready{
 			area:     area{part.area.x + left, y, length * 8 / pixelBits, count},
-			samples:  layout.ready(raw, reader.parser.file.order, extra),
-			row:      layout.readyBytes(row),
+			samples:  layout.ready(raw[:count*length], reader.parser.file.order, extra),
+			row:      layout.readyBytes(length),
 			together: layout.readyTogether(),
 		})
 	}

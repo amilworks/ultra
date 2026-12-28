@@ -97,6 +97,9 @@ func (picture *Picture) hasBox(level int, first, size [5]int64, bytes int64) boo
 type reader struct {
 	parser *parser
 	blocks Blocks
+	// raw has rows as they are in the file. A box may take a few samples of each row of many
+	// planes, so it is used again and again.
+	raw []byte
 }
 
 // plane reads a part of a plane, which has a place among those that the file contains.

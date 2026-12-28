@@ -96,9 +96,7 @@ def make_fixtures(directory: Path) -> dict[str, dict]:
                 font=_font(26),
             )
     for row_index in range(len(TABLE_CELLS) + 1):
-        draw.line(
-            [(25, 15 + row_index * 55), (675, 15 + row_index * 55)], fill="black"
-        )
+        draw.line([(25, 15 + row_index * 55), (675, 15 + row_index * 55)], fill="black")
     table.save(directory / "table.png")
     fixtures["table"] = {
         "kind": "table",
@@ -177,10 +175,17 @@ def run_engine(fixture_dir: Path, fixtures: dict[str, dict], image: str) -> dict
     for name in fixtures:
         completed = subprocess.run(
             [
-                "docker", "run", "--rm", "--network", "none",
-                "-v", f"{fixture_dir}:/fixtures:ro",
+                "docker",
+                "run",
+                "--rm",
+                "--network",
+                "none",
+                "-v",
+                f"{fixture_dir}:/fixtures:ro",
                 image,
-                "tesseract", f"/fixtures/{name}.png", "stdout",
+                "tesseract",
+                f"/fixtures/{name}.png",
+                "stdout",
             ],
             capture_output=True,
             text=True,
@@ -244,7 +249,9 @@ def run_vlm(fixture_dir: Path, fixtures: dict[str, dict]) -> dict[str, str]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--vlm", action="store_true", help="score the Qwen VLM instead of tesseract")
+    parser.add_argument(
+        "--vlm", action="store_true", help="score the Qwen VLM instead of tesseract"
+    )
     parser.add_argument("--image", default=DEFAULT_IMAGE, help="codeexec image for engine mode")
     parser.add_argument("--out", default="", help="write the JSON report here as well")
     args = parser.parse_args()
@@ -252,7 +259,9 @@ def main() -> None:
     fixture_dir = Path(tempfile.mkdtemp(prefix="ocr_golden_"))
     fixtures = make_fixtures(fixture_dir)
     transcripts = (
-        run_vlm(fixture_dir, fixtures) if args.vlm else run_engine(fixture_dir, fixtures, args.image)
+        run_vlm(fixture_dir, fixtures)
+        if args.vlm
+        else run_engine(fixture_dir, fixtures, args.image)
     )
     results = score(fixtures, transcripts)
     report = {

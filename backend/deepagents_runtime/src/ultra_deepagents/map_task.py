@@ -74,9 +74,7 @@ class MapTaskSchema(BaseModel):
     )
 
 
-def _compile_subagent_graphs(
-    subagents: Sequence[SubAgent], model: BaseChatModel
-) -> dict[str, Any]:
+def _compile_subagent_graphs(subagents: Sequence[SubAgent], model: BaseChatModel) -> dict[str, Any]:
     """name -> runnable for subagent specs, mirroring the task tool.
 
     Specs compile through deepagents' own ``create_sub_agent`` so map_task and

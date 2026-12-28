@@ -99,9 +99,7 @@ class UltraTodoReminderMiddleware(SystemPromptAddition):
     For the coordinator only: helpers have todo lists of their own.
     """
 
-    def __init__(
-        self, *, stale_after_tool_results: int = DEFAULT_STALE_AFTER_TOOL_RESULTS
-    ) -> None:
+    def __init__(self, *, stale_after_tool_results: int = DEFAULT_STALE_AFTER_TOOL_RESULTS) -> None:
         super().__init__()
         self._stale_after_tool_results = stale_after_tool_results
 

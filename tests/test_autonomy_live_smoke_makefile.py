@@ -8,9 +8,7 @@ def test_autonomy_gate_includes_frontend_refresh_and_artifact_hydration_checks()
     makefile = Path(__file__).resolve().parents[1] / "Makefile"
     text = makefile.read_text()
 
-    gate_line = next(
-        line for line in text.splitlines() if line.startswith("autonomy-gate:")
-    )
+    gate_line = next(line for line in text.splitlines() if line.startswith("autonomy-gate:"))
     assert "frontend-autonomy-test" in gate_line
 
     frontend_target = text.split("frontend-autonomy-test:", 1)[1].split(
@@ -29,14 +27,10 @@ def test_autonomy_gate_includes_deterministic_deepagents_autonomy_quality_checks
     makefile = Path(__file__).resolve().parents[1] / "Makefile"
     text = makefile.read_text()
 
-    gate_line = next(
-        line for line in text.splitlines() if line.startswith("autonomy-gate:")
-    )
+    gate_line = next(line for line in text.splitlines() if line.startswith("autonomy-gate:"))
     assert "deepagents-autonomy-test" in gate_line
 
-    target = text.split("deepagents-autonomy-test:", 1)[1].split(
-        "\ndeepagents-smoke:", 1
-    )[0]
+    target = text.split("deepagents-autonomy-test:", 1)[1].split("\ndeepagents-smoke:", 1)[0]
     for expected in [
         "tests/test_live_trace.py",
         "tests/test_run_job*.py",

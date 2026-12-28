@@ -19,7 +19,9 @@ def test_area_requires_projected_crs():
     gpd = pytest.importorskip("geopandas")
     from shapely.geometry import Polygon
 
-    g = gpd.GeoDataFrame(geometry=[Polygon([(-100, 40), (-99, 40), (-99, 41), (-100, 41)])], crs="EPSG:4326")
+    g = gpd.GeoDataFrame(
+        geometry=[Polygon([(-100, 40), (-99, 40), (-99, 41), (-100, 41)])], crs="EPSG:4326"
+    )
     assert g.crs.is_geographic
     area_km2 = g.to_crs("EPSG:6933").area.iloc[0] / 1e6  # NSIDC EASE-Grid 2.0, equal-area
     assert 8000 < area_km2 < 11000, f"projected area implausible: {area_km2:.0f} km²"

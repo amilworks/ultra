@@ -454,9 +454,9 @@ def test_pdib_boxes_became_gray_ignore_regions_with_no_label_rows(materialized) 
         with Image.open(workdir / "frames" / FRAME / f"{tile_name}.jpg") as tile_image:
             pixel = tile_image.convert("RGB").getpixel((int(cx) - tile.x0, int(cy) - tile.y0))
         # JPEG q95 ringing tolerance around the exact letterbox gray fill.
-        assert all(abs(channel - fill) <= 8 for channel, fill in zip(pixel, GRAY_FILL_RGB, strict=True)), (
-            f"pdib box at ({cx:.0f},{cy:.0f}) was not gray-filled on {tile_name}: {pixel}"
-        )
+        assert all(
+            abs(channel - fill) <= 8 for channel, fill in zip(pixel, GRAY_FILL_RGB, strict=True)
+        ), f"pdib box at ({cx:.0f},{cy:.0f}) was not gray-filled on {tile_name}: {pixel}"
         # No label row was emitted for the ignore box.
         label_path = Path(item["label_uri"]) / f"{tile_name}.txt"
         if label_path.is_file():

@@ -96,7 +96,10 @@ def inspect_checkpoint(weights_path: Path, yolov5_path: Path | None = None) -> d
         # (cv2, pandas, ...) is not installed here. Stub them: everything the
         # report needs (opt/epoch/date/git/names) survives stubbing.
         checkpoint = torch.load(
-            weights_path, map_location="cpu", weights_only=False, pickle_module=_stub_pickle_module()
+            weights_path,
+            map_location="cpu",
+            weights_only=False,
+            pickle_module=_stub_pickle_module(),
         )
         stubbed = True
     report: dict[str, Any] = {
@@ -134,7 +137,9 @@ def _derive_run3_verdict(report: dict[str, Any]) -> dict[str, str]:
             "reason": "checkpoint carries no opt/training-args dict - composition unknowable from the artifact",
         }
     mentions_run3 = "run3" in blob
-    embeds_composition = any(token in blob for token in ("run1_tiles", "run2_tiles", "train:", "images/"))
+    embeds_composition = any(
+        token in blob for token in ("run1_tiles", "run2_tiles", "train:", "images/")
+    )
     if mentions_run3 and embeds_composition:
         return {
             "verdict": "verified_true",
@@ -156,7 +161,12 @@ def _derive_run3_verdict(report: dict[str, Any]) -> dict[str, str]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("weights", type=Path)
-    parser.add_argument("--yolov5", type=Path, default=None, help="yolov5 tree for unpickling (third_party/yolov5 or /opt/rarespot/yolov5)")
+    parser.add_argument(
+        "--yolov5",
+        type=Path,
+        default=None,
+        help="yolov5 tree for unpickling (third_party/yolov5 or /opt/rarespot/yolov5)",
+    )
     parser.add_argument("--out", type=Path, default=None, help="write the JSON report here")
     args = parser.parse_args()
     report = inspect_checkpoint(args.weights, args.yolov5)

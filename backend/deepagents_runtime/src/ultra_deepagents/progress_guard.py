@@ -163,9 +163,7 @@ class ProgressStallDetector:
             verdict = ProgressStallVerdict(
                 scope=scope,
                 stall_count=state.stall_count,
-                repeated_commands=tuple(
-                    sorted(state.repeats.items(), key=lambda kv: -kv[1])[:5]
-                ),
+                repeated_commands=tuple(sorted(state.repeats.items(), key=lambda kv: -kv[1])[:5]),
             )
             # Re-arm: the run ends the turn and injects a corrective prompt;
             # the next window starts clean (bounded overall by max recoveries).

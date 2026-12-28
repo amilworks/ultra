@@ -86,9 +86,7 @@ def test_stale_list_gets_nudge_with_count() -> None:
 
 def test_count_restarts_at_the_latest_write_todos() -> None:
     # Old stale stretch, then a fresh write_todos: only post-update results count.
-    messages = (
-        _write_todos_turn() + _tool_turns(30) + _write_todos_turn() + _tool_turns(2)
-    )
+    messages = _write_todos_turn() + _tool_turns(30) + _write_todos_turn() + _tool_turns(2)
     fragment = build_todo_reminder_fragment(_TODOS, messages, stale_after_tool_results=12)
     assert "statuses above may be stale" not in fragment
 

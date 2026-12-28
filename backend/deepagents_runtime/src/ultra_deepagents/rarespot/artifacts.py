@@ -96,7 +96,9 @@ def write_prediction_xml(
             ET.SubElement(rect, "vertex", index="0", x=f"{x1:.3f}", y=f"{y1:.3f}", z="0.0", t="0.0")
             ET.SubElement(rect, "vertex", index="1", x=f"{x2:.3f}", y=f"{y2:.3f}", z="0.0", t="0.0")
             if isinstance(row.get("confidence"), (float, int)):
-                ET.SubElement(rect, "tag", name="confidence", value=f"{float(row['confidence']):.6f}")
+                ET.SubElement(
+                    rect, "tag", name="confidence", value=f"{float(row['confidence']):.6f}"
+                )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(ET.tostring(root, encoding="unicode"), encoding="utf-8")
     return output_path
@@ -148,13 +150,15 @@ def render_overlay(*, source_path: Path, boxes: list[dict[str, Any]], output_pat
 
 
 STABILITY_COLORS = {
-    "trusted": (22, 163, 74),     # green  — survives nearly every perturbation
+    "trusted": (22, 163, 74),  # green  — survives nearly every perturbation
     "borderline": (217, 119, 6),  # amber  — survives about half
-    "unstable": (220, 38, 38),    # red    — flickers; likely a false positive, review it
+    "unstable": (220, 38, 38),  # red    — flickers; likely a false positive, review it
 }
 
 
-def render_stability_overlay(*, source_path: Path, boxes: list[dict[str, Any]], output_path: Path) -> Path:
+def render_stability_overlay(
+    *, source_path: Path, boxes: list[dict[str, Any]], output_path: Path
+) -> Path:
     """Annotated overlay coloured by per-detection STABILITY (green/amber/red) rather than
     class, so an ecologist can see at a glance which detections to trust vs review. Labels
     show class, confidence, and stability %."""
@@ -237,7 +241,9 @@ def write_report(path: Path, payload: dict[str, Any]) -> Path:
         )
         by_class = stability.get("by_class") or {}
         if by_class:
-            lines.extend(["", "| Class | Trusted | Borderline | Unstable |", "|---|---:|---:|---:|"])
+            lines.extend(
+                ["", "| Class | Trusted | Borderline | Unstable |", "|---|---:|---:|---:|"]
+            )
             for class_name in sorted(by_class):
                 counts_for_class = by_class[class_name]
                 lines.append(
@@ -273,15 +279,22 @@ def write_report(path: Path, payload: dict[str, Any]) -> Path:
                 f"(min {float(nearest.get('min', 0)):.0f}, max {float(nearest.get('max', 0)):.0f})"
             )
         if totals:
-            lines.append("- Totals across survey: " + ", ".join(f"{name}: {count}" for name, count in sorted(totals.items())))
+            lines.append(
+                "- Totals across survey: "
+                + ", ".join(f"{name}: {count}" for name, count in sorted(totals.items()))
+            )
         if metrics.get("dog_per_burrow") is not None:
             lines.append(f"- Prairie dog : burrow ratio: {float(metrics['dog_per_burrow']):.2f}")
-        lines.append("- See the survey detection map artifact (points sized by detections, coloured by reliability).")
+        lines.append(
+            "- See the survey detection map artifact (points sized by detections, coloured by reliability)."
+        )
 
     lines.extend(["", "## Spectral Review Candidates"])
     if top_candidates:
         for candidate in top_candidates[:10]:
-            lines.append(f"- {candidate.get('file_name')}: {float(candidate.get('score') or 0.0):.3f}")
+            lines.append(
+                f"- {candidate.get('file_name')}: {float(candidate.get('score') or 0.0):.3f}"
+            )
     else:
         lines.append("- No high-instability candidates were reported.")
     path.parent.mkdir(parents=True, exist_ok=True)

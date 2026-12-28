@@ -13,7 +13,13 @@ from ultra_deepagents.training.recovered_inventory import _quantiles, _tile_stem
 
 def _gradient_image(seed: int) -> Image.Image:
     image = Image.new("RGB", (64, 64))
-    image.putdata([((x * seed) % 256, (y * 7) % 256, ((x + y) * 3) % 256) for y in range(64) for x in range(64)])
+    image.putdata(
+        [
+            ((x * seed) % 256, (y * 7) % 256, ((x + y) * 3) % 256)
+            for y in range(64)
+            for x in range(64)
+        ]
+    )
     return image
 
 
@@ -30,7 +36,9 @@ def test_phash_is_deterministic_and_kernel_pinned() -> None:
 
 def _stripes(vertical: bool) -> Image.Image:
     image = Image.new("L", (64, 64))
-    image.putdata([255 if ((x if vertical else y) // 8) % 2 else 0 for y in range(64) for x in range(64)])
+    image.putdata(
+        [255 if ((x if vertical else y) // 8) % 2 else 0 for y in range(64) for x in range(64)]
+    )
     return image
 
 

@@ -31,7 +31,9 @@ def _settings(tmp_path: Path) -> RuntimeSettings:
     )
 
 
-def _context(*, user_id: str, org_id: str, run_id: str, goal: str = "Analyze a dataset.") -> AgentRunContext:
+def _context(
+    *, user_id: str, org_id: str, run_id: str, goal: str = "Analyze a dataset."
+) -> AgentRunContext:
     return AgentRunContext(
         assistant_id="ultra-research-agent",
         org_id=org_id,

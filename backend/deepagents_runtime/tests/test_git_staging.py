@@ -63,10 +63,13 @@ def test_validate_git_repo_url_rejects(url, code):
 
 
 def test_validate_git_repo_url_respects_configured_allowlist():
-    assert validate_git_repo_url(
-        "https://gitlab.example.edu/lab/pipeline.git",
-        allowed_hosts=("gitlab.example.edu",),
-    ) == "https://gitlab.example.edu/lab/pipeline.git"
+    assert (
+        validate_git_repo_url(
+            "https://gitlab.example.edu/lab/pipeline.git",
+            allowed_hosts=("gitlab.example.edu",),
+        )
+        == "https://gitlab.example.edu/lab/pipeline.git"
+    )
 
 
 def test_validate_ref_and_commit():
@@ -95,18 +98,29 @@ def test_repo_slug():
 def _make_local_repo(path: Path, files: dict[str, str]) -> str:
     path.mkdir(parents=True, exist_ok=True)
     env = {
-        "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
-        "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
-        "HOME": str(path / ".home"), "PATH": __import__("os").environ.get("PATH", ""),
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@t",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@t",
+        "HOME": str(path / ".home"),
+        "PATH": __import__("os").environ.get("PATH", ""),
     }
     (path / ".home").mkdir(exist_ok=True)
-    subprocess.run(["git", "init", "-b", "main", str(path)], env=env, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "init", "-b", "main", str(path)], env=env, check=True, capture_output=True
+    )
     for name, content in files.items():
         (path / name).write_text(content)
     subprocess.run(["git", "-C", str(path), "add", "-A"], env=env, check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(path), "commit", "-m", "init"], env=env, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(path), "commit", "-m", "init"], env=env, check=True, capture_output=True
+    )
     out = subprocess.run(
-        ["git", "-C", str(path), "rev-parse", "HEAD"], env=env, check=True, capture_output=True, text=True
+        ["git", "-C", str(path), "rev-parse", "HEAD"],
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
     )
     return out.stdout.strip()
 
@@ -222,8 +236,14 @@ def _context(tmp_path: Path) -> AgentRunContext:
     ws = tmp_path / "ws"
     ws.mkdir(parents=True, exist_ok=True)
     return AgentRunContext(
-        assistant_id="a", org_id="o", user_id="u", project_id="p",
-        thread_id="t", run_id="r", goal="g", workspace_root=str(ws),
+        assistant_id="a",
+        org_id="o",
+        user_id="u",
+        project_id="p",
+        thread_id="t",
+        run_id="r",
+        goal="g",
+        workspace_root=str(ws),
     )
 
 
@@ -324,28 +344,41 @@ def test_stage_git_repo_for_analysis_text_redacts_host_paths(tmp_path: Path, mon
 )
 def test_should_register_git_tools_gates_on_goal(goal, expected, tmp_path):
     ctx = AgentRunContext(
-        assistant_id="a", org_id="o", user_id="u", project_id="p",
-        thread_id="t", run_id="r", goal=goal, workspace_root=str(tmp_path),
+        assistant_id="a",
+        org_id="o",
+        user_id="u",
+        project_id="p",
+        thread_id="t",
+        run_id="r",
+        goal=goal,
+        workspace_root=str(tmp_path),
     )
     assert needs_git(ctx, RuntimeSettings()) is expected
 
 
 def test_should_register_git_tools_respects_disable_flag(tmp_path):
     ctx = AgentRunContext(
-        assistant_id="a", org_id="o", user_id="u", project_id="p",
-        thread_id="t", run_id="r", goal="clone https://github.com/o/r",
+        assistant_id="a",
+        org_id="o",
+        user_id="u",
+        project_id="p",
+        thread_id="t",
+        run_id="r",
+        goal="clone https://github.com/o/r",
         workspace_root=str(tmp_path),
     )
     assert needs_git(ctx, RuntimeSettings(git_staging_enabled=False)) is False
 
 
 def test_git_staging_config_from_settings():
-    cfg = git_staging_config(RuntimeSettings(
-        git_staging_allowed_hosts=("github.com", "gitlab.com"),
-        git_staging_max_bytes=123,
-        git_staging_timeout_seconds=45,
-        git_staging_depth=2,
-    ))
+    cfg = git_staging_config(
+        RuntimeSettings(
+            git_staging_allowed_hosts=("github.com", "gitlab.com"),
+            git_staging_max_bytes=123,
+            git_staging_timeout_seconds=45,
+            git_staging_depth=2,
+        )
+    )
     assert cfg.enabled is True
     assert cfg.allowed_hosts == ("github.com", "gitlab.com")
     assert cfg.max_bytes == 123

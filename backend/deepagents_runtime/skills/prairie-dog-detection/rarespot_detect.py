@@ -64,9 +64,7 @@ def _summary(result: dict, out_dir: Path) -> dict:
     for art in result.get("artifacts") or []:
         rel = str(art.get("relative_path") or art.get("path") or "").strip()
         if rel:
-            artifacts.append(
-                {"title": art.get("title"), "kind": art.get("kind"), "path": rel}
-            )
+            artifacts.append({"title": art.get("title"), "kind": art.get("kind"), "path": rel})
     return {
         "ok": True,
         "weights": result.get("weights") or {},
@@ -97,7 +95,9 @@ def _summary(result: dict, out_dir: Path) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="RareSpot prairie-dog detection (sandbox).")
-    parser.add_argument("--images", nargs="+", required=True, help="Image file(s) or directory(ies) to scan.")
+    parser.add_argument(
+        "--images", nargs="+", required=True, help="Image file(s) or directory(ies) to scan."
+    )
     parser.add_argument("--weights", help="Another checkpoint than the one that answers this run.")
     parser.add_argument("--yolov5", default="/opt/rarespot/yolov5")
     parser.add_argument("--out", default="/outputs/rarespot_run")

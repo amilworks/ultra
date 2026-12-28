@@ -38,6 +38,7 @@ _TRACT_SUFFIXES = (".trk", ".tck")
 
 # --------------------------------------------------------------------------- loading
 
+
 def _is_nifti(p: Path) -> bool:
     n = p.name.lower()
     return n.endswith(".nii") or n.endswith(".nii.gz")
@@ -89,8 +90,7 @@ def _load_dicom(path: Path):
         # returns first, so we always reconstruct the primary 3D volume.
         series = reader.GetGDCMSeriesIDs(str(path))
         if series:
-            files = max((reader.GetGDCMSeriesFileNames(str(path), sid) for sid in series),
-                        key=len)
+            files = max((reader.GetGDCMSeriesFileNames(str(path), sid) for sid in series), key=len)
         else:
             files = reader.GetGDCMSeriesFileNames(str(path))
         if not files:
@@ -132,6 +132,7 @@ def _load_tractography(path: Path):
 
 # --------------------------------------------------------------------------- modality + intensity
 
+
 def detect_modality(kind: str, data: np.ndarray) -> str:
     if kind == "nifti4d":
         return "fmri"
@@ -154,8 +155,9 @@ def _window(slice2d: np.ndarray, center: float, width: float) -> np.ndarray:
     return (out * 255).astype(np.uint8)
 
 
-def _robust_norm(slice2d: np.ndarray, lo_p: float = 1.0, hi_p: float = 99.0,
-                 ref: np.ndarray | None = None) -> np.ndarray:
+def _robust_norm(
+    slice2d: np.ndarray, lo_p: float = 1.0, hi_p: float = 99.0, ref: np.ndarray | None = None
+) -> np.ndarray:
     base = ref if ref is not None else slice2d
     finite = base[np.isfinite(base)]
     if finite.size == 0:
@@ -166,6 +168,7 @@ def _robust_norm(slice2d: np.ndarray, lo_p: float = 1.0, hi_p: float = 99.0,
 
 
 # --------------------------------------------------------------------------- slice selection + render
+
 
 def _foreground_extent(volume: np.ndarray, axis: int):
     """[lo, hi] index range along `axis` where the volume actually has tissue (skip empty
@@ -208,8 +211,11 @@ def _extract_plane(volume: np.ndarray, plane: str, idx: int):
     # array = patient right); we caption the up-direction and tell the reader to judge
     # symmetry rather than rely on absolute L/R.
     img = np.rot90(sl)
-    side = {"axial": "anterior=top", "coronal": "superior=top",
-            "sagittal": "superior=top, anterior=left"}[plane]
+    side = {
+        "axial": "anterior=top",
+        "coronal": "superior=top",
+        "sagittal": "superior=top, anterior=left",
+    }[plane]
     return img, side, axis
 
 
@@ -217,14 +223,15 @@ def _spacing_for_plane(spacing, plane: str):
     # physical mm per pixel for the displayed (rows, cols) after rot90
     sx, sy, sz = spacing
     if plane == "axial":
-        return sx, sy   # after rot90 of (R,A): rows~A(sy), cols~R(sx) -> use (sy, sx)
+        return sx, sy  # after rot90 of (R,A): rows~A(sy), cols~R(sx) -> use (sy, sx)
     if plane == "coronal":
         return sz, sx
     return sz, sy
 
 
-def _render(slice2d_u8: np.ndarray, plane: str, world_mm: float, spacing, *,
-            target: int, label: str):
+def _render(
+    slice2d_u8: np.ndarray, plane: str, world_mm: float, spacing, *, target: int, label: str
+):
     from PIL import Image, ImageDraw
 
     im = Image.fromarray(slice2d_u8, mode="L").convert("RGB")
@@ -246,6 +253,7 @@ def _render(slice2d_u8: np.ndarray, plane: str, world_mm: float, spacing, *,
 
 
 # --------------------------------------------------------------------------- main per-modality
+
 
 def _world_mm(spacing, plane, idx, shape):
     axis = _PLANE_AXIS[plane]
@@ -272,9 +280,16 @@ def slice_scalar_volume(volume3d, spacing, modality, out: Path, args) -> list[di
                 im = _render(u8, plane, world, spacing, target=args.max_edge, label=label)
                 name = f"{plane}_{idx:03d}{('_' + win) if win else ''}.png"
                 im.save(out / name, "PNG")
-                written.append({"plane": plane, "index": idx, "world_mm": round(world, 1),
-                                "window": win or "normalized", "path": str(out / name),
-                                "size": list(im.size)})
+                written.append(
+                    {
+                        "plane": plane,
+                        "index": idx,
+                        "world_mm": round(world, 1),
+                        "window": win or "normalized",
+                        "path": str(out / name),
+                        "size": list(im.size),
+                    }
+                )
     return written
 
 
@@ -299,11 +314,19 @@ def slice_tractography(meta, out: Path, args) -> list[dict]:
         proj = grid.max(axis=axis)
         proj = np.rot90(proj)
         u8 = _robust_norm(proj, 0, 99.5)
-        im = _render(u8, plane, 0.0, (res, res, res), target=args.max_edge, label="track density (log)")
+        im = _render(
+            u8, plane, 0.0, (res, res, res), target=args.max_edge, label="track density (log)"
+        )
         name = f"tract_{plane}.png"
         im.save(out / name, "PNG")
-        written.append({"plane": plane, "window": "track_density", "path": str(out / name),
-                        "size": list(im.size)})
+        written.append(
+            {
+                "plane": plane,
+                "window": "track_density",
+                "path": str(out / name),
+                "size": list(im.size),
+            }
+        )
     return written
 
 
@@ -316,7 +339,9 @@ def main(argv=None) -> int:
     ap.add_argument("--n-coronal", type=int, default=4)
     ap.add_argument("--n-sagittal", type=int, default=3)
     ap.add_argument("--max-edge", type=int, default=896)
-    ap.add_argument("--modality", default="auto", choices=["auto", "ct", "mri", "fmri", "tractography"])
+    ap.add_argument(
+        "--modality", default="auto", choices=["auto", "ct", "mri", "fmri", "tractography"]
+    )
     args = ap.parse_args(argv)
     args.planes = [p.strip() for p in args.planes.split(",") if p.strip() in _PLANE_AXIS]
 
@@ -327,7 +352,11 @@ def main(argv=None) -> int:
     out = Path(args.out).expanduser()
 
     kind, data, spacing, meta = load_volume(path)
-    modality = args.modality if args.modality != "auto" else detect_modality(kind, data if data is not None else np.zeros(1))
+    modality = (
+        args.modality
+        if args.modality != "auto"
+        else detect_modality(kind, data if data is not None else np.zeros(1))
+    )
 
     if kind == "tractography" or modality == "tractography":
         slices = slice_tractography(meta, out, args)
@@ -337,19 +366,31 @@ def main(argv=None) -> int:
         notes = []
         if kind == "nifti4d":  # fMRI / DWI time-series -> show anatomy via the temporal mean
             vol = np.nanmean(data, axis=3)
-            notes.append(f"4D volume ({meta.get('n_volumes')} timepoints); showing the temporal MEAN "
-                         "(anatomical reference) — fMRI/DWI statistics are not assessable from raw slices.")
+            notes.append(
+                f"4D volume ({meta.get('n_volumes')} timepoints); showing the temporal MEAN "
+                "(anatomical reference) — fMRI/DWI statistics are not assessable from raw slices."
+            )
         slices = slice_scalar_volume(vol, spacing, modality, out, args)
-        summary = {"modality": modality, "shape": list(vol.shape),
-                   "spacing_mm": [round(s, 3) for s in spacing], "notes": notes}
+        summary = {
+            "modality": modality,
+            "shape": list(vol.shape),
+            "spacing_mm": [round(s, 3) for s in spacing],
+            "notes": notes,
+        }
 
     by_plane: dict[str, list[str]] = {}
     for s in slices:
         by_plane.setdefault(s["plane"], []).append(s["path"])
-    manifest = {"ok": True, "source": meta.get("source"), **summary,
-                "slice_count": len(slices), "out_dir": str(out),
-                "slices_by_plane": by_plane, "slices": slices,
-                "orientation": "canonical RAS; views rendered upright (see each slice caption)"}
+    manifest = {
+        "ok": True,
+        "source": meta.get("source"),
+        **summary,
+        "slice_count": len(slices),
+        "out_dir": str(out),
+        "slices_by_plane": by_plane,
+        "slices": slices,
+        "orientation": "canonical RAS; views rendered upright (see each slice caption)",
+    }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2))
     print(json.dumps(manifest, indent=2, default=str))
     return 0

@@ -190,8 +190,12 @@ def build_inventory(dataset_dir: Path, tile_px: int = 512, workers: int = 8) -> 
         "run3_blocks": run3_blocks,
         "strata_scan": {
             "note": "box sizes in pixels at the 512px tile scale (native crops - no rescale); resolves the section-4.2 strata cut points at freeze",
-            "box_width_px": {name: _quantiles(values) for name, values in sorted(box_widths.items())},
-            "box_height_px": {name: _quantiles(values) for name, values in sorted(box_heights.items())},
+            "box_width_px": {
+                name: _quantiles(values) for name, values in sorted(box_widths.items())
+            },
+            "box_height_px": {
+                name: _quantiles(values) for name, values in sorted(box_heights.items())
+            },
         },
         "exif_frame_centers": [],
         "tiles": [
@@ -223,7 +227,9 @@ def write_inventory(inventory: dict[str, Any], out_dir: Path) -> tuple[Path, str
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dataset_dir", type=Path, help="recovered dataset root (images/ + labels/)")
-    parser.add_argument("out_dir", type=Path, help="output directory for inventory.json + inventory.sha256")
+    parser.add_argument(
+        "out_dir", type=Path, help="output directory for inventory.json + inventory.sha256"
+    )
     parser.add_argument("--workers", type=int, default=8)
     args = parser.parse_args()
     inventory = build_inventory(args.dataset_dir, workers=args.workers)
@@ -236,7 +242,11 @@ def main() -> None:
         }
         for run in RUNS
     }
-    print(json.dumps({"inventory": str(out_path), "inventory_sha256": sha, "summary": summary}, indent=2))
+    print(
+        json.dumps(
+            {"inventory": str(out_path), "inventory_sha256": sha, "summary": summary}, indent=2
+        )
+    )
 
 
 if __name__ == "__main__":

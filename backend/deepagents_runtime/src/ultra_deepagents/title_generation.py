@@ -60,7 +60,25 @@ _ACRONYMS: dict[str, str] = {
 
 # Lowercased mid-title connectors (kept lowercase unless first/last word).
 _SMALL_WORDS = frozenset(
-    {"a", "an", "and", "as", "at", "but", "by", "for", "in", "of", "on", "or", "the", "to", "via", "vs", "with"}
+    {
+        "a",
+        "an",
+        "and",
+        "as",
+        "at",
+        "but",
+        "by",
+        "for",
+        "in",
+        "of",
+        "on",
+        "or",
+        "the",
+        "to",
+        "via",
+        "vs",
+        "with",
+    }
 )
 
 # Structural/filler words that carry no concrete subject. A title made entirely
@@ -68,10 +86,31 @@ _SMALL_WORDS = frozenset(
 # with the answer once it exists.
 _GENERIC_TITLE_WORDS = frozenset(
     {
-        "analysis", "analyze", "assessment", "content", "contents", "data", "dataset",
-        "describe", "description", "details", "file", "files", "identification", "image",
-        "images", "info", "information", "inquiry", "inspection", "overview", "result",
-        "results", "review", "summary", "task",
+        "analysis",
+        "analyze",
+        "assessment",
+        "content",
+        "contents",
+        "data",
+        "dataset",
+        "describe",
+        "description",
+        "details",
+        "file",
+        "files",
+        "identification",
+        "image",
+        "images",
+        "info",
+        "information",
+        "inquiry",
+        "inspection",
+        "overview",
+        "result",
+        "results",
+        "review",
+        "summary",
+        "task",
     }
 )
 
@@ -333,9 +372,7 @@ def _build_title_model(
     if not settings.title_thinking_disabled:
         # No cap on the tokens here: it would cut the reasoning off and leave no title.
         return model
-    options: dict[str, Any] = {
-        "extra_body": {"chat_template_kwargs": {"enable_thinking": False}}
-    }
+    options: dict[str, Any] = {"extra_body": {"chat_template_kwargs": {"enable_thinking": False}}}
     if settings.title_max_tokens > 0:
         options["max_tokens"] = settings.title_max_tokens
     return model.bind(**options)

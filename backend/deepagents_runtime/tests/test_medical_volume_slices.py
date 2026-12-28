@@ -14,10 +14,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-_CLI = (
-    Path(__file__).resolve().parents[1]
-    / "skills" / "medical-volume-slices" / "volume_slices.py"
-)
+_CLI = Path(__file__).resolve().parents[1] / "skills" / "medical-volume-slices" / "volume_slices.py"
 
 
 @pytest.fixture(scope="module")

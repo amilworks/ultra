@@ -215,7 +215,9 @@ def _render_survey_map(points: list[dict[str, Any]], output_dir: Path) -> Path |
     ax.set_aspect(1.0 / max(0.1, math.cos(math.radians(mean_lat))))
     ax.set_xlabel("Longitude")
     ax.set_ylabel("Latitude")
-    ax.set_title(f"RareSpot survey map — {len(points)} georeferenced image(s)\nmarker size = detections, colour = trusted fraction")
+    ax.set_title(
+        f"RareSpot survey map — {len(points)} georeferenced image(s)\nmarker size = detections, colour = trusted fraction"
+    )
     ax.grid(linestyle="--", alpha=0.25)
     colorbar = fig.colorbar(scatter, ax=ax, shrink=0.8)
     colorbar.set_label("Trusted fraction (per-detection stability)")

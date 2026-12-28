@@ -47,7 +47,9 @@ def _repo_root() -> Path:
     ``deepagents_runtime``-only mount inside the sandbox image."""
     here = Path(__file__).resolve()
     for parent in here.parents:
-        if (parent / "third_party" / "yolov5").exists() or (parent / "data" / "models" / "yolo").exists():
+        if (parent / "third_party" / "yolov5").exists() or (
+            parent / "data" / "models" / "yolo"
+        ).exists():
             return parent
     return here.parents[min(2, len(here.parents) - 1)]
 
@@ -130,18 +132,28 @@ def _run_cli(out_dir: Path, *, spectral: bool = True) -> dict:
     cmd = [
         sys.executable,
         str(_CLI),
-        "--images", str(_FIXTURE),
-        "--weights", str(_WEIGHTS),
-        "--yolov5", str(_YOLOV5),
-        "--out", str(out_dir),
-        "--conf", "0.25",
-        "--iou", "0.45",
-        "--tile-size", "512",
-        "--tile-overlap", "0.25",
+        "--images",
+        str(_FIXTURE),
+        "--weights",
+        str(_WEIGHTS),
+        "--yolov5",
+        str(_YOLOV5),
+        "--out",
+        str(out_dir),
+        "--conf",
+        "0.25",
+        "--iou",
+        "0.45",
+        "--tile-size",
+        "512",
+        "--tile-overlap",
+        "0.25",
     ]
     cmd.append("--spectral" if spectral else "--no-spectral")
     proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=2400)
-    assert proc.returncode == 0, f"CLI failed (rc={proc.returncode}):\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr[-3000:]}"
+    assert proc.returncode == 0, (
+        f"CLI failed (rc={proc.returncode}):\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr[-3000:]}"
+    )
     # The CLI prints the summary JSON on stdout (yolov5 chatter goes to stderr).
     # Decode the first complete JSON object from the first '{' — robust to any
     # trailing newline and to nested braces (do NOT rfind a brace, which lands
@@ -185,7 +197,9 @@ def test_skill_cli_reproduces_cpu_golden(tmp_path):
     got_top = [c.get("file_name") for c in summary.get("top_spectral_review_candidates", [])]
     want_top = [c.get("file_name") for c in golden.get("top_spectral_review_candidates", [])]
     if want_top and got_top:
-        assert got_top[0] == want_top[0], f"top spectral candidate changed: {got_top[:3]} vs {want_top[:3]}"
+        assert got_top[0] == want_top[0], (
+            f"top spectral candidate changed: {got_top[:3]} vs {want_top[:3]}"
+        )
 
 
 def test_network_none_preconditions():
@@ -196,7 +210,9 @@ def test_network_none_preconditions():
     # YOLOv5 spells its variable like this.
     assert os.getenv("YOLOv5_AUTOINSTALL", "false").lower() in {"false", "0", "no"}  # noqa: SIM112
     # The CLI/inference force YOLOv5_AUTOINSTALL=false; assert the source still does so.
-    inference_src = (_RT_ROOT / "src" / "ultra_deepagents" / "rarespot" / "inference.py").read_text()
-    assert 'YOLOv5_AUTOINSTALL' in inference_src and 'false' in inference_src, (
+    inference_src = (
+        _RT_ROOT / "src" / "ultra_deepagents" / "rarespot" / "inference.py"
+    ).read_text()
+    assert "YOLOv5_AUTOINSTALL" in inference_src and "false" in inference_src, (
         "inference.run_yolov5_detect must set YOLOv5_AUTOINSTALL=false for the network-none sandbox"
     )

@@ -14,9 +14,7 @@ YOLOV5 = Path(__file__).resolve().parents[3] / "third_party" / "yolov5"
 
 
 def test_spectral_filter_preserves_shape_and_reports_retained_energy():
-    scorer = SpectralInstabilityScorer(
-        SpectralInstabilityConfig(imgsz=32, preservation_ratio=0.5)
-    )
+    scorer = SpectralInstabilityScorer(SpectralInstabilityConfig(imgsz=32, preservation_ratio=0.5))
     feature_map = torch.rand((2, 4, 16, 16), dtype=torch.float32)
 
     filtered, diagnostics = scorer.apply_adaptive_spectral_filter(feature_map)

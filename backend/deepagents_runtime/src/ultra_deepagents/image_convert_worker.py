@@ -23,7 +23,9 @@ def main() -> None:
         default=None,
         help="NATS URL (default: env ULTRA_NATS_URL or ULTRA_CONTROL_NATS_URL).",
     )
-    parser.add_argument("--subject", default=None, help="Jobs subject (default: env or ultra.data_agent.jobs).")
+    parser.add_argument(
+        "--subject", default=None, help="Jobs subject (default: env or ultra.data_agent.jobs)."
+    )
     parser.add_argument("--durable", default=None, help="Durable consumer name.")
     args = parser.parse_args()
 

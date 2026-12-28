@@ -52,6 +52,7 @@ from ultra_deepagents.worker.process import run_worker
 
 logger = logging.getLogger(__name__)
 
+
 @dataclass(frozen=True)
 class TrainingWorkerSettings:
     """Training-worker knobs, composed over RuntimeSettings (control base URL,

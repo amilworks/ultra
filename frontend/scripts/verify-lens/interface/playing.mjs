@@ -8,19 +8,8 @@ import { fromPng } from "../png.mjs";
 import { heldBack, until } from "./app.mjs";
 import { inPlace } from "./copies.mjs";
 import { CELLS } from "./files.mjs";
-import { open } from "./hands.mjs";
+import { open, watchTimes } from "./hands.mjs";
 import { correct, expectSight, stageOn } from "./screen.mjs";
-
-/** Writes down every time that the panel shows. Runs in the page. */
-const watch = () => {
-  const field = document.querySelector('.lens-panel input[aria-label="Time"]');
-  window.times = [];
-  const look = () => {
-    if (window.times.at(-1) !== Number(field.value)) window.times.push(Number(field.value));
-    requestAnimationFrame(look);
-  };
-  look();
-};
 
 /** The pictures of a video, as this browser plays them. Runs in a page of its own. */
 const picturesOf = async ({ bytes, rate }) => {
@@ -116,19 +105,20 @@ export const PLAYING = [
     async run(visitor) {
       const { page } = visitor;
       const sight = await open(visitor, this.name, CELLS);
-      await page.evaluate(watch);
+      await page.evaluate(watchTimes);
       await page.keyboard.press("Space");
-      const read = () => page.evaluate(() => window.times);
+      const read = () => page.evaluate(() => window.times.map(({ time }) => time));
       // More than twice around.
-      await until(visitor, read, (times) => times.length > 2 * CELLS.times + 1);
+      const times = await until(visitor, read, (found) => found.length > 2 * CELLS.times + 1);
       await page.keyboard.press("Space");
       await page.getByRole("button", { name: "Time, play" }).waitFor();
-      const times = await read();
       assert.ok(times.length > 2 * CELLS.times + 1, `it only came to ${times}`);
-      for (const [place, time] of times.slice(1, -1).entries()) {
+      for (const [place, time] of times.slice(1).entries()) {
         assert.equal(time, (times[place] % CELLS.times) + 1, `one was left out: ${times}`);
       }
-      await expectSight(visitor, this.name, { ...sight, time: times.at(-1) - 1 });
+      // If the last one was only asked for, this is the one before.
+      const last = (await read()).at(-1);
+      await expectSight(visitor, this.name, { ...sight, time: last - 1 });
     },
   },
   {

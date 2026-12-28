@@ -19,7 +19,8 @@ pub(super) fn save(
 ) {
     let mut saved: Vec<Scene<'_>> = scenes.iter().map(|(_, scene)| scene.clone()).collect();
     while needed(&saved) > limit {
-        let can_save = saved.iter_mut().filter(|scene| scene.has_coarser() && is_meant(scene));
+        let is_slice = |scene: &&mut Scene<'_>| scene.normal().is_some() && is_meant(scene);
+        let can_save = saved.iter_mut().filter(is_slice).filter(|scene| scene.has_coarser());
         // Of several, the last one on the stage.
         let Some(largest) = can_save.max_by_key(|scene| scene.cost()) else { break };
         *largest = largest.coarser();

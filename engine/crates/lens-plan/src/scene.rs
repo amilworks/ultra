@@ -9,7 +9,7 @@ use lens_core::{
     color::label_of,
     glam::{DMat3, UVec2, UVec3, Vec2},
     num::{self, narrow},
-    view::{Camera, ChannelView, Interpolation, Viewport, VolumeMode},
+    view::{Camera, ChannelView, Interpolation, Playing, Viewport, VolumeMode},
 };
 
 use crate::{
@@ -59,6 +59,8 @@ pub(crate) struct Scene<'a> {
     /// Whether somebody who goes through slices is at the next one before level 0 is here.
     pub(crate) is_late: bool,
     pub(crate) saving: Option<Saving>,
+    /// Whether it is coarser than it would be if it did not play.
+    pub(crate) keeps_pace: bool,
     /// Its position among the viewports. Slices come first, and of these the one with the least to
     /// load.
     pub(crate) turn: usize,
@@ -112,6 +114,7 @@ impl<'a> Scene<'a> {
             coarser: None,
             is_late: false,
             saving: None,
+            keeps_pace: false,
             turn: 0,
         })
     }
@@ -229,16 +232,44 @@ impl<'a> Scene<'a> {
         self.cost_of(seen).saturating_mul(each.into())
     }
 
-    /// Whether this is a slice that can be shown coarser.
+    /// Whether it can be shown coarser.
     pub(crate) fn has_coarser(&self) -> bool {
-        self.normal().is_some() && self.choice.levels.len() > 1
+        self.choice.levels.len() > 1
     }
 
-    /// The same, with one more of the better levels left out.
+    /// The same at the next coarser level.
     pub(crate) fn coarser(&self) -> Self {
-        let coarser = Some(self.coarser.unwrap_or(0) + 1);
-        let choice = Rc::new(self.sight.choose(self.brick, self.room, coarser));
-        Self { coarser, choice, ..self.clone() }
+        let mut scene = self.clone();
+        // Some of the better ones may be left out already, because they do not fit into memory.
+        while scene.level() == self.level() && scene.has_coarser() {
+            scene.coarser = Some(scene.coarser.unwrap_or(0) + 1);
+            scene.choice = Rc::new(scene.sight.choose(scene.brick, scene.room, scene.coarser));
+        }
+        scene
+    }
+
+    /// Samples in the chunks that the levels to load need for each step of what plays, by level. A
+    /// chunk may have several steps.
+    pub(crate) fn costs_per_step(
+        &self,
+        playing: Playing,
+    ) -> impl Iterator<Item = (u32, [u64; 2])> + '_ {
+        let info = self.subject.info;
+        self.choice.loaded().filter_map(move |(_, seen)| {
+            let level = info.levels.get(seen.level as usize)?;
+            let (steps, all) = match playing.normal() {
+                None => (f64::from(level.chunk.t), info.times),
+                Some(axis) => {
+                    let chunk = level.cut_across(self.brick.normal()).chunk;
+                    let samples = UVec3::new(chunk.x, chunk.y, chunk.z)[axis.index()];
+                    let scale = level.geometry.scale[axis.index()];
+                    (f64::from(samples) * scale, info.size()[axis.index()])
+                }
+            };
+            let steps = u64::from(num::ceil_u32(steps).clamp(1, all.max(1)));
+            let costs = [self.cost_of(seen), self.cost_of_all(seen.level)];
+            Some((seen.level, costs.map(|cost| cost / steps)))
+        })
     }
 
     /// The same slice for somebody who goes from one to the next.

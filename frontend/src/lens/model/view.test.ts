@@ -217,9 +217,10 @@ it("tells the time and the slices", () => {
 
 it("tells what is gone through, and draws nothing else because of it", () => {
   const file = fileLike(CELLS);
-  const along = (course: Course | null) =>
-    toView(file, firstState(file), "neurological", course);
-  const courses = [0, 1, 2, "time", null] as const;
-  expect(courses.map((course) => along(course).playing)).toEqual(["x", "y", "z", "time", null]);
-  expect({ ...along("time"), playing: null }).toEqual(viewOf(CELLS));
+  const along = (course: Course) =>
+    toView(file, firstState(file), "neurological", { course, stepMs: 100 });
+  const courses = [0, 1, 2, "time"] as const;
+  expect(courses.map((course) => along(course).playing)).toEqual(["x", "y", "z", "time"]);
+  expect(viewOf(CELLS)).toMatchObject({ playing: null, stepMs: null });
+  expect({ ...along("time"), playing: null, stepMs: null }).toEqual(viewOf(CELLS));
 });

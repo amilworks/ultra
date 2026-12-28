@@ -1285,7 +1285,7 @@ enum Step {
     Pan(f64, f64),
     Orbit(f64, f64),
     Clip(f64, f64),
-    Play(Option<Playing>),
+    Play(Option<Playing>, Option<f64>),
 }
 
 fn step() -> impl Strategy<Value = Step> {
@@ -1308,8 +1308,11 @@ fn step() -> impl Strategy<Value = Step> {
         1 => (-200.0..200.0, -200.0..200.0).prop_map(|(x, y)| Step::Pan(x, y)),
         1 => (-200.0..200.0, -200.0..200.0).prop_map(|(x, y)| Step::Orbit(x, y)),
         1 => (0.0..1.0, 0.0..1.0).prop_map(|(a, b)| Step::Clip(a, b)),
-        1 => prop::option::of(prop_oneof![Just(Playing::Z), Just(Playing::Time)])
-            .prop_map(Step::Play),
+        1 => (
+            prop::option::of(prop_oneof![Just(Playing::Z), Just(Playing::Time)]),
+            prop::option::of(0.0..600.0),
+        )
+            .prop_map(|(playing, step_ms)| Step::Play(playing, step_ms)),
     ]
 }
 
@@ -1349,7 +1352,9 @@ impl Simulation {
             Step::Clip(a, b) => {
                 self.set(|view| view.volume.clip[2] = [a.min(b), a.max(b)]);
             }
-            Step::Play(playing) => self.set(|view| view.playing = playing),
+            Step::Play(playing, step_ms) => {
+                self.set(|view| (view.playing, view.step_ms) = (playing, step_ms));
+            }
         }
     }
 }

@@ -249,6 +249,8 @@ export const noticeAbout = (
   if (empty) return say(empty);
   const saving = pictures.filter(({ detail }) => detail.saving === "on");
   if (saving.length > 0) return say(`${detailText(saving)} to save data`, "full-detail");
+  const played = pictures.filter(({ detail }) => detail.keepsPace);
+  if (played.length > 0) return say(`${detailText(played)} while it plays`);
   const limited = pictures.filter(({ detail }) => detail.limited);
   if (limited.length > 0) return say(detailText(limited));
   if (pictures.some((viewport) => mayMissSpots(file, state, viewport))) {

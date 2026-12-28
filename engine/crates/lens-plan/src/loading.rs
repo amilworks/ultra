@@ -454,6 +454,11 @@ impl Loader {
         changes
     }
 
+    /// How long the line is busy with so many bytes, if that is known.
+    pub(crate) fn busy_ms(&self, bytes: u64) -> Option<f64> {
+        self.meter.takes_ms(bytes)
+    }
+
     /// What may be on its way at once of the first parts beside another viewport.
     pub(crate) fn portion(&self) -> u64 {
         self.window(WINDOW_MS + self.meter.trip_ms()).saturating_mul(PORTION)

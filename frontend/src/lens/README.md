@@ -148,6 +148,12 @@ the steps come without their details until one has them in time. Another slice t
 while time plays does not wait for them. Slices play although the volume beside them may have
 nothing to show yet.
 
+A step of a volume is hundreds of slices. If the line cannot bring them, or the memory has no room
+for the next ones, the volume is shown coarser while it plays, and the line at the bottom of the
+picture says so. A step may take twice its time, at most 0.4 s, if it is finer for that. Once all
+steps are there it gets finer from round to round. When it stops, it is as fine as ever, and a video
+is always made of the finest.
+
 At first it goes as fast as the pictures were taken, `Real time`, if the file says that these are 5
 to 30 in a second. Else it is `10 per second`, or slower if so few steps would be over in less than
 two seconds. A speed that somebody chooses holds for everything that plays in this file.
@@ -539,6 +545,7 @@ they come once and stay (`hooks/use-long-wait`).
 | Not all of it fits into memory, and the file has nothing coarser | Only the middle is shown. The rest doesn’t fit into memory |
 | A volume is empty, because nothing in it is above Surface at or Hide below | Nothing here is above 4012. Lower “Surface at”. Of a mask: Nothing here is above 3900. Lower “Threshold”. Of several: Nothing here is above its threshold. Lower “Threshold”. With several channels: Nothing here is brighter than 12%. Of coarser data, which may miss what is small: Nothing at this detail is above 4012. If the contrast begins above all of it: Nothing here is above 4012. Change the contrast |
 | On a phone, the slices beside each other would need more of the file than its GPU memory (160 MiB, after an accident less) | Shown at 1/2 detail to save data · Full detail |
+| A volume that plays is coarser than otherwise, so that every step comes in time (section 3, Position) | Shown at 1/4 detail while it plays |
 | The finest fitting level does not fit into memory | Shown at 1/4 detail. If only the pixels are fewer than the screen has: Shown at less than full detail |
 | A largest or smallest value is taken from averages, or a mask is made of them | Small spots may be missing · Full detail |
 | The file has no data for anything in sight | The file has no data here. Of coarser data: The file has no data at this detail · Full detail |

@@ -1,5 +1,6 @@
 //! Turns a view into requests and a picture.
 
+mod pace;
 mod saving;
 mod sparse;
 
@@ -25,6 +26,7 @@ use crate::{
     scene::{Scene, device_rect, resident},
     sight::{InSight, Purpose},
 };
+use pace::{Budget, Pace};
 use saving::save;
 use sparse::{Known, refine};
 
@@ -231,6 +233,7 @@ pub struct Planner {
     on_screen: Vec<OnScreen>,
     /// The level that every volume shows, by the number of the viewport.
     shown: Vec<(u32, u32)>,
+    pace: Pace,
     atlas: Option<Atlas>,
     loader: Loader,
 }
@@ -248,6 +251,7 @@ impl Planner {
             lost: Vec::new(),
             on_screen: Vec::new(),
             shown: Vec::new(),
+            pace: Pace::default(),
             atlas: None,
             loader: Loader::new(limits.loading),
         }
@@ -262,6 +266,7 @@ impl Planner {
         self.lost = Vec::new();
         self.on_screen = Vec::new();
         self.shown = Vec::new();
+        self.pace = Pace::default();
         self.atlas = None;
         self.loader.clear()
     }
@@ -394,13 +399,18 @@ impl Planner {
 
         let asked = Moment::of(info, view);
         self.timeline.play(view.playing);
-        self.timeline.ask(asked, now);
+        if self.timeline.ask(asked, now) {
+            self.pace.went_on(self.timeline.is_late());
+        }
         let scrubs_until = self.timeline.scrubs_until();
         let heading = self.timeline.heading(now);
         let next = next_time(info, asked, heading).filter(|_| view.playing.is_none());
         let known = Known { atlas, loader: &self.loader, blocks, shown: &self.shown, next };
         let beat = |axis| self.timeline.beat(axis, now);
-        let scenes = look(subject, cuts, &self.cameras, &known, asked, beat);
+        let mut scenes = look(subject, cuts, &self.cameras, &known, asked, beat);
+        let budget = Budget { subject, asked, atlas, loader: &self.loader };
+        let finer = self.pace.keep_up(&mut scenes, &budget);
+        take_turns(&mut scenes);
         let volumes = scenes.iter().filter(|scene| scene.normal().is_none());
         self.shown =
             volumes.filter_map(|scene| Some((scene.viewport.id, scene.level()?))).collect();
@@ -476,7 +486,12 @@ impl Planner {
         } else {
             scenes.iter().map(|scene| scene.at(target, is_there)).collect()
         };
-        let next = ahead(&scenes, asked, heading, view.playing, is_there);
+        let mut next = ahead(&scenes, asked, heading, view.playing, is_there);
+        next.extend((PLAYED..).zip(finer).map(|(cost, scene)| Step {
+            scene,
+            cost,
+            is_guess: true,
+        }));
         // Until somebody has moved, all that matters is the picture that was asked for. Then coarse
         // levels in thick chunks pay off for whoever goes through what is in them, and beside a
         // volume, which needs them anyway. One slice in time gains nothing from them, so they wait
@@ -651,7 +666,10 @@ fn look<'a>(
 
     // What these slices leave, with some of the next ones.
     let left = |slices: Vec<&(usize, Scene<'a>)>| {
-        let taken = |steps| pages_for(slices.iter().copied(), channels, steps);
+        let taken = |steps| {
+            let bricks = |_: &Scene<'_>, seen: &InSight| seen.bricks.len() as u64 * steps;
+            pages_for(slices.iter().map(|(_, scene)| scene), channels, bricks)
+        };
         let with_next = taken(u64::from(num::to_u32(1 + AHEAD + BEHIND)));
         pages.saturating_sub(with_next.min(pages / 4).max(taken(1)))
     };
@@ -661,7 +679,10 @@ fn look<'a>(
     let (volumes, slices): (Vec<_>, Vec<_>) =
         viewports.iter().partition(|(_, viewport)| viewport.look.normal().is_none());
     let mut scenes = look_through(&viewports, pages * viewports.len() as u64, true);
-    if pages_for(scenes.iter(), channels, 2) > pages {
+    let two_slices = |scene: &Scene<'_>, seen: &InSight| {
+        seen.bricks.len() as u64 * if scene.normal().is_some() { 2 } else { 1 }
+    };
+    if pages_for(scenes.iter().map(|(_, scene)| scene), channels, two_slices) > pages {
         let share = if volumes.is_empty() { pages } else { for_slices(pages) };
         // Slices that are cut from what the volume has brought count as if they were not. If it had
         // to leave room for bricks of its own, it would get coarser, and then finer again, because
@@ -693,31 +714,37 @@ fn look<'a>(
     if let Some(limit) = to_load {
         save(&mut scenes, limit, |scene| scene.is_late);
     }
-    // An axial slice may need one chunk of the file and the others all of them. Slices come before
-    // volumes, also if one of these needs less because it is shown coarser.
-    scenes.sort_unstable_by_key(|(place, scene)| (scene.normal().is_none(), scene.cost(), *place));
-    for (turn, (_, scene)) in scenes.iter_mut().enumerate() {
-        scene.turn = turn;
-    }
     scenes.sort_unstable_by_key(|(place, _)| *place);
     scenes.into_iter().map(|(_, scene)| scene).collect()
 }
 
-/// Pages for what viewports need, with so many steps of those that show slices.
+/// Gives each viewport its turn. An axial slice may need one chunk of the file and the others all
+/// of them. Slices come before volumes, also if one of these needs less because it is shown coarser.
+fn take_turns(scenes: &mut [Scene<'_>]) {
+    let needs = scenes.iter().map(|scene| (scene.normal().is_none(), scene.cost()));
+    let mut order: Vec<_> = needs.zip(0..).collect();
+    order.sort_unstable();
+    for (turn, (_, place)) in order.into_iter().enumerate() {
+        if let Some(scene) = scenes.get_mut::<usize>(place) {
+            scene.turn = turn;
+        }
+    }
+}
+
+/// Pages for what viewports need, with so many `bricks` of each channel at a level.
 fn pages_for<'s, 'a: 's>(
-    scenes: impl Iterator<Item = &'s (usize, Scene<'a>)>,
+    scenes: impl Iterator<Item = &'s Scene<'a>>,
     channels: u64,
-    steps: u64,
+    bricks_of: impl Fn(&Scene<'a>, &InSight) -> u64,
 ) -> u64 {
     // Viewports that look at the same cubes share them, and no level has more than all of its
     // bricks.
     let mut bricks: BTreeMap<(BrickShape, u32), u64> = BTreeMap::new();
-    for (_, scene) in scenes {
-        let steps = if scene.normal().is_some() { steps } else { 1 };
+    for scene in scenes {
         for (_, seen) in scene.choice.loaded() {
             let all = num::volume(scene.brick.grid(scene.geometry(seen.level).size));
             let count = bricks.entry((scene.brick, seen.level)).or_default();
-            *count += seen.bricks.len() as u64 * steps;
+            *count += bricks_of(scene, seen);
             *count = (*count).min(all * u64::from(scene.subject.info.times));
         }
     }

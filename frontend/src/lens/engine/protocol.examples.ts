@@ -215,6 +215,7 @@ export const opened: Whole<P.Opened> = {
       ]
     },
     "sliceDetail": "full",
+    "stepMs": 100.0,
     "time": 1,
     "volume": {
       "clip": [
@@ -308,6 +309,7 @@ export const tick: Whole<P.TickMessage> = {
             1.0,
             1.0
           ],
+          "keepsPace": true,
           "level": 0,
           "limited": false,
           "reduction": "none",
@@ -630,6 +632,7 @@ export const view: Whole<P.View> = {
     ]
   },
   "sliceDetail": "full",
+  "stepMs": 100.0,
   "time": 1,
   "volume": {
     "clip": [

@@ -462,6 +462,11 @@ pub struct View {
     /// before stays for as long as that takes. This changes no pixel.
     #[serde(default)]
     pub playing: Option<Playing>,
+    /// How long each of these steps is meant to stay on screen, in milliseconds. What plays may then
+    /// be coarser than the screen, so that it comes in time. Without it, each step takes as long as
+    /// all its details need.
+    #[serde(default)]
+    pub step_ms: Option<f64>,
 }
 
 /// Something a view asks for that the source does not have.
@@ -517,6 +522,7 @@ impl View {
             volume: VolumeStyle { mode, ..VolumeStyle::default() },
             crosshair: true,
             playing: None,
+            step_ms: None,
         }
     }
 
@@ -586,6 +592,7 @@ impl View {
         }
         view.channels = channels;
         view.slab.slices = view.slab.slices.max(UVec3::ONE);
+        view.step_ms = view.step_ms.filter(|ms| ms.is_finite() && *ms > 0.0);
         view.volume = view.volume.limited();
 
         match source.semantics {

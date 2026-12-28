@@ -102,6 +102,8 @@ pub struct DetailReport {
     pub limited: bool,
     /// Whether a slice is shown coarser than its pixels ask for, so that a phone loads less.
     pub saving: Option<Saving>,
+    /// Whether it is shown coarser than otherwise because it plays, so that every step comes in time.
+    pub keeps_pace: bool,
 }
 
 /// What a phone does about a slice that costs too much beside other pictures.
@@ -271,6 +273,7 @@ pub(crate) fn describe(
             reduction: info.levels.get(level as usize).map_or(Reduction::Unknown, |l| l.reduction),
             limited: scene.choice.is_limited() || channels.iter().any(|c| c.left_out > 0),
             saving: scene.saving,
+            keeps_pace: scene.keeps_pace,
         },
         plane: match &*scene.sight {
             Sight::Plane(sight) => Some(PlaneReport {

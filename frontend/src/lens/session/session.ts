@@ -24,7 +24,7 @@ import type {
   View,
 } from "../engine/protocol";
 import type { ChannelFindings } from "../model/contrast";
-import type { Course } from "../model/course";
+import { speedOf, type Course } from "../model/course";
 import { inSight } from "../model/inSight";
 import {
   axisOf,
@@ -39,7 +39,7 @@ import {
 import { isInside, isOnTile, pixelOf, placeAt, viewportOf } from "../model/overlay";
 import { nearestSample, type Axis, type LensFile } from "../model/source";
 import type { Edit, LensState, Spot } from "../model/state";
-import { slicesIn, toView, type Convention } from "../model/view";
+import { slicesIn, toView, type Convention, type Going } from "../model/view";
 import { isEnd } from "../model/words";
 import { createStore, isAlike, type Store } from "../store";
 import { Beginning } from "./beginning";
@@ -261,6 +261,13 @@ export class LensSession {
     this.schedule();
   }
 
+  private going(): Going | null {
+    const { file, course } = this;
+    if (course === null) return null;
+    const isPlayed = this.player.playing.get() === course;
+    return { course, stepMs: isPlayed ? 1000 / speedOf(file, this.state.get(), course) : null };
+  }
+
   /** The place that the pictures are drawn to. One without a size changes nothing: the stage
    * is hidden for a while. */
   setSurface(surface: Surface): void {
@@ -438,7 +445,7 @@ export class LensSession {
   private flush(): void {
     if (!this.surface || this.isClosed) return;
     const stage = toStage(this.tiles.get(), this.surface);
-    const view = toView(this.file, this.state.get(), this.convention, this.course);
+    const view = toView(this.file, this.state.get(), this.convention, this.going());
     const isNewStage = !isAlike(stage, this.told.stage);
     const isNewView = !isAlike(view, this.told.view);
     const gestures = this.gestures.splice(0);

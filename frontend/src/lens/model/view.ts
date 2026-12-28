@@ -16,14 +16,21 @@ export const slicesIn = ({ size, spacing }: LensFile, thickness: number): Vec3 =
     Math.min(Math.max(Math.round(thickness / spacing[axis] + 1e-6), 1), size[axis]),
   ) as Vec3;
 
-/** `course` is what is gone through step by step at the moment. */
+/** What is gone through step by step at the moment, and how long each step is meant to be seen. A
+ * video has no such time: it takes every picture in full, however long that needs. */
+export interface Going {
+  course: Course;
+  stepMs: number | null;
+}
+
 export const toView = (
   file: LensFile,
   wanted: LensState,
   convention: Convention,
-  course: Course | null = null,
+  going: Going | null = null,
 ): View => {
   const { size, isRgb, opened } = file;
+  const { course, stepMs } = going ?? { course: null, stepMs: null };
   const state = asDrawn(file, wanted);
   const { channels, shown, active, volume } = state;
   const hasMarks = state.hasMarks && !hasNoWidth(channels[active].window);
@@ -64,5 +71,6 @@ export const toView = (
     },
     crosshair: state.view === "slices" && state.hasCrosshair,
     playing: course === null || course === "time" ? course : (["x", "y", "z"] as const)[course],
+    stepMs,
   };
 };

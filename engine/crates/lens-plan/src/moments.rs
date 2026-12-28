@@ -167,11 +167,11 @@ impl Timeline {
         next == to
     }
 
-    /// Notes what is asked for now.
-    pub(crate) fn ask(&mut self, moment: Moment, now: f64) {
+    /// Notes what is asked for now. Returns whether that is a step which the view took by itself.
+    pub(crate) fn ask(&mut self, moment: Moment, now: f64) -> bool {
         let before = self.asked.back().copied();
         if before == Some(moment) {
-            return;
+            return false;
         }
         if let Some(before) = before {
             let after_ms = now - self.changed_at;
@@ -198,6 +198,7 @@ impl Timeline {
             self.scrubs_until = now + HOLD_MS;
         }
         self.changed_at = now;
+        is_played
     }
 
     /// The moment to load first. `progress` tells how much of a moment has been requested.

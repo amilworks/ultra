@@ -84,6 +84,10 @@ describe("what is missing is said in these words", () => {
     ["Only the middle is shown. The rest doesn’t fit into memory", { channel: { leftOut: 3 } }],
     ["Shown at 1/4 detail", { detail: { level: 2, limited: true, factor: [4, 4, 1] } }],
     ["Shown at less than full detail", { detail: { limited: true } }],
+    [
+      "Shown at 1/4 detail while it plays",
+      { detail: { level: 2, limited: true, keepsPace: true, factor: [4, 4, 4] } },
+    ],
     ["The file has no data here", { channel: { absent: 4, range: null } }],
     ["The file has no data at this detail", { ...COARSE, channel: { absent: 4, range: null } }],
     ["Flat gray areas have no data", { channel: { gaps: true } }],

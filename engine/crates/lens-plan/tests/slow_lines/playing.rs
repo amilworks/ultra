@@ -17,6 +17,15 @@ struct Played {
     /// the first viewport.
     holes: u32,
     coarse: u32,
+    /// The level that the first viewport showed after each step.
+    levels: Vec<u32>,
+}
+
+impl Played {
+    /// How often another level was shown than after the step before.
+    fn changes(&self) -> usize {
+        self.levels.windows(2).filter(|pair| pair[0] != pair[1]).count()
+    }
 }
 
 fn is_on_screen(browser: &Browser) -> bool {
@@ -42,8 +51,14 @@ fn open(info: SourceInfo, look: Look, line: Line, time: u32) -> Browser {
     browser
 }
 
-/// Takes so many steps, one in `beat` milliseconds or slower. The first time follows the last.
+/// Plays so many steps, one in `beat` milliseconds or slower, as fine as that allows.
 fn play(browser: &mut Browser, steps: u32, beat: f64) -> Played {
+    browser.set(|view| view.step_ms = Some(beat));
+    go_on(browser, steps, beat)
+}
+
+/// Takes so many steps, one in `beat` milliseconds or slower. The first time follows the last.
+fn go_on(browser: &mut Browser, steps: u32, beat: f64) -> Played {
     let [.., depth, _, times] = browser.size(0);
     let (mut played, start) = (Played::default(), browser.now);
     for _ in 0..steps {
@@ -61,6 +76,7 @@ fn play(browser: &mut Browser, steps: u32, beat: f64) -> Played {
             assert!(browser.now < step_at + 5000.0, "it stands still: {:?}", browser.plan.report);
         }
         played.longest = played.longest.max(browser.now - step_at);
+        played.levels.push(browser.plan.report.viewports[0].detail.level);
     }
     Played { ms: browser.now - start, ..played }
 }
@@ -297,7 +313,7 @@ fn chunks_for_slices_across_x_and_y_do_not_hold_up_a_series_that_plays() {
             let mut browser = Browser::new(info, looks, 1, line).with_workers(HTTP_1);
             browser.set(|view| view.playing = Some(Playing::Time));
             browser.until(covered);
-            play(&mut browser, 40, 96.0)
+            go_on(&mut browser, 40, 96.0)
         });
         assert!(flat.ms < 1.2 * plain.ms, "{flat:?} instead of {plain:?} at {mbit} Mbit/s");
     }
@@ -318,5 +334,183 @@ fn steps_that_share_a_coarse_chunk_play_faster_than_their_details_come() {
         browser.until(complete);
         let played = play(&mut browser, 40, 96.0);
         assert!(played.ms < 0.5 * details, "{played:?}, and their details need {details} ms");
+    }
+}
+
+/// Volumes at many time points, in cubes of 64 samples.
+fn volumes(size: UVec3, levels: u32, channels: usize) -> SourceInfo {
+    let mut info = source(size, VoxelType::U16, &halved(levels, UVec3::ONE), |size| {
+        size.min(UVec3::splat(64))
+    });
+    (info.times, info.channels) = (60, vec![ChannelInfo::default(); channels]);
+    info
+}
+
+/// Before that, only the coarsest level was shown on every line that cannot bring all details in
+/// time, and what had come of the others was for nothing.
+#[test]
+fn a_volume_that_plays_is_as_fine_as_the_line_allows() {
+    let next_door = Line { latency_ms: 1.0, mbit: 8000.0 };
+    for (line, beat, level) in [
+        (next_door, 96.0, 0),
+        (GIGABIT, 96.0, 0),
+        (GIGABIT, 32.0, 1),
+        (CAMPUS, 96.0, 1),
+        (CAMPUS, 32.0, 2),
+        (HOME, 96.0, 2),
+        (HOME, 480.0, 1),
+    ] {
+        let mut browser = open(volumes(UVec3::new(256, 256, 128), 3, 1), Look::Volume, line, 0);
+        play(&mut browser, 1, beat);
+        let played = play(&mut browser, 80, beat);
+        assert_eq!((played.holes, played.coarse), (0, 0), "{} Mbit/s: {played:?}", line.mbit);
+        assert_eq!(played.levels, [level; 80], "{} Mbit/s, {beat} ms", line.mbit);
+        assert!(played.ms < 80.0 * (2.0 * beat).max(64.0), "{} Mbit/s: {played:?}", line.mbit);
+        browser.set(|view| (view.playing, view.step_ms) = (None, None));
+        browser.until(complete);
+        assert_eq!(browser.plan.report.viewports[0].detail.level, 0, "it stands");
+    }
+}
+
+/// One step of these takes a quarter of the memory. Without room for the next ones, each would be
+/// asked for when it should be on screen.
+#[test]
+fn a_volume_that_plays_leaves_room_for_the_next_ones() {
+    let line = Line { latency_ms: 1.0, mbit: 100_000.0 };
+    let info = volumes(UVec3::new(512, 512, 256), 4, 1);
+    let mut browser = open(info, Look::Volume, line, 0);
+    assert_eq!(browser.plan.report.viewports[0].detail.level, 0);
+    let played = play(&mut browser, 40, 32.0);
+    assert_eq!((played.levels, played.coarse), (vec![1; 40], 0));
+    assert!(played.longest < 96.0, "{} ms", played.longest);
+}
+
+/// Somebody else begins to use the line, and stops again. Then it takes a few steps to find out.
+#[test]
+fn what_plays_follows_a_line_that_changes() {
+    // They are more than there is room for at any level, so the line is never idle.
+    let info = SourceInfo { times: 600, ..volumes(UVec3::new(256, 256, 128), 3, 1) };
+    let mut browser = open(info, Look::Volume, GIGABIT, 0);
+    assert_eq!(play(&mut browser, 40, 96.0).levels, [0; 40]);
+    for (mbit, last) in [(200.0, 1), (2000.0, 0)] {
+        browser.line = Line { mbit, ..GIGABIT };
+        let played = play(&mut browser, 160, 96.0);
+        assert_eq!(played.levels[120..], [last; 40], "{mbit} Mbit/s: {played:?}");
+        assert!(played.changes() <= 3, "{mbit} Mbit/s: {played:?}");
+    }
+}
+
+/// What was on its way when somebody began to watch makes the first steps late, and the line seems
+/// to bring more than it does.
+#[test]
+fn only_the_first_steps_come_without_their_details() {
+    for (line, last) in [(HOME, 3), (CAMPUS, 2)] {
+        let info = SourceInfo { times: 600, ..volumes(UVec3::new(512, 512, 256), 4, 1) };
+        let mut browser = Browser::new(info, &[Look::Volume], 1, line);
+        browser.until(complete);
+        browser.set(|view| view.playing = Some(Playing::Time));
+        play(&mut browser, 8, 200.0);
+        let played = play(&mut browser, 60, 200.0);
+        assert_eq!((played.holes, played.coarse), (0, 0), "{played:?}");
+        assert_eq!(played.levels, [last; 60], "{} Mbit/s", line.mbit);
+    }
+}
+
+/// Answers take longer now and then.
+#[test]
+fn an_uneven_line_does_not_change_the_level_with_every_step() {
+    for line in [GIGABIT, CAMPUS, HOME] {
+        let mut browser = open(volumes(UVec3::new(512, 512, 256), 4, 2), Look::Volume, line, 0);
+        browser.is_uneven = true;
+        let played = play(&mut browser, 120, 96.0);
+        assert!(played.changes() <= 6, "{} Mbit/s: {:?}", line.mbit, played.levels);
+        assert!(played.holes == 0 && played.ms < 120.0 * 200.0, "{played:?}");
+    }
+}
+
+/// The line is too slow for them, but nothing has to come over it.
+#[test]
+fn what_has_been_loaded_plays_in_full() {
+    let info = SourceInfo { times: 8, ..volumes(UVec3::new(128, 128, 128), 3, 1) };
+    let mut browser = open(info, Look::Volume, HOME, 0);
+    for time in 0..8 {
+        browser.set(|view| view.time = time);
+        browser.until(complete);
+    }
+    let played = play(&mut browser, 24, 96.0);
+    assert_eq!(played.levels, [0; 24]);
+    assert!(played.longest < 96.0 + 2.0 * FRAME, "{played:?}");
+}
+
+/// Once all steps are there at a level, the line has time for the next one.
+#[test]
+fn a_short_series_gets_sharper_from_round_to_round() {
+    let info = SourceInfo { times: 12, ..volumes(UVec3::new(256, 256, 128), 3, 1) };
+    let mut browser = open(info, Look::Volume, CAMPUS, 0);
+    play(&mut browser, 1, 32.0);
+    let mut played = play(&mut browser, 12 * 40, 32.0);
+    assert_eq!((played.holes, played.coarse), (0, 0), "{played:?}");
+    assert!(played.longest < 200.0, "nobody waits for it: {played:?}");
+    assert!(played.levels.is_sorted_by(|before, after| before >= after), "{played:?}");
+    played.levels.dedup();
+    assert_eq!(played.levels, [2, 1, 0]);
+    browser.run(browser.now + 100.0);
+    assert!(browser.jobs.is_empty(), "there is nothing left to load");
+}
+
+/// All steps have room at level 1, but not at level 0 beside it.
+#[test]
+fn a_series_gets_no_sharper_than_there_is_room() {
+    let info = SourceInfo { times: 30, ..volumes(UVec3::new(256, 256, 128), 3, 1) };
+    let mut browser = open(info, Look::Volume, GIGABIT, 0);
+    play(&mut browser, 60, 48.0);
+    browser.run(browser.now + 500.0);
+    assert!(browser.jobs.is_empty(), "nothing is loaded that cannot be shown");
+    let played = play(&mut browser, 60, 48.0);
+    assert_eq!((played.levels, played.coarse), (vec![1; 60], 0));
+}
+
+/// Whoever makes a video wants every picture in full, however long that takes.
+#[test]
+fn without_a_pace_every_step_has_all_its_details() {
+    let mut browser = open(volumes(UVec3::new(256, 256, 128), 3, 1), Look::Volume, CAMPUS, 0);
+    for time in 1..6 {
+        browser.set(|view| view.time = time);
+        browser.until(|plan| plan.report.shown.time == time && complete(plan));
+        assert_eq!(browser.plan.report.viewports[0].detail.level, 0);
+    }
+}
+
+/// The three slices are cut from the cubes that the volume needs, or cost little.
+#[test]
+fn slices_beside_a_volume_stay_sharp_while_it_plays() {
+    let info = volumes(UVec3::new(256, 256, 128), 3, 1);
+    let mut browser = Browser::new(info, &FOUR_UP, 1, CAMPUS);
+    browser.set(|view| view.playing = Some(Playing::Time));
+    browser.until(complete);
+    let played = play(&mut browser, 60, 192.0);
+    assert!(played.ms < 60.0 * 400.0 && played.holes == 0, "{played:?}");
+    assert!(played.changes() <= 1, "{played:?}");
+}
+
+/// The next coarser level of a slice may be in thick chunks, and cost more. It was the end of the
+/// search before, and slices were asked for in more detail than ever came.
+#[test]
+fn what_plays_gets_past_a_level_that_costs_more() {
+    let size = UVec3::new(512, 512, 100);
+    let film = without_levels(size, &halved(3, UVec3::ONE), size.with_z(1));
+    let film = with_flat_chunks(SourceInfo { times: 60, ..film });
+    for (looks, mbit) in
+        [(&FOUR_UP[..], 25.0), (&FOUR_UP, 50.0), (&FOUR_UP, 100.0), (&[Look::Y], 25.0)]
+    {
+        let line = Line { mbit, ..HOME };
+        let mut browser = Browser::new(film.clone(), looks, 1, line).with_workers(HTTP_1);
+        browser.set(|view| view.playing = Some(Playing::Time));
+        browser.until(covered);
+        play(&mut browser, 8, 96.0);
+        for step in 0..30 {
+            play(&mut browser, 1, 96.0);
+            assert!(complete(&browser.plan), "{mbit} Mbit/s, {step}: {:?}", browser.plan.report);
+        }
     }
 }

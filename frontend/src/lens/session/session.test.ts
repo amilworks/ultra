@@ -9,6 +9,7 @@ import {
   putPoint,
   setDrawing,
   setSlice,
+  setSpeed,
   setTime,
   toggleChannel,
 } from "../model/state";
@@ -139,17 +140,21 @@ describe("the engine is told", () => {
     const playing = () => {
       nextFrame();
       const views = engine.told.flatMap((one) => ("view" in one ? [one.view] : []));
-      return views[views.length - 1].playing;
+      const { playing, stepMs } = views[views.length - 1];
+      return [playing, stepMs];
     };
-    expect(playing()).toBeNull();
+    expect(playing()).toEqual([null, null]);
     session.player.play(2);
-    expect(playing()).toBe("z");
+    expect(playing()).toEqual(["z", 100]);
+    session.apply(setSpeed(20));
+    expect(playing()).toEqual(["z", 50]);
     session.player.pause();
-    expect(playing()).toBeNull();
+    expect(playing()).toEqual([null, null]);
+    // A video takes every picture in full, however long that needs.
     session.goThrough("time");
-    expect(playing()).toBe("time");
+    expect(playing()).toEqual(["time", null]);
     session.goThrough(null);
-    expect(playing()).toBeNull();
+    expect(playing()).toEqual([null, null]);
   });
 
   it("nothing more once the file was left, not even what was still to be told", () => {

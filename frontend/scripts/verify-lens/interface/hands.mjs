@@ -70,6 +70,18 @@ export const type = async ({ page }, name, text) => {
   for (const key of ["ControlOrMeta+a", ...String(text), "Enter"]) await field.press(key);
 };
 
+/** Writes down in `window.times` when the panel shows which time. The next one may be there before the
+ * page has been refreshed. Runs in the page. */
+export const watchTimes = () => {
+  const slider = document.querySelector('.lens-panel [role="slider"][aria-label="Time"]');
+  window.times = [];
+  const look = () => {
+    window.times.push({ time: Number(slider.ariaValueNow), now: performance.now() });
+  };
+  look();
+  new MutationObserver(look).observe(slider, { attributeFilter: ["aria-valuenow"] });
+};
+
 export const chooseView = ({ page }, name) => page.getByRole("tab", { name, exact: true }).click();
 
 /** Goes to another of the files that are open. */

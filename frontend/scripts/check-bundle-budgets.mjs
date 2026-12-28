@@ -80,7 +80,9 @@ const budgets = [
   // across x and y from chunks of their own, the next steps of what plays, and less on a phone. A
   // volume that is mostly empty gets a finer level. It measured 851.9 KiB before that and 900.8 KiB
   // after: budget 900_000 → 940_000, for ~17 KiB of headroom.
-  { label: "lens-render-webgpu", pattern: /^render_webgpu_bg-.*\.wasm$/, maxBytes: 940_000 },
+  // 2026-12-28: what plays keeps its pace. It measures 923.9 KiB: budget 940_000 → 960_000, for
+  // ~14 KiB of headroom.
+  { label: "lens-render-webgpu", pattern: /^render_webgpu_bg-.*\.wasm$/, maxBytes: 960_000 },
   { label: "lens-render-webgl", pattern: /^render_webgl_bg-.*\.wasm$/, maxBytes: 3_100_000 },
   { label: "lens-data-worker", pattern: /^data\.worker-.*\.js$/, maxBytes: 15_000 },
   { label: "lens-render-worker", pattern: /^render\.worker-.*\.js$/, maxBytes: 5_000 },

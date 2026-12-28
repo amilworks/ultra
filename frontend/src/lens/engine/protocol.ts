@@ -215,6 +215,10 @@ export interface View {
    * next steps are loaded ahead, after the last one the first. The step before stays on screen
    * until the next one has no holes. */
   playing?: "x" | "y" | "z" | "time" | null;
+  /** How long each of these steps is meant to stay on screen, in milliseconds. What plays may then
+   * be coarser than the screen, so that it comes in time. If left out, each step takes as long as
+   * all its details need. */
+  stepMs?: number | null;
 }
 
 /** What a view asks for and the source does not have. */
@@ -356,6 +360,9 @@ export interface ViewportReport {
     /** Whether a slice is shown coarser than its pixels ask for, so that a phone loads less. `off`:
      * it would be, but the view asks for all of it. */
     saving: "on" | "off" | null;
+    /** Whether it is shown coarser than otherwise because it plays, so that every step comes in
+     * time. */
+    keepsPace: boolean;
   };
   /** Only for slices. */
   plane: PlaneReport | null;

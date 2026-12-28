@@ -67,6 +67,47 @@ fn the_next_steps_are_as_urgent_as_details_while_a_view_plays() {
     }
 }
 
+/// The level of the first viewport while time plays.
+fn level(info: SourceInfo, looks: &[Look], mib: u64, step_ms: Option<f64>) -> u32 {
+    let mut sim = Simulation::new(info, looks, limits(mib));
+    sim.dense = true;
+    sim.set(|view| {
+        view.volume.detail = Detail::Full;
+        (view.playing, view.step_ms) = (Some(Playing::Time), step_ms);
+    });
+    sim.settle();
+    let report = sim.report(0);
+    assert_eq!((report.state, report.detail.limited), (State::Complete, false), "{report:?}");
+    assert_eq!(report.detail.keeps_pace, report.detail.level > 0, "{report:?}");
+    report.detail.level
+}
+
+/// A step of level 0 needs 21 MiB, and one of level 1 needs 5. Without room for the next steps, each
+/// would be asked for when it should be on screen. The line has time for either.
+#[test]
+fn what_keeps_its_pace_has_room_for_the_next_steps() {
+    let volume = |times, mib, step_ms| level(stack(1, times), &[Look::Volume], mib, step_ms);
+    assert_eq!(volume(30, 512, Some(1000.0)), 0);
+    assert_eq!(volume(30, 64, Some(1000.0)), 1);
+    assert_eq!(volume(30, 64, None), 0, "somebody makes a video of it");
+    assert_eq!(volume(30, 64, Some(f64::NAN)), 0, "nobody has said how fast");
+    assert_eq!(volume(1, 64, Some(10.0)), 0, "there is no other step");
+    assert_eq!(level(stack(1, 30), &[Look::Z, Look::X], 64, Some(100.0)), 0, "slices are small");
+}
+
+/// A volume that nobody plays stays as it is while slices go by.
+#[test]
+fn only_what_plays_gets_coarser() {
+    let mut sim = Simulation::new(stack(1, 2), &[Look::Volume, Look::Z], limits(64));
+    sim.dense = true;
+    sim.set(|view| view.volume.detail = Detail::Full);
+    for playing in [None, Some(Playing::Z)] {
+        sim.set(|view| (view.playing, view.step_ms) = (playing, Some(100.0)));
+        sim.settle();
+        assert_eq!([0, 1].map(|at| sim.report(at).detail.level), [0, 0], "{playing:?}");
+    }
+}
+
 /// While a volume that fills the memory is on screen, there is no room for the details of the next
 /// one, and they will not arrive. Nobody may take the one before for what was asked for.
 #[test]

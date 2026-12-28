@@ -43,6 +43,7 @@ pub fn view(info: &SourceInfo, window: Window) -> View {
         volume: VolumeStyle::default(),
         crosshair: false,
         playing: None,
+        step_ms: None,
     }
 }
 

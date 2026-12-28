@@ -76,7 +76,8 @@ the server is.
   loads the rest of a step only if it is little, or once the next step has all that it needs there.
   Details that cost more than a coarse picture wait at least until the next step has that one, or
   even a few of them would hold up every step. Another slice that somebody takes meanwhile does not
-  wait for the details either.
+  wait for the details either. What is too large for the line altogether is shown coarser while it
+  plays ([ADR 18](0018-what-plays-keeps-its-pace.md)).
 - A volume that is mostly empty gets a [finer level](../../crates/lens-plan/src/planner/sparse.rs)
   than its size allows. That one is loaded only while nobody waits for anything else, and its
   requests end as soon as somebody does. So the next slice and the next time point come hardly

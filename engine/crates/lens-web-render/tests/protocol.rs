@@ -143,6 +143,7 @@ fn view() -> View {
         volume: VolumeStyle::default(),
         crosshair: true,
         playing: Some(Playing::Time),
+        step_ms: Some(100.0),
     }
 }
 
@@ -164,6 +165,7 @@ fn report() -> Report {
                 reduction: Reduction::None,
                 limited: false,
                 saving: Some(Saving::On),
+                keeps_pace: true,
             },
             plane: Some(PlaneReport {
                 frame: ends,

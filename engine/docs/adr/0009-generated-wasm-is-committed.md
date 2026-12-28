@@ -28,8 +28,8 @@ that neither Cargo nor Rust's own list knows ends the build.
 ## Consequences
 
 - `pnpm dev`, `pnpm test:unit` and the production image need no Rust.
-- Every change to what the browser gets carries about 1.7 MB (4.4 MB before compression) into
-  the history. If that becomes a burden, the files move to a package registry without a change
+- Every change to what the browser gets carries about 2 MB (5 MB before compression) into the
+  history. If that becomes a burden, the files move to a package registry without a change
   to their users.
 - Reviewers cannot read a binary. They do not have to: CI compares it with a clean build.
 - Two changes to the engine always conflict in `manifest.json`. Whoever merges them runs

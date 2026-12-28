@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/png"
 	"net/http"
 	"net/url"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/scene3d"
@@ -430,6 +432,54 @@ func (deps ServerDeps) writeUndecodableViewer(w http.ResponseWriter, record reso
 		},
 		"message": message,
 	})
+}
+
+// serveImageServicePicture sends a plane as the image service draws it: the one in the middle, which the viewer shows
+// first, if the query names none. The service has no limit for a plane, so the size is checked here.
+func (deps ServerDeps) serveImageServicePicture(w http.ResponseWriter, r *http.Request, path string, query url.Values) {
+	info, _, _, depth, err := deps.sourceImageServiceViewerInfo(r.Context(), path)
+	if err != nil {
+		writeImageSourceAuthorityError(w, r, err)
+		return
+	}
+	axes, _ := jsonObject(info["axis_sizes"])
+	width, widthKnown := jsonInt(axes["X"])
+	height, heightKnown := jsonInt(axes["Y"])
+	if !widthKnown || !heightKnown || width < 1 || height < 1 {
+		writeImageSourceAuthorityError(w, r, errMalformedImageViewerAxes)
+		return
+	}
+	if !query.Has("z") {
+		query.Set("z", strconv.Itoa(depth/2))
+	}
+	service, size := deps.imageService(), decodedPictureBytes(width, height)
+	if !previewInFlightBudget.fits(size) {
+		writeImageError(w, r, errImageTooLarge)
+		return
+	}
+	if !parseBoolQuery(r.URL.Query().Get("negative")) {
+		service.proxyPicture(w, r, deps.planeCache(), "/slice", query, "", path)
+		return
+	}
+	release, err := previewInFlightBudget.admit(size)
+	if err != nil {
+		writeImageError(w, r, err)
+		return
+	}
+	defer release()
+	query.Set("path", path)
+	answer, err := service.get(r.Context(), "/slice", query, pictureLimits)
+	if err != nil {
+		writeImageError(w, r, err)
+		return
+	}
+	defer answer.Close()
+	picture, err := png.Decode(answer)
+	if err != nil {
+		writeImageError(w, r, service.failed("sent an answer that cannot be used", err))
+		return
+	}
+	sendPNG(w, browserPreviewImage(picture, uploadPreviewTransform{Negative: true}))
 }
 
 // injectControlPlaneViewerFields stamps the control-plane-owned fields the image

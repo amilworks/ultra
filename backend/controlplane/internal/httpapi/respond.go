@@ -82,24 +82,6 @@ func metadataStringSlice(value any) []string {
 	}
 }
 
-func positiveIntOr(value int, fallback int) int {
-	if value > 0 {
-		return value
-	}
-	if fallback > 0 {
-		return fallback
-	}
-	return 1
-}
-
-func nonEmptyString(value string, fallback string) string {
-	trimmed := strings.TrimSpace(value)
-	if trimmed != "" {
-		return trimmed
-	}
-	return fallback
-}
-
 func clampInt(value int, minValue int, maxValue int) int {
 	if maxValue < minValue {
 		return minValue

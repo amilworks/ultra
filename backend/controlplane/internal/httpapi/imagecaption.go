@@ -172,7 +172,7 @@ func prepareCaptionImageBase64(figure *os.File, size int64, maxEdge int) (string
 	if size > 64<<20 { // never decode a pathologically large file just to caption it
 		return "", errors.New("image too large to caption")
 	}
-	img, release, err := decodeOpenImage(figure, 0)
+	img, release, err := decodeOpenImage(figure)
 	if err != nil {
 		return "", err
 	}

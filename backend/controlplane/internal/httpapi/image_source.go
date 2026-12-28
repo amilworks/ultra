@@ -62,7 +62,7 @@ var imageReaders = [imageFormatCount][imageOperationCount]string{
 	//                 view  slice tile  atlas vol.  histogram   thumb pre-  video HDF5
 	//                                               plane whole nail  view
 	formatPhoto:      {"SG", "SG", "S ", "S ", "S ", "G ", "S ", "GS", "G ", "S ", "  "},
-	formatTIFF:       {"SG", "S ", "S ", "S ", "S ", "SG", "S ", "S ", "G ", "S ", "  "},
+	formatTIFF:       {"S ", "S ", "S ", "S ", "S ", "S ", "S ", "S ", "S ", "S ", "  "},
 	formatMicroscope: {"S ", "S ", "S ", "S ", "S ", "S ", "S ", "S ", "G ", "S ", "  "},
 	formatNifti:      {"G ", "G ", "S ", "S ", "G ", "G ", "  ", "G ", "G ", "G ", "  "},
 	formatCifti:      {"G ", "  ", "  ", "  ", "  ", "  ", "  ", "G ", "  ", "  ", "  "},

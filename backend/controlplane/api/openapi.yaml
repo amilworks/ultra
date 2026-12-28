@@ -978,6 +978,8 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "501":
+          $ref: "#/components/responses/ImageServiceNotConfigured"
         "502":
           $ref: "#/components/responses/ImageServiceFailed"
         "503":
@@ -1055,6 +1057,9 @@ paths:
   /v2/uploads/{file_id}/display:
     get:
       operationId: getUploadDisplay
+      description: >-
+        The image service draws TIFF files, with a contrast of its own. Of the
+        settings below only negative and channels change their picture.
       parameters:
         - $ref: "#/components/parameters/FileID"
         - name: enhancement
@@ -1161,6 +1166,8 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "501":
+          $ref: "#/components/responses/ImageServiceNotConfigured"
         "502":
           $ref: "#/components/responses/ImageServiceFailed"
         "503":
@@ -5330,6 +5337,83 @@ paths:
         "404": { description: "Version not found, or there is none to go back to" }
         "409": { description: The version is not the active one }
 components:
+  responses:
+    BisqueFailed:
+      description: >-
+        BisQue refused the request, which upstream_status tells, or it could not be reached or gave no answer that can
+        be used
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+    ResourceQuotaExceeded:
+      description: The files do not fit into what the person, the organization or the project may keep
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error, quota]
+            properties:
+              error: { type: string, enum: [resource_quota_exceeded] }
+              quota:
+                type: object
+                description: The limit that refused the files. Only the limit that counted is given.
+                required: [scope_type, scope_id, current_resources, current_bytes, requested_bytes]
+                properties:
+                  scope_type: { type: string, enum: [user, org, project] }
+                  scope_id: { type: string }
+                  project_id: { type: string }
+                  limit_resources: { type: integer }
+                  current_resources: { type: integer }
+                  limit_bytes: { type: integer, format: int64 }
+                  current_bytes: { type: integer, format: int64 }
+                  requested_bytes: { type: integer, format: int64 }
+    ImageTooLarge:
+      description: The picture or the volume needs more memory than one answer may use
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+    ImageNotReadable:
+      description: Nothing here reads this kind of file in the requested way, or its content cannot be read
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+    ImageServiceNotConfigured:
+      description: The image service, which reads this kind of file, is not configured
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/V2NotConfiguredResponse" }
+    ImageServiceFailed:
+      description: The service that reads this kind of file cannot be reached, or its answer cannot be used
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+    ImagesBusy:
+      description: >-
+        The server is busy with other images, and Retry-After says when to ask
+        again. Without that header, the NGFF service, which reads OME-Zarr files,
+        is not configured.
+      headers:
+        Retry-After:
+          description: Seconds
+          schema: { type: integer, minimum: 1 }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+    Hdf5QueryMalformed:
+      description: A query parameter is missing, repeated, or malformed
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+    Hdf5DatasetNotFound:
+      description: Upload is not visible to the current principal, or the file holds no such dataset
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+    Hdf5DatasetNotShown:
+      description: The dataset cannot be shown in the requested way
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
   parameters:
     ReviewModelKey:
       name: model_key
@@ -5421,83 +5505,6 @@ components:
       in: cookie
       name: ultra_workos_session
       description: Sealed approved WorkOS session cookie used by interactive production callers.
-  responses:
-    BisqueFailed:
-      description: >-
-        BisQue refused the request, which upstream_status tells, or it could not be reached or gave no answer that can
-        be used
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
-    ResourceQuotaExceeded:
-      description: The files do not fit into what the person, the organization or the project may keep
-      content:
-        application/json:
-          schema:
-            type: object
-            required: [error, quota]
-            properties:
-              error: { type: string, enum: [resource_quota_exceeded] }
-              quota:
-                type: object
-                description: The limit that refused the files. Only the limit that counted is given.
-                required: [scope_type, scope_id, current_resources, current_bytes, requested_bytes]
-                properties:
-                  scope_type: { type: string, enum: [user, org, project] }
-                  scope_id: { type: string }
-                  project_id: { type: string }
-                  limit_resources: { type: integer }
-                  current_resources: { type: integer }
-                  limit_bytes: { type: integer, format: int64 }
-                  current_bytes: { type: integer, format: int64 }
-                  requested_bytes: { type: integer, format: int64 }
-    ImageTooLarge:
-      description: The picture or the volume needs more memory than one answer may use
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
-    ImageNotReadable:
-      description: Nothing here reads this kind of file in the requested way, or its content cannot be read
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
-    ImageServiceNotConfigured:
-      description: The image service, which reads this kind of file, is not configured
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/V2NotConfiguredResponse" }
-    ImageServiceFailed:
-      description: The service that reads this kind of file cannot be reached, or its answer cannot be used
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
-    ImagesBusy:
-      description: >-
-        The server is busy with other images, and Retry-After says when to ask
-        again. Without that header, the NGFF service, which reads OME-Zarr files,
-        is not configured.
-      headers:
-        Retry-After:
-          description: Seconds
-          schema: { type: integer, minimum: 1 }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
-    Hdf5QueryMalformed:
-      description: A query parameter is missing, repeated, or malformed
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
-    Hdf5DatasetNotFound:
-      description: Upload is not visible to the current principal, or the file holds no such dataset
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
-    Hdf5DatasetNotShown:
-      description: The dataset cannot be shown in the requested way
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
   schemas:
     V2ReviewProgress:
       type: object

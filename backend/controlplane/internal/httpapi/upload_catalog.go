@@ -86,7 +86,7 @@ func uploadImageHeaderMetadataForPath(path string, record resourceRecord) domain
 	if descriptor.OME != nil {
 		header["physical_spacing"] = descriptor.OME.Spacing()
 		header["scene"] = descriptor.OME.SceneName
-		header["scene_count"] = float64(positiveIntOr(descriptor.OME.SceneCount, 1))
+		header["scene_count"] = float64(descriptor.OME.SceneCount)
 		header["microscopy"] = domain.JSONMap{
 			"channel_names":      append([]string(nil), descriptor.OME.ChannelNames...),
 			"dimensions_present": descriptor.DimsOrder,

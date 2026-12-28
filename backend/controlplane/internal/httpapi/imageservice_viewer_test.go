@@ -3,17 +3,23 @@ package httpapi
 import (
 	"bytes"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
 	"mime"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
+	"golang.org/x/image/tiff"
 )
 
 func TestUploadPreviewAndDisplayRuntimeMediaAreCoveredByWildcardContract(t *testing.T) {
@@ -404,6 +410,130 @@ func TestImageServiceProxyHidesUpstreamErrorBody(t *testing.T) {
 	}
 	if strings.TrimSpace(e["error"]) == "" {
 		t.Fatalf("clean error body missing error field: %v", e)
+	}
+}
+
+// A browser cannot show a TIFF file. The image service draws the plane that the request names, else the one in the
+// middle, which the viewer shows first.
+func TestTheImageServiceDrawsThePictureOfATIFFFile(t *testing.T) {
+	var asked url.Values
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := r.URL.Query().Get("path")
+		if r.URL.Path == "/viewerinfo" {
+			height, width := 1, 2
+			switch {
+			case strings.HasSuffix(path, "large.tif"):
+				height, width = 20_000, 20_000
+			case strings.HasSuffix(path, "empty.tif"):
+				height = 0
+			}
+			writeJSON(w, http.StatusOK, derivativeViewerInfoForTest(2, 3, 5, height, width, 0))
+			return
+		}
+		asked = r.URL.Query()
+		asked.Del("path")
+		if strings.HasSuffix(path, "busy.tif") {
+			w.Header().Set("Retry-After", "3")
+			http.Error(w, "busy", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		if !strings.HasSuffix(path, "broken.tif") {
+			_, _ = w.Write(testRGBPNGBytes(t, 2, 1, []color.RGBA{{R: 10, G: 20, B: 30, A: 255}, {R: 255, A: 255}}))
+		}
+	}))
+	defer service.Close()
+	control := newImagingTest(t, service.URL, "")
+	upload := func(name string) string {
+		return "/v2/uploads/" + uploadNamedFileForProxyTest(t, control.router, name, []byte("content"))
+	}
+	stack, large, empty := upload("stack.tif"), upload("large.tif"), upload("empty.tif")
+	busy, broken := upload("busy.tif"), upload("broken.tif")
+
+	plain, inverted := color.RGBA{R: 10, G: 20, B: 30, A: 255}, color.RGBA{R: 245, G: 235, B: 225, A: 255}
+	for target, want := range map[string]struct {
+		status     int
+		asked      string
+		retryAfter string
+		first      color.Color
+	}{
+		stack + "/display?enhancement=d&negative=false":         {http.StatusOK, "z=2", "", plain},
+		stack + "/display?negative=true":                        {http.StatusOK, "z=2", "", inverted},
+		stack + "/preview?t=1&z=4&channels=2,0,1&negative=true": {http.StatusOK, "channels=2,0,1&t=1&z=4", "", inverted},
+		large + "/preview":                                      {http.StatusRequestEntityTooLarge, "", "", nil},
+		large + "/display?negative=true":                        {http.StatusRequestEntityTooLarge, "", "", nil},
+		empty + "/preview":                                      {http.StatusUnprocessableEntity, "", "", nil},
+		busy + "/preview":                                       {http.StatusServiceUnavailable, "z=2", "3", nil},
+		busy + "/display?negative=true":                         {http.StatusServiceUnavailable, "z=2", "3", nil},
+		broken + "/display?negative=true":                       {http.StatusBadGateway, "z=2", "", nil},
+	} {
+		asked = nil
+		answer := getAsOwner(t, control.router, target, nil)
+		got, _ := url.QueryUnescape(asked.Encode())
+		if answer.Code != want.status || got != want.asked || answer.Header().Get("Retry-After") != want.retryAfter {
+			t.Errorf("%s: status = %d, Retry-After = %q, the service was asked for %q",
+				target, answer.Code, answer.Header().Get("Retry-After"), got)
+		}
+		if want.first == nil {
+			continue
+		}
+		if picture, err := png.Decode(answer.Body); err != nil || color.RGBAModel.Convert(picture.At(0, 0)) != want.first {
+			t.Errorf("%s: the picture does not begin with %v: %v", target, want.first, err)
+		}
+	}
+
+	// Only the inverted picture is in memory here.
+	release, err := previewInFlightBudget.admit(defaultPreviewInFlightBytes)
+	if err != nil {
+		t.Fatalf("a picture kept its memory: %v", err)
+	}
+	defer release()
+	for target, want := range map[string]int{
+		stack + "/preview?z=1": http.StatusOK, stack + "/preview?z=1&negative=true": http.StatusServiceUnavailable,
+	} {
+		if answer := getAsOwner(t, control.router, target, nil); answer.Code != want {
+			t.Errorf("%s, while all memory is in use: status = %d, want %d: %s", target, answer.Code, want, answer.Body)
+		}
+	}
+}
+
+func TestTheImageServiceCountsTheColorsOfATIFFFile(t *testing.T) {
+	t.Parallel()
+
+	var asked url.Values
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/viewerinfo" {
+			info := derivativeViewerInfoForTest(1, 3, 1, 1, 2, 0)
+			info["viewer"] = map[string]any{"render_policy": "display"}
+			writeJSON(w, http.StatusOK, info)
+			return
+		}
+		asked = r.URL.Query()
+		channels := make([]any, 3)
+		for index := range channels {
+			channels[index] = map[string]any{
+				"index": index, "sample_count": 2, "counts": []any{2, 0, 0, 0, 0, 0, 0, 0},
+				"edges": []any{0, 32, 64, 96, 128, 160, 192, 224, 256}, "min": index, "max": 10 + index,
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"bins": 8, "dtype": "uint8", "scope": "display", "t": 0, "channels": channels})
+	}))
+	defer service.Close()
+	control := newImagingTest(t, service.URL, "")
+	var photo bytes.Buffer
+	if err := tiff.Encode(&photo, image.NewNRGBA(image.Rect(0, 0, 2, 1)), nil); err != nil {
+		t.Fatal(err)
+	}
+	fileID := uploadNamedFileForProxyTest(t, control.router, "photo.tif", photo.Bytes())
+
+	answer := getAsOwner(t, control.router, "/v2/uploads/"+fileID+"/histogram?bins=8", nil)
+
+	var histogram uploadHistogramResponse
+	if err := json.Unmarshal(answer.Body.Bytes(), &histogram); err != nil || answer.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s: %v", answer.Code, answer.Body, err)
+	}
+	if asked.Get("channels") != "0,1,2" || !slices.Equal(histogram.Channels, []int{0, 1, 2}) {
+		t.Errorf("the service was asked for %v, the histogram has the channels %v", asked, histogram.Channels)
 	}
 }
 

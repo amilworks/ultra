@@ -381,7 +381,7 @@ func validatePreviewSource(path string) error {
 		return err
 	}
 	defer file.Close()
-	if _, _, err := openUploadImage(file, 0); err != nil {
+	if _, err := pictureConfig(file); err != nil {
 		return fmt.Errorf("image preview source could not be decoded: %w", err)
 	}
 	return nil

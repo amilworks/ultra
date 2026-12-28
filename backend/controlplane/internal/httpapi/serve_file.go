@@ -44,10 +44,10 @@ func serveFile(w http.ResponseWriter, r *http.Request, file *os.File, info os.Fi
 	http.ServeContent(w, r, name, info.ModTime(), file)
 }
 
-// serveUploadFile sends the file itself, or a PNG of it if the browser cannot show it or the request adjusts it.
+// serveUploadFile sends the file itself, or a PNG of a photo that the request adjusts.
 func serveUploadFile(w http.ResponseWriter, r *http.Request, record resourceRecord, path string) {
-	if uploadRequestNeedsBrowserPNG(record.OriginalName, record.ContentType, r) {
-		if err := serveUploadAsPNG(w, path, uploadPreviewTransformFromRequest(r), r); err != nil {
+	if uploadRequestNeedsBrowserPNG(r) {
+		if err := serveUploadAsPNG(w, path, uploadPreviewTransformFromRequest(r)); err != nil {
 			writeImageError(w, r, err)
 		}
 		return

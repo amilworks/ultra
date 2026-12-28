@@ -15,5 +15,9 @@ the Python half of it.
   the ``limitations`` sentences that state what the viewer is not doing.
 - :mod:`~ultra_deepagents.scene3d.poster` — a CPU orthographic thumbnail for the
   Resources grid, explicitly not the WebGL render.
+- :mod:`~ultra_deepagents.scene3d.archive` — a scene that arrives as a ZIP file.
+- :mod:`~ultra_deepagents.scene3d.reconstruction` — the points, cameras and photos of a COLMAP
+  model.
+- :mod:`~ultra_deepagents.scene3d.publication` — the folder that the files are published in.
 - :mod:`~ultra_deepagents.scene3d.job` — the ``scene.derive`` runner the NATS worker wraps.
 """

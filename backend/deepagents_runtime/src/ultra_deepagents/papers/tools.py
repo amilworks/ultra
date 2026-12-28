@@ -1,3 +1,5 @@
+"""The paper tools of the agent: load a PDF, search and read it, quote it exactly, show a page."""
+
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable

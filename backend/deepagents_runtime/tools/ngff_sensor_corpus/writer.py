@@ -1,7 +1,7 @@
 """Write a :class:`StoreSpec` to a spec-correct OME-Zarr store on disk.
 
 The metadata this emits is deliberately built to satisfy the application reader's
-validators (``ultra_deepagents.ngff.reader``): canonical axis types, one scale (plus
+validators (``ultra_deepagents.ngff.metadata``): canonical axis types, one scale (plus
 optional translation) per dataset, spatial-only downsampling across pyramid levels,
 Zarr-v3 ``dimension_names`` bound to axis names for NGFF 0.5, and omero channel counts
 that match the channel dimension. Pixels are generated one 2-D plane at a time so peak

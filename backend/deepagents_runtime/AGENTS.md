@@ -17,7 +17,7 @@ with the repository [working agreement](../../AGENTS.md).
 - Go owns the stream and run-event ingest reconciliation. A queue worker waits for the stream and owns only its own pull consumer. Do not grant agent tools or diagnostic helpers arbitrary topology mutation.
 - Keep model prose outside authority. Typed plans, tool inputs/results, artifacts, host-written receipts, policy decisions, and durable events carry authority.
 - Sandbox paths and resource locators are hostile input. Preserve no-follow traversal, run/user ownership, bounded reads/writes, immutable inputs, and cleanup after durable publication.
-- Preserve NGFF limits in [reader.py](src/ultra_deepagents/ngff/reader.py) and [render.py](src/ultra_deepagents/ngff/render.py): metadata bytes/depth, decoded chunk bytes, chunk-file counts, full-plane reads, and aggregate render memory. Small tiles can still decode whole chunks; use [guard regressions](tests/test_ngff_hardening.py) when changing these paths.
+- Preserve NGFF limits in [metadata.py](src/ultra_deepagents/ngff/metadata.py), [chunks.py](src/ultra_deepagents/ngff/chunks.py), [reader.py](src/ultra_deepagents/ngff/reader.py) and [render.py](src/ultra_deepagents/ngff/render.py): metadata bytes/depth, decoded chunk bytes, chunk-file counts, full-plane reads, and aggregate render memory. Small tiles can still decode whole chunks; use [guard regressions](tests/test_ngff_hardening.py) when changing these paths.
 - Never emit credentials, cookies, DSNs, provider request bodies, host paths, restricted resource metadata, or raw evidence locators into traces or model-visible payloads.
 - Token deltas are ephemeral. Durable trace events remain bounded and structural; large results become artifacts.
 

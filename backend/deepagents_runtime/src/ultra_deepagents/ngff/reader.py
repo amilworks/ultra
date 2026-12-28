@@ -1,9 +1,8 @@
 """OME-NGFF (OME-Zarr) reader — lazy, chunk-level, spec-correct.
 
-Parses the OME-NGFF metadata (`multiscales`, `axes`, `omero`) from the store's
-attributes and exposes lazy access to each multiscale level via zarr-python. Reads
-are always bounded to the requested plane/region, so the whole (possibly 1 TB) array
-is never materialized.
+Takes the OME-NGFF metadata (`multiscales`, `axes`, `omero`) that `ngff.metadata` has checked
+and exposes lazy access to each multiscale level via zarr-python. Reads are always bounded to
+the requested plane/region, so the whole (possibly 1 TB) array is never materialized.
 
 Supports Zarr v2 and v3 stores (zarr-python ≥3 reads both). Axis handling is driven
 by the NGFF `axes[].name` (the spec's canonical t/c/z/y/x), tolerating arbitrary axis

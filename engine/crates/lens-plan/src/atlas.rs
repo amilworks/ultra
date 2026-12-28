@@ -76,23 +76,43 @@ struct Page {
     /// names because finding the oldest of 16,000 has to be quick.
     used: Vec<u64>,
     bricks: Vec<Option<BrickId>>,
+    /// The highest number in `used`.
+    newest: u64,
+    /// No number in `used` is lower. When all pages are full, each brick that arrives needs the
+    /// oldest of all, and this says which page to search for it.
+    oldest: u64,
 }
 
 impl Page {
     fn new(size: UVec3) -> Self {
         let slots = slots_per_page(size);
-        Self { size, used: vec![0; slots], bricks: vec![None; slots] }
+        Self { size, used: vec![0; slots], bricks: vec![None; slots], newest: 0, oldest: 0 }
     }
 
-    fn put(&mut self, slot: usize, brick: Option<BrickId>, used: u64) -> Option<BrickId> {
-        if let Some(entry) = self.used.get_mut(slot) {
-            *entry = used;
+    fn put(&mut self, slot: usize, brick: BrickId, used: u64) {
+        self.mark(slot, used);
+        if let Some(entry) = self.bricks.get_mut(slot) {
+            *entry = Some(brick);
         }
-        self.bricks.get_mut(slot).and_then(|entry| std::mem::replace(entry, brick))
     }
 
-    fn newest(&self) -> u64 {
-        self.used.iter().copied().max().unwrap_or(0)
+    /// Notes which plan has used a slot. That is never an earlier one than before.
+    fn mark(&mut self, slot: usize, used: u64) {
+        if let Some(entry) = self.used.get_mut(slot) {
+            debug_assert!(*entry <= used, "{used} after {entry}");
+            *entry = used;
+            self.newest = self.newest.max(used);
+        }
+    }
+
+    /// The first slot that was used last by the plan `oldest`. If there is none, `oldest` was too
+    /// low and is right from now on.
+    fn find_oldest(&mut self) -> Option<usize> {
+        let slot = self.used.iter().position(|used| *used == self.oldest);
+        if slot.is_none() {
+            self.oldest = self.used.iter().copied().min().unwrap_or(u64::MAX);
+        }
+        slot
     }
 
     /// Slots that the present plan does not need.
@@ -106,7 +126,7 @@ fn slots_per_page(size: UVec3) -> usize {
 }
 
 /// The bricks in GPU memory.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Atlas {
     spec: AtlasSpec,
     bricks: QuickMap<BrickId, Resident>,
@@ -177,8 +197,8 @@ impl Atlas {
                 if !reserve(&mut self.claimed, self.pages.len(), id.0) {
                     return Claim::NoRoom;
                 }
-                if let Some(used) = self.pages.get_mut(page).and_then(|p| p.used.get_mut(slot)) {
-                    *used = self.now;
+                if let Some(page) = self.pages.get_mut(page) {
+                    page.mark(slot, self.now);
                 }
             }
             brick.used = self.now;
@@ -211,7 +231,7 @@ impl Atlas {
                 return Arrival::NoRoom;
             };
             if let Some(page) = self.pages.get_mut(page) {
-                page.put(slot, Some(id), used);
+                page.put(slot, id, used);
             }
             address = Some((page, slot));
             let number = |n: usize| u32::try_from(n).unwrap_or(0);
@@ -266,27 +286,29 @@ impl Atlas {
 
     /// A vacant slot in a page of this size, or in an empty page if that may be taken.
     fn vacant(&mut self, size: UVec3, may_grow: bool) -> Option<(usize, usize)> {
-        for (index, page) in self.pages.iter().enumerate().filter(|(_, p)| p.size == size) {
-            if let Some(slot) = page.used.iter().position(|used| *used == 0) {
+        let own = self.pages.iter_mut().enumerate().filter(|(_, page)| page.size == size);
+        for (index, page) in own.filter(|(_, page)| page.oldest == 0) {
+            if let Some(slot) = page.find_oldest() {
                 return Some((index, slot));
             }
         }
-        let index = self.pages.iter().position(|page| may_grow && page.newest() == 0)?;
+        let index = self.pages.iter().position(|page| may_grow && page.newest == 0)?;
         *self.pages.get_mut(index)? = Page::new(size);
         Some((index, 0))
     }
 
     /// The brick of this size that has not been used for the longest time.
-    fn oldest_brick(&self, size: UVec3, limit: u64) -> Option<(u64, (usize, usize))> {
-        self.pages
-            .iter()
-            .enumerate()
-            .filter(|(_, page)| page.size == size)
-            .flat_map(|(index, page)| {
-                page.used.iter().enumerate().map(move |(slot, used)| (*used, (index, slot)))
-            })
-            .filter(|(used, _)| *used < limit)
-            .min()
+    fn oldest_brick(&mut self, size: UVec3, limit: u64) -> Option<(u64, (usize, usize))> {
+        loop {
+            let own = self.pages.iter_mut().enumerate().filter(|(_, page)| page.size == size);
+            let (index, page) = own.min_by_key(|(_, page)| page.oldest)?;
+            if page.oldest >= limit {
+                return None;
+            }
+            if let Some(slot) = page.find_oldest() {
+                return Some((page.oldest, (index, slot)));
+            }
+        }
     }
 
     /// The page whose newest brick is the oldest.
@@ -294,7 +316,7 @@ impl Atlas {
         self.pages
             .iter()
             .enumerate()
-            .map(|(index, page)| (page.newest(), index))
+            .map(|(index, page)| (page.newest, index))
             .filter(|(newest, _)| *newest < limit)
             .min()
     }
@@ -316,8 +338,10 @@ impl Atlas {
             .map(|(index, _)| index)
     }
 
+    /// Takes a brick out. Another one follows at once in its place.
     fn evict(&mut self, (page, slot): (usize, usize)) {
-        if let Some(id) = self.pages.get_mut(page).and_then(|page| page.put(slot, None, 0)) {
+        let page = self.pages.get_mut(page);
+        if let Some(id) = page.and_then(|page| page.bricks.get_mut(slot)?.take()) {
             self.forget(id);
         }
     }
@@ -395,6 +419,16 @@ mod tests {
                 claim => assert_eq!(claim, Claim::There, "{x}"),
             }
         }
+    }
+
+    /// Finds the oldest brick by looking at all of them.
+    fn plainly_oldest(atlas: &Atlas, size: UVec3, limit: u64) -> Option<(u64, (usize, usize))> {
+        let own = atlas.pages.iter().enumerate().filter(|(_, page)| page.size == size);
+        own.flat_map(|(index, page)| {
+            page.used.iter().enumerate().map(move |(slot, used)| (*used, (index, slot)))
+        })
+        .filter(|(used, _)| *used < limit)
+        .min()
     }
 
     fn has(atlas: &Atlas, shape: BrickShape, x: u32) -> bool {
@@ -531,8 +565,8 @@ mod tests {
     }
 
     proptest! {
-        /// Whatever happens, no two bricks share memory, every brick knows its place, and
-        /// what was claimed finds room.
+        /// Whatever happens, no two bricks share memory, every brick knows its place, what was
+        /// claimed finds room, and what goes is the oldest.
         #[test]
         fn bricks_and_pages_always_agree(
             steps in prop::collection::vec((0_u32..40, 0_u8..8, 0_usize..3), 1..400),
@@ -553,8 +587,17 @@ mod tests {
                         }
                     }
                 }
+                for (shape, limit) in shapes.into_iter().zip([atlas.now, atlas.now - 1, u64::MAX]) {
+                    // What a search learns must not help the next one here.
+                    let mut copy = atlas.clone();
+                    let size = shape.stored_size();
+                    let oldest = plainly_oldest(&atlas, size, limit);
+                    prop_assert_eq!(copy.oldest_brick(size, limit), oldest);
+                    prop_assert_eq!(copy.oldest_brick(size, limit), oldest);
+                }
                 let mut taken = BTreeSet::new();
                 for (p, page) in atlas.pages.iter().enumerate() {
+                    prop_assert_eq!(page.newest, page.used.iter().copied().max().unwrap_or(0));
                     for (s, (id, used)) in page.bricks.iter().zip(&page.used).enumerate() {
                         prop_assert_eq!(id.is_none(), *used == 0);
                         let Some(id) = id else { continue };

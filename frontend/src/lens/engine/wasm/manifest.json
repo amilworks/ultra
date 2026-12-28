@@ -1,5 +1,5 @@
 {
-  "sources": "74de52ff844c0add4feefb00674985394f24dc110daa7c02f2e4d0beeeb7cebd",
+  "sources": "61feb6a925b9e193bfa4ed50b4c6cc5a1e27615f70da8d34343842d421471733",
   "tools": {
     "binaryen": "134.a",
     "rust": "1.100.1",
@@ -35,8 +35,8 @@
       "bytes": 81124
     },
     "render_webgl_bg.wasm": {
-      "sha256": "4c87b758f53c911af1a3b023a7be0b46068be58c666bc1a59171f4ffc794b5b8",
-      "bytes": 2930468
+      "sha256": "40c41ba39143af93117ebf8a9e83e6bc22c7603b986b71c259d38e7645759460",
+      "bytes": 2929125
     },
     "render_webgl_bg.wasm.d.ts": {
       "sha256": "5c0499f38170e0fc49b9f7cf56cbe1bd672909783af9d5763194e1852196d017",
@@ -51,8 +51,8 @@
       "bytes": 87068
     },
     "render_webgpu_bg.wasm": {
-      "sha256": "4e9d3d8dc9d4be7889e3b3f878430096deda18ce7d6396f971bf9bbb2d406bfb",
-      "bytes": 946909
+      "sha256": "2f58458c67d3e4ce39d0d736629b43a86fbf175205e5ce6da88f09a2362119b8",
+      "bytes": 945553
     },
     "render_webgpu_bg.wasm.d.ts": {
       "sha256": "80b491ae39a15a223a3c6c58db833175a09e16e8ae4b55363786dab1f5a1154d",

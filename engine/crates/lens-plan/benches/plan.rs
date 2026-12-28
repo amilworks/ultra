@@ -162,5 +162,42 @@ fn plan(criterion: &mut Criterion) {
     }
 }
 
-criterion_group!(benches, plan);
+/// A video of 1920 × 1080 pixels in colour. All memory is full of pictures that have been shown, so
+/// each brick that arrives pushes out another.
+fn film(criterion: &mut Criterion) {
+    let size = UVec3::new(1920, 1080, 1);
+    let mut info = SourceInfo { is_film: true, voxel: VoxelType::U8, ..cube(256, 3, 5000) };
+    info.levels.truncate(1);
+    info.levels[0].geometry = LevelGeometry::averaged(size, UVec3::ONE);
+    info.levels[0].chunk = ChunkShape { x: 256, y: 256, z: 1, c: 3, t: 1 };
+    info.initial_index = size / 2;
+    let mut planner = Planner::new(Limits {
+        gpu_bytes: 1 << 30,
+        slices_bytes: None,
+        texture_edge: 2048,
+        cube_edge: 64,
+        block_bytes: 4 << 20,
+        loading: LoadLimits { jobs: 24, bytes: 128 << 20 },
+    });
+    let mut view = View::first(&info);
+    let times = info.times;
+    planner.open(info).unwrap();
+    let viewports = vec![Viewport { look: Look::Z, ..stage().viewports.remove(0) }];
+    planner.set_stage(Stage { viewports, ..stage() });
+    let mut now = 0.0;
+    let mut step = || {
+        now += 16.0;
+        view.time = (view.time + 1) % times;
+        planner.set_view(&view);
+        let plan = planner.plan(now);
+        hand_over(&mut planner, &plan.start, now, false);
+        plan
+    };
+    for _ in 0..1000 {
+        step();
+    }
+    criterion.bench_function("a video that plays", |bencher| bencher.iter(&mut step));
+}
+
+criterion_group!(benches, plan, film);
 criterion_main!(benches);

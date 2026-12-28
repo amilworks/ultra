@@ -25,21 +25,30 @@ const watch = () => {
 /** The pictures of a video, as this browser plays them. Runs in a page of its own. */
 const picturesOf = async ({ bytes, rate }) => {
   const video = document.createElement("video");
-  const when = (kind) =>
+  // A video says "seeked" before the picture of that moment is there. This says which one is.
+  let [shown, hear] = [-1, () => undefined];
+  const look = (_, { mediaTime }) => {
+    shown = Math.round(mediaTime * rate);
+    hear();
+    video.requestVideoFrameCallback(look);
+  };
+  video.requestVideoFrameCallback(look);
+  const isThere = (n) =>
     new Promise((resolve, reject) => {
-      video.addEventListener(kind, resolve, { once: true });
+      hear = () => shown === n && resolve();
+      hear();
       video.addEventListener("error", () => reject(video.error), { once: true });
+      setTimeout(() => reject(new Error(`picture ${n + 1} does not come`)), 60_000);
     });
-  const isRead = when("loadeddata");
   video.src = `data:video/mp4;base64,${bytes}`;
-  await isRead;
+  await isThere(0);
   const { videoWidth: width, videoHeight: height, duration } = video;
-  const pen = new OffscreenCanvas(width, height).getContext("2d");
+  // When the GPU process ends, a canvas that lives there loses what is on it.
+  const pen = new OffscreenCanvas(width, height).getContext("2d", { willReadFrequently: true });
   const pictures = [];
   for (let n = 0; n < Math.round(duration * rate); n += 1) {
-    const isThere = when("seeked");
     video.currentTime = (n + 0.5) / rate;
-    await isThere;
+    await isThere(n);
     pen.drawImage(video, 0, 0);
     const { data } = pen.getImageData(0, 0, width, height);
     let text = "";

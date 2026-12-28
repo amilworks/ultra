@@ -126,7 +126,7 @@ class _BisqueHTTPServer(ThreadingHTTPServer):
     """Serves canned BisQue-shaped XML keyed by EXACT path?query strings; every
     request (path + Authorization header) is recorded for server-side asserts."""
 
-    def __init__(self, address) -> None:  # noqa: ANN001 - handler pinned below
+    def __init__(self, address) -> None:
         super().__init__(address, _BisqueHTTPHandler)
         self.routes: dict[str, bytes] = {}
         self.requests: list[tuple[str, str]] = []
@@ -144,7 +144,7 @@ class _BisqueHTTPServer(ThreadingHTTPServer):
 class _BisqueHTTPHandler(BaseHTTPRequestHandler):
     server: _BisqueHTTPServer
 
-    def do_GET(self) -> None:  # noqa: N802 - http.server contract
+    def do_GET(self) -> None:
         self.server.requests.append((self.path, self.headers.get("Authorization") or ""))
         if self.server.force_status is not None:
             self.send_response(self.server.force_status)
@@ -161,7 +161,7 @@ class _BisqueHTTPHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def log_message(self, *args) -> None:  # noqa: ANN002 - silence test noise
+    def log_message(self, *args) -> None:  # silence test noise
         pass
 
 
@@ -454,7 +454,7 @@ def test_pdib_boxes_became_gray_ignore_regions_with_no_label_rows(materialized) 
         with Image.open(workdir / "frames" / FRAME / f"{tile_name}.jpg") as tile_image:
             pixel = tile_image.convert("RGB").getpixel((int(cx) - tile.x0, int(cy) - tile.y0))
         # JPEG q95 ringing tolerance around the exact letterbox gray fill.
-        assert all(abs(channel - fill) <= 8 for channel, fill in zip(pixel, GRAY_FILL_RGB)), (
+        assert all(abs(channel - fill) <= 8 for channel, fill in zip(pixel, GRAY_FILL_RGB, strict=True)), (
             f"pdib box at ({cx:.0f},{cy:.0f}) was not gray-filled on {tile_name}: {pixel}"
         )
         # No label row was emitted for the ignore box.
@@ -1026,7 +1026,7 @@ def test_evaluate_falls_through_to_local_when_service_unconfigured(monkeypatch) 
     monkeypatch.setattr(evaluate_module, "compute_service_client", lambda: None)
     captured: dict = {}
 
-    def _fake_local(weights_uri, gold_manifest, slice=None):  # noqa: A002
+    def _fake_local(weights_uri, gold_manifest, slice=None):
         captured["called"] = True
         return {"schema": "detection.v1"}
 

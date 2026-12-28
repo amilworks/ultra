@@ -6,7 +6,6 @@ import xml.etree.ElementTree as ET
 
 import pytest
 from PIL import Image
-
 from ultra_deepagents.training.gt2_census import select_gt_layer
 from ultra_deepagents.training.phash import PHASH_KERNEL, hamming, phash64
 from ultra_deepagents.training.recovered_inventory import _quantiles, _tile_stem

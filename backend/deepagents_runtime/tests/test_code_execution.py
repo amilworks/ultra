@@ -7,7 +7,7 @@ import os
 import subprocess
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -45,7 +45,7 @@ def _container_name(containers: Docker) -> str:
 
 def _rfc3339(epoch: float) -> str:
     """Docker-style RFC3339 UTC timestamp (trailing Z) for a given epoch second."""
-    return datetime.fromtimestamp(epoch, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+    return datetime.fromtimestamp(epoch, tz=UTC).isoformat().replace("+00:00", "Z")
 
 
 def _fake_docker(stopped, running, inspect_map, removed_calls):
@@ -1052,7 +1052,7 @@ def test_reap_respects_max_per_sweep(monkeypatch):
 
 def test_parse_rfc3339_handles_nanoseconds_and_sentinels():
     epoch = cleanup._parse_rfc3339("2026-06-21T00:51:01.204848139Z")
-    expected = datetime(2026, 6, 21, 0, 51, 1, 204848, tzinfo=timezone.utc).timestamp()
+    expected = datetime(2026, 6, 21, 0, 51, 1, 204848, tzinfo=UTC).timestamp()
     assert epoch is not None and abs(epoch - expected) < 1e-3
     # never-started sentinel and blank → None (caller skips, not "infinitely old")
     assert cleanup._parse_rfc3339("0001-01-01T00:00:00Z") is None

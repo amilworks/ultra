@@ -87,7 +87,7 @@ def test_files_over_1000_lines_are_found_in_our_own_code(write):
 def test_ruff_and_mypy_are_counted_with_the_settings_of_this_repository(write):
     write("pyproject.toml", (ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     write("third_party/a.py", "import  os\n")
-    write("scripts/b.py", "import os\n\n\ndef first(values=[]):\n    pass\n")
+    write("scripts/b.py", "import os\n")
     write(
         "backend/deepagents_runtime/src/c.py",
         "def first(values: list[int] = []) -> str:\n    return  values[0]\n",
@@ -98,8 +98,7 @@ def test_ruff_and_mypy_are_counted_with_the_settings_of_this_repository(write):
     assert counts == {
         "long-file": 0,
         "long-function": 0,
-        "ruff": 1,  # an unused import
-        "ruff-strict": 1,  # in the runtime: a default value that all calls share
+        "ruff": 2,  # an unused import, and a default value that all calls share
         "unformatted": 1,
         "mypy": 1,  # an int for a str
     }

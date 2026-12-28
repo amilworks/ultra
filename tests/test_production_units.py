@@ -4,6 +4,7 @@ import os
 import re
 import shlex
 import subprocess
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -48,7 +49,7 @@ def docker_arguments(unit: str, settings: dict[str, str], tmp_path: Path) -> lis
 
 
 def option_values(arguments: list[str], option: str) -> list[str]:
-    return [value for name, value in zip(arguments, arguments[1:]) if name == option]
+    return [value for name, value in pairwise(arguments) if name == option]
 
 
 @pytest.mark.parametrize("unit", UNITS)

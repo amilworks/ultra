@@ -258,5 +258,5 @@ def test_two_tools_of_a_run_cannot_have_the_same_name():
     def named(name: str) -> StructuredTool:
         return StructuredTool.from_function(lambda: "", name=name, description=name)
 
-    with pytest.raises(ValueError, match="with the name: read_note$"):
+    with pytest.raises(ValueError, match=r"with the name: read_note$"):
         RunSurface.of([named("read_note"), named("search_notes"), named("read_note")])

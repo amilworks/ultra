@@ -29,7 +29,7 @@ def test_hungarian_matches_brute_force():
         n = random.randint(1, 6)
         cost = rng.random((n, n))
         rows, cols = hungarian_min_cost(cost)
-        assert abs(sum(cost[r, c] for r, c in zip(rows, cols)) - _brute_min(cost)) < 1e-9
+        assert abs(sum(cost[r, c] for r, c in zip(rows, cols, strict=True)) - _brute_min(cost)) < 1e-9
 
 
 def test_matched_source_indices_is_class_aware_and_optimal():

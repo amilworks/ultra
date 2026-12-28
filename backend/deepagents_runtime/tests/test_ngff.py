@@ -15,11 +15,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 try:
     import numpy as np
-    import zarr  # noqa: F401
+    import zarr
     from PIL import Image
 
     _HAVE_DEPS = True
-except Exception:  # noqa: BLE001
+except Exception:
     _HAVE_DEPS = False
 
 if "pytest" in sys.modules or os.environ.get("PYTEST_CURRENT_TEST"):
@@ -110,7 +110,7 @@ def test_reader_rejects_unlabeled_zarr_instead_of_guessing_trailing_axes(tmp_pat
     group.create_array("0", shape=(2, 8, 9), chunks=(1, 4, 4), dtype="uint16")
 
     assert is_ome_zarr(path) is False
-    with pytest.raises(NgffError, match="no OME-NGFF 'multiscales'.*not guessed"):
+    with pytest.raises(NgffError, match=r"no OME-NGFF 'multiscales'.*not guessed"):
         open_ngff(path)
 
 
@@ -304,7 +304,7 @@ def test_reader_rejects_invalid_global_transform_instead_of_ignoring_it(tmp_path
         dataset_transforms=[{"type": "scale", "scale": [1.0, 1.0]}],
         global_transforms=[{"type": "rotation", "angle": 0.5}],
     )
-    with pytest.raises(NgffError, match="unsupported.*transformation type"):
+    with pytest.raises(NgffError, match=r"unsupported.*transformation type"):
         open_ngff(path)
 
 
@@ -317,7 +317,7 @@ def test_reader_rejects_non_finite_composed_transform(tmp_path):
         dataset_transforms=[{"type": "scale", "scale": [1e308, 1.0]}],
         global_transforms=[{"type": "scale", "scale": [1e308, 1.0]}],
     )
-    with pytest.raises(NgffError, match="composed.*non-finite"):
+    with pytest.raises(NgffError, match=r"composed.*non-finite"):
         open_ngff(path)
 
 
@@ -449,7 +449,7 @@ def test_reader_rejects_out_of_range_plane_and_level_indices(tmp_path):
         with pytest.raises(ImageRequestError, match=message):
             image.read_plane(**kwargs)
 
-    with pytest.raises(ImageRequestError, match="region.*outside"):
+    with pytest.raises(ImageRequestError, match=r"region.*outside"):
         image.read_region(level=0, y0=0, y1=9, x0=0, x1=1)
     with pytest.raises(ImageRequestError, match="c index 2"):
         render_slice_png(image, channels=[2])
@@ -781,12 +781,12 @@ def test_reader_rejects_reversed_resolution_shapes_and_decreasing_spatial_scale(
 
     reversed_path = str(tmp_path / "reversed.ome.zarr")
     write(reversed_path, [(4, 8), (8, 4)], [[1.0, 1.0], [2.0, 2.0]])
-    with pytest.raises(NgffError, match="increases resolution dimensions.*y:4->8"):
+    with pytest.raises(NgffError, match=r"increases resolution dimensions.*y:4->8"):
         open_ngff(reversed_path)
 
     decreasing_scale_path = str(tmp_path / "decreasing-scale.ome.zarr")
     write(decreasing_scale_path, [(8, 8), (4, 4)], [[1.0, 1.0], [0.5, 2.0]])
-    with pytest.raises(NgffError, match="spatial scale decreases.*y:1->0.5"):
+    with pytest.raises(NgffError, match=r"spatial scale decreases.*y:1->0.5"):
         open_ngff(decreasing_scale_path)
 
 
@@ -865,7 +865,7 @@ def test_reader_rejects_omero_channel_count_mismatch(tmp_path):
     group = zarr.open_group(path, mode="a")
     group.attrs["omero"] = {"channels": [{"label": "only-one", "color": "FFFFFF"}]}
 
-    with pytest.raises(NgffError, match="omero.channels has 1 entries.*size 2"):
+    with pytest.raises(NgffError, match=r"omero.channels has 1 entries.*size 2"):
         open_ngff(path)
 
 

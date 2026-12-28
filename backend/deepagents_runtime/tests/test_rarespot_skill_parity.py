@@ -193,7 +193,8 @@ def test_network_none_preconditions():
     torchvision (NMS) must already be importable, and YOLOv5 auto-install disabled."""
     import torchvision  # noqa: F401  (import error here = the bake is broken)
 
-    assert os.getenv("YOLOv5_AUTOINSTALL", "false").lower() in {"false", "0", "no"}
+    # YOLOv5 spells its variable like this.
+    assert os.getenv("YOLOv5_AUTOINSTALL", "false").lower() in {"false", "0", "no"}  # noqa: SIM112
     # The CLI/inference force YOLOv5_AUTOINSTALL=false; assert the source still does so.
     inference_src = (_RT_ROOT / "src" / "ultra_deepagents" / "rarespot" / "inference.py").read_text()
     assert 'YOLOv5_AUTOINSTALL' in inference_src and 'false' in inference_src, (

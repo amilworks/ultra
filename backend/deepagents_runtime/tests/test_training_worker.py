@@ -95,7 +95,7 @@ def test_envelope_requires_identity_and_phase() -> None:
         TrainingJobEnvelope.from_dict(_job_payload(job_id=""))
     with pytest.raises(ValueError, match="model_key"):
         TrainingJobEnvelope.from_dict(_job_payload(model_key=""))
-    with pytest.raises(ValueError, match="training.bogus"):
+    with pytest.raises(ValueError, match=r"training.bogus"):
         TrainingJobEnvelope.from_dict(_job_payload(job_type="training.bogus"))
     with pytest.raises(ValueError, match="object"):
         TrainingJobEnvelope.from_dict("not-a-dict")  # type: ignore[arg-type]
@@ -221,7 +221,7 @@ class FakeGoldAdapter(ModelAdapter):
     def train(self, ctx: TrainContext) -> dict:
         raise NotImplementedError("GPU execution runs on the GPU-node worker deployment")
 
-    def evaluate(self, weights_uri, gold_manifest, slice=None, *, job_id):  # noqa: A002
+    def evaluate(self, weights_uri, gold_manifest, slice=None, *, job_id):
         return {
             "schema": "detection.v1",
             "aggregate": {"map50": 0.5},

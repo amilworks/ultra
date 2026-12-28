@@ -23,9 +23,9 @@ def test_relative_paths_lead_to_the_tests_own_folder(tmp_path: Path):
 
 
 def test_other_hosts_are_refused_and_remembered(refused_hosts: list[str]):
-    with pytest.raises(OSError, match="do not connect to example.com"):
+    with pytest.raises(OSError, match=r"do not connect to example.com"):
         socket.create_connection(("example.com", 80))
-    with socket.socket() as connection, pytest.raises(OSError, match="do not connect to 192.0.2.1"):
+    with socket.socket() as connection, pytest.raises(OSError, match=r"do not connect to 192.0.2.1"):
         connection.connect(("192.0.2.1", 80))
 
     assert refused_hosts == ["example.com", "192.0.2.1"]
@@ -46,5 +46,5 @@ def test_the_app_that_runs_on_this_machine_is_refused():
 
 
 def test_a_server_that_is_away_has_a_reserved_name():
-    with pytest.raises(OSError, match="do not connect to control.test"):
+    with pytest.raises(OSError, match=r"do not connect to control.test"):
         socket.create_connection(("control.test", 80))

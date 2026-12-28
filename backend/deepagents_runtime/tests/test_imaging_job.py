@@ -172,13 +172,13 @@ def test_managed_directory_creation_retries_parent_fsync_after_mkdir_succeeds(
 
     monkeypatch.setattr(safe_storage.os, "fsync", fail_first_fsync)
 
-    with pytest.raises(OSError, match="injected parent sync failure"):
-        with safe_storage.open_directory_chain_no_follow(
-            tmp_path,
-            (".staging", "file-1", "pyramid"),
-            create=True,
-        ):
-            pass
+    with (
+        pytest.raises(OSError, match="injected parent sync failure"),
+        safe_storage.open_directory_chain_no_follow(
+            tmp_path, (".staging", "file-1", "pyramid"), create=True
+        ),
+    ):
+        pass
 
     with safe_storage.open_directory_chain_no_follow(
         tmp_path,
@@ -1588,7 +1588,7 @@ def test_a_forced_job_reads_the_pyramid_that_it_replaces_once(monkeypatch, tmp_p
 @pytest.mark.parametrize("job", [{}, {"force_id": ""}, {"force_id": "../x"}], ids=str)
 def test_a_forced_job_has_to_say_which_request_it_answers(tmp_path, job):
     steps = []
-    with pytest.raises(StaleDerivativeJobError, match="^invalid_force_request$"):
+    with pytest.raises(StaleDerivativeJobError, match=r"^invalid_force_request$"):
         _derive(tmp_path, steps, force=True, **job)
     assert steps == []
 
@@ -1605,7 +1605,7 @@ def test_a_converter_has_to_write_a_file_of_its_own(tmp_path):
         os.unlink(destination)
         os.symlink(source, destination)
 
-    with pytest.raises(DeterministicDerivativeError, match="^conversion_artifact_changed$"):
+    with pytest.raises(DeterministicDerivativeError, match=r"^conversion_artifact_changed$"):
         run_derive_pyramid_job(
             _job(src, tmp_path / "derived" / "file-1__pyramid.tif"),
             convert_fn=link_to_the_source,
@@ -1745,7 +1745,7 @@ def test_a_source_that_is_a_tiled_pyramid_needs_no_other(tmp_path):
 
 def test_a_source_that_libbioimage_only_recognizes_is_refused_before_the_conversion(tmp_path):
     steps = []
-    with pytest.raises(DeterministicDerivativeError, match="^unsupported_source$"):
+    with pytest.raises(DeterministicDerivativeError, match=r"^unsupported_source$"):
         _derive(tmp_path, steps, meta={"format": "Leica"})
     assert steps == ["meta of source.ome.tif"]
 

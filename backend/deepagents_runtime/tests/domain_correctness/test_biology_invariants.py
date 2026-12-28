@@ -22,8 +22,8 @@ def test_de_double_dipping_negative_control():
     ad = pytest.importorskip("anndata")
 
     rng = np.random.default_rng(0)
-    X = rng.poisson(2.0, size=(300, 400)).astype(float)  # homogeneous: no real groups
-    a = ad.AnnData(X)
+    counts = rng.poisson(2.0, size=(300, 400)).astype(float)  # homogeneous: no real groups
+    a = ad.AnnData(counts)
     sc.pp.normalize_total(a, target_sum=1e4)
     sc.pp.log1p(a)
     a.raw = a

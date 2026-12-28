@@ -14,7 +14,6 @@ from langchain.agents.middleware import ModelRequest
 from langchain.agents.middleware.types import ModelResponse
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
-
 from ultra_deepagents.todo_reminders import (
     UltraTodoReminderMiddleware,
     build_todo_reminder_fragment,
@@ -98,7 +97,7 @@ def test_compacted_history_still_echoes_and_counts_all_results() -> None:
     # Compaction erased the write_todos turn entirely; todos state survives.
     # The echo is the plan's only remaining trace and every visible tool result
     # counts toward staleness.
-    messages = [HumanMessage(content="summary of earlier work")] + _tool_turns(12)
+    messages = [HumanMessage(content="summary of earlier work"), *_tool_turns(12)]
     fragment = build_todo_reminder_fragment(_TODOS, messages, stale_after_tool_results=12)
     assert "## Current todo list (write_todos state)" in fragment
     assert "12 tool results have landed" in fragment

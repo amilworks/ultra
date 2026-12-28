@@ -129,5 +129,5 @@ def test_parse_fusion_rejects_malformed_explicit_selection(channels):
     ],
 )
 def test_parse_fusion_rejects_mismatched_selected_color_count(channel_colors):
-    with pytest.raises(ValueError, match="channel colors.*selected channel count"):
+    with pytest.raises(ValueError, match=r"channel colors.*selected channel count"):
         parse_fusion("1,3,5", channel_colors)

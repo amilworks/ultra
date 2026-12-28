@@ -1216,7 +1216,7 @@ def test_scalar_volume_headers_and_size(general_h5):
 
 @pytest.mark.parametrize("channel", [-1, 1, 1.5, True])
 def test_scalar_volume_rejects_nonexact_or_out_of_range_channel(general_h5, channel):
-    with pytest.raises((ValueError, ImageRequestError), match="channel|component|integer|range"):
+    with pytest.raises((ValueError, ImageRequestError), match=r"channel|component|integer|range"):
         hdf5.scalar_volume(general_h5, "/volume/ct", channel=channel)
 
 
@@ -1287,7 +1287,7 @@ def test_histogram_fails_closed_when_volume_kind_is_unavailable(general_h5, monk
         ),
     )
 
-    with pytest.raises(ImageRequestError, match="preview kind.*unavailable"):
+    with pytest.raises(ImageRequestError, match=r"preview kind.*unavailable"):
         hdf5.dataset_histogram(general_h5, "/volume/euler", component=0, bins=16)
 
 

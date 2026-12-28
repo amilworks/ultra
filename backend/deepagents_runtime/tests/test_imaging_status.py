@@ -35,9 +35,8 @@ HDF5_ROUTES = ["/hdf5/dataset", *(f"/hdf5/preview/{view}" for view in HDF5_VIEWS
 NGFF_ROUTES = ["/tile", "/slice", "/thumbnail", "/viewerinfo"]
 
 # The fixtures have two channels, four planes in z and one time point.
-BAD_CHANNELS = ["", ",", "a", "0,", "0,,1", "-1", "0.5", "²", "0,0", "2"] + [
-    ",".join(str(index) for index in range(MAX_COMPOSITE_CHANNELS + 1))
-]
+TOO_MANY_CHANNELS = ",".join(str(index) for index in range(MAX_COMPOSITE_CHANNELS + 1))
+BAD_CHANNELS = ["", ",", "a", "0,", "0,,1", "-1", "0.5", "²", "0,0", "2", TOO_MANY_CHANNELS]
 BAD_COLORS = ["", "red", "ff000", "ff000g", "ff0000,00ff00"]
 WRONG_REQUESTS = [
     *(("image", route, {"channels": text}) for route in PICTURES for text in BAD_CHANNELS),

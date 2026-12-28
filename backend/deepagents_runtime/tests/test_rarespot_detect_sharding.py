@@ -18,9 +18,9 @@ def _fake_detect_run(cmd, *args, **kwargs):
     name = cmd[cmd.index("--name") + 1]
     labels = project / name / "labels"
     labels.mkdir(parents=True, exist_ok=True)
-    # One deterministic "detection" per tile, tagged by stem so a mis-merge would show up.
+    # One "detection" per tile, in a file named after the tile, so a mis-merge would show up.
     for jpg in sorted(source.glob("*.jpg")):
-        (labels / f"{jpg.stem}.txt").write_text(f"0 0.5 0.5 0.2 0.2 0.9\n")
+        (labels / f"{jpg.stem}.txt").write_text("0 0.5 0.5 0.2 0.2 0.9\n")
     return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
 
 

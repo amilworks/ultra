@@ -77,7 +77,7 @@ def test_build_paged_rad_logs_why_the_builder_failed(tmp_path, monkeypatch, capl
     builder.chmod(0o755)
     monkeypatch.setattr(rad_lod, "_resolved_executable", lambda: str(builder))
 
-    with pytest.raises(TransientDerivativeError, match="^scene_lod_builder_failed$"):
+    with pytest.raises(TransientDerivativeError, match=r"^scene_lod_builder_failed$"):
         rad_lod.build_paged_rad(str(source), str(tmp_path / "derived"), retained_sh_degree=0)
     assert caplog.messages == [
         "builder failed (exit status 3): reading\nno memory for \ufffd",

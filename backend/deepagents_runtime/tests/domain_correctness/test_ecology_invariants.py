@@ -67,8 +67,8 @@ def test_hurlbert_rarefaction_full_depth_equals_richness():
     counts = np.array([50, 30, 12, 5, 2, 1, 0, 0])
 
     def erarefy(c, nn):
-        N = c.sum()
-        return float(np.sum([1 - comb(N - ci, nn) / comb(N, nn) for ci in c if ci > 0]))
+        total = c.sum()
+        return float(np.sum([1 - comb(total - ci, nn) / comb(total, nn) for ci in c if ci > 0]))
 
     richness = int((counts > 0).sum())
     assert abs(erarefy(counts, counts.sum()) - richness) < 1e-6

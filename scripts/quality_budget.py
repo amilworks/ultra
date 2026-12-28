@@ -24,8 +24,6 @@ ROOT = Path(__file__).resolve().parents[1]
 BUDGET = ROOT / "quality-budget.json"
 MAX_FILE_LINES = 1000
 MAX_FUNCTION_LINES = 100
-STRICT_RULES = "B,RUF,SIM,RET"
-STRICT_SCOPE = "backend/deepagents_runtime/src"
 
 
 def run(*command: str) -> tuple[int, str]:
@@ -43,9 +41,8 @@ def findings(line_pattern: str, *command: str) -> list[str]:
     return lines
 
 
-def ruff_check(*arguments: str) -> list[str]:
-    command = ("ruff", "check", "--no-cache", "--output-format", "concise", *arguments)
-    return findings(r":\d+:\d+: ", *command)
+def ruff_check() -> list[str]:
+    return findings(r":\d+:\d+: ", "ruff", "check", "--no-cache", "--output-format", "concise")
 
 
 def ruff_format() -> list[str]:
@@ -107,10 +104,6 @@ RULES = {
     "long-file": (f"files over {MAX_FILE_LINES} lines", long_files),
     "long-function": (f"functions over {MAX_FUNCTION_LINES} lines", long_functions),
     "ruff": ("errors that Ruff finds", ruff_check),
-    "ruff-strict": (
-        f"errors in the Python runtime with the Ruff rules {STRICT_RULES}",
-        lambda: ruff_check("--select", STRICT_RULES, STRICT_SCOPE),
-    ),
     "unformatted": ("Python files that Ruff would format", ruff_format),
     "mypy": ("type errors in the Python runtime", mypy),
 }

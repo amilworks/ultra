@@ -21,7 +21,6 @@ from __future__ import annotations
 import asyncio
 import time
 
-import pytest
 from deepagents.backends.protocol import ExecuteResponse
 from longhorizon_harness import (
     IDLE_RECOVERY_MARKER,

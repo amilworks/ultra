@@ -25,7 +25,7 @@ import logging
 import re
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from deepagents import SubAgent
 from deepagents.middleware.subagents import create_sub_agent
@@ -33,7 +33,7 @@ from langchain.tools import ToolRuntime
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import BaseTool, StructuredTool
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.run_folders import RunFolder
@@ -54,24 +54,6 @@ _GENERAL_PURPOSE_PROMPT = (
 )
 _PREVIEW_CHARS = 240
 _RESULT_MARKER = "map_task result"
-
-
-class MapTaskSchema(BaseModel):
-    subagent_type: str = Field(description="Which configured subagent runs every item.")
-    items: list[str] = Field(
-        description=(
-            "One self-contained delegation prompt per item (each runs in an "
-            "isolated subagent with no shared context)."
-        )
-    )
-    max_concurrency: int = Field(
-        default=MAP_TASK_DEFAULT_CONCURRENCY,
-        description=f"Simultaneous dispatches, 1..{MAP_TASK_MAX_CONCURRENCY}.",
-    )
-    item_timeout_seconds: float = Field(
-        default=0.0,
-        description="Per-item wall-clock bound; 0 inherits no per-item bound.",
-    )
 
 
 def _compile_subagent_graphs(subagents: Sequence[SubAgent], model: BaseChatModel) -> dict[str, Any]:
@@ -127,13 +109,28 @@ def build_map_task_tool(
             graphs_cache.update(_compile_subagent_graphs(subagents, model))
         return graphs_cache
 
-    # LangChain hands the runtime in, and keeps it out of the call's trace, by its type.
+    # LangChain hands the runtime in, and keeps it out of the call's trace, by its type. It looks
+    # for that type in the schema, so the schema has to come from this function.
     async def amap_task(
         runtime: ToolRuntime[AgentRunContext],
-        subagent_type: str,
-        items: list[str],
-        max_concurrency: int = MAP_TASK_DEFAULT_CONCURRENCY,
-        item_timeout_seconds: float = 0.0,
+        subagent_type: Annotated[
+            str, Field(description="Which configured subagent runs every item.")
+        ],
+        items: Annotated[
+            list[str],
+            Field(
+                description=(
+                    "One self-contained delegation prompt per item (each runs in an "
+                    "isolated subagent with no shared context)."
+                )
+            ),
+        ],
+        max_concurrency: Annotated[
+            int, Field(description=f"Simultaneous dispatches, 1..{MAP_TASK_MAX_CONCURRENCY}.")
+        ] = MAP_TASK_DEFAULT_CONCURRENCY,
+        item_timeout_seconds: Annotated[
+            float, Field(description="Per-item wall-clock bound; 0 inherits no per-item bound.")
+        ] = 0.0,
     ) -> str:
         graphs = _graphs()
         if subagent_type not in graphs:
@@ -248,6 +245,4 @@ def build_map_task_tool(
             "subagents share no state. Not for a single delegation, or for steps "
             "that depend on each other's outputs."
         ),
-        args_schema=MapTaskSchema,
-        infer_schema=False,
     )

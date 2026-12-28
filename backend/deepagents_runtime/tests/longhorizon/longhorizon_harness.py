@@ -73,6 +73,10 @@ STALL_EXHAUSTED_MARKER = "Progress-stall guard"
 CANARY_PATTERN = re.compile(r"ULTRA_CONSTRAINT_[A-Z0-9]+")
 SUMMARY_STAMP = "[scripted-summary]"
 
+# The longest scenario makes about 420 calls. A policy that waits for something that never comes
+# would go on until the memory of the machine is full, because every call keeps its prompt.
+MAX_MODEL_CALLS = 1_000
+
 _SUMMARY_MARKER: str = ""
 
 
@@ -244,6 +248,8 @@ class ScriptedChatModel(BaseChatModel):
 
     def _decide_message(self, messages: list[BaseMessage]) -> AIMessage:
         world: LongHorizonWorld = self.world
+        if len(world.model_calls) >= MAX_MODEL_CALLS:
+            raise AssertionError(f"the scenario did not end within {MAX_MODEL_CALLS} model calls")
         full_text = "\n".join(_message_text(message) for message in messages)
         conversation = [message for message in messages if not _is_system(message)]
         tool_result_count = sum(isinstance(message, ToolMessage) for message in conversation)

@@ -1342,6 +1342,9 @@ def test_equal_size_in_place_artifact_mutation_after_commit_is_rejected(monkeypa
                 stream.flush()
                 os.fsync(stream.fileno())
             os.utime(artifact, ns=(before.st_atime_ns, before.st_mtime_ns))
+            # Linux counts the time of a change in steps of a few milliseconds.
+            while artifact.stat().st_ctime_ns == before.st_ctime_ns:
+                os.utime(artifact, ns=(before.st_atime_ns, before.st_mtime_ns))
         return result
 
     monkeypatch.setattr(derivative_manifest.os, "replace", mutate_artifact_after_manifest_commit)

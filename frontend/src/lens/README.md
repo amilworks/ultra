@@ -132,7 +132,8 @@ the tiles, or else Z, Y, X.
 A slider shows `43/96`, counted from 1. Quietly before it stands, for time, how long after
 the first point that is, if the file has a step: `8.8 s  12/300`. If the picture is made of
 several slices, because it is thick or drawn from a coarser level, they stand there:
-`41–48  43/96`.
+`41–48  43/96`. In a video the time is written as players write it: `1:08.80  2065/2400`. If its
+pictures are not equally far apart in time, it is the moment of this one.
 
 The number is a field and looks like one from the start, as high as its line. Enter takes
 what was typed, and so does leaving the field. A number past the end becomes the last slice,
@@ -155,7 +156,8 @@ steps are there it gets finer from round to round. When it stops, it is as fine 
 is always made of the finest.
 
 At first it goes as fast as the pictures were taken, `Real time`, if the file says that these are 5
-to 30 in a second. Else it is `10 per second`, or slower if so few steps would be over in less than
+to 30 in a second, and in a video up to 60. A picture of a video stays as long as the file says of that
+one. A video never gets coarser while it plays: if its decoder is too slow, it goes slower. Else it is `10 per second`, or slower if so few steps would be over in less than
 two seconds. A speed that somebody chooses holds for everything that plays in this file.
 
 It stops at the step that is on screen when the button is pressed again, and when somebody
@@ -227,7 +229,9 @@ off, the first in the picture takes its place.
   time. The line shows the window and half its width on either side, as far as there are
   samples, so both handles can always be taken hold of; it takes its new scale when a handle
   is let go. The bars are logarithms of the counts, and an empty bin has none. A mask has one
-  handle, its threshold, and what lies above it is marked on the line.
+  handle, its threshold, and what lies above it is marked on the line. That of a video comes from
+  three of its pictures, and it is counted only while nothing plays, because the decoder has enough to
+  do.
 - **Two fields** under it, each with its name beside it: Darkest and Brightest. If one is
   moved past the other, the other goes along. Where the windows of CT are offered they are
   Level and Width instead. They share a line only if the longest number of the channel can be
@@ -399,7 +403,8 @@ follows the pointer at once. Each value is there as soon as it has been read. Un
 `…`, also while the server has trouble, and `–` if it cannot be read. If no other could be read
 either, a line says why (section 6). One place at a time is asked for, always the newest, and the
 words may be a moment behind (80 ms). While a picture is dragged, the reading stays on what the
-hand holds. Each part of it keeps room for its widest words, so that nothing moves. The reading is
+hand holds. While a video plays there is none, because its decoder would have to go back for each
+value. Each part of it keeps room for its widest words, so that nothing moves. The reading is
 at most half as wide as its slice and breaks into lines. Below 720 or lower than 480, and where a
 slice is narrower than 300, it stands at the bottom left with the words about what is missing.
 
@@ -625,7 +630,7 @@ Notes about a file, such as an assumed position of coarser levels, are in Metada
    This guess chooses the first window and nothing else. Else the automatic window of the
    engine, which looks at samples from the whole file. Three channels of 8 bits that look like a
    colour picture, though the file neither says so nor gives them colours, have 0 to 255, as in
-   a photo. A stack or series that the file calls a colour picture has one automatic window for
+   a photo. So has a video. A stack or series that the file calls a colour picture has one automatic window for
    its colours, which begins at 0.
    A channel appears once it has a window and can be shown without holes. The window comes from
    a glance at three places, which is asked for with the first picture. If the server has yet to
@@ -720,6 +725,12 @@ lies as in the viewer in which it would open. A threshold that was saved in one 
 is there in the other one. The previous viewer knows masks only of the first picture in a TIFF with
 depth, and shows a saved one only at its own time point.
 
+For a video the other viewer is the browser's player, and the words are "Use the player". It plays what
+this one does not read: more than 8 bits, HDR, and what this browser gives nobody the pictures of. A
+video with sound begins there, because this viewer is silent, and "Step through frames" above it opens it
+here. Which of the two somebody has chosen holds for this video as long as the workspace is open, and
+says nothing about pictures.
+
 ## 9. How it is built
 
 ```
@@ -729,7 +740,7 @@ shell/          The parts of the screen
   Toolbar.tsx     The views, "Hide panel", Full screen, the button for the menu
   stage/          The pictures: tiles, pointer, what is written over them
   panel/          The controls for the data
-  video/          A video of the stage: the dialog, how it is made, the encoder, the file
+  video/          Saves a video of the stage: the dialog, how it is made, the encoder, the file
   Offers.tsx      What the menu offers
   Menu.tsx        The menu where the picture is pressed
   MenuButton.tsx  The same under its button
@@ -777,14 +788,14 @@ model/          What the screen knows. Pure functions, no React, no browser
   position.ts     Slices, time, thickness, directions, and what they are called
   course.ts       What can be gone through step by step, and how fast
   turn.ts         One turn of a volume
-  video.ts        What a video can show, how long it lasts, and what it is called
+  video.ts        What a saved video can show, how long it lasts, and what it is called
   reading.ts      Values and positions as text
   numbers.ts      How numbers are written, read and rounded
   summary.ts      What closed groups of the panel say about themselves
   words.ts        Every sentence of section 6, and the notes
 store.ts        Holds a value; parts of the screen render only when what they read changes
 preferences.ts  What this browser remembers: left and right, which viewer
-engine/         The host of the Rust engine
+engine/         The host of the Rust engine. `film.ts` has the decoder for videos
 examples.ts, testing.tsx  For tests: files as the engine describes them, and a screen for them
 ```
 
@@ -836,7 +847,7 @@ its panel, or takes it back, and the stage is measured, before React draws the p
 engine never draws a file for a stage of another size. The box stays while Metadata covers it, and
 a stage without a size is not sent.
 
-**A video** is made from pictures that are taken as "Save picture" takes one. Each is drawn on a
+**A video that is saved** is made from pictures that are taken as "Save picture" takes one. Each is drawn on a
 canvas of its own: when the GPU process of Chromium ends, the canvases that are there are emptied
 some time later, and nothing says so when they are read. They are packed by the processor and not by
 the graphics card. That is as fast as the pictures come, is the same on every machine, and goes on
@@ -859,7 +870,9 @@ whichever viewer is open: if that breaks, the row of files, the title and the ap
 - `pnpm verify:lens --only pictures,life` drives the engine without the interface in real
   browsers: every case of the engine's test kit against its reference picture, on a Mac in Safari's
   engine too, which also has to pack a video, and accidents such as workers that crash or hang, a
-  lost GPU, a server that refuses, odd sizes and a page in the background.
+  lost GPU, a server that refuses, odd sizes and a page in the background. Videos whose every pixel
+  can be computed are gone through there, forwards and backwards.
+- `engine/film.test.ts` has a stand-in for the decoder of the browser, and the real module for videos.
 - `pnpm verify:lens --only interface` opens the production build of the whole app in a browser,
   with the engine behind it, and uses mouse, keys and fingers. Every picture and number has to be
   that of the file, and so do the pictures of a video. It is where a rule belongs that needs a

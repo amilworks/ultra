@@ -3,7 +3,15 @@
  * It leaves out nothing: the next step is only asked for once the one before has been on screen. If
  * the data comes slower than somebody wants to go, it goes slower. */
 import type { Report } from "../engine/protocol";
-import { coursesIn, goTo, speedOf, stepIn, stepOn, stepsAlong, type Course } from "../model/course";
+import {
+  coursesIn,
+  goTo,
+  pauseAfter,
+  stepIn,
+  stepOn,
+  stepsAlong,
+  type Course,
+} from "../model/course";
 import { viewportOf } from "../model/overlay";
 import type { LensFile } from "../model/source";
 import type { Edit, LensState } from "../model/state";
@@ -68,6 +76,13 @@ export class Player {
     if (this.playing.get() === course) this.stop();
   }
 
+  /** The engine has said what is on screen. If it is time for the next step, it is asked for now. After
+   * another refresh it would come one refresh later, and on most screens a video with 60 pictures a second
+   * would take twice as long as it should. */
+  onReport(): void {
+    this.goOn(performance.now());
+  }
+
   close(): void {
     this.stop();
   }
@@ -83,17 +98,22 @@ export class Player {
   }
 
   private readonly look = (now: number): void => {
-    const course = this.playing.get();
-    if (course === null) return;
+    if (this.playing.get() === null) return;
     this.frame = requestAnimationFrame(this.look);
+    this.goOn(now);
+  };
+
+  /** Asks for the next step, if the one before has been seen for long enough. */
+  private goOn(now: number): void {
+    const course = this.playing.get();
     const report = this.report.get();
-    if (!report) return;
+    if (course === null || !report) return;
     if (report.problem && isEnd(report.problem)) {
       this.pause();
       return;
     }
     const { file, state } = this;
-    const pause = 1000 / speedOf(file, state.get(), course);
+    const pauseOf = (step: number) => pauseAfter(file, state.get(), course, step);
     if (!this.isSeen) {
       // Time changes every picture, a slice only the one across its axis. The volume beside that
       // may have nothing to show for long.
@@ -101,12 +121,13 @@ export class Player {
         course === "time" ? isEmpty(report) : viewportOf(report, course)?.state === "loading";
       if (stepOn(report.shown, course) !== this.asked || hasHoles) return;
       this.isSeen = true;
-      if (now - this.due > STOOD_MS) this.due = now + pause;
+      if (now - this.due > STOOD_MS) this.due = now + pauseOf(this.asked);
     }
     if (now < this.due - SOON_MS) return;
     // It keeps its pace, but does not catch up.
-    this.due = now - this.due < pause ? this.due + pause : now + pause;
     this.ask((this.asked + 1) % stepsAlong(file, course));
+    const pause = pauseOf(this.asked);
+    this.due = now - this.due < pause ? this.due + pause : now + pause;
     this.edit(goTo(course, this.asked));
-  };
+  }
 }

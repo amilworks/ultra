@@ -9,6 +9,12 @@ const (
 	sideways = 5
 )
 
+// Turn turns the samples of every plane so often to the right by 90 degrees. Afterwards a picture that was
+// turned an odd number of times is as high as it was wide.
+func Turn(planes []byte, width, height, bytes, times int) {
+	turn(planes, nil, width, height, bytes, [...]int{upright, 6, 3, 8}[times&3])
+}
+
 // turn moves the samples of every plane from where they are stored to where they are seen. A sample
 // has one or two bytes. It needs memory for one plane, which may be in spare.
 func turn(planes, spare []byte, width, height, bytes, orientation int) {

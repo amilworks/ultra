@@ -62,6 +62,7 @@ export const opened: Whole<P.Opened> = {
       20
     ],
     "initialTime": 0,
+    "isFilm": false,
     "levels": [
       {
         "across": [
@@ -172,6 +173,10 @@ export const opened: Whole<P.Opened> = {
     "times": 3,
     "voxel": "i16"
   },
+  "moments": [
+    0.0,
+    0.5
+  ],
   "name": "scan",
   "notes": [
     "store:unpacked"
@@ -476,6 +481,43 @@ export const readerEvents: Kinds<P.ReaderEvent> = {
   },
   "working": {
     "kind": "working"
+  }
+};
+
+export const videoSteps: Kinds<P.VideoStep> = {
+  "abort": {
+    "kind": "abort",
+    "part": 1
+  },
+  "chunk": {
+    "id": 1,
+    "kind": "chunk"
+  },
+  "decode": {
+    "isKey": true,
+    "kind": "decode",
+    "stamp": 1
+  },
+  "failed": {
+    "failure": "damaged",
+    "id": 1,
+    "kind": "failed"
+  },
+  "fetch": {
+    "isFresh": true,
+    "kind": "fetch",
+    "limit": 20,
+    "part": 1
+  },
+  "finish": {
+    "kind": "finish"
+  },
+  "idle": {
+    "kind": "idle"
+  },
+  "start": {
+    "isInSoftware": true,
+    "kind": "start"
   }
 };
 

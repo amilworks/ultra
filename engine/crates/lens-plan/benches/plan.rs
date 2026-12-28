@@ -35,6 +35,7 @@ fn cube(edge: u32, channels: usize, times: u32) -> SourceInfo {
         channels: vec![ChannelInfo::default(); channels],
         times,
         time_axis: None,
+        is_film: false,
         space: Space::from_spacing(DVec3::ONE, None),
         no_data: None,
         initial_time: 0,

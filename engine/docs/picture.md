@@ -110,10 +110,11 @@ apply.
 channels in pure red, green and blue, mixed with *Add*, and a fourth channel is ignored. For a
 *photograph*, which has 8 bits, one slice and one time point, the window is the full range. For
 all others it can be chosen, because stacks, series and cameras with more bits hold
-measurements, and these seldom fill the range: the three share the smallest window that holds
-those given for them, since with one for each, grey would not stay grey. If no channel is
-given, it is the full range of the type (0 to 1 for floats). No other setting for channels
-applies.
+measurements, and these seldom fill the range. A [video](#videos) was made for a screen, so it
+has the full range at first, until somebody chooses another window. The three share the smallest
+window that holds those given for them, since with one for each, grey would not stay grey. If no
+channel is given, it is the full range of the type (0 to 1 for floats). No other setting for
+channels applies.
 
 Slabs of it offer only *Mean*, and volumes *Mean* and *Composite*, in which matter has the colour
 of the sample itself. The largest red, green and blue along a ray come from different places and
@@ -142,7 +143,8 @@ not how many samples it has: a hundred cells may have as many as one speck of du
    the first and the last among them, or from more if so many can be seen as a whole. They are
    spread evenly, are other ones at every time point, and one of them is the chunk in the
    middle. If these are all chunks of the level, it looks at 24 time points in them, or at all
-   if there are fewer. Of more than 524,288 samples, every n-th is taken, and n is odd.
+   if there are fewer. In a video there are never more than three, because a decoder has to go
+   to each of them. Of more than 524,288 samples, every n-th is taken, and n is odd.
 2. **Places.** Each chunk is halved along its longest side until a part has no more than a
    1,024th of all samples that were taken, or 64 if that is more. Such a place is as dark and as
    bright as its samples once a hundredth of them was left out at each end, and at least one,
@@ -545,6 +547,35 @@ slice where the other slices on the stage are, with a gap around the point that 
 and in a volume the outline of each slice. A scale bar has a round length and takes at most
 160 logical pixels and a fifth of the viewport. In a perspective view there is none, because no
 length is right.
+
+## Videos
+
+A decoder gives a brightness `Y` for each pixel and two differences of colour, `Cb` and `Cr`, mostly
+for every other pixel only. What the browser would draw of them differs from one browser and one
+graphics card to the next, by up to a few of 255. So the engine takes the samples of the decoder,
+and computes the colours by this rule. `r` and `b` are how much red and
+blue are of the brightness ([`wire.md`](wire.md), `ultra.video`), and `g = 1 - r - b`.
+
+- **Between samples.** Where two pixels in a row share a colour, it lies on the first of them, and the
+  second has the average of its own and the next one. Where two rows share one, it lies in the middle
+  between them, so either has 3/4 of its own and 1/4 of the nearest other one. Beyond the edge the last
+  one goes on. MPEG-2, H.264 and HEVC mean this if a file says nothing, and nearly all say nothing.
+- **Range.** With `full` brightness goes from 0 to 255, else from 16 to 235, and a colour from 16 to
+  240. No colour is 128 in both cases. What lies outside is cut off at the end only. Some decoders
+  change the range while they decode, and say so of every picture: what the decoder says counts, and
+  `full` only if it says nothing. Such samples were rounded once more, which moves a colour by a few of
+  255. All others are the same everywhere.
+- **Colours.** With `y`, `u` and `v` on a scale where white is 1 and a colour goes from -½ to ½:
+  `R = y + 2(1-r)·v`, `B = y + 2(1-b)·u`, `G = y - 2b(1-b)/g·u - 2r(1-r)/g·v`.
+- **Coarser levels** are averages over blocks, as below, but of the colours as this rule gives them,
+  before anything is rounded or cut off. The reader averages brightness and colour first and computes
+  one colour for each block, which is the same and takes a tenth of the time. It differs from an average
+  of the samples of level 0 only where a colour lies outside of what can be shown.
+- **Rounding.** Once, at the end, `floor(x + ½)`, with factors of 16 binary places.
+- A picture is turned after its colours were computed and before it is averaged.
+
+The numbers of a pixel are what this rule makes, and not what the camera has measured: a video keeps
+only an approximation of that.
 
 ## Coarser levels that we write
 

@@ -2007,7 +2007,7 @@ export type UploadViewerInfo = {
   message?: string;
   /** Whether the Lens engine can show the file, and what it opens it as. If not, `reason` says
    * why, for example because it is switched off. Servers of before have no such field. */
-  lens?: { supported: boolean; format?: string; reason?: string };
+  lens?: { supported: boolean; format?: string; reason?: string; has_sound?: boolean };
   modality?: "microscopy" | "medical" | "geospatial" | "materials" | "image" | "unknown" | string;
   /** Canonical in-memory order used by every semantic viewer operation. */
   dims_order: string;

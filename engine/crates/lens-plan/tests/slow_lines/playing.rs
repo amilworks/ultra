@@ -514,3 +514,15 @@ fn what_plays_gets_past_a_level_that_costs_more() {
         }
     }
 }
+
+/// The line stands for the decoder of a video here. A coarser picture would not come sooner.
+#[test]
+fn a_video_that_comes_too_slowly_stays_as_fine_as_it_was() {
+    let film = |is_film| {
+        let info = SourceInfo { is_film, ..series(60, 3) };
+        let played = play(&mut open(info, Look::Z, CAMPUS, 0), 40, 30.0);
+        *played.levels.iter().max().unwrap()
+    };
+    assert!(film(false) > 0, "the line is slow enough for this test");
+    assert_eq!(film(true), 0);
+}

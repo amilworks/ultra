@@ -32,6 +32,10 @@ It is built on three ideas.
  server           document + chunks                                      docs/wire.md
 ```
 
+The chunks of a video are made in a data worker: `lens_web_video.wasm` says what to fetch and to decode,
+and the decoder of the browser does it ([ADR 19](docs/adr/0019-the-browser-decodes-videos.md)). One
+worker reads a video alone, because there is one decoder.
+
 The main thread never touches a voxel and never waits for the engine. Decoded blocks go
 from a data worker to the render worker without passing it. In Safari's engine workers only
 hear each other at once if they have a timer: `hear` in `frontend/src/lens/engine/scope.ts`.
@@ -42,8 +46,8 @@ The engine owns *how*. During a gesture the engine moves the camera itself, so t
 interaction does not wait for React, and reports the new camera.
 
 The server's part is in Go, in `backend/controlplane/internal`: `httpapi/lens_*.go` answers the
-requests, `tiff` and `raster` read files, and `coarse` computes levels that a file does not
-have. An OME-Zarr store is served as it was uploaded.
+requests, `tiff` and `raster` read files, `video` finds the pictures in a video, and `coarse`
+computes levels that a file does not have. An OME-Zarr store is served as it was uploaded.
 
 ## Crates
 
@@ -53,17 +57,18 @@ Each crate may use only crates above it. `cargo xtask check-layers` enforces thi
 |---|---|---|
 | `lens-core` | The vocabulary: geometry, cameras, tone, colour, view and source descriptions | nothing else |
 | `lens-data` | Reads OME-Zarr: metadata, shards, codecs. Turns stored bytes into bricks | bytes, not where they come from |
+| `lens-video` | Makes the chunks of a video: which parts of the file, what the decoder does, colours and levels | parts and decoded pictures, not the decoder |
 | `lens-plan` | Decides: levels, bricks, loading order, eviction, page tables, quality | time and results as arguments |
 | `lens-cpu` | The definition of the picture as plain `f64` code. The judge in tests | `lens-core` |
 | `lens-gpu` | Draws a [`Frame`](crates/lens-plan/src/frame.rs) with wgpu and WGSL | the frame, not the view |
 | `lens-engine` | Planner and GPU renderer tied together, and what is done while nobody asks for anything. What a host uses | both |
 | `lens-testkit` | Phantoms, stores in memory, picture comparison. Never shipped | `lens-cpu`, what a store looks like |
 | `lens-cli` | The program `lens`: says what an OME-Zarr folder holds, and draws it as a PNG without a browser. For tests and benchmarks | `lens-engine`, `lens-cpu`, folders |
-| `lens-web-render`, `lens-web-data` | The two WebAssembly modules: types in, types out, no logic. The first also knows how to compile programs [in the background](docs/adr/0014-programs-in-the-background.md) | the browser |
+| `lens-web-render`, `lens-web-data`, `lens-web-video` | The three WebAssembly modules: types in, types out, no logic. The first also knows how to compile programs [in the background](docs/adr/0014-programs-in-the-background.md) | the browser |
 | `xtask` | Developer and CI commands | the toolchain |
 
 `wgpu` appears only in `lens-gpu` and the crates that open a device for it. `web-sys`
-appears only in the two web crates.
+appears only in the three web crates.
 
 ## The life of a picture
 
@@ -73,11 +78,11 @@ appears only in the two web crates.
    samples match the pixels, lists the bricks that are visible and orders them: the
    coarsest level first, so there is always something to show, then the wanted level from
    the centre outwards. Where there are many levels, one in between comes before the wanted
-   one, but not for a slice of a stack if the server would have to compute more than half as much
-   of it as there is of the wanted one. A slice whose wanted level costs less than the coarsest
-   begins with the wanted one until somebody has moved, and while it plays through time alone. If
-   the server has yet to compute the coarsest level of a stack, a slice of level 0 does not wait
-   for it.
+   one, but not for a video, whose levels all come at the same time, and not for a slice of a stack
+   if the server would have to compute more than half as much of it as there is of the wanted one. A
+   slice whose wanted level costs less than the coarsest begins with the wanted one until somebody
+   has moved, and while it plays through time alone. If the server has yet to compute the coarsest
+   level of a stack, a slice of level 0 does not wait for it.
 3. Bricks that are not in memory are requested in **blocks**, which line up with the chunks
    of the file, or with [pieces](docs/adr/0016-pieces-of-chunks.md) of large ones. The three
    colours of a picture are always in one block, so that they arrive together. All blocks of a
@@ -133,7 +138,8 @@ anything, and it is loaded only while nobody waits for anything else.
 
 The data workers keep 256 MiB of chunks between them, on a phone 48 MiB. While one of them puts a
 large block together it needs up to 60 MiB more, and WebAssembly never gives memory back. So a
-worker that has grown with a file is replaced as soon as that is closed. A page with the whole app
+worker that has grown with a file is replaced as soon as that is closed. The one that reads a video
+has all of the 256 MiB, half of them for decoded pictures. A page with the whole app
 that has shown ten files of up to 5 GB has about 700 MB, for a few seconds up to 1.3 GB, and the
 browser's graphics process up to 1.8 GB. With a small file after them the page has about 150 MB. A
 minute after the viewer is left, both have given it back.
@@ -194,6 +200,7 @@ replaced, nothing more is asked for until the host says so.
 | Do decisions hold for any input? | Property tests in `lens-plan`: page entries only name live slots, every claimed brick finds room, every state settles |
 | Is it quick over a slow line? | `lens-plan/tests/slow_lines.rs`: whole sessions with a simulated browser, line and server |
 | Does it read real files? | `lens-data` against stores and chunks that `zarr-python` and `numcodecs` have written, old and new versions of both, against computed ones, and against broken files |
+| Does it show the right picture of a video? | `lens-video/tests/decoder.rs`: whole sessions with a simulated server and decoder. In real browsers, `verify:lens` compares every pixel of videos whose content can be computed |
 | Does it work in a browser? | `pnpm --dir frontend verify:lens`: the same list of cases in Chromium with WebGPU and WebGL2 in software, on a Mac also on the GPU and in Safari's engine, and what happens to browsers: crashes, a lost GPU, refusals, odd sizes |
 | Is it fast, and does it stay fast? | `cargo bench -p lens-gpu --bench frames`, in a browser `verify:lens --only speed`, and a size limit on the WebAssembly files |
 

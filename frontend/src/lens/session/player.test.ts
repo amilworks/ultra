@@ -9,14 +9,14 @@ import {
   setTime,
   toggleChannel,
 } from "../model/state";
-import { CELLS, reportOn, SCAN, sessionFor, type FileLike } from "../testing";
+import { CELLS, reportOn, SCAN, sessionFor, UNEVEN_FILM, type FileLike } from "../testing";
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
 /** An engine that has drawn each step a little after it was asked for, and a watch. */
-const open = (like: FileLike, speed = 10) => {
-  const { session, engine } = sessionFor(like, { speed });
+const open = (like: FileLike, speed: number | null = 10) => {
+  const { session, engine } = sessionFor(like, speed === null ? {} : { speed });
   const { player } = session;
   const seen: { step: number; at: number }[] = [];
   const states: ViewportState[] = [0, 1, 2, VOLUME].map(() => "complete");
@@ -76,6 +76,43 @@ describe("what is played", () => {
     expect(player.playing.get()).toBe(2);
   });
 
+  it("shows each picture of a video for as long as it was there", () => {
+    const { player, wait, seen } = open(UNEVEN_FILM, null);
+    player.play("time");
+    wait(1100);
+    const gaps = seen.slice(1).map(({ at }, place) => at - seen[place].at);
+    // The first step comes at once. The time runs in steps of 4 ms here, and the screen is refreshed
+    // every 16 ms.
+    [40, 280, 40, 100, 40, 40, 280].forEach((ms, step) =>
+      expect(Math.abs(gaps[step + 1] - ms), `after step ${step + 1}`).toBeLessThanOrEqual(20),
+    );
+  });
+
+  it("has a new picture at every refresh of the screen, if somebody wants as many", () => {
+    // Here the screen is refreshed every 16 ms.
+    const { session, player, engine, draw } = open(CELLS, 1000 / 16);
+    const toldTime = () => {
+      const times = engine.told.flatMap((told) => ("view" in told ? [told.view.time] : []));
+      return times[times.length - 1] ?? 0;
+    };
+    player.play("time");
+    const seen: number[] = [];
+    let time = 0;
+    for (let ms = 4; ms <= 1600; ms += 4) {
+      // What is told during a refresh is drawn in the next one.
+      const told = toldTime();
+      vi.advanceTimersByTime(4);
+      if (ms % 16 === 0) time = told;
+      if (ms % 16 !== 4) continue;
+      // It takes a moment until the picture is reported.
+      const { shown } = reportOn(session);
+      draw({ shown: { ...shown, time } });
+      if (time !== seen[seen.length - 1]) seen.push(time);
+    }
+    expect(seen).toEqual(seen.map((_, place) => place % 12));
+    expect(seen.length).toBeGreaterThan(95);
+  });
+
   it("waits for a step that has not been drawn, and then leaves none out and rushes none", () => {
     const { player, wait, seen, steps } = open(CELLS);
     player.play("time");
@@ -92,7 +129,8 @@ describe("what is played", () => {
   it("waits as long as a part of the picture has nothing to show, but not for its details", () => {
     const { player, wait, steps, become } = open(CELLS);
     player.play("time");
-    wait(100);
+    // The second step is there, and the third one will not be.
+    wait(60);
     become("loading");
     wait(1000);
     const before = steps().length;

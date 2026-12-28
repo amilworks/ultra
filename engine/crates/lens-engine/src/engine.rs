@@ -277,6 +277,12 @@ impl Engine {
         self.planner.sent(job, samples, after_ms);
     }
 
+    /// Whoever makes the blocks is at work. A host says so now and then as long as that takes. After
+    /// half a minute without a word, the requests count as failed.
+    pub fn alive(&mut self) {
+        self.planner.alive(self.clock.now());
+    }
+
     /// A block has arrived. `stats` has one entry for every brick of the block, in the
     /// order of [`lens_core::BlockShape::bricks_of`]. `data` has the samples of those that
     /// need memory, one brick after the other.

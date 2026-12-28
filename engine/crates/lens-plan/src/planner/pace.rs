@@ -218,8 +218,10 @@ impl Budget<'_> {
         }
         let samples = samples.into_values().fold(0, u64::saturating_add);
         let size = self.subject.info.voxel.size() as u64;
-        // As long as nothing is known about the line, it is taken for one that brings everything.
-        let ms = self.loader.busy_ms(samples.saturating_mul(size)).unwrap_or(0.0);
+        // As long as nothing is known about the line, it is taken for one that brings everything. A
+        // coarser picture of a video would come no sooner.
+        let ms = self.loader.busy_ms(samples.saturating_mul(size));
+        let ms = ms.filter(|_| !self.subject.info.is_film).unwrap_or(0.0);
         let ms = if ms > 0.0 && self.is_there(scenes, playing) { 0.0 } else { ms };
         Needs { pages, ms }
     }

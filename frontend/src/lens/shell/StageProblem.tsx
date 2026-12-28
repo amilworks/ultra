@@ -4,6 +4,9 @@ import { Problem } from "@/components/ui/problem";
 import { keepFocusNear } from "@/hooks/use-return-focus";
 import type { StageProblem as LensProblem } from "../session/controller";
 
+/** What the other viewer is called, for most files. */
+export const PREVIOUS = "the previous viewer";
+
 /** Or another viewer has stopped in the middle of its work. */
 type Kind = LensProblem | "broken";
 
@@ -20,10 +23,12 @@ export function StageProblem({
   problem,
   onRetry,
   onUsePrevious,
+  previousName = PREVIOUS,
 }: {
   problem: Kind;
   onRetry: () => void;
   onUsePrevious: (() => void) | null;
+  previousName?: string;
 }) {
   const actions = (
     <>
@@ -47,7 +52,7 @@ export function StageProblem({
       )}
       {problem === "unstable" && onUsePrevious ? (
         <Button type="button" variant="ghost" onClick={onUsePrevious}>
-          Use the previous viewer
+          Use {previousName}
         </Button>
       ) : null}
     </>

@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { SourceInfo, Vec3 } from "../engine/protocol";
-import { CELLS, fileLike, GUESSED, ORGANS, SCAN, type FileLike } from "../testing";
+import {
+  CELLS,
+  fileLike,
+  FILM,
+  GUESSED,
+  ORGANS,
+  SCAN,
+  UNEVEN_FILM,
+  type FileLike,
+} from "../testing";
 import { firstState } from "./first";
 import {
   isThick,
@@ -77,6 +86,19 @@ describe("the time since the first point", () => {
     // 0.8 as 32 bits hold it.
     expect(timed(0.800000011920929, 11)).toBe("8.8 s");
     expect(timed(1 / 3, 11)).toBe("3.667 s");
+  });
+
+  it("is written as players write it, in a video of more than a minute", () => {
+    const texts = [0, 1, 45, 1799, 1800, 2064].map((time) => timeText(fileLike(FILM), time));
+    expect(texts).toEqual(["0.00 s", "0.03 s", "1.50 s", "59.97 s", "1:00.00", "1:08.80"]);
+    // Never a second 60.
+    const fine = { ...FILM, timeAxis: { step: 59.996, unit: "second" } };
+    expect(timeText(fileLike(fine), 1)).not.toContain("60");
+  });
+
+  it("is the one of the point itself, where they are not equally far apart", () => {
+    const file = fileLike({ ...UNEVEN_FILM, moments: [2, 2.04, 2.08, 2.36, 2.4] });
+    expect([0, 1, 3].map((time) => timeText(file, time))).toEqual(["0.00 s", "0.04 s", "0.36 s"]);
   });
 
   it("is not there if the file does not say how far its points are apart", () => {

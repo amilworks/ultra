@@ -367,6 +367,7 @@ fn facts_of_the_server_win() {
         }],
         "no_data": -32768,
         "notes": ["space:sform"],
+        "video": {"codec": "vp8"},
     });
     let dataset = Dataset::open(&document(attributes, &[("0", array)], facts)).unwrap();
     let info = dataset.info();
@@ -380,6 +381,27 @@ fn facts_of_the_server_win() {
     assert_eq!(channel.scale.physical(2048.0), Some(0.0));
     assert_eq!(channel.window, Some(Window::new(-160.0, 240.0)));
     assert_eq!((info.voxel, info.exact, info.no_data), (VoxelType::I16, true, Some(-32768.0)));
+    assert!(info.is_film);
+}
+
+#[test]
+fn time_points_may_come_at_uneven_moments() {
+    let moments = |at: Value| {
+        let attributes = json!({"multiscales": [{
+            "axes": axes(&[("t", "time", None), ("y", "space", None), ("x", "space", None)]),
+            "datasets": [{"path": "0"}],
+        }]});
+        let array = array_v2(&[3, 20, 10], &[1, 20, 10], "|u1");
+        let facts = json!({"time": {"step": 0.04, "unit": "second", "at": at}});
+        let dataset = Dataset::open(&document(attributes, &[("0", array)], facts)).unwrap();
+        assert_eq!(dataset.info().time_axis.as_ref().map(|axis| axis.step), Some(0.04));
+        dataset.moments().map(<[f64]>::to_vec)
+    };
+    assert_eq!(moments(json!([0.0, 0.04, 0.5])), Some(vec![0.0, 0.04, 0.5]));
+    assert_eq!(moments(json!([0.0, 0.0, 0.5])), Some(vec![0.0, 0.0, 0.5]), "two at once");
+    assert_eq!(moments(Value::Null), None);
+    assert_eq!(moments(json!([0.0, 0.04])), None, "one is missing");
+    assert_eq!(moments(json!([0.0, 0.5, 0.04])), None, "time goes back");
 }
 
 #[test]

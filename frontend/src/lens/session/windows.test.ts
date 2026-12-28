@@ -16,6 +16,7 @@ import {
   COLOR_STACK,
   contrastLike,
   DEEP_PHOTO,
+  FILM,
   ORGANS,
   PHOTO,
   reportOn,
@@ -1048,6 +1049,17 @@ describe("In view", () => {
   });
 });
 
+it("shows a video as it was made, and looks for another contrast only if somebody asks", async () => {
+  const { session, engine } = sessionFor(FILM);
+  loading(session, [0, 90]);
+  loaded(session, [0, 90]);
+  await wait(3000);
+  expect(windowOf(session).window).toEqual({ low: 0, high: 255 });
+  expect(engine.contrasts).toEqual([]);
+  void session.windows.setAuto(0);
+  expect(engine.contrasts.length).toBeGreaterThan(0);
+});
+
 describe("the line of the histogram", () => {
   const WINDOW = { low: 100, high: 300 };
   const setUp = (like: FileLike = { ...ONE, channels: [{ window: WINDOW }] }) => {
@@ -1149,6 +1161,29 @@ describe("the line of the histogram", () => {
     engine.contrasts[0].answer(found(20, 30));
     await settled();
     expect(windows.line.get()?.channel).toBe(0);
+  });
+
+  it("of a video is counted only while nothing plays, because it has one decoder", async () => {
+    const { session, engine, windows } = setUp(FILM);
+    loaded(session, [0, 200]);
+    // One for each colour.
+    expect(engine.measures).toHaveLength(3);
+    session.player.play("time");
+    expect(engine.measures.every(({ signal }) => signal?.aborted)).toBe(true);
+    session.apply(setWindow(0, { low: 0, high: 100 }));
+    await settled();
+    expect(engine.measures).toHaveLength(3);
+    session.player.pause();
+    expect(engine.measures).toHaveLength(6);
+    for (const measure of engine.measures.slice(3)) {
+      measure.answer({ low: 0, high: 150, counts: [1, 2] });
+    }
+    await settled();
+    expect(windows.line.get()?.counts).toEqual([3, 6]);
+    // What has been counted stays.
+    session.player.play("time");
+    session.player.pause();
+    expect(engine.measures).toHaveLength(6);
   });
 
   it("has no bars if they cannot be counted", async () => {

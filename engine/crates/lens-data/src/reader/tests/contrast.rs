@@ -1035,6 +1035,20 @@ fn the_first_the_middle_and_the_last_time_point_stand_for_all() {
     assert_eq!(paths(&host), ["0/c/0/0/0/0", "0/c/8/0/0/0"]);
 }
 
+/// A decoder has to go to each time point of a video, through all pictures since the last key.
+#[test]
+fn a_video_is_looked_at_in_few_places() {
+    let looked_at = |facts: serde_json::Value| {
+        let shape = [[40, 3, 64, 64], [1, 3, 64, 64]];
+        let mut host = Host::open(&document(&[shape], "uint8", facts), BTreeMap::new(), LIMITS);
+        host.reader.measure(1, 0, 16, None);
+        host.finish();
+        host.fetches.iter().map(|fetch| fetch.path.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(looked_at(json!({"video": {}})), ["0/c/0/0/0/0", "0/c/19/0/0/0", "0/c/39/0/0/0"]);
+    assert_eq!(looked_at(json!({})).len(), 24);
+}
+
 /// Cells flash, and a series may begin with its brightest pictures.
 #[test]
 fn what_is_bright_for_a_moment_does_not_burn_out() {

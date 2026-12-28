@@ -92,6 +92,9 @@ pub(crate) struct Choice {
     pub(crate) is_straight: bool,
     /// Whether this is level 0 only because it is less to load than the best one.
     pub(crate) is_lighter: bool,
+    /// Whether the wanted level is the first thing to see, and no other one is loaded. All levels of a
+    /// video are made from the same decoded picture, so a coarse one would come no sooner.
+    pub(crate) is_at_once: bool,
 }
 
 impl Choice {
@@ -106,12 +109,17 @@ impl Choice {
         self.sample.is_some() || self.levels.first().is_some_and(|seen| seen.sparse.is_some())
     }
 
+    /// The level that is loaded first.
+    pub(crate) fn first(&self) -> Option<&InSight> {
+        if self.is_at_once { self.levels.first() } else { self.levels.last() }
+    }
+
     /// The levels that are loaded, in this order, without a sample. The others are read if they
     /// happen to be there.
     pub(crate) fn loaded(&self) -> impl Iterator<Item = (Purpose, &InSight)> {
         let sparse = self.levels.iter().take_while(|seen| seen.sparse.is_some()).count();
         let (sparse, others) = self.levels.split_at(sparse);
-        stages(others.len())
+        stages(if self.is_at_once { others.len().min(1) } else { others.len() })
             .filter(|(purpose, _)| !self.is_straight || *purpose != Purpose::Preview)
             .filter_map(|(purpose, at)| Some((purpose, others.get(at)?)))
             .chain(sparse.iter().rev().map(|seen| (Purpose::Sparse, seen)))
@@ -255,8 +263,12 @@ impl<'a> Sight<'a> {
                     Self::Plane(sight) => sight.is_straight(&levels, brick),
                     Self::Volume(_) => false,
                 };
-                let is_lighter = levels.first().is_some_and(|seen| Some(seen.level) < best);
-                return Choice { levels, best, is_straight, is_lighter, ..Choice::default() };
+                let is_at_once = self.info().is_film;
+                // The first level of a video is as quick as any other.
+                let is_lighter =
+                    !is_at_once && levels.first().is_some_and(|seen| Some(seen.level) < best);
+                let rest = Choice::default();
+                return Choice { levels, best, is_straight, is_lighter, is_at_once, ..rest };
             }
         }
 

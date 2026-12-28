@@ -1476,7 +1476,7 @@ const normalizeScene3dViewerInfo = (source: UnknownRecord): UploadViewerInfo => 
 
 /** Whether the Lens engine can show the file. A server without the engine says nothing about it. */
 const normalizeLensSupport = (raw: unknown): UploadViewerInfo["lens"] => {
-  const { supported, format, reason } = toRecord(raw);
+  const { supported, format, reason, has_sound } = toRecord(raw);
   if (typeof supported !== "boolean") {
     return undefined;
   }
@@ -1484,6 +1484,7 @@ const normalizeLensSupport = (raw: unknown): UploadViewerInfo["lens"] => {
     supported,
     format: typeof format === "string" ? format : undefined,
     reason: typeof reason === "string" ? reason : undefined,
+    has_sound: has_sound === true || undefined,
   };
 };
 

@@ -56,6 +56,15 @@ export const inTime = <T>(work: Promise<T>, ms: number): Promise<T> =>
     void work.then(resolve, reject).finally(() => clearTimeout(timer));
   });
 
+/** Waits for something as long as somebody wants it, and fails with an `AbortError` otherwise. */
+export const unless = <T>(signal: AbortSignal, work: Promise<T>): Promise<T> =>
+  new Promise((resolve, reject) => {
+    const stop = () => reject(signal.reason as Error);
+    if (signal.aborted) stop();
+    signal.addEventListener("abort", stop, { once: true });
+    void work.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
+  });
+
 /** Resolves after some time. Fails with an `AbortError` as soon as nobody waits any more. */
 export const pause = (ms: number, signal?: AbortSignal): Promise<void> =>
   new Promise((resolve, reject) => {

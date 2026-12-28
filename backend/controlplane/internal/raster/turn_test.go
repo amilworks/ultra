@@ -47,6 +47,10 @@ func TestWideAndHighPicturesAreTurnedWhole(t *testing.T) {
 			if !bytes.Equal(got, turned) {
 				t.Errorf("%d x %d, orientation %d is not %d quarter turns", width, height, orientation, quarter+1)
 			}
+			got = bytes.Clone(stored)
+			if Turn(got, width, height, 1, quarter+1); !bytes.Equal(got, turned) {
+				t.Errorf("%d x %d is not turned %d times", width, height, quarter+1)
+			}
 		}
 	}
 }

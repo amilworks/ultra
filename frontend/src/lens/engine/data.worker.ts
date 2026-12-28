@@ -2,6 +2,7 @@
  * Fetches and decodes. The reader decides which bytes it needs; this file fetches them and
  * carries its answers to the renderer and the main thread.
  */
+import { filmMemory, openFilm, type Film, type FilmDocument, type FilmHost } from "./film";
 import {
   inTime,
   isBusy,
@@ -11,6 +12,7 @@ import {
   readAtMost,
   retryAfter,
   SILENCE_MS,
+  unless,
   waitedFor,
 } from "./http";
 import type {
@@ -19,6 +21,7 @@ import type {
   DataCommand,
   DataEvent,
   Failure,
+  Opened,
   ReaderEvent,
 } from "./protocol";
 import { hear, messageOf, serve } from "./scope";
@@ -30,6 +33,8 @@ const post = serve<DataCommand, DataEvent>((command) => receive(command));
 const SLICE_MS = 6;
 /** So long a server may say that it has no time. The renderer has more patience than that. */
 const PATIENCE_MS = 20_000;
+/** The renderer hears this often that a decoder is at work. */
+const ALIVE_MS = 5000;
 /** Whether the server still unpacks the file, and has not come to this part yet. */
 const isPreparing = (response: Response): boolean =>
   response.headers.get("X-Ultra-Lens") === "preparing";
@@ -42,6 +47,8 @@ type ReadCommand = Extract<BlockCommand, { kind: "read" }>;
 interface OpenFile {
   number: number;
   reader: LensReader;
+  /** Makes the chunks if the file is a video. */
+  film: Film | null;
   store: URL;
   headers: Record<string, string>;
   fetches: Map<number, AbortController>;
@@ -69,16 +76,20 @@ const stop = (message: string) => {
 };
 
 /** Runs something that uses the reader. A trap in the module ends it for good. */
-const guard = (action: () => void) => {
+const guard = <T>(action: () => T): T | undefined => {
   try {
-    action();
+    return action();
   } catch (error) {
     stop(messageOf(error));
+    return undefined;
   }
 };
 
 // The browser writes down a few hundred requests. Each is looked up once, when it is done.
 performance.onresourcetimingbufferfull = () => performance.clearResourceTimings();
+
+/** When the renderer last heard that a decoder is at work. */
+let saidAlive = -Infinity;
 
 /** Yields to messages without the delay that timers have. */
 const turns = new MessageChannel();
@@ -102,13 +113,16 @@ const step = (open: OpenFile): boolean => {
     const event = JSON.parse(open.reader.poll()) as ReaderEvent;
     switch (event.kind) {
       case "idle":
-        return false;
+        if (!open.film?.step()) return false;
+        break;
       case "working":
         break;
       case "fetch":
-        void load(open, event);
+        if (open.film) open.film.read(event);
+        else void load(open, event);
         break;
       case "abort":
+        open.film?.cancel(event.id);
         open.fetches.get(event.id)?.abort();
         open.fetches.delete(event.id);
         break;
@@ -203,101 +217,185 @@ const request = async (address: URL, options: RequestInit & { signal: AbortSigna
   }
 };
 
+/** What came of a fetch. */
+interface Answer {
+  /** `null` if the store has nothing there. */
+  bytes: Uint8Array | null;
+  /** How long the server took to begin. `null` if the browser had kept the answer. */
+  waited: number | null;
+}
+
+/** Fetches something of the store. Resolves to what went wrong if it did, and to `null` if nobody wants
+ * it any more. The controller is of no use afterwards. */
+const bring = async (
+  open: OpenFile,
+  what: Pick<Extract<ReaderEvent, { kind: "fetch" }>, "path" | "range" | "limit" | "isFresh">,
+  controller: AbortController,
+  onPart?: (size: number, length?: number) => void,
+): Promise<Answer | Failure | null> => {
+  const { signal } = controller;
+  let response: Response | null = null;
+  try {
+    const headers = what.range ? { ...open.headers, Range: what.range } : open.headers;
+    const address = new URL(what.path, open.store);
+    // Chromium lets one request at a time use the cache entry of an address. So each part of an
+    // object has an address of its own, or they would arrive one after the other.
+    if (what.range) address.search = what.range;
+    const ask = (cache: RequestCache) =>
+      request(address, { headers, credentials: "include", cache, signal });
+    let answered = await ask(what.isFresh ? "reload" : "default");
+    // The browser may have kept a page from a time when something else answered for the server.
+    if (answered.response.ok && isPage(answered.response)) answered = await ask("reload");
+    response = answered.response;
+    const isData = response.status === (what.range ? 206 : 200) && !isPage(response);
+    const isAbsent =
+      response.status === 404 && response.headers.get("X-Ultra-Lens") === "absent";
+    const bytes = isData || isAbsent ? await readAtMost(response, what.limit, onPart) : null;
+    if (signal.aborted) return null;
+    // An answer that is too long is as good as a damaged one.
+    if (!bytes) return failureOf(response);
+    // A refusal may come from something nearer than the server.
+    return { bytes: isData ? bytes : null, waited: waitedFor(address, answered.seen) };
+  } catch (error) {
+    if (signal.aborted) return null;
+    // `fetch` fails like this if nobody answers. An answer that breaks off, and a server that
+    // says nothing more, are problems of the server: they end after a few tries.
+    return !response && error instanceof TypeError ? "offline" : "server";
+  } finally {
+    // Gives the connection back if some of the answer was not read.
+    controller.abort();
+  }
+};
+
 const load = async (open: OpenFile, event: Extract<ReaderEvent, { kind: "fetch" }>) => {
   const { reader, fetches } = open;
   const controller = new AbortController();
   fetches.set(event.id, controller);
-  const isWanted = () => file === open && fetches.get(event.id) === controller;
-  const fail = (failure: Failure) =>
-    guard(() => reader.failed(event.id, JSON.stringify(failure)));
-  let response: Response | null = null;
   const since = performance.now();
-  try {
-    const headers = event.range ? { ...open.headers, Range: event.range } : open.headers;
-    const address = new URL(event.path, open.store);
-    // Chromium lets one request at a time use the cache entry of an address. So each part of an
-    // object has an address of its own, or they would arrive one after the other.
-    if (event.range) address.search = event.range;
-    const { signal } = controller;
-    const ask = (cache: RequestCache) =>
-      request(address, { headers, credentials: "include", cache, signal });
-    let answered = await ask(event.isFresh ? "reload" : "default");
-    // The browser may have kept a page from a time when something else answered for the server.
-    if (answered.response.ok && isPage(answered.response)) answered = await ask("reload");
-    response = answered.response;
-    const isData = response.status === (event.range ? 206 : 200) && !isPage(response);
-    const isAbsent =
-      response.status === 404 && response.headers.get("X-Ultra-Lens") === "absent";
-    const onPart = (size: number, length?: number) => {
-      if (!isWanted()) return;
-      guard(() => {
-        if (reader.arriving(event.id, size, length)) work();
-      });
-    };
-    const bytes = isData || isAbsent ? await readAtMost(response, event.limit, onPart) : null;
-    if (!isWanted()) return;
-    // A refusal may come from something nearer than the server.
-    const waited = bytes && waitedFor(address, answered.seen);
-    if (waited !== null) {
-      const { news } = open;
-      news.sent += isData ? event.samples : 0;
-      news.waited = Math.min(waited, news.waited ?? Infinity);
-    }
-    if (isAbsent) {
-      guard(() => reader.absent(event.id));
-    } else if (bytes) {
-      guard(() => {
-        if (waited !== null) reader.took(event.id, performance.now() - since, waited);
-        reader.fetched(event.id, bytes);
-      });
-    } else {
-      // An answer that is too long is as good as a damaged one.
-      fail(failureOf(response));
-    }
-  } catch (error) {
-    if (!isWanted()) return;
-    // `fetch` fails like this if nobody answers. An answer that breaks off, and a server that
-    // says nothing more, are problems of the server: they end after a few tries.
-    const isOffline = !response && error instanceof TypeError;
-    fail(isOffline ? "offline" : "server");
-  }
-  // Gives the connection back if some of the answer was not read.
-  controller.abort();
+  const onPart = (size: number, length?: number) => {
+    if (controller.signal.aborted) return;
+    guard(() => {
+      if (reader.arriving(event.id, size, length)) work();
+    });
+  };
+  const answer = await bring(open, event, controller, onPart);
+  if (answer === null) return;
   fetches.delete(event.id);
+  guard(() => {
+    if (typeof answer === "string") {
+      reader.failed(event.id, JSON.stringify(answer));
+      return;
+    }
+    const { bytes, waited } = answer;
+    if (waited !== null) {
+      open.news.sent += bytes ? event.samples : 0;
+      open.news.waited = Math.min(waited, open.news.waited ?? Infinity);
+    }
+    if (!bytes) {
+      reader.absent(event.id);
+      return;
+    }
+    if (waited !== null) reader.took(event.id, performance.now() - since, waited);
+    reader.fetched(event.id, bytes);
+  });
   work();
 };
 
 const close = () => {
   if (!file) return;
   for (const controller of file.fetches.values()) controller.abort();
+  file.film?.close();
   file.reader.free();
   file = null;
 };
 
-const open = (command: Extract<DataCommand, { kind: "open" }>) => {
-  close();
-  latest = command.file;
-  const { text, url, headers } = command.document;
-  try {
-    const { store } = JSON.parse(text) as { store: string };
-    const reader = new LensReader(text, command.cacheMib, command.fetches);
-    file = {
-      number: command.file,
-      reader,
-      store: new URL(store, url),
-      headers,
-      fetches: new Map(),
-      jobs: new Set(),
-      news: { sent: 0 },
-    };
-    post({ kind: "opened", file: command.file, opened: JSON.parse(reader.opened()) });
-  } catch (error) {
-    if (error instanceof WebAssembly.RuntimeError) throw error;
-    post({ kind: "refused", file: command.file, message: messageOf(error) });
-  }
+/** Goes on with what was asked about a file before this worker had heard of it. */
+const catchUp = (number: number) => {
+  latest = number;
   const waiting = early.filter((request) => request.file <= latest);
   early = early.filter((request) => request.file > latest);
   waiting.forEach(read);
+};
+
+type OpenCommand = Extract<DataCommand, { kind: "open" }>;
+
+/** What this file looks at in a document. */
+type StoredDocument = FilmDocument & { store: string };
+
+const opened = (
+  { file: number, document: { text, url, headers } }: OpenCommand,
+  { store }: StoredDocument,
+  { cacheMib, fetches }: Pick<OpenCommand, "cacheMib" | "fetches">,
+): OpenFile => ({
+  number,
+  reader: new LensReader(text, cacheMib, fetches),
+  film: null,
+  store: new URL(store, url),
+  headers,
+  fetches: new Map(),
+  jobs: new Set(),
+  news: { sent: 0 },
+});
+
+const show = (next: OpenFile, isShared: boolean) => {
+  file = next;
+  const { number, reader } = next;
+  post({ kind: "opened", file: number, opened: JSON.parse(reader.opened()) as Opened, isShared });
+};
+
+/** Opens a video. That needs another module, and a try whether this browser decodes it. */
+const openVideo = async (command: OpenCommand, document: StoredDocument, signal: AbortSignal) => {
+  if (!command.alone) return;
+  // What is made of it is kept twice: as it came out of the decoder, and as chunks.
+  const cacheMib = Math.floor(command.alone.cacheMib / 2);
+  const next = opened(command, document, { ...command.alone, cacheMib });
+  const host: FilmHost = {
+    bring: async (what, controller) => {
+      const answer = await bring(next, what, controller);
+      return answer === null || typeof answer === "string" ? answer : (answer.bytes ?? "damaged");
+    },
+    chunk: (id, bytes, samples) => {
+      // To the renderer the decoder is the line: so much of it comes in this time.
+      next.news.sent += samples;
+      next.reader.fetched(id, bytes);
+    },
+    failed: (id, failure) => next.reader.failed(id, JSON.stringify(failure)),
+    wake: work,
+    alive: () => {
+      const now = performance.now();
+      if (now - saidAlive < ALIVE_MS) return;
+      saidAlive = now;
+      answer({ kind: "alive" });
+    },
+    guard,
+  };
+  try {
+    next.film = await openFilm(document, cacheMib, host, signal);
+    file = next;
+    await unless(signal, next.film.begin());
+    show(next, false);
+  } catch (error) {
+    if (file === next) close();
+    else next.reader.free();
+    throw error;
+  }
+};
+
+const open = async (command: OpenCommand, signal: AbortSignal) => {
+  close();
+  try {
+    const document = JSON.parse(command.document.text) as StoredDocument;
+    if (!document.ultra?.video) {
+      show(opened(command, document, command), true);
+    } else {
+      await openVideo(command, document, signal);
+    }
+  } catch (error) {
+    if (signal.aborted) return;
+    if (error instanceof WebAssembly.RuntimeError) throw error;
+    post({ kind: "refused", file: command.file, message: messageOf(error) });
+  }
+  catchUp(command.file);
 };
 
 const read = (command: ReadCommand) => {
@@ -330,17 +428,16 @@ const connect = (next: MessagePort) => {
   [...(file?.jobs ?? [])].filter((job) => job < MAIN_THREAD_JOBS).forEach(cancel);
 };
 
-const handle = (command: DataCommand) => {
+const handle = (command: DataCommand, signal: AbortSignal): Promise<void> | void => {
   switch (command.kind) {
     case "connect":
       connect(command.port);
       return;
     case "open":
-      open(command);
-      return;
+      return open(command, signal);
     case "close":
       close();
-      post({ kind: "closed", memory: memory.buffer.byteLength });
+      post({ kind: "closed", memory: memory.buffer.byteLength + filmMemory() });
       return;
     case "init":
       return;
@@ -380,11 +477,14 @@ const handle = (command: DataCommand) => {
   work();
 };
 
-// Commands wait for the module, however late it comes, and are then carried out in their order.
+/** Is aborted when the main thread wants another file, or none. */
+let interest = new AbortController();
+// Commands wait for the module, however late it comes, and are then carried out in their order. A video
+// takes a while to open, and what is asked about it waits as well.
 let begin!: (module: Promise<unknown>) => void;
-const ready = new Promise<unknown>((resolve) => {
+let before: Promise<void> = new Promise<unknown>((resolve) => {
   begin = resolve;
-});
+}).then(() => undefined);
 const receive = (command: DataCommand) => {
   if (command.kind === "init") {
     const module = initModule({ module_or_path: command.module });
@@ -395,10 +495,20 @@ const receive = (command: DataCommand) => {
       (error) => stop(messageOf(error)),
     );
     begin(module);
-  } else {
-    ready.then(
-      () => guard(() => handle(command)),
-      () => undefined,
-    );
+    return;
   }
+  if (command.kind === "open" || command.kind === "close") {
+    interest.abort();
+    interest = new AbortController();
+  }
+  const { signal } = interest;
+  before = before.then(async () => {
+    try {
+      await handle(command, signal);
+    } catch (error) {
+      stop(messageOf(error));
+    }
+  });
+  // That the module does not start was said already.
+  before.catch(() => undefined);
 };

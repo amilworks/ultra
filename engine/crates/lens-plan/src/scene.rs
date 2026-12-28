@@ -342,7 +342,7 @@ impl<'a> Scene<'a> {
 
     /// Those that are needed for something to see.
     pub(crate) fn first_ids(&self) -> impl Iterator<Item = BrickId> {
-        self.choice.levels.last().into_iter().flat_map(|seen| self.every_id(seen))
+        self.choice.first().into_iter().flat_map(|seen| self.every_id(seen))
     }
 
     /// The finest of the coarser levels that is complete for a channel. `there` tells whether a

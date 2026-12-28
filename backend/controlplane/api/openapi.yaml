@@ -7670,8 +7670,11 @@ components:
           description: Either disabled or format. Left out if the engine opens the file.
         format:
           type: string
-          enum: [ome-zarr, nifti, freesurfer, tiff, png, jpeg, converted]
+          enum: [ome-zarr, nifti, freesurfer, tiff, png, jpeg, video, converted]
           description: What the engine opens the file as. Left out if it does not.
+        has_sound:
+          type: boolean
+          description: Is true for a video that has a sound track, too. The engine does not play it.
     LensRefusal:
       type: object
       additionalProperties: false
@@ -7769,6 +7772,48 @@ components:
           properties:
             step: { type: number, format: double }
             unit: { type: string, example: second }
+            at:
+              type: array
+              description: >-
+                When each time point begins, if the steps are not all alike. The step is then what they
+                have on average.
+              items: { type: number, format: double }
+        video:
+          type: object
+          description: >-
+            Is there for a video that the browser decodes. The server has none of its chunks. It sends
+            the list of the pictures and the parts of the file, and engine/docs/wire.md says how the
+            reader makes the chunks of them.
+          additionalProperties: false
+          required: [codec, width, height, red, blue, index, parts, part_bytes, bytes]
+          properties:
+            codec:
+              type: string
+              description: As WebCodecs calls it.
+              example: avc1.64001f
+            config:
+              type: string
+              format: byte
+              description: What the decoder has to know before the first picture.
+            width: { type: integer, format: int64, minimum: 1 }
+            height: { type: integer, format: int64, minimum: 1 }
+            turned:
+              type: integer
+              minimum: 1
+              maximum: 3
+              description: How often a decoded picture has to be turned to the right by 90 degrees.
+            red:
+              type: number
+              format: double
+              description: How much of the brightness is red.
+            blue: { type: number, format: double }
+            full:
+              type: boolean
+              description: Whether the brightness goes from 0 to 255, and not from 16 to 235.
+            index: { type: string, description: The path of the list of the pictures in the store. }
+            parts: { type: string, description: The path of the parts of the file in the store. }
+            part_bytes: { type: integer, format: int64, minimum: 1 }
+            bytes: { type: integer, format: int64, minimum: 1, description: The size of the file. }
         no_data:
           type: number
           format: double

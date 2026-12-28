@@ -187,6 +187,10 @@ pub struct SourceInfo {
     pub times: u32,
     /// The time axis, if the file describes one.
     pub time_axis: Option<TimeAxis>,
+    /// Whether the time points are the pictures of a video. A decoder makes them one after the other,
+    /// and needs as long for a coarse one as for a fine one.
+    #[serde(default)]
+    pub is_film: bool,
     /// Physical space.
     pub space: Space,
     /// The code in the file that means "no data", besides non-finite floats. `None` if no sample
@@ -363,6 +367,7 @@ mod tests {
             channels: vec![ChannelInfo::default()],
             times: 1,
             time_axis: None,
+            is_film: false,
             space: Space::default(),
             no_data: None,
             initial_time: 0,

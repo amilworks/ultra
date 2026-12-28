@@ -16,6 +16,7 @@ import {
 import {
   CELLS,
   contrastLike,
+  FILM,
   fileLike,
   ORGANS,
   PHOTO,
@@ -376,6 +377,35 @@ describe("the reading is taken", () => {
     expect(session.readings.reading.get()?.sample).toEqual([256, 256, 20]);
     session.setPointer(beside);
     expect(session.readings.reading.get()?.sample).toEqual([322, 256, 20]);
+  });
+
+  it("nowhere in a video while it plays, and once when it stops", () => {
+    const { session, engine } = open(FILM);
+    session.setPointer(MIDDLE);
+    const channels = [0, 1, 2];
+    expect(engine.probes).toHaveLength(channels.length);
+    session.player.play("time");
+    for (let step = 1; step <= 8; step += 1) {
+      vi.advanceTimersByTime(100);
+      session.onReport(reportOn(session));
+      session.setPointer([MIDDLE[0] + step, MIDDLE[1]]);
+    }
+    expect(engine.probes).toHaveLength(channels.length);
+    expect(session.readings.reading.get()).toBeNull();
+    session.player.pause();
+    const { time } = session.state.get();
+    expect(time).toBeGreaterThan(3);
+    expect(engine.probes).toHaveLength(2 * channels.length);
+    expect(asked(engine)).toMatchObject({ time, channels });
+    // Anything else can be read while it plays.
+    const other = open(CELLS);
+    other.session.setPointer(MIDDLE);
+    other.session.player.play("time");
+    for (let step = 1; step <= 8; step += 1) {
+      vi.advanceTimersByTime(100);
+      other.session.onReport(reportOn(other.session));
+    }
+    expect(asked(other.engine).time).toBeGreaterThan(3);
   });
 
   it("in Slices where the lines meet, for the slice that was read last", () => {

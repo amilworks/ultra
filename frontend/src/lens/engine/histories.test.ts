@@ -76,7 +76,7 @@ const play = async (seed: number) => {
       } else if (command.kind === "open") {
         const { file } = command;
         if (refused.has(file)) thread.say({ kind: "refused", file, message: "no picture" });
-        else thread.say({ kind: "opened", file, opened });
+        else thread.say({ kind: "opened", file, opened, isShared: true });
       }
     }
   };

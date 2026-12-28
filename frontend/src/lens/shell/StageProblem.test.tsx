@@ -31,6 +31,11 @@ it("does what it offers", () => {
   expect(onUsePrevious).toHaveBeenCalledOnce();
 });
 
+it("calls the other viewer by its name, if it has one", () => {
+  const { offers } = show({ problem: "unstable", previousName: "the player" });
+  expect(offers).toEqual(["Try again", "Use the player"]);
+});
+
 it("offers no other viewer for a file that only this one can show", () => {
   expect(show({ problem: "unstable", onUsePrevious: null }).offers).toEqual(["Try again"]);
 });

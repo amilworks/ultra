@@ -32,6 +32,7 @@ wgpu.workspace = true
 [dev-dependencies]
 lens-data.workspace = true
 lens-web-data.workspace = true
+lens-web-video.workspace = true
 
 [lints]
 workspace = true

@@ -71,6 +71,8 @@ func (engine *lensEngine) openFormat(ctx context.Context, source *lensSource) (*
 		return engine.openTIFF(ctx, source)
 	case lensFormatPNG, lensFormatJPEG:
 		return engine.openRaster(ctx, source)
+	case lensFormatVideo:
+		return engine.openVideo(ctx, source)
 	case lensFormatConverted:
 		file, err := engine.openCopy(ctx, source)
 		if !errors.Is(err, errNoDerivative) {
@@ -124,14 +126,15 @@ func (engine *lensEngine) describeFile(
 	if facts.Name == "" {
 		facts.Name = source.record.OriginalName
 	}
-	if semantics != "" {
+	// The reader makes the coarser levels of a video, and only as averages.
+	if semantics != "" && facts.Video == nil {
 		facts.Semantics = semantics
 	}
 	rule := lensRuleFor(facts.Semantics)
 	if rule == coarse.MostFrequent && picture.hasLevels(rule) && !picture.isAveraged {
 		facts.Notes = append(facts.Notes, lensNoteUnknownLevels)
 	}
-	if !picture.hasLevels(rule) && len(picture.computed(rule)) > 0 {
+	if facts.Video == nil && !picture.hasLevels(rule) && len(picture.computed(rule)) > 0 {
 		facts.ComputedFrom = 1
 	}
 	facts.Across = map[string]string{}

@@ -802,6 +802,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "lens-video"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "lens-core",
+ "proptest",
+ "thiserror",
+]
+
+[[package]]
 name = "lens-web-data"
 version = "0.1.0"
 dependencies = [
@@ -823,12 +833,25 @@ dependencies = [
  "lens-data",
  "lens-engine",
  "lens-web-data",
+ "lens-web-video",
  "serde",
  "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
  "wgpu",
+]
+
+[[package]]
+name = "lens-web-video"
+version = "0.1.0"
+dependencies = [
+ "lens-core",
+ "lens-video",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]

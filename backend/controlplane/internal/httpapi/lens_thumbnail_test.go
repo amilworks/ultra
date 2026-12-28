@@ -1032,7 +1032,7 @@ func TestAFileIsGoneThroughWhenItsSmallPictureIsDrawn(t *testing.T) {
 // A list may have many series of thousands of pages.
 func TestAListForgetsNoFileThatPeopleLookAt(t *testing.T) {
 	server := newLensTestServer(t, withLensTestFormats(lensFormatTIFF, lensFormatConverted))
-	layouts := &server.engine.layouts
+	layouts := server.engine.layouts
 	layouts.put("a file that is open", &tiff.File{Pictures: []*tiff.Picture{{
 		Size: [5]int64{1, 1, lensLayoutPlanes, 1, 1}, Levels: make([]tiff.Level, 1),
 	}}})

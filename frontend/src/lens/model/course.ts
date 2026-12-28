@@ -42,6 +42,8 @@ const SHORTEST_S = 2;
 /** What a file says about time counts if so many of its steps were taken in a second. Fewer are no
  * movement, and more are not seen. */
 const WATCHABLE = [5, 30];
+/** A video is meant to be watched. */
+const FILMED = [1, 60];
 /** The units in which files give a step in time, in seconds. */
 const SECONDS: Record<string, number> = { µs: 1e-6, ms: 1e-3, s: 1, min: 60 };
 
@@ -51,7 +53,7 @@ export const realSpeed = ({ opened }: LensFile, course: Course): number | null =
   const unit = SECONDS[opened.units.time ?? ""];
   if (course !== "time" || !timeAxis || !unit) return null;
   const speed = 1 / (timeAxis.step * unit);
-  const [slowest, fastest] = WATCHABLE;
+  const [slowest, fastest] = opened.info.isFilm ? FILMED : WATCHABLE;
   // A step of 0.0333 s is meant to be one of 30 in a second.
   return speed >= slowest * 0.99 && speed <= fastest * 1.01 ? speed : null;
 };
@@ -65,6 +67,21 @@ export const speedOf = (file: LensFile, { speed }: LensState, course: Course): n
     realSpeed(file, course) ??
     Math.max(...SPEEDS.filter((each) => each <= suiting))
   );
+};
+
+/** How long a step stays on screen, in milliseconds. In real time that is what the file says, also if
+ * its steps are not all alike. After the last one the time begins again, so nobody knows. */
+export const pauseAfter = (
+  file: LensFile,
+  state: LensState,
+  course: Course,
+  step: number,
+): number => {
+  const { moments, units } = file.opened;
+  const speed = speedOf(file, state, course);
+  const next = moments?.[step + 1];
+  if (!moments || next === undefined || speed !== realSpeed(file, course)) return 1000 / speed;
+  return (next - moments[step]) * (SECONDS[units.time ?? ""] ?? 1) * 1000;
 };
 
 /** Those on offer, from slow to fast. */

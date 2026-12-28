@@ -68,6 +68,12 @@ export class LensRenderer {
         wasm.__wbg_lensrenderer_free(ptr, 0);
     }
     /**
+     * A decoder is at work, although there is no block yet.
+     */
+    alive() {
+        wasm.lensrenderer_alive(this.__wbg_ptr);
+    }
+    /**
      * Hands over an answer of a data worker. The server has sent chunks with so many samples
      * for it, and has begun after so many milliseconds.
      * @param {number} job

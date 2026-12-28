@@ -226,7 +226,7 @@ export const show = async (world: World, content = opened) => {
   const promise = world.engine.open(document_);
   const data = world.datas[world.datas.length - 1];
   const file = fileOf(data);
-  data.say({ kind: "opened", file, opened: content });
+  data.say({ kind: "opened", file, opened: content, isShared: true });
   await promise;
   world.engine.setStage(stage);
   world.engine.setView(view);

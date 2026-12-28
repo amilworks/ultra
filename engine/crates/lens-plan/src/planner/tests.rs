@@ -1271,6 +1271,103 @@ fn a_volume_is_loaded_ahead_only_for_somebody_who_moves_through_time() {
     }
 }
 
+/// Somebody drags, and is somewhere else in each frame. A decoder needs several frames to get to a place,
+/// so what it has begun must stay wanted, or it would begin again and again for nothing.
+#[test]
+fn whoever_goes_fast_through_a_video_sees_about_half_of_what_is_decoded() {
+    const FRAMES: u32 = 240;
+    let flat = |x, y| UVec3::new(x, y, 1);
+    let info = source(flat(2048, 1024), &[flat(1, 1), flat(2, 2), flat(4, 4), flat(8, 8)]);
+    let info = SourceInfo { times: 400, is_film: true, ..info };
+    for each in [3, 6, 10, 17] {
+        let mut sim = Simulation::new(info.clone(), &[Look::Z], limits(256));
+        sim.settle();
+        let mut shown = Vec::new();
+        for frame in 1..FRAMES {
+            sim.set(|view| view.time = frame * 17 % 400);
+            if frame % each == 0 {
+                // All chunks of a picture come at the same time.
+                let time = sim.open.first().map(|job| job.request.key.time);
+                let is_next = |job: &Job| Some(job.request.key.time) == time;
+                while let Some(at) = sim.open.iter().position(is_next) {
+                    sim.arrive(at);
+                }
+            }
+            sim.plan();
+            shown.push(sim.last.report.shown.time);
+        }
+        shown.dedup();
+        let decoded = (FRAMES / each) as usize;
+        assert!(shown.len() * 2 >= decoded, "{} of {decoded} are shown", shown.len());
+    }
+}
+
+/// Requests start only when the screen is refreshed, and whatever is asked for then is there after the next
+/// refresh at the earliest. So one picture on its way is not enough for one at each refresh.
+#[test]
+fn a_video_that_plays_has_a_new_picture_at_each_refresh() {
+    let mut info = source(UVec3::new(1024, 768, 1), &[UVec3::ONE]);
+    (info.times, info.is_film) = (200, true);
+    // Twelve blocks for each picture, as in one of 1920 × 1080 pixels.
+    info.levels[0].chunk = ChunkShape { x: 256, y: 256, z: 1, c: 1, t: 1 };
+    let loading = LoadLimits { jobs: 24, bytes: 128 << 20 };
+    let mut sim = Simulation::new(info, &[Look::Z], Limits { loading, ..limits(256) });
+    sim.set(|view| view.playing = Some(Playing::Time));
+    sim.settle();
+    let mut coming = Vec::new();
+    let mut shown = Vec::new();
+    for _ in 0..100 {
+        let time = sim.last.report.shown.time;
+        shown.push(time);
+        sim.set(|view| view.time = time + 1);
+        for id in coming {
+            if let Some(at) = sim.open.iter().position(|job| job.id == id) {
+                sim.arrive(at);
+            }
+        }
+        coming = sim.open.iter().map(|job| job.id).collect();
+        sim.plan();
+    }
+    let steps: Vec<_> = shown.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    assert!(steps[5..].iter().all(|step| *step == 1), "{shown:?}");
+}
+
+/// All levels are made from one decoded picture, and a decoder goes forwards. If a coarse picture of
+/// each step came first, it would have to go through the same steps twice.
+#[test]
+fn of_a_video_only_the_level_on_screen_is_loaded_and_one_step_after_the_other() {
+    let flat = |x, y| UVec3::new(x, y, 1);
+    let info = source(flat(2048, 1024), &[flat(1, 1), flat(2, 2), flat(4, 4), flat(8, 8)]);
+    let info = SourceInfo { times: 40, is_film: true, ..info };
+    let mut sim = Simulation::new(info, &[Look::Z], limits(256));
+    let mut level = None;
+    for playing in [None, Some(Playing::Time)] {
+        let mut times = Vec::new();
+        for time in 0..12 {
+            sim.set(|view| (view.time, view.playing) = (time, playing));
+            sim.plan();
+            while let Some(job) = sim.open.first() {
+                let key = job.request.key;
+                assert_eq!(*level.get_or_insert(key.level), key.level, "at {time}");
+                times.push(key.time);
+                sim.arrive(0);
+                sim.plan();
+            }
+            assert_eq!(sim.report(0).state, State::Complete);
+        }
+        // Before somebody has moved, the one before is as likely as the next one.
+        assert!(times.is_sorted(), "{times:?}");
+    }
+    assert!(level > Some(0), "some levels are finer than the screen");
+    // What is there is drawn until the finer level of somebody who comes closer has arrived.
+    sim.set(|view| view.playing = None);
+    sim.planner.gesture(0, Gesture::Zoom { factor: 4.0, x: 200.0, y: 150.0 });
+    sim.plan();
+    assert!(sim.missing(0) > 0);
+    let windows: Vec<_> = sim.last.frame.passes[0].windows.iter().map(|it| it.level).collect();
+    assert!(windows.contains(&level.unwrap()), "{windows:?}");
+}
+
 #[derive(Clone, Debug)]
 enum Step {
     Arrive(usize),

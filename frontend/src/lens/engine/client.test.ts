@@ -55,11 +55,12 @@ describe("the workers of a LensEngine", () => {
     const { engine, datas } = build({ machine: { memoryGb: null, handheld, workers } });
     await settle();
     engine.open(document_).catch(() => undefined);
-    for (const data of datas) {
-      expect(data.all("open")).toEqual([
-        { kind: "open", file: expect.any(Number), document: document_, ...share },
-      ]);
-    }
+    const file = { kind: "open", file: expect.any(Number), document: document_, ...share };
+    // The first one has all of it for a file that only one can read.
+    const alone = { cacheMib: handheld ? 48 : 256, fetches: 64 };
+    const [first, ...others] = datas.map((data) => data.all("open"));
+    expect(first).toEqual([{ ...file, alone }]);
+    for (const other of others) expect(other).toEqual([{ ...file, alone: null }]);
   });
 
   it("are told nothing after their end, however late the modules come", async () => {
@@ -157,11 +158,32 @@ describe("the workers of a LensEngine", () => {
 });
 
 describe("a file", () => {
+  it("that only one worker reads is asked about there, also by the renderer", async () => {
+    const world = build();
+    await settle();
+    const [reader, other] = world.datas;
+    const promise = world.engine.open(document_);
+    reader.say({ kind: "opened", file: fileOf(reader), opened, isShared: false });
+    await promise;
+    world.engine.setStage(stage);
+    world.engine.setView(view);
+    expect(world.latest().all("open")).toMatchObject([{ readers: 1 }]);
+    world.engine.contrast(1).catch(() => undefined);
+    expect([reader, other].map((data) => data.all("contrast").length)).toEqual([1, 0]);
+    // The next file may be another one.
+    world.engine.open(document_).catch(() => undefined);
+    other.say({ kind: "opened", file: fileOf(other), opened, isShared: true });
+    world.engine.contrast(1).catch(() => undefined);
+    expect([reader, other].map((data) => data.all("contrast").length)).toEqual([1, 1]);
+    world.engine.setView(view);
+    expect(world.latest().all("open")[1]).toMatchObject({ readers: 2 });
+  });
+
   it("opens with the first answer", async () => {
     const world = build();
     await settle();
     await show(world);
-    world.datas[1].say({ kind: "opened", file: fileOf(world.datas[1]), opened });
+    world.datas[1].say({ kind: "opened", file: fileOf(world.datas[1]), opened, isShared: true });
     expect(world.latest().kinds).toEqual(["prepare", "init", "stage", "open", "view"]);
     expect(world.events.onReport).toHaveBeenCalledWith(report);
   });
@@ -179,7 +201,7 @@ describe("a file", () => {
     // Each of them hears it once.
     for (const data of world.datas) expect(data.kinds).toEqual(["connect", "init", "open"]);
     expect(world.latest().kinds).toEqual(["prepare", "init", "stage"]);
-    world.datas[0].say({ kind: "opened", file: fileOf(world.datas[0]), opened });
+    world.datas[0].say({ kind: "opened", file: fileOf(world.datas[0]), opened, isShared: true });
     await expect(promise).resolves.toBe(opened);
     world.engine.setView(view);
     expect(world.latest().kinds).toEqual(["prepare", "init", "stage", "open", "view"]);
@@ -191,7 +213,7 @@ describe("a file", () => {
     const promise = world.engine.open(document_);
     world.engine.setStage(stage);
     const file = fileOf(world.datas[0]);
-    world.datas[0].say({ kind: "opened", file, opened });
+    world.datas[0].say({ kind: "opened", file, opened, isShared: true });
     await promise;
     // Somebody may want to look at the samples first.
     world.engine.contrast(0, { isGlance: true }).catch(() => undefined);
@@ -204,7 +226,7 @@ describe("a file", () => {
     world.engine.setView(view);
     world.engine.setView(viewOf(1));
     expect(world.latest().commands.slice(-3)).toEqual([
-      { kind: "open", file, info: opened.info },
+      { kind: "open", file, info: opened.info, readers: world.datas.length },
       { kind: "view", view },
       { kind: "view", view: viewOf(1) },
     ]);
@@ -218,7 +240,7 @@ describe("a file", () => {
     world.engine.setView(view);
     world.engine.gesture(7, { kind: "place", camera, fitted: false });
     const file = fileOf(world.datas[0]);
-    world.datas[0].say({ kind: "opened", file, opened });
+    world.datas[0].say({ kind: "opened", file, opened, isShared: true });
     await promise;
     const wanted = { stage, file, view, cameras: { plane: camera } };
     expect(shownBy(world.latest())).toEqual(wanted);
@@ -235,7 +257,7 @@ describe("a file", () => {
     });
     await settle();
     const promise = world.engine.open(document_);
-    world.datas[0].say({ kind: "opened", file: fileOf(world.datas[0]), opened });
+    world.datas[0].say({ kind: "opened", file: fileOf(world.datas[0]), opened, isShared: true });
     await promise;
     world.engine.setView(view);
     world.engine.gesture(7, { kind: "place", camera, fitted: true });
@@ -254,7 +276,7 @@ describe("a file", () => {
     await show(world);
     const promise = world.engine.open(document_);
     const file = fileOf(world.datas[0]);
-    world.datas[0].say({ kind: "opened", file, opened });
+    world.datas[0].say({ kind: "opened", file, opened, isShared: true });
     await promise;
     const expectOnly = async (wanted: Partial<ReturnType<typeof shownBy>>) => {
       const shown = { stage, file: 0, view: null, cameras: {}, ...wanted };
@@ -291,7 +313,7 @@ describe("a file", () => {
     expect(fileOf(world.datas[0])).not.toBe(file);
     sayMore();
     expect(world.events.onReport).toHaveBeenCalledTimes(1);
-    world.datas[0].say({ kind: "opened", file: fileOf(world.datas[0]), opened });
+    world.datas[0].say({ kind: "opened", file: fileOf(world.datas[0]), opened, isShared: true });
     await expect(next).resolves.toBe(opened);
   });
 
@@ -327,7 +349,7 @@ describe("a file", () => {
     const early = fileOf(world.datas[0]);
     const second = world.engine.open({ ...document_, text: "{ }" });
     await expect(first).rejects.toMatchObject(superseded);
-    world.datas[0].say({ kind: "opened", file: early, opened });
+    world.datas[0].say({ kind: "opened", file: early, opened, isShared: true });
     expect(world.latest().kinds).toEqual(["prepare", "init", "close"]);
     world.engine.dispose();
     await expect(second).rejects.toMatchObject(superseded);
@@ -587,7 +609,7 @@ describe("after a renderer has stopped", () => {
     expect([first.kind, second.kind]).toEqual(["prepare", "init"]);
     expect(others).toEqual([
       { kind: "stage", stage },
-      { kind: "open", file, info: opened.info },
+      { kind: "open", file, info: opened.info, readers: 2 },
       { kind: "view", view },
       place(camera, false),
       place(volume, true),
@@ -888,7 +910,7 @@ describe("a data worker that has grown with a file", () => {
     await leave(90, 5);
     const [old, , next] = datas;
     const promise = engine.open(document_);
-    old.say({ kind: "opened", file: fileOf(old), opened });
+    old.say({ kind: "opened", file: fileOf(old), opened, isShared: true });
     await promise;
     const answers = [engine.probe(0, [1, 2, 3], 2, [0]), engine.probe(0, [4, 5, 6], 2, [0])];
     // This one goes to the other worker.

@@ -17,7 +17,10 @@ const size = (file: UploadedFileRecord): string | null =>
 const grouped = (count: number): string => count.toLocaleString("en-US");
 
 /** "Image · 512 × 512 px": what the engine found, with the grid it is measured on. */
-const gridContext = (kind: "Image" | "Stack" | "Volume", samples: readonly number[]): string => {
+const gridContext = (
+  kind: "Image" | "Stack" | "Volume" | "Video",
+  samples: readonly number[],
+): string => {
   const grid = samples.map(grouped).join(" × ");
   return joined([kind, `${grid} ${samples.length > 2 ? "vox" : "px"}`]);
 };
@@ -50,7 +53,7 @@ export const describeViewerFile = (
   } = {}
 ): string => {
   if (document === "video") {
-    return joined(["Video", size(file)]);
+    return joined([samples ? gridContext("Video", samples) : "Video", size(file)]);
   }
   if (document) {
     return joined(["Document", document === "pdf" ? "PDF" : fileTypeLabel(file.original_name), size(file)]);

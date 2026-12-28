@@ -167,6 +167,8 @@ export class Windows {
   private readonly timers = new Set<number>();
   private isLineWanted = false;
   private isHeld = false;
+  /** Whether a video plays. Its decoder cannot look at other places at the same time. */
+  private isBusy = false;
   /** The window that the line was made for. */
   private lineWindow: DisplayWindow | null = null;
   /** Ends the counting for the line. */
@@ -325,6 +327,14 @@ export class Windows {
     this.refreshLine();
   }
 
+  /** The view plays, or has stopped. */
+  onPlaying(isPlaying: boolean): void {
+    if (!this.file.opened.info.isFilm) return;
+    this.isBusy = isPlaying;
+    if (isPlaying) this.counting.abort();
+    else this.retry();
+  }
+
   /** Fits the line to the window of the active channel. Nothing but another window changes it. */
   refreshLine(): void {
     if (this.end.signal.aborted || this.isHeld || !this.isLineWanted || !this.hasPicture) return;
@@ -343,7 +353,7 @@ export class Windows {
     void this.count(line);
   }
 
-  /** Counts again for a line that has no bars, because they could not be counted. */
+  /** Counts again for a line that has no bars, because they could not be counted so far. */
   retry(): void {
     const line = this.line.get();
     if (this.isLineWanted && line && !line.counts) void this.count(line);
@@ -569,6 +579,7 @@ export class Windows {
   }
 
   private async count(line: ContrastLine): Promise<void> {
+    if (this.isBusy) return;
     const before = this.counting;
     this.counting = new AbortController();
     const { signal } = this.counting;

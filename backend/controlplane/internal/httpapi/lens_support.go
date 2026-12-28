@@ -25,6 +25,8 @@ const (
 	lensFormatTIFF       = "tiff"
 	lensFormatPNG        = "png"
 	lensFormatJPEG       = "jpeg"
+	// lensFormatVideo stands for MP4, MOV, WebM, Matroska and AVI.
+	lensFormatVideo = "video"
 	// lensFormatConverted stands for the copies that the platform makes. They are shown in place of
 	// files that the engine does not read, such as those from the makers of microscopes, and of
 	// those in the formats above that it refuses.
@@ -34,7 +36,7 @@ const (
 // lensFormats are all of them. The settings open them all as long as nobody changes the list.
 var lensFormats = []string{
 	lensFormatOMEZarr, lensFormatNIfTI, lensFormatFreeSurfer, lensFormatTIFF, lensFormatPNG, lensFormatJPEG,
-	lensFormatConverted,
+	lensFormatVideo, lensFormatConverted,
 }
 
 // lensSignatures are how the files begin that often have the name of another format.
@@ -70,18 +72,34 @@ type lensSupport struct {
 	Reason    string `json:"reason,omitempty"`
 	// Format is what the engine opens the file as. A store is a folder, which is downloaded as one ZIP file.
 	Format string `json:"format,omitempty"`
+	// HasSound means that somebody may want to hear the file, which Lens does not play.
+	HasSound bool `json:"has_sound,omitempty"`
 }
 
 // lensSupport says whether the engine opens a file. If the disk cannot be read at the moment, the
 // interface has to open the previous viewer, which will say so.
 func (deps ServerDeps) lensSupport(record resourceRecord, path string) lensSupport {
 	source, err := deps.lensSourceOf(record, path)
+	support := lensSupport{Supported: true}
 	if err == nil {
-		source.close()
-		return lensSupport{Supported: true, Format: source.format}
+		if support.Format = source.format; source.format == lensFormatVideo {
+			support.HasSound, err = deps.lens.lookAtVideo(source, lensVideoPatience)
+		} else {
+			source.close()
+		}
+	}
+	if err == nil {
+		return support
 	}
 	var refusal lensRefusal
-	if !errors.As(err, &refusal) {
+	isRefused := errors.As(err, &refusal)
+	if isRefused && support.Format == lensFormatVideo && deps.opensLensFormat(lensFormatConverted) {
+		// The engine shows the copy in place of what it refuses.
+		if hasCopy, copyErr := lensHasCopy(source.uploadRoot, record, path); hasCopy && copyErr == nil {
+			return lensSupport{Supported: true, Format: lensFormatConverted}
+		}
+	}
+	if !isRefused {
 		slog.Error("lens could not look into the uploads",
 			"resource_id", record.FileID, "error", lensPlainError(err))
 		refusal.reason = lensReasonFormat
@@ -179,6 +197,8 @@ func lensFormatOf(record resourceRecord, path string) string {
 		return lensFormatPNG
 	case lensIsNamed(name, kind, "image/jpeg", ".jpg", ".jpeg"):
 		return lensFormatJPEG
+	case isVideoUpload(name, kind):
+		return lensFormatVideo
 	}
 	return ""
 }

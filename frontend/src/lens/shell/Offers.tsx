@@ -46,6 +46,7 @@ import { useStore } from "../store";
 import { useLens } from "./context";
 import type { Fullscreen } from "./fullscreen";
 import { pictureOf } from "./picture";
+import { PREVIOUS } from "./StageProblem";
 
 /** What is the same wherever the menu opens. */
 export interface Offered {
@@ -60,6 +61,7 @@ export interface Offered {
   onKeys: () => void;
   /** `null` if there is no other viewer for the file. */
   onUsePrevious: (() => void) | null;
+  previousName?: string;
 }
 
 /** The lines of a menu. Each kind of menu has its own, and they look the same. */
@@ -204,7 +206,7 @@ export function Offers(props: OffersProps) {
       {onUsePrevious ? (
         <Item onSelect={() => props.onNext(onUsePrevious)}>
           <History aria-hidden="true" />
-          Use the previous viewer
+          Use {props.previousName ?? PREVIOUS}
         </Item>
       ) : null}
     </>

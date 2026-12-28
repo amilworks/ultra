@@ -80,6 +80,7 @@ pub struct Dataset {
     name: Option<String>,
     notes: Vec<String>,
     images: Vec<ImageRef>,
+    moments: Option<Vec<f64>>,
     /// One for each level, and then those of [`Self::across`].
     pub(crate) arrays: Vec<LevelArray>,
     /// The numbers of the arrays with level 0 in chunks for slices across x, y and z.
@@ -185,6 +186,7 @@ impl Dataset {
             channels,
             times,
             time_axis: time_axis(facts, base, &levels, image.axes.as_deref()),
+            is_film: facts.video.is_some(),
             space,
             no_data: facts
                 .no_data
@@ -203,6 +205,7 @@ impl Dataset {
             name: facts.name.clone().or(image.name),
             notes,
             images: facts.images.clone(),
+            moments: moments(facts, times),
             arrays,
             across,
             times_there: facts.preparing.map_or(u32::MAX, |preparing| preparing.times.max(1)),
@@ -244,6 +247,12 @@ impl Dataset {
     #[must_use]
     pub fn notes(&self) -> &[String] {
         &self.notes
+    }
+
+    /// When each time point begins, if the steps are not all alike.
+    #[must_use]
+    pub fn moments(&self) -> Option<&[f64]> {
+        self.moments.as_deref()
     }
 
     /// The other pictures in the store.
@@ -732,6 +741,15 @@ fn time_axis(
     let unit = axes?.get(dimension)?.unit.clone();
     // A step of 1 without a unit is a writer's way to say nothing.
     unit.is_some().then_some(TimeAxis { step, unit })
+}
+
+/// One for every time point, and none before the one ahead of it. Others say nothing.
+fn moments(facts: &Facts, times: u32) -> Option<Vec<f64>> {
+    let moments = facts.time.as_ref()?.at.as_ref()?;
+    let is_right = moments.len() == times as usize
+        && moments.iter().all(|moment| moment.is_finite())
+        && moments.is_sorted();
+    is_right.then(|| moments.clone())
 }
 
 /// Whether a window is one that writers state for every file, without a look at the numbers. Two

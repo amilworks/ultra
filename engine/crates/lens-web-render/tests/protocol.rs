@@ -29,6 +29,7 @@ use lens_engine::{
 };
 use lens_web_data::{EventMessage, Opened, Units};
 use lens_web_render::{GpuDescription, JobMessage, TickMessage, Trouble};
+use lens_web_video::StepMessage;
 use serde::Serialize;
 use serde_json::Value as Json;
 
@@ -108,6 +109,7 @@ fn source() -> SourceInfo {
         }],
         times: 3,
         time_axis: Some(TimeAxis { step: 0.5, unit: Some("second".to_owned()) }),
+        is_film: false,
         space: Space {
             index_to_world: DAffine3::IDENTITY,
             unit: Some("millimeter".to_owned()),
@@ -201,6 +203,7 @@ fn examples() -> Vec<(&'static str, &'static str, Json)> {
         data_type: "int16",
         units: Units { length: "mm", time: Some("s") },
         anatomy: [Some(Anatomy::Sagittal), Some(Anatomy::Coronal), Some(Anatomy::Axial)],
+        moments: Some(&[0.0, 0.5]),
         name: Some("scan"),
         images: &[ImageRef { path: "0".to_owned(), name: Some("first".to_owned()) }],
         notes: &["store:unpacked".to_owned()],
@@ -277,6 +280,20 @@ fn examples() -> Vec<(&'static str, &'static str, Json)> {
                 Otsu { job: 1, otsu: Some(otsu) },
                 Failed { job: 1, failure: Failure::Damaged, message: path() },
                 Working,
+                Idle,
+            ),
+        ),
+        (
+            "videoSteps",
+            "Kinds<P.VideoStep>",
+            every!(StepMessage:
+                Fetch { part: Some(1), limit: 20, is_fresh: true },
+                Abort { part: Some(1) },
+                Start { is_in_software: true },
+                Decode { stamp: 1, is_key: true },
+                Finish,
+                Chunk { id: 1 },
+                Failed { id: 1, failure: Failure::Damaged },
                 Idle,
             ),
         ),

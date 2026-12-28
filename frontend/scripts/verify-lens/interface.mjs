@@ -17,6 +17,7 @@ import { SAVING } from "./interface/saving.mjs";
 import { TOUCH } from "./interface/touch.mjs";
 import { TROUBLE } from "./interface/trouble.mjs";
 import { VOLUME } from "./interface/volume.mjs";
+import { WATCHING } from "./interface/watching.mjs";
 import { WELLS } from "./interface/wells.mjs";
 
 export const INTERFACE = [
@@ -27,6 +28,7 @@ export const INTERFACE = [
   ...MASKS,
   ...MOVES,
   ...PLAYING,
+  ...WATCHING,
   ...VOLUME,
   ...COPIES,
   ...ROOM,

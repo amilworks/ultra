@@ -12,6 +12,7 @@ use serde::Deserialize;
 const LAYERS: &[(&str, &[&str])] = &[
     ("lens-core", &[]),
     ("lens-data", &["lens-core"]),
+    ("lens-video", &["lens-core"]),
     ("lens-plan", &["lens-core"]),
     ("lens-cpu", &["lens-core"]),
     ("lens-gpu", &["lens-core", "lens-plan"]),
@@ -20,15 +21,16 @@ const LAYERS: &[(&str, &[&str])] = &[
     ("lens-cli", &["lens-core", "lens-data", "lens-cpu", "lens-engine"]),
     ("lens-web-render", &["lens-core", "lens-engine"]),
     ("lens-web-data", &["lens-core", "lens-data"]),
+    ("lens-web-video", &["lens-core", "lens-video"]),
     ("xtask", &[]),
 ];
 
 /// Libraries that tie a crate to one platform, and the crates that may use them.
 const PLATFORM: &[(&str, &[&str])] = &[
     ("wgpu", &["lens-gpu", "lens-cli", "lens-web-render"]),
-    ("web-sys", &["lens-web-render", "lens-web-data"]),
+    ("web-sys", &["lens-web-render", "lens-web-data", "lens-web-video"]),
     ("js-sys", &["lens-web-render", "lens-web-data"]),
-    ("wasm-bindgen", &["lens-web-render", "lens-web-data"]),
+    ("wasm-bindgen", &["lens-web-render", "lens-web-data", "lens-web-video"]),
     ("wasm-bindgen-futures", &["lens-web-render"]),
     ("lens-testkit", &[]),
 ];

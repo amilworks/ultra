@@ -87,6 +87,8 @@ type lensFacts struct {
 	Masks  *lensMasks        `json:"masks,omitempty"`
 	// Preparing is there while the server unpacks a series of which the first time points can be shown.
 	Preparing *lensProgress `json:"preparing,omitempty"`
+	// Video says how the browser gets the chunks out of the file by itself. The server has none of them.
+	Video *lensVideoFacts `json:"video,omitempty"`
 }
 
 type lensProgress struct {
@@ -126,6 +128,9 @@ func lensKnownChannels(channels []lensChannel) []lensChannel {
 type lensTime struct {
 	Step float64 `json:"step"`
 	Unit string  `json:"unit"`
+	// At is when each time point begins, if the steps are not all alike. Step is then what they have on
+	// average.
+	At []float64 `json:"at,omitempty"`
 }
 
 type lensImage struct {

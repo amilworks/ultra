@@ -225,6 +225,8 @@ func (deps ServerDeps) handleServeUploadLensStore(w http.ResponseWriter, r *http
 		err = errLensPath
 	case source.format == lensFormatOMEZarr:
 		err = deps.lens.serveBundleFile(w, r, source, content, path)
+	case source.format == lensFormatVideo && strings.HasPrefix(path, lensVideoFolder):
+		err = deps.lens.serveVideoPart(w, r, source, content, path)
 	default:
 		err = deps.lens.serveFileObject(w, r, source, content, path)
 	}

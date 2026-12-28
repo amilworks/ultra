@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"encoding/json"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -97,7 +98,7 @@ func TestLensTakesOverWhatATIFFSays(t *testing.T) {
 	if picture.facts.Name != "cells.tif" || picture.facts.Semantics != "" {
 		t.Errorf("name %q, meaning %q", picture.facts.Name, picture.facts.Semantics)
 	}
-	if want := (lensTime{Step: 0.25, Unit: "second"}); picture.facts.Time == nil || *picture.facts.Time != want {
+	if want := (lensTime{Step: 0.25, Unit: "second"}); picture.facts.Time == nil || !reflect.DeepEqual(*picture.facts.Time, want) {
 		t.Errorf("time = %v", picture.facts.Time)
 	}
 	checkLensJSON(t, "channels", lensTestJSON(t, picture.facts.Channels),

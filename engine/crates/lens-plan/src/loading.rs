@@ -8,7 +8,7 @@ mod meter;
 
 use std::collections::BTreeMap;
 
-use lens_core::{BlockKey, BlockRequest, BrickShape, Failure, num};
+use lens_core::{BlockKey, BlockRequest, BrickShape, Failure, SourceInfo, num};
 
 use crate::quick::{QuickMap, QuickSet};
 use meter::Meter;
@@ -42,6 +42,19 @@ pub struct LoadLimits {
     /// Decoded size of all requests in progress. The first parts count among themselves here,
     /// too, and the largest of them does not.
     pub bytes: u64,
+}
+
+/// Requests for a video at the same time. One reader makes the blocks of a whole picture at once, and a
+/// large picture has 40. Requests start only when the screen is refreshed, so if they are for the next
+/// picture alone, each delay costs a refresh. Half of them may look ahead, which is as many as the
+/// reader takes.
+const FILM_JOBS: usize = 128;
+
+impl LoadLimits {
+    /// Those for a source.
+    pub(crate) const fn suiting(self, info: &SourceInfo) -> Self {
+        if info.is_film { Self { jobs: FILM_JOBS, ..self } } else { self }
+    }
 }
 
 /// One block that is wanted.
@@ -413,6 +426,8 @@ pub(crate) struct Loader {
     halt: Option<Trouble>,
     /// When anything was heard from the server for the last time.
     heard_at: f64,
+    /// When whoever makes the blocks said for the last time that this takes long.
+    alive_at: f64,
     /// What the server has sent so far,
     sent: u64,
     /// and how many of the last requests were answered without it.
@@ -431,10 +446,16 @@ impl Loader {
             trouble: QuickMap::default(),
             halt: None,
             heard_at: 0.0,
+            alive_at: 0.0,
             sent: 0,
             cached: 0,
             meter: Meter::default(),
         }
+    }
+
+    /// Changes how much may be on its way.
+    pub(crate) const fn limit(&mut self, limits: LoadLimits) {
+        self.limits = limits;
     }
 
     /// Starts the first wishes there is room for and cancels what nobody wants any more.
@@ -446,7 +467,7 @@ impl Loader {
         self.start_jobs(wishes, now, &mut changes);
         if let Some(job) = self.jobs.values().next() {
             changes.wake_at(now + Meter::LOOK_MS);
-            changes.wake_at(job.started.max(self.heard_at) + self.patience());
+            changes.wake_at(job.started.max(self.last_sign()) + self.patience());
         }
         if let Some(oldest) = self.oldest() {
             self.meter.is_busy(now, oldest.started);
@@ -472,6 +493,15 @@ impl Loader {
     /// What arrives in this time.
     fn window(&self, ms: f64) -> u64 {
         self.meter.brings(ms, WINDOW_BYTES, self.limits.bytes)
+    }
+
+    /// There is somebody who works on the requests, although nothing has arrived.
+    pub(crate) const fn alive(&mut self, now: f64) {
+        self.alive_at = now;
+    }
+
+    const fn last_sign(&self) -> f64 {
+        self.heard_at.max(self.alive_at)
     }
 
     /// How long nothing may arrive before the requests on their way have failed.
@@ -640,10 +670,10 @@ impl Loader {
     /// Cancels requests that nobody wants, and those that get no answer.
     fn end_jobs(&mut self, wishes: &[Wish], now: f64, changes: &mut Changes) {
         let wanted: QuickSet<BlockId> = wishes.iter().map(Wish::block).collect();
-        let (heard_at, patience) = (self.heard_at, self.patience());
+        let (last_sign, patience) = (self.last_sign(), self.patience());
         let mut silent = Vec::new();
         for (&id, job) in &mut self.jobs {
-            if now >= job.started.max(heard_at) + patience {
+            if now >= job.started.max(last_sign) + patience {
                 silent.push(id);
             }
             if wanted.contains(&job.block) {
@@ -1479,6 +1509,22 @@ mod tests {
         assert!(loader.has_given_up(&wish(5).block()));
         loader.retry();
         assert_eq!(started(&loader.update(&wishes(0..9), 1e6)), [0, 1]);
+    }
+
+    /// A decoder goes through a long recording for a minute, and says so now and then.
+    #[test]
+    fn a_request_may_take_long_if_somebody_works_on_it() {
+        let mut loader = loader(1, 100);
+        assert_eq!(loader.update(&wishes([1]), 0.0).start.len(), 1);
+        for now in (0..60).map(|second| 1000.0 * f64::from(second)) {
+            if now % 5000.0 == 0.0 {
+                loader.alive(now);
+            }
+            assert_eq!(loader.update(&wishes([1]), now).cancel.len(), 0, "{now}");
+        }
+        // It has said nothing after 55 seconds.
+        let end = 55_000.0 + 1.5 * ANSWER_MS;
+        assert_eq!(loader.update(&wishes([1]), end).cancel.len(), 1);
     }
 
     #[test]

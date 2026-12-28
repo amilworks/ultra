@@ -98,7 +98,7 @@ func TestLoadLensEngineIsOffAndOpensAllFormatsByDefault(t *testing.T) {
 	if cfg.LensEngineEnabled {
 		t.Fatalf("LensEngineEnabled = true, want false until an operator switches it on")
 	}
-	want := []string{"ome-zarr", "nifti", "freesurfer", "tiff", "png", "jpeg", "converted"}
+	want := []string{"ome-zarr", "nifti", "freesurfer", "tiff", "png", "jpeg", "video", "converted"}
 	if !slices.Equal(cfg.LensEngineFormats, want) {
 		t.Fatalf("LensEngineFormats = %q, want %q", cfg.LensEngineFormats, want)
 	}

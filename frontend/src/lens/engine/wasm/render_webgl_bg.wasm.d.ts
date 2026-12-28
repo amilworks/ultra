@@ -6,6 +6,7 @@ export const __wbg_get_capture_height: (a: number) => number;
 export const __wbg_get_capture_width: (a: number) => number;
 export const __wbg_lensrenderer_free: (a: number, b: number) => void;
 export const capture_pixels: (a: number) => any;
+export const lensrenderer_alive: (a: number) => void;
 export const lensrenderer_blockArrived: (a: number, b: number, c: any, d: any, e: number, f: number, g: number) => void;
 export const lensrenderer_blockFailed: (a: number, b: number, c: number, d: number) => [number, number];
 export const lensrenderer_capture: (a: number) => number;

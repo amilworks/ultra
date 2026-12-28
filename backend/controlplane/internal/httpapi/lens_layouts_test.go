@@ -14,7 +14,7 @@ import (
 )
 
 func TestLensKeepsTheLayoutsUsedLast(t *testing.T) {
-	var layouts lensLayouts
+	layouts := newLensLayouts(lensTIFFPlanes)
 	put := func(name string, planes int64) {
 		layouts.put(name, &tiff.File{Pictures: []*tiff.Picture{{
 			Size: [5]int64{planes / 4, 2, 1, 1, 1}, Levels: make([]tiff.Level, 2),
@@ -55,7 +55,7 @@ func TestLensKeepsTheLayoutsUsedLast(t *testing.T) {
 func TestLensGoesThroughAFileOnceForAllWhoAsk(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const together = 20
-		layouts := newLensLayouts()
+		layouts := newLensLayouts(lensTIFFPlanes)
 		var reads atomic.Int32
 		goOn := make(chan struct{})
 		read := func(ctx context.Context) (*tiff.File, error) {
@@ -100,7 +100,7 @@ func TestLensGoesThroughAFileOnceForAllWhoAsk(t *testing.T) {
 
 func TestLensGoesThroughFewFilesAtOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		layouts := newLensLayouts()
+		layouts := newLensLayouts(lensTIFFPlanes)
 		var begun atomic.Int32
 		goOn := make(chan struct{})
 		var files sync.WaitGroup
@@ -130,7 +130,7 @@ func TestLensGoesThroughFewFilesAtOnce(t *testing.T) {
 }
 
 func TestLensForgetsWhatWentWrong(t *testing.T) {
-	layouts := newLensLayouts()
+	layouts := newLensLayouts(lensTIFFPlanes)
 	broken := errors.New("broken")
 	for _, want := range []error{broken, nil} {
 		_, err := layouts.find(t.Context(), "a", false, func(context.Context) (*tiff.File, error) {

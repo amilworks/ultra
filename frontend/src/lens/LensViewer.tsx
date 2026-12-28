@@ -57,6 +57,8 @@ export interface LensViewerProps {
   onNoGpu: () => void;
   /** `null` if there is no other viewer for the file. */
   onUsePrevious: (() => void) | null;
+  /** What that is called. It is `the previous viewer` if nobody says so. */
+  previousName?: string;
   /** A threshold was saved with the file, or taken away from it. This is what the file has now. */
   onMasksSaved: (fileId: string, saved: UploadViewerInfo["viewer_calibrations"]) => void;
 }
@@ -79,7 +81,7 @@ interface Filmed {
 
 export function LensViewer(props: LensViewerProps) {
   const { fileId, row, name, isFolder, context, apiClient, memory } = props;
-  const { onOpened, onRefused, onNoGpu, onUsePrevious, onMasksSaved } = props;
+  const { onOpened, onRefused, onNoGpu, onUsePrevious, previousName, onMasksSaved } = props;
   const [controller] = useState(() => new LensController(memory));
   const [speech] = useState(createSpeech);
   const [shell, setShell] = useState<HTMLElement | null>(null);
@@ -236,6 +238,7 @@ export function LensViewer(props: LensViewerProps) {
     onVideo: canFilm ? openVideo : null,
     onKeys: showKeys,
     onUsePrevious,
+    previousName,
   };
   const onMenuClosed = () => {
     if (shell && session) focusStage(shell, session);
@@ -292,6 +295,7 @@ export function LensViewer(props: LensViewerProps) {
                 problem={status.problem}
                 onRetry={() => controller.reopen()}
                 onUsePrevious={onUsePrevious}
+                previousName={previousName}
               />
             ) : null}
           </TabsContent>

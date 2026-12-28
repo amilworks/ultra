@@ -211,6 +211,11 @@ impl LensRenderer {
         Ok(())
     }
 
+    /// A decoder is at work, although there is no block yet.
+    pub fn alive(&mut self) {
+        self.engine.alive();
+    }
+
     /// Tries every failed request again.
     pub fn retry(&mut self) {
         self.engine.retry();

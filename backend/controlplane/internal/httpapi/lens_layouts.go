@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	// lensLayoutPlanes is of how many planes the places are kept, in all files together. Each
+	// lensLayoutPlanes is of how many planes the places are kept, in all files of a kind together. Each
 	// takes up to 300 bytes. A file counts as lensFilePlanes more, for what else is known of it.
 	// The one used last always stays; it can have a million planes.
 	lensLayoutPlanes = 1 << 20
@@ -20,23 +20,33 @@ const (
 	lensLayoutsAtOnce = 4
 )
 
-// lensLayouts has what was found out about the TIFF files that were read last.
-type lensLayouts struct {
+// lensLayouts has what was found out about the files of a kind that were read last.
+type lensLayouts[File any] struct {
+	// planes says of how many planes the places are in it.
+	planes func(*File) int64
+
 	mu   sync.Mutex
-	kept []lensLayout // The one used last is the first.
+	kept []lensLayout[File] // The one used last is the first.
 	// reading are the files that somebody goes through at the moment.
 	reading singleflight.Group
 	slots   *semaphore.Weighted
 }
 
-type lensLayout struct {
+type lensLayout[File any] struct {
 	version string
-	content *tiff.File
+	content *File
 	planes  int64
 }
 
-func newLensLayouts() lensLayouts {
-	return lensLayouts{slots: semaphore.NewWeighted(lensLayoutsAtOnce)}
+func newLensLayouts[File any](planes func(*File) int64) *lensLayouts[File] {
+	return &lensLayouts[File]{planes: planes, slots: semaphore.NewWeighted(lensLayoutsAtOnce)}
+}
+
+func lensTIFFPlanes(content *tiff.File) (planes int64) {
+	for _, picture := range content.Pictures {
+		planes += picture.Size[0] * picture.Size[1] * picture.Size[2] * int64(len(picture.Levels))
+	}
+	return planes
 }
 
 // find returns what is known about a file, or reads it. To go through thousands of planes takes a
@@ -44,9 +54,9 @@ func newLensLayouts() lensLayouts {
 // time, and ends it even if nobody waits any more: the next request needs it again. A small picture
 // needs it once. It is not kept for a list, because one with long series would push out what belongs to
 // the files that people look at.
-func (layouts *lensLayouts) find(
-	ctx context.Context, version string, isForList bool, read func(context.Context) (*tiff.File, error),
-) (*tiff.File, error) {
+func (layouts *lensLayouts[File]) find(
+	ctx context.Context, version string, isForList bool, read func(context.Context) (*File, error),
+) (*File, error) {
 	if content := layouts.get(version); content != nil {
 		return content, nil
 	}
@@ -72,10 +82,10 @@ func (layouts *lensLayouts) find(
 	if err != nil {
 		return nil, err
 	}
-	return found.(*tiff.File), nil
+	return found.(*File), nil
 }
 
-func (layouts *lensLayouts) get(version string) *tiff.File {
+func (layouts *lensLayouts[File]) get(version string) *File {
 	layouts.mu.Lock()
 	defer layouts.mu.Unlock()
 	for i, layout := range layouts.kept {
@@ -88,14 +98,11 @@ func (layouts *lensLayouts) get(version string) *tiff.File {
 	return nil
 }
 
-func (layouts *lensLayouts) put(version string, content *tiff.File) {
-	planes := int64(lensFilePlanes)
-	for _, picture := range content.Pictures {
-		planes += picture.Size[0] * picture.Size[1] * picture.Size[2] * int64(len(picture.Levels))
-	}
+func (layouts *lensLayouts[File]) put(version string, content *File) {
+	planes := lensFilePlanes + layouts.planes(content)
 	layouts.mu.Lock()
 	defer layouts.mu.Unlock()
-	kept := []lensLayout{{version, content, planes}}
+	kept := []lensLayout[File]{{version, content, planes}}
 	for _, layout := range layouts.kept {
 		if layout.version == version {
 			continue

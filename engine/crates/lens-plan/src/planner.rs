@@ -281,6 +281,7 @@ impl Planner {
         info.validate()?;
         let (view, ignored) = View::first(&info).for_source(&info);
         let cuts = Cuts::new(&info, &self.limits);
+        self.loader.limit(self.limits.loading.suiting(&info));
         self.open = Some(Open { info, cuts, view, ignored });
         Ok(cancelled)
     }
@@ -338,6 +339,12 @@ impl Planner {
     pub fn sent(&mut self, job: JobId, samples: u64, after_ms: Option<f64>) {
         let size = self.open.as_ref().map_or(1, |open| open.info.voxel.size() as u64);
         self.loader.sent(job, Sent { bytes: samples.saturating_mul(size), after_ms });
+    }
+
+    /// Whoever makes the blocks is at work, although none has arrived for long. A decoder may have to go
+    /// through thousands of pictures for one.
+    pub const fn alive(&mut self, now: f64) {
+        self.loader.alive(now);
     }
 
     /// A block is about to be copied. Returns, for each of its bricks, where to, or `None` for

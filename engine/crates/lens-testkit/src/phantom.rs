@@ -151,6 +151,7 @@ impl Phantom {
             channels: vec![ChannelInfo::default(); recipe.channels as usize],
             times: recipe.times,
             time_axis: None,
+            is_film: false,
             space: recipe.space.clone(),
             no_data: recipe.no_data,
             initial_time: 0,

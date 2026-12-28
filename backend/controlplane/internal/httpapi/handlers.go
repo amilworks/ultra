@@ -8527,6 +8527,10 @@ func (deps ServerDeps) handleGetUploadViewer(w http.ResponseWriter, r *http.Requ
 		deps.writeFreeSurferViewer(w, record, path)
 		return
 	}
+	if isVideoUpload(record.OriginalName, record.ContentType) {
+		deps.writeVideoViewer(w, record, path)
+		return
+	}
 	// The same 3D-scene arm as handleGetUploadViewerService. This path runs when
 	// the image service is unconfigured, so omitting it here would make the
 	// modality work locally and break in production. See scene3d.go.

@@ -551,6 +551,13 @@ describe("normalizeUploadViewerInfo Lens support", () => {
     });
   });
 
+  it("knows whether a video has sound, which the engine does not play", () => {
+    const video = { supported: true, format: "video" };
+    expect(lensOf({ ...video, has_sound: true })?.has_sound).toBe(true);
+    expect(lensOf(video)).toEqual(video);
+    expect(lensOf({ ...video, has_sound: "yes" })).toEqual(video);
+  });
+
   it("claims nothing where the server says nothing, or something else", () => {
     for (const lens of [undefined, null, "yes", { supported: "true" }, {}]) {
       expect(lensOf(lens)).toBeUndefined();

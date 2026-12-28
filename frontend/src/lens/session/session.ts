@@ -196,7 +196,10 @@ export class LensSession {
       this.flush();
     });
     this.player.playing.subscribe(() => {
-      this.goThrough(this.player.playing.get());
+      const course = this.player.playing.get();
+      this.goThrough(course);
+      this.windows.onPlaying(course !== null);
+      this.readAtPlace();
       this.refreshNotices();
     });
     for (const { camera, fitted } of cameras) {
@@ -422,6 +425,7 @@ export class LensSession {
     this.refreshNotices();
     // What could not be read may be there now.
     this.readAtPlace(Boolean(before?.problem) && !report.problem);
+    this.player.onReport();
   }
 
   // --- Between the two ---
@@ -486,9 +490,14 @@ export class LensSession {
   // --- The reading ---
 
   /** Reads under the pointer. While that is not over the data, in the middle of the tile whose
-   * focus came by keyboard, and else at the point. */
+   * focus came by keyboard, and else at the point. Nowhere in a video that plays: the decoder would have
+   * to go back for each value, because the picture on screen may be a smaller one. */
   private readAtPlace(isNew = false): void {
     if (this.isClosed) return;
+    if (this.file.opened.info.isFilm && this.player.playing.get() !== null) {
+      this.readings.show(null);
+      return;
+    }
     const pointed = this.pointer && this.spotAt(this.pointer);
     const tile = this.focus?.isByKeyboard ? this.activeTile() : undefined;
     const middle = tile ? this.spotIn(tile, middleOf(tile)) : null;

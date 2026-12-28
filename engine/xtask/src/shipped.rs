@@ -10,8 +10,12 @@ use crate::wasm::{self, DESTINATION, MODULES, Module};
 
 /// The most bytes that a module may have after `gzip -9`, which is about what is downloaded.
 /// A larger one makes everybody wait longer. That can be right, but somebody has to decide it.
-const LIMITS: &[(&str, usize)] =
-    &[("render_webgpu", 390_000), ("render_webgl", 1_200_000), ("data", 405_000)];
+const LIMITS: &[(&str, usize)] = &[
+    ("render_webgpu", 390_000),
+    ("render_webgl", 1_200_000),
+    ("data", 405_000),
+    ("video", 98_000),
+];
 
 /// Where the files of people are, on any system, and where a compiler has the source of the
 /// standard library.

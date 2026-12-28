@@ -80,6 +80,8 @@ export interface SourceInfo {
   channels: SourceChannel[];
   times: number;
   timeAxis: { step: number; unit: string | null } | null;
+  /** Whether the time points are the pictures of a video. */
+  isFilm: boolean;
   space: {
     /** Column by column: three columns of the matrix, then the translation. */
     indexToWorld: number[];
@@ -103,6 +105,8 @@ export interface Opened {
   units: { length: string; time: string | null };
   /** For slices across x, y and z. */
   anatomy: [Anatomy | null, Anatomy | null, Anatomy | null];
+  /** When each time point begins, in the unit of time, if the steps are not all alike. */
+  moments: number[] | null;
   name: string | null;
   /** The pictures of a store that holds several. */
   images: { path: string; name: string | null }[];
@@ -525,6 +529,20 @@ export type ReaderEvent =
   | { kind: "working" }
   | { kind: "idle" };
 
+/** What the reader of videos wants next. `part` is a part of the file, or `null` for the list of its
+ * pictures. `engine/crates/lens-web-video/src/message.rs` */
+export type VideoStep =
+  | { kind: "fetch"; part: number | null; limit: number; isFresh: boolean }
+  | { kind: "abort"; part: number | null }
+  /** The decoder forgets everything. */
+  | { kind: "start"; isInSoftware: boolean }
+  | { kind: "decode"; stamp: number; isKey: boolean }
+  /** The decoder gives away what it has held back. */
+  | { kind: "finish" }
+  | { kind: "chunk"; id: number }
+  | { kind: "failed"; id: number; failure: Failure }
+  | { kind: "idle" };
+
 // ---------------------------------------------------------------------------
 // Messages between threads
 // ---------------------------------------------------------------------------
@@ -558,8 +576,9 @@ export type RenderCommand =
        * because one of them may have been the reason. */
       mayCompileAhead: boolean;
     }
-  /** `file` is the number under which the data workers know it. */
-  | { kind: "open"; file: number; info: SourceInfo }
+  /** `file` is the number under which the data workers know it, and the first `readers` of them read
+   * it. */
+  | { kind: "open"; file: number; info: SourceInfo; readers: number }
   /** Empties the canvas. A picture that is kept stays until there is one of the next file, and for
    * a quarter of a second at most. */
   | { kind: "close"; keepsPicture: boolean }
@@ -613,6 +632,9 @@ export type DataCommand =
       document: LensDocument;
       cacheMib: number;
       fetches: number;
+      /** The same if it is a video. One decoder makes all of its chunks, so only one worker reads it.
+       * The others have `null` here, and say nothing then. */
+      alone: { cacheMib: number; fetches: number } | null;
     }
   | { kind: "close" }
   /** It is read from the chunks that slices across the axis `across` are cut from: 0, 1 or 2. */
@@ -633,7 +655,8 @@ export type DataCommand =
   | { kind: "cancel"; id: number };
 
 export type DataEvent =
-  | { kind: "opened"; file: number; opened: Opened }
+  /** `isShared` says whether the other workers read it as well. */
+  | { kind: "opened"; file: number; opened: Opened; isShared: boolean }
   | { kind: "refused"; file: number; message: string }
   /** No file is open. `memory` is what the module has taken until now, in bytes. It never gives any
    * back. */
@@ -664,4 +687,6 @@ export type BlockEvent =
        * since the last block, if there was an answer. */
       waited?: number;
     }
-  | { kind: "failed"; job: number; failure: Failure };
+  | { kind: "failed"; job: number; failure: Failure }
+  /** A decoder is at work, although there is no block yet. */
+  | { kind: "alive" };

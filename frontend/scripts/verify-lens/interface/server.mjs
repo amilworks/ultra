@@ -73,7 +73,7 @@ const askMock = (request, response) => {
 const send = (response, type, body, cache = "no-store") =>
   response.writeHead(200, { "Content-Type": type, "Cache-Control": cache }).end(body);
 
-/** Answers for a file as the real server does. `part` is `viewer`, `lens` or a path in the store,
+/** Answers for a file as the real server does. `part` is `viewer`, `lens`, `display` or a path in the store,
  * and `metadata` when somebody changes that. `changes` are for the answer about viewers. */
 const answerFor = async ({ file, part, request, response }, changes) => {
   if (part === "viewer") {
@@ -82,19 +82,23 @@ const answerFor = async ({ file, part, request, response }, changes) => {
     send(response, "application/json", JSON.stringify({ ...info, lens, ...changes }));
   } else if (part === "lens") {
     const { searchParams } = new URL(request.url, "http://localhost");
-    const document = file.document(searchParams.get("semantics"), searchParams.get("image"));
+    const document = await file.document(searchParams.get("semantics"), searchParams.get("image"));
     send(response, "application/json", document);
   } else if (part === "metadata") {
     askMock(request, response);
+  } else if (part === "display") {
+    // Only a video is played as it is.
+    if (file.whole) send(response, file.contentType, file.whole);
+    else askMock(request, response);
   } else {
     const kept = "private, max-age=604800, immutable";
-    const chunk = file.chunk(part);
+    const chunk = await file.chunk(part);
     if (chunk) send(response, "application/octet-stream", chunk, kept);
     else response.writeHead(404, { "X-Ultra-Lens": "absent", "Cache-Control": kept }).end();
   }
 };
 
-const PARTS = /^\/v2\/uploads\/([^/]+)\/(?:(viewer|lens)|lens\/store\/[^/]+\/(.+))$/;
+const PARTS = /^\/v2\/uploads\/([^/]+)\/(?:(viewer|lens|display)|lens\/store\/[^/]+\/(.+))$/;
 const RESOURCE = /^\/v2\/resources\/([^/]+)$/;
 
 /** An answer for one: that of a server that has this status instead of the samples of some channels. */

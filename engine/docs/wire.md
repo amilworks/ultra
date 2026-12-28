@@ -60,7 +60,7 @@ samples has shown it (`picture.md`, "Numbers of objects"). It decides how coarse
         "slope": 1, "intercept": -1024, "unit": "HU"
       }
     ],
-    "time": { "step": 0.8, "unit": "second" },
+    "time": { "step": 0.8, "unit": "second", "at": [0, 0.8, 2.4] },
     "no_data": -9999,
     "images": [{ "path": "0", "name": "Overview" }],
     // The levels from this one on are not stored. The server computes them from level 0.
@@ -113,10 +113,12 @@ One more fact, `masks`, is not for the reader but for the interface:
 | `inverted` | `true` for a scan in which 0 is white. The samples stay as they are |
 | `window` | In physical units, `[dark, bright]` |
 | `slope`, `intercept` | `physical = slope · code + intercept` |
+| `time` | How far the time points are apart. `at` says when each of them begins, in the same `unit`, and is only there if the steps are not all alike. `step` is their average then |
 | `no_data` | A stored code, not a physical value. The server sends the one that GDAL writes into a TIFF |
 | `images` | The pictures in a file that holds several. `GET …/lens?image={path}` opens another one |
-| `computed_from` | The number of the first level that is not stored. The server computes it, and all after it, from level 0 when somebody asks for a part. Left out if all are stored |
+| `computed_from` | The number of the first level that is not stored. The server computes it, and all after it, from level 0 when somebody asks for a part. Left out if all are stored, and for a video |
 | `across` | The arrays that have level 0 in chunks for slices across `x` and across `y`, by their paths in the group of the picture. One of them, or the fact as a whole, is left out where slices are better cut from the chunks of level 0. See **Chunks for slices across x and y** in section 3 |
+| `video` | The chunks of this picture are not in the store. The reader makes them from the file with the decoder of the browser. See **Videos** in section 3 |
 | `plate` | In place of `images`, if the picture is a field of a plate: the wells, and the fields of the open one. See **Plates** below |
 | `notes` | Facts the interface discloses, as stable codes. The list is in section 4 |
 | `masks` | Thresholds that are saved with the file, for the picture of this document only, or for the whole plate. Left out if there are none and the caller may not save any, if the file has no digest, and if the document would be over its limit with them. |
@@ -562,6 +564,56 @@ with `preparing`.
 - A photo is turned the way its Exif data says. In a PNG only the chunk `eXIf` before the samples
   counts, and the first one if there are several, as in browsers.
 
+### Videos
+
+A video has the shape `[t, 3, 1, y, x]`, of 8 bits. Its time points are the pictures that a player
+shows, in their order, and its rows and columns those of the upright picture. An edit list that
+leaves out a part of the film leaves out its pictures. If the pixels are not square, x has another
+sample distance than y.
+
+The server has no decoder for videos, and nearly every browser has one, mostly in its hardware. So
+here the server hands out the file, and the reader makes the chunks:
+
+```jsonc
+"ultra": {
+  "video": {
+    // For the VideoDecoder of WebCodecs. `config` is its `description`, in base64, and left out if the
+    // file has none.
+    "codec": "avc1.64001f", "config": "AWQAH//hABpnZAAf…",
+    // A decoded picture. Turned to the right by 90 degrees so many times, it is upright.
+    "width": 1920, "height": 1080, "turned": 1,
+    // How much red and blue are of the brightness, and whether black is 0 and white 255 in the file.
+    "red": 0.2126, "blue": 0.0722, "full": false,
+    "index": "video/index", "parts": "video/parts/", "part_bytes": 262144, "bytes": 73400320
+  }
+}
+```
+
+| Path in the store | Content |
+|---|---|
+| `video/index` | 16 bytes for each picture of the file, in the order in which they are decoded, all of them little-endian: its place in the file (8 bytes), its size (4 bytes), and its time point (4 bytes, signed). The highest bit of the size means that a decoder can begin with it. The time point is -1 for a picture that is decoded but not shown. If such a one has that bit, everything after it can be shown without what is before it |
+| `video/parts/{n}` | The file from byte `n · part_bytes` on, as it was uploaded. All have `part_bytes` but the last one |
+
+Parts have addresses of their own because a browser keeps them like chunks. With ranges of one
+address it would fetch them one after the other.
+
+The chunks have the paths and the content that a stored array with this metadata would have, so
+everything behind the reader takes a video for any other picture. Its levels have the sizes of
+**Coarser levels** and are averages. How they and the colours are computed is in
+[`picture.md`](picture.md), "Videos". A request for such a chunk to the server is `404`
+without `absent`: it is no empty tissue, only something that the server cannot make.
+
+| Refused with `415` | |
+|---|---|
+| `data_type` | More than 8 bits for a colour, or colours for a bright screen (HDR). Browsers give nobody the samples of the first, and the second would look dull |
+| `format` | A container other than MP4, MOV, WebM, Matroska and AVI. A codec that no browser has. Colours that are written in a way that is not read, such as RGB in H.264. A film of several files, or one without pictures |
+
+Some microscopes write AVI or MOV files whose pictures are plain samples, or a JPEG or PNG each. No
+browser plays those. The server makes their chunks as those of every other file, without `video`.
+
+Whether the browser of the user has a decoder for `codec` only this browser knows. If it has none,
+the interface shows the plain player.
+
 ### Converted copies
 
 The platform writes a manifest next to each copy, with the digests of both files, the shape,
@@ -639,7 +691,9 @@ The reader adds the ones it finds itself. An unknown code is shown as it is.
 
 with `disabled` or `format`, the reasons of the `415` answer that the name and the type of the
 file, its first bytes and a copy tell. So the document can still refuse a file for which `/viewer`
-said yes. `format` is `ome-zarr`, `nifti`, `freesurfer`, `tiff`, `png`, `jpeg` or `converted`. A name
+said yes. `format` is `ome-zarr`, `nifti`, `freesurfer`, `tiff`, `png`, `jpeg`, `video` or
+`converted`. A video also has `has_sound`, if there is something to hear: the engine is silent, so
+the interface begins with the plain player then. A name
 does not tell it, because it can be wrong or changed. A store is a folder, which
 `GET /v2/resources/{id}/download` sends as one ZIP file, so there the interface says "Download as
 zip". Without the field, with `false`, or after such a refusal the interface opens the previous viewer.
@@ -654,7 +708,7 @@ Two settings of the control plane decide:
 | Setting | Meaning | Default |
 |---|---|---|
 | `ULTRA_CONTROL_LENS_ENGINE_ENABLED` | The engine as a whole | `false` |
-| `ULTRA_CONTROL_LENS_ENGINE_FORMATS` | Formats it opens, separated by commas | `ome-zarr,nifti,freesurfer,tiff,png,jpeg,converted` |
+| `ULTRA_CONTROL_LENS_ENGINE_FORMATS` | Formats it opens, separated by commas | `ome-zarr,nifti,freesurfer,tiff,png,jpeg,video,converted` |
 
 Taking a format out of the list is the way back if something is wrong with it. Pages that show
 such a file at that time learn it with the next chunk that they ask for (`superseded`), and the

@@ -30,6 +30,10 @@ export class LensRenderer {
     free(): void;
     [Symbol.dispose](): void;
     /**
+     * A decoder is at work, although there is no block yet.
+     */
+    alive(): void;
+    /**
      * Hands over an answer of a data worker. The server has sent chunks with so many samples
      * for it, and has begun after so many milliseconds.
      */
@@ -140,6 +144,7 @@ export interface InitOutput {
     readonly __wbg_get_capture_width: (a: number) => number;
     readonly __wbg_lensrenderer_free: (a: number, b: number) => void;
     readonly capture_pixels: (a: number) => any;
+    readonly lensrenderer_alive: (a: number) => void;
     readonly lensrenderer_blockArrived: (a: number, b: number, c: any, d: any, e: number, f: number, g: number) => void;
     readonly lensrenderer_blockFailed: (a: number, b: number, c: number, d: number) => [number, number];
     readonly lensrenderer_capture: (a: number) => number;
@@ -160,10 +165,10 @@ export interface InitOutput {
     readonly wasm_bindgen_f9f72003fa1068ab___convert__closures_____invoke___wasm_bindgen_f9f72003fa1068ab___JsValue__core_6a51abefd5362b2___result__Result_____wasm_bindgen_f9f72003fa1068ab___JsError___true_: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen_f9f72003fa1068ab___convert__closures_____invoke___wasm_bindgen_f9f72003fa1068ab___JsValue__core_6a51abefd5362b2___result__Result_wasm_bindgen_f9f72003fa1068ab___JsValue__wasm_bindgen_f9f72003fa1068ab___JsValue___true_: (a: number, b: number, c: any) => [number, number, number];
     readonly wasm_bindgen_f9f72003fa1068ab___convert__closures_____invoke___wasm_bindgen_f9f72003fa1068ab___sys__JsNullable_wgpu_a36dfa464dc8f7a2___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_6a51abefd5362b2___result__Result_____wasm_bindgen_f9f72003fa1068ab___JsError___true_: (a: number, b: number, c: any) => [number, number];
-    readonly wasm_bindgen_f9f72003fa1068ab___convert__closures_____invoke___wasm_bindgen_f9f72003fa1068ab___sys__JsNullable_wgpu_a36dfa464dc8f7a2___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_6a51abefd5362b2___result__Result_____wasm_bindgen_f9f72003fa1068ab___JsError___true__25: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen_f9f72003fa1068ab___convert__closures_____invoke___wasm_bindgen_f9f72003fa1068ab___sys__JsNullable_wgpu_a36dfa464dc8f7a2___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_6a51abefd5362b2___result__Result_____wasm_bindgen_f9f72003fa1068ab___JsError___true__26: (a: number, b: number, c: any) => [number, number];
+    readonly wasm_bindgen_f9f72003fa1068ab___convert__closures_____invoke___wasm_bindgen_f9f72003fa1068ab___sys__JsNullable_wgpu_a36dfa464dc8f7a2___backend__webgpu__webgpu_sys__gen_GpuError__GpuError___core_6a51abefd5362b2___result__Result_____wasm_bindgen_f9f72003fa1068ab___JsError___true__27: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen_f9f72003fa1068ab___convert__closures_____invoke___wgpu_a36dfa464dc8f7a2___backend__webgpu__webgpu_sys__gen_GpuDeviceLostInfo__GpuDeviceLostInfo______true_: (a: number, b: number, c: any) => void;
-    readonly wasm_bindgen_f9f72003fa1068ab___convert__closures_____invoke___wgpu_a36dfa464dc8f7a2___backend__webgpu__webgpu_sys__gen_GpuDeviceLostInfo__GpuDeviceLostInfo______true__24: (a: number, b: number, c: any) => void;
+    readonly wasm_bindgen_f9f72003fa1068ab___convert__closures_____invoke___wgpu_a36dfa464dc8f7a2___backend__webgpu__webgpu_sys__gen_GpuDeviceLostInfo__GpuDeviceLostInfo______true__25: (a: number, b: number, c: any) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;

@@ -1,5 +1,15 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Download, ExternalLink } from "lucide-react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import { Download, ExternalLink, StepForward } from "lucide-react";
 import { flushSync } from "react-dom";
 
 import { ScreenHeader, ScreenToolbar } from "@/components/layout/ScreenHeader";
@@ -295,7 +305,6 @@ const isVideoUpload = (file: UploadedFileRecord | null | undefined): boolean => 
 const mayBePicture = (file: UploadedFileRecord): boolean =>
   !isPdfUpload(file) &&
   !isUnsupportedOfficeDocument(file) &&
-  !isVideoUpload(file) &&
   classifyTextResource(file) === null;
 
 function OpenInTab({ href }: { href: string }) {
@@ -337,13 +346,37 @@ function PdfViewerPanel({ file, apiClient }: { file: UploadedFileRecord; apiClie
   );
 }
 
-function VideoViewerPanel({ file, apiClient }: { file: UploadedFileRecord; apiClient: ApiClient }) {
+function VideoViewerPanel({
+  file,
+  apiClient,
+  onUseLens,
+  lensButton,
+}: {
+  file: UploadedFileRecord;
+  apiClient: ApiClient;
+  /** `null` if Lens does not show the video. */
+  onUseLens: (() => void) | null;
+  lensButton: RefObject<HTMLButtonElement | null>;
+}) {
   // Raw file streamed via HTTP range (http.ServeFile) — the player only buffers
   // what is played, so a long video never downloads in full. The poster is the
   // server ffmpeg frame.
   const videoUrl = apiClient.uploadDisplayUrl(file.file_id);
   return (
-    <ViewerFrame aria-label="Video player" toolbar={<OpenInTab href={videoUrl} />}>
+    <ViewerFrame
+      aria-label="Video player"
+      toolbar={
+        <>
+          {onUseLens ? (
+            <Button ref={lensButton} type="button" variant="ghost" onClick={onUseLens}>
+              <StepForward aria-hidden="true" />
+              Step through frames
+            </Button>
+          ) : null}
+          <OpenInTab href={videoUrl} />
+        </>
+      }
+    >
       <div className="viewer-stage viewer-stage-volume">
         <video
           className="viewer-document-frame"
@@ -438,7 +471,7 @@ export function UploadViewerWorkspace({
   const selectedFileIsOfficeDocument = isUnsupportedOfficeDocument(selectedFile);
   const selectedFileIsVideo = isVideoUpload(selectedFile);
   // Text/data files (CSV/JSON/YAML/XML/Markdown/text) route to the dedicated text
-  // viewer and must short-circuit the image-engine probe, exactly like PDF/video.
+  // viewer and must short-circuit the image-engine probe, exactly like PDF.
   const selectedTextKind =
     selectedFileIsPdf || selectedFileIsOfficeDocument || selectedFileIsVideo
       ? null
@@ -453,7 +486,6 @@ export function UploadViewerWorkspace({
       !selectedFileId ||
       selectedFileIsPdf ||
       selectedFileIsOfficeDocument ||
-      selectedFileIsVideo ||
       selectedFileIsText ||
       selectedViewerInfo ||
       selectedViewerError ||
@@ -541,7 +573,6 @@ export function UploadViewerWorkspace({
     selectedFileId,
     selectedFileIsOfficeDocument,
     selectedFileIsPdf,
-    selectedFileIsVideo,
     selectedFileIsText,
     selectedViewerError,
     selectedViewerInfo,
@@ -598,18 +629,33 @@ export function UploadViewerWorkspace({
   );
   // The image engine recognized the file but cannot decode it (kind:"unsupported" /
   // decodable:false — e.g. a Leica .lif), so the previous viewer has no picture to wait for.
-  const canUsePrevious = selectedViewerInfo?.decodable !== false;
-  const usesLens = canUseLens && !(usesPreviousViewer && canUsePrevious);
+  // A video has the player, whatever the server says about it.
+  const canUsePrevious = selectedFileIsVideo || selectedViewerInfo?.decodable !== false;
+  // Lens is silent, so a video with sound begins in the player. Which of the two somebody wants is up
+  // to the video, and says nothing about pictures.
+  const [playerById, setPlayerById] = useState<Record<string, boolean>>({});
+  const usesPlayer = (fileId: string): boolean =>
+    playerById[fileId] ?? (viewerInfoById[fileId]?.lens?.has_sound === true || usesPreviousViewer);
+  const prefersPrevious =
+    selectedFileIsVideo && selectedFileId ? usesPlayer(selectedFileId) : usesPreviousViewer;
+  const usesLens = canUseLens && !(prefersPrevious && canUsePrevious);
   // As far as anybody knows. Most files have not been open yet.
   const shownByLens = uploadedFiles.filter(
     (file) =>
       mayBePicture(file) &&
       !refusedByLens.has(file.file_id) &&
-      viewerInfoById[file.file_id]?.lens?.supported !== false
+      viewerInfoById[file.file_id]?.lens?.supported !== false &&
+      !(isVideoUpload(file) && usesPlayer(file.file_id))
   );
   const returnToLensRef = useRef<HTMLButtonElement>(null);
   const leaveLens = (): void => {
-    flushSync(() => setPreferences({ usesPrevious: true }));
+    flushSync(() => {
+      if (selectedFileIsVideo && selectedFileId) {
+        setPlayerById((previous) => ({ ...previous, [selectedFileId]: true }));
+      } else {
+        setPreferences({ usesPrevious: true });
+      }
+    });
     // What was pressed is gone, and the way back is here.
     returnToLensRef.current?.focus({ preventScroll: true });
   };
@@ -618,7 +664,6 @@ export function UploadViewerWorkspace({
     selectedFile !== null &&
     !selectedFileIsPdf &&
     !selectedFileIsOfficeDocument &&
-    !selectedFileIsVideo &&
     !selectedFileIsText &&
     !selectedViewerInfo &&
     !selectedViewerError;
@@ -733,6 +778,7 @@ export function UploadViewerWorkspace({
   };
 
   const onUsePrevious = canUsePrevious ? leaveLens : null;
+  const previousName = selectedFileIsVideo ? "the player" : "the previous viewer";
   const renderViewer = (): ReactNode => {
     if (!selectedFile || !selectedFileId) {
       return (
@@ -764,8 +810,19 @@ export function UploadViewerWorkspace({
         />
       );
     }
-    if (selectedFileIsVideo) {
-      return <VideoViewerPanel file={selectedFile} apiClient={apiClient} />;
+    if (selectedFileIsVideo && !showsLens && !isPictureAwaited) {
+      return (
+        <VideoViewerPanel
+          file={selectedFile}
+          apiClient={apiClient}
+          onUseLens={
+            canUseLens
+              ? () => setPlayerById((previous) => ({ ...previous, [selectedFileId]: false }))
+              : null
+          }
+          lensButton={returnToLensRef}
+        />
+      );
     }
     if (selectedTextKind) {
       return (
@@ -823,6 +880,7 @@ export function UploadViewerWorkspace({
           }
           onNoGpu={() => setHasGpu(false)}
           onUsePrevious={onUsePrevious}
+          previousName={previousName}
           onMasksSaved={takeViewerCalibrations}
         />
       );
@@ -935,13 +993,15 @@ export function UploadViewerWorkspace({
   const canSwitchViewer = Boolean(
     selectedBisqueLink?.clientViewUrl && (showBisqueFrame || selectedViewerInfo)
   );
-  const canReturnToLens = canUseLens && !usesLens && !showBisqueFrame;
+  // The player has a button of its own.
+  const canReturnToLens = canUseLens && !usesLens && !showBisqueFrame && !selectedFileIsVideo;
   // The file is not the only thing that changes: with a viewer that breaks, another one is tried.
   const viewer = (
     <ViewerBoundary
       resetKeys={[selectedFileId, showsLens, showBisqueFrame]}
       problem={showsLens ? "unstable" : "broken"}
       onUsePrevious={showsLens ? onUsePrevious : null}
+      previousName={previousName}
     >
       {renderViewer()}
     </ViewerBoundary>

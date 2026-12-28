@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use lens_core::{Semantics, SpaceFrame, color::Rgb};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::IgnoredAny};
 
 /// Where a file's data is and what it means.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -53,6 +53,10 @@ pub struct Facts {
     pub across: AcrossFacts,
     /// The pictures of a store that holds several.
     pub images: Vec<ImageRef>,
+    /// Is there if the chunks are not in the store, because they have to be made from a video. What is in
+    /// it matters only to whoever makes them.
+    #[serde(skip_serializing)]
+    pub video: Option<IgnoredAny>,
     /// Facts the interface discloses.
     pub notes: Vec<String>,
     /// Is there while the server still unpacks the file.
@@ -123,6 +127,9 @@ pub struct TimeFacts {
     /// Its unit.
     #[serde(default)]
     pub unit: Option<String>,
+    /// When each point begins, if the steps are not all alike.
+    #[serde(default)]
+    pub at: Option<Vec<f64>>,
 }
 
 /// One of several pictures in a store.

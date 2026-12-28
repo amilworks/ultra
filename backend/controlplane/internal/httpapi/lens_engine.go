@@ -47,8 +47,8 @@ type lensEngine struct {
 	patience     time.Duration
 	sendPatience time.Duration
 	// processors do the work of the presented files, and finishing counts the work that nobody waits
-	// for. parts is what they made, and layouts say where the samples are in the TIFF files that were
-	// read last.
+	// for. parts is what they made, and layouts and videos say where the samples and the
+	// pictures are in the TIFF files and in the videos that were read last.
 	processors, finishing *semaphore.Weighted
 	// computing counts the chunks of coarser levels that are being computed, which can take many
 	// seconds each. They leave a processor to the parts of level 0, if there is more than one.
@@ -57,7 +57,8 @@ type lensEngine struct {
 	// processor for as long, so they leave half of them to others.
 	flat    *semaphore.Weighted
 	parts   *bytecache.Cache[lensPartKey]
-	layouts lensLayouts
+	layouts *lensLayouts[tiff.File]
+	videos  *lensLayouts[lensVideo]
 	// rasterWork counts the bytes that the decoders of PNG and JPEG use while they work, and
 	// smallRasterWork those of the decoders that need little.
 	rasterWork, smallRasterWork *semaphore.Weighted
@@ -80,7 +81,8 @@ func newLensEngine() *lensEngine {
 		flat:                semaphore.NewWeighted(max(processors/2, 1)),
 		finishing:           semaphore.NewWeighted(lensFinishedAtOnce),
 		parts:               bytecache.New[lensPartKey](lensPartsBytes),
-		layouts:             newLensLayouts(),
+		layouts:             newLensLayouts(lensTIFFPlanes),
+		videos:              newLensLayouts(lensVideoPlanes),
 		rasterWork:          semaphore.NewWeighted(lensRasterWorkBytes),
 		smallRasterWork:     semaphore.NewWeighted(lensSmallRasterWorkBytes),
 		thumbnails:          semaphore.NewWeighted(int64(max(min(runtime.GOMAXPROCS(0)/2, lensThumbnailsAtOnce), 1))),

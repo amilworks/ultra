@@ -7,6 +7,7 @@ import type { LensState } from "../model/state";
 import {
   CELLS,
   DEEP_PHOTO,
+  FILM,
   ORGANS,
   PHOTO,
   renderInLens,
@@ -277,6 +278,12 @@ describe("what opens something else", () => {
     const [closed] = vi.mocked(props.onClosed).mock.invocationCallOrder;
     expect(closed).toBeLessThan(done.mock.invocationCallOrder[0]);
   });
+});
+
+it("calls the other viewer by its name, if it has one", () => {
+  show(FILM, { previousName: "the player" });
+  open();
+  expect(screen.getByRole("menuitem", { name: "Use the player" })).toBeInTheDocument();
 });
 
 describe("copying", () => {

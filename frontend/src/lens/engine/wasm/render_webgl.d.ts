@@ -30,6 +30,10 @@ export class LensRenderer {
     free(): void;
     [Symbol.dispose](): void;
     /**
+     * A decoder is at work, although there is no block yet.
+     */
+    alive(): void;
+    /**
      * Hands over an answer of a data worker. The server has sent chunks with so many samples
      * for it, and has begun after so many milliseconds.
      */
@@ -140,6 +144,7 @@ export interface InitOutput {
     readonly __wbg_get_capture_width: (a: number) => number;
     readonly __wbg_lensrenderer_free: (a: number, b: number) => void;
     readonly capture_pixels: (a: number) => any;
+    readonly lensrenderer_alive: (a: number) => void;
     readonly lensrenderer_blockArrived: (a: number, b: number, c: any, d: any, e: number, f: number, g: number) => void;
     readonly lensrenderer_blockFailed: (a: number, b: number, c: number, d: number) => [number, number];
     readonly lensrenderer_capture: (a: number) => number;

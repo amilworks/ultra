@@ -41,7 +41,7 @@ let lensError: Error | null = null;
 
 vi.mock("../lens/LensViewer", () => ({
   LensViewer: ({ fileId, row, isFolder, context, ...on }: LensViewerProps) => {
-    const { onOpened, onRefused, onNoGpu, onUsePrevious } = on;
+    const { onOpened, onRefused, onNoGpu, onUsePrevious, previousName = "the previous viewer" } = on;
     if (lensError) throw lensError;
     return (
       <section aria-label="Image viewer" aria-busy={fileId === null} data-row={row.join(" ")}>
@@ -57,7 +57,7 @@ vi.mock("../lens/LensViewer", () => ({
         <button onClick={() => fileId && onRefused(fileId, false)}>Refuse</button>
         <button onClick={() => fileId && onRefused(fileId, true)}>Refuse as damaged</button>
         <button onClick={onNoGpu}>Give up</button>
-        {onUsePrevious ? <button onClick={onUsePrevious}>Use the previous viewer</button> : null}
+        {onUsePrevious ? <button onClick={onUsePrevious}>Use {previousName}</button> : null}
       </section>
     );
   },
@@ -518,7 +518,12 @@ describe("UploadViewerWorkspace with Lens", () => {
   ) => {
     const onFileChange = vi.fn();
     const url = (fileId: string) => `/files/${fileId}`;
-    const client = { getUploadViewer, resourceDownloadUrl: url, uploadDisplayUrl: url };
+    const client = {
+      getUploadViewer,
+      resourceDownloadUrl: url,
+      resourceThumbnailUrl: url,
+      uploadDisplayUrl: url,
+    };
     render(
       <UploadViewerWorkspace
         uploadedFiles={files}
@@ -746,6 +751,89 @@ describe("UploadViewerWorkspace with Lens", () => {
     answer(infoAbout(cells));
     await waitFor(() => expect(viewer).toHaveTextContent("file_cells"));
     expect(viewer).toBeInTheDocument();
+  });
+
+  describe("and a video", () => {
+    const film = { ...scan, file_id: "file_film", original_name: "film.mp4", content_type: "video/mp4" };
+    const infoAboutFilm = (lens: UploadViewerInfo["lens"]) =>
+      // The image service has nothing to say about videos.
+      infoAbout(film, { kind: "unsupported", decodable: false, lens });
+    const silent = { supported: true, format: "video" };
+    const openFilm = (lens: UploadViewerInfo["lens"]) =>
+      workspace([film], async () => infoAboutFilm(lens));
+    const player = () => screen.findByRole("region", { name: "Video player" });
+    const steps = () => screen.queryByRole("button", { name: "Step through frames" });
+
+    it("opens there if it is silent, and says how large its pictures are", async () => {
+      openFilm(silent);
+      expect(await lens()).toHaveTextContent("file_film");
+      press("Open a well");
+      expect(await lens()).toHaveTextContent("Video · 512 × 512 px · 4.1 MB");
+    });
+
+    it("opens in the player if there is something to hear, with a way there and back", async () => {
+      openFilm({ ...silent, has_sound: true });
+      await player();
+      // Nobody waits for the picture of a video that is played.
+      expect(screen.queryByRole("region", { name: "Image viewer" })).not.toBeInTheDocument();
+      press("Step through frames");
+      expect(await lens()).toHaveTextContent("file_film");
+      press("Use the player");
+      await player();
+      expect(steps()).toHaveFocus();
+      // It says nothing about pictures.
+      expect(preferences.get().usesPrevious).toBe(false);
+      expect(wayBack()).not.toBeInTheDocument();
+    });
+
+    it("opens in the player for who prefers the previous viewer, until they say otherwise", async () => {
+      setPreferences({ usesPrevious: true });
+      openFilm(silent);
+      await player();
+      press("Step through frames");
+      expect(await lens()).toHaveTextContent("file_film");
+      expect(preferences.get().usesPrevious).toBe(true);
+    });
+
+    it.each([
+      ["that its engine cannot read", { supported: false, reason: "data_type" }],
+      ["of a server that has it switched off", undefined],
+    ])("only has the player %s", async (_which, support) => {
+      openFilm(support);
+      await player();
+      expect(steps()).not.toBeInTheDocument();
+    });
+
+    it("has the player if this browser does not decode it for Lens", async () => {
+      openFilm(silent);
+      await lens();
+      press("Refuse");
+      await player();
+      expect(steps()).not.toBeInTheDocument();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+
+    it("has the player if the server says nothing about it", async () => {
+      workspace([film], async () => Promise.reject(new Error("503")));
+      await player();
+      expect(steps()).not.toBeInTheDocument();
+    });
+
+    it("is beside the pictures in the row, unless it is played", async () => {
+      const song = { ...film, file_id: "file_song", original_name: "song.mp4" };
+      const about: Record<string, UploadViewerInfo> = {
+        file_scan: infoAbout(scan),
+        file_film: infoAboutFilm(silent),
+        file_song: { ...infoAboutFilm({ ...silent, has_sound: true }), file_id: "file_song" },
+      };
+      workspace([scan, film, song], async (id) => about[id]);
+      const show = (name: string) => fireEvent.mouseDown(screen.getByRole("tab", { name }));
+      await lens();
+      show("song.mp4");
+      await player();
+      show("film.mp4");
+      expect((await lens()).dataset.row).toBe("file_scan file_film");
+    });
   });
 
   it("gives way at once to a file of another kind", async () => {

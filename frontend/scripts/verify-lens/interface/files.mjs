@@ -4,6 +4,7 @@
  * All but those in colour and the heights have whole numbers of 16 bits: a GPU needs other programs
  * for other samples. */
 import { documentOf } from "../made.mjs";
+import { WATCHED, watched } from "../watched.mjs";
 
 /** The slices across x, y and z: what they are called, and which axis runs to the right and down
  * in them. One with -1 runs against its samples. */
@@ -438,16 +439,29 @@ export const BRANCH = {
   },
 };
 
+/** A video. It is packed with losses, so `interface/watching.mjs` has rules of its own for it. */
+export const RECORDING = {
+  ...(await watched(WATCHED[0])),
+  id: "lens_recording",
+  name: "recording.webm",
+  contentType: "video/webm",
+  size: [90, 62, 1],
+  spacing: [1, 1, 1],
+  slices: IMAGE,
+  channels: [{}, {}, {}],
+};
+
 export const FILES = [
   ...[CELLS, YEAST, MITOSIS, HEAD, PLAIN, PHOTO, DARK, HEIGHTS],
   ...[HOLLOW, UNSTAINED, MASKS, NUCLEI, STORE, TISSUE, SCREEN, PLATE, DOSES, DEEP, BRANCH],
+  RECORDING,
 ];
 
 /** As the server lists them. */
-export const RECORDS = FILES.map(({ id, name }) => ({
+export const RECORDS = FILES.map(({ id, name, contentType = "image/tiff" }) => ({
   file_id: id,
   original_name: name,
-  content_type: "image/tiff",
+  content_type: contentType,
   size_bytes: 1_000_000,
   sha256: id,
   source_type: "upload",

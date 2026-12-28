@@ -62,6 +62,7 @@ impl<F: Fn(At) -> f64> Data<F> {
             channels: vec![ChannelInfo::default()],
             times: 1,
             time_axis: None,
+            is_film: false,
             space: Space::default(),
             no_data: None,
             initial_time: 0,

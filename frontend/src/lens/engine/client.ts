@@ -81,6 +81,14 @@ const isIndex = (number: number) => Number.isInteger(number) && number >= 0 && n
 
 type DataThread = Thread<DataCommand, DataEvent>;
 
+interface OpenFile {
+  number: number;
+  document: LensDocument;
+  opened: Opened | null;
+  /** Whether all data workers read it. The first one reads a video alone. */
+  isShared: boolean;
+}
+
 interface Waiting {
   resolve(value: unknown): void;
   reject(error: Error): void;
@@ -109,6 +117,9 @@ const CACHE_MIB = { handheld: 48, desk: 256 };
  * blocks of a slice are often in the same chunks. How many are open in all is limited by the
  * renderer, which does not ask for more blocks than it can take. */
 const FETCHES = 24;
+/** Those of the one that reads a video. It makes the chunks itself, and knows best what to make next if
+ * it knows what will be needed. */
+const FETCHES_ALONE = 64;
 /** With more memory than this after a file, a data worker is replaced. */
 const GROWN_BYTES = 32 * 1024 * 1024;
 /** A finished picture takes a moment from the worker to the screen. */
@@ -129,7 +140,7 @@ export class LensEngine {
    * as far, or until another picture is asked for. */
   private previous: HTMLElement | null = null;
 
-  private file: { number: number; document: LensDocument; opened: Opened | null } | null = null;
+  private file: OpenFile | null = null;
   /** Whether the canvas may still have the picture of the file before. */
   private keepsPicture = false;
   private opening: Waiting | null = null;
@@ -176,7 +187,7 @@ export class LensEngine {
     const opened = new Promise<Opened>((resolve, reject) => {
       this.opening = { resolve: resolve as Waiting["resolve"], reject };
     });
-    this.file = { number: ++this.counter, document, opened: null };
+    this.file = { number: ++this.counter, document, opened: null, isShared: true };
     if (this.canRead) this.sendFile();
     return opened;
   }
@@ -383,7 +394,12 @@ export class LensEngine {
   }
 
   private readerFor(turn: number): DataThread | undefined {
-    return this.data[turn % this.data.length];
+    return this.data[turn % this.readers];
+  }
+
+  /** How many data workers read the open file. */
+  private get readers(): number {
+    return this.file?.isShared === false ? 1 : this.data.length;
   }
 
   private settle<T extends Waiting>(
@@ -562,7 +578,8 @@ export class LensEngine {
    * was being opened. */
   private showFile(): void {
     if (!this.file?.opened || !this.view) return;
-    this.tell({ kind: "open", file: this.file.number, info: this.file.opened.info });
+    const { number, opened } = this.file;
+    this.tell({ kind: "open", file: number, info: opened.info, readers: this.readers });
     this.tell({ kind: "view", view: this.view });
     // It does not matter in which viewport.
     for (const { camera, fitted } of this.cameras.values()) {
@@ -582,6 +599,7 @@ export class LensEngine {
         document: this.file.document,
         cacheMib: Math.floor(cache / workers),
         fetches: FETCHES,
+        alone: thread === this.data[0] ? { cacheMib: cache, fetches: FETCHES_ALONE } : null,
       });
       for (const { command, turn } of this.questions.values()) {
         if (this.readerFor(turn) === thread) thread.post(command);
@@ -595,6 +613,7 @@ export class LensEngine {
         // All of them read the document. One answer is enough.
         if (event.file !== this.file?.number || this.file.opened) return;
         this.file.opened = event.opened;
+        this.file.isShared = event.isShared;
         this.showFile();
         this.opening?.resolve(event.opened);
         this.opening = null;

@@ -597,6 +597,10 @@ func (deps ServerDeps) handleGetUploadViewerService(w http.ResponseWriter, r *ht
 		deps.writeFreeSurferViewer(w, record, path)
 		return
 	}
+	if isVideoUpload(record.OriginalName, record.ContentType) {
+		deps.writeVideoViewer(w, record, path)
+		return
+	}
 	// 3D scenes (Gaussian splats / point clouds) are served from a derived, chunked
 	// stream and must be routed BEFORE the libbioimage probe below: a .ply has no
 	// pixel geometry, so the engine can only 415 it and the undecodable path would
@@ -710,6 +714,12 @@ func (deps ServerDeps) writeUnsupportedFormatViewer(w http.ResponseWriter, recor
 		label = "this format"
 	}
 	deps.writeUndecodableViewer(w, record, path, fmt.Sprintf("%s files can't be previewed by the image engine yet. Download the original to open it in a desktop tool.", label))
+}
+
+// writeVideoViewer answers for a video. The page plays it, so no service is asked, and nothing is converted. It
+// has to learn whether Lens shows the pictures one by one.
+func (deps ServerDeps) writeVideoViewer(w http.ResponseWriter, record resourceRecord, path string) {
+	deps.writeUndecodableViewer(w, record, path, "A video has no slices. Play it, or download the original.")
 }
 
 func (deps ServerDeps) writeUndecodableViewer(w http.ResponseWriter, record resourceRecord, path, message string) {
@@ -1286,16 +1296,16 @@ func parseExactScalarIndex(r *http.Request, aliases []string) (int, error) {
 }
 
 // isVideoUpload reports whether a resource is a video (rendered client-side with
-// a <video> poster, not a server-side still).
+// a <video> poster, not a server-side still). The type comes from the browser of the
+// uploader, and systems call the .dv files of DeltaVision microscopes video/x-dv, so
+// a name that is known for something else counts more.
 func isVideoUpload(originalName string, contentType string) bool {
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(contentType)), "video/") {
-		return true
-	}
 	switch strings.ToLower(filepath.Ext(originalName)) {
 	case ".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v", ".mpg", ".mpeg", ".wmv", ".flv", ".ogv":
 		return true
 	}
-	return false
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(contentType)), "video/") &&
+		!hasPyramidMicroscopyExtension(originalName)
 }
 
 // goNativeThumbnailable reports whether the native Go image decoder can render a

@@ -38,6 +38,7 @@ pub(crate) fn source(size: UVec3, factors: &[UVec3]) -> SourceInfo {
         channels: vec![ChannelInfo::default()],
         times: 1,
         time_axis: None,
+        is_film: false,
         space: Space::from_spacing(DVec3::ONE, None),
         no_data: None,
         initial_time: 0,

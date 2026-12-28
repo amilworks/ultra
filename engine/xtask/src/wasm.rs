@@ -35,6 +35,7 @@ pub(crate) const MODULES: &[Module] = &[
     Module { name: "render_webgpu", package: "lens-web-render", features: &["webgpu"] },
     Module { name: "render_webgl", package: "lens-web-render", features: &["webgl"] },
     Module { name: "data", package: "lens-web-data", features: &[] },
+    Module { name: "video", package: "lens-web-video", features: &[] },
 ];
 /// Where the frontend expects them, relative to the workspace.
 pub(crate) const DESTINATION: &str = "../frontend/src/lens/engine/wasm";

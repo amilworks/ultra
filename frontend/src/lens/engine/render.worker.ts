@@ -244,6 +244,10 @@ const advanceCapture = (engine: LensRenderer) => {
 };
 
 const receiveBlock = (message: BlockEvent) => {
+  if (message.kind === "alive") {
+    guard((engine) => engine.alive());
+    return;
+  }
   // An answer to a request of an earlier renderer, or one that was cancelled.
   if (!asked.delete(message.job)) return;
   guard((engine) => {
@@ -300,7 +304,7 @@ const obey = (engine: LensRenderer, command: RenderCommand) => {
     case "open":
       file = command.file;
       hasView = false;
-      owners = new Owners(ports.length);
+      owners = new Owners(command.readers);
       engine.openSource(JSON.stringify(command.info));
       break;
     case "view":

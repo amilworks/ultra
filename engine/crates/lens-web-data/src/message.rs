@@ -24,6 +24,8 @@ pub struct Opened<'a> {
     pub units: Units<'a>,
     /// What slices across x, y and z are called in a patient.
     pub anatomy: [Option<Anatomy>; 3],
+    /// When each time point begins, if the steps are not all alike.
+    pub moments: Option<&'a [f64]>,
     /// A name to show.
     pub name: Option<&'a str>,
     /// The pictures of a store that holds several.
@@ -57,6 +59,7 @@ impl<'a> Opened<'a> {
             data_type: dataset.data_type(),
             units: Units { length: info.length_unit(), time: time.map(unit_symbol) },
             anatomy: Axis::ALL.map(|normal| info.space.anatomy(normal)),
+            moments: dataset.moments(),
             name: dataset.name(),
             images: dataset.images(),
             notes: dataset.notes(),

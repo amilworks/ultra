@@ -28,8 +28,8 @@ const NAMES: &[&str] =
 const INTRODUCTION: &str = "\
 THE WEBASSEMBLY MODULES OF LENS
 
-Three modules, written in Rust, draw images and volumes in Ultra. The packages below and
-Rust's standard library are in them. Packages that write code for others while a module is built
+Four modules, written in Rust, draw images, volumes and videos in Ultra. The packages below
+and Rust's standard library are in them. Packages that write code for others while a module is built
 are listed, too. The source of a package is at https://crates.io/crates/<name>/<version>.
 
 ";

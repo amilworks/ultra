@@ -223,7 +223,13 @@ pub(crate) fn overview(
     // There are three, or as many as can be seen as a whole. If all chunks are needed anyway,
     // more time points cost nothing.
     let is_all = whole >= times.div_ceil(together.max(1)).into();
-    let looks = if is_all { CHUNKS } else { whole.max(3).min(chunks) }.min(times.into());
+    // Those of a video cost most: a decoder has to go to each of them.
+    let looks = match (info.is_film, is_all) {
+        (true, _) => FEW.min(chunks),
+        (false, true) => CHUNKS,
+        (false, false) => whole.max(3).min(chunks),
+    };
+    let looks = looks.min(times.into());
     let count = if is_all { looks * at_once } else { chunks };
     let last = u64::from(times.saturating_sub(1));
     let moment = |i: u64| u32::try_from(i * last / (looks - 1).max(1)).unwrap_or(0);

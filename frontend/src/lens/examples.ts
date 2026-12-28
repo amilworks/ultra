@@ -22,6 +22,9 @@ export interface FileLike {
   times?: number;
   /** `null` if the file does not say how far apart its time points are. */
   timeAxis?: SourceInfo["timeAxis"];
+  /** Of each time point, if they are not equally far apart. */
+  moments?: number[];
+  isFilm?: boolean;
   channels?: readonly Partial<Omit<SourceChannel, "invert">>[];
   dataType?: string;
   isPatient?: boolean;
@@ -44,6 +47,7 @@ const documentOf = (like: FileLike): string => {
   const { indexToWorld = [x, 0, 0, 0, y, 0, 0, 0, z, 0, 0, 0], channels = [{}] } = like;
   const { dataType = "uint16", semantics = "intensity", isPatient = false } = like;
   const { timeAxis = times > 1 ? { step: 0.8, unit: "second" } : null, images, notes } = like;
+  const { moments, isFilm = false } = like;
   const names = ["t", "c", "z", "y", "x"];
   const kinds = ["time", "channel", "space", "space", "space"];
   const steps = Array.from({ length: levels }, (_, level) => 2 ** level);
@@ -95,7 +99,8 @@ const documentOf = (like: FileLike): string => {
         ...scale,
         window: window && [window.low, window.high],
       })),
-      time: timeAxis,
+      time: timeAxis && { ...timeAxis, at: moments },
+      video: isFilm ? {} : undefined,
       images,
       notes,
       computed_from: like.computedFrom,
@@ -150,6 +155,22 @@ export const PHOTO: FileLike = {
   dataType: "uint8",
   semantics: "rgb",
   channels: [{ name: "Red" }, { name: "Green" }, { name: "Blue" }],
+};
+/** A video. */
+export const FILM: FileLike = {
+  ...PHOTO,
+  size: [1280, 720, 1],
+  levels: 3,
+  times: 2400,
+  timeAxis: { step: 1 / 30, unit: "second" },
+  isFilm: true,
+};
+/** One whose pictures were taken when something happened. */
+export const UNEVEN_FILM: FileLike = {
+  ...FILM,
+  times: 5,
+  timeAxis: { step: 0.1, unit: "second" },
+  moments: [0, 0.04, 0.08, 0.36, 0.4],
 };
 /** One with more than 8 bits for a colour. */
 export const DEEP_PHOTO: FileLike = { ...PHOTO, dataType: "uint16" };

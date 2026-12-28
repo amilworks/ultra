@@ -3,15 +3,17 @@
 import { DOWNLOAD_MS } from "./http";
 import type { GraphicsInterface } from "./protocol";
 import dataUrl from "./wasm/data_bg.wasm?url";
+import videoUrl from "./wasm/video_bg.wasm?url";
 import webglUrl from "./wasm/render_webgl_bg.wasm?url";
 import webgpuUrl from "./wasm/render_webgpu_bg.wasm?url";
 
-export type ModuleName = "data" | GraphicsInterface;
+export type ModuleName = "data" | "video" | GraphicsInterface;
 
 export const hasWebGpu = (): boolean => "gpu" in navigator;
 
 const urls: Record<ModuleName, string> = {
   data: dataUrl,
+  video: videoUrl,
   webgpu: webgpuUrl,
   webgl: webglUrl,
 };

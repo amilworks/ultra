@@ -26,15 +26,26 @@ export const steppable = (
 export const slicesText = ([first, count]: Vec2): string | null =>
   count > 1 ? `${first + 1}–${first + count}` : null;
 
-/** The time since the first time point: `8.8 s`. */
+/** The time since the first time point: `8.8 s`, or `1:08.80` in a video of more than a minute. */
 export const timeText = ({ opened }: LensFile, time: number): string | null => {
-  const { timeAxis } = opened.info;
-  if (!timeAxis || !opened.units.time) return null;
+  const { info, moments, units } = opened;
+  if (!info.timeAxis || !units.time) return null;
+  const { step } = info.timeAxis;
+  const since = moments ? moments[time] - moments[0] : time * step;
+  const least = digitsFor(step);
+  if (info.isFilm) {
+    // `step` may be the mean of very different ones.
+    const digits = Math.max(least, 2);
+    // Rounded first, or there would be a second 60.
+    const rounded = Number(since.toFixed(digits));
+    const minutes = Math.floor(rounded / 60);
+    const seconds = fixed(rounded - minutes * 60, digits);
+    return minutes ? `${minutes}:${seconds.padStart(digits + 3, "0")}` : `${seconds} ${units.time}`;
+  }
   // The digits that the step has itself, but at most two more than tell two points apart.
-  const { step } = timeAxis;
-  const written = step.toFixed(digitsFor(step) + 2).replace(/0+$/, "");
+  const written = step.toFixed(least + 2).replace(/0+$/, "");
   const digits = written.length - written.indexOf(".") - 1;
-  return `${fixed(time * step, digits)} ${opened.units.time}`;
+  return `${fixed(since, digits)} ${units.time}`;
 };
 
 /** The words that stand in for a unit have a plural. */

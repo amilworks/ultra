@@ -4,9 +4,9 @@ import { expectPicture } from "./pictures.mjs";
 
 /** The document of a file. Each level has half the samples of the one before on every axis. `ultra`
  * says what OME-Zarr has no place for. If the file holds several pictures, `image` is the folder of
- * this one. */
+ * this one. So many channels are `together` in a chunk. */
 export const documentOf = ({ size, chunk, type, times = 1, channels = 1, levels = 1, ...more }) => {
-  const { image = "", ultra } = more;
+  const { image = "", ultra, together = 1 } = more;
   const names = ["t", "c", "z", "y", "x"];
   const kinds = { t: "time", c: "channel" };
   const steps = Array.from({ length: levels }, (_, level) => 2 ** level);
@@ -35,7 +35,7 @@ export const documentOf = ({ size, chunk, type, times = 1, channels = 1, levels 
       data_type: type,
       chunk_grid: {
         name: "regular",
-        configuration: { chunk_shape: [1, 1, ...chunkAt(step).reverse()] },
+        configuration: { chunk_shape: [1, together, ...chunkAt(step).reverse()] },
       },
       chunk_key_encoding: { name: "default", configuration: { separator: "/" } },
       fill_value: 0,

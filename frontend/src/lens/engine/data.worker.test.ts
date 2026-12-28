@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { openFilm as OpenFilm } from "./film";
 import type {
   BlockCommand,
   DataCommand,
@@ -64,6 +65,7 @@ const open = (file: number, text = document_.text): DataCommand => ({
   document: { ...document_, text },
   cacheMib: 1,
   fetches: 2,
+  alone: null,
 });
 const init: DataCommand = { kind: "init", module: {} as WebAssembly.Module };
 const fetching = vi.fn<typeof fetch>();
@@ -176,7 +178,9 @@ describe("the data worker", () => {
     expect(posted).toEqual([]);
     arrive();
     await settle();
-    expect(posted).toEqual([{ kind: "opened", file: 1, opened: { name: "a" } as Opened }]);
+    expect(posted).toEqual([
+      { kind: "opened", file: 1, opened: { name: "a" } as Opened, isShared: true },
+    ]);
     expect(calls).toEqual([
       ["new", 1, 2],
       ["contrast", jobOf(2), 0, false],
@@ -648,5 +652,140 @@ describe("the memory of the module", () => {
       { kind: "opened", file: 2 },
       { kind: "closed", memory: 5 * 65_536 },
     ]);
+  });
+});
+
+describe("a video", () => {
+  const VIDEO = '{"store":"s/","ultra":{"video":{"codec":"made.up"}}}';
+  const alone = { cacheMib: 64, fetches: 9 };
+  const openVideo = (file: number, isAlone = true) =>
+    ({ ...open(file, VIDEO), alone: isAlone ? alone : null }) as DataCommand;
+
+  /** A worker, and a decoder that does what the test says. */
+  const startWithFilm = async () => {
+    const film = {
+      begin: vi.fn(async () => {}),
+      read: vi.fn(),
+      cancel: vi.fn(),
+      step: vi.fn(() => false),
+      close: vi.fn(),
+    };
+    const openFilm = vi.fn<typeof OpenFilm>(async () => film as never);
+    vi.doMock("./film", () => ({ openFilm, filmMemory: () => 1000 }));
+    const worker = await start();
+    worker.say(init);
+    worker.arrive();
+    return { ...worker, film, openFilm };
+  };
+  afterEach(() => vi.doUnmock("./film"));
+
+  it("is opened by the worker that reads it alone, and the others say nothing", async () => {
+    const worker = await startWithFilm();
+    worker.say(openVideo(1, false));
+    await settle();
+    expect(worker.posted).toEqual([]);
+    expect(worker.openFilm).not.toHaveBeenCalled();
+    worker.say(openVideo(2));
+    await settle();
+    expect(worker.posted).toMatchObject([{ kind: "opened", file: 2, isShared: false }]);
+    // Half of the memory is for decoded pictures.
+    expect(worker.calls).toEqual([["new", 32, 9]]);
+    expect(worker.openFilm.mock.calls[0][1]).toBe(32);
+    worker.posted.length = 0;
+    worker.say({ kind: "close" });
+    await settle();
+    expect(worker.film.close).toHaveBeenCalledOnce();
+    expect(worker.posted).toEqual([{ kind: "closed", memory: 65_536 + 1000 }]);
+  });
+
+  it("gets its chunks from the decoder and not from the server", async () => {
+    const worker = await startWithFilm();
+    const port = connect(worker);
+    worker.say(openVideo(1));
+    await settle();
+    const [, , host] = worker.openFilm.mock.calls[0];
+    await speak(worker, chunk, { kind: "abort", id: 4 });
+    expect(worker.film.read).toHaveBeenCalledWith(chunk);
+    expect(worker.film.cancel).toHaveBeenCalledWith(4);
+    expect(fetching).not.toHaveBeenCalled();
+    worker.calls.length = 0;
+    host.chunk(5, new Uint8Array([1, 2]), 64);
+    host.failed(6, "server");
+    expect(worker.calls).toEqual([
+      ["fetched", 5, [1, 2]],
+      ["failed", 6, '"server"'],
+    ]);
+    // So much has come in since the last block.
+    await speak(worker, { kind: "block", job: 7 } as ReaderEvent);
+    expect(port.postMessage.mock.calls[0][0]).toMatchObject({ kind: "block", job: 7, sent: 64 });
+  });
+
+  it("tells the renderer now and then that the decoder is at work", async () => {
+    const worker = await startWithFilm();
+    const port = connect(worker);
+    worker.say(openVideo(1));
+    await settle();
+    const [, , host] = worker.openFilm.mock.calls[0];
+    const now = vi.spyOn(performance, "now");
+    for (const ms of [0, 1000, 4999, 5000, 9000, 10_001]) {
+      now.mockReturnValue(1e6 + ms);
+      host.alive();
+    }
+    now.mockRestore();
+    const alive = [{ kind: "alive" }, []];
+    expect(port.postMessage.mock.calls).toEqual([alive, alive, alive]);
+  });
+
+  it("asks the server for its parts, and says what became of them", async () => {
+    const worker = await startWithFilm();
+    worker.say(openVideo(1));
+    await settle();
+    const [, , host] = worker.openFilm.mock.calls[0];
+    const what = { path: "video/parts/3", limit: 4, isFresh: true };
+    const bring = () => host.bring(what, new AbortController());
+    fetching.mockResolvedValueOnce(new Response(new Uint8Array([7, 8])));
+    expect(await bring()).toEqual(new Uint8Array([7, 8]));
+    const [address, { cache, headers } = {}] = fetching.mock.calls[0];
+    expect(String(address)).toBe("https://host/a/s/video/parts/3");
+    expect([cache, headers]).toEqual(["reload", { "X-K": "1" }]);
+    // A video has no empty places.
+    const absent = { status: 404, headers: { "X-Ultra-Lens": "absent" } };
+    fetching.mockResolvedValueOnce(new Response("", absent));
+    expect(await bring()).toBe("damaged");
+    fetching.mockRejectedValueOnce(new TypeError("no network"));
+    expect(await bring()).toBe("offline");
+  });
+
+  it("is refused if the browser does not decode it, and leaves nothing behind", async () => {
+    const worker = await startWithFilm();
+    worker.openFilm.mockRejectedValueOnce(new Error("no decoder"));
+    worker.say(openVideo(1));
+    await settle();
+    worker.film.begin.mockRejectedValueOnce(new Error("no samples"));
+    worker.say(openVideo(2));
+    await settle();
+    expect(worker.posted).toEqual([
+      { kind: "refused", file: 1, message: "no decoder" },
+      { kind: "refused", file: 2, message: "no samples" },
+    ]);
+    expect(worker.calls.map(([name]) => name)).toEqual(["new", "free", "new", "free"]);
+    expect(worker.film.close).toHaveBeenCalledOnce();
+    // The next file is not harmed.
+    worker.say(open(3));
+    await settle();
+    expect(worker.posted[2]).toMatchObject({ kind: "opened", file: 3, isShared: true });
+  });
+
+  it("is given up at once if somebody wants another file while it opens", async () => {
+    const worker = await startWithFilm();
+    // It never says whether it can be decoded.
+    worker.film.begin.mockReturnValueOnce(new Promise(() => {}));
+    worker.say(openVideo(1));
+    await settle();
+    worker.say(open(2));
+    await settle();
+    expect(worker.posted).toMatchObject([{ kind: "opened", file: 2 }]);
+    expect(worker.film.close).toHaveBeenCalledOnce();
+    expect(worker.calls.map(([name]) => name)).toEqual(["new", "free", "new"]);
   });
 });

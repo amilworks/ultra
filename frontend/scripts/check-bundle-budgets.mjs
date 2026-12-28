@@ -83,8 +83,12 @@ const budgets = [
   // 2026-12-28: what plays keeps its pace. It measures 923.9 KiB: budget 940_000 → 960_000, for
   // ~14 KiB of headroom.
   { label: "lens-render-webgpu", pattern: /^render_webgpu_bg-.*\.wasm$/, maxBytes: 960_000 },
+  // Comes with the first video. It measures 209.7 KiB, and has ~10 KiB of headroom.
+  { label: "lens-video", pattern: /^video_bg-.*\.wasm$/, maxBytes: 225_000 },
   { label: "lens-render-webgl", pattern: /^render_webgl_bg-.*\.wasm$/, maxBytes: 3_100_000 },
-  { label: "lens-data-worker", pattern: /^data\.worker-.*\.js$/, maxBytes: 15_000 },
+  // 2026-12-28: it also works the decoder of the browser, for videos. With this it measures 18.6 KiB:
+  // budget 15_000 → 21_000, for ~2 KiB of headroom.
+  { label: "lens-data-worker", pattern: /^data\.worker-.*\.js$/, maxBytes: 21_000 },
   { label: "lens-render-worker", pattern: /^render\.worker-.*\.js$/, maxBytes: 5_000 },
   { label: "lens-webgpu-bindings", pattern: /^render_webgpu-.*\.js$/, maxBytes: 45_000 },
   { label: "lens-webgl-bindings", pattern: /^render_webgl-.*\.js$/, maxBytes: 45_000 },

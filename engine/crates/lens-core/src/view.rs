@@ -80,14 +80,16 @@ impl ChannelView {
     /// from the file. A channel that is alone is grey.
     ///
     /// One without a window has none yet, and the host asks the reader for it. The whole range
-    /// serves where no window can be chosen, and for three channels that look like a colour
-    /// picture: with a window for each, what is grey would not be grey.
+    /// serves where no window can be chosen, for a video, which was made for a screen, and for three
+    /// channels that look like a colour picture: with a window for each, what is grey would not be
+    /// grey.
     #[must_use]
     pub fn first_of_each(source: &SourceInfo) -> Vec<Self> {
         let is_alone = source.channels.len() == 1;
         let is_picture = is_color_picture(source);
-        let is_whole =
-            !source.has_windows() || (is_picture && source.semantics == Semantics::Intensity);
+        let is_whole = !source.has_windows()
+            || source.is_film
+            || (is_picture && source.semantics == Semantics::Intensity);
         let named = names::colors_of(&source.channels);
         let own = |(info, named): (&ChannelInfo, &Option<Rgb>)| info.color.or(*named);
         let taken: Vec<Rgb> = source.channels.iter().zip(&named).filter_map(own).collect();
@@ -813,6 +815,7 @@ mod tests {
             channels: vec![ChannelInfo::default(); channels],
             times: 5,
             time_axis: None,
+            is_film: false,
             space: Space::default(),
             no_data: None,
             initial_time: 2,
@@ -1143,6 +1146,11 @@ mod tests {
         file.times = 1;
         assert_eq!(windows(&file, &all), Some([0.0, 255.0]));
         assert_eq!(ChannelView::first(&file, 0).window, Some(Window::new(0.0, 255.0)));
+
+        // A video is shown so at first, but whoever wants to see more in the dark can choose.
+        let film = SourceInfo { times: 5, is_film: true, ..file.clone() };
+        assert_eq!(ChannelView::first(&film, 0).window, Some(Window::new(0.0, 255.0)));
+        assert_eq!(windows(&film, &[(0, red), (1, red), (2, red)]), red);
 
         // A stack, a series and more bits are measurements.
         let mut stack = file.clone();

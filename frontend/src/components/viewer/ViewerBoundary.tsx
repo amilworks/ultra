@@ -9,12 +9,14 @@ export function ViewerBoundary({
   resetKeys,
   problem,
   onUsePrevious,
+  previousName,
   children,
 }: {
   /** The viewer is tried again when one of them changes, such as the name of the file. */
   resetKeys: ReadonlyArray<unknown>;
   problem: "unstable" | "broken";
   onUsePrevious: (() => void) | null;
+  previousName?: string;
   children: ReactNode;
 }) {
   return (
@@ -30,6 +32,7 @@ export function ViewerBoundary({
               // A browser does not ask again for code that it could not load.
               onRetry={isMissing ? () => window.location.reload() : reset}
               onUsePrevious={onUsePrevious}
+              previousName={previousName}
             />
           </div>
         );

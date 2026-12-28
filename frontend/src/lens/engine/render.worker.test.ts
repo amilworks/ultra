@@ -51,6 +51,7 @@ const standIn = () => {
     gesture: note("gesture"),
     blockArrived: note("blockArrived"),
     blockFailed: note("blockFailed"),
+    alive: note("alive"),
     retry: note("retry"),
     capture: () => {
       note("capture")();
@@ -79,7 +80,7 @@ const event = <T,>() => {
 
 const complete = reportOf("complete");
 const loading = reportOf("loading");
-const openFile: RenderCommand = { kind: "open", file: 3, info: {} as never };
+const openFile: RenderCommand = { kind: "open", file: 3, info: {} as never, readers: 2 };
 const firstView: RenderCommand = { kind: "view", view: {} as never };
 const again: RenderCommand = { kind: "retry" };
 
@@ -500,6 +501,25 @@ describe("requests for blocks", () => {
     say({ ...openFile, file: 4 } as RenderCommand);
     await tick({ start: [{ id: 4, affinity: 8, rank: 0, request: "r" }] });
     expect(ports[0].postMessage).toHaveBeenLastCalledWith({ ...read, file: 4, job: 4, rank: 0 });
+  });
+
+  it("go to one worker if only that reads the file", async () => {
+    const { ports, say, tick } = await startWithGpu();
+    say({ ...openFile, readers: 1 } as RenderCommand);
+    const start = [7, 8, 9].map((affinity, i) => ({ id: i, affinity, rank: 0, request: "r" }));
+    await tick({ start });
+    expect(ports.map((port) => port.postMessage.mock.calls.length)).toEqual([3, 0]);
+  });
+
+  it("may take long, as long as a decoder is at work", async () => {
+    const { engine, ports, say } = await startWithGpu();
+    say(firstView);
+    await frame();
+    engine.calls.length = 0;
+    ports[0].onmessage?.({ data: { kind: "alive" } });
+    await frame();
+    // There is nothing new to draw.
+    expect(engine.calls).toEqual([["alive"]]);
   });
 
   it("are answered, and the picture is drawn again", async () => {

@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -150,5 +152,64 @@ func TestClearUploadSessionIdempotencyKeyFreesTheSlot(t *testing.T) {
 	}
 	if got, err := mem.GetUploadSessionByIdempotencyKeyForUser(ctx, "shared-key", "u", "o"); err != nil || got.SessionID != s2.SessionID {
 		t.Fatalf("lookup after re-create = %+v err=%v, want %s", got, err, s2.SessionID)
+	}
+}
+
+// The page gives the same files the same key, and an upload that is completed answers for them.
+func TestADamagedFileCanBeUploadedAgain(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	mem := store.NewMemoryStore()
+	router := NewRouter(ServerDeps{Runs: runcontrol.NewService(mem, eventbus.NewMemoryBus()), Store: mem, UploadRoot: root})
+	payload := []byte("1,2,3")
+	sum := sha256.Sum256(payload)
+	digest := hex.EncodeToString(sum[:])
+	body := uploadSessionCreateBody("again", "f1", "data.csv", "text/csv", payload, digest)
+	upload := func(want int) (string, string) {
+		t.Helper()
+		session := createUploadSessionForTest(t, router, body, "ada", "lab", want).Session.SessionID
+		if want == http.StatusCreated {
+			uploadChunkForTest(t, router, session, "f1", 0, 0, payload, digest, "ada", "lab")
+		}
+		return session, completeUploadSessionFileForTest(t, router, session, "f1", "ada", "lab", http.StatusOK).Resource.FileID
+	}
+	first, resource := upload(http.StatusCreated)
+	if again, _ := upload(http.StatusOK); again != first {
+		t.Fatalf("the same file opened the upload %s, want the one that is completed", again)
+	}
+	if err := os.Truncate(filepath.Join(root, filesInFolder(t, root)[0]), 1); err != nil {
+		t.Fatal(err)
+	}
+	if again, repaired := upload(http.StatusCreated); again == first || repaired != resource {
+		t.Fatalf("upload = %s, resource = %s, want a new upload and the resource %s", again, repaired, resource)
+	}
+	if answer := asAda(router, http.MethodGet, "/v2/resources/"+resource+"/download", ""); answer.Body.String() != "1,2,3" {
+		t.Fatalf("content = %d %q", answer.Code, answer.Body)
+	}
+}
+
+// The browser can be closed between the last file of a folder and the step that makes the folder a resource.
+func TestAFolderThatIsAllThereIsNotSentAgain(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	mem := store.NewMemoryStore()
+	router := NewRouter(ServerDeps{Runs: runcontrol.NewService(mem, eventbus.NewMemoryBus()), Store: mem, UploadRoot: root})
+	body, files := folderUploadBody(t, "folder", "scan.ome.zarr", map[string]string{".zgroup": `{"zarr_format":2}`, "0/0": "0123"})
+	first := createUploadSessionForTest(t, router, body, "ada", "lab", http.StatusCreated).Session.SessionID
+	for _, file := range files {
+		uploadChunkForTest(t, router, first, file.token, 0, 0, file.payload, file.sha, "ada", "lab")
+		completeUploadSessionFileForTest(t, router, first, file.token, "ada", "lab", http.StatusOK)
+	}
+	if again := createUploadSessionForTest(t, router, body, "ada", "lab", http.StatusOK).Session.SessionID; again != first {
+		t.Fatalf("the same folder opened the upload %s, want the one that is completed", again)
+	}
+	if answer := asAda(router, http.MethodPost, "/v2/upload-sessions/"+first+"/finalize-bundle", ""); answer.Code != http.StatusOK {
+		t.Fatalf("finalize = %d %s", answer.Code, answer.Body)
+	}
+	if err := os.Remove(filepath.Join(foldersOnDisk(t, root)[0], "scan.ome.zarr/0/0")); err != nil {
+		t.Fatal(err)
+	}
+	if again := createUploadSessionForTest(t, router, body, "ada", "lab", http.StatusCreated).Session.SessionID; again == first {
+		t.Fatal("a folder with a missing file cannot be sent again")
 	}
 }

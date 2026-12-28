@@ -51,6 +51,7 @@ type contract struct {
 type contractStore interface {
 	trainingJobStore
 	AbandonedFolders(context.Context, []string, time.Duration) ([]string, error)
+	ListUploadedFiles(context.Context, string) ([]domain.UploadedFile, error)
 	AcquireRunLease(context.Context, domain.AcquireRunLeaseInput) (domain.RunLeaseRecord, error)
 	AddResourcesToCollection(context.Context, domain.AddResourcesToCollectionInput) (domain.AddResourcesToCollectionResult, error)
 	AdoptResource(context.Context, domain.AdoptResourceInput) (domain.AdoptResourceResult, error)

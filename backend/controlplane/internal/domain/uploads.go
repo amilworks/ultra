@@ -140,6 +140,15 @@ type UploadSessionFileRecord struct {
 	Metadata       JSONMap   `json:"metadata"`
 }
 
+// UploadedFile is a file of an upload with what the catalog says about the resource it became. The status is empty as
+// long as the catalog has no such resource.
+type UploadedFile struct {
+	UploadSessionFileRecord
+	ResourceStatus string
+	StorageURI     string
+	StoragePath    string
+}
+
 type UpsertUploadSessionFileInput struct {
 	SessionID      string
 	FileToken      string

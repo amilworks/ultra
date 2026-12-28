@@ -191,9 +191,9 @@ var eventContract = []contractCase{
 
 	{"pruning removes the text of ended runs and no number is given twice", func(c contract) {
 		thread := c.newThread(domain.NewID("user"))
-		kinds := []string{"message.delta", "subagent.message.delta"}
+		kinds := []string{domain.NewID("message"), domain.NewID("message")}
 		ended, active := c.newRun(thread), c.newRun(thread)
-		for _, kind := range []string{"tool_call.started", "message.delta", "run.token_usage", "subagent.message.delta", "message.delta"} {
+		for _, kind := range []string{"tool_call.started", kinds[0], "run.token_usage", kinds[1], kinds[0]} {
 			c.newEvent(ended, kind)
 			c.newEvent(active, kind)
 		}
@@ -209,8 +209,8 @@ var eventContract = []contractCase{
 		}
 		pruned, err := c.store.PruneRunEventDeltas(c.Context(), time.Now().Add(time.Hour), kinds, 1000)
 		c.must(err)
-		if pruned < 3 {
-			c.Fatalf("pruned %d events, want these 3", pruned)
+		if pruned != 3 {
+			c.Fatalf("pruned %d events, want 3", pruned)
 		}
 		events, err = c.store.ListRunEvents(c.Context(), ended.RunID, 10)
 		c.must(err)

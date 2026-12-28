@@ -353,6 +353,16 @@ FROM control_upload_session_files
 WHERE session_id = $1
 ORDER BY file_token ASC;
 
+-- name: ListUploadedFiles :many
+SELECT sqlc.embed(file),
+  COALESCE(resource.status, '')::text AS resource_status,
+  COALESCE(resource.storage_uri, '')::text AS storage_uri,
+  COALESCE(resource.storage_path, '')::text AS storage_path
+FROM control_upload_session_files AS file
+LEFT JOIN control_resources AS resource ON resource.resource_id = file.resource_id
+WHERE file.session_id = $1
+ORDER BY file.file_token ASC;
+
 -- name: GetUploadSessionFile :one
 SELECT *
 FROM control_upload_session_files

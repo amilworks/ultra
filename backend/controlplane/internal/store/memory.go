@@ -1996,6 +1996,23 @@ func (s *MemoryStore) ListUploadSessionFiles(ctx context.Context, sessionID stri
 	return files, nil
 }
 
+func (s *MemoryStore) ListUploadedFiles(ctx context.Context, sessionID string) ([]domain.UploadedFile, error) {
+	records, err := s.ListUploadSessionFiles(ctx, sessionID)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	files := make([]domain.UploadedFile, 0, len(records))
+	for _, record := range records {
+		resource := s.resources[record.ResourceID]
+		files = append(files, domain.UploadedFile{
+			UploadSessionFileRecord: record,
+			ResourceStatus:          resource.Status,
+			StorageURI:              resource.StorageURI,
+			StoragePath:             resource.StoragePath,
+		})
+	}
+	return files, err
+}
+
 func (s *MemoryStore) GetUploadSessionFile(ctx context.Context, sessionID string, fileToken string) (domain.UploadSessionFileRecord, error) {
 	_ = ctx
 	s.mu.RLock()

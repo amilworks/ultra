@@ -126,6 +126,7 @@ type contractStore interface {
 	ListUploadSessionChunks(context.Context, string) ([]domain.UploadChunkRecord, error)
 	ListUploadSessionEvents(context.Context, string, int) ([]domain.UploadSessionEventRecord, error)
 	ListUploadSessionFiles(context.Context, string) ([]domain.UploadSessionFileRecord, error)
+	ListUploadedFiles(context.Context, string) ([]domain.UploadedFile, error)
 	ListUserTokenUsageDaily(context.Context, string, time.Time) ([]domain.UserTokenUsageDaily, error)
 	ListUsers(context.Context, int, string) ([]domain.UserAccount, error)
 	ListWorkerHeartbeats(context.Context, int) ([]domain.WorkerHeartbeatRecord, error)

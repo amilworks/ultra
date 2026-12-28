@@ -89,10 +89,11 @@ no panel, and the stage takes its width.
 
 The three channels of a colour picture count as one. Many files say that they are one. Three
 channels of 8 bits in one plane also are, if nothing speaks against it: the file gives them no
-other colours, and their names are missing, one for all three that is no colour, only numbers,
-or those of red, green and blue. With more bits, in a stack or over time, colours are measured
-and may be dark. So they have a contrast, one for all three. Of labels one channel is shown at a
-time. They have a single look: no contrast, no projections to choose from.
+other colours, nobody has set their contrast in ImageJ, and their names are missing, one for all
+three that is no colour, only numbers, or those of red, green and blue. With more bits, in a
+stack or over time, colours are measured and may be dark. So they have a contrast, one for all
+three. Of labels one channel is shown at a time. They have a single look: no contrast, no
+projections to choose from.
 
 ### Picture
 A `Select` with the pictures of a store that holds several. Choosing one opens it like a

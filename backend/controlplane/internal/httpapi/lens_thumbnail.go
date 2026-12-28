@@ -169,19 +169,21 @@ func (picture *lensPicture) lights() (lights []*lensLight) {
 
 // isColorPicture reports whether the channels are red, green and blue. Many programs store a colour picture
 // as three channels of 8 bits, without a word about it. As in the engine, their names may speak against it,
-// and so may colours in the file: others, or any at all in a stack.
+// and so may colours in the file: others, or any at all in a stack or beside a contrast.
 func (picture *lensPicture) isColorPicture() bool {
-	if picture.facts.Semantics != "" {
-		return picture.facts.Semantics == lensColour
+	meaning := picture.facts.Semantics
+	if meaning == lensColour || meaning == lensLabels {
+		return meaning == lensColour
 	}
 	shape := picture.grids[0].shape
 	if shape[1] != lensThumbnailChannels || picture.number != samples.Uint8 {
 		return false
 	}
+	mayBePhoto := meaning == "" && shape[2] == 1
 	var names [lensThumbnailChannels]string
 	for i, pure := range lensPureColors {
 		facts := picture.factsOf(i)
-		if facts.Color != "" && (facts.Color != pure || shape[2] > 1) {
+		if facts.Color != "" && !(mayBePhoto && facts.Color == pure) {
 			return false
 		}
 		names[i] = facts.Name

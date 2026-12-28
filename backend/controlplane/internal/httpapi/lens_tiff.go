@@ -7,6 +7,7 @@ import (
 	"io"
 	"slices"
 
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/samples"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/tiff"
 )
 
@@ -160,14 +161,27 @@ func (picture *lensPicture) setFacts(inFile *tiff.Picture) {
 	picture.facts = lensFacts{
 		Name: lensForeignName(inFile.Name), NoData: inFile.NoData, Notes: slices.Clone(inFile.Notes),
 	}
-	if inFile.IsColor {
+	switch {
+	case inFile.IsColor:
 		picture.facts.Semantics = lensColour
+	case lensAreStains(inFile):
+		picture.facts.Semantics = lensIntensity
 	}
 	if inFile.Interval != nil {
 		picture.facts.Time = &lensTime{Step: inFile.Interval.Step, Unit: inFile.Interval.Unit}
 	}
 	picture.setSpacing(inFile.Spacing)
 	picture.setChannels(inFile)
+}
+
+// lensAreStains reports whether somebody has set the contrast of three channels of 8 bits. Without that they
+// may be a photo, which is shown as it is. ImageJ writes a range for every channel, from 0 to 255 if nobody has
+// touched it.
+func lensAreStains(inFile *tiff.Picture) bool {
+	isSet := func(channel tiff.Channel) bool {
+		return channel.Range != [2]float64{} && channel.Range != [2]float64{0, 255}
+	}
+	return inFile.Size[1] == 3 && inFile.Number == samples.Uint8 && slices.ContainsFunc(inFile.Channels, isSet)
 }
 
 // setChannels says what the samples of each channel stand for, and how it is shown at first. A picture

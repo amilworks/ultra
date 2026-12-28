@@ -1,4 +1,7 @@
-use lens_core::color::Rgb;
+use lens_core::{
+    color::Rgb,
+    view::{ChannelColor, ChannelView},
+};
 use serde_json::json;
 
 use super::*;
@@ -470,6 +473,20 @@ fn a_photograph_is_recognised_by_what_does_not_speak_against_it() {
         let (stored, facts) = (named(["", "", ""], primary), json!({"channels": channels}));
         assert_eq!(with_facts(&PLANE, "|u1", stored, facts).semantics, Semantics::Intensity);
     }
+}
+
+/// Contract C33. The server says that they are measured if somebody has set it.
+#[test]
+fn three_stains_of_8_bits_have_the_contrast_of_the_file() {
+    let stains = [([255, 0, 0], 100.0), ([0, 255, 0], 120.0), ([0, 0, 255], 90.0)];
+    let channels: Value = stains.iter().map(|(_, bright)| json!({"window": [0, bright]})).collect();
+    let facts = json!({"semantics": "intensity", "channels": channels});
+    let info = with_facts(&[3, 1, 4, 4], "|u1", json!([]), facts);
+    assert!(info.has_windows());
+    let shown = ChannelView::first_of_each(&info).into_iter().map(|view| (view.color, view.window));
+    let expected = stains
+        .map(|(color, bright)| (ChannelColor::Solid(Rgb(color)), Some(Window::new(0.0, bright))));
+    assert_eq!(shown.collect::<Vec<_>>(), expected);
 }
 
 /// A label between two others belongs to a third object.

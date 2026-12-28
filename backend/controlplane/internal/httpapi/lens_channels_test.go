@@ -56,6 +56,30 @@ func TestLensShowsATIFFAsImageJDid(t *testing.T) {
 		`[{"window": [0, 80], "slope": 0.5, "intercept": -10, "unit": "mV"}]`)
 }
 
+// The engine takes three channels of 8 bits for a photo if nothing speaks against it. A photo has no contrast.
+func TestLensTellsStainsFromAPhotoByTheContrastOfImageJ(t *testing.T) {
+	server := newLensTestServer(t, withLensTestFormats(lensFormatTIFF))
+	for _, test := range []struct {
+		windows [6]float64
+		want    string
+	}{
+		{[6]float64{0, 100, 0, 120, 0, 90}, lensIntensity}, {[6]float64{0, 255, 0, 255, 0, 90}, lensIntensity},
+		// ImageJ writes these for the channels of a photo as well.
+		{[6]float64{0, 255, 0, 255, 0, 255}, ""},
+	} {
+		content := lensTestComposite(test.windows, []byte{90, 5}, []byte{100, 20}, []byte{80, 70})
+		facts := server.document(server.upload("cells.tif", content)).Ultra
+		if facts.Semantics != test.want {
+			t.Errorf("with the ranges %v the channels are %q, want %q", test.windows, facts.Semantics, test.want)
+		}
+		for i, channel := range facts.Channels {
+			if want := [2]float64(test.windows[2*i:]); channel.Window == nil || *channel.Window != want {
+				t.Errorf("channel %d is shown in %v, want %v", i, channel.Window, want)
+			}
+		}
+	}
+}
+
 func TestLensTakesOverWhatATIFFSays(t *testing.T) {
 	part := &tiff.Picture{
 		Name: "/home/somebody/cells.tif", Size: [5]int64{3, 4, 1, 100, 90}, Number: samples.Uint8,

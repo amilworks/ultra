@@ -1476,7 +1476,7 @@ func TestChannelsWithoutColoursHaveThoseOfTheViewer(t *testing.T) {
 }
 
 func TestThreeChannelsAreAColourPictureIfTheyAreOneInTheViewer(t *testing.T) {
-	isOne := func(planes int64, names string, colors ...string) bool {
+	isOne := func(meaning string, planes int64, names string, colors ...string) bool {
 		channels := make([]lensChannel, 0, lensThumbnailChannels+1)
 		for name := range strings.SplitSeq(names, "|") {
 			channels = append(channels, lensChannel{Name: name})
@@ -1484,7 +1484,7 @@ func TestThreeChannelsAreAColourPictureIfTheyAreOneInTheViewer(t *testing.T) {
 		for i, color := range colors {
 			channels[i].Color = color
 		}
-		picture := &lensPicture{number: samples.Uint8, facts: lensFacts{Channels: channels}}
+		picture := &lensPicture{number: samples.Uint8, facts: lensFacts{Semantics: meaning, Channels: channels}}
 		picture.grids = []lensGrid{{shape: [5]int64{1, int64(len(channels)), planes, 1, 1}}}
 		return picture.isColorPicture()
 	}
@@ -1503,23 +1503,27 @@ func TestThreeChannelsAreAColourPictureIfTheyAreOneInTheViewer(t *testing.T) {
 			t.Errorf("the engine tests only %q", found)
 		}
 		for _, names := range found {
-			if got := isOne(1, names[1]); got != want {
+			if got := isOne("", 1, names[1]); got != want {
 				t.Errorf("channels with the names %q are a colour picture: %t, want %t", names[1], got, want)
 			}
 		}
 	}
 	for _, test := range []struct {
-		planes int64
-		colors []string
-		want   bool
+		meaning string
+		planes  int64
+		colors  []string
+		want    bool
 	}{
-		{1, lensPureColors[:], true}, {1, []string{"", "#00ff00", ""}, true},
-		{1, []string{"", "#00fe00", ""}, false}, {1, []string{"", "#ff0000", ""}, false},
-		// Those of a stack are stains if they have colours.
-		{2, nil, true}, {2, lensPureColors[:], false},
+		{"", 1, lensPureColors[:], true}, {"", 1, []string{"", "#00ff00", ""}, true},
+		{"", 1, []string{"", "#00fe00", ""}, false}, {"", 1, []string{"", "#ff0000", ""}, false},
+		// Those of a stack are stains if they have colours, and so are those with a contrast.
+		{"", 2, nil, true}, {"", 2, lensPureColors[:], false},
+		{lensIntensity, 1, nil, true}, {lensIntensity, 1, lensPureColors[:], false},
+		{lensLabels, 1, nil, false},
 	} {
-		if got := isOne(test.planes, "||", test.colors...); got != test.want {
-			t.Errorf("%d planes in %q are a colour picture: %t, want %t", test.planes, test.colors, got, test.want)
+		if got := isOne(test.meaning, test.planes, "||", test.colors...); got != test.want {
+			t.Errorf("%q, %d planes in the colours %q: a colour picture is %t, want %t",
+				test.meaning, test.planes, test.colors, got, test.want)
 		}
 	}
 }

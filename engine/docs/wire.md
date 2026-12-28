@@ -486,6 +486,9 @@ with `preparing`.
   of dots that is common in an inch, such as 72, 96 or 300. Beside any other unit, a
   resolution that a print may have, which is one from 72 to 2540 dots in an inch, is left out with
   the same note. So are distances on a map, or in a unit that nobody knows.
+- Three channels of 8 bits may be a photo that does not say so, and a photo has no window. If ImageJ
+  has another range than 0 to 255 for one of them, somebody has set their contrast. Then `semantics`
+  is `intensity`.
 - The resolution of a page is mostly about paper, and often made up. Where no description gives a
   distance, it counts if it is finer than 10 µm, because nothing is printed like that. Otherwise it
   is left out, without a note. It does not count either if a description is for a page of another

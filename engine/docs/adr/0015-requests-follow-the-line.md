@@ -30,6 +30,12 @@ the server is.
   are requested all at once. The others come in portions of four times what is otherwise on its
   way, or somebody who goes on in that one would wait for a whole volume. In number and in
   memory, first parts count only among themselves.
+- A first part that the server has to compute from a stack leaves the line idle until then. However
+  many of them there are, other first parts do not wait for them, nor do the details of a slice or
+  the next steps of a view that plays. These have a quarter of what is otherwise on its way, and at
+  least one request. But all of it is read from the same disk, and every viewport waits for its
+  first parts. So with `n` viewports, details for which the server reads more than `1 / (n + 1)` of
+  what it reads for the first parts come after these.
 - Somebody who has gone to a slice and stays for half a second gets the rest of it before the
   viewports beside it show anything, if it is no larger than such a portion. Until then these
   have the line, so that they get on also while somebody goes from slice to slice. A level in
@@ -85,6 +91,13 @@ the server is.
   beside it).
 - The first answers from a distant server are small, and say little about a fast line. At
   900 Mbit/s and 150 ms, a stack of a few images is there up to 0.25 s later because of that.
+- A stack with 2048 × 2048 × 160 samples and without smaller levels, on a disk that reads 150 MB
+  a second, shows its first slice at 50 Mbit/s after 1.6 s, sharp (9.1 s when it waited for the
+  smallest level, and 10.8 s until it was sharp). A volume beside it has something to show after
+  9.1 s, as before. On a phone it has at 900 Mbit/s after 11.1 s instead of 9.0 s, because three
+  slices, which are there after 0.4 to 2.8 s, are read from the same disk. At 10 Mbit/s, and from a
+  disk that reads 2.5 GB a second, the coarse picture comes after 1.2 s instead of 0.9 s, because it
+  shares the line with the slice. That is sharp after 7 s instead of 16 s.
 - `crates/lens-plan/tests/slow_lines.rs` plays whole sessions over simulated lines. A change to
   the loader has to keep them quick, and shows there what it does to the others.
 - Dragging through a volume that has its slices 64 to a chunk does not stop where the next

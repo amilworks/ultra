@@ -73,8 +73,11 @@ appears only in the two web crates.
    samples match the pixels, lists the bricks that are visible and orders them: the
    coarsest level first, so there is always something to show, then the wanted level from
    the centre outwards. Where there are many levels, one in between comes before the wanted
-   one. A slice whose wanted level costs no more than the coarsest begins with the wanted one
-   until somebody has moved, and while it plays through time alone.
+   one, but not for a slice of a stack if the server would have to compute more than half as much
+   of it as there is of the wanted one. A slice whose wanted level costs no more than the coarsest
+   begins with the wanted one until somebody has moved, and while it plays through time alone. If
+   the server has yet to compute the coarsest level of a stack, a slice of level 0 does not wait
+   for it.
 3. Bricks that are not in memory are requested in **blocks**, which line up with the chunks
    of the file, or with [pieces](docs/adr/0016-pieces-of-chunks.md) of large ones. The three
    colours of a picture are always in one block, so that they arrive together. All blocks of a
@@ -121,10 +124,11 @@ are asked for again.
 
 Data that does not fit is shown at the level that does, and the report says so. A picture
 never fails because a file is large. For a moment more may be under way than the table allows:
-the first parts of a picture wait only for each other, and the details of the slice with the least
-to load do not wait for a block that is cut from many large images. Of a volume that is mostly
-empty, up to eight times the GPU memory is loaded, but no more than 8,192 bricks. Most of that packs
-to hardly anything, and it is loaded only while nobody waits for anything else.
+the first parts of a picture wait only for each other. The details of the slice with the least to
+load do not wait for a block that is cut from many large images, and those of no slice wait for
+first parts that the server has yet to compute from a stack. Of a volume that is mostly empty, up to
+eight times the GPU memory is loaded, but no more than 8,192 bricks. Most of that packs to hardly
+anything, and it is loaded only while nobody waits for anything else.
 
 The data workers keep 256 MiB of chunks between them, on a phone 48 MiB. While one of them puts a
 large block together it needs up to 60 MiB more, and WebAssembly never gives memory back. So a

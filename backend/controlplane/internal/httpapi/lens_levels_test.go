@@ -353,6 +353,31 @@ func TestLensKeepsTheLevelsOfATIFF(t *testing.T) {
 	}
 }
 
+// For a part of the last one the server reads the whole volume. The reader shows a slice sooner if it
+// knows that.
+func TestLensSaysWhichLevelsAreComputed(t *testing.T) {
+	server := newLensTestServer(t, withLensTestFormats(lensFormats...))
+	picture, smaller := newLensTestPage(1100, 900), newLensTestPage(550, 450)
+	smaller.isReduced = true
+	scan := lensTestNifti{datatype: 2, dims: []int64{200, 100, 9}, samples: lensTestSamples(200 * 100 * 9)}
+	withLevels := server.upload("cells.tif", lensTestTIFF(picture, smaller))
+	for name, test := range map[string]struct {
+		id, path string
+		want     int
+	}{
+		"a volume":           {server.upload("scan.nii", scan.write(t, 1)), "lens", 1},
+		"a TIFF":             {server.upload("cells.tif", lensTestTIFF(picture)), "lens", 1},
+		"a TIFF with levels": {withLevels, "lens", 0},
+		"labels":             {withLevels, "lens?semantics=labels", 1},
+		"a small TIFF":       {server.upload("cell.tif", lensTestTIFF(newLensTestPage(40, 30))), "lens", 0},
+		"a store":            {server.uploadBundle("cells.ome.zarr", lensTestStore()), "lens", 0},
+	} {
+		if got := server.picture(test.id, test.path).Ultra.ComputedFrom; got != test.want {
+			t.Errorf("%s has levels that are computed from number %d on, want %d", name, got, test.want)
+		}
+	}
+}
+
 // Tiles of the file are not cut if they fit, because each of them has to be unpacked as a whole.
 func TestLensMakesTilesOfWholeTiles(t *testing.T) {
 	for name, test := range map[string]struct {

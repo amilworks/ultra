@@ -182,6 +182,19 @@ impl<'a> Scene<'a> {
         num::volume(samples).saturating_mul(channels).saturating_mul(times.into())
     }
 
+    /// Whether the server has to compute a level.
+    pub(crate) fn is_computed(&self, seen: &InSight) -> bool {
+        self.subject.info.levels.get(seen.level as usize).is_some_and(|level| level.computed)
+    }
+
+    /// Samples that the server reads from the file for a level. What it computes takes many of
+    /// level 0 for each.
+    pub(crate) fn reads(&self, seen: &InSight) -> u64 {
+        let scale = self.geometry(seen.level).scale;
+        let each = if self.is_computed(seen) { num::ceil_u32(scale.element_product()) } else { 1 };
+        self.cost_of(seen).saturating_mul(each.into())
+    }
+
     /// Whether this is a slice that can be shown coarser.
     pub(crate) fn has_coarser(&self) -> bool {
         self.normal().is_some() && self.choice.levels.len() > 1

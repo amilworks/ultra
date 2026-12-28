@@ -36,7 +36,8 @@ pub struct Job {
 /// Limits for requests in progress.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LoadLimits {
-    /// Requests at the same time. The first parts of a picture count among themselves.
+    /// Requests at the same time. The first parts of a picture count among themselves, and a slice
+    /// does not count those that the server has yet to compute.
     pub jobs: usize,
     /// Decoded size of all requests in progress. The first parts count among themselves here,
     /// too, and the largest of them does not.
@@ -58,6 +59,8 @@ pub(crate) struct Wish {
     /// and of what these have inside the picture.
     pub(crate) line_bytes: u64,
     pub(crate) affinity: u64,
+    /// Whether the server has to compute it from what is in the file.
+    pub(crate) is_computed: bool,
     pub(crate) urgency: Urgency,
 }
 
@@ -72,10 +75,10 @@ pub(crate) enum Urgency {
     Beside,
     /// The same while an earlier moment is on its way. Somebody scrubs.
     Next,
-    /// The details of the slice that has the least to load. They do not wait for blocks that need
-    /// the line for long.
+    /// The details of the slice that has the least to load, and those of the others while the server
+    /// computes first parts. They wait neither for these nor for blocks that need the line for long.
     Slice,
-    /// Those of other slices, which would only take the line from it, and of volumes.
+    /// Those of the others otherwise, which would only take the line from it, and of volumes.
     Wanted,
     /// Wanted, but gone with the next step of somebody who scrubs. These are loaded only
     /// if all of them arrive before that.
@@ -143,6 +146,8 @@ struct Cost {
     answers: u64,
     /// Whether it needs the line for long, and leaves room for others all the while.
     is_long: bool,
+    /// Whether it is a first part that the server has yet to compute. That leaves the line idle.
+    is_computed: bool,
 }
 
 /// Who uses the line.
@@ -156,6 +161,11 @@ struct Line {
     first: Load,
     asked: Load,
     ahead: Load,
+    /// Whether what a slice does not wait for is left out of all of these: blocks that need the
+    /// line for long, and first parts that the server has yet to compute.
+    is_short: bool,
+    /// How many of the latter there are, left out or not.
+    computed: usize,
     /// What has probably arrived of the oldest request.
     arrived: u64,
     /// What is enough to keep the line busy,
@@ -168,6 +178,10 @@ struct Line {
 
 impl Line {
     fn add(&mut self, urgency: Urgency, cost: Cost) {
+        self.computed += usize::from(cost.is_computed);
+        if self.is_short && (cost.is_long || cost.is_computed) {
+            return;
+        }
         self.all.add(cost);
         match urgency {
             Urgency::First | Urgency::Beside | Urgency::Next => self.first.add(cost),
@@ -231,8 +245,8 @@ impl Line {
             {
                 false
             }
-            // The first picture hardly shares the line.
-            _ if self.first.jobs > 0 => {
+            // The first picture hardly shares the line, also if it has yet to be computed.
+            _ if self.first.jobs + self.computed > 0 => {
                 let jobs = self.asked.jobs + self.ahead.jobs;
                 let line = self.asked.line.saturating_add(self.ahead.line);
                 self.is_below(Load { jobs, line, ..self.all }, cost, 4)
@@ -275,12 +289,16 @@ impl Chunks {
         // Somebody waits for the slice. Cut from small cubes, a block of it may need a portion.
         let times = if wish.urgency == Urgency::Slice { PORTION } else { 1 };
         let is_long = may_be_long && line > window.saturating_mul(times) && answers > FEW;
+        let is_computed = wish.urgency.rank() == 0 && wish.is_computed;
         match self.0.get(&wish.chunk) {
             Some(chunk) => {
                 let line = line.saturating_sub(chunk.bytes);
-                Cost { memory: wish.bytes, line, answers, is_long }
+                Cost { memory: wish.bytes, line, answers, is_long, is_computed }
             }
-            None => Cost { memory: wish.chunk_bytes.max(wish.bytes), line, answers, is_long },
+            None => {
+                let memory = wish.chunk_bytes.max(wish.bytes);
+                Cost { memory, line, answers, is_long, is_computed }
+            }
         }
     }
 
@@ -461,12 +479,24 @@ impl Loader {
         }
         let (mut line, mut short) = self.lines(wishes, now);
         let (mut is_full, mut is_behind, mut is_waiting) = (false, false, false);
+        let mut is_slice_waiting = false;
         for wish in wishes {
+            // Somebody who looks at a slice, or lets the view play, does not wait for all that is
+            // on its way. First parts that the server has yet to compute hold up neither these nor
+            // other first parts, and take no request from them.
+            let is_slice = matches!(wish.urgency, Urgency::Slice | Urgency::Step);
+            let is_first = is_slice || wish.urgency.rank() == 0;
+            let passes_computed = line.computed > 0 && is_first && !wish.is_computed;
+            let may_pass = is_slice || passes_computed;
             // Nothing else may take the place of what comes next. Only blocks that are cut from
             // chunks on their way cost nothing, and these leave some of the requests to others.
             let part = if is_full || is_behind { 2 } else { 1 };
-            if line.beside(wish.urgency).jobs * part >= self.limits.jobs {
-                break;
+            let counted = if passes_computed { &short } else { &line };
+            if counted.beside(wish.urgency).jobs * part >= self.limits.jobs {
+                if line.computed == 0 {
+                    break;
+                }
+                continue;
             }
             let block = wish.block();
             if self.is_loading(&block) {
@@ -483,9 +513,6 @@ impl Loader {
                 matches!(wish.urgency, Urgency::Slice | Urgency::Wanted | Urgency::Finer);
             let at_once = 1 + if is_wanted { self.cached.min(CACHED) } else { 0 };
             let cost = Cost { line: whole.line / at_once, ..whole };
-            // Somebody who looks at a slice, or lets the view play, does not wait for a block that
-            // needs the line for long.
-            let may_pass = matches!(wish.urgency, Urgency::Slice | Urgency::Step);
             let overtakes = may_pass && !cost.is_long;
             if cost.line > 0 && (is_full || is_behind && !overtakes) {
                 continue;
@@ -494,10 +521,11 @@ impl Loader {
             let is_open = seen.is_open(wish.urgency, cost);
             if !is_open || !seen.has_room(wish.urgency, cost) {
                 is_waiting = true;
+                is_slice_waiting |= overtakes;
                 if !is_open || wish.urgency == Urgency::Next {
-                    // What waits for a long block lets those go first that do not.
-                    let is_long_ahead = line.all.jobs > short.all.jobs;
-                    if is_long_ahead && !overtakes && wish.urgency.rank() > 0 {
+                    // What waits for something that slices do not wait for lets those go first.
+                    let is_aside = line.all.jobs > short.all.jobs;
+                    if is_aside && !overtakes && (wish.urgency.rank() > 0 || wish.is_computed) {
                         is_behind = true;
                     } else {
                         is_full = true;
@@ -506,9 +534,7 @@ impl Loader {
                 continue;
             }
             line.add(wish.urgency, cost);
-            if !cost.is_long {
-                short.add(wish.urgency, cost);
-            }
+            short.add(wish.urgency, cost);
             let id = JobId(self.next);
             self.next += 1;
             self.loading.insert(block, id);
@@ -532,6 +558,7 @@ impl Loader {
             // The pause is over, and there is nothing to try it with.
             self.halt = None;
         }
+        let line = if is_slice_waiting { short } else { line };
         let until = line.coming().saturating_sub(line.least);
         if is_waiting && (1..=self.arrived(now).1).contains(&until) {
             // Another request can start before anything arrives.
@@ -541,7 +568,7 @@ impl Loader {
         }
     }
 
-    /// Who uses the line now, and the same as if no block needed it for long.
+    /// Who uses the line now, and the same without what a slice does not wait for.
     fn lines(&self, wishes: &[Wish], now: f64) -> (Line, Line) {
         let trip = self.meter.trip_ms();
         let mut line = Line {
@@ -550,19 +577,20 @@ impl Loader {
             first: Load::default(),
             asked: Load::default(),
             ahead: Load::default(),
+            is_short: false,
+            computed: 0,
             arrived: self.arrived(now).0,
             window: self.window(WINDOW_MS + trip),
             least: self.meter.brings(SPARE_MS + trip, 0, self.limits.bytes),
             is_in_time: true,
         };
         // What has arrived belongs to the oldest request.
-        let is_long = self.oldest().is_some_and(|job| job.cost.is_long);
-        let mut short = Line { arrived: if is_long { 0 } else { line.arrived }, ..line };
+        let is_aside = |job: &Active| job.cost.is_long || job.cost.is_computed;
+        let arrived = if self.oldest().is_some_and(is_aside) { 0 } else { line.arrived };
+        let mut short = Line { arrived, is_short: true, ..line };
         let mut add = |urgency, cost: Cost| {
             line.add(urgency, cost);
-            if !cost.is_long {
-                short.add(urgency, cost);
-            }
+            short.add(urgency, cost);
         };
         let mut passing = 0_u64;
         let mut chunks = QuickSet::default();
@@ -584,10 +612,10 @@ impl Loader {
         (line, short)
     }
 
-    /// The request that the server is answering, if they are answered in turn.
+    /// The request that the server is answering, if they are answered in turn. What it has yet to
+    /// compute comes later.
     fn oldest(&self) -> Option<&Active> {
-        let costly = self.jobs.values().find(|job| job.cost.line > 0);
-        costly.or_else(|| self.jobs.values().next())
+        self.jobs.values().min_by_key(|job| (job.cost.line == 0, job.cost.is_computed))
     }
 
     /// What has probably arrived of the oldest request, and what is missing. Blocks are handed
@@ -781,6 +809,7 @@ mod tests {
             chunk_bytes: BLOCK,
             line_bytes: BLOCK,
             affinity: u64::from(x),
+            is_computed: false,
             urgency: Urgency::Wanted,
         }
     }
@@ -1112,6 +1141,72 @@ mod tests {
         let next = loader.update(&all, 1.0);
         assert_eq!(started(&next), [0], "one step after the other");
         assert!(next.start[0].rank < LONG_RANK);
+    }
+
+    /// It takes nothing of the line until then, and that may be many seconds.
+    #[test]
+    fn a_slice_does_not_wait_for_what_the_server_has_yet_to_compute() {
+        let large = |urgency, x| Wish { line_bytes: 2 * BLOCK, urgency, ..wish(x) };
+        for is_computed in [false, true] {
+            let first = Wish { is_computed, urgency: Urgency::First, ..wish(50) };
+            let begin = |urgency| {
+                let mut loader = loader(100, 100);
+                assert_eq!(started(&loader.update(&[first], 0.0)), [50]);
+                let wishes = [first, large(urgency, 0), large(urgency, 1)];
+                started(&loader.update(&wishes, 1.0))
+            };
+            for urgency in [Urgency::Slice, Urgency::Step] {
+                assert_eq!(begin(urgency).len(), usize::from(is_computed), "one of any size");
+            }
+            assert_eq!(begin(Urgency::Wanted), [0; 0], "a volume has something to show first");
+        }
+        // Details that it computes come one after the other, and keep the line busy.
+        let details = wishes(0..9).into_iter().map(|wish| Wish { is_computed: true, ..wish });
+        let details: Vec<_> = details.collect();
+        let mut loader = loader(100, 100);
+        assert_eq!(started(&loader.update(&details, 0.0)), [0, 1, 2, 3]);
+        let all = [with(Urgency::Slice, [20]), details].concat();
+        assert_eq!(started(&loader.update(&all, 1.0)), [0; 0]);
+    }
+
+    /// There may be more of it than requests, or than a portion.
+    #[test]
+    fn what_the_server_has_yet_to_compute_takes_no_request_from_others() {
+        let computed = |urgency, x| Wish { is_computed: true, urgency, ..wish(x) };
+        let large = |x| Wish { line_bytes: 9 * BLOCK, ..computed(Urgency::Beside, x) };
+        let many: Vec<_> = (50..60).map(|x| computed(Urgency::Beside, x)).collect();
+        let few = vec![large(50), large(51), computed(Urgency::Beside, 52)];
+        for (jobs, first, begun) in [(4, &many, vec![50, 51, 52, 53]), (100, &few, vec![50])] {
+            let begin = |other: Wish| {
+                let all = [&first[..], &[other]].concat();
+                started(&loader(jobs, 1000).update(&all, 0.0))
+            };
+            for urgency in [Urgency::First, Urgency::Slice, Urgency::Step] {
+                assert_eq!(begin(Wish { urgency, ..wish(0) }), [&begun[..], &[0]].concat());
+            }
+            assert_eq!(begin(wish(0)), begun, "a volume has something to show first");
+        }
+        // What it has yet to compute as well waits for a request.
+        let all = [&many[..], &[computed(Urgency::Slice, 0)]].concat();
+        assert_eq!(started(&loader(4, 1000).update(&all, 0.0)), [50, 51, 52, 53]);
+    }
+
+    /// What the line brings meanwhile belongs to the slice. Its next request leaves a moment before
+    /// the line would be idle.
+    #[test]
+    fn what_the_server_has_yet_to_compute_has_not_begun_to_come() {
+        let mut loader = loader(100, 100);
+        let id = loader.update(&wishes([90]), 0.0).start[0].id;
+        loader.finished(id, 100.0);
+        let first = Wish { is_computed: true, urgency: Urgency::First, ..wish(50) };
+        loader.update(&[first], 100.0);
+        let all = [vec![first], with(Urgency::Slice, 0..9)].concat();
+        assert_eq!(started(&loader.update(&all, 900.0)), [0]);
+        let waiting = loader.update(&all, 901.0);
+        assert_eq!(started(&waiting), [0; 0], "nothing has come so far");
+        let wake = waiting.wake.unwrap();
+        assert!((960.0..980.0).contains(&wake), "{wake} ms");
+        assert_eq!(started(&loader.update(&all, wake)), [1]);
     }
 
     #[test]

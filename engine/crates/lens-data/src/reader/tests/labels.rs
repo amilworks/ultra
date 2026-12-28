@@ -3,10 +3,10 @@
 use lens_core::glam::UVec3;
 
 use super::{
-    contrast::{DEPTH, Level, contrast, document, host, look, make_channels},
+    contrast::{DEPTH, Level, contrast, document, host, in_sight, look, make_channels, sight},
     *,
 };
-use crate::{Contrast, Extent, InSight};
+use crate::{Contrast, Extent};
 
 /// A slice of so many samples across, and its averages down to 256.
 fn levels(size: u64, chunk: u64, number: impl Fn(u64, u64) -> u32) -> Vec<Level> {
@@ -177,6 +177,27 @@ fn a_glance_that_finds_labels_names_a_slice_that_holds_some() {
     assert_eq!(middle(&series, Extent::Full), (true, Some(6)));
 }
 
+/// It may be on screen long before the server has computed an average.
+#[test]
+fn a_glance_at_a_slice_can_say_it() {
+    let slice = in_sight(0, 0, [[0, 0, 16], [128, 128, 17]]);
+    let seen = |chunk: u64| {
+        let levels =
+            volume(1, 8, |[x, y, z, _]| if z / 4 == chunk { tissue(x, y).pow(2) } else { 0 });
+        let mut host = host(&levels, "uint16", json!({}));
+        let found = look(&mut host, Extent::GlanceAt(slice))?;
+        Some((found.is_final, found.looks_like_labels, found.middle.map(|at| at.z)))
+    };
+    assert_eq!(seen(4), Some((false, Some(true), Some(16))), "nobody has to look again");
+    assert_eq!(seen(1), None, "nothing is in that slice, so somebody has to");
+
+    // Where a few cells do not suffice, it leaves it open.
+    let mut host = host(&levels(2048, 512, cells(&FAR_APART)), "uint16", json!({}));
+    let all = in_sight(0, 0, [[0; 3], [2048, 2048, 1]]);
+    let glance = look(&mut host, Extent::GlanceAt(all)).unwrap();
+    assert_eq!((glance.looks_like_labels, host.fetches.len()), (None, 3));
+}
+
 /// Nearly every file is a picture. For those it takes no more than the window does.
 #[test]
 fn a_picture_takes_no_more_chunks() {
@@ -215,8 +236,7 @@ fn only_a_single_channel_can_hold_labels() {
 fn what_is_in_sight_is_not_asked() {
     let levels = levels(2048, 512, cells(&FAR_APART));
     let mut host = host(&levels, "uint16", json!({}));
-    let all = InSight { time: 0, level: 0, ends: [UVec3::ZERO, UVec3::new(2048, 2048, 1)] };
-    let found = look(&mut host, Extent::Sight(all)).unwrap();
+    let found = look(&mut host, sight(0, 0, [[0; 3], [2048, 2048, 1]])).unwrap();
     assert_eq!((found.looks_like_labels, host.fetches.len()), (None, 2));
 }
 

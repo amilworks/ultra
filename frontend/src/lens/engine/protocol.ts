@@ -42,6 +42,8 @@ export interface SourceLevel {
   /** What holds several of them and arrives as a whole if most are needed, if there is such. */
   container: ChunkShape | null;
   reduction: Reduction;
+  /** Whether the server computes it from a stack when somebody asks for a part. */
+  computed: boolean;
 }
 
 export interface DisplayWindow {
@@ -605,7 +607,7 @@ export type DataCommand =
   /** A glance looks at a few places only, for the first picture. */
   | { kind: "contrast"; id: number; channel: number; isGlance: boolean }
   /** The answer is that of `contrast`. */
-  | { kind: "contrastInSight"; id: number; channel: number; sight: InSight }
+  | { kind: "contrastInSight"; id: number; channel: number; sight: InSight; isGlance: boolean }
   | { kind: "otsu"; id: number; time: number; channel: number }
   | { kind: "cancel"; id: number };
 

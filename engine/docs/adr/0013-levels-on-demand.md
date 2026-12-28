@@ -50,6 +50,13 @@ The control plane reads NIfTI, FreeSurfer, TIFF, PNG and JPEG itself, in pure Go
 - The server needs processor time for each first look at a file. A chunk of the smallest level
   costs as much as reading the volume once. At most as many requests as there are processors
   work at the same time; the others wait, except for parts that lie ready.
+- The first slice of a stack does not wait for that. The document says from which level on they
+  are computed, and the engine loads the slice from level 0 beside them, because it needs little of
+  the file. If the server has more than one processor, it keeps one for that. Whatever shows the
+  volume still waits for the smallest level.
+- With HTTP/1.1 a browser has six connections to a server. Where a picture needs six chunks of the
+  smallest level or more, as a large stack does beside its volume, they take all of them, and the
+  slice waits until the first one is ready. With HTTP/2 it does not.
 - It also needs memory: 384 MiB for parts that it keeps, 256 MiB to compute and to send,
   512 MiB for the decoders of PNG and JPEG, and up to 300 MiB for where the samples of TIFF files
   lie. Clients that read slowly hold only what is sent to them, and those that read nothing for no

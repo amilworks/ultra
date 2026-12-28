@@ -15,6 +15,7 @@ import type {
   Failure,
   Gesture,
   InSight,
+  Look,
   PlaneReport,
   Report,
   Stage,
@@ -167,13 +168,16 @@ export class LensSession {
           const look = begun(question?.isGlance ? "glance" : "full");
           return look ?? engine.contrast(channel, question, until);
         }, signal),
-      contrastInSight: (channel, sight, signal) =>
-        this.hear((until) => engine.contrastInSight(channel, sight, until), signal),
+      contrastInSight: (channel, sight, question, signal) =>
+        this.hear((until) => {
+          const look = question?.isGlance ? begun("glance") : undefined;
+          return look ?? engine.contrastInSight(channel, sight, question, until);
+        }, signal),
       otsu: (time, channel, signal) =>
         this.hear((until) => engine.otsu(time, channel, until), signal),
     };
     const apply = (edit: Edit) => this.apply(edit);
-    const sights = () => this.sights();
+    const sights = (look?: Look) => this.sights(look);
     this.windows = new Windows(file, source, this.state, apply, sights, findings);
     const load: MaskStore["load"] = (signal) =>
       this.hear((until) => (masks ? masks.load(until) : Promise.resolve([])), signal);
@@ -345,11 +349,14 @@ export class LensSession {
     return isOnTile(tile, pixel) ? pixel : null;
   }
 
-  /** What is on screen of every slice, or of the volume, if that is not only beside them. */
-  sights(): InSight[] {
+  /** What is on screen of every slice, or of the volume, if that is not only beside them. Or of the
+   * pictures with a certain look. */
+  sights(wanted?: Look): InSight[] {
     if (!this.isCurrent()) return [];
     const { view, volume } = this.state.get();
-    const tiles = this.tiles.get().filter(({ id }) => id !== VOLUME || view === "volume");
+    const isMeant = ({ id, look }: Tile) =>
+      wanted ? look === wanted : id !== VOLUME || view === "volume";
+    const tiles = this.tiles.get().filter(isMeant);
     return tiles.flatMap((tile) => inSight(this.file, volume, this.report.get(), tile) ?? []);
   }
 

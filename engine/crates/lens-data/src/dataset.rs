@@ -152,6 +152,12 @@ impl Dataset {
         let size = geometries.first().map_or(UVec3::ONE, |level| level.size);
         let first = UVec3::new(size.x / 2, size.y / 2, image.first_z.unwrap_or(size.z / 2));
 
+        // Level 0 is what the others are computed from. A picture with one slice needs all of it
+        // anyway, so it does not matter which levels are stored.
+        let computed = facts.computed_from.filter(|_| size.min_element() > 1);
+        let computed = computed.and_then(|first| image.levels.get(first.max(1) as usize..));
+        let computed = computed.unwrap_or_default();
+
         let mut info = SourceInfo {
             voxel,
             exact,
@@ -160,7 +166,7 @@ impl Dataset {
                 .iter()
                 .zip(&levels)
                 .zip(iter::once(Reduction::None).chain(iter::repeat(image.reduction)))
-                .map(|((&geometry, (array, _)), reduction)| Level {
+                .map(|((&geometry, (array, meta)), reduction)| Level {
                     geometry,
                     chunk: array.shape(array.meta.chunk()),
                     container: match array.meta.division {
@@ -168,6 +174,7 @@ impl Dataset {
                         Division::None | Division::Shard(_) => None,
                     },
                     reduction,
+                    computed: computed.contains(meta),
                 })
                 .collect(),
             registration,

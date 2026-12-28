@@ -131,6 +131,9 @@ func (engine *lensEngine) describeFile(
 	if rule == coarse.MostFrequent && picture.hasLevels(rule) && !picture.isAveraged {
 		facts.Notes = append(facts.Notes, lensNoteUnknownLevels)
 	}
+	if !picture.hasLevels(rule) && len(picture.computed(rule)) > 0 {
+		facts.ComputedFrom = 1
+	}
 	metadata, err := picture.metadata(rule)
 	if err != nil {
 		return lensDocument{}, err

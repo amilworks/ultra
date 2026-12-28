@@ -71,7 +71,11 @@ export class RecordingEngine implements SessionEngine {
     range: DisplayWindow | null;
   })[] = [];
   readonly contrasts: (Question<Contrast> & { channel: number; isGlance: boolean })[] = [];
-  readonly contrastsInSight: (Question<Contrast> & { channel: number; sight: InSight })[] = [];
+  readonly contrastsInSight: (Question<Contrast> & {
+    channel: number;
+    sight: InSight;
+    isGlance: boolean;
+  })[] = [];
   readonly otsus: (Question<Otsu | null> & { time: number; channel: number })[] = [];
 
   setStage(stage: Stage): void {
@@ -103,8 +107,13 @@ export class RecordingEngine implements SessionEngine {
   ) {
     return ask(this.contrasts, signal, { channel, isGlance });
   }
-  contrastInSight(channel: number, sight: InSight, signal?: AbortSignal) {
-    return ask(this.contrastsInSight, signal, { channel, sight });
+  contrastInSight(
+    channel: number,
+    sight: InSight,
+    { isGlance = false }: { isGlance?: boolean } = {},
+    signal?: AbortSignal,
+  ) {
+    return ask(this.contrastsInSight, signal, { channel, sight, isGlance });
   }
 
   otsu(time: number, channel: number, signal?: AbortSignal) {

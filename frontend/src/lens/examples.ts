@@ -28,6 +28,8 @@ export interface FileLike {
   semantics?: SourceInfo["semantics"];
   /** The number of resolution levels. Each is half as fine as the one before. */
   levels?: number;
+  /** The first of them that the server has to compute. */
+  computedFrom?: number;
   images?: Opened["images"];
   notes?: string[];
   /** The plate that it is a field of. */
@@ -91,6 +93,7 @@ const documentOf = (like: FileLike): string => {
       time: timeAxis,
       images,
       notes,
+      computed_from: like.computedFrom,
     },
   });
 };

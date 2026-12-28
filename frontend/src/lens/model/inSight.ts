@@ -38,3 +38,15 @@ export const inSight = (
   const [from, to] = [0, 1].map((end) => ends.map((range) => range[end]) as Vec3);
   return { time: report.shown.time, level: detail.level, from, to };
 };
+
+/** Whether the server has yet to compute the coarser levels. That takes it long, and a slice across
+ * z is there before, from the file as it is. */
+export const waitsForLevels = ({ opened }: LensFile): boolean =>
+  opened.info.levels.some(({ computed }) => computed);
+
+/** The slice across z that a file opens with, as it is in the file. */
+export const firstSlice = ({ opened, size: [width, height] }: LensFile): InSight => {
+  const { initialTime: time, initialIndex } = opened.info;
+  const [, , z] = initialIndex;
+  return { time, level: 0, from: [0, 0, z], to: [width, height, z + 1] };
+};

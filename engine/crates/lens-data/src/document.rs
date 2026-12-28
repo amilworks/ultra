@@ -47,6 +47,8 @@ pub struct Facts {
     pub time: Option<TimeFacts>,
     /// A stored code that means "no data".
     pub no_data: Option<f64>,
+    /// The first level that is not stored. The server computes it, and all after it, from level 0.
+    pub computed_from: Option<u32>,
     /// The pictures of a store that holds several.
     pub images: Vec<ImageRef>,
     /// Facts the interface discloses.

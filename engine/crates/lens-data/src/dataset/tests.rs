@@ -177,6 +177,32 @@ fn sizes_decide_when_the_scales_say_nothing() {
     }
 }
 
+/// It counts the levels of the file, also those that do not fit and are left out.
+#[test]
+fn the_server_says_which_levels_it_computes() {
+    let attributes = json!({"multiscales": [{
+        "axes": ["z", "y", "x"],
+        "datasets": [{"path": "0"}, {"path": "no"}, {"path": "2"}, {"path": "3"}],
+    }]});
+    let computed = |[z, y, x]: [u64; 3], facts: Value| -> Vec<bool> {
+        let arrays = [("0", 1), ("2", 4), ("3", 8)].map(|(path, factor)| {
+            let shape = [z, y.div_ceil(factor), x.div_ceil(factor)];
+            (path, array_v2(&shape, &[1, 64, 64], "|u1"))
+        });
+        let dataset = Dataset::open(&document(attributes.clone(), &arrays, facts)).unwrap();
+        dataset.info().levels.iter().map(|level| level.computed).collect()
+    };
+    let stack = [2, 400, 400];
+    assert_eq!(computed(stack, json!({})), [false; 3]);
+    assert_eq!(computed(stack, json!({"computed_from": 1})), [false, true, true]);
+    assert_eq!(computed(stack, json!({"computed_from": 3})), [false, false, true]);
+    assert_eq!(computed(stack, json!({"computed_from": 0})), [false, true, true], "from what?");
+    assert_eq!(computed(stack, json!({"computed_from": 9})), [false; 3]);
+    for slice in [[1, 400, 400], [400, 1, 400]] {
+        assert_eq!(computed(slice, json!({"computed_from": 1})), [false; 3], "it needs all anyway");
+    }
+}
+
 #[test]
 fn a_level_that_does_not_fit_is_left_out() {
     let datasets = json!([{"path": "0"}, {"path": "no"}, {"path": "1"}, {"path": "neither"}]);

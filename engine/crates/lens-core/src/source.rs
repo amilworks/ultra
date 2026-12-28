@@ -75,6 +75,10 @@ pub struct Level {
     /// How its samples were made.
     #[serde(default)]
     pub reduction: Reduction,
+    /// Whether the server computes it from a stack when somebody asks for a part. For a part of the
+    /// coarsest one it reads the whole volume, and a slice of level 0 is little of that.
+    #[serde(default)]
+    pub computed: bool,
 }
 
 impl Level {
@@ -336,6 +340,7 @@ mod tests {
             chunk: ChunkShape { x: 64, y: 64, z: 1, c: 1, t: 1 },
             container: None,
             reduction: Reduction::default(),
+            computed: false,
         };
         SourceInfo {
             voxel: VoxelType::U16,

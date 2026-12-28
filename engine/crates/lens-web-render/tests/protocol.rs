@@ -85,6 +85,7 @@ fn source() -> SourceInfo {
         chunk,
         container,
         reduction,
+        computed: factor != UVec3::ONE,
     };
     SourceInfo {
         voxel: VoxelType::I16,

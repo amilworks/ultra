@@ -620,11 +620,13 @@ Notes about a file, such as an assumed position of coarser levels, are in Metada
    a photo. A stack or series that the file calls a colour picture has one automatic window for
    its colours, which begins at 0.
    A channel appears once it has a window and can be shown without holes. The window comes from
-   a glance at three places, which is asked for with the first picture. For most files that is
-   all there is to look at. For the others, the full look begins when the slices on screen have
-   arrived, or after 1 s, and corrects the window once. If the glance took less than 50 ms, the
-   picture waits up to 100 ms for the full look, so that its contrast does not change right
-   after it has appeared.
+   a glance at three places, which is asked for with the first picture. If the server has yet to
+   compute the coarser levels of a stack, these are places of the slice across z on screen, which is
+   there before. For most pictures with one slice the glance is all there is to look at. For the
+   others, the full look begins when the slices on screen have arrived, or after 1 s, and corrects
+   the window once. If the glance took less than 50 ms, the picture waits up to 100 ms for the full
+   look, so that its contrast does not change right after it has appeared. It does not wait if the
+   server has to compute what that look is for.
    If there is no window after 1 s, the slice is shown from its smallest to its largest value
    until there is one. After the full look the window stays, if that has found a difference. While
    the server has trouble, that look is asked for again, as the picture is. If it fails for good,
@@ -647,15 +649,17 @@ Notes about a file, such as an assumed position of coarser levels, are in Metada
    because CellMask is a dye, and neither do the samples, because a map can be drawn in flat grays.
    If only the samples say it, the group Contrast offers it (section 3).
    A file that is called so is looked at before anything of it is seen, so that no grays flash up:
-   at a glance, and in full if that leaves it open. The full look is not waited for while the server
-   still unpacks a series, nor if the glance has seen nothing but black and white, because most
-   masks hold a single thing. Both looks together have 3 seconds. Then the file opens in grays, and
-   they go on beside it, so that labels may still be offered. It also opens in grays if it cannot be
-   looked at, or if its labels cannot be had. So does one whose slices have more than 4096 × 4096
-   samples if its coarser levels are averages: labels cannot use those, so only its middle might be
-   seen. And no file opens as labels by itself if somebody has seen it in grays before, if a
-   threshold is saved with it, or if all files have one contrast and somebody has gone back to grays
-   in one of them. One that has opened as labels is from then on as if somebody had chosen them.
+   at a glance, and in full if that leaves it open. If the server has yet to compute the coarser
+   levels, the glance is at the slice that the file opens with. The full look is not waited for
+   while the server still unpacks a series, nor if the glance has seen nothing but black and white,
+   because most masks hold a single thing. Both looks together have 3 seconds. Then the file opens
+   in grays, and they go on beside it, so that labels may still be offered. It also opens in grays
+   if it cannot be looked at, or if its labels cannot be had. So does one whose slices have more
+   than 4096 × 4096 samples if its coarser levels are averages: labels cannot use those, so only its
+   middle might be seen. And no file opens as labels by itself if somebody has seen it in grays
+   before, if a threshold is saved with it, or if all files have one contrast and somebody has gone
+   back to grays in one of them. One that has opened as labels is from then on as if somebody had
+   chosen them.
 7. **Smooth:** on for patients. Off otherwise: a sample becomes a square when it is larger
    than a pixel, and smaller ones are averaged. A volume is always smooth, except labels and
    masks.

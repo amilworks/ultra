@@ -258,7 +258,7 @@ fn finer(scene: &Scene<'_>, known: &Known<'_>, room: u64) -> Option<Choice> {
     finer.sparse = Some(if is_early { 0 } else { found.coming + spare });
     let levels = [finer].into_iter().chain(choice.levels.iter().cloned()).collect();
     let sample = asked.or_else(|| choice.sample.clone());
-    Some(Choice { levels, best: choice.best, left_out: 0, sample })
+    Some(Choice { levels, best: choice.best, sample, ..Choice::default() })
 }
 
 /// Bricks of a level that tell how much of it varies although nothing says so: those of some

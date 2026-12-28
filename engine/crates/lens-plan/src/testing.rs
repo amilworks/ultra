@@ -29,6 +29,7 @@ pub(crate) fn source(size: UVec3, factors: &[UVec3]) -> SourceInfo {
                 chunk,
                 container: None,
                 reduction: if factor == UVec3::ONE { Reduction::None } else { Reduction::Mean },
+                computed: false,
             })
             .collect(),
         registration: Registration::Declared,
@@ -40,6 +41,17 @@ pub(crate) fn source(size: UVec3, factors: &[UVec3]) -> SourceInfo {
         initial_time: 0,
         initial_index: size / 2,
     }
+}
+
+/// The same, stored in tiles of single slices. The server computes the smaller levels, in boxes.
+pub(crate) fn computed(size: UVec3, factors: &[UVec3]) -> SourceInfo {
+    let mut info = source(size, factors);
+    for (level, number) in info.levels.iter_mut().zip(0..) {
+        level.computed = number > 0;
+        let (edge, depth) = if level.computed { (128, 32) } else { (256, 1) };
+        level.chunk = ChunkShape { x: edge, y: edge, z: depth, c: 1, t: 1 };
+    }
+    info
 }
 
 /// A viewport on a screen with one device pixel per logical pixel.

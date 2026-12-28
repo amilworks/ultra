@@ -1128,6 +1128,31 @@ fn a_glance_is_soon_over() {
     assert!(all.unwrap().is_final);
 }
 
+/// It may be on screen long before the server has computed a coarser level.
+#[test]
+fn a_glance_at_a_slice_asks_for_a_few_parts_of_it() {
+    for thick in [1, 2] {
+        let bright = |slice| if slice == 6 { 3000.0 } else { 40_000.0 };
+        let slice = |i| Slice::new(100.0, 10.0).cells(45, bright(i)).samples;
+        let samples = (0..8).flat_map(slice).collect();
+        let fine = Level { shape: [[2, 4, 512, 512], [1, thick, 256, 256]], samples };
+        let coarse = fine.averaged();
+        let mut host = host(&[fine, coarse], "uint16", json!({}));
+        let mut paths = BTreeSet::new();
+        // Zoomed in, there is less of it.
+        for (edge, parts) in [(256, 1), (512, 3)] {
+            let part = in_sight(1, 0, [[0, 0, 2], [edge, edge, 3]]);
+            let glance = look(&mut host, Extent::GlanceAt(part));
+            assert_window("glance", glance, [55.0, 90.0], [2500.0, 4000.0]);
+            assert!(!glance.unwrap().is_final);
+            paths.extend(host.fetches.iter().map(|fetch| fetch.path.clone()));
+            assert_eq!(paths.len(), parts, "{paths:?}");
+        }
+        let slice = format!("0/c/1/{}/", 2 / thick);
+        assert!(paths.iter().all(|path| path.starts_with(&slice)), "{paths:?}");
+    }
+}
+
 /// Most files have few chunks to look at. Then a glance is all there is to do.
 #[test]
 fn a_glance_at_little_is_final() {
@@ -1600,8 +1625,12 @@ fn bright_spots_everywhere_are_measurements() {
 }
 
 /// Everything between two corners of level 0, drawn from this level.
-fn sight(time: u32, level: u32, ends: [[u32; 3]; 2]) -> Extent {
-    Extent::Sight(InSight { time, level, ends: ends.map(UVec3::from) })
+pub(super) fn in_sight(time: u32, level: u32, ends: [[u32; 3]; 2]) -> InSight {
+    InSight { time, level, ends: ends.map(UVec3::from) }
+}
+
+pub(super) fn sight(time: u32, level: u32, ends: [[u32; 3]; 2]) -> Extent {
+    Extent::Sight(in_sight(time, level, ends))
 }
 
 /// This is what it is for. No single window shows the cells in all of these slices.
@@ -1667,17 +1696,19 @@ fn where_nothing_is_there_is_no_window_for_what_is_in_sight() {
     let levels = Slice::new(100.0, 10.0).cells(45, 3000.0).levels();
     let mut host = host(&levels, "uint16", json!({}));
     let last = u32::try_from(levels.len()).unwrap();
-    for (name, extent) in [
-        ("beside it", sight(0, 0, [[512, 0, 0], [600, 512, 1]])),
-        ("no samples", sight(0, 0, [[40, 40, 0], [40, 90, 1]])),
-        ("none within a coarse one", sight(0, 1, [[41, 40, 0], [41, 90, 1]])),
-        ("the wrong way round", sight(0, 0, [[90, 40, 0], [40, 90, 1]])),
-        ("no such time point", sight(1, 0, [[0; 3], [512, 512, 1]])),
-        ("nor this one", sight(u32::MAX, 0, [[0; 3], [512, 512, 1]])),
-        ("no such level", sight(0, last, [[0; 3], [512, 512, 1]])),
-        ("no such level at all", sight(0, u32::MAX, [[0; 3], [512, 512, 1]])),
+    for (name, part) in [
+        ("beside it", in_sight(0, 0, [[512, 0, 0], [600, 512, 1]])),
+        ("no samples", in_sight(0, 0, [[40, 40, 0], [40, 90, 1]])),
+        ("none within a coarse one", in_sight(0, 1, [[41, 40, 0], [41, 90, 1]])),
+        ("the wrong way round", in_sight(0, 0, [[90, 40, 0], [40, 90, 1]])),
+        ("no such time point", in_sight(1, 0, [[0; 3], [512, 512, 1]])),
+        ("nor this one", in_sight(u32::MAX, 0, [[0; 3], [512, 512, 1]])),
+        ("no such level", in_sight(0, last, [[0; 3], [512, 512, 1]])),
+        ("no such level at all", in_sight(0, u32::MAX, [[0; 3], [512, 512, 1]])),
     ] {
-        assert_eq!(look(&mut host, extent), None, "{name}");
+        for extent in [Extent::Sight(part), Extent::GlanceAt(part)] {
+            assert_eq!(look(&mut host, extent), None, "{name}");
+        }
     }
     assert!(host.fetches.is_empty());
 }

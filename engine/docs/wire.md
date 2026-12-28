@@ -63,6 +63,8 @@ samples has shown it (`picture.md`, "Numbers of objects"). It decides how coarse
     "time": { "step": 0.8, "unit": "second" },
     "no_data": -9999,
     "images": [{ "path": "0", "name": "Overview" }],
+    // The levels from this one on are not stored. The server computes them from level 0.
+    "computed_from": 1,
     "notes": ["space:sform"],
     "preparing": { "progress": 0.42, "times": 12 }
   }
@@ -111,6 +113,7 @@ One more fact, `masks`, is not for the reader but for the interface:
 | `slope`, `intercept` | `physical = slope · code + intercept` |
 | `no_data` | A stored code, not a physical value. The server sends the one that GDAL writes into a TIFF |
 | `images` | The pictures in a file that holds several. `GET …/lens?image={path}` opens another one |
+| `computed_from` | The number of the first level that is not stored. The server computes it, and all after it, from level 0 when somebody asks for a part. Left out if all are stored |
 | `plate` | In place of `images`, if the picture is a field of a plate: the wells, and the fields of the open one. See **Plates** below |
 | `notes` | Facts the interface discloses, as stable codes. The list is in section 4 |
 | `masks` | Thresholds that are saved with the file, for the picture of this document only, or for the whole plate. Left out if there are none and the caller may not save any, if the file has no digest, and if the document would be over its limit with them. |
@@ -342,6 +345,8 @@ in another way than the picture, or that has other channels, is left out, with t
   write". The axes shrink by 2 until the longest has at most 128 samples, or 512 if there is
   only one plane. A file that is as small as that has no other levels. An axis whose samples lie
   further apart waits until the others have caught up, whatever units the file uses for each.
+- The document says so (`computed_from`). For a part of the smallest level the server reads the
+  whole volume, so the reader does not wait for it to show a slice of level 0.
 - There are two sets. `mean/1`, `mean/2` … are averages, `mode/1`, `mode/2` … have the most
   frequent value. The document names the second set for labels, and the first for everything
   else. `multiscales[].type` says which it is. The store holds both.

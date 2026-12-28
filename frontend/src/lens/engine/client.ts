@@ -284,11 +284,12 @@ export class LensEngine {
   contrastInSight(
     channel: number,
     sight: InSight,
+    { isGlance = false }: { isGlance?: boolean } = {},
     signal?: AbortSignal,
   ): Promise<Contrast | null> {
     const { time, level, from, to } = sight;
     return this.ask(
-      (id) => ({ kind: "contrastInSight", id, channel, sight }),
+      (id) => ({ kind: "contrastInSight", id, channel, sight, isGlance }),
       [channel, time, level, ...from, ...to],
       signal,
       this.turnOf(channel),

@@ -50,8 +50,11 @@ type lensEngine struct {
 	// for. parts is what they made, and layouts say where the samples are in the TIFF files that were
 	// read last.
 	processors, finishing *semaphore.Weighted
-	parts                 *bytecache.Cache[lensPartKey]
-	layouts               lensLayouts
+	// computing counts the chunks of coarser levels that are being computed, which can take many
+	// seconds each. They leave a processor to the parts of level 0, if there is more than one.
+	computing *semaphore.Weighted
+	parts     *bytecache.Cache[lensPartKey]
+	layouts   lensLayouts
 	// rasterWork counts the bytes that the decoders of PNG and JPEG use while they work, and
 	// smallRasterWork those of the decoders that need little.
 	rasterWork, smallRasterWork *semaphore.Weighted
@@ -63,12 +66,14 @@ type lensEngine struct {
 }
 
 func newLensEngine() *lensEngine {
+	processors := int64(min(runtime.GOMAXPROCS(0), lensMaxProcessors))
 	return &lensEngine{
 		unpacker:            newLensUnpacker(),
 		memory:              newByteAdmissionBudget(lensMemoryBytes),
 		patience:            lensPatience,
 		sendPatience:        lensSendPatience,
-		processors:          semaphore.NewWeighted(int64(min(runtime.GOMAXPROCS(0), lensMaxProcessors))),
+		processors:          semaphore.NewWeighted(processors),
+		computing:           semaphore.NewWeighted(max(processors-1, 1)),
 		finishing:           semaphore.NewWeighted(lensFinishedAtOnce),
 		parts:               bytecache.New[lensPartKey](lensPartsBytes),
 		layouts:             newLensLayouts(),
@@ -139,6 +144,10 @@ func (engine *lensEngine) computeChunk(
 	})
 	defer stop()
 	chunk, err := engine.kept(work, key, 0, func(work context.Context) ([]byte, error) {
+		if err := engine.computing.Acquire(work, 1); err != nil {
+			return nil, err
+		}
+		defer engine.computing.Release(1)
 		return engine.withProcessor(work, picture.memory(level), func(work context.Context) ([]byte, error) {
 			now := time.Now()
 			begun.Store(&now)

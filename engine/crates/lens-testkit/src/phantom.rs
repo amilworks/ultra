@@ -131,7 +131,7 @@ impl Phantom {
                         (_, Coarser::Reduce, Semantics::Labels) => Reduction::Mode,
                         (_, Coarser::Reduce, _) => Reduction::Mean,
                     };
-                    Level { geometry, chunk, container: None, reduction }
+                    Level { geometry, chunk, container: None, reduction, computed: false }
                 })
                 .collect(),
             registration: Registration::Declared,

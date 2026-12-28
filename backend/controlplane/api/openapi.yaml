@@ -7773,6 +7773,12 @@ components:
           type: number
           format: double
           description: A stored code, not a physical value.
+        computed_from:
+          type: integer
+          minimum: 1
+          description: >-
+            The number of the first level that is not stored. The server computes it, and all after
+            it, from level 0 when somebody asks for a part. Left out if all are stored.
         images:
           type: array
           description: The pictures of a store that holds several.

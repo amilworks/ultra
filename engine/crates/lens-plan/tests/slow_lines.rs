@@ -71,6 +71,8 @@ struct Transfer {
     latency_ms: f64,
     /// and from now on.
     wait_ms: f64,
+    /// What the server has yet to read for it then, in bytes.
+    work: f64,
     bytes: f64,
 }
 
@@ -120,6 +122,9 @@ struct Browser {
     is_uneven: bool,
     /// Which chunks have a single value. Packed, they are a thousandth of the others.
     is_empty: fn(&Chunk) -> bool,
+    /// What the server reads in a millisecond, if that takes any time. It makes all levels but the
+    /// first one from that.
+    disk: Option<f64>,
     /// The samples that the server has sent since the last block, and the shortest time until an
     /// answer began.
     sent: (u64, Option<f64>),
@@ -145,6 +150,7 @@ fn source(
                 chunk: ChunkShape { x, y, z, c: 1, t: 1 },
                 container: None,
                 reduction: Reduction::Mean,
+                computed: false,
             }
         })
         .collect();
@@ -247,6 +253,7 @@ impl Browser {
             is_kept: |_| false,
             is_uneven: false,
             is_empty: |_| false,
+            disk: None,
             sent: (0, None),
             plan: Plan::default(),
             seen: HashSet::new(),
@@ -371,6 +378,10 @@ impl Browser {
         let packed = if chunks.iter().all(self.is_empty) { 1000.0 } else { 1.0 };
         // Otherwise it is read and decoded.
         let is_sent = !chunks.iter().all(self.is_kept);
+        let bytes = if is_sent { samples as f64 * size } else { 0.0 };
+        let levels = &self.planner.source().unwrap().levels;
+        let [base, own] = [0, chunks[0].0 as usize].map(|at| levels[at].geometry.size.as_dvec3());
+        let read = bytes * (base / own).element_product();
         self.transfers.push(Transfer {
             chunks,
             worker,
@@ -379,7 +390,8 @@ impl Browser {
             samples: if is_sent { samples } else { 0 },
             latency_ms: if is_sent { self.line.latency_ms * slow } else { 0.0 },
             wait_ms: if is_sent { wait_ms * slow } else { 8.0 },
-            bytes: if is_sent { samples as f64 * size / packed } else { 0.0 },
+            work: if self.disk.is_some() { read } else { 0.0 },
+            bytes: bytes / packed,
         });
     }
 
@@ -414,15 +426,25 @@ impl Browser {
         while self.now < end {
             let connections = self.workers.as_ref().map_or(HTTP_2, |workers| workers.connections);
             let active = || self.transfers.iter().take(connections);
-            let sending = active().filter(|t| t.wait_ms <= 0.0).count().max(1);
-            let share = self.line.bytes_per_ms() / sending as f64;
-            let next = |t: &Transfer| if t.wait_ms > 0.0 { t.wait_ms } else { t.bytes / share };
+            let begun = || active().filter(|t| t.wait_ms <= 0.0);
+            let working = begun().filter(|t| t.work > 0.0).count();
+            let sending = begun().count() - working;
+            let share = self.line.bytes_per_ms() / sending.max(1) as f64;
+            let reads = self.disk.unwrap_or(f64::INFINITY) / working.max(1) as f64;
+            let next = |t: &Transfer| match t {
+                t if t.wait_ms > 0.0 => t.wait_ms,
+                t if t.work > 0.0 => t.work / reads,
+                t => t.bytes / share,
+            };
             let most = if self.workers.is_some() { PART_MS } else { f64::INFINITY };
             let ms = active().map(next).fold(most.min(end - self.now), f64::min).max(1e-3);
             self.now += ms;
             for transfer in self.transfers.iter_mut().take(connections) {
                 if transfer.wait_ms > 0.0 {
                     transfer.wait_ms -= ms;
+                } else if transfer.work > 0.0 {
+                    transfer.work -= reads * ms;
+                    transfer.latency_ms += ms;
                 } else {
                     transfer.bytes -= share * ms;
                     if let Some(workers) = &mut self.workers {
@@ -992,12 +1014,20 @@ fn a_fast_line_to_a_distant_server_is_used() {
     }
 }
 
-/// Images of a microscope. The server computes the coarser levels, in boxes.
+/// A stack without coarser levels, stored in such chunks. The server computes them, in boxes.
+fn without_levels(size: UVec3, factors: &[UVec3], chunk: UVec3) -> SourceInfo {
+    let boxes = |s| if s == size { chunk } else { UVec3::new(128, 128, 32) };
+    let mut info = source(size, VoxelType::U16, factors, boxes);
+    for level in &mut info.levels[1..] {
+        level.computed = true;
+    }
+    info
+}
+
+/// Images of a microscope, each in one chunk.
 fn stack(edge: u32, depth: u32) -> SourceInfo {
     let size = UVec3::new(edge, edge, depth);
-    source(size, VoxelType::U16, &halved(4, UVec3::ONE), |s| {
-        if s.x == edge { s.with_z(1) } else { UVec3::new(128, 128, 32) }
-    })
+    without_levels(size, &halved(4, UVec3::ONE), size.with_z(1))
 }
 
 /// The volume beside this image is cut from 64 whole images at a time, which takes seconds on any
@@ -1078,6 +1108,101 @@ fn the_volume_is_there_as_soon_as_the_line_allows() {
         assert!(browser.now < alone * 1.05, "{} ms instead of {alone} ms", browser.now);
         assert_eq!(browser.repeated, 0);
     }
+}
+
+/// Megabytes that a hard disk reads in a second, and a fast one if what it reads is unpacked.
+const DISKS: [f64; 2] = [150.0, 1000.0];
+/// How most microscopes store an image.
+const TILES: UVec3 = UVec3::new(512, 512, 1);
+
+/// How long each viewport shows nothing, if the document says which levels the server computes, and
+/// if it does not.
+fn wait_for(info: &SourceInfo, looks: &[Look], line: Line, disk: f64) -> [Vec<f64>; 2] {
+    [true, false].map(|is_said| {
+        let mut info = info.clone();
+        for level in &mut info.levels[1..] {
+            level.computed = is_said;
+        }
+        let mut browser = Browser::new(info, looks, 1, line);
+        browser.disk = Some(disk * 1000.0);
+        let mut seen = vec![f64::NAN; looks.len()];
+        while seen.iter().any(|ms| ms.is_nan()) {
+            browser.run(browser.now + FRAME);
+            for (ms, viewport) in seen.iter_mut().zip(&browser.plan.report.viewports) {
+                if ms.is_nan() && viewport.state != State::Loading {
+                    *ms = browser.now;
+                }
+            }
+        }
+        seen
+    })
+}
+
+/// It computes the coarsest one from the whole volume, and one slice is a small part of that.
+#[test]
+fn the_first_slice_does_not_wait_for_a_level_that_is_computed() {
+    for (size, levels, chunk) in [
+        (UVec3::new(2048, 2048, 160), 5, TILES),
+        // The server cuts the planes of a NIfTI file into parts of 1 MiB.
+        (UVec3::new(1024, 1024, 650), 4, UVec3::new(1024, 512, 1)),
+    ] {
+        let info = without_levels(size, &halved(levels, UVec3::ONE), chunk);
+        for (line, disk) in [(HOME, DISKS[0]), (GIGABIT, DISKS[0]), (GIGABIT, DISKS[1])] {
+            let [said, unsaid] = wait_for(&info, &[Look::Z], line, disk);
+            let alone = bytes_of_a_slice(&info, 0) / line.bytes_per_ms();
+            assert!(said[0] < 2.0 * alone + 250.0, "{said:?} ms, not {unsaid:?} or {alone}");
+        }
+    }
+}
+
+/// Two channels have more first parts than a phone has requests, and those of a deep stack are more
+/// than a portion.
+#[test]
+fn a_slice_does_not_wait_because_the_server_has_much_to_compute() {
+    for (limits, depth) in [(PHONE, 100), (COMPUTER, 1000)] {
+        let size = UVec3::new(1024, 1024, depth);
+        let mut info = without_levels(size, &halved(4, UVec3::ONE), TILES);
+        info.channels = vec![ChannelInfo::default(); 2];
+        let mut browser = Browser::within(limits, info, &FOUR_UP, 2, GIGABIT);
+        browser.disk = Some(DISKS[0] * 1000.0);
+        let first = browser.until(is_there);
+        browser.set(|view| view.focus.z += 7.0);
+        let next = browser.until(is_sharp);
+        assert!(first.max(next) < 1000.0, "{depth} slices: {first} ms, and then {next} ms");
+    }
+}
+
+/// All viewports wait for the first parts that the server computes. What it reads beside them
+/// hardly holds them up.
+#[test]
+fn the_others_do_not_wait_longer_because_of_the_first_slice() {
+    for (size, levels) in [
+        (UVec3::new(2048, 2048, 160), 5),
+        (UVec3::new(1024, 1024, 650), 4),
+        (UVec3::new(4096, 4096, 60), 6),
+    ] {
+        let info = without_levels(size, &halved(levels, UVec3::ONE), TILES);
+        for line in [HOME, GIGABIT] {
+            for disk in DISKS {
+                let [said, unsaid] = wait_for(&info, &FOUR_UP, line, disk);
+                let last = |seen: &[f64]| seen.iter().copied().fold(0.0, f64::max);
+                assert!(last(&said) < last(&unsaid) + 100.0, "{said:?} ms, not {unsaid:?}");
+            }
+        }
+    }
+}
+
+/// Microscopes take fewer slices than they could, so the levels keep all of them. A box holds many,
+/// and one of them is more to load than the same one from the file.
+#[test]
+fn a_thick_slice_comes_from_the_file() {
+    let factors = [(1, 1), (2, 1), (4, 1), (8, 2), (16, 4)].map(|(x, z)| UVec3::new(x, x, z));
+    let info = without_levels(UVec3::new(2048, 2048, 60), &factors, TILES);
+    let mut browser = Browser::new(info.clone(), &[Look::Z], 1, HOME);
+    browser.until(is_sharp);
+    let bytes = bytes_that_came(&browser);
+    let least = bytes_of_a_slice(&info, 0) + bytes_of_a_slice(&info, 4);
+    assert!(bytes <= least, "{bytes} bytes instead of {least}");
 }
 
 /// Slices that somebody has passed stay in the texture while there is room. The pages that the

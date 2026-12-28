@@ -71,6 +71,7 @@ export const opened: Whole<P.Opened> = {
           "y": 64,
           "z": 1
         },
+        "computed": false,
         "container": {
           "c": 1,
           "t": 1,
@@ -105,6 +106,7 @@ export const opened: Whole<P.Opened> = {
           "y": 64,
           "z": 1
         },
+        "computed": true,
         "container": null,
         "geometry": {
           "offset": [

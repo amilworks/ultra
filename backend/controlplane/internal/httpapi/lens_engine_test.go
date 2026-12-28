@@ -484,6 +484,49 @@ func TestLensFinishesALevelThatWasBegunLongAgo(t *testing.T) {
 	}
 }
 
+// The first slice of a stack comes from level 0 while the coarser levels are computed. A browser may
+// ask for more parts of these than there are processors.
+func TestLensReadsLevel0WhileItComputes(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(0))
+	for _, processors := range []int{2, 8} {
+		runtime.GOMAXPROCS(processors)
+		synctest.Test(t, func(t *testing.T) {
+			const planes = 4 // Each takes a second.
+			engine := newLensEngine()
+			picture := &lensPicture{
+				number: samples.Uint8, order: binary.LittleEndian, together: 1, spacing: [3]float64{1, 1, 1},
+				grids: []lensGrid{{shape: [5]int64{1, 1, planes, 2048, 2048}, chunk: [5]int64{1, 1, 1, 1024, 1024}}},
+				read: func(context.Context, int, [5]int64, [5]int64, []byte) error {
+					time.Sleep(time.Second)
+					return nil
+				},
+				helper: engine.helper,
+			}
+			level := lensLevel{
+				lensGrid: lensGrid{shape: [5]int64{1, 1, planes, 1, 1}, chunk: [5]int64{1, 1, planes, 1, 1}},
+				factor:   &[3]int64{2048, 2048, 1}, rule: coarse.Average,
+			}
+			var computed sync.WaitGroup
+			for number := range 2 * processors {
+				computed.Go(func() {
+					key := lensPartKey{path: fmt.Sprint(number)}
+					if _, err := engine.computeChunk(t.Context(), key, picture, level, [5]int64{}); err != nil {
+						t.Error(err)
+					}
+				})
+			}
+			synctest.Wait()
+			start := time.Now()
+			_, err := engine.withProcessor(t.Context(), 0, func(context.Context) ([]byte, error) { return nil, nil })
+			// Whoever helps to compute is ready after a plane.
+			if waited := time.Since(start); err != nil || waited != time.Second {
+				t.Errorf("with %d processors it waits for %v, and the error is %v", processors, waited, err)
+			}
+			computed.Wait()
+		})
+	}
+}
+
 // For nobody it is not worth every effort.
 func TestLensStopsAtSomeTimeIfNobodyWaits(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

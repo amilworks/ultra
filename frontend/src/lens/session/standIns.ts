@@ -5,6 +5,7 @@ import type {
   Contrast,
   Gesture,
   GpuDescription,
+  InSight,
   LensDocument,
   Opened,
   Stage,
@@ -15,6 +16,8 @@ const superseded = () => new DOMException("Not needed any more", "AbortError");
 
 interface Look {
   isGlance: boolean;
+  /** What it is at, if not at all of the file. */
+  sight?: InSight;
   answer(contrast: Contrast | null): void;
   fail(error: Error): void;
 }
@@ -81,11 +84,11 @@ export class StandInEngine implements Pick<LensEngine, keyof LensEngine> {
   measure = () => new Promise<never>(() => {});
   contrast(
     _channel: number,
-    { isGlance = false } = {},
+    { isGlance = false, sight }: { isGlance?: boolean; sight?: InSight } = {},
     signal?: AbortSignal,
   ): Promise<Contrast | null> {
     return new Promise((answer, fail) => {
-      const look = { isGlance, answer, fail };
+      const look = { isGlance, sight, answer, fail };
       this.looks.push(look);
       signal?.addEventListener("abort", () => {
         if (this.looks.includes(look)) this.looks.splice(this.looks.indexOf(look), 1);
@@ -93,7 +96,14 @@ export class StandInEngine implements Pick<LensEngine, keyof LensEngine> {
       });
     });
   }
-  contrastInSight = () => new Promise<never>(() => {});
+  contrastInSight(
+    channel: number,
+    sight: InSight,
+    question: { isGlance?: boolean } = {},
+    signal?: AbortSignal,
+  ): Promise<Contrast | null> {
+    return this.contrast(channel, { ...question, sight }, signal);
+  }
   otsu = () => new Promise<never>(() => {});
   capture = () => new Promise<never>(() => {});
 

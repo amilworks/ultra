@@ -987,6 +987,18 @@ describe("a file that is called like labels", () => {
     expect(asked()).toEqual(["glance"]);
   });
 
+  it("is known by its first slice, before the server has computed coarser levels", async () => {
+    const controller = mounted();
+    const stack: FileLike = { ...NUMBERS, size: [512, 512, 40], levels: 3, computedFrom: 1 };
+    await openMasks(controller, stack);
+    const [, , z] = openedLike(stack).info.initialIndex;
+    const sight = { time: 0, level: 0, from: [0, 0, z], to: [512, 512, z + 1] };
+    expect(engine().looks).toMatchObject([{ isGlance: true, sight }]);
+    await say({ ...OBJECTS, isFinal: false });
+    const labels: FileLike = { ...stack, semantics: "labels" };
+    expect((await answer(controller, labels, SAID)).file.isLabels).toBe(true);
+  });
+
   it("leaves the middle slice of a volume if that is empty", async () => {
     const controller = mounted();
     const volume: FileLike = { ...NUMBERS, size: [512, 512, 40] };

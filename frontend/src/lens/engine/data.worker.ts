@@ -365,9 +365,9 @@ const handle = (command: DataCommand) => {
       file.reader.contrast(job, command.channel, command.isGlance);
       break;
     case "contrastInSight": {
-      const { time, level, from, to } = command.sight;
-      const ends = Uint32Array.from([...from, ...to]);
-      file.reader.contrastInSight(job, command.channel, time, level, ends);
+      const { channel, sight, isGlance } = command;
+      const ends = Uint32Array.from([...sight.from, ...sight.to]);
+      file.reader.contrastInSight(job, channel, sight.time, sight.level, ends, isGlance);
       break;
     }
     case "otsu":

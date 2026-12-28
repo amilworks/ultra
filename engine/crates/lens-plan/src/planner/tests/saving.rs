@@ -185,10 +185,15 @@ proptest! {
     #[test]
     fn slices_load_no_more_than_the_limit(
         edge in 65_u32..3000, count in 1_u32..1500, channels in 1_usize..4, times in 1_u32..4,
-        mib in 1_u64..200, is_deep: bool, is_shared: bool,
+        mib in 1_u64..200, kind in 0..3, is_shared: bool,
     ) {
         let size = UVec3::new(edge, edge, count);
-        let mut info = if is_deep { source(size, &ROUND) } else { images(edge, count) };
+        let mut info = match kind {
+            0 => source(size, &ROUND),
+            // A slice of level 0 is less to load than one of any other level.
+            1 => computed(size, &ROUND[..3]),
+            _ => images(edge, count),
+        };
         info.channels = vec![ChannelInfo::default(); channels];
         info.times = 3;
         for level in &mut info.levels {
@@ -196,7 +201,7 @@ proptest! {
         }
         let [asked, saved] =
             [None, Some(mib << 20)].map(|limit| seen(&in_tiles(&info, &SLICES, limit)));
-        let is_coarsest = saved.iter().all(|(level, _)| *level == 3);
+        let is_coarsest = saved.iter().all(|(level, _)| *level as usize == info.levels.len() - 1);
         let bytes = bytes(&info, &saved) * u64::from(times);
         prop_assert!(bytes <= mib << 20 || is_coarsest, "{saved:?} of {asked:?}");
         for ((level, saving), (finest, _)) in saved.into_iter().zip(asked) {

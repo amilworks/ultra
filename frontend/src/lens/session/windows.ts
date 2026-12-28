@@ -6,6 +6,7 @@ import type {
   DisplayWindow,
   Histogram,
   InSight,
+  Look,
   Report,
 } from "../engine/protocol";
 import {
@@ -20,6 +21,7 @@ import {
   type ChannelFindings,
 } from "../model/contrast";
 import { firstState } from "../model/first";
+import { waitsForLevels } from "../model/inSight";
 import { isOpenToLabels } from "../model/labels";
 import { thresholdOf } from "../model/mask";
 import type { LensFile } from "../model/source";
@@ -53,6 +55,7 @@ export interface WindowSource {
   contrastInSight(
     channel: number,
     sight: InSight,
+    question: { isGlance: boolean },
     signal: AbortSignal,
   ): Promise<Contrast | null>;
   measure(
@@ -88,9 +91,11 @@ const forAllColors = (source: WindowSource, colors: number[]): WindowSource => (
       await Promise.all(colors.map((color) => source.contrast(color, question, signal))),
       oneOfBoth,
     ),
-  contrastInSight: async (_, sight, signal) =>
+  contrastInSight: async (_, sight, question, signal) =>
     combined(
-      await Promise.all(colors.map((color) => source.contrastInSight(color, sight, signal))),
+      await Promise.all(
+        colors.map((color) => source.contrastInSight(color, sight, question, signal)),
+      ),
       oneOfBoth,
     ),
   measure: async (_, question, signal) =>
@@ -106,8 +111,9 @@ const forAllColors = (source: WindowSource, colors: number[]): WindowSource => (
 /** So long a channel stays dark, once there is something of it to show, while its window is
  * being looked for. And so long the full look gives way to the slices in sight. */
 const PATIENCE_MS = 1000;
-/** If a glance is over so soon, the full look is, too. Then it is waited for, so that the
- * contrast does not change right after the picture has appeared. */
+/** If a glance is over so soon, the full look is, too, unless the server has to compute what that
+ * is for. Then it is waited for, so that the contrast does not change right after the picture has
+ * appeared. */
 const QUICK_MS = 50;
 const SOON_MS = 100;
 const BINS = 128;
@@ -176,8 +182,8 @@ export class Windows {
     source: WindowSource,
     private readonly state: Store<LensState>,
     private readonly apply: (edit: Edit) => void,
-    /** What is on screen now. */
-    private readonly sights: () => InSight[],
+    /** What is on screen now, of all pictures or of those with a certain look. */
+    private readonly sights: (look?: Look) => InSight[],
     findings: ChannelFindings[] = file.opened.info.channels.map(() => NOTHING_FOUND),
   ) {
     const { isRgb } = file;
@@ -242,8 +248,9 @@ export class Windows {
     const sights = this.sights();
     if (sights.length === 0) return;
     const { signal } = this.end;
+    const question = { isGlance: false };
     const look = (sight: InSight) =>
-      patiently(() => this.source.contrastInSight(channel, sight, signal), signal);
+      patiently(() => this.source.contrastInSight(channel, sight, question, signal), signal);
     await this.find(channel, "In view", async () => {
       const window = combined(await Promise.all(sights.map(look)), oneOfBoth)?.window;
       if (window && areSame(sights, this.sights())) {
@@ -434,12 +441,23 @@ export class Windows {
     });
   }
 
+  /** The slice across z on screen, if that is there before the coarser levels. */
+  private sliceMeanwhile(): InSight | null {
+    const [slice] = waitsForLevels(this.file) ? this.sights("z") : [];
+    return slice ? { ...slice, level: 0 } : null;
+  }
+
   /** Looks at a few places, so that there is a picture soon. If there are more to look at, the
    * window that they give holds until `search` has found the right one. */
   private glance(channel: number): void {
     if (this.glances.has(channel)) return;
     const began = performance.now();
-    const glance = this.source.contrast(channel, { isGlance: true }, this.end.signal);
+    const { signal } = this.end;
+    const question = { isGlance: true };
+    const slice = this.sliceMeanwhile();
+    const glance = slice
+      ? this.source.contrastInSight(channel, slice, question, signal)
+      : this.source.contrast(channel, question, signal);
     this.glances.set(
       channel,
       glance.catch(() => null),
@@ -453,7 +471,7 @@ export class Windows {
       const { range: seen, window: auto, isFinal, looksLikeLabels } = contrast;
       this.note(channel, isFinal ? { seen, auto, looksLikeLabels } : { seen });
       const show = () => this.show(channel, contrast.window, !contrast.isFinal);
-      const isQuick = performance.now() - began < QUICK_MS;
+      const isQuick = !slice && performance.now() - began < QUICK_MS;
       if (isQuick && !contrast.isFinal) this.later(SOON_MS, show);
       else show();
     };

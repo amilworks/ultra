@@ -22,7 +22,8 @@
 //!
 //! Nothing can be shown without a window, and on a slow line all of this takes a second or
 //! more. So there is also a glance: the same at three places. Mostly it says nearly the same,
-//! but it may miss what is rare.
+//! but it may miss what is rare. A slice may be there before the server has computed the coarse
+//! level, which can take many seconds. Then a glance is at three places of that slice.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -65,6 +66,8 @@ pub struct Contrast {
 pub enum Extent {
     /// Three places, for the first picture.
     Glance,
+    /// Three places of what is on screen, in the level it is drawn from and no other.
+    GlanceAt(InSight),
     /// As much as it takes.
     Full,
     /// Only what is on screen.
@@ -87,7 +90,7 @@ impl Extent {
     const fn finest(self) -> usize {
         match self {
             Self::Glance | Self::Full => 0,
-            Self::Sight(sight) => sight.level as usize,
+            Self::GlanceAt(sight) | Self::Sight(sight) => sight.level as usize,
         }
     }
 
@@ -95,7 +98,8 @@ impl Extent {
     fn region(self, info: &SourceInfo, grid: &Grid, channel: u32) -> Region {
         match self {
             Self::Glance | Self::Full => grid.all(0, channel),
-            Self::Sight(InSight { time, ends, .. }) => {
+            Self::GlanceAt(sight) | Self::Sight(sight) => {
+                let InSight { time, ends, .. } = sight;
                 let geometry = info.levels.get(grid.level as usize).map(|level| level.geometry);
                 let geometry = geometry.unwrap_or(LevelGeometry::base(UVec3::ZERO));
                 grid.within(time, channel, &geometry, ends)
@@ -186,10 +190,12 @@ pub(crate) fn overview(
     extent: Extent,
     there: u32,
 ) -> Option<(BTreeSet<ChunkId>, Look)> {
-    if matches!(extent, Extent::Sight(sight) if sight.time >= info.times) {
+    if matches!(extent, Extent::GlanceAt(at) | Extent::Sight(at) if at.time >= info.times) {
         return None;
     }
     let grids = grids.get(extent.finest()..)?;
+    // The server may have yet to compute the others.
+    let grids = if let Extent::GlanceAt(_) = extent { grids.get(..1)? } else { grids };
     // A coarse sample may reach beyond the data, and over a box that holds none.
     if extent.region(info, grids.first()?, channel).is_empty() {
         return None;
@@ -198,7 +204,7 @@ pub(crate) fn overview(
     let grid = grids.iter().rfind(is_enough).or(grids.first())?;
     let region = extent.region(info, grid, channel);
     let most = match extent {
-        Extent::Glance => FEW,
+        Extent::Glance | Extent::GlanceAt(_) => FEW,
         Extent::Full | Extent::Sight(_) => CHUNKS,
     };
     let chunks = several(grid, OVERVIEW / grid.chunk_bytes.max(1), most);
@@ -207,7 +213,7 @@ pub(crate) fn overview(
     let ([times, ..], [together, ..]) = (grid.size, grid.chunk);
     let times = match extent {
         Extent::Glance => times.min(there),
-        Extent::Full | Extent::Sight(_) => times,
+        Extent::GlanceAt(_) | Extent::Full | Extent::Sight(_) => times,
     };
     // What is there only for a moment is found the sooner, the more time points are looked at.
     // There are three, or as many as can be seen as a whole. If all chunks are needed anyway,
@@ -219,7 +225,7 @@ pub(crate) fn overview(
     let moment = |i: u64| u32::try_from(i * last / (looks - 1).max(1)).unwrap_or(0);
     let moments: Vec<u32> = match extent {
         Extent::Glance | Extent::Full => (0..looks).map(moment).collect(),
-        Extent::Sight(sight) => vec![sight.time],
+        Extent::GlanceAt(sight) | Extent::Sight(sight) => vec![sight.time],
     };
     if moments.is_empty() {
         return None;
@@ -231,7 +237,7 @@ pub(crate) fn overview(
 /// Where the second look goes after this first one, if there is one.
 fn closer<'a>(grids: &'a [Grid], overview: &Look, extent: Extent) -> Option<&'a Grid> {
     let most = match extent {
-        Extent::Glance => LARGEST_AT_A_GLANCE,
+        Extent::Glance | Extent::GlanceAt(_) => LARGEST_AT_A_GLANCE,
         Extent::Full | Extent::Sight(_) => LARGEST_FINE,
     };
     let finest = extent.finest();
@@ -248,11 +254,15 @@ impl Survey {
         there: u32,
     ) -> Option<(BTreeSet<ChunkId>, Self)> {
         let (needed, look) = overview(info, grids, channel, extent, there)?;
-        let is_final = extent != Extent::Glance || {
-            // With the same chunks, a glance looks at the same samples.
-            let is_full = needed == overview(info, grids, channel, Extent::Full, there)?.0;
-            let goes_closer = |extent| closer(grids, &look, extent).is_some();
-            is_full && goes_closer(extent) == goes_closer(Extent::Full)
+        let is_final = match extent {
+            Extent::Glance => {
+                // With the same chunks, a glance looks at the same samples.
+                let is_full = needed == overview(info, grids, channel, Extent::Full, there)?.0;
+                let goes_closer = |extent| closer(grids, &look, extent).is_some();
+                is_full && goes_closer(extent) == goes_closer(Extent::Full)
+            }
+            Extent::GlanceAt(_) => false,
+            Extent::Full | Extent::Sight(_) => true,
         };
         let can_be_labels = info.semantics == Semantics::Intensity
             && info.channels.len() == 1

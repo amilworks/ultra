@@ -27,7 +27,7 @@ use super::*;
 use crate::{
     frame::{Page, PageEntry, Pass, PassKind},
     report::{ChannelReport, State, ViewportReport},
-    testing::{ROUND, limits, look_at, source, stage},
+    testing::{ROUND, computed, limits, look_at, source, stage},
 };
 
 /// 512 × 384 × 48, four levels, stored plane by plane.
@@ -701,6 +701,54 @@ fn a_lost_connection_is_no_problem_while_nothing_is_missing() {
     sim.planner.gesture(0, Gesture::Fit);
     sim.plan();
     assert_eq!((sim.report(0).state, sim.last.report.problem), (State::Complete, None));
+}
+
+/// The server reads the whole volume for the first parts that it computes. Beside them it may read
+/// a little for a slice, but not a large part of the file for another one, or for the volume.
+#[test]
+fn what_would_hold_up_the_first_parts_waits_for_them() {
+    let looks = [Look::Z, Look::Y, Look::X, Look::Volume];
+    let open = |info| Simulation { dense: true, ..Simulation::new(info, &looks, limits(256)) };
+    let answer_ms = |job: &Job| if job.request.key.level > 0 { 9999.0 } else { 20.0 };
+    let states = |sim: &Simulation| [0, 1, 2, 3].map(|at| sim.report(at).state);
+
+    // Stored in tiles that are wide and low. A slice across y needs a sixth of the file, and one
+    // across x a half.
+    let mut info = computed(UVec3::new(512, 384, 100), &[UVec3::ONE, UVec3::splat(4)]);
+    info.levels[0].chunk = ChunkShape { x: 256, y: 64, z: 1, c: 1, t: 1 };
+    let mut sim = open(info.clone());
+    sim.watch(2000.0, answer_ms, |_| {});
+    assert_eq!(states(&sim), [State::Complete, State::Complete, State::Loading, State::Loading]);
+    sim.settle();
+    assert_eq!(states(&sim), [State::Complete; 4]);
+
+    // Nothing waits for what does not come at all, however much of the file it needs.
+    info.levels[0].chunk = ChunkShape { x: 512, y: 384, z: 1, c: 1, t: 1 };
+    let mut sim = Simulation { broken: Some(|key| key.level > 0), ..open(info) };
+    sim.settle();
+    assert_eq!(states(&sim), [State::Complete; 4]);
+
+    // First parts that are stored are no work for the server. Across x is a quarter of this file.
+    let mut sim = open(source(UVec3::new(256, 384, 100), &[UVec3::ONE, UVec3::splat(4)]));
+    sim.watch(2000.0, answer_ms, |_| {});
+    assert_eq!(states(&sim)[1..3], [State::Complete; 2]);
+
+    // Details from a smaller level that is stored are read from there, and not from level 0.
+    let mut info = computed(UVec3::new(4096, 3072, 16), &[1, 8, 32].map(UVec3::splat));
+    info.levels[1].computed = false;
+    let mut sim = open(info);
+    sim.watch(2000.0, |job| if job.request.key.level > 1 { 9999.0 } else { 20.0 }, |_| {});
+    assert_eq!(states(&sim)[0], State::Complete);
+}
+
+/// Otherwise it would wait for those that the other viewports show in between.
+#[test]
+fn a_slice_takes_the_turn_of_the_level_in_between_that_it_leaves_out() {
+    let info = computed(UVec3::new(512, 512, 128), &ROUND);
+    let mut sim = Simulation::new(info, &[Look::Y, Look::Z], limits(256));
+    sim.send(|job| job.request.key.level == 3);
+    let levels: Vec<_> = sim.open.iter().map(|job| job.request.key.level).collect();
+    assert_eq!(levels[..5], [0, 0, 0, 0, 2], "{:?}", sim.open);
 }
 
 #[test]

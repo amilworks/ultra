@@ -231,11 +231,14 @@ not how many samples it has: a hundred cells may have as many as one speck of du
 
 **At a glance.** Nothing can be shown without a window, and on a slow line all of this takes a
 second or more. So the reader also answers sooner: it takes the same steps with three chunks in
-the overview, and does not look closer at a chunk above 2 MiB. Such a window is shown until the
-full look is over, which begins when the slices on screen have arrived. If a full look would
-need no more chunks, the glance is one, and nothing changes afterwards. That is so for most
-files. While the server still unpacks a series, the glance is content with the time points that are
-there already. The full look waits for the others, so the window it finds is the same as always.
+the overview, and does not look closer at a chunk above 2 MiB. If the server has yet to compute
+the overview, which may take it many seconds, a slice across z is on screen long before. Then the
+three chunks are some of what is in sight of that slice in level 0, and no others are looked at.
+Such a window is shown until the full look is over, which begins when the slices on screen have
+arrived. If a full look would need no more chunks, the glance is one, and nothing changes
+afterwards. That is so for most pictures with one slice. While the server still unpacks a series,
+the glance is content with the time points that are there already. The full look waits for the
+others, so the window it finds is the same as always.
 
 Samples without a value do not count. If both ends are the same, the range of all codes takes
 their place. In an RGB source the window begins at 0, even if nothing is that dark. There is no
@@ -383,10 +386,13 @@ Values are never interpolated between slices. A slice view shows slices that exi
 **Level.** A level is fine enough if on both in-plane axes its samples are at most one device
 pixel wide, or as fine as those of level 0. The engine shows the coarsest one of these that
 keeps every slice, as long as a pixel is at most four of its samples wide on both axes.
-Otherwise it shows the coarsest one that is fine enough. A level that has no sample at the
-focus slice, or at one of the slices of a slab, as in a cropped pyramid, is not used for it.
-Lengths that differ by up to 1 % count as equal here, because factors of levels are often not
-exact.
+Otherwise it shows the coarsest one that is fine enough. If the server would have to compute this
+level from a stack, and there is less of level 0 to load, the engine shows level 0, here too as
+long as a pixel is at most four of its samples wide. What there is to load is counted for the size
+of the viewport, on average over all places, so that the level stays the same while somebody drags
+the slice. A level that has no sample at the focus slice, or at one of the slices of a slab, as in
+a cropped pyramid, is not used for it. Lengths that differ by up to 1 % count as equal here,
+because factors of levels are often not exact.
 
 If a channel is compared with a threshold, the engine shows the finest level of which a pixel is at
 most four samples wide on both axes: the samples of the others are averages, which lie on one side

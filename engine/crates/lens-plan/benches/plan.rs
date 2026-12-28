@@ -22,6 +22,7 @@ fn cube(edge: u32, channels: usize, times: u32) -> SourceInfo {
             chunk: ChunkShape { x: 64, y: 64, z: 64, c: 1, t: 1 },
             container: None,
             reduction: Reduction::Mean,
+            computed: false,
         })
         .collect();
     SourceInfo {

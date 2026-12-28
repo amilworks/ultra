@@ -112,7 +112,7 @@ impl<F: Fn(At) -> f64> Data<F> {
 
 fn level(geometry: LevelGeometry) -> Level {
     let chunk = ChunkShape { x: 64, y: 64, z: 64, c: 1, t: 1 };
-    Level { geometry, chunk, container: None, reduction: Reduction::Unknown }
+    Level { geometry, chunk, container: None, reduction: Reduction::Unknown, computed: false }
 }
 
 /// The grey level of a pixel, `None` where there is no value or no data.

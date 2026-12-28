@@ -1,14 +1,14 @@
 //! Slices and slabs.
 
 use lens_core::{
-    BrickShape, Layout, LevelGeometry, SourceInfo,
+    BrickShape, Layout, Level, LevelGeometry, SourceInfo,
     camera::{Extent, PlaneFrame},
     glam::{DVec2, DVec3},
     num,
     view::Slab,
 };
 
-use super::{BrickBox, NEARLY, is_finest};
+use super::{BrickBox, InSight, NEARLY, Purpose, is_finest, stages};
 
 /// The most samples per pixel, along one axis, that are read to keep every slice of a
 /// pyramid that also shrinks along the normal.
@@ -49,6 +49,45 @@ impl PlaneSight<'_> {
     /// Samples of a level per device pixel, to the right and down.
     pub(crate) fn footprint(&self, level: &LevelGeometry) -> DVec2 {
         self.layout.pick((self.frame.du + self.frame.dv).abs() / level.scale)
+    }
+
+    /// Whether no more samples of a level lie in a pixel than may be read for one.
+    fn is_near(&self, level: &LevelGeometry) -> bool {
+        (self.footprint(level) * NEARLY).cmple(DVec2::splat(DETOUR)).all()
+    }
+
+    /// Samples in the chunks that a viewport of this size needs of a level, on average over all
+    /// places. With those that are in sight, the level would change while somebody drags a slice.
+    fn usual_cost(&self, level: &Level) -> f64 {
+        let (PlaneFrame { du, dv, .. }, pixels) = (self.frame, self.extent.device());
+        let slab = self.layout.normal.unit() * self.slab.slices.as_dvec3();
+        let seen = ((du * pixels.x + dv * pixels.y).abs() + slab) / level.geometry.scale;
+        // The chunks at its edges count as a whole.
+        let touched = seen.max(DVec3::ONE) - 1.0 + level.chunk_size().as_dvec3();
+        touched.min(level.geometry.size.as_dvec3()).element_product()
+    }
+
+    /// Whether level 0 is less to load than this one, which the server would have to compute. It
+    /// does so in boxes that hold many slices each.
+    pub(super) fn prefers_base(&self, level: u32) -> bool {
+        let levels = &self.info.levels;
+        levels.first().zip(levels.get(level as usize)).is_some_and(|(base, other)| {
+            other.computed
+                && self.is_near(&base.geometry)
+                && self.usual_cost(base) < self.usual_cost(other)
+        })
+    }
+
+    /// Whether the level in between does not pay, because the server would have to compute more than
+    /// half as much of it as there is of the wanted one.
+    pub(super) fn is_straight(&self, levels: &[InSight]) -> bool {
+        let find = |wanted| {
+            let at = stages(levels.len()).find(|(purpose, _)| *purpose == wanted)?.1;
+            self.info.levels.get(levels.get(at)?.level as usize)
+        };
+        find(Purpose::Preview).zip(find(Purpose::Wanted)).is_some_and(|(preview, wanted)| {
+            preview.computed && 2.0 * self.usual_cost(preview) > self.usual_cost(wanted)
+        })
     }
 
     /// The level-0 slices of the slab, first and end.
@@ -144,10 +183,8 @@ impl PlaneSight<'_> {
                     || levels.first().is_some_and(|finest| is_finest(level, finest, axis))
             })
         };
-        let keeps_slices = |level: &LevelGeometry| {
-            level.scale[normal] * NEARLY <= 1.0
-                && (self.footprint(level) * NEARLY).cmple(DVec2::splat(DETOUR)).all()
-        };
+        let keeps_slices =
+            |level: &LevelGeometry| level.scale[normal] * NEARLY <= 1.0 && self.is_near(level);
         let is_good = |level: &LevelGeometry| sharp(level) && keeps_slices(level);
         let coarsest = levels.iter().rposition(sharp).unwrap_or(0);
         if self.compares {
@@ -165,16 +202,19 @@ impl PlaneSight<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
     use crate::{
         sight::Sight,
-        testing::{ROUND, extent, source},
+        testing::{ROUND, computed, extent, source},
     };
     use lens_core::{
         Axis,
         camera::PlaneCamera,
         geometry::ScreenAxis,
         glam::{IVec3, UVec3},
+        source::ChunkShape,
         view::Projection,
     };
     use proptest::prelude::*;
@@ -231,6 +271,82 @@ mod tests {
         assert_eq!(level(4.0, 400), (0, false), "level 0 keeps every slice");
         assert_eq!(level(4.0, 20), (2, true), "too many bricks");
         assert_eq!(level(8.0, 400), (3, false), "too many samples per pixel");
+    }
+
+    /// The server computes the others in boxes that hold many slices each.
+    #[test]
+    fn a_slice_of_level_0_is_shown_if_it_is_less_to_load() {
+        let mut info = computed(UVec3::new(2048, 2048, 160), &FLAT);
+        let level = |info: &SourceInfo, scale, room| {
+            let sight = Sight::Plane(plane(info, scale, extent(500.0, 500.0), Slab::default()));
+            let choice = sight.choose(PLANAR, room, 0);
+            (choice.levels[0].level, choice.is_limited())
+        };
+        assert_eq!([2.0, 4.0].map(|scale| level(&info, scale, 400)), [(0, false); 2]);
+        assert_eq!(level(&info, 4.0, 20), (2, false), "too many bricks");
+        assert_eq!(level(&info, 5.0, 400), (2, false), "too many samples per pixel");
+        for level in &mut info.levels {
+            level.chunk.z = 1;
+        }
+        assert_eq!(level(&info, 4.0, 400), (2, false), "that is less to load");
+
+        let mut stored = computed(UVec3::new(2048, 2048, 160), &FLAT);
+        for level in &mut stored.levels {
+            level.computed = false;
+        }
+        assert_eq!([2.0, 4.0].map(|scale| level(&stored, scale, 400)), [(1, false), (2, false)]);
+    }
+
+    /// With four samples of level 0 in a pixel, a viewport of 500 pixels touches tiles with 2255 of
+    /// them along an axis on average, and boxes with 627 samples of level 2.
+    #[test]
+    fn whole_chunks_are_loaded_of_every_level() {
+        let level = |edge, slices, boxes| {
+            let mut info = computed(UVec3::new(edge, edge, 160), &FLAT);
+            for level in &mut info.levels[1..] {
+                level.chunk.z = boxes;
+            }
+            let slab = Slab { slices: UVec3::new(1, 1, slices), ..Slab::default() };
+            let sight = Sight::Plane(plane(&info, 4.0, extent(500.0, 500.0), slab));
+            sight.choose(PLANAR, 400, 0).levels[0].level
+        };
+        assert_eq!([12, 13].map(|boxes| level(4096, 1, boxes)), [2, 0], "slices in a box");
+        assert_eq!([15, 17].map(|boxes| level(1024, 1, boxes)), [2, 0], "a picture as a whole");
+        assert_eq!(level(4096, 4, 32), 2, "a slab needs more tiles, and the same boxes");
+    }
+
+    /// With five images, one of them is about as much to load as the boxes of the next level.
+    #[test]
+    fn a_slice_that_is_dragged_keeps_its_level() {
+        let mut info = computed(UVec3::new(4096, 4096, 5), &FLAT);
+        info.levels[0].chunk = ChunkShape { x: 1024, y: 1024, z: 1, c: 1, t: 1 };
+        for scale in [2.0, 2.5, 3.0, 3.5, 4.0] {
+            let level = |step| {
+                let mut sight = plane(&info, scale, extent(700.0, 450.0), Slab::default());
+                sight.frame.origin += DVec3::new(64.0, 48.0, 0.0) * f64::from(step);
+                Sight::Plane(sight).choose(PLANAR, 400, 0).levels[0].level
+            };
+            let levels: BTreeSet<u32> = (-15..15).map(level).collect();
+            assert_eq!(levels.len(), 1, "{levels:?} with {scale} samples in a pixel");
+        }
+    }
+
+    /// Nobody waits for something better that takes as long as the best. There is a little less
+    /// than half as much to load of level 2 as there is of level 0, or a little more.
+    #[test]
+    fn a_level_in_between_that_does_not_pay_is_left_out() {
+        let loaded = |boxes, is_computed| {
+            let mut info = computed(UVec3::new(2048, 2048, 160), &ROUND);
+            for level in &mut info.levels[1..] {
+                (level.chunk.z, level.computed) = (boxes, is_computed);
+            }
+            let sight = Sight::Plane(plane(&info, 1.0, extent(900.0, 900.0), Slab::default()));
+            let choice = sight.choose(PLANAR, 400, 0);
+            choice.loaded().map(|(_, seen)| seen.level).collect::<Vec<_>>()
+        };
+        assert_eq!(loaded(5, true), [3, 2, 0]);
+        assert_eq!(loaded(6, true), [3, 0]);
+        assert_eq!(loaded(6, false), [3, 2, 0], "the server has it at hand");
     }
 
     #[test]

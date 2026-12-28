@@ -88,12 +88,15 @@ pub(crate) struct Choice {
     pub(crate) left_out: u64,
     /// A few bricks of a finer level. They tell whether most of it takes no memory.
     pub(crate) sample: Option<InSight>,
+    /// Whether the level in between is left out, because it does not pay.
+    pub(crate) is_straight: bool,
 }
 
 impl Choice {
     /// Whether a finer level would suit the pixels, but does not fit into memory.
     pub(crate) fn is_limited(&self) -> bool {
-        self.left_out > 0 || self.levels.first().map(|wanted| wanted.level) != self.best
+        let is_coarser = |wanted: &InSight| Some(wanted.level) > self.best;
+        self.left_out > 0 || self.levels.first().map_or(self.best.is_some(), is_coarser)
     }
 
     /// Whether it is finer than its size allows, or may become so.
@@ -107,6 +110,7 @@ impl Choice {
         let sparse = self.levels.iter().take_while(|seen| seen.sparse.is_some()).count();
         let (sparse, others) = self.levels.split_at(sparse);
         stages(others.len())
+            .filter(|(purpose, _)| !self.is_straight || *purpose != Purpose::Preview)
             .filter_map(|(purpose, at)| Some((purpose, others.get(at)?)))
             .chain(sparse.iter().rev().map(|seen| (Purpose::Sparse, seen)))
     }
@@ -219,10 +223,17 @@ impl<'a> Sight<'a> {
         candidates.drain(..coarser.min(candidates.len().saturating_sub(1)));
         let numbers: Vec<u32> = levels.iter().map(|(number, _)| *number).collect();
         let best = candidates.first().and_then(|&at| numbers.get(at)).copied();
+        let base = match self {
+            // Whoever asks for a coarser one would get level 0 again, and `save` would never end.
+            Self::Plane(sight) if coarser == 0 => {
+                best.filter(|best| *best > 0 && sight.prefers_base(*best)).map(|_| 0)
+            }
+            _ => None,
+        };
 
         let mut seen: BTreeMap<u32, Option<InSight>> = BTreeMap::new();
-        for wanted in &candidates {
-            let below = numbers.get(*wanted..).unwrap_or_default();
+        for wanted in base.into_iter().chain(candidates) {
+            let below = numbers.get(wanted..).unwrap_or_default();
             let mut needed = 0;
             let fits = stages(below.len()).filter_map(|(_, at)| below.get(at)).all(|&level| {
                 let seen = seen.entry(level).or_insert_with(|| self.bricks(level, brick, room));
@@ -231,14 +242,18 @@ impl<'a> Sight<'a> {
                 needed <= room
             });
             if fits {
-                let levels = below
+                let levels: Vec<InSight> = below
                     .iter()
                     .filter_map(|&level| {
                         let known = seen.remove(&level).flatten();
                         known.or_else(|| self.bricks(level, brick, u64::MAX))
                     })
                     .collect();
-                return Choice { levels, best, ..Choice::default() };
+                let is_straight = match self {
+                    Self::Plane(sight) => sight.is_straight(&levels),
+                    Self::Volume(_) => false,
+                };
+                return Choice { levels, best, is_straight, ..Choice::default() };
             }
         }
 

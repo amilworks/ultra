@@ -481,8 +481,10 @@ describe("a question", () => {
     await show(world);
     const sight = { time: 0, level: 1, from: [0, 0, 3], to: [40, 30, 4] } satisfies InSight;
     const answer = world.engine.contrastInSight(1, sight);
-    const [{ id, ...asked }] = world.datas[1].all("contrastInSight");
-    expect(asked).toEqual({ kind: "contrastInSight", channel: 1, sight });
+    void world.engine.contrastInSight(1, sight, { isGlance: true });
+    const [{ id, ...asked }, { isGlance }] = world.datas[1].all("contrastInSight");
+    expect(asked).toEqual({ kind: "contrastInSight", channel: 1, sight, isGlance: false });
+    expect(isGlance).toBe(true);
     world.datas[1].say({ kind: "contrast", id, contrast: null });
     await expect(answer).resolves.toBeNull();
     const broken = world.engine.contrastInSight(1, { ...sight, from: [0, 0, -1] });

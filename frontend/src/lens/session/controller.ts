@@ -6,6 +6,7 @@ import { pause } from "../engine/http";
 import type { Contrast, Failure, LensDocument, Report, Vec3 } from "../engine/protocol";
 import { NOTHING_FOUND, widened, type ChannelFindings } from "../model/contrast";
 import { firstState } from "../model/first";
+import { firstSlice, waitsForLevels } from "../model/inSight";
 import { canBeSeenWhole, isBlackAndWhite, namesLabels } from "../model/labels";
 import { lookWithThreshold, openSaved } from "../model/mask";
 import {
@@ -232,7 +233,10 @@ const namesOf = (key: string, facts: Facts, { opened }: LensFile): Shown["names"
 /** Looks at the samples of a file that may turn out to hold labels, before anything of it is seen.
  * What a glance leaves open, a full look says. That takes longer, and it would wait for what the
  * server still unpacks. So the picture does not wait for it then, nor if the glance has seen only
- * black and white, and for both looks it waits no more than a while. They go on beside it. */
+ * black and white, and for both looks it waits no more than a while. They go on beside it.
+ *
+ * Where the coarser levels have yet to be computed, the glance is at one slice. Whoever shows the
+ * file then needs one at the slice on screen, which may be another one. */
 const lookAhead = async (
   { engine }: Seat,
   file: LensFile,
@@ -241,15 +245,19 @@ const lookAhead = async (
 ): Promise<Ahead> => {
   const looks: Looks = {};
   const late = pause(LOOK_MS, signal).then(() => undefined);
+  const inTime = (answer: Promise<Contrast | null>): Promise<Ahead["said"]> =>
+    Promise.race([answer, late]).catch(() => undefined);
   /** What a look says, if it does so in time. */
   const look = (kind: keyof Looks): Promise<Ahead["said"]> => {
     const answer = engine.contrast(0, { isGlance: kind === "glance" }, signal);
     looks[kind] = answer;
     // Whoever asks again after a failure may have more luck.
     answer.catch(() => (looks[kind] = undefined));
-    return Promise.race([answer, late]).catch(() => undefined);
+    return inTime(answer);
   };
-  const glance = await look("glance");
+  const glance = await (waitsForLevels(file)
+    ? inTime(engine.contrastInSight(0, firstSlice(file), { isGlance: true }, signal))
+    : look("glance"));
   const isLeftOpen =
     glance === null || (glance?.looksLikeLabels === null && !isBlackAndWhite(file, glance));
   if (!isLeftOpen || ultra?.preparing) return { said: glance, looks };

@@ -55,6 +55,7 @@ impl Volume {
                 chunk: ChunkShape { x: 64, y: 64, z: 64, c: 1, t: 1 },
                 container: None,
                 reduction: Reduction::None,
+                computed: false,
             }],
             registration: Registration::Declared,
             channels: vec![ChannelInfo::default()],

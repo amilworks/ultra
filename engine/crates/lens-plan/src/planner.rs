@@ -159,6 +159,11 @@ impl<'s, 'a> Want<'s, 'a> {
         })
     }
 
+    /// Samples that the server reads from the file.
+    fn reads(&self) -> u64 {
+        self.scene.reads(self.seen)
+    }
+
     /// Among those of a class, the next step comes first, and then one viewport after the other.
     fn rank(&self) -> (i32, usize, Purpose) {
         (self.steps, self.scene.turn, self.purpose)
@@ -515,7 +520,12 @@ impl Planner {
         }
         // Portions of an earlier moment that have not been requested yet come first, too.
         let is_next = !coming.is_empty() || target != asked;
+        let given_up = |id: &BrickId| blocks.is_lost(&self.loader, *id);
+        let most = most_read(&wants, scenes.len(), given_up);
+        let is_computing = most < u64::MAX;
         for want in &wants {
+            let is_detail = matches!(want.purpose, Purpose::Preview | Purpose::Wanted);
+            let is_late = is_detail && want.reads() > most;
             let urgency = want.urgency(now < scrubs_until, is_next, view.playing.is_some());
             // More detail than the size allows gives way to everything that somebody waits for, and
             // what comes after that does, too.
@@ -523,6 +533,12 @@ impl Planner {
             if urgency == Urgency::Finer && others.any(|wish| self.loader.is_awaited(wish)) {
                 break;
             }
+            let urgency = match urgency {
+                _ if is_late => Urgency::Guess,
+                // The line is idle until the server has computed the first parts.
+                Urgency::Wanted if is_computing && want.scene.normal().is_some() => Urgency::Slice,
+                urgency => urgency,
+            };
             want.missing.iter().for_each(|id| wishes.add(*id, urgency));
         }
         let changes = self.loader.update(&wishes.list, now);
@@ -686,6 +702,8 @@ fn wants<'s, 'a>(
             (Purpose::Preview | Purpose::Wanted, true) if is_sought => Class::Sought,
             (Purpose::Preview, true) => Class::SlicePreview,
             (Purpose::Preview, false) => Class::VolumePreview,
+            // It takes the turn of the level in between if that is left out.
+            (Purpose::Wanted, true) if scene.choice.is_straight => Class::SlicePreview,
             (Purpose::Wanted | Purpose::Sparse, true) => Class::Slice,
             (Purpose::Wanted, false) => Class::Volume,
             (Purpose::Sparse, false) => Class::Finer,
@@ -714,6 +732,21 @@ fn next_time(info: &SourceInfo, now: Moment, heading: Heading) -> Option<Moment>
     let Course { direction, .. } = heading.time;
     let time = now.time.checked_add_signed(direction).filter(|time| *time < info.times)?;
     (direction != 0).then_some(Moment { time, ..now })
+}
+
+/// The most that may be read from the file for details, in samples. There is no limit, unless the
+/// server has yet to compute first parts from it.
+///
+/// Both share the disk. Details that need it for a time D, beside first parts that need it for F,
+/// are there after 2 D instead of F + D. But the first parts of all `viewports` come later by D. So
+/// it pays if D is less than F / (`viewports` + 1).
+fn most_read(wants: &[Want<'_, '_>], viewports: usize, given_up: impl Fn(&BrickId) -> bool) -> u64 {
+    let is_coming = |want: &&Want<'_, '_>| {
+        let is_first = want.purpose == Purpose::First && want.steps == 0;
+        is_first && want.scene.is_computed(want.seen) && !want.missing.iter().all(&given_up)
+    };
+    let reads = wants.iter().filter(is_coming).map(Want::reads).max();
+    reads.map_or(u64::MAX, |reads| reads / (viewports as u64 + 1))
 }
 
 /// A viewport as it would look after one of the next steps.

@@ -185,14 +185,20 @@ describe("what the engine was asked before the file was shown", () => {
   const LIKE: FileLike = { size: [64, 64, 20], channels: [{}] };
   const WINDOW = { low: 3, high: 90 };
   const glimpse = contrastLike({ low: 5, high: 60 }, { isFinal: false });
-  const open = async (looks: { glance?: Contrast | null; full?: Promise<Contrast | null> }) => {
+  const open = async (
+    looks: { glance?: Contrast | null; full?: Promise<Contrast | null> },
+    like = LIKE,
+  ) => {
     const { glance, full } = looks;
-    const { session, engine } = sessionFor(LIKE, {}, undefined, {
+    const { session, engine } = sessionFor(like, {}, undefined, {
       looks: { glance: glance === undefined ? undefined : Promise.resolve(glance), full },
     });
     session.onReport(reportOn(session));
     await vi.advanceTimersByTimeAsync(0);
-    const asked = () => engine.contrasts.map(({ isGlance }) => (isGlance ? "glance" : "full"));
+    const asked = () =>
+      [...engine.contrasts, ...engine.contrastsInSight].map(({ isGlance }) =>
+        isGlance ? "glance" : "full",
+      );
     return { window: () => session.state.get().channels[0].window, asked };
   };
 
@@ -202,6 +208,13 @@ describe("what the engine was asked before the file was shown", () => {
     expect([known.window(), known.asked()]).toEqual([WINDOW, []]);
     expect((await open({ glance: glimpse })).asked()).toEqual(["full"]);
     expect((await open({ glance: null })).asked()).toEqual(["full"]);
+  });
+
+  it("is not asked again either for a slice that is there before the coarser levels", async () => {
+    const stack: FileLike = { ...LIKE, levels: 3, computedFrom: 1 };
+    expect((await open({}, stack)).asked()).toEqual(["glance"]);
+    const known = await open({ glance: contrastLike(WINDOW) }, stack);
+    expect([known.window(), known.asked()]).toEqual([WINDOW, []]);
   });
 
   it("is waited for if it is still on its way", async () => {

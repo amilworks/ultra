@@ -4,6 +4,7 @@ import type { ChannelReport, Contrast, DisplayWindow, Vec2 } from "../engine/pro
 import { NOTHING_FOUND } from "../model/contrast";
 import {
   chooseActive,
+  chooseDirection,
   chooseView,
   setCut,
   setLook,
@@ -130,6 +131,47 @@ describe("a channel without a window in the file", () => {
     await wait(5000);
     expect(windowOf(quick.session)).toMatchObject(final(22, 33));
     expect(changes).toHaveBeenCalledTimes(1);
+  });
+
+  describe("of a stack of which the server has yet to compute the coarser levels", () => {
+    const FLAT: FileLike = { ...ONE, levels: 3, computedFrom: 1 };
+
+    it.each([
+      ["2D", chooseView("2d")],
+      ["Slices", chooseView("slices")],
+    ])("is glanced at in the slice on screen in %s, which is there before", (_, choose) => {
+      const { session, engine } = sessionFor(FLAT);
+      session.apply(choose);
+      session.apply(setSlice(2, 7));
+      const { viewports, ...rest } = reportOn(session);
+      const coarse = viewports.map((one) => ({ ...one, detail: { ...one.detail, level: 1 } }));
+      session.onReport({ ...rest, viewports: coarse });
+      const sight = { time: 0, level: 0, from: [0, 0, 7], to: [512, 512, 8] };
+      expect(engine.contrastsInSight).toMatchObject([{ channel: 0, sight, isGlance: true }]);
+      expect(engine.contrasts).toEqual([]);
+    });
+
+    it.each([
+      ["the volume", chooseView("volume")],
+      ["slices across another axis", chooseDirection(0)],
+    ])("is glanced at as a whole for %s, which waits for the server anyway", (_, choose) => {
+      const { session, engine } = sessionFor(FLAT);
+      session.apply(choose);
+      loading(session);
+      expect(asked(engine, true)).toEqual([0]);
+      expect(engine.contrastsInSight).toEqual([]);
+    });
+
+    it("does not wait for the full look, which cannot be over soon", async () => {
+      const { session, engine } = sessionFor(FLAT);
+      loaded(session);
+      engine.contrastsInSight[0].answer(glimpse(20, 30));
+      await settled();
+      expect(windowOf(session)).toMatchObject(forNow(20, 30));
+      engine.contrasts[0].answer(found(22, 33));
+      await settled();
+      expect(windowOf(session)).toMatchObject(final(22, 33));
+    });
   });
 
   it("is looked at fully after 1 s, even if its slice is still on its way", async () => {

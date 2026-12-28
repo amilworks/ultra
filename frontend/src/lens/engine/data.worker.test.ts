@@ -222,7 +222,7 @@ describe("the data worker", () => {
     say({ kind: "measure", id: 4, channel: 1, bins: 64, range: null });
     say({ kind: "contrast", id: 6, channel: 2, isGlance: true });
     const sight = { time: 9, level: 1, from: [1, 2, 3], to: [4, 5, 6] } satisfies InSight;
-    say({ kind: "contrastInSight", id: 7, channel: 2, sight });
+    say({ kind: "contrastInSight", id: 7, channel: 2, sight, isGlance: true });
     say({ kind: "cancel", id: 6 });
     say({ kind: "otsu", id: 7, time: 9, channel: 2 });
     await settle();
@@ -231,7 +231,7 @@ describe("the data worker", () => {
       ["measure", jobOf(3), 1, 64, -5, 7],
       ["measure", jobOf(4), 1, 64, undefined, undefined],
       ["contrast", jobOf(6), 2, true],
-      ["contrastInSight", jobOf(7), 2, 9, 1, Uint32Array.of(1, 2, 3, 4, 5, 6)],
+      ["contrastInSight", jobOf(7), 2, 9, 1, Uint32Array.of(1, 2, 3, 4, 5, 6), true],
       ["cancel", jobOf(6)],
       ["otsu", jobOf(7), 9, 2],
     ]);

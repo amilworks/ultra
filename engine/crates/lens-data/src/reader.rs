@@ -268,7 +268,7 @@ impl Reader {
     pub fn contrast(&mut self, job: u64, channel: u32, extent: Extent) {
         let rank = match extent {
             // Somebody waits for it.
-            Extent::Glance | Extent::Sight(_) => GLANCE_RANK,
+            Extent::Glance | Extent::GlanceAt(_) | Extent::Sight(_) => GLANCE_RANK,
             Extent::Full => LOOK_RANK,
         };
         let there = self.dataset.times_there;

@@ -166,6 +166,8 @@ struct Fetch {
     chunk: u64,
     /// The name of what holds this chunk. Blocks with the same one go to the same worker.
     affinity: u64,
+    /// Whether the server has to compute it.
+    is_computed: bool,
 }
 
 impl Blocks<'_> {
@@ -240,6 +242,7 @@ impl Blocks<'_> {
             line_bytes: bytes(&filled),
             chunk: place(level.chunk),
             affinity: place(level.container.unwrap_or(level.chunk)),
+            is_computed: level.computed,
         }
     }
 }
@@ -309,6 +312,7 @@ impl<'a> Wishes<'a> {
             chunk_bytes: fetch.bytes,
             line_bytes: fetch.line_bytes,
             affinity: fetch.affinity,
+            is_computed: fetch.is_computed,
             urgency,
         });
     }

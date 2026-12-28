@@ -115,7 +115,8 @@ impl LensReader {
     }
 
     /// Asks for a window for what is on screen: samples of level 0 at one time point, drawn from
-    /// this level. `ends` is the first of them along x, y and z, and the one behind the last.
+    /// this level. `ends` is the first of them along x, y and z, and the one behind the last. A
+    /// glance looks at a few places of this level only.
     #[wasm_bindgen(js_name = contrastInSight)]
     pub fn contrast_in_sight(
         &mut self,
@@ -124,10 +125,12 @@ impl LensReader {
         time: u32,
         level: u32,
         ends: &[u32],
+        is_glance: bool,
     ) {
         let end = |from: usize| ends.get(from..from + 3).map_or(UVec3::ZERO, UVec3::from_slice);
         let sight = InSight { time, level, ends: [end(0), end(3)] };
-        self.reader.contrast(job.into(), channel, Extent::Sight(sight));
+        let extent = if is_glance { Extent::GlanceAt(sight) } else { Extent::Sight(sight) };
+        self.reader.contrast(job.into(), channel, extent);
     }
 
     /// Asks for the threshold that divides the samples of a channel best in two, at one time point.

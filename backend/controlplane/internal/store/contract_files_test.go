@@ -1,7 +1,9 @@
 package store
 
 import (
+	"maps"
 	"slices"
+	"testing"
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
@@ -129,6 +131,9 @@ var fileContract = []contractCase{
 		claim := <-claims
 		if claim.ResourceID == "" {
 			claim = <-claims
+		}
+		if claim.Status != domain.ResourceStatusPurging || claim.OwnerUserID != owner.userID || claim.OriginalName != file.OriginalName {
+			c.Fatalf("claimed file = %+v", claim)
 		}
 
 		renewedAt, renewed, err := c.store.RenewResourceRetentionClaim(c.Context(), file.ResourceID, claim.UpdatedAt)
@@ -258,31 +263,19 @@ var fileContract = []contractCase{
 		owner, stranger := newSomeone(), newSomeone()
 		file := c.newFile(someone{userID: owner.userID}, domain.UpsertResourceInput{})
 		inOrg := c.newFile(owner, domain.UpsertResourceInput{})
-		others := c.newFile(stranger, domain.UpsertResourceInput{})
 		for _, orgID := range []string{owner.orgID, ""} {
-			renamed, err := c.store.RenameResourceForUser(c.Context(), domain.RenameResourceInput{
-				ResourceID: file.ResourceID, UserID: owner.userID, OrgID: orgID, OriginalName: "renamed.tif",
+			updated, err := c.store.UpdateResourceForUser(c.Context(), domain.UpdateResourceInput{
+				ResourceID: file.ResourceID, UserID: owner.userID, OrgID: orgID, OriginalName: "renamed.tif", Patch: domain.JSONMap{"label": "NPH"},
 			})
 			c.must(err)
-			merged, err := c.store.MergeResourceMetadataForUser(c.Context(), domain.MergeResourceMetadataInput{
-				ResourceID: file.ResourceID, UserID: owner.userID, OrgID: orgID, Patch: domain.JSONMap{"label": "NPH"},
-			})
-			c.must(err)
-			if renamed.OriginalName != "renamed.tif" || merged.Metadata["label"] != "NPH" {
-				c.Fatalf("file = %+v, then %+v", renamed, merged)
+			if updated.OriginalName != "renamed.tif" || updated.Metadata["label"] != "NPH" {
+				c.Fatalf("file = %+v", updated)
 			}
 		}
-		_, err := c.store.RenameResourceForUser(c.Context(), domain.RenameResourceInput{
+		_, err := c.store.UpdateResourceForUser(c.Context(), domain.UpdateResourceInput{
 			ResourceID: inOrg.ResourceID, UserID: owner.userID, OrgID: stranger.orgID, OriginalName: "renamed.tif",
 		})
 		c.refuses(err, ErrNotFound)
-
-		asked := []string{" " + file.ResourceID + " ", inOrg.ResourceID, inOrg.ResourceID, others.ResourceID, domain.NewID("file"), ""}
-		existing, err := c.store.ListResourceIDsForOwner(c.Context(), " "+owner.userID+" ", " "+owner.orgID+" ", asked)
-		c.must(err)
-		if len(existing) != 2 || !existing[file.ResourceID] || !existing[inOrg.ResourceID] {
-			c.Fatalf("files of the owner = %v", existing)
-		}
 	}},
 
 	{"a shared file can be read until the share is revoked", func(c contract) {
@@ -335,30 +328,91 @@ var fileContract = []contractCase{
 		c.lists(grants("active"))
 	}},
 
-	{"a public file can be read by anybody until it is private again", func(c contract) {
-		owner := newSomeone()
-		file := c.newFile(owner, domain.UpsertResourceInput{OriginalName: "al-co-w.tdb"})
-		grant, err := c.store.CreateResourceShareGrant(c.Context(), domain.CreateResourceShareGrantInput{
-			ResourceID: file.ResourceID, OwnerUserID: owner.userID, OwnerOrgID: owner.orgID, Public: true, GranteeOrgID: owner.orgID,
-		})
-		c.must(err)
-		if grant.GranteeUserID != domain.PublicResourceGranteeUserID || grant.GranteeOrgID != "" {
-			c.Fatalf("public grant = %+v", grant)
+	{"a share is for a person, an organization or everybody", func(c contract) {
+		owner, member, stranger := newSomeone(), newSomeone(), newSomeone()
+		people := []struct {
+			name string
+			someone
+		}{
+			{"member", member},
+			{"colleague", someone{userID: domain.NewID("user"), orgID: member.orgID}},
+			{"member elsewhere", someone{userID: member.userID, orgID: stranger.orgID}},
+			{"member alone", someone{userID: member.userID}},
+			{"owner elsewhere", someone{userID: owner.userID, orgID: stranger.orgID}},
+			{"stranger", stranger},
 		}
-		readers := []someone{newSomeone(), {userID: domain.NewID("user")}}
-		for _, reader := range readers {
-			_, err := c.store.GetResourceForUser(c.Context(), file.ResourceID, reader.userID, reader.orgID)
+		file, inFolder := c.newFile(owner, domain.UpsertResourceInput{}), c.newFile(owner, domain.UpsertResourceInput{})
+		folder := c.addFiles(c.newFolder(owner, domain.CreateResourceCollectionInput{}), inFolder.ResourceID).Collection
+		read := func(file domain.ResourceRecord) []string {
+			var readers []string
+			for _, person := range people {
+				_, err := c.store.GetResourceForUser(c.Context(), file.ResourceID, person.userID, person.orgID)
+				if err != nil {
+					c.refuses(err, ErrNotFound)
+				} else {
+					readers = append(readers, person.name)
+				}
+				if listed := c.library(person.someone, domain.ResourceListInput{}); slices.Contains(listed, file.ResourceID) != (err == nil) {
+					c.Fatalf("library of the %s = %v, opening %s: %v", person.name, listed, file.ResourceID, err)
+				}
+			}
+			return readers
+		}
+		open := func() []string {
+			var readers []string
+			for _, person := range people {
+				_, err := c.store.ListResourcesForCollectionForUser(c.Context(), domain.ResourceCollectionResourceListInput{
+					CollectionID: folder.CollectionID, UserID: person.userID, OrgID: person.orgID,
+				})
+				if err != nil {
+					c.refuses(err, ErrNotFound)
+				} else {
+					readers = append(readers, person.name)
+				}
+				if listed := c.folders(person.someone, domain.ResourceCollectionListInput{}); slices.Contains(listed, folder.CollectionID) != (err == nil) {
+					c.Fatalf("folders of the %s = %v, opening %s: %v", person.name, listed, folder.CollectionID, err)
+				}
+			}
+			return readers
+		}
+		for _, share := range []struct {
+			userID, orgID string
+			public        bool
+			readers       []string
+		}{
+			{userID: member.userID, readers: []string{"member", "member elsewhere", "member alone"}},
+			{userID: member.userID, orgID: member.orgID, readers: []string{"member"}},
+			{orgID: member.orgID, readers: []string{"member", "colleague"}},
+			{public: true, orgID: member.orgID, readers: []string{"member", "colleague", "member elsewhere", "member alone", "owner elsewhere", "stranger"}},
+		} {
+			grant, err := c.store.CreateResourceShareGrant(c.Context(), domain.CreateResourceShareGrantInput{
+				ResourceID: file.ResourceID, OwnerUserID: owner.userID, OwnerOrgID: owner.orgID,
+				GranteeUserID: share.userID, GranteeOrgID: share.orgID, Public: share.public,
+			})
 			c.must(err)
-			c.lists(c.library(reader, domain.ResourceListInput{}), file.ResourceID)
-		}
-		_, err = c.store.RevokeResourceShareGrant(c.Context(), domain.RevokeResourceShareGrantInput{
-			ResourceID: file.ResourceID, GrantID: grant.GrantID, OwnerUserID: owner.userID, OwnerOrgID: owner.orgID,
-		})
-		c.must(err)
-		for _, reader := range readers {
-			_, err := c.store.GetResourceForUser(c.Context(), file.ResourceID, reader.userID, reader.orgID)
-			c.refuses(err, ErrNotFound)
-			c.lists(c.library(reader, domain.ResourceListInput{}))
+			if share.public && (grant.GranteeUserID != domain.PublicResourceGranteeUserID || grant.GranteeOrgID != "") {
+				c.Fatalf("public grant = %+v", grant)
+			}
+			c.lists(read(file), share.readers...)
+			c.lists(read(inFolder))
+			_, err = c.store.RevokeResourceShareGrant(c.Context(), domain.RevokeResourceShareGrantInput{
+				ResourceID: file.ResourceID, GrantID: grant.GrantID, OwnerUserID: owner.userID, OwnerOrgID: owner.orgID,
+			})
+			c.must(err)
+			c.lists(read(file))
+
+			shared, err := c.store.CreateResourceCollectionShareGrant(c.Context(), domain.CreateResourceCollectionShareGrantInput{
+				CollectionID: folder.CollectionID, OwnerUserID: owner.userID, OwnerOrgID: owner.orgID,
+				GranteeUserID: share.userID, GranteeOrgID: share.orgID, Public: share.public,
+			})
+			c.must(err)
+			c.lists(open(), share.readers...)
+			c.lists(read(inFolder), share.readers...)
+			c.lists(read(file))
+			_, err = c.store.RevokeResourceCollectionShareGrant(c.Context(), folder.CollectionID, shared.Grant.GrantID, owner.userID, owner.orgID, time.Now())
+			c.must(err)
+			c.lists(open())
+			c.lists(read(inFolder))
 		}
 	}},
 
@@ -413,6 +467,53 @@ var fileContract = []contractCase{
 
 func collectionID(folder domain.ResourceCollectionRecord) string { return folder.CollectionID }
 
+// folderChange is something that the files of a folder remember.
+type folderChange struct {
+	event string
+	do    func(at time.Time) error
+}
+
+// folderChanges are all changes of a folder and of a file in it, in an order that works.
+func (c contract) folderChanges(folder domain.ResourceCollectionRecord, file domain.ResourceRecord) []folderChange {
+	id, userID, orgID, files := folder.CollectionID, folder.OwnerUserID, folder.OwnerOrgID, []string{file.ResourceID}
+	return []folderChange{
+		{"resource.collection_added", func(at time.Time) error {
+			_, err := c.store.AddResourcesToCollection(c.Context(), domain.AddResourcesToCollectionInput{
+				CollectionID: id, OwnerUserID: userID, OwnerOrgID: orgID, ResourceIDs: files, AddedAt: at,
+			})
+			return err
+		}},
+		{"resource.collection_renamed", func(at time.Time) error {
+			_, err := c.store.RenameResourceCollectionForUser(c.Context(), domain.RenameResourceCollectionInput{
+				CollectionID: id, UserID: userID, OrgID: orgID, Name: "Atlas", UpdatedAt: at,
+			})
+			return err
+		}},
+		{"resource.collection_deleted", func(at time.Time) error {
+			_, err := c.store.SoftDeleteResourceCollectionForUser(c.Context(), id, userID, orgID, at)
+			return err
+		}},
+		{"resource.collection_restored", func(at time.Time) error {
+			_, err := c.store.RestoreResourceCollectionForUser(c.Context(), id, userID, orgID, at)
+			return err
+		}},
+		{"resource.collection_removed", func(at time.Time) error {
+			_, err := c.store.RemoveResourcesFromCollection(c.Context(), domain.RemoveResourcesFromCollectionInput{
+				CollectionID: id, OwnerUserID: userID, OwnerOrgID: orgID, ResourceIDs: files, RemovedAt: at,
+			})
+			return err
+		}},
+	}
+}
+
+// history returns what a file remembers, from the newest.
+func (c contract) history(file domain.ResourceRecord) []domain.ResourceEventRecord {
+	c.Helper()
+	events, err := c.store.ListResourceEvents(c.Context(), file.ResourceID, 100)
+	c.must(err)
+	return events
+}
+
 // inFolder returns the ids of the files that somebody sees in a folder, in the order of the list.
 func (c contract) inFolder(folder domain.ResourceCollectionRecord, reader someone, input domain.ResourceCollectionResourceListInput) []string {
 	c.Helper()
@@ -445,9 +546,12 @@ var folderContract = []contractCase{
 		if added.AddedCount != 2 || len(added.Memberships) != 2 || added.Collection.ResourceCount != 2 {
 			c.Fatalf("added = %+v", added)
 		}
-		if again := c.addFiles(folder, ids[2], ids[1]); again.AddedCount != 1 || len(again.Memberships) != 2 || again.Collection.ResourceCount != 3 {
+		again := c.addFiles(folder, ids[2], ids[1])
+		if again.AddedCount != 1 || again.Collection.ResourceCount != 3 {
 			c.Fatalf("added again = %+v", again)
 		}
+		member := func(record domain.ResourceCollectionMembershipRecord) string { return record.ResourceID }
+		c.lists(idsOf(again.Memberships, member), ids[2], ids[1])
 		c.lists(c.inFolder(folder, owner, domain.ResourceCollectionResourceListInput{}), ids[0], ids[2], ids[1])
 		c.lists(c.inFolder(folder, owner, domain.ResourceCollectionResourceListInput{Limit: 1, Offset: 1}), ids[2])
 
@@ -469,6 +573,7 @@ var folderContract = []contractCase{
 		if found.ResourceCount != 2 {
 			c.Fatalf("folder = %+v", found)
 		}
+		c.lists(idsOf(c.takeOut(folder, ids[1], ids[2], ids[0]).Memberships, member), ids[0], ids[2], ids[1])
 	}},
 
 	{"taking files out moves a folder up only when there was one", func(c contract) {
@@ -491,6 +596,36 @@ var folderContract = []contractCase{
 		}
 	}},
 
+	{"a file remembers each change of its folder once", func(c contract) {
+		owner := newSomeone()
+		folder := c.newFolder(owner, domain.CreateResourceCollectionInput{Name: "Maps", CollectionType: "dataset"})
+		file, deleted, outside := c.newFile(owner, domain.UpsertResourceInput{}), c.newFile(owner, domain.UpsertResourceInput{}), c.newFile(owner, domain.UpsertResourceInput{})
+		c.addFiles(folder, deleted.ResourceID)
+		c.deleteFile(deleted, time.Now())
+		before, at, name := len(c.history(deleted)), domain.Now().Truncate(time.Microsecond), "Maps"
+		for step, change := range c.folderChanges(folder, file) {
+			at = at.Add(time.Minute)
+			c.must(change.do(at))
+			// The same again changes nothing: a deleted folder is not found, and the others are left as they are.
+			if err := change.do(at.Add(time.Second)); err != nil {
+				c.refuses(err, ErrNotFound)
+			}
+			want := domain.JSONMap{"collection_id": folder.CollectionID, "collection_type": "dataset"}
+			if change.event == "resource.collection_renamed" {
+				want["previous_name"], name = name, "Atlas"
+			}
+			want["collection_name"] = name
+			events := c.history(file)
+			if len(events) != step+1 || events[0].EventType != change.event || !events[0].TS.Equal(at) ||
+				events[0].ActorUserID != owner.userID || events[0].ActorOrgID != owner.orgID || !maps.Equal(events[0].Metadata, want) {
+				c.Fatalf("history after %s = %+v, want one more entry with %v", change.event, events, want)
+			}
+		}
+		if len(c.history(deleted)) != before || len(c.history(outside)) != 0 {
+			c.Fatal("a file that is deleted or outside of the folder has entries of it")
+		}
+	}},
+
 	{"a folder with subfolders stays, and nobody else learns of it", func(c contract) {
 		owner, stranger := newSomeone(), newSomeone()
 		parent := c.newFolder(owner, domain.CreateResourceCollectionInput{Name: "Study"})
@@ -498,31 +633,51 @@ var folderContract = []contractCase{
 		if child.ParentCollectionID != parent.CollectionID {
 			c.Fatalf("subfolder = %+v", child)
 		}
-		remove := func(folder domain.ResourceCollectionRecord, by someone) error {
-			_, err := c.store.SoftDeleteResourceCollectionForUser(c.Context(), folder.CollectionID, by.userID, by.orgID, time.Time{})
-			return err
-		}
-		c.refuses(remove(parent, stranger), ErrNotFound)
-		c.refuses(remove(parent, owner), ErrConflict)
-		c.must(remove(child, owner))
-		c.must(remove(parent, owner))
-		c.refuses(remove(parent, owner), ErrNotFound)
+		_, err := c.store.SoftDeleteResourceCollectionForUser(c.Context(), parent.CollectionID, stranger.userID, stranger.orgID, time.Time{})
+		c.refuses(err, ErrNotFound)
+		c.refuses(c.deleteFolder(parent), ErrConflict)
+		c.must(c.deleteFolder(child))
+		c.must(c.deleteFolder(parent))
+		c.refuses(c.deleteFolder(parent), ErrNotFound)
 		c.lists(c.folders(owner, domain.ResourceCollectionListInput{}))
 
-		restored, err := c.store.RestoreResourceCollectionForUser(c.Context(), parent.CollectionID, owner.userID, owner.orgID, time.Time{})
-		c.must(err)
-		if restored.Status != "active" {
-			c.Fatalf("restored folder = %+v", restored)
+		for index, folder := range []domain.ResourceCollectionRecord{child, parent} {
+			restored, err := c.store.RestoreResourceCollectionForUser(
+				c.Context(), folder.CollectionID, owner.userID, owner.orgID, time.Now().Add(time.Duration(index)*time.Second))
+			c.must(err)
+			if restored.Status != "active" || restored.ParentCollectionID != folder.ParentCollectionID {
+				c.Fatalf("restored folder = %+v, was %+v", restored, folder)
+			}
 		}
-		c.lists(c.folders(owner, domain.ResourceCollectionListInput{}), parent.CollectionID)
+		c.lists(c.folders(owner, domain.ResourceCollectionListInput{}), parent.CollectionID, child.CollectionID)
 	}},
 
 	{"a folder needs its parent", func(c contract) {
 		owner := newSomeone()
-		_, err := c.store.CreateResourceCollection(c.Context(), domain.CreateResourceCollectionInput{
-			OwnerUserID: owner.userID, OwnerOrgID: owner.orgID, Name: "Slides", ParentCollectionID: domain.NewID("collection"),
-		})
-		c.refuses(err, ErrNotFound)
+		deleted := c.newFolder(owner, domain.CreateResourceCollectionInput{})
+		c.must(c.deleteFolder(deleted))
+		for _, parentID := range []string{domain.NewID("collection"), deleted.CollectionID} {
+			_, err := c.newSubfolder(owner, parentID)
+			c.refuses(err, ErrNotFound)
+		}
+	}},
+
+	{"nothing is put into a folder at the moment it is deleted", func(c contract) {
+		owner := newSomeone()
+		for range 25 {
+			parent := c.newFolder(owner, domain.CreateResourceCollectionInput{})
+			var created, deleted error
+			c.atOnce(
+				func() error { _, created = c.newSubfolder(owner, parent.CollectionID); return nil },
+				func() error { deleted = c.deleteFolder(parent); return nil },
+			)
+			if created == nil {
+				c.refuses(deleted, ErrConflict)
+			} else {
+				c.refuses(created, ErrNotFound)
+				c.must(deleted)
+			}
+		}
 	}},
 
 	{"folders of the same moment are listed by id", func(c contract) {
@@ -598,4 +753,22 @@ var folderContract = []contractCase{
 		c.lists(c.folders(bob, domain.ResourceCollectionListInput{Status: "deleted"}))
 		c.lists(c.folders(alice, domain.ResourceCollectionListInput{Status: "deleted"}), folder.CollectionID)
 	}},
+}
+
+func TestPostgresChangesNoFolderWithoutItsHistory(t *testing.T) {
+	c := contract{T: t, store: newPostgresTestStore(t)}
+	owner := newSomeone()
+	folder, file := c.newFolder(owner, domain.CreateResourceCollectionInput{}), c.newFile(owner, domain.UpsertResourceInput{})
+	// The connections of this store find a history that takes no entries.
+	refused := contract{T: t, store: newPostgresTestStoreWith(t, `CREATE TABLE control_resource_events ()`)}.folderChanges(folder, file)
+	for step, change := range c.folderChanges(folder, file) {
+		if err := refused[step].do(time.Now()); err == nil {
+			t.Errorf("%s was not refused", change.event)
+		}
+		// If it had been done nevertheless, doing it now would leave no trace.
+		c.must(change.do(time.Now()))
+		if events := c.history(file); len(events) != step+1 || events[0].EventType != change.event {
+			t.Fatalf("history after %s = %+v", change.event, events)
+		}
+	}
 }

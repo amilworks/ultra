@@ -25,7 +25,8 @@ func TestStoreContract(t *testing.T) {
 		t.Run(kind.name, func(t *testing.T) {
 			store := kind.open(t)
 			for _, cases := range [][]contractCase{
-				accountContract, threadContract, runContract, eventContract, fileContract, folderContract, uploadContract,
+				accountContract, threadContract, runContract, leaseContract, eventContract, noteContract, fileContract, filterContract, folderContract,
+				shareContract, uploadContract,
 			} {
 				for _, test := range cases {
 					t.Run(test.name, func(t *testing.T) { test.run(contract{T: t, store: store}) })
@@ -48,6 +49,8 @@ type contract struct {
 
 // contractStore is what the cases ask of a store.
 type contractStore interface {
+	trainingJobStore
+	AbandonedFolders(context.Context, []string, time.Duration) ([]string, error)
 	AcquireRunLease(context.Context, domain.AcquireRunLeaseInput) (domain.RunLeaseRecord, error)
 	AddResourcesToCollection(context.Context, domain.AddResourcesToCollectionInput) (domain.AddResourcesToCollectionResult, error)
 	AdoptResource(context.Context, domain.AdoptResourceInput) (domain.AdoptResourceResult, error)
@@ -59,8 +62,12 @@ type contractStore interface {
 	ClearRunLease(context.Context, string) (domain.RunLeaseRecord, bool, error)
 	ClearUploadSessionIdempotencyKey(context.Context, string) error
 	CloseRunSteerBarrier(context.Context, string, time.Time) ([]domain.RunSteerMessageRecord, error)
+	CommitNoteAppendProposalForUser(context.Context, domain.CommitNoteAppendProposalInput) (domain.NoteAppendOperationRecord, error)
 	CompleteRun(context.Context, domain.CompleteRunInput) (domain.RunRecord, error)
 	CreateArtifact(context.Context, domain.CreateArtifactInput) (domain.ArtifactRecord, error)
+	CreateNote(context.Context, domain.NoteRecord) (domain.NoteRecord, error)
+	CreateNoteAppendProposal(context.Context, domain.CreateNoteAppendProposalInput) (domain.NoteAppendProposalRecord, error)
+	CreateNoteReadGrant(context.Context, domain.NoteReadGrantRecord) error
 	CreateOrganization(context.Context, domain.CreateOrganizationInput) (domain.Organization, error)
 	CreateResourceCollection(context.Context, domain.CreateResourceCollectionInput) (domain.ResourceCollectionRecord, error)
 	CreateResourceCollectionShareGrant(context.Context, domain.CreateResourceCollectionShareGrantInput) (domain.CreateResourceCollectionShareGrantResult, error)
@@ -76,6 +83,7 @@ type contractStore interface {
 	FindRunByIdempotencyKey(context.Context, string, string, string) (domain.RunRecord, bool, error)
 	GetActiveBisqueCredentialForUser(context.Context, string, string) (domain.BisqueCredentialRecord, bool, error)
 	GetArtifactForUser(context.Context, string, string) (domain.ArtifactRecord, error)
+	GetNoteForUser(context.Context, string, string) (domain.NoteRecord, error)
 	GetOrganization(context.Context, string) (domain.Organization, bool, error)
 	GetResourceCollectionForUser(context.Context, string, string, string) (domain.ResourceCollectionRecord, error)
 	GetResourceForUser(context.Context, string, string, string) (domain.ResourceRecord, error)
@@ -84,6 +92,7 @@ type contractStore interface {
 	GetRunEvent(context.Context, string) (domain.RunEventRecord, bool, error)
 	GetRunEventBySourceSequence(context.Context, string, int64) (domain.RunEventRecord, bool, error)
 	GetRunForUser(context.Context, string, string) (domain.RunRecord, error)
+	GetRunLease(context.Context, string) (domain.RunLeaseRecord, bool, error)
 	GetThread(context.Context, string) (domain.ThreadRecord, error)
 	GetThreadForUser(context.Context, string, string) (domain.ThreadRecord, error)
 	GetUploadSessionByIdempotencyKeyForUser(context.Context, string, string, string) (domain.UploadSessionRecord, error)
@@ -92,10 +101,11 @@ type contractStore interface {
 	GetUserByID(context.Context, string) (domain.UserAccount, bool, error)
 	GetUserTokenUsageStats(context.Context, string) (domain.UserTokenUsageStats, error)
 	GetWorkerHeartbeat(context.Context, string) (domain.WorkerHeartbeatRecord, bool, error)
-	HardDeleteThreadForUser(context.Context, string, string) ([]string, error)
+	HardDeleteThreadForUser(context.Context, string, string) (domain.ErasedThread, error)
 	ListOrganizations(context.Context, int, string) ([]domain.Organization, error)
+	ListResourceCollectionShareGrantsForCollection(context.Context, string, string, string) ([]domain.ResourceCollectionShareGrantRecord, error)
 	ListResourceCollectionsForUser(context.Context, domain.ResourceCollectionListInput) (domain.ResourceCollectionListPage, error)
-	ListResourceIDsForOwner(context.Context, string, string, []string) (map[string]bool, error)
+	ListResourceEvents(context.Context, string, int) ([]domain.ResourceEventRecord, error)
 	ListResourceLifecycleFenceCandidates(context.Context, string, int) ([]domain.ResourceRecord, error)
 	ListResourceShareGrantsForResource(context.Context, domain.ListResourceShareGrantsInput) ([]domain.ResourceShareGrantRecord, error)
 	ListResourcesForCollectionForUser(context.Context, domain.ResourceCollectionResourceListInput) (domain.ResourceListPage, error)
@@ -107,6 +117,7 @@ type contractStore interface {
 	ListRunEventsForUser(context.Context, string, string, int) ([]domain.RunEventRecord, error)
 	ListRunSteerMessages(context.Context, string) ([]domain.RunSteerMessageRecord, error)
 	ListRuns(context.Context, domain.RunListInput) ([]domain.RunRecord, error)
+	ListThreadMessagePageForUser(context.Context, string, string, string, int) ([]domain.ThreadMessage, bool, error)
 	ListThreadMessages(context.Context, string) ([]domain.ThreadMessage, error)
 	ListThreadMessagesForUser(context.Context, string, string) ([]domain.ThreadMessage, error)
 	ListThreadsForUser(context.Context, string, int, int, string) (domain.ThreadListPage, error)
@@ -121,7 +132,6 @@ type contractStore interface {
 	MarkPendingRunSteerMessagesMissed(context.Context, string, time.Time) ([]domain.RunSteerMessageRecord, error)
 	MarkRunDispatched(context.Context, string, time.Time) (domain.RunRecord, error)
 	MarkRunSteerMessageApplied(context.Context, string, string, time.Time) (domain.RunSteerMessageRecord, bool, error)
-	MergeResourceMetadataForUser(context.Context, domain.MergeResourceMetadataInput) (domain.ResourceRecord, error)
 	OpenRunSteerBarrier(context.Context, string) error
 	PruneRunEventDeltas(context.Context, time.Time, []string, int) (int64, error)
 	PurgeClaimedResource(context.Context, string, time.Time) (bool, error)
@@ -129,17 +139,19 @@ type contractStore interface {
 	ReleaseResourceRetentionClaim(context.Context, string, time.Time) (bool, error)
 	ReleaseRunLease(context.Context, domain.ReleaseRunLeaseInput) error
 	RemoveResourcesFromCollection(context.Context, domain.RemoveResourcesFromCollectionInput) (domain.RemoveResourcesFromCollectionResult, error)
-	RenameResourceForUser(context.Context, domain.RenameResourceInput) (domain.ResourceRecord, error)
 	RenewResourceRetentionClaim(context.Context, string, time.Time) (time.Time, bool, error)
 	RenewRunLease(context.Context, domain.RenewRunLeaseInput) (domain.RunLeaseRecord, error)
+	RenameResourceCollectionForUser(context.Context, domain.RenameResourceCollectionInput) (domain.ResourceCollectionRecord, error)
 	ResourceStorageStats(context.Context) (domain.ResourceStorageStats, error)
 	RestoreResourceCollectionForUser(context.Context, string, string, string, time.Time) (domain.ResourceCollectionRecord, error)
 	RestoreResourceForUserWithEvent(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
 	RetentionBacklog(context.Context, time.Time) (domain.ResourceRetentionBacklog, error)
+	RevokeResourceCollectionShareGrant(context.Context, string, string, string, string, time.Time) (domain.ResourceCollectionShareGrantRecord, error)
 	RevokeResourceShareGrant(context.Context, domain.RevokeResourceShareGrantInput) (domain.ResourceShareGrantRecord, error)
 	SearchRunHistoryForUser(context.Context, string, domain.RunHistorySearchOptions) ([]domain.RunHistoryHit, error)
 	SoftDeleteResourceCollectionForUser(context.Context, string, string, string, time.Time) (domain.ResourceCollectionRecord, error)
 	SoftDeleteResourceForUserWithEvent(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
+	UpdateResourceForUser(context.Context, domain.UpdateResourceInput) (domain.ResourceRecord, error)
 	UpdateRunStatus(context.Context, string, domain.RunStatus, string, string) (domain.RunRecord, error)
 	UpdateUploadSession(context.Context, domain.UpdateUploadSessionInput) (domain.UploadSessionRecord, error)
 	UpdateUserProfile(context.Context, domain.UpdateUserProfileInput) (domain.UserAccount, error)
@@ -301,6 +313,18 @@ func (c contract) newFolder(owner someone, input domain.CreateResourceCollection
 	folder, err := c.store.CreateResourceCollection(c.Context(), input)
 	c.must(err)
 	return folder
+}
+
+// newSubfolder and deleteFolder return the error: whether they succeed is what the cases are about.
+func (c contract) newSubfolder(owner someone, parentID string) (domain.ResourceCollectionRecord, error) {
+	return c.store.CreateResourceCollection(c.Context(), domain.CreateResourceCollectionInput{
+		OwnerUserID: owner.userID, OwnerOrgID: owner.orgID, Name: "Slides", ParentCollectionID: parentID,
+	})
+}
+
+func (c contract) deleteFolder(folder domain.ResourceCollectionRecord) error {
+	_, err := c.store.SoftDeleteResourceCollectionForUser(c.Context(), folder.CollectionID, folder.OwnerUserID, folder.OwnerOrgID, time.Time{})
+	return err
 }
 
 func (c contract) addFiles(folder domain.ResourceCollectionRecord, files ...string) domain.AddResourcesToCollectionResult {

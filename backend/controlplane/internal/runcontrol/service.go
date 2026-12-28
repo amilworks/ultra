@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -20,8 +21,8 @@ import (
 type Store interface {
 	CreateThread(context.Context, domain.CreateThreadInput) (domain.ThreadRecord, error)
 	UpdateThreadForUser(context.Context, domain.UpdateThreadInput) (domain.ThreadRecord, error)
-	// Returns artifact storage URIs to unlink after the row deletion commits.
-	HardDeleteThreadForUser(context.Context, string, string) ([]string, error)
+	// Says whose files are left on disk, for the caller to delete.
+	HardDeleteThreadForUser(context.Context, string, string) (domain.ErasedThread, error)
 	ApplyGeneratedThreadTitle(context.Context, domain.ApplyGeneratedThreadTitleInput) (domain.ThreadRecord, error)
 	GetThread(context.Context, string) (domain.ThreadRecord, error)
 	GetThreadForUser(context.Context, string, string) (domain.ThreadRecord, error)
@@ -50,8 +51,12 @@ type Store interface {
 	RenewRunLease(context.Context, domain.RenewRunLeaseInput) (domain.RunLeaseRecord, error)
 	ReleaseRunLease(context.Context, domain.ReleaseRunLeaseInput) error
 	ClearRunLease(context.Context, string) (domain.RunLeaseRecord, bool, error)
+	GetWorkerHeartbeat(context.Context, string) (domain.WorkerHeartbeatRecord, bool, error)
+	MarkRunDispatched(context.Context, string, time.Time) (domain.RunRecord, error)
 	AppendRunEvent(context.Context, domain.AppendRunEventInput) (domain.RunEventRecord, error)
+	AppendRunEventIfRunActive(context.Context, domain.AppendRunEventInput) (domain.RunEventRecord, store.RunEventAppendOutcome, error)
 	GetRunEvent(context.Context, string) (domain.RunEventRecord, bool, error)
+	GetRunEventBySourceSequence(context.Context, string, int64) (domain.RunEventRecord, bool, error)
 	ListRunEvents(context.Context, string, int) ([]domain.RunEventRecord, error)
 	ListRunEventsForUser(context.Context, string, string, int) ([]domain.RunEventRecord, error)
 	ListRunEventsAfter(context.Context, string, int64, int) ([]domain.RunEventRecord, error)
@@ -59,22 +64,6 @@ type Store interface {
 	CreateArtifact(context.Context, domain.CreateArtifactInput) (domain.ArtifactRecord, error)
 	ListRunArtifactsForUser(context.Context, string, string, int) ([]domain.ArtifactRecord, error)
 	GetArtifactForUser(context.Context, string, string) (domain.ArtifactRecord, error)
-}
-
-type runDispatchMarker interface {
-	MarkRunDispatched(context.Context, string, time.Time) (domain.RunRecord, error)
-}
-
-// activeRunEventAppender is the single-statement ingest fast path: dedupe by
-// event ID (returning the stored record), append when the run is live, or
-// drop when it is missing or terminal. Stores that do not implement it fall
-// back to the read-then-append legacy path.
-type activeRunEventAppender interface {
-	AppendRunEventIfRunActive(context.Context, domain.AppendRunEventInput) (domain.RunEventRecord, store.RunEventAppendOutcome, error)
-}
-
-type runEventSourceSequenceReader interface {
-	GetRunEventBySourceSequence(context.Context, string, int64) (domain.RunEventRecord, bool, error)
 }
 
 var ErrRunEventPredecessorPending = errors.New("run event predecessor pending")
@@ -91,10 +80,6 @@ var ErrConversationTooLong = errors.New("this conversation is too long to send t
 // event to the local fanout bus. The event is durably in the store, so the
 // retry is cheap (dedup replays it) and the failure is transient by nature.
 var ErrRunEventFanoutUnavailable = errors.New("run event fanout unavailable")
-
-type workerHeartbeatReader interface {
-	GetWorkerHeartbeat(context.Context, string) (domain.WorkerHeartbeatRecord, bool, error)
-}
 
 // heartbeatStatusWriteInterval bounds how often a run.heartbeat event is
 // allowed to write run status to the store. Heartbeats only reassert
@@ -180,6 +165,8 @@ type RequeueRunRequest struct {
 }
 
 type RecoverExpiredRunLeasesRequest struct {
+	// Now is the time of the pass. Zero takes the clock of this host, and for a
+	// lease the clock that it was written with.
 	Now    time.Time
 	Reason string
 	Limit  int
@@ -328,13 +315,13 @@ func (s *Service) CreateRun(ctx context.Context, req CreateRunRequest) (domain.R
 	if err != nil {
 		return domain.RunRecord{}, err
 	}
-	existingMessages, err := s.store.ListThreadMessages(ctx, req.ThreadID)
+	stored, err := s.store.ListThreadMessages(ctx, req.ThreadID)
 	if err != nil {
 		return domain.RunRecord{}, err
 	}
-	priorResourceDescriptors, err := s.priorArtifactResourceDescriptors(
-		ctx, req.UserID, existingMessages,
-	)
+	stored = slices.DeleteFunc(stored, func(message domain.ThreadMessage) bool { return !message.RemovedAt.IsZero() })
+	chat := compareChat(stored, req.Messages)
+	priorResourceDescriptors, err := s.priorArtifactResourceDescriptors(ctx, req.UserID, chat.kept)
 	if err != nil {
 		return domain.RunRecord{}, err
 	}
@@ -347,22 +334,20 @@ func (s *Service) CreateRun(ctx context.Context, req CreateRunRequest) (domain.R
 		metadata["internal"] = true
 		metadata["visible_in_thread"] = false
 	}
-	messagesToAppend := assignPriorAssistantRunIDs(
-		transcriptSuffixToAppend(existingMessages, req.Messages),
-		thread.LatestRunID,
-	)
+	messagesToAppend, removedMessageIDs := assignPriorAssistantRunIDs(copyMessages(chat.added), thread.LatestRunID), chat.removed
 	if internalRun {
-		messagesToAppend = nil
+		messagesToAppend, removedMessageIDs = nil, nil
 	}
 	run, err := s.store.CreateRun(ctx, domain.CreateRunInput{
-		ThreadID:     req.ThreadID,
-		UserID:       req.UserID,
-		Goal:         req.Goal,
-		WorkflowKind: workflowKind,
-		Mode:         "durable",
-		Messages:     messagesToAppend,
-		Metadata:     metadata,
-		Internal:     internalRun,
+		ThreadID:          req.ThreadID,
+		UserID:            req.UserID,
+		Goal:              req.Goal,
+		WorkflowKind:      workflowKind,
+		Mode:              "durable",
+		Messages:          messagesToAppend,
+		RemovedMessageIDs: removedMessageIDs,
+		Metadata:          metadata,
+		Internal:          internalRun,
 	})
 	if err != nil {
 		if idempotencyKey != "" && errors.Is(err, store.ErrConflict) {
@@ -378,13 +363,7 @@ func (s *Service) CreateRun(ctx context.Context, req CreateRunRequest) (domain.R
 	if req.BisqueSessionID != "" {
 		additions["bisque_session_id"] = req.BisqueSessionID
 	}
-	job := jobForRun(run, req.Messages, "", additions)
-	if err := s.publishRunJob(ctx, job); err != nil {
-		return s.markRunDispatchFailed(ctx, run, err)
-	}
-	run = s.markRunJobDispatched(ctx, run)
-	_ = s.bus.PublishRunEvent(ctx, event)
-	return run, nil
+	return s.sendNewRun(ctx, run, jobForRun(run, req.Messages, "", additions), event)
 }
 
 // jobForRun builds the job message of a run from the stored run, the first time as
@@ -468,16 +447,27 @@ func (s *Service) recoverQueuedRunDispatch(ctx context.Context, run domain.RunRe
 			return domain.RunRecord{}, err
 		}
 	}
-	messages, err := s.store.ListThreadMessages(ctx, run.ThreadID)
+	messages, err := s.conversation(ctx, run)
 	if err != nil {
 		return domain.RunRecord{}, err
 	}
-	job := jobForRun(run, messagesForRunRequeue(messages, run), "", nil)
-	if err := s.publishRunJob(ctx, job); err != nil {
-		return s.markRunDispatchFailed(ctx, run, err)
+	return s.sendNewRun(ctx, run, jobForRun(run, messages, "", nil), acceptedEvent)
+}
+
+// sendNewRun sends the first message of a run. While the queue cannot be reached
+// the run stays queued, and RecoverExpiredRunLeases sends it later. The message
+// may also have arrived without an answer; then a worker already starts the run.
+func (s *Service) sendNewRun(ctx context.Context, run domain.RunRecord, job eventbus.Job, accepted domain.RunEventRecord) (domain.RunRecord, error) {
+	err := s.publishRunJob(ctx, job)
+	if errors.Is(err, ErrConversationTooLong) {
+		return s.failTooLongRun(ctx, run)
+	}
+	if err != nil {
+		slog.WarnContext(ctx, "run not sent, it stays queued", "run_id", run.RunID, "error", err)
+		return run, nil
 	}
 	run = s.markRunJobDispatched(ctx, run)
-	_ = s.bus.PublishRunEvent(ctx, acceptedEvent)
+	_ = s.bus.PublishRunEvent(ctx, accepted)
 	return run, nil
 }
 
@@ -537,11 +527,7 @@ func runJobDispatched(run domain.RunRecord) bool {
 }
 
 func (s *Service) markRunJobDispatched(ctx context.Context, run domain.RunRecord) domain.RunRecord {
-	marker, ok := s.store.(runDispatchMarker)
-	if !ok {
-		return run
-	}
-	marked, err := marker.MarkRunDispatched(ctx, run.RunID, domain.Now())
+	marked, err := s.store.MarkRunDispatched(ctx, run.RunID, domain.Now())
 	if err != nil {
 		return run
 	}
@@ -833,7 +819,7 @@ func (s *Service) RequeueRun(ctx context.Context, req RequeueRunRequest) (domain
 	if isTerminalRunStatus(run.Status) {
 		return domain.RunRecord{}, store.ErrConflict
 	}
-	messages, err := s.store.ListThreadMessages(ctx, run.ThreadID)
+	messages, err := s.conversation(ctx, run)
 	if err != nil {
 		return domain.RunRecord{}, err
 	}
@@ -845,7 +831,7 @@ func (s *Service) RequeueRun(ctx context.Context, req RequeueRunRequest) (domain
 	additions := withoutReservedMetadata(req.Metadata)
 	additions["requeue_reason"] = reason
 	additions["requeue_dispatch_id"] = dispatchID
-	job := jobForRun(run, messagesForRunRequeue(messages, run), dispatchID, additions)
+	job := jobForRun(run, messages, dispatchID, additions)
 	// A fresh attempt accepts steers again: the previous attempt may have
 	// closed the finalization barrier moments before it died.
 	if err := s.store.OpenRunSteerBarrier(ctx, run.RunID); err != nil {
@@ -887,7 +873,7 @@ func (s *Service) RequeueRun(ctx context.Context, req RequeueRunRequest) (domain
 func (s *Service) requeueLostRun(ctx context.Context, req RequeueRunRequest) (domain.RunRecord, error) {
 	run, err := s.RequeueRun(ctx, req)
 	if errors.Is(err, ErrConversationTooLong) {
-		return s.markRunDispatchFailed(ctx, run, err)
+		return s.failTooLongRun(ctx, run)
 	}
 	return run, err
 }
@@ -917,7 +903,6 @@ func (s *Service) RecoverExpiredRunLeases(ctx context.Context, req RecoverExpire
 	if workerHeartbeatStaleAfter <= 0 {
 		workerHeartbeatStaleAfter = defaultWorkerHeartbeatStaleAfter
 	}
-	heartbeatReader, canReadWorkerHeartbeats := s.store.(workerHeartbeatReader)
 	result := RecoverExpiredRunLeasesResult{Checked: len(runs)}
 	// A run that fails here must not hold up the runs behind it.
 	var failures []error
@@ -932,6 +917,9 @@ func (s *Service) RecoverExpiredRunLeases(ctx context.Context, req RecoverExpire
 		if err != nil {
 			failed(run, err)
 			continue
+		}
+		if !req.Now.IsZero() {
+			lease.ReadAt = now
 		}
 		if !found {
 			if run.Status != domain.RunStatusQueued {
@@ -988,17 +976,8 @@ func (s *Service) RecoverExpiredRunLeases(ctx context.Context, req RecoverExpire
 			result.RequeuedRuns = append(result.RequeuedRuns, requeued)
 			continue
 		}
-		if lease.LeaseExpiresAt.After(now) {
-			if !canReadWorkerHeartbeats {
-				continue
-			}
-			heartbeat, stale, err := staleRunLeaseOwnerHeartbeat(
-				ctx,
-				heartbeatReader,
-				lease,
-				now,
-				workerHeartbeatStaleAfter,
-			)
+		if lease.Live() {
+			heartbeat, stale, err := s.staleRunLeaseOwnerHeartbeat(ctx, lease, now, workerHeartbeatStaleAfter)
 			if err != nil {
 				failed(run, err)
 				continue
@@ -1117,9 +1096,8 @@ func isWorkerProgressRunEvent(eventKind string) bool {
 	}
 }
 
-func staleRunLeaseOwnerHeartbeat(
+func (s *Service) staleRunLeaseOwnerHeartbeat(
 	ctx context.Context,
-	reader workerHeartbeatReader,
 	lease domain.RunLeaseRecord,
 	now time.Time,
 	staleAfter time.Duration,
@@ -1127,10 +1105,10 @@ func staleRunLeaseOwnerHeartbeat(
 	if staleAfter <= 0 {
 		staleAfter = defaultWorkerHeartbeatStaleAfter
 	}
-	if now.Sub(lease.UpdatedAt) < staleAfter {
+	if lease.ReadAt.Sub(lease.UpdatedAt) < staleAfter {
 		return domain.WorkerHeartbeatRecord{}, false, nil
 	}
-	heartbeat, found, err := reader.GetWorkerHeartbeat(ctx, lease.WorkerID)
+	heartbeat, found, err := s.store.GetWorkerHeartbeat(ctx, lease.WorkerID)
 	if err != nil {
 		return domain.WorkerHeartbeatRecord{}, false, err
 	}
@@ -1176,11 +1154,8 @@ func (s *Service) publishRunJob(ctx context.Context, job eventbus.Job) error {
 	return err
 }
 
-func (s *Service) markRunDispatchFailed(ctx context.Context, run domain.RunRecord, dispatchErr error) (domain.RunRecord, error) {
-	failureText := fmt.Sprintf("failed to enqueue run job: %v", dispatchErr)
-	if errors.Is(dispatchErr, ErrConversationTooLong) {
-		failureText = ErrConversationTooLong.Error()
-	}
+// failTooLongRun ends a run that no queue takes, now or later.
+func (s *Service) failTooLongRun(ctx context.Context, run domain.RunRecord) (domain.RunRecord, error) {
 	event, err := s.appendControlEvent(ctx, domain.AppendRunEventInput{
 		EventID:   failedDispatchRunEventID(run.RunID),
 		RunID:     run.RunID,
@@ -1190,24 +1165,24 @@ func (s *Service) markRunDispatchFailed(ctx context.Context, run domain.RunRecor
 		Level:     "error",
 		Message:   "Run failed before worker dispatch.",
 		Payload: domain.JSONMap{
-			"error": failureText,
+			"error": ErrConversationTooLong.Error(),
 			"stage": "job_enqueue",
 		},
 	})
 	if err != nil {
-		return run, fmt.Errorf("publish run job: %w; additionally failed to store failure event: %v", dispatchErr, err)
+		return run, fmt.Errorf("%w; additionally failed to store failure event: %v", ErrConversationTooLong, err)
 	}
 	if err := s.applyRunEventSideEffects(ctx, appendInputFromEventRecord(event)); err != nil {
-		return run, fmt.Errorf("publish run job: %w; additionally failed to mark run failed: %v", dispatchErr, err)
+		return run, fmt.Errorf("%w; additionally failed to mark run failed: %v", ErrConversationTooLong, err)
 	}
 	failedRun, err := s.store.GetRun(ctx, run.RunID)
 	if err != nil {
-		return run, fmt.Errorf("publish run job: %w; additionally failed to load failed run: %v", dispatchErr, err)
+		return run, fmt.Errorf("%w; additionally failed to load failed run: %v", ErrConversationTooLong, err)
 	}
 	if publishErr := s.bus.PublishRunEvent(ctx, event); publishErr != nil {
-		return failedRun, fmt.Errorf("publish run job: %w; additionally failed to fan out failure event: %v", dispatchErr, publishErr)
+		return failedRun, fmt.Errorf("%w; additionally failed to fan out failure event: %v", ErrConversationTooLong, publishErr)
 	}
-	return failedRun, fmt.Errorf("publish run job: %w", dispatchErr)
+	return failedRun, ErrConversationTooLong
 }
 
 func (s *Service) AcquireRunLease(ctx context.Context, req AcquireRunLeaseRequest) (domain.RunLeaseRecord, error) {
@@ -1234,19 +1209,47 @@ func (s *Service) ReleaseRunLease(ctx context.Context, req ReleaseRunLeaseReques
 	})
 }
 
+// IngestRunEvent stores an event of a run once and applies its effects. The append
+// is one statement: it deduplicates by event ID (returning the stored record so a
+// mutated redelivery can never win), enforces "run exists and is live" (dropping
+// late events), and assigns the sequence. Duplicates replay side effects and
+// fanout, because a crash between append and side effects redelivers the message.
 func (s *Service) IngestRunEvent(ctx context.Context, input domain.AppendRunEventInput) (domain.RunEventRecord, error) {
-	normalized, err := s.normalizeEmptyVisibleRunCompletion(ctx, input)
+	input, err := s.normalizeEmptyVisibleRunCompletion(ctx, input)
 	if err != nil {
 		return domain.RunEventRecord{}, err
 	}
-	input = normalized
 	if err := s.ensureRunEventSourcePredecessor(ctx, input); err != nil {
 		return domain.RunEventRecord{}, err
 	}
-	if appender, ok := s.store.(activeRunEventAppender); ok {
-		return s.ingestRunEventFast(ctx, appender, input)
+	if input.EventID != "" {
+		lock := s.eventIDLock(input.EventID)
+		lock.Lock()
+		defer lock.Unlock()
 	}
-	return s.ingestRunEventLegacy(ctx, input)
+	event, outcome, err := s.store.AppendRunEventIfRunActive(ctx, input)
+	if err != nil {
+		event, outcome, err = s.resolveIngestConflict(ctx, input, err)
+		if err != nil {
+			return domain.RunEventRecord{}, err
+		}
+	}
+	switch outcome {
+	case store.RunEventAppendOutcomeAppended:
+		if err := s.applyRunEventSideEffects(ctx, input); err != nil {
+			return domain.RunEventRecord{}, err
+		}
+	case store.RunEventAppendOutcomeDuplicate:
+		if err := s.applyRunEventSideEffects(ctx, appendInputFromEventRecord(event)); err != nil {
+			return domain.RunEventRecord{}, err
+		}
+	default:
+		return droppedRunEvent(input), nil
+	}
+	if err := s.bus.PublishRunEvent(ctx, event); err != nil {
+		return domain.RunEventRecord{}, fmt.Errorf("%w: %v", ErrRunEventFanoutUnavailable, err)
+	}
+	return event, nil
 }
 
 // normalizeEmptyVisibleRunCompletion turns an invalid worker success into a
@@ -1296,11 +1299,7 @@ func (s *Service) ensureRunEventSourcePredecessor(ctx context.Context, input dom
 			return nil
 		}
 	}
-	reader, ok := s.store.(runEventSourceSequenceReader)
-	if !ok {
-		return nil
-	}
-	_, found, err := reader.GetRunEventBySourceSequence(ctx, input.RunID, input.SourceSequence-1)
+	_, found, err := s.store.GetRunEventBySourceSequence(ctx, input.RunID, input.SourceSequence-1)
 	if err != nil {
 		return err
 	}
@@ -1324,44 +1323,6 @@ func (s *Service) ensureRunEventSourcePredecessor(ctx context.Context, input dom
 		return nil
 	}
 	return ErrRunEventPredecessorPending
-}
-
-// ingestRunEventFast is one store round trip on the happy path: the append
-// statement itself deduplicates by event ID (returning the stored record so
-// a mutated redelivery can never win), enforces "run exists and is live"
-// (dropping late events), and assigns the sequence. Duplicates replay side
-// effects and fanout, because a crash between append and side effects
-// redelivers the message.
-func (s *Service) ingestRunEventFast(ctx context.Context, appender activeRunEventAppender, input domain.AppendRunEventInput) (domain.RunEventRecord, error) {
-	if input.EventID != "" {
-		lock := s.eventIDLock(input.EventID)
-		lock.Lock()
-		defer lock.Unlock()
-	}
-	event, outcome, err := appender.AppendRunEventIfRunActive(ctx, input)
-	if err != nil {
-		resolved, resolvedOutcome, resolveErr := s.resolveIngestConflict(ctx, input, err)
-		if resolveErr != nil {
-			return domain.RunEventRecord{}, resolveErr
-		}
-		event, outcome = resolved, resolvedOutcome
-	}
-	switch outcome {
-	case store.RunEventAppendOutcomeAppended:
-		if err := s.applyRunEventSideEffects(ctx, input); err != nil {
-			return domain.RunEventRecord{}, err
-		}
-	case store.RunEventAppendOutcomeDuplicate:
-		if err := s.applyRunEventSideEffects(ctx, appendInputFromEventRecord(event)); err != nil {
-			return domain.RunEventRecord{}, err
-		}
-	default:
-		return droppedRunEvent(input), nil
-	}
-	if err := s.bus.PublishRunEvent(ctx, event); err != nil {
-		return domain.RunEventRecord{}, fmt.Errorf("%w: %v", ErrRunEventFanoutUnavailable, err)
-	}
-	return event, nil
 }
 
 // resolveIngestConflict turns a conflicting append into a definite outcome so
@@ -1388,8 +1349,8 @@ func (s *Service) resolveIngestConflict(ctx context.Context, input domain.Append
 			return existing, store.RunEventAppendOutcomeDuplicate, nil
 		}
 	}
-	if reader, ok := s.store.(runEventSourceSequenceReader); ok && input.SourceSequence > 0 {
-		existing, found, err := reader.GetRunEventBySourceSequence(ctx, input.RunID, input.SourceSequence)
+	if input.SourceSequence > 0 {
+		existing, found, err := s.store.GetRunEventBySourceSequence(ctx, input.RunID, input.SourceSequence)
 		if err != nil {
 			return domain.RunEventRecord{}, store.RunEventAppendOutcomeDropped, err
 		}
@@ -1403,68 +1364,6 @@ func (s *Service) resolveIngestConflict(ctx context.Context, input domain.Append
 		}
 	}
 	return domain.RunEventRecord{}, store.RunEventAppendOutcomeDropped, cause
-}
-
-func (s *Service) ingestRunEventLegacy(ctx context.Context, input domain.AppendRunEventInput) (domain.RunEventRecord, error) {
-	run, err := s.store.GetRun(ctx, input.RunID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return droppedRunEvent(input), nil
-		}
-		return domain.RunEventRecord{}, err
-	}
-	if input.EventID != "" {
-		existing, found, err := s.store.GetRunEvent(ctx, input.EventID)
-		if err != nil {
-			return domain.RunEventRecord{}, err
-		}
-		if found {
-			if err := s.applyRunEventSideEffects(ctx, appendInputFromEventRecord(existing)); err != nil {
-				return domain.RunEventRecord{}, err
-			}
-			if err := s.bus.PublishRunEvent(ctx, existing); err != nil {
-				return domain.RunEventRecord{}, err
-			}
-			return existing, nil
-		}
-		lock := s.eventIDLock(input.EventID)
-		lock.Lock()
-		defer lock.Unlock()
-		existing, found, err = s.store.GetRunEvent(ctx, input.EventID)
-		if err != nil {
-			return domain.RunEventRecord{}, err
-		}
-		if found {
-			if err := s.applyRunEventSideEffects(ctx, appendInputFromEventRecord(existing)); err != nil {
-				return domain.RunEventRecord{}, err
-			}
-			if err := s.bus.PublishRunEvent(ctx, existing); err != nil {
-				return domain.RunEventRecord{}, err
-			}
-			return existing, nil
-		}
-		run, err = s.store.GetRun(ctx, input.RunID)
-		if err != nil {
-			if errors.Is(err, store.ErrNotFound) {
-				return droppedRunEvent(input), nil
-			}
-			return domain.RunEventRecord{}, err
-		}
-	}
-	if isTerminalRunStatus(run.Status) {
-		return droppedRunEvent(input), nil
-	}
-	event, err := s.store.AppendRunEvent(ctx, input)
-	if err != nil {
-		return domain.RunEventRecord{}, err
-	}
-	if err := s.applyRunEventSideEffects(ctx, input); err != nil {
-		return domain.RunEventRecord{}, err
-	}
-	if err := s.bus.PublishRunEvent(ctx, event); err != nil {
-		return domain.RunEventRecord{}, err
-	}
-	return event, nil
 }
 
 func (s *Service) applyRunEventSideEffects(ctx context.Context, input domain.AppendRunEventInput) error {
@@ -2166,20 +2065,55 @@ func metadataJSONMap(value any) domain.JSONMap {
 	}
 }
 
-func messagesForRunRequeue(messages []domain.ThreadMessage, run domain.RunRecord) []domain.ThreadMessage {
-	if len(messages) == 0 {
-		return nil
+// conversation returns the messages that belong to a run: the chat as it was when the run was created, up to the
+// last message of the run.
+func (s *Service) conversation(ctx context.Context, run domain.RunRecord) ([]domain.ThreadMessage, error) {
+	stored, err := s.store.ListThreadMessages(ctx, run.ThreadID)
+	if err != nil {
+		return nil, err
 	}
-	lastRunMessage := -1
-	for index, message := range messages {
-		if strings.TrimSpace(message.RunID) == run.RunID {
-			lastRunMessage = index
+	end := len(stored)
+	for index, message := range stored {
+		if message.RunID == run.RunID {
+			end = index + 1
 		}
 	}
-	if lastRunMessage >= 0 {
-		return copyMessages(messages[:lastRunMessage+1])
+	return slices.DeleteFunc(stored[:end], func(message domain.ThreadMessage) bool {
+		return !message.RemovedAt.IsZero() && !message.RemovedAt.After(run.CreatedAt)
+	}), nil
+}
+
+// chatChange is what a request makes of the stored chat.
+type chatChange struct {
+	kept    []domain.ThreadMessage
+	removed []string // ids
+	added   []domain.ThreadMessage
+}
+
+// compareChat finds the stored messages that a request leaves out, and the ones it adds. A request brings the whole
+// chat. The person may have changed or removed messages in one place before writing the new one.
+func compareChat(stored []domain.ThreadMessage, sent []domain.ThreadMessage) chatChange {
+	if len(sent) == 0 {
+		return chatChange{kept: stored}
 	}
-	return copyMessages(messages)
+	first := 0
+	for first < min(len(stored), len(sent)) && sameTranscriptMessage(stored[first], sent[first]) {
+		first++
+	}
+	next := first
+	for !startsWith(sent[first:], stored[next:]) {
+		next++
+	}
+	change := chatChange{kept: slices.Concat(stored[:first], stored[next:])}
+	for _, message := range stored[first:next] {
+		change.removed = append(change.removed, message.MessageID)
+	}
+	change.added = sent[len(change.kept):]
+	return change
+}
+
+func startsWith(chat []domain.ThreadMessage, start []domain.ThreadMessage) bool {
+	return len(start) <= len(chat) && slices.EqualFunc(chat[:len(start)], start, sameTranscriptMessage)
 }
 
 func anyString(value any) string {
@@ -2208,20 +2142,6 @@ func copyJSONMaps(values []domain.JSONMap) []domain.JSONMap {
 	return out
 }
 
-func transcriptSuffixToAppend(existing []domain.ThreadMessage, incoming []domain.ThreadMessage) []domain.ThreadMessage {
-	if len(incoming) == 0 || len(existing) == 0 {
-		return copyMessages(incoming)
-	}
-	prefixLen := commonTranscriptPrefixLen(existing, incoming)
-	if prefixLen == len(incoming) {
-		return nil
-	}
-	if prefixLen == 0 {
-		return copyMessages(incoming)
-	}
-	return copyMessages(incoming[prefixLen:])
-}
-
 func assignPriorAssistantRunIDs(messages []domain.ThreadMessage, priorRunID string) []domain.ThreadMessage {
 	if strings.TrimSpace(priorRunID) == "" {
 		return messages
@@ -2235,18 +2155,6 @@ func assignPriorAssistantRunIDs(messages []domain.ThreadMessage, priorRunID stri
 		}
 	}
 	return messages
-}
-
-func commonTranscriptPrefixLen(existing []domain.ThreadMessage, incoming []domain.ThreadMessage) int {
-	limit := len(existing)
-	if len(incoming) < limit {
-		limit = len(incoming)
-	}
-	index := 0
-	for index < limit && sameTranscriptMessage(existing[index], incoming[index]) {
-		index++
-	}
-	return index
 }
 
 func sameTranscriptMessage(left domain.ThreadMessage, right domain.ThreadMessage) bool {

@@ -87,9 +87,10 @@ func ann(name string) Upload {
 	}
 }
 
+// deleteFile deletes a file of ann.
 func deleteFile(t *testing.T, files *Service, id string) {
 	t.Helper()
-	if _, _, _, err := files.SoftDelete(context.Background(), domain.ResourceLifecycleMutationInput{ResourceID: id, OwnerUserID: "ann", OwnerOrgID: "lab"}); err != nil {
+	if _, err := files.SetStatus(context.Background(), ann("").Owner, []string{id}, domain.ResourceStatusDeleted, ""); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -203,9 +204,7 @@ func TestAFolderIsAdoptedWhereItStands(t *testing.T) {
 	if _, err := files.Adopt(ctx, ann("scan.ome.zarr"), folder); !errors.As(err, &quota) {
 		t.Fatalf("error = %v, want the limit", err)
 	}
-	if _, _, _, err := files.SoftDelete(ctx, domain.ResourceLifecycleMutationInput{ResourceID: other.ResourceID, OwnerUserID: "ann", OwnerOrgID: "lab"}); err != nil {
-		t.Fatal(err)
-	}
+	deleteFile(t, files, other.ResourceID)
 	for _, existing := range []bool{false, true} {
 		adopted, err := files.Adopt(ctx, ann("scan.ome.zarr"), folder)
 		if err != nil || adopted.Existing != existing || adopted.Resource.ResourceID != folder.ID {
@@ -220,9 +219,7 @@ func TestAFolderIsAdoptedWhereItStands(t *testing.T) {
 			t.Fatalf("on disk: %v, want %s", onDisk(t, files), name)
 		}
 	}
-	if _, _, _, err := files.SoftDelete(ctx, domain.ResourceLifecycleMutationInput{ResourceID: folder.ID, OwnerUserID: "ann", OwnerOrgID: "lab"}); err != nil {
-		t.Fatal(err)
-	}
+	deleteFile(t, files, folder.ID)
 	if _, err := files.Adopt(ctx, ann("scan.ome.zarr"), folder); !errors.Is(err, ErrDeleted) {
 		t.Fatalf("error = %v, want that the folder is deleted", err)
 	}
@@ -478,11 +475,7 @@ func TestRecoverLeavesAFileOfTheCatalogAlone(t *testing.T) {
 			t.Fatal(err)
 		}
 		if deleted {
-			if _, _, _, err := files.SoftDelete(context.Background(), domain.ResourceLifecycleMutationInput{
-				ResourceID: resource.ResourceID, OwnerUserID: "ann", OwnerOrgID: "lab",
-			}); err != nil {
-				t.Fatal(err)
-			}
+			deleteFile(t, files, resource.ResourceID)
 		}
 		upload := ann("a.txt")
 		entry := adoption{ResourceID: resource.ResourceID, Place: resource.StoragePath, Owner: Owner{UserID: "ann", OrgID: "lab"}, Upload: &upload}

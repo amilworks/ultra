@@ -26,8 +26,7 @@ import (
 // Store is everything the server needs from a store. Both stores have all of it, so no
 // feature depends on which one is in use.
 type Store interface {
-	runcontrol.Store
-	resources.Store
+	httpapi.Store
 	httpapi.NoteProposalExpiryStore
 	httpapi.RunEventRetentionStore
 	httpapi.BisquePersistentCredentialStore
@@ -258,7 +257,7 @@ func (a *App) Start(ctx context.Context) error {
 	background.every(ctx, "upload sweep", 0, time.Hour, func(ctx context.Context) error {
 		removed, err := a.files.Sweep(ctx)
 		if removed > 0 {
-			slog.InfoContext(ctx, "pieces of finished uploads removed", "uploads", removed)
+			slog.InfoContext(ctx, "leftovers of uploads removed", "count", removed)
 		}
 		return err
 	})
@@ -277,7 +276,7 @@ func (a *App) Start(ctx context.Context) error {
 		// Judging them at t=0 spuriously requeues every in-flight run on
 		// every deploy. Two renewal/heartbeat intervals is enough for all
 		// live workers to have re-asserted themselves. Trainers get longer:
-		// they renew only every 100 seconds and have hours of work to lose.
+		// they renew only every 60 seconds and have hours of work to lose.
 		first := max(cmp.Or(a.cfg.RunRecoveryFirstPassDelay, 2*time.Minute), interval)
 		background.every(ctx, "run lease recovery", first, interval, func(ctx context.Context) error {
 			return recoverExpiredRunLeases(ctx, a.Runs, a.cfg.RunRecoveryBatchLimit)
@@ -327,14 +326,6 @@ func (a *App) ingestRunEvent(ctx context.Context, input domain.AppendRunEventInp
 		_, err := a.Runs.IngestRunEvent(ctx, input)
 		return err
 	})
-}
-
-// Close stops the background work, waits for what it has in hand and gives back what New
-// opened, the last thing first.
-func (a *App) Close() {
-	for index := len(a.closeFns) - 1; index >= 0; index-- {
-		a.closeFns[index]()
-	}
 }
 
 func natsBusConfig(cfg config.Config) eventbus.NATSConfig {
@@ -474,24 +465,11 @@ func applyStatementTimeout(poolConfig *pgxpool.Config, timeout time.Duration) {
 // MigratePostgres applies the schema. It checks the settings of the server first: a deploy
 // migrates before it replaces the running server, so a wrong setting stops it in time.
 func MigratePostgres(ctx context.Context, cfg config.Config) error {
-	if err := cfg.Validate(); err != nil {
-		return err
-	}
-	if strings.TrimSpace(cfg.DatabaseURL) == "" {
-		return fmt.Errorf("ULTRA_CONTROL_DATABASE_URL or RUN_STORE_PATH is required to migrate the control-plane Postgres schema")
-	}
-	poolConfig, err := postgresPoolConfig(cfg)
-	if err != nil {
-		return err
-	}
-	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
+	pool, err := connectPostgres(ctx, cfg)
 	if err != nil {
 		return err
 	}
 	defer pool.Close()
-	if err := pingPostgres(ctx, pool); err != nil {
-		return err
-	}
 	if err := store.ApplyPostgresSchema(ctx, pool); err != nil {
 		return err
 	}
@@ -499,4 +477,52 @@ func MigratePostgres(ctx context.Context, cfg config.Config) error {
 		return err
 	}
 	return store.VerifyPostgresSchema(ctx, pool)
+}
+
+// ScanUploads enters the files of the upload folder that the database lacks.
+func ScanUploads(ctx context.Context, cfg config.Config) (resources.ScanCounts, error) {
+	pool, err := connectPostgres(ctx, cfg)
+	if err != nil {
+		return resources.ScanCounts{}, err
+	}
+	defer pool.Close()
+	if err := store.VerifyPostgresSchema(ctx, pool); err != nil {
+		return resources.ScanCounts{}, err
+	}
+	files, err := httpapi.NewResources(httpapi.ServerDeps{Store: store.NewPostgresStore(pool), UploadRoot: cfg.UploadRoot})
+	if err != nil {
+		return resources.ScanCounts{}, err
+	}
+	return files.Scan(ctx)
+}
+
+// connectPostgres opens the database for a command of an operator.
+func connectPostgres(ctx context.Context, cfg config.Config) (*pgxpool.Pool, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(cfg.DatabaseURL) == "" {
+		return nil, errors.New("ULTRA_CONTROL_DATABASE_URL or RUN_STORE_PATH is required for this command")
+	}
+	poolConfig, err := postgresPoolConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
+	if err != nil {
+		return nil, err
+	}
+	if err := pingPostgres(ctx, pool); err != nil {
+		pool.Close()
+		return nil, err
+	}
+	return pool, nil
+}
+
+// Close stops the background work, waits for what it has in hand and gives back what New
+// opened, the last thing first.
+func (a *App) Close() {
+	for index := len(a.closeFns) - 1; index >= 0; index-- {
+		a.closeFns[index]()
+	}
 }

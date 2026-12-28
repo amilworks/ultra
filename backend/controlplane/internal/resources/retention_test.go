@@ -208,14 +208,24 @@ func TestReconcileResourceLifecycleFencesBackfillsLegacyCatalogStates(t *testing
 			t.Fatalf("legacy terminal fence for %s = %v err=%v, want permanent fence", resourceID, fenced, err)
 		}
 	}
-	if fenced, err := resourceFilesystemTombstoned(root, "file_active_unfenced"); err != nil || fenced {
-		t.Fatalf("active resource fence = %v err=%v, want none", fenced, err)
+	if err := rejectResourceLifecycleFence(root, "file_active_unfenced", false, false); err != nil {
+		t.Fatalf("active resource fence = %v, want none", err)
 	}
 	if lock, err := AcquireLock(ctx, root, "file_legacy_deleted", ""); !errors.Is(err, ErrDeleted) {
 		if lock != nil {
 			_ = lock.Release()
 		}
 		t.Fatalf("publisher lock after legacy backfill error = %v, want deletion fence", err)
+	}
+}
+
+// softDelete puts a file into the trash.
+func softDelete(t *testing.T, mem *store.MemoryStore, resourceID, userID, orgID string, at time.Time) {
+	t.Helper()
+	if _, err := mem.SoftDeleteResourceForUserWithEvent(t.Context(), domain.ResourceLifecycleMutationInput{
+		ResourceID: resourceID, OwnerUserID: userID, OwnerOrgID: orgID, TS: at,
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -230,9 +240,7 @@ func TestReconcileResourceLifecycleFencesRechecksStateUnderLock(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mem.SoftDeleteResourceForUser(ctx, resourceID, "u", "o", time.Now()); err != nil {
-		t.Fatal(err)
-	}
+	softDelete(t, mem, resourceID, "u", "o", time.Now())
 	flipping := &restoreDuringLifecycleListStore{MemoryStore: mem, resourceID: resourceID}
 	reconciled, err := New(rootPath, flipping, nil).reconcileFences(ctx, 10)
 	if err != nil {
@@ -246,8 +254,8 @@ func TestReconcileResourceLifecycleFencesRechecksStateUnderLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	if fenced, err := resourceFilesystemTombstoned(root, resourceID); err != nil || fenced {
-		t.Fatalf("restored resource fence = %v err=%v, want none", fenced, err)
+	if err := rejectResourceLifecycleFence(root, resourceID, false, false); err != nil {
+		t.Fatalf("restored resource fence = %v, want none", err)
 	}
 }
 
@@ -271,15 +279,15 @@ func TestReconcileResourceLifecycleFencesHealsActiveSoftDeleteCrashBoundaries(t 
 				t.Fatal(err)
 			}
 			if scenario == "restore_after_catalog_commit" {
-				if _, err := mem.SoftDeleteResourceForUser(ctx, resourceID, "u", "o", time.Now()); err != nil {
-					t.Fatal(err)
-				}
+				softDelete(t, mem, resourceID, "u", "o", time.Now())
 			}
 			if err := ensureResourceFilesystemDeleteFence(root, resourceID); err != nil {
 				t.Fatal(err)
 			}
 			if scenario == "restore_after_catalog_commit" {
-				if _, err := mem.RestoreResourceForUser(ctx, resourceID, "u", "o", time.Now()); err != nil {
+				if _, err := mem.RestoreResourceForUserWithEvent(ctx, domain.ResourceLifecycleMutationInput{
+					ResourceID: resourceID, OwnerUserID: "u", OwnerOrgID: "o",
+				}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -321,9 +329,7 @@ func TestSoftDeleteFenceRepairContinuesPastBusyResource(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := mem.SoftDeleteResourceForUser(ctx, busyID, "u", "o", time.Now()); err != nil {
-		t.Fatal(err)
-	}
+	softDelete(t, mem, busyID, "u", "o", time.Now())
 	held, err := acquireResourceLifecycleMutationLock(ctx, root, busyID)
 	if err != nil {
 		t.Fatal(err)
@@ -575,9 +581,7 @@ func TestReclaimExternalResourcePublishesPermanentFenceBeforeCatalogBlock(t *tes
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mem.SoftDeleteResourceForUser(ctx, resourceID, "u", "o", time.Now().Add(-31*24*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	softDelete(t, mem, resourceID, "u", "o", time.Now().Add(-31*24*time.Hour))
 	observing := &fenceObservingRetentionStore{MemoryStore: mem, root: rootPath}
 	reclaimed, bytes, err := New(rootPath, observing, nil).reclaimBatch(ctx, 1, nil)
 	if err != nil {
@@ -698,9 +702,7 @@ func TestReclaimExpiredResourcesRemovesLeadingDotResourceWithoutTouchingNeighbor
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mem.SoftDeleteResourceForUser(ctx, resourceID, "u", "o", time.Now().Add(-31*24*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	softDelete(t, mem, resourceID, "u", "o", time.Now().Add(-31*24*time.Hour))
 	reclaimed, bytes, err := New(root, mem, nil).reclaimBatch(ctx, 10, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -766,9 +768,7 @@ func TestReclaimExpiredNiftiDoesNotDeleteNestedResourceAtLegacySidecarPath(t *te
 			t.Fatal(err)
 		}
 	}
-	if _, err := mem.SoftDeleteResourceForUser(ctx, deletedID, "u", "o", time.Now().Add(-31*24*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	softDelete(t, mem, deletedID, "u", "o", time.Now().Add(-31*24*time.Hour))
 	reclaimed, _, err := New(root, mem, nil).reclaimBatch(ctx, 10, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -964,9 +964,7 @@ func TestReclaimExpiredResourcesDeletesStrictDerivativeNamespace(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mem.SoftDeleteResourceForUser(ctx, resourceID, "u", "o", time.Now().Add(-31*24*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	softDelete(t, mem, resourceID, "u", "o", time.Now().Add(-31*24*time.Hour))
 	reclaimed, bytes, err := New(root, mem, nil).reclaimBatch(ctx, 10, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -985,7 +983,7 @@ func TestReclaimExpiredResourcesDeletesStrictDerivativeNamespace(t *testing.T) {
 	if _, err := os.Stat(outside); err != nil {
 		t.Fatalf("symlink target or malicious-manifest target was deleted: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(root, MetaDir, resourceID+".json")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(root, metaDir, resourceID+".json")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("metadata survived cleanup: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, resourceLockDir, resourceLifecycleLockName(resourceID))); !errors.Is(err, os.ErrNotExist) {
@@ -1012,7 +1010,7 @@ func pathsInDir(directory string, names []string) []string {
 
 func writeOwnerRecord(t *testing.T, root, resourceID string) string {
 	t.Helper()
-	path := filepath.Join(root, MetaDir, resourceID+".json")
+	path := filepath.Join(root, metaDir, resourceID+".json")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -1148,13 +1146,23 @@ func TestOwnedDerivativeHardLinksCountReclaimedBytesOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lock.Release()
-	freed, err := removeOwnedResourceNamespace(uploadRoot, resourceID, "")
+	if freed := removeNamespace(t, uploadRoot, resourceID, ""); freed != int64(len(payload)) {
+		t.Fatalf("hard-linked reclaimed bytes = %d, want %d", freed, len(payload))
+	}
+}
+
+// removeNamespace does for one file what a pass does for each of its batch.
+func removeNamespace(t *testing.T, root *os.Root, resourceID, source string) int64 {
+	t.Helper()
+	derivatives, err := scanOwnedDerivativeNamesForResources(root, []string{resourceID})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if freed != int64(len(payload)) {
-		t.Fatalf("hard-linked reclaimed bytes = %d, want %d", freed, len(payload))
+	freed, err := removeOwnedResourceNamespace(root, resourceID, source, derivatives[resourceID], 0, false)
+	if err != nil {
+		t.Fatal(err)
 	}
+	return freed
 }
 
 func TestOwnedScene3dDerivativeDirectoriesAreReclaimedExactly(t *testing.T) {
@@ -1209,9 +1217,7 @@ func TestOwnedScene3dDerivativeDirectoriesAreReclaimedExactly(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lock.Release()
-	if _, err := removeOwnedResourceNamespace(root, resourceID, ""); err != nil {
-		t.Fatal(err)
-	}
+	removeNamespace(t, root, resourceID, "")
 	for _, name := range ownedNames {
 		if _, err := os.Lstat(filepath.Join(derivedPath, name)); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("owned scene derivative %q remains: %v", name, err)
@@ -1255,11 +1261,7 @@ func TestOwnedAnalysisPublicationStagingIsReclaimedExactly(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	freed, err := removeOwnedResourceNamespace(root, resourceID, sourceRelative)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if freed != int64(len("mask")+len("owned")) {
+	if freed := removeNamespace(t, root, resourceID, sourceRelative); freed != int64(len("mask")+len("owned")) {
 		t.Fatalf("reclaimed bytes = %d, want source plus owned staging", freed)
 	}
 	if _, err := os.Stat(ownedTemp); !errors.Is(err, os.ErrNotExist) {
@@ -1300,9 +1302,7 @@ func TestReclaimExpiredResourcesFailsClosedOnEscapingDerivedSymlink(t *testing.T
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mem.SoftDeleteResourceForUser(ctx, resourceID, "u", "o", time.Now().Add(-31*24*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	softDelete(t, mem, resourceID, "u", "o", time.Now().Add(-31*24*time.Hour))
 	reclaimed, bytes, err := New(root, mem, nil).reclaimBatch(ctx, 1, nil)
 	if err == nil || !strings.Contains(err.Error(), "inventory claimed derivative namespaces") {
 		t.Fatalf("reclaim error = %v, want derived-root preflight failure", err)
@@ -1361,9 +1361,7 @@ func TestReclaimExpiredResources(t *testing.T) {
 			t.Fatal(err)
 		}
 		if !active {
-			if _, err := mem.SoftDeleteResourceForUser(ctx, id, user, org, time.Now().Add(-deletedAgo)); err != nil {
-				t.Fatal(err)
-			}
+			softDelete(t, mem, id, user, org, time.Now().Add(-deletedAgo))
 		}
 		return source
 	}
@@ -1472,9 +1470,7 @@ func TestReclaimExpiredResourcesDeletesCatalogFileStorageURI(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mem.SoftDeleteResourceForUser(ctx, "file_catalog", user, org, time.Now().Add(-31*24*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	softDelete(t, mem, "file_catalog", user, org, time.Now().Add(-31*24*time.Hour))
 
 	outsideSource := filepath.Join(outsideRoot, "file_outside__secret.tif")
 	if err := os.WriteFile(outsideSource, []byte("must survive"), 0o644); err != nil {
@@ -1491,9 +1487,7 @@ func TestReclaimExpiredResourcesDeletesCatalogFileStorageURI(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mem.SoftDeleteResourceForUser(ctx, "file_outside", user, org, time.Now().Add(-31*24*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	softDelete(t, mem, "file_outside", user, org, time.Now().Add(-31*24*time.Hour))
 
 	reclaimed, bytes, err := New(root, mem, nil).reclaimBatch(ctx, 100, nil)
 	if err != nil {
@@ -1545,9 +1539,7 @@ func TestReclaimExpiredResourcesDeletesRelativeStoragePathUnderRoot(t *testing.T
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mem.SoftDeleteResourceForUser(ctx, "file_relative", user, org, time.Now().Add(-31*24*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	softDelete(t, mem, "file_relative", user, org, time.Now().Add(-31*24*time.Hour))
 
 	reclaimed, bytes, err := New(root, mem, nil).reclaimBatch(ctx, 100, nil)
 	if err != nil {
@@ -1586,9 +1578,7 @@ func TestReclaimExpiredResourcesDoesNotPurgeWhenArtifactRemovalFails(t *testing.
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mem.SoftDeleteResourceForUser(ctx, "file_blocked", user, org, time.Now().Add(-31*24*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	softDelete(t, mem, "file_blocked", user, org, time.Now().Add(-31*24*time.Hour))
 
 	reclaimed, bytes, err := New(root, mem, nil).reclaimBatch(ctx, 100, nil)
 	if err != nil {
@@ -1623,7 +1613,7 @@ func TestReclaimPartialCleanupKeepsPurgingFence(t *testing.T) {
 	if err := os.WriteFile(source, []byte("source"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(root, MetaDir, resourceID+".json"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(root, metaDir, resourceID+".json"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := mem.UpsertResource(ctx, domain.UpsertResourceInput{
@@ -1632,9 +1622,7 @@ func TestReclaimPartialCleanupKeepsPurgingFence(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mem.SoftDeleteResourceForUser(ctx, resourceID, "u", "o", time.Now().Add(-31*24*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	softDelete(t, mem, resourceID, "u", "o", time.Now().Add(-31*24*time.Hour))
 	reclaimed, bytes, err := New(root, mem, nil).reclaimBatch(ctx, 1, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1674,9 +1662,7 @@ func TestReclaimPurgeFailureKeepsPurgingFence(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mem.SoftDeleteResourceForUser(ctx, resourceID, "u", "o", time.Now().Add(-31*24*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	softDelete(t, mem, resourceID, "u", "o", time.Now().Add(-31*24*time.Hour))
 	gcStore := &failingPurgeRetentionStore{MemoryStore: mem, err: errors.New("catalog unavailable")}
 	reclaimed, bytes, err := New(root, gcStore, nil).reclaimBatch(ctx, 1, nil)
 	if err != nil {
@@ -1705,6 +1691,91 @@ func TestReclaimPurgeFailureKeepsPurgingFence(t *testing.T) {
 	}
 }
 
+// interruptedStore lets a test step in while a pass runs.
+type interruptedStore struct {
+	*store.MemoryStore
+	nextPage func() error
+	claims   int
+}
+
+func (s *interruptedStore) ClaimResourcesPastRetention(ctx context.Context, lease time.Duration, limit int) ([]domain.ResourceRecord, error) {
+	if s.claims++; s.claims > 1 {
+		return nil, s.nextPage()
+	}
+	return s.MemoryStore.ClaimResourcesPastRetention(ctx, lease, limit)
+}
+
+func TestAnInterruptedPassLeavesItsResourcesToALaterOne(t *testing.T) {
+	t.Parallel()
+	for name, interrupt := range map[string]func(stop context.CancelFunc) error{
+		"the catalog does not answer": func(context.CancelFunc) error { return errors.New("catalog unavailable") },
+		"the server stops":            func(stop context.CancelFunc) error { stop(); return nil },
+	} {
+		ctx, stop := context.WithCancel(t.Context())
+		root, mem := t.TempDir(), store.NewMemoryStore()
+		source := filepath.Join(root, "file_here__scan.tif")
+		if err := os.WriteFile(source, []byte("source"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// The second resource cannot be reclaimed, so the pass asks for another page while it holds the first.
+		for id, uri := range map[string]string{"file_here": StorageURI(source), "file_elsewhere": "s3://bucket/scan.tif"} {
+			if _, err := mem.UpsertResource(t.Context(), domain.UpsertResourceInput{
+				ResourceID: id, StorageURI: uri, SizeBytes: 6, OwnerUserID: "u", OwnerOrgID: "o", Status: domain.ResourceStatusActive,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			softDelete(t, mem, id, "u", "o", time.Now().Add(-31*24*time.Hour))
+		}
+
+		interrupted := New(root, &interruptedStore{MemoryStore: mem, nextPage: func() error { return interrupt(stop) }}, nil)
+		if reclaimed, _, err := interrupted.reclaimBatch(ctx, 2, nil); err == nil || reclaimed != 0 {
+			t.Fatalf("%s: reclaimed %d, %v", name, reclaimed, err)
+		}
+		if _, err := os.Stat(source); err != nil {
+			t.Fatalf("%s: the content is gone: %v", name, err)
+		}
+		if _, err := os.Stat(filepath.Join(root, resourceLockDir, resourceLifecycleLockName("file_here"))); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s: the lock stayed: %v", name, err)
+		}
+		if reclaimed, _, err := New(root, mem, nil).reclaimBatch(t.Context(), 2, nil); err != nil || reclaimed != 1 {
+			t.Fatalf("%s: a later pass reclaimed %d, %v, want the resource", name, reclaimed, err)
+		}
+		stop()
+	}
+}
+
+// overtakenStore belongs to a process that loses its claim right before the purge.
+type overtakenStore struct{ *store.MemoryStore }
+
+func (s overtakenStore) PurgeClaimedResource(ctx context.Context, resourceID string, claimedAt time.Time) (bool, error) {
+	if _, renewed, err := s.RenewResourceRetentionClaim(ctx, resourceID, claimedAt); err != nil || !renewed {
+		return false, fmt.Errorf("the claim cannot be taken over: %v %w", renewed, err)
+	}
+	return s.MemoryStore.PurgeClaimedResource(ctx, resourceID, claimedAt)
+}
+
+func TestAPassThatLosesItsClaimReclaimsNothing(t *testing.T) {
+	t.Parallel()
+	ctx, root, mem := t.Context(), t.TempDir(), store.NewMemoryStore()
+	source := filepath.Join(root, "file_taken__scan.tif")
+	if err := os.WriteFile(source, []byte("source"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mem.UpsertResource(ctx, domain.UpsertResourceInput{
+		ResourceID: "file_taken", StorageURI: StorageURI(source), SizeBytes: 6, OwnerUserID: "u", OwnerOrgID: "o", Status: domain.ResourceStatusActive,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	softDelete(t, mem, "file_taken", "u", "o", time.Now().Add(-31*24*time.Hour))
+	reclaimed, bytes, err := New(root, overtakenStore{mem}, nil).reclaimBatch(ctx, 1, nil)
+	if err != nil || reclaimed != 0 || bytes != 0 {
+		t.Fatalf("reclaimed %d resources and %d bytes, %v", reclaimed, bytes, err)
+	}
+	if backlog, err := mem.RetentionBacklog(ctx, time.Now()); err != nil || backlog.PurgingCount != 1 {
+		t.Fatalf("backlog = %+v, %v, want the resource of the other process", backlog, err)
+	}
+}
+
 func TestReclaimRejectsSymlinkedManagedSource(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -1725,9 +1796,7 @@ func TestReclaimRejectsSymlinkedManagedSource(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mem.SoftDeleteResourceForUser(ctx, resourceID, "u", "o", time.Now().Add(-31*24*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	softDelete(t, mem, resourceID, "u", "o", time.Now().Add(-31*24*time.Hour))
 	reclaimed, bytes, err := New(root, mem, nil).reclaimBatch(ctx, 1, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1776,9 +1845,7 @@ func TestReclaimExpiredResourcesDeletesOwnedBundleDirectory(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mem.SoftDeleteResourceForUser(ctx, "file_bundle", user, org, time.Now().Add(-31*24*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	softDelete(t, mem, "file_bundle", user, org, time.Now().Add(-31*24*time.Hour))
 
 	reclaimed, bytes, err := New(root, mem, nil).reclaimBatch(ctx, 100, nil)
 	if err != nil {
@@ -1793,8 +1860,8 @@ func TestReclaimExpiredResourcesDeletesOwnedBundleDirectory(t *testing.T) {
 	if _, statErr := os.Stat(source); !os.IsNotExist(statErr) {
 		t.Fatalf("bundle directory was not deleted, stat err = %v", statErr)
 	}
-	if expired, err := mem.ListResourcesPastRetention(ctx, time.Now(), 100); err != nil || len(expired) != 0 {
-		t.Fatalf("expired resources after bundle reclaim = %+v err=%v, want none", expired, err)
+	if backlog, err := mem.RetentionBacklog(ctx, time.Now()); err != nil || backlog != (domain.ResourceRetentionBacklog{}) {
+		t.Fatalf("backlog after bundle reclaim = %+v err=%v, want none", backlog, err)
 	}
 }
 
@@ -1814,9 +1881,7 @@ func TestReclaimExpiredResourcesRespectsBatch(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := mem.SoftDeleteResourceForUser(ctx, id, "u", "o", time.Now().Add(-31*24*time.Hour)); err != nil {
-			t.Fatal(err)
-		}
+		softDelete(t, mem, id, "u", "o", time.Now().Add(-31*24*time.Hour))
 	}
 	reclaimed, _, err := New(root, mem, nil).reclaimBatch(ctx, 2, nil)
 	if err != nil {
@@ -1845,9 +1910,7 @@ func TestBlockedExternalResourcesDoNotStarveLocalRetention(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := mem.SoftDeleteResourceForUser(ctx, id, "u", "o", time.Now().Add(-time.Duration(40-i)*24*time.Hour)); err != nil {
-			t.Fatal(err)
-		}
+		softDelete(t, mem, id, "u", "o", time.Now().Add(-time.Duration(40-i)*24*time.Hour))
 	}
 	const localID = "file_local_after_poison"
 	localSource := filepath.Join(root, localID+".tif")
@@ -1860,9 +1923,7 @@ func TestBlockedExternalResourcesDoNotStarveLocalRetention(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mem.SoftDeleteResourceForUser(ctx, localID, "u", "o", time.Now().Add(-31*24*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	softDelete(t, mem, localID, "u", "o", time.Now().Add(-31*24*time.Hour))
 	reclaimed, _, err := New(root, mem, nil).reclaimBatch(ctx, 2, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1895,9 +1956,7 @@ func TestConcurrentRetentionGCClaimsEachResourceOnce(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := mem.SoftDeleteResourceForUser(ctx, id, "u", "o", time.Now().Add(-31*24*time.Hour)); err != nil {
-			t.Fatal(err)
-		}
+		softDelete(t, mem, id, "u", "o", time.Now().Add(-31*24*time.Hour))
 	}
 
 	start := make(chan struct{})
@@ -2047,7 +2106,9 @@ func (s *restoreDuringLifecycleListStore) ListResourceLifecycleFenceCandidates(c
 	if err != nil || s.restored || len(resources) == 0 {
 		return resources, err
 	}
-	if _, err := s.MemoryStore.RestoreResourceForUser(ctx, s.resourceID, "u", "o", time.Now()); err != nil {
+	if _, err := s.RestoreResourceForUserWithEvent(ctx, domain.ResourceLifecycleMutationInput{
+		ResourceID: s.resourceID, OwnerUserID: "u", OwnerOrgID: "o",
+	}); err != nil {
 		return nil, err
 	}
 	s.restored = true

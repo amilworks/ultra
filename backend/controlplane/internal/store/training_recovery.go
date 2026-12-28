@@ -24,8 +24,8 @@ const (
 // planTrainingRecovery decides what happens to an open job. It is left alone as
 // long as a worker holds it or may still take it. Then it goes back to the queue,
 // or fails after too many starts.
-func planTrainingRecovery(job domain.TrainingJobRecord, lease domain.TrainingJobLeaseRecord, starts int, input domain.RecoverTrainingJobInput, now time.Time) (update domain.UpdateTrainingJobStatusInput, event domain.AppendTrainingJobEventInput, due bool) {
-	freeSince := job.UpdatedAt
+func planTrainingRecovery(job domain.TrainingJobRecord, lease domain.Lease, starts int, input domain.RecoverTrainingJobInput) (update domain.UpdateTrainingJobStatusInput, event domain.AppendTrainingJobEventInput, due bool) {
+	now, freeSince := lease.ReadAt, job.UpdatedAt
 	if lease.LeaseExpiresAt.After(freeSince) {
 		freeSince = lease.LeaseExpiresAt
 	}
@@ -44,7 +44,7 @@ func planTrainingRecovery(job domain.TrainingJobRecord, lease domain.TrainingJob
 	event = domain.AppendTrainingJobEventInput{JobID: job.JobID, TS: now, Metadata: domain.JSONMap{}}
 	if lease.LeaseToken != "" {
 		event.Metadata["lease_worker_id"] = lease.WorkerID
-		event.Metadata["lease_expires_at"] = lease.LeaseExpiresAt.UTC().Format(time.RFC3339Nano)
+		event.Metadata["lease_expires_at"] = lease.LeaseExpiresAt.Format(time.RFC3339Nano)
 	}
 	if update.Error != "" {
 		update.Status = "failed"
@@ -63,54 +63,48 @@ func planTrainingRecovery(job domain.TrainingJobRecord, lease domain.TrainingJob
 // RecoverTrainingJob puts an open job that has lost its worker back in the
 // queue, or fails it. It reports false for a job that needs nothing.
 func (s *PostgresStore) RecoverTrainingJob(ctx context.Context, input domain.RecoverTrainingJobInput) (domain.TrainingJobRecord, bool, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return domain.TrainingJobRecord{}, false, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	// Whoever has locked the job looks after it: its worker or another control
-	// plane, whose decision this one then finds in the row.
-	job, err := scanTrainingJobRow(tx.QueryRow(ctx, `
+	var job domain.TrainingJobRecord
+	recovered := false
+	err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
+		// Whoever has locked the job looks after it: its worker or another control
+		// plane, whose decision this one then finds in the row.
+		job, err = scanTrainingJobRow(tx.QueryRow(ctx, `
 SELECT `+trainingJobSelectColumns+`
 FROM control_training_jobs
 WHERE job_id = $1 AND status IN ('queued', 'running')
 FOR UPDATE SKIP LOCKED`, strings.TrimSpace(input.JobID)))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return domain.TrainingJobRecord{}, false, nil
-	}
-	if err != nil {
-		return domain.TrainingJobRecord{}, false, mapPgError(err)
-	}
-	lease, err := trainingJobLeaseTx(ctx, tx, job.JobID)
-	if err != nil {
-		return domain.TrainingJobRecord{}, false, err
-	}
-	var starts int
-	if err := tx.QueryRow(ctx, `
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		lease, err := trainingJobLeases.read(ctx, tx, job.JobID, input.Now)
+		if err != nil {
+			return err
+		}
+		var starts int
+		if err := tx.QueryRow(ctx, `
 SELECT count(*)
 FROM control_training_job_events
 WHERE job_id = $1 AND event_type = 'training.job.leased'`, job.JobID).Scan(&starts); err != nil {
-		return domain.TrainingJobRecord{}, false, mapPgError(err)
-	}
-	now, err := trainingLeaseNowTx(ctx, tx, input.Now)
-	if err != nil {
-		return domain.TrainingJobRecord{}, false, err
-	}
-	update, event, due := planTrainingRecovery(job, lease, starts, input, now)
-	if !due {
-		return domain.TrainingJobRecord{}, false, nil
-	}
-	if job, err = setTrainingJobStatusTx(ctx, tx, job, update, now); err != nil {
-		return domain.TrainingJobRecord{}, false, err
-	}
-	if _, err := tx.Exec(ctx, `DELETE FROM control_training_job_leases WHERE job_id = $1`, job.JobID); err != nil {
-		return domain.TrainingJobRecord{}, false, mapPgError(err)
-	}
-	if _, err := appendTrainingJobEventTx(ctx, tx, event); err != nil {
-		return domain.TrainingJobRecord{}, false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
+			return err
+		}
+		update, event, due := planTrainingRecovery(job, lease, starts, input)
+		if !due {
+			return nil
+		}
+		if job, err = setTrainingJobStatusTx(ctx, tx, job, update, lease.ReadAt); err != nil {
+			return err
+		}
+		if err := trainingJobLeases.remove(ctx, tx, job.JobID); err != nil {
+			return err
+		}
+		recovered = true
+		_, err = appendTrainingJobEventTx(ctx, tx, event)
+		return err
+	})
+	if err != nil || !recovered {
 		return domain.TrainingJobRecord{}, false, err
 	}
 	return job, true, nil
@@ -130,12 +124,12 @@ func (s *MemoryStore) RecoverTrainingJob(_ context.Context, input domain.Recover
 			starts++
 		}
 	}
-	now := leaseNow(input.Now)
-	update, event, due := planTrainingRecovery(job, s.training.jobLeases[job.JobID], starts, input, now)
+	lease := s.training.jobLeases.read(job.JobID, input.Now)
+	update, event, due := planTrainingRecovery(job, lease, starts, input)
 	if !due {
 		return domain.TrainingJobRecord{}, false, nil
 	}
-	job, err := s.setTrainingJobStatusLocked(job, update, now)
+	job, err := s.setTrainingJobStatusLocked(job, update, lease.ReadAt)
 	if err != nil {
 		return domain.TrainingJobRecord{}, false, err
 	}

@@ -5,7 +5,6 @@ cross-language from M0. The M1 training worker adds the imperative half: the
 five adapter hooks (adapters.py, rarespot/), the job envelope, the
 sync control-plane client, the OS-thread lease keepalive, and the NATS worker
 with the five generic phase branches (worker.py).
-Design: planning/2026-07-07-goldgate-continual-finetuning-plan.md.
 """
 
 from ultra_deepagents.training.adapters import (

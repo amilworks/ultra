@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -633,6 +634,53 @@ func TestServiceRecoverExpiredRunLeasesRequeuesOnlyExpiredLeases(t *testing.T) {
 				t.Fatalf("requeued jobs = %d, want 1", requeuedJobs)
 			}
 			return
+		}
+	}
+}
+
+// aheadStore reads its leases with a clock that is ahead of this host.
+type aheadStore struct {
+	*store.MemoryStore
+	by time.Duration
+}
+
+func (s aheadStore) GetRunLease(ctx context.Context, runID string) (domain.RunLeaseRecord, bool, error) {
+	lease, found, err := s.MemoryStore.GetRunLease(ctx, runID)
+	lease.ReadAt = lease.ReadAt.Add(s.by)
+	return lease, found, err
+}
+
+func TestServiceRecoverExpiredRunLeasesUsesTheClockOfTheStore(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	// The worker of these runs sends no heartbeat.
+	for ahead, want := range map[time.Duration]string{
+		0:                "",
+		30 * time.Minute: "stale_run_lease_worker_heartbeat",
+		2 * time.Hour:    "expired_run_lease",
+	} {
+		mem := aheadStore{store.NewMemoryStore(), ahead}
+		service := NewService(mem, eventbus.NewMemoryBus())
+		thread, err := service.CreateThread(ctx, CreateThreadRequest{UserID: "user-1"})
+		if err != nil {
+			t.Fatalf("CreateThread: %v", err)
+		}
+		run, err := service.CreateRun(ctx, CreateRunRequest{ThreadID: thread.ThreadID, UserID: "user-1", Goal: "long analysis"})
+		if err != nil {
+			t.Fatalf("CreateRun: %v", err)
+		}
+		if _, err := service.AcquireRunLease(ctx, AcquireRunLeaseRequest{RunID: run.RunID, WorkerID: "worker", TTL: time.Hour}); err != nil {
+			t.Fatalf("AcquireRunLease: %v", err)
+		}
+		if _, err := service.RecoverExpiredRunLeases(ctx, RecoverExpiredRunLeasesRequest{Limit: 10}); err != nil {
+			t.Fatalf("RecoverExpiredRunLeases: %v", err)
+		}
+		events, err := mem.ListRunEvents(ctx, run.RunID, 10)
+		if err != nil {
+			t.Fatalf("ListRunEvents: %v", err)
+		}
+		if got, _ := events[len(events)-1].Payload["recovery"].(string); got != want {
+			t.Errorf("recovery with a clock that is %s ahead = %q, want %q", ahead, got, want)
 		}
 	}
 }
@@ -2135,12 +2183,7 @@ func TestServiceIngestRunEventSerializesConcurrentDuplicateEventIDs(t *testing.T
 	ctx := context.Background()
 	base := store.NewMemoryStore()
 	bus := eventbus.NewMemoryBus()
-	serviceStore := &duplicateEventRaceStore{
-		MemoryStore: base,
-		targetID:    "evt-concurrent-duplicate",
-		ready:       make(chan struct{}),
-		release:     make(chan struct{}),
-	}
+	serviceStore := &duplicateEventRaceStore{MemoryStore: base, targetID: "evt-concurrent-duplicate"}
 	service := NewService(serviceStore, bus)
 
 	thread, err := service.CreateThread(ctx, CreateThreadRequest{UserID: "user-1", Title: "duplicate race"})
@@ -2173,18 +2216,15 @@ func TestServiceIngestRunEventSerializesConcurrentDuplicateEventIDs(t *testing.T
 			errs <- err
 		}()
 	}
-	select {
-	case <-serviceStore.ready:
-	case <-time.After(time.Second):
-		t.Fatalf("duplicate ingest calls did not reach the race barrier")
-	}
-	close(serviceStore.release)
 	wg.Wait()
 	close(errs)
 	for err := range errs {
 		if err != nil {
 			t.Fatalf("IngestRunEvent concurrent duplicate: %v", err)
 		}
+	}
+	if serviceStore.overlapped.Load() {
+		t.Fatal("two deliveries of one event were stored at the same time")
 	}
 
 	events, err := base.ListRunEvents(ctx, run.RunID, 20)
@@ -3329,56 +3369,46 @@ func TestServiceControlPlaneSoakHighVolumeToolEventsRemainReplayable(t *testing.
 	}
 }
 
-func TestServiceCreateRunMarksRunFailedWhenJobDispatchFails(t *testing.T) {
+func TestServiceRunThatCannotBeSentIsSentLater(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	mem := store.NewMemoryStore()
-	bus := &failingJobBus{jobErr: errors.New("nats unavailable")}
-	service := NewService(mem, bus)
+	for way, sendAgain := range map[string]func(*Service, CreateRunRequest) error{
+		"the recovery": func(service *Service, _ CreateRunRequest) error {
+			_, err := service.RecoverExpiredRunLeases(ctx, RecoverExpiredRunLeasesRequest{Now: domain.Now().Add(time.Hour), Limit: 10})
+			return err
+		},
+		"the same request": func(service *Service, request CreateRunRequest) error {
+			_, err := service.CreateRun(ctx, request)
+			return err
+		},
+	} {
+		mem := store.NewMemoryStore()
+		bus := &failingJobBus{jobErr: errors.New("nats unavailable")}
+		service := NewService(mem, bus)
+		thread, err := service.CreateThread(ctx, CreateThreadRequest{UserID: "user-1", Title: "NATS is away"})
+		if err != nil {
+			t.Fatalf("CreateThread: %v", err)
+		}
+		request := CreateRunRequest{
+			ThreadID: thread.ThreadID, UserID: "user-1", Goal: "Count the cells.", IdempotencyKey: "count",
+			Messages: []domain.ThreadMessage{{Role: "user", Content: "Count the cells."}},
+		}
+		run, err := service.CreateRun(ctx, request)
+		if err != nil || run.Status != domain.RunStatusQueued {
+			t.Fatalf("CreateRun = %s, %v, want a run that waits", run.Status, err)
+		}
 
-	thread, err := service.CreateThread(ctx, CreateThreadRequest{
-		UserID: "user-1",
-		Title:  "Dispatch failure",
-	})
-	if err != nil {
-		t.Fatalf("CreateThread: %v", err)
-	}
-
-	created, err := service.CreateRun(ctx, CreateRunRequest{
-		ThreadID:       thread.ThreadID,
-		UserID:         "user-1",
-		Goal:           "Run a long autonomous analysis.",
-		Messages:       []domain.ThreadMessage{{Role: "user", Content: "Run a long autonomous analysis."}},
-		IdempotencyKey: "dispatch-key-1",
-	})
-	if err == nil {
-		t.Fatalf("CreateRun error = nil, want job dispatch error")
-	}
-	run, found, err := mem.FindRunByIdempotencyKey(ctx, thread.ThreadID, "user-1", "dispatch-key-1")
-	if err != nil {
-		t.Fatalf("FindRunByIdempotencyKey: %v", err)
-	}
-	if !found {
-		t.Fatalf("created run with idempotency key was not persisted; returned run=%+v", created)
-	}
-	if run.Status != domain.RunStatusFailed {
-		t.Fatalf("run status = %s, want failed so it cannot remain queued forever", run.Status)
-	}
-	if run.Error == "" {
-		t.Fatalf("run error is empty, want enqueue failure detail")
-	}
-	events, err := mem.ListRunEvents(ctx, run.RunID, 10)
-	if err != nil {
-		t.Fatalf("ListRunEvents: %v", err)
-	}
-	if got, want := events[len(events)-1].EventKind, "run.failed"; got != want {
-		t.Fatalf("last event kind = %q, want %q; events=%+v", got, want, events)
-	}
-	if events[len(events)-1].Payload["stage"] != "job_enqueue" {
-		t.Fatalf("failure payload = %+v, want job_enqueue stage", events[len(events)-1].Payload)
-	}
-	if len(bus.jobs) != 1 {
-		t.Fatalf("job publish attempts = %d, want exactly one", len(bus.jobs))
+		_ = sendAgain(service, request)
+		if run, err = mem.GetRun(ctx, run.RunID); err != nil || run.Status != domain.RunStatusQueued {
+			t.Fatalf("%s while NATS is away: run %s, %v, want it queued", way, run.Status, err)
+		}
+		bus.jobErr, bus.jobs = nil, nil
+		if err := sendAgain(service, request); err != nil {
+			t.Fatalf("%s: %v", way, err)
+		}
+		if len(bus.jobs) != 1 || bus.jobs[0].RunID != run.RunID || len(bus.jobs[0].Messages) != 1 {
+			t.Fatalf("%s sent %+v, want the run", way, bus.jobs)
+		}
 	}
 }
 
@@ -3390,7 +3420,7 @@ func TestServiceCreateRunDoesNotMarkFailedWhenDispatchFailureEventAppendFails(t 
 		matchKind:   "run.failed",
 		err:         errors.New("event store unavailable"),
 	}
-	bus := &failingJobBus{jobErr: errors.New("nats unavailable")}
+	bus := &failingJobBus{jobErr: eventbus.ErrMessageTooLarge}
 	service := NewService(mem, bus)
 
 	thread, err := service.CreateThread(ctx, CreateThreadRequest{
@@ -3440,7 +3470,7 @@ func TestServiceCreateRunIdempotentRetryReconcilesStoredDispatchFailureEvent(t *
 		failStatus:  domain.RunStatusFailed,
 		err:         errors.New("temporary status write failure"),
 	}
-	bus := &failingJobBus{jobErr: errors.New("nats unavailable")}
+	bus := &failingJobBus{jobErr: eventbus.ErrMessageTooLarge}
 	service := NewService(mem, bus)
 
 	thread, err := service.CreateThread(ctx, CreateThreadRequest{
@@ -4590,38 +4620,23 @@ func (s *failOnceAppendEventStore) AppendRunEvent(ctx context.Context, input dom
 	return s.MemoryStore.AppendRunEvent(ctx, input)
 }
 
+// duplicateEventRaceStore notices when the target event is appended twice at once.
 type duplicateEventRaceStore struct {
 	*store.MemoryStore
-	targetID string
-	ready    chan struct{}
-	release  chan struct{}
-	once     sync.Once
-	calls    int
-	mu       sync.Mutex
+	targetID   string
+	inAppend   atomic.Int32
+	overlapped atomic.Bool
 }
 
-// AppendRunEventIfRunActive shadows the promoted fast-path method with an
-// incompatible signature so this fixture does not satisfy
-// activeRunEventAppender: the test exercises the legacy read-then-append
-// path, whose check-then-act race is what the event-ID locks guard against.
-func (s *duplicateEventRaceStore) AppendRunEventIfRunActive() {}
-
-func (s *duplicateEventRaceStore) GetRunEvent(ctx context.Context, eventID string) (domain.RunEventRecord, bool, error) {
-	if eventID != s.targetID {
-		return s.MemoryStore.GetRunEvent(ctx, eventID)
+func (s *duplicateEventRaceStore) AppendRunEventIfRunActive(ctx context.Context, input domain.AppendRunEventInput) (domain.RunEventRecord, store.RunEventAppendOutcome, error) {
+	if input.EventID == s.targetID {
+		if s.inAppend.Add(1) > 1 {
+			s.overlapped.Store(true)
+		}
+		defer s.inAppend.Add(-1)
+		time.Sleep(20 * time.Millisecond) // the second delivery has time to arrive
 	}
-	s.mu.Lock()
-	s.calls++
-	call := s.calls
-	if call == 2 {
-		s.once.Do(func() { close(s.ready) })
-	}
-	s.mu.Unlock()
-	if call <= 2 {
-		<-s.release
-		return domain.RunEventRecord{}, false, nil
-	}
-	return s.MemoryStore.GetRunEvent(ctx, eventID)
+	return s.MemoryStore.AppendRunEventIfRunActive(ctx, input)
 }
 
 type failOnceRunEventBus struct {
@@ -4850,28 +4865,28 @@ func (b *failingRunEventBus) PublishRunEvent(ctx context.Context, event domain.R
 	return b.eventErr
 }
 
-func TestServiceIngestRunEventFastPathDeduplicatesConcurrentDuplicates(t *testing.T) {
+func TestServiceIngestRunEventGivesConcurrentDuplicatesOneSequence(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	mem := store.NewMemoryStore()
 	bus := eventbus.NewMemoryBus()
 	service := NewService(mem, bus)
 
-	thread, err := service.CreateThread(ctx, CreateThreadRequest{UserID: "user-1", Title: "fast path duplicates"})
+	thread, err := service.CreateThread(ctx, CreateThreadRequest{UserID: "user-1", Title: "concurrent duplicates"})
 	if err != nil {
 		t.Fatalf("CreateThread: %v", err)
 	}
 	run, err := service.CreateRun(ctx, CreateRunRequest{
 		ThreadID: thread.ThreadID,
 		UserID:   "user-1",
-		Goal:     "fast path duplicates",
+		Goal:     "concurrent duplicates",
 	})
 	if err != nil {
 		t.Fatalf("CreateRun: %v", err)
 	}
 
 	input := domain.AppendRunEventInput{
-		EventID:   "evt-fast-path-duplicate",
+		EventID:   "evt-concurrent-duplicate",
 		RunID:     run.RunID,
 		ThreadID:  thread.ThreadID,
 		EventKind: "message.delta",

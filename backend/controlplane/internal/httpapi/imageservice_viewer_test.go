@@ -103,7 +103,7 @@ func setAuthoritativeImageAxesForTest(
 	depth int,
 ) {
 	t.Helper()
-	_, err := mem.MergeResourceMetadataForUser(context.Background(), domain.MergeResourceMetadataInput{
+	_, err := mem.UpdateResourceForUser(context.Background(), domain.UpdateResourceInput{
 		ResourceID: fileID,
 		UserID:     "field-researcher",
 		OrgID:      "smithsonian",
@@ -1667,7 +1667,7 @@ func TestMaskSliceFailsClosedWithoutSidecarOrForNifti(t *testing.T) {
 	t.Parallel()
 
 	maskPath := "/v2/uploads/missing/slice?scalar_render_mode=mask&scalar_threshold_value=1&scalar_threshold_foreground=above"
-	unconfigured := NewRouter(ServerDeps{})
+	unconfigured := NewRouter(ServerDeps{Store: store.NewMemoryStore(), UploadRoot: t.TempDir()})
 	req := httptest.NewRequest(http.MethodGet, maskPath, nil)
 	rec := httptest.NewRecorder()
 	unconfigured.ServeHTTP(rec, req)
@@ -2920,7 +2920,7 @@ func TestLegacyResourceThumbnailCapabilityMatchesImmediateEndpoint(t *testing.T)
 		t.Fatalf("shape ready scientific resource: %v", err)
 	}
 	artifactPath := writeCommittedThumbnailDerivativeForTest(t, root, readySourcePath, readyRecord)
-	router := NewRouter(ServerDeps{Version: "test-version", Store: store.NewMemoryStore(), UploadRoot: root, ImageServiceURL: imageService.URL})
+	router := NewRouter(ServerDeps{Version: "test-version", Store: catalogOf(t, root), UploadRoot: root, ImageServiceURL: imageService.URL})
 
 	listRequest := httptest.NewRequest(http.MethodGet, "/v2/resources", nil)
 	listResponse := httptest.NewRecorder()
@@ -2997,7 +2997,7 @@ func TestResourceThumbnailLargeRasterFallsThroughOnlyToReadyDerivative(t *testin
 		t.Fatalf("shape large raster resource: %v", err)
 	}
 	artifactPath := writeCommittedThumbnailDerivativeForTest(t, root, sourcePath, record)
-	router := NewRouter(ServerDeps{Version: "test-version", Store: store.NewMemoryStore(), UploadRoot: root, ImageServiceURL: imageService.URL})
+	router := NewRouter(ServerDeps{Version: "test-version", Store: catalogOf(t, root), UploadRoot: root, ImageServiceURL: imageService.URL})
 	request := httptest.NewRequest(http.MethodGet, "/v2/resources/file_large/thumbnail", nil)
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, request)

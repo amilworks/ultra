@@ -27,6 +27,20 @@ func uniqueTrimmedStrings(values []string) []string {
 	return out
 }
 
+func textOr(value string, fallback string) string {
+	if value = strings.TrimSpace(value); value != "" {
+		return value
+	}
+	return strings.TrimSpace(fallback)
+}
+
+func timeOr(value time.Time, fallback time.Time) time.Time {
+	if value.IsZero() {
+		return fallback.UTC()
+	}
+	return value.UTC()
+}
+
 // firstRunes cuts text to at most count characters, never inside one.
 func firstRunes(text string, count int) string {
 	for index := range text {
@@ -72,18 +86,4 @@ func tokenUsageBucketDay(day time.Time, occurredAt time.Time) time.Time {
 		return occurredAt.UTC().Truncate(24 * time.Hour)
 	}
 	return day.UTC().Truncate(24 * time.Hour)
-}
-
-func leaseNow(now time.Time) time.Time {
-	if now.IsZero() {
-		return domain.Now()
-	}
-	return now.UTC()
-}
-
-func positiveLeaseTTL(ttl time.Duration) time.Duration {
-	if ttl <= 0 {
-		return time.Minute
-	}
-	return ttl
 }

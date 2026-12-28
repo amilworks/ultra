@@ -42,6 +42,9 @@ type ThreadMessage struct {
 	CreatedAt time.Time `json:"created_at,omitempty"`
 	Metadata  JSONMap   `json:"metadata,omitempty"`
 	RunID     string    `json:"run_id,omitempty"`
+	// RemovedAt is when the message was no longer in the chat, or zero. A person can remove a message, change it or
+	// ask again. The runs from before that time keep it.
+	RemovedAt time.Time `json:"-"`
 }
 
 type ThreadRecord struct {
@@ -55,6 +58,12 @@ type ThreadRecord struct {
 	CheckpointID string       `json:"checkpoint_id,omitempty"`
 	Summary      string       `json:"summary,omitempty"`
 	Metadata     JSONMap      `json:"metadata"`
+}
+
+// ErasedThread says whose files a deleted conversation leaves on disk.
+type ErasedThread struct {
+	RunIDs       []string
+	ArtifactURIs []string // of all artifacts that have one
 }
 
 type ThreadListPage struct {
@@ -187,22 +196,21 @@ type ResourceShareSummary struct {
 }
 
 type ResourceListInput struct {
-	UserID           string
-	OrgID            string
-	Query            string
-	Kind             string
-	Source           string
-	ProjectID        string
-	Sharing          string
-	Tags             []string
-	Descriptors      []string
-	MetadataFilters  []ResourceMetadataFilter
-	CreatedAfter     time.Time
-	CreatedBefore    time.Time
-	ProcessingStatus string
-	Status           string
-	Limit            int
-	Offset           int
+	UserID          string
+	OrgID           string
+	Query           string
+	Kind            string
+	Source          string
+	ProjectID       string
+	Sharing         string
+	Tags            []string
+	Descriptors     []string
+	MetadataFilters []ResourceMetadataFilter
+	CreatedAfter    time.Time
+	CreatedBefore   time.Time
+	Status          string
+	Limit           int
+	Offset          int
 }
 
 type ResourceListPage struct {
@@ -242,23 +250,6 @@ type UpsertResourceInput struct {
 	Metadata           JSONMap
 }
 
-type BulkTagResourcesInput struct {
-	OwnerUserID string
-	OwnerOrgID  string
-	ActorUserID string
-	ActorOrgID  string
-	ResourceIDs []string
-	Tags        []string
-	TS          time.Time
-	Metadata    JSONMap
-}
-
-type BulkTagResourcesResult struct {
-	UpdatedCount int
-	Resources    []ResourceRecord
-	Events       []ResourceEventRecord
-}
-
 // ResourceLifecycleMutationInput binds one reversible resource lifecycle
 // transition to its audit evidence. Stores commit the status change and event
 // in one transaction so a retry can never observe a transitioned resource
@@ -272,6 +263,7 @@ type ResourceLifecycleMutationInput struct {
 	EventID     string
 	TS          time.Time
 	Metadata    JSONMap
+	Limits      []ResourceLimit // a restored file counts again, so it has to fit
 }
 
 type ResourceLifecycleMutationResult struct {
@@ -279,23 +271,19 @@ type ResourceLifecycleMutationResult struct {
 	Event    ResourceEventRecord
 }
 
-type MergeResourceMetadataInput struct {
+// UpdateResourceInput changes the name and the metadata of a file. The expectations belong to the calibrations in the
+// patch: the file and the revision that they were made for.
+type UpdateResourceInput struct {
 	ResourceID                 string
 	UserID                     string
 	OrgID                      string
-	Patch                      JSONMap
+	OriginalName               string  // empty if the name stays
+	Patch                      JSONMap // merged into the metadata
 	ExpectedSourceSHA256       string
 	SelectionExpectedRevisions map[string]int
 	Scene3dExpectedRevision    *int
+	Source                     string // what asks for the update, for the history of the file
 	UpdatedAt                  time.Time
-}
-
-type RenameResourceInput struct {
-	ResourceID   string
-	UserID       string
-	OrgID        string
-	OriginalName string
-	UpdatedAt    time.Time
 }
 
 type ResourceEventRecord struct {
@@ -511,38 +499,35 @@ type AddResourcesToCollectionResult struct {
 }
 
 type RemoveResourcesFromCollectionInput struct {
-	CollectionID    string
-	OwnerUserID     string
-	OwnerOrgID      string
-	ResourceIDs     []string
-	RemovedByUserID string
-	RemovedAt       time.Time
+	CollectionID string
+	OwnerUserID  string
+	OwnerOrgID   string
+	ResourceIDs  []string
+	RemovedAt    time.Time
 }
 
 type RemoveResourcesFromCollectionResult struct {
-	Collection                  ResourceCollectionRecord
-	RemovedCount                int
-	Memberships                 []ResourceCollectionMembershipRecord
-	RevokedInheritedShareGrants []ResourceShareGrantRecord
+	Collection   ResourceCollectionRecord
+	RemovedCount int
+	Memberships  []ResourceCollectionMembershipRecord
 }
 
 type ResourceCollectionResourceListInput struct {
-	CollectionID     string
-	UserID           string
-	OrgID            string
-	Query            string
-	Kind             string
-	Source           string
-	ProjectID        string
-	Sharing          string
-	Tags             []string
-	Descriptors      []string
-	MetadataFilters  []ResourceMetadataFilter
-	CreatedAfter     time.Time
-	CreatedBefore    time.Time
-	ProcessingStatus string
-	Limit            int
-	Offset           int
+	CollectionID    string
+	UserID          string
+	OrgID           string
+	Query           string
+	Kind            string
+	Source          string
+	ProjectID       string
+	Sharing         string
+	Tags            []string
+	Descriptors     []string
+	MetadataFilters []ResourceMetadataFilter
+	CreatedAfter    time.Time
+	CreatedBefore   time.Time
+	Limit           int
+	Offset          int
 }
 
 type UploadSessionRecord struct {
@@ -587,18 +572,16 @@ type CreateUploadSessionInput struct {
 	Metadata           JSONMap
 }
 
+// UpdateUploadSessionInput replaces the state of an upload. How much has arrived follows from its files and pieces.
 type UpdateUploadSessionInput struct {
-	SessionID      string
-	OwnerUserID    string
-	OwnerOrgID     string
-	Status         string
-	BytesReceived  int64
-	BytesVerified  int64
-	BytesCommitted int64
-	Error          string
-	UpdatedAt      time.Time
-	CompletedAt    time.Time
-	Metadata       JSONMap
+	SessionID   string
+	OwnerUserID string
+	OwnerOrgID  string
+	Status      string
+	Error       string
+	UpdatedAt   time.Time
+	CompletedAt time.Time
+	Metadata    JSONMap
 }
 
 type UploadSessionTotals struct {
@@ -1010,15 +993,6 @@ type Organization struct {
 	Metadata  JSONMap   `json:"metadata"`
 }
 
-type RunLeaseRecord struct {
-	RunID          string    `json:"run_id"`
-	WorkerID       string    `json:"worker_id"`
-	LeaseToken     string    `json:"lease_token"`
-	LeaseExpiresAt time.Time `json:"lease_expires_at"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
-}
-
 // Mid-run steering statuses. A steer is pending until the worker injects it
 // into the running agent loop (applied) or the run reaches a terminal state
 // without it ever being seen (missed).
@@ -1232,9 +1206,12 @@ type CreateRunInput struct {
 	Goal         string
 	WorkflowKind string
 	Mode         string
-	Messages     []ThreadMessage
-	Metadata     JSONMap
-	Internal     bool
+	// Messages are the ones that the chat did not have yet.
+	Messages []ThreadMessage
+	// RemovedMessageIDs are the stored messages that the chat no longer has.
+	RemovedMessageIDs []string
+	Metadata          JSONMap
+	Internal          bool
 }
 
 // RunListInput selects runs, the latest change first. An empty field selects them all.

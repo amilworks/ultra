@@ -101,6 +101,9 @@ jobs:
       - name: Vet Go control plane and check its formatting
         run: make control-lint
 
+      - name: Check that the generated queries match their sources
+        run: make control-generate-check
+
       - name: Run Go control-plane tests
         run: make control-test
 

@@ -32,13 +32,28 @@ func writeTestPNG(t *testing.T, path string, w, h int) {
 	}
 }
 
+func openTestFigure(t *testing.T, path string) (*os.File, os.FileInfo) {
+	t.Helper()
+	figure, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = figure.Close() })
+	info, err := figure.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return figure, info
+}
+
 func TestPrepareCaptionImageDownscales(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	p := filepath.Join(dir, "fig.png")
 	writeTestPNG(t, p, 2400, 1000)
 
-	b64, err := prepareCaptionImageBase64(p, 1280)
+	figure, info := openTestFigure(t, p)
+	b64, err := prepareCaptionImageBase64(figure, info.Size(), 1280)
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
@@ -62,7 +77,7 @@ func TestPrepareCaptionImageDownscales(t *testing.T) {
 func TestCaptionerDisabledIsNoOp(t *testing.T) {
 	t.Parallel()
 	c := &imageCaptioner{enabled: false}
-	caption, err := c.captionForFile(context.Background(), "/nonexistent.png")
+	caption, err := c.captionForFile(context.Background(), "run_1", nil, nil)
 	if err != nil || caption != "" {
 		t.Fatalf("disabled captioner should no-op, got (%q, %v)", caption, err)
 	}
@@ -72,7 +87,7 @@ func TestCaptionCacheHitSkipsVLM(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	cacheDir := filepath.Join(dir, ".captions")
-	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(cacheDir, "run_1"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	fig := filepath.Join(dir, "fig.png")
@@ -88,14 +103,14 @@ func TestCaptionCacheHitSkipsVLM(t *testing.T) {
 		sem:      make(chan struct{}, 1),
 	}
 	// Pre-seed the cache for this file's stamp.
-	info, _ := os.Stat(fig)
+	figure, info := openTestFigure(t, fig)
 	key := captionCacheKey(fig, info)
 	want := "A scatter plot of X versus Y for two classes."
-	if err := os.WriteFile(filepath.Join(cacheDir, key+".txt"), []byte(want), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(cacheDir, "run_1", key+".txt"), []byte(want), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	got, err := c.captionForFile(context.Background(), fig)
+	got, err := c.captionForFile(context.Background(), "run_1", figure, info)
 	if err != nil {
 		t.Fatalf("cache hit errored: %v", err)
 	}
@@ -135,7 +150,8 @@ func TestLiveCaptionAgainstVLM(t *testing.T) {
 	if !c.enabled {
 		t.Fatal("captioner should be enabled with env set")
 	}
-	caption, err := c.captionForFile(context.Background(), fig)
+	figure, info := openTestFigure(t, fig)
+	caption, err := c.captionForFile(context.Background(), "run_1", figure, info)
 	if err != nil {
 		t.Fatalf("live caption failed: %v", err)
 	}

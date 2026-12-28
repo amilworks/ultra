@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -50,7 +52,7 @@ type MemoryStore struct {
 	tokenUsageLifetime      map[string]domain.UserTokenUsageStats
 	orgs                    map[string]domain.Organization
 	bisque                  map[string]domain.BisqueCredentialRecord
-	leases                  map[string]domain.RunLeaseRecord
+	leases                  memoryLeases
 	notes                   map[string]domain.NoteRecord
 	noteCreateReceipts      map[string]memoryNoteCreateReceipt
 	noteReadGrants          map[string]domain.NoteReadGrantRecord
@@ -94,7 +96,7 @@ func NewMemoryStore() *MemoryStore {
 		tokenUsageLifetime:      map[string]domain.UserTokenUsageStats{},
 		orgs:                    map[string]domain.Organization{},
 		bisque:                  map[string]domain.BisqueCredentialRecord{},
-		leases:                  map[string]domain.RunLeaseRecord{},
+		leases:                  memoryLeases{},
 		notes:                   map[string]domain.NoteRecord{},
 		noteCreateReceipts:      map[string]memoryNoteCreateReceipt{},
 		noteReadGrants:          map[string]domain.NoteReadGrantRecord{},
@@ -788,15 +790,14 @@ func (s *MemoryStore) UpdateThreadForUser(ctx context.Context, input domain.Upda
 // to be swept by hand, which is exactly why this is worth a test — a map missed
 // here is an orphan that the Postgres path would never produce.
 //
-// Returns the artifact storage URIs so the caller can unlink the blobs, same
-// contract as the Postgres implementation.
-func (s *MemoryStore) HardDeleteThreadForUser(ctx context.Context, threadID string, userID string) ([]string, error) {
+// Names the files that are left on disk, like the Postgres implementation.
+func (s *MemoryStore) HardDeleteThreadForUser(ctx context.Context, threadID string, userID string) (domain.ErasedThread, error) {
 	_ = ctx
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	thread, ok := s.threads[threadID]
 	if !ok || thread.UserID != userID {
-		return nil, ErrNotFound
+		return domain.ErasedThread{}, ErrNotFound
 	}
 
 	runIDs := make(map[string]struct{})
@@ -806,14 +807,14 @@ func (s *MemoryStore) HardDeleteThreadForUser(ctx context.Context, threadID stri
 		}
 	}
 
-	storageURIs := make([]string, 0, 4)
+	erased := domain.ErasedThread{RunIDs: slices.Sorted(maps.Keys(runIDs))}
 	for artifactID, artifact := range s.artifacts {
 		_, viaRun := runIDs[artifact.RunID]
 		if artifact.ThreadID != threadID && !viaRun {
 			continue
 		}
 		if uri := strings.TrimSpace(artifact.StorageURI); uri != "" {
-			storageURIs = append(storageURIs, uri)
+			erased.ArtifactURIs = append(erased.ArtifactURIs, uri)
 		}
 		delete(s.artifacts, artifactID)
 	}
@@ -856,7 +857,7 @@ func (s *MemoryStore) HardDeleteThreadForUser(ctx context.Context, threadID stri
 
 	// Uploaded files are deliberately untouched: control_resources has no thread
 	// FK and deleting a conversation must not delete the user's data.
-	return storageURIs, nil
+	return erased, nil
 }
 
 func (s *MemoryStore) ApplyGeneratedThreadTitle(ctx context.Context, input domain.ApplyGeneratedThreadTitleInput) (domain.ThreadRecord, error) {
@@ -924,7 +925,13 @@ func (s *MemoryStore) ListThreadMessagesForUser(ctx context.Context, threadID st
 	if !ok || thread.UserID != userID || !threadVisibleForUserRead(thread) {
 		return nil, ErrNotFound
 	}
-	return append([]domain.ThreadMessage{}, s.messages[threadID]...), nil
+	messages := []domain.ThreadMessage{}
+	for _, message := range s.messages[threadID] {
+		if message.RemovedAt.IsZero() {
+			messages = append(messages, message)
+		}
+	}
+	return messages, nil
 }
 
 // ListThreadMessagePageForUser returns a "load earlier" page of a thread's messages (most-recent
@@ -1009,7 +1016,13 @@ func (s *MemoryStore) CreateRun(ctx context.Context, input domain.CreateRunInput
 		thread.LatestRunID = run.RunID
 		thread.UpdatedAt = now
 		s.threads[input.ThreadID] = thread
-		s.messages[input.ThreadID] = append(s.messages[input.ThreadID], newThreadMessages(input.ThreadID, run.RunID, input.Messages, now)...)
+		messages := s.messages[input.ThreadID]
+		for index := range messages {
+			if message := &messages[index]; message.RemovedAt.IsZero() && slices.Contains(input.RemovedMessageIDs, message.MessageID) {
+				message.RemovedAt = now
+			}
+		}
+		s.messages[input.ThreadID] = append(messages, newThreadMessages(input.ThreadID, run.RunID, input.Messages, now)...)
 	}
 	return run, nil
 }
@@ -1172,17 +1185,6 @@ func (s *MemoryStore) SearchRunHistoryForUser(ctx context.Context, userID string
 	return pageOf(hits, limit, 0, runHistoryPageSize), nil
 }
 
-func (s *MemoryStore) GetRunLease(ctx context.Context, runID string) (domain.RunLeaseRecord, bool, error) {
-	_ = ctx
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if _, ok := s.runs[runID]; !ok {
-		return domain.RunLeaseRecord{}, false, ErrNotFound
-	}
-	lease, ok := s.leases[runID]
-	return lease, ok, nil
-}
-
 func (s *MemoryStore) UpdateRunStatus(ctx context.Context, runID string, status domain.RunStatus, responseText string, errorText string) (domain.RunRecord, error) {
 	_ = ctx
 	s.mu.Lock()
@@ -1265,105 +1267,6 @@ func (s *MemoryStore) appendCompletedAssistantMessageLocked(run domain.RunRecord
 	})
 }
 
-func (s *MemoryStore) AcquireRunLease(ctx context.Context, input domain.AcquireRunLeaseInput) (domain.RunLeaseRecord, error) {
-	_ = ctx
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	run, ok := s.runs[input.RunID]
-	if !ok {
-		return domain.RunLeaseRecord{}, ErrNotFound
-	}
-	if isTerminalRunStatus(run.Status) {
-		return domain.RunLeaseRecord{}, ErrConflict
-	}
-	now := leaseNow(input.Now)
-	ttl := positiveLeaseTTL(input.TTL)
-	createdAt := now
-	if existing, ok := s.leases[input.RunID]; ok {
-		if existing.LeaseExpiresAt.After(now) {
-			return domain.RunLeaseRecord{}, ErrConflict
-		}
-		createdAt = existing.CreatedAt
-	}
-	lease := domain.RunLeaseRecord{
-		RunID:          input.RunID,
-		WorkerID:       strings.TrimSpace(input.WorkerID),
-		LeaseToken:     domain.NewID("lease"),
-		LeaseExpiresAt: now.Add(ttl),
-		CreatedAt:      createdAt,
-		UpdatedAt:      now,
-	}
-	s.leases[input.RunID] = lease
-	run.Status = domain.RunStatusRunning
-	run.UpdatedAt = now
-	if run.StartedAt == nil {
-		run.StartedAt = &now
-	}
-	s.runs[input.RunID] = run
-	return lease, nil
-}
-
-func (s *MemoryStore) RenewRunLease(ctx context.Context, input domain.RenewRunLeaseInput) (domain.RunLeaseRecord, error) {
-	_ = ctx
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	run, ok := s.runs[input.RunID]
-	if !ok {
-		return domain.RunLeaseRecord{}, ErrNotFound
-	}
-	if isTerminalRunStatus(run.Status) {
-		return domain.RunLeaseRecord{}, ErrConflict
-	}
-	now := leaseNow(input.Now)
-	lease, ok := s.leases[input.RunID]
-	// Token match alone authorizes renewal, even of an expired lease (see the
-	// Postgres implementation): a worker surviving a control-plane outage
-	// revives its lease; a requeued run's lease was cleared, so the token
-	// lookup misses and the worker gets the authoritative conflict.
-	if !ok || lease.LeaseToken != strings.TrimSpace(input.LeaseToken) {
-		return domain.RunLeaseRecord{}, ErrConflict
-	}
-	lease.LeaseExpiresAt = now.Add(positiveLeaseTTL(input.TTL))
-	lease.UpdatedAt = now
-	s.leases[input.RunID] = lease
-	run.UpdatedAt = now
-	s.runs[input.RunID] = run
-	return lease, nil
-}
-
-func (s *MemoryStore) ReleaseRunLease(ctx context.Context, input domain.ReleaseRunLeaseInput) error {
-	_ = ctx
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.runs[input.RunID]; !ok {
-		return ErrNotFound
-	}
-	lease, ok := s.leases[input.RunID]
-	if !ok {
-		return nil
-	}
-	if lease.LeaseToken != strings.TrimSpace(input.LeaseToken) {
-		return ErrConflict
-	}
-	delete(s.leases, input.RunID)
-	return nil
-}
-
-func (s *MemoryStore) ClearRunLease(ctx context.Context, runID string) (domain.RunLeaseRecord, bool, error) {
-	_ = ctx
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.runs[runID]; !ok {
-		return domain.RunLeaseRecord{}, false, ErrNotFound
-	}
-	lease, ok := s.leases[runID]
-	if !ok {
-		return domain.RunLeaseRecord{}, false, nil
-	}
-	delete(s.leases, runID)
-	return lease, true, nil
-}
-
 func (s *MemoryStore) AppendRunEvent(ctx context.Context, input domain.AppendRunEventInput) (domain.RunEventRecord, error) {
 	_ = ctx
 	s.mu.Lock()
@@ -1371,7 +1274,7 @@ func (s *MemoryStore) AppendRunEvent(ctx context.Context, input domain.AppendRun
 	return s.appendRunEventLocked(input)
 }
 
-// AppendRunEventIfRunActive mirrors the Postgres fast path: a duplicate
+// AppendRunEventIfRunActive mirrors the Postgres statement: a duplicate
 // event ID returns the stored record (checked before the live-run gate so
 // redelivered terminal events still replay), a missing or terminal run drops
 // the event, and otherwise the event is appended.
@@ -1986,9 +1889,6 @@ func (s *MemoryStore) UpdateUploadSession(ctx context.Context, input domain.Upda
 		return domain.UploadSessionRecord{}, ErrNotFound
 	}
 	session.Status = strings.TrimSpace(input.Status)
-	session.BytesReceived = input.BytesReceived
-	session.BytesVerified = input.BytesVerified
-	session.BytesCommitted = input.BytesCommitted
 	session.Error = strings.TrimSpace(input.Error)
 	session.UpdatedAt = input.UpdatedAt
 	if session.UpdatedAt.IsZero() {
@@ -2245,26 +2145,17 @@ func (s *MemoryStore) GetUploadSessionTotals(ctx context.Context, sessionID stri
 	if !ok {
 		return domain.UploadSessionTotals{}, ErrNotFound
 	}
+	files := s.uploadFilesBySession[session.SessionID]
+	complete := len(files) > 0
+	for key := range files {
+		complete = complete && s.uploadFiles[key].Status == "completed"
+	}
 	return domain.UploadSessionTotals{
 		BytesReceived:  session.BytesReceived,
 		BytesVerified:  session.BytesVerified,
 		BytesCommitted: session.BytesCommitted,
-		AllComplete:    s.uploadSessionCompleteLocked(session),
+		AllComplete:    complete,
 	}, nil
-}
-
-// uploadSessionCompleteLocked goes by bytes, or by files when all are empty.
-func (s *MemoryStore) uploadSessionCompleteLocked(session domain.UploadSessionRecord) bool {
-	if session.TotalBytes > 0 {
-		return session.BytesCommitted >= session.TotalBytes
-	}
-	files := s.uploadFilesBySession[session.SessionID]
-	for key := range files {
-		if s.uploadFiles[key].Status != "completed" {
-			return false
-		}
-	}
-	return len(files) > 0
 }
 
 func (s *MemoryStore) UploadSessionOperationalMetrics(ctx context.Context) (domain.UploadSessionOperationalMetrics, error) {
@@ -2417,54 +2308,6 @@ func resourceUpsertMayUpdateActiveOwner(existing, candidate domain.ResourceRecor
 		existing.OwnerOrgID == candidate.OwnerOrgID
 }
 
-func (s *MemoryStore) MergeResourceMetadataForUser(ctx context.Context, input domain.MergeResourceMetadataInput) (domain.ResourceRecord, error) {
-	_ = ctx
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	resourceID := strings.TrimSpace(input.ResourceID)
-	resource, ok := s.resources[resourceID]
-	if !ok || !resourceVisibleToOwner(resource, input.UserID, input.OrgID) {
-		return domain.ResourceRecord{}, ErrNotFound
-	}
-	if err := validateViewerCalibrationPrecondition(resource, input); err != nil {
-		return domain.ResourceRecord{}, err
-	}
-	if err := validateScene3dCalibrationPrecondition(resource, input); err != nil {
-		return domain.ResourceRecord{}, err
-	}
-	updatedAt := input.UpdatedAt
-	if updatedAt.IsZero() {
-		updatedAt = domain.Now()
-	}
-	resource.Metadata = mergeResourceMetadata(resource.Metadata, input.Patch)
-	resource.UpdatedAt = updatedAt.UTC()
-	s.resources[resource.ResourceID] = resource
-	return resource, nil
-}
-
-func (s *MemoryStore) RenameResourceForUser(ctx context.Context, input domain.RenameResourceInput) (domain.ResourceRecord, error) {
-	_ = ctx
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	resourceID := strings.TrimSpace(input.ResourceID)
-	resource, ok := s.resources[resourceID]
-	if !ok || !resourceVisibleToOwner(resource, input.UserID, input.OrgID) || strings.TrimSpace(resource.Status) != "active" {
-		return domain.ResourceRecord{}, ErrNotFound
-	}
-	name := strings.TrimSpace(input.OriginalName)
-	if name == "" {
-		return domain.ResourceRecord{}, ErrNotFound
-	}
-	updatedAt := input.UpdatedAt
-	if updatedAt.IsZero() {
-		updatedAt = domain.Now()
-	}
-	resource.OriginalName = name
-	resource.UpdatedAt = updatedAt.UTC()
-	s.resources[resource.ResourceID] = resource
-	return resourceWithNormalizedTags(resource), nil
-}
-
 func (s *MemoryStore) GetResourceForUser(ctx context.Context, resourceID string, userID string, orgID string) (domain.ResourceRecord, error) {
 	_ = ctx
 	s.mu.RLock()
@@ -2487,24 +2330,6 @@ func (s *MemoryStore) GetResourceForOwner(ctx context.Context, resourceID string
 	return resourceWithNormalizedTags(resource), nil
 }
 
-func (s *MemoryStore) ListResourceIDsForOwner(ctx context.Context, userID string, orgID string, resourceIDs []string) (map[string]bool, error) {
-	_ = ctx
-	resourceIDs = uniqueTrimmedStrings(resourceIDs)
-	existing := make(map[string]bool, len(resourceIDs))
-	if len(resourceIDs) == 0 {
-		return existing, nil
-	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	for _, resourceID := range resourceIDs {
-		resource, ok := s.resources[resourceID]
-		if ok && resourceVisibleToOwner(resource, userID, orgID) {
-			existing[resourceID] = true
-		}
-	}
-	return existing, nil
-}
-
 func (s *MemoryStore) CreateResourceCollection(ctx context.Context, input domain.CreateResourceCollectionInput) (domain.ResourceCollectionRecord, error) {
 	_ = ctx
 	s.mu.Lock()
@@ -2513,14 +2338,12 @@ func (s *MemoryStore) CreateResourceCollection(ctx context.Context, input domain
 	if collectionID == "" {
 		collectionID = domain.NewID("collection")
 	}
+	parentCollectionID := strings.TrimSpace(input.ParentCollectionID)
+	if parentCollectionID != "" && s.collections[parentCollectionID].Status != "active" {
+		return domain.ResourceCollectionRecord{}, ErrNotFound
+	}
 	if _, exists := s.collections[collectionID]; exists {
 		return domain.ResourceCollectionRecord{}, ErrConflict
-	}
-	parentCollectionID := strings.TrimSpace(input.ParentCollectionID)
-	if parentCollectionID != "" {
-		if _, exists := s.collections[parentCollectionID]; !exists {
-			return domain.ResourceCollectionRecord{}, ErrNotFound
-		}
 	}
 	now := domain.Now()
 	createdAt := input.CreatedAt
@@ -2579,24 +2402,20 @@ func (s *MemoryStore) RenameResourceCollectionForUser(ctx context.Context, input
 	_ = ctx
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	collectionID := strings.TrimSpace(input.CollectionID)
-	collection, ok := s.collections[collectionID]
-	if !ok || !collectionVisibleToOwner(collection, input.UserID, input.OrgID) || strings.TrimSpace(collection.Status) != "active" {
-		return domain.ResourceCollectionRecord{}, ErrNotFound
-	}
 	name := strings.TrimSpace(input.Name)
 	if name == "" {
 		return domain.ResourceCollectionRecord{}, ErrNotFound
 	}
-	updatedAt := input.UpdatedAt
-	if updatedAt.IsZero() {
-		updatedAt = domain.Now()
+	collection, err := s.ownActiveCollectionLocked(input.CollectionID, input.UserID, input.OrgID)
+	if err != nil || collection.Name == name {
+		return collection, err
+	}
+	change := domain.AppendResourceEventInput{
+		EventType: "resource.collection_renamed", ActorUserID: input.UserID, ActorOrgID: input.OrgID,
+		TS: timeOr(input.UpdatedAt, domain.Now()), Metadata: domain.JSONMap{"previous_name": collection.Name},
 	}
 	collection.Name = name
-	collection.UpdatedAt = updatedAt.UTC()
-	collection.ResourceCount = s.collectionResourceCountLocked(collection.CollectionID)
-	s.collections[collection.CollectionID] = collection
-	return collection, nil
+	return s.changeCollectionLocked(collection, change)
 }
 
 func (s *MemoryStore) ListResourceCollectionsForUser(ctx context.Context, input domain.ResourceCollectionListInput) (domain.ResourceCollectionListPage, error) {
@@ -2647,8 +2466,11 @@ func (s *MemoryStore) SoftDeleteResourceCollectionForUser(ctx context.Context, c
 	_ = ctx
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	collection, ok := s.collections[strings.TrimSpace(collectionID)]
-	if !ok || !collectionVisibleToOwner(collection, userID, orgID) || strings.TrimSpace(collection.Status) == "deleted" {
+	collection, err := s.ownCollectionLocked(collectionID, userID, orgID)
+	if err != nil {
+		return domain.ResourceCollectionRecord{}, err
+	}
+	if collection.Status == "deleted" {
 		return domain.ResourceCollectionRecord{}, ErrNotFound
 	}
 	// Mirror Postgres: a folder with active subfolders must not soft-delete.
@@ -2657,30 +2479,33 @@ func (s *MemoryStore) SoftDeleteResourceCollectionForUser(ctx context.Context, c
 			return domain.ResourceCollectionRecord{}, fmt.Errorf("%w: collection has active subfolders", ErrConflict)
 		}
 	}
-	if deletedAt.IsZero() {
-		deletedAt = domain.Now()
-	}
 	collection.Status = "deleted"
-	collection.UpdatedAt = deletedAt.UTC()
-	collection.ResourceCount = s.collectionResourceCountLocked(collection.CollectionID)
-	s.collections[collection.CollectionID] = collection
-	return collection, nil
+	return s.changeCollectionLocked(collection, domain.AppendResourceEventInput{
+		EventType: "resource.collection_deleted", ActorUserID: userID, ActorOrgID: orgID, TS: timeOr(deletedAt, domain.Now()),
+	})
 }
 
 func (s *MemoryStore) RestoreResourceCollectionForUser(ctx context.Context, collectionID string, userID string, orgID string, restoredAt time.Time) (domain.ResourceCollectionRecord, error) {
 	_ = ctx
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	collection, ok := s.collections[strings.TrimSpace(collectionID)]
-	if !ok || !collectionVisibleToOwner(collection, userID, orgID) {
-		return domain.ResourceCollectionRecord{}, ErrNotFound
-	}
-	if restoredAt.IsZero() {
-		restoredAt = domain.Now()
+	collection, err := s.ownCollectionLocked(collectionID, userID, orgID)
+	if err != nil || collection.Status == "active" {
+		return collection, err
 	}
 	collection.Status = "active"
-	collection.UpdatedAt = restoredAt.UTC()
-	collection.ResourceCount = s.collectionResourceCountLocked(collection.CollectionID)
+	return s.changeCollectionLocked(collection, domain.AppendResourceEventInput{
+		EventType: "resource.collection_restored", ActorUserID: userID, ActorOrgID: orgID, TS: timeOr(restoredAt, domain.Now()),
+	})
+}
+
+// changeCollectionLocked stores a changed folder, and tells the history of its files about the change.
+func (s *MemoryStore) changeCollectionLocked(collection domain.ResourceCollectionRecord, change domain.AppendResourceEventInput) (domain.ResourceCollectionRecord, error) {
+	files := s.activeCollectionFilesLocked(collection.CollectionID)
+	if err := s.createResourceEventsLocked(folderEvents(change, collection, files)); err != nil {
+		return domain.ResourceCollectionRecord{}, err
+	}
+	collection.UpdatedAt = change.TS
 	s.collections[collection.CollectionID] = collection
 	return collection, nil
 }
@@ -2689,218 +2514,139 @@ func (s *MemoryStore) AddResourcesToCollection(ctx context.Context, input domain
 	_ = ctx
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	collectionID := strings.TrimSpace(input.CollectionID)
-	collection, ok := s.collections[collectionID]
-	if !ok || !collectionVisibleToOwner(collection, input.OwnerUserID, input.OwnerOrgID) || strings.TrimSpace(collection.Status) != "active" {
-		return domain.AddResourcesToCollectionResult{}, ErrNotFound
+	collection, err := s.ownActiveCollectionLocked(input.CollectionID, input.OwnerUserID, input.OwnerOrgID)
+	if err != nil {
+		return domain.AddResourcesToCollectionResult{}, err
 	}
 	resourceIDs := uniqueTrimmedStrings(input.ResourceIDs)
-	if len(resourceIDs) == 0 {
-		collection.ResourceCount = s.collectionResourceCountLocked(collection.CollectionID)
-		return domain.AddResourcesToCollectionResult{Collection: collection}, nil
-	}
 	for _, resourceID := range resourceIDs {
 		resource, ok := s.resources[resourceID]
 		if !ok || !resourceVisibleToOwner(resource, input.OwnerUserID, input.OwnerOrgID) || strings.TrimSpace(resource.Status) != "active" {
 			return domain.AddResourcesToCollectionResult{}, ErrNotFound
 		}
 	}
-	addedAt := input.AddedAt
-	if addedAt.IsZero() {
-		addedAt = domain.Now()
-	}
-	nextPosition := s.nextCollectionPositionLocked(collectionID)
-	added := make([]domain.ResourceCollectionMembershipRecord, 0, len(resourceIDs))
-	inheritedShareGrants := make([]domain.ResourceShareGrantRecord, 0)
-	activeCollectionGrants := s.activeCollectionShareGrantsLocked(collectionID)
-	addedCount := 0
+	addedAt := timeOr(input.AddedAt, domain.Now())
+	nextPosition := s.nextCollectionPositionLocked(collection.CollectionID)
+	result := domain.AddResourcesToCollectionResult{Memberships: make([]domain.ResourceCollectionMembershipRecord, 0, len(resourceIDs))}
+	var added []string
 	for _, resourceID := range resourceIDs {
-		key := collectionMemberKey(collectionID, resourceID)
-		if existing, ok := s.collectionMembers[key]; ok {
-			added = append(added, existing)
-			continue
-		}
-		member := domain.ResourceCollectionMembershipRecord{
-			CollectionID:  collectionID,
-			ResourceID:    resourceID,
-			Position:      nextPosition,
-			AddedByUserID: strings.TrimSpace(input.AddedByUserID),
-			AddedAt:       addedAt.UTC(),
-			Metadata:      mapOrEmpty(input.Metadata),
-		}
-		nextPosition++
-		addedCount++
-		s.collectionMembers[key] = member
-		added = append(added, member)
-		for _, collectionGrant := range activeCollectionGrants {
-			grant, err := s.createInheritedResourceShareGrantLocked(resourceID, collectionGrant, addedAt, "resource_collection_share_inherited")
-			if err != nil {
-				return domain.AddResourcesToCollectionResult{}, err
+		key := collectionMemberKey(collection.CollectionID, resourceID)
+		member, ok := s.collectionMembers[key]
+		if !ok {
+			member = domain.ResourceCollectionMembershipRecord{
+				CollectionID:  collection.CollectionID,
+				ResourceID:    resourceID,
+				Position:      nextPosition,
+				AddedByUserID: strings.TrimSpace(input.AddedByUserID),
+				AddedAt:       addedAt,
+				Metadata:      mapOrEmpty(input.Metadata),
 			}
-			inheritedShareGrants = append(inheritedShareGrants, grant)
+			s.collectionMembers[key] = member
+			nextPosition++
+			added = append(added, resourceID)
+			for _, share := range s.activeCollectionShareGrantsLocked(collection.CollectionID) {
+				grant, err := s.shareCollectionFileLocked(share, s.resources[resourceID], addedAt, "resource_collection_share_inherited")
+				if err != nil {
+					return domain.AddResourcesToCollectionResult{}, err
+				}
+				result.InheritedShareGrants = append(result.InheritedShareGrants, grant)
+			}
 		}
+		result.Memberships = append(result.Memberships, member)
 	}
-	collection.UpdatedAt = addedAt.UTC()
-	collection.ResourceCount = s.collectionResourceCountLocked(collectionID)
-	s.collections[collectionID] = collection
-	return domain.AddResourcesToCollectionResult{
-		Collection:           collection,
-		AddedCount:           addedCount,
-		Memberships:          added,
-		InheritedShareGrants: inheritedShareGrants,
-	}, nil
+	result.AddedCount = len(added)
+	collection.UpdatedAt = addedAt
+	collection.ResourceCount = s.collectionResourceCountLocked(collection.CollectionID)
+	s.collections[collection.CollectionID] = collection
+	result.Collection = collection
+	return result, s.createResourceEventsLocked(append(folderEvents(domain.AppendResourceEventInput{
+		EventType: "resource.collection_added", ActorUserID: input.OwnerUserID, ActorOrgID: input.OwnerOrgID, TS: addedAt,
+	}, collection, added), shareEvents(
+		"resource.shared", input.OwnerUserID, input.OwnerOrgID, addedAt,
+		&viaFolder{collection, "resource_collection_share_inherited"}, result.InheritedShareGrants...,
+	)...))
 }
 
 func (s *MemoryStore) RemoveResourcesFromCollection(ctx context.Context, input domain.RemoveResourcesFromCollectionInput) (domain.RemoveResourcesFromCollectionResult, error) {
 	_ = ctx
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	collectionID := strings.TrimSpace(input.CollectionID)
-	collection, ok := s.collections[collectionID]
-	if !ok || !collectionVisibleToOwner(collection, input.OwnerUserID, input.OwnerOrgID) || strings.TrimSpace(collection.Status) != "active" {
-		return domain.RemoveResourcesFromCollectionResult{}, ErrNotFound
+	collection, err := s.ownActiveCollectionLocked(input.CollectionID, input.OwnerUserID, input.OwnerOrgID)
+	if err != nil {
+		return domain.RemoveResourcesFromCollectionResult{}, err
 	}
 	resourceIDs := uniqueTrimmedStrings(input.ResourceIDs)
-	if len(resourceIDs) == 0 {
-		collection.ResourceCount = s.collectionResourceCountLocked(collection.CollectionID)
-		return domain.RemoveResourcesFromCollectionResult{Collection: collection}, nil
-	}
 	for _, resourceID := range resourceIDs {
-		resource, ok := s.resources[resourceID]
-		if !ok || !resourceVisibleToOwner(resource, input.OwnerUserID, input.OwnerOrgID) {
+		if resource, ok := s.resources[resourceID]; !ok || !resourceVisibleToOwner(resource, input.OwnerUserID, input.OwnerOrgID) {
 			return domain.RemoveResourcesFromCollectionResult{}, ErrNotFound
 		}
 	}
-	removedAt := input.RemovedAt
-	if removedAt.IsZero() {
-		removedAt = domain.Now()
-	}
-	removed := make([]domain.ResourceCollectionMembershipRecord, 0, len(resourceIDs))
-	for _, resourceID := range resourceIDs {
-		key := collectionMemberKey(collectionID, resourceID)
-		member, ok := s.collectionMembers[key]
-		if !ok {
-			continue
-		}
-		delete(s.collectionMembers, key)
-		removed = append(removed, member)
-	}
-	revokedShareGrants := make([]domain.ResourceShareGrantRecord, 0)
-	if len(removed) > 0 {
-		collectionGrantIDs := s.collectionShareGrantIDsLocked(collectionID)
-		removedIDs := map[string]struct{}{}
-		for _, member := range removed {
-			removedIDs[member.ResourceID] = struct{}{}
-		}
-		for grantID, grant := range s.resourceGrants {
-			if strings.TrimSpace(grant.Status) != "active" {
-				continue
-			}
-			if _, ok := removedIDs[strings.TrimSpace(grant.ResourceID)]; !ok {
-				continue
-			}
-			collectionGrantID := strings.TrimSpace(fmt.Sprint(grant.Metadata["collection_share_grant_id"]))
-			if _, ok := collectionGrantIDs[collectionGrantID]; !ok {
-				continue
-			}
-			grant.Status = "revoked"
-			grant.UpdatedAt = removedAt.UTC()
-			grant.RevokedAt = removedAt.UTC()
-			s.resourceGrants[grantID] = grant
-			revokedShareGrants = append(revokedShareGrants, grant)
+	removedAt := timeOr(input.RemovedAt, domain.Now())
+	result := domain.RemoveResourcesFromCollectionResult{Memberships: make([]domain.ResourceCollectionMembershipRecord, 0, len(resourceIDs))}
+	for _, member := range s.collectionMembersForCollectionLocked(collection.CollectionID) {
+		if slices.Contains(resourceIDs, member.ResourceID) {
+			delete(s.collectionMembers, collectionMemberKey(member.CollectionID, member.ResourceID))
+			result.Memberships = append(result.Memberships, member)
 		}
 	}
-	if len(removed) > 0 {
-		collection.UpdatedAt = removedAt.UTC()
+	result.RemovedCount = len(result.Memberships)
+	lost := s.revokeResourceGrantsLocked(removedAt, func(grant domain.ResourceShareGrantRecord) bool {
+		return slices.Contains(resourceIDs, grant.ResourceID) && s.collectionGrants[sourceGrantID(grant)].CollectionID == collection.CollectionID
+	})
+	if result.RemovedCount > 0 {
+		collection.UpdatedAt = removedAt
 	}
-	collection.ResourceCount = s.collectionResourceCountLocked(collectionID)
-	s.collections[collectionID] = collection
-	return domain.RemoveResourcesFromCollectionResult{
-		Collection:                  collection,
-		RemovedCount:                len(removed),
-		Memberships:                 removed,
-		RevokedInheritedShareGrants: revokedShareGrants,
-	}, nil
+	collection.ResourceCount = s.collectionResourceCountLocked(collection.CollectionID)
+	s.collections[collection.CollectionID] = collection
+	result.Collection = collection
+	return result, s.createResourceEventsLocked(append(folderEvents(domain.AppendResourceEventInput{
+		EventType: "resource.collection_removed", ActorUserID: input.OwnerUserID, ActorOrgID: input.OwnerOrgID, TS: removedAt,
+	}, collection, filesOf(result.Memberships)), shareEvents(
+		"resource.share_revoked", input.OwnerUserID, input.OwnerOrgID, removedAt,
+		&viaFolder{collection, "resource_collection_membership"}, lost...,
+	)...))
 }
 
 func (s *MemoryStore) CreateResourceCollectionShareGrant(ctx context.Context, input domain.CreateResourceCollectionShareGrantInput) (domain.CreateResourceCollectionShareGrantResult, error) {
 	_ = ctx
+	grant, err := newCollectionGrant(input)
+	if err != nil {
+		return domain.CreateResourceCollectionShareGrantResult{}, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	collectionID := strings.TrimSpace(input.CollectionID)
-	collection, ok := s.collections[collectionID]
-	if !ok || !collectionVisibleToOwner(collection, input.OwnerUserID, input.OwnerOrgID) || strings.TrimSpace(collection.Status) != "active" {
-		return domain.CreateResourceCollectionShareGrantResult{}, ErrNotFound
+	collection, err := s.ownActiveCollectionLocked(input.CollectionID, input.OwnerUserID, input.OwnerOrgID)
+	if err != nil {
+		return domain.CreateResourceCollectionShareGrantResult{}, err
 	}
-	granteeUserID := strings.TrimSpace(input.GranteeUserID)
-	granteeOrgID := strings.TrimSpace(input.GranteeOrgID)
-	if input.Public {
-		granteeUserID = domain.PublicResourceGranteeUserID
-		granteeOrgID = ""
-	}
-	if granteeUserID == "" && granteeOrgID == "" {
-		return domain.CreateResourceCollectionShareGrantResult{}, ErrNotFound
-	}
-	grantID := strings.TrimSpace(input.GrantID)
-	if grantID == "" {
-		grantID = domain.NewID("collection_grant")
-	}
-	if _, exists := s.collectionGrants[grantID]; exists {
+	sharedAt := grant.CreatedAt
+	shares := s.activeCollectionShareGrantsLocked(collection.CollectionID)
+	if there := slices.IndexFunc(shares, func(share domain.ResourceCollectionShareGrantRecord) bool {
+		return share.GranteeUserID == grant.GranteeUserID && share.GranteeOrgID == grant.GranteeOrgID
+	}); there >= 0 {
+		grant = shares[there]
+	} else if _, exists := s.collectionGrants[grant.GrantID]; exists {
 		return domain.CreateResourceCollectionShareGrantResult{}, ErrConflict
 	}
-	role := strings.TrimSpace(input.Role)
-	if role == "" {
-		role = "read"
-	}
-	status := strings.TrimSpace(input.Status)
-	if status == "" {
-		status = "active"
-	}
-	createdAt := input.CreatedAt
-	if createdAt.IsZero() {
-		createdAt = domain.Now()
-	}
-	updatedAt := input.UpdatedAt
-	if updatedAt.IsZero() {
-		updatedAt = createdAt
-	}
-	createdByUserID := strings.TrimSpace(input.CreatedByUserID)
-	if createdByUserID == "" {
-		createdByUserID = strings.TrimSpace(input.OwnerUserID)
-	}
-	grant := domain.ResourceCollectionShareGrantRecord{
-		GrantID:         grantID,
-		CollectionID:    collection.CollectionID,
-		OwnerUserID:     collection.OwnerUserID,
-		OwnerOrgID:      collection.OwnerOrgID,
-		OwnerRole:       collection.OwnerRole,
-		GranteeUserID:   granteeUserID,
-		GranteeOrgID:    granteeOrgID,
-		Role:            role,
-		Status:          status,
-		CreatedByUserID: createdByUserID,
-		CreatedAt:       createdAt.UTC(),
-		UpdatedAt:       updatedAt.UTC(),
-		Metadata:        mapOrEmpty(input.Metadata),
-	}
+	grant.OwnerUserID, grant.OwnerOrgID, grant.OwnerRole = collection.OwnerUserID, collection.OwnerOrgID, collection.OwnerRole
 	s.collectionGrants[grant.GrantID] = grant
 	members := s.collectionMembersForCollectionLocked(collection.CollectionID)
-	resourceGrants := make([]domain.ResourceShareGrantRecord, 0, len(members))
+	result := domain.CreateResourceCollectionShareGrantResult{Grant: grant, ResourceGrants: make([]domain.ResourceShareGrantRecord, 0, len(members))}
 	for _, member := range members {
 		resource, ok := s.resources[member.ResourceID]
-		if !ok || !resourceVisibleToOwner(resource, collection.OwnerUserID, collection.OwnerOrgID) || strings.TrimSpace(resource.Status) != "active" {
+		if !ok || !resourceVisibleToOwner(resource, input.OwnerUserID, input.OwnerOrgID) || strings.TrimSpace(resource.Status) != "active" {
 			continue
 		}
-		resourceGrant, err := s.createInheritedResourceShareGrantLocked(resource.ResourceID, grant, createdAt, "resource_collection_share")
+		resourceGrant, err := s.shareCollectionFileLocked(grant, resource, sharedAt, "resource_collection_share")
 		if err != nil {
 			return domain.CreateResourceCollectionShareGrantResult{}, err
 		}
-		resourceGrants = append(resourceGrants, resourceGrant)
+		result.ResourceGrants = append(result.ResourceGrants, resourceGrant)
 	}
-	return domain.CreateResourceCollectionShareGrantResult{
-		Grant:          grant,
-		ResourceGrants: resourceGrants,
-	}, nil
+	return result, s.createResourceEventsLocked(shareEvents(
+		"resource.shared", input.OwnerUserID, input.OwnerOrgID, sharedAt,
+		&viaFolder{collection, "resource_collection_share"}, result.ResourceGrants...,
+	))
 }
 
 func (s *MemoryStore) ListResourcesForCollectionForUser(ctx context.Context, input domain.ResourceCollectionResourceListInput) (domain.ResourceListPage, error) {
@@ -2911,192 +2657,44 @@ func (s *MemoryStore) ListResourcesForCollectionForUser(ctx context.Context, inp
 	if !ok || !s.collectionReadableByUserLocked(collection, input.UserID, input.OrgID) || strings.TrimSpace(collection.Status) != "active" {
 		return domain.ResourceListPage{}, ErrNotFound
 	}
-	query := strings.ToLower(strings.TrimSpace(input.Query))
-	kind := strings.TrimSpace(input.Kind)
-	source := strings.TrimSpace(input.Source)
-	projectID := strings.TrimSpace(input.ProjectID)
-	sharing := strings.ToLower(strings.TrimSpace(input.Sharing))
 	members := s.collectionMembersForCollectionLocked(collection.CollectionID)
-	resources := make([]domain.ResourceRecord, 0, len(members))
+	files := make([]domain.ResourceRecord, 0, len(members))
 	for _, member := range members {
-		resource, ok := s.resources[member.ResourceID]
-		if !ok || !s.resourceReadableByUserLocked(resource, input.UserID, input.OrgID) || strings.TrimSpace(resource.Status) != "active" {
+		files = append(files, s.resources[member.ResourceID])
+	}
+	return s.resourcePageLocked(files, collectionResourceFilter(input)), nil
+}
+
+// resourcePageLocked returns those of the files that the reader may see and that meet the filter, in the given order.
+func (s *MemoryStore) resourcePageLocked(files []domain.ResourceRecord, input domain.ResourceListInput) domain.ResourceListPage {
+	found := make([]domain.ResourceRecord, 0, len(files))
+	for _, resource := range files {
+		if !resourceMatchesFilter(resource, input) || !s.resourceReadableByUserLocked(resource, input.UserID, input.OrgID) {
 			continue
 		}
-		if kind != "" && resource.ResourceKind != kind {
-			continue
-		}
-		if source != "" && resource.SourceType != source {
-			continue
-		}
-		if projectID != "" && resource.ProjectID != projectID {
-			continue
-		}
-		if query != "" && !resourceRecordMatchesQuery(resource, query) {
-			continue
-		}
-		if !resourceMatchesTags(resource, input.Tags) {
-			continue
-		}
-		if !resourceMatchesDescriptors(resource, input.Descriptors) {
-			continue
-		}
-		if !resourceMatchesMetadataFilters(resource, input.MetadataFilters) {
-			continue
-		}
-		if !resourceMatchesCreatedRange(resource, input.CreatedAfter, input.CreatedBefore) {
-			continue
-		}
-		if !resourceMatchesProcessingStatus(resource, input.ProcessingStatus) {
-			continue
-		}
-		shareSummary := s.resourceShareSummaryLocked(resource, input.UserID, input.OrgID)
-		if !resourceMatchesSharingFilter(shareSummary, sharing) {
+		summary := s.resourceShareSummaryLocked(resource, input.UserID, input.OrgID)
+		if !resourceMatchesSharingFilter(summary, strings.ToLower(strings.TrimSpace(input.Sharing))) {
 			continue
 		}
 		resource = resourceWithNormalizedTags(resource)
-		resource.ShareSummary = shareSummary
-		resources = append(resources, resource)
+		resource.ShareSummary = summary
+		found = append(found, resource)
 	}
 	return domain.ResourceListPage{
-		Resources:  pageOf(resources, input.Limit, input.Offset, resourcePageSize),
-		TotalCount: len(resources),
+		Resources:  pageOf(found, input.Limit, input.Offset, resourcePageSize),
+		TotalCount: len(found),
 		Limit:      int(limit32(input.Limit, resourcePageSize)),
 		Offset:     max(input.Offset, 0),
-	}, nil
+	}
 }
 
 func (s *MemoryStore) ListResourcesForUser(ctx context.Context, input domain.ResourceListInput) (domain.ResourceListPage, error) {
 	_ = ctx
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	status := strings.TrimSpace(input.Status)
-	if status == "" {
-		status = "active"
-	}
-	query := strings.ToLower(strings.TrimSpace(input.Query))
-	kind := strings.TrimSpace(input.Kind)
-	source := strings.TrimSpace(input.Source)
-	projectID := strings.TrimSpace(input.ProjectID)
-	sharing := strings.ToLower(strings.TrimSpace(input.Sharing))
-	resources := make([]domain.ResourceRecord, 0, len(s.resources))
-	for _, resource := range s.resources {
-		if strings.TrimSpace(resource.Status) != status {
-			continue
-		}
-		if status == "active" {
-			if !s.resourceReadableByUserLocked(resource, input.UserID, input.OrgID) {
-				continue
-			}
-		} else if !resourceVisibleToOwner(resource, input.UserID, input.OrgID) {
-			continue
-		}
-		if kind != "" && resource.ResourceKind != kind {
-			continue
-		}
-		if source != "" && resource.SourceType != source {
-			continue
-		}
-		if projectID != "" && resource.ProjectID != projectID {
-			continue
-		}
-		if query != "" && !resourceRecordMatchesQuery(resource, query) {
-			continue
-		}
-		if !resourceMatchesTags(resource, input.Tags) {
-			continue
-		}
-		if !resourceMatchesDescriptors(resource, input.Descriptors) {
-			continue
-		}
-		if !resourceMatchesMetadataFilters(resource, input.MetadataFilters) {
-			continue
-		}
-		if !resourceMatchesCreatedRange(resource, input.CreatedAfter, input.CreatedBefore) {
-			continue
-		}
-		if !resourceMatchesProcessingStatus(resource, input.ProcessingStatus) {
-			continue
-		}
-		shareSummary := s.resourceShareSummaryLocked(resource, input.UserID, input.OrgID)
-		if !resourceMatchesSharingFilter(shareSummary, sharing) {
-			continue
-		}
-		resource = resourceWithNormalizedTags(resource)
-		resource.ShareSummary = shareSummary
-		resources = append(resources, resource)
-	}
-	sortResourcesNewestFirst(resources)
-	return domain.ResourceListPage{
-		Resources:  pageOf(resources, input.Limit, input.Offset, resourcePageSize),
-		TotalCount: len(resources),
-		Limit:      int(limit32(input.Limit, resourcePageSize)),
-		Offset:     max(input.Offset, 0),
-	}, nil
-}
-
-func (s *MemoryStore) BulkTagResourcesForUser(ctx context.Context, input domain.BulkTagResourcesInput) (domain.BulkTagResourcesResult, error) {
-	_ = ctx
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	resourceIDs := uniqueTrimmedStrings(input.ResourceIDs)
-	tags := normalizeResourceTags(input.Tags)
-	if len(resourceIDs) == 0 || len(tags) == 0 {
-		return domain.BulkTagResourcesResult{}, ErrNotFound
-	}
-	ownerUserID := strings.TrimSpace(input.OwnerUserID)
-	ownerOrgID := strings.TrimSpace(input.OwnerOrgID)
-	for _, resourceID := range resourceIDs {
-		resource, ok := s.resources[resourceID]
-		if !ok || !resourceVisibleToOwner(resource, ownerUserID, ownerOrgID) || strings.TrimSpace(resource.Status) != "active" {
-			return domain.BulkTagResourcesResult{}, ErrNotFound
-		}
-	}
-	ts := input.TS
-	if ts.IsZero() {
-		ts = domain.Now()
-	}
-	actorUserID := strings.TrimSpace(input.ActorUserID)
-	if actorUserID == "" {
-		actorUserID = ownerUserID
-	}
-	actorOrgID := strings.TrimSpace(input.ActorOrgID)
-	if actorOrgID == "" {
-		actorOrgID = ownerOrgID
-	}
-	resources := make([]domain.ResourceRecord, 0, len(resourceIDs))
-	events := make([]domain.ResourceEventRecord, 0, len(resourceIDs))
-	for _, resourceID := range resourceIDs {
-		resource := s.resources[resourceID]
-		existingTags := tagsForResource(resource)
-		resource.Tags = mergeResourceTags(existingTags, tags)
-		resource.Metadata = resourceMetadataWithTags(resource.Metadata, resource.Tags)
-		resource.UpdatedAt = ts.UTC()
-		s.resources[resourceID] = resource
-		event := domain.ResourceEventRecord{
-			EventID:     domain.NewID("resource_event"),
-			ResourceID:  resourceID,
-			ActorUserID: actorUserID,
-			ActorOrgID:  actorOrgID,
-			EventType:   "resource.tagged",
-			TS:          ts.UTC(),
-			Metadata: domain.JSONMap{
-				"tags_added": append([]string(nil), tags...),
-				"tags":       append([]string(nil), resource.Tags...),
-			},
-		}
-		if len(input.Metadata) > 0 {
-			event.Metadata["request"] = cloneResourceMetadataValue(input.Metadata)
-		}
-		s.resourceEvents = append(s.resourceEvents, event)
-		resources = append(resources, resourceWithNormalizedTags(resource))
-		events = append(events, event)
-	}
-	return domain.BulkTagResourcesResult{
-		UpdatedCount: len(resources),
-		Resources:    resources,
-		Events:       events,
-	}, nil
+	files := slices.Collect(maps.Values(s.resources))
+	sortResourcesNewestFirst(files)
+	return s.resourcePageLocked(files, input), nil
 }
 
 func (s *MemoryStore) ListResources(ctx context.Context, limit int, offset int) ([]domain.ResourceRecord, error) {
@@ -3151,47 +2749,6 @@ func (s *MemoryStore) GetResourceLifecycleStatus(ctx context.Context, resourceID
 	return strings.TrimSpace(resource.Status), true, nil
 }
 
-func (s *MemoryStore) SoftDeleteResourceForUser(ctx context.Context, resourceID string, userID string, orgID string, deletedAt time.Time) (domain.ResourceRecord, error) {
-	_ = ctx
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	resource, ok := s.resources[strings.TrimSpace(resourceID)]
-	if !ok || !resourceVisibleToOwner(resource, userID, orgID) || strings.TrimSpace(resource.Status) != "active" {
-		return domain.ResourceRecord{}, ErrNotFound
-	}
-	if deletedAt.IsZero() {
-		deletedAt = domain.Now()
-	}
-	resource.Status = "deleted"
-	resource.DeletedAt = deletedAt.UTC()
-	resource.RetentionExpiresAt = resource.DeletedAt.Add(defaultResourceRetention)
-	resource.UpdatedAt = resource.DeletedAt
-	s.resources[resource.ResourceID] = resource
-	return resource, nil
-}
-
-func (s *MemoryStore) RestoreResourceForUser(ctx context.Context, resourceID string, userID string, orgID string, restoredAt time.Time) (domain.ResourceRecord, error) {
-	_ = ctx
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	resource, ok := s.resources[strings.TrimSpace(resourceID)]
-	if !ok || !resourceVisibleToOwner(resource, userID, orgID) ||
-		strings.TrimSpace(resource.Status) != "deleted" ||
-		resource.RetentionExpiresAt.IsZero() ||
-		!resource.RetentionExpiresAt.After(domain.Now()) {
-		return domain.ResourceRecord{}, ErrNotFound
-	}
-	if restoredAt.IsZero() {
-		restoredAt = domain.Now()
-	}
-	resource.Status = "active"
-	resource.DeletedAt = time.Time{}
-	resource.RetentionExpiresAt = time.Time{}
-	resource.UpdatedAt = restoredAt.UTC()
-	s.resources[resource.ResourceID] = resource
-	return resource, nil
-}
-
 func (s *MemoryStore) SoftDeleteResourceForUserWithEvent(
 	ctx context.Context,
 	input domain.ResourceLifecycleMutationInput,
@@ -3216,25 +2773,12 @@ func (s *MemoryStore) SoftDeleteResourceForUserWithEvent(
 	resource.DeletedAt = ts
 	resource.RetentionExpiresAt = ts.Add(defaultResourceRetention)
 	resource.UpdatedAt = ts
-	eventID := strings.TrimSpace(input.EventID)
-	if eventID == "" {
-		eventID = domain.NewID("resource_event")
-	}
-	event := domain.ResourceEventRecord{
-		EventID:     eventID,
-		ResourceID:  resource.ResourceID,
-		ActorUserID: strings.TrimSpace(input.ActorUserID),
-		ActorOrgID:  strings.TrimSpace(input.ActorOrgID),
-		EventType:   "resource.deleted",
-		TS:          ts,
-		Metadata:    cloneJSONMap(input.Metadata),
+	event, err := s.createResourceEventLocked(lifecycleEvent(input, "resource.deleted", ts))
+	if err != nil {
+		return domain.ResourceLifecycleMutationResult{}, err
 	}
 	s.resources[resource.ResourceID] = resource
-	s.resourceEvents = append(s.resourceEvents, event)
-	return domain.ResourceLifecycleMutationResult{
-		Resource: resourceWithNormalizedTags(resource),
-		Event:    event,
-	}, nil
+	return domain.ResourceLifecycleMutationResult{Resource: resourceWithNormalizedTags(resource), Event: event}, nil
 }
 
 func (s *MemoryStore) RestoreResourceForUserWithEvent(
@@ -3253,6 +2797,11 @@ func (s *MemoryStore) RestoreResourceForUserWithEvent(
 		resource.RetentionExpiresAt.IsZero() || !resource.RetentionExpiresAt.After(domain.Now()) {
 		return domain.ResourceLifecycleMutationResult{}, ErrNotFound
 	}
+	if err := s.checkResourceLimitsLocked(input.Limits, domain.ResourceRequest{
+		ProjectID: resource.ProjectID, Resources: 1, Bytes: resource.SizeBytes,
+	}); err != nil {
+		return domain.ResourceLifecycleMutationResult{}, err
+	}
 	ts := input.TS
 	if ts.IsZero() {
 		ts = domain.Now()
@@ -3262,25 +2811,12 @@ func (s *MemoryStore) RestoreResourceForUserWithEvent(
 	resource.DeletedAt = time.Time{}
 	resource.RetentionExpiresAt = time.Time{}
 	resource.UpdatedAt = ts
-	eventID := strings.TrimSpace(input.EventID)
-	if eventID == "" {
-		eventID = domain.NewID("resource_event")
-	}
-	event := domain.ResourceEventRecord{
-		EventID:     eventID,
-		ResourceID:  resource.ResourceID,
-		ActorUserID: strings.TrimSpace(input.ActorUserID),
-		ActorOrgID:  strings.TrimSpace(input.ActorOrgID),
-		EventType:   "resource.restored",
-		TS:          ts,
-		Metadata:    cloneJSONMap(input.Metadata),
+	event, err := s.createResourceEventLocked(lifecycleEvent(input, "resource.restored", ts))
+	if err != nil {
+		return domain.ResourceLifecycleMutationResult{}, err
 	}
 	s.resources[resource.ResourceID] = resource
-	s.resourceEvents = append(s.resourceEvents, event)
-	return domain.ResourceLifecycleMutationResult{
-		Resource: resourceWithNormalizedTags(resource),
-		Event:    event,
-	}, nil
+	return domain.ResourceLifecycleMutationResult{Resource: resourceWithNormalizedTags(resource), Event: event}, nil
 }
 
 func (s *MemoryStore) ResourceStorageStats(ctx context.Context) (domain.ResourceStorageStats, error) {
@@ -3328,23 +2864,6 @@ func (s *MemoryStore) RetentionBacklog(ctx context.Context, now time.Time) (doma
 		}
 	}
 	return backlog, nil
-}
-
-func (s *MemoryStore) ListResourcesPastRetention(ctx context.Context, now time.Time, limit int) ([]domain.ResourceRecord, error) {
-	_ = ctx
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	out := []domain.ResourceRecord{}
-	for _, resource := range s.resources {
-		if !resourcePastRetention(resource, now) {
-			continue
-		}
-		out = append(out, resource)
-		if limit > 0 && len(out) >= limit {
-			break
-		}
-	}
-	return out, nil
 }
 
 // ClaimResourcesPastRetention atomically moves eligible rows into a reclaimable
@@ -3506,13 +3025,6 @@ func (s *MemoryStore) PurgeClaimedResource(ctx context.Context, resourceID strin
 	return true, nil
 }
 
-func (s *MemoryStore) CreateResourceEvent(ctx context.Context, input domain.AppendResourceEventInput) (domain.ResourceEventRecord, error) {
-	_ = ctx
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.createResourceEventLocked(input)
-}
-
 func (s *MemoryStore) createResourceEventLocked(input domain.AppendResourceEventInput) (domain.ResourceEventRecord, error) {
 	if _, ok := s.resources[strings.TrimSpace(input.ResourceID)]; !ok {
 		return domain.ResourceEventRecord{}, ErrNotFound
@@ -3532,7 +3044,7 @@ func (s *MemoryStore) createResourceEventLocked(input domain.AppendResourceEvent
 		ActorOrgID:  strings.TrimSpace(input.ActorOrgID),
 		EventType:   strings.TrimSpace(input.EventType),
 		TS:          ts.UTC(),
-		Metadata:    mapOrEmpty(input.Metadata),
+		Metadata:    cloneJSONMap(input.Metadata),
 	}
 	s.resourceEvents = append(s.resourceEvents, record)
 	return record, nil
@@ -3540,126 +3052,117 @@ func (s *MemoryStore) createResourceEventLocked(input domain.AppendResourceEvent
 
 func (s *MemoryStore) CreateResourceShareGrant(ctx context.Context, input domain.CreateResourceShareGrantInput) (domain.ResourceShareGrantRecord, error) {
 	_ = ctx
+	grant, err := newResourceGrant(input)
+	if err != nil {
+		return domain.ResourceShareGrantRecord{}, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.createResourceShareGrantLocked(input)
-}
-
-func (s *MemoryStore) createResourceShareGrantLocked(input domain.CreateResourceShareGrantInput) (domain.ResourceShareGrantRecord, error) {
-	resourceID := strings.TrimSpace(input.ResourceID)
-	resource, ok := s.resources[resourceID]
+	resource, ok := s.resources[grant.ResourceID]
 	if !ok || !resourceVisibleToOwner(resource, input.OwnerUserID, input.OwnerOrgID) || strings.TrimSpace(resource.Status) != "active" {
 		return domain.ResourceShareGrantRecord{}, ErrNotFound
 	}
-	granteeUserID := strings.TrimSpace(input.GranteeUserID)
-	granteeOrgID := strings.TrimSpace(input.GranteeOrgID)
-	if input.Public {
-		granteeUserID = domain.PublicResourceGranteeUserID
-		granteeOrgID = ""
+	sharedAt := grant.CreatedAt
+	grant, err = s.shareResourceLocked(resource, grant)
+	if err != nil {
+		return domain.ResourceShareGrantRecord{}, err
 	}
-	if granteeUserID == "" && granteeOrgID == "" {
-		return domain.ResourceShareGrantRecord{}, ErrNotFound
-	}
-	// Idempotent share: mirror Postgres — an existing active grant for the
-	// same grantee is returned instead of duplicated.
-	for _, candidate := range s.resourceGrants {
-		if candidate.ResourceID == resourceID &&
-			candidate.Status == "active" &&
-			strings.TrimSpace(candidate.GranteeUserID) == granteeUserID &&
-			strings.TrimSpace(candidate.GranteeOrgID) == granteeOrgID {
-			return candidate, nil
+	return grant, s.createResourceEventsLocked(shareEvents("resource.shared", input.OwnerUserID, input.OwnerOrgID, sharedAt, nil, grant))
+}
+
+// shareResourceLocked keeps one active grant per file, person and source. Who shares again gets the one that is there.
+func (s *MemoryStore) shareResourceLocked(resource domain.ResourceRecord, grant domain.ResourceShareGrantRecord) (domain.ResourceShareGrantRecord, error) {
+	for _, there := range s.resourceGrants {
+		if there.Status == "active" && there.ResourceID == resource.ResourceID && samePerson(there, grant) && sourceGrantID(there) == sourceGrantID(grant) {
+			return there, nil
 		}
 	}
-	grantID := strings.TrimSpace(input.GrantID)
-	if grantID == "" {
-		grantID = domain.NewID("resource_grant")
-	}
-	if _, exists := s.resourceGrants[grantID]; exists {
+	if _, exists := s.resourceGrants[grant.GrantID]; exists {
 		return domain.ResourceShareGrantRecord{}, ErrConflict
 	}
-	role := strings.TrimSpace(input.Role)
-	if role == "" {
-		role = "read"
-	}
-	status := strings.TrimSpace(input.Status)
-	if status == "" {
-		status = "active"
-	}
-	createdAt := input.CreatedAt
-	if createdAt.IsZero() {
-		createdAt = domain.Now()
-	}
-	updatedAt := input.UpdatedAt
-	if updatedAt.IsZero() {
-		updatedAt = createdAt
-	}
-	grant := domain.ResourceShareGrantRecord{
-		GrantID:         grantID,
-		ResourceID:      resource.ResourceID,
-		OwnerUserID:     resource.OwnerUserID,
-		OwnerOrgID:      resource.OwnerOrgID,
-		OwnerRole:       resource.OwnerRole,
-		GranteeUserID:   granteeUserID,
-		GranteeOrgID:    granteeOrgID,
-		Role:            role,
-		Status:          status,
-		CreatedByUserID: strings.TrimSpace(input.CreatedByUserID),
-		CreatedAt:       createdAt.UTC(),
-		UpdatedAt:       updatedAt.UTC(),
-		Metadata:        mapOrEmpty(input.Metadata),
-	}
+	grant.ResourceID = resource.ResourceID
+	grant.OwnerUserID, grant.OwnerOrgID, grant.OwnerRole = resource.OwnerUserID, resource.OwnerOrgID, resource.OwnerRole
 	s.resourceGrants[grant.GrantID] = grant
 	return grant, nil
 }
 
-func (s *MemoryStore) createInheritedResourceShareGrantLocked(resourceID string, collectionGrant domain.ResourceCollectionShareGrantRecord, createdAt time.Time, source string) (domain.ResourceShareGrantRecord, error) {
-	metadata := cloneJSONMap(collectionGrant.Metadata)
-	metadata["collection_id"] = collectionGrant.CollectionID
-	metadata["collection_share_grant_id"] = collectionGrant.GrantID
+func (s *MemoryStore) shareCollectionFileLocked(share domain.ResourceCollectionShareGrantRecord, resource domain.ResourceRecord, at time.Time, source string) (domain.ResourceShareGrantRecord, error) {
+	metadata := cloneJSONMap(share.Metadata)
+	metadata["collection_id"] = share.CollectionID
+	metadata[sourceGrantKey] = share.GrantID
 	metadata["source"] = source
-	return s.createResourceShareGrantLocked(domain.CreateResourceShareGrantInput{
-		ResourceID:      resourceID,
-		OwnerUserID:     collectionGrant.OwnerUserID,
-		OwnerOrgID:      collectionGrant.OwnerOrgID,
-		OwnerRole:       collectionGrant.OwnerRole,
-		GranteeUserID:   collectionGrant.GranteeUserID,
-		GranteeOrgID:    collectionGrant.GranteeOrgID,
-		Role:            collectionGrant.Role,
+	return s.shareResourceLocked(resource, domain.ResourceShareGrantRecord{
+		GrantID:         domain.NewID("resource_grant"),
+		GranteeUserID:   share.GranteeUserID,
+		GranteeOrgID:    share.GranteeOrgID,
+		Role:            share.Role,
 		Status:          "active",
-		CreatedByUserID: collectionGrant.CreatedByUserID,
-		CreatedAt:       createdAt,
+		CreatedByUserID: share.CreatedByUserID,
+		CreatedAt:       at,
+		UpdatedAt:       at,
 		Metadata:        metadata,
 	})
 }
 
-func (s *MemoryStore) activeCollectionShareGrantsLocked(collectionID string) []domain.ResourceCollectionShareGrantRecord {
-	collectionID = strings.TrimSpace(collectionID)
-	grants := make([]domain.ResourceCollectionShareGrantRecord, 0)
-	for _, grant := range s.collectionGrants {
-		if strings.TrimSpace(grant.CollectionID) != collectionID || strings.TrimSpace(grant.Status) != "active" {
-			continue
+// revokeResourceGrantsLocked ends the active grants for files that match. It returns one for each person who can no
+// longer read a file, because it was their last one for it.
+func (s *MemoryStore) revokeResourceGrantsLocked(at time.Time, matches func(domain.ResourceShareGrantRecord) bool) []domain.ResourceShareGrantRecord {
+	var ended []domain.ResourceShareGrantRecord
+	for id, grant := range s.resourceGrants {
+		if grant.Status == "active" && matches(grant) {
+			grant.Status, grant.RevokedAt, grant.UpdatedAt = "revoked", at, at
+			s.resourceGrants[id] = grant
+			ended = append(ended, grant)
 		}
-		grants = append(grants, grant)
 	}
-	sort.Slice(grants, func(i, j int) bool {
-		if grants[i].CreatedAt.Equal(grants[j].CreatedAt) {
-			return grants[i].GrantID < grants[j].GrantID
+	var last []domain.ResourceShareGrantRecord
+	for _, grant := range ended {
+		sameAccess := func(other domain.ResourceShareGrantRecord) bool {
+			return other.ResourceID == grant.ResourceID && samePerson(other, grant)
 		}
-		return grants[i].CreatedAt.Before(grants[j].CreatedAt)
-	})
-	return grants
+		if !slices.ContainsFunc(last, sameAccess) && !s.anyResourceGrantLocked(sameAccess) {
+			last = append(last, grant)
+		}
+	}
+	return last
 }
 
-func (s *MemoryStore) collectionShareGrantIDsLocked(collectionID string) map[string]struct{} {
-	collectionID = strings.TrimSpace(collectionID)
-	ids := map[string]struct{}{}
-	for _, grant := range s.collectionGrants {
-		if strings.TrimSpace(grant.CollectionID) != collectionID {
-			continue
+func (s *MemoryStore) anyResourceGrantLocked(matches func(domain.ResourceShareGrantRecord) bool) bool {
+	for _, grant := range s.resourceGrants {
+		if grant.Status == "active" && matches(grant) {
+			return true
 		}
-		ids[strings.TrimSpace(grant.GrantID)] = struct{}{}
 	}
-	return ids
+	return false
+}
+
+// ownCollectionLocked returns a folder of the owner, whatever its status.
+func (s *MemoryStore) ownCollectionLocked(collectionID string, userID string, orgID string) (domain.ResourceCollectionRecord, error) {
+	collection, ok := s.collections[strings.TrimSpace(collectionID)]
+	if !ok || !collectionVisibleToOwner(collection, userID, orgID) {
+		return domain.ResourceCollectionRecord{}, ErrNotFound
+	}
+	collection.ResourceCount = s.collectionResourceCountLocked(collection.CollectionID)
+	return collection, nil
+}
+
+func (s *MemoryStore) ownActiveCollectionLocked(collectionID string, userID string, orgID string) (domain.ResourceCollectionRecord, error) {
+	collection, err := s.ownCollectionLocked(collectionID, userID, orgID)
+	if err == nil && collection.Status != "active" {
+		return domain.ResourceCollectionRecord{}, ErrNotFound
+	}
+	return collection, err
+}
+
+func (s *MemoryStore) activeCollectionShareGrantsLocked(collectionID string) []domain.ResourceCollectionShareGrantRecord {
+	var shares []domain.ResourceCollectionShareGrantRecord
+	for _, share := range s.collectionGrants {
+		if share.CollectionID == collectionID && share.Status == "active" {
+			shares = append(shares, share)
+		}
+	}
+	slices.SortFunc(shares, func(a, b domain.ResourceCollectionShareGrantRecord) int { return strings.Compare(a.GrantID, b.GrantID) })
+	return shares
 }
 
 func (s *MemoryStore) collectionMembersForCollectionLocked(collectionID string) []domain.ResourceCollectionMembershipRecord {
@@ -3694,18 +3197,16 @@ func (s *MemoryStore) ListResourceShareGrantsForResource(ctx context.Context, in
 	status := strings.TrimSpace(input.Status)
 	grants := make([]domain.ResourceShareGrantRecord, 0)
 	for _, grant := range s.resourceGrants {
-		if strings.TrimSpace(grant.ResourceID) != resourceID {
-			continue
+		if grant.ResourceID == resourceID && (status == "" || grant.Status == status) {
+			grants = append(grants, grant)
 		}
-		if status != "" && strings.TrimSpace(grant.Status) != status {
-			continue
-		}
-		grants = append(grants, grant)
 	}
+	grants = onePerPerson(grants)
 	sortNewestFirst(grants, func(grant domain.ResourceShareGrantRecord) (time.Time, string) { return grant.CreatedAt, grant.GrantID })
 	return pageOf(grants, input.Limit, 0, resourcePageSize), nil
 }
 
+// RevokeResourceShareGrant ends all of a person's access to a file, whether it comes from the file or from its folders.
 func (s *MemoryStore) RevokeResourceShareGrant(ctx context.Context, input domain.RevokeResourceShareGrantInput) (domain.ResourceShareGrantRecord, error) {
 	_ = ctx
 	s.mu.Lock()
@@ -3715,20 +3216,16 @@ func (s *MemoryStore) RevokeResourceShareGrant(ctx context.Context, input domain
 	if !ok || !resourceVisibleToOwner(resource, input.OwnerUserID, input.OwnerOrgID) || strings.TrimSpace(resource.Status) != "active" {
 		return domain.ResourceShareGrantRecord{}, ErrNotFound
 	}
-	grantID := strings.TrimSpace(input.GrantID)
-	grant, ok := s.resourceGrants[grantID]
-	if !ok || strings.TrimSpace(grant.ResourceID) != resourceID || strings.TrimSpace(grant.Status) != "active" {
+	listed, ok := s.resourceGrants[strings.TrimSpace(input.GrantID)]
+	if !ok || listed.ResourceID != resourceID || listed.Status != "active" {
 		return domain.ResourceShareGrantRecord{}, ErrNotFound
 	}
-	revokedAt := input.RevokedAt
-	if revokedAt.IsZero() {
-		revokedAt = domain.Now()
-	}
-	grant.Status = "revoked"
-	grant.UpdatedAt = revokedAt.UTC()
-	grant.RevokedAt = revokedAt.UTC()
-	s.resourceGrants[grant.GrantID] = grant
-	return grant, nil
+	revokedAt := timeOr(input.RevokedAt, domain.Now())
+	s.revokeResourceGrantsLocked(revokedAt, func(grant domain.ResourceShareGrantRecord) bool {
+		return grant.ResourceID == resourceID && samePerson(grant, listed)
+	})
+	revoked := s.resourceGrants[listed.GrantID]
+	return revoked, s.createResourceEventsLocked(shareEvents("resource.share_revoked", input.OwnerUserID, input.OwnerOrgID, revokedAt, nil, revoked))
 }
 
 func (s *MemoryStore) ListResourceEvents(ctx context.Context, resourceID string, limit int) ([]domain.ResourceEventRecord, error) {
@@ -3761,71 +3258,48 @@ func resourceVisibleToOwner(resource domain.ResourceRecord, userID string, orgID
 	return ownerOrgID == "" || ownerOrgID == strings.TrimSpace(orgID)
 }
 
+// resourceReadableByUserLocked: a deleted file is only for its owner.
 func (s *MemoryStore) resourceReadableByUserLocked(resource domain.ResourceRecord, userID string, orgID string) bool {
 	if resourceVisibleToOwner(resource, userID, orgID) {
 		return true
 	}
-	resourceID := strings.TrimSpace(resource.ResourceID)
-	for _, grant := range s.resourceGrants {
-		if strings.TrimSpace(grant.ResourceID) != resourceID || strings.TrimSpace(grant.Status) != "active" {
-			continue
-		}
-		if resourceGrantMatchesPrincipal(grant, userID, orgID) {
-			return true
-		}
+	if strings.TrimSpace(resource.Status) != "active" {
+		return false
 	}
-	return false
+	return s.anyResourceGrantLocked(func(grant domain.ResourceShareGrantRecord) bool {
+		return grant.ResourceID == resource.ResourceID && resourceGrantMatchesPrincipal(grant, userID, orgID)
+	})
 }
 
+// resourceShareSummaryLocked tells the owner of everybody with whom a file is shared, and everybody else only of those
+// shares that concern them.
 func (s *MemoryStore) resourceShareSummaryLocked(resource domain.ResourceRecord, userID string, orgID string) domain.ResourceShareSummary {
-	resourceID := strings.TrimSpace(resource.ResourceID)
-	isOwner := resourceVisibleToOwner(resource, userID, orgID)
-	activeGrantCount := 0
-	matchingGrantCount := 0
-	publicGrantCount := 0
+	var active []domain.ResourceShareGrantRecord
 	for _, grant := range s.resourceGrants {
-		if strings.TrimSpace(grant.ResourceID) != resourceID || strings.TrimSpace(grant.Status) != "active" {
-			continue
-		}
-		if strings.TrimSpace(grant.GranteeUserID) == domain.PublicResourceGranteeUserID {
-			publicGrantCount++
-		}
-		if isOwner {
-			activeGrantCount++
-		}
-		if resourceGrantMatchesPrincipal(grant, userID, orgID) {
-			matchingGrantCount++
+		if grant.ResourceID == resource.ResourceID && grant.Status == "active" {
+			active = append(active, grant)
 		}
 	}
-	if isOwner && activeGrantCount > 0 {
-		if publicGrantCount > 0 {
-			return domain.ResourceShareSummary{
-				ShareStatus:      "public",
-				ActiveGrantCount: publicGrantCount,
-				Public:           true,
-			}
-		}
-		return domain.ResourceShareSummary{
-			ShareStatus:      "shared_by_me",
-			ActiveGrantCount: activeGrantCount,
-			SharedByMe:       true,
+	active = onePerPerson(active)
+	public, personal := 0, 0
+	for _, grant := range active {
+		if grant.GranteeUserID == domain.PublicResourceGranteeUserID {
+			public++
+		} else if resourceGrantMatchesPrincipal(grant, userID, orgID) {
+			personal++
 		}
 	}
-	if publicGrantCount > 0 {
-		return domain.ResourceShareSummary{
-			ShareStatus:      "public",
-			ActiveGrantCount: publicGrantCount,
-			Public:           true,
-		}
+	owned := resourceVisibleToOwner(resource, userID, orgID)
+	summary := domain.ResourceShareSummary{ShareStatus: "private", SharedWithMe: !owned && personal > 0}
+	switch {
+	case public > 0:
+		summary.ShareStatus, summary.ActiveGrantCount, summary.Public = "public", public, true
+	case owned && len(active) > 0:
+		summary.ShareStatus, summary.ActiveGrantCount, summary.SharedByMe = "shared_by_me", len(active), true
+	case summary.SharedWithMe:
+		summary.ShareStatus, summary.ActiveGrantCount = "shared_with_me", personal
 	}
-	if !isOwner && matchingGrantCount > 0 {
-		return domain.ResourceShareSummary{
-			ShareStatus:      "shared_with_me",
-			ActiveGrantCount: matchingGrantCount,
-			SharedWithMe:     true,
-		}
-	}
-	return domain.ResourceShareSummary{ShareStatus: "private"}
+	return summary
 }
 
 func resourceGrantMatchesPrincipal(grant domain.ResourceShareGrantRecord, userID string, orgID string) bool {
@@ -3843,15 +3317,13 @@ func resourceGrantMatchesPrincipal(grant domain.ResourceShareGrantRecord, userID
 }
 
 func resourceMatchesSharingFilter(summary domain.ResourceShareSummary, sharing string) bool {
-	switch strings.ToLower(strings.TrimSpace(sharing)) {
+	switch sharing {
 	case "", "all":
 		return true
 	case "shared":
-		return summary.ShareStatus == "shared_by_me" || summary.ShareStatus == "shared_with_me" || summary.ShareStatus == "public"
-	case "private", "shared_by_me", "shared_with_me", "public":
-		return summary.ShareStatus == sharing
+		return summary.ShareStatus != "private"
 	default:
-		return false
+		return summary.ShareStatus == sharing
 	}
 }
 
@@ -3905,10 +3377,6 @@ func collectionMemberKey(collectionID string, resourceID string) string {
 	return strings.TrimSpace(collectionID) + "\x00" + strings.TrimSpace(resourceID)
 }
 
-func resourceRecordMatchesQuery(resource domain.ResourceRecord, query string) bool {
-	return resourceMatchesParsedSearchQuery(resource, parseResourceSearchQuery(query))
-}
-
 func resourceCollectionMatchesQuery(collection domain.ResourceCollectionRecord, query string) bool {
 	candidates := []string{
 		collection.CollectionID,
@@ -3924,16 +3392,17 @@ func resourceCollectionMatchesQuery(collection domain.ResourceCollectionRecord, 
 }
 
 func (s *MemoryStore) collectionResourceCountLocked(collectionID string) int {
-	count := 0
+	return len(s.activeCollectionFilesLocked(collectionID))
+}
+
+func (s *MemoryStore) activeCollectionFilesLocked(collectionID string) []string {
+	var files []string
 	for _, member := range s.collectionMembers {
-		if member.CollectionID != collectionID {
-			continue
-		}
-		if resource, ok := s.resources[member.ResourceID]; ok && strings.TrimSpace(resource.Status) == "active" {
-			count++
+		if member.CollectionID == collectionID && s.resources[member.ResourceID].Status == domain.ResourceStatusActive {
+			files = append(files, member.ResourceID)
 		}
 	}
-	return count
+	return files
 }
 
 func (s *MemoryStore) nextCollectionPositionLocked(collectionID string) int64 {
@@ -3955,11 +3424,11 @@ func take[T any](values []T, limit int) []T {
 
 func (s *MemoryStore) ListResourceCollectionShareGrantsForCollection(ctx context.Context, collectionID string, ownerUserID string, ownerOrgID string) ([]domain.ResourceCollectionShareGrantRecord, error) {
 	_ = ctx
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	collection, ok := s.collections[strings.TrimSpace(collectionID)]
-	if !ok || !collectionVisibleToOwner(collection, ownerUserID, ownerOrgID) {
-		return nil, ErrNotFound
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	collection, err := s.ownCollectionLocked(collectionID, ownerUserID, ownerOrgID)
+	if err != nil {
+		return nil, err
 	}
 	grants := []domain.ResourceCollectionShareGrantRecord{}
 	for _, grant := range s.collectionGrants {
@@ -3977,33 +3446,19 @@ func (s *MemoryStore) RevokeResourceCollectionShareGrant(ctx context.Context, co
 	_ = ctx
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	collection, ok := s.collections[strings.TrimSpace(collectionID)]
-	if !ok || !collectionVisibleToOwner(collection, ownerUserID, ownerOrgID) {
+	collection, err := s.ownCollectionLocked(collectionID, ownerUserID, ownerOrgID)
+	if err != nil {
+		return domain.ResourceCollectionShareGrantRecord{}, err
+	}
+	share, ok := s.collectionGrants[strings.TrimSpace(grantID)]
+	if !ok || share.CollectionID != collection.CollectionID || share.Status != "active" {
 		return domain.ResourceCollectionShareGrantRecord{}, ErrNotFound
 	}
-	grant, ok := s.collectionGrants[strings.TrimSpace(grantID)]
-	if !ok || grant.CollectionID != collection.CollectionID || grant.Status != "active" {
-		return domain.ResourceCollectionShareGrantRecord{}, ErrNotFound
-	}
-	if revokedAt.IsZero() {
-		revokedAt = domain.Now()
-	}
-	stamp := revokedAt.UTC()
-	grant.Status = "revoked"
-	grant.RevokedAt = stamp
-	grant.UpdatedAt = stamp
-	s.collectionGrants[grant.GrantID] = grant
-	// Cascade to inherited per-resource grants (mirrors Postgres).
-	for id, inherited := range s.resourceGrants {
-		if inherited.Status != "active" {
-			continue
-		}
-		if backPointer, _ := inherited.Metadata["collection_share_grant_id"].(string); backPointer == grant.GrantID {
-			inherited.Status = "revoked"
-			inherited.RevokedAt = stamp
-			inherited.UpdatedAt = stamp
-			s.resourceGrants[id] = inherited
-		}
-	}
-	return grant, nil
+	revokedAt = timeOr(revokedAt, domain.Now())
+	share.Status, share.RevokedAt, share.UpdatedAt = "revoked", revokedAt, revokedAt
+	s.collectionGrants[share.GrantID] = share
+	lost := s.revokeResourceGrantsLocked(revokedAt, func(grant domain.ResourceShareGrantRecord) bool { return sourceGrantID(grant) == share.GrantID })
+	return share, s.createResourceEventsLocked(shareEvents(
+		"resource.share_revoked", ownerUserID, ownerOrgID, revokedAt, &viaFolder{collection, "resource_collection_share"}, lost...,
+	))
 }

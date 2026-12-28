@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
@@ -120,4 +122,27 @@ func (s *MemoryStore) CloseIdleUploadSessions(_ context.Context, sessionIDs []st
 		statuses[sessionID] = session.Status
 	}
 	return statuses, nil
+}
+
+func (s *MemoryStore) AbandonedFolders(_ context.Context, folderIDs []string, idle time.Duration) ([]string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	abandoned := map[string]bool{}
+	for _, file := range s.uploadFiles {
+		upload := s.uploadSessions[file.SessionID]
+		over := upload.Status == "canceled" || upload.Status == "completed" && time.Since(upload.UpdatedAt) > idle
+		if _, known := s.resources[file.ResourceID]; over && !known && slices.Contains(folderIDs, file.ResourceID) {
+			abandoned[file.ResourceID] = true
+		}
+	}
+	return slices.Collect(maps.Keys(abandoned)), nil
+}
+
+func (s *MemoryStore) createResourceEventsLocked(events []domain.AppendResourceEventInput) error {
+	for _, event := range events {
+		if _, err := s.createResourceEventLocked(event); err != nil {
+			return err
+		}
+	}
+	return nil
 }

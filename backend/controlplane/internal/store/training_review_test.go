@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -16,10 +17,7 @@ import (
 )
 
 type reviewContractStore interface {
-	CreateTrainingJob(context.Context, domain.CreateTrainingJobInput) (domain.TrainingJobRecord, error)
-	AcquireTrainingJobLease(context.Context, domain.AcquireTrainingJobLeaseInput) (domain.TrainingJobLeaseRecord, domain.TrainingJobRecord, error)
-	UpdateTrainingJobStatus(context.Context, domain.UpdateTrainingJobStatusInput) (domain.TrainingJobRecord, error)
-	UpdateTrainingGoldSetState(context.Context, domain.UpdateTrainingGoldSetStateInput) (domain.TrainingGoldSetRecord, error)
+	trainingResultStore
 	GetTrainingModelVersion(context.Context, string) (domain.TrainingModelVersionRecord, error)
 	ReviewActivity(context.Context, string, string) (domain.ReviewActivity, error)
 	CreateTrainingReviewFrame(context.Context, domain.TrainingReviewFrame) (domain.TrainingReviewFrame, error)
@@ -27,9 +25,7 @@ type reviewContractStore interface {
 	ListTrainingReviewFrames(context.Context, string, string, int, int) ([]domain.TrainingReviewFrame, error)
 	UpdateTrainingReviewFrame(context.Context, domain.UpdateTrainingReviewInput) (domain.TrainingReviewReceipt, error)
 	UpsertResource(context.Context, domain.UpsertResourceInput) (domain.ResourceRecord, error)
-	SoftDeleteResourceForUser(context.Context, string, string, string, time.Time) (domain.ResourceRecord, error)
-	CreateTrainingGoldSetDraft(context.Context, domain.CreateTrainingGoldSetInput) (domain.TrainingGoldSetRecord, error)
-	InsertTrainingGoldItems(context.Context, string, []domain.TrainingGoldItemInput) (int, error)
+	SoftDeleteResourceForUserWithEvent(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
 }
 
 func TestMemoryTrainingReviewContract(t *testing.T) { trainingReviewContract(t, NewMemoryStore()) }
@@ -217,28 +213,19 @@ func trainingReviewContract(t *testing.T, s reviewContractStore) {
 		t.Fatalf("concurrent outcomes %d/%d", success, conflicts)
 	}
 	// Removing the artifact later must not destroy the annotation history.
-	if _, err = s.SoftDeleteResourceForUser(ctx, predictionID, owner, "", domain.Now()); err != nil {
-		t.Fatal(err)
-	}
+	softDelete(t, s, predictionID, owner, "", domain.Now())
 	retained, err := s.GetTrainingReviewFrame(ctx, f.FrameID, f.ModelKey, owner)
 	if err != nil || retained.PredictionSource == nil || *retained.PredictionSource != origin {
 		t.Fatalf("provenance after artifact deletion: %+v %v", retained, err)
 	}
 	// Gold membership revokes eligibility, without destroying prior retry receipts.
-	gold, err := s.CreateTrainingGoldSetDraft(ctx, domain.CreateTrainingGoldSetInput{ModelKey: f.ModelKey, CreatedByUserID: owner})
-	if err != nil {
-		t.Fatal(err)
-	}
+	gold := freezeGoldSet(t, s, f.ModelKey, sha, domain.TrainingGoldItemInput{ItemID: resource, ContentSHA256: sha, Slice: "held_out_test", LabelKind: "boxes"})
 	if pg, ok := s.(*PostgresStore); ok {
 		t.Cleanup(func() {
 			_, _ = pg.pool.Exec(ctx, `DELETE FROM control_training_gold_sets WHERE gold_set_id=$1`, gold.GoldSetID)
 			_, _ = pg.pool.Exec(ctx, `DELETE FROM control_resources WHERE resource_id=$1`, resource)
 			_, _ = pg.pool.Exec(ctx, `DELETE FROM control_resources WHERE resource_id=$1`, predictionID)
 		})
-	}
-	_, err = s.InsertTrainingGoldItems(ctx, gold.GoldSetID, []domain.TrainingGoldItemInput{{ItemID: resource, ContentSHA256: sha, Slice: "held_out_test", LabelKind: "boxes", SourceRef: domain.JSONMap{}, Metadata: domain.JSONMap{}, StrataTags: domain.JSONMap{}}})
-	if err != nil {
-		t.Fatal(err)
 	}
 	if _, err = s.GetTrainingReviewFrame(ctx, f.FrameID, f.ModelKey, owner); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("gold read: %v", err)
@@ -256,9 +243,7 @@ func trainingReviewContract(t *testing.T, s reviewContractStore) {
 	if _, err = s.UpdateTrainingReviewFrame(ctx, revoked); !errors.Is(err, ErrConflict) {
 		t.Fatalf("gold write: %v", err)
 	}
-	if _, err = s.SoftDeleteResourceForUser(ctx, resource, owner, "", domain.Now()); err != nil {
-		t.Fatal(err)
-	}
+	softDelete(t, s, resource, owner, "", domain.Now())
 	if _, err = s.UpdateTrainingReviewFrame(ctx, req); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("deleted source receipt access: %v", err)
 	}
@@ -334,19 +319,13 @@ func reviewScoreContract(t *testing.T, s reviewContractStore) {
 		t.Fatal(activity, err)
 	}
 	// A leased training success produces exactly one candidate, never a new active model.
-	g, e := s.CreateTrainingGoldSetDraft(ctx, domain.CreateTrainingGoldSetInput{ModelKey: model, CreatedByUserID: owner})
-	if e != nil {
-		t.Fatal(e)
-	}
-	for _, state := range []string{"freezing", "frozen"} {
-		g, e = s.UpdateTrainingGoldSetState(ctx, domain.UpdateTrainingGoldSetStateInput{GoldSetID: g.GoldSetID, Status: state, ContentHash: frames[0].SourceSHA256})
-		if e != nil {
-			t.Fatal(e)
-		}
-	}
 	request.JobType = "training.assemble"
 	request.Params["purpose"] = "finetune_mix"
-	request.Params["gold_content_hash"] = g.ContentHash
+	request.Params["gold_content_hash"] = freezeGoldSet(t, s, model, frames[0].SourceSHA256).ContentHash
+	before, err := s.GetTrainingModelStatus(ctx, model)
+	if err != nil {
+		t.Fatal(err)
+	}
 	job, err = s.CreateTrainingJob(ctx, request)
 	if err != nil {
 		t.Fatal(err)
@@ -382,6 +361,10 @@ func reviewScoreContract(t *testing.T, s reviewContractStore) {
 	if provenance["weights_sha256"] != strings.Repeat("b", 64) || provenance["review_pool_digest"] != "snapshot" {
 		t.Fatalf("candidate provenance: %+v", v.Metadata)
 	}
+	// The status is about the shared labels, and this was a private training.
+	if after, e := s.GetTrainingModelStatus(ctx, model); e != nil || !reflect.DeepEqual(after, before) {
+		t.Fatalf("the training changed the status %+v to %+v (%v)", before, after, e)
+	}
 }
 
 // A status receipt is fenced by its lease token alone, the rule lease renewal
@@ -406,7 +389,7 @@ func reviewLeaseContract(t *testing.T, s reviewContractStore) {
 	if _, err = s.CreateTrainingJob(ctx, domain.CreateTrainingJobInput{OwnerUserID: expired.OwnerUserID, ModelKey: TrainingSeedModelKey, JobType: "training.sync", Params: domain.JSONMap{"purpose": "sync", "review_pool_digest": "lease-snapshot"}}); !errors.Is(err, ErrConflict) || err.Error() != "a review job is already running for this model" {
 		t.Fatalf("second review job while one runs: %v", err)
 	}
-	if _, err = s.UpdateTrainingJobStatus(ctx, domain.UpdateTrainingJobStatusInput{JobID: expired.JobID, Status: "failed", Error: "boom"}); !errors.Is(err, ErrConflict) || err.Error() != "the training job lease is no longer held" {
+	if _, err = s.UpdateTrainingJobStatus(ctx, domain.UpdateTrainingJobStatusInput{JobID: expired.JobID, Status: "failed", Error: "boom"}); !errors.Is(err, ErrConflict) || err.Error() != "the lease is no longer held" {
 		t.Fatalf("review receipt without a lease token: %v", err)
 	}
 	// An unknown status is a request error (400), whoever holds the lease.

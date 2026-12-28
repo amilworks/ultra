@@ -4,8 +4,7 @@ import "time"
 
 // GoldGate training records (M0). The registry row is the model-agnostic seam:
 // a new set of weights onboards as a registry row + seed data, never as new
-// columns, routes, or enums. Design:
-// planning/2026-07-07-goldgate-continual-finetuning-plan.md
+// columns, routes, or enums.
 
 // TrainingJobPhases is the complete, frozen set of training job types — the
 // "one enum PR": these five literals exist once per language (Python mirror:
@@ -79,7 +78,8 @@ type TrainingModelVersionRecord struct {
 	Metadata      JSONMap    `json:"metadata"`
 	ActivatedAt   *time.Time `json:"activated_at,omitempty"`
 	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
+	// UpdatedAt is when the status changed last. A live trial started then.
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type TrainingModelStatusRecord struct {
@@ -199,13 +199,38 @@ type AppendTrainingJobEventInput struct {
 	Metadata    JSONMap
 }
 
-type TrainingJobLeaseRecord struct {
-	JobID          string    `json:"job_id"`
-	WorkerID       string    `json:"worker_id"`
-	LeaseToken     string    `json:"lease_token"`
-	LeaseExpiresAt time.Time `json:"lease_expires_at"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+// StoreTrainingResultInput is what a worker has found out in its job: the
+// benchmark of a version, the end of a gold freeze, or the status of the model
+// after a sync. The other two are nil.
+type StoreTrainingResultInput struct {
+	JobID       string
+	LeaseToken  string
+	Benchmark   *TrainingBenchmarkResult
+	GoldFreeze  *TrainingGoldFreezeResult
+	ModelStatus *TrainingModelStatusRecord
+}
+
+// TrainingBenchmarkResult is a benchmark run with its verdict, and what the
+// version shows of it.
+type TrainingBenchmarkResult struct {
+	Run TrainingBenchmarkRunInput
+	// BaselineRun says that the version was compared with itself.
+	BaselineRun    bool
+	VersionMetrics JSONMap
+	Guardrails     JSONMap
+}
+
+// TrainingBenchmarkVerdict answers a benchmark result.
+type TrainingBenchmarkVerdict struct {
+	RunID            string   `json:"run_id"`
+	GuardrailsPassed bool     `json:"guardrails_passed"`
+	Reasons          []string `json:"reasons"`
+	BaselineRun      bool     `json:"baseline_run"`
+}
+
+type TrainingGoldFreezeResult struct {
+	State UpdateTrainingGoldSetStateInput
+	Items []TrainingGoldItemInput
 }
 
 type AcquireTrainingJobLeaseInput struct {
@@ -271,7 +296,6 @@ type UpdateTrainingGoldSetStateInput struct {
 	StrataSummary    JSONMap
 	Provenance       JSONMap
 	SplitManifestURI string
-	FrozenAt         *time.Time
 }
 
 type TrainingGoldItemRecord struct {
@@ -320,14 +344,6 @@ type CreateTrainingModelVersionInput struct {
 	Metadata    JSONMap
 }
 
-type UpdateTrainingModelVersionInput struct {
-	VersionID   string
-	Status      string
-	Metrics     JSONMap
-	Metadata    JSONMap
-	ActivatedAt *time.Time
-}
-
 type TrainingModelVersionEventRecord struct {
 	EventID            string    `json:"event_id"`
 	VersionID          string    `json:"version_id"`
@@ -339,6 +355,16 @@ type TrainingModelVersionEventRecord struct {
 	GoldSetContentHash string    `json:"gold_set_content_hash,omitempty"`
 	Reason             string    `json:"reason,omitempty"`
 	CreatedAt          time.Time `json:"created_at"`
+}
+
+// TrainingModelEvent is something that happened to a model: to one of its
+// versions, whose history also names who did it, or a job that failed.
+type TrainingModelEvent struct {
+	At                 time.Time
+	Kind               string
+	VersionID          string
+	GoldSetContentHash string
+	ReportURI          string
 }
 
 type AppendTrainingModelVersionEventInput struct {
@@ -367,8 +393,7 @@ type TrainingBenchmarkRunRecord struct {
 	CreatedAt          time.Time `json:"created_at"`
 }
 
-type InsertTrainingBenchmarkRunInput struct {
-	RunID              string
+type TrainingBenchmarkRunInput struct {
 	ModelVersionID     string
 	GoldSetID          string
 	GoldSetContentHash string

@@ -95,8 +95,6 @@ type workOSSessionSnapshot struct {
 	Entitlements  []string
 }
 
-type workOSPrincipalContextKey struct{}
-
 func NewWorkOSAuth(cfg WorkOSAuthConfig) (*WorkOSAuth, error) {
 	if !cfg.Enabled {
 		return nil, nil
@@ -307,9 +305,6 @@ func (auth *WorkOSAuth) handleLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (auth *WorkOSAuth) authenticateRequest(w http.ResponseWriter, r *http.Request) (workOSSessionSnapshot, bool) {
-	if snapshot, ok := workOSSnapshotFromContext(r.Context()); ok {
-		return snapshot, true
-	}
 	cookie, err := r.Cookie(workOSSessionCookieName)
 	if err != nil || strings.TrimSpace(cookie.Value) == "" {
 		return workOSSessionSnapshot{}, false
@@ -399,24 +394,6 @@ func (auth *WorkOSAuth) refreshSealedSession(staleCookie string) (string, error)
 	return sealed.(string), nil
 }
 
-func (auth *WorkOSAuth) principalFromRequest(r *http.Request) (requestPrincipal, bool) {
-	if snapshot, ok := workOSSnapshotFromContext(r.Context()); ok {
-		return snapshot.Principal, true
-	}
-	if !auth.Enabled() {
-		return requestPrincipal{}, false
-	}
-	cookie, err := r.Cookie(workOSSessionCookieName)
-	if err != nil || strings.TrimSpace(cookie.Value) == "" {
-		return requestPrincipal{}, false
-	}
-	result, err := workos.AuthenticateSession(cookie.Value, auth.cookiePassword)
-	if err != nil || !result.Authenticated || result.User == nil {
-		return requestPrincipal{}, false
-	}
-	return auth.snapshotFromWorkOSResult(result).Principal, true
-}
-
 func (snapshot workOSSessionSnapshot) sessionResponse() map[string]any {
 	username := firstNonEmpty(snapshot.Email, snapshot.UserID)
 	firstName := strings.TrimSpace(snapshot.FirstName)
@@ -482,11 +459,6 @@ func (auth *WorkOSAuth) snapshotFromWorkOSResult(result *workos.AuthenticateSess
 		Permissions:  result.Permissions,
 		Entitlements: result.Entitlements,
 	}
-}
-
-func workOSSnapshotFromContext(ctx context.Context) (workOSSessionSnapshot, bool) {
-	snapshot, ok := ctx.Value(workOSPrincipalContextKey{}).(workOSSessionSnapshot)
-	return snapshot, ok
 }
 
 func sealWorkOSSessionValue(accessToken string, refreshToken string, user workOSUserSnapshot, impersonator *workos.AuthenticateResponseImpersonator, cookiePassword string) (string, error) {

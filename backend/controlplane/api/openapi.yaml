@@ -2,10 +2,14 @@ openapi: 3.0.3
 info:
   title: BisQue Ultra Control Plane
   version: 0.1.0
+# Who may call an operation that does not say so itself: whoever is signed in.
+security:
+  - UltraWorkOSSession: []
 paths:
   /v1/health:
     get:
       operationId: getHealth
+      security: []
       responses:
         "200":
           description: Health response
@@ -16,6 +20,7 @@ paths:
   /v1/config/public:
     get:
       operationId: getPublicConfig
+      security: []
       responses:
         "200":
           description: Public config
@@ -26,6 +31,7 @@ paths:
   /v2/health:
     get:
       operationId: getV2Health
+      security: []
       responses:
         "200":
           description: Health response
@@ -36,6 +42,7 @@ paths:
   /v2/config/public:
     get:
       operationId: getV2PublicConfig
+      security: []
       responses:
         "200":
           description: Public config
@@ -46,6 +53,7 @@ paths:
   /v2/auth/session:
     get:
       operationId: getV2AuthSession
+      security: []
       responses:
         "200":
           description: Auth session
@@ -56,6 +64,7 @@ paths:
   /v2/auth/request-account:
     post:
       operationId: requestV2Account
+      security: []
       requestBody:
         required: true
         content:
@@ -72,6 +81,7 @@ paths:
   /v2/auth/login:
     post:
       operationId: loginV2Bisque
+      security: []
       requestBody:
         required: false
         content:
@@ -91,6 +101,7 @@ paths:
   /v2/auth/logout:
     post:
       operationId: logoutV2Bisque
+      security: []
       responses:
         "200":
           description: Cleared local auth session
@@ -102,10 +113,12 @@ paths:
     get:
       operationId: completeV2WorkOSSignIn
       summary: WorkOS sends the browser here after a hosted sign-in
+      security: []
       parameters:
         - { name: code, in: query, schema: { type: string } }
         - { name: state, in: query, schema: { type: string } }
         - { name: error, in: query, schema: { type: string } }
+        - { name: error_description, in: query, schema: { type: string } }
       responses:
         "302": { description: "Back to the app, signed in or with the reason in the address" }
         "404": { description: WorkOS sign-in is not configured }
@@ -195,7 +208,7 @@ paths:
           schema: { type: string }
       responses:
         "200":
-          description: Thread messages
+          description: The messages that are in the chat now, the oldest first
           content:
             application/json:
               schema:
@@ -261,6 +274,9 @@ paths:
   /v2/uploads:
     post:
       operationId: uploadFiles
+      security:
+        - UltraWorkOSSession: []
+        - UltraWorkerToken: []
       requestBody:
         required: true
         content:
@@ -281,6 +297,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2UploadFilesResponse"
+        "413":
+          $ref: "#/components/responses/ResourceQuotaExceeded"
   /v2/upload-sessions:
     post:
       operationId: createV2UploadSession
@@ -303,6 +321,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2UploadSessionResponse"
+        "413":
+          $ref: "#/components/responses/ResourceQuotaExceeded"
   /v2/upload-sessions/{session_id}:
     get:
       operationId: getV2UploadSession
@@ -361,6 +381,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2UploadSessionFileCompleteResponse"
+        "413":
+          $ref: "#/components/responses/ResourceQuotaExceeded"
   /v2/upload-sessions/{session_id}/finalize-bundle:
     post:
       operationId: finalizeV2UploadBundle
@@ -373,6 +395,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2UploadBundleFinalizeResponse"
+        "413":
+          $ref: "#/components/responses/ResourceQuotaExceeded"
   /v2/upload-sessions/{session_id}/cancel:
     post:
       operationId: cancelV2UploadSession
@@ -601,10 +625,11 @@ paths:
     get:
       operationId: downloadV2ResourceCollection
       description: >-
-        Stream the collection's member resources as a zip archive. Best-effort:
-        unreadable members are skipped and reported in a SKIPPED.txt entry;
-        bundle resources are included as directory trees. Direct members only —
-        child folders are separate collections.
+        Stream the collection's member resources as a zip archive. Files that
+        cannot be opened are left out and named in a SKIPPED.txt entry; bundle
+        resources are included as directory trees. After any other failure the
+        connection ends early, and what has arrived is no valid archive. Direct
+        members only — child folders are separate collections.
       parameters:
         - name: collection_id
           in: path
@@ -622,6 +647,12 @@ paths:
               schema:
                 type: string
                 format: binary
+        "400":
+          description: The collection has more than 10,000 resources
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/V2APIErrorResponse"
         "404":
           description: Collection not found or not visible to the caller
   /v2/resource-collections/{collection_id}/resources:
@@ -723,13 +754,6 @@ paths:
           required: false
           description: Return resources created at or before this RFC3339 timestamp or YYYY-MM-DD date.
           schema: { type: string }
-        - name: processing_status
-          in: query
-          required: false
-          description: Filter resources by persisted Data Agent processing readiness.
-          schema:
-            type: string
-            enum: [all, caption_ready, metadata_ready, tags_ready, qc_complete, dedupe_checked, organization_ready, data_agent_ready, needs_caption, needs_metadata, data_agent_failed]
         - name: sharing
           in: query
           required: false
@@ -875,6 +899,7 @@ paths:
   /v2/uploads/{file_id}/preview:
     get:
       operationId: getUploadPreview
+      description: Takes the query parameters of GET /v2/uploads/{file_id}/display.
       parameters:
         - $ref: "#/components/parameters/FileID"
         - name: Range
@@ -1137,6 +1162,10 @@ paths:
   /v2/uploads/{file_id}/slice:
     get:
       operationId: getUploadSlice
+      description: >-
+        Of a NIfTI file it also takes the display settings of
+        GET /v2/uploads/{file_id}/display: enhancement, negative, gamma,
+        window_min and window_max.
       parameters:
         - $ref: "#/components/parameters/FileID"
         - name: axis
@@ -2488,6 +2517,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2BisqueImportResponse"
+        "413":
+          $ref: "#/components/responses/ResourceQuotaExceeded"
         "501":
           description: BisQue resource import is not configured
           content:
@@ -2497,6 +2528,9 @@ paths:
   /v2/bisque/search:
     post:
       operationId: searchBisqueResources
+      security:
+        - UltraWorkOSSession: []
+        - UltraWorkerToken: []
       requestBody:
         required: false
         content:
@@ -2790,6 +2824,9 @@ paths:
         status, module, and structured inputs/outputs. Resource-typed outputs (e.g. a
         Segmentation image) carry a download-ready resource_uri and a viewable
         client_view_url, so a result mask can be pulled via /v2/bisque/download.
+      security:
+        - UltraWorkOSSession: []
+        - UltraWorkerToken: []
       requestBody:
         required: true
         content:
@@ -2816,6 +2853,9 @@ paths:
   /v2/bisque/download:
     post:
       operationId: downloadBisqueResources
+      security:
+        - UltraWorkOSSession: []
+        - UltraWorkerToken: []
       requestBody:
         required: true
         content:
@@ -2845,6 +2885,9 @@ paths:
   /v2/bisque/upload:
     post:
       operationId: uploadBisqueOutputs
+      security:
+        - UltraWorkOSSession: []
+        - UltraWorkerToken: []
       requestBody:
         required: true
         content:
@@ -2865,6 +2908,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2BisqueUploadResponse"
+        "400":
+          description: No file is named, or one is a folder such as an OME-Zarr, which cannot be sent. BisQue got nothing
+        "404":
+          description: A file is missing or not visible to the caller. BisQue got nothing
+        "409":
+          description: The content of a file is not the stored one, or an earlier request of the run for the same files has no known outcome
         "501":
           description: BisQue integration is not configured
           content:
@@ -2874,6 +2923,9 @@ paths:
   /v2/bisque/datasets:
     post:
       operationId: createBisqueDataset
+      security:
+        - UltraWorkOSSession: []
+        - UltraWorkerToken: []
       requestBody:
         required: true
         content:
@@ -2923,6 +2975,14 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2BisquePushResponse"
+        "400":
+          description: >-
+            Nothing is named, no BisQue account is linked, a folder is empty or has more than 10,000 resources, or a
+            resource is itself a folder such as an OME-Zarr, which cannot be sent. BisQue got nothing
+        "404":
+          description: A resource or folder is missing or not visible to the caller. BisQue got nothing
+        "409":
+          description: The content of a resource is not the stored one
         "501":
           description: BisQue integration is not configured
           content:
@@ -3174,6 +3234,8 @@ paths:
         schema: { type: string }
     post:
       operationId: searchRunNotes
+      security:
+        - UltraWorkerToken: []
       requestBody:
         required: true
         content:
@@ -3195,6 +3257,8 @@ paths:
         schema: { type: string }
     post:
       operationId: readRunNote
+      security:
+        - UltraWorkerToken: []
       requestBody:
         required: true
         content:
@@ -3216,6 +3280,8 @@ paths:
         schema: { type: string }
     post:
       operationId: createRunNoteAppendProposal
+      security:
+        - UltraWorkerToken: []
       requestBody:
         required: true
         content:
@@ -3359,12 +3425,6 @@ paths:
           in: query
           description: Return resources created at or before this RFC3339 timestamp or YYYY-MM-DD date.
           schema: { type: string }
-        - name: processing_status
-          in: query
-          description: Filter resources by persisted Data Agent processing readiness.
-          schema:
-            type: string
-            enum: [all, caption_ready, metadata_ready, tags_ready, qc_complete, dedupe_checked, organization_ready, data_agent_ready, needs_caption, needs_metadata, data_agent_failed]
         - name: sharing
           in: query
           schema:
@@ -3424,6 +3484,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2ResourceBulkLifecycleResponse"
+        "413":
+          $ref: "#/components/responses/ResourceQuotaExceeded"
         "503":
           description: A publication currently owns one of the requested resource lifecycle locks; retry the request
           headers:
@@ -3557,6 +3619,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2ResourceResponse"
+        "413":
+          $ref: "#/components/responses/ResourceQuotaExceeded"
         "503":
           description: A publication currently owns the resource lifecycle lock; retry the request
           headers:
@@ -3673,6 +3737,9 @@ paths:
   /v2/runs/{run_id}:
     get:
       operationId: getRun
+      security:
+        - UltraWorkOSSession: []
+        - UltraWorkerToken: []
       parameters:
         - $ref: "#/components/parameters/RunID"
       responses:
@@ -3859,6 +3926,9 @@ paths:
                 $ref: "#/components/schemas/V2APIErrorResponse"
     get:
       operationId: listRunSteerMessages
+      security:
+        - UltraWorkOSSession: []
+        - UltraWorkerToken: []
       parameters:
         - $ref: "#/components/parameters/RunID"
       responses:
@@ -3879,6 +3949,8 @@ paths:
       description: >
         Worker-only finalization gate: atomically stop steer acceptance and
         return still-pending steers for one final continuation.
+      security:
+        - UltraWorkerToken: []
       parameters:
         - $ref: "#/components/parameters/RunID"
       responses:
@@ -3893,20 +3965,26 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/V2RunSteerMessageRecord"
+        "401": { description: Worker credentials required }
     delete:
       operationId: reopenRunSteerBarrier
       description: >
         Worker-only: a fresh attempt (JetStream redelivery) re-arms steer
         acceptance closed by the crashed attempt's finalization barrier.
+      security:
+        - UltraWorkerToken: []
       parameters:
         - $ref: "#/components/parameters/RunID"
       responses:
         "200":
           description: Barrier reopened
+        "401": { description: Worker credentials required }
   /v2/runs/{run_id}/steer/{steer_id}/ack:
     post:
       operationId: ackRunSteerMessage
       description: Worker-only; records that the running agent saw the steer.
+      security:
+        - UltraWorkerToken: []
       parameters:
         - $ref: "#/components/parameters/RunID"
         - name: steer_id
@@ -3929,9 +4007,13 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2RunSteerMessageRecord"
+        "401": { description: Worker credentials required }
   /v2/runs/{run_id}/lease:
     post:
       operationId: acquireRunLease
+      security:
+        - UltraWorkOSSession: []
+        - UltraWorkerToken: []
       parameters:
         - $ref: "#/components/parameters/RunID"
       requestBody:
@@ -3951,6 +4033,9 @@ paths:
           description: Run is already leased or terminal
     patch:
       operationId: renewRunLease
+      security:
+        - UltraWorkOSSession: []
+        - UltraWorkerToken: []
       parameters:
         - $ref: "#/components/parameters/RunID"
       requestBody:
@@ -3970,6 +4055,9 @@ paths:
           description: Lease token is stale or invalid
     delete:
       operationId: releaseRunLease
+      security:
+        - UltraWorkOSSession: []
+        - UltraWorkerToken: []
       parameters:
         - $ref: "#/components/parameters/RunID"
       requestBody:
@@ -3993,6 +4081,9 @@ paths:
   /v2/runs/{run_id}/events:
     get:
       operationId: listRunEvents
+      security:
+        - UltraWorkOSSession: []
+        - UltraWorkerToken: []
       parameters:
         - $ref: "#/components/parameters/RunID"
         - name: limit
@@ -4115,6 +4206,8 @@ paths:
   /v2/workers/heartbeat:
     post:
       operationId: postV2WorkerHeartbeat
+      security:
+        - UltraWorkerToken: []
       requestBody:
         required: true
         content:
@@ -4130,6 +4223,7 @@ paths:
                 $ref: "#/components/schemas/V2WorkerHeartbeatRecord"
         "400":
           description: Missing or invalid worker heartbeat
+        "401": { description: Worker credentials required }
   /v2/admin/overview:
     get:
       operationId: getV2AdminOverview
@@ -4138,6 +4232,9 @@ paths:
           in: query
           schema: { type: integer, minimum: 1, maximum: 500, default: 8 }
         - name: issue_limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 500, default: 12 }
+        - name: resource_project_limit
           in: query
           schema: { type: integer, minimum: 1, maximum: 500, default: 12 }
       responses:
@@ -4177,7 +4274,7 @@ paths:
       parameters:
         - name: limit
           in: query
-          schema: { type: integer, minimum: 1, maximum: 1000, default: 200 }
+          schema: { type: integer, minimum: 1, maximum: 1000, default: 250 }
         - name: q
           in: query
           schema: { type: string }
@@ -4209,7 +4306,7 @@ paths:
       parameters:
         - name: limit
           in: query
-          schema: { type: integer, minimum: 1, maximum: 1000, default: 200 }
+          schema: { type: integer, minimum: 1, maximum: 1000, default: 250 }
         - name: q
           in: query
           schema: { type: string }
@@ -4404,6 +4501,9 @@ paths:
           in: path
           required: true
           schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 1000, default: 200 }
       responses:
         "200":
           description: Retrain requests for the model
@@ -4632,10 +4732,13 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/V2TrainingJobDispatchResponse" }
         "409":
-          description: Gate A blocked (reasons enumerated)
+          description: Gate A blocked. reasons lists what is missing, and message has it as one text
   /v2/training/models/{model_key}/versions:
     post:
       operationId: registerV2TrainingModelVersion
+      security:
+        - UltraWorkOSSession: []
+        - UltraWorkerToken: []
       parameters:
         - name: model_key
           in: path
@@ -4683,9 +4786,14 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/V2TrainingModelVersionRecord" }
         "403": { description: "With WorkOS sign-in only an admin ends a live trial" }
+        "404": { description: Version not found }
+        "409": { description: "The version is neither a candidate nor a canary, or its status has just changed" }
   /v2/training/models/{model_key}/resolve:
     get:
       operationId: resolveV2TrainingServingWeights
+      security:
+        - UltraWorkOSSession: []
+        - UltraWorkerToken: []
       parameters:
         - name: model_key
           in: path
@@ -4706,6 +4814,8 @@ paths:
   /v2/training/models/{model_key}/canary-observations:
     post:
       operationId: insertV2TrainingCanaryObservation
+      security:
+        - UltraWorkerToken: []
       parameters:
         - name: model_key
           in: path
@@ -4732,6 +4842,7 @@ paths:
               schema: { $ref: "#/components/schemas/V2TrainingCanaryObservationRecord" }
         "400":
           description: run_id or canary_version_id missing
+        "401": { description: Worker credentials required }
     get:
       operationId: listV2TrainingCanaryObservations
       parameters:
@@ -4959,7 +5070,7 @@ paths:
                 report_uri: { type: string }
       responses:
         "200":
-          description: The verdict against the active version
+          description: The verdict against the active version. A job has one result, so a repeat changes nothing and gets this answer again, also after the job has ended.
           content:
             application/json:
               schema:
@@ -4972,7 +5083,7 @@ paths:
                   baseline_run: { type: boolean }
         "401": { description: Worker credentials required }
         "404": { description: Job not found }
-        "409": { description: "The job is over, another worker holds it, or it is not the benchmark of this version and gold set" }
+        "409": { description: "The job is over without a result, another worker holds it, or it is not the benchmark of this version and gold set" }
   /v2/training/jobs/{job_id}/gold-result:
     parameters:
       - { name: job_id, in: path, required: true, schema: { type: string } }
@@ -5001,14 +5112,14 @@ paths:
                 items: { type: array, items: { $ref: "#/components/schemas/JsonObject" } }
       responses:
         "200":
-          description: The gold set after the change
+          description: The gold set after the change. A job has one result, so a repeat changes nothing and gets this answer again, also after the job has ended.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/JsonObject" }
         "400": { description: The status is neither frozen nor failed }
         "401": { description: Worker credentials required }
         "404": { description: Job not found }
-        "409": { description: "The job is over, another worker holds it, or it is not the freeze of this gold set" }
+        "409": { description: "The job is over without a result or has ended the freeze the other way, another worker holds it, or it is not the freeze of this gold set" }
   /v2/training/jobs/{job_id}/status-result:
     parameters:
       - { name: job_id, in: path, required: true, schema: { type: string } }
@@ -5028,33 +5139,29 @@ paths:
                 dataset_name: { type: string }
                 dataset_id: { type: string }
                 model_health: { type: string }
-                reviewed_images: { type: integer, format: int64 }
+                reviewed_images: { type: integer, format: int64, description: Images in the whole data set }
                 unreviewed_images: { type: integer, format: int64 }
-                class_counts: { $ref: "#/components/schemas/JsonObject" }
-                per_class_new_objects: { $ref: "#/components/schemas/JsonObject" }
+                class_counts: { type: object, additionalProperties: { type: integer, format: int64 }, description: Objects of each class in the whole data set }
                 unsupported_class_counts: { $ref: "#/components/schemas/JsonObject" }
-                retrain_gate_counts:
-                  type: object
-                  properties:
-                    reviewed_images: { type: integer, format: int64 }
-                    total_objects: { type: integer, format: int64 }
-                    per_class: { type: object, additionalProperties: { type: integer, format: int64 } }
       responses:
         "200":
-          description: The model's status after the sync
+          description: The model's status after the sync. A job has one result, so a repeat changes nothing and gets this answer again, also after the job has ended.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/JsonObject" }
         "401": { description: Worker credentials required }
         "404": { description: Job not found }
-        "409": { description: "The job is over, another worker holds it, or it is not a BisQue sync" }
+        "409": { description: "The job is over without a result, another worker holds it, or it is not a BisQue sync" }
   /v2/training/domains:
     get:
       operationId: listV2TrainingDomains
       parameters:
         - name: limit
           in: query
-          schema: { type: integer, minimum: 1, maximum: 1000 }
+          schema: { type: integer, minimum: 1, maximum: 1000, default: 200 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
       responses:
         "200":
           description: Training domains
@@ -5072,7 +5179,10 @@ paths:
           schema: { type: string }
         - name: limit
           in: query
-          schema: { type: integer, minimum: 1, maximum: 1000 }
+          schema: { type: integer, minimum: 1, maximum: 1000, default: 200 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
       responses:
         "200":
           description: Training lineages
@@ -5090,7 +5200,10 @@ paths:
           schema: { type: string }
         - name: limit
           in: query
-          schema: { type: integer, minimum: 1, maximum: 1000 }
+          schema: { type: integer, minimum: 1, maximum: 1000, default: 200 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
       responses:
         "200":
           description: Training lineage model versions
@@ -5113,7 +5226,6 @@ paths:
             schema:
               type: object
               properties:
-                note: { type: string }
                 override_reason: { type: string, description: Why a version may go live before its held-out test is done }
       responses:
         "200":
@@ -5123,7 +5235,7 @@ paths:
               schema: { $ref: "#/components/schemas/V2TrainingModelVersionRecord" }
         "403": { description: "With WorkOS sign-in only an admin promotes a version" }
         "404": { description: Version not found }
-        "409": { description: "The version cannot be promoted; reasons lists the failed checks" }
+        "409": { description: "The version cannot be promoted yet. reasons lists the failed checks, such as a live trial that is too short, another version that is in one, or a comparison with a version that is no longer in use, and message has them as one text" }
   /v2/training/model-versions/{version_id}/rollback:
     post:
       operationId: rollbackV2TrainingModelVersion
@@ -5140,7 +5252,6 @@ paths:
               type: object
               properties:
                 target_version_id: { type: string, description: The version that was active before when absent }
-                note: { type: string }
       responses:
         "200":
           description: The version that is active again
@@ -5151,6 +5262,29 @@ paths:
         "404": { description: "Version not found, or there is none to go back to" }
         "409": { description: The version is not the active one }
 components:
+  responses:
+    ResourceQuotaExceeded:
+      description: The files do not fit into what the person, the organization or the project may keep
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error, quota]
+            properties:
+              error: { type: string, enum: [resource_quota_exceeded] }
+              quota:
+                type: object
+                description: The limit that refused the files. Only the limit that counted is given.
+                required: [scope_type, scope_id, current_resources, current_bytes, requested_bytes]
+                properties:
+                  scope_type: { type: string, enum: [user, org, project] }
+                  scope_id: { type: string }
+                  project_id: { type: string }
+                  limit_resources: { type: integer }
+                  current_resources: { type: integer }
+                  limit_bytes: { type: integer, format: int64 }
+                  current_bytes: { type: integer, format: int64 }
+                  requested_bytes: { type: integer, format: int64 }
   parameters:
     ReviewModelKey:
       name: model_key
@@ -5926,7 +6060,7 @@ components:
         dataset_name: { type: string }
         dataset_id: { type: string, nullable: true }
         last_sync_at: { type: string, nullable: true }
-        last_retrain_at: { type: string, nullable: true }
+        last_retrain_at: { type: string, nullable: true, description: "The end of the newest training that succeeded: with the shared labels, or with the caller's own reviews for review_pool" }
         active_model_version: { type: string, nullable: true }
         active_version_activated_at: { type: string, nullable: true }
         model_health: { type: string }
@@ -5934,15 +6068,45 @@ components:
         serves_promoted_versions: { type: boolean, description: Whether detection runs use the promoted version; false while ULTRA_RARESPOT_SERVING_RESOLVER is off }
         reviewed_images: { type: integer }
         unreviewed_images: { type: integer }
-        class_counts: { $ref: "#/components/schemas/JsonObject" }
-        per_class_new_objects: { $ref: "#/components/schemas/JsonObject" }
+        class_counts: { type: object, additionalProperties: { type: integer }, description: Objects of each class in the whole data set }
+        per_class_new_objects: { type: object, additionalProperties: { type: integer }, description: Those that the last training has not used }
         unsupported_class_counts: { $ref: "#/components/schemas/JsonObject" }
         retrain_gate: { type: boolean }
         retrain_gate_reasons:
           type: array
           items: { type: string }
-        retrain_gate_counts: { $ref: "#/components/schemas/JsonObject" }
+        retrain_gate_counts: { type: object, additionalProperties: true, description: "What the last training has not used: reviewed_images, total_objects and per_class" }
         retrain_gate_thresholds: { $ref: "#/components/schemas/JsonObject" }
+        recent_events:
+          type: array
+          description: The newest 20 things that happened to the model, newest first. Jobs with somebody's own reviews are not among them
+          items: { $ref: "#/components/schemas/V2TrainingRecentEvent" }
+    V2TrainingRecentEvent:
+      type: object
+      required: [ts, kind, summary]
+      properties:
+        ts: { type: string, format: date-time }
+        kind:
+          type: string
+          description: A failed job has the job's type with ".failed", such as training.sync.failed
+          enum:
+            - added
+            - benchmark_passed
+            - benchmark_failed
+            - promoted_canary
+            - promoted_active
+            - promote_with_pending_held_out
+            - restored_active
+            - rejected
+            - training.sync.failed
+            - training.assemble.failed
+            - training.finetune.failed
+            - training.benchmark.failed
+            - training.gold_freeze.failed
+        version_id: { type: string, description: The version it happened to }
+        gold_hash_short: { type: string, description: The first six characters of the hash of the test images }
+        report_uri: { type: string, description: "The address of the report, when it is a page" }
+        summary: { type: string, description: The event in words }
     V2PrairieRetrainListResponse:
       type: object
       required: [count, requests]
@@ -5995,7 +6159,7 @@ components:
         metadata: { $ref: "#/components/schemas/JsonObject" }
         activated_at: { type: string }
         created_at: { type: string }
-        updated_at: { type: string }
+        updated_at: { type: string, description: When the status changed last }
     V2TrainingJobLeaseRecord:
       type: object
       required: [job_id, worker_id, lease_token, lease_expires_at]
@@ -6331,6 +6495,9 @@ components:
         goal: { type: string, nullable: true }
         messages:
           type: array
+          description: >-
+            The whole chat, from its first message to the new one. A stored
+            message that is not among them is no longer in the chat.
           items:
             $ref: "#/components/schemas/V2ThreadMessage"
         file_ids:

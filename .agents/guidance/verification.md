@@ -17,7 +17,7 @@ The Makefile, package scripts, and CI remain the executable authority.
 | Worker transport, leases, recovery | `make deepagents-worker-test` and relevant Go packages | Real PostgreSQL/NATS tests plus `make autonomy-gate` |
 | Go | In `backend/controlplane`: `go test ./internal/<package>` | `make control-lint`, `make control-test`; `make control-integration` for storage/transport semantics; `make quality` |
 | OpenAPI contract | In `backend/controlplane`: `go test ./internal/openapi` | Relevant API and frontend tests |
-| Schema/sqlc | `make control-generate`; inspect generated diff | Relevant store tests, real PostgreSQL for DDL/transaction changes |
+| Schema/sqlc | `make control-generate`; inspect generated diff (CI runs `make control-generate-check`) | Relevant store tests, real PostgreSQL for DDL/transaction changes |
 | React/component behavior | In `frontend`: `pnpm test:unit <paths>` | `make frontend-quality` |
 | Layout/theme/interaction | Isolated browser fixture, affected states and viewports | `make frontend-test-smoke` |
 | App shell, typography, chunking | `pnpm --dir frontend build` and `pnpm --dir frontend bundle:check` | Browser smoke and relevant performance checks |

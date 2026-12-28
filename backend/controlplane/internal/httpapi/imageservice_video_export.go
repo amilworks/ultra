@@ -646,7 +646,7 @@ func (deps ServerDeps) handleCreateUploadVideoExport(w http.ResponseWriter, r *h
 		writeError(w, http.StatusInternalServerError, errors.New("video export queue marker could not be published"))
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	jobID := domain.NewID("vidjob")
 	envelope := eventbus.ImageJob{
 		JobID:       jobID,
@@ -739,14 +739,4 @@ func (deps ServerDeps) handleDownloadUploadVideoExport(w http.ResponseWriter, r 
 	w.Header().Set("Content-Disposition", disposition)
 	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	http.ServeContent(w, r, filename, info.ModTime(), file)
-}
-
-// handleServeUploadVideoFrame is worker-only. It deliberately delegates to the
-// same slice handler as Lens so exports cannot drift from the calibrated 2D view.
-func (deps ServerDeps) handleServeUploadVideoFrame(w http.ResponseWriter, r *http.Request) {
-	if deps.workerRequestAuth(r) != workerAuthValid || strings.TrimSpace(r.Header.Get("X-Ultra-User-Id")) == "" {
-		writeError(w, http.StatusUnauthorized, errors.New("valid worker authentication is required"))
-		return
-	}
-	deps.handleServeUploadSliceService(w, r)
 }

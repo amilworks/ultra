@@ -406,16 +406,13 @@ export function TrainingOperations({
                 apiClient.requestTrainingRetrain(modelKey, { review_pool: personal }),
               )
             }
-            onRunBenchmark={() =>
-              state.candidate
-                ? void act("Starting the comparison", "Ultra couldn’t compare the versions", () =>
-                    apiClient.runTrainingBenchmark(modelKey, {
-                      mode: "promotion_packet",
-                      version_id: state.candidate!.version_id,
-                    }),
-                  )
-                : undefined
-            }
+            onRunBenchmark={() => {
+              const version = state.phase === "canary-soaking" ? state.canary : state.candidate;
+              if (version)
+                void act("Starting the comparison", "Ultra couldn’t compare the versions", () =>
+                  apiClient.runTrainingBenchmark(modelKey, { mode: "promotion_packet", version_id: version.version_id }),
+                );
+            }}
             onPromoteCanary={() =>
               state.candidate
                 ? void act("Starting the live trial", "Ultra couldn’t start the live trial", () =>
@@ -511,7 +508,7 @@ export function TrainingOperations({
             open={historyOpen}
             onOpenChange={setHistoryOpen}
           >
-            <VersionHistory status={status} versions={versions} retrainRequests={retrainRequests} />
+            <VersionHistory status={status} retrainRequests={retrainRequests} />
           </Fold>
         </div>
         <Fold title="How this works">

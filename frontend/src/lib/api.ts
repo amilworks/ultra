@@ -99,6 +99,7 @@ import type {
 } from "../types";
 import type * as ViewerManifest from "./viewerManifest";
 import { reportClientError } from "./client-diagnostics";
+import { isActiveRunStatus, statusAfterRunEvent, type FinishedRunStatus } from "./runContract";
 import {
   isEphemeralDeltaEventKind,
   isRedactedRunEvent,
@@ -726,7 +727,7 @@ type V2RunStreamContext = {
   traceRedacted: boolean;
   streamedText: string;
   terminalEventSeen: boolean;
-  terminalStatus: "succeeded" | "failed" | "canceled" | null;
+  terminalStatus: FinishedRunStatus | null;
   terminalDetail: unknown;
   terminalResponseText: string;
 };
@@ -1378,13 +1379,7 @@ const stateMessageRunId = (message: Record<string, unknown>): string | null =>
 
 const isActiveV2RunStatus = (status: unknown): boolean => {
   const normalized = asTrimmedString(status).toLowerCase();
-  return (
-    normalized === "queued" ||
-    normalized === "pending" ||
-    normalized === "running" ||
-    normalized === "waiting_for_input" ||
-    normalized === "waiting_for_task"
-  );
+  return normalized === "pending" || isActiveRunStatus(normalized);
 };
 
 /**
@@ -1528,9 +1523,6 @@ const progressEventFromV2RunEvent = (event: Record<string, unknown>): ProgressEv
     ts: normalized.ts,
   };
 };
-
-const isV2TerminalEventKind = (eventKind: string): boolean =>
-  eventKind === "run.completed" || eventKind === "run.failed" || eventKind === "run.canceled";
 
 const isV2ThreadID = (value: unknown): boolean => asTrimmedString(value).startsWith("thread_");
 
@@ -3550,13 +3542,13 @@ export class ApiClient {
       }
       options?.onRunEvent?.(normalized);
 
-      if (!isV2TerminalEventKind(eventKind)) {
+      const finishedAs = statusAfterRunEvent(eventKind);
+      if (!finishedAs) {
         return;
       }
       ctx.terminalEventSeen = true;
       ctx.terminalResponseText = responseTextFromV2TerminalEvent(payload);
-      ctx.terminalStatus =
-        eventKind === "run.completed" ? "succeeded" : eventKind === "run.canceled" ? "canceled" : "failed";
+      ctx.terminalStatus = finishedAs;
       ctx.terminalDetail = isRecord(payload.payload) ? payload.payload : payload;
     };
 
@@ -4435,7 +4427,6 @@ export class ApiClient {
     kind?: "image" | "video" | "table" | "file";
     source?: "upload" | "bisque_import";
     sharing?: string;
-    processingStatus?: string;
     status?: string;
     tags?: string[];
     descriptors?: string[];
@@ -4462,10 +4453,6 @@ export class ApiClient {
     const sharing = String(options?.sharing ?? "").trim();
     if (sharing && sharing !== "all") {
       params.sharing = sharing;
-    }
-    const processingStatus = String(options?.processingStatus ?? "").trim();
-    if (processingStatus && processingStatus !== "all") {
-      params.processing_status = processingStatus;
     }
     const status = String(options?.status ?? "").trim();
     if (status && status !== "active") {
@@ -4886,7 +4873,6 @@ export class ApiClient {
       source?: "upload" | "bisque_import";
     projectId?: string;
     sharing?: string;
-      processingStatus?: string;
       status?: string;
       tags?: string[];
       descriptors?: string[];
@@ -4918,10 +4904,6 @@ export class ApiClient {
     const sharing = String(options?.sharing ?? "").trim();
     if (sharing && sharing !== "all") {
       params.sharing = sharing;
-    }
-    const processingStatus = String(options?.processingStatus ?? "").trim();
-    if (processingStatus && processingStatus !== "all") {
-      params.processing_status = processingStatus;
     }
     const status = String(options?.status ?? "").trim();
     if (status && status !== "active") {

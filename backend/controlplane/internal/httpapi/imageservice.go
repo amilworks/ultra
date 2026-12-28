@@ -611,8 +611,7 @@ func (deps ServerDeps) handleServeUploadAtlas(w http.ResponseWriter, r *http.Req
 type uploadServingAuthorization struct {
 	root            string
 	record          resourceRecord
-	catalogResource *domain.ResourceRecord
-	legacyPath      string
+	catalogResource domain.ResourceRecord
 }
 
 // authorizeUploadServingRequest performs the owner-scoped catalog lookup without
@@ -625,37 +624,22 @@ func (deps ServerDeps) authorizeUploadServingRequest(w http.ResponseWriter, r *h
 		writeError(w, http.StatusInternalServerError, err)
 		return uploadServingAuthorization{}, false
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	fileID := chi.URLParam(r, "file_id")
-	if catalog, hasCatalog := deps.resourceCatalogStore(); hasCatalog {
-		if err := deps.ensureUploadCatalogMigrated(r.Context(), root); err != nil {
-			writeStoreError(w, err)
-			return uploadServingAuthorization{}, false
-		}
-		resource, err := catalog.GetResourceForUser(r.Context(), fileID, principal.UserID, principal.OrgID)
-		if err != nil {
-			writeStoreError(w, err)
-			return uploadServingAuthorization{}, false
-		}
-		return uploadServingAuthorization{
-			root:            root,
-			record:          resourceRecordFromCatalogState(resource, false),
-			catalogResource: &resource,
-		}, true
-	}
-	record, path, err := deps.findUploadResourceForRequest(r.Context(), root, principal, fileID)
+	resource, err := deps.Store.GetResourceForUser(r.Context(), fileID, principal.UserID, principal.OrgID)
 	if err != nil {
 		writeStoreError(w, err)
 		return uploadServingAuthorization{}, false
 	}
-	return uploadServingAuthorization{root: root, record: record, legacyPath: path}, true
+	return uploadServingAuthorization{
+		root:            root,
+		record:          resourceRecordFromCatalogState(resource, false),
+		catalogResource: resource,
+	}, true
 }
 
 func (authorization uploadServingAuthorization) resolveStoragePath() (string, error) {
-	if authorization.catalogResource == nil {
-		return authorization.legacyPath, nil
-	}
-	path, err := resolveCatalogResourcePath(authorization.root, *authorization.catalogResource)
+	path, err := resolveCatalogResourcePath(authorization.root, authorization.catalogResource)
 	if err != nil {
 		return "", err
 	}

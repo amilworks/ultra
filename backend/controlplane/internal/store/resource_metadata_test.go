@@ -115,8 +115,8 @@ func TestMemoryViewerCalibrationCASRejectsReverseCommitOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	input := func(threshold int) domain.MergeResourceMetadataInput {
-		return domain.MergeResourceMetadataInput{
+	input := func(threshold int) domain.UpdateResourceInput {
+		return domain.UpdateResourceInput{
 			ResourceID:                 "file-cas",
 			UserID:                     "user-1",
 			OrgID:                      "org-1",
@@ -125,10 +125,10 @@ func TestMemoryViewerCalibrationCASRejectsReverseCommitOrder(t *testing.T) {
 			SelectionExpectedRevisions: map[string]int{"c0:t0": 0},
 		}
 	}
-	if _, err := memory.MergeResourceMetadataForUser(ctx, input(200)); err != nil {
+	if _, err := memory.UpdateResourceForUser(ctx, input(200)); err != nil {
 		t.Fatalf("newer calibration commit failed: %v", err)
 	}
-	if _, err := memory.MergeResourceMetadataForUser(ctx, input(100)); !errors.Is(err, ErrConflict) {
+	if _, err := memory.UpdateResourceForUser(ctx, input(100)); !errors.Is(err, ErrConflict) {
 		t.Fatalf("stale reverse-order commit error = %v, want conflict", err)
 	}
 	resource, err := memory.GetResourceForUser(ctx, "file-cas", "user-1", "org-1")
@@ -160,9 +160,9 @@ func TestMemoryViewerCalibrationCASRejectsMissingOrReplacedSourceSHA(t *testing.
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = memory.MergeResourceMetadataForUser(
+		_, err = memory.UpdateResourceForUser(
 			ctx,
-			domain.MergeResourceMetadataInput{
+			domain.UpdateResourceInput{
 				ResourceID:                 "file-sha",
 				UserID:                     "user-1",
 				OrgID:                      "org-1",
@@ -226,8 +226,8 @@ func TestMemoryScene3dCalibrationCASRejectsReverseCommitOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	expected := 0
-	input := func(scale float64) domain.MergeResourceMetadataInput {
-		return domain.MergeResourceMetadataInput{
+	input := func(scale float64) domain.UpdateResourceInput {
+		return domain.UpdateResourceInput{
 			ResourceID:              "scene-cas",
 			UserID:                  "user-1",
 			OrgID:                   "org-1",
@@ -236,10 +236,10 @@ func TestMemoryScene3dCalibrationCASRejectsReverseCommitOrder(t *testing.T) {
 			Scene3dExpectedRevision: &expected,
 		}
 	}
-	if _, err := memory.MergeResourceMetadataForUser(ctx, input(0.5)); err != nil {
+	if _, err := memory.UpdateResourceForUser(ctx, input(0.5)); err != nil {
 		t.Fatalf("scene calibration commit failed: %v", err)
 	}
-	if _, err := memory.MergeResourceMetadataForUser(ctx, input(2)); !errors.Is(err, ErrConflict) {
+	if _, err := memory.UpdateResourceForUser(ctx, input(2)); !errors.Is(err, ErrConflict) {
 		t.Fatalf("stale scene calibration error = %v, want conflict", err)
 	}
 	resource, err := memory.GetResourceForUser(ctx, "scene-cas", "user-1", "org-1")

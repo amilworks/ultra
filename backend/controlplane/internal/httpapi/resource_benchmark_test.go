@@ -185,9 +185,6 @@ func benchmarkUploadRoot(b *testing.B, count int, size int) (string, []resourceR
 		if err := os.Chtimes(path, mtime, mtime); err != nil {
 			b.Fatalf("set benchmark upload mtime: %v", err)
 		}
-		if err := writeUploadMetadata(root, fileID, requestPrincipal{UserID: "bench-user", OrgID: "bench-org", Role: "researcher"}); err != nil {
-			b.Fatalf("write benchmark metadata: %v", err)
-		}
 		record, err := uploadResourceFromPathWithDeps(ServerDeps{}, root, path)
 		if err != nil {
 			b.Fatalf("read benchmark upload resource: %v", err)
@@ -195,6 +192,15 @@ func benchmarkUploadRoot(b *testing.B, count int, size int) (string, []resourceR
 		records = append(records, record)
 	}
 	return root, records
+}
+
+func benchmarkFileTime(b *testing.B, record resourceRecord) time.Time {
+	b.Helper()
+	createdAt, err := time.Parse(time.RFC3339Nano, record.CreatedAt)
+	if err != nil {
+		b.Fatal(err)
+	}
+	return createdAt
 }
 
 func benchmarkCatalogStore(b *testing.B, root string, records []resourceRecord) *store.MemoryStore {
@@ -217,7 +223,7 @@ func benchmarkCatalogStore(b *testing.B, root string, records []resourceRecord) 
 			OwnerOrgID:   "bench-org",
 			OwnerRole:    "researcher",
 			Status:       "active",
-			CreatedAt:    parseResourceCreatedAt(record.CreatedAt),
+			CreatedAt:    benchmarkFileTime(b, record),
 			UpdatedAt:    domain.Now(),
 		})
 		if err != nil {
@@ -247,15 +253,10 @@ func benchmarkCatalogStoreWithCaptions(b *testing.B, root string, records []reso
 			OwnerOrgID:   "bench-org",
 			OwnerRole:    "researcher",
 			Status:       "active",
-			CreatedAt:    parseResourceCreatedAt(record.CreatedAt),
+			CreatedAt:    benchmarkFileTime(b, record),
 			UpdatedAt:    domain.Now(),
 			Metadata: domain.JSONMap{
-				"data_agent": domain.JSONMap{
-					"caption_resources": domain.JSONMap{
-						"status":  "succeeded",
-						"caption": fmt.Sprintf("Deterministic metadata caption %03d for resource discovery.", index%10),
-					},
-				},
+				"descriptor": fmt.Sprintf("Deterministic metadata caption %03d for resource discovery.", index%10),
 			},
 		})
 		if err != nil {

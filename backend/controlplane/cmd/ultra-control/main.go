@@ -35,6 +35,14 @@ func main() {
 			os.Exit(1)
 		}
 		logger.Info("control-plane migration completed")
+	case "scan-uploads":
+		counts, err := app.ScanUploads(ctx, cfg)
+		if err != nil {
+			logger.Error("scan of the upload folder failed", "error", err)
+			os.Exit(1)
+		}
+		logger.Info("scan of the upload folder completed",
+			"folder", cfg.UploadRoot, "entered", counts.Entered, "known", counts.Known, "left_out", counts.LeftOut)
 	case "serve":
 		if err := serve(ctx, cfg, logger); err != nil {
 			logger.Error("control plane failed", "error", err)

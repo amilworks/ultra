@@ -36,11 +36,11 @@ func (entry adoption) staged() string { return filepath.Join(incomingFolder, ent
 func (entry adoption) folder() bool { return strings.HasPrefix(entry.Place, BundlesDir+"/") }
 
 func (entry adoption) note() string {
-	return filepath.Join(RecoveryDir, RecoveryName(entry.ResourceID))
+	return filepath.Join(recoveryDir, recoveryName(entry.ResourceID))
 }
 
 func (entry adoption) ownerNote() string {
-	return filepath.Join(MetaDir, entry.ResourceID+".json")
+	return filepath.Join(metaDir, entry.ResourceID+".json")
 }
 
 // ownerNote lies in the folder .meta for every file, so that the catalog can be made again from the upload folder.
@@ -49,6 +49,14 @@ type ownerNote struct {
 	SourceURI  string `json:"source_uri,omitempty"`
 	SourceType string `json:"source_type,omitempty"`
 	ProjectID  string `json:"project_id,omitempty"`
+}
+
+// upload is what the note says about a file whose recovery file is older, or gone.
+func (note ownerNote) upload(name, event string) *Upload {
+	if note.SourceType == "" {
+		note.SourceType = "upload"
+	}
+	return &Upload{Name: name, SourceType: note.SourceType, SourceURI: note.SourceURI, ProjectID: note.ProjectID, Event: event}
 }
 
 // writeNote writes a small file with one JSON value. It appears complete or not at all, and survives a power failure.
@@ -106,7 +114,7 @@ func (s *Service) Recover(ctx context.Context) error {
 		return err
 	}
 	defer root.Close()
-	folder, err := root.Open(RecoveryDir)
+	folder, err := root.Open(recoveryDir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -119,8 +127,8 @@ func (s *Service) Recover(ctx context.Context) error {
 	}
 	var errs []error
 	for _, name := range names {
-		resourceID := strings.TrimSuffix(name, RecoveryName(""))
-		if !SafeID(resourceID) || RecoveryName(resourceID) != name {
+		resourceID := strings.TrimSuffix(name, recoveryName(""))
+		if !SafeID(resourceID) || recoveryName(resourceID) != name {
 			continue
 		}
 		if err := s.recover(ctx, root, resourceID); err != nil {
@@ -132,14 +140,12 @@ func (s *Service) Recover(ctx context.Context) error {
 
 func (s *Service) recover(ctx context.Context, root *os.Root, resourceID string) error {
 	entry := adoption{ResourceID: resourceID}
-	wait, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
-	lock, err := AcquireLock(wait, root, resourceID, "")
-	cancel()
+	lock, err := tryLock(ctx, root, resourceID)
 	switch {
 	case errors.Is(err, ErrDeleted): // the catalog had the file, and it was deleted since
 		return root.Remove(entry.note())
-	case errors.Is(err, context.DeadlineExceeded): // its adoption still goes on
-		return ctx.Err()
+	case errors.Is(err, ErrBusy): // its adoption still goes on
+		return nil
 	case err != nil:
 		return err
 	}
@@ -170,12 +176,23 @@ func (s *Service) recover(ctx context.Context, root *os.Root, resourceID string)
 	return err
 }
 
+// tryLock takes the lock of a file, unless somebody else is working on the file.
+func tryLock(ctx context.Context, root *os.Root, resourceID string) (*Lock, error) {
+	wait, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	lock, err := AcquireLock(wait, root, resourceID, "")
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		return nil, ErrBusy
+	}
+	return lock, err
+}
+
 func readAdoption(root *os.Root, resourceID string) (adoption, error) {
 	entry := adoption{ResourceID: resourceID}
 	if err := readNote(root, entry.note(), &entry); err != nil {
 		return adoption{}, err
 	}
-	place, err := CleanRelativePath(entry.Place)
+	place, err := cleanRelativePath(entry.Place)
 	if err != nil || entry.ResourceID != resourceID ||
 		!strings.HasPrefix(place, resourceID+"__") && !strings.HasPrefix(place, BundlesDir+"/"+resourceID+"/") {
 		return adoption{}, errors.New("the recovery file does not belong to this file")
@@ -187,14 +204,7 @@ func readAdoption(root *os.Root, resourceID string) (adoption, error) {
 		if err := readNote(root, entry.ownerNote(), &owner); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return adoption{}, err
 		}
-		if owner.SourceType == "" {
-			owner.SourceType = "upload"
-		}
-		entry.Upload = &Upload{
-			Name:       strings.TrimPrefix(place, resourceID+"__"),
-			SourceType: owner.SourceType, SourceURI: owner.SourceURI, ProjectID: owner.ProjectID,
-			Event: "resource.reconciled",
-		}
+		entry.Upload = owner.upload(strings.TrimPrefix(place, resourceID+"__"), "resource.reconciled")
 	}
 	return entry, nil
 }

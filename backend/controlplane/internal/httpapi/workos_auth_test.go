@@ -647,6 +647,66 @@ func TestWorkOSAuthenticatedUserCanLinkBisqueCredentials(t *testing.T) {
 	}
 }
 
+// An account can be older than its first sign-in and then has a user id of its own. BisQue is
+// linked to the account, so the answer about the session must not go by the id WorkOS gives.
+func TestWorkOSSessionShowsTheBisqueLinkOfItsAccount(t *testing.T) {
+	t.Parallel()
+
+	workosServer, _ := newRefreshCountingWorkOSServer(t, "org_456", "researcher")
+	mem := store.NewMemoryStore()
+	if _, err := mem.CreateUser(t.Context(), domain.CreateUserInput{
+		UserID: "invited", Email: "scientist@example.org", Role: "researcher", Status: "active", OrgID: "lab",
+	}); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	const root = "https://bisque.example.test"
+	cipher, err := NewBisqueCredentialCipher(bytes.Repeat([]byte{4}, 32), "test-key")
+	if err != nil {
+		t.Fatalf("NewBisqueCredentialCipher: %v", err)
+	}
+	credentials := NewPersistentBisqueCredentialStore(mem, cipher, root)
+	if _, err := credentials.PutLinked(t.Context(), BisqueCredentialLinkInput{
+		Credentials: BisqueCredentials{Username: "bisque-user", Password: "bisque-secret"},
+		UserID:      "invited", OrgID: "lab", RootURL: root,
+	}); err != nil {
+		t.Fatalf("PutLinked: %v", err)
+	}
+	router := NewRouter(ServerDeps{
+		BisqueCredentials: credentials, Store: mem,
+		WorkOS: testWorkOSAuth(t, WorkOSAuthConfig{BaseURL: workosServer.URL}),
+	})
+	// The access token of this session is over; the request itself renews it.
+	expired, err := sealWorkOSSessionWithExpiry("user_123", "scientist@example.org", "org_456", "researcher", time.Now().Add(-time.Minute))
+	if err != nil {
+		t.Fatalf("seal WorkOS session: %v", err)
+	}
+	for _, ask := range []struct {
+		method, path string
+		linked       bool
+	}{
+		{http.MethodGet, "/v2/auth/session", true},
+		{http.MethodPost, "/v2/bisque/unlink", false},
+	} {
+		req := httptest.NewRequest(ask.method, ask.path, nil)
+		req.AddCookie(&http.Cookie{Name: workOSSessionCookieName, Value: expired})
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		var session struct {
+			Authenticated bool `json:"authenticated"`
+			BisqueLinked  bool `json:"bisque_linked"`
+			User          struct {
+				ID string `json:"id"`
+			} `json:"user"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &session); err != nil {
+			t.Fatalf("decode %s: %v", ask.path, err)
+		}
+		if !session.Authenticated || session.User.ID != "invited" || session.BisqueLinked != ask.linked {
+			t.Fatalf("%s %s = %+v, want the account signed in and bisque_linked %v", ask.method, ask.path, session, ask.linked)
+		}
+	}
+}
+
 func TestNewWorkOSAuthRejectsShortCookiePassword(t *testing.T) {
 	t.Parallel()
 

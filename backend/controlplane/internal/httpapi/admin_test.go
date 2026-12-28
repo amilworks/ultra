@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -105,8 +106,58 @@ func TestV2AdminRunsFindsOlderRunsOfAUser(t *testing.T) {
 	}
 }
 
+// The longest list that a client can ask for is the one that api/openapi.yaml names.
+func TestV2ListsEndAtTheDocumentedMaximum(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	mem := store.NewMemoryStore()
+	router := NewRouter(ServerDeps{Runs: runcontrol.NewService(mem, eventbus.NewMemoryBus()), Store: mem})
+	thread, err := mem.CreateThread(ctx, domain.CreateThreadInput{UserID: "local-user"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var runID string
+	for i := range 1001 {
+		id := fmt.Sprintf("many-%d", i)
+		run, runErr := mem.CreateRun(ctx, domain.CreateRunInput{ThreadID: thread.ThreadID, UserID: "local-user", Goal: id})
+		_, statusErr := mem.UpdateRunStatus(ctx, run.RunID, domain.RunStatusFailed, "", "broken")
+		_, userErr := mem.CreateUser(ctx, domain.CreateUserInput{UserID: id})
+		_, orgErr := mem.CreateOrganization(ctx, domain.CreateOrganizationInput{OrgID: id, Name: id})
+		runID = cmp.Or(runID, run.RunID) // the first run gets all the artifacts
+		_, artifactErr := mem.CreateArtifact(ctx, domain.CreateArtifactInput{RunID: runID, ThreadID: thread.ThreadID, Path: id})
+		_, fileErr := mem.UpsertResource(ctx, domain.UpsertResourceInput{ResourceID: id, OriginalName: id, OwnerUserID: id, ProjectID: id})
+		if err := errors.Join(runErr, statusErr, userErr, orgErr, artifactErr, fileErr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, list := range []struct {
+		path, field string
+		want        int
+	}{
+		{"/v2/admin/overview?top_users=5000", "top_users", 500},
+		{"/v2/admin/overview?issue_limit=5000", "recent_issues", 500},
+		{"/v2/admin/overview?resource_project_limit=5000", "resource_projects", 500},
+		{"/v2/admin/users?limit=5000", "users", 1000},
+		{"/v2/admin/orgs?limit=5000", "organizations", 1000},
+		{"/v2/admin/runs?limit=5000", "runs", 1000},
+		{"/v2/admin/issues?limit=5000", "issues", 500},
+		{"/v2/runs/" + runID + "/artifacts?limit=5000", "artifacts", 1000},
+	} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, list.path, nil))
+		var answer map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &answer); err != nil {
+			t.Fatalf("%s %d: %v", list.path, rec.Code, err)
+		}
+		if entries, _ := answer[list.field].([]any); len(entries) != list.want {
+			t.Errorf("%s answers %d with %d entries, want %d", list.path, rec.Code, len(entries), list.want)
+		}
+	}
+}
+
 func TestV2AdminDeletesAConversationForGood(t *testing.T) {
-	test := func(t *testing.T, db runcontrol.Store) {
+	test := func(t *testing.T, db Store) {
 		ctx := context.Background()
 		artifactRoot := t.TempDir()
 		router := NewRouter(ServerDeps{Runs: runcontrol.NewService(db, eventbus.NewMemoryBus()), Store: db, ArtifactRoot: artifactRoot})

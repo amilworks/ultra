@@ -1,561 +1,39 @@
+"""Tools for the BisQue account that the user has linked to Ultra.
+
+The control plane holds the account and talks to BisQue. A tool sends it what the model wants, together
+with the run and its lease.
+"""
+
 from __future__ import annotations
 
+import contextlib
 import json
 import mimetypes
-from dataclasses import dataclass
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from langchain.tools import ToolRuntime, tool
+from langchain.tools import ToolRuntime
+from langchain_core.tools import BaseTool, StructuredTool
 
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
-from ultra_deepagents.context_tools import artifact_source_path
+from ultra_deepagents.control_plane import ControlPlane, ControlPlaneError
+from ultra_deepagents.tool_support import RunPaths, ToolFailure, tool_result
+
+_UPLOAD = "bisque.upload"
+_CREATE_DATASET = "bisque.create_dataset"
 
 
-def _bisque_mutation_authorized(context: AgentRunContext | None, action: str) -> bool:
-    """Require the exact server-authored run capability for this operation."""
+class BisqueTools:
+    """Every tool for BisQue. ``build_bisque_tools`` picks the ones that a run may use."""
 
-    if context is None:
-        return False
-    required = {
-        "upload": "bisque.upload",
-        "create_dataset": "bisque.create_dataset",
-    }.get(action)
-    return bool(required and required in tuple(context.remote_mutation_intents))
+    def __init__(self, settings: RuntimeSettings) -> None:
+        self._settings = settings
 
-
-def _blocked_bisque_mutation(action: str) -> str:
-    return _json_text(
-        {
-            "ok": False,
-            "blocked": True,
-            "error": "explicit_user_request_required",
-            "action": action,
-            "message": (
-                "This mutating BisQue action is outside the immutable capability granted when "
-                "the current run was created. Local /outputs artifacts are collected automatically."
-            ),
-        }
-    )
-
-
-def control_post_json(
-    settings: RuntimeSettings,
-    path: str,
-    payload: dict[str, Any],
-    *,
-    context: AgentRunContext | None = None,
-    timeout: float = 60.0,
-) -> dict[str, Any]:
-    """Post to the Go control plane without forwarding model/provider credentials."""
-    import httpx
-
-    url = f"{settings.control_base_url.rstrip('/')}/{path.lstrip('/')}"
-    with httpx.Client(timeout=timeout) as client:
-        response = client.post(
-            url,
-            json=payload,
-            headers=_control_headers(context, settings=settings, include_principal=True),
-        )
-        response.raise_for_status()
-        data = response.json()
-    return dict(data) if isinstance(data, dict) else {"ok": True, "data": data}
-
-
-def control_post_files(
-    settings: RuntimeSettings,
-    path: str,
-    files: list[tuple[str, tuple[str, Any, str]]],
-    *,
-    context: AgentRunContext | None = None,
-) -> dict[str, Any]:
-    """Post multipart files to the Go control plane without forwarding provider credentials."""
-    import httpx
-
-    url = f"{settings.control_base_url.rstrip('/')}/{path.lstrip('/')}"
-    with httpx.Client(timeout=120.0) as client:
-        response = client.post(
-            url,
-            files=files,
-            headers=_control_headers(context, settings=settings, include_principal=True),
-        )
-        response.raise_for_status()
-        data = response.json()
-    return dict(data) if isinstance(data, dict) else {"ok": True, "data": data}
-
-
-def search_bisque_resources(
-    settings: RuntimeSettings,
-    *,
-    resource_type: str = "image",
-    tag_query: str = "",
-    tag_order: str = "",
-    query: str = "",
-    name_contains: str = "",
-    extensions: list[str] | str | None = None,
-    metadata_filters: list[dict[str, Any]] | str | None = None,
-    scope: str = "",
-    sort: str = "",
-    limit: int = 25,
-    offset: int = 0,
-    count_all: bool = False,
-    context: AgentRunContext | None = None,
-) -> dict[str, Any]:
-    safe_limit = max(1, min(int(limit or 25), 100))
-    payload: dict[str, Any] = {
-        "resource_type": str(resource_type or "image").strip() or "image",
-        "tag_query": str(tag_query or "").strip(),
-        "query": str(query or "").strip(),
-        "limit": safe_limit,
-    }
-    if str(tag_order or "").strip():
-        payload["tag_order"] = str(tag_order or "").strip()
-    if str(name_contains or "").strip():
-        payload["name_contains"] = str(name_contains or "").strip()
-    cleaned_extensions = _string_list(extensions)
-    if cleaned_extensions:
-        payload["extensions"] = cleaned_extensions
-    cleaned_metadata_filters = _metadata_filter_list(metadata_filters)
-    if cleaned_metadata_filters:
-        payload["metadata_filters"] = cleaned_metadata_filters
-    if str(scope or "").strip():
-        payload["scope"] = str(scope or "").strip()
-    if str(sort or "").strip():
-        payload["sort"] = str(sort or "").strip()
-    safe_offset = max(0, int(offset or 0))
-    if safe_offset > 0:
-        payload["offset"] = safe_offset
-    if count_all:
-        payload["count_all"] = True
-    return control_post_json(
-        settings,
-        "/v2/bisque/search",
-        payload,
-        context=context,
-    )
-
-
-def bisque_dataset_member_count(
-    settings: RuntimeSettings,
-    *,
-    dataset_uniq: str = "",
-    resource_uri: str = "",
-    limit: int = 0,
-    offset: int = 0,
-    context: AgentRunContext | None = None,
-) -> dict[str, Any]:
-    """Return the TRUE member count of a BisQue dataset (and page its members).
-
-    Reads the dataset resource's own member list, so it answers "how many images
-    are in this dataset" correctly — unlike a scoped image search, which counts
-    the whole owner+shared pool.
-    """
-    ref = str(dataset_uniq or "").strip() or str(resource_uri or "").strip()
-    if not ref:
-        return {"ok": False, "error": "dataset_uniq_required"}
-    payload: dict[str, Any] = {"dataset_uniq": ref}
-    if int(limit or 0) > 0:
-        payload["limit"] = int(limit)
-    if int(offset or 0) > 0:
-        payload["offset"] = int(offset)
-    response = control_post_json(settings, "/v2/bisque/dataset-members", payload, context=context)
-    if isinstance(response, dict) and "ok" not in response:
-        response["ok"] = "member_count" in response
-    return response
-
-
-def bisque_image_annotation_count(
-    settings: RuntimeSettings,
-    *,
-    image_uniq: str = "",
-    resource_uri: str = "",
-    context: AgentRunContext | None = None,
-) -> dict[str, Any]:
-    """Return the number of graphical (gobject) annotation shapes on one image.
-
-    Walks the full nested gobject tree (BisQue nests shapes under class groups,
-    e.g. gt2 -> burrow -> many rectangles) and counts the primitive shapes
-    (rectangle/polygon/point/...), not the group containers. Returns
-    annotation_count (total shapes) and label_counts (shapes per class label,
-    e.g. {"burrow": 29, "prairie_dog": 9}).
-    """
-    ref = str(image_uniq or "").strip() or str(resource_uri or "").strip()
-    if not ref:
-        return {"ok": False, "error": "image_uniq_required"}
-    response = control_post_json(
-        settings, "/v2/bisque/image-annotations", {"image_uniq": ref}, context=context
-    )
-    if isinstance(response, dict) and "ok" not in response:
-        response["ok"] = "annotation_count" in response
-    return response
-
-
-def bisque_dataset_annotation_summary(
-    settings: RuntimeSettings,
-    *,
-    dataset_uniq: str = "",
-    resource_uri: str = "",
-    max_images: int = 0,
-    context: AgentRunContext | None = None,
-) -> dict[str, Any]:
-    """Answer "how many images in this dataset have annotations".
-
-    Scans every member image for graphical (gobject) annotation shapes and
-    returns images_with_annotations, total_annotations (total shapes across the
-    dataset), label_totals (shapes per class, e.g. {"burrow": 118,
-    "prairie_dog": 30}), and the per-image annotated list. May take up to a
-    minute for a several-thousand-member dataset.
-    """
-    ref = str(dataset_uniq or "").strip() or str(resource_uri or "").strip()
-    if not ref:
-        return {"ok": False, "error": "dataset_uniq_required"}
-    payload: dict[str, Any] = {"dataset_uniq": ref}
-    if int(max_images or 0) > 0:
-        payload["max_images"] = int(max_images)
-    # A dataset-wide scan probes each member image; give the control plane room
-    # to finish a few-thousand-member sweep before the client times out.
-    response = control_post_json(
-        settings,
-        "/v2/bisque/dataset-annotations",
-        payload,
-        context=context,
-        timeout=600.0,
-    )
-    if isinstance(response, dict) and "ok" not in response:
-        response["ok"] = "images_with_annotations" in response
-    return response
-
-
-# The @tool wrapper inside build_bisque_tools reuses this function's exact name,
-# so within that scope the bare name is a closure cell holding the DECORATED
-# StructuredTool — not this function. The wrapper must call through this
-# unshadowed alias; calling the bare name raised TypeError on every invocation
-# (12/12 production calls failed instantly, 2026-07-22 → 2026-08-18).
-_dataset_annotation_summary_impl = bisque_dataset_annotation_summary
-
-
-def list_bisque_module_runs(
-    settings: RuntimeSettings,
-    *,
-    scope: str = "owner",
-    sort: str = "recent",
-    limit: int = 25,
-    status: str = "",
-    count_all: bool = False,
-    context: AgentRunContext | None = None,
-) -> dict[str, Any]:
-    """List recent BisQue module-execution (MEX) runs with status + module + time."""
-    response = search_bisque_resources(
-        settings,
-        resource_type="mex",
-        scope=scope or "owner",
-        sort=sort or "recent",
-        limit=limit,
-        count_all=count_all,
-        context=context,
-    )
-    results = response.get("results") if isinstance(response, dict) else None
-    runs = [item for item in results if isinstance(item, dict)] if isinstance(results, list) else []
-    wanted = str(status or "").strip().upper()
-    if wanted:
-        runs = [run for run in runs if str(run.get("status") or "").strip().upper() == wanted]
-    summary = [
-        {
-            "mex_uri": str(run.get("resource_uri") or "").strip(),
-            "mex_uniq": str(run.get("resource_uniq") or "").strip(),
-            "module_name": str(run.get("module_name") or run.get("name") or "").strip(),
-            "status": str(run.get("status") or "").strip(),
-            "created_at": str(run.get("created_at") or "").strip(),
-            "client_view_url": str(run.get("client_view_url") or "").strip(),
-        }
-        for run in runs
-    ]
-    return {
-        "ok": True,
-        "count": response.get("count", len(summary))
-        if isinstance(response, dict)
-        else len(summary),
-        "runs": summary,
-    }
-
-
-def get_bisque_module_run(
-    settings: RuntimeSettings,
-    *,
-    mex_uri: str,
-    context: AgentRunContext | None = None,
-) -> dict[str, Any]:
-    """Fetch one module run's structured inputs/outputs (download-ready result resources)."""
-    cleaned = str(mex_uri or "").strip()
-    if not cleaned:
-        return {"ok": False, "error": "mex_uri_required"}
-    payload = {"mex_uri": cleaned} if "/" in cleaned else {"mex_uniq": cleaned}
-    response = control_post_json(settings, "/v2/bisque/module-run", payload, context=context)
-    if isinstance(response, dict) and "ok" not in response:
-        response["ok"] = bool(str(response.get("resource_uri") or "").strip())
-    return response
-
-
-def download_bisque_resources(
-    settings: RuntimeSettings,
-    *,
-    resources: list[str],
-    context: AgentRunContext | None = None,
-) -> dict[str, Any]:
-    cleaned = [str(resource).strip() for resource in resources if str(resource).strip()]
-    if not cleaned:
-        return {
-            "ok": False,
-            "error": "no_resources",
-            "file_count": 0,
-            "uploaded": [],
-            "imports": [],
-            "results": [],
-            "failed_count": 0,
-        }
-
-    uploaded: list[dict[str, Any]] = []
-    imports: list[dict[str, Any]] = []
-    results: list[dict[str, Any]] = []
-    failed_count = 0
-    for resource in cleaned:
-        try:
-            response = control_post_json(
-                settings,
-                "/v2/bisque/download",
-                {"resources": [resource]},
-                context=context,
-            )
-        except Exception as exc:
-            failed_count += 1
-            results.append(_control_failure_result(resource, exc))
-            continue
-
-        resource_uploads = (
-            [item for item in response.get("uploaded", []) if isinstance(item, dict)]
-            if isinstance(response.get("uploaded"), list)
-            else []
-        )
-        resource_imports = (
-            [item for item in response.get("imports", []) if isinstance(item, dict)]
-            if isinstance(response.get("imports"), list)
-            else []
-        )
-        uploaded.extend(resource_uploads)
-        imports.extend(resource_imports)
-        results.append(
-            {
-                "resource_uri": resource,
-                "ok": bool(resource_uploads or resource_imports),
-                "status": "imported" if resource_uploads or resource_imports else "empty",
-                "file_ids": [
-                    str(item.get("file_id") or "").strip()
-                    for item in resource_uploads
-                    if str(item.get("file_id") or "").strip()
-                ],
-                "response": response,
-            }
-        )
-
-    return {
-        "ok": bool(uploaded or imports),
-        "file_count": len(uploaded),
-        "uploaded": uploaded,
-        "imports": imports,
-        "results": results,
-        "failed_count": failed_count,
-    }
-
-
-def upload_bisque_outputs(
-    settings: RuntimeSettings,
-    *,
-    file_ids: list[str] | None = None,
-    artifact_ids: list[str] | None = None,
-    context: AgentRunContext | None = None,
-) -> dict[str, Any]:
-    if not _bisque_mutation_authorized(context, "upload"):
-        return json.loads(_blocked_bisque_mutation("upload"))
-    cleaned = [str(file_id).strip() for file_id in (file_ids or []) if str(file_id).strip()]
-    cleaned_artifacts = [
-        str(artifact_id).strip() for artifact_id in (artifact_ids or []) if str(artifact_id).strip()
-    ]
-    try:
-        return control_post_json(
-            settings,
-            "/v2/bisque/upload",
-            {"file_ids": cleaned, "artifact_ids": cleaned_artifacts},
-            context=context,
-        )
-    except Exception as exc:
-        # Degrade a control-plane failure into a structured result instead of raising. A raised
-        # exception here propagates through the coordinator's ToolNode and fails the whole run
-        # (the OME-Zarr otsu run died exactly this way on a 500). The sibling
-        # download_bisque_resources already degrades; mirror it. A directory bundle now returns a
-        # clean 4xx the model can read and route around (e.g. stage it for analysis instead).
-        status_code = getattr(getattr(exc, "response", None), "status_code", None)
-        result: dict[str, Any] = {
-            "ok": False,
-            "error": _control_failure_result("upload", exc).get("error") or exc.__class__.__name__,
-            "file_ids": cleaned,
-            "artifact_ids": cleaned_artifacts,
-        }
-        if isinstance(status_code, int):
-            result["status_code"] = status_code
-        return result
-
-
-def upload_bisque_workspace_files(
-    settings: RuntimeSettings,
-    *,
-    paths: list[str] | str | None = None,
-    context: AgentRunContext | None = None,
-) -> dict[str, Any]:
-    if context is None:
-        return {"ok": False, "error": "missing_run_context"}
-    if not _bisque_mutation_authorized(context, "upload"):
-        return json.loads(_blocked_bisque_mutation("upload"))
-    targets, missing = _resolve_bisque_upload_targets(paths, context)
-    if not targets:
-        return {
-            "ok": False,
-            "error": "no_resolvable_paths",
-            "missing_paths": missing,
-            "hint": (
-                "Pass a generated output path (e.g. /workspace/outputs/figure.png) or, for a "
-                "figure produced in an earlier turn, its durable artifact path or artifact_id "
-                "from artifact_manifest."
-            ),
-            "pushed": [],
-        }
-
-    file_targets = [target for target in targets if target.kind == "file"]
-    artifact_targets = [target for target in targets if target.kind == "artifact"]
-
-    result: dict[str, Any] = {"pushed": [], "missing_paths": missing}
-    errors: list[str] = []
-
-    # Current-run files: stage into the V2 upload store, then link to BisQue.
-    if file_targets:
-        handles = []
-        files: list[tuple[str, tuple[str, Any, str]]] = []
-        try:
-            for target in file_targets:
-                assert target.path is not None
-                handle = target.path.open("rb")
-                handles.append(handle)
-                mime_type = mimetypes.guess_type(target.path.name)[0] or "application/octet-stream"
-                files.append(("files", (target.path.name, handle, mime_type)))
-            upload_response = control_post_files(settings, "/v2/uploads", files, context=context)
-        finally:
-            for handle in handles:
-                try:
-                    handle.close()
-                except OSError:
-                    pass
-        uploaded = upload_response.get("uploaded")
-        file_ids = (
-            [
-                str(item.get("file_id") or "").strip()
-                for item in uploaded
-                if isinstance(item, dict) and str(item.get("file_id") or "").strip()
-            ]
-            if isinstance(uploaded, list)
-            else []
-        )
-        result["control_upload"] = upload_response
-        result["uploaded_file_ids"] = file_ids
-        if file_ids:
-            bisque_upload = upload_bisque_outputs(
-                settings, file_ids=file_ids, artifact_ids=[], context=context
-            )
-            result["bisque_upload_files"] = bisque_upload
-            result["pushed"].extend(_collect_pushed(bisque_upload, "workspace_file"))
-        else:
-            errors.append("control_upload_returned_no_file_ids")
-
-    # Prior durable artifacts: push straight from the artifact store by id (no
-    # re-upload, ownership-checked on the control plane).
-    if artifact_targets:
-        artifact_ids = [target.artifact_id for target in artifact_targets]
-        result["artifact_ids"] = artifact_ids
-        bisque_upload = upload_bisque_outputs(
-            settings, file_ids=[], artifact_ids=artifact_ids, context=context
-        )
-        result["bisque_upload_artifacts"] = bisque_upload
-        result["pushed"].extend(_collect_pushed(bisque_upload, "durable_artifact"))
-
-    if missing:
-        errors.append("unresolved_paths")
-    result["ok"] = bool(result["pushed"]) and not errors
-    if errors:
-        result["error"] = errors[0]
-        result["errors"] = errors
-    return result
-
-
-def _collect_pushed(bisque_upload: dict[str, Any], via: str) -> list[dict[str, Any]]:
-    uploads = bisque_upload.get("uploads") if isinstance(bisque_upload, dict) else None
-    pushed: list[dict[str, Any]] = []
-    if not isinstance(uploads, list):
-        return pushed
-    for item in uploads:
-        if not isinstance(item, dict):
-            continue
-        resource_uri = str(item.get("resource_uri") or "").strip()
-        if not resource_uri:
-            continue
-        pushed.append(
-            {
-                "via": via,
-                # client_view_url is the canonical BisQue link that loads the
-                # resource in the browser — report THIS to the user, not the bare
-                # data_service resource_uri (which is the API URL).
-                "client_view_url": str(item.get("client_view_url") or "").strip(),
-                "resource_uri": resource_uri,
-                "name": str(item.get("name") or "").strip(),
-                "resource_uniq": str(item.get("resource_uniq") or "").strip(),
-                "file_id": str(item.get("file_id") or "").strip(),
-                "artifact_id": str(item.get("artifact_id") or "").strip(),
-            }
-        )
-    return pushed
-
-
-def create_bisque_dataset(
-    settings: RuntimeSettings,
-    *,
-    name: str,
-    resource_uris: list[str] | str | None = None,
-    context: AgentRunContext | None = None,
-) -> dict[str, Any]:
-    cleaned_name = str(name or "").strip()
-    if not cleaned_name:
-        return {"ok": False, "error": "dataset_name_required"}
-    members = _string_list(resource_uris)
-    if not members:
-        return {"ok": False, "error": "no_member_resource_uris"}
-    if not _bisque_mutation_authorized(context, "create_dataset"):
-        return json.loads(_blocked_bisque_mutation("create_dataset"))
-    response = control_post_json(
-        settings,
-        "/v2/bisque/datasets",
-        {"name": cleaned_name, "resource_uris": members},
-        context=context,
-    )
-    if "ok" not in response:
-        response["ok"] = bool(str(response.get("resource_uri") or "").strip())
-    return response
-
-
-def build_bisque_tools(
-    settings: RuntimeSettings,
-    *,
-    context: AgentRunContext | None = None,
-) -> list[Any]:
-    @tool
+    @tool_result
     def bisque_search_resources(
+        self,
         runtime: ToolRuntime[AgentRunContext],
         resource_type: str = "image",
         tag_query: str = "",
@@ -569,7 +47,7 @@ def build_bisque_tools(
         limit: int = 25,
         offset: int = 0,
         count_all: bool = False,
-    ) -> str:
+    ) -> dict[str, Any]:
         """Search or count linked BisQue resources (images, datasets, files, tables).
 
         Set resource_type to "image", "dataset", "file", or "table" — e.g. answer
@@ -599,32 +77,30 @@ def build_bisque_tools(
         filtering, tag_query supports wildcards and boolean keywords on tag values, e.g.
         tag_query='filename:*.nii or filename:*.nii.gz'.
         """
-        return _json_text(
-            search_bisque_resources(
-                settings,
-                resource_type=resource_type,
-                tag_query=tag_query,
-                tag_order=tag_order,
-                query=query,
-                name_contains=name_contains,
-                extensions=extensions,
-                metadata_filters=metadata_filters,
-                scope=scope,
-                sort=sort,
-                limit=limit,
-                offset=offset,
-                count_all=count_all,
-                context=runtime.context,
-            )
+        return self._search(
+            runtime.context,
+            resource_type=resource_type.strip() or "image",
+            limit=limit,
+            tag_query=tag_query.strip(),
+            query=query.strip(),
+            tag_order=tag_order.strip(),
+            name_contains=name_contains.strip(),
+            extensions=_string_list(extensions),
+            metadata_filters=_metadata_filter_list(metadata_filters),
+            scope=scope.strip(),
+            sort=sort.strip(),
+            offset=max(0, offset),
+            count_all=count_all,
         )
 
-    @tool
+    @tool_result
     def bisque_dataset_members(
+        self,
         runtime: ToolRuntime[AgentRunContext],
         dataset_uniq: str = "",
         limit: int = 0,
         offset: int = 0,
-    ) -> str:
+    ) -> dict[str, Any]:
         """Count and list the member images of a BisQue dataset.
 
         Use this to answer "how many images are in dataset X" — it reads the
@@ -637,21 +113,19 @@ def build_bisque_tools(
         obtainable from bisque_search_resources(resource_type="dataset")).
         Returns member_count plus a page of members (use limit/offset to page).
         """
-        return _json_text(
-            bisque_dataset_member_count(
-                settings,
-                dataset_uniq=dataset_uniq,
-                limit=limit,
-                offset=offset,
-                context=runtime.context,
-            )
-        )
+        body: dict[str, Any] = {"dataset_uniq": _required(dataset_uniq, "dataset_uniq_required")}
+        if limit > 0:
+            body["limit"] = limit
+        if offset > 0:
+            body["offset"] = offset
+        return {"ok": True, **self._post(runtime.context, "/v2/bisque/dataset-members", body)}
 
-    @tool
+    @tool_result
     def bisque_image_annotations(
+        self,
         runtime: ToolRuntime[AgentRunContext],
         image_uniq: str = "",
-    ) -> str:
+    ) -> dict[str, Any]:
         """Count the graphical (gobject) annotations on one BisQue image.
 
         Use this to determine whether an image has annotations and how many.
@@ -664,18 +138,16 @@ def build_bisque_tools(
         annotation_count (total shapes) and label_counts (shapes per class,
         e.g. {"burrow": 29, "prairie_dog": 9}).
         """
-        return _json_text(
-            bisque_image_annotation_count(
-                settings, image_uniq=image_uniq, context=runtime.context
-            )
-        )
+        body = {"image_uniq": _required(image_uniq, "image_uniq_required")}
+        return {"ok": True, **self._post(runtime.context, "/v2/bisque/image-annotations", body)}
 
-    @tool
+    @tool_result
     def bisque_dataset_annotation_summary(
+        self,
         runtime: ToolRuntime[AgentRunContext],
         dataset_uniq: str = "",
         max_images: int = 0,
-    ) -> str:
+    ) -> dict[str, Any]:
         """Summarize a BisQue dataset's graphical (gobject) annotations, INCLUDING per-class totals.
 
         This is the ONE correct tool for dataset-scoped annotation questions —
@@ -693,108 +165,67 @@ def build_bisque_tools(
         bisque_search_resources(resource_type="dataset")). May take up to a minute
         on a large dataset.
         """
-        return _json_text(
-            _dataset_annotation_summary_impl(
-                settings,
-                dataset_uniq=dataset_uniq,
-                max_images=max_images,
-                context=runtime.context,
-            )
-        )
+        body: dict[str, Any] = {"dataset_uniq": _required(dataset_uniq, "dataset_uniq_required")}
+        if max_images > 0:
+            body["max_images"] = max_images
+        # The control plane looks at every image of the dataset, which can be thousands.
+        answer = self._post(runtime.context, "/v2/bisque/dataset-annotations", body, timeout=600.0)
+        return {"ok": True, **answer}
 
-    @tool
+    @tool_result
     def bisque_download_resource(
+        self,
         runtime: ToolRuntime[AgentRunContext],
         resource_uri: str = "",
         resource_uris: list[str] | str | None = None,
-    ) -> str:
+    ) -> dict[str, Any]:
         """Download BisQue resources into the local upload store and return file_ids for analysis."""
-        resources = _resource_list(resource_uri, resource_uris)
+        wanted = _string_list([resource_uri, *_string_list(resource_uris)])
+        resources = list(dict.fromkeys(wanted)) or list(runtime.context.selected_resource_uris)
         if not resources:
-            resources = list(runtime.context.selected_resource_uris)
-        return _json_text(
-            download_bisque_resources(settings, resources=resources, context=runtime.context)
-        )
-
-    @tool
-    def bisque_upload_files(
-        runtime: ToolRuntime[AgentRunContext],
-        file_ids: list[str] | str | None = None,
-        artifact_ids: list[str] | str | None = None,
-    ) -> str:
-        """Upload local V2 upload file_ids or durable artifact_ids to the linked BisQue account.
-
-        Each returned upload includes client_view_url — the canonical BisQue link that
-        opens the resource in the web viewer. Report that URL to the user, not the bare
-        resource_uri (the data_service API URL).
-        """
-        if not _bisque_mutation_authorized(runtime.context, "upload"):
-            return _blocked_bisque_mutation("upload")
-        selected = _string_list(file_ids)
-        if not selected:
-            selected = list(runtime.context.selected_file_ids)
-        selected_artifacts = _string_list(artifact_ids)
-        return _json_text(
-            upload_bisque_outputs(
-                settings,
-                file_ids=selected,
-                artifact_ids=selected_artifacts,
-                context=runtime.context,
+            raise ToolFailure("no_resources")
+        uploaded: list[dict[str, Any]] = []
+        imports: list[dict[str, Any]] = []
+        results: list[dict[str, Any]] = []
+        # One by one, so that a resource that cannot be read does not hold back the others.
+        for resource in resources:
+            try:
+                answer = self._post(
+                    runtime.context, "/v2/bisque/download", {"resources": [resource]}
+                )
+            except ToolFailure as failure:
+                results.append({"resource_uri": resource, "status": "failed", **failure.as_dict()})
+                continue
+            uploaded += answer["uploaded"]
+            imports += answer["imports"]
+            results.append(
+                {
+                    "resource_uri": resource,
+                    "ok": True,
+                    "status": "imported",
+                    "file_ids": [file["file_id"] for file in answer["uploaded"]],
+                    "response": answer,
+                }
             )
-        )
+        return {
+            "ok": bool(uploaded),
+            "file_count": len(uploaded),
+            "uploaded": uploaded,
+            "imports": imports,
+            "results": results,
+            "failed_count": sum(not result["ok"] for result in results),
+        }
 
-    @tool
-    def bisque_upload_workspace_files(
-        runtime: ToolRuntime[AgentRunContext],
-        paths: list[str] | str | None = None,
-    ) -> str:
-        """Push generated output files to the linked BisQue account.
-
-        Accepts current-run output paths (e.g. /workspace/outputs/figure.png or
-        /outputs/figure.png) AND figures produced in an earlier turn: pass the
-        durable artifact path (e.g. outputs/ct_scan_visualization.png), its basename,
-        or its artifact_id from artifact_manifest. Files from a prior run live only as
-        durable artifacts — this tool resolves them automatically and pushes them by
-        artifact_id, so "push these resulting images to BisQue" works across turns.
-        """
-        if not _bisque_mutation_authorized(runtime.context, "upload"):
-            return _blocked_bisque_mutation("upload")
-        return _json_text(
-            upload_bisque_workspace_files(settings, paths=paths, context=runtime.context)
-        )
-
-    @tool
-    def bisque_create_dataset(
-        runtime: ToolRuntime[AgentRunContext],
-        name: str,
-        resource_uris: list[str] | str | None = None,
-    ) -> str:
-        """Create a BisQue dataset that groups already-uploaded BisQue resources.
-
-        Pass the BisQue resource_uri values returned by bisque_upload_files,
-        bisque_upload_workspace_files, or bisque_search_resources. Use this after
-        uploading multiple related outputs so they appear as one dataset in BisQue.
-        """
-        if not _bisque_mutation_authorized(runtime.context, "create_dataset"):
-            return _blocked_bisque_mutation("create_dataset")
-        return _json_text(
-            create_bisque_dataset(
-                settings,
-                name=name,
-                resource_uris=resource_uris,
-                context=runtime.context,
-            )
-        )
-
-    @tool
+    @tool_result
     def bisque_module_runs(
+        self,
         runtime: ToolRuntime[AgentRunContext],
         mex_uri: str = "",
         scope: str = "owner",
         sort: str = "recent",
         limit: int = 25,
         status: str = "",
-    ) -> str:
+    ) -> dict[str, Any]:
         """List BisQue module-execution (MEX) runs, or inspect one run's results.
 
         Answer "what modules have I run recently on BisQue?" by calling with no
@@ -807,286 +238,303 @@ def build_bisque_tools(
         to materialize it into Ultra for analysis) and client_view_url (report to the user
         to view it on BisQue).
         """
-        if str(mex_uri or "").strip():
-            return _json_text(
-                get_bisque_module_run(settings, mex_uri=mex_uri, context=runtime.context)
-            )
-        return _json_text(
-            list_bisque_module_runs(
-                settings,
-                scope=scope,
-                sort=sort,
-                limit=limit,
-                status=status,
-                context=runtime.context,
-            )
+        if mex := mex_uri.strip():
+            body = {"mex_uri" if "/" in mex else "mex_uniq": mex}
+            run = self._post(runtime.context, "/v2/bisque/module-run", body)
+            return {"ok": bool(run["resource_uri"]), **run}
+        found = self._search(
+            runtime.context,
+            resource_type="mex",
+            limit=limit,
+            scope=scope.strip() or "owner",
+            sort=sort.strip() or "recent",
         )
-
-    resolved = [
-        bisque_search_resources,
-        bisque_dataset_members,
-        bisque_image_annotations,
-        bisque_dataset_annotation_summary,
-        bisque_download_resource,
-        bisque_module_runs,
-    ]
-    if _bisque_mutation_authorized(context, "upload"):
-        resolved.extend([bisque_upload_files, bisque_upload_workspace_files])
-    if _bisque_mutation_authorized(context, "create_dataset"):
-        resolved.append(bisque_create_dataset)
-    return resolved
-
-
-def _control_headers(
-    context: AgentRunContext | None,
-    *,
-    settings: RuntimeSettings | None = None,
-    include_principal: bool = False,
-) -> dict[str, str]:
-    headers: dict[str, str] = {}
-    worker_token = str(getattr(settings, "control_worker_token", "") or "").strip()
-    if worker_token:
-        headers["X-Ultra-Worker-Token"] = worker_token
-    if context is None:
-        return headers
-    run_id = str(context.run_id or "").strip()
-    if run_id:
-        headers["X-Ultra-Run-Id"] = run_id
-    lease_worker_id = str(context.run_lease_worker_id or "").strip()
-    lease_token = str(context.run_lease_token or "").strip()
-    if lease_worker_id:
-        headers["X-Ultra-Worker-Id"] = lease_worker_id
-    if lease_token:
-        headers["X-Ultra-Run-Lease-Token"] = lease_token
-    session_id = str(context.run_metadata.get("bisque_session_id") or "").strip()
-    if session_id:
-        headers["X-Ultra-Bisque-Session-Id"] = session_id
-    if include_principal:
-        user_id = str(context.user_id or "").strip()
-        org_id = str(context.org_id or "").strip()
-        if user_id:
-            headers["X-Ultra-User-Id"] = user_id
-        if org_id:
-            headers["X-Ultra-Org-Id"] = org_id
-    return headers
-
-
-def _control_failure_result(resource: str, exc: Exception) -> dict[str, Any]:
-    status_code = getattr(getattr(exc, "response", None), "status_code", None)
-    payload: dict[str, Any] = {}
-    response = getattr(exc, "response", None)
-    if response is not None:
-        try:
-            data = response.json()
-            if isinstance(data, dict):
-                payload = dict(data)
-        except Exception:
-            payload = {}
-    error = str(payload.get("error") or payload.get("message") or exc).strip()
-    if not error:
-        error = exc.__class__.__name__
-    result: dict[str, Any] = {
-        "resource_uri": resource,
-        "ok": False,
-        "status": "failed",
-        "error": error,
-    }
-    if isinstance(status_code, int):
-        result["status_code"] = status_code
-    return result
-
-
-@dataclass(frozen=True)
-class _BisqueUploadTarget:
-    """A resolved upload source: either a live file on disk or a durable artifact_id."""
-
-    raw: str
-    kind: str  # "file" or "artifact"
-    path: Path | None = None
-    artifact_id: str = ""
-    name: str = ""
-
-
-def _resolve_bisque_upload_targets(
-    paths: list[str] | str | None,
-    context: AgentRunContext,
-) -> tuple[list[_BisqueUploadTarget], list[str]]:
-    """Resolve requested paths/names to upload targets.
-
-    Each request resolves to either a current-run file on disk (uploaded via the
-    multipart path) or a prior durable artifact (pushed by artifact_id). A figure
-    referenced in a later turn — e.g. ``/outputs/ct_scan_visualization.png`` from an
-    earlier run — is a prior durable artifact, not a current-run workspace file.
-    """
-    targets: list[_BisqueUploadTarget] = []
-    missing: list[str] = []
-    seen_files: set[str] = set()
-    seen_artifacts: set[str] = set()
-    for raw in _string_list(paths):
-        target = _resolve_bisque_upload_target(raw, context)
-        if target is None:
-            missing.append(raw)
-            continue
-        if target.kind == "artifact":
-            if target.artifact_id in seen_artifacts:
-                continue
-            seen_artifacts.add(target.artifact_id)
-        else:
-            key = str(target.path)
-            if key in seen_files:
-                continue
-            seen_files.add(key)
-        targets.append(target)
-    return targets, missing
-
-
-def _resolve_bisque_upload_target(
-    raw_path: str,
-    context: AgentRunContext,
-) -> _BisqueUploadTarget | None:
-    raw = str(raw_path or "").strip()
-    if not raw:
-        return None
-    # Prefer a fresh file the current run actually produced; only then fall back to
-    # prior durable artifacts surfaced through resource_descriptors.
-    host_file = _resolve_current_run_host_file(raw, context)
-    if host_file is not None:
-        return _BisqueUploadTarget(raw=raw, kind="file", path=host_file, name=host_file.name)
-    descriptor = _match_prior_artifact_descriptor(context, raw)
-    if descriptor is not None:
-        artifact_id = str(descriptor.get("artifact_id") or "").strip()
-        name = _artifact_descriptor_name(descriptor)
-        if artifact_id:
-            return _BisqueUploadTarget(raw=raw, kind="artifact", artifact_id=artifact_id, name=name)
-        source = artifact_source_path(context, descriptor)
-        if source is not None and source.exists() and source.is_file():
-            return _BisqueUploadTarget(raw=raw, kind="file", path=source, name=source.name)
-    return None
-
-
-def _resolve_current_run_host_file(raw: str, context: AgentRunContext) -> Path | None:
-    workspace_root = Path(context.workspace_root).expanduser().resolve()
-    artifact_root = Path(context.artifact_root).expanduser().resolve()
-    if raw in ("/workspace", "/outputs"):
-        return None
-    candidates: list[Path] = []
-    if raw.startswith("/workspace/"):
-        rel = raw.removeprefix("/workspace/")
-        candidates += [workspace_root / rel, workspace_root / "outputs" / rel]
-    elif raw.startswith("/outputs/"):
-        rel = raw.removeprefix("/outputs/")
-        # /outputs maps to artifact_root, but figures written to /workspace/outputs
-        # are harvested under artifact_root/outputs — check both, and the live
-        # workspace copy that exists mid-run.
-        candidates += [
-            artifact_root / rel,
-            artifact_root / "outputs" / rel,
-            workspace_root / "outputs" / rel,
-            workspace_root / rel,
+        wanted = status.strip().upper()
+        runs = [
+            {
+                "mex_uri": run.get("resource_uri", ""),
+                "mex_uniq": run.get("resource_uniq", ""),
+                "module_name": run.get("module_name") or run.get("name", ""),
+                "status": run.get("status", ""),
+                "created_at": run.get("created_at", ""),
+                "client_view_url": run.get("client_view_url", ""),
+            }
+            for run in found["results"]
+            if not wanted or run.get("status", "").upper() == wanted
         ]
-    else:
-        path = Path(raw).expanduser()
-        if path.is_absolute():
-            candidates.append(path)
-        else:
-            candidates += [
-                workspace_root / raw,
-                workspace_root / "outputs" / raw,
-                artifact_root / raw,
-                artifact_root / "outputs" / raw,
-            ]
-    for candidate in candidates:
-        try:
-            resolved = candidate.resolve()
-        except OSError:
-            continue
-        if not (
-            _path_is_under(resolved, workspace_root) or _path_is_under(resolved, artifact_root)
-        ):
-            continue
-        if resolved.exists() and resolved.is_file():
-            return resolved
-    return None
+        return {"ok": True, "count": found["count"], "runs": runs}
 
+    @tool_result
+    def bisque_upload_files(
+        self,
+        runtime: ToolRuntime[AgentRunContext],
+        file_ids: list[str] | str | None = None,
+        artifact_ids: list[str] | str | None = None,
+    ) -> dict[str, Any]:
+        """Upload local V2 upload file_ids or durable artifact_ids to the linked BisQue account.
 
-def _match_prior_artifact_descriptor(
-    context: AgentRunContext,
-    raw: str,
-) -> dict[str, Any] | None:
-    forms = _artifact_match_forms(raw)
-    basename = Path(raw).name.strip()
-    basename_matches: list[dict[str, Any]] = []
-    for descriptor in context.resource_descriptors:
-        if str(descriptor.get("type") or "artifact") != "artifact":
-            continue
-        descriptor_keys = {
-            str(descriptor.get("artifact_id") or "").strip(),
-            str(descriptor.get("path") or "").strip(),
-            str(descriptor.get("relative_path") or "").strip(),
-            str(descriptor.get("source_path") or "").strip(),
-            str(descriptor.get("storage_uri") or "").strip().removeprefix("file://"),
-        }
-        descriptor_keys.discard("")
-        if forms & descriptor_keys:
-            return dict(descriptor)
-        if basename and basename in {Path(key).name for key in descriptor_keys}:
-            basename_matches.append(dict(descriptor))
-    if basename_matches:
-        # Deterministic: prefer the most recently created artifact when several
-        # prior figures share a basename.
-        basename_matches.sort(
-            key=lambda descriptor: str(
-                descriptor.get("created_at") or descriptor.get("run_id") or ""
-            ),
-            reverse=True,
+        Each returned upload includes client_view_url — the canonical BisQue link that
+        opens the resource in the web viewer. Report that URL to the user, not the bare
+        resource_uri (the data_service API URL).
+        """
+        _require_grant(runtime.context, _UPLOAD)
+        return self._push(
+            runtime.context,
+            file_ids=_string_list(file_ids) or list(runtime.context.selected_file_ids),
+            artifact_ids=_string_list(artifact_ids),
         )
-        return basename_matches[0]
-    return None
+
+    @tool_result
+    def bisque_upload_workspace_files(
+        self,
+        runtime: ToolRuntime[AgentRunContext],
+        paths: list[str] | str | None = None,
+    ) -> dict[str, Any]:
+        """Push generated output files to the linked BisQue account.
+
+        Accepts current-run output paths (e.g. /workspace/outputs/figure.png or
+        /outputs/figure.png) AND figures produced in an earlier turn: pass the
+        durable artifact path (e.g. outputs/ct_scan_visualization.png), its basename,
+        or its artifact_id from artifact_manifest. Files from a prior run live only as
+        durable artifacts — this tool resolves them automatically and pushes them by
+        artifact_id, so "push these resulting images to BisQue" works across turns.
+        """
+        context = runtime.context
+        _require_grant(context, _UPLOAD)
+        run_paths = RunPaths.of_run(context)
+        files, artifact_ids, missing = _upload_targets(context, run_paths, _string_list(paths))
+        if not files and not artifact_ids:
+            raise ToolFailure(
+                "no_resolvable_paths",
+                "None of these paths is a file of this run or an artifact of an earlier one. Pass a "
+                "generated output path (e.g. /workspace/outputs/figure.png) or, for a figure "
+                "produced in an earlier turn, its durable artifact path or artifact_id from "
+                "artifact_manifest.",
+            )
+
+        pushed: list[dict[str, Any]] = []
+        errors: list[str] = []
+        result: dict[str, Any] = {"pushed": pushed, "missing_paths": missing}
+
+        def push(name: str, via: str, **ids: list[str]) -> None:
+            """Push, or note the failure: the model must learn what went well before it."""
+            try:
+                result[name] = self._push(context, **ids)
+                pushed.extend(_pushed(result[name], via))
+            except ToolFailure as failure:
+                result[name] = failure.as_dict()
+                errors.append(failure.code)
+
+        if files:
+            # BisQue takes files from the user's upload store only.
+            stored = self._store(context, run_paths, files)
+            file_ids = [file["file_id"] for file in stored["uploaded"]]
+            result["control_upload"] = stored
+            result["uploaded_file_ids"] = file_ids
+            push("bisque_upload_files", "workspace_file", file_ids=file_ids, artifact_ids=[])
+        if artifact_ids:
+            result["artifact_ids"] = artifact_ids
+            push(
+                "bisque_upload_artifacts",
+                "durable_artifact",
+                file_ids=[],
+                artifact_ids=artifact_ids,
+            )
+        if missing:
+            errors.append("unresolved_paths")
+        if errors:
+            result["error"] = errors[0]
+            result["errors"] = errors
+        result["ok"] = bool(pushed) and not errors
+        return result
+
+    @tool_result
+    def bisque_create_dataset(
+        self,
+        runtime: ToolRuntime[AgentRunContext],
+        name: str,
+        resource_uris: list[str] | str | None = None,
+    ) -> dict[str, Any]:
+        """Create a BisQue dataset that groups already-uploaded BisQue resources.
+
+        Pass the BisQue resource_uri values returned by bisque_upload_files,
+        bisque_upload_workspace_files, or bisque_search_resources. Use this after
+        uploading multiple related outputs so they appear as one dataset in BisQue.
+        """
+        _require_grant(runtime.context, _CREATE_DATASET)
+        name = _required(name, "dataset_name_required")
+        members = _string_list(resource_uris)
+        if not members:
+            raise ToolFailure("no_member_resource_uris")
+        body = {"name": name, "resource_uris": members}
+        dataset = self._post(runtime.context, "/v2/bisque/datasets", body)
+        return {"ok": bool(dataset["resource_uri"]), **dataset}
+
+    def _search(
+        self, context: AgentRunContext, *, resource_type: str, limit: int, **filters: Any
+    ) -> dict[str, Any]:
+        body = {
+            "resource_type": resource_type,
+            "tag_query": "",
+            "query": "",
+            "limit": max(1, min(limit or 25, 100)),
+            **{name: value for name, value in filters.items() if value},
+        }
+        return self._post(context, "/v2/bisque/search", body)
+
+    def _push(
+        self, context: AgentRunContext, *, file_ids: list[str], artifact_ids: list[str]
+    ) -> dict[str, Any]:
+        body = {"file_ids": file_ids, "artifact_ids": artifact_ids}
+        return self._post(context, "/v2/bisque/upload", body)
+
+    def _store(
+        self, context: AgentRunContext, run_paths: RunPaths, files: list[Path]
+    ) -> dict[str, Any]:
+        """Put files of the run into the user's upload store."""
+        with contextlib.ExitStack() as handles:
+            form = [
+                (
+                    "files",
+                    (
+                        file.name,
+                        handles.enter_context(run_paths.open(file)),
+                        mimetypes.guess_type(file.name)[0] or "application/octet-stream",
+                    ),
+                )
+                for file in files
+            ]
+            return self._post(context, "/v2/uploads", files=form, timeout=120.0)
+
+    def _post(
+        self,
+        context: AgentRunContext,
+        path: str,
+        body: dict[str, Any] | None = None,
+        *,
+        files: Any = None,
+        timeout: float = 60.0,
+    ) -> dict[str, Any]:
+        session = str(context.run_metadata.get("bisque_session_id") or "").strip()
+        headers = {"X-Ultra-Bisque-Session-Id": session} if session else None
+        control = ControlPlane.for_run(self._settings, context)
+        try:
+            answer: dict[str, Any] = control.request(
+                "POST", path, body, files=files, timeout=timeout, headers=headers
+            )
+        except ControlPlaneError as error:
+            # Every failure of BisQue itself comes as 502. A refusal, such as 404, is no reason to
+            # ask again, unless BisQue was only too slow (408) or too busy (429).
+            upstream = error.body.get("upstream_status", 0)
+            if 400 <= upstream < 500 and upstream not in (408, 429):
+                raise ToolFailure("bisque_refused", error.reason) from None
+            raise ToolFailure.of(error) from None
+        return answer
 
 
-def _artifact_match_forms(raw: str) -> set[str]:
-    raw = raw.strip()
-    forms = {raw, raw.lstrip("/")}
-    if raw.startswith("/workspace/outputs/"):
-        forms.add("outputs/" + raw.removeprefix("/workspace/outputs/"))
-    if raw.startswith("/workspace/"):
-        forms.add(raw.removeprefix("/workspace/"))
-    if raw.startswith("/outputs/"):
-        forms.add(raw.removeprefix("/outputs/"))
-        forms.add("outputs/" + raw.removeprefix("/outputs/"))
-    forms.discard("")
-    return forms
+def build_bisque_tools(
+    settings: RuntimeSettings,
+    *,
+    context: AgentRunContext | None = None,
+) -> list[BaseTool]:
+    """The tools for reading, and those for the changes in BisQue that this run was granted."""
+    tools = BisqueTools(settings)
+    granted = context.remote_mutation_intents if context else ()
+    methods: list[Callable[..., str]] = [
+        tools.bisque_search_resources,
+        tools.bisque_dataset_members,
+        tools.bisque_image_annotations,
+        tools.bisque_dataset_annotation_summary,
+        tools.bisque_download_resource,
+        tools.bisque_module_runs,
+    ]
+    if _UPLOAD in granted:
+        methods += [tools.bisque_upload_files, tools.bisque_upload_workspace_files]
+    if _CREATE_DATASET in granted:
+        methods.append(tools.bisque_create_dataset)
+    return [StructuredTool.from_function(method) for method in methods]
 
 
-def _artifact_descriptor_name(descriptor: dict[str, Any]) -> str:
-    for key in ("path", "relative_path", "source_path", "title"):
-        value = str(descriptor.get(key) or "").strip()
-        if value:
-            name = Path(value).name
-            if name:
-                return name
-    return str(descriptor.get("artifact_id") or "artifact").strip() or "artifact"
+def _require_grant(context: AgentRunContext, intent: str) -> None:
+    """A change in BisQue needs the exact grant that the control plane gave when it made the run."""
+    if intent not in context.remote_mutation_intents:
+        raise ToolFailure(
+            "explicit_user_request_required",
+            "This mutating BisQue action is outside the immutable capability granted when "
+            "the current run was created. Local /outputs artifacts are collected automatically.",
+        )
 
 
-def _path_is_under(path: Path, root: Path) -> bool:
-    try:
-        path.relative_to(root)
-        return True
-    except ValueError:
-        return False
+def _required(value: str, code: str) -> str:
+    if not value.strip():
+        raise ToolFailure(code)
+    return value.strip()
 
 
-def _resource_list(resource_uri: str, resource_uris: list[str] | str | None) -> list[str]:
-    resources = _string_list(resource_uris)
-    if str(resource_uri or "").strip():
-        resources.insert(0, str(resource_uri).strip())
-    seen: set[str] = set()
-    unique: list[str] = []
-    for resource in resources:
-        if resource not in seen:
-            seen.add(resource)
-            unique.append(resource)
-    return unique
+def _upload_targets(
+    context: AgentRunContext, run_paths: RunPaths, paths: list[str]
+) -> tuple[list[Path], list[str], list[str]]:
+    """Files of this run, ids of artifacts of earlier runs, and paths that are neither.
+
+    A figure from an earlier turn is not among the files of this run any more. It is an artifact, which
+    is pushed by its id: the control plane has the file, and checks that the user owns it.
+    """
+    files: list[Path] = []
+    artifact_ids: list[str] = []
+    missing: list[str] = []
+    for path in paths:
+        try:
+            files.append(run_paths.find(path))
+        except ToolFailure:
+            artifact_id = _prior_artifact_id(context, path)
+            if artifact_id:
+                artifact_ids.append(artifact_id)
+            else:
+                missing.append(path)
+    return list(dict.fromkeys(files)), list(dict.fromkeys(artifact_ids)), missing
+
+
+def _prior_artifact_id(context: AgentRunContext, path: str) -> str:
+    """The artifact with this id or path, or else one with this name. The newest come first."""
+    forms = {
+        path,
+        path.lstrip("/"),
+        path.removeprefix("/workspace/"),
+        path.removeprefix("/outputs/"),
+    }
+    same_name = ""
+    for descriptor in context.resource_descriptors:
+        if descriptor.get("type") != "artifact":
+            continue
+        names = {
+            str(descriptor[key]).removeprefix("file://")
+            for key in ("artifact_id", "path", "source_path", "storage_uri")
+            if descriptor.get(key)
+        }
+        if forms & names:
+            return str(descriptor["artifact_id"])
+        if not same_name and Path(path).name in {Path(name).name for name in names}:
+            same_name = str(descriptor["artifact_id"])
+    return same_name
+
+
+def _pushed(answer: dict[str, Any], via: str) -> list[dict[str, Any]]:
+    """What the model needs to know of each upload that BisQue has confirmed with an address."""
+    return [
+        {
+            "via": via,
+            # The page that shows the resource. The model gives this link to the user, and not
+            # resource_uri, which is the address of the API.
+            "client_view_url": upload.get("client_view_url", ""),
+            "resource_uri": upload["resource_uri"],
+            "name": upload.get("name", ""),
+            "resource_uniq": upload.get("resource_uniq", ""),
+            "file_id": upload.get("file_id", ""),
+            "artifact_id": upload.get("artifact_id", ""),
+        }
+        for upload in answer["uploads"]
+        if upload["resource_uri"]
+    ]
 
 
 def _string_list(value: list[str] | str | None) -> list[str]:
@@ -1141,7 +589,3 @@ def _metadata_filter_list(
             }
         )
     return filters
-
-
-def _json_text(payload: dict[str, Any]) -> str:
-    return json.dumps(payload, indent=2, sort_keys=True)

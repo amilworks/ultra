@@ -834,46 +834,6 @@ const resourceMatchesCreatedRange = (resource, queryInput = {}) => {
   return true;
 };
 
-const readyJobTypes = [
-  "caption_resources",
-  "extract_metadata",
-  "batch_tag_resources",
-  "quality_check_resources",
-  "deduplicate_resources",
-  "organize_resources",
-];
-
-const resourceDataAgentStatus = (resource, jobType) =>
-  String(resource.metadata?.data_agent?.[jobType]?.status || "").trim().toLowerCase();
-
-const resourceDataAgentSucceeded = (resource, jobType) =>
-  ["succeeded", "completed"].includes(resourceDataAgentStatus(resource, jobType));
-
-const resourceDataAgentFailed = (resource, jobType) =>
-  ["failed", "error"].includes(resourceDataAgentStatus(resource, jobType));
-
-const resourceMatchesProcessingStatus = (resource, queryInput = {}) => {
-  const status = String(queryInput.processing_status || queryInput.processingStatus || "")
-    .trim()
-    .toLowerCase();
-  if (!status || status === "all") return true;
-  if (status === "caption_ready") return resourceDataAgentSucceeded(resource, "caption_resources");
-  if (status === "metadata_ready") return resourceDataAgentSucceeded(resource, "extract_metadata");
-  if (status === "tags_ready") return resourceDataAgentSucceeded(resource, "batch_tag_resources");
-  if (status === "qc_complete") return resourceDataAgentSucceeded(resource, "quality_check_resources");
-  if (status === "dedupe_checked") return resourceDataAgentSucceeded(resource, "deduplicate_resources");
-  if (status === "organization_ready") return resourceDataAgentSucceeded(resource, "organize_resources");
-  if (status === "data_agent_ready") {
-    return readyJobTypes.some((jobType) => resourceDataAgentSucceeded(resource, jobType));
-  }
-  if (status === "needs_caption") return !resourceDataAgentSucceeded(resource, "caption_resources");
-  if (status === "needs_metadata") return !resourceDataAgentSucceeded(resource, "extract_metadata");
-  if (status === "data_agent_failed") {
-    return readyJobTypes.some((jobType) => resourceDataAgentFailed(resource, jobType));
-  }
-  return false;
-};
-
 const descriptorValuesForResource = (resource) => [
   ...(resource.tags || []),
   resource.metadata?.label,
@@ -1130,8 +1090,7 @@ const resourceMatchesQuery = (resource, queryInput = {}) => {
     tags.every((tag) => resource.tags?.includes(tag)) &&
     resourceMatchesDescriptors(resource, queryInput) &&
     resourceMatchesMetadataFilters(resource, queryInput) &&
-    resourceMatchesCreatedRange(resource, queryInput) &&
-    resourceMatchesProcessingStatus(resource, queryInput)
+    resourceMatchesCreatedRange(resource, queryInput)
   );
 };
 
@@ -2010,7 +1969,6 @@ const server = http.createServer(async (request, response) => {
     const metadataFilter = url.searchParams.getAll("metadata_filter");
     const createdAfter = String(url.searchParams.get("created_after") || "").trim();
     const createdBefore = String(url.searchParams.get("created_before") || "").trim();
-    const processingStatus = String(url.searchParams.get("processing_status") || "").trim();
     const resources = resourcesMatchingQuery({
       q: query,
       kind,
@@ -2022,7 +1980,6 @@ const server = http.createServer(async (request, response) => {
       metadata_filter: metadataFilter,
       created_after: createdAfter,
       created_before: createdBefore,
-      processing_status: processingStatus,
     });
     sendJson(response, 200, { count: resources.length, resources });
     return;
@@ -2611,7 +2568,6 @@ const server = http.createServer(async (request, response) => {
       const metadataFilter = url.searchParams.getAll("metadata_filter");
       const createdAfter = String(url.searchParams.get("created_after") || "").trim();
       const createdBefore = String(url.searchParams.get("created_before") || "").trim();
-      const processingStatus = String(url.searchParams.get("processing_status") || "").trim();
       const removedIds = removedCollectionResourceIds.get(collectionId) || new Set();
       const resources = resourcesMatchingQuery({
         q: query,
@@ -2624,7 +2580,6 @@ const server = http.createServer(async (request, response) => {
         metadata_filter: metadataFilter,
         created_after: createdAfter,
         created_before: createdBefore,
-        processing_status: processingStatus,
       }).filter((resource) => !removedIds.has(resource.file_id));
       sendJson(response, 200, {
         count: resources.length,
@@ -2960,15 +2915,16 @@ const server = http.createServer(async (request, response) => {
       recent_events: [
         {
           ts: nowIso,
-          kind: "sync",
-          summary: "62 reviewed images synced from BisQue",
+          kind: "benchmark_failed",
+          version_id: "version_candidate",
+          gold_hash_short: "a3f2c9",
+          summary: "version_candidate failed the checks on the test images",
         },
         {
           ts: nowIso,
-          kind: "benchmark",
+          kind: "added",
           version_id: "version_candidate",
-          gold_hash_short: "a3f2c9",
-          summary: "Candidate version_candidate failed the gate (2 of 9 evaluated checks)",
+          summary: "version_candidate added",
         },
       ],
     });

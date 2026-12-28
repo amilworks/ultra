@@ -183,12 +183,8 @@ func (s *Service) complete(ctx context.Context, root *os.Root, entry adoption) (
 	if err != nil {
 		return domain.AdoptResourceResult{}, err
 	}
-	path := filepath.Join(s.root, entry.Place)
-	input := domain.AdoptResourceInput{Resource: s.describe(path, entry), Limits: limits}
-	input.Event = domain.AppendResourceEventInput{
-		ActorUserID: entry.Owner.UserID, ActorOrgID: entry.Owner.OrgID,
-		EventType: entry.Upload.Event, Metadata: eventData(input.Resource, entry.Upload.EventData),
-	}
+	input := s.input(entry)
+	input.Limits = limits
 	if entry.Upload.Dedupe {
 		input.DuplicateEvent = &domain.AppendResourceEventInput{
 			ActorUserID: entry.Owner.UserID, ActorOrgID: entry.Owner.OrgID,
@@ -210,7 +206,7 @@ func (s *Service) complete(ctx context.Context, root *os.Root, entry adoption) (
 		slog.WarnContext(ctx, "the recovery file of a finished upload was not removed", "resource_id", entry.ResourceID, "error", err)
 	}
 	if s.formats != nil {
-		s.formats.Adopted(ctx, path, adopted.Resource)
+		s.formats.Adopted(ctx, filepath.Join(s.root, entry.Place), adopted.Resource)
 	}
 	return adopted, nil
 }
@@ -253,6 +249,15 @@ func (s *Service) moveIntoPlace(root *os.Root, entry adoption) error {
 		return root.Rename(entry.staged(), entry.Place)
 	}
 	return err
+}
+
+// input is what the catalog gets of a new file: its row and its first event.
+func (s *Service) input(entry adoption) domain.AdoptResourceInput {
+	resource := s.describe(filepath.Join(s.root, entry.Place), entry)
+	return domain.AdoptResourceInput{Resource: resource, Event: domain.AppendResourceEventInput{
+		ActorUserID: entry.Owner.UserID, ActorOrgID: entry.Owner.OrgID,
+		EventType: entry.Upload.Event, Metadata: eventData(resource, entry.Upload.EventData),
+	}}
 }
 
 func (s *Service) describe(path string, entry adoption) domain.UpsertResourceInput {

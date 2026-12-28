@@ -353,4 +353,6 @@ SELECT pg_get_indexdef('deepagents_checkpoint_threads_updated_at_idx'::regclass)
 	if !strings.Contains(checkpointIndexDefinition, "USING btree (updated_at)") {
 		t.Fatalf("checkpoint index was not reconciled: %s", checkpointIndexDefinition)
 	}
+
+	requireFolderSharesUpgrade(t, fresh)
 }

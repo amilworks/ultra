@@ -14,7 +14,7 @@ import (
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
 
-func newSteeringTestRouter(t *testing.T) (http.Handler, *runcontrol.Service, domain.RunRecord) {
+func newSteeringTestRouter(t *testing.T, workerToken string) (http.Handler, *runcontrol.Service, domain.RunRecord) {
 	t.Helper()
 	mem := store.NewMemoryStore()
 	bus := eventbus.NewMemoryBus()
@@ -23,7 +23,7 @@ func newSteeringTestRouter(t *testing.T) (http.Handler, *runcontrol.Service, dom
 		Version:     "test-version",
 		Runs:        service,
 		Store:       mem,
-		WorkerToken: "steer-worker-secret",
+		WorkerToken: workerToken,
 	})
 	thread, err := service.CreateThread(context.Background(), runcontrol.CreateThreadRequest{
 		UserID: "ada", Title: "steering",
@@ -45,7 +45,7 @@ func newSteeringTestRouter(t *testing.T) (http.Handler, *runcontrol.Service, dom
 
 func TestSteerEndpointOwnershipAndWorkerGates(t *testing.T) {
 	t.Parallel()
-	router, _, run := newSteeringTestRouter(t)
+	router, _, run := newSteeringTestRouter(t, "steer-worker-secret")
 
 	post := func(path, body, userID, workerToken string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
@@ -81,11 +81,11 @@ func TestSteerEndpointOwnershipAndWorkerGates(t *testing.T) {
 	}
 
 	// Barrier and ack are worker-only — user identity is not enough.
-	if rec := post(steerPath+"/barrier", `{}`, "ada", ""); rec.Code != http.StatusForbidden {
-		t.Fatalf("user barrier = %d, want 403", rec.Code)
+	if rec := post(steerPath+"/barrier", `{}`, "ada", ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("user barrier = %d, want 401", rec.Code)
 	}
-	if rec := post(steerPath+"/steer_a/ack", `{}`, "ada", ""); rec.Code != http.StatusForbidden {
-		t.Fatalf("user ack = %d, want 403", rec.Code)
+	if rec := post(steerPath+"/steer_a/ack", `{}`, "ada", ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("user ack = %d, want 401", rec.Code)
 	}
 
 	// The worker acks, then closes the barrier.
@@ -120,9 +120,34 @@ func TestSteerEndpointOwnershipAndWorkerGates(t *testing.T) {
 	}
 }
 
+// Without a worker token the worker's routes are open to users, each for their own runs.
+func TestWithoutAWorkerTokenAUserStepsInForTheWorkerOfTheirOwnRun(t *testing.T) {
+	t.Parallel()
+	router, service, run := newSteeringTestRouter(t, "")
+	if _, err := service.SteerRun(t.Context(), runcontrol.SteerRunRequest{RunID: run.RunID, UserID: "ada", SteerID: "steer_a", Text: "And the baseline."}); err != nil {
+		t.Fatalf("SteerRun: %v", err)
+	}
+	steer := "/v2/runs/" + run.RunID + "/steer"
+	for _, ask := range []struct{ method, path string }{
+		{http.MethodPost, steer + "/steer_a/ack"},
+		{http.MethodPost, steer + "/barrier"},
+		{http.MethodDelete, steer + "/barrier"},
+	} {
+		for user, want := range map[string]int{"mallory": http.StatusNotFound, "ada": http.StatusOK} {
+			req := httptest.NewRequest(ask.method, ask.path, strings.NewReader(`{}`))
+			req.Header.Set("X-Ultra-User-Id", user)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != want {
+				t.Fatalf("%s %s by %s = %d, want %d body=%s", ask.method, ask.path, user, rec.Code, want, rec.Body)
+			}
+		}
+	}
+}
+
 func TestSteerEndpointQueuesNoteScopedRunsWithTypedConflict(t *testing.T) {
 	t.Parallel()
-	router, service, ordinaryRun := newSteeringTestRouter(t)
+	router, service, ordinaryRun := newSteeringTestRouter(t, "steer-worker-secret")
 	noteRun, err := service.CreateRun(context.Background(), runcontrol.CreateRunRequest{
 		ThreadID: ordinaryRun.ThreadID,
 		UserID:   "ada",
@@ -165,7 +190,7 @@ func TestSteerEndpointQueuesNoteScopedRunsWithTypedConflict(t *testing.T) {
 
 func TestSteerListVisibleToWorkerAndOwnerOnly(t *testing.T) {
 	t.Parallel()
-	router, service, run := newSteeringTestRouter(t)
+	router, service, run := newSteeringTestRouter(t, "steer-worker-secret")
 	if _, err := service.SteerRun(context.Background(), runcontrol.SteerRunRequest{
 		RunID: run.RunID, UserID: "ada", SteerID: "steer_a", Text: "One more.",
 	}); err != nil {

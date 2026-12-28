@@ -22,30 +22,11 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-type trainingReviewStore interface {
-	ReviewActivity(context.Context, string, string) (domain.ReviewActivity, error)
-	CreateTrainingReviewFrame(context.Context, domain.TrainingReviewFrame) (domain.TrainingReviewFrame, error)
-	ListTrainingReviewFrames(context.Context, string, string, int, int) ([]domain.TrainingReviewFrame, error)
-	GetTrainingReviewFrame(context.Context, string, string, string) (domain.TrainingReviewFrame, error)
-	UpdateTrainingReviewFrame(context.Context, domain.UpdateTrainingReviewInput) (domain.TrainingReviewReceipt, error)
-}
-
-var _ trainingReviewStore = (*store.PostgresStore)(nil)
-var _ trainingReviewStore = (*store.MemoryStore)(nil)
-
 // Browser progress is an owner-scoped projection. Worker-only inputs, source
 // paths and lease authority are deliberately absent from this response.
 func (deps ServerDeps) handleGetTrainingJobProgress(w http.ResponseWriter, r *http.Request) {
-	_, p, ok := deps.reviewAccess(w, r)
-	if !ok {
-		return
-	}
-	s, ok := deps.trainingWriteStore()
-	if !ok {
-		writeError(w, http.StatusServiceUnavailable, errors.New("training unavailable"))
-		return
-	}
-	job, err := s.GetTrainingJob(r.Context(), chi.URLParam(r, "job_id"))
+	p := principalFromRequest(r)
+	job, err := deps.Store.GetTrainingJob(r.Context(), chi.URLParam(r, "job_id"))
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -55,19 +36,6 @@ func (deps ServerDeps) handleGetTrainingJobProgress(w http.ResponseWriter, r *ht
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"job_id": job.JobID, "model_key": job.ModelKey, "job_type": job.JobType, "status": job.Status, "error": job.Error})
-}
-
-func (deps ServerDeps) reviewAccess(w http.ResponseWriter, r *http.Request) (trainingReviewStore, requestPrincipal, bool) {
-	if deps.workerRequestAuth(r) != workerAuthAbsent {
-		writeError(w, http.StatusUnauthorized, errors.New("review endpoints require a user session"))
-		return nil, requestPrincipal{}, false
-	}
-	s, ok := deps.Store.(trainingReviewStore)
-	if !ok {
-		writeError(w, http.StatusServiceUnavailable, errors.New("annotation reviews are unavailable"))
-		return nil, requestPrincipal{}, false
-	}
-	return s, deps.principalFromRequest(r, ""), true
 }
 
 // writeReviewError answers a deterministic rejection of the request (an invalid
@@ -81,13 +49,10 @@ func writeReviewError(w http.ResponseWriter, err error) {
 }
 
 func (deps ServerDeps) handleListTrainingReviewFrames(w http.ResponseWriter, r *http.Request) {
-	s, p, ok := deps.reviewAccess(w, r)
-	if !ok {
-		return
-	}
+	p := principalFromRequest(r)
 	limit := clampLimit(parseLimit(r, 100), 200)
 	offset := parseOffset(r)
-	frames, err := s.ListTrainingReviewFrames(r.Context(), chi.URLParam(r, "model_key"), p.UserID, limit+1, offset)
+	frames, err := deps.Store.ListTrainingReviewFrames(r.Context(), chi.URLParam(r, "model_key"), p.UserID, limit+1, offset)
 	if err != nil {
 		writeReviewError(w, err)
 		return
@@ -99,16 +64,14 @@ func (deps ServerDeps) handleListTrainingReviewFrames(w http.ResponseWriter, r *
 	result := map[string]any{"frames": frames, "has_more": more, "offset": offset, "owner_id": p.UserID}
 	if offset == 0 {
 		model := chi.URLParam(r, "model_key")
-		a, e := s.ReviewActivity(r.Context(), model, p.UserID)
+		a, e := deps.Store.ReviewActivity(r.Context(), model, p.UserID)
 		if e != nil {
 			writeStoreError(w, e)
 			return
 		}
 		result["scoring_job"] = reviewJobEcho(a.Score)
-		if training, ok := deps.trainingStore(); ok {
-			if status, e := training.GetTrainingModelStatus(r.Context(), model); e == nil {
-				result["active_version"] = status.ActiveModelVersion
-			}
+		if status, e := deps.Store.GetTrainingModelStatus(r.Context(), model); e == nil {
+			result["active_version"] = status.ActiveModelVersion
 		}
 	}
 	writeJSON(w, http.StatusOK, result)
@@ -116,11 +79,7 @@ func (deps ServerDeps) handleListTrainingReviewFrames(w http.ResponseWriter, r *
 
 // Open only an owned, active catalog resource through the managed upload root.
 func (deps ServerDeps) openReviewSource(ctx context.Context, id string, p requestPrincipal) (*os.File, domain.ResourceRecord, error) {
-	catalog, ok := deps.resourceCatalogStore()
-	if !ok {
-		return nil, domain.ResourceRecord{}, errors.New("resource catalog unavailable")
-	}
-	r, err := catalog.GetResourceForUser(ctx, id, p.UserID, p.OrgID)
+	r, err := deps.Store.GetResourceForUser(ctx, id, p.UserID, p.OrgID)
 	if err != nil {
 		return nil, r, err
 	}
@@ -171,10 +130,7 @@ func reviewSourceHash(file *os.File) (string, error) {
 }
 
 func (deps ServerDeps) handleCreateTrainingReviewFrame(w http.ResponseWriter, r *http.Request) {
-	s, p, ok := deps.reviewAccess(w, r)
-	if !ok {
-		return
-	}
+	p := principalFromRequest(r)
 	var req struct {
 		ResourceID            string                          `json:"resource_id"`
 		Proposals             []domain.TrainingReviewProposal `json:"proposals"`
@@ -242,7 +198,7 @@ func (deps ServerDeps) handleCreateTrainingReviewFrame(w http.ResponseWriter, r 
 		}
 		provenance = "Predictions from " + predictionSource.OriginalName
 	}
-	frame, err := s.CreateTrainingReviewFrame(r.Context(), domain.TrainingReviewFrame{ModelKey: chi.URLParam(r, "model_key"), ResourceID: resource.ResourceID, OwnerUserID: p.UserID, SourceName: resource.OriginalName, SourceSHA256: hash, Width: config.Width, Height: config.Height, Provenance: provenance, Suggestion: suggestion, PredictionSource: predictionSource, Proposals: req.Proposals})
+	frame, err := deps.Store.CreateTrainingReviewFrame(r.Context(), domain.TrainingReviewFrame{ModelKey: chi.URLParam(r, "model_key"), ResourceID: resource.ResourceID, OwnerUserID: p.UserID, SourceName: resource.OriginalName, SourceSHA256: hash, Width: config.Width, Height: config.Height, Provenance: provenance, Suggestion: suggestion, PredictionSource: predictionSource, Proposals: req.Proposals})
 	if err != nil {
 		writeReviewError(w, err)
 		return
@@ -251,10 +207,7 @@ func (deps ServerDeps) handleCreateTrainingReviewFrame(w http.ResponseWriter, r 
 }
 
 func (deps ServerDeps) handleUpdateTrainingReviewFrame(w http.ResponseWriter, r *http.Request) {
-	s, p, ok := deps.reviewAccess(w, r)
-	if !ok {
-		return
-	}
+	p := principalFromRequest(r)
 	var req domain.UpdateTrainingReviewInput
 	if !decodeJSON(w, r, &req) {
 		return
@@ -262,7 +215,7 @@ func (deps ServerDeps) handleUpdateTrainingReviewFrame(w http.ResponseWriter, r 
 	req.FrameID = chi.URLParam(r, "frame_id")
 	req.ModelKey = chi.URLParam(r, "model_key")
 	req.UserID = p.UserID
-	receipt, err := s.UpdateTrainingReviewFrame(r.Context(), req)
+	receipt, err := deps.Store.UpdateTrainingReviewFrame(r.Context(), req)
 	if err != nil {
 		writeReviewError(w, err)
 		return
@@ -294,11 +247,8 @@ func ifNoneMatch(header, etag string) bool {
 }
 
 func (deps ServerDeps) handleTrainingReviewImage(w http.ResponseWriter, r *http.Request) {
-	s, p, ok := deps.reviewAccess(w, r)
-	if !ok {
-		return
-	}
-	frame, err := s.GetTrainingReviewFrame(r.Context(), chi.URLParam(r, "frame_id"), chi.URLParam(r, "model_key"), p.UserID)
+	p := principalFromRequest(r)
+	frame, err := deps.Store.GetTrainingReviewFrame(r.Context(), chi.URLParam(r, "frame_id"), chi.URLParam(r, "model_key"), p.UserID)
 	if err != nil {
 		writeReviewError(w, err)
 		return
@@ -369,11 +319,8 @@ func reviewImageDerivative(ctx context.Context, source io.Reader) ([]byte, error
 }
 
 func (deps ServerDeps) handleTrainingReviewLabels(w http.ResponseWriter, r *http.Request) {
-	s, p, ok := deps.reviewAccess(w, r)
-	if !ok {
-		return
-	}
-	f, err := s.GetTrainingReviewFrame(r.Context(), chi.URLParam(r, "frame_id"), chi.URLParam(r, "model_key"), p.UserID)
+	p := principalFromRequest(r)
+	f, err := deps.Store.GetTrainingReviewFrame(r.Context(), chi.URLParam(r, "frame_id"), chi.URLParam(r, "model_key"), p.UserID)
 	if err != nil {
 		writeReviewError(w, err)
 		return

@@ -413,6 +413,7 @@ def test_pr_ci_workflow_covers_release_gates() -> None:
     assert "pnpm --dir frontend test:smoke" in workflow
     for target in (
         "control-lint",
+        "control-generate-check",
         "control-test",
         "deepagents-test",
         "deepagents-autonomy-test",

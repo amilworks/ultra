@@ -159,41 +159,15 @@ func removePieces(ctx context.Context, folder string) bool {
 // An upload that rested too long is cancelled first, so that a browser which comes back starts it anew.
 func (s *Service) SweepUploads(ctx context.Context, limit int) (int, error) {
 	root := filepath.Join(s.root, piecesFolder)
-	folder, err := os.Open(root)
-	if errors.Is(err, os.ErrNotExist) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, err
-	}
-	defer folder.Close()
-	removed := 0
-	for {
-		sessionIDs, err := folder.Readdirnames(256)
-		if errors.Is(err, io.EOF) {
-			return removed, nil
-		}
-		if err != nil {
-			return removed, err
-		}
+	return sweep(ctx, root, limit, func(sessionIDs []string) ([]string, error) {
 		statuses, err := s.store.CloseIdleUploadSessions(ctx, sessionIDs, idleUpload)
-		if err != nil {
-			return removed, err
-		}
-		for _, sessionID := range sessionIDs {
-			pieces := filepath.Join(root, sessionID)
+		return slices.DeleteFunc(sessionIDs, func(sessionID string) bool {
 			status, known := statuses[sessionID]
-			if !uploadIsOver(status, known, pieces) {
-				continue
-			}
-			if removed == limit || ctx.Err() != nil {
-				return removed, ctx.Err()
-			}
-			if s.removeUpload(ctx, sessionID, pieces) {
-				removed++
-			}
-		}
-	}
+			return !uploadIsOver(status, known, filepath.Join(root, sessionID))
+		}), err
+	}, func(sessionID string) bool {
+		return s.removeUpload(ctx, sessionID, filepath.Join(root, sessionID))
+	})
 }
 
 func uploadIsOver(status string, known bool, pieces string) bool {
@@ -202,6 +176,75 @@ func uploadIsOver(status string, known bool, pieces string) bool {
 	}
 	info, err := os.Lstat(pieces)
 	return err == nil && time.Since(info.ModTime()) > idleUpload
+}
+
+// SweepFolders removes the folders, such as OME-Zarr images, whose upload is over without having made them a resource.
+// One that the database does not know at all stays: it can be newer than a database that was restored from a backup.
+func (s *Service) SweepFolders(ctx context.Context, limit int) (int, error) {
+	return sweep(ctx, filepath.Join(s.root, BundlesDir), limit, func(folderIDs []string) ([]string, error) {
+		return s.store.AbandonedFolders(ctx, folderIDs, idleUpload)
+	}, func(folderID string) bool {
+		if err := s.removeFolder(ctx, folderID); err != nil {
+			slog.WarnContext(ctx, "the folder of an upload that is over was not removed", "resource_id", folderID, "error", err)
+			return false
+		}
+		return true
+	})
+}
+
+// removeFolder removes a folder that is no resource. The notes of an adoption say that it is one, or becomes one now.
+func (s *Service) removeFolder(ctx context.Context, folderID string) error {
+	root, err := os.OpenRoot(s.root)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	lock, err := tryLock(ctx, root, folderID)
+	if err != nil {
+		return err
+	}
+	defer lock.drop()
+	entry := adoption{ResourceID: folderID}
+	for _, note := range []string{entry.note(), entry.ownerNote()} {
+		if _, err := root.Lstat(note); !errors.Is(err, os.ErrNotExist) {
+			return errors.Join(fmt.Errorf("%s belongs to it", note), err)
+		}
+	}
+	return root.RemoveAll(filepath.Join(BundlesDir, folderID))
+}
+
+// sweep goes through the names in folder and removes those that over returns. It stops at limit, or when ctx ends.
+func sweep(
+	ctx context.Context, folder string, limit int, over func(names []string) ([]string, error), remove func(name string) bool,
+) (removed int, err error) {
+	uploads, err := os.Open(folder)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer uploads.Close()
+	for {
+		names, err := uploads.Readdirnames(256)
+		if errors.Is(err, io.EOF) {
+			return removed, nil
+		}
+		if err == nil {
+			names, err = over(names)
+		}
+		if err != nil {
+			return removed, err
+		}
+		for _, name := range names {
+			if removed == limit || ctx.Err() != nil {
+				return removed, ctx.Err()
+			}
+			if remove(name) {
+				removed++
+			}
+		}
+	}
 }
 
 // sweepStaged removes content that was never completed. Content with a recovery file belongs to Recover.
@@ -221,7 +264,7 @@ func (s *Service) sweepStaged() error {
 			continue
 		}
 		resourceID, _, _ := strings.Cut(file.Name(), "__")
-		if _, err := os.Lstat(filepath.Join(s.root, RecoveryDir, RecoveryName(resourceID))); errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Lstat(filepath.Join(s.root, adoption{ResourceID: resourceID}.note())); errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, os.Remove(filepath.Join(folder, file.Name())))
 		}
 	}
@@ -232,9 +275,10 @@ func (s *Service) sweepStaged() error {
 func (s *Service) Sweep(ctx context.Context) (removed int, err error) {
 	pass, cancel := context.WithTimeout(ctx, sweepMaxTime)
 	defer cancel()
-	removed, err = s.SweepUploads(pass, sweepMaxUploads)
-	if pass.Err() != nil {
+	uploads, uploadErr := s.SweepUploads(pass, sweepMaxUploads)
+	folders, folderErr := s.SweepFolders(pass, sweepMaxUploads)
+	if err = errors.Join(uploadErr, folderErr); pass.Err() != nil {
 		err = nil
 	}
-	return removed, errors.Join(err, s.sweepStaged())
+	return uploads + folders, errors.Join(err, s.sweepStaged())
 }

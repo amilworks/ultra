@@ -363,7 +363,6 @@ export type TrainingModelVersionListResponse = {
 };
 
 export type TrainingVersionPromoteRequest = {
-  note?: string | null;
   // Required by the server when promoting canary -> active while the gold
   // set's held-out slice is pending (plan section 8.2); audited.
   override_reason?: string | null;
@@ -371,7 +370,6 @@ export type TrainingVersionPromoteRequest = {
 
 export type TrainingVersionRollbackRequest = {
   target_version_id?: string | null;
-  note?: string | null;
 };
 
 export type PrairieStatusResponse = {
@@ -468,9 +466,10 @@ export type TrainingCanaryEcho = {
   drift_note?: string | null;
 };
 
+// Something that happened to the model, in the words of the training page. The server sends the newest 20.
 export type TrainingRecentEvent = {
   ts: string;
-  kind: string;
+  kind: string; // such as "added" or "benchmark_failed"; "<job type>.failed" for a job
   version_id?: string;
   gold_hash_short?: string;
   report_uri?: string;
@@ -515,6 +514,8 @@ export type GateGuardrailsWire = {
   reasons?: string[];
   clauses?: GateClauseWire[];
   benchmarked_at?: string | null;
+  // The version that was in use then, and that it was compared with.
+  baseline_version_id?: string;
   gold_set_version?: number | null;
   gold_set_content_hash?: string | null;
   report_uri?: string | null;

@@ -52,269 +52,52 @@ func (q *Queries) AppendUploadSessionEvent(ctx context.Context, arg AppendUpload
 	return i, err
 }
 
-const countResourcesForUser = `-- name: CountResourcesForUser :one
-WITH visible_resources AS (
-  SELECT r.resource_id, r.original_name, r.content_type, r.sha256, r.source_uri, r.project_id,
-         r.source_type, r.resource_kind, r.status AS resource_status, r.metadata,
-         (
-           r.owner_user_id = $1
-           AND (COALESCE(r.owner_org_id, '') = '' OR r.owner_org_id = $2)
-         ) AS is_owner,
-         (
-           SELECT count(*)::bigint
-           FROM control_resource_share_grants g
-           WHERE g.resource_id = r.resource_id
-             AND g.status = 'active'
-         ) AS active_owner_grant_count,
-         (
-           SELECT count(*)::bigint
-           FROM control_resource_share_grants g
-           WHERE g.resource_id = r.resource_id
-             AND g.status = 'active'
-             AND COALESCE(g.grantee_user_id, '') = '__public__'
-         ) AS active_public_grant_count,
-         (
-           SELECT count(*)::bigint
-           FROM control_resource_share_grants g
-           WHERE g.resource_id = r.resource_id
-             AND g.status = 'active'
-             AND (
-               (
-                 COALESCE(g.grantee_user_id, '') <> ''
-                 AND g.grantee_user_id = $1
-                 AND (COALESCE(g.grantee_org_id, '') = '' OR g.grantee_org_id = $2)
-               )
-               OR (
-                 COALESCE(g.grantee_user_id, '') = ''
-                 AND COALESCE(g.grantee_org_id, '') <> ''
-                 AND g.grantee_org_id = $2
-               )
-             )
-         ) AS active_matching_grant_count
-  FROM control_resources r
-  LEFT JOIN control_resource_search_documents sd ON sd.resource_id = r.resource_id
-  WHERE (
-      (
-        r.owner_user_id = $1
-        AND (COALESCE(r.owner_org_id, '') = '' OR r.owner_org_id = $2)
-      )
-      OR (
-        r.status = 'active'
-        AND EXISTS (
-          SELECT 1
-          FROM control_resource_share_grants g
-          WHERE g.resource_id = r.resource_id
-            AND g.status = 'active'
-            AND (
-              COALESCE(g.grantee_user_id, '') = '__public__'
-              OR
-              (
-                COALESCE(g.grantee_user_id, '') <> ''
-                AND g.grantee_user_id = $1
-                AND (COALESCE(g.grantee_org_id, '') = '' OR g.grantee_org_id = $2)
-              )
-              OR (
-                COALESCE(g.grantee_user_id, '') = ''
-                AND COALESCE(g.grantee_org_id, '') <> ''
-                AND g.grantee_org_id = $2
-              )
-            )
-        )
-      )
-    )
-    AND r.status = $3
-    AND ($4::text = '' OR r.resource_kind = $4)
-    AND ($5::text = '' OR r.source_type = $5)
-    AND ($6::text = '' OR r.project_id = $6)
-    AND (
-      $7::text = ''
-      OR sd.search_vector @@ plainto_tsquery('simple', $7::text)
-      OR lower(COALESCE(sd.search_text, '')) LIKE '%' || lower($7::text) || '%'
-    )
-    AND ($15::bool = false OR r.resource_id = ANY($16::text[]))
-    AND (
-      cardinality($8::text[]) = 0
-      OR COALESCE(r.metadata->'tag_keys', '[]'::jsonb) ?& $8::text[]
-    )
-    AND (
-      cardinality($9::text[]) = 0
-      OR NOT EXISTS (
-        SELECT 1
-        FROM unnest($9::text[]) AS metadata_filters(filter)
-        CROSS JOIN LATERAL (
-          SELECT split_part(metadata_filters.filter, ':', 1) AS path,
-                 split_part(metadata_filters.filter, ':', 2) AS operator,
-                 substring(metadata_filters.filter from '^[^:]*:[^:]*:(.*)$') AS expected
-        ) mf
-        CROSS JOIN LATERAL (
-          SELECT r.metadata #> regexp_split_to_array(mf.path, E'\\.') AS actual_json,
-                 r.metadata #>> regexp_split_to_array(mf.path, E'\\.') AS actual_text
-        ) mv
-        WHERE NOT (
-          (mf.operator = 'exists' AND mv.actual_json IS NOT NULL)
-          OR (mf.operator = 'eq' AND lower(COALESCE(mv.actual_text, '')) = lower(mf.expected))
-          OR (mf.operator = 'contains' AND lower(COALESCE(mv.actual_text, mv.actual_json::text, '')) LIKE '%' || lower(mf.expected) || '%')
-          OR (mf.operator = 'lt' AND CASE WHEN mv.actual_text ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' AND mf.expected ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' THEN mv.actual_text::numeric < mf.expected::numeric ELSE false END)
-          OR (mf.operator = 'lte' AND CASE WHEN mv.actual_text ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' AND mf.expected ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' THEN mv.actual_text::numeric <= mf.expected::numeric ELSE false END)
-          OR (mf.operator = 'gt' AND CASE WHEN mv.actual_text ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' AND mf.expected ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' THEN mv.actual_text::numeric > mf.expected::numeric ELSE false END)
-          OR (mf.operator = 'gte' AND CASE WHEN mv.actual_text ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' AND mf.expected ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' THEN mv.actual_text::numeric >= mf.expected::numeric ELSE false END)
-        )
-      )
-    )
-    AND ($10::timestamptz IS NULL OR r.created_at >= $10)
-    AND ($11::timestamptz IS NULL OR r.created_at <= $11)
-    AND (
-      $12::text = ''
-      OR $12::text = 'all'
-      OR ($12::text = 'caption_ready' AND lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,status}', '')) IN ('succeeded', 'completed'))
-      OR ($12::text = 'metadata_ready' AND lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,status}', '')) IN ('succeeded', 'completed'))
-      OR ($12::text = 'tags_ready' AND lower(COALESCE(r.metadata #>> '{data_agent,batch_tag_resources,status}', '')) IN ('succeeded', 'completed'))
-      OR ($12::text = 'qc_complete' AND lower(COALESCE(r.metadata #>> '{data_agent,quality_check_resources,status}', '')) IN ('succeeded', 'completed'))
-      OR ($12::text = 'dedupe_checked' AND lower(COALESCE(r.metadata #>> '{data_agent,deduplicate_resources,status}', '')) IN ('succeeded', 'completed'))
-      OR ($12::text = 'organization_ready' AND lower(COALESCE(r.metadata #>> '{data_agent,organize_resources,status}', '')) IN ('succeeded', 'completed'))
-      OR ($12::text = 'data_agent_ready' AND (
-        lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,status}', '')) IN ('succeeded', 'completed')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,status}', '')) IN ('succeeded', 'completed')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,batch_tag_resources,status}', '')) IN ('succeeded', 'completed')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,quality_check_resources,status}', '')) IN ('succeeded', 'completed')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,deduplicate_resources,status}', '')) IN ('succeeded', 'completed')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,organize_resources,status}', '')) IN ('succeeded', 'completed')
-      ))
-      OR ($12::text = 'needs_caption' AND lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,status}', '')) NOT IN ('succeeded', 'completed'))
-      OR ($12::text = 'needs_metadata' AND lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,status}', '')) NOT IN ('succeeded', 'completed'))
-      OR ($12::text = 'data_agent_failed' AND (
-        lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,status}', '')) IN ('failed', 'error')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,status}', '')) IN ('failed', 'error')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,batch_tag_resources,status}', '')) IN ('failed', 'error')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,quality_check_resources,status}', '')) IN ('failed', 'error')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,deduplicate_resources,status}', '')) IN ('failed', 'error')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,organize_resources,status}', '')) IN ('failed', 'error')
-      ))
-    )
-    AND (
-      cardinality($14::text[]) = 0
-      OR NOT EXISTS (
-        SELECT 1
-        FROM unnest($14::text[]) AS descriptor_filters(filter)
-        WHERE NOT (
-          COALESCE(r.metadata->'tag_keys', '[]'::jsonb) ? lower(descriptor_filters.filter)
-          OR lower(COALESCE(r.metadata->>'label', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata->>'descriptor', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata->>'scientific_descriptor', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata->>'diagnosis', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata->>'modality', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata->>'organism', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata->>'species', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,caption}', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,summary}', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,caption}', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,summary}', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,label}', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,descriptor}', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,scientific_descriptor}', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata #>> '{data_agent,quality_check_resources,summary}', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata #>> '{data_agent,organize_resources,summary}', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.metadata->'labels') = 'array' THEN r.metadata->'labels' ELSE '[]'::jsonb END) AS descriptor_values(value)
-            WHERE lower(descriptor_values.value) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          )
-          OR EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.metadata->'descriptors') = 'array' THEN r.metadata->'descriptors' ELSE '[]'::jsonb END) AS descriptor_values(value)
-            WHERE lower(descriptor_values.value) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          )
-          OR EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.metadata->'scientific_descriptors') = 'array' THEN r.metadata->'scientific_descriptors' ELSE '[]'::jsonb END) AS descriptor_values(value)
-            WHERE lower(descriptor_values.value) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          )
-          OR EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.metadata->'diagnoses') = 'array' THEN r.metadata->'diagnoses' ELSE '[]'::jsonb END) AS descriptor_values(value)
-            WHERE lower(descriptor_values.value) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          )
-          OR EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.metadata #> '{data_agent,extract_metadata,labels}') = 'array' THEN r.metadata #> '{data_agent,extract_metadata,labels}' ELSE '[]'::jsonb END) AS descriptor_values(value)
-            WHERE lower(descriptor_values.value) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          )
-          OR EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.metadata #> '{data_agent,extract_metadata,descriptors}') = 'array' THEN r.metadata #> '{data_agent,extract_metadata,descriptors}' ELSE '[]'::jsonb END) AS descriptor_values(value)
-            WHERE lower(descriptor_values.value) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          )
-          OR EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.metadata #> '{data_agent,extract_metadata,scientific_descriptors}') = 'array' THEN r.metadata #> '{data_agent,extract_metadata,scientific_descriptors}' ELSE '[]'::jsonb END) AS descriptor_values(value)
-            WHERE lower(descriptor_values.value) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          )
-        )
-      )
-    )
-),
-summarized_resources AS (
-  SELECT resource_id, original_name, content_type, sha256, source_uri, project_id, source_type,
-         resource_kind, resource_status, metadata,
-         CASE
-           WHEN active_public_grant_count > 0 THEN 'public'
-           WHEN is_owner AND active_owner_grant_count > 0 THEN 'shared_by_me'
-           WHEN NOT is_owner AND active_matching_grant_count > 0 THEN 'shared_with_me'
-           ELSE 'private'
-         END::text AS share_status
-  FROM visible_resources
-)
-SELECT count(*)::bigint
-FROM summarized_resources
-WHERE (
-    $13::text = ''
-    OR $13::text = 'all'
-    OR share_status = $13
-    OR ($13::text = 'shared' AND share_status IN ('shared_by_me', 'shared_with_me', 'public'))
-  )
+const completeRun = `-- name: CompleteRun :one
+UPDATE control_runs
+SET status = 'succeeded',
+    response_text = $2,
+    error = NULL,
+    updated_at = $3,
+    completed_at = $3
+WHERE run_id = $1
+  AND status NOT IN ('succeeded', 'failed', 'canceled')
+RETURNING run_id, thread_id, user_id, goal, status, workflow_kind, mode, current_node, parent_run_id, planner_version, agent_role, trace_group_id, checkpoint_id, checkpoint_state, budget_state, response_text, error, created_at, updated_at, started_at, completed_at, metadata
 `
 
-type CountResourcesForUserParams struct {
-	OwnerUserID string             `json:"owner_user_id"`
-	OwnerOrgID  pgtype.Text        `json:"owner_org_id"`
-	Status      string             `json:"status"`
-	Column4     string             `json:"column_4"`
-	Column5     string             `json:"column_5"`
-	Column6     string             `json:"column_6"`
-	Column7     string             `json:"column_7"`
-	Column8     []string           `json:"column_8"`
-	Column9     []string           `json:"column_9"`
-	Column10    pgtype.Timestamptz `json:"column_10"`
-	Column11    pgtype.Timestamptz `json:"column_11"`
-	Column12    string             `json:"column_12"`
-	Column13    string             `json:"column_13"`
-	Column14    []string           `json:"column_14"`
-	Column15    bool               `json:"column_15"`
-	Column16    []string           `json:"column_16"`
+type CompleteRunParams struct {
+	RunID        string             `json:"run_id"`
+	ResponseText pgtype.Text        `json:"response_text"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
 }
 
-func (q *Queries) CountResourcesForUser(ctx context.Context, arg CountResourcesForUserParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countResourcesForUser,
-		arg.OwnerUserID,
-		arg.OwnerOrgID,
-		arg.Status,
-		arg.Column4,
-		arg.Column5,
-		arg.Column6,
-		arg.Column7,
-		arg.Column8,
-		arg.Column9,
-		arg.Column10,
-		arg.Column11,
-		arg.Column12,
-		arg.Column13,
-		arg.Column14,
-		arg.Column15,
-		arg.Column16,
+func (q *Queries) CompleteRun(ctx context.Context, arg CompleteRunParams) (ControlRun, error) {
+	row := q.db.QueryRow(ctx, completeRun, arg.RunID, arg.ResponseText, arg.UpdatedAt)
+	var i ControlRun
+	err := row.Scan(
+		&i.RunID,
+		&i.ThreadID,
+		&i.UserID,
+		&i.Goal,
+		&i.Status,
+		&i.WorkflowKind,
+		&i.Mode,
+		&i.CurrentNode,
+		&i.ParentRunID,
+		&i.PlannerVersion,
+		&i.AgentRole,
+		&i.TraceGroupID,
+		&i.CheckpointID,
+		&i.CheckpointState,
+		&i.BudgetState,
+		&i.ResponseText,
+		&i.Error,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.StartedAt,
+		&i.CompletedAt,
+		&i.Metadata,
 	)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
+	return i, err
 }
 
 const countThreads = `-- name: CountThreads :one
@@ -704,6 +487,51 @@ func (q *Queries) FindActiveResourceByShaForUser(ctx context.Context, arg FindAc
 	return i, err
 }
 
+const findRunByIdempotencyKey = `-- name: FindRunByIdempotencyKey :one
+SELECT run_id, thread_id, user_id, goal, status, workflow_kind, mode, current_node, parent_run_id, planner_version, agent_role, trace_group_id, checkpoint_id, checkpoint_state, budget_state, response_text, error, created_at, updated_at, started_at, completed_at, metadata FROM control_runs
+WHERE thread_id = $1
+  AND user_id = $2
+  AND metadata->>'idempotency_key' = $3::text
+ORDER BY created_at ASC
+LIMIT 1
+`
+
+type FindRunByIdempotencyKeyParams struct {
+	ThreadID       string `json:"thread_id"`
+	UserID         string `json:"user_id"`
+	IdempotencyKey string `json:"idempotency_key"`
+}
+
+func (q *Queries) FindRunByIdempotencyKey(ctx context.Context, arg FindRunByIdempotencyKeyParams) (ControlRun, error) {
+	row := q.db.QueryRow(ctx, findRunByIdempotencyKey, arg.ThreadID, arg.UserID, arg.IdempotencyKey)
+	var i ControlRun
+	err := row.Scan(
+		&i.RunID,
+		&i.ThreadID,
+		&i.UserID,
+		&i.Goal,
+		&i.Status,
+		&i.WorkflowKind,
+		&i.Mode,
+		&i.CurrentNode,
+		&i.ParentRunID,
+		&i.PlannerVersion,
+		&i.AgentRole,
+		&i.TraceGroupID,
+		&i.CheckpointID,
+		&i.CheckpointState,
+		&i.BudgetState,
+		&i.ResponseText,
+		&i.Error,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.StartedAt,
+		&i.CompletedAt,
+		&i.Metadata,
+	)
+	return i, err
+}
+
 const getArtifact = `-- name: GetArtifact :one
 SELECT artifact_id, run_id, thread_id, kind, path, source_path, preview_path, title, result_group_id, mime_type, size_bytes, sha256, storage_uri, tool_name, category, created_at, updated_at, metadata FROM control_artifacts WHERE artifact_id = $1
 `
@@ -789,73 +617,6 @@ type GetResourceForOwnerParams struct {
 
 func (q *Queries) GetResourceForOwner(ctx context.Context, arg GetResourceForOwnerParams) (ControlResource, error) {
 	row := q.db.QueryRow(ctx, getResourceForOwner, arg.ResourceID, arg.OwnerUserID, arg.OwnerOrgID)
-	var i ControlResource
-	err := row.Scan(
-		&i.ResourceID,
-		&i.OwnerUserID,
-		&i.OwnerOrgID,
-		&i.OwnerRole,
-		&i.OriginalName,
-		&i.ContentType,
-		&i.SizeBytes,
-		&i.Sha256,
-		&i.StorageUri,
-		&i.StoragePath,
-		&i.SourceType,
-		&i.ResourceKind,
-		&i.SourceUri,
-		&i.ProjectID,
-		&i.Status,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.DeletedAt,
-		&i.RetentionExpiresAt,
-		&i.Metadata,
-	)
-	return i, err
-}
-
-const getResourceForUser = `-- name: GetResourceForUser :one
-SELECT r.resource_id, r.owner_user_id, r.owner_org_id, r.owner_role, r.original_name, r.content_type, r.size_bytes, r.sha256, r.storage_uri, r.storage_path, r.source_type, r.resource_kind, r.source_uri, r.project_id, r.status, r.created_at, r.updated_at, r.deleted_at, r.retention_expires_at, r.metadata
-FROM control_resources r
-WHERE r.resource_id = $1
-  AND (
-    (
-      r.owner_user_id = $2
-      AND (COALESCE(r.owner_org_id, '') = '' OR r.owner_org_id = $3)
-    )
-    OR EXISTS (
-      SELECT 1
-      FROM control_resource_share_grants g
-      WHERE g.resource_id = r.resource_id
-        AND g.status = 'active'
-        AND (
-          COALESCE(g.grantee_user_id, '') = '__public__'
-          OR
-          (
-            COALESCE(g.grantee_user_id, '') <> ''
-            AND g.grantee_user_id = $2
-            AND (COALESCE(g.grantee_org_id, '') = '' OR g.grantee_org_id = $3)
-          )
-          OR (
-            COALESCE(g.grantee_user_id, '') = ''
-            AND COALESCE(g.grantee_org_id, '') <> ''
-            AND g.grantee_org_id = $3
-          )
-        )
-    )
-  )
-  AND r.status = 'active'
-`
-
-type GetResourceForUserParams struct {
-	ResourceID  string      `json:"resource_id"`
-	OwnerUserID string      `json:"owner_user_id"`
-	OwnerOrgID  pgtype.Text `json:"owner_org_id"`
-}
-
-func (q *Queries) GetResourceForUser(ctx context.Context, arg GetResourceForUserParams) (ControlResource, error) {
-	row := q.db.QueryRow(ctx, getResourceForUser, arg.ResourceID, arg.OwnerUserID, arg.OwnerOrgID)
 	var i ControlResource
 	err := row.Scan(
 		&i.ResourceID,
@@ -1167,30 +928,19 @@ SELECT
   bytes_received,
   bytes_verified,
   bytes_committed,
-  (
-    (total_bytes > 0 AND bytes_committed >= total_bytes)
-    OR (
-      total_bytes = 0
-      AND EXISTS (
-        SELECT 1 FROM control_upload_session_files
-        WHERE control_upload_session_files.session_id = s.session_id
-      )
-      AND NOT EXISTS (
-        SELECT 1 FROM control_upload_session_files
-        WHERE control_upload_session_files.session_id = s.session_id
-          AND control_upload_session_files.status <> 'completed'
-      )
-    )
-  ) AS all_complete
+  COALESCE((
+    SELECT bool_and(control_upload_session_files.status = 'completed') FROM control_upload_session_files
+    WHERE control_upload_session_files.session_id = s.session_id
+  ), false)::boolean AS all_complete
 FROM control_upload_sessions AS s
 WHERE s.session_id = $1
 `
 
 type GetUploadSessionTotalsRow struct {
-	BytesReceived  int64       `json:"bytes_received"`
-	BytesVerified  int64       `json:"bytes_verified"`
-	BytesCommitted int64       `json:"bytes_committed"`
-	AllComplete    pgtype.Bool `json:"all_complete"`
+	BytesReceived  int64 `json:"bytes_received"`
+	BytesVerified  int64 `json:"bytes_verified"`
+	BytesCommitted int64 `json:"bytes_committed"`
+	AllComplete    bool  `json:"all_complete"`
 }
 
 func (q *Queries) GetUploadSessionTotals(ctx context.Context, sessionID string) (GetUploadSessionTotalsRow, error) {
@@ -1208,7 +958,7 @@ func (q *Queries) GetUploadSessionTotals(ctx context.Context, sessionID string) 
 const insertThreadMessage = `-- name: InsertThreadMessage :one
 INSERT INTO control_thread_messages (message_id, thread_id, role, content, created_at, metadata, run_id)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
-RETURNING message_id, thread_id, role, content, created_at, metadata, run_id
+RETURNING message_id, thread_id, role, content, created_at, metadata, run_id, removed_at
 `
 
 type InsertThreadMessageParams struct {
@@ -1240,6 +990,7 @@ func (q *Queries) InsertThreadMessage(ctx context.Context, arg InsertThreadMessa
 		&i.CreatedAt,
 		&i.Metadata,
 		&i.RunID,
+		&i.RemovedAt,
 	)
 	return i, err
 }
@@ -1393,356 +1144,6 @@ func (q *Queries) ListResources(ctx context.Context, arg ListResourcesParams) ([
 	return items, nil
 }
 
-const listResourcesForUser = `-- name: ListResourcesForUser :many
-WITH visible_resources AS (
-  SELECT r.resource_id, r.owner_user_id, r.owner_org_id, r.owner_role, r.original_name,
-         r.content_type, r.size_bytes, r.sha256, r.storage_uri, r.storage_path,
-         r.source_type, r.resource_kind, r.source_uri, r.project_id, r.status AS resource_status,
-         r.created_at, r.updated_at, r.deleted_at, r.retention_expires_at, r.metadata,
-         (
-           r.owner_user_id = $1
-           AND (COALESCE(r.owner_org_id, '') = '' OR r.owner_org_id = $2)
-         ) AS is_owner,
-         (
-           SELECT count(*)::bigint
-           FROM control_resource_share_grants g
-           WHERE g.resource_id = r.resource_id
-             AND g.status = 'active'
-         ) AS active_owner_grant_count,
-         (
-           SELECT count(*)::bigint
-           FROM control_resource_share_grants g
-           WHERE g.resource_id = r.resource_id
-             AND g.status = 'active'
-             AND COALESCE(g.grantee_user_id, '') = '__public__'
-         ) AS active_public_grant_count,
-         (
-           SELECT count(*)::bigint
-           FROM control_resource_share_grants g
-           WHERE g.resource_id = r.resource_id
-             AND g.status = 'active'
-             AND (
-               (
-                 COALESCE(g.grantee_user_id, '') <> ''
-                 AND g.grantee_user_id = $1
-                 AND (COALESCE(g.grantee_org_id, '') = '' OR g.grantee_org_id = $2)
-               )
-               OR (
-                 COALESCE(g.grantee_user_id, '') = ''
-                 AND COALESCE(g.grantee_org_id, '') <> ''
-                 AND g.grantee_org_id = $2
-               )
-             )
-         ) AS active_matching_grant_count
-  FROM control_resources r
-  LEFT JOIN control_resource_search_documents sd ON sd.resource_id = r.resource_id
-  WHERE (
-      (
-        r.owner_user_id = $1
-        AND (COALESCE(r.owner_org_id, '') = '' OR r.owner_org_id = $2)
-      )
-      OR (
-        r.status = 'active'
-        AND EXISTS (
-          SELECT 1
-          FROM control_resource_share_grants g
-          WHERE g.resource_id = r.resource_id
-            AND g.status = 'active'
-            AND (
-              COALESCE(g.grantee_user_id, '') = '__public__'
-              OR
-              (
-                COALESCE(g.grantee_user_id, '') <> ''
-                AND g.grantee_user_id = $1
-                AND (COALESCE(g.grantee_org_id, '') = '' OR g.grantee_org_id = $2)
-              )
-              OR (
-                COALESCE(g.grantee_user_id, '') = ''
-                AND COALESCE(g.grantee_org_id, '') <> ''
-                AND g.grantee_org_id = $2
-              )
-            )
-        )
-      )
-    )
-    AND r.status = $3
-    AND ($4::text = '' OR r.resource_kind = $4)
-    AND ($5::text = '' OR r.source_type = $5)
-    AND ($6::text = '' OR r.project_id = $6)
-    AND (
-      $7::text = ''
-      OR sd.search_vector @@ plainto_tsquery('simple', $7::text)
-      OR lower(COALESCE(sd.search_text, '')) LIKE '%' || lower($7::text) || '%'
-    )
-    AND ($15::bool = false OR r.resource_id = ANY($16::text[]))
-    AND (
-      cardinality($8::text[]) = 0
-      OR COALESCE(r.metadata->'tag_keys', '[]'::jsonb) ?& $8::text[]
-    )
-    AND (
-      cardinality($9::text[]) = 0
-      OR NOT EXISTS (
-        SELECT 1
-        FROM unnest($9::text[]) AS metadata_filters(filter)
-        CROSS JOIN LATERAL (
-          SELECT split_part(metadata_filters.filter, ':', 1) AS path,
-                 split_part(metadata_filters.filter, ':', 2) AS operator,
-                 substring(metadata_filters.filter from '^[^:]*:[^:]*:(.*)$') AS expected
-        ) mf
-        CROSS JOIN LATERAL (
-          SELECT r.metadata #> regexp_split_to_array(mf.path, E'\\.') AS actual_json,
-                 r.metadata #>> regexp_split_to_array(mf.path, E'\\.') AS actual_text
-        ) mv
-        WHERE NOT (
-          (mf.operator = 'exists' AND mv.actual_json IS NOT NULL)
-          OR (mf.operator = 'eq' AND lower(COALESCE(mv.actual_text, '')) = lower(mf.expected))
-          OR (mf.operator = 'contains' AND lower(COALESCE(mv.actual_text, mv.actual_json::text, '')) LIKE '%' || lower(mf.expected) || '%')
-          OR (mf.operator = 'lt' AND CASE WHEN mv.actual_text ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' AND mf.expected ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' THEN mv.actual_text::numeric < mf.expected::numeric ELSE false END)
-          OR (mf.operator = 'lte' AND CASE WHEN mv.actual_text ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' AND mf.expected ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' THEN mv.actual_text::numeric <= mf.expected::numeric ELSE false END)
-          OR (mf.operator = 'gt' AND CASE WHEN mv.actual_text ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' AND mf.expected ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' THEN mv.actual_text::numeric > mf.expected::numeric ELSE false END)
-          OR (mf.operator = 'gte' AND CASE WHEN mv.actual_text ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' AND mf.expected ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' THEN mv.actual_text::numeric >= mf.expected::numeric ELSE false END)
-        )
-      )
-    )
-    AND ($10::timestamptz IS NULL OR r.created_at >= $10)
-    AND ($11::timestamptz IS NULL OR r.created_at <= $11)
-    AND (
-      $12::text = ''
-      OR $12::text = 'all'
-      OR ($12::text = 'caption_ready' AND lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,status}', '')) IN ('succeeded', 'completed'))
-      OR ($12::text = 'metadata_ready' AND lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,status}', '')) IN ('succeeded', 'completed'))
-      OR ($12::text = 'tags_ready' AND lower(COALESCE(r.metadata #>> '{data_agent,batch_tag_resources,status}', '')) IN ('succeeded', 'completed'))
-      OR ($12::text = 'qc_complete' AND lower(COALESCE(r.metadata #>> '{data_agent,quality_check_resources,status}', '')) IN ('succeeded', 'completed'))
-      OR ($12::text = 'dedupe_checked' AND lower(COALESCE(r.metadata #>> '{data_agent,deduplicate_resources,status}', '')) IN ('succeeded', 'completed'))
-      OR ($12::text = 'organization_ready' AND lower(COALESCE(r.metadata #>> '{data_agent,organize_resources,status}', '')) IN ('succeeded', 'completed'))
-      OR ($12::text = 'data_agent_ready' AND (
-        lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,status}', '')) IN ('succeeded', 'completed')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,status}', '')) IN ('succeeded', 'completed')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,batch_tag_resources,status}', '')) IN ('succeeded', 'completed')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,quality_check_resources,status}', '')) IN ('succeeded', 'completed')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,deduplicate_resources,status}', '')) IN ('succeeded', 'completed')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,organize_resources,status}', '')) IN ('succeeded', 'completed')
-      ))
-      OR ($12::text = 'needs_caption' AND lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,status}', '')) NOT IN ('succeeded', 'completed'))
-      OR ($12::text = 'needs_metadata' AND lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,status}', '')) NOT IN ('succeeded', 'completed'))
-      OR ($12::text = 'data_agent_failed' AND (
-        lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,status}', '')) IN ('failed', 'error')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,status}', '')) IN ('failed', 'error')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,batch_tag_resources,status}', '')) IN ('failed', 'error')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,quality_check_resources,status}', '')) IN ('failed', 'error')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,deduplicate_resources,status}', '')) IN ('failed', 'error')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,organize_resources,status}', '')) IN ('failed', 'error')
-      ))
-    )
-    AND (
-      cardinality($14::text[]) = 0
-      OR NOT EXISTS (
-        SELECT 1
-        FROM unnest($14::text[]) AS descriptor_filters(filter)
-        WHERE NOT (
-          COALESCE(r.metadata->'tag_keys', '[]'::jsonb) ? lower(descriptor_filters.filter)
-          OR lower(COALESCE(r.metadata->>'label', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata->>'descriptor', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata->>'scientific_descriptor', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata->>'diagnosis', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata->>'modality', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata->>'organism', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata->>'species', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,caption}', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,summary}', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,caption}', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,summary}', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,label}', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,descriptor}', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,scientific_descriptor}', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata #>> '{data_agent,quality_check_resources,summary}', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata #>> '{data_agent,organize_resources,summary}', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.metadata->'labels') = 'array' THEN r.metadata->'labels' ELSE '[]'::jsonb END) AS descriptor_values(value)
-            WHERE lower(descriptor_values.value) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          )
-          OR EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.metadata->'descriptors') = 'array' THEN r.metadata->'descriptors' ELSE '[]'::jsonb END) AS descriptor_values(value)
-            WHERE lower(descriptor_values.value) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          )
-          OR EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.metadata->'scientific_descriptors') = 'array' THEN r.metadata->'scientific_descriptors' ELSE '[]'::jsonb END) AS descriptor_values(value)
-            WHERE lower(descriptor_values.value) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          )
-          OR EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.metadata->'diagnoses') = 'array' THEN r.metadata->'diagnoses' ELSE '[]'::jsonb END) AS descriptor_values(value)
-            WHERE lower(descriptor_values.value) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          )
-          OR EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.metadata #> '{data_agent,extract_metadata,labels}') = 'array' THEN r.metadata #> '{data_agent,extract_metadata,labels}' ELSE '[]'::jsonb END) AS descriptor_values(value)
-            WHERE lower(descriptor_values.value) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          )
-          OR EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.metadata #> '{data_agent,extract_metadata,descriptors}') = 'array' THEN r.metadata #> '{data_agent,extract_metadata,descriptors}' ELSE '[]'::jsonb END) AS descriptor_values(value)
-            WHERE lower(descriptor_values.value) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          )
-          OR EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.metadata #> '{data_agent,extract_metadata,scientific_descriptors}') = 'array' THEN r.metadata #> '{data_agent,extract_metadata,scientific_descriptors}' ELSE '[]'::jsonb END) AS descriptor_values(value)
-            WHERE lower(descriptor_values.value) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          )
-        )
-      )
-    )
-),
-summarized_resources AS (
-  SELECT resource_id, owner_user_id, owner_org_id, owner_role, original_name, content_type,
-         size_bytes, sha256, storage_uri, storage_path, source_type, resource_kind, source_uri,
-         project_id, resource_status, created_at, updated_at, deleted_at, retention_expires_at,
-         metadata,
-         CASE
-           WHEN active_public_grant_count > 0 THEN 'public'
-           WHEN is_owner AND active_owner_grant_count > 0 THEN 'shared_by_me'
-           WHEN NOT is_owner AND active_matching_grant_count > 0 THEN 'shared_with_me'
-           ELSE 'private'
-         END::text AS share_status,
-         CASE
-           WHEN active_public_grant_count > 0 THEN active_public_grant_count
-           WHEN is_owner THEN active_owner_grant_count
-           ELSE active_matching_grant_count
-         END::bigint AS active_grant_count,
-         (active_public_grant_count = 0 AND is_owner AND active_owner_grant_count > 0)::bool AS shared_by_me,
-         (NOT is_owner AND active_matching_grant_count > 0)::bool AS shared_with_me
-  FROM visible_resources
-)
-SELECT resource_id, owner_user_id, owner_org_id, owner_role, original_name, content_type,
-       size_bytes, sha256, storage_uri, storage_path, source_type, resource_kind, source_uri,
-       project_id, resource_status AS status, created_at, updated_at, deleted_at, retention_expires_at, metadata,
-       share_status, active_grant_count, shared_by_me, shared_with_me
-FROM summarized_resources
-WHERE (
-    $13::text = ''
-    OR $13::text = 'all'
-    OR share_status = $13
-    OR ($13::text = 'shared' AND share_status IN ('shared_by_me', 'shared_with_me', 'public'))
-  )
-ORDER BY created_at DESC, resource_id ASC
-LIMIT $17 OFFSET $18
-`
-
-type ListResourcesForUserParams struct {
-	OwnerUserID string             `json:"owner_user_id"`
-	OwnerOrgID  pgtype.Text        `json:"owner_org_id"`
-	Status      string             `json:"status"`
-	Column4     string             `json:"column_4"`
-	Column5     string             `json:"column_5"`
-	Column6     string             `json:"column_6"`
-	Column7     string             `json:"column_7"`
-	Column8     []string           `json:"column_8"`
-	Column9     []string           `json:"column_9"`
-	Column10    pgtype.Timestamptz `json:"column_10"`
-	Column11    pgtype.Timestamptz `json:"column_11"`
-	Column12    string             `json:"column_12"`
-	Column13    string             `json:"column_13"`
-	Column14    []string           `json:"column_14"`
-	Column15    bool               `json:"column_15"`
-	Column16    []string           `json:"column_16"`
-	Limit       int32              `json:"limit"`
-	Offset      int32              `json:"offset"`
-}
-
-type ListResourcesForUserRow struct {
-	ResourceID         string             `json:"resource_id"`
-	OwnerUserID        string             `json:"owner_user_id"`
-	OwnerOrgID         pgtype.Text        `json:"owner_org_id"`
-	OwnerRole          pgtype.Text        `json:"owner_role"`
-	OriginalName       string             `json:"original_name"`
-	ContentType        pgtype.Text        `json:"content_type"`
-	SizeBytes          int64              `json:"size_bytes"`
-	Sha256             pgtype.Text        `json:"sha256"`
-	StorageUri         pgtype.Text        `json:"storage_uri"`
-	StoragePath        pgtype.Text        `json:"storage_path"`
-	SourceType         string             `json:"source_type"`
-	ResourceKind       string             `json:"resource_kind"`
-	SourceUri          pgtype.Text        `json:"source_uri"`
-	ProjectID          pgtype.Text        `json:"project_id"`
-	Status             string             `json:"status"`
-	CreatedAt          pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
-	DeletedAt          pgtype.Timestamptz `json:"deleted_at"`
-	RetentionExpiresAt pgtype.Timestamptz `json:"retention_expires_at"`
-	Metadata           []byte             `json:"metadata"`
-	ShareStatus        string             `json:"share_status"`
-	ActiveGrantCount   int64              `json:"active_grant_count"`
-	SharedByMe         bool               `json:"shared_by_me"`
-	SharedWithMe       bool               `json:"shared_with_me"`
-}
-
-func (q *Queries) ListResourcesForUser(ctx context.Context, arg ListResourcesForUserParams) ([]ListResourcesForUserRow, error) {
-	rows, err := q.db.Query(ctx, listResourcesForUser,
-		arg.OwnerUserID,
-		arg.OwnerOrgID,
-		arg.Status,
-		arg.Column4,
-		arg.Column5,
-		arg.Column6,
-		arg.Column7,
-		arg.Column8,
-		arg.Column9,
-		arg.Column10,
-		arg.Column11,
-		arg.Column12,
-		arg.Column13,
-		arg.Column14,
-		arg.Column15,
-		arg.Column16,
-		arg.Limit,
-		arg.Offset,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListResourcesForUserRow
-	for rows.Next() {
-		var i ListResourcesForUserRow
-		if err := rows.Scan(
-			&i.ResourceID,
-			&i.OwnerUserID,
-			&i.OwnerOrgID,
-			&i.OwnerRole,
-			&i.OriginalName,
-			&i.ContentType,
-			&i.SizeBytes,
-			&i.Sha256,
-			&i.StorageUri,
-			&i.StoragePath,
-			&i.SourceType,
-			&i.ResourceKind,
-			&i.SourceUri,
-			&i.ProjectID,
-			&i.Status,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.DeletedAt,
-			&i.RetentionExpiresAt,
-			&i.Metadata,
-			&i.ShareStatus,
-			&i.ActiveGrantCount,
-			&i.SharedByMe,
-			&i.SharedWithMe,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listRunArtifactsForUser = `-- name: ListRunArtifactsForUser :many
 SELECT a.artifact_id, a.run_id, a.thread_id, a.kind, a.path, a.source_path, a.preview_path, a.title, a.result_group_id, a.mime_type, a.size_bytes, a.sha256, a.storage_uri, a.tool_name, a.category, a.created_at, a.updated_at, a.metadata
 FROM control_artifacts a
@@ -1787,117 +1188,6 @@ func (q *Queries) ListRunArtifactsForUser(ctx context.Context, arg ListRunArtifa
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.Metadata,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listRunEventsAfter = `-- name: ListRunEventsAfter :many
-SELECT event_id, sequence_number, source_sequence, run_id, thread_id, event_kind, event_type, node_name, task_id, checkpoint_id, scope_id, agent_role, level, ts, message, payload
-FROM control_run_events
-WHERE run_id = $1 AND sequence_number > $2
-ORDER BY sequence_number ASC
-LIMIT $3
-`
-
-type ListRunEventsAfterParams struct {
-	RunID          string `json:"run_id"`
-	SequenceNumber int64  `json:"sequence_number"`
-	Limit          int32  `json:"limit"`
-}
-
-func (q *Queries) ListRunEventsAfter(ctx context.Context, arg ListRunEventsAfterParams) ([]ControlRunEvent, error) {
-	rows, err := q.db.Query(ctx, listRunEventsAfter, arg.RunID, arg.SequenceNumber, arg.Limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ControlRunEvent
-	for rows.Next() {
-		var i ControlRunEvent
-		if err := rows.Scan(
-			&i.EventID,
-			&i.SequenceNumber,
-			&i.SourceSequence,
-			&i.RunID,
-			&i.ThreadID,
-			&i.EventKind,
-			&i.EventType,
-			&i.NodeName,
-			&i.TaskID,
-			&i.CheckpointID,
-			&i.ScopeID,
-			&i.AgentRole,
-			&i.Level,
-			&i.Ts,
-			&i.Message,
-			&i.Payload,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listRunEventsAfterForUser = `-- name: ListRunEventsAfterForUser :many
-SELECT e.event_id, e.sequence_number, e.source_sequence, e.run_id, e.thread_id, e.event_kind, e.event_type, e.node_name, e.task_id, e.checkpoint_id, e.scope_id, e.agent_role, e.level, e.ts, e.message, e.payload
-FROM control_run_events e
-JOIN control_runs r ON r.run_id = e.run_id
-WHERE e.run_id = $1
-  AND r.user_id = $2
-  AND e.sequence_number > $3
-ORDER BY e.sequence_number ASC
-LIMIT $4
-`
-
-type ListRunEventsAfterForUserParams struct {
-	RunID          string `json:"run_id"`
-	UserID         string `json:"user_id"`
-	SequenceNumber int64  `json:"sequence_number"`
-	Limit          int32  `json:"limit"`
-}
-
-func (q *Queries) ListRunEventsAfterForUser(ctx context.Context, arg ListRunEventsAfterForUserParams) ([]ControlRunEvent, error) {
-	rows, err := q.db.Query(ctx, listRunEventsAfterForUser,
-		arg.RunID,
-		arg.UserID,
-		arg.SequenceNumber,
-		arg.Limit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ControlRunEvent
-	for rows.Next() {
-		var i ControlRunEvent
-		if err := rows.Scan(
-			&i.EventID,
-			&i.SequenceNumber,
-			&i.SourceSequence,
-			&i.RunID,
-			&i.ThreadID,
-			&i.EventKind,
-			&i.EventType,
-			&i.NodeName,
-			&i.TaskID,
-			&i.CheckpointID,
-			&i.ScopeID,
-			&i.AgentRole,
-			&i.Level,
-			&i.Ts,
-			&i.Message,
-			&i.Payload,
 		); err != nil {
 			return nil, err
 		}
@@ -1978,7 +1268,7 @@ func (q *Queries) ListRuns(ctx context.Context, arg ListRunsParams) ([]ControlRu
 }
 
 const listThreadMessages = `-- name: ListThreadMessages :many
-SELECT message_id, thread_id, role, content, created_at, metadata, run_id FROM control_thread_messages WHERE thread_id = $1 ORDER BY created_at ASC
+SELECT message_id, thread_id, role, content, created_at, metadata, run_id, removed_at FROM control_thread_messages WHERE thread_id = $1 ORDER BY created_at ASC
 `
 
 func (q *Queries) ListThreadMessages(ctx context.Context, threadID string) ([]ControlThreadMessage, error) {
@@ -1998,6 +1288,7 @@ func (q *Queries) ListThreadMessages(ctx context.Context, threadID string) ([]Co
 			&i.CreatedAt,
 			&i.Metadata,
 			&i.RunID,
+			&i.RemovedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -2010,11 +1301,12 @@ func (q *Queries) ListThreadMessages(ctx context.Context, threadID string) ([]Co
 }
 
 const listThreadMessagesForUser = `-- name: ListThreadMessagesForUser :many
-SELECT m.message_id, m.thread_id, m.role, m.content, m.created_at, m.metadata, m.run_id
+SELECT m.message_id, m.thread_id, m.role, m.content, m.created_at, m.metadata, m.run_id, m.removed_at
 FROM control_thread_messages m
 JOIN control_threads t ON t.thread_id = m.thread_id
 WHERE m.thread_id = $1
   AND t.user_id = $2
+  AND m.removed_at IS NULL
 ORDER BY m.created_at ASC
 `
 
@@ -2040,6 +1332,7 @@ func (q *Queries) ListThreadMessagesForUser(ctx context.Context, arg ListThreadM
 			&i.CreatedAt,
 			&i.Metadata,
 			&i.RunID,
+			&i.RemovedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -2373,6 +1666,79 @@ func (q *Queries) ListUploadedFiles(ctx context.Context, sessionID string) ([]Li
 	return items, nil
 }
 
+const lockRun = `-- name: LockRun :one
+SELECT run_id, thread_id, user_id, goal, status, workflow_kind, mode, current_node, parent_run_id, planner_version, agent_role, trace_group_id, checkpoint_id, checkpoint_state, budget_state, response_text, error, created_at, updated_at, started_at, completed_at, metadata FROM control_runs WHERE run_id = $1 FOR UPDATE
+`
+
+func (q *Queries) LockRun(ctx context.Context, runID string) (ControlRun, error) {
+	row := q.db.QueryRow(ctx, lockRun, runID)
+	var i ControlRun
+	err := row.Scan(
+		&i.RunID,
+		&i.ThreadID,
+		&i.UserID,
+		&i.Goal,
+		&i.Status,
+		&i.WorkflowKind,
+		&i.Mode,
+		&i.CurrentNode,
+		&i.ParentRunID,
+		&i.PlannerVersion,
+		&i.AgentRole,
+		&i.TraceGroupID,
+		&i.CheckpointID,
+		&i.CheckpointState,
+		&i.BudgetState,
+		&i.ResponseText,
+		&i.Error,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.StartedAt,
+		&i.CompletedAt,
+		&i.Metadata,
+	)
+	return i, err
+}
+
+const lockThread = `-- name: LockThread :one
+SELECT thread_id, user_id, title, status, created_at, updated_at, latest_run_id, checkpoint_id, summary, metadata FROM control_threads WHERE thread_id = $1 FOR UPDATE
+`
+
+func (q *Queries) LockThread(ctx context.Context, threadID string) (ControlThread, error) {
+	row := q.db.QueryRow(ctx, lockThread, threadID)
+	var i ControlThread
+	err := row.Scan(
+		&i.ThreadID,
+		&i.UserID,
+		&i.Title,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.LatestRunID,
+		&i.CheckpointID,
+		&i.Summary,
+		&i.Metadata,
+	)
+	return i, err
+}
+
+const removeThreadMessages = `-- name: RemoveThreadMessages :exec
+UPDATE control_thread_messages
+SET removed_at = $1
+WHERE thread_id = $2 AND message_id = ANY($3::text[]) AND removed_at IS NULL
+`
+
+type RemoveThreadMessagesParams struct {
+	RemovedAt  pgtype.Timestamptz `json:"removed_at"`
+	ThreadID   string             `json:"thread_id"`
+	MessageIds []string           `json:"message_ids"`
+}
+
+func (q *Queries) RemoveThreadMessages(ctx context.Context, arg RemoveThreadMessagesParams) error {
+	_, err := q.db.Exec(ctx, removeThreadMessages, arg.RemovedAt, arg.ThreadID, arg.MessageIds)
+	return err
+}
+
 const resourceStorageStats = `-- name: ResourceStorageStats :one
 SELECT count(*)::bigint AS total_resources, COALESCE(sum(size_bytes), 0)::bigint AS total_bytes
 FROM control_resources
@@ -2446,6 +1812,52 @@ func (q *Queries) RestoreResourceForUser(ctx context.Context, arg RestoreResourc
 	return i, err
 }
 
+const setMissingRunResponse = `-- name: SetMissingRunResponse :one
+UPDATE control_runs
+SET response_text = $2,
+    updated_at = $3
+WHERE run_id = $1
+  AND status = 'succeeded'
+  AND COALESCE(response_text, '') = ''
+RETURNING run_id, thread_id, user_id, goal, status, workflow_kind, mode, current_node, parent_run_id, planner_version, agent_role, trace_group_id, checkpoint_id, checkpoint_state, budget_state, response_text, error, created_at, updated_at, started_at, completed_at, metadata
+`
+
+type SetMissingRunResponseParams struct {
+	RunID        string             `json:"run_id"`
+	ResponseText pgtype.Text        `json:"response_text"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) SetMissingRunResponse(ctx context.Context, arg SetMissingRunResponseParams) (ControlRun, error) {
+	row := q.db.QueryRow(ctx, setMissingRunResponse, arg.RunID, arg.ResponseText, arg.UpdatedAt)
+	var i ControlRun
+	err := row.Scan(
+		&i.RunID,
+		&i.ThreadID,
+		&i.UserID,
+		&i.Goal,
+		&i.Status,
+		&i.WorkflowKind,
+		&i.Mode,
+		&i.CurrentNode,
+		&i.ParentRunID,
+		&i.PlannerVersion,
+		&i.AgentRole,
+		&i.TraceGroupID,
+		&i.CheckpointID,
+		&i.CheckpointState,
+		&i.BudgetState,
+		&i.ResponseText,
+		&i.Error,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.StartedAt,
+		&i.CompletedAt,
+		&i.Metadata,
+	)
+	return i, err
+}
+
 const setThreadLatestRun = `-- name: SetThreadLatestRun :exec
 UPDATE control_threads SET latest_run_id = $2, updated_at = $3 WHERE thread_id = $1
 `
@@ -2459,6 +1871,43 @@ type SetThreadLatestRunParams struct {
 func (q *Queries) SetThreadLatestRun(ctx context.Context, arg SetThreadLatestRunParams) error {
 	_, err := q.db.Exec(ctx, setThreadLatestRun, arg.ThreadID, arg.LatestRunID, arg.UpdatedAt)
 	return err
+}
+
+const setThreadTitle = `-- name: SetThreadTitle :one
+UPDATE control_threads
+SET title = $2, metadata = $3, updated_at = $4
+WHERE thread_id = $1
+RETURNING thread_id, user_id, title, status, created_at, updated_at, latest_run_id, checkpoint_id, summary, metadata
+`
+
+type SetThreadTitleParams struct {
+	ThreadID  string             `json:"thread_id"`
+	Title     pgtype.Text        `json:"title"`
+	Metadata  []byte             `json:"metadata"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) SetThreadTitle(ctx context.Context, arg SetThreadTitleParams) (ControlThread, error) {
+	row := q.db.QueryRow(ctx, setThreadTitle,
+		arg.ThreadID,
+		arg.Title,
+		arg.Metadata,
+		arg.UpdatedAt,
+	)
+	var i ControlThread
+	err := row.Scan(
+		&i.ThreadID,
+		&i.UserID,
+		&i.Title,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.LatestRunID,
+		&i.CheckpointID,
+		&i.Summary,
+		&i.Metadata,
+	)
+	return i, err
 }
 
 const softDeleteResourceForUser = `-- name: SoftDeleteResourceForUser :one
@@ -2573,16 +2022,56 @@ func (q *Queries) UpdateRunStatus(ctx context.Context, arg UpdateRunStatusParams
 	return i, err
 }
 
+const updateThreadForUser = `-- name: UpdateThreadForUser :one
+UPDATE control_threads
+SET title = COALESCE($1, title),
+    metadata = COALESCE(metadata, '{}'::jsonb) || $2::jsonb,
+    updated_at = $3
+WHERE thread_id = $4
+  AND user_id = $5
+  AND status <> 'deleted'
+RETURNING thread_id, user_id, title, status, created_at, updated_at, latest_run_id, checkpoint_id, summary, metadata
+`
+
+type UpdateThreadForUserParams struct {
+	Title     pgtype.Text        `json:"title"`
+	Metadata  []byte             `json:"metadata"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+	ThreadID  string             `json:"thread_id"`
+	UserID    string             `json:"user_id"`
+}
+
+func (q *Queries) UpdateThreadForUser(ctx context.Context, arg UpdateThreadForUserParams) (ControlThread, error) {
+	row := q.db.QueryRow(ctx, updateThreadForUser,
+		arg.Title,
+		arg.Metadata,
+		arg.UpdatedAt,
+		arg.ThreadID,
+		arg.UserID,
+	)
+	var i ControlThread
+	err := row.Scan(
+		&i.ThreadID,
+		&i.UserID,
+		&i.Title,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.LatestRunID,
+		&i.CheckpointID,
+		&i.Summary,
+		&i.Metadata,
+	)
+	return i, err
+}
+
 const updateUploadSession = `-- name: UpdateUploadSession :one
 UPDATE control_upload_sessions
 SET status = $4,
-    bytes_received = $5,
-    bytes_verified = $6,
-    bytes_committed = $7,
-    error = $8,
-    updated_at = $9,
-    completed_at = $10,
-    metadata = $11
+    error = $5,
+    updated_at = $6,
+    completed_at = $7,
+    metadata = $8
 WHERE session_id = $1
   AND owner_user_id = $2
   AND (COALESCE(owner_org_id, '') = '' OR owner_org_id = $3)
@@ -2590,17 +2079,14 @@ RETURNING session_id, owner_user_id, owner_org_id, owner_role, project_id, sourc
 `
 
 type UpdateUploadSessionParams struct {
-	SessionID      string             `json:"session_id"`
-	OwnerUserID    string             `json:"owner_user_id"`
-	OwnerOrgID     pgtype.Text        `json:"owner_org_id"`
-	Status         string             `json:"status"`
-	BytesReceived  int64              `json:"bytes_received"`
-	BytesVerified  int64              `json:"bytes_verified"`
-	BytesCommitted int64              `json:"bytes_committed"`
-	Error          pgtype.Text        `json:"error"`
-	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
-	CompletedAt    pgtype.Timestamptz `json:"completed_at"`
-	Metadata       []byte             `json:"metadata"`
+	SessionID   string             `json:"session_id"`
+	OwnerUserID string             `json:"owner_user_id"`
+	OwnerOrgID  pgtype.Text        `json:"owner_org_id"`
+	Status      string             `json:"status"`
+	Error       pgtype.Text        `json:"error"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+	CompletedAt pgtype.Timestamptz `json:"completed_at"`
+	Metadata    []byte             `json:"metadata"`
 }
 
 func (q *Queries) UpdateUploadSession(ctx context.Context, arg UpdateUploadSessionParams) (ControlUploadSession, error) {
@@ -2609,9 +2095,6 @@ func (q *Queries) UpdateUploadSession(ctx context.Context, arg UpdateUploadSessi
 		arg.OwnerUserID,
 		arg.OwnerOrgID,
 		arg.Status,
-		arg.BytesReceived,
-		arg.BytesVerified,
-		arg.BytesCommitted,
 		arg.Error,
 		arg.UpdatedAt,
 		arg.CompletedAt,
@@ -2871,85 +2354,6 @@ func (q *Queries) UpsertUploadChunk(ctx context.Context, arg UpsertUploadChunkPa
 		&i.ReceivedAt,
 		&i.VerifiedAt,
 		&i.Error,
-		&i.Metadata,
-	)
-	return i, err
-}
-
-const upsertUploadSessionFile = `-- name: UpsertUploadSessionFile :one
-INSERT INTO control_upload_session_files (
-  session_id, file_token, resource_id, original_name, relative_path, content_type,
-  size_bytes, declared_sha256, computed_sha256, status, error, created_at, updated_at, completed_at, metadata
-)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
-ON CONFLICT (session_id, file_token) DO UPDATE SET
-  resource_id = EXCLUDED.resource_id,
-  original_name = EXCLUDED.original_name,
-  relative_path = EXCLUDED.relative_path,
-  content_type = EXCLUDED.content_type,
-  size_bytes = EXCLUDED.size_bytes,
-  declared_sha256 = EXCLUDED.declared_sha256,
-  computed_sha256 = EXCLUDED.computed_sha256,
-  status = EXCLUDED.status,
-  error = EXCLUDED.error,
-  updated_at = EXCLUDED.updated_at,
-  completed_at = EXCLUDED.completed_at,
-  metadata = EXCLUDED.metadata
-RETURNING session_id, file_token, resource_id, original_name, relative_path, content_type, size_bytes, declared_sha256, computed_sha256, status, error, created_at, updated_at, completed_at, metadata
-`
-
-type UpsertUploadSessionFileParams struct {
-	SessionID      string             `json:"session_id"`
-	FileToken      string             `json:"file_token"`
-	ResourceID     pgtype.Text        `json:"resource_id"`
-	OriginalName   string             `json:"original_name"`
-	RelativePath   pgtype.Text        `json:"relative_path"`
-	ContentType    pgtype.Text        `json:"content_type"`
-	SizeBytes      int64              `json:"size_bytes"`
-	DeclaredSha256 pgtype.Text        `json:"declared_sha256"`
-	ComputedSha256 pgtype.Text        `json:"computed_sha256"`
-	Status         string             `json:"status"`
-	Error          pgtype.Text        `json:"error"`
-	CreatedAt      pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
-	CompletedAt    pgtype.Timestamptz `json:"completed_at"`
-	Metadata       []byte             `json:"metadata"`
-}
-
-func (q *Queries) UpsertUploadSessionFile(ctx context.Context, arg UpsertUploadSessionFileParams) (ControlUploadSessionFile, error) {
-	row := q.db.QueryRow(ctx, upsertUploadSessionFile,
-		arg.SessionID,
-		arg.FileToken,
-		arg.ResourceID,
-		arg.OriginalName,
-		arg.RelativePath,
-		arg.ContentType,
-		arg.SizeBytes,
-		arg.DeclaredSha256,
-		arg.ComputedSha256,
-		arg.Status,
-		arg.Error,
-		arg.CreatedAt,
-		arg.UpdatedAt,
-		arg.CompletedAt,
-		arg.Metadata,
-	)
-	var i ControlUploadSessionFile
-	err := row.Scan(
-		&i.SessionID,
-		&i.FileToken,
-		&i.ResourceID,
-		&i.OriginalName,
-		&i.RelativePath,
-		&i.ContentType,
-		&i.SizeBytes,
-		&i.DeclaredSha256,
-		&i.ComputedSha256,
-		&i.Status,
-		&i.Error,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.CompletedAt,
 		&i.Metadata,
 	)
 	return i, err

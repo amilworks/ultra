@@ -31,6 +31,25 @@ WHERE user_id = $1
 ORDER BY updated_at DESC, thread_id ASC
 LIMIT $3 OFFSET $4;
 
+-- name: LockThread :one
+SELECT * FROM control_threads WHERE thread_id = $1 FOR UPDATE;
+
+-- name: UpdateThreadForUser :one
+UPDATE control_threads
+SET title = COALESCE(sqlc.narg(title), title),
+    metadata = COALESCE(metadata, '{}'::jsonb) || sqlc.arg(metadata)::jsonb,
+    updated_at = sqlc.arg(updated_at)
+WHERE thread_id = sqlc.arg(thread_id)
+  AND user_id = sqlc.arg(user_id)
+  AND status <> 'deleted'
+RETURNING *;
+
+-- name: SetThreadTitle :one
+UPDATE control_threads
+SET title = $2, metadata = $3, updated_at = $4
+WHERE thread_id = $1
+RETURNING *;
+
 -- name: InsertThreadMessage :one
 INSERT INTO control_thread_messages (message_id, thread_id, role, content, created_at, metadata, run_id)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -45,7 +64,13 @@ FROM control_thread_messages m
 JOIN control_threads t ON t.thread_id = m.thread_id
 WHERE m.thread_id = $1
   AND t.user_id = $2
+  AND m.removed_at IS NULL
 ORDER BY m.created_at ASC;
+
+-- name: RemoveThreadMessages :exec
+UPDATE control_thread_messages
+SET removed_at = @removed_at
+WHERE thread_id = @thread_id AND message_id = ANY(@message_ids::text[]) AND removed_at IS NULL;
 
 -- name: CreateRun :one
 INSERT INTO control_runs (run_id, thread_id, user_id, goal, status, workflow_kind, mode, created_at, updated_at, metadata)
@@ -60,6 +85,37 @@ SELECT * FROM control_runs WHERE run_id = $1;
 
 -- name: GetRunForUser :one
 SELECT * FROM control_runs WHERE run_id = $1 AND user_id = $2;
+
+-- name: FindRunByIdempotencyKey :one
+SELECT * FROM control_runs
+WHERE thread_id = sqlc.arg(thread_id)
+  AND user_id = sqlc.arg(user_id)
+  AND metadata->>'idempotency_key' = sqlc.arg(idempotency_key)::text
+ORDER BY created_at ASC
+LIMIT 1;
+
+-- name: LockRun :one
+SELECT * FROM control_runs WHERE run_id = $1 FOR UPDATE;
+
+-- name: CompleteRun :one
+UPDATE control_runs
+SET status = 'succeeded',
+    response_text = $2,
+    error = NULL,
+    updated_at = $3,
+    completed_at = $3
+WHERE run_id = $1
+  AND status NOT IN ('succeeded', 'failed', 'canceled')
+RETURNING *;
+
+-- name: SetMissingRunResponse :one
+UPDATE control_runs
+SET response_text = $2,
+    updated_at = $3
+WHERE run_id = $1
+  AND status = 'succeeded'
+  AND COALESCE(response_text, '') = ''
+RETURNING *;
 
 -- name: ListRuns :many
 SELECT * FROM control_runs
@@ -85,23 +141,6 @@ RETURNING *;
 
 -- name: GetRunEvent :one
 SELECT * FROM control_run_events WHERE event_id = $1;
-
--- name: ListRunEventsAfter :many
-SELECT *
-FROM control_run_events
-WHERE run_id = $1 AND sequence_number > $2
-ORDER BY sequence_number ASC
-LIMIT $3;
-
--- name: ListRunEventsAfterForUser :many
-SELECT e.*
-FROM control_run_events e
-JOIN control_runs r ON r.run_id = e.run_id
-WHERE e.run_id = $1
-  AND r.user_id = $2
-  AND e.sequence_number > $3
-ORDER BY e.sequence_number ASC
-LIMIT $4;
 
 -- name: CreateArtifact :one
 INSERT INTO control_artifacts (
@@ -169,281 +208,12 @@ WHERE control_resources.status = 'active'
   AND control_resources.owner_org_id IS NOT DISTINCT FROM EXCLUDED.owner_org_id
 RETURNING *;
 
--- name: GetResourceForUser :one
-SELECT r.*
-FROM control_resources r
-WHERE r.resource_id = $1
-  AND (
-    (
-      r.owner_user_id = $2
-      AND (COALESCE(r.owner_org_id, '') = '' OR r.owner_org_id = $3)
-    )
-    OR EXISTS (
-      SELECT 1
-      FROM control_resource_share_grants g
-      WHERE g.resource_id = r.resource_id
-        AND g.status = 'active'
-        AND (
-          COALESCE(g.grantee_user_id, '') = '__public__'
-          OR
-          (
-            COALESCE(g.grantee_user_id, '') <> ''
-            AND g.grantee_user_id = $2
-            AND (COALESCE(g.grantee_org_id, '') = '' OR g.grantee_org_id = $3)
-          )
-          OR (
-            COALESCE(g.grantee_user_id, '') = ''
-            AND COALESCE(g.grantee_org_id, '') <> ''
-            AND g.grantee_org_id = $3
-          )
-        )
-    )
-  )
-  AND r.status = 'active';
-
 -- name: GetResourceForOwner :one
 SELECT *
 FROM control_resources
 WHERE resource_id = $1
   AND owner_user_id = $2
   AND (COALESCE(owner_org_id, '') = '' OR owner_org_id = $3);
-
--- name: ListResourcesForUser :many
-WITH visible_resources AS (
-  SELECT r.resource_id, r.owner_user_id, r.owner_org_id, r.owner_role, r.original_name,
-         r.content_type, r.size_bytes, r.sha256, r.storage_uri, r.storage_path,
-         r.source_type, r.resource_kind, r.source_uri, r.project_id, r.status AS resource_status,
-         r.created_at, r.updated_at, r.deleted_at, r.retention_expires_at, r.metadata,
-         (
-           r.owner_user_id = $1
-           AND (COALESCE(r.owner_org_id, '') = '' OR r.owner_org_id = $2)
-         ) AS is_owner,
-         (
-           SELECT count(*)::bigint
-           FROM control_resource_share_grants g
-           WHERE g.resource_id = r.resource_id
-             AND g.status = 'active'
-         ) AS active_owner_grant_count,
-         (
-           SELECT count(*)::bigint
-           FROM control_resource_share_grants g
-           WHERE g.resource_id = r.resource_id
-             AND g.status = 'active'
-             AND COALESCE(g.grantee_user_id, '') = '__public__'
-         ) AS active_public_grant_count,
-         (
-           SELECT count(*)::bigint
-           FROM control_resource_share_grants g
-           WHERE g.resource_id = r.resource_id
-             AND g.status = 'active'
-             AND (
-               (
-                 COALESCE(g.grantee_user_id, '') <> ''
-                 AND g.grantee_user_id = $1
-                 AND (COALESCE(g.grantee_org_id, '') = '' OR g.grantee_org_id = $2)
-               )
-               OR (
-                 COALESCE(g.grantee_user_id, '') = ''
-                 AND COALESCE(g.grantee_org_id, '') <> ''
-                 AND g.grantee_org_id = $2
-               )
-             )
-         ) AS active_matching_grant_count
-  FROM control_resources r
-  LEFT JOIN control_resource_search_documents sd ON sd.resource_id = r.resource_id
-  WHERE (
-      (
-        r.owner_user_id = $1
-        AND (COALESCE(r.owner_org_id, '') = '' OR r.owner_org_id = $2)
-      )
-      OR (
-        r.status = 'active'
-        AND EXISTS (
-          SELECT 1
-          FROM control_resource_share_grants g
-          WHERE g.resource_id = r.resource_id
-            AND g.status = 'active'
-            AND (
-              COALESCE(g.grantee_user_id, '') = '__public__'
-              OR
-              (
-                COALESCE(g.grantee_user_id, '') <> ''
-                AND g.grantee_user_id = $1
-                AND (COALESCE(g.grantee_org_id, '') = '' OR g.grantee_org_id = $2)
-              )
-              OR (
-                COALESCE(g.grantee_user_id, '') = ''
-                AND COALESCE(g.grantee_org_id, '') <> ''
-                AND g.grantee_org_id = $2
-              )
-            )
-        )
-      )
-    )
-    AND r.status = $3
-    AND ($4::text = '' OR r.resource_kind = $4)
-    AND ($5::text = '' OR r.source_type = $5)
-    AND ($6::text = '' OR r.project_id = $6)
-    AND (
-      $7::text = ''
-      OR sd.search_vector @@ plainto_tsquery('simple', $7::text)
-      OR lower(COALESCE(sd.search_text, '')) LIKE '%' || lower($7::text) || '%'
-    )
-    AND ($15::bool = false OR r.resource_id = ANY($16::text[]))
-    AND (
-      cardinality($8::text[]) = 0
-      OR COALESCE(r.metadata->'tag_keys', '[]'::jsonb) ?& $8::text[]
-    )
-    AND (
-      cardinality($9::text[]) = 0
-      OR NOT EXISTS (
-        SELECT 1
-        FROM unnest($9::text[]) AS metadata_filters(filter)
-        CROSS JOIN LATERAL (
-          SELECT split_part(metadata_filters.filter, ':', 1) AS path,
-                 split_part(metadata_filters.filter, ':', 2) AS operator,
-                 substring(metadata_filters.filter from '^[^:]*:[^:]*:(.*)$') AS expected
-        ) mf
-        CROSS JOIN LATERAL (
-          SELECT r.metadata #> regexp_split_to_array(mf.path, E'\\.') AS actual_json,
-                 r.metadata #>> regexp_split_to_array(mf.path, E'\\.') AS actual_text
-        ) mv
-        WHERE NOT (
-          (mf.operator = 'exists' AND mv.actual_json IS NOT NULL)
-          OR (mf.operator = 'eq' AND lower(COALESCE(mv.actual_text, '')) = lower(mf.expected))
-          OR (mf.operator = 'contains' AND lower(COALESCE(mv.actual_text, mv.actual_json::text, '')) LIKE '%' || lower(mf.expected) || '%')
-          OR (mf.operator = 'lt' AND CASE WHEN mv.actual_text ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' AND mf.expected ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' THEN mv.actual_text::numeric < mf.expected::numeric ELSE false END)
-          OR (mf.operator = 'lte' AND CASE WHEN mv.actual_text ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' AND mf.expected ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' THEN mv.actual_text::numeric <= mf.expected::numeric ELSE false END)
-          OR (mf.operator = 'gt' AND CASE WHEN mv.actual_text ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' AND mf.expected ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' THEN mv.actual_text::numeric > mf.expected::numeric ELSE false END)
-          OR (mf.operator = 'gte' AND CASE WHEN mv.actual_text ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' AND mf.expected ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' THEN mv.actual_text::numeric >= mf.expected::numeric ELSE false END)
-        )
-      )
-    )
-    AND ($10::timestamptz IS NULL OR r.created_at >= $10)
-    AND ($11::timestamptz IS NULL OR r.created_at <= $11)
-    AND (
-      $12::text = ''
-      OR $12::text = 'all'
-      OR ($12::text = 'caption_ready' AND lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,status}', '')) IN ('succeeded', 'completed'))
-      OR ($12::text = 'metadata_ready' AND lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,status}', '')) IN ('succeeded', 'completed'))
-      OR ($12::text = 'tags_ready' AND lower(COALESCE(r.metadata #>> '{data_agent,batch_tag_resources,status}', '')) IN ('succeeded', 'completed'))
-      OR ($12::text = 'qc_complete' AND lower(COALESCE(r.metadata #>> '{data_agent,quality_check_resources,status}', '')) IN ('succeeded', 'completed'))
-      OR ($12::text = 'dedupe_checked' AND lower(COALESCE(r.metadata #>> '{data_agent,deduplicate_resources,status}', '')) IN ('succeeded', 'completed'))
-      OR ($12::text = 'organization_ready' AND lower(COALESCE(r.metadata #>> '{data_agent,organize_resources,status}', '')) IN ('succeeded', 'completed'))
-      OR ($12::text = 'data_agent_ready' AND (
-        lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,status}', '')) IN ('succeeded', 'completed')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,status}', '')) IN ('succeeded', 'completed')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,batch_tag_resources,status}', '')) IN ('succeeded', 'completed')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,quality_check_resources,status}', '')) IN ('succeeded', 'completed')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,deduplicate_resources,status}', '')) IN ('succeeded', 'completed')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,organize_resources,status}', '')) IN ('succeeded', 'completed')
-      ))
-      OR ($12::text = 'needs_caption' AND lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,status}', '')) NOT IN ('succeeded', 'completed'))
-      OR ($12::text = 'needs_metadata' AND lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,status}', '')) NOT IN ('succeeded', 'completed'))
-      OR ($12::text = 'data_agent_failed' AND (
-        lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,status}', '')) IN ('failed', 'error')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,status}', '')) IN ('failed', 'error')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,batch_tag_resources,status}', '')) IN ('failed', 'error')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,quality_check_resources,status}', '')) IN ('failed', 'error')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,deduplicate_resources,status}', '')) IN ('failed', 'error')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,organize_resources,status}', '')) IN ('failed', 'error')
-      ))
-    )
-    AND (
-      cardinality($14::text[]) = 0
-      OR NOT EXISTS (
-        SELECT 1
-        FROM unnest($14::text[]) AS descriptor_filters(filter)
-        WHERE NOT (
-          COALESCE(r.metadata->'tag_keys', '[]'::jsonb) ? lower(descriptor_filters.filter)
-          OR lower(COALESCE(r.metadata->>'label', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata->>'descriptor', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata->>'scientific_descriptor', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata->>'diagnosis', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata->>'modality', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata->>'organism', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata->>'species', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,caption}', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,summary}', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,caption}', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,summary}', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,label}', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,descriptor}', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,scientific_descriptor}', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata #>> '{data_agent,quality_check_resources,summary}', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata #>> '{data_agent,organize_resources,summary}', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.metadata->'labels') = 'array' THEN r.metadata->'labels' ELSE '[]'::jsonb END) AS descriptor_values(value)
-            WHERE lower(descriptor_values.value) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          )
-          OR EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.metadata->'descriptors') = 'array' THEN r.metadata->'descriptors' ELSE '[]'::jsonb END) AS descriptor_values(value)
-            WHERE lower(descriptor_values.value) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          )
-          OR EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.metadata->'scientific_descriptors') = 'array' THEN r.metadata->'scientific_descriptors' ELSE '[]'::jsonb END) AS descriptor_values(value)
-            WHERE lower(descriptor_values.value) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          )
-          OR EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.metadata->'diagnoses') = 'array' THEN r.metadata->'diagnoses' ELSE '[]'::jsonb END) AS descriptor_values(value)
-            WHERE lower(descriptor_values.value) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          )
-          OR EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.metadata #> '{data_agent,extract_metadata,labels}') = 'array' THEN r.metadata #> '{data_agent,extract_metadata,labels}' ELSE '[]'::jsonb END) AS descriptor_values(value)
-            WHERE lower(descriptor_values.value) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          )
-          OR EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.metadata #> '{data_agent,extract_metadata,descriptors}') = 'array' THEN r.metadata #> '{data_agent,extract_metadata,descriptors}' ELSE '[]'::jsonb END) AS descriptor_values(value)
-            WHERE lower(descriptor_values.value) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          )
-          OR EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.metadata #> '{data_agent,extract_metadata,scientific_descriptors}') = 'array' THEN r.metadata #> '{data_agent,extract_metadata,scientific_descriptors}' ELSE '[]'::jsonb END) AS descriptor_values(value)
-            WHERE lower(descriptor_values.value) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          )
-        )
-      )
-    )
-),
-summarized_resources AS (
-  SELECT resource_id, owner_user_id, owner_org_id, owner_role, original_name, content_type,
-         size_bytes, sha256, storage_uri, storage_path, source_type, resource_kind, source_uri,
-         project_id, resource_status, created_at, updated_at, deleted_at, retention_expires_at,
-         metadata,
-         CASE
-           WHEN active_public_grant_count > 0 THEN 'public'
-           WHEN is_owner AND active_owner_grant_count > 0 THEN 'shared_by_me'
-           WHEN NOT is_owner AND active_matching_grant_count > 0 THEN 'shared_with_me'
-           ELSE 'private'
-         END::text AS share_status,
-         CASE
-           WHEN active_public_grant_count > 0 THEN active_public_grant_count
-           WHEN is_owner THEN active_owner_grant_count
-           ELSE active_matching_grant_count
-         END::bigint AS active_grant_count,
-         (active_public_grant_count = 0 AND is_owner AND active_owner_grant_count > 0)::bool AS shared_by_me,
-         (NOT is_owner AND active_matching_grant_count > 0)::bool AS shared_with_me
-  FROM visible_resources
-)
-SELECT resource_id, owner_user_id, owner_org_id, owner_role, original_name, content_type,
-       size_bytes, sha256, storage_uri, storage_path, source_type, resource_kind, source_uri,
-       project_id, resource_status AS status, created_at, updated_at, deleted_at, retention_expires_at, metadata,
-       share_status, active_grant_count, shared_by_me, shared_with_me
-FROM summarized_resources
-WHERE (
-    $13::text = ''
-    OR $13::text = 'all'
-    OR share_status = $13
-    OR ($13::text = 'shared' AND share_status IN ('shared_by_me', 'shared_with_me', 'public'))
-  )
-ORDER BY created_at DESC, resource_id ASC
-LIMIT $17 OFFSET $18;
 
 -- name: ListResources :many
 SELECT *
@@ -463,227 +233,6 @@ LIMIT sqlc.arg(page_limit);
 SELECT status
 FROM control_resources
 WHERE resource_id = $1;
-
--- name: CountResourcesForUser :one
-WITH visible_resources AS (
-  SELECT r.resource_id, r.original_name, r.content_type, r.sha256, r.source_uri, r.project_id,
-         r.source_type, r.resource_kind, r.status AS resource_status, r.metadata,
-         (
-           r.owner_user_id = $1
-           AND (COALESCE(r.owner_org_id, '') = '' OR r.owner_org_id = $2)
-         ) AS is_owner,
-         (
-           SELECT count(*)::bigint
-           FROM control_resource_share_grants g
-           WHERE g.resource_id = r.resource_id
-             AND g.status = 'active'
-         ) AS active_owner_grant_count,
-         (
-           SELECT count(*)::bigint
-           FROM control_resource_share_grants g
-           WHERE g.resource_id = r.resource_id
-             AND g.status = 'active'
-             AND COALESCE(g.grantee_user_id, '') = '__public__'
-         ) AS active_public_grant_count,
-         (
-           SELECT count(*)::bigint
-           FROM control_resource_share_grants g
-           WHERE g.resource_id = r.resource_id
-             AND g.status = 'active'
-             AND (
-               (
-                 COALESCE(g.grantee_user_id, '') <> ''
-                 AND g.grantee_user_id = $1
-                 AND (COALESCE(g.grantee_org_id, '') = '' OR g.grantee_org_id = $2)
-               )
-               OR (
-                 COALESCE(g.grantee_user_id, '') = ''
-                 AND COALESCE(g.grantee_org_id, '') <> ''
-                 AND g.grantee_org_id = $2
-               )
-             )
-         ) AS active_matching_grant_count
-  FROM control_resources r
-  LEFT JOIN control_resource_search_documents sd ON sd.resource_id = r.resource_id
-  WHERE (
-      (
-        r.owner_user_id = $1
-        AND (COALESCE(r.owner_org_id, '') = '' OR r.owner_org_id = $2)
-      )
-      OR (
-        r.status = 'active'
-        AND EXISTS (
-          SELECT 1
-          FROM control_resource_share_grants g
-          WHERE g.resource_id = r.resource_id
-            AND g.status = 'active'
-            AND (
-              COALESCE(g.grantee_user_id, '') = '__public__'
-              OR
-              (
-                COALESCE(g.grantee_user_id, '') <> ''
-                AND g.grantee_user_id = $1
-                AND (COALESCE(g.grantee_org_id, '') = '' OR g.grantee_org_id = $2)
-              )
-              OR (
-                COALESCE(g.grantee_user_id, '') = ''
-                AND COALESCE(g.grantee_org_id, '') <> ''
-                AND g.grantee_org_id = $2
-              )
-            )
-        )
-      )
-    )
-    AND r.status = $3
-    AND ($4::text = '' OR r.resource_kind = $4)
-    AND ($5::text = '' OR r.source_type = $5)
-    AND ($6::text = '' OR r.project_id = $6)
-    AND (
-      $7::text = ''
-      OR sd.search_vector @@ plainto_tsquery('simple', $7::text)
-      OR lower(COALESCE(sd.search_text, '')) LIKE '%' || lower($7::text) || '%'
-    )
-    AND ($15::bool = false OR r.resource_id = ANY($16::text[]))
-    AND (
-      cardinality($8::text[]) = 0
-      OR COALESCE(r.metadata->'tag_keys', '[]'::jsonb) ?& $8::text[]
-    )
-    AND (
-      cardinality($9::text[]) = 0
-      OR NOT EXISTS (
-        SELECT 1
-        FROM unnest($9::text[]) AS metadata_filters(filter)
-        CROSS JOIN LATERAL (
-          SELECT split_part(metadata_filters.filter, ':', 1) AS path,
-                 split_part(metadata_filters.filter, ':', 2) AS operator,
-                 substring(metadata_filters.filter from '^[^:]*:[^:]*:(.*)$') AS expected
-        ) mf
-        CROSS JOIN LATERAL (
-          SELECT r.metadata #> regexp_split_to_array(mf.path, E'\\.') AS actual_json,
-                 r.metadata #>> regexp_split_to_array(mf.path, E'\\.') AS actual_text
-        ) mv
-        WHERE NOT (
-          (mf.operator = 'exists' AND mv.actual_json IS NOT NULL)
-          OR (mf.operator = 'eq' AND lower(COALESCE(mv.actual_text, '')) = lower(mf.expected))
-          OR (mf.operator = 'contains' AND lower(COALESCE(mv.actual_text, mv.actual_json::text, '')) LIKE '%' || lower(mf.expected) || '%')
-          OR (mf.operator = 'lt' AND CASE WHEN mv.actual_text ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' AND mf.expected ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' THEN mv.actual_text::numeric < mf.expected::numeric ELSE false END)
-          OR (mf.operator = 'lte' AND CASE WHEN mv.actual_text ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' AND mf.expected ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' THEN mv.actual_text::numeric <= mf.expected::numeric ELSE false END)
-          OR (mf.operator = 'gt' AND CASE WHEN mv.actual_text ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' AND mf.expected ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' THEN mv.actual_text::numeric > mf.expected::numeric ELSE false END)
-          OR (mf.operator = 'gte' AND CASE WHEN mv.actual_text ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' AND mf.expected ~ '^[+-]?[0-9]+(\\.[0-9]+)?$' THEN mv.actual_text::numeric >= mf.expected::numeric ELSE false END)
-        )
-      )
-    )
-    AND ($10::timestamptz IS NULL OR r.created_at >= $10)
-    AND ($11::timestamptz IS NULL OR r.created_at <= $11)
-    AND (
-      $12::text = ''
-      OR $12::text = 'all'
-      OR ($12::text = 'caption_ready' AND lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,status}', '')) IN ('succeeded', 'completed'))
-      OR ($12::text = 'metadata_ready' AND lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,status}', '')) IN ('succeeded', 'completed'))
-      OR ($12::text = 'tags_ready' AND lower(COALESCE(r.metadata #>> '{data_agent,batch_tag_resources,status}', '')) IN ('succeeded', 'completed'))
-      OR ($12::text = 'qc_complete' AND lower(COALESCE(r.metadata #>> '{data_agent,quality_check_resources,status}', '')) IN ('succeeded', 'completed'))
-      OR ($12::text = 'dedupe_checked' AND lower(COALESCE(r.metadata #>> '{data_agent,deduplicate_resources,status}', '')) IN ('succeeded', 'completed'))
-      OR ($12::text = 'organization_ready' AND lower(COALESCE(r.metadata #>> '{data_agent,organize_resources,status}', '')) IN ('succeeded', 'completed'))
-      OR ($12::text = 'data_agent_ready' AND (
-        lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,status}', '')) IN ('succeeded', 'completed')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,status}', '')) IN ('succeeded', 'completed')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,batch_tag_resources,status}', '')) IN ('succeeded', 'completed')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,quality_check_resources,status}', '')) IN ('succeeded', 'completed')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,deduplicate_resources,status}', '')) IN ('succeeded', 'completed')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,organize_resources,status}', '')) IN ('succeeded', 'completed')
-      ))
-      OR ($12::text = 'needs_caption' AND lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,status}', '')) NOT IN ('succeeded', 'completed'))
-      OR ($12::text = 'needs_metadata' AND lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,status}', '')) NOT IN ('succeeded', 'completed'))
-      OR ($12::text = 'data_agent_failed' AND (
-        lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,status}', '')) IN ('failed', 'error')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,status}', '')) IN ('failed', 'error')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,batch_tag_resources,status}', '')) IN ('failed', 'error')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,quality_check_resources,status}', '')) IN ('failed', 'error')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,deduplicate_resources,status}', '')) IN ('failed', 'error')
-        OR lower(COALESCE(r.metadata #>> '{data_agent,organize_resources,status}', '')) IN ('failed', 'error')
-      ))
-    )
-    AND (
-      cardinality($14::text[]) = 0
-      OR NOT EXISTS (
-        SELECT 1
-        FROM unnest($14::text[]) AS descriptor_filters(filter)
-        WHERE NOT (
-          COALESCE(r.metadata->'tag_keys', '[]'::jsonb) ? lower(descriptor_filters.filter)
-          OR lower(COALESCE(r.metadata->>'label', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata->>'descriptor', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata->>'scientific_descriptor', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata->>'diagnosis', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata->>'modality', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata->>'organism', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata->>'species', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,caption}', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata #>> '{data_agent,caption_resources,summary}', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,caption}', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,summary}', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,label}', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,descriptor}', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata #>> '{data_agent,extract_metadata,scientific_descriptor}', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata #>> '{data_agent,quality_check_resources,summary}', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR lower(COALESCE(r.metadata #>> '{data_agent,organize_resources,summary}', '')) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          OR EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.metadata->'labels') = 'array' THEN r.metadata->'labels' ELSE '[]'::jsonb END) AS descriptor_values(value)
-            WHERE lower(descriptor_values.value) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          )
-          OR EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.metadata->'descriptors') = 'array' THEN r.metadata->'descriptors' ELSE '[]'::jsonb END) AS descriptor_values(value)
-            WHERE lower(descriptor_values.value) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          )
-          OR EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.metadata->'scientific_descriptors') = 'array' THEN r.metadata->'scientific_descriptors' ELSE '[]'::jsonb END) AS descriptor_values(value)
-            WHERE lower(descriptor_values.value) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          )
-          OR EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.metadata->'diagnoses') = 'array' THEN r.metadata->'diagnoses' ELSE '[]'::jsonb END) AS descriptor_values(value)
-            WHERE lower(descriptor_values.value) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          )
-          OR EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.metadata #> '{data_agent,extract_metadata,labels}') = 'array' THEN r.metadata #> '{data_agent,extract_metadata,labels}' ELSE '[]'::jsonb END) AS descriptor_values(value)
-            WHERE lower(descriptor_values.value) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          )
-          OR EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.metadata #> '{data_agent,extract_metadata,descriptors}') = 'array' THEN r.metadata #> '{data_agent,extract_metadata,descriptors}' ELSE '[]'::jsonb END) AS descriptor_values(value)
-            WHERE lower(descriptor_values.value) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          )
-          OR EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.metadata #> '{data_agent,extract_metadata,scientific_descriptors}') = 'array' THEN r.metadata #> '{data_agent,extract_metadata,scientific_descriptors}' ELSE '[]'::jsonb END) AS descriptor_values(value)
-            WHERE lower(descriptor_values.value) LIKE '%' || lower(descriptor_filters.filter) || '%'
-          )
-        )
-      )
-    )
-),
-summarized_resources AS (
-  SELECT resource_id, original_name, content_type, sha256, source_uri, project_id, source_type,
-         resource_kind, resource_status, metadata,
-         CASE
-           WHEN active_public_grant_count > 0 THEN 'public'
-           WHEN is_owner AND active_owner_grant_count > 0 THEN 'shared_by_me'
-           WHEN NOT is_owner AND active_matching_grant_count > 0 THEN 'shared_with_me'
-           ELSE 'private'
-         END::text AS share_status
-  FROM visible_resources
-)
-SELECT count(*)::bigint
-FROM summarized_resources
-WHERE (
-    $13::text = ''
-    OR $13::text = 'all'
-    OR share_status = $13
-    OR ($13::text = 'shared' AND share_status IN ('shared_by_me', 'shared_with_me', 'public'))
-  );
 
 -- name: SoftDeleteResourceForUser :one
 UPDATE control_resources
@@ -776,19 +325,16 @@ LIMIT 1;
 -- name: UpdateUploadSession :one
 UPDATE control_upload_sessions
 SET status = $4,
-    bytes_received = $5,
-    bytes_verified = $6,
-    bytes_committed = $7,
-    error = $8,
-    updated_at = $9,
-    completed_at = $10,
-    metadata = $11
+    error = $5,
+    updated_at = $6,
+    completed_at = $7,
+    metadata = $8
 WHERE session_id = $1
   AND owner_user_id = $2
   AND (COALESCE(owner_org_id, '') = '' OR owner_org_id = $3)
 RETURNING *;
 
--- name: UpsertUploadSessionFile :one
+-- name: UpsertUploadSessionFiles :batchone
 INSERT INTO control_upload_session_files (
   session_id, file_token, resource_id, original_name, relative_path, content_type,
   size_bytes, declared_sha256, computed_sha256, status, error, created_at, updated_at, completed_at, metadata
@@ -873,21 +419,10 @@ SELECT
   bytes_received,
   bytes_verified,
   bytes_committed,
-  (
-    (total_bytes > 0 AND bytes_committed >= total_bytes)
-    OR (
-      total_bytes = 0
-      AND EXISTS (
-        SELECT 1 FROM control_upload_session_files
-        WHERE control_upload_session_files.session_id = s.session_id
-      )
-      AND NOT EXISTS (
-        SELECT 1 FROM control_upload_session_files
-        WHERE control_upload_session_files.session_id = s.session_id
-          AND control_upload_session_files.status <> 'completed'
-      )
-    )
-  ) AS all_complete
+  COALESCE((
+    SELECT bool_and(control_upload_session_files.status = 'completed') FROM control_upload_session_files
+    WHERE control_upload_session_files.session_id = s.session_id
+  ), false)::boolean AS all_complete
 FROM control_upload_sessions AS s
 WHERE s.session_id = $1;
 

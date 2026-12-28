@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -97,18 +98,13 @@ func TestWorkerBisqueMutationRequiresRunCapabilityAndReplaysReceipt(t *testing.T
 	if err != nil {
 		t.Fatalf("PutLinked: %v", err)
 	}
-	uploadRoot := t.TempDir()
+	uploadRoot, artifactRoot := t.TempDir(), t.TempDir()
 	selectedID := "file_selected"
 	selectedName := "selected-result.txt"
 	selectedContent := []byte("run-selected scientific output\n")
 	selectedPath := filepath.Join(uploadRoot, selectedID+"__"+selectedName)
 	if err := os.WriteFile(selectedPath, selectedContent, 0o600); err != nil {
 		t.Fatalf("write selected resource: %v", err)
-	}
-	if err := writeUploadMetadataRecord(uploadRoot, selectedID, uploadMetadataRecord{Principal: principalRecord{
-		UserID: "scientist-1", OrgID: "materials-lab", Role: "researcher",
-	}}); err != nil {
-		t.Fatalf("write selected resource metadata: %v", err)
 	}
 	selectedDigest := sha256.Sum256(selectedContent)
 	if _, err := memory.UpsertResource(ctx, domain.UpsertResourceInput{
@@ -126,11 +122,6 @@ func TestWorkerBisqueMutationRequiresRunCapabilityAndReplaysReceipt(t *testing.T
 	unselectedPath := filepath.Join(uploadRoot, unselectedID+"__"+unselectedName)
 	if err := os.WriteFile(unselectedPath, unselectedContent, 0o600); err != nil {
 		t.Fatalf("write unselected resource: %v", err)
-	}
-	if err := writeUploadMetadataRecord(uploadRoot, unselectedID, uploadMetadataRecord{Principal: principalRecord{
-		UserID: "scientist-1", OrgID: "materials-lab", Role: "researcher",
-	}}); err != nil {
-		t.Fatalf("write unselected resource metadata: %v", err)
 	}
 	unselectedDigest := sha256.Sum256(unselectedContent)
 	if _, err := memory.UpsertResource(ctx, domain.UpsertResourceInput{
@@ -162,7 +153,7 @@ func TestWorkerBisqueMutationRequiresRunCapabilityAndReplaysReceipt(t *testing.T
 	}
 	lease := startTestWorkerRunLease(t, memory, run.RunID, "worker-a")
 	router := NewRouter(ServerDeps{
-		Version: "test-version", Store: memory, UploadRoot: uploadRoot, ArtifactRoot: t.TempDir(),
+		Version: "test-version", Store: memory, UploadRoot: uploadRoot, ArtifactRoot: artifactRoot,
 		WorkerToken: "worker-secret", BisqueCredentials: credentials,
 		Bisque: NewBisqueService(BisqueServiceConfig{
 			RootURL: bisque.URL, AllowedRoots: []string{bisque.URL}, HTTPClient: bisque.Client(),
@@ -216,6 +207,24 @@ func TestWorkerBisqueMutationRequiresRunCapabilityAndReplaysReceipt(t *testing.T
 		t.Fatalf("unselected owned resource status = %d body=%s, want 404", rec.Code, rec.Body.String())
 	}
 
+	other, err := memory.CreateRun(ctx, domain.CreateRunInput{ThreadID: thread.ThreadID, UserID: "scientist-1", Goal: "another run"})
+	if err != nil {
+		t.Fatalf("CreateRun: %v", err)
+	}
+	for runID, want := range map[string]int{run.RunID: http.StatusOK, other.RunID: http.StatusNotFound} {
+		report := filepath.Join(artifactRoot, runID, "report.md")
+		if err := errors.Join(os.MkdirAll(filepath.Dir(report), 0o755), os.WriteFile(report, []byte("report"), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		artifact, err := memory.CreateArtifact(ctx, domain.CreateArtifactInput{RunID: runID, ThreadID: thread.ThreadID, Kind: "report", Path: "report.md"})
+		if err != nil {
+			t.Fatalf("CreateArtifact: %v", err)
+		}
+		if rec := post("/v2/bisque/upload", `{"artifact_ids":["`+artifact.ArtifactID+`"]}`, "worker-a", lease.LeaseToken, sessionID); rec.Code != want {
+			t.Fatalf("artifact of run %s, the worker has %s: status = %d body=%s, want %d", runID, run.RunID, rec.Code, rec.Body.String(), want)
+		}
+	}
+
 	resourceURI := upload.Uploads[0].ResourceURI
 	datasetBody, err := json.Marshal(bisqueCreateDatasetRequest{
 		Name: "Selected outputs", ResourceURIs: []string{resourceURI},
@@ -246,6 +255,13 @@ func TestWorkerBisqueMutationRequiresRunCapabilityAndReplaysReceipt(t *testing.T
 		t.Fatalf("arbitrary dataset member status = %d body=%s, want 404", arbitrary.Code, arbitrary.Body.String())
 	}
 
+	if _, err := memory.RenewRunLease(ctx, domain.RenewRunLeaseInput{RunID: run.RunID, LeaseToken: lease.LeaseToken, TTL: time.Minute, Now: domain.Now().Add(-time.Hour)}); err != nil {
+		t.Fatalf("RenewRunLease: %v", err)
+	}
+	expired := post("/v2/bisque/upload", `{"file_ids":["`+selectedID+`"]}`, "worker-a", lease.LeaseToken, sessionID)
+	if expired.Code != http.StatusUnauthorized {
+		t.Fatalf("expired lease status = %d body=%s, want 401", expired.Code, expired.Body.String())
+	}
 	if err := memory.ReleaseRunLease(ctx, domain.ReleaseRunLeaseInput{RunID: run.RunID, LeaseToken: lease.LeaseToken}); err != nil {
 		t.Fatalf("ReleaseRunLease: %v", err)
 	}

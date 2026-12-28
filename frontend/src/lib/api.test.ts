@@ -4070,7 +4070,7 @@ describe("ApiClient V2 chat bridge", () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       void init;
       const url = String(input);
-      if (url === "https://ultra.example.org/v2/resources?limit=50&offset=0&q=prairie&kind=image&sharing=shared_with_me&processing_status=metadata_ready&status=deleted&tags=nph%2Cunder+70&descriptors=nph%2Cventriculomegaly&metadata_filter=label%3Aeq%3ANPH&metadata_filter=subject_age%3Alt%3A70&created_after=2026-06-02&created_before=2026-06-04") {
+      if (url === "https://ultra.example.org/v2/resources?limit=50&offset=0&q=prairie&kind=image&sharing=shared_with_me&status=deleted&tags=nph%2Cunder+70&descriptors=nph%2Cventriculomegaly&metadata_filter=label%3Aeq%3ANPH&metadata_filter=subject_age%3Alt%3A70&created_after=2026-06-02&created_before=2026-06-04") {
         return new Response(
           JSON.stringify({
             count: 1,
@@ -4102,7 +4102,6 @@ describe("ApiClient V2 chat bridge", () => {
       query: "prairie",
       kind: "image",
       sharing: "shared_with_me",
-      processingStatus: "metadata_ready",
       status: "deleted",
       tags: [" nph ", "under 70", "nph"],
       descriptors: [" nph ", "ventriculomegaly", "nph"],
@@ -4116,7 +4115,7 @@ describe("ApiClient V2 chat bridge", () => {
 
     expect(response.resources[0].file_id).toBe("file_v2_image");
     expect(fetchMock.mock.calls.map(([input]) => String(input))).toEqual([
-      "https://ultra.example.org/v2/resources?limit=50&offset=0&q=prairie&kind=image&sharing=shared_with_me&processing_status=metadata_ready&status=deleted&tags=nph%2Cunder+70&descriptors=nph%2Cventriculomegaly&metadata_filter=label%3Aeq%3ANPH&metadata_filter=subject_age%3Alt%3A70&created_after=2026-06-02&created_before=2026-06-04",
+      "https://ultra.example.org/v2/resources?limit=50&offset=0&q=prairie&kind=image&sharing=shared_with_me&status=deleted&tags=nph%2Cunder+70&descriptors=nph%2Cventriculomegaly&metadata_filter=label%3Aeq%3ANPH&metadata_filter=subject_age%3Alt%3A70&created_after=2026-06-02&created_before=2026-06-04",
     ]);
   });
 

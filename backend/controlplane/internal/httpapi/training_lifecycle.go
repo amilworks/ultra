@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"hash/fnv"
 	"net/http"
@@ -35,52 +36,6 @@ var capabilityAllowedPhases = map[string][]string{
 	"BENCHMARK": {"training.benchmark", "training.gold_freeze"},
 }
 
-type trainingWriteStore interface {
-	ListTrainingGoldItems(context.Context, string, int, int) ([]domain.TrainingGoldItemRecord, error)
-	trainingStore
-	CreateTrainingJob(ctx context.Context, input domain.CreateTrainingJobInput) (domain.TrainingJobRecord, error)
-	GetTrainingJob(ctx context.Context, jobID string) (domain.TrainingJobRecord, error)
-	GetHeldTrainingJob(ctx context.Context, jobID string, leaseToken string) (domain.TrainingJobRecord, error)
-	UpdateTrainingJobStatus(ctx context.Context, input domain.UpdateTrainingJobStatusInput) (domain.TrainingJobRecord, error)
-	AppendTrainingJobEvent(ctx context.Context, input domain.AppendTrainingJobEventInput) (domain.TrainingJobEventRecord, error)
-	ListTrainingJobEvents(ctx context.Context, jobID string, limit int) ([]domain.TrainingJobEventRecord, error)
-	AcquireTrainingJobLease(ctx context.Context, input domain.AcquireTrainingJobLeaseInput) (domain.TrainingJobLeaseRecord, domain.TrainingJobRecord, error)
-	RenewTrainingJobLease(ctx context.Context, input domain.RenewTrainingJobLeaseInput) (domain.TrainingJobLeaseRecord, error)
-	ReleaseTrainingJobLease(ctx context.Context, input domain.ReleaseTrainingJobLeaseInput) error
-	CreateTrainingGoldSetDraft(ctx context.Context, input domain.CreateTrainingGoldSetInput) (domain.TrainingGoldSetRecord, error)
-	GetTrainingGoldSet(ctx context.Context, goldSetID string) (domain.TrainingGoldSetRecord, error)
-	GetCurrentTrainingGoldSet(ctx context.Context, modelKey string) (domain.TrainingGoldSetRecord, error)
-	ListTrainingGoldSets(ctx context.Context, modelKey string, limit int) ([]domain.TrainingGoldSetRecord, error)
-	ListTrainingJobs(ctx context.Context, modelKey string, status string, limit int) ([]domain.TrainingJobRecord, error)
-	UpdateTrainingGoldSetState(ctx context.Context, input domain.UpdateTrainingGoldSetStateInput) (domain.TrainingGoldSetRecord, error)
-	InsertTrainingGoldItems(ctx context.Context, goldSetID string, items []domain.TrainingGoldItemInput) (int, error)
-	CreateTrainingModelVersion(ctx context.Context, input domain.CreateTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error)
-	UpdateTrainingModelVersion(ctx context.Context, input domain.UpdateTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error)
-	AppendTrainingModelVersionEvent(ctx context.Context, input domain.AppendTrainingModelVersionEventInput) (domain.TrainingModelVersionEventRecord, error)
-	InsertTrainingBenchmarkRun(ctx context.Context, input domain.InsertTrainingBenchmarkRunInput) (domain.TrainingBenchmarkRunRecord, error)
-	GetLatestTrainingBenchmarkRun(ctx context.Context, modelVersionID string, goldSetContentHash string) (domain.TrainingBenchmarkRunRecord, error)
-	InsertTrainingCanaryObservation(ctx context.Context, input domain.InsertTrainingCanaryObservationInput) (domain.TrainingCanaryObservationRecord, error)
-	ListTrainingCanaryObservations(ctx context.Context, modelKey string, canaryVersionID string, limit int) ([]domain.TrainingCanaryObservationRecord, error)
-	UpsertTrainingModelStatus(ctx context.Context, record domain.TrainingModelStatusRecord) (domain.TrainingModelStatusRecord, error)
-	ListTrainingGuardrailClauses(ctx context.Context, modelKey string) ([]domain.TrainingGuardrailClauseRecord, error)
-	GetTrainingGatePolicy(ctx context.Context, modelKey string) (domain.TrainingGatePolicyRecord, error)
-	PromoteTrainingModelVersion(ctx context.Context, input domain.PromoteTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error)
-	RollbackTrainingModelVersion(ctx context.Context, input domain.RollbackTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error)
-}
-
-func (deps ServerDeps) trainingWriteStore() (trainingWriteStore, bool) {
-	if deps.Store == nil {
-		return nil, false
-	}
-	training, ok := deps.Store.(trainingWriteStore)
-	return training, ok
-}
-
-var (
-	_ trainingWriteStore = (*store.PostgresStore)(nil)
-	_ trainingWriteStore = (*store.MemoryStore)(nil)
-)
-
 func modelAllowsPhase(model domain.TrainingModelRecord, phase string) bool {
 	for _, capability := range model.Capabilities {
 		for _, allowed := range capabilityAllowedPhases[capability] {
@@ -107,16 +62,11 @@ func (deps ServerDeps) dispatchTrainingJob(w http.ResponseWriter, r *http.Reques
 			deps.removeReviewSnapshot(jsonMapString(params, "frame_source_dir"))
 		}
 	}()
-	training, ok := deps.trainingWriteStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "training writes are not configured"})
-		return domain.TrainingJobRecord{}, false
-	}
 	if !domain.IsTrainingJobPhase(phase) {
 		writeError(w, http.StatusBadRequest, errors.New("unknown training job phase "+phase))
 		return domain.TrainingJobRecord{}, false
 	}
-	model, err := training.GetTrainingModel(r.Context(), modelKey)
+	model, err := deps.Store.GetTrainingModel(r.Context(), modelKey)
 	if err != nil {
 		writeStoreError(w, err)
 		return domain.TrainingJobRecord{}, false
@@ -132,14 +82,14 @@ func (deps ServerDeps) dispatchTrainingJob(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "training job dispatch is not configured (no NATS publisher)"})
 		return domain.TrainingJobRecord{}, false
 	}
-	principal := deps.principalFromRequest(r, "")
+	principal := principalFromRequest(r)
 	gpuPool, _ := model.Executor["gpu_pool"].(string)
 	metadata := domain.JSONMap{}
 	if inventory, ok := params["_review_inventory"]; ok {
 		metadata["review_inventory"] = inventory
 		delete(params, "_review_inventory")
 	}
-	job, err := training.CreateTrainingJob(r.Context(), domain.CreateTrainingJobInput{
+	job, err := deps.Store.CreateTrainingJob(r.Context(), domain.CreateTrainingJobInput{
 		Metadata:        metadata,
 		ModelKey:        model.ModelKey,
 		JobType:         phase,
@@ -162,7 +112,7 @@ func (deps ServerDeps) dispatchTrainingJob(w http.ResponseWriter, r *http.Reques
 		// can no longer lease the job) makes the snapshot safe to remove.
 		failCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
 		defer cancel()
-		if _, failErr := training.UpdateTrainingJobStatus(failCtx, domain.UpdateTrainingJobStatusInput{
+		if _, failErr := deps.Store.UpdateTrainingJobStatus(failCtx, domain.UpdateTrainingJobStatusInput{
 			JobID: job.JobID, Status: "failed", Error: "publish failed: " + err.Error(),
 		}); failErr != nil {
 			keepSnapshot = true
@@ -236,23 +186,17 @@ func (deps ServerDeps) handleDispatchTrainingSync(w http.ResponseWriter, r *http
 	}
 	params := domain.JSONMap{"purpose": "sync"}
 	if request.ReviewPool {
-		if deps.workerRequestAuth(r) != workerAuthAbsent {
-			writeError(w, http.StatusUnauthorized, errors.New("review pool dispatch requires a user session"))
-			return
-		}
 		// Copying a snapshot reads every completed source twice and can write
 		// up to 2 GB, so refuse a busy pool before preparing one. The store's
 		// per-owner check stays the authority for races.
-		if reviews, ok := deps.Store.(trainingReviewStore); ok {
-			activity, err := reviews.ReviewActivity(r.Context(), modelKey, deps.principalFromRequest(r, "").UserID)
-			if err != nil {
-				writeReviewError(w, err)
-				return
-			}
-			if activity.Latest.Status == "queued" || activity.Latest.Status == "running" {
-				writeError(w, http.StatusConflict, errors.New("a review job is already running; wait for it to finish"))
-				return
-			}
+		activity, err := deps.Store.ReviewActivity(r.Context(), modelKey, principalFromRequest(r).UserID)
+		if err != nil {
+			writeReviewError(w, err)
+			return
+		}
+		if activity.Latest.Status == "queued" || activity.Latest.Status == "running" {
+			writeError(w, http.StatusConflict, errors.New("a review job is already running; wait for it to finish"))
+			return
 		}
 		snapshot, err := deps.prepareTrainingReviewSnapshot(r, modelKey, false)
 		if err != nil {
@@ -271,18 +215,13 @@ func (deps ServerDeps) handleDispatchTrainingSync(w http.ResponseWriter, r *http
 }
 
 func (deps ServerDeps) handleCreateTrainingGoldSetDraft(w http.ResponseWriter, r *http.Request) {
-	training, ok := deps.trainingWriteStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "training writes are not configured"})
-		return
-	}
 	modelKey := strings.TrimSpace(chi.URLParam(r, "model_key"))
-	if _, err := training.GetTrainingModel(r.Context(), modelKey); err != nil {
+	if _, err := deps.Store.GetTrainingModel(r.Context(), modelKey); err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
-	draft, err := training.CreateTrainingGoldSetDraft(r.Context(), domain.CreateTrainingGoldSetInput{
+	principal := principalFromRequest(r)
+	draft, err := deps.Store.CreateTrainingGoldSetDraft(r.Context(), domain.CreateTrainingGoldSetInput{
 		ModelKey:        modelKey,
 		CreatedByUserID: principal.UserID,
 	})
@@ -294,18 +233,14 @@ func (deps ServerDeps) handleCreateTrainingGoldSetDraft(w http.ResponseWriter, r
 }
 
 // handleFreezeTrainingGoldSet: the async worker-executed freeze (section 4.6).
-// Go validates (draft status, BENCHMARK capability, operator confirm), flips
-// to 'freezing', and dispatches training.gold_freeze; the worker runs the
-// Python leakage hooks fail-closed and reports back; Go finalizes.
+// The store takes the training.gold_freeze job only for a draft or a failed set
+// and moves the set to 'freezing' with it; the worker runs the Python leakage
+// hooks fail-closed and reports back; Go finalizes. A job that ends any other way
+// leaves the set 'failed', and it can be frozen again.
 func (deps ServerDeps) handleFreezeTrainingGoldSet(w http.ResponseWriter, r *http.Request) {
-	training, ok := deps.trainingWriteStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "training writes are not configured"})
-		return
-	}
 	modelKey := strings.TrimSpace(chi.URLParam(r, "model_key"))
 	goldSetID := strings.TrimSpace(chi.URLParam(r, "gold_set_id"))
-	goldSet, err := training.GetTrainingGoldSet(r.Context(), goldSetID)
+	goldSet, err := deps.Store.GetTrainingGoldSet(r.Context(), goldSetID)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -318,35 +253,16 @@ func (deps ServerDeps) handleFreezeTrainingGoldSet(w http.ResponseWriter, r *htt
 		writeError(w, http.StatusConflict, errors.New("Connect an independent test survey and a verified training inventory first."))
 		return
 	}
-	if goldSet.Status != "draft" && goldSet.Status != "failed" {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "gold set is not freezable from status " + goldSet.Status})
-		return
-	}
-	if _, err := training.UpdateTrainingGoldSetState(r.Context(), domain.UpdateTrainingGoldSetStateInput{
-		GoldSetID: goldSetID, Status: "freezing",
-	}); err != nil {
-		writeStoreError(w, err)
-		return
-	}
 	job, ok := deps.dispatchTrainingJob(w, r, modelKey, "training.gold_freeze", domain.JSONMap{
 		"gold_set_id": goldSetID,
 	}, nil)
 	if !ok {
-		// Roll the state back so the operator can retry.
-		_, _ = training.UpdateTrainingGoldSetState(r.Context(), domain.UpdateTrainingGoldSetStateInput{
-			GoldSetID: goldSetID, Status: "failed",
-		})
 		return
 	}
 	trainingDispatchResponse(w, job)
 }
 
 func (deps ServerDeps) handleDispatchTrainingBenchmark(w http.ResponseWriter, r *http.Request) {
-	training, ok := deps.trainingWriteStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "training writes are not configured"})
-		return
-	}
 	modelKey := strings.TrimSpace(chi.URLParam(r, "model_key"))
 	var request struct {
 		VersionID string `json:"version_id"`
@@ -354,7 +270,7 @@ func (deps ServerDeps) handleDispatchTrainingBenchmark(w http.ResponseWriter, r 
 	if !decodeOptionalJSON(w, r, &request) {
 		return
 	}
-	gold, err := training.GetCurrentTrainingGoldSet(r.Context(), modelKey)
+	gold, err := deps.Store.GetCurrentTrainingGoldSet(r.Context(), modelKey)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeJSON(w, http.StatusConflict, map[string]any{"error": "no frozen gold set - freeze gold before benchmarking"})
@@ -366,7 +282,7 @@ func (deps ServerDeps) handleDispatchTrainingBenchmark(w http.ResponseWriter, r 
 	// Default target: the active version (baseline pinning, section 7.5).
 	versionID := strings.TrimSpace(request.VersionID)
 	if versionID == "" {
-		status, statusErr := training.GetTrainingModelStatus(r.Context(), modelKey)
+		status, statusErr := deps.Store.GetTrainingModelStatus(r.Context(), modelKey)
 		if statusErr != nil {
 			writeStoreError(w, statusErr)
 			return
@@ -381,9 +297,13 @@ func (deps ServerDeps) handleDispatchTrainingBenchmark(w http.ResponseWriter, r 
 	// gold_manifest_uri + model_version_id — resolve them HERE so the worker
 	// never needs store reads. A version row without weights cannot be
 	// benchmarked; surfacing that now beats a cryptic worker failure.
-	version, err := training.GetTrainingModelVersion(r.Context(), versionID)
+	version, err := deps.Store.GetTrainingModelVersion(r.Context(), versionID)
 	if err != nil {
 		writeStoreError(w, err)
+		return
+	}
+	if version.ModelKey != modelKey {
+		writeError(w, http.StatusBadRequest, errors.New("version does not belong to this model"))
 		return
 	}
 	if strings.TrimSpace(version.WeightsURI) == "" {
@@ -411,13 +331,8 @@ func (deps ServerDeps) handleDispatchTrainingBenchmark(w http.ResponseWriter, r 
 // gate, section 7.1) and dispatches training.assemble; the worker chains to
 // training.finetune and the benchmark auto-runs on completion (M3).
 func (deps ServerDeps) handleDispatchTrainingRetrain(w http.ResponseWriter, r *http.Request) {
-	training, ok := deps.trainingWriteStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "training writes are not configured"})
-		return
-	}
 	modelKey := strings.TrimSpace(chi.URLParam(r, "model_key"))
-	status, err := training.GetTrainingModelStatus(r.Context(), modelKey)
+	status, err := deps.Store.GetTrainingModelStatus(r.Context(), modelKey)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -430,23 +345,16 @@ func (deps ServerDeps) handleDispatchTrainingRetrain(w http.ResponseWriter, r *h
 		return
 	}
 	if request.ReviewPool {
-		if deps.workerRequestAuth(r) != workerAuthAbsent {
-			writeStoreError(w, store.ErrNotFound)
-			return
-		}
 		if _, err = deps.projectReviewStatus(r, &status); err != nil {
 			writeReviewError(w, err)
 			return
 		}
-	} else if status.RetrainGateCounts["review_pool_digest"] != nil {
+	} else if status.RetrainGateCounts["review_pool_digest"] != nil || trainedSinceSync(status) {
 		status.RetrainGate = false
 		status.RetrainGateReasons = []string{"Check the selected data source first."}
 	}
 	if !status.RetrainGate {
-		writeJSON(w, http.StatusConflict, map[string]any{
-			"error":   "gate_blocked",
-			"reasons": status.RetrainGateReasons,
-		})
+		writeTrainingGateClosed(w, "gate_blocked", status.RetrainGateReasons)
 		return
 	}
 	// Warm-start provenance rides the envelope (same worker-contract rule as
@@ -457,7 +365,7 @@ func (deps ServerDeps) handleDispatchTrainingRetrain(w http.ResponseWriter, r *h
 		"note":    strings.TrimSpace(request.Note),
 	}
 	if activeID := strings.TrimSpace(status.ActiveModelVersion); activeID != "" {
-		active, activeErr := training.GetTrainingModelVersion(r.Context(), activeID)
+		active, activeErr := deps.Store.GetTrainingModelVersion(r.Context(), activeID)
 		if activeErr == nil && strings.TrimSpace(active.WeightsURI) != "" {
 			params["weights_uri"] = active.WeightsURI
 			params["warm_start_version_id"] = activeID
@@ -483,9 +391,14 @@ func (deps ServerDeps) handleDispatchTrainingRetrain(w http.ResponseWriter, r *h
 			params[key] = value
 		}
 	}
+	// The training uses the whole data set, and the next sync counts from there.
+	source, counts := "bisque", domain.JSONMap{"reviewed_images": status.ReviewedImages, "per_class": status.ClassCounts}
+	if request.ReviewPool {
+		source, counts = "review", status.RetrainGateCounts
+	}
 	job, ok := deps.dispatchTrainingJob(w, r, modelKey, "training.assemble", params, &domain.TrainingRetrainRequestInput{
 		Note:          request.Note,
-		GatingSummary: domain.JSONMap{"source": map[bool]string{true: "review", false: "bisque"}[request.ReviewPool], "counts": status.RetrainGateCounts, "thresholds": status.RetrainGateThresholds},
+		GatingSummary: domain.JSONMap{"source": source, "counts": counts, "thresholds": status.RetrainGateThresholds},
 	})
 	if !ok {
 		return
@@ -493,24 +406,10 @@ func (deps ServerDeps) handleDispatchTrainingRetrain(w http.ResponseWriter, r *h
 	trainingDispatchResponse(w, job)
 }
 
-// mayDecideOnVersions reports whether the caller may decide which versions of a
-// model there are and which one answers everybody's runs. As on the admin pages,
-// that takes an admin once WorkOS signs people in.
-func (deps ServerDeps) mayDecideOnVersions(r *http.Request) bool {
-	return !deps.WorkOS.Enabled() || isWorkOSAdmin(r)
-}
-
-// requireModelAdmin guards the routes that decide it. The training worker passes
-// on the one it calls: it registers the versions it trained.
-func (deps ServerDeps) requireModelAdmin(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		worker := isWorkerScopedEndpoint(r) && deps.workerRequestAuth(r) == workerAuthValid
-		if !worker && !deps.mayDecideOnVersions(r) {
-			writeError(w, http.StatusForbidden, errors.New("admin role required"))
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
+// trainedSinceSync says that the last sync, and the gate that was judged with
+// it, are older than the last training.
+func trainedSinceSync(status domain.TrainingModelStatusRecord) bool {
+	return status.LastRetrainAt != nil && (status.LastSyncAt == nil || status.LastSyncAt.Before(*status.LastRetrainAt))
 }
 
 // handleRegisterTrainingModelVersion: external checkpoint registration
@@ -518,11 +417,6 @@ func (deps ServerDeps) requireModelAdmin(next http.Handler) http.Handler {
 // depend on hand INSERTs. The version starts life guilty: candidate,
 // unbenchmarked. Provenance is REQUIRED.
 func (deps ServerDeps) handleRegisterTrainingModelVersion(w http.ResponseWriter, r *http.Request) {
-	training, ok := deps.trainingWriteStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "training writes are not configured"})
-		return
-	}
 	modelKey := strings.TrimSpace(chi.URLParam(r, "model_key"))
 	var request struct {
 		VersionID  string         `json:"version_id"`
@@ -541,11 +435,11 @@ func (deps ServerDeps) handleRegisterTrainingModelVersion(w http.ResponseWriter,
 		writeError(w, http.StatusBadRequest, errors.New("provenance is required for externally-trained checkpoints"))
 		return
 	}
-	if _, err := training.GetTrainingModel(r.Context(), modelKey); err != nil {
+	if _, err := deps.Store.GetTrainingModel(r.Context(), modelKey); err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	lineage := trainingLineageForModel(r.Context(), training, modelKey)
+	lineage := trainingLineageForModel(r.Context(), deps.Store, modelKey)
 	if lineage == "" {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "no lineage exists for model " + modelKey})
 		return
@@ -555,7 +449,7 @@ func (deps ServerDeps) handleRegisterTrainingModelVersion(w http.ResponseWriter,
 		metadata[key] = value
 	}
 	metadata["provenance"] = request.Provenance
-	version, err := training.CreateTrainingModelVersion(r.Context(), domain.CreateTrainingModelVersionInput{
+	version, err := deps.Store.CreateTrainingModelVersion(r.Context(), domain.CreateTrainingModelVersionInput{
 		VersionID:  strings.TrimSpace(request.VersionID),
 		LineageID:  lineage,
 		ModelKey:   modelKey,
@@ -567,15 +461,15 @@ func (deps ServerDeps) handleRegisterTrainingModelVersion(w http.ResponseWriter,
 		writeStoreError(w, err)
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
-	_, _ = training.AppendTrainingModelVersionEvent(r.Context(), domain.AppendTrainingModelVersionEventInput{
+	principal := principalFromRequest(r)
+	_, _ = deps.Store.AppendTrainingModelVersionEvent(r.Context(), domain.AppendTrainingModelVersionEventInput{
 		VersionID: version.VersionID, EventType: "registered_external",
 		ActorUserID: principal.UserID, ToStatus: "candidate",
 	})
 	writeJSON(w, http.StatusCreated, version)
 }
 
-func trainingLineageForModel(ctx context.Context, training trainingWriteStore, modelKey string) string {
+func trainingLineageForModel(ctx context.Context, training trainingStore, modelKey string) string {
 	lineage, ok := trainingSharedLineageForModel(ctx, training, modelKey)
 	if !ok {
 		return ""
@@ -586,7 +480,7 @@ func trainingLineageForModel(ctx context.Context, training trainingWriteStore, m
 // trainingSharedLineageForModel is the shared-scope lineage walk every serving
 // read shares (status, register, resolve) - the single active pointer lives on
 // this row.
-func trainingSharedLineageForModel(ctx context.Context, training trainingWriteStore, modelKey string) (domain.TrainingLineageRecord, bool) {
+func trainingSharedLineageForModel(ctx context.Context, training trainingStore, modelKey string) (domain.TrainingLineageRecord, bool) {
 	domains, err := training.ListTrainingDomains(ctx, 500, 0)
 	if err != nil {
 		return domain.TrainingLineageRecord{}, false
@@ -606,11 +500,6 @@ func trainingSharedLineageForModel(ctx context.Context, training trainingWriteSt
 }
 
 func (deps ServerDeps) handleRejectTrainingModelVersion(w http.ResponseWriter, r *http.Request) {
-	training, ok := deps.trainingWriteStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "training writes are not configured"})
-		return
-	}
 	versionID := strings.TrimSpace(chi.URLParam(r, "version_id"))
 	var request struct {
 		Reason string `json:"reason"`
@@ -618,33 +507,25 @@ func (deps ServerDeps) handleRejectTrainingModelVersion(w http.ResponseWriter, r
 	if !decodeOptionalJSON(w, r, &request) {
 		return
 	}
-	version, err := training.GetTrainingModelVersion(r.Context(), versionID)
+	version, err := deps.Store.GetTrainingModelVersion(r.Context(), versionID)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	if version.Status != "candidate" && version.Status != "canary" {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "only candidate or canary versions can be dismissed (status " + version.Status + ")"})
-		return
-	}
+	principal := principalFromRequest(r)
 	// Setting a canary aside ends its live trial.
-	if version.Status == "canary" && !deps.mayDecideOnVersions(r) {
+	if version.Status == "canary" && !deps.isAdmin(principal) {
 		writeError(w, http.StatusForbidden, errors.New("admin role required"))
 		return
 	}
-	updated, err := training.UpdateTrainingModelVersion(r.Context(), domain.UpdateTrainingModelVersionInput{
-		VersionID: versionID, Status: "rejected",
+	rejected, err := deps.Store.RejectTrainingModelVersion(r.Context(), domain.RejectTrainingModelVersionInput{
+		VersionID: versionID, FromStatus: version.Status, ActorUserID: principal.UserID, Reason: strings.TrimSpace(request.Reason),
 	})
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
-	_, _ = training.AppendTrainingModelVersionEvent(r.Context(), domain.AppendTrainingModelVersionEventInput{
-		VersionID: versionID, EventType: "rejected", ActorUserID: principal.UserID,
-		FromStatus: version.Status, ToStatus: "rejected", Reason: strings.TrimSpace(request.Reason),
-	})
-	writeJSON(w, http.StatusOK, updated)
+	writeJSON(w, http.StatusOK, rejected)
 }
 
 // handlePromoteTrainingModelVersionReal replaces the 501 stub: candidate ->
@@ -652,25 +533,21 @@ func (deps ServerDeps) handleRejectTrainingModelVersion(w http.ResponseWriter, r
 // (section 8.1/8.2). A client bypassing the disabled button still cannot
 // promote a regressed weight.
 func (deps ServerDeps) handlePromoteTrainingModelVersionReal(w http.ResponseWriter, r *http.Request) {
-	training, ok := deps.trainingWriteStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "training writes are not configured"})
-		return
-	}
 	versionID := strings.TrimSpace(chi.URLParam(r, "version_id"))
 	var request struct {
-		Note           string `json:"note"`
 		OverrideReason string `json:"override_reason"`
 	}
 	if !decodeOptionalJSON(w, r, &request) {
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
-	version, err := training.PromoteTrainingModelVersion(r.Context(), domain.PromoteTrainingModelVersionInput{
+	principal := principalFromRequest(r)
+	version, err := deps.Store.PromoteTrainingModelVersion(r.Context(), domain.PromoteTrainingModelVersionInput{
 		VersionID:      versionID,
 		ActorUserID:    principal.UserID,
 		OverrideReason: strings.TrimSpace(request.OverrideReason),
 		Now:            time.Now().UTC(),
+		MinTrialRuns:   trainingMinSoakRuns(),
+		MinTrialHours:  trainingMinSoakHours(),
 		RequiredMetricKeysCheck: func(metrics domain.JSONMap) error {
 			return trainingRequiredMetricKeysCheck(metrics)
 		},
@@ -678,13 +555,19 @@ func (deps ServerDeps) handlePromoteTrainingModelVersionReal(w http.ResponseWrit
 	if err != nil {
 		var gateErr *domain.TrainingGateFailedError
 		if errors.As(err, &gateErr) {
-			writeJSON(w, http.StatusConflict, map[string]any{"error": "gate_failed", "reasons": gateErr.Reasons})
+			writeTrainingGateClosed(w, "gate_failed", gateErr.Reasons)
 			return
 		}
 		writeStoreError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, version)
+}
+
+// writeTrainingGateClosed refuses a step for these reasons. The page shows the
+// message.
+func writeTrainingGateClosed(w http.ResponseWriter, code string, reasons []string) {
+	writeJSON(w, http.StatusConflict, map[string]any{"error": code, "reasons": reasons, "message": strings.Join(reasons, "\n")})
 }
 
 // trainingRequiredMetricKeysCheck is the cheap Go half of the two-layer
@@ -718,25 +601,18 @@ func trainingRequiredMetricKeysCheck(metrics domain.JSONMap) error {
 }
 
 func (deps ServerDeps) handleRollbackTrainingModelVersionReal(w http.ResponseWriter, r *http.Request) {
-	training, ok := deps.trainingWriteStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "training writes are not configured"})
-		return
-	}
 	versionID := strings.TrimSpace(chi.URLParam(r, "version_id"))
 	var request struct {
 		TargetVersionID string `json:"target_version_id"`
-		Note            string `json:"note"`
 	}
 	if !decodeOptionalJSON(w, r, &request) {
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
-	version, err := training.RollbackTrainingModelVersion(r.Context(), domain.RollbackTrainingModelVersionInput{
+	principal := principalFromRequest(r)
+	version, err := deps.Store.RollbackTrainingModelVersion(r.Context(), domain.RollbackTrainingModelVersionInput{
 		VersionID:       versionID,
 		TargetVersionID: strings.TrimSpace(request.TargetVersionID),
 		ActorUserID:     principal.UserID,
-		Reason:          strings.TrimSpace(request.Note),
 	})
 	if err != nil {
 		writeStoreError(w, err)
@@ -767,24 +643,19 @@ func trainingRunServesCanary(runID string) bool {
 // match weights_sha256. No active version is a 404 by design: consumers fail
 // open to their baked weights.
 func (deps ServerDeps) handleResolveTrainingServingWeights(w http.ResponseWriter, r *http.Request) {
-	training, ok := deps.trainingWriteStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "training reads are not configured"})
-		return
-	}
 	modelKey := strings.TrimSpace(chi.URLParam(r, "model_key"))
-	if _, err := training.GetTrainingModel(r.Context(), modelKey); err != nil {
+	if _, err := deps.Store.GetTrainingModel(r.Context(), modelKey); err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	lineage, ok := trainingSharedLineageForModel(r.Context(), training, modelKey)
+	lineage, ok := trainingSharedLineageForModel(r.Context(), deps.Store, modelKey)
 	if !ok || strings.TrimSpace(lineage.ActiveVersionID) == "" {
 		writeJSON(w, http.StatusNotFound, map[string]any{
 			"error": "no active version for model " + modelKey + " - serve the baked default weights",
 		})
 		return
 	}
-	serve, err := training.GetTrainingModelVersion(r.Context(), lineage.ActiveVersionID)
+	serve, err := deps.Store.GetTrainingModelVersion(r.Context(), lineage.ActiveVersionID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeJSON(w, http.StatusNotFound, map[string]any{
@@ -797,7 +668,7 @@ func (deps ServerDeps) handleResolveTrainingServingWeights(w http.ResponseWriter
 	}
 	isCanary := false
 	if trainingRunServesCanary(strings.TrimSpace(r.URL.Query().Get("run_id"))) {
-		if canary, ok := newestTrainingCanaryVersion(r.Context(), training, lineage.LineageID); ok {
+		if canary, ok := newestTrainingCanaryVersion(r.Context(), deps.Store, lineage.LineageID); ok {
 			serve = canary
 			isCanary = true
 		}
@@ -813,7 +684,7 @@ func (deps ServerDeps) handleResolveTrainingServingWeights(w http.ResponseWriter
 	})
 }
 
-func newestTrainingCanaryVersion(ctx context.Context, training trainingWriteStore, lineageID string) (domain.TrainingModelVersionRecord, bool) {
+func newestTrainingCanaryVersion(ctx context.Context, training trainingStore, lineageID string) (domain.TrainingModelVersionRecord, bool) {
 	versions, err := training.ListTrainingModelVersions(ctx, lineageID, 500, 0)
 	if err != nil {
 		return domain.TrainingModelVersionRecord{}, false
@@ -832,13 +703,8 @@ func newestTrainingCanaryVersion(ctx context.Context, training trainingWriteStor
 // lineage pointer at insert time so the observation pins WHICH active the
 // canary shadowed.
 func (deps ServerDeps) handleInsertTrainingCanaryObservation(w http.ResponseWriter, r *http.Request) {
-	training, ok := deps.trainingWriteStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "training writes are not configured"})
-		return
-	}
 	modelKey := strings.TrimSpace(chi.URLParam(r, "model_key"))
-	if _, err := training.GetTrainingModel(r.Context(), modelKey); err != nil {
+	if _, err := deps.Store.GetTrainingModel(r.Context(), modelKey); err != nil {
 		writeStoreError(w, err)
 		return
 	}
@@ -862,11 +728,11 @@ func (deps ServerDeps) handleInsertTrainingCanaryObservation(w http.ResponseWrit
 	}
 	activeVersionID := strings.TrimSpace(request.ActiveVersionID)
 	if activeVersionID == "" {
-		if lineage, ok := trainingSharedLineageForModel(r.Context(), training, modelKey); ok {
+		if lineage, ok := trainingSharedLineageForModel(r.Context(), deps.Store, modelKey); ok {
 			activeVersionID = strings.TrimSpace(lineage.ActiveVersionID)
 		}
 	}
-	record, err := training.InsertTrainingCanaryObservation(r.Context(), domain.InsertTrainingCanaryObservationInput{
+	record, err := deps.Store.InsertTrainingCanaryObservation(r.Context(), domain.InsertTrainingCanaryObservationInput{
 		ModelKey:        modelKey,
 		CanaryVersionID: strings.TrimSpace(request.CanaryVersionID),
 		ActiveVersionID: activeVersionID,
@@ -882,18 +748,13 @@ func (deps ServerDeps) handleInsertTrainingCanaryObservation(w http.ResponseWrit
 }
 
 func (deps ServerDeps) handleListTrainingCanaryObservations(w http.ResponseWriter, r *http.Request) {
-	training, ok := deps.trainingWriteStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "training reads are not configured"})
-		return
-	}
 	modelKey := strings.TrimSpace(chi.URLParam(r, "model_key"))
-	if _, err := training.GetTrainingModel(r.Context(), modelKey); err != nil {
+	if _, err := deps.Store.GetTrainingModel(r.Context(), modelKey); err != nil {
 		writeStoreError(w, err)
 		return
 	}
 	canaryVersionID := strings.TrimSpace(r.URL.Query().Get("canary_version_id"))
-	observations, err := training.ListTrainingCanaryObservations(r.Context(), modelKey, canaryVersionID, clampLimit(parseLimit(r, 200), 1000))
+	observations, err := deps.Store.ListTrainingCanaryObservations(r.Context(), modelKey, canaryVersionID, clampLimit(parseLimit(r, 200), 1000))
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -908,11 +769,6 @@ func (deps ServerDeps) handleListTrainingCanaryObservations(w http.ResponseWrite
 const trainingLeaseHeader = "X-Ultra-Training-Lease"
 
 func (deps ServerDeps) handleAcquireTrainingJobLease(w http.ResponseWriter, r *http.Request) {
-	training, ok := deps.trainingWriteStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "training writes are not configured"})
-		return
-	}
 	jobID := strings.TrimSpace(chi.URLParam(r, "job_id"))
 	// ttl_seconds is float64: the Python worker serializes its float settings
 	// as "3600.0", which encoding/json refuses to unmarshal into an int (the
@@ -924,7 +780,7 @@ func (deps ServerDeps) handleAcquireTrainingJobLease(w http.ResponseWriter, r *h
 	if !decodeJSON(w, r, &request) {
 		return
 	}
-	lease, job, err := training.AcquireTrainingJobLease(r.Context(), domain.AcquireTrainingJobLeaseInput{
+	lease, job, err := deps.Store.AcquireTrainingJobLease(r.Context(), domain.AcquireTrainingJobLeaseInput{
 		JobID: jobID, WorkerID: strings.TrimSpace(request.WorkerID), TTL: trainingLeaseTTL(request.TTLSeconds),
 	})
 	if err != nil {
@@ -943,11 +799,6 @@ func (deps ServerDeps) handleAcquireTrainingJobLease(w http.ResponseWriter, r *h
 }
 
 func (deps ServerDeps) handleRenewTrainingJobLease(w http.ResponseWriter, r *http.Request) {
-	training, ok := deps.trainingWriteStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "training writes are not configured"})
-		return
-	}
 	jobID := strings.TrimSpace(chi.URLParam(r, "job_id"))
 	var request struct {
 		LeaseToken string  `json:"lease_token"`
@@ -956,7 +807,7 @@ func (deps ServerDeps) handleRenewTrainingJobLease(w http.ResponseWriter, r *htt
 	if !decodeJSON(w, r, &request) {
 		return
 	}
-	lease, err := training.RenewTrainingJobLease(r.Context(), domain.RenewTrainingJobLeaseInput{
+	lease, err := deps.Store.RenewTrainingJobLease(r.Context(), domain.RenewTrainingJobLeaseInput{
 		JobID: jobID, LeaseToken: strings.TrimSpace(request.LeaseToken), TTL: trainingLeaseTTL(request.TTLSeconds),
 	})
 	if err != nil {
@@ -967,11 +818,6 @@ func (deps ServerDeps) handleRenewTrainingJobLease(w http.ResponseWriter, r *htt
 }
 
 func (deps ServerDeps) handleReleaseTrainingJobLease(w http.ResponseWriter, r *http.Request) {
-	training, ok := deps.trainingWriteStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "training writes are not configured"})
-		return
-	}
 	jobID := strings.TrimSpace(chi.URLParam(r, "job_id"))
 	var request struct {
 		LeaseToken string `json:"lease_token"`
@@ -979,7 +825,7 @@ func (deps ServerDeps) handleReleaseTrainingJobLease(w http.ResponseWriter, r *h
 	if !decodeJSON(w, r, &request) {
 		return
 	}
-	if err := training.ReleaseTrainingJobLease(r.Context(), domain.ReleaseTrainingJobLeaseInput{
+	if err := deps.Store.ReleaseTrainingJobLease(r.Context(), domain.ReleaseTrainingJobLeaseInput{
 		JobID: jobID, LeaseToken: strings.TrimSpace(request.LeaseToken),
 	}); err != nil {
 		writeStoreError(w, err)
@@ -997,11 +843,6 @@ func trainingLeaseTTL(seconds float64) time.Duration {
 }
 
 func (deps ServerDeps) handleAppendTrainingJobEventHTTP(w http.ResponseWriter, r *http.Request) {
-	training, ok := deps.trainingWriteStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "training writes are not configured"})
-		return
-	}
 	jobID := strings.TrimSpace(chi.URLParam(r, "job_id"))
 	var request struct {
 		EventType string         `json:"event_type"`
@@ -1011,7 +852,7 @@ func (deps ServerDeps) handleAppendTrainingJobEventHTTP(w http.ResponseWriter, r
 	if !decodeJSON(w, r, &request) {
 		return
 	}
-	event, err := training.AppendTrainingJobEvent(r.Context(), domain.AppendTrainingJobEventInput{
+	event, err := deps.Store.AppendTrainingJobEvent(r.Context(), domain.AppendTrainingJobEventInput{
 		JobID: jobID, LeaseToken: r.Header.Get(trainingLeaseHeader), EventType: strings.TrimSpace(request.EventType),
 		Message: request.Message, Metadata: request.Metadata, TS: time.Now().UTC(),
 	})
@@ -1023,11 +864,6 @@ func (deps ServerDeps) handleAppendTrainingJobEventHTTP(w http.ResponseWriter, r
 }
 
 func (deps ServerDeps) handleUpdateTrainingJobStatusHTTP(w http.ResponseWriter, r *http.Request) {
-	training, ok := deps.trainingWriteStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "training writes are not configured"})
-		return
-	}
 	jobID := strings.TrimSpace(chi.URLParam(r, "job_id"))
 	var request struct {
 		Status        string         `json:"status"`
@@ -1037,7 +873,7 @@ func (deps ServerDeps) handleUpdateTrainingJobStatusHTTP(w http.ResponseWriter, 
 	if !decodeJSON(w, r, &request) {
 		return
 	}
-	job, err := training.UpdateTrainingJobStatus(r.Context(), domain.UpdateTrainingJobStatusInput{
+	job, err := deps.Store.UpdateTrainingJobStatus(r.Context(), domain.UpdateTrainingJobStatusInput{
 		JobID: jobID, Status: strings.TrimSpace(request.Status), LeaseToken: r.Header.Get(trainingLeaseHeader),
 		Error: request.Error, OutputSummary: request.OutputSummary,
 	})
@@ -1055,13 +891,7 @@ func (deps ServerDeps) handleUpdateTrainingJobStatusHTTP(w http.ResponseWriter, 
 // pinned baseline and stamps guardrails + promotion_benchmark_ready onto the
 // version - the worker never self-grades.
 func (deps ServerDeps) handleTrainingBenchmarkResult(w http.ResponseWriter, r *http.Request) {
-	training, ok := deps.trainingWriteStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "training writes are not configured"})
-		return
-	}
-	jobID := strings.TrimSpace(chi.URLParam(r, "job_id"))
-	job, err := training.GetHeldTrainingJob(r.Context(), jobID, r.Header.Get(trainingLeaseHeader))
+	job, err := deps.Store.GetTrainingJob(r.Context(), chi.URLParam(r, "job_id"))
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -1085,35 +915,34 @@ func (deps ServerDeps) handleTrainingBenchmarkResult(w http.ResponseWriter, r *h
 		writeError(w, http.StatusConflict, errors.New("benchmark results are accepted only from the running benchmark job for this version and gold set"))
 		return
 	}
-	result, evalErr := deps.evaluateAndStampBenchmark(r.Context(), training, job.ModelKey, request.ModelVersionID,
-		request.GoldSetID, request.GoldSetContentHash, request.MetricSchema, request.KernelVersion,
-		request.Metrics, request.ReportURI)
-	if evalErr != nil {
-		writeStoreError(w, evalErr)
+	result, err := deps.judgeTrainingBenchmark(r.Context(), job.ModelKey, domain.TrainingBenchmarkRunInput{
+		ModelVersionID: request.ModelVersionID, GoldSetID: request.GoldSetID, GoldSetContentHash: request.GoldSetContentHash,
+		MetricSchema: request.MetricSchema, KernelVersion: request.KernelVersion, Metrics: request.Metrics, ReportURI: request.ReportURI,
+	})
+	if err != nil {
+		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, result)
+	receipt, err := deps.Store.StoreTrainingResult(r.Context(), domain.StoreTrainingResultInput{
+		JobID: job.JobID, LeaseToken: r.Header.Get(trainingLeaseHeader), Benchmark: &result,
+	})
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, receipt)
 }
 
-func (deps ServerDeps) evaluateAndStampBenchmark(
-	ctx context.Context,
-	training trainingWriteStore,
-	modelKey string,
-	versionID string,
-	goldSetID string,
-	goldHash string,
-	metricSchema string,
-	kernelVersion string,
-	metrics domain.JSONMap,
-	reportURI string,
-) (map[string]any, error) {
-	model, err := training.GetTrainingModel(ctx, modelKey)
+// judgeTrainingBenchmark evaluates Gate B for a run and says what the version
+// shows of it.
+func (deps ServerDeps) judgeTrainingBenchmark(ctx context.Context, modelKey string, run domain.TrainingBenchmarkRunInput) (domain.TrainingBenchmarkResult, error) {
+	model, err := deps.Store.GetTrainingModel(ctx, modelKey)
 	if err != nil {
-		return nil, err
+		return domain.TrainingBenchmarkResult{}, err
 	}
-	clauseRecords, err := training.ListTrainingGuardrailClauses(ctx, modelKey)
+	clauseRecords, err := deps.Store.ListTrainingGuardrailClauses(ctx, modelKey)
 	if err != nil {
-		return nil, err
+		return domain.TrainingBenchmarkResult{}, err
 	}
 	clauses := make([]gateengine.Clause, 0, len(clauseRecords))
 	for _, record := range clauseRecords {
@@ -1129,25 +958,25 @@ func (deps ServerDeps) evaluateAndStampBenchmark(
 			classNames = append(classNames, text)
 		}
 	}
-	candidate := gateengine.Run{Metrics: metrics, MetricSchema: metricSchema, KernelVersion: kernelVersion, GoldHash: goldHash}
+	candidate := gateengine.Run{Metrics: run.Metrics, MetricSchema: run.MetricSchema, KernelVersion: run.KernelVersion, GoldHash: run.GoldSetContentHash}
 
 	// The pinned baseline: the ACTIVE version's latest run on this hash. A
 	// baseline benchmarking ITSELF compares against itself (must pass).
-	status, err := training.GetTrainingModelStatus(ctx, modelKey)
+	status, err := deps.Store.GetTrainingModelStatus(ctx, modelKey)
 	if err != nil {
-		return nil, err
+		return domain.TrainingBenchmarkResult{}, err
 	}
 	baselineVersionID := strings.TrimSpace(status.ActiveModelVersion)
 	baseline := candidate
-	isBaselineRun := versionID == baselineVersionID
+	isBaselineRun := run.ModelVersionID == baselineVersionID
 	if !isBaselineRun && baselineVersionID != "" {
-		baselineRun, baselineErr := training.GetLatestTrainingBenchmarkRun(ctx, baselineVersionID, goldHash)
+		baselineRun, baselineErr := deps.Store.GetLatestTrainingBenchmarkRun(ctx, baselineVersionID, run.GoldSetContentHash)
 		if baselineErr != nil {
 			if errors.Is(baselineErr, store.ErrNotFound) {
 				// Fail closed toward re-baselining (section 7.5).
-				baseline = gateengine.Run{MetricSchema: "missing", KernelVersion: "missing", GoldHash: goldHash}
+				baseline = gateengine.Run{MetricSchema: "missing", KernelVersion: "missing", GoldHash: run.GoldSetContentHash}
 			} else {
-				return nil, baselineErr
+				return domain.TrainingBenchmarkResult{}, baselineErr
 			}
 		} else {
 			baseline = gateengine.Run{
@@ -1158,58 +987,38 @@ func (deps ServerDeps) evaluateAndStampBenchmark(
 	}
 
 	verdict := gateengine.Evaluate(clauses, candidate, baseline, classNames)
-	run, err := training.InsertTrainingBenchmarkRun(ctx, domain.InsertTrainingBenchmarkRunInput{
-		ModelVersionID: versionID, GoldSetID: goldSetID, GoldSetContentHash: goldHash,
-		MetricSchema: metricSchema, KernelVersion: kernelVersion, Metrics: metrics,
-		GuardrailsPassed: verdict.Passed, GuardrailsReasons: verdict.Reasons, ReportURI: reportURI,
-	})
-	if err != nil {
-		return nil, err
-	}
+	run.GuardrailsPassed, run.GuardrailsReasons = verdict.Passed, verdict.Reasons
 
-	// Stamp the version: metrics summary + the pinned guardrails wire shape.
-	version, err := training.GetTrainingModelVersion(ctx, versionID)
-	if err != nil {
-		return nil, err
-	}
-	gold, goldErr := training.GetTrainingGoldSet(ctx, goldSetID)
+	// The version gets a metrics summary and the pinned guardrails wire shape.
+	gold, goldErr := deps.Store.GetTrainingGoldSet(ctx, run.GoldSetID)
 	goldVersion := int64(0)
 	if goldErr == nil {
 		goldVersion = gold.Version
 	}
-	stampedMetrics := domain.JSONMap{}
-	for key, value := range metrics {
-		stampedMetrics[key] = value
+	versionMetrics := domain.JSONMap{}
+	for key, value := range run.Metrics {
+		versionMetrics[key] = value
 	}
-	if aggregate, ok := metrics["aggregate"].(map[string]any); ok {
+	if aggregate, ok := run.Metrics["aggregate"].(map[string]any); ok {
 		if map50, ok := aggregate["map50"]; ok {
-			stampedMetrics["map50"] = map50
+			versionMetrics["map50"] = map50
 		}
 	}
-	stampedMetrics["promotion_benchmark_ready"] = verdict.Passed
-	metadata := domain.JSONMap{}
-	for key, value := range version.Metadata {
-		metadata[key] = value
-	}
-	metadata["guardrails"] = map[string]any{
-		"passed":                verdict.Passed,
-		"reasons":               verdict.Reasons,
-		"clauses":               verdict.Clauses,
-		"benchmarked_at":        time.Now().UTC().Format(time.RFC3339),
-		"gold_set_version":      goldVersion,
-		"gold_set_content_hash": goldHash,
-		"report_uri":            reportURI,
-	}
-	if _, err := training.UpdateTrainingModelVersion(ctx, domain.UpdateTrainingModelVersionInput{
-		VersionID: versionID, Metrics: stampedMetrics, Metadata: metadata,
-	}); err != nil {
-		return nil, err
-	}
-	return map[string]any{
-		"run_id":            run.RunID,
-		"guardrails_passed": verdict.Passed,
-		"reasons":           verdict.Reasons,
-		"baseline_run":      isBaselineRun,
+	versionMetrics["promotion_benchmark_ready"] = verdict.Passed
+	return domain.TrainingBenchmarkResult{
+		Run:            run,
+		BaselineRun:    isBaselineRun,
+		VersionMetrics: versionMetrics,
+		Guardrails: domain.JSONMap{
+			"passed":                verdict.Passed,
+			"reasons":               verdict.Reasons,
+			"clauses":               verdict.Clauses,
+			"benchmarked_at":        time.Now().UTC().Format(time.RFC3339),
+			"baseline_version_id":   baselineVersionID,
+			"gold_set_version":      goldVersion,
+			"gold_set_content_hash": run.GoldSetContentHash,
+			"report_uri":            run.ReportURI,
+		},
 	}, nil
 }
 
@@ -1217,13 +1026,7 @@ func (deps ServerDeps) evaluateAndStampBenchmark(
 // frozen on success (with the sealed manifest facts), failed with recorded
 // reasons on any violation. The job can only fail the draft, never expand it.
 func (deps ServerDeps) handleTrainingGoldResult(w http.ResponseWriter, r *http.Request) {
-	training, ok := deps.trainingWriteStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "training writes are not configured"})
-		return
-	}
-	jobID := strings.TrimSpace(chi.URLParam(r, "job_id"))
-	job, err := training.GetHeldTrainingJob(r.Context(), jobID, r.Header.Get(trainingLeaseHeader))
+	job, err := deps.Store.GetTrainingJob(r.Context(), chi.URLParam(r, "job_id"))
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -1257,18 +1060,11 @@ func (deps ServerDeps) handleTrainingGoldResult(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusBadRequest, errors.New("gold result status must be frozen or failed"))
 		return
 	}
-	itemCount := 0
-	if request.Status == "frozen" && len(request.Items) > 0 {
-		inputs := make([]domain.TrainingGoldItemInput, 0, len(request.Items))
+	var items []domain.TrainingGoldItemInput
+	if request.Status == "frozen" {
 		for _, item := range request.Items {
-			inputs = append(inputs, item.toInput())
+			items = append(items, item.toInput())
 		}
-		inserted, err := training.InsertTrainingGoldItems(r.Context(), request.GoldSetID, inputs)
-		if err != nil {
-			writeStoreError(w, err)
-			return
-		}
-		itemCount = inserted
 	}
 	provenance := request.Provenance
 	if request.Status == "failed" {
@@ -1277,49 +1073,65 @@ func (deps ServerDeps) handleTrainingGoldResult(w http.ResponseWriter, r *http.R
 		}
 		provenance["freeze_failure_reasons"] = request.FailureReasons
 	}
-	now := time.Now().UTC()
-	var frozenAt *time.Time
-	if request.Status == "frozen" {
-		frozenAt = &now
-	}
-	goldSet, err := training.UpdateTrainingGoldSetState(r.Context(), domain.UpdateTrainingGoldSetStateInput{
-		GoldSetID: request.GoldSetID, Status: request.Status, ContentHash: request.ContentHash,
-		ItemCount: int64(itemCount), LabelStats: request.LabelStats, StrataSummary: request.StrataSummary,
-		Provenance: provenance, SplitManifestURI: request.SplitManifestURI, FrozenAt: frozenAt,
+	receipt, err := deps.Store.StoreTrainingResult(r.Context(), domain.StoreTrainingResultInput{
+		JobID: job.JobID, LeaseToken: r.Header.Get(trainingLeaseHeader),
+		GoldFreeze: &domain.TrainingGoldFreezeResult{Items: items, State: domain.UpdateTrainingGoldSetStateInput{
+			GoldSetID: request.GoldSetID, Status: request.Status, ContentHash: request.ContentHash,
+			ItemCount: int64(len(items)), LabelStats: request.LabelStats, StrataSummary: request.StrataSummary,
+			Provenance: provenance, SplitManifestURI: request.SplitManifestURI,
+		}},
 	})
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, goldSet)
+	// An earlier worker of this job may have ended the freeze the other way.
+	var goldSet domain.TrainingGoldSetRecord
+	if err := json.Unmarshal(receipt, &goldSet); err != nil || goldSet.Status != request.Status {
+		writeStoreError(w, store.Conflictf("the freeze has already ended: the gold set is %s", goldSet.Status))
+		return
+	}
+	writeJSON(w, http.StatusOK, receipt)
 }
 
-// trainingSyncResult is the worker's flat contract: status fields at the top
-// level plus the Gate A counts under retrain_gate_counts.
+// trainingSyncResult is what the worker found in the whole data set. What is new
+// in it follows from what the last training used.
 type trainingSyncResult struct {
-	DatasetName            string         `json:"dataset_name"`
-	DatasetID              string         `json:"dataset_id"`
-	ModelHealth            string         `json:"model_health"`
-	ReviewedImages         int64          `json:"reviewed_images"`
-	UnreviewedImages       int64          `json:"unreviewed_images"`
-	ClassCounts            domain.JSONMap `json:"class_counts"`
-	PerClassNewObjects     domain.JSONMap `json:"per_class_new_objects"`
-	UnsupportedClassCounts domain.JSONMap `json:"unsupported_class_counts"`
-	RetrainGateCounts      struct {
-		ReviewedImages int64            `json:"reviewed_images"`
-		TotalObjects   int64            `json:"total_objects"`
-		PerClass       map[string]int64 `json:"per_class"`
-	} `json:"retrain_gate_counts"`
+	DatasetName            string           `json:"dataset_name"`
+	DatasetID              string           `json:"dataset_id"`
+	ModelHealth            string           `json:"model_health"`
+	ReviewedImages         int64            `json:"reviewed_images"`
+	UnreviewedImages       int64            `json:"unreviewed_images"`
+	ClassCounts            map[string]int64 `json:"class_counts"`
+	UnsupportedClassCounts domain.JSONMap   `json:"unsupported_class_counts"`
+}
+
+// trainedCounts is what the data set held when a training was requested.
+type trainedCounts struct {
+	ReviewedImages int64            `json:"reviewed_images"`
+	PerClass       map[string]int64 `json:"per_class"`
+}
+
+// lastTrainedCounts are those of the last training with the data set that went
+// well. The list also has the trainings with people's own reviews.
+func lastTrainedCounts(ctx context.Context, training trainingStore, modelKey string) (trainedCounts, error) {
+	var counts trainedCounts
+	requests, err := training.ListTrainingRetrainRequests(ctx, modelKey, 1000)
+	if err != nil {
+		return counts, err
+	}
+	for _, request := range requests {
+		if request.Status == "completed" && request.GatingSummary["source"] != "review" {
+			raw, _ := json.Marshal(request.GatingSummary["counts"])
+			err = json.Unmarshal(raw, &counts)
+			break
+		}
+	}
+	return counts, err
 }
 
 func (deps ServerDeps) handleTrainingStatusResult(w http.ResponseWriter, r *http.Request) {
-	training, ok := deps.trainingWriteStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "training writes are not configured"})
-		return
-	}
-	jobID := strings.TrimSpace(chi.URLParam(r, "job_id"))
-	job, err := training.GetHeldTrainingJob(r.Context(), jobID, r.Header.Get(trainingLeaseHeader))
+	job, err := deps.Store.GetTrainingJob(r.Context(), chi.URLParam(r, "job_id"))
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -1336,10 +1148,16 @@ func (deps ServerDeps) handleTrainingStatusResult(w http.ResponseWriter, r *http
 	}
 	// A promotion or rollback that lands in between makes the store refuse the
 	// write; the gate is then evaluated again, for the new active version.
-	var updated domain.TrainingModelStatusRecord
+	var receipt json.RawMessage
 	for range 3 {
-		updated, err = storeTrainingSyncResult(r.Context(), training, job.ModelKey, result)
-		if !errors.Is(err, store.ErrConflict) {
+		var status domain.TrainingModelStatusRecord
+		if status, err = judgeTrainingSync(r.Context(), deps.Store, job.ModelKey, result); err != nil {
+			break
+		}
+		receipt, err = deps.Store.StoreTrainingResult(r.Context(), domain.StoreTrainingResultInput{
+			JobID: job.JobID, LeaseToken: r.Header.Get(trainingLeaseHeader), ModelStatus: &status,
+		})
+		if !errors.Is(err, store.ErrActiveVersionChanged) {
 			break
 		}
 	}
@@ -1347,13 +1165,13 @@ func (deps ServerDeps) handleTrainingStatusResult(w http.ResponseWriter, r *http
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, updated)
+	writeJSON(w, http.StatusOK, receipt)
 }
 
-// storeTrainingSyncResult writes the model status with the server-side Gate A
+// judgeTrainingSync returns the model status with the server-side Gate A
 // evaluation (the trigger gate is computed HERE, from the policy row + the
 // fixed active-passes-gold precondition, never by the worker).
-func storeTrainingSyncResult(ctx context.Context, training trainingWriteStore, modelKey string, result trainingSyncResult) (domain.TrainingModelStatusRecord, error) {
+func judgeTrainingSync(ctx context.Context, training trainingStore, modelKey string, result trainingSyncResult) (domain.TrainingModelStatusRecord, error) {
 	record, err := training.GetTrainingModelStatus(ctx, modelKey)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return domain.TrainingModelStatusRecord{}, err
@@ -1368,15 +1186,27 @@ func storeTrainingSyncResult(ctx context.Context, training trainingWriteStore, m
 	}
 	record.ReviewedImages = result.ReviewedImages
 	record.UnreviewedImages = result.UnreviewedImages
-	record.ClassCounts = result.ClassCounts
-	record.PerClassNewObjects = result.PerClassNewObjects
 	record.UnsupportedClassCounts = result.UnsupportedClassCounts
 	now := time.Now().UTC()
 	record.LastSyncAt = &now
+
+	trained, err := lastTrainedCounts(ctx, training, modelKey)
+	if err != nil {
+		return domain.TrainingModelStatusRecord{}, err
+	}
+	newImages := max(0, result.ReviewedImages-trained.ReviewedImages)
+	newObjects, newPerClass := int64(0), map[string]int64{}
+	record.ClassCounts, record.PerClassNewObjects = domain.JSONMap{}, domain.JSONMap{}
+	for name, count := range result.ClassCounts {
+		newPerClass[name] = max(0, count-trained.PerClass[name])
+		newObjects += newPerClass[name]
+		record.ClassCounts[name] = count
+		record.PerClassNewObjects[name] = newPerClass[name]
+	}
 	record.RetrainGateCounts = domain.JSONMap{
-		"reviewed_images": result.RetrainGateCounts.ReviewedImages,
-		"total_objects":   result.RetrainGateCounts.TotalObjects,
-		"per_class":       result.RetrainGateCounts.PerClass,
+		"reviewed_images": newImages,
+		"total_objects":   newObjects,
+		"per_class":       newPerClass,
 	}
 
 	daysSinceLastTrain := float64(-1)
@@ -1406,9 +1236,9 @@ func storeTrainingSyncResult(ctx context.Context, training trainingWriteStore, m
 			MinReviewed: policyRecord.MinReviewed, MinNewObjects: policyRecord.MinNewObjects,
 			MinPerClassObjects: perClassPolicy, MinDays: policyRecord.MinDays,
 		}, gateengine.GateACounts{
-			ReviewedImagesSinceActive: result.RetrainGateCounts.ReviewedImages,
-			NewTotalObjects:           result.RetrainGateCounts.TotalObjects,
-			NewPerClassObjects:        result.RetrainGateCounts.PerClass,
+			ReviewedImagesSinceActive: newImages,
+			NewTotalObjects:           newObjects,
+			NewPerClassObjects:        newPerClass,
 			DaysSinceLastTrain:        daysSinceLastTrain,
 			ActivePassesGold:          activePassesGold,
 		})
@@ -1419,7 +1249,7 @@ func storeTrainingSyncResult(ctx context.Context, training trainingWriteStore, m
 			"min_per_class_objects": policyRecord.MinPerClassObjects, "min_days": policyRecord.MinDays,
 		}
 	}
-	return training.UpsertTrainingModelStatus(ctx, record)
+	return record, nil
 }
 
 // goldItemWire is the training worker's gold-item wire shape; label_uri,

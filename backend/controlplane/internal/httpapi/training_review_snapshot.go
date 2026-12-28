@@ -127,24 +127,16 @@ func completedFrames(all []domain.TrainingReviewFrame) []domain.TrainingReviewFr
 }
 
 func (deps ServerDeps) prepareTrainingReviewSnapshot(r *http.Request, model string, score bool) (domain.JSONMap, error) {
-	s, ok := deps.Store.(trainingReviewStore)
-	if !ok {
-		return nil, errors.New("annotation reviews unavailable")
-	}
-	training, ok := deps.trainingWriteStore()
-	if !ok {
-		return nil, errors.New("training unavailable")
-	}
-	status, err := training.GetTrainingModelStatus(r.Context(), model)
+	status, err := deps.Store.GetTrainingModelStatus(r.Context(), model)
 	if err != nil {
 		return nil, err
 	}
-	version, err := training.GetTrainingModelVersion(r.Context(), status.ActiveModelVersion)
+	version, err := deps.Store.GetTrainingModelVersion(r.Context(), status.ActiveModelVersion)
 	if err != nil {
 		return nil, err
 	}
-	p := deps.principalFromRequest(r, "")
-	frames, err := s.ListTrainingReviewFrames(r.Context(), model, p.UserID, 1001, 0)
+	p := principalFromRequest(r)
+	frames, err := deps.Store.ListTrainingReviewFrames(r.Context(), model, p.UserID, 1001, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -179,7 +171,7 @@ func (deps ServerDeps) prepareTrainingReviewSnapshot(r *http.Request, model stri
 			return nil, fmt.Errorf("%w: complete a source frame before syncing this review pool", store.ErrInvalidTrainingReview)
 		}
 		params["_review_inventory"] = reviewInventory(completed)
-		if err = attachHeldOut(r, training, model, params); err != nil {
+		if err = attachHeldOut(r, deps.Store, model, params); err != nil {
 			return nil, err
 		}
 	}
@@ -206,7 +198,7 @@ func (deps ServerDeps) prepareTrainingReviewSnapshot(r *http.Request, model stri
 	for _, f := range completed {
 		// Recheck eligibility at publication; a frame may have joined gold since
 		// the page loaded. Never silently train on a reduced or stale source set.
-		latest, e := s.GetTrainingReviewFrame(r.Context(), f.FrameID, model, p.UserID)
+		latest, e := deps.Store.GetTrainingReviewFrame(r.Context(), f.FrameID, model, p.UserID)
 		if e != nil {
 			return nil, e
 		}
@@ -272,7 +264,7 @@ func (deps ServerDeps) prepareTrainingReviewSnapshot(r *http.Request, model stri
 	return params, nil
 }
 
-func attachHeldOut(r *http.Request, s trainingWriteStore, model string, params domain.JSONMap) error {
+func attachHeldOut(r *http.Request, s trainingStore, model string, params domain.JSONMap) error {
 	gold, err := s.GetCurrentTrainingGoldSet(r.Context(), model)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil

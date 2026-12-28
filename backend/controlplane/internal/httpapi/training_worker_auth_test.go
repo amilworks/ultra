@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,7 +13,7 @@ import (
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
 
-// The training job mutation paths belong to the training worker. Once a worker
+// The reports about training jobs and trial runs belong to the workers. Once a worker
 // token is configured, a user session (or nobody) must not reach them, and the
 // worker's own token must pass, including under WorkOS.
 
@@ -52,6 +53,7 @@ var trainingWorkerOnlyRequests = []struct {
 	{http.MethodPost, "/v2/training/jobs/missing-job/benchmark-result", `{}`},
 	{http.MethodPost, "/v2/training/jobs/missing-job/gold-result", `{}`},
 	{http.MethodPost, "/v2/training/jobs/missing-job/status-result", `{}`},
+	{http.MethodPost, "/v2/training/models/yolov5_rarespot/canary-observations", `{"run_id":"run-1","canary_version_id":"yolov5_rarespot-v1"}`},
 }
 
 func TestTrainingWorkerEndpointsRequireTheWorkerToken(t *testing.T) {
@@ -187,6 +189,21 @@ func TestOnlyAnAdminDecidesOnModelVersions(t *testing.T) {
 	}
 }
 
+func TestARegisteredVersionNamesWhoseJobMadeIt(t *testing.T) {
+	t.Parallel()
+	mem, router, _ := signedInToTraining(t)
+	rec := serveTrainingWorkerRequest(router, http.MethodPost, "/v2/training/models/yolov5_rarespot/versions",
+		`{"version_id":"v2","weights_uri":"file:///v2.pt","provenance":{"job_id":"job-1"}}`,
+		map[string]string{"X-Ultra-Worker-Token": "w", "X-Ultra-User-Id": "ada", "X-Ultra-Org-Id": "lab"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("register = %d, want 201 body=%s", rec.Code, rec.Body.String())
+	}
+	events, err := mem.ListTrainingModelVersionEvents(t.Context(), "v2", 10)
+	if err != nil || len(events) != 1 || events[0].ActorUserID != "ada" {
+		t.Fatalf("events of the version = %+v (%v), want one by ada", events, err)
+	}
+}
+
 func TestSettingAVersionAsideTakesAnAdminDuringItsLiveTrial(t *testing.T) {
 	t.Parallel()
 	mem, router, session := signedInToTraining(t, "researcher", "admin")
@@ -217,5 +234,47 @@ func TestSettingAVersionAsideTakesAnAdminDuringItsLiveTrial(t *testing.T) {
 		if version, err := mem.GetTrainingModelVersion(t.Context(), tc.version); err != nil || version.Status != tc.status {
 			t.Fatalf("%s after the %s = %q (%v), want %q", tc.version, tc.who, version.Status, err, tc.status)
 		}
+	}
+}
+
+// trialBegins puts a version on trial after a handler has read it.
+type trialBegins struct {
+	*store.MemoryStore
+	begin func()
+}
+
+func (s trialBegins) GetTrainingModelVersion(ctx context.Context, versionID string) (domain.TrainingModelVersionRecord, error) {
+	version, err := s.MemoryStore.GetTrainingModelVersion(ctx, versionID)
+	s.begin()
+	return version, err
+}
+
+func TestAVersionThatEntersItsTrialMeanwhileIsNotSetAside(t *testing.T) {
+	t.Parallel()
+	mem, _, session := signedInToTraining(t, "researcher")
+	bus := eventbus.NewMemoryBus()
+	deps := ServerDeps{Runs: runcontrol.NewService(mem, bus), Store: mem, TrainingJobs: bus}
+	local := NewRouter(deps)
+	gold, hash := freezeGoldViaAPI(t, local, "yolov5_rarespot", "populated")
+	if rec, _ := doJSON(t, local, http.MethodPost, "/v2/training/models/yolov5_rarespot/versions", map[string]any{
+		"version_id": "v1", "weights_uri": "store:/v1.pt", "provenance": map[string]any{"src": "test"},
+	}); rec.Code != http.StatusCreated {
+		t.Fatalf("register = %d body=%s", rec.Code, rec.Body)
+	}
+	// The active version first: the new one is compared with it.
+	postBenchmarkResult(t, local, "yolov5_rarespot", store.TrainingSeedVersionID, gold, hash, passingDetectionMetrics(0.83))
+	postBenchmarkResult(t, local, "yolov5_rarespot", "v1", gold, hash, passingDetectionMetrics(0.84))
+	deps.WorkOS = testWorkOSAuth(t, WorkOSAuthConfig{})
+	deps.Store = trialBegins{mem, func() {
+		if rec, _ := doJSON(t, local, http.MethodPost, "/v2/training/model-versions/v1/promote", nil); rec.Code != http.StatusOK {
+			t.Errorf("promote = %d body=%s", rec.Code, rec.Body)
+		}
+	}}
+	rec := serveTrainingWorkerRequest(NewRouter(deps), http.MethodPost, "/v2/training/model-versions/v1/reject", `{}`, session["researcher"])
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("set aside = %d, want 409 body=%s", rec.Code, rec.Body)
+	}
+	if version, err := mem.GetTrainingModelVersion(t.Context(), "v1"); err != nil || version.Status != "canary" {
+		t.Fatalf("version = %+v (err %v), want it on trial", version, err)
 	}
 }

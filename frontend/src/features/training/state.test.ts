@@ -410,6 +410,29 @@ describe("priority rule - most-decision-urgent first", () => {
     expect(state.demoted.some((note) => note.state === "canary-soaking")).toBe(true);
   });
 
+  it("a verdict against another version than the one in use asks for a new comparison", () => {
+    const stateOf = (stage: "candidate" | "canary", baseline_version_id: string) =>
+      deriveTrainingPhase(
+        snapshot({
+          status: status({
+            ...goldFrozen({ held_out_state: "populated" }),
+            active_model_version: "yolov5_rarespot-v1",
+            canary: stage === "canary" ? soakedCanary : null,
+          }),
+          versions: [
+            version("yolov5_rarespot-v2", stage, { guardrails: passingGuardrails({ baseline_version_id }) }),
+            // What it was compared with when it was new says nothing about its score.
+            version("yolov5_rarespot-v1", "active", { guardrails: passingGuardrails({ baseline_version_id: "yolov5_rarespot-v0" }) }),
+          ],
+        }),
+        NOW
+      );
+    expect(stateOf("candidate", "yolov5_rarespot-v0")).toMatchObject({ phase: "candidate-unbenchmarked", primary: "run-benchmark" });
+    expect(stateOf("candidate", "yolov5_rarespot-v1")).toMatchObject({ phase: "candidate-passed", primary: "promote-canary" });
+    expect(stateOf("canary", "yolov5_rarespot-v0")).toMatchObject({ phase: "canary-soaking", primary: "run-benchmark" });
+    expect(stateOf("canary", "yolov5_rarespot-v1")).toMatchObject({ phase: "canary-soaking", primary: "promote-active" });
+  });
+
   it("gate re-arming while a canary soaks is demoted, not hidden", () => {
     const state = deriveTrainingPhase(
       snapshot({
@@ -632,6 +655,14 @@ describe("binding constraint + digest", () => {
       })
     );
     expect(constraint).toEqual({ label: "new labeled objects", have: 40, needed: 200 });
+  });
+
+  it("counts the images that are new, never the whole data set", () => {
+    const thresholds = { min_reviewed: 50 } as never;
+    const some = status({ reviewed_images: 130, retrain_gate_counts: { reviewed_images: 30 }, retrain_gate_thresholds: thresholds });
+    expect(deriveBindingConstraint(some)).toEqual({ label: "new reviewed images", have: 30, needed: 50 });
+    const unknown = status({ reviewed_images: 130, retrain_gate_counts: {}, retrain_gate_thresholds: thresholds });
+    expect(deriveBindingConstraint(unknown)).toEqual({ label: "new reviewed images", have: 0, needed: 50 });
   });
 
   it("returns null when thresholds are absent (the FE never hardcodes them)", () => {

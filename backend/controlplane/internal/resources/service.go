@@ -12,6 +12,7 @@ import (
 // Store is what the service needs from the database.
 type Store interface {
 	CloseIdleUploadSessions(ctx context.Context, sessionIDs []string, idle time.Duration) (map[string]string, error)
+	AbandonedFolders(ctx context.Context, folderIDs []string, idle time.Duration) ([]string, error)
 	ListUploadedFiles(ctx context.Context, sessionID string) ([]domain.UploadedFile, error)
 
 	GetUserByID(ctx context.Context, userID string) (domain.UserAccount, bool, error)
@@ -22,6 +23,14 @@ type Store interface {
 	GetResourceForOwner(ctx context.Context, resourceID, userID, orgID string) (domain.ResourceRecord, error)
 	SoftDeleteResourceForUserWithEvent(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
 	RestoreResourceForUserWithEvent(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
+
+	GetResourceCollectionForUser(ctx context.Context, collectionID, userID, orgID string) (domain.ResourceCollectionRecord, error)
+	ListResourcesForCollectionForUser(context.Context, domain.ResourceCollectionResourceListInput) (domain.ResourceListPage, error)
+
+	CreateResourceShareGrant(context.Context, domain.CreateResourceShareGrantInput) (domain.ResourceShareGrantRecord, error)
+	RevokeResourceShareGrant(context.Context, domain.RevokeResourceShareGrantInput) (domain.ResourceShareGrantRecord, error)
+	CreateResourceCollectionShareGrant(context.Context, domain.CreateResourceCollectionShareGrantInput) (domain.CreateResourceCollectionShareGrantResult, error)
+	RevokeResourceCollectionShareGrant(ctx context.Context, collectionID, grantID, ownerUserID, ownerOrgID string, revokedAt time.Time) (domain.ResourceCollectionShareGrantRecord, error)
 
 	// A stable, bounded catalog walk for restoring publication fences that predate the filesystem lifecycle contract.
 	ListResourceLifecycleFenceCandidates(ctx context.Context, afterResourceID string, limit int) ([]domain.ResourceRecord, error)

@@ -24,11 +24,11 @@ func recoverTrainingJobAt(t *testing.T, s trainingJobStore, jobID, dispatchID st
 
 func lastTrainingJobEvent(t *testing.T, s trainingJobStore, jobID string) domain.TrainingJobEventRecord {
 	t.Helper()
-	events, err := s.ListTrainingJobEvents(context.Background(), jobID, 0)
-	if err != nil || len(events) == 0 {
+	events, err := s.ListTrainingJobEvents(context.Background(), jobID, 1)
+	if err != nil || len(events) != 1 {
 		t.Fatalf("events = %v (err %v)", events, err)
 	}
-	return events[len(events)-1]
+	return events[0]
 }
 
 func TestAQueuedTrainingJobIsSentAgain(t *testing.T) {

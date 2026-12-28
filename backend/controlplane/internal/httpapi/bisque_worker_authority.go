@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"crypto/subtle"
 	"errors"
 	"net/http"
 	"strings"
@@ -27,39 +26,20 @@ func (deps ServerDeps) authorizeBisqueRequest(
 	r *http.Request,
 	requiredIntents ...domain.RemoteMutationIntent,
 ) (bisqueRequestAuthority, bool) {
-	switch deps.workerRequestAuth(r) {
-	case workerAuthAbsent:
-		principal := deps.principalFromRequest(r, "")
+	by := callerFromRequest(r)
+	if !by.worker {
 		return bisqueRequestAuthority{
-			Principal:   principal,
-			Credentials: deps.directBisqueCredentialsFromRequest(r.Context(), r, principal),
+			Principal:   by.requestPrincipal,
+			Credentials: deps.directBisqueCredentialsFromRequest(r.Context(), r, by.requestPrincipal),
 		}, true
-	case workerAuthInvalid:
-		writeError(w, http.StatusUnauthorized, errors.New("invalid worker token"))
-		return bisqueRequestAuthority{}, false
 	}
 
-	if !isWorkerScopedEndpoint(r) {
-		writeError(w, http.StatusUnauthorized, errors.New("worker credential is not authorized for this endpoint"))
+	run, ok := deps.leasedRun(w, r)
+	if !ok {
 		return bisqueRequestAuthority{}, false
 	}
-	runID := strings.TrimSpace(r.Header.Get("X-Ultra-Run-Id"))
-	if runID == "" || deps.Store == nil {
-		writeError(w, http.StatusUnauthorized, errors.New("active run lease required"))
-		return bisqueRequestAuthority{}, false
-	}
-	run, err := deps.Store.GetRun(r.Context(), runID)
-	if err != nil || run.Status != domain.RunStatusRunning {
-		writeError(w, http.StatusUnauthorized, errors.New("active run lease required"))
-		return bisqueRequestAuthority{}, false
-	}
-	orgID := trustedRunOrgID(run)
-	principalMetadata, _ := jsonMapValue(run.Metadata["principal"])
-	role, _ := safeMetadataString(principalMetadata["role"], 128)
-	if role == "" {
-		role, _ = safeMetadataString(run.Metadata["principal_role"], 128)
-	}
-	if strings.TrimSpace(run.UserID) == "" || orgID == "" || role == "" {
+	principal, ok := runPrincipal(run)
+	if !ok {
 		writeError(w, http.StatusUnauthorized, errors.New("trusted run principal required"))
 		return bisqueRequestAuthority{}, false
 	}
@@ -70,22 +50,9 @@ func (deps ServerDeps) authorizeBisqueRequest(
 		}
 	}
 
-	lease, found, err := deps.Store.GetRunLease(r.Context(), runID)
-	if err != nil || !found || !lease.LeaseExpiresAt.After(domain.Now()) {
-		writeError(w, http.StatusUnauthorized, errors.New("active run lease required"))
-		return bisqueRequestAuthority{}, false
-	}
-	requestWorkerID := strings.TrimSpace(r.Header.Get("X-Ultra-Worker-Id"))
-	requestLeaseToken := strings.TrimSpace(r.Header.Get("X-Ultra-Run-Lease-Token"))
-	if requestWorkerID == "" || requestWorkerID != lease.WorkerID || requestLeaseToken == "" ||
-		subtle.ConstantTimeCompare([]byte(requestLeaseToken), []byte(lease.LeaseToken)) != 1 {
-		writeError(w, http.StatusUnauthorized, errors.New("active run lease required"))
-		return bisqueRequestAuthority{}, false
-	}
-
 	sessionID := strings.TrimSpace(r.Header.Get("X-Ultra-Bisque-Session-Id"))
 	if sessionID == "" && deps.BisqueCredentials != nil {
-		resolvedID, _, ok := deps.BisqueCredentials.ResolveLinkedSessionForUser(r.Context(), run.UserID, orgID)
+		resolvedID, _, ok := deps.BisqueCredentials.ResolveLinkedSessionForUser(r.Context(), principal.UserID, principal.OrgID)
 		if ok {
 			sessionID = resolvedID
 		}
@@ -95,7 +62,7 @@ func (deps ServerDeps) authorizeBisqueRequest(
 		return bisqueRequestAuthority{}, false
 	}
 	ownerUserID, ownerOrgID, known, err := deps.BisqueCredentials.OwnerPrincipal(r.Context(), sessionID)
-	if err != nil || !known || ownerUserID != run.UserID || ownerOrgID != orgID {
+	if err != nil || !known || ownerUserID != principal.UserID || ownerOrgID != principal.OrgID {
 		writeError(w, http.StatusUnauthorized, errors.New("run-bound BisQue account required"))
 		return bisqueRequestAuthority{}, false
 	}
@@ -107,18 +74,14 @@ func (deps ServerDeps) authorizeBisqueRequest(
 	return bisqueRequestAuthority{
 		Worker:      true,
 		Run:         run,
-		Principal:   requestPrincipal{UserID: run.UserID, OrgID: orgID, Role: role},
+		Principal:   principal,
 		SessionID:   sessionID,
 		Credentials: credentials,
 	}, true
 }
 
 func workerRunAllowsBisqueResourceRecord(run domain.RunRecord, resource resourceRecord) bool {
-	return workerRunAllowsBisqueResourceBinding(run, resource.FileID, resource.Metadata)
-}
-
-func workerRunAllowsBisqueResourceBinding(run domain.RunRecord, id string, metadata domain.JSONMap) bool {
-	resourceID := strings.TrimSpace(id)
+	resourceID := strings.TrimSpace(resource.FileID)
 	if resourceID == "" {
 		return false
 	}
@@ -127,8 +90,8 @@ func workerRunAllowsBisqueResourceBinding(run domain.RunRecord, id string, metad
 			return true
 		}
 	}
-	sourceRunID, _ := safeMetadataString(metadata["source_run_id"], 512)
-	sourceAuthority, _ := safeMetadataString(metadata["source_authority"], 128)
+	sourceRunID, _ := safeMetadataString(resource.Metadata["source_run_id"], 512)
+	sourceAuthority, _ := safeMetadataString(resource.Metadata["source_authority"], 128)
 	return sourceAuthority == "trusted_worker_run" && sourceRunID == run.RunID
 }
 

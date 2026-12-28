@@ -1,9 +1,12 @@
 package store
 
 import (
+	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 )
@@ -32,9 +35,9 @@ type parsedResourceSearchQuery struct {
 	TextPredicates    []resourceSearchTextPredicate
 }
 
-func (query parsedResourceSearchQuery) hasFactPredicates() bool {
-	return len(query.NumericPredicates) > 0 || len(query.TextPredicates) > 0
-}
+// maxSearchPredicates is more than a person types. Each predicate is a join, and planning many of them takes long, so
+// that the rest of a longer list is only text.
+const maxSearchPredicates = 8
 
 var (
 	resourceSearchNumericPredicateRE = regexp.MustCompile(`(?i)\b([a-z][a-z0-9_.-]*)\s*(>=|<=|>|<|=|:)\s*([+-]?[0-9]+(?:\.[0-9]+)?)\b`)
@@ -48,7 +51,7 @@ func parseResourceSearchQuery(query string) parsedResourceSearchQuery {
 		return parsedResourceSearchQuery{}
 	}
 	remaining := []byte(query)
-	numericMatches := resourceSearchNumericPredicateRE.FindAllStringSubmatchIndex(query, -1)
+	numericMatches := resourceSearchNumericPredicateRE.FindAllStringSubmatchIndex(query, maxSearchPredicates)
 	predicates := make([]resourceSearchNumericPredicate, 0, len(numericMatches))
 	for _, match := range numericMatches {
 		key := canonicalResourceSearchFactKey(query[match[2]:match[3]])
@@ -74,7 +77,7 @@ func parseResourceSearchQuery(query string) parsedResourceSearchQuery {
 	textPredicates := make([]resourceSearchTextPredicate, 0, 1)
 	for _, field := range fields {
 		trimmed := strings.Trim(field, " \t\r\n,;")
-		if strings.HasPrefix(trimmed, "*.") && len(trimmed) > 2 {
+		if strings.HasPrefix(trimmed, "*.") && len(trimmed) > 2 && len(textPredicates) < maxSearchPredicates {
 			extension := normalizeResourceSearchText(strings.TrimPrefix(trimmed, "*."))
 			if extension != "" {
 				textPredicates = append(textPredicates, resourceSearchTextPredicate{
@@ -112,6 +115,12 @@ func normalizeResourceSearchOperator(operator string) string {
 }
 
 func resourceMatchesParsedSearchQuery(resource domain.ResourceRecord, parsed parsedResourceSearchQuery) bool {
+	if parsed.ResidualText != "" && !searchDocumentMatches(resourceSearchDocument(resource), parsed.ResidualText) {
+		return false
+	}
+	if len(parsed.NumericPredicates)+len(parsed.TextPredicates) == 0 {
+		return true
+	}
 	facts := resourceSearchFacts(resource)
 	for _, predicate := range parsed.NumericPredicates {
 		if !resourceSearchFactsMatchNumericPredicate(facts, predicate) {
@@ -123,10 +132,28 @@ func resourceMatchesParsedSearchQuery(resource domain.ResourceRecord, parsed par
 			return false
 		}
 	}
-	if parsed.ResidualText != "" && !strings.Contains(resourceSearchDocument(resource), parsed.ResidualText) {
-		return false
-	}
 	return true
+}
+
+// searchDocumentMatches finds the words as they were typed, or each of them somewhere in the document.
+func searchDocumentMatches(document string, words string) bool {
+	if strings.Contains(document, words) {
+		return true
+	}
+	wanted := searchWords(words)
+	return len(wanted) > 0 && containsAll(searchWords(document), wanted)
+}
+
+// searchWords splits a text about as the text search of PostgreSQL does, which keeps names like cells_01.nii.gz whole.
+func searchWords(text string) []string {
+	const inNames = "._-/"
+	words := strings.FieldsFunc(text, func(char rune) bool {
+		return !unicode.IsLetter(char) && !unicode.IsDigit(char) && !strings.ContainsRune(inNames, char)
+	})
+	for index, word := range words {
+		words[index] = strings.Trim(word, inNames)
+	}
+	return slices.DeleteFunc(words, func(word string) bool { return word == "" })
 }
 
 func resourceSearchFactsMatchNumericPredicate(facts []resourceSearchFact, predicate resourceSearchNumericPredicate) bool {
@@ -503,7 +530,7 @@ func parseLooseResourceSearchNumber(value string) (float64, bool) {
 		return 0, false
 	}
 	number, err := strconv.ParseFloat(value, 64)
-	if err != nil {
+	if err != nil || math.IsNaN(number) || math.IsInf(number, 0) {
 		return 0, false
 	}
 	return number, true

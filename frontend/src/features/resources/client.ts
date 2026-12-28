@@ -5,24 +5,6 @@ import type {
   ResourceSourceFilter,
   ResourceStatusFilter,
 } from "@/components/ResourceBrowser";
-
-/**
- * Data Agent processing-status filter accepted by the resource APIs.
- * The default Resources UI no longer surfaces this; it is preserved here for
- * the backend contract and future advanced workflows.
- */
-export type ResourceProcessingFilter =
-  | "all"
-  | "caption_ready"
-  | "metadata_ready"
-  | "tags_ready"
-  | "qc_complete"
-  | "dedupe_checked"
-  | "organization_ready"
-  | "data_agent_ready"
-  | "needs_caption"
-  | "needs_metadata"
-  | "data_agent_failed";
 import type {
   ResourceCollectionListResponse,
   ResourceCollectionRemoveResourcesResponse,
@@ -43,7 +25,6 @@ export type ResourceLibraryQuery = {
   query?: string;
   kind?: ResourceKindFilter;
   sharing?: ResourceSharingFilter;
-  processingStatus?: ResourceProcessingFilter;
   source?: ResourceSourceFilter;
   status?: ResourceStatusFilter;
   tags?: string[];
@@ -86,7 +67,6 @@ export const loadLibraryResources = (
     kind: query.kind === "all" ? undefined : query.kind,
     source: query.source === "all" ? undefined : query.source,
     sharing: query.sharing === "all" ? undefined : query.sharing,
-    processingStatus: query.processingStatus === "all" ? undefined : query.processingStatus,
     status: query.status,
     tags: uniqueTrimmedStrings(query.tags),
     descriptors: uniqueTrimmedStrings(query.descriptors),
@@ -145,7 +125,6 @@ export const loadResourceFolderResources = (
     kind: query.kind === "all" ? undefined : query.kind,
     source: query.source === "all" ? undefined : query.source,
     sharing: query.sharing === "all" ? undefined : query.sharing,
-    processingStatus: query.processingStatus === "all" ? undefined : query.processingStatus,
     status: query.status,
     tags: uniqueTrimmedStrings(query.tags),
     descriptors: uniqueTrimmedStrings(query.descriptors),

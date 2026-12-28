@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -177,6 +178,38 @@ func TestEarlyFreezeFailureIsRetryable(t *testing.T) {
 	g, err = mem.GetTrainingGoldSet(ctx, id)
 	if err != nil || g.Status != "freezing" {
 		t.Fatal("stale receipt interrupted the retry")
+	}
+}
+
+func TestAFreezeThatWasNotSentCanBeAskedForAgain(t *testing.T) {
+	for name, test := range map[string]struct {
+		publisher eventbus.TrainingJobPublisher
+		status    string
+	}{
+		"no publisher":   {nil, "draft"},
+		"publish failed": {failingTrainingPublisher{}, "failed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mem, bus := store.NewMemoryStore(), eventbus.NewMemoryBus()
+			gold, err := mem.CreateTrainingGoldSetDraft(t.Context(), domain.CreateTrainingGoldSetInput{ModelKey: store.TrainingSeedModelKey})
+			if err != nil {
+				t.Fatal(err)
+			}
+			freeze := func(publisher eventbus.TrainingJobPublisher, code int, status string) {
+				t.Helper()
+				router := NewRouter(ServerDeps{Store: mem, Runs: runcontrol.NewService(mem, bus), TrainingJobs: publisher})
+				rec, _ := doJSON(t, router, http.MethodPost, "/v2/training/models/"+gold.ModelKey+"/gold-sets/"+gold.GoldSetID+"/freeze", nil)
+				if set, err := mem.GetTrainingGoldSet(t.Context(), gold.GoldSetID); err != nil || rec.Code != code || set.Status != status {
+					t.Fatalf("freeze = %d %s, and the set is %q (err %v), want %d and %q", rec.Code, rec.Body, set.Status, err, code, status)
+				}
+			}
+			freeze(test.publisher, http.StatusServiceUnavailable, test.status)
+			freeze(bus, http.StatusAccepted, "freezing")
+			freeze(bus, http.StatusConflict, "freezing")
+			if sent := bus.TrainingJobs(); len(sent) != 1 {
+				t.Fatalf("%d freeze jobs were sent, want one", len(sent))
+			}
+		})
 	}
 }
 

@@ -51,18 +51,9 @@ func (deps ServerDeps) openCatalogResourceForRequest(w http.ResponseWriter, r *h
 		writeError(w, http.StatusInternalServerError, err)
 		return nil, nil, domain.ResourceRecord{}, false
 	}
-	catalog, ok := deps.resourceCatalogStore()
-	if !ok {
-		writeStoreError(w, store.ErrNotFound)
-		return nil, nil, domain.ResourceRecord{}, false
-	}
-	if err := deps.ensureUploadCatalogMigrated(r.Context(), root); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return nil, nil, domain.ResourceRecord{}, false
-	}
 	fileID := chi.URLParam(r, "file_id")
-	principal := deps.principalFromRequest(r, "")
-	resource, err := catalog.GetResourceForUser(r.Context(), fileID, principal.UserID, principal.OrgID)
+	principal := principalFromRequest(r)
+	resource, err := deps.Store.GetResourceForUser(r.Context(), fileID, principal.UserID, principal.OrgID)
 	if err != nil {
 		writeStoreError(w, err)
 		return nil, nil, domain.ResourceRecord{}, false

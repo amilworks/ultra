@@ -28,12 +28,9 @@ func reviewJobEcho(j domain.TrainingJobRecord) any {
 }
 
 func (deps ServerDeps) handleReviewSuggest(w http.ResponseWriter, r *http.Request) {
-	s, p, ok := deps.reviewAccess(w, r)
-	if !ok {
-		return
-	}
+	p := principalFromRequest(r)
 	model := chi.URLParam(r, "model_key")
-	a, err := s.ReviewActivity(r.Context(), model, p.UserID)
+	a, err := deps.Store.ReviewActivity(r.Context(), model, p.UserID)
 	if err != nil {
 		writeReviewError(w, err)
 		return
@@ -205,23 +202,18 @@ func reviewInt(n any) int64 {
 // The global BisQue status never provides evidence for a private review pool.
 func (deps ServerDeps) projectReviewStatus(r *http.Request, status *domain.TrainingModelStatusRecord) (domain.ReviewActivity, error) {
 	var a domain.ReviewActivity
-	s, ok := deps.Store.(trainingReviewStore)
-	t, writeOK := deps.trainingWriteStore()
-	if !ok || !writeOK || deps.workerRequestAuth(r) != workerAuthAbsent {
-		return a, store.ErrNotFound
-	}
 	ctx := r.Context()
-	owner := deps.principalFromRequest(r, "").UserID
+	owner := principalFromRequest(r).UserID
 	model := status.ModelKey
-	frames, err := s.ListTrainingReviewFrames(ctx, model, owner, 1001, 0)
+	frames, err := deps.Store.ListTrainingReviewFrames(ctx, model, owner, 1001, 0)
 	if err != nil {
 		return a, err
 	}
-	a, err = s.ReviewActivity(ctx, model, owner)
+	a, err = deps.Store.ReviewActivity(ctx, model, owner)
 	if err != nil {
 		return a, err
 	}
-	policy, err := t.GetTrainingGatePolicy(ctx, model)
+	policy, err := deps.Store.GetTrainingGatePolicy(ctx, model)
 	if err != nil {
 		return a, err
 	}
@@ -250,9 +242,9 @@ func (deps ServerDeps) projectReviewStatus(r *http.Request, status *domain.Train
 	status.PerClassNewObjects = domain.JSONMap{"prairie_dog": added["prairie_dog"], "burrow": added["burrow"]}
 	var passed *bool
 	var goldHash any
-	if gold, e := t.GetCurrentTrainingGoldSet(ctx, model); e == nil {
+	if gold, e := deps.Store.GetCurrentTrainingGoldSet(ctx, model); e == nil {
 		goldHash = gold.ContentHash
-		run, e := t.GetLatestTrainingBenchmarkRun(ctx, status.ActiveModelVersion, gold.ContentHash)
+		run, e := deps.Store.GetLatestTrainingBenchmarkRun(ctx, status.ActiveModelVersion, gold.ContentHash)
 		if e != nil && !errors.Is(e, store.ErrNotFound) {
 			return a, e
 		}

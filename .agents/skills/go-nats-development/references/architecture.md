@@ -11,7 +11,7 @@ manifests and executable tests override version snapshots here.
 ## Package map & dependency direction
 
 ```
-cmd/ultra-control          → app, config          (main.go; subcommands: serve [default], migrate)
+cmd/ultra-control          → app, config          (main.go; subcommands: serve [default], migrate, scan-uploads)
 internal/app               → config, domain, eventbus, httpapi, resources, runcontrol, store
 internal/httpapi           → domain, eventbus, resources, runcontrol, store, chi
 internal/resources         → domain, store
@@ -35,12 +35,14 @@ is the logging convention everywhere — no logger injection, no metrics library
 
 ## HTTP layer
 
-- Router: chi, built in `NewRouter` (handlers.go:527-741). ONE outer middleware:
+- Router: chi, built in `NewRouter` (router.go). ONE outer middleware:
   `recoverPanics` (middleware.go:21-45 — panic → structured slog + JSON 500;
   re-panics `http.ErrAbortHandler`). No logging/request-id middleware.
-- Groups: `/v1/*` legacy; `/v2` route; inside it `r.Use(deps.requireWorkOSAccount)`
-  gated on `deps.WorkOS.Enabled()`; nested admin group `r.Use(deps.requireWorkOSAdmin)`.
-  Unimplemented endpoints: `deps.handleNotConfigured("...")`, not 404.
+- Who may call a route stands in its line: `users.Get(...)`, `workers.Post(...)`,
+  `adminsAndWorkers.Post(...)`. Each group checks its callers with `deps.allow(...)`
+  (access.go); `public` checks nobody. A new route also goes into `whoMayCall` in
+  access_test.go, whose tests walk the router as a stranger, a user, an admin and a worker,
+  and into `api/openapi.yaml`, where `security` names the same callers.
 - Handler shape: `func (deps ServerDeps) handleX(w http.ResponseWriter, r *http.Request)`
   — value receiver on ServerDeps; first line `if !deps.ready(w) { return }` (503 when
   store/runs not configured). Path params: `chi.URLParam(r, "run_id")`, already decoded
@@ -67,17 +69,18 @@ is the logging convention everywhere — no logger injection, no metrics library
 
 ## Auth model
 
-Resolved by `deps.principalFromRequest(r, fallback)` → `requestPrincipal{UserID, OrgID, Role}`.
-Priority: worker-run principal → video-frame principal → WorkOS cookie → dev
-headers/cookie → `"local-user"`.
+`allow` finds the caller once, before the handler, which reads it from the request:
+`principalFromRequest(r)` → `requestPrincipal{UserID, OrgID, Role}`, whose data the request
+may reach, and `callerFromRequest(r).worker`, whether a worker asks. Priority: worker token
+→ WorkOS cookie → dev headers/cookie → `"local-user"`.
 
 - **Worker token**: `X-Ultra-Worker-Token` or `Authorization: Bearer` vs
-  `ULTRA_CONTROL_WORKER_TOKEN`, constant-time compare, tri-state
-  `workerAuthAbsent/Valid/Invalid` — a presented-but-wrong token is ALWAYS 401, never
-  falls through to user scoping. Worker-allowed endpoints are whitelisted by
-  method+regex (`isWorkerScopedEndpoint`). Worker requests are anchored to the run
-  owner via `X-Ultra-Run-Id` (`workerRunPrincipal`) so staged files land in the owning
-  user's catalog; the frame route of the image worker takes `X-Ultra-User-Id` explicitly.
+  `ULTRA_CONTROL_WORKER_TOKEN`, constant-time compare. A request that carries one is a
+  worker's and nobody else's: a wrong token is ALWAYS 401, never falls through to user
+  scoping, and so is a valid one on a route that is not for workers. A worker names the
+  account it works for in `X-Ultra-User-Id`; the BisQue, upload and Notes routes take the
+  owner of the run in `X-Ultra-Run-Id` instead and need its live lease. Without a
+  configured token the routes for workers are open to users.
 - **WorkOS** (prod, `ULTRA_CONTROL_AUTH_PROVIDER=workos`): sealed cookie
   `ultra_workos_session` (7d) + PKCE state cookie (10m); refresh via singleflight +
   1-minute sha256-keyed grace cache (WorkOS rotates single-use refresh tokens);
@@ -90,26 +93,29 @@ headers/cookie → `"local-user"`.
 - **Ownership lives in the STORE, not handlers**: every user-facing read goes through
   a `...ForUser` store method taking `principal.UserID` (SQL joins on owner, or share
   grants). Convention: add BOTH the unscoped method (worker path) and the `ForUser`
-  variant, pick via worker-auth state (`runForWorkerOrUser` is the model).
+  variant, pick by who asks (`runForWorkerOrUser` is the model).
 - Model-safe projection: worker-facing resource responses omit StorageURI/StoragePath
   so the agent never sees host paths.
 
 ## Store layer
 
-- Two full implementations of `runcontrol.Store` + optional capability interfaces:
-  `store/postgres.go` and `store/memory.go`. **Every new store feature is implemented
-  on BOTH**, then feature-detected by the consumer via a small consumer-side interface
-  + type assertion (`deps.Store.(accountStore)` pattern — httpapi declares dozens).
+- Two full implementations, `store/postgres.go` and `store/memory.go`. **Every new
+  store feature is implemented on BOTH.** Each consumer names what it calls:
+  `runcontrol.Store`, `resources.Store`, and `httpapi.Store` (`internal/httpapi/stores.go`,
+  made of small interfaces by subject). A new method goes into the interface of its
+  subject; the compiler then asks both stores for it, and handlers call `deps.Store.X`.
 - sqlc: schema `internal/store/schema.sql`, queries `internal/store/queries.sql`,
   output `internal/store/sqlc` (committed). Regenerate with `make control-generate`
   (sqlc v1.31.1 pinned via `go run ...@version`). Query naming
   `-- name: X :one|:many|:exec`; tenant variants suffixed `ForUser`/`ForOwner`.
-  Usage is mixed: `s.queries.X(...)` for simple queries; newer/complex SQL inline via
-  `s.pool.QueryRow/Exec` with `pgx.CollectOneRow(rows, pgx.RowToStructByName[...])`;
-  batched writes via `pgx.Batch` + `tx.SendBatch`.
-- Transactions: manual — `tx, err := s.pool.Begin(ctx)`; `defer tx.Rollback(ctx)`;
-  `q := s.queries.WithTx(tx)`; explicit `tx.Commit(ctx)`. Row locks via inline
-  `SELECT ... FOR UPDATE`.
+- A query that stands alone goes through sqlc: `s.queries.X(...)`, `:batchone` for many
+  rows in one trip. Queries that share a part are hand-written with the part as a
+  constant: the columns of a table (`resourceColumns` + `scanResource`), who may read
+  (`resourceOwnedSQL`, `resourceSharedSQL`), the filter of the file lists. Read lists with
+  `queryRecords`; name the arguments with `pgx.StrictNamedArgs`, which refuses a missing one.
+- Transactions: `s.inTx(ctx, func(tx pgx.Tx) error { ... })` begins, commits, rolls back
+  and translates the error; the function hands its results out through captured variables.
+  Inside it: `s.queries.WithTx(tx)`, and `SELECT ... FOR UPDATE` for row locks.
 - **Migrations: `schema.sql` is the only source of truth.** `ultra-control migrate`
   → `ApplyPostgresSchema` executes the ENTIRE embedded schema.sql under
   `pg_advisory_xact_lock(hashtext('ultra_control_schema_apply'))` (parallel appliers

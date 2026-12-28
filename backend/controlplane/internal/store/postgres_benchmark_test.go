@@ -150,8 +150,7 @@ func BenchmarkPostgresListRunEventsReplayPage(b *testing.B) {
 }
 
 // ListThreadMessages backs every thread view and every CreateRun call.
-// control_thread_messages has no index on thread_id, so this degrades as the
-// table grows; the seeded background rows make the planner's choice visible.
+// The messages of other threads show whether it reads more than its own.
 func BenchmarkPostgresListThreadMessages(b *testing.B) {
 	s := newPostgresTestStore(b)
 	ctx := context.Background()

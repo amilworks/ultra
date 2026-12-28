@@ -141,48 +141,39 @@ func reviewResults(j domain.TrainingJobRecord, input *domain.UpdateTrainingJobSt
 	return updates, nil
 }
 
-var (
-	errTrainingLeaseLost = Conflictf("the training job lease is no longer held")
-	errTrainingJobOver   = Conflictf("the training job is over")
-)
+var errTrainingJobOver = Conflictf("the training job is over")
 
 // checkTrainingLease is the rule for everything that a worker reports about a
-// job: it comes with the token of the lease on the job, or with none as long as
-// nobody has taken the job. The token alone decides, matching
-// RenewTrainingJobLease: a worker whose lease expired while nobody else took the
-// job is still the current holder (acquiring an expired lease rotates the token,
-// so a replaced holder fails).
-func checkTrainingLease(token, heldToken string) error {
-	if token != heldToken {
-		return errTrainingLeaseLost
+// job: it comes from the holder of the lease, or without a token as long as
+// nobody has taken the job.
+func checkTrainingLease(held domain.Lease, token string) error {
+	if held.LeaseToken == "" && token == "" {
+		return nil
 	}
-	return nil
+	return checkLease(held, token)
 }
 
 // checkTrainingJobHeld is the rule for a result: the job is open, and in the
 // hands of the worker that sends it.
-func checkTrainingJobHeld(j domain.TrainingJobRecord, token, heldToken string) error {
+func checkTrainingJobHeld(j domain.TrainingJobRecord, held domain.Lease, token string) error {
 	if trainingJobStatusIsTerminal(j.Status) {
 		return errTrainingJobOver
 	}
-	if heldToken == "" {
-		return errTrainingLeaseLost
-	}
-	return checkTrainingLease(token, heldToken)
+	return checkLease(held, token)
 }
 
 // checkTrainingJobUpdate is the rule for a new status. It counts like a result,
 // with two exceptions: the end of a job that has ended this way before is a
 // repeat that changes nothing, and a job can fail before a worker takes it, when
 // it could not be sent or no worker knows its model.
-func checkTrainingJobUpdate(j domain.TrainingJobRecord, in domain.UpdateTrainingJobStatusInput, heldToken string) (repeated bool, err error) {
+func checkTrainingJobUpdate(j domain.TrainingJobRecord, held domain.Lease, in domain.UpdateTrainingJobStatusInput) (repeated bool, err error) {
 	if trainingJobStatusIsTerminal(j.Status) && j.Status == in.Status {
 		return true, nil
 	}
 	if j.Status == "queued" && in.Status == "failed" {
-		return false, checkTrainingLease(in.LeaseToken, heldToken)
+		return false, checkTrainingLease(held, in.LeaseToken)
 	}
-	return false, checkTrainingJobHeld(j, in.LeaseToken, heldToken)
+	return false, checkTrainingJobHeld(j, held, in.LeaseToken)
 }
 
 // reviewCandidateLineageSQL reads the warm-start lineage and the newest frozen
@@ -252,7 +243,7 @@ func (s *MemoryStore) applyTrainingResultLocked(j domain.TrainingJobRecord, in *
 	for _, f := range updates {
 		s.training.reviewFrames[f.FrameID] = cloneReview(f)
 	}
-	if j.JobType == "training.gold_freeze" && (in.Status == "failed" || in.Status == "canceled") {
+	if j.JobType == "training.gold_freeze" && trainingJobStatusIsTerminal(in.Status) {
 		id, _ := j.Params["gold_set_id"].(string)
 		if g, ok := s.training.goldSets[id]; ok && g.Status == "freezing" && g.ModelKey == j.ModelKey {
 			g.Status = "failed"
@@ -290,14 +281,14 @@ func applyTrainingResultTx(ctx context.Context, tx pgx.Tx, j domain.TrainingJobR
 	if in.Status == "succeeded" && j.JobType == "training.assemble" && j.Params["review_pool_digest"] != nil {
 		var lineage, hash string
 		if err = tx.QueryRow(ctx, reviewCandidateLineageSQL, active, j.ModelKey).Scan(&lineage, &hash); err != nil {
-			return mapPgError(err)
+			return err
 		}
 		v, e := reviewCandidate(j, in, lineage, hash)
 		if e != nil {
 			return e
 		}
 		if _, e = tx.Exec(ctx, `INSERT INTO control_training_model_versions (version_id,lineage_id,model_key,status,is_frozen,weights_uri,source_job_id,metrics,metadata,created_at,updated_at) VALUES($1,$2,$3,'candidate',false,$4,$5,'{}',$6,$7,$7)`, v.VersionID, v.LineageID, v.ModelKey, v.WeightsURI, v.SourceJobID, jsonBytes(v.Metadata), v.CreatedAt); e != nil {
-			return mapPgError(e)
+			return e
 		}
 	}
 	for _, f := range updates {
@@ -305,7 +296,7 @@ func applyTrainingResultTx(ctx context.Context, tx pgx.Tx, j domain.TrainingJobR
 			return err
 		}
 	}
-	if j.JobType == "training.gold_freeze" && (in.Status == "failed" || in.Status == "canceled") {
+	if j.JobType == "training.gold_freeze" && trainingJobStatusIsTerminal(in.Status) {
 		if _, err = tx.Exec(ctx, `UPDATE control_training_gold_sets SET status='failed', provenance=jsonb_build_object('worker_failure',$3::text) WHERE gold_set_id=$1 AND model_key=$2 AND status='freezing'`, j.Params["gold_set_id"], j.ModelKey, in.Error); err != nil {
 			return err
 		}

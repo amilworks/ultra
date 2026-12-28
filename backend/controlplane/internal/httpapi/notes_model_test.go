@@ -459,21 +459,42 @@ func TestModelNoteReadCursorIsBoundToNoteIdentity(t *testing.T) {
 func TestModelNotesRejectMissingLease(t *testing.T) {
 	t.Parallel()
 	h := newModelNotesHarness(t, domain.NoteAccessModeSearch)
+	refused := func(lease string) {
+		t.Helper()
+		if rec := h.workerRequest(http.MethodPost, "/v2/runs/"+h.run.RunID+"/note-read", `{"note_id":"note_primary"}`); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("read with %s = %d, want 401", lease, rec.Code)
+		}
+	}
+	if _, err := h.store.RenewRunLease(context.Background(), domain.RenewRunLeaseInput{RunID: h.run.RunID, LeaseToken: h.lease.LeaseToken, TTL: time.Minute, Now: domain.Now().Add(-time.Hour)}); err != nil {
+		t.Fatalf("expire lease: %v", err)
+	}
+	refused("an expired lease")
 	if _, _, err := h.store.ClearRunLease(context.Background(), h.run.RunID); err != nil {
 		t.Fatalf("clear lease: %v", err)
 	}
-	if rec := h.workerRequest(http.MethodPost, "/v2/runs/"+h.run.RunID+"/note-read", `{"note_id":"note_primary"}`); rec.Code != http.StatusUnauthorized {
-		t.Fatalf("read without active lease = %d, want 401", rec.Code)
-	}
+	refused("no lease")
 }
 
 func TestModelNotesWorkerAuthorityRejectsForgedLeaseIdentity(t *testing.T) {
 	t.Parallel()
 	h := newModelNotesHarness(t, domain.NoteAccessModeSearch)
+	other, err := h.runs.CreateRun(t.Context(), runcontrol.CreateRunRequest{
+		ThreadID: h.run.ThreadID, UserID: "ada", Goal: "another run", Metadata: h.run.Metadata,
+	})
+	if err != nil {
+		t.Fatalf("create run: %v", err)
+	}
+	otherLease, err := h.store.AcquireRunLease(t.Context(), domain.AcquireRunLeaseInput{
+		RunID: other.RunID, WorkerID: h.lease.WorkerID, TTL: time.Minute, Now: domain.Now(),
+	})
+	if err != nil {
+		t.Fatalf("acquire lease: %v", err)
+	}
 	path := "/v2/runs/" + h.run.RunID + "/note-read"
 	cases := []struct {
 		name, token, runID, workerID, leaseToken string
 	}{
+		{"another run of the worker", "worker-secret", other.RunID, otherLease.WorkerID, otherLease.LeaseToken},
 		{"invalid token", "wrong", h.run.RunID, h.lease.WorkerID, h.lease.LeaseToken},
 		{"path header mismatch", "worker-secret", "run_other", h.lease.WorkerID, h.lease.LeaseToken},
 		{"wrong worker", "worker-secret", h.run.RunID, "worker-other", h.lease.LeaseToken},

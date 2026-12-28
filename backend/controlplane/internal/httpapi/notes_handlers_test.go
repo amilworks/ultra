@@ -25,7 +25,7 @@ func newNotesTestRouterWithRevisionPolicy(t *testing.T, requireExpectedRevision 
 	return newNotesTestRouterWithStore(t, mem, requireExpectedRevision)
 }
 
-func newNotesTestRouterWithStore(t *testing.T, backing runcontrol.Store, requireExpectedRevision bool) http.Handler {
+func newNotesTestRouterWithStore(t *testing.T, backing Store, requireExpectedRevision bool) http.Handler {
 	t.Helper()
 	return NewRouter(ServerDeps{
 		Version: "test-version",

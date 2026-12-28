@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -33,9 +34,24 @@ func (s *MemoryStore) PromoteTrainingModelVersion(ctx context.Context, input dom
 		return domain.TrainingModelVersionRecord{}, ErrConflict
 	}
 
+	now := input.Now
+	if now.IsZero() {
+		now = domain.Now()
+	}
 	gold, goldOK := s.currentFrozenGoldLocked(version.ModelKey)
 	reasons := s.promoteGateReasonsLocked(version, gold, goldOK, input)
+	reasons = append(reasons, trainingVerdictOutdated(version, s.training.statuses[version.ModelKey].ActiveModelVersion)...)
 	heldOutPending := goldOK && goldHeldOutState(gold) == "pending_new_survey"
+	if toStatus == "active" {
+		reasons = append(reasons, trainingTrialShortfall(version, s.countTrainingTrialRunsLocked(versionID), now, input)...)
+	} else {
+		for _, other := range s.training.versions {
+			if other.ModelKey == version.ModelKey && other.Status == "canary" {
+				reasons = append(reasons, trainingTrialTaken)
+				break
+			}
+		}
+	}
 	if toStatus == "active" && heldOutPending && strings.TrimSpace(input.OverrideReason) == "" {
 		reasons = append(reasons,
 			"held-out slice is pending new survey data - promoting to active requires an audited override_reason")
@@ -44,10 +60,6 @@ func (s *MemoryStore) PromoteTrainingModelVersion(ctx context.Context, input dom
 		return domain.TrainingModelVersionRecord{}, &domain.TrainingGateFailedError{Reasons: reasons}
 	}
 
-	now := input.Now
-	if now.IsZero() {
-		now = domain.Now()
-	}
 	if toStatus == "active" {
 		for id, row := range s.training.versions {
 			if row.ModelKey == version.ModelKey && row.Status == "active" && id != versionID {
@@ -70,6 +82,32 @@ func (s *MemoryStore) PromoteTrainingModelVersion(ctx context.Context, input dom
 	}
 	s.appendTrainingVersionEventLocked(versionID, eventType, input.ActorUserID, fromStatus, toStatus, strings.TrimSpace(input.OverrideReason), now)
 	return cloneTrainingVersion(version), nil
+}
+
+// trainingVerdictOutdated is the reason to measure a version again: its verdict
+// compares it with a version that is no longer in use. Verdicts from before the
+// baseline was kept have none, and count.
+func trainingVerdictOutdated(version domain.TrainingModelVersionRecord, activeID string) []string {
+	guardrails, _ := version.Metadata["guardrails"].(map[string]any)
+	baseline, _ := guardrails["baseline_version_id"].(string)
+	if baseline == "" || baseline == activeID {
+		return nil
+	}
+	return []string{fmt.Sprintf("%s was compared with %s, and %s is in use now: compare it again", version.VersionID, baseline, activeID)}
+}
+
+// trainingTrialTaken is the reason to wait while another version of the model is
+// in a live trial: requests are shared between two versions, never three.
+const trainingTrialTaken = "another version is in a live trial: finish that trial before you start a new one"
+
+// trainingTrialShortfall is the reason to wait while a live trial is too short.
+func trainingTrialShortfall(version domain.TrainingModelVersionRecord, runs int, now time.Time, input domain.PromoteTrainingModelVersionInput) []string {
+	elapsed := now.Sub(version.UpdatedAt)
+	if runs >= input.MinTrialRuns && elapsed >= time.Duration(input.MinTrialHours)*time.Hour {
+		return nil
+	}
+	return []string{fmt.Sprintf("the live trial is not over: %d of %d runs and %d of %d hours so far",
+		runs, input.MinTrialRuns, int(elapsed.Hours()), input.MinTrialHours)}
 }
 
 func (s *MemoryStore) RollbackTrainingModelVersion(ctx context.Context, input domain.RollbackTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error) {
@@ -118,8 +156,8 @@ func (s *MemoryStore) RollbackTrainingModelVersion(ctx context.Context, input do
 	s.repointTrainingLineageLocked(target.ModelKey, targetID, now)
 	// NO benchmark required: returning to a known-good pinned baseline. The
 	// gate catches forgetting; rollback undoes it; rollback is never blocked.
-	s.appendTrainingVersionEventLocked(activeID, "rolled_back", input.ActorUserID, "active", "retired", strings.TrimSpace(input.Reason), now)
-	s.appendTrainingVersionEventLocked(targetID, "restored_active", input.ActorUserID, "retired", "active", strings.TrimSpace(input.Reason), now)
+	s.appendTrainingVersionEventLocked(activeID, "rolled_back", input.ActorUserID, "active", "retired", "", now)
+	s.appendTrainingVersionEventLocked(targetID, "restored_active", input.ActorUserID, "retired", "active", "", now)
 	return cloneTrainingVersion(target), nil
 }
 
@@ -127,6 +165,34 @@ func (s *MemoryStore) RollbackTrainingModelVersion(ctx context.Context, input do
 // version was; every other one still has to pass the gate through promotion.
 func rollbackTargetConflict(target domain.TrainingModelVersionRecord) error {
 	return Conflictf("%s is %s: only a version that was active before can be restored", target.VersionID, target.Status)
+}
+
+func (s *MemoryStore) RejectTrainingModelVersion(_ context.Context, input domain.RejectTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	version, ok := s.training.versions[strings.TrimSpace(input.VersionID)]
+	if !ok {
+		return domain.TrainingModelVersionRecord{}, ErrNotFound
+	}
+	if err := checkTrainingVersionReject(version, input); err != nil {
+		return domain.TrainingModelVersionRecord{}, err
+	}
+	version.Status, version.UpdatedAt = "rejected", domain.Now()
+	s.training.versions[version.VersionID] = version
+	s.appendTrainingVersionEventLocked(version.VersionID, "rejected", input.ActorUserID, input.FromStatus, "rejected", input.Reason, version.UpdatedAt)
+	return cloneTrainingVersion(version), nil
+}
+
+// checkTrainingVersionReject is the rule for setting a version aside. The status
+// must still be the one for which this was decided: only an admin may end a trial.
+func checkTrainingVersionReject(version domain.TrainingModelVersionRecord, input domain.RejectTrainingModelVersionInput) error {
+	if version.Status != "candidate" && version.Status != "canary" {
+		return Conflictf("only candidate or canary versions can be dismissed (status %s)", version.Status)
+	}
+	if version.Status != input.FromStatus {
+		return Conflictf("%s has changed in the meantime: it is %s now", version.VersionID, version.Status)
+	}
+	return nil
 }
 
 // --- locked helpers ----------------------------------------------------------
@@ -185,7 +251,7 @@ func (s *MemoryStore) promoteGateReasonsLocked(
 	}
 	if !latest.GuardrailsPassed {
 		reasons = append(reasons, "the latest benchmark on the current gold hash did not pass the gate")
-		reasons = append(reasons, latest.GuardrailsReasons...)
+		return append(reasons, latest.GuardrailsReasons...)
 	}
 	if ready, _ := version.Metrics["promotion_benchmark_ready"].(bool); !ready {
 		reasons = append(reasons, "promotion_benchmark_ready is not set on the version metrics")

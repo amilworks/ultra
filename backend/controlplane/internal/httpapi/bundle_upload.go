@@ -609,15 +609,3 @@ func resourceTreeIdentityDescriptor(manifestSHA256 string) domain.JSONMap {
 		"scope":                 treeIdentityScope,
 	}
 }
-
-// dirSizeBytes sums the sizes of all regular files under dir (best-effort).
-func dirSizeBytes(dir string) int64 {
-	var total int64
-	_ = filepath.Walk(dir, func(_ string, info os.FileInfo, err error) error {
-		if err == nil && info != nil && info.Mode().IsRegular() {
-			total += info.Size()
-		}
-		return nil
-	})
-	return total
-}

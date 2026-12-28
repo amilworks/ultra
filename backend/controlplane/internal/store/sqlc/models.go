@@ -270,6 +270,7 @@ type ControlResourceShareGrant struct {
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
 	RevokedAt       pgtype.Timestamptz `json:"revoked_at"`
 	Metadata        []byte             `json:"metadata"`
+	SourceGrantID   pgtype.Text        `json:"source_grant_id"`
 }
 
 type ControlRun struct {
@@ -395,6 +396,7 @@ type ControlThreadMessage struct {
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 	Metadata  []byte             `json:"metadata"`
 	RunID     pgtype.Text        `json:"run_id"`
+	RemovedAt pgtype.Timestamptz `json:"removed_at"`
 }
 
 type ControlTrainingBenchmarkRun struct {
@@ -429,15 +431,6 @@ type ControlTrainingDomain struct {
 	Metadata    []byte             `json:"metadata"`
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
-}
-
-type ControlTrainingGateConfigEvent struct {
-	EventID     string             `json:"event_id"`
-	ModelKey    string             `json:"model_key"`
-	TableName   string             `json:"table_name"`
-	Change      []byte             `json:"change"`
-	ActorUserID string             `json:"actor_user_id"`
-	CreatedAt   pgtype.Timestamptz `json:"created_at"`
 }
 
 type ControlTrainingGatePolicy struct {
@@ -512,6 +505,7 @@ type ControlTrainingJob struct {
 	CompletedAt       pgtype.Timestamptz `json:"completed_at"`
 	OutputSummary     []byte             `json:"output_summary"`
 	Metadata          []byte             `json:"metadata"`
+	ResultReceipt     []byte             `json:"result_receipt"`
 }
 
 type ControlTrainingJobEvent struct {
@@ -574,7 +568,6 @@ type ControlTrainingModelStatus struct {
 	PerClassNewObjects     []byte             `json:"per_class_new_objects"`
 	UnsupportedClassCounts []byte             `json:"unsupported_class_counts"`
 	LastSyncAt             pgtype.Timestamptz `json:"last_sync_at"`
-	LastRetrainAt          pgtype.Timestamptz `json:"last_retrain_at"`
 	ActiveModelVersion     pgtype.Text        `json:"active_model_version"`
 	RetrainGate            bool               `json:"retrain_gate"`
 	RetrainGateReasons     []byte             `json:"retrain_gate_reasons"`
@@ -609,17 +602,6 @@ type ControlTrainingModelVersionEvent struct {
 	GoldSetContentHash pgtype.Text        `json:"gold_set_content_hash"`
 	Reason             pgtype.Text        `json:"reason"`
 	CreatedAt          pgtype.Timestamptz `json:"created_at"`
-}
-
-type ControlTrainingReplayPool struct {
-	ModelKey       string        `json:"model_key"`
-	ContentSha256  string        `json:"content_sha256"`
-	SourceRef      []byte        `json:"source_ref"`
-	LabelStats     []byte        `json:"label_stats"`
-	SiteID         pgtype.Text   `json:"site_id"`
-	ForgettingRisk pgtype.Float4 `json:"forgetting_risk"`
-	LastUsedEpoch  pgtype.Int8   `json:"last_used_epoch"`
-	Priority       pgtype.Float4 `json:"priority"`
 }
 
 type ControlTrainingRetrainRequest struct {

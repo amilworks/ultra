@@ -284,9 +284,9 @@ func TestNiftiDecompressionDoesNotBlockDeletionOrPublishLate(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := resources.New(rootPath, mem, nil).SoftDelete(context.Background(), domain.ResourceLifecycleMutationInput{
-		ResourceID: resourceID, OwnerUserID: "nifti-user",
-	}); err != nil {
+	if _, err := resources.New(rootPath, mem, nil).SetStatus(
+		context.Background(), resources.Owner{UserID: "nifti-user"}, []string{resourceID}, domain.ResourceStatusDeleted, "",
+	); err != nil {
 		t.Fatalf("deletion waited on NIfTI decompression: %v", err)
 	}
 
@@ -478,7 +478,7 @@ func TestNiftiViewerManifestEmitsOrientationAndRescale(t *testing.T) {
 		Width: 2, Height: 2, Depth: 2, SformCode: 1, SclSlope: 1, SclInter: -1024, XYZTUnits: 2,
 		Srow: [12]float32{2, 0, 0, -90, 0, 2, 0, -126, 0, 0, 2, -72},
 	}.Bytes()
-	fileID := writeTestUploadFile(t, uploadRoot, "ct.nii", header)
+	fileID := writeTestUploadFile(t, router, "ct.nii", header)
 	req := httptest.NewRequest(http.MethodGet, "/v2/uploads/"+fileID+"/viewer", nil)
 	req.Header.Set("X-Ultra-User-Id", "test-user")
 	req.Header.Set("X-Ultra-Org-Id", "test-org")

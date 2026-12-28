@@ -122,6 +122,41 @@ var threadContract = []contractCase{
 		}
 	}},
 
+	{"what a person removed from a conversation is no longer listed", func(c contract) {
+		thread := c.newThread(domain.NewID("user"), "one", "two", "three")
+		stored, err := c.store.ListThreadMessages(c.Context(), thread.ThreadID)
+		c.must(err)
+		elsewhere := c.newThread(thread.UserID, "one")
+		other, err := c.store.ListThreadMessages(c.Context(), elsewhere.ThreadID)
+		c.must(err)
+		run, err := c.store.CreateRun(c.Context(), domain.CreateRunInput{
+			ThreadID: thread.ThreadID, UserID: thread.UserID, Goal: "four", Messages: userMessages("four"),
+			RemovedMessageIDs: []string{stored[1].MessageID, other[0].MessageID},
+		})
+		c.must(err)
+
+		listed, err := c.store.ListThreadMessagesForUser(c.Context(), thread.ThreadID, thread.UserID)
+		c.must(err)
+		c.lists(idsOf(listed, messageContent), "one", "three", "four")
+		page, more, err := c.store.ListThreadMessagePageForUser(c.Context(), thread.ThreadID, thread.UserID, listed[2].MessageID, 1)
+		c.must(err)
+		c.lists(idsOf(page, messageContent), "three")
+		if !more {
+			c.Fatal("the page does not say that there is an older message")
+		}
+		stored, err = c.store.ListThreadMessages(c.Context(), thread.ThreadID)
+		c.must(err)
+		c.lists(idsOf(stored, messageContent), "one", "two", "three", "four")
+		for index, message := range stored {
+			if want := map[bool]time.Time{true: run.CreatedAt}[index == 1]; !message.RemovedAt.Equal(want) {
+				c.Fatalf("%q was removed at %s, want %s", message.Content, message.RemovedAt, want)
+			}
+		}
+		other, err = c.store.ListThreadMessagesForUser(c.Context(), elsewhere.ThreadID, thread.UserID)
+		c.must(err)
+		c.lists(idsOf(other, messageContent), "one") // a message of another conversation stays
+	}},
+
 	{"a new conversation has no run yet", func(c contract) {
 		thread, err := c.store.CreateThread(c.Context(), domain.CreateThreadInput{
 			UserID: domain.NewID("user"), InitialMessages: []domain.ThreadMessage{{Role: "assistant", Content: "Hello.", RunID: "run_elsewhere"}},
@@ -156,10 +191,11 @@ var threadContract = []contractCase{
 		_, err = c.store.GetThreadForUser(c.Context(), thread.ThreadID, userID)
 		c.must(err)
 
-		// The bytes of an artifact are not in the store: the caller removes them.
-		stored, err := c.store.HardDeleteThreadForUser(c.Context(), thread.ThreadID, userID)
+		// The files of the runs are not in the store: the caller removes them.
+		erased, err := c.store.HardDeleteThreadForUser(c.Context(), thread.ThreadID, userID)
 		c.must(err)
-		c.lists(stored, artifact.StorageURI)
+		c.lists(erased.RunIDs, run.RunID)
+		c.lists(erased.ArtifactURIs, artifact.StorageURI)
 
 		_, err = c.store.GetThread(c.Context(), thread.ThreadID)
 		c.refuses(err, ErrNotFound)

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"slices"
 	"time"
 
@@ -106,14 +107,63 @@ var uploadContract = []contractCase{
 		}
 	}},
 
-	{"an upload without a size is complete when its files are", func(c contract) {
+	{"a new file or piece that arrives twice at the same moment counts once", func(c contract) {
 		session := c.newUpload(newSomeone(), domain.CreateUploadSessionInput{})
-		c.uploaded(session, 0, 0, 0, false)
-		c.putUploadFile(session, "file-a", 5, "completed")
-		c.putUploadFile(session, "file-b", 7, "active")
-		c.uploaded(session, 0, 0, 5, false)
-		c.putUploadFile(session, "file-b", 7, "completed")
-		c.uploaded(session, 0, 0, 12, true)
+		for round := range int64(25) {
+			file := domain.UpsertUploadSessionFileInput{
+				SessionID: session.SessionID, FileToken: fmt.Sprintf("file-%d", round), OriginalName: "cells.bin", SizeBytes: 5, Status: "completed",
+			}
+			sendFile := func() error { _, err := c.store.UpsertUploadSessionFile(c.Context(), file); return err }
+			sendPiece := func() error {
+				_, err := c.store.UpsertUploadChunk(c.Context(), uploadPiece(session, file.FileToken, 5, "sha", "verified"))
+				return err
+			}
+			c.atOnce(sendFile, sendFile)
+			c.atOnce(sendPiece, sendPiece)
+			sent := 5 * (round + 1)
+			c.uploaded(session, sent, sent, sent, true)
+		}
+	}},
+
+	{"an upload is complete when all of its files are, empty ones too", func(c contract) {
+		for _, size := range []int64{0, 5} {
+			session := c.newUpload(newSomeone(), domain.CreateUploadSessionInput{TotalBytes: 5})
+			c.uploaded(session, 0, 0, 0, false)
+			c.putUploadFile(session, "file-a", 5, "completed")
+			c.putUploadFile(session, "file-b", size, "active")
+			c.uploaded(session, 0, 0, 5, false)
+			c.putUploadFile(session, "file-b", size, "completed")
+			c.uploaded(session, 0, 0, 5+size, true)
+		}
+	}},
+
+	{"a folder is abandoned when its upload is over and it is no resource", func(c contract) {
+		now := domain.Now()
+		folder := func(status string, updatedAt time.Time) string {
+			session, id := c.newUpload(newSomeone(), domain.CreateUploadSessionInput{}), domain.NewID("file")
+			for _, name := range []string{".zgroup", "0/0"} {
+				_, err := c.store.UpsertUploadSessionFile(c.Context(), domain.UpsertUploadSessionFileInput{
+					SessionID: session.SessionID, FileToken: name, OriginalName: name, Status: "completed", ResourceID: id,
+				})
+				c.must(err)
+			}
+			_, err := c.store.UpdateUploadSession(c.Context(), domain.UpdateUploadSessionInput{
+				SessionID: session.SessionID, OwnerUserID: session.OwnerUserID, OwnerOrgID: session.OwnerOrgID, Status: status, UpdatedAt: updatedAt,
+			})
+			c.must(err)
+			return id
+		}
+		lately, longAgo := now.Add(-time.Minute), now.Add(-2*time.Hour)
+		canceled, left := folder("canceled", lately), folder("completed", longAgo)
+		folder("canceled", longAgo) // nobody asks for this one
+		resource := c.newFile(newSomeone(), domain.UpsertResourceInput{ResourceID: folder("completed", longAgo)})
+		deleted := c.newFile(newSomeone(), domain.UpsertResourceInput{ResourceID: folder("canceled", longAgo)})
+		c.deleteFile(deleted, now)
+		asked := []string{folder("completed", lately), folder("active", longAgo), resource.ResourceID, deleted.ResourceID, "file_unknown", canceled, left}
+
+		abandoned, err := c.store.AbandonedFolders(c.Context(), asked, time.Hour)
+		c.must(err)
+		c.listsByID(slices.Sorted(slices.Values(abandoned)), []string{canceled, left})
 	}},
 
 	{"the files of an upload say what became of them", func(c contract) {
@@ -205,16 +255,20 @@ var uploadContract = []contractCase{
 		c.newUpload(owner, domain.CreateUploadSessionInput{IdempotencyKey: "same-key"})
 	}},
 
-	{"the state of an upload is replaced as a whole", func(c contract) {
+	{"the state of an upload is replaced as a whole, what has arrived stays", func(c contract) {
 		owner := newSomeone()
 		session := c.newUpload(owner, domain.CreateUploadSessionInput{
 			Status: "failed", Error: "disk full", CompletedAt: domain.Now(), Metadata: domain.JSONMap{"attempt": "first"},
 		})
+		c.putUploadFile(session, "file-a", 5, "completed")
+		_, err := c.store.UpsertUploadChunk(c.Context(), uploadPiece(session, "file-a", 5, "sha-a", "verified"))
+		c.must(err)
 		updated, err := c.store.UpdateUploadSession(c.Context(), domain.UpdateUploadSessionInput{
-			SessionID: session.SessionID, OwnerUserID: owner.userID, OwnerOrgID: owner.orgID, Status: "active", BytesReceived: 5,
+			SessionID: session.SessionID, OwnerUserID: owner.userID, OwnerOrgID: owner.orgID, Status: "active",
 		})
 		c.must(err)
-		if updated.Status != "active" || updated.BytesReceived != 5 || updated.Error != "" || !updated.CompletedAt.IsZero() || len(updated.Metadata) != 0 {
+		if updated.Status != "active" || updated.Error != "" || !updated.CompletedAt.IsZero() || len(updated.Metadata) != 0 ||
+			updated.BytesReceived != 5 || updated.BytesVerified != 5 || updated.BytesCommitted != 5 {
 			c.Fatalf("session = %+v", updated)
 		}
 		stranger := newSomeone()

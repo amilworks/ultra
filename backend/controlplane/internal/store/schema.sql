@@ -93,8 +93,11 @@ CREATE TABLE IF NOT EXISTS control_thread_messages (
   content text NOT NULL,
   created_at timestamptz NOT NULL,
   metadata jsonb NOT NULL DEFAULT '{}',
-  run_id text
+  run_id text,
+  removed_at timestamptz
 );
+
+ALTER TABLE control_thread_messages ADD COLUMN IF NOT EXISTS removed_at timestamptz;
 
 CREATE TABLE IF NOT EXISTS control_runs (
   run_id text PRIMARY KEY,
@@ -767,6 +770,10 @@ CREATE TABLE IF NOT EXISTS control_resource_events (
   metadata jsonb NOT NULL DEFAULT '{}'
 );
 
+-- Whoever reads a shared folder has a grant for each of its files. It names the
+-- folder's share in source_grant_id and ends with it; a file shared on its own
+-- has none. The column follows the metadata, so that grants written by releases
+-- that do not know the column have their source as well.
 CREATE TABLE IF NOT EXISTS control_resource_share_grants (
   grant_id text PRIMARY KEY,
   resource_id text NOT NULL REFERENCES control_resources(resource_id) ON DELETE CASCADE,
@@ -781,7 +788,8 @@ CREATE TABLE IF NOT EXISTS control_resource_share_grants (
   created_at timestamptz NOT NULL,
   updated_at timestamptz NOT NULL,
   revoked_at timestamptz,
-  metadata jsonb NOT NULL DEFAULT '{}'
+  metadata jsonb NOT NULL DEFAULT '{}',
+  source_grant_id text GENERATED ALWAYS AS (metadata->>'collection_share_grant_id') STORED
 );
 
 CREATE TABLE IF NOT EXISTS control_resource_collections (
@@ -826,6 +834,54 @@ CREATE TABLE IF NOT EXISTS control_resource_collection_members (
   metadata jsonb NOT NULL DEFAULT '{}',
   PRIMARY KEY (collection_id, resource_id)
 );
+
+-- Databases that predate source_grant_id kept one grant per file and person,
+-- whatever the number of shares behind it. Once, together with the column: end
+-- all but the oldest of several equal grants, and add those that the other
+-- folders give. Only people who read a file already get one, and none for a
+-- folder whose grant for the file has been revoked.
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_name = 'control_resource_share_grants' AND column_name = 'source_grant_id'
+  ) THEN
+    ALTER TABLE control_resource_share_grants
+      ADD COLUMN source_grant_id text GENERATED ALWAYS AS (metadata->>'collection_share_grant_id') STORED;
+    UPDATE control_resource_share_grants g
+    SET status = 'revoked', revoked_at = now(), updated_at = now()
+    FROM (
+      SELECT grant_id, row_number() OVER (
+        PARTITION BY resource_id, COALESCE(grantee_user_id, ''), COALESCE(grantee_org_id, ''), COALESCE(source_grant_id, '')
+        ORDER BY created_at, grant_id
+      ) AS number
+      FROM control_resource_share_grants
+      WHERE status = 'active'
+    ) equal
+    WHERE equal.grant_id = g.grant_id AND equal.number > 1;
+    INSERT INTO control_resource_share_grants (
+      grant_id, resource_id, owner_user_id, owner_org_id, owner_role, grantee_user_id, grantee_org_id,
+      role, status, created_by_user_id, created_at, updated_at, metadata
+    )
+    SELECT 'resource_grant_' || replace(gen_random_uuid()::text, '-', ''),
+      r.resource_id, r.owner_user_id, r.owner_org_id, r.owner_role, share.grantee_user_id, share.grantee_org_id,
+      share.role, 'active', share.created_by_user_id, now(), now(), share.metadata || jsonb_build_object(
+        'collection_id', share.collection_id, 'collection_share_grant_id', share.grant_id, 'source', 'resource_collection_share'
+      )
+    FROM control_resource_collection_share_grants share
+    JOIN control_resource_collection_members m ON m.collection_id = share.collection_id
+    JOIN control_resources r ON r.resource_id = m.resource_id AND r.owner_user_id = share.owner_user_id
+    WHERE share.status = 'active' AND r.status = 'active' AND EXISTS (
+      SELECT 1 FROM control_resource_share_grants g
+      WHERE g.resource_id = r.resource_id AND g.status = 'active'
+        AND COALESCE(g.grantee_user_id, '') = COALESCE(share.grantee_user_id, '')
+        AND COALESCE(g.grantee_org_id, '') = COALESCE(share.grantee_org_id, '')
+    ) AND NOT EXISTS (
+      SELECT 1 FROM control_resource_share_grants g
+      WHERE g.resource_id = r.resource_id AND g.source_grant_id = share.grant_id
+    );
+  END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS control_upload_sessions (
   session_id text PRIMARY KEY,
@@ -914,8 +970,26 @@ CREATE TABLE IF NOT EXISTS control_bisque_credentials (
   UNIQUE(user_id, org_id, root_url)
 );
 
+-- No query needs these.
 DROP INDEX IF EXISTS control_run_events_run_sequence_idx;
 DROP INDEX IF EXISTS control_run_events_run_event_idx;
+DROP INDEX IF EXISTS control_resources_source_uri_idx;
+DROP INDEX IF EXISTS control_resource_search_documents_vector_idx;
+DROP INDEX IF EXISTS control_resource_search_documents_owner_status_idx;
+DROP INDEX IF EXISTS control_resource_search_documents_project_status_idx;
+DROP INDEX IF EXISTS control_resource_events_ts_idx;
+DROP INDEX IF EXISTS control_resource_events_type_ts_idx;
+DROP INDEX IF EXISTS control_run_leases_expires_idx;
+DROP INDEX IF EXISTS control_worker_heartbeats_kind_status_idx;
+DROP INDEX IF EXISTS control_artifacts_sha_idx;
+DROP INDEX IF EXISTS control_organizations_status_updated_idx;
+DROP INDEX IF EXISTS control_users_org_status_idx;
+DROP INDEX IF EXISTS control_user_token_usage_daily_user_day_idx;
+DROP INDEX IF EXISTS control_run_token_usage_user_day_idx;
+DROP INDEX IF EXISTS control_run_token_usage_run_idx;
+DROP INDEX IF EXISTS control_training_gold_items_set_slice_idx;
+DROP INDEX IF EXISTS control_training_benchmark_runs_gold_hash_idx;
+DROP INDEX IF EXISTS control_training_job_events_job_ts_idx;
 
 CREATE INDEX IF NOT EXISTS control_thread_messages_thread_created_idx ON control_thread_messages(thread_id, created_at);
 CREATE INDEX IF NOT EXISTS control_runs_user_status_updated_idx ON control_runs(user_id, status, updated_at DESC);
@@ -932,14 +1006,15 @@ CREATE INDEX IF NOT EXISTS control_run_events_admin_activity_idx ON control_run_
 CREATE UNIQUE INDEX IF NOT EXISTS control_run_events_run_source_sequence_idx
   ON control_run_events(run_id, source_sequence)
   WHERE source_sequence IS NOT NULL;
-CREATE INDEX IF NOT EXISTS control_run_leases_expires_idx ON control_run_leases(lease_expires_at);
-CREATE INDEX IF NOT EXISTS control_worker_heartbeats_kind_status_idx ON control_worker_heartbeats(worker_kind, status, last_heartbeat_at DESC);
 CREATE INDEX IF NOT EXISTS control_worker_heartbeats_last_seen_idx ON control_worker_heartbeats(last_heartbeat_at DESC);
 CREATE INDEX IF NOT EXISTS control_artifacts_run_created_idx ON control_artifacts(run_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS control_artifacts_sha_idx ON control_artifacts(sha256);
 CREATE INDEX IF NOT EXISTS control_resources_owner_status_created_idx ON control_resources(owner_user_id, status, created_at DESC);
 CREATE INDEX IF NOT EXISTS control_resources_owner_org_status_idx ON control_resources(owner_user_id, owner_org_id, status, updated_at DESC);
 CREATE INDEX IF NOT EXISTS control_resources_project_status_idx ON control_resources(project_id, status, updated_at DESC);
+-- What an organization keeps is added up from this index, without its files.
+CREATE INDEX IF NOT EXISTS control_resources_org_active_idx
+  ON control_resources(owner_org_id) INCLUDE (size_bytes)
+  WHERE status = 'active';
 CREATE INDEX IF NOT EXISTS control_resources_retention_expiry_idx
   ON control_resources(retention_expires_at, resource_id)
   WHERE status = 'deleted' AND retention_expires_at IS NOT NULL;
@@ -981,22 +1056,18 @@ CREATE INDEX IF NOT EXISTS control_resources_lifecycle_fence_idx
   ON control_resources((resource_id COLLATE "C"))
   WHERE status IN ('deleted', 'purging', 'retention_blocked');
 CREATE INDEX IF NOT EXISTS control_resources_sha_idx ON control_resources(sha256);
-CREATE INDEX IF NOT EXISTS control_resources_source_uri_idx ON control_resources(source_uri);
 CREATE INDEX IF NOT EXISTS control_resources_tag_keys_idx ON control_resources USING GIN ((metadata->'tag_keys'));
-CREATE INDEX IF NOT EXISTS control_resource_search_documents_vector_idx ON control_resource_search_documents USING GIN (search_vector);
-CREATE INDEX IF NOT EXISTS control_resource_search_documents_owner_status_idx ON control_resource_search_documents(owner_user_id, owner_org_id, status, updated_at DESC);
-CREATE INDEX IF NOT EXISTS control_resource_search_documents_project_status_idx ON control_resource_search_documents(project_id, status, updated_at DESC);
 CREATE INDEX IF NOT EXISTS control_resource_search_facts_resource_idx ON control_resource_search_facts(resource_id);
 CREATE INDEX IF NOT EXISTS control_resource_search_facts_number_idx ON control_resource_search_facts(fact_key, fact_number, resource_id) WHERE fact_number IS NOT NULL;
 CREATE INDEX IF NOT EXISTS control_resource_search_facts_text_idx ON control_resource_search_facts(fact_key, fact_text, resource_id) WHERE fact_text <> '';
 CREATE INDEX IF NOT EXISTS control_resource_search_facts_owner_number_idx ON control_resource_search_facts(owner_user_id, owner_org_id, status, fact_key, fact_number, resource_id) WHERE fact_number IS NOT NULL;
 CREATE INDEX IF NOT EXISTS control_resource_search_facts_owner_text_idx ON control_resource_search_facts(owner_user_id, owner_org_id, status, fact_key, fact_text, resource_id) WHERE fact_text <> '';
 CREATE INDEX IF NOT EXISTS control_resource_events_resource_ts_idx ON control_resource_events(resource_id, ts DESC);
-CREATE INDEX IF NOT EXISTS control_resource_events_ts_idx ON control_resource_events(ts DESC, event_id ASC);
-CREATE INDEX IF NOT EXISTS control_resource_events_type_ts_idx ON control_resource_events(event_type, ts DESC);
 CREATE INDEX IF NOT EXISTS control_resource_share_grants_resource_status_idx ON control_resource_share_grants(resource_id, status);
 CREATE INDEX IF NOT EXISTS control_resource_share_grants_grantee_user_idx ON control_resource_share_grants(grantee_user_id, status);
 CREATE INDEX IF NOT EXISTS control_resource_share_grants_grantee_org_idx ON control_resource_share_grants(grantee_org_id, status);
+CREATE INDEX IF NOT EXISTS control_resource_share_grants_source_idx ON control_resource_share_grants(source_grant_id) WHERE status = 'active';
+CREATE UNIQUE INDEX IF NOT EXISTS control_resource_share_grants_active_unique_idx ON control_resource_share_grants(resource_id, COALESCE(grantee_user_id, ''), COALESCE(grantee_org_id, ''), COALESCE(source_grant_id, '')) WHERE status = 'active';
 CREATE INDEX IF NOT EXISTS control_resource_collections_owner_type_idx ON control_resource_collections(owner_user_id, owner_org_id, collection_type, status, updated_at DESC);
 CREATE INDEX IF NOT EXISTS control_resource_collections_project_idx ON control_resource_collections(project_id, status, updated_at DESC);
 CREATE INDEX IF NOT EXISTS control_resource_collections_parent_idx ON control_resource_collections(parent_collection_id, status);
@@ -1012,19 +1083,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS control_upload_sessions_idempotency_idx
 CREATE INDEX IF NOT EXISTS control_upload_session_files_resource_idx ON control_upload_session_files(resource_id);
 CREATE INDEX IF NOT EXISTS control_upload_session_events_session_ts_idx ON control_upload_session_events(session_id, ts DESC);
 CREATE INDEX IF NOT EXISTS control_upload_chunks_status_idx ON control_upload_chunks(session_id, file_token, status);
-CREATE INDEX IF NOT EXISTS control_organizations_status_updated_idx ON control_organizations(status, updated_at DESC);
-CREATE INDEX IF NOT EXISTS control_users_org_status_idx ON control_users(org_id, status, updated_at DESC);
 CREATE INDEX IF NOT EXISTS control_users_email_idx ON control_users(lower(email));
-CREATE INDEX IF NOT EXISTS control_user_token_usage_daily_user_day_idx ON control_user_token_usage_daily(user_id, day DESC);
-CREATE INDEX IF NOT EXISTS control_run_token_usage_user_day_idx ON control_run_token_usage(user_id, day DESC);
-CREATE INDEX IF NOT EXISTS control_run_token_usage_run_idx ON control_run_token_usage(run_id);
 CREATE INDEX IF NOT EXISTS control_bisque_credentials_user_status_idx ON control_bisque_credentials(user_id, org_id, status, updated_at DESC);
 
 -- ---------------------------------------------------------------------------
 -- GoldGate training subsystem (M0): model-agnostic persistence for gold-gated
 -- continual finetuning. The registry row + guardrail clause rows are DATA so a
 -- new model onboards with zero DDL/enum/route changes (the M5 acceptance test).
--- Design: planning/2026-07-07-goldgate-continual-finetuning-plan.md
 -- ---------------------------------------------------------------------------
 
 CREATE TABLE IF NOT EXISTS control_training_models (
@@ -1080,11 +1145,11 @@ CREATE TABLE IF NOT EXISTS control_training_model_versions (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
--- Sync-job-owned CACHE row (single writer: the training.sync worker from M1 on).
--- active_model_version mirrors control_training_lineages.active_version_id and
--- retrain_gate_thresholds mirrors the control_training_gate_policies row; any
--- writer that updates the canonical tables MUST refresh this row in the same
--- transaction (the seed-parity tests pin the seed copies to one fixture).
+-- What the last sync found out, next to two copies: active_model_version mirrors
+-- control_training_lineages.active_version_id and retrain_gate_thresholds mirrors
+-- the control_training_gate_policies row. Whoever changes an original MUST change
+-- its copy in the same transaction, as promotion and rollback do (the seed-parity
+-- tests pin the seed copies to one fixture).
 CREATE TABLE IF NOT EXISTS control_training_model_status (
   model_key text PRIMARY KEY REFERENCES control_training_models(model_key),
   dataset_name text,
@@ -1096,7 +1161,6 @@ CREATE TABLE IF NOT EXISTS control_training_model_status (
   per_class_new_objects jsonb NOT NULL DEFAULT '{}',
   unsupported_class_counts jsonb NOT NULL DEFAULT '{}',
   last_sync_at timestamptz,
-  last_retrain_at timestamptz,
   active_model_version text,
   retrain_gate boolean NOT NULL DEFAULT false,
   retrain_gate_reasons jsonb NOT NULL DEFAULT '[]',
@@ -1123,15 +1187,6 @@ CREATE TABLE IF NOT EXISTS control_training_guardrail_clauses (
   enabled boolean NOT NULL DEFAULT true,
   required boolean NOT NULL DEFAULT false,
   PRIMARY KEY (model_key, clause_key)
-);
-
-CREATE TABLE IF NOT EXISTS control_training_gate_config_events (
-  event_id text PRIMARY KEY,
-  model_key text NOT NULL,
-  table_name text NOT NULL,
-  change jsonb NOT NULL DEFAULT '{}',
-  actor_user_id text NOT NULL,
-  created_at timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE TABLE IF NOT EXISTS control_training_gold_sets (
@@ -1167,18 +1222,6 @@ CREATE TABLE IF NOT EXISTS control_training_gold_items (
   footprint_geom jsonb,
   strata_tags jsonb NOT NULL DEFAULT '{}',
   PRIMARY KEY (gold_set_id, item_id)
-);
-
-CREATE TABLE IF NOT EXISTS control_training_replay_pool (
-  model_key text NOT NULL REFERENCES control_training_models(model_key),
-  content_sha256 text NOT NULL,
-  source_ref jsonb,
-  label_stats jsonb,
-  site_id text,
-  forgetting_risk real,
-  last_used_epoch bigint,
-  priority real,
-  PRIMARY KEY (model_key, content_sha256)
 );
 
 CREATE TABLE IF NOT EXISTS control_training_benchmark_runs (
@@ -1258,6 +1301,8 @@ CREATE TABLE IF NOT EXISTS control_training_jobs (
   output_summary jsonb NOT NULL DEFAULT '{}',
   metadata jsonb NOT NULL DEFAULT '{}'
 );
+-- The answer to the result of the job, for a worker that sends it again.
+ALTER TABLE control_training_jobs ADD COLUMN IF NOT EXISTS result_receipt jsonb;
 
 CREATE TABLE IF NOT EXISTS control_training_job_events (
   event_id text PRIMARY KEY,
@@ -1285,18 +1330,14 @@ CREATE INDEX IF NOT EXISTS control_training_lineages_model_scope_idx ON control_
 CREATE INDEX IF NOT EXISTS control_training_lineages_domain_idx ON control_training_lineages(domain_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS control_training_model_versions_lineage_idx ON control_training_model_versions(lineage_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS control_training_model_versions_model_status_idx ON control_training_model_versions(model_key, status, created_at DESC);
-CREATE INDEX IF NOT EXISTS control_training_gold_items_set_slice_idx ON control_training_gold_items(gold_set_id, slice);
 CREATE INDEX IF NOT EXISTS control_training_gold_sets_model_status_idx ON control_training_gold_sets(model_key, status, created_at DESC);
 CREATE INDEX IF NOT EXISTS control_training_benchmark_runs_version_idx ON control_training_benchmark_runs(model_version_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS control_training_benchmark_runs_gold_hash_idx ON control_training_benchmark_runs(gold_set_content_hash, created_at DESC);
-CREATE INDEX IF NOT EXISTS control_training_replay_pool_priority_idx ON control_training_replay_pool(model_key, priority DESC NULLS LAST);
 CREATE INDEX IF NOT EXISTS control_training_retrain_requests_model_idx ON control_training_retrain_requests(model_key, created_at DESC);
 CREATE INDEX IF NOT EXISTS control_training_model_version_events_version_idx ON control_training_model_version_events(version_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS control_training_canary_observations_canary_idx ON control_training_canary_observations(canary_version_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS control_training_canary_observations_model_idx ON control_training_canary_observations(model_key, created_at DESC);
 CREATE INDEX IF NOT EXISTS control_training_jobs_model_status_idx ON control_training_jobs(model_key, status, updated_at DESC);
 CREATE INDEX IF NOT EXISTS control_training_jobs_type_idx ON control_training_jobs(job_type, status, updated_at DESC);
-CREATE INDEX IF NOT EXISTS control_training_job_events_job_ts_idx ON control_training_job_events(job_id, ts DESC);
 
 -- GoldGate M0 seed: the documented direct-DB writes (registry + version 0 +
 -- lineage + gate policy + guardrail clauses). model_key 'yolov5_rarespot' is

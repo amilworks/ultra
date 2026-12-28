@@ -52,11 +52,39 @@ func (s *Service) RemoveFilePieces(ctx context.Context, sessionID string, fileTo
 	}
 }
 
-// RemoveUploadPieces removes all pieces of an upload that is over. What it cannot remove is left to the sweep.
+// RemoveUploadPieces removes the pieces of an upload that is over. What it cannot remove is left to the sweep.
 func (s *Service) RemoveUploadPieces(ctx context.Context, sessionID string) {
 	if sessionID != "" {
-		removePieces(ctx, s.uploadPieces(sessionID))
+		s.removeUpload(ctx, sessionID, s.uploadPieces(sessionID))
 	}
+}
+
+// removeUpload removes the folder with the pieces of an upload. It keeps the pieces of a file of the catalog whose
+// content is missing or cut off: they can be all that is left of it, until its owner deletes it or uploads it again.
+func (s *Service) removeUpload(ctx context.Context, sessionID string, folder string) bool {
+	entries, err := os.ReadDir(folder)
+	if errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	damaged := map[string]string{}
+	if err == nil && len(entries) > 0 {
+		damaged, err = s.damagedFiles(ctx, sessionID)
+	}
+	if err != nil {
+		slog.WarnContext(ctx, "pieces of an upload were not removed", "folder", folder, "error", err)
+		return false
+	}
+	kept := false
+	for _, entry := range entries {
+		if resourceID, needed := damaged[entry.Name()]; needed {
+			slog.WarnContext(ctx, "pieces of an upload were kept: the stored file is missing or cut off",
+				"folder", filepath.Join(folder, entry.Name()), "resource_id", resourceID)
+			kept = true
+		} else {
+			kept = !removePieces(ctx, filepath.Join(folder, entry.Name())) || kept
+		}
+	}
+	return !kept && removePieces(ctx, folder)
 }
 
 // Assemble puts the pieces of a file together. It checks each piece again, and the whole against the digest that the
@@ -161,7 +189,7 @@ func (s *Service) SweepUploads(ctx context.Context, limit int) (int, error) {
 			if removed == limit || ctx.Err() != nil {
 				return removed, ctx.Err()
 			}
-			if removePieces(ctx, pieces) {
+			if s.removeUpload(ctx, sessionID, pieces) {
 				removed++
 			}
 		}

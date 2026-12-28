@@ -3479,12 +3479,17 @@ func (deps ServerDeps) handleCreateUploadSession(w http.ResponseWriter, r *http.
 	if idempotencyKey != "" {
 		existing, err := sessions.GetUploadSessionByIdempotencyKeyForUser(r.Context(), idempotencyKey, principal.UserID, principal.OrgID)
 		if err == nil {
-			// A still-in-flight session (active/paused) replays so the client resumes it.
-			// A TERMINAL session (completed/canceled) replays ONLY if its committed result
-			// is still live; otherwise the user is re-uploading a file they finished and
-			// then deleted (or a canceled attempt), which must start a FRESH upload — not
-			// 409 against the dead session (the reported "upload session is completed" bug).
-			if !uploadSessionTerminal(existing.Status) || deps.terminalUploadSessionReplayable(r.Context(), sessions, existing) {
+			// An upload that is open goes on. One that is completed answers again as long as all of its files are there. One
+			// that was canceled, or whose files were deleted or damaged since, makes way for a new one.
+			goesOn := !uploadSessionTerminal(existing.Status)
+			if existing.Status == "completed" {
+				goesOn, err = deps.resources.UploadIsStored(r.Context(), existing.SessionID)
+				if err != nil {
+					writeStoreError(w, err)
+					return
+				}
+			}
+			if goesOn {
 				existingFiles, err := sessions.ListUploadSessionFiles(r.Context(), existing.SessionID)
 				if err != nil {
 					writeStoreError(w, err)
@@ -4029,6 +4034,7 @@ var uploadBundleLocks keyedMutex
 // completed upload file and reports whether it handled the response. Used both on
 // the lock-free fast path (a client polling a finished file) and again under the
 // completion lock (the loser of a completion race observes the committed state).
+// Pieces that are left of the file go with the sweep.
 func (deps ServerDeps) respondUploadFileAlreadyCompleted(w http.ResponseWriter, r *http.Request, root string, session domain.UploadSessionRecord, file domain.UploadSessionFileRecord, principal requestPrincipal) bool {
 	if file.Status != "completed" {
 		return false
@@ -4042,7 +4048,6 @@ func (deps ServerDeps) respondUploadFileAlreadyCompleted(w http.ResponseWriter, 
 		writeError(w, http.StatusConflict, errors.New("upload session file is already completed"))
 		return true
 	}
-	deps.removeStoredFilePieces(r.Context(), session, file)
 	var record uploadedFileRecord
 	resource, err := catalog.GetResourceForUser(r.Context(), file.ResourceID, principal.UserID, principal.OrgID)
 	if err == nil {
@@ -4182,34 +4187,6 @@ func uploadSessionTerminal(status string) bool {
 	default:
 		return false
 	}
-}
-
-// terminalUploadSessionReplayable reports whether a terminal session's committed result
-// is still live, so an idempotency-key replay should return it (idempotent retry / dedup)
-// rather than start a fresh upload. True only for a fully-completed session whose every
-// committed file still resolves to an active resource; a canceled session, or one whose
-// resource was soft-deleted, is NOT replayable and must be superseded by a fresh upload.
-func (deps ServerDeps) terminalUploadSessionReplayable(ctx context.Context, sessions uploadSessionStore, session domain.UploadSessionRecord) bool {
-	if session.Status != "completed" {
-		return false // canceled has no committed result to replay
-	}
-	catalog, ok := deps.Store.(resourceCatalogStore)
-	if !ok {
-		return false
-	}
-	files, err := sessions.ListUploadSessionFiles(ctx, session.SessionID)
-	if err != nil || len(files) == 0 {
-		return false
-	}
-	for _, file := range files {
-		if file.Status != "completed" || strings.TrimSpace(file.ResourceID) == "" {
-			return false
-		}
-		if _, err := catalog.GetResourceForUser(ctx, file.ResourceID, session.OwnerUserID, session.OwnerOrgID); err != nil {
-			return false // the committed resource is gone / soft-deleted -> supersede
-		}
-	}
-	return true
 }
 
 func (deps ServerDeps) uploadSessionForRequest(r *http.Request, sessions uploadSessionStore) (domain.UploadSessionRecord, error) {

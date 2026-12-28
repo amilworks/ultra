@@ -215,7 +215,8 @@ func bundleFiles(directory *os.Root, digest string) (files []storedzip.File, ver
 		if !entry.Type().IsRegular() || path == treeManifestPath {
 			return nil
 		}
-		info, err := entry.Info()
+		// An entry finds its file by a path, which some versions of Go get wrong for a folder in a folder.
+		info, err := directory.Lstat(path)
 		if err != nil {
 			return err
 		}

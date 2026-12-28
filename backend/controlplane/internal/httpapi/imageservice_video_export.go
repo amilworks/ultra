@@ -259,7 +259,7 @@ func (deps ServerDeps) resolveVideoExportAxes(ctx context.Context, authorization
 	var info map[string]any
 	var err error
 	if deps.servesViaNgff(authorization.record, sourcePath) {
-		info, err = deps.ngffDeps().cachedImageServiceViewerInfo(ctx, sourcePath)
+		info, err = deps.ngffService().viewerInfo(ctx, sourcePath, deps.imageCache)
 	} else {
 		info, _, _, _, err = deps.sourceImageServiceViewerInfo(ctx, sourcePath)
 	}
@@ -546,7 +546,7 @@ func (deps ServerDeps) handleCreateUploadVideoExport(w http.ResponseWriter, r *h
 	if !ok {
 		return
 	}
-	if deps.DataAgentJobs == nil {
+	if deps.ImageJobs == nil {
 		deps.handleNotConfigured("video export requires the background image job queue")(w, r)
 		return
 	}
@@ -567,7 +567,7 @@ func (deps ServerDeps) handleCreateUploadVideoExport(w http.ResponseWriter, r *h
 	}
 	axes, err := deps.resolveVideoExportAxes(r.Context(), authorization, sourcePath)
 	if err != nil {
-		writeImageSourceAuthorityError(w, err)
+		writeImageSourceAuthorityError(w, r, err)
 		return
 	}
 	recipe, renderID, err := canonicalVideoExportRecipe(authorization.record, axes, request)
@@ -623,13 +623,12 @@ func (deps ServerDeps) handleCreateUploadVideoExport(w http.ResponseWriter, r *h
 	}
 	principal := deps.principalFromRequest(r, "")
 	jobID := domain.NewID("vidjob")
-	envelope := eventbus.DataAgentJob{
-		JobID:         jobID,
-		OwnerUserID:   principal.UserID,
-		OwnerOrgID:    principal.OrgID,
-		JobType:       "image.render_video",
-		ResourceIDs:   []string{authorization.record.FileID},
-		ResourceCount: 1,
+	envelope := eventbus.ImageJob{
+		JobID:       jobID,
+		OwnerUserID: principal.UserID,
+		OwnerOrgID:  principal.OrgID,
+		JobType:     "image.render_video",
+		ResourceIDs: []string{authorization.record.FileID},
 		Metadata: domain.JSONMap{
 			"resource_id":       authorization.record.FileID,
 			"src_path":          sourcePath,
@@ -645,9 +644,9 @@ func (deps ServerDeps) handleCreateUploadVideoExport(w http.ResponseWriter, r *h
 			"owner_role":        principal.Role,
 		},
 	}
-	if err := deps.DataAgentJobs.PublishDataAgentJob(r.Context(), envelope); err != nil {
+	if err := deps.ImageJobs.PublishImageJob(r.Context(), envelope); err != nil {
 		_ = os.Remove(queuedPath)
-		writeError(w, http.StatusBadGateway, fmt.Errorf("failed to enqueue video export: %w", err))
+		writeError(w, http.StatusBadGateway, &publicError{text: "failed to enqueue video export", cause: err})
 		return
 	}
 	writeJSON(w, http.StatusAccepted, videoExportResponseForRecipe(renderID, "queued", recipe))

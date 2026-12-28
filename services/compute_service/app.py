@@ -3,9 +3,8 @@
 A single, small framework: Bearer auth, a job manager (async submit / progress /
 cancel / restart-recovery), and an executor registry. Every model-specific thing
 (training, evaluation, inference) is an :class:`Executor`; adding one is one file
-plus a registry line, never a change here. Mirrors the megaseg service's operational
-shape (import-safe module-level ``app``, health-gated lifespan, per-GPU semaphore,
-work off the event loop) so it deploys with the same systemd/Docker machinery.
+plus a registry line, never a change here. Operational shape: import-safe
+module-level ``app``, health-gated lifespan, per-GPU semaphore, work off the event loop.
 
 Endpoints (all Bearer-authed):
     GET  /health                    liveness + loaded executors + load errors

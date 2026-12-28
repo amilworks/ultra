@@ -2,6 +2,7 @@ package eventbus
 
 import (
 	"context"
+	"errors"
 	"sync"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
@@ -9,7 +10,7 @@ import (
 
 type MemoryBus struct {
 	jobs          chan Job
-	dataAgentJobs chan DataAgentJob
+	imageJobs     chan ImageJob
 	trainingJobs  []TrainingJob
 	cancellations chan CancelSignal
 	events        chan domain.RunEventRecord
@@ -26,7 +27,7 @@ type memoryRunEventSubscriber struct {
 const (
 	runEventSubscriberBuffer = 4096
 	jobBufferSize            = 4096
-	dataAgentJobBufferSize   = 4096
+	imageJobBufferSize       = 4096
 	cancelBufferSize         = 4096
 	legacyEventBufferSize    = 1024
 )
@@ -34,38 +35,33 @@ const (
 func NewMemoryBus() *MemoryBus {
 	return &MemoryBus{
 		jobs:          make(chan Job, jobBufferSize),
-		dataAgentJobs: make(chan DataAgentJob, dataAgentJobBufferSize),
+		imageJobs:     make(chan ImageJob, imageJobBufferSize),
 		cancellations: make(chan CancelSignal, cancelBufferSize),
 		events:        make(chan domain.RunEventRecord, legacyEventBufferSize),
 		subscribers:   map[int64]memoryRunEventSubscriber{},
 	}
 }
 
-func (b *MemoryBus) PublishJob(ctx context.Context, job Job) error {
+// offer fails on a full queue instead of waiting: without NATS nothing has to read it.
+func offer[T any](queue chan<- T, value T) error {
 	select {
-	case b.jobs <- job:
+	case queue <- value:
 		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+	default:
+		return errors.New("in-memory queue is full")
 	}
 }
 
-func (b *MemoryBus) PublishDataAgentJob(ctx context.Context, job DataAgentJob) error {
-	select {
-	case b.dataAgentJobs <- job:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+func (b *MemoryBus) PublishJob(_ context.Context, job Job) error {
+	return offer(b.jobs, job)
 }
 
-func (b *MemoryBus) PublishCancel(ctx context.Context, cancel CancelSignal) error {
-	select {
-	case b.cancellations <- cancel:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+func (b *MemoryBus) PublishImageJob(_ context.Context, job ImageJob) error {
+	return offer(b.imageJobs, job)
+}
+
+func (b *MemoryBus) PublishCancel(_ context.Context, cancel CancelSignal) error {
+	return offer(b.cancellations, cancel)
 }
 
 func (b *MemoryBus) PublishRunEvent(ctx context.Context, event domain.RunEventRecord) error {
@@ -93,8 +89,8 @@ func (b *MemoryBus) Jobs() <-chan Job {
 	return b.jobs
 }
 
-func (b *MemoryBus) DataAgentJobs() <-chan DataAgentJob {
-	return b.dataAgentJobs
+func (b *MemoryBus) ImageJobs() <-chan ImageJob {
+	return b.imageJobs
 }
 
 func (b *MemoryBus) Cancellations() <-chan CancelSignal {

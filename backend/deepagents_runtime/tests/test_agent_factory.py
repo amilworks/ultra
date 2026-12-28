@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from importlib.metadata import version
 from pathlib import Path
 
@@ -40,23 +41,6 @@ from ultra_deepagents.multimodal import (
     TextOnlyMultimodalMiddleware,
 )
 from ultra_deepagents.steering import SteeringInboxMiddleware
-
-
-@pytest.fixture(autouse=True)
-def _stub_builder_for_coordinator_contract_tests(request, monkeypatch):
-    """The Builder registers by default now (the livelock fix), and its inner
-    create_deep_agent is REAL — it cannot wrap the object() fakes these
-    coordinator-contract tests pass as tools/models. Stub it for every test
-    except the builder-behavior tests (named *builder*), which exercise the
-    real registration path on purpose."""
-    if "builder" in request.node.name:
-        yield
-        return
-    monkeypatch.setattr(
-        "ultra_deepagents.agent.build_builder_subagent",
-        lambda *args, **kwargs: None,
-    )
-    yield
 
 
 class ToolCallingFakeOpenAIModel(FakeMessagesListChatModel):
@@ -191,11 +175,10 @@ def test_build_research_agent_passes_current_deepagents_contract(monkeypatch):
     assert "do not call read_file on image" in captured["system_prompt"].lower()
     # Math presentation contract: display discipline, aligned derivations, and
     # the never-an-environment-inside-inline-$ rule (a live desync failure).
+    assert "matrix, multi-step derivation, and stated result" in captured["system_prompt"].lower()
     assert (
-        "matrix, multi-step derivation, and stated result"
-        in captured["system_prompt"].lower()
+        "never put a `\\begin{...}` environment inside single" in captured["system_prompt"].lower()
     )
-    assert "never put a `\\begin{...}` environment inside single" in captured["system_prompt"].lower()
     assert "one step per line" in captured["system_prompt"].lower()
     assert "trailing comma or period inside the delimiters" in captured["system_prompt"].lower()
     assert any(isinstance(item, TextOnlyMultimodalMiddleware) for item in captured["middleware"])
@@ -339,11 +322,11 @@ def test_each_local_declarative_subagent_gets_fresh_local_middleware(
 
     build_research_agent(settings, model=object(), backend=backend, context=context)
 
-    local_specs = [spec for spec in captured["subagents"] if "graph_id" not in spec]
-    assert len(local_specs) >= 2
+    specs = captured["subagents"]
+    assert len(specs) >= 2
     todo_instances = []
     filesystem_instances = []
-    for spec in local_specs:
+    for spec in specs:
         todo = [item for item in spec["middleware"] if isinstance(item, TodoListMiddleware)]
         filesystem = [item for item in spec["middleware"] if isinstance(item, FilesystemMiddleware)]
         assert len(todo) == 1, spec["name"]
@@ -571,7 +554,6 @@ def test_tool_capability_manifest_describes_builtin_storage_and_registered_tools
     assert "read_file" in write_file["purpose"]
     assert "edit_file" in write_file["purpose"]
     assert manifest["available_subagents"] == []
-    assert manifest["available_async_subagents"] == []
     assert manifest["registered_tools"] == [
         "artifact_manifest",
         "rarespot_ecology_inference",
@@ -587,28 +569,6 @@ def test_tool_capability_manifest_describes_builtin_storage_and_registered_tools
         "staged_resources": "/workspace/staged_resources",
     }
     assert "selected_tool_names" in manifest
-
-
-def test_tool_capability_manifest_does_not_advertise_undescribed_async_subagents():
-    manifest = build_tool_capability_manifest(
-        [],
-        available_async_subagents=[
-            {
-                "name": "remote-training-runner",
-                "description": " ",
-                "graph_id": "ultra-training-agent",
-            }
-        ],
-    )
-
-    builtin_names = {
-        str(tool.get("name"))
-        for tool in manifest["deepagents_builtin_tools"]
-        if isinstance(tool, dict)
-    }
-    assert "start_async_task" not in builtin_names
-    assert "list_async_tasks" not in builtin_names
-    assert manifest["available_async_subagents"] == []
 
 
 def test_tool_capability_manifest_omits_compute_resources_when_absent():
@@ -813,350 +773,6 @@ def test_build_research_agent_skips_text_only_sanitizer_for_multimodal_model(mon
     assert "do not call read_file on image" not in captured["system_prompt"].lower()
 
 
-def test_research_agent_registers_configured_async_subagents_and_manifest(monkeypatch):
-    captured = {}
-
-    def fake_create_deep_agent(**kwargs):
-        captured.update(kwargs)
-        return "compiled-agent"
-
-    monkeypatch.setattr("ultra_deepagents.agent.create_deep_agent", fake_create_deep_agent)
-    settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-        async_subagents=(
-            {
-                "name": "remote-training-runner",
-                "description": "Runs long model training jobs on an Ultra-owned remote worker.",
-                "graph_id": "ultra-training-agent",
-                "url": "https://langgraph.example.test",
-                "headers": {"X-Ultra-Async-Token": "secret-ref"},
-            },
-        ),
-    )
-    context = AgentRunContext(
-        assistant_id="ultra-research-agent",
-        org_id="local-org",
-        user_id="researcher-1",
-        project_id="local-project",
-        thread_id="thread-async",
-        run_id="run-async",
-        goal="Launch async work.",
-    )
-
-    agent = build_research_agent(settings, model=object(), backend=object(), context=context)
-
-    assert agent == "compiled-agent"
-    assert captured["subagents"] == [
-        {
-            "name": "remote-training-runner",
-            "description": "Runs long model training jobs on an Ultra-owned remote worker.",
-            "graph_id": "ultra-training-agent",
-            "url": "https://langgraph.example.test",
-            "headers": {"X-Ultra-Async-Token": "secret-ref"},
-        }
-    ]
-    manifest_tool = next(
-        tool
-        for tool in captured["tools"]
-        if getattr(tool, "name", "") == "tool_capability_manifest"
-    )
-    manifest = json.loads(manifest_tool.invoke({}))
-    builtin_names = {
-        str(tool.get("name"))
-        for tool in manifest["deepagents_builtin_tools"]
-        if isinstance(tool, dict)
-    }
-    assert {
-        "start_async_task",
-        "check_async_task",
-        "update_async_task",
-        "cancel_async_task",
-        "list_async_tasks",
-    }.issubset(builtin_names)
-    assert "task" in builtin_names  # built-in general-purpose always exists
-    assert [entry["name"] for entry in manifest["available_subagents"]] == ["general-purpose"]
-    assert manifest["available_async_subagents"] == [
-        {
-            "name": "remote-training-runner",
-            "description": "Runs long model training jobs on an Ultra-owned remote worker.",
-        }
-    ]
-
-
-def test_research_agent_rejects_async_subagent_without_description(monkeypatch):
-    def fake_create_deep_agent(**kwargs):
-        raise AssertionError("invalid async subagent specs should fail before graph creation")
-
-    monkeypatch.setattr("ultra_deepagents.agent.create_deep_agent", fake_create_deep_agent)
-    settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-        async_subagents=(
-            {
-                "name": "remote-training-runner",
-                "description": " ",
-                "graph_id": "ultra-training-agent",
-                "url": "https://langgraph.example.test",
-            },
-        ),
-    )
-    context = AgentRunContext(
-        assistant_id="ultra-research-agent",
-        org_id="local-org",
-        user_id="researcher-1",
-        project_id="local-project",
-        thread_id="thread-async",
-        run_id="run-async",
-        goal="Launch async work.",
-    )
-
-    with pytest.raises(ValueError, match="description"):
-        build_research_agent(settings, model=object(), backend=object(), context=context)
-
-
-def test_configured_async_subagent_tools_persist_task_state_across_followup(monkeypatch):
-    import deepagents.middleware.async_subagents as async_subagents_module
-
-    class FakeThreads:
-        def __init__(self) -> None:
-            self.created: list[dict[str, object]] = []
-
-        def create(self, **kwargs):
-            thread_id = f"async-thread-{len(self.created) + 1}"
-            self.created.append({"thread_id": thread_id, **kwargs})
-            return {"thread_id": thread_id}
-
-        def get(self, thread_id: str):
-            assert thread_id == "async-thread-1"
-            return {
-                "values": {
-                    "messages": [
-                        {
-                            "role": "assistant",
-                            "content": "Remote worker finished the analysis.",
-                        }
-                    ]
-                }
-            }
-
-    class FakeRuns:
-        def __init__(self) -> None:
-            self.created: list[dict[str, object]] = []
-            self.checked: list[dict[str, str]] = []
-
-        def create(self, **kwargs):
-            self.created.append(kwargs)
-            return {"run_id": "async-run-1"}
-
-        def get(self, **kwargs):
-            self.checked.append(kwargs)
-            return {"status": "success"}
-
-    class FakeAgentProtocolClient:
-        def __init__(self) -> None:
-            self.threads = FakeThreads()
-            self.runs = FakeRuns()
-
-    clients: list[FakeAgentProtocolClient] = []
-
-    def fake_get_sync_client(**kwargs):
-        assert kwargs == {
-            "url": "http://agent-protocol.test",
-            "headers": {"x-auth-scheme": "langsmith"},
-        }
-        if not clients:
-            clients.append(FakeAgentProtocolClient())
-        return clients[0]
-
-    monkeypatch.setattr("ultra_deepagents.async_delegation.get_sync_client", fake_get_sync_client)
-    monkeypatch.setattr(async_subagents_module, "get_sync_client", fake_get_sync_client)
-    model = ToolCallingFakeOpenAIModel(
-        responses=[
-            AIMessage(
-                content="",
-                tool_calls=[
-                    {
-                        "name": "start_async_task",
-                        "args": {
-                            "description": "Run a concise analysis.",
-                            "subagent_type": "remote-training-runner",
-                        },
-                        "id": "call-start-1",
-                    }
-                ],
-            ),
-            AIMessage(content="Launched async-thread-1."),
-            AIMessage(
-                content="",
-                tool_calls=[
-                    {
-                        "name": "check_async_task",
-                        "args": {"task_id": "async-thread-1"},
-                        "id": "call-check-1",
-                    }
-                ],
-            ),
-            AIMessage(content="Checked async-thread-1."),
-        ]
-    )
-    settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="fake-ultra-model",
-        async_subagents=(
-            {
-                "name": "remote-training-runner",
-                "description": "Runs long model training jobs on an Ultra-owned remote worker.",
-                "graph_id": "ultra-training-agent",
-                "url": "http://agent-protocol.test",
-            },
-        ),
-    )
-    context = AgentRunContext(
-        assistant_id="ultra-research-agent",
-        org_id="local-org",
-        user_id="researcher-1",
-        project_id="local-project",
-        thread_id="thread-async",
-        run_id="run-async",
-        goal="Launch async work.",
-        selected_file_ids=("file-1",),
-        allowed_tool_packs=("workspace", "code"),
-        resource_descriptors=(
-            {
-                "type": "artifact",
-                "artifact_id": "artifact-1",
-                "run_id": "prior-run",
-                "path": "outputs/result.csv",
-            },
-        ),
-        runtime_facts={
-            "current_datetime_utc": "2026-06-25T00:42:05Z",
-            "current_date_utc": "Thursday, June 25, 2026",
-            "user_timezone": "America/Los_Angeles",
-            "product_name": "Ultra",
-            "public_url": "https://ultra.example.edu",
-        },
-        run_metadata={"bisque_session_id": "session-secret"},
-        auth_claims={"access_token": "secret-token"},
-    )
-    agent = build_research_agent(
-        settings,
-        model=model,
-        backend=StateBackend(),
-        context=context,
-        checkpointer=InMemorySaver(),
-    )
-    config = {"configurable": {"thread_id": context.thread_id}}
-
-    first = agent.invoke(
-        {"messages": [{"role": "user", "content": "Launch async work."}]},
-        config=config,
-        context=context,
-    )
-    second = agent.invoke(
-        {"messages": [{"role": "user", "content": "Check async-thread-1."}]},
-        config=config,
-        context=context,
-    )
-
-    assert first["async_tasks"]["async-thread-1"]["status"] == "running"
-    assert second["async_tasks"]["async-thread-1"]["status"] == "success"
-    assert second["async_tasks"]["async-thread-1"]["agent_name"] == "remote-training-runner"
-    assert clients[0].threads.created == [
-        {
-            "thread_id": "async-thread-1",
-            "metadata": {
-                "ultra_delegation": "async_subagent",
-                "ultra_parent_run_id": "run-async",
-                "ultra_parent_thread_id": "thread-async",
-                "ultra_subagent_name": "remote-training-runner",
-                "ultra_org_id": "local-org",
-                "ultra_user_id": "researcher-1",
-                "ultra_project_id": "local-project",
-                "ultra_subagent_graph_id": "ultra-training-agent",
-            },
-            "graph_id": "ultra-training-agent",
-        }
-    ]
-    assert clients[0].runs.created == [
-        {
-            "thread_id": "async-thread-1",
-            "assistant_id": "ultra-training-agent",
-            "input": {"messages": [{"role": "user", "content": "Run a concise analysis."}]},
-            "context": {
-                "assistant_id": "ultra-research-agent",
-                "org_id": "local-org",
-                "user_id": "researcher-1",
-                "project_id": "local-project",
-                "thread_id": "thread-async",
-                "run_id": "run-async",
-                "goal": "Launch async work.",
-                "model_profile": "vllm",
-                "selected_file_ids": ["file-1"],
-                "selected_resource_uris": [],
-                "selected_dataset_uris": [],
-                "allowed_tool_packs": ["workspace", "code"],
-                "knowledge_context": {},
-                "selection_context": {},
-                "workflow_hint": {},
-                "reasoning_mode": "auto",
-                "benchmark": {},
-                "runtime_facts": {
-                    "current_datetime_utc": "2026-06-25T00:42:05Z",
-                    "current_date_utc": "Thursday, June 25, 2026",
-                    "user_timezone": "America/Los_Angeles",
-                    "product_name": "Ultra",
-                    "public_url": "https://ultra.example.edu",
-                },
-                "run_metadata": {
-                    "delegation": {
-                        "mode": "async_subagent",
-                        "parent_run_id": "run-async",
-                        "parent_thread_id": "thread-async",
-                        "subagent_name": "remote-training-runner",
-                    }
-                },
-                "resource_descriptors": [
-                    {
-                        "type": "artifact",
-                        "artifact_id": "artifact-1",
-                        "run_id": "prior-run",
-                        "path": "outputs/result.csv",
-                    },
-                ],
-                "response_contract": {},
-                "budget": {},
-                "auth_claims": {},
-                "artifact_root": "/outputs",
-                "workspace_root": "/workspace",
-                "sandbox_policy": {},
-            },
-            "metadata": {
-                "ultra_delegation": "async_subagent",
-                "ultra_parent_run_id": "run-async",
-                "ultra_parent_thread_id": "thread-async",
-                "ultra_subagent_name": "remote-training-runner",
-                "ultra_org_id": "local-org",
-                "ultra_user_id": "researcher-1",
-                "ultra_project_id": "local-project",
-                "ultra_subagent_graph_id": "ultra-training-agent",
-            },
-            "durability": "async",
-        }
-    ]
-    assert clients[0].runs.checked == [{"thread_id": "async-thread-1", "run_id": "async-run-1"}]
-    assert any("start_async_task" in tool_names for tool_names in model.bound_tool_names)
-    assert any("check_async_task" in tool_names for tool_names in model.bound_tool_names)
-    assert all("task" not in tool_names for tool_names in model.bound_tool_names)
-    check_tool_message = next(
-        message
-        for message in second["messages"]
-        if getattr(message, "name", "") == "check_async_task"
-    )
-    assert "Remote worker finished the analysis." in check_tool_message.content
-
-
 def test_research_agent_registers_scoped_subagents_for_code_execution_context(monkeypatch):
     captured = {}
 
@@ -1323,7 +939,6 @@ def test_research_agent_registers_qwen_code_runner_alongside_code_runner(monkeyp
     by_name = {subagent["name"]: subagent for subagent in captured["subagents"]}
     assert "code-runner" in by_name
     assert "qwen-code-runner" in by_name
-    assert "builder" not in by_name
     assert "model" not in by_name["code-runner"]
     assert by_name["qwen-code-runner"]["model"] is qwen_model
     assert "qwen" in by_name["qwen-code-runner"]["description"].lower()
@@ -1367,102 +982,6 @@ def test_research_agent_registers_qwen_code_runner_alongside_code_runner(monkeyp
         "qwen-code-runner",
         "general-purpose",
     ]
-
-
-def test_builder_registration_tracks_builder_enabled(monkeypatch):
-    """Re-enabled after the 6.7M-token livelock trace: when builder_enabled, the
-    factory registers the Builder (isolated-context loop owner) and hands it the
-    coordinator's tools/backend/permissions + the shared attempt-ledger middleware;
-    when disabled it must be absent everywhere."""
-    captured = {}
-    builder_calls = []
-
-    def fake_create_deep_agent(**kwargs):
-        captured.update(kwargs)
-        return "compiled-agent"
-
-    def fake_build_builder_subagent(settings, **kwargs):
-        builder_calls.append(kwargs)
-        if not settings.builder_enabled:
-            return None
-        # CompiledSubAgent is a TypedDict — a real dict, exactly what the
-        # manifest descriptor builder consumes.
-        return {
-            "name": "builder",
-            "description": "autonomous coding sub-coordinator",
-            "runnable": object(),
-        }
-
-    monkeypatch.setattr("ultra_deepagents.agent.create_deep_agent", fake_create_deep_agent)
-    monkeypatch.setattr(
-        "ultra_deepagents.agent.build_builder_subagent",
-        fake_build_builder_subagent,
-    )
-    context = AgentRunContext(
-        assistant_id="ultra-research-agent",
-        org_id="local-org",
-        user_id="user-1",
-        project_id="local-project",
-        thread_id="thread-1",
-        run_id="run-code",
-        goal="Write and test a small simulation script.",
-    )
-
-    settings_on = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-        builder_enabled=True,
-    )
-    build_research_agent(settings_on, model=object(), backend=object(), context=context)
-    registered = [subagent.get("name") for subagent in captured["subagents"]]
-    assert "builder" in registered
-    assert builder_calls, "factory must consult build_builder_subagent"
-    # The security-critical wiring: explicit permissions (CompiledSubAgent does not
-    # inherit the coordinator's denies) and the coordinator's resolved tools/backend.
-    assert "permissions" in builder_calls[-1]
-    assert "backend" in builder_calls[-1]
-    assert "tools" in builder_calls[-1]
-    # The Builder must be advertised to the model via the capability manifest.
-    manifest_tool = next(
-        tool
-        for tool in captured["tools"]
-        if getattr(tool, "name", "") == "tool_capability_manifest"
-    )
-    manifest = json.loads(manifest_tool.invoke({}))
-    assert "builder" in {item["name"] for item in manifest["available_subagents"]}
-
-    captured.clear()
-    builder_calls.clear()
-    settings_off = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-        builder_enabled=False,
-    )
-    build_research_agent(settings_off, model=object(), backend=object(), context=context)
-    registered = [subagent.get("name") for subagent in captured["subagents"]]
-    assert "builder" not in registered
-
-
-def test_system_prompt_advertises_builder_exactly_when_enabled():
-    prompt_on = build_system_prompt(
-        RuntimeSettings(
-            openai_base_url="http://127.0.0.1:8003/v1",
-            openai_model="deepseek_v4",
-            builder_enabled=True,
-        )
-    )
-    prompt_off = build_system_prompt(
-        RuntimeSettings(
-            openai_base_url="http://127.0.0.1:8003/v1",
-            openai_model="deepseek_v4",
-            builder_enabled=False,
-        )
-    )
-
-    assert "DELEGATE IT TO THE BUILDER EARLY" in prompt_on
-    assert "`builder` subagent" in prompt_on
-    assert "DELEGATE IT TO THE BUILDER EARLY" not in prompt_off
-    assert "`builder` subagent" not in prompt_off
 
 
 def test_text_only_system_prompt_guides_inline_plot_captions_and_updates():
@@ -1551,8 +1070,6 @@ def test_system_prompt_requires_delegation_for_complex_code_workflows():
     assert "run a small smoke check before any expensive cross-check" in prompt
     assert "do not expand into exhaustive convergence sweeps" in prompt
     assert "code-runner" in prompt
-    assert "start_async_task" in prompt
-    assert "configured async subagents" in prompt
     assert "before the final answer" in prompt
 
 
@@ -1751,61 +1268,6 @@ def test_research_agent_narrows_tools_for_rarespot_report_only_context(monkeypat
     assert "render_paper_page" not in tool_names
     assert "rarespot_ecology_inference" not in tool_names
     assert captured["subagents"] == []
-
-
-def test_research_agent_does_not_expose_async_subagents_for_rarespot_report_only_context(
-    monkeypatch,
-):
-    captured = {}
-
-    def fake_create_deep_agent(**kwargs):
-        captured.update(kwargs)
-        return "compiled-agent"
-
-    monkeypatch.setattr("ultra_deepagents.agent.create_deep_agent", fake_create_deep_agent)
-    settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-        async_subagents=(
-            {
-                "name": "remote-training-runner",
-                "description": "Runs long model training jobs on an Ultra-owned remote worker.",
-                "graph_id": "ultra-training-agent",
-                "url": "https://langgraph.example.test",
-            },
-        ),
-    )
-    context = AgentRunContext(
-        assistant_id="ultra-research-agent",
-        org_id="local-org",
-        user_id="user-1",
-        project_id="local-project",
-        thread_id="thread-1",
-        run_id="run-report",
-        goal=(
-            "Write a combined quantitative report across the RareSpot runs in this chat. "
-            "Do not rerun inference; use the prior RareSpot outputs."
-        ),
-        selected_file_ids=("file-prairie",),
-    )
-
-    build_research_agent(settings, model=object(), backend=object(), context=context)
-
-    assert captured["subagents"] == []
-    manifest_tool = next(
-        tool
-        for tool in captured["tools"]
-        if getattr(tool, "name", "") == "tool_capability_manifest"
-    )
-    manifest = json.loads(manifest_tool.invoke({}))
-    builtin_names = {
-        str(tool.get("name"))
-        for tool in manifest["deepagents_builtin_tools"]
-        if isinstance(tool, dict)
-    }
-    assert "start_async_task" not in builtin_names
-    assert "list_async_tasks" not in builtin_names
-    assert manifest["available_async_subagents"] == []
 
 
 def test_research_agent_keeps_paper_tools_when_paper_context_exists(monkeypatch):
@@ -2289,17 +1751,14 @@ def test_shipped_skill_files_have_valid_frontmatter():
 def test_is_rigor_intelligence_maps_pro_mode_hint():
     from ultra_deepagents.agent import is_rigor_intelligence
 
-    pro = _code_execution_context()
-    pro = AgentRunContext(**{**pro.to_payload(), "workflow_hint": {"id": "pro_mode"}})
+    pro = replace(_code_execution_context(), workflow_hint={"id": "pro_mode"})
     assert is_rigor_intelligence(pro) is True
 
     high = _code_execution_context()
     assert is_rigor_intelligence(high) is False
     assert is_rigor_intelligence(None) is False
 
-    other = AgentRunContext(
-        **{**_code_execution_context().to_payload(), "workflow_hint": {"id": "sam3"}}
-    )
+    other = replace(_code_execution_context(), workflow_hint={"id": "sam3"})
     assert is_rigor_intelligence(other) is False
 
 
@@ -2444,13 +1903,9 @@ def test_looks_scoped_delegation_goal_shared_gate():
     ],
 )
 def test_dynamical_system_rigor_goal_accepts_explicit_regime_studies(goal: str):
-    from ultra_deepagents.agent import (
-        looks_dynamical_system_rigor_goal,
-        looks_quantitative_rigor_goal,
-    )
+    from ultra_deepagents.agent import looks_dynamical_system_rigor_goal
 
     assert looks_dynamical_system_rigor_goal(goal) is True
-    assert looks_quantitative_rigor_goal(goal) is True
 
 
 @pytest.mark.parametrize(
@@ -2608,24 +2063,20 @@ def test_dynamical_system_rigor_goal_accepts_explicit_regime_studies(goal: str):
     ],
 )
 def test_dynamical_system_rigor_goal_rejects_non_dynamics_science(goal: str):
-    from ultra_deepagents.agent import (
-        looks_dynamical_system_rigor_goal,
-        looks_quantitative_rigor_goal,
-    )
+    from ultra_deepagents.agent import looks_dynamical_system_rigor_goal
 
     assert looks_dynamical_system_rigor_goal(goal) is False
-    assert looks_quantitative_rigor_goal(goal) is False
 
 
 def test_runtime_prompt_suffix_appends_contract_only_for_pro_intelligence():
     from ultra_deepagents.agent import build_runtime_prompt_suffix
 
-    base = _code_execution_context().to_payload()
+    base = _code_execution_context()
     dynamics_goal = (
         "Compute Lyapunov exponents for the logistic map and classify its dynamical regimes."
     )
 
-    pro = AgentRunContext(**{**base, "goal": dynamics_goal, "workflow_hint": {"id": "pro_mode"}})
+    pro = replace(base, goal=dynamics_goal, workflow_hint={"id": "pro_mode"})
     suffix = build_runtime_prompt_suffix(pro, elapsed_seconds=95)
     assert "Dynamical-systems results contract" in suffix
     assert "Active run context:" in suffix
@@ -2633,25 +2084,23 @@ def test_runtime_prompt_suffix_appends_contract_only_for_pro_intelligence():
     assert "wall-clock" in suffix
     assert suffix.index("Dynamical-systems results contract") < suffix.index("Elapsed wall-clock")
 
-    high = AgentRunContext(**{**base, "goal": dynamics_goal})
+    high = replace(base, goal=dynamics_goal)
     high_suffix = build_runtime_prompt_suffix(high, elapsed_seconds=5)
     assert "Dynamical-systems results contract" not in high_suffix
     assert "Active run context:" in high_suffix
 
-    chat = AgentRunContext(**{**base, "goal": "Say hello.", "workflow_hint": {"id": "pro_mode"}})
+    chat = replace(base, goal="Say hello.", workflow_hint={"id": "pro_mode"})
     assert "Dynamical-systems results contract" not in build_runtime_prompt_suffix(
         chat, elapsed_seconds=5
     )
 
-    nph = AgentRunContext(
-        **{
-            **base,
-            "goal": (
-                "Quantitatively assess this CT, estimate the Evans index, and classify NPH; "
-                "the radiology report mentions a bifurcation in the disease course."
-            ),
-            "workflow_hint": {"id": "pro_mode"},
-        }
+    nph = replace(
+        base,
+        goal=(
+            "Quantitatively assess this CT, estimate the Evans index, and classify NPH; "
+            "the radiology report mentions a bifurcation in the disease course."
+        ),
+        workflow_hint={"id": "pro_mode"},
     )
     nph_suffix = build_runtime_prompt_suffix(nph, elapsed_seconds=5)
     assert "Dynamical-systems results contract" not in nph_suffix
@@ -2780,8 +2229,7 @@ def test_runtime_prompt_suffix_appends_contract_only_for_pro_intelligence():
 def test_runtime_prompt_suffix_does_not_contract_source_interpretation(goal: str):
     from ultra_deepagents.agent import build_runtime_prompt_suffix
 
-    base = _code_execution_context().to_payload()
-    context = AgentRunContext(**{**base, "goal": goal, "workflow_hint": {"id": "pro_mode"}})
+    context = replace(_code_execution_context(), goal=goal, workflow_hint={"id": "pro_mode"})
 
     suffix = build_runtime_prompt_suffix(context, elapsed_seconds=5)
 
@@ -2807,8 +2255,7 @@ def test_runtime_prompt_suffix_contracts_affirmative_work_after_negated_contrast
 ):
     from ultra_deepagents.agent import build_runtime_prompt_suffix
 
-    base = _code_execution_context().to_payload()
-    context = AgentRunContext(**{**base, "goal": goal, "workflow_hint": {"id": "pro_mode"}})
+    context = replace(_code_execution_context(), goal=goal, workflow_hint={"id": "pro_mode"})
 
     suffix = build_runtime_prompt_suffix(context, elapsed_seconds=5)
 
@@ -2860,8 +2307,7 @@ def test_runtime_prompt_suffix_contracts_affirmative_work_after_negated_contrast
 def test_runtime_prompt_suffix_contracts_coordinated_dynamics_evidence(goal: str):
     from ultra_deepagents.agent import build_runtime_prompt_suffix
 
-    base = _code_execution_context().to_payload()
-    context = AgentRunContext(**{**base, "goal": goal, "workflow_hint": {"id": "pro_mode"}})
+    context = replace(_code_execution_context(), goal=goal, workflow_hint={"id": "pro_mode"})
 
     suffix = build_runtime_prompt_suffix(context, elapsed_seconds=5)
 
@@ -3124,15 +2570,15 @@ def test_build_research_agent_with_real_sandbox_backend_builds_with_and_without_
     assert _build_real_research_agent(tmp_path / "without", without_skills) is not None
 
 
-def test_ultra_resource_guidance_is_gated_like_the_catalog_tools(monkeypatch):
+def test_ultra_resource_guidance_is_gated_like_the_catalog_tools():
     """The Lens-link contract rides with search_resources: present for an
-    authenticated, non-cleanroom run; absent for anonymous runs (no catalog to
-    search, so no phantom tool) and for cleanroom runs (no catalog at all)."""
+    authenticated run; absent for anonymous runs (no catalog to search, so no
+    phantom tool)."""
     import ultra_deepagents.agent as agent_module
 
     settings = _settings_factory()
 
-    def context_for(user_id: str, *, profile: str = "") -> AgentRunContext:
+    def context_for(user_id: str) -> AgentRunContext:
         return AgentRunContext(
             assistant_id="a",
             org_id="o",
@@ -3141,7 +2587,6 @@ def test_ultra_resource_guidance_is_gated_like_the_catalog_tools(monkeypatch):
             thread_id="t",
             run_id="r-resources",
             goal="list my files",
-            evaluation_profile=profile,
         )
 
     prompt = build_system_prompt(settings, context_for("researcher-1")).lower()
@@ -3165,18 +2610,6 @@ def test_ultra_resource_guidance_is_gated_like_the_catalog_tools(monkeypatch):
     assert "copy it verbatim" not in anonymous
     assert "lens_url" not in anonymous
 
-    # No cleanroom profile is registered in this tree, so the gate is exercised
-    # through the same predicate build_system_prompt consults.
-    monkeypatch.setattr(
-        agent_module,
-        "is_cleanroom_evaluation_profile",
-        lambda value: value == "cleanroom-test",
-    )
-    cleanroom = build_system_prompt(
-        settings, context_for("researcher-1", profile="cleanroom-test")
-    ).lower()
-    assert "copy it verbatim" not in cleanroom
-    assert "lens_url" not in cleanroom
     # A None context (static prefix build) still advertises the catalog contract,
     # matching how BISQUE_GUIDANCE and PAPER_REVIEW_GUIDANCE treat None.
     assert "copy it verbatim" in build_system_prompt(settings, None).lower()

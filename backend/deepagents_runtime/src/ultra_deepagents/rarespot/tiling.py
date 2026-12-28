@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -24,12 +25,12 @@ class TileGrid:
     overlap: float
 
 
-def clamp_overlap(value: float, *, default: float = 0.25) -> float:
-    try:
-        parsed = float(value)
-    except Exception:
-        parsed = default
-    return max(0.0, min(0.95, parsed))
+def clamp_overlap(value: float) -> float:
+    return max(0.0, min(0.95, float(value)))
+
+
+def tile_stride(tile_size: int, overlap: float) -> int:
+    return max(1, round(tile_size * (1.0 - overlap)))
 
 
 def tile_start_positions(length: int, tile_size: int, stride: int) -> list[int]:
@@ -50,11 +51,11 @@ def build_sliding_tiles(
     width: int,
     height: int,
     tile_size: int,
-    overlap: float = 0.25,
+    overlap: float,
 ) -> TileGrid:
     tile = max(8, int(tile_size))
-    overlap_clamped = clamp_overlap(overlap, default=0.25)
-    stride = max(1, round(tile * (1.0 - overlap_clamped)))
+    overlap_clamped = clamp_overlap(overlap)
+    stride = tile_stride(tile, overlap_clamped)
     x_starts = tile_start_positions(width, tile, stride)
     y_starts = tile_start_positions(height, tile, stride)
     tiles: list[Tile] = []
@@ -99,7 +100,7 @@ def yolo_line_to_xyxy(
     line: str,
     width: int,
     height: int,
-    class_names: list[str],
+    class_names: Sequence[str],
     min_pixels: float = 1.0,
 ) -> dict[str, Any] | None:
     tokens = [token for token in str(line or "").strip().split() if token]

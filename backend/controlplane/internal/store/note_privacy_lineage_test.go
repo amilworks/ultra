@@ -2,13 +2,11 @@ package store
 
 import (
 	"context"
-	"os"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestMemoryRunNotePrivacyLineagePropagatesAndStaysThreadScoped(t *testing.T) {
@@ -109,28 +107,6 @@ func TestMemoryRunNotePrivacyLineagePropagatesAndStaysThreadScoped(t *testing.T)
 		t.Fatalf("ordinary episodic search = %+v err=%v", hits, err)
 	}
 
-	unscoped, err := history.ListRunsForUser(ctx, userID, "", "", 20, 0)
-	if err != nil {
-		t.Fatalf("ListRunsForUser unscoped: %v", err)
-	}
-	responses := make(map[string]string, len(unscoped))
-	followupOffset := -1
-	for index, run := range unscoped {
-		responses[run.RunID] = run.ResponseText
-		if run.RunID == followupRun.RunID {
-			followupOffset = index
-		}
-	}
-	if responses[noteRun.RunID] != "" || responses[followupRun.RunID] != "" {
-		t.Fatalf("unscoped responses leaked private lineage: %+v", responses)
-	}
-	if responses[ordinaryRun.RunID] != ordinaryRun.ResponseText {
-		t.Fatalf("unscoped ordinary response = %q, want %q", responses[ordinaryRun.RunID], ordinaryRun.ResponseText)
-	}
-	page, err := history.ListRunsForUser(ctx, userID, "", "", 1, followupOffset)
-	if err != nil || len(page) != 1 || page[0].RunID != followupRun.RunID || page[0].ResponseText != "" {
-		t.Fatalf("descendant-only unscoped page = %+v err=%v", page, err)
-	}
 	allRuns, err := history.ListRuns(ctx, "", "", 20, 0)
 	if err != nil {
 		t.Fatalf("ListRuns unscoped: %v", err)
@@ -139,34 +115,22 @@ func TestMemoryRunNotePrivacyLineagePropagatesAndStaysThreadScoped(t *testing.T)
 		if (run.RunID == noteRun.RunID || run.RunID == followupRun.RunID) && run.ResponseText != "" {
 			t.Fatalf("unscoped internal list leaked private lineage: %+v", run)
 		}
+		if run.RunID == ordinaryRun.RunID && run.ResponseText != ordinaryRun.ResponseText {
+			t.Fatalf("unscoped internal list changed an ordinary response: %+v", run)
+		}
 	}
 
-	scoped, err := history.ListRunsForUser(ctx, userID, privateThread.ThreadID, "", 20, 0)
-	if err != nil || len(scoped) != 2 {
-		t.Fatalf("ListRunsForUser source thread = %+v err=%v", scoped, err)
-	}
-	for _, run := range scoped {
-		if run.ResponseText == "" {
-			t.Fatalf("source-thread response was blanked: %+v", run)
+	for _, want := range []domain.RunRecord{noteRun, followupRun} {
+		stored, err := history.GetRunForUser(ctx, want.RunID, userID)
+		if err != nil || stored.ResponseText != want.ResponseText {
+			t.Fatalf("source run %s response = %q err=%v, want %q", want.RunID, stored.ResponseText, err, want.ResponseText)
 		}
 	}
 }
 
 func TestPostgresRunNotePrivacyLineagePropagatesAndStaysThreadScoped(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
-	if err := ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatalf("ApplyPostgresSchema: %v", err)
-	}
-	history := NewPostgresStore(pool)
+	history := newPostgresTestStore(t)
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	userID := "pg-note-lineage-owner-" + suffix
 
@@ -197,7 +161,7 @@ func TestPostgresRunNotePrivacyLineagePropagatesAndStaysThreadScoped(t *testing.
 
 	// Simulate a run written before the dedicated lineage marker shipped. The
 	// legacy note_access key must still taint the next run during a rolling deploy.
-	if _, err := pool.Exec(ctx, `
+	if _, err := history.pool.Exec(ctx, `
 UPDATE control_runs
 SET metadata = metadata - $2
 WHERE run_id = $1`, noteRun.RunID, domain.NotePrivacyLineageMetadataKey); err != nil {
@@ -222,7 +186,7 @@ WHERE run_id = $1`, noteRun.RunID, domain.NotePrivacyLineageMetadataKey); err !=
 	}
 	// Simulate the descendant being inserted by an older replica after the
 	// legacy direct run: it has neither a direct scope nor the new lineage key.
-	if _, err := pool.Exec(ctx, `
+	if _, err := history.pool.Exec(ctx, `
 UPDATE control_runs
 SET metadata = metadata - $2
 WHERE run_id = $1`, followupRun.RunID, domain.NotePrivacyLineageMetadataKey); err != nil {
@@ -263,28 +227,6 @@ WHERE run_id = $1`, followupRun.RunID, domain.NotePrivacyLineageMetadataKey); er
 		t.Fatalf("ordinary Postgres episodic search = %+v err=%v", hits, err)
 	}
 
-	unscoped, err := history.ListRunsForUser(ctx, userID, "", "", 20, 0)
-	if err != nil {
-		t.Fatalf("ListRunsForUser unscoped: %v", err)
-	}
-	responses := make(map[string]string, len(unscoped))
-	followupOffset := -1
-	for index, run := range unscoped {
-		responses[run.RunID] = run.ResponseText
-		if run.RunID == followupRun.RunID {
-			followupOffset = index
-		}
-	}
-	if responses[noteRun.RunID] != "" || responses[followupRun.RunID] != "" {
-		t.Fatalf("unscoped Postgres responses leaked private lineage: %+v", responses)
-	}
-	if responses[ordinaryRun.RunID] != ordinaryRun.ResponseText {
-		t.Fatalf("unscoped Postgres ordinary response = %q, want %q", responses[ordinaryRun.RunID], ordinaryRun.ResponseText)
-	}
-	page, err := history.ListRunsForUser(ctx, userID, "", "", 1, followupOffset)
-	if err != nil || len(page) != 1 || page[0].RunID != followupRun.RunID || page[0].ResponseText != "" {
-		t.Fatalf("Postgres descendant-only unscoped page = %+v err=%v", page, err)
-	}
 	allRuns, err := history.ListRuns(ctx, "", "", 500, 0)
 	if err != nil {
 		t.Fatalf("ListRuns Postgres unscoped: %v", err)
@@ -293,15 +235,15 @@ WHERE run_id = $1`, followupRun.RunID, domain.NotePrivacyLineageMetadataKey); er
 		if (run.RunID == noteRun.RunID || run.RunID == followupRun.RunID) && run.ResponseText != "" {
 			t.Fatalf("unscoped Postgres internal list leaked private lineage: %+v", run)
 		}
+		if run.RunID == ordinaryRun.RunID && run.ResponseText != ordinaryRun.ResponseText {
+			t.Fatalf("unscoped internal list changed an ordinary response: %+v", run)
+		}
 	}
 
-	scoped, err := history.ListRunsForUser(ctx, userID, privateThread.ThreadID, "", 20, 0)
-	if err != nil || len(scoped) != 2 {
-		t.Fatalf("ListRunsForUser Postgres source thread = %+v err=%v", scoped, err)
-	}
-	for _, run := range scoped {
-		if run.ResponseText == "" {
-			t.Fatalf("Postgres source-thread response was blanked: %+v", run)
+	for _, want := range []domain.RunRecord{noteRun, followupRun} {
+		stored, err := history.GetRunForUser(ctx, want.RunID, userID)
+		if err != nil || stored.ResponseText != want.ResponseText {
+			t.Fatalf("source run %s response = %q err=%v, want %q", want.RunID, stored.ResponseText, err, want.ResponseText)
 		}
 	}
 }

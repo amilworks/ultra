@@ -66,7 +66,6 @@ const emptyOverview: AdminOverviewResponse = {
     dispatch_mode: "nats_jetstream",
     job_transport: "nats_jetstream",
     event_transport: "nats_jetstream_to_local_fanout",
-    stub_worker_enabled: false,
     nats_configured: true,
     nats_stream: "ULTRA_RUNS",
     nats_jobs_subject: "ultra.runs.jobs",
@@ -445,6 +444,15 @@ describe("AdminConsole", () => {
     }
   });
 
+  it("says that nothing runs the jobs when there is no NATS", () => {
+    renderConsole({
+      overview: { ...emptyOverview, runtime: { ...emptyOverview.runtime, nats_configured: false } },
+    });
+    openOperations();
+
+    expect(within(cardNamed("Runtime")).getByText("In memory, no workers")).toBeInTheDocument();
+  });
+
   it("surfaces stale worker-event diagnostics for long autonomous runs", () => {
     const onInspectRunEvents = vi.fn();
     const onRequeueRun = vi.fn();
@@ -467,7 +475,6 @@ describe("AdminConsole", () => {
     expect(within(runtime).getByText("NATS JetStream")).toBeInTheDocument();
     expect(fact(runtime, "Recovery")).toBe("Every 30 s");
     expect(fact(runtime, "Jobs")).toBe("ultra.runs.jobs");
-    expect(fact(runtime, "Workers")).toBe("External workers");
 
     const queue = cardNamed("Queue");
     expect(fact(queue, "Stream")).toBe("ULTRA_RUNS");

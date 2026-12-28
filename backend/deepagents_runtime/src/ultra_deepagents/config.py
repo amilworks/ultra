@@ -1,38 +1,12 @@
 from __future__ import annotations
 
-import ipaddress
-import json
 import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from socket import gethostname
-from typing import Any
-from urllib.parse import urlparse
 
-
-def is_local_http_host(hostname: str | None) -> bool:
-    """True for localhost / loopback / private / link-local / unspecified hosts.
-
-    Shared by every async-subagent URL guard so the server-URL check and the
-    context-URI check can never drift apart. Note: this is a literal-host check
-    only — it does not resolve DNS, so a public name pointing at a private IP is
-    not caught here (defense-in-depth, not a complete SSRF control).
-    """
-    host = str(hostname or "").strip().lower().rstrip(".")
-    if not host or host == "localhost" or host.endswith(".localhost"):
-        return True
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    return ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_unspecified
-
-
-def allow_private_async_subagent_url() -> bool:
-    """Local-dev opt-out for the async-subagent private-host URL guard."""
-    return _env_bool("ULTRA_DEEPAGENTS_ALLOW_PRIVATE_ASYNC_SUBAGENT_URL", False)
-
+from ultra_deepagents.rarespot.recipe import RECIPE
 
 DEFAULT_WORKER_MAX_CONCURRENCY = 64
 
@@ -55,12 +29,6 @@ class RuntimeSettings:
     # only max_input_tokens does NOT enable native structured output, so the
     # subagent ToolStrategy auto-retry handoff is preserved.
     model_max_input_tokens: int = 0
-    # Opt-in typed multi-tool programs. The program surface is an explicit
-    # allowlist; the operation/concurrency caps are host authority, not prompt
-    # suggestions. Byte and timeout limits remain conservative code constants.
-    tool_program_enabled: bool = False
-    tool_program_max_operations: int = 16
-    tool_program_max_concurrency: int = 4
     # Experimental local Trace Lens enrichment.  Off by default; when enabled,
     # existing token-usage events may carry content-free structural input counts.
     trace_lens_inputs_enabled: bool = False
@@ -151,38 +119,6 @@ class RuntimeSettings:
     # Max images per single VLM prompt — MUST match the served vLLM's
     # --limit-mm-per-prompt image count (4); exceeding it is a hard 400 from the server.
     qwen_vlm_max_images_per_call: int = 4
-    # The Builder: a model-agnostic autonomous-coding sub-coordinator the coordinator
-    # delegates a GOAL to. Points at ANY OpenAI-compatible endpoint (swap models freely);
-    # when base_url/model are unset it falls back to the coordinator's model.
-    #
-    # CLEANUP CANDIDATE (2026-07-01): briefly enabled-by-default after the 6.7M-token
-    # livelock trace, then DISABLED again after a live A/B on the same comp-bio task.
-    # The Builder worked as designed (coordinator context 2.09M -> 145K, one early
-    # delegation, 100% distinct commands) but concentrated ~92% of the run's tokens in
-    # its isolated context for little net gain — the within-turn progress-stall guard
-    # (progress_guard.py) is the actual anti-livelock fix and protects the plain
-    # coordinator + code-runner path on its own, without the Builder's overhead. The
-    # registration wiring (agent.py) and implementation (builder.py) are LEFT IN PLACE
-    # behind this flag; if it stays off, remove the Builder subagent, its delegation
-    # guidance, its ledger plumbing, and the builder_* settings below. Set
-    # ULTRA_DEEPAGENTS_BUILDER_ENABLED=1 to re-enable for another A/B.
-    builder_enabled: bool = False
-    builder_base_url: str = ""
-    builder_model: str = ""
-    builder_api_key: str = field(default="EMPTY", repr=False)
-    builder_max_input_tokens: int = 0
-    builder_multimodal: bool = False  # builder model can SEE (self-check its own rendered figures)
-    builder_goal_max_iterations: int = 6  # GoalLoop pathology cap (never a depth cap)
-    builder_recursion_limit: int = 400
-    # Optional SECOND endpoint for the Builder's sub-workers: the LEAD loop (plan/decide/verify)
-    # runs build_builder_model; the executors it delegates focused sub-runs to via its own task
-    # tool run this worker model (e.g. lead=deepseek/H200, workers=Qwen/tesla — heavy execution
-    # offloads onto the other GPU). UNSET => workers run the SAME model as the lead (no second
-    # endpoint contacted), so the default is today's single-model behavior.
-    builder_worker_base_url: str = ""
-    builder_worker_model: str = ""
-    builder_worker_api_key: str = field(default="EMPTY", repr=False)
-    builder_worker_max_input_tokens: int = 0
     title_generation_enabled: bool = False
     title_generation_timeout_seconds: float = 8.0
     # Sidebar titles need ~12 tokens; on hybrid-reasoning models the thinking
@@ -199,9 +135,8 @@ class RuntimeSettings:
     # parallel scientific workload (torch DataLoader workers, joblib/loky, OpenCV,
     # multiprocessing shared arrays) with an opaque "Bus error". Empty = Docker default.
     sandbox_shm_size: str = ""
-    # GPU passthrough for in-sandbox code (e.g. "all"). Empty = no GPU in the sandbox
-    # (GPU inference is reached via the MegaSeg/RareSpot services). Opt-in per node:
-    # only set where the Docker daemon has the NVIDIA container runtime.
+    # GPU passthrough for in-sandbox code (e.g. "all"). Empty = no GPU in the sandbox.
+    # Opt-in per node: only set where the Docker daemon has the NVIDIA container runtime.
     sandbox_gpus: str = ""
     # Generous-but-finite ceiling on a single execute() so a hung/zombie sandbox call
     # cannot await forever (subprocess.run kills the docker process on expiry). Sized
@@ -237,7 +172,6 @@ class RuntimeSettings:
     # prompt-append only; false disables for A/B measurement.
     todo_reminders_enabled: bool = True
     todo_stale_after_tool_results: int = 12
-    async_subagents: tuple[dict[str, Any], ...] = ()
     nats_url: str = "nats://127.0.0.1:4222"
     nats_stream: str = "ULTRA_RUNS"
     nats_jobs_subject: str = "ultra.runs.jobs"
@@ -245,16 +179,6 @@ class RuntimeSettings:
     nats_event_partitions: int = 64
     nats_cancel_subject: str = "ultra.runs.cancel"
     nats_worker_durable: str = "ultra-deepagents-worker"
-    data_agent_nats_url: str = "nats://127.0.0.1:4222"
-    data_agent_nats_stream: str = "ULTRA_RUNS"
-    data_agent_nats_jobs_subject: str = "ultra.data_agent.jobs"
-    data_agent_nats_worker_durable: str = "ultra-data-agent-worker"
-    data_agent_nats_ack_wait_seconds: float = 300.0
-    data_agent_nats_ack_progress_interval_seconds: float = 60.0
-    data_agent_worker_id: str = "ultra-data-agent-worker"
-    data_agent_worker_kind: str = "data_agent"
-    data_agent_control_lease_ttl_seconds: float = 600.0
-    data_agent_control_lease_required: bool = False
     worker_max_concurrency: int = DEFAULT_WORKER_MAX_CONCURRENCY
     worker_ack_wait_seconds: float = 300.0
     worker_ack_progress_interval_seconds: float = 60.0
@@ -297,10 +221,10 @@ class RuntimeSettings:
     rarespot_allowed_input_roots: tuple[str, ...] = ()
     rarespot_upload_roots: tuple[str, ...] = ("data/uploads",)
     rarespot_upload_database_url: str = ""
-    rarespot_tile_overlap: float = 0.25
-    rarespot_conf_threshold: float = 0.25
-    rarespot_iou_threshold: float = 0.45
-    rarespot_imgsz: int = 512
+    rarespot_tile_overlap: float = RECIPE.tile_overlap
+    rarespot_conf_threshold: float = RECIPE.conf
+    rarespot_iou_threshold: float = RECIPE.iou
+    rarespot_imgsz: int = RECIPE.tile_size
     # Host-side Git repo staging (clone a public repo into /workspace so the
     # sandbox can run it on staged data). Trust boundary lives in
     # code_execution/git_staging.py. NOTE: staging's containment assumes the sandbox
@@ -331,24 +255,6 @@ class RuntimeSettings:
             model_max_input_tokens=max(
                 0,
                 int(os.getenv("ULTRA_DEEPAGENTS_MODEL_MAX_INPUT_TOKENS", "0")),
-            ),
-            tool_program_enabled=_env_bool(
-                "ULTRA_DEEPAGENTS_TOOL_PROGRAM_ENABLED",
-                False,
-            ),
-            tool_program_max_operations=max(
-                1,
-                min(
-                    64,
-                    int(os.getenv("ULTRA_DEEPAGENTS_TOOL_PROGRAM_MAX_OPERATIONS", "16")),
-                ),
-            ),
-            tool_program_max_concurrency=max(
-                1,
-                min(
-                    16,
-                    int(os.getenv("ULTRA_DEEPAGENTS_TOOL_PROGRAM_MAX_CONCURRENCY", "4")),
-                ),
             ),
             trace_lens_inputs_enabled=_env_bool(
                 "ULTRA_DEEPAGENTS_TRACE_LENS_INPUTS",
@@ -410,34 +316,6 @@ class RuntimeSettings:
             qwen_vlm_max_concurrency=max(1, int(os.getenv("QWEN_VLM_MAX_CONCURRENCY", "4"))),
             qwen_vlm_max_images_per_call=max(
                 1, int(os.getenv("QWEN_VLM_MAX_IMAGES_PER_CALL", "4"))
-            ),
-            builder_enabled=_env_bool("ULTRA_DEEPAGENTS_BUILDER_ENABLED", False),
-            builder_base_url=os.getenv("ULTRA_DEEPAGENTS_BUILDER_BASE_URL", ""),
-            builder_model=os.getenv("ULTRA_DEEPAGENTS_BUILDER_MODEL", ""),
-            builder_api_key=_resolve_secret(
-                "ULTRA_DEEPAGENTS_BUILDER_API_KEY",
-                "ULTRA_DEEPAGENTS_BUILDER_API_KEY_FILE",
-                default="EMPTY",
-            ),
-            builder_max_input_tokens=max(
-                0, int(os.getenv("ULTRA_DEEPAGENTS_BUILDER_MAX_INPUT_TOKENS", "0"))
-            ),
-            builder_multimodal=_env_bool("ULTRA_DEEPAGENTS_BUILDER_MULTIMODAL", False),
-            builder_goal_max_iterations=max(
-                1, int(os.getenv("ULTRA_DEEPAGENTS_BUILDER_GOAL_MAX_ITERATIONS", "6"))
-            ),
-            builder_recursion_limit=max(
-                10, int(os.getenv("ULTRA_DEEPAGENTS_BUILDER_RECURSION_LIMIT", "400"))
-            ),
-            builder_worker_base_url=os.getenv("ULTRA_DEEPAGENTS_BUILDER_WORKER_BASE_URL", ""),
-            builder_worker_model=os.getenv("ULTRA_DEEPAGENTS_BUILDER_WORKER_MODEL", ""),
-            builder_worker_api_key=_resolve_secret(
-                "ULTRA_DEEPAGENTS_BUILDER_WORKER_API_KEY",
-                "ULTRA_DEEPAGENTS_BUILDER_WORKER_API_KEY_FILE",
-                default="EMPTY",
-            ),
-            builder_worker_max_input_tokens=max(
-                0, int(os.getenv("ULTRA_DEEPAGENTS_BUILDER_WORKER_MAX_INPUT_TOKENS", "0"))
             ),
             title_generation_enabled=_env_bool(
                 "ULTRA_DEEPAGENTS_TITLE_GENERATION_ENABLED",
@@ -501,7 +379,6 @@ class RuntimeSettings:
                 1,
                 int(os.getenv("ULTRA_DEEPAGENTS_TODO_STALE_AFTER_TOOL_RESULTS", "12")),
             ),
-            async_subagents=_async_subagents_from_env(),
             nats_url=os.getenv(
                 "ULTRA_NATS_URL",
                 os.getenv("ULTRA_CONTROL_NATS_URL", "nats://127.0.0.1:4222"),
@@ -537,49 +414,6 @@ class RuntimeSettings:
             nats_worker_durable=os.getenv(
                 "ULTRA_DEEPAGENTS_WORKER_DURABLE",
                 "ultra-deepagents-worker",
-            ),
-            data_agent_nats_url=os.getenv(
-                "ULTRA_DATA_AGENT_NATS_URL",
-                os.getenv(
-                    "ULTRA_CONTROL_NATS_URL",
-                    os.getenv("ULTRA_NATS_URL", "nats://127.0.0.1:4222"),
-                ),
-            ),
-            data_agent_nats_stream=os.getenv(
-                "ULTRA_DATA_AGENT_NATS_STREAM",
-                os.getenv(
-                    "ULTRA_CONTROL_NATS_STREAM",
-                    os.getenv("ULTRA_NATS_STREAM", "ULTRA_RUNS"),
-                ),
-            ),
-            data_agent_nats_jobs_subject=os.getenv(
-                "ULTRA_DATA_AGENT_NATS_JOBS_SUBJECT",
-                os.getenv("ULTRA_CONTROL_NATS_DATA_AGENT_JOBS_SUBJECT", "ultra.data_agent.jobs"),
-            ),
-            data_agent_nats_worker_durable=os.getenv(
-                "ULTRA_DATA_AGENT_NATS_WORKER_DURABLE",
-                os.getenv(
-                    "ULTRA_CONTROL_NATS_DATA_AGENT_WORKER_DURABLE", "ultra-data-agent-worker"
-                ),
-            ),
-            data_agent_nats_ack_wait_seconds=float(
-                os.getenv("ULTRA_DATA_AGENT_NATS_ACK_WAIT_SECONDS", "300")
-            ),
-            data_agent_nats_ack_progress_interval_seconds=float(
-                os.getenv("ULTRA_DATA_AGENT_NATS_ACK_PROGRESS_INTERVAL_SECONDS", "60")
-            ),
-            data_agent_worker_id=os.getenv(
-                "ULTRA_DATA_AGENT_WORKER_ID",
-                f"ultra-data-agent-worker@{gethostname()}:{os.getpid()}",
-            ),
-            data_agent_worker_kind=os.getenv("ULTRA_DATA_AGENT_WORKER_KIND", "data_agent"),
-            data_agent_control_lease_ttl_seconds=max(
-                1.0,
-                float(os.getenv("ULTRA_DATA_AGENT_CONTROL_LEASE_TTL_SECONDS", "600")),
-            ),
-            data_agent_control_lease_required=_env_bool(
-                "ULTRA_DATA_AGENT_REQUIRE_CONTROL_LEASE",
-                False,
             ),
             worker_max_concurrency=max(
                 1,
@@ -676,10 +510,16 @@ class RuntimeSettings:
                 "ULTRA_RARESPOT_UPLOAD_DATABASE_URL",
                 os.getenv("RUN_STORE_PATH", ""),
             ),
-            rarespot_tile_overlap=float(os.getenv("ULTRA_RARESPOT_TILE_OVERLAP", "0.25")),
-            rarespot_conf_threshold=float(os.getenv("PRAIRIE_FIXED_CONF_THRESHOLD", "0.25")),
-            rarespot_iou_threshold=float(os.getenv("PRAIRIE_FIXED_IOU_THRESHOLD", "0.45")),
-            rarespot_imgsz=int(os.getenv("PRAIRIE_FIXED_IMGSZ", "512")),
+            rarespot_tile_overlap=float(
+                os.getenv("ULTRA_RARESPOT_TILE_OVERLAP", str(RECIPE.tile_overlap))
+            ),
+            rarespot_conf_threshold=float(
+                os.getenv("PRAIRIE_FIXED_CONF_THRESHOLD", str(RECIPE.conf))
+            ),
+            rarespot_iou_threshold=float(
+                os.getenv("PRAIRIE_FIXED_IOU_THRESHOLD", str(RECIPE.iou))
+            ),
+            rarespot_imgsz=int(os.getenv("PRAIRIE_FIXED_IMGSZ", str(RECIPE.tile_size))),
             git_staging_enabled=_env_bool("ULTRA_DEEPAGENTS_ENABLE_GIT_STAGING", True),
             git_staging_allowed_hosts=_env_host_tuple(
                 "ULTRA_DEEPAGENTS_GIT_STAGING_ALLOWED_HOSTS",
@@ -757,123 +597,6 @@ def _env_host_tuple(name: str, default: tuple[str, ...]) -> tuple[str, ...]:
         return default
     hosts = tuple(host.strip().lower() for host in raw.replace(",", " ").split() if host.strip())
     return hosts or default
-
-
-def _async_subagents_from_env() -> tuple[dict[str, Any], ...]:
-    # Experimental, off by default: requires an EXTERNAL Agent Protocol /
-    # LangGraph deployment that Ultra does not run in-process. Demand an explicit
-    # enable flag IN ADDITION to non-empty JSON so the feature can never activate
-    # by accident (a JSON value alone is not enough).
-    if not _env_bool("ULTRA_DEEPAGENTS_ENABLE_ASYNC_SUBAGENTS", False):
-        return ()
-    raw = os.getenv("ULTRA_DEEPAGENTS_ASYNC_SUBAGENTS_JSON", "").strip()
-    if not raw:
-        return ()
-    try:
-        parsed = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise ValueError("ULTRA_DEEPAGENTS_ASYNC_SUBAGENTS_JSON must be valid JSON") from exc
-    if not isinstance(parsed, list):
-        raise ValueError("ULTRA_DEEPAGENTS_ASYNC_SUBAGENTS_JSON must be a JSON array")
-
-    specs: list[dict[str, Any]] = []
-    seen_names: set[str] = set()
-    for index, item in enumerate(parsed):
-        if not isinstance(item, dict):
-            raise ValueError("ULTRA_DEEPAGENTS_ASYNC_SUBAGENTS_JSON entries must be objects")
-        prefix = f"ULTRA_DEEPAGENTS_ASYNC_SUBAGENTS_JSON[{index}]"
-        name = _required_async_subagent_string(item, "name", prefix=prefix)
-        description = _required_async_subagent_string(item, "description", prefix=prefix)
-        graph_id = _required_async_subagent_string(item, "graph_id", prefix=prefix)
-        normalized_name = name.lower()
-        if normalized_name in seen_names:
-            raise ValueError(f"Duplicate async subagent name: {name}")
-        seen_names.add(normalized_name)
-        spec: dict[str, Any] = {
-            "name": name,
-            "description": description,
-            "graph_id": graph_id,
-        }
-        url = _optional_async_subagent_url(item, "url", prefix=prefix)
-        if url:
-            spec["url"] = url
-        headers = _async_subagent_headers(item.get("headers"), prefix=prefix)
-        if headers:
-            spec["headers"] = headers
-        specs.append(spec)
-    return tuple(specs)
-
-
-def _required_async_subagent_string(item: dict[str, Any], field: str, *, prefix: str) -> str:
-    if field not in item or item[field] is None:
-        raise ValueError(f"{prefix}.{field} is required")
-    value = item[field]
-    if not isinstance(value, str):
-        raise ValueError(f"{prefix}.{field} must be a non-empty string")
-    value = value.strip()
-    if not value:
-        raise ValueError(f"{prefix}.{field} is required")
-    return value
-
-
-def _optional_async_subagent_string(
-    item: dict[str, Any],
-    field: str,
-    *,
-    prefix: str,
-) -> str:
-    if field not in item:
-        return ""
-    value = item[field]
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{prefix}.{field} must be a non-empty string when provided")
-    return value.strip()
-
-
-def _optional_async_subagent_url(
-    item: dict[str, Any],
-    field: str,
-    *,
-    prefix: str,
-) -> str:
-    value = _optional_async_subagent_string(item, field, prefix=prefix)
-    if not value:
-        return ""
-    parsed = urlparse(value)
-    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
-        raise ValueError(f"{prefix}.{field} must be an http:// or https:// endpoint when provided")
-    if parsed.username or parsed.password:
-        raise ValueError(f"{prefix}.{field} must not include credentials")
-    if is_local_http_host(parsed.hostname) and not allow_private_async_subagent_url():
-        raise ValueError(
-            f"{prefix}.{field} must not target a localhost/private/link-local host "
-            "(the run context + task egress to it); set "
-            "ULTRA_DEEPAGENTS_ALLOW_PRIVATE_ASYNC_SUBAGENT_URL=1 for local dev"
-        )
-    return value
-
-
-def _async_subagent_headers(value: Any, *, prefix: str) -> dict[str, str]:
-    if value is None:
-        return {}
-    if not isinstance(value, dict):
-        raise ValueError(f"{prefix}.headers must be an object when provided")
-    headers: dict[str, str] = {}
-    seen_header_names: set[str] = set()
-    for raw_key, raw_value in value.items():
-        if not isinstance(raw_key, str):
-            raise ValueError(f"{prefix}.headers contains a non-string header name")
-        key = raw_key.strip()
-        if not key:
-            raise ValueError(f"{prefix}.headers contains an empty header name")
-        normalized_key = key.lower()
-        if normalized_key in seen_header_names:
-            raise ValueError(f"Duplicate async subagent header name: {key}")
-        seen_header_names.add(normalized_key)
-        if not isinstance(raw_value, str) or not raw_value.strip():
-            raise ValueError(f"{prefix}.headers.{key} must be a non-empty string")
-        headers[key] = raw_value.strip()
-    return headers
 
 
 def _rarespot_upload_roots() -> tuple[str, ...]:

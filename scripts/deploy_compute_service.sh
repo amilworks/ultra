@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Deploy the Ultra model-agnostic GPU compute service on a GPU node.
-# Mirrors deploy_megaseg_service.sh: symlink release -> build image -> install
-# unit -> restart -> health-gate. Idempotent; safe to run back to back.
+# Symlink release -> build image -> install unit -> restart -> health-gate.
+# Idempotent; safe to run back to back.
 set -euo pipefail
 
 RELEASE_ID="${1:-}"

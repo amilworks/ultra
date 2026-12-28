@@ -18,6 +18,7 @@ pytest.importorskip("PIL")
 np = pytest.importorskip("numpy")
 from fastapi.testclient import TestClient  # noqa: E402
 from ultra_deepagents.imaging import service as service_module  # noqa: E402
+from ultra_deepagents.imaging.constants import is_ultra_owned_pyramid  # noqa: E402
 from ultra_deepagents.imaging.pool import InlineRunner  # noqa: E402
 from ultra_deepagents.imaging.service import _scalar_volume_envelope, create_app  # noqa: E402
 
@@ -205,7 +206,7 @@ def test_pyramid_cache_eviction_covers_owned_subdir_and_legacy_root(
     ],
 )
 def test_localize_pyramid_does_not_promote_ordinary_tiffs_to_owned_identity(path):
-    assert service_module._is_derived_pyramid(path) is False
+    assert is_ultra_owned_pyramid(path) is False
     assert service_module.localize_pyramid(path) == path
 
 
@@ -217,7 +218,7 @@ def test_localize_pyramid_does_not_promote_ordinary_tiffs_to_owned_identity(path
     ],
 )
 def test_owned_pyramid_classifier_accepts_legacy_and_strict_names(path):
-    assert service_module._is_derived_pyramid(path) is True
+    assert is_ultra_owned_pyramid(path) is True
 
 
 def test_tile_returns_png(client):
@@ -240,10 +241,6 @@ def test_tile_returns_png(client):
         ("/slice", {"path": "a.czi", "z": -1}),
         ("/atlas", {"path": "a.czi", "level": -1}),
         ("/atlas", {"path": "a.czi", "t": -1}),
-        ("/atlas", {"path": "a.czi", "grid_rows": 0, "grid_cols": 1}),
-        ("/atlas", {"path": "a.czi", "grid_rows": 1}),
-        ("/atlas", {"path": "a.czi", "scale": 0}),
-        ("/atlas", {"path": "a.czi", "scale": 1.1}),
     ],
 )
 def test_scientific_delivery_rejects_invalid_geometry_before_decode(client, endpoint, params):
@@ -270,10 +267,6 @@ def test_thumbnail_zscrub_frames_differ_by_z(client):
     b = client.get("/thumbnail", params={"path": "a.czi", "max_size": 48, "z": 2}).content
     assert a != b  # scrubbing z yields distinct frames
 
-
-def test_meta_and_formats(client):
-    assert client.get("/meta", params={"path": "a.czi"}).json()["image_num_z"] >= 1
-    assert "czi" in client.get("/formats").json()["formats"]
 
 
 def test_histogram(client):

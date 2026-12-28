@@ -11,7 +11,7 @@ only when they apply.
 - Keep shared behavior consistent across PostgreSQL and memory implementations. A memory test does not establish PostgreSQL transaction, constraint, or locking behavior.
 - `internal/store/schema.sql` is applied as a whole. Make DDL repeatable, bound one-time work, and keep migration mirrors and sqlc sources consistent. A down migration removes only what its paired up migration creates.
 - Preserve durable-commit-before-ACK, idempotent replay, store sequence ordering, fenced leases, and transient-error retention. Review matching Python producers when changing event fields or transport configuration.
-- Regenerate OpenAPI/sqlc after editing their sources. Use the [verification guide](../../.agents/guidance/verification.md) to select unit, real PostgreSQL/NATS, and generation checks.
+- Regenerate sqlc after editing its sources. Use the [verification guide](../../.agents/guidance/verification.md) to select unit, real PostgreSQL/NATS, and generation checks.
 
 ## Code Review Rules
 

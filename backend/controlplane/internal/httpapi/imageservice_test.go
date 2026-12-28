@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
@@ -66,7 +67,7 @@ func TestV2UploadTilesAndAtlasProxyImageService(t *testing.T) {
 	wantPNG := []byte("\x89PNG\r\n\x1a\nFAKE")
 	var gotTilePath, gotAtlasPath, gotLevel, gotCol, gotRow string
 	var gotChannels, gotChannelColors, gotCacheKey, gotTileT, gotTileZ string
-	var gotAtlasChannels, gotAtlasColors, gotAtlasT string
+	var gotAtlasChannels, gotAtlasColors, gotAtlasT, gotAtlasLevel string
 	imageSvc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/tile":
@@ -77,7 +78,8 @@ func TestV2UploadTilesAndAtlasProxyImageService(t *testing.T) {
 		case "/atlas":
 			q := r.URL.Query()
 			gotAtlasPath = q.Get("path")
-			gotAtlasChannels, gotAtlasColors, gotAtlasT = q.Get("channels"), q.Get("channel_colors"), q.Get("t")
+			gotAtlasChannels, gotAtlasColors = q.Get("channels"), q.Get("channel_colors")
+			gotAtlasT, gotAtlasLevel = q.Get("t"), q.Get("level")
 		default:
 			http.NotFound(w, r)
 			return
@@ -125,7 +127,7 @@ func TestV2UploadTilesAndAtlasProxyImageService(t *testing.T) {
 	}
 
 	// Authorized atlas request is proxied.
-	atlasReq := httptest.NewRequest(http.MethodGet, "/v2/uploads/"+fileID+"/atlas?level=2&grid_rows=4&grid_cols=5&t=0&channels=1&channel_colors=%2300ff00", nil)
+	atlasReq := httptest.NewRequest(http.MethodGet, "/v2/uploads/"+fileID+"/atlas?level=2&t=0&channels=1&channel_colors=%2300ff00", nil)
 	setProxyOwnerHeaders(atlasReq)
 	atlasRec := httptest.NewRecorder()
 	router.ServeHTTP(atlasRec, atlasReq)
@@ -138,8 +140,8 @@ func TestV2UploadTilesAndAtlasProxyImageService(t *testing.T) {
 	if !strings.Contains(gotAtlasPath, fileID) {
 		t.Fatalf("atlas path = %q, want resolved storage path containing %q", gotAtlasPath, fileID)
 	}
-	if gotAtlasT != "0" || gotAtlasChannels != "1" || gotAtlasColors != "#00ff00" {
-		t.Fatalf("atlas identity t=%q channels=%q colors=%q", gotAtlasT, gotAtlasChannels, gotAtlasColors)
+	if gotAtlasT != "0" || gotAtlasLevel != "2" || gotAtlasChannels != "1" || gotAtlasColors != "#00ff00" {
+		t.Fatalf("atlas identity t=%q level=%q channels=%q colors=%q", gotAtlasT, gotAtlasLevel, gotAtlasChannels, gotAtlasColors)
 	}
 
 	// Ownership is enforced before the proxy: a different user gets 404.
@@ -262,8 +264,6 @@ func TestV2UploadImageProxiesRejectMalformedSelectorsBeforeUpstream(t *testing.T
 		{name: "slice y cannot be ignored", requestPath: "/v2/uploads/" + plainID + "/slice?y=1"},
 		{name: "atlas duplicate level", requestPath: "/v2/uploads/" + plainID + "/atlas?level=0&level=1"},
 		{name: "atlas negative level", requestPath: "/v2/uploads/" + plainID + "/atlas?level=-1"},
-		{name: "atlas zero rows", requestPath: "/v2/uploads/" + plainID + "/atlas?grid_rows=0&grid_cols=1"},
-		{name: "atlas incomplete grid", requestPath: "/v2/uploads/" + plainID + "/atlas?grid_rows=2"},
 		{name: "tile duplicate size", requestPath: "/v2/uploads/" + plainID + "/tiles/z/0/0/0?size=128&size=256"},
 	}
 	for _, tc := range cases {
@@ -317,7 +317,7 @@ func TestV2OwnedMalformedViewerSelectorsWinBeforeUnavailableStorage(t *testing.T
 	for _, requestPath := range []string{
 		"/v2/uploads/" + fileID + "/tiles/x/0/0/0",
 		"/v2/uploads/" + fileID + "/slice?channels=not-an-index",
-		"/v2/uploads/" + fileID + "/atlas?grid_rows=0&grid_cols=1",
+		"/v2/uploads/" + fileID + "/atlas?level=-1",
 	} {
 		req := httptest.NewRequest(http.MethodGet, requestPath, nil)
 		setProxyOwnerHeaders(req)
@@ -333,6 +333,49 @@ func TestV2OwnedMalformedViewerSelectorsWinBeforeUnavailableStorage(t *testing.T
 		router.ServeHTTP(unauthorizedRec, unauthorized)
 		if unauthorizedRec.Code != http.StatusNotFound {
 			t.Fatalf("unauthorized malformed request %q status = %d, want hidden 404", requestPath, unauthorizedRec.Code)
+		}
+	}
+}
+
+// Go's own reader looks at the first page of a TIFF only, so what the catalog says about a plain stack
+// is no limit: the image service knows the number of pages. An OME header does say how many there are.
+func TestPlainTIFFStackOpensPagesTheCatalogDoesNotKnow(t *testing.T) {
+	t.Parallel()
+
+	var askedFor atomic.Value
+	imageService := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		askedFor.Store(r.URL.Query().Get("z"))
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte("\x89PNG\r\n\x1a\n"))
+	}))
+	defer imageService.Close()
+	mem := store.NewMemoryStore()
+	router := NewRouter(ServerDeps{
+		Runs: runcontrol.NewService(mem, eventbus.NewMemoryBus()), Store: mem,
+		UploadRoot: t.TempDir(), ImageServiceURL: imageService.URL,
+	})
+	values := make([]uint16, 5*4*4)
+	plain := uploadNamedFileForProxyTest(t, router, "stack.tif", testTIFFPagesBytes(t, 4, 4, 5, "", values))
+	described := uploadNamedFileForProxyTest(t, router, "stack.ome.tif", testOmeTIFFStackBytes(t, 4, 4, 5, 1, []string{"DAPI"}, values))
+
+	for _, test := range []struct {
+		fileID, z string
+		want      int
+	}{
+		{plain, "3", http.StatusOK},
+		{described, "3", http.StatusOK},
+		{described, "5", http.StatusUnprocessableEntity},
+	} {
+		askedFor.Store("")
+		req := httptest.NewRequest(http.MethodGet, "/v2/uploads/"+test.fileID+"/slice?z="+test.z, nil)
+		setProxyOwnerHeaders(req)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != test.want {
+			t.Errorf("page %s = %d %s, want %d", test.z, rec.Code, rec.Body.String(), test.want)
+		}
+		if asked := askedFor.Load() == test.z; asked != (test.want == http.StatusOK) {
+			t.Errorf("page %s: the image service was asked for page %q", test.z, askedFor.Load())
 		}
 	}
 }
@@ -469,112 +512,6 @@ func TestV2UploadSliceFailsClosedWithoutScientificService(t *testing.T) {
 	router.ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusOK || !bytes.HasPrefix(recorder.Body.Bytes(), []byte("\x89PNG")) {
 		t.Fatalf("selector-free photo fallback status=%d body=%q", recorder.Code, recorder.Body.Bytes())
-	}
-}
-
-func TestV2DeriveUploadPyramidEnqueuesJob(t *testing.T) {
-	t.Parallel()
-
-	uploadRoot := t.TempDir()
-	mem := store.NewMemoryStore()
-	bus := eventbus.NewMemoryBus()
-	service := runcontrol.NewService(mem, bus)
-	router := NewRouter(ServerDeps{
-		Version:       "test-version",
-		Runs:          service,
-		Store:         mem,
-		UploadRoot:    uploadRoot,
-		DataAgentJobs: bus,
-	})
-	fileID := uploadImageForProxyTest(t, router)
-
-	req := httptest.NewRequest(http.MethodPost, "/v2/uploads/"+fileID+"/derive-pyramid", nil)
-	setProxyOwnerHeaders(req)
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
-	if rec.Code != http.StatusAccepted {
-		t.Fatalf("derive-pyramid status = %d body=%s, want 202", rec.Code, rec.Body.String())
-	}
-	var resp struct {
-		JobID   string `json:"job_id"`
-		JobType string `json:"job_type"`
-		Status  string `json:"status"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode derive-pyramid response: %v", err)
-	}
-	if resp.JobType != "image.derive_pyramid" || resp.JobID == "" || resp.Status != "queued" {
-		t.Fatalf("derive-pyramid response = %+v", resp)
-	}
-
-	select {
-	case job := <-bus.DataAgentJobs():
-		if job.JobType != "image.derive_pyramid" {
-			t.Fatalf("published job type = %q, want image.derive_pyramid", job.JobType)
-		}
-		if len(job.ResourceIDs) != 1 || job.ResourceIDs[0] != fileID {
-			t.Fatalf("published resource ids = %v, want [%s]", job.ResourceIDs, fileID)
-		}
-		if job.Metadata["src_path"] == nil || job.Metadata["dst_path"] == nil {
-			t.Fatalf("published job missing src/dst paths: %v", job.Metadata)
-		}
-		if sha, ok := job.Metadata["source_sha256"].(string); !ok || len(sha) != 64 {
-			t.Fatalf("published job missing catalog source sha256: %v", job.Metadata)
-		}
-		if size, ok := job.Metadata["source_size_bytes"].(int64); !ok || size <= 0 {
-			t.Fatalf("published job missing catalog source size: %v", job.Metadata)
-		}
-		if force, ok := job.Metadata["force"].(bool); !ok || !force {
-			t.Fatalf("explicit derive must force regeneration: %v", job.Metadata)
-		}
-	default:
-		t.Fatal("no image.derive_pyramid job was published")
-	}
-}
-
-func TestV2DeriveUploadPyramidNotConfigured(t *testing.T) {
-	t.Parallel()
-
-	uploadRoot := t.TempDir()
-	mem := store.NewMemoryStore()
-	service := runcontrol.NewService(mem, eventbus.NewMemoryBus())
-	router := NewRouter(ServerDeps{
-		Version:    "test-version",
-		Runs:       service,
-		Store:      mem,
-		UploadRoot: uploadRoot,
-		// DataAgentJobs intentionally nil -> 501 not configured
-	})
-	fileID := uploadImageForProxyTest(t, router)
-
-	req := httptest.NewRequest(http.MethodPost, "/v2/uploads/"+fileID+"/derive-pyramid", nil)
-	setProxyOwnerHeaders(req)
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
-	if rec.Code != http.StatusNotImplemented {
-		t.Fatalf("derive-pyramid (no queue) status = %d, want 501", rec.Code)
-	}
-}
-
-func TestV2DeriveUploadPyramidAuthorizesBeforeQueueReadiness(t *testing.T) {
-	t.Parallel()
-
-	uploadRoot := t.TempDir()
-	mem := store.NewMemoryStore()
-	router := NewRouter(ServerDeps{
-		Version:    "test-version",
-		Runs:       runcontrol.NewService(mem, eventbus.NewMemoryBus()),
-		Store:      mem,
-		UploadRoot: uploadRoot,
-		// A missing queue must not be observable across the ownership boundary.
-	})
-	fileID := uploadImageForProxyTest(t, router)
-	req := httptest.NewRequest(http.MethodPost, "/v2/uploads/"+fileID+"/derive-pyramid", nil)
-	req.Header.Set("X-Ultra-User-Id", "intruder")
-	recorder := httptest.NewRecorder()
-	router.ServeHTTP(recorder, req)
-	if recorder.Code != http.StatusNotFound {
-		t.Fatalf("unauthorized derive status=%d body=%s, want hidden 404", recorder.Code, recorder.Body.String())
 	}
 }
 

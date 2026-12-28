@@ -19,7 +19,6 @@ import (
 type Store interface {
 	CreateThread(context.Context, domain.CreateThreadInput) (domain.ThreadRecord, error)
 	UpdateThreadForUser(context.Context, domain.UpdateThreadInput) (domain.ThreadRecord, error)
-	SoftDeleteThreadForUser(context.Context, string, string, time.Time) (domain.ThreadRecord, error)
 	// Returns artifact storage URIs to unlink after the row deletion commits.
 	HardDeleteThreadForUser(context.Context, string, string) ([]string, error)
 	ApplyGeneratedThreadTitle(context.Context, domain.ApplyGeneratedThreadTitleInput) (domain.ThreadRecord, error)
@@ -30,16 +29,13 @@ type Store interface {
 	ListThreadMessages(context.Context, string) ([]domain.ThreadMessage, error)
 	ListThreadMessagesForUser(context.Context, string, string) ([]domain.ThreadMessage, error)
 	ListThreadMessagePageForUser(context.Context, string, string, string, int) ([]domain.ThreadMessage, bool, error)
-	AppendThreadMessage(context.Context, domain.ThreadMessage) (domain.ThreadMessage, error)
 	CreateRun(context.Context, domain.CreateRunInput) (domain.RunRecord, error)
 	FindRunByIdempotencyKey(context.Context, string, string, string) (domain.RunRecord, bool, error)
 	GetRun(context.Context, string) (domain.RunRecord, error)
 	GetRunForUser(context.Context, string, string) (domain.RunRecord, error)
 	ListRuns(context.Context, string, string, int, int) ([]domain.RunRecord, error)
-	ListRunsForUser(context.Context, string, string, string, int, int) ([]domain.RunRecord, error)
 	UpdateRunStatus(context.Context, string, domain.RunStatus, string, string) (domain.RunRecord, error)
 	CompleteRun(context.Context, domain.CompleteRunInput) (domain.RunRecord, error)
-	RecordUserTokenUsage(context.Context, domain.RecordUserTokenUsageInput) error
 	RecordRunTokenUsage(context.Context, domain.RecordRunTokenUsageInput) (domain.RunTokenUsageRecord, bool, error)
 	FinalizeRunTokenUsage(context.Context, domain.FinalizeRunTokenUsageInput) (domain.RunTokenUsageSummary, bool, error)
 	CreateRunSteerMessage(context.Context, domain.CreateRunSteerMessageInput) (domain.RunSteerMessageRecord, error)
@@ -60,9 +56,7 @@ type Store interface {
 	ListRunEventsAfter(context.Context, string, int64, int) ([]domain.RunEventRecord, error)
 	ListRunEventsAfterForUser(context.Context, string, string, int64, int) ([]domain.RunEventRecord, error)
 	CreateArtifact(context.Context, domain.CreateArtifactInput) (domain.ArtifactRecord, error)
-	ListRunArtifacts(context.Context, string, int) ([]domain.ArtifactRecord, error)
 	ListRunArtifactsForUser(context.Context, string, string, int) ([]domain.ArtifactRecord, error)
-	GetArtifact(context.Context, string) (domain.ArtifactRecord, error)
 	GetArtifactForUser(context.Context, string, string) (domain.ArtifactRecord, error)
 }
 
@@ -142,7 +136,6 @@ type CreateRunRequest struct {
 	ThreadID              string
 	UserID                string
 	Goal                  string
-	EvaluationProfile     domain.EvaluationProfile
 	RemoteMutationIntents []domain.RemoteMutationIntent
 	Messages              []domain.ThreadMessage
 	FileIDs               []string
@@ -279,19 +272,11 @@ func (s *Service) FindRunByIdempotencyKey(
 }
 
 func (s *Service) CreateRun(ctx context.Context, req CreateRunRequest) (domain.RunRecord, error) {
-	evaluationProfile, valid := domain.ParseEvaluationProfile(string(req.EvaluationProfile))
-	if !valid {
-		return domain.RunRecord{}, ErrInvalidEvaluationProfile
-	}
-	req.EvaluationProfile = evaluationProfile
 	remoteMutationIntents, valid := domain.ParseRemoteMutationIntents(
 		domain.RemoteMutationIntentStrings(req.RemoteMutationIntents),
 	)
 	if !valid {
 		return domain.RunRecord{}, ErrInvalidRemoteMutationIntent
-	}
-	if evaluationProfile != "" && len(remoteMutationIntents) > 0 {
-		return domain.RunRecord{}, ErrEvaluationProfileMutation
 	}
 	req.RemoteMutationIntents = remoteMutationIntents
 	// Artifact descriptors are capabilities over the shared artifact store. No
@@ -311,9 +296,6 @@ func (s *Service) CreateRun(ctx context.Context, req CreateRunRequest) (domain.R
 			return domain.RunRecord{}, err
 		}
 		if found {
-			if !storedEvaluationProfileMatches(existing, req.EvaluationProfile) {
-				return domain.RunRecord{}, store.ErrConflict
-			}
 			if !storedRemoteMutationIntentsMatch(existing, req.RemoteMutationIntents) {
 				return domain.RunRecord{}, store.ErrConflict
 			}
@@ -399,7 +381,6 @@ func jobForRun(run domain.RunRecord, req CreateRunRequest, resourceDescriptors [
 		UserID:                run.UserID,
 		Goal:                  run.Goal,
 		WorkflowKind:          run.WorkflowKind,
-		EvaluationProfile:     storedEvaluationProfile(run),
 		RemoteMutationIntents: append([]domain.RemoteMutationIntent(nil), req.RemoteMutationIntents...),
 		Messages:              copyMessages(req.Messages),
 		FileIDs:               copyStrings(req.FileIDs),
@@ -413,7 +394,7 @@ func jobForRun(run domain.RunRecord, req CreateRunRequest, resourceDescriptors [
 		Budgets:               cloneMap(req.Budgets),
 		Benchmark:             cloneMap(req.Benchmark),
 		ResourceDescriptors:   copyJSONMaps(resourceDescriptors),
-		Metadata:              mergeJobMetadata(metadataWithStoredEvaluationProfile(run, run.Metadata), req.JobMetadata),
+		Metadata:              mergeJobMetadata(run.Metadata, req.JobMetadata),
 	}
 }
 
@@ -423,9 +404,6 @@ func (s *Service) recoverConflictingIdempotentRun(ctx context.Context, req Creat
 		return domain.RunRecord{}, err
 	}
 	if !found {
-		return domain.RunRecord{}, store.ErrConflict
-	}
-	if !storedEvaluationProfileMatches(existing, req.EvaluationProfile) {
 		return domain.RunRecord{}, store.ErrConflict
 	}
 	if !storedRemoteMutationIntentsMatch(existing, req.RemoteMutationIntents) {
@@ -445,7 +423,6 @@ func (s *Service) recoverConflictingIdempotentRun(ctx context.Context, req Creat
 }
 
 func jobForStoredRun(run domain.RunRecord, messages []domain.ThreadMessage, metadata domain.JSONMap, dispatchID string) eventbus.Job {
-	metadata = metadataWithStoredEvaluationProfile(run, metadata)
 	return eventbus.Job{
 		RunID:                 run.RunID,
 		DispatchID:            dispatchID,
@@ -453,7 +430,6 @@ func jobForStoredRun(run domain.RunRecord, messages []domain.ThreadMessage, meta
 		UserID:                run.UserID,
 		Goal:                  run.Goal,
 		WorkflowKind:          run.WorkflowKind,
-		EvaluationProfile:     storedEvaluationProfile(run),
 		RemoteMutationIntents: storedRemoteMutationIntents(run),
 		Messages:              copyMessages(messages),
 		FileIDs:               metadataStringSlice(metadata["file_ids"]),
@@ -519,8 +495,7 @@ func (s *Service) recoverQueuedRunDispatch(ctx context.Context, run domain.RunRe
 func mergeJobMetadata(metadata domain.JSONMap, jobMetadata domain.JSONMap) domain.JSONMap {
 	merged := cloneMap(metadata)
 	for key, value := range jobMetadata {
-		if key == "runtime_facts" || key == domain.EvaluationProfileMetadataKey ||
-			key == domain.RemoteMutationIntentsMetadataKey ||
+		if key == "runtime_facts" || key == domain.RemoteMutationIntentsMetadataKey ||
 			key == domain.BisqueAccountBindingMetadataKey ||
 			key == domain.ModelNotesProposalsEnabledMetadataKey {
 			continue
@@ -538,7 +513,6 @@ func (s *Service) appendAcceptedRunEvent(ctx context.Context, run domain.RunReco
 		return existing, nil
 	}
 	payload := domain.JSONMap{"status": string(run.Status), "workflow_kind": run.WorkflowKind}
-	attestEvaluationProfile(payload, run)
 	if recoveredDispatch {
 		payload["recovered_dispatch"] = true
 	}
@@ -743,12 +717,6 @@ func (s *Service) SteerRun(ctx context.Context, req SteerRunRequest) (domain.Run
 	if domain.RunHasNoteAccessSelection(run) {
 		return domain.RunSteerMessageRecord{}, store.ErrSteeringClosed
 	}
-	// Cleanroom evaluation runs execute with a sealed surface — their workers
-	// never construct a steering inbox, so accepting would only ever produce
-	// a misleading pending→missed lifecycle.
-	if storedEvaluationProfile(run) != "" {
-		return domain.RunSteerMessageRecord{}, store.ErrSteeringClosed
-	}
 	record, err := s.store.CreateRunSteerMessage(ctx, domain.CreateRunSteerMessageInput{
 		SteerID:   steerID,
 		RunID:     run.RunID,
@@ -938,7 +906,7 @@ func (s *Service) RequeueRun(ctx context.Context, req RequeueRunRequest) (domain
 	metadata["requeue_reason"] = reason
 	metadata["requeue_dispatch_id"] = dispatchID
 	for key, value := range req.Metadata {
-		if key == domain.EvaluationProfileMetadataKey || key == domain.RemoteMutationIntentsMetadataKey ||
+		if key == domain.RemoteMutationIntentsMetadataKey ||
 			key == domain.BisqueAccountBindingMetadataKey ||
 			key == domain.ModelNotesProposalsEnabledMetadataKey {
 			continue
@@ -965,10 +933,8 @@ func (s *Service) RequeueRun(ctx context.Context, req RequeueRunRequest) (domain
 	}
 	run = s.markRunJobDispatched(ctx, run)
 	payload := cloneMap(req.Metadata)
-	delete(payload, domain.EvaluationProfileMetadataKey)
 	delete(payload, domain.RemoteMutationIntentsMetadataKey)
 	delete(payload, domain.BisqueAccountBindingMetadataKey)
-	attestEvaluationProfile(payload, run)
 	payload["reason"] = reason
 	payload["dispatch_id"] = dispatchID
 	if leaseEvicted {
@@ -1023,13 +989,19 @@ func (s *Service) RecoverExpiredRunLeases(ctx context.Context, req RecoverExpire
 	}
 	heartbeatReader, canReadWorkerHeartbeats := s.store.(workerHeartbeatReader)
 	result := RecoverExpiredRunLeasesResult{Checked: len(runs)}
+	// A run that fails here must not hold up the runs behind it.
+	var failures []error
+	failed := func(run domain.RunRecord, err error) {
+		failures = append(failures, fmt.Errorf("run %s: %w", run.RunID, err))
+	}
 	for _, run := range runs {
 		if !isRecoverableRunStatus(run.Status) {
 			continue
 		}
 		lease, found, err := s.store.GetRunLease(ctx, run.RunID)
 		if err != nil {
-			return result, err
+			failed(run, err)
+			continue
 		}
 		if !found {
 			if run.Status != domain.RunStatusQueued {
@@ -1058,7 +1030,8 @@ func (s *Service) RecoverExpiredRunLeases(ctx context.Context, req RecoverExpire
 					},
 				})
 				if err != nil {
-					return result, err
+					failed(run, err)
+					continue
 				}
 				result.RequeuedRuns = append(result.RequeuedRuns, requeued)
 				continue
@@ -1079,7 +1052,8 @@ func (s *Service) RecoverExpiredRunLeases(ctx context.Context, req RecoverExpire
 				},
 			})
 			if err != nil {
-				return result, err
+				failed(run, err)
+				continue
 			}
 			result.RequeuedRuns = append(result.RequeuedRuns, requeued)
 			continue
@@ -1096,7 +1070,8 @@ func (s *Service) RecoverExpiredRunLeases(ctx context.Context, req RecoverExpire
 				workerHeartbeatStaleAfter,
 			)
 			if err != nil {
-				return result, err
+				failed(run, err)
+				continue
 			}
 			if !stale {
 				continue
@@ -1123,7 +1098,8 @@ func (s *Service) RecoverExpiredRunLeases(ctx context.Context, req RecoverExpire
 				Metadata: metadata,
 			})
 			if err != nil {
-				return result, err
+				failed(run, err)
+				continue
 			}
 			result.RequeuedRuns = append(result.RequeuedRuns, requeued)
 			continue
@@ -1145,11 +1121,12 @@ func (s *Service) RecoverExpiredRunLeases(ctx context.Context, req RecoverExpire
 			},
 		})
 		if err != nil {
-			return result, err
+			failed(run, err)
+			continue
 		}
 		result.RequeuedRuns = append(result.RequeuedRuns, requeued)
 	}
-	return result, nil
+	return result, errors.Join(failures...)
 }
 
 func (s *Service) listRecoverableRuns(ctx context.Context, limit int) ([]domain.RunRecord, error) {
@@ -2001,12 +1978,8 @@ func buildRunMetadata(req CreateRunRequest) domain.JSONMap {
 	for key, value := range req.Metadata {
 		metadata[key] = value
 	}
-	delete(metadata, domain.EvaluationProfileMetadataKey)
 	delete(metadata, domain.RemoteMutationIntentsMetadataKey)
 	delete(metadata, domain.ModelNotesProposalsEnabledMetadataKey)
-	if req.EvaluationProfile != "" {
-		metadata[domain.EvaluationProfileMetadataKey] = string(req.EvaluationProfile)
-	}
 	if len(req.RemoteMutationIntents) > 0 {
 		metadata[domain.RemoteMutationIntentsMetadataKey] =
 			domain.RemoteMutationIntentStrings(req.RemoteMutationIntents)

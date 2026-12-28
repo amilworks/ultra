@@ -10,12 +10,10 @@ import pytest
 import ultra_deepagents.papers.table_evidence as table_evidence
 from ultra_deepagents.papers.table_evidence import (
     PAPER_TABLE_EVIDENCE_SCHEMA,
-    PAPER_TABLE_EVIDENCE_SCHEMA_V1,
     PROMPT_INJECTION_NEUTRALITY,
     ObservationStatus,
     PaperTableEvidenceValidationError,
     seal_paper_table_evidence,
-    validate_paper_table_evidence,
 )
 
 
@@ -157,20 +155,13 @@ def _expect_error(payload: dict[str, Any], code: str) -> PaperTableEvidenceValid
 
 
 def test_valid_envelope_binds_source_qwen_cells_cross_checks_and_canonical_sha() -> None:
-    sealed = seal_paper_table_evidence(_payload())
-    validated = validate_paper_table_evidence(sealed)
+    payload = _payload()
+    sealed = seal_paper_table_evidence(payload)
 
-    assert validated.source.pdf_sha256 == "a" * 64
-    assert validated.source.page == 7
-    assert validated.source.render.png_sha256 == "b" * 64
-    assert validated.source.render.zoom == 2.0
-    assert validated.inference.model_id == "Qwen/Qwen3.6-27B-Instruct"
-    assert validated.inference.runtime_identity == "sha256:" + "c" * 64
-    assert validated.table.cells[0].numeric_value == 125.0
-    assert validated.table.cells[0].observation_status is ObservationStatus.CROSS_CHECKED
-    assert validated.table.cells[2].observation_status is ObservationStatus.CONFLICT
-    assert validated.table.cells[3].bbox_px is not None
-    assert validated.prompt_injection_neutrality.validator_enforcement == "metadata_only"
+    # Numbers are normalized; everything else is sealed exactly as it was given.
+    assert {key: value for key, value in sealed.items() if key != "evidence_sha256"} == payload
+    assert isinstance(sealed["source"]["render"]["zoom"], float)
+    assert isinstance(sealed["table"]["cells"][0]["numeric_value"], float)
 
     unsigned = copy.deepcopy(sealed)
     declared = unsigned.pop("evidence_sha256")
@@ -182,7 +173,6 @@ def test_valid_envelope_binds_source_qwen_cells_cross_checks_and_canonical_sha()
         allow_nan=False,
     ).encode("utf-8")
     assert declared == hashlib.sha256(canonical).hexdigest()
-    assert validated.as_dict() == sealed
 
 
 def test_cell_and_cross_check_input_order_do_not_change_canonical_evidence() -> None:
@@ -198,18 +188,6 @@ def test_cell_and_cross_check_input_order_do_not_change_canonical_evidence() -> 
     assert sealed_first["evidence_sha256"] == sealed_second["evidence_sha256"]
 
 
-def test_sealed_evidence_rejects_semantic_tampering() -> None:
-    sealed = seal_paper_table_evidence(_payload())
-    sealed["table"]["cells"][0]["numeric_value"] = 126.0
-    sealed["table"]["cells"][0]["text"] = "126"
-    sealed["born_digital_cross_check"]["cells"][0]["text"] = "126"
-    sealed["born_digital_cross_check"]["cells"][0]["text_sha256"] = _digest_text("126")
-
-    with pytest.raises(PaperTableEvidenceValidationError) as caught:
-        validate_paper_table_evidence(sealed)
-    assert caught.value.code == "evidence_sha256_mismatch"
-
-
 @pytest.mark.parametrize(
     ("mutate", "code"),
     [
@@ -221,7 +199,7 @@ def test_sealed_evidence_rejects_semantic_tampering() -> None:
         ),
     ],
 )
-def test_every_schema_level_is_closed_and_v1_rejects_invented_uncertainty(
+def test_every_schema_level_is_closed_and_rejects_invented_uncertainty(
     mutate: Callable[[dict[str, Any]], Any],
     code: str,
 ) -> None:
@@ -374,7 +352,7 @@ def test_exact_decimal_scientific_and_grouped_literals_are_bound(
     cross_check["text_sha256"] = _digest_text(text)
 
     sealed = seal_paper_table_evidence(payload)
-    assert validate_paper_table_evidence(sealed).table.cells[0].numeric_value == numeric_value
+    assert sealed["table"]["cells"][0]["numeric_value"] == numeric_value
 
 
 def test_dimensionless_numeric_value_must_use_explicit_one_unit() -> None:
@@ -383,7 +361,7 @@ def test_dimensionless_numeric_value_must_use_explicit_one_unit() -> None:
     payload["table"]["cells"][0]["unit"] = "1"
     payload["extraction_spec"]["expected_columns"][0]["unit"] = "1"
     sealed = seal_paper_table_evidence(payload)
-    assert validate_paper_table_evidence(sealed).table.cells[0].unit == "1"
+    assert sealed["table"]["cells"][0]["unit"] == "1"
 
 
 @pytest.mark.parametrize(
@@ -413,8 +391,7 @@ def test_cross_checked_text_uses_bounded_unicode_and_whitespace_normalization() 
     payload = _payload()
     payload["table"]["cells"][0]["text"] = "  125\n"
     sealed = seal_paper_table_evidence(payload)
-    validated = validate_paper_table_evidence(sealed)
-    assert validated.table.cells[0].text == "  125\n"
+    assert sealed["table"]["cells"][0]["text"] == "  125\n"
 
 
 @pytest.mark.parametrize(
@@ -476,14 +453,8 @@ def test_born_digital_cross_check_optionally_preserves_exact_page_character_span
     check["end_char"] = 45
 
     sealed = seal_paper_table_evidence(payload)
-    validated = validate_paper_table_evidence(sealed)
 
-    assert validated.born_digital_cross_check is not None
-    cell = validated.born_digital_cross_check.cells[0]
-    assert cell.text == "125"
-    assert cell.start_char == 42
-    assert cell.end_char == 45
-    assert sealed["born_digital_cross_check"]["cells"][0]["start_char"] == 42
+    assert sealed["born_digital_cross_check"]["cells"][0] == check
 
 
 @pytest.mark.parametrize(
@@ -581,31 +552,7 @@ def test_born_digital_cross_check_is_optional_for_model_only_observation() -> No
     )
 
     sealed = seal_paper_table_evidence(payload)
-    assert validate_paper_table_evidence(sealed).born_digital_cross_check is None
-
-
-def test_legacy_v1_evidence_remains_readable_without_v2_claims() -> None:
-    payload = _payload()
-    payload["schema"] = PAPER_TABLE_EVIDENCE_SCHEMA_V1
-    del payload["source"]["region"]
-    del payload["extraction_spec"]
-    for key in (
-        "deployment_attestation_sha256",
-        "attestation_authority",
-        "response_model_id",
-        "response_system_fingerprint",
-        "model_input_sha256",
-        "model_input_width_px",
-        "model_input_height_px",
-    ):
-        del payload["inference"][key]
-
-    sealed = seal_paper_table_evidence(payload)
-    validated = validate_paper_table_evidence(sealed)
-
-    assert validated.schema == PAPER_TABLE_EVIDENCE_SCHEMA_V1
-    assert validated.source.region is None
-    assert validated.extraction_spec is None
+    assert "born_digital_cross_check" not in sealed
 
 
 def test_generic_mode_is_only_valid_with_explicitly_unverified_identity() -> None:

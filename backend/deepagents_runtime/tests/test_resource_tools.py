@@ -10,7 +10,6 @@ from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.context_tools import (
     _public_stage_result,
-    public_selected_resource_descriptor,
     stage_catalog_resources,
     stage_uploaded_files,
 )
@@ -276,7 +275,7 @@ def test_stage_catalog_resources_copies_ome_zarr_bundle_directory(tmp_path):
     assert public["staged_resources"][0]["kind"] == "directory"
 
 
-def test_selected_bundle_tree_identity_survives_delegation_and_staging(tmp_path):
+def test_selected_bundle_tree_identity_survives_staging(tmp_path):
     uploads = tmp_path / "uploads"
     bundle = uploads / "bundles" / "file_zarr2" / "signals.zarr"
     bundle.mkdir(parents=True)
@@ -301,9 +300,6 @@ def test_selected_bundle_tree_identity_survives_delegation_and_staging(tmp_path)
         "size_bytes": 2,
         "tree_identity": identity,
     }
-    delegated = public_selected_resource_descriptor(descriptor)
-    assert delegated["tree_identity"] == identity
-
     context = replace(
         _context(tmp_path),
         selected_file_ids=("file_zarr2",),
@@ -315,7 +311,11 @@ def test_selected_bundle_tree_identity_survives_delegation_and_staging(tmp_path)
 
     # A nested digest that is not the catalog's top-level digest is denied.
     forged = {**descriptor, "tree_identity": {**identity, "tree_manifest_sha256": "c" * 64}}
-    assert "tree_identity" not in public_selected_resource_descriptor(forged)
+    result = stage_uploaded_files(
+        replace(context, resource_descriptors=(forged,)), upload_roots=(uploads,)
+    )
+    assert result["ok"] is True
+    assert "tree_identity" not in result["staged_files"][0]
 
 
 def test_stage_catalog_resources_rejects_unsafe_resource_id_before_glob(tmp_path):

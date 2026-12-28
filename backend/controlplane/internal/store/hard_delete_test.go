@@ -104,9 +104,8 @@ func TestHardDeleteRemovesEveryTraceOfTheConversation(t *testing.T) {
 		t.Fatalf("run events survived hard delete: %+v", events)
 	}
 
-	artifacts, err := store.ListRunArtifacts(ctx, run.RunID, 10)
-	if err == nil && len(artifacts) != 0 {
-		t.Fatalf("artifacts survived hard delete: %+v", artifacts)
+	if len(store.artifacts) != 0 {
+		t.Fatalf("artifacts survived hard delete: %+v", store.artifacts)
 	}
 }
 

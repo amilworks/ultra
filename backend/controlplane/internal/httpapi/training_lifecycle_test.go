@@ -8,6 +8,9 @@ import (
 	"hash/fnv"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -756,6 +759,24 @@ func TestTrainingStatusEchoesGoldAndRunningBenchmark(t *testing.T) {
 	_, status = doJSON(t, router, http.MethodGet, "/v2/training/models/yolov5_rarespot/status", nil)
 	if status["running_benchmark"] == nil {
 		t.Fatal("an in-flight benchmark must echo running_benchmark")
+	}
+}
+
+func TestTrainingStatusNamesThePyTorchOfTheSandboxImage(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join("..", "..", "..", "..", "deploy", "docker", "deepagents-sandbox.Dockerfile")
+	image, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin := regexp.MustCompile(`"torch==([0-9.]+)`).FindSubmatch(image)
+	if pin == nil {
+		t.Fatal("the sandbox image pins no PyTorch")
+	}
+	router, _, _ := newTrainingTestRouter(t)
+	_, status := doJSON(t, router, http.MethodGet, "/v2/training/models/yolov5_rarespot/status", nil)
+	if status["serving_torch"] != string(pin[1]) {
+		t.Fatalf("serving_torch = %v, the sandbox image has %s", status["serving_torch"], pin[1])
 	}
 }
 

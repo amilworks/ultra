@@ -38,6 +38,7 @@ import (
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 	"github.com/go-chi/chi/v5"
@@ -57,11 +58,13 @@ type ServerDeps struct {
 	DevAdminEnabled   bool
 	Runtime           RuntimeSummary
 	QueueDiagnostics  eventbus.QueueDiagnosticsProvider
-	DataAgentJobs     eventbus.DataAgentJobPublisher
+	ImageJobs         eventbus.ImageJobPublisher
 	TrainingJobs      eventbus.TrainingJobPublisher
 	Bisque            *BisqueService
 	BisqueCredentials *BisqueCredentialStore
 	WorkOS            *WorkOSAuth
+	// resources applies the rules for people's files. Set by NewRouter.
+	resources *resources.Service
 	// WorkerToken authenticates trusted workers (Deep Agents, RareSpot) on the
 	// run-status, run-events, run-lease, and worker-heartbeat endpoints. Empty
 	// disables worker-token auth.
@@ -127,11 +130,6 @@ var (
 	workerNoteSearchPattern      = regexp.MustCompile(`^/v[12]/runs/[^/]+/note-search$`)
 	workerNoteReadPattern        = regexp.MustCompile(`^/v[12]/runs/[^/]+/note-read$`)
 	workerNoteProposalPattern    = regexp.MustCompile(`^/v[12]/runs/[^/]+/note-append-proposals$`)
-	workerDataAgentJobPattern    = regexp.MustCompile(`^/v[12]/data-agent/jobs/[^/]+$`)
-	workerDataAgentLeasePattern  = regexp.MustCompile(`^/v[12]/data-agent/jobs/[^/]+/lease$`)
-	workerDataAgentStatusPattern = regexp.MustCompile(`^/v[12]/data-agent/jobs/[^/]+/status$`)
-	workerDataAgentEventsPattern = regexp.MustCompile(`^/v[12]/data-agent/jobs/[^/]+/events$`)
-	workerDataAgentOutputPattern = regexp.MustCompile(`^/v[12]/data-agent/jobs/[^/]+/outputs$`)
 	workerVideoFramePattern      = regexp.MustCompile(`^/v[12]/internal/uploads/[^/]+/render-frame$`)
 )
 
@@ -206,7 +204,7 @@ func isWorkerScopedEndpoint(r *http.Request) bool {
 		return true
 	case workerLeasePathPattern.MatchString(path):
 		return true
-	case isWorkerDataAgentEndpoint(r):
+	case r.Method == http.MethodGet && workerVideoFramePattern.MatchString(path):
 		return true
 	case r.Method == http.MethodPost && (path == "/v1/workers/heartbeat" || path == "/v2/workers/heartbeat"):
 		return true
@@ -215,25 +213,6 @@ func isWorkerScopedEndpoint(r *http.Request) bool {
 		// session header is validated against that run's metadata before any
 		// linked credentials are used.
 		return strings.TrimSpace(r.Header.Get("X-Ultra-Run-Id")) != ""
-	}
-	return false
-}
-
-func isWorkerDataAgentEndpoint(r *http.Request) bool {
-	path := r.URL.Path
-	switch {
-	case r.Method == http.MethodGet && workerDataAgentJobPattern.MatchString(path):
-		return true
-	case workerDataAgentLeasePattern.MatchString(path):
-		return true
-	case r.Method == http.MethodPatch && workerDataAgentStatusPattern.MatchString(path):
-		return true
-	case r.Method == http.MethodPost && workerDataAgentEventsPattern.MatchString(path):
-		return true
-	case r.Method == http.MethodPost && workerDataAgentOutputPattern.MatchString(path):
-		return true
-	case r.Method == http.MethodGet && workerVideoFramePattern.MatchString(path):
-		return true
 	}
 	return false
 }
@@ -438,27 +417,6 @@ type resourceCollectionStore interface {
 	ListResourcesForCollectionForUser(context.Context, domain.ResourceCollectionResourceListInput) (domain.ResourceListPage, error)
 }
 
-type datasetSnapshotStore interface {
-	CreateDatasetSnapshot(context.Context, domain.CreateDatasetSnapshotInput) (domain.DatasetSnapshotRecord, []domain.DatasetSnapshotResourceRecord, error)
-	GetDatasetSnapshotForUser(context.Context, string, string, string) (domain.DatasetSnapshotRecord, []domain.DatasetSnapshotResourceRecord, error)
-	ListDatasetSnapshotsForUser(context.Context, domain.DatasetSnapshotListInput) (domain.DatasetSnapshotListPage, error)
-	SoftDeleteDatasetSnapshotForUser(context.Context, string, string, string, time.Time) (domain.DatasetSnapshotRecord, []domain.DatasetSnapshotResourceRecord, error)
-	RestoreDatasetSnapshotForUser(context.Context, string, string, string, time.Time) (domain.DatasetSnapshotRecord, []domain.DatasetSnapshotResourceRecord, error)
-}
-
-type dataAgentJobStore interface {
-	CreateDataAgentJob(context.Context, domain.CreateDataAgentJobInput) (domain.DataAgentJobRecord, error)
-	GetDataAgentJobForUser(context.Context, string, string, string) (domain.DataAgentJobRecord, error)
-	ListDataAgentJobsForUser(context.Context, domain.DataAgentJobListInput) (domain.DataAgentJobListPage, error)
-	UpdateDataAgentJob(context.Context, domain.UpdateDataAgentJobInput) (domain.DataAgentJobRecord, domain.DataAgentJobEventRecord, error)
-	ControlDataAgentJob(context.Context, domain.ControlDataAgentJobInput) (domain.DataAgentJobRecord, domain.DataAgentJobEventRecord, error)
-	AcquireDataAgentJobLease(context.Context, domain.AcquireDataAgentJobLeaseInput) (domain.DataAgentJobLeaseRecord, domain.DataAgentJobRecord, domain.DataAgentJobEventRecord, error)
-	RenewDataAgentJobLease(context.Context, domain.RenewDataAgentJobLeaseInput) (domain.DataAgentJobLeaseRecord, error)
-	ReleaseDataAgentJobLease(context.Context, domain.ReleaseDataAgentJobLeaseInput) error
-	AppendDataAgentJobEvent(context.Context, domain.AppendDataAgentJobEventInput) (domain.DataAgentJobEventRecord, error)
-	ListDataAgentJobEvents(context.Context, string, string, string, int) ([]domain.DataAgentJobEventRecord, error)
-}
-
 type resourceCatalogAdminStore interface {
 	ListResources(context.Context, int, int) ([]domain.ResourceRecord, error)
 }
@@ -480,21 +438,12 @@ type resourceLifecycleMutationStore interface {
 	RestoreResourceForUserWithEvent(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
 }
 
-type resourceEventLogStore interface {
-	ListResourceEvents(context.Context, string, int) ([]domain.ResourceEventRecord, error)
-	ListResourceEventsForUser(context.Context, domain.ResourceEventListInput) (domain.ResourceEventListPage, error)
-}
-
 type resourceMetadataPatchStore interface {
 	MergeResourceMetadataForUser(context.Context, domain.MergeResourceMetadataInput) (domain.ResourceRecord, error)
 }
 
 type resourceRenameStore interface {
 	RenameResourceForUser(context.Context, domain.RenameResourceInput) (domain.ResourceRecord, error)
-}
-
-type resourceTagStore interface {
-	BulkTagResourcesForUser(context.Context, domain.BulkTagResourcesInput) (domain.BulkTagResourcesResult, error)
 }
 
 type resourceShareGrantStore interface {
@@ -507,16 +456,6 @@ type resourceCollectionShareGrantStore interface {
 	CreateResourceCollectionShareGrant(context.Context, domain.CreateResourceCollectionShareGrantInput) (domain.CreateResourceCollectionShareGrantResult, error)
 	ListResourceCollectionShareGrantsForCollection(ctx context.Context, collectionID string, ownerUserID string, ownerOrgID string) ([]domain.ResourceCollectionShareGrantRecord, error)
 	RevokeResourceCollectionShareGrant(ctx context.Context, collectionID string, grantID string, ownerUserID string, ownerOrgID string, revokedAt time.Time) (domain.ResourceCollectionShareGrantRecord, error)
-}
-
-type datasetSnapshotShareGrantStore interface {
-	CreateDatasetSnapshotShareGrant(context.Context, domain.CreateDatasetSnapshotShareGrantInput) (domain.DatasetSnapshotShareGrantRecord, error)
-	ListDatasetSnapshotShareGrants(context.Context, domain.ListDatasetSnapshotShareGrantsInput) ([]domain.DatasetSnapshotShareGrantRecord, error)
-	RevokeDatasetSnapshotShareGrant(context.Context, domain.RevokeDatasetSnapshotShareGrantInput) (domain.DatasetSnapshotShareGrantRecord, error)
-}
-
-type datasetSnapshotEventStore interface {
-	ListDatasetSnapshotEventsForUser(context.Context, domain.DatasetSnapshotEventListInput) (domain.DatasetSnapshotEventListPage, error)
 }
 
 type resourceDedupeStore interface {
@@ -601,10 +540,25 @@ var uploadCopyBufferPool = sync.Pool{
 	},
 }
 
+// NewResources returns the service for people's files.
+func NewResources(deps ServerDeps) (*resources.Service, error) {
+	root, err := deps.resolvedUploadRoot()
+	if err != nil {
+		return nil, err
+	}
+	files, ok := deps.Store.(resources.Store)
+	if !ok {
+		return nil, errors.New("the store does not keep files")
+	}
+	return resources.New(root, files), nil
+}
+
 func NewRouter(deps ServerDeps) http.Handler {
 	if deps.BisqueCredentials == nil {
 		deps.BisqueCredentials = NewBisqueCredentialStore()
 	}
+	// Only a router without a full store, as some tests build it, goes without the service.
+	deps.resources, _ = NewResources(deps)
 	if deps.adminSnapshots == nil {
 		deps.adminSnapshots = &singleflight.Group{}
 	}
@@ -639,21 +593,16 @@ func NewRouter(deps ServerDeps) http.Handler {
 	r.Use(guardResponseWriter)
 	r.Get("/v1/health", handleHealth)
 	r.Get("/v1/config/public", handlePublicConfig(deps))
-	r.Get("/v1/auth/session", handleAuthSession(deps))
-	r.Post("/v1/auth/guest", handleAuthGuest(deps))
-	r.Post("/v1/auth/login", handleAuthLogin(deps))
-	r.Post("/v1/auth/logout", handleAuthLogout(deps))
-	r.Post("/v1/bisque/unlink", deps.handleBisqueUnlink)
 	r.Route("/v2", func(r chi.Router) {
 		r.Get("/health", handleHealth)
 		r.Get("/config/public", handlePublicConfig(deps))
 		r.Get("/auth/session", handleAuthSession(deps))
 		r.Post("/auth/request-account", deps.handleAccountRequest)
-		r.Post("/auth/guest", handleAuthGuest(deps))
 		r.Post("/auth/login", handleAuthLogin(deps))
 		r.Post("/auth/logout", handleAuthLogout(deps))
 		r.Get("/auth/workos/callback", deps.handleWorkOSCallback)
 		r.Group(func(r chi.Router) {
+			r.Use(decodePathParameters)
 			r.Use(deps.requireTrainingWorker)
 			if deps.WorkOS.Enabled() {
 				r.Use(deps.requireWorkOSAccount)
@@ -691,12 +640,10 @@ func NewRouter(deps ServerDeps) http.Handler {
 			r.Get("/uploads/{file_id}/tiles/{axis}/{level}/{tile_x}/{tile_y}", deps.handleServeUploadTiles)
 			r.Get("/uploads/{file_id}/atlas", deps.handleServeUploadAtlas)
 			r.Get("/uploads/{file_id}/histogram", deps.handleGetUploadHistogramService)
-			r.Post("/uploads/{file_id}/derive-pyramid", deps.handleDeriveUploadPyramid)
 			r.Post("/uploads/{file_id}/video-exports", deps.handleCreateUploadVideoExport)
 			r.Get("/uploads/{file_id}/video-exports/{render_id}", deps.handleGetUploadVideoExport)
 			r.Get("/uploads/{file_id}/video-exports/{render_id}/download", deps.handleDownloadUploadVideoExport)
 			r.Get("/internal/uploads/{file_id}/render-frame", deps.handleServeUploadVideoFrame)
-			r.Get("/uploads/{file_id}/caption", deps.handleGetUploadCaption)
 			r.Get("/uploads/{file_id}/hdf5/dataset", deps.handleGetUploadHdf5Dataset)
 			r.Get("/uploads/{file_id}/hdf5/preview/slice", deps.handleServeUploadHdf5Slice)
 			r.Get("/uploads/{file_id}/hdf5/preview/atlas", deps.handleServeUploadHdf5Atlas)
@@ -715,7 +662,6 @@ func NewRouter(deps ServerDeps) http.Handler {
 			r.Post("/bisque/datasets", deps.handleBisqueCreateDataset)
 			r.Post("/bisque/push", deps.handleBisquePush)
 			r.Post("/bisque/unlink", deps.handleBisqueUnlink)
-			r.Get("/resource-events", deps.handleListResourceEventLog)
 			r.Get("/notes", deps.handleListNotes)
 			r.Post("/notes", deps.handleCreateNote)
 			r.Get("/notes/{note_id}", deps.handleGetNote)
@@ -729,7 +675,6 @@ func NewRouter(deps ServerDeps) http.Handler {
 			r.Get("/resources", deps.handleListResources)
 			r.Post("/resources/delete/bulk", deps.handleBulkDeleteResources)
 			r.Post("/resources/restore/bulk", deps.handleBulkRestoreResources)
-			r.Post("/resources/tags/bulk", deps.handleBulkTagResources)
 			r.Post("/resources/shares/bulk", deps.handleCreateResourceShareGrants)
 			r.Get("/resources/{file_id}/download", deps.handleDownloadResource)
 			r.Get("/resources/{file_id}/text-head", deps.handleResourceTextHead)
@@ -738,7 +683,6 @@ func NewRouter(deps ServerDeps) http.Handler {
 			r.Patch("/resources/{file_id}", deps.handlePatchResource)
 			r.Delete("/resources/{file_id}", deps.handleDeleteResource)
 			r.Post("/resources/{file_id}/restore", deps.handleRestoreResource)
-			r.Get("/resources/{file_id}/events", deps.handleListResourceEvents)
 			r.Get("/resources/{file_id}/thumbnail", deps.handleServeResourceThumbnail)
 			r.Get("/resources/{file_id}/shares", deps.handleListResourceShareGrants)
 			r.Post("/resources/{file_id}/shares", deps.handleCreateResourceShareGrant)
@@ -756,30 +700,6 @@ func NewRouter(deps ServerDeps) http.Handler {
 			r.Get("/resource-collections/{collection_id}/resources", deps.handleListResourceCollectionResources)
 			r.Get("/resource-collections/{collection_id}/download", deps.handleDownloadResourceCollection)
 			r.Delete("/resource-collections/{collection_id}/resources/{file_id}", deps.handleRemoveResourceFromCollection)
-			r.Post("/dataset-snapshots", deps.handleCreateDatasetSnapshot)
-			r.Get("/dataset-snapshots", deps.handleListDatasetSnapshots)
-			r.Delete("/dataset-snapshots/{snapshot_id}", deps.handleDeleteDatasetSnapshot)
-			r.Post("/dataset-snapshots/{snapshot_id}/restore", deps.handleRestoreDatasetSnapshot)
-			r.Get("/dataset-snapshots/{snapshot_id}/shares", deps.handleListDatasetSnapshotShareGrants)
-			r.Post("/dataset-snapshots/{snapshot_id}/shares", deps.handleCreateDatasetSnapshotShareGrant)
-			r.Delete("/dataset-snapshots/{snapshot_id}/shares/{grant_id}", deps.handleRevokeDatasetSnapshotShareGrant)
-			r.Get("/dataset-snapshots/{snapshot_id}/events", deps.handleListDatasetSnapshotEvents)
-			r.Get("/dataset-snapshots/{snapshot_id}", deps.handleGetDatasetSnapshot)
-			r.Post("/data-agent/jobs", deps.handleCreateDataAgentJob)
-			r.Get("/data-agent/jobs", deps.handleListDataAgentJobs)
-			r.Get("/data-agent/jobs/{job_id}", deps.handleGetDataAgentJob)
-			r.Post("/data-agent/jobs/{job_id}/events", deps.handleAppendDataAgentJobEvent)
-			r.Patch("/data-agent/jobs/{job_id}/status", deps.handleUpdateDataAgentJobStatus)
-			r.Post("/data-agent/jobs/{job_id}/control", deps.handleControlDataAgentJob)
-			r.Post("/data-agent/jobs/{job_id}/lease", deps.handleAcquireDataAgentJobLease)
-			r.Patch("/data-agent/jobs/{job_id}/lease", deps.handleRenewDataAgentJobLease)
-			r.Delete("/data-agent/jobs/{job_id}/lease", deps.handleReleaseDataAgentJobLease)
-			// Batch model inference (MegaSeg / RareSpot): submit rides the data-agent backbone;
-			// the worker registers produced results via the outputs endpoint. Progress + cancel
-			// reuse GET /data-agent/jobs/{id} and POST /data-agent/jobs/{id}/control.
-			r.Post("/analysis/batch", deps.handleCreateBatchAnalysisJob)
-			r.Post("/data-agent/jobs/{job_id}/outputs", deps.handleRegisterAnalysisOutputs)
-			r.Get("/runs", deps.handleListRuns)
 			r.Get("/runs/{run_id}", deps.handleGetRun)
 			r.Get("/runs/{run_id}/user-profile", deps.handleGetRunUserProfile)
 			r.Post("/runs/{run_id}/episodic-search", deps.handleEpisodicSearch)
@@ -803,7 +723,6 @@ func NewRouter(deps ServerDeps) http.Handler {
 			r.Get("/runs/{run_id}/artifacts/caption", deps.handleRunArtifactCaption)
 			r.Get("/artifacts/{artifact_id}", deps.handleGetArtifact)
 			r.Get("/artifacts/{artifact_id}/download", deps.handleDownloadArtifact)
-			r.Post("/artifacts/{artifact_id}/promote-resource", deps.handlePromoteArtifactResource)
 			r.Post("/workers/heartbeat", deps.handleWorkerHeartbeat)
 			r.Group(func(r chi.Router) {
 				if deps.WorkOS.Enabled() {
@@ -851,34 +770,12 @@ func NewRouter(deps ServerDeps) http.Handler {
 			r.Get("/training/models/{model_key}/resolve", deps.handleResolveTrainingServingWeights)
 			r.Post("/training/models/{model_key}/canary-observations", deps.handleInsertTrainingCanaryObservation)
 			r.Get("/training/models/{model_key}/canary-observations", deps.handleListTrainingCanaryObservations)
-			r.Get("/training/datasets", deps.handleEmptyTrainingDatasets)
-			r.Post("/training/datasets", deps.handleNotConfigured("training dataset creation is not configured in the Go control plane yet"))
-			r.Get("/training/datasets/{dataset_id}", deps.handleNotConfigured("training datasets are not configured in the Go control plane yet"))
-			r.Post("/training/datasets/{dataset_id}/items", deps.handleNotConfigured("training dataset item assignment is not configured in the Go control plane yet"))
-			r.Post("/training/jobs", deps.handleNotConfigured("training jobs are not configured in the Go control plane yet"))
 			r.Get("/training/jobs/{job_id}", deps.handleGetTrainingJobProgress)
-			r.Post("/training/jobs/{job_id}/control", deps.handleNotConfigured("training job control is not configured in the Go control plane yet"))
-			r.Post("/training/preflight", deps.handleNotConfigured("training preflight is not configured in the Go control plane yet"))
-			r.Post("/inference/jobs", deps.handleNotConfigured("standalone inference jobs are not configured in the Go control plane yet; use V2 chat tools for RareSpot inference"))
-			r.Get("/inference/jobs/{job_id}/result", deps.handleNotConfigured("standalone inference jobs are not configured in the Go control plane yet; use V2 chat tools for RareSpot inference"))
-			r.Post("/segment/sam3/interactive", deps.handleNotConfigured("SAM3 interactive segmentation is not configured in the Go control plane yet; use V2 chat tools for segmentation workflows"))
-			r.Get("/model-health", deps.handleModelHealth)
-			r.Get("/admin/model-health", deps.handleModelHealth)
 			r.Get("/training/domains", deps.handleTrainingDomains)
-			r.Post("/training/domains", deps.handleNotConfigured("training domain creation is not configured in the Go control plane yet"))
 			r.Get("/training/domains/{domain_id}/lineages", deps.handleTrainingLineages)
-			r.Post("/training/lineages/{lineage_id}/fork", deps.handleNotConfigured("training lineage forks are not configured in the Go control plane yet"))
 			r.Get("/training/lineages/{lineage_id}/versions", deps.handleTrainingVersions)
-			r.Post("/training/update-proposals/preview", deps.handleNotConfigured("training update proposals are not configured in the Go control plane yet"))
-			r.Get("/training/update-proposals", deps.handleEmptyTrainingUpdateProposals)
-			r.Post("/training/update-proposals/{proposal_id}/approve", deps.handleNotConfigured("training update proposal decisions are not configured in the Go control plane yet"))
-			r.Post("/training/update-proposals/{proposal_id}/reject", deps.handleNotConfigured("training update proposal decisions are not configured in the Go control plane yet"))
 			r.Post("/training/model-versions/{version_id}/promote", deps.handlePromoteTrainingModelVersionReal)
 			r.Post("/training/model-versions/{version_id}/rollback", deps.handleRollbackTrainingModelVersionReal)
-			r.Get("/training/merge-requests", deps.handleEmptyTrainingMergeRequests)
-			r.Post("/training/merge-requests", deps.handleNotConfigured("training merge requests are not configured in the Go control plane yet"))
-			r.Post("/training/merge-requests/{merge_id}/approve", deps.handleNotConfigured("training merge request decisions are not configured in the Go control plane yet"))
-			r.Post("/training/merge-requests/{merge_id}/reject", deps.handleNotConfigured("training merge request decisions are not configured in the Go control plane yet"))
 		})
 	})
 	return r
@@ -972,37 +869,11 @@ func handleAuthSession(deps ServerDeps) http.HandlerFunc {
 	}
 }
 
-func handleAuthGuest(deps ServerDeps) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if deps.WorkOS.Enabled() {
-			writeError(w, http.StatusForbidden, errors.New("guest auth is disabled when WorkOS auth is enabled"))
-			return
-		}
-		var payload struct {
-			Name        string `json:"name"`
-			Email       string `json:"email"`
-			Affiliation string `json:"affiliation"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil && !errors.Is(err, io.EOF) {
-			writeError(w, http.StatusBadRequest, errors.New("invalid guest auth payload"))
-			return
-		}
-		name := strings.TrimSpace(payload.Name)
-		if name == "" {
-			name = "Guest"
-		}
-		email := strings.TrimSpace(payload.Email)
-		affiliation := strings.TrimSpace(payload.Affiliation)
-		setDevAuthCookie(w, "guest:"+name)
-		writeJSON(w, http.StatusOK, devAuthSession(name, "guest", map[string]any{
-			"name":        name,
-			"email":       email,
-			"affiliation": affiliation,
-		}, deps.DevAdminEnabled))
-	}
-}
-
 func (deps ServerDeps) handleAccountRequest(w http.ResponseWriter, r *http.Request) {
+	if deps.WorkOS.Enabled() {
+		writeError(w, http.StatusForbidden, errors.New("account requests are disabled when WorkOS auth is enabled"))
+		return
+	}
 	accounts, ok := deps.Store.(accountStore)
 	if !ok {
 		writeJSON(w, http.StatusNotImplemented, map[string]any{
@@ -1681,17 +1552,6 @@ func devAuthSessionFromRequest(r *http.Request, adminEnabled bool, credentials *
 				"bisque_linked": false,
 			}
 		}
-		if username, ok := strings.CutPrefix(value, "guest:"); ok {
-			username = strings.TrimSpace(username)
-			if username == "" {
-				username = "Guest"
-			}
-			return devAuthSession(username, "guest", map[string]any{
-				"name":        username,
-				"email":       "",
-				"affiliation": "",
-			}, adminEnabled)
-		}
 		if sessionID, ok := strings.CutPrefix(value, "bisque_session:"); ok {
 			sessionID = strings.TrimSpace(sessionID)
 			if credentials != nil {
@@ -1840,7 +1700,7 @@ func (deps ServerDeps) principalFromRequest(r *http.Request, fallbackUserID stri
 	if principal, ok := deps.workerRunPrincipal(r); ok {
 		return principal
 	}
-	if principal, ok := deps.workerDataAgentPrincipal(r); ok {
+	if principal, ok := deps.workerVideoFramePrincipal(r); ok {
 		return principal
 	}
 	if deps.WorkOS.Enabled() {
@@ -1898,8 +1758,10 @@ func (deps ServerDeps) workerRunPrincipal(r *http.Request) (requestPrincipal, bo
 	return requestPrincipal{UserID: strings.TrimSpace(run.UserID), OrgID: orgID, Role: role}, true
 }
 
-func (deps ServerDeps) workerDataAgentPrincipal(r *http.Request) (requestPrincipal, bool) {
-	if deps.workerRequestAuth(r) != workerAuthValid || !isWorkerDataAgentEndpoint(r) {
+// workerVideoFramePrincipal is the owner the image worker names when it asks for
+// a frame of a video export. Such a request belongs to no run.
+func (deps ServerDeps) workerVideoFramePrincipal(r *http.Request) (requestPrincipal, bool) {
+	if deps.workerRequestAuth(r) != workerAuthValid || r.Method != http.MethodGet || !workerVideoFramePattern.MatchString(r.URL.Path) {
 		return requestPrincipal{}, false
 	}
 	userID := strings.TrimSpace(r.Header.Get("X-Ultra-User-Id"))
@@ -1923,9 +1785,6 @@ func (deps ServerDeps) devCookiePrincipalUserID(r *http.Request) (string, bool) 
 	if value == "" || value == "signed_out" {
 		return "", false
 	}
-	if username, ok := strings.CutPrefix(value, "guest:"); ok {
-		return devPrincipalUserID(username, "guest"), true
-	}
 	if username, ok := strings.CutPrefix(value, "bisque:"); ok {
 		return devPrincipalUserID(username, "bisque"), true
 	}
@@ -1944,19 +1803,10 @@ func (deps ServerDeps) devCookiePrincipalUserID(r *http.Request) (string, bool) 
 }
 
 func devPrincipalUserID(username string, mode string) string {
-	mode = strings.ToLower(strings.TrimSpace(mode))
-	switch mode {
-	case "bisque":
+	if mode == "bisque" {
 		return "bisque:" + devPrincipalIDSegment(username, "local-user")
-	case "guest":
-		segment := devPrincipalIDSegment(username, "guest")
-		if segment == "guest" {
-			return "local-user"
-		}
-		return "guest:" + segment
-	default:
-		return "local-user"
 	}
+	return "local-user"
 }
 
 func devPrincipalIDSegment(value string, fallback string) string {
@@ -2062,7 +1912,6 @@ type upsertThreadRequest struct {
 type createRunRequest struct {
 	UserID                string                 `json:"user_id"`
 	Goal                  string                 `json:"goal"`
-	EvaluationProfile     string                 `json:"evaluation_profile"`
 	RemoteMutationIntents []string               `json:"remote_mutation_intents"`
 	Messages              []domain.ThreadMessage `json:"messages"`
 	FileIDs               []string               `json:"file_ids"`
@@ -2127,11 +1976,6 @@ type runArtifactsResponse struct {
 	RunID     string                  `json:"run_id"`
 	Count     int                     `json:"count"`
 	Artifacts []domain.ArtifactRecord `json:"artifacts"`
-}
-
-type runsResponse struct {
-	Count int                `json:"count"`
-	Runs  []domain.RunRecord `json:"runs"`
 }
 
 type artifactResponse struct {
@@ -2277,32 +2121,6 @@ type bulkLifecycleResourcesResponse struct {
 	Events    []domain.ResourceEventRecord `json:"events"`
 }
 
-type bulkTagResourcesRequest struct {
-	ResourceIDs []string       `json:"resource_ids"`
-	Tags        []string       `json:"tags"`
-	Metadata    domain.JSONMap `json:"metadata"`
-}
-
-type bulkTagResourcesResponse struct {
-	Count     int                          `json:"count"`
-	Resources []resourceRecord             `json:"resources"`
-	Events    []domain.ResourceEventRecord `json:"events"`
-}
-
-type resourceEventsResponse struct {
-	ResourceID string                       `json:"resource_id"`
-	Count      int                          `json:"count"`
-	Events     []domain.ResourceEventRecord `json:"events"`
-}
-
-type resourceEventListResponse struct {
-	Count      int                          `json:"count"`
-	TotalCount int                          `json:"total_count"`
-	Limit      int                          `json:"limit"`
-	Offset     int                          `json:"offset"`
-	Events     []domain.ResourceEventRecord `json:"events"`
-}
-
 type createResourceShareGrantRequest struct {
 	GranteeUserID string         `json:"grantee_user_id"`
 	GranteeOrgID  string         `json:"grantee_org_id"`
@@ -2380,107 +2198,6 @@ type removeResourcesFromCollectionResponse struct {
 	Memberships  []domain.ResourceCollectionMembershipRecord `json:"memberships"`
 }
 
-type createDatasetSnapshotRequest struct {
-	Name               string                               `json:"name"`
-	Description        string                               `json:"description"`
-	SourceCollectionID string                               `json:"source_collection_id"`
-	ResourceIDs        []string                             `json:"resource_ids"`
-	ResourceQuery      *datasetSnapshotResourceQueryRequest `json:"resource_query"`
-	ProjectID          string                               `json:"project_id"`
-	Metadata           domain.JSONMap                       `json:"metadata"`
-}
-
-type datasetSnapshotResourceQueryRequest struct {
-	Query            string                          `json:"q"`
-	Kind             string                          `json:"kind"`
-	Source           string                          `json:"source"`
-	ProjectID        string                          `json:"project_id"`
-	Sharing          string                          `json:"sharing"`
-	Tags             []string                        `json:"tags"`
-	Descriptors      []string                        `json:"descriptors"`
-	MetadataFilters  []domain.ResourceMetadataFilter `json:"metadata_filters"`
-	CreatedAfter     string                          `json:"created_after"`
-	CreatedBefore    string                          `json:"created_before"`
-	ProcessingStatus string                          `json:"processing_status"`
-}
-
-type datasetSnapshotResponse struct {
-	Snapshot  domain.DatasetSnapshotRecord           `json:"snapshot"`
-	Resources []domain.DatasetSnapshotResourceRecord `json:"resources"`
-}
-
-type datasetSnapshotsResponse struct {
-	Count     int                            `json:"count"`
-	Snapshots []domain.DatasetSnapshotRecord `json:"snapshots"`
-}
-
-type datasetSnapshotEventsResponse struct {
-	SnapshotID string                              `json:"snapshot_id"`
-	Count      int                                 `json:"count"`
-	TotalCount int                                 `json:"total_count"`
-	Limit      int                                 `json:"limit"`
-	Offset     int                                 `json:"offset"`
-	Events     []domain.DatasetSnapshotEventRecord `json:"events"`
-}
-
-type datasetSnapshotShareGrantResponse struct {
-	Grant domain.DatasetSnapshotShareGrantRecord `json:"grant"`
-}
-
-type datasetSnapshotShareGrantsResponse struct {
-	Count  int                                      `json:"count"`
-	Grants []domain.DatasetSnapshotShareGrantRecord `json:"grants"`
-}
-
-type createDataAgentJobRequest struct {
-	JobType            string                               `json:"job_type"`
-	ResourceIDs        []string                             `json:"resource_ids"`
-	SourceCollectionID string                               `json:"source_collection_id"`
-	ProjectID          string                               `json:"project_id"`
-	ResourceQuery      *datasetSnapshotResourceQueryRequest `json:"resource_query"`
-	InputSelector      domain.JSONMap                       `json:"input_selector"`
-	Metadata           domain.JSONMap                       `json:"metadata"`
-}
-
-type updateDataAgentJobStatusRequest struct {
-	Status            string         `json:"status"`
-	ProgressCompleted int            `json:"progress_completed"`
-	ProgressTotal     int            `json:"progress_total"`
-	Error             string         `json:"error"`
-	Message           string         `json:"message"`
-	OutputSummary     domain.JSONMap `json:"output_summary"`
-	Metadata          domain.JSONMap `json:"metadata"`
-	EventMetadata     domain.JSONMap `json:"event_metadata"`
-}
-
-type appendDataAgentJobEventRequest struct {
-	EventID   string         `json:"event_id"`
-	EventType string         `json:"event_type"`
-	Message   string         `json:"message"`
-	Metadata  domain.JSONMap `json:"metadata"`
-}
-
-type controlDataAgentJobRequest struct {
-	Action   string         `json:"action"`
-	Reason   string         `json:"reason"`
-	Metadata domain.JSONMap `json:"metadata"`
-}
-
-type dataAgentJobResponse struct {
-	Job    domain.DataAgentJobRecord        `json:"job"`
-	Events []domain.DataAgentJobEventRecord `json:"events"`
-}
-
-type dataAgentJobsResponse struct {
-	Count int                         `json:"count"`
-	Jobs  []domain.DataAgentJobRecord `json:"jobs"`
-}
-
-type promoteArtifactResourceRequest struct {
-	OriginalName string `json:"original_name"`
-	ProjectID    string `json:"project_id"`
-}
-
 type resourceReconcileIssue struct {
 	IssueType   string `json:"issue_type"`
 	Severity    string `json:"severity"`
@@ -2520,24 +2237,23 @@ type adminPlatformKPIs struct {
 }
 
 type RuntimeSummary struct {
-	AppVersion               string  `json:"app_version,omitempty"`
-	StoreBackend             string  `json:"store_backend"`
-	DispatchMode             string  `json:"dispatch_mode"`
-	JobTransport             string  `json:"job_transport"`
-	EventTransport           string  `json:"event_transport"`
-	StubWorkerEnabled        bool    `json:"stub_worker_enabled"`
-	NATSConfigured           bool    `json:"nats_configured"`
-	NATSStream               string  `json:"nats_stream,omitempty"`
-	NATSJobsSubject          string  `json:"nats_jobs_subject,omitempty"`
-	NATSDataAgentJobsSubject string  `json:"nats_data_agent_jobs_subject,omitempty"`
-	NATSEventsSubject        string  `json:"nats_events_subject,omitempty"`
-	NATSCancelSubject        string  `json:"nats_cancel_subject,omitempty"`
-	NATSEventConsumer        string  `json:"nats_event_consumer,omitempty"`
-	ArtifactRoot             string  `json:"artifact_root,omitempty"`
-	UploadRoot               string  `json:"upload_root,omitempty"`
-	RunRecoveryEnabled       bool    `json:"run_recovery_enabled"`
-	RunRecoveryIntervalSecs  float64 `json:"run_recovery_interval_seconds,omitempty"`
-	RunRecoveryBatchLimit    int     `json:"run_recovery_batch_limit,omitempty"`
+	AppVersion              string  `json:"app_version,omitempty"`
+	StoreBackend            string  `json:"store_backend"`
+	DispatchMode            string  `json:"dispatch_mode"`
+	JobTransport            string  `json:"job_transport"`
+	EventTransport          string  `json:"event_transport"`
+	NATSConfigured          bool    `json:"nats_configured"`
+	NATSStream              string  `json:"nats_stream,omitempty"`
+	NATSJobsSubject         string  `json:"nats_jobs_subject,omitempty"`
+	NATSImageJobsSubject    string  `json:"nats_image_jobs_subject,omitempty"`
+	NATSEventsSubject       string  `json:"nats_events_subject,omitempty"`
+	NATSCancelSubject       string  `json:"nats_cancel_subject,omitempty"`
+	NATSEventConsumer       string  `json:"nats_event_consumer,omitempty"`
+	ArtifactRoot            string  `json:"artifact_root,omitempty"`
+	UploadRoot              string  `json:"upload_root,omitempty"`
+	RunRecoveryEnabled      bool    `json:"run_recovery_enabled"`
+	RunRecoveryIntervalSecs float64 `json:"run_recovery_interval_seconds,omitempty"`
+	RunRecoveryBatchLimit   int     `json:"run_recovery_batch_limit,omitempty"`
 }
 
 type adminQueueDiagnostics struct {
@@ -3495,22 +3211,9 @@ func (deps ServerDeps) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	principal := deps.principalFromRequest(r, req.UserID)
-	evaluationProfile, valid := domain.ParseEvaluationProfile(req.EvaluationProfile)
-	if !valid {
-		writeError(w, http.StatusBadRequest, errors.New("evaluation_profile is not a supported protected profile"))
-		return
-	}
 	remoteMutationIntents, valid := domain.ParseRemoteMutationIntents(req.RemoteMutationIntents)
 	if !valid {
 		writeError(w, http.StatusBadRequest, errors.New("remote_mutation_intents contains an unsupported operation"))
-		return
-	}
-	if evaluationProfile != "" && len(remoteMutationIntents) > 0 {
-		writeError(w, http.StatusBadRequest, errors.New("protected evaluation profiles forbid remote mutations"))
-		return
-	}
-	if evaluationProfile != "" && !strings.EqualFold(strings.TrimSpace(principal.Role), "admin") {
-		writeError(w, http.StatusForbidden, errors.New("admin role required for protected evaluation profile"))
 		return
 	}
 	threadID := chi.URLParam(r, "thread_id")
@@ -3547,10 +3250,6 @@ func (deps ServerDeps) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 			selectionContext = domain.CanonicalNoteAccessSelection(rawSelectionContext, storedScope)
 			idempotentNoteReplay = true
 		}
-	}
-	if noteAccessPresent && evaluationProfile != "" {
-		writeError(w, http.StatusBadRequest, errors.New("protected evaluation profiles forbid Notes access"))
-		return
 	}
 	if noteAccessPresent {
 		if fields := incompatibleNoteAccessSelections(req); len(fields) > 0 {
@@ -3607,7 +3306,6 @@ func (deps ServerDeps) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	// Free-form request metadata cannot mint alternate file bindings.
 	delete(runMetadata, "file_ids")
 	delete(runMetadata, "resource_descriptors")
-	delete(runMetadata, domain.EvaluationProfileMetadataKey)
 	delete(runMetadata, domain.RemoteMutationIntentsMetadataKey)
 	delete(runMetadata, domain.BisqueAccountBindingMetadataKey)
 	delete(runMetadata, domain.NotePrivacyLineageMetadataKey)
@@ -3631,7 +3329,6 @@ func (deps ServerDeps) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 		ThreadID:                   threadID,
 		UserID:                     principal.UserID,
 		Goal:                       req.Goal,
-		EvaluationProfile:          evaluationProfile,
 		RemoteMutationIntents:      remoteMutationIntents,
 		Messages:                   req.Messages,
 		FileIDs:                    req.FileIDs,
@@ -3732,7 +3429,7 @@ func (deps ServerDeps) handleUploadFiles(w http.ResponseWriter, r *http.Request)
 		if authority.Worker {
 			record.TrustedSourceRunID = authority.Run.RunID
 		}
-		if err := deps.enforceResourceQuota(r.Context(), principal, record.ProjectID, record.SizeBytes); err != nil {
+		if err := deps.enforceResourceQuota(r.Context(), principal, record.ProjectID, 1, record.SizeBytes); err != nil {
 			if cleanupErr := rollbackUncatalogedUpload(r.Context(), root, record); cleanupErr != nil {
 				slog.ErrorContext(r.Context(), "quota rollback left a retryable upload deletion intent",
 					"resource_id", record.FileID, "error", cleanupErr)
@@ -3796,7 +3493,7 @@ func (deps ServerDeps) handleCreateUploadSession(w http.ResponseWriter, r *http.
 	seenTokens := map[string]bool{}
 	fileInputs := make([]domain.UpsertUploadSessionFileInput, 0, len(req.Files))
 	for _, fileReq := range req.Files {
-		fileToken := safePathToken(fileReq.FileToken)
+		fileToken := resources.SafePathToken(fileReq.FileToken)
 		if fileToken == "" {
 			writeError(w, http.StatusBadRequest, errors.New("file_token is required"))
 			return
@@ -3854,12 +3551,17 @@ func (deps ServerDeps) handleCreateUploadSession(w http.ResponseWriter, r *http.
 	if idempotencyKey != "" {
 		existing, err := sessions.GetUploadSessionByIdempotencyKeyForUser(r.Context(), idempotencyKey, principal.UserID, principal.OrgID)
 		if err == nil {
-			// A still-in-flight session (active/paused) replays so the client resumes it.
-			// A TERMINAL session (completed/canceled) replays ONLY if its committed result
-			// is still live; otherwise the user is re-uploading a file they finished and
-			// then deleted (or a canceled attempt), which must start a FRESH upload — not
-			// 409 against the dead session (the reported "upload session is completed" bug).
-			if !uploadSessionTerminal(existing.Status) || deps.terminalUploadSessionReplayable(r.Context(), sessions, existing) {
+			// An upload that is open goes on. One that is completed answers again as long as all of its files are there. One
+			// that was canceled, or whose files were deleted or damaged since, makes way for a new one.
+			goesOn := !uploadSessionTerminal(existing.Status)
+			if existing.Status == "completed" {
+				goesOn, err = deps.resources.UploadIsStored(r.Context(), existing.SessionID)
+				if err != nil {
+					writeStoreError(w, err)
+					return
+				}
+			}
+			if goesOn {
 				existingFiles, err := sessions.ListUploadSessionFiles(r.Context(), existing.SessionID)
 				if err != nil {
 					writeStoreError(w, err)
@@ -3887,6 +3589,10 @@ func (deps ServerDeps) handleCreateUploadSession(w http.ResponseWriter, r *http.
 			writeStoreError(w, err)
 			return
 		}
+	}
+	if err := deps.enforceResourceQuota(r.Context(), principal, req.ProjectID, uploadResourceCount(fileInputs, bundles), totalBytes); err != nil {
+		writeResourceQuotaError(w, err)
+		return
 	}
 	session, err := sessions.CreateUploadSession(r.Context(), domain.CreateUploadSessionInput{
 		OwnerUserID:        principal.UserID,
@@ -3990,7 +3696,7 @@ func (deps ServerDeps) handleUploadSessionChunk(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusConflict, fmt.Errorf("upload session is %s", session.Status))
 		return
 	}
-	fileToken := safePathToken(chi.URLParam(r, "file_token"))
+	fileToken := resources.SafePathToken(chi.URLParam(r, "file_token"))
 	chunkIndex, err := parseUploadChunkIndex(chi.URLParam(r, "chunk_index"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
@@ -4025,17 +3731,12 @@ func (deps ServerDeps) handleUploadSessionChunk(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	chunkDir := uploadSessionFileStagingDir(root, session.SessionID, fileToken)
-	if err := os.MkdirAll(chunkDir, 0o755); err != nil {
+	if err := os.MkdirAll(deps.resources.FilePieces(session.SessionID, fileToken), 0o755); err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	target := uploadSessionChunkPath(root, session.SessionID, fileToken, chunkIndex)
-	if !pathIsUnderRoot(chunkDir, target) {
-		writeError(w, http.StatusBadRequest, errUnsafeArtifactPath)
-		return
-	}
-	tmp := target + ".tmp-" + safePathToken(domain.NewID("chunk"))
+	target := deps.resources.PiecePath(session.SessionID, fileToken, chunkIndex)
+	tmp := target + ".tmp-" + resources.SafePathToken(domain.NewID("chunk"))
 	destination, err := os.Create(tmp)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
@@ -4156,7 +3857,7 @@ func (deps ServerDeps) handleCompleteUploadSessionFile(w http.ResponseWriter, r 
 		return
 	}
 	principal := deps.principalFromRequest(r, "")
-	fileToken := safePathToken(chi.URLParam(r, "file_token"))
+	fileToken := resources.SafePathToken(chi.URLParam(r, "file_token"))
 	file, err := uploadSessionFileForToken(r.Context(), sessions, session.SessionID, fileToken)
 	if err != nil {
 		writeStoreError(w, err)
@@ -4196,7 +3897,7 @@ func (deps ServerDeps) handleCompleteUploadSessionFile(w http.ResponseWriter, r 
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	if err := deps.enforceResourceQuota(r.Context(), principal, session.ProjectID, file.SizeBytes); err != nil {
+	if err := deps.enforceResourceQuota(r.Context(), principal, session.ProjectID, 1, file.SizeBytes); err != nil {
 		writeResourceQuotaError(w, err)
 		return
 	}
@@ -4204,11 +3905,11 @@ func (deps ServerDeps) handleCompleteUploadSessionFile(w http.ResponseWriter, r 
 	resourceID := domain.NewID("file")
 	originalName := safeOriginalFilename(file.OriginalName)
 	target := filepath.Join(root, resourceID+"__"+originalName)
-	if !pathIsUnderRoot(root, target) {
+	if !resources.PathIsUnderRoot(root, target) {
 		writeError(w, http.StatusInternalServerError, errUnsafeArtifactPath)
 		return
 	}
-	tmp := target + ".tmp-" + safePathToken(domain.NewID("commit"))
+	tmp := target + ".tmp-" + resources.SafePathToken(domain.NewID("commit"))
 	destination, err := os.Create(tmp)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
@@ -4217,14 +3918,7 @@ func (deps ServerDeps) handleCompleteUploadSessionFile(w http.ResponseWriter, r 
 	hasher := sha256.New()
 	var written int64
 	for _, chunk := range chunks {
-		chunkPath, err := uploadSessionChunkLocalPath(root, session.SessionID, chunk)
-		if err != nil {
-			_ = destination.Close()
-			_ = os.Remove(tmp)
-			writeError(w, http.StatusInternalServerError, err)
-			return
-		}
-		source, err := os.Open(chunkPath)
+		source, err := os.Open(deps.resources.PiecePath(session.SessionID, file.FileToken, chunk.ChunkIndex))
 		if err != nil {
 			_ = destination.Close()
 			_ = os.Remove(tmp)
@@ -4260,7 +3954,7 @@ func (deps ServerDeps) handleCompleteUploadSessionFile(w http.ResponseWriter, r 
 		}
 		written += n
 	}
-	closeErr := destination.Close()
+	closeErr := errors.Join(destination.Sync(), destination.Close()) // the pieces are removed soon
 	if closeErr != nil {
 		_ = os.Remove(tmp)
 		writeError(w, http.StatusInternalServerError, closeErr)
@@ -4297,24 +3991,15 @@ func (deps ServerDeps) handleCompleteUploadSessionFile(w http.ResponseWriter, r 
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
-		session, completedFile, err := completeUploadSessionStoreState(r.Context(), sessions, session, file, bundle.ID, computedSHA)
+		session, completedFile, err := deps.finishUploadSessionFile(r.Context(), sessions, session, file, bundle.ID, computedSHA, principal)
 		if err != nil {
 			writeStoreError(w, err)
 			return
 		}
-		deps.recordUploadSessionFileCompleted(r.Context(), session, completedFile, principal)
 		writeJSON(w, http.StatusOK, uploadSessionFileCompleteResponse{
-			Session: session,
-			File:    completedFile,
-			Resource: uploadedFileRecord{
-				FileID:       bundle.ID,
-				OriginalName: bundle.Name,
-				ContentType:  "application/octet-stream",
-				SizeBytes:    file.SizeBytes,
-				SHA256:       computedSHA,
-				ProjectID:    session.ProjectID,
-				Principal:    principal.record(),
-			},
+			Session:  session,
+			File:     completedFile,
+			Resource: bundleMemberRecord(session, completedFile, bundle, principal),
 		})
 		return
 	}
@@ -4327,14 +4012,18 @@ func (deps ServerDeps) handleCompleteUploadSessionFile(w http.ResponseWriter, r 
 	if dedupe, ok := deps.Store.(resourceDedupeStore); ok {
 		existing, err := dedupe.FindActiveResourceByShaForUser(r.Context(), principal.UserID, principal.OrgID, computedSHA, file.SizeBytes)
 		if err == nil {
+			err = mendStoredFile(r.Context(), root, existing, tmp)
 			_ = os.Remove(tmp)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err)
+				return
+			}
 			record := deps.uploadedFileRecordFromCatalog(root, existing)
-			session, completedFile, err := completeUploadSessionStoreState(r.Context(), sessions, session, file, record.FileID, computedSHA)
+			session, completedFile, err := deps.finishUploadSessionFile(r.Context(), sessions, session, file, record.FileID, computedSHA, principal)
 			if err != nil {
 				writeStoreError(w, err)
 				return
 			}
-			deps.recordUploadSessionFileCompleted(r.Context(), session, completedFile, principal)
 			deps.recordResourceEvent(r.Context(), record.FileID, principal, "resource.upload_deduplicated", domain.JSONMap{
 				"upload_session_id": session.SessionID,
 				"file_token":        file.FileToken,
@@ -4386,12 +4075,11 @@ func (deps ServerDeps) handleCompleteUploadSessionFile(w http.ResponseWriter, r 
 		return
 	}
 
-	session, completedFile, err := completeUploadSessionStoreState(r.Context(), sessions, session, file, resourceID, computedSHA)
+	session, completedFile, err := deps.finishUploadSessionFile(r.Context(), sessions, session, file, resourceID, computedSHA, principal)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	deps.recordUploadSessionFileCompleted(r.Context(), session, completedFile, principal)
 	writeJSON(w, http.StatusOK, uploadSessionFileCompleteResponse{Session: session, File: completedFile, Resource: record})
 }
 
@@ -4496,7 +4184,7 @@ func (deps ServerDeps) handleFinalizeUploadBundle(w http.ResponseWriter, r *http
 		// Enforce quota again on the final physical tree size so the generated
 		// manifest overhead and the aggregate member bytes are both charged.
 		if err := deps.enforceResourceQuota(
-			r.Context(), principal, session.ProjectID, bundle.identity.SizeBytes,
+			r.Context(), principal, session.ProjectID, 1, bundle.identity.SizeBytes,
 		); err != nil {
 			writeResourceQuotaError(w, err)
 			return
@@ -4587,10 +4275,40 @@ var uploadBundleLocks keyedMutex
 // same bytes cannot both miss dedup and create duplicate resources.
 var uploadContentLocks keyedMutex
 
+// mendStoredFile gives a resource its content back if its file is missing or cut off. The new file has the same bytes.
+func mendStoredFile(ctx context.Context, rootPath string, resource domain.ResourceRecord, file string) error {
+	place, err := resources.SourcePath(rootPath, resource)
+	if err != nil {
+		return nil // it is not kept in the upload folder
+	}
+	root, err := os.OpenRoot(rootPath)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if size, found := resources.SizeOnDisk(root, place); found && size == resource.SizeBytes {
+		return nil
+	}
+	lock, err := acquireResourceLifecycleLock(ctx, root, resource.ResourceID, "")
+	if err != nil {
+		return err
+	}
+	defer lock.release()
+	if err = validateManagedSourcePath(root, place, true); err == nil {
+		err = os.Rename(file, filepath.Join(rootPath, place))
+	}
+	if err != nil {
+		return err
+	}
+	slog.WarnContext(ctx, "the file of a resource was missing or cut off; an upload of the same content has replaced it", "resource_id", resource.ResourceID)
+	return nil
+}
+
 // respondUploadFileAlreadyCompleted writes the already-committed resource for a
 // completed upload file and reports whether it handled the response. Used both on
 // the lock-free fast path (a client polling a finished file) and again under the
 // completion lock (the loser of a completion race observes the committed state).
+// Pieces that are left of the file go with the sweep.
 func (deps ServerDeps) respondUploadFileAlreadyCompleted(w http.ResponseWriter, r *http.Request, root string, session domain.UploadSessionRecord, file domain.UploadSessionFileRecord, principal requestPrincipal) bool {
 	if file.Status != "completed" {
 		return false
@@ -4604,26 +4322,23 @@ func (deps ServerDeps) respondUploadFileAlreadyCompleted(w http.ResponseWriter, 
 		writeError(w, http.StatusConflict, errors.New("upload session file is already completed"))
 		return true
 	}
+	var record uploadedFileRecord
 	resource, err := catalog.GetResourceForUser(r.Context(), file.ResourceID, principal.UserID, principal.OrgID)
-	if err != nil {
+	if err == nil {
+		record = deps.uploadedFileRecordFromCatalog(root, resource)
+	} else if _, bundle, isMember := bundleMemberTarget(root, session, file); isMember && errors.Is(err, store.ErrNotFound) {
+		// The folder this file belongs to becomes a resource only when it is finalized.
+		record = bundleMemberRecord(session, file, bundle, principal)
+	} else {
 		writeStoreError(w, err)
 		return true
 	}
-	writeJSON(w, http.StatusOK, uploadSessionFileCompleteResponse{
-		Session:  session,
-		File:     file,
-		Resource: deps.uploadedFileRecordFromCatalog(root, resource),
-	})
+	writeJSON(w, http.StatusOK, uploadSessionFileCompleteResponse{Session: session, File: file, Resource: record})
 	return true
 }
 
 func (deps ServerDeps) handleCancelUploadSession(w http.ResponseWriter, r *http.Request) {
 	if !deps.ready(w) {
-		return
-	}
-	root, err := deps.resolvedUploadRoot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
 	sessions, ok := deps.uploadSessionStore()
@@ -4663,7 +4378,7 @@ func (deps ServerDeps) handleCancelUploadSession(w http.ResponseWriter, r *http.
 		return
 	}
 	deps.recordUploadSessionEvent(r.Context(), session, deps.principalFromRequest(r, ""), "upload_session.canceled", nil)
-	_ = os.RemoveAll(uploadSessionStagingRoot(root, session.SessionID))
+	deps.resources.RemoveUploadPieces(r.Context(), session.SessionID)
 	response, err := uploadSessionState(r.Context(), sessions, session)
 	if err != nil {
 		writeStoreError(w, err)
@@ -4746,34 +4461,6 @@ func uploadSessionTerminal(status string) bool {
 	default:
 		return false
 	}
-}
-
-// terminalUploadSessionReplayable reports whether a terminal session's committed result
-// is still live, so an idempotency-key replay should return it (idempotent retry / dedup)
-// rather than start a fresh upload. True only for a fully-completed session whose every
-// committed file still resolves to an active resource; a canceled session, or one whose
-// resource was soft-deleted, is NOT replayable and must be superseded by a fresh upload.
-func (deps ServerDeps) terminalUploadSessionReplayable(ctx context.Context, sessions uploadSessionStore, session domain.UploadSessionRecord) bool {
-	if session.Status != "completed" {
-		return false // canceled has no committed result to replay
-	}
-	catalog, ok := deps.Store.(resourceCatalogStore)
-	if !ok {
-		return false
-	}
-	files, err := sessions.ListUploadSessionFiles(ctx, session.SessionID)
-	if err != nil || len(files) == 0 {
-		return false
-	}
-	for _, file := range files {
-		if file.Status != "completed" || strings.TrimSpace(file.ResourceID) == "" {
-			return false
-		}
-		if _, err := catalog.GetResourceForUser(ctx, file.ResourceID, session.OwnerUserID, session.OwnerOrgID); err != nil {
-			return false // the committed resource is gone / soft-deleted -> supersede
-		}
-	}
-	return true
 }
 
 func (deps ServerDeps) uploadSessionForRequest(r *http.Request, sessions uploadSessionStore) (domain.UploadSessionRecord, error) {
@@ -4868,7 +4555,7 @@ type pooledCopyWriter struct {
 }
 
 func uploadSessionFileByToken(files []domain.UploadSessionFileRecord, fileToken string) (domain.UploadSessionFileRecord, bool) {
-	fileToken = safePathToken(fileToken)
+	fileToken = resources.SafePathToken(fileToken)
 	for _, file := range files {
 		if file.FileToken == fileToken {
 			return file, true
@@ -4878,7 +4565,7 @@ func uploadSessionFileByToken(files []domain.UploadSessionFileRecord, fileToken 
 }
 
 func uploadSessionFileForToken(ctx context.Context, sessions uploadSessionStore, sessionID string, fileToken string) (domain.UploadSessionFileRecord, error) {
-	fileToken = safePathToken(fileToken)
+	fileToken = resources.SafePathToken(fileToken)
 	if lookup, ok := sessions.(uploadSessionFileLookupStore); ok {
 		return lookup.GetUploadSessionFile(ctx, sessionID, fileToken)
 	}
@@ -5007,6 +4694,25 @@ func uploadSessionFileInput(file domain.UploadSessionFileRecord) domain.UpsertUp
 		CompletedAt:    file.CompletedAt,
 		Metadata:       file.Metadata,
 	}
+}
+
+// finishUploadSessionFile records that a file of the upload is stored as resourceID, and removes its pieces.
+func (deps ServerDeps) finishUploadSessionFile(ctx context.Context, sessions uploadSessionStore, session domain.UploadSessionRecord, file domain.UploadSessionFileRecord, resourceID string, computedSHA string, principal requestPrincipal) (domain.UploadSessionRecord, domain.UploadSessionFileRecord, error) {
+	session, file, err := completeUploadSessionStoreState(ctx, sessions, session, file, resourceID, computedSHA)
+	if err != nil {
+		return session, file, err
+	}
+	deps.recordUploadSessionFileCompleted(ctx, session, file, principal)
+	deps.removeStoredFilePieces(ctx, session, file)
+	return session, file, nil
+}
+
+func (deps ServerDeps) removeStoredFilePieces(ctx context.Context, session domain.UploadSessionRecord, file domain.UploadSessionFileRecord) {
+	if session.Status == "completed" {
+		deps.resources.RemoveUploadPieces(ctx, session.SessionID)
+		return
+	}
+	deps.resources.RemoveFilePieces(ctx, session.SessionID, file.FileToken)
 }
 
 func completeUploadSessionStoreState(ctx context.Context, sessions uploadSessionStore, session domain.UploadSessionRecord, file domain.UploadSessionFileRecord, resourceID string, computedSHA string) (domain.UploadSessionRecord, domain.UploadSessionFileRecord, error) {
@@ -5841,840 +5547,6 @@ func (deps ServerDeps) handleListResourceCollectionResources(w http.ResponseWrit
 	writeJSON(w, http.StatusOK, resourcesResponse{Count: page.TotalCount, Resources: records})
 }
 
-func (deps ServerDeps) handleCreateDatasetSnapshot(w http.ResponseWriter, r *http.Request) {
-	snapshots, ok := deps.datasetSnapshotStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "dataset snapshots are not configured"})
-		return
-	}
-	var req createDatasetSnapshotRequest
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	name := strings.TrimSpace(req.Name)
-	if name == "" {
-		writeError(w, http.StatusBadRequest, errors.New("snapshot name is required"))
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	sourceCollectionID := strings.TrimSpace(req.SourceCollectionID)
-	resourceIDs := uniqueTrimmedStringValues(req.ResourceIDs)
-	resourceQuery := datasetSnapshotResourceQueryFromRequest(req.ResourceQuery)
-	if len(resourceIDs) == 0 && sourceCollectionID != "" && resourceQuery == nil {
-		collections, ok := deps.resourceCollectionStore()
-		if !ok {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource collections are not configured"})
-			return
-		}
-		page, err := collections.ListResourcesForCollectionForUser(r.Context(), domain.ResourceCollectionResourceListInput{
-			CollectionID: sourceCollectionID,
-			UserID:       principal.UserID,
-			OrgID:        principal.OrgID,
-			Limit:        uploadSessionMaxFilesPerBatch,
-		})
-		if err != nil {
-			writeStoreError(w, err)
-			return
-		}
-		if page.TotalCount > len(page.Resources) {
-			writeError(w, http.StatusBadRequest, errors.New("source collection contains too many resources to snapshot in one request"))
-			return
-		}
-		resourceIDs = make([]string, 0, len(page.Resources))
-		for _, resource := range page.Resources {
-			resourceIDs = append(resourceIDs, resource.ResourceID)
-		}
-	}
-	if len(resourceIDs) == 0 && sourceCollectionID == "" && resourceQuery == nil {
-		writeError(w, http.StatusBadRequest, errors.New("resource_ids, source_collection_id, or resource_query is required"))
-		return
-	}
-	projectID := strings.TrimSpace(req.ProjectID)
-	if projectID == "" && resourceQuery != nil {
-		projectID = strings.TrimSpace(resourceQuery.ProjectID)
-	}
-	snapshot, entries, err := snapshots.CreateDatasetSnapshot(r.Context(), domain.CreateDatasetSnapshotInput{
-		OwnerUserID:        principal.UserID,
-		OwnerOrgID:         principal.OrgID,
-		OwnerRole:          principal.Role,
-		ProjectID:          projectID,
-		SourceCollectionID: sourceCollectionID,
-		Name:               name,
-		Description:        strings.TrimSpace(req.Description),
-		ResourceIDs:        resourceIDs,
-		ResourceQuery:      resourceQuery,
-		CreatedByUserID:    principal.UserID,
-		CreatedAt:          domain.Now(),
-		Metadata:           mapOrEmptyJSON(req.Metadata),
-	})
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	for _, entry := range entries {
-		deps.recordResourceEvent(r.Context(), entry.ResourceID, principal, "resource.dataset_snapshotted", domain.JSONMap{
-			"snapshot_id":          snapshot.SnapshotID,
-			"snapshot_name":        snapshot.Name,
-			"source_collection_id": snapshot.SourceCollectionID,
-		})
-	}
-	writeJSON(w, http.StatusCreated, datasetSnapshotResponse{Snapshot: snapshot, Resources: entries})
-}
-
-func (deps ServerDeps) handleListDatasetSnapshots(w http.ResponseWriter, r *http.Request) {
-	snapshots, ok := deps.datasetSnapshotStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "dataset snapshots are not configured"})
-		return
-	}
-	status, err := parseResourceLifecycleStatus(r)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err)
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	page, err := snapshots.ListDatasetSnapshotsForUser(r.Context(), domain.DatasetSnapshotListInput{
-		UserID:             principal.UserID,
-		OrgID:              principal.OrgID,
-		Query:              strings.TrimSpace(r.URL.Query().Get("q")),
-		ProjectID:          strings.TrimSpace(r.URL.Query().Get("project_id")),
-		SourceCollectionID: strings.TrimSpace(r.URL.Query().Get("source_collection_id")),
-		Status:             status,
-		Limit:              clampLimit(parseLimit(r, 200), 1000),
-		Offset:             parseOffset(r),
-	})
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, datasetSnapshotsResponse{Count: page.TotalCount, Snapshots: page.Snapshots})
-}
-
-func (deps ServerDeps) handleDeleteDatasetSnapshot(w http.ResponseWriter, r *http.Request) {
-	snapshots, ok := deps.datasetSnapshotStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "dataset snapshots are not configured"})
-		return
-	}
-	snapshotID := strings.TrimSpace(chi.URLParam(r, "snapshot_id"))
-	if snapshotID == "" {
-		writeError(w, http.StatusBadRequest, errors.New("dataset snapshot id is required"))
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	deletedAt := domain.Now()
-	snapshot, entries, err := snapshots.SoftDeleteDatasetSnapshotForUser(r.Context(), snapshotID, principal.UserID, principal.OrgID, deletedAt)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	for _, entry := range entries {
-		deps.recordResourceEvent(r.Context(), entry.ResourceID, principal, "resource.dataset_snapshot_deleted", domain.JSONMap{
-			"snapshot_id":          snapshot.SnapshotID,
-			"snapshot_name":        snapshot.Name,
-			"project_id":           snapshot.ProjectID,
-			"source_collection_id": snapshot.SourceCollectionID,
-			"deleted_at":           deletedAt.UTC().Format(time.RFC3339Nano),
-			"resource_count":       snapshot.ResourceCount,
-			"audited_count":        len(entries),
-			"source":               "dataset_snapshot_lifecycle",
-		})
-	}
-	writeJSON(w, http.StatusOK, datasetSnapshotResponse{Snapshot: snapshot, Resources: entries})
-}
-
-func (deps ServerDeps) handleRestoreDatasetSnapshot(w http.ResponseWriter, r *http.Request) {
-	snapshots, ok := deps.datasetSnapshotStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "dataset snapshots are not configured"})
-		return
-	}
-	snapshotID := strings.TrimSpace(chi.URLParam(r, "snapshot_id"))
-	if snapshotID == "" {
-		writeError(w, http.StatusBadRequest, errors.New("dataset snapshot id is required"))
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	restoredAt := domain.Now()
-	snapshot, entries, err := snapshots.RestoreDatasetSnapshotForUser(r.Context(), snapshotID, principal.UserID, principal.OrgID, restoredAt)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	for _, entry := range entries {
-		deps.recordResourceEvent(r.Context(), entry.ResourceID, principal, "resource.dataset_snapshot_restored", domain.JSONMap{
-			"snapshot_id":          snapshot.SnapshotID,
-			"snapshot_name":        snapshot.Name,
-			"project_id":           snapshot.ProjectID,
-			"source_collection_id": snapshot.SourceCollectionID,
-			"restored_at":          restoredAt.UTC().Format(time.RFC3339Nano),
-			"resource_count":       snapshot.ResourceCount,
-			"audited_count":        len(entries),
-			"source":               "dataset_snapshot_lifecycle",
-		})
-	}
-	writeJSON(w, http.StatusOK, datasetSnapshotResponse{Snapshot: snapshot, Resources: entries})
-}
-
-func (deps ServerDeps) handleGetDatasetSnapshot(w http.ResponseWriter, r *http.Request) {
-	snapshots, ok := deps.datasetSnapshotStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "dataset snapshots are not configured"})
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	snapshot, entries, err := snapshots.GetDatasetSnapshotForUser(r.Context(), chi.URLParam(r, "snapshot_id"), principal.UserID, principal.OrgID)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, datasetSnapshotResponse{Snapshot: snapshot, Resources: entries})
-}
-
-func (deps ServerDeps) handleListDatasetSnapshotEvents(w http.ResponseWriter, r *http.Request) {
-	events, ok := deps.Store.(datasetSnapshotEventStore)
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "dataset snapshot events are not configured"})
-		return
-	}
-	snapshotID := strings.TrimSpace(chi.URLParam(r, "snapshot_id"))
-	if snapshotID == "" {
-		writeError(w, http.StatusBadRequest, errors.New("dataset snapshot id is required"))
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	limit := clampLimit(parseLimit(r, 200), 1000)
-	offset := parseOffset(r)
-	page, err := events.ListDatasetSnapshotEventsForUser(r.Context(), domain.DatasetSnapshotEventListInput{
-		SnapshotID:  snapshotID,
-		UserID:      principal.UserID,
-		OrgID:       principal.OrgID,
-		EventType:   strings.TrimSpace(r.URL.Query().Get("event_type")),
-		ActorUserID: strings.TrimSpace(r.URL.Query().Get("actor_user_id")),
-		Limit:       limit,
-		Offset:      offset,
-	})
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, datasetSnapshotEventsResponse{
-		SnapshotID: snapshotID,
-		Count:      len(page.Events),
-		TotalCount: page.TotalCount,
-		Limit:      page.Limit,
-		Offset:     page.Offset,
-		Events:     page.Events,
-	})
-}
-
-func (deps ServerDeps) handleCreateDatasetSnapshotShareGrant(w http.ResponseWriter, r *http.Request) {
-	shareGrants, ok := deps.Store.(datasetSnapshotShareGrantStore)
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "dataset snapshot sharing is not configured"})
-		return
-	}
-	var request createResourceShareGrantRequest
-	if !decodeJSON(w, r, &request) {
-		return
-	}
-	snapshotID := strings.TrimSpace(chi.URLParam(r, "snapshot_id"))
-	if snapshotID == "" {
-		writeError(w, http.StatusBadRequest, errors.New("dataset snapshot id is required"))
-		return
-	}
-	role := strings.TrimSpace(request.Role)
-	if role == "" {
-		role = "read"
-	}
-	if role != "read" {
-		writeError(w, http.StatusBadRequest, fmt.Errorf("unsupported dataset snapshot share role %q", role))
-		return
-	}
-	granteeUserID := strings.TrimSpace(request.GranteeUserID)
-	granteeOrgID := strings.TrimSpace(request.GranteeOrgID)
-	if granteeUserID == "" && granteeOrgID == "" {
-		writeError(w, http.StatusBadRequest, errors.New("grantee_user_id or grantee_org_id is required"))
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	grant, err := shareGrants.CreateDatasetSnapshotShareGrant(r.Context(), domain.CreateDatasetSnapshotShareGrantInput{
-		SnapshotID:      snapshotID,
-		OwnerUserID:     principal.UserID,
-		OwnerOrgID:      principal.OrgID,
-		OwnerRole:       principal.Role,
-		GranteeUserID:   granteeUserID,
-		GranteeOrgID:    granteeOrgID,
-		Role:            role,
-		Status:          "active",
-		CreatedByUserID: principal.UserID,
-		CreatedAt:       domain.Now(),
-		Metadata:        request.Metadata,
-	})
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, datasetSnapshotShareGrantResponse{Grant: grant})
-}
-
-func (deps ServerDeps) handleListDatasetSnapshotShareGrants(w http.ResponseWriter, r *http.Request) {
-	shareGrants, ok := deps.Store.(datasetSnapshotShareGrantStore)
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "dataset snapshot sharing is not configured"})
-		return
-	}
-	snapshotID := strings.TrimSpace(chi.URLParam(r, "snapshot_id"))
-	if snapshotID == "" {
-		writeError(w, http.StatusBadRequest, errors.New("dataset snapshot id is required"))
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	grants, err := shareGrants.ListDatasetSnapshotShareGrants(r.Context(), domain.ListDatasetSnapshotShareGrantsInput{
-		SnapshotID:  snapshotID,
-		OwnerUserID: principal.UserID,
-		OwnerOrgID:  principal.OrgID,
-		Status:      strings.TrimSpace(r.URL.Query().Get("status")),
-		Limit:       clampLimit(parseLimit(r, 200), 1000),
-	})
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, datasetSnapshotShareGrantsResponse{Count: len(grants), Grants: grants})
-}
-
-func (deps ServerDeps) handleRevokeDatasetSnapshotShareGrant(w http.ResponseWriter, r *http.Request) {
-	shareGrants, ok := deps.Store.(datasetSnapshotShareGrantStore)
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "dataset snapshot sharing is not configured"})
-		return
-	}
-	snapshotID := strings.TrimSpace(chi.URLParam(r, "snapshot_id"))
-	grantID := strings.TrimSpace(chi.URLParam(r, "grant_id"))
-	if snapshotID == "" || grantID == "" {
-		writeError(w, http.StatusBadRequest, errors.New("dataset snapshot id and grant id are required"))
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	grant, err := shareGrants.RevokeDatasetSnapshotShareGrant(r.Context(), domain.RevokeDatasetSnapshotShareGrantInput{
-		SnapshotID:      snapshotID,
-		GrantID:         grantID,
-		OwnerUserID:     principal.UserID,
-		OwnerOrgID:      principal.OrgID,
-		RevokedByUserID: principal.UserID,
-		RevokedAt:       domain.Now(),
-	})
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, datasetSnapshotShareGrantResponse{Grant: grant})
-}
-
-func (deps ServerDeps) handleCreateDataAgentJob(w http.ResponseWriter, r *http.Request) {
-	jobs, ok := deps.dataAgentJobStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "data agent jobs are not configured"})
-		return
-	}
-	root, err := deps.resolvedUploadRoot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	if err := deps.ensureUploadCatalogMigrated(r.Context(), root); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	var req createDataAgentJobRequest
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	jobType, err := normalizeDataAgentJobType(req.JobType)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err)
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	sourceCollectionID := strings.TrimSpace(req.SourceCollectionID)
-	resourceIDs := uniqueTrimmedStringValues(req.ResourceIDs)
-	resourceQuery := datasetSnapshotResourceQueryFromRequest(req.ResourceQuery)
-	if len(resourceIDs) == 0 && sourceCollectionID != "" && resourceQuery == nil {
-		collections, ok := deps.resourceCollectionStore()
-		if !ok {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource collections are not configured"})
-			return
-		}
-		page, err := collections.ListResourcesForCollectionForUser(r.Context(), domain.ResourceCollectionResourceListInput{
-			CollectionID: sourceCollectionID,
-			UserID:       principal.UserID,
-			OrgID:        principal.OrgID,
-			Limit:        uploadSessionMaxFilesPerBatch,
-		})
-		if err != nil {
-			writeStoreError(w, err)
-			return
-		}
-		if page.TotalCount > len(page.Resources) {
-			writeError(w, http.StatusBadRequest, errors.New("source collection contains too many resources for one data-agent job"))
-			return
-		}
-		resourceIDs = make([]string, 0, len(page.Resources))
-		for _, resource := range page.Resources {
-			resourceIDs = append(resourceIDs, resource.ResourceID)
-		}
-	}
-	if len(resourceIDs) == 0 && sourceCollectionID == "" && resourceQuery == nil {
-		writeError(w, http.StatusBadRequest, errors.New("resource_ids, source_collection_id, or resource_query is required"))
-		return
-	}
-	resourceCount := len(resourceIDs)
-	if len(resourceIDs) == 0 && resourceQuery != nil {
-		resourceCount, err = deps.countDataAgentQueryResources(r.Context(), principal, sourceCollectionID, resourceQuery)
-		if err != nil {
-			writeStoreError(w, err)
-			return
-		}
-		if resourceCount > domain.DataAgentQueryResourceHardLimit {
-			writeError(w, http.StatusBadRequest, fmt.Errorf("resource query matched %d resources, above one data-agent job limit %d", resourceCount, domain.DataAgentQueryResourceHardLimit))
-			return
-		}
-	}
-	inputSelector := mapOrEmptyJSON(req.InputSelector)
-	if len(resourceIDs) > 0 {
-		inputSelector["resource_ids"] = append([]string(nil), resourceIDs...)
-	}
-	if sourceCollectionID != "" {
-		inputSelector["source_collection_id"] = sourceCollectionID
-	}
-	if resourceQuery != nil {
-		inputSelector["resource_query"] = datasetSnapshotResourceQuerySelector(resourceQuery)
-	}
-	job, err := jobs.CreateDataAgentJob(r.Context(), domain.CreateDataAgentJobInput{
-		OwnerUserID:     principal.UserID,
-		OwnerOrgID:      principal.OrgID,
-		OwnerRole:       principal.Role,
-		ProjectID:       strings.TrimSpace(req.ProjectID),
-		JobType:         jobType,
-		Status:          "queued",
-		ResourceIDs:     resourceIDs,
-		ResourceCount:   resourceCount,
-		InputSelector:   inputSelector,
-		CreatedByUserID: principal.UserID,
-		CreatedAt:       domain.Now(),
-		Metadata:        mapOrEmptyJSON(req.Metadata),
-	})
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	for _, resourceID := range resourceIDs {
-		deps.recordResourceEvent(r.Context(), resourceID, principal, "resource.data_agent_job_queued", domain.JSONMap{
-			"job_id":               job.JobID,
-			"job_type":             job.JobType,
-			"source_collection_id": sourceCollectionID,
-		})
-	}
-	if err := deps.dispatchDataAgentJob(r.Context(), jobs, job, principal); err != nil {
-		writeError(w, http.StatusServiceUnavailable, err)
-		return
-	}
-	events, err := jobs.ListDataAgentJobEvents(r.Context(), job.JobID, principal.UserID, principal.OrgID, parseLimit(r, 200))
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusAccepted, dataAgentJobResponse{Job: job, Events: events})
-}
-
-func (deps ServerDeps) countDataAgentQueryResources(ctx context.Context, principal requestPrincipal, sourceCollectionID string, query *domain.DatasetSnapshotResourceQuery) (int, error) {
-	if query == nil {
-		return 0, nil
-	}
-	if sourceCollectionID != "" {
-		collections, ok := deps.resourceCollectionStore()
-		if !ok {
-			return 0, errors.New("resource collections are not configured")
-		}
-		page, err := collections.ListResourcesForCollectionForUser(ctx, domain.ResourceCollectionResourceListInput{
-			CollectionID:     sourceCollectionID,
-			UserID:           principal.UserID,
-			OrgID:            principal.OrgID,
-			Query:            query.Query,
-			Kind:             query.Kind,
-			Source:           query.Source,
-			ProjectID:        query.ProjectID,
-			Sharing:          query.Sharing,
-			Tags:             query.Tags,
-			Descriptors:      query.Descriptors,
-			MetadataFilters:  query.MetadataFilters,
-			CreatedAfter:     query.CreatedAfter,
-			CreatedBefore:    query.CreatedBefore,
-			ProcessingStatus: query.ProcessingStatus,
-			Limit:            1,
-		})
-		if err != nil {
-			return 0, err
-		}
-		return page.TotalCount, nil
-	}
-	catalog, ok := deps.resourceCatalogStore()
-	if !ok {
-		return 0, errors.New("resource catalog is not configured")
-	}
-	page, err := catalog.ListResourcesForUser(ctx, domain.ResourceListInput{
-		UserID:           principal.UserID,
-		OrgID:            principal.OrgID,
-		Query:            query.Query,
-		Kind:             query.Kind,
-		Source:           query.Source,
-		ProjectID:        query.ProjectID,
-		Sharing:          query.Sharing,
-		Tags:             query.Tags,
-		Descriptors:      query.Descriptors,
-		MetadataFilters:  query.MetadataFilters,
-		CreatedAfter:     query.CreatedAfter,
-		CreatedBefore:    query.CreatedBefore,
-		ProcessingStatus: query.ProcessingStatus,
-		Limit:            1,
-	})
-	if err != nil {
-		return 0, err
-	}
-	return page.TotalCount, nil
-}
-
-func (deps ServerDeps) handleListDataAgentJobs(w http.ResponseWriter, r *http.Request) {
-	jobs, ok := deps.dataAgentJobStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "data agent jobs are not configured"})
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	page, err := jobs.ListDataAgentJobsForUser(r.Context(), domain.DataAgentJobListInput{
-		UserID:    principal.UserID,
-		OrgID:     principal.OrgID,
-		JobType:   strings.ToLower(strings.TrimSpace(r.URL.Query().Get("job_type"))),
-		Status:    strings.ToLower(strings.TrimSpace(r.URL.Query().Get("status"))),
-		ProjectID: strings.TrimSpace(r.URL.Query().Get("project_id")),
-		Limit:     parseLimit(r, 200),
-		Offset:    parseOffset(r),
-	})
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, dataAgentJobsResponse{Count: page.TotalCount, Jobs: page.Jobs})
-}
-
-func (deps ServerDeps) handleGetDataAgentJob(w http.ResponseWriter, r *http.Request) {
-	jobs, ok := deps.dataAgentJobStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "data agent jobs are not configured"})
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	job, err := jobs.GetDataAgentJobForUser(r.Context(), chi.URLParam(r, "job_id"), principal.UserID, principal.OrgID)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	events, err := jobs.ListDataAgentJobEvents(r.Context(), job.JobID, principal.UserID, principal.OrgID, parseLimit(r, 200))
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, dataAgentJobResponse{Job: job, Events: events})
-}
-
-func (deps ServerDeps) handleUpdateDataAgentJobStatus(w http.ResponseWriter, r *http.Request) {
-	jobs, ok := deps.dataAgentJobStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "data agent jobs are not configured"})
-		return
-	}
-	var req updateDataAgentJobStatusRequest
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	status, err := normalizeDataAgentJobStatus(req.Status)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err)
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	job, _, err := jobs.UpdateDataAgentJob(r.Context(), domain.UpdateDataAgentJobInput{
-		JobID:             chi.URLParam(r, "job_id"),
-		OwnerUserID:       principal.UserID,
-		OwnerOrgID:        principal.OrgID,
-		Status:            status,
-		ProgressCompleted: req.ProgressCompleted,
-		ProgressTotal:     req.ProgressTotal,
-		Error:             strings.TrimSpace(req.Error),
-		ActorUserID:       principal.UserID,
-		ActorOrgID:        principal.OrgID,
-		Message:           strings.TrimSpace(req.Message),
-		UpdatedAt:         domain.Now(),
-		OutputSummary:     mapOrEmptyJSON(req.OutputSummary),
-		Metadata:          req.Metadata,
-		EventMetadata:     mapOrEmptyJSON(req.EventMetadata),
-	})
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	events, err := jobs.ListDataAgentJobEvents(r.Context(), job.JobID, principal.UserID, principal.OrgID, parseLimit(r, 200))
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, dataAgentJobResponse{Job: job, Events: events})
-}
-
-func (deps ServerDeps) handleAppendDataAgentJobEvent(w http.ResponseWriter, r *http.Request) {
-	jobs, ok := deps.dataAgentJobStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "data agent jobs are not configured"})
-		return
-	}
-	var req appendDataAgentJobEventRequest
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	eventType, err := normalizeDataAgentJobAppendEventType(req.EventType)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err)
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	job, err := jobs.GetDataAgentJobForUser(r.Context(), chi.URLParam(r, "job_id"), principal.UserID, principal.OrgID)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	eventID := strings.TrimSpace(req.EventID)
-	if _, err := jobs.AppendDataAgentJobEvent(r.Context(), domain.AppendDataAgentJobEventInput{
-		EventID:     eventID,
-		JobID:       job.JobID,
-		EventType:   eventType,
-		ActorUserID: principal.UserID,
-		ActorOrgID:  principal.OrgID,
-		TS:          domain.Now(),
-		Message:     strings.TrimSpace(req.Message),
-		Metadata:    mapOrEmptyJSON(req.Metadata),
-	}); err != nil {
-		if errors.Is(err, store.ErrConflict) && eventID != "" {
-			events, listErr := jobs.ListDataAgentJobEvents(r.Context(), job.JobID, principal.UserID, principal.OrgID, parseLimit(r, 200))
-			if listErr != nil {
-				writeStoreError(w, listErr)
-				return
-			}
-			if dataAgentJobEventsContain(events, eventID, eventType) {
-				writeJSON(w, http.StatusOK, dataAgentJobResponse{Job: job, Events: events})
-				return
-			}
-		}
-		writeStoreError(w, err)
-		return
-	}
-	events, err := jobs.ListDataAgentJobEvents(r.Context(), job.JobID, principal.UserID, principal.OrgID, parseLimit(r, 200))
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, dataAgentJobResponse{Job: job, Events: events})
-}
-
-func (deps ServerDeps) handleControlDataAgentJob(w http.ResponseWriter, r *http.Request) {
-	jobs, ok := deps.dataAgentJobStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "data agent jobs are not configured"})
-		return
-	}
-	var req controlDataAgentJobRequest
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	action, err := normalizeDataAgentJobControlAction(req.Action)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err)
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	job, _, err := jobs.ControlDataAgentJob(r.Context(), domain.ControlDataAgentJobInput{
-		JobID:       chi.URLParam(r, "job_id"),
-		OwnerUserID: principal.UserID,
-		OwnerOrgID:  principal.OrgID,
-		Action:      action,
-		Reason:      strings.TrimSpace(req.Reason),
-		ActorUserID: principal.UserID,
-		ActorOrgID:  principal.OrgID,
-		TS:          domain.Now(),
-		Metadata:    mapOrEmptyJSON(req.Metadata),
-	})
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	if action == "retry" {
-		if err := deps.dispatchDataAgentJob(r.Context(), jobs, job, principal); err != nil {
-			writeError(w, http.StatusServiceUnavailable, err)
-			return
-		}
-	}
-	events, err := jobs.ListDataAgentJobEvents(r.Context(), job.JobID, principal.UserID, principal.OrgID, parseLimit(r, 200))
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, dataAgentJobResponse{Job: job, Events: events})
-}
-
-func (deps ServerDeps) handleAcquireDataAgentJobLease(w http.ResponseWriter, r *http.Request) {
-	jobs, ok := deps.dataAgentJobStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "data agent jobs are not configured"})
-		return
-	}
-	var req runLeaseRequest
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	if strings.TrimSpace(req.WorkerID) == "" {
-		writeError(w, http.StatusBadRequest, errors.New("worker_id is required"))
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	lease, _, _, err := jobs.AcquireDataAgentJobLease(r.Context(), domain.AcquireDataAgentJobLeaseInput{
-		JobID:       chi.URLParam(r, "job_id"),
-		OwnerUserID: principal.UserID,
-		OwnerOrgID:  principal.OrgID,
-		WorkerID:    req.WorkerID,
-		TTL:         leaseTTL(req),
-	})
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, lease)
-}
-
-func (deps ServerDeps) handleRenewDataAgentJobLease(w http.ResponseWriter, r *http.Request) {
-	jobs, ok := deps.dataAgentJobStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "data agent jobs are not configured"})
-		return
-	}
-	var req runLeaseRequest
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	if strings.TrimSpace(req.LeaseToken) == "" {
-		writeError(w, http.StatusBadRequest, errors.New("lease_token is required"))
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	lease, err := jobs.RenewDataAgentJobLease(r.Context(), domain.RenewDataAgentJobLeaseInput{
-		JobID:       chi.URLParam(r, "job_id"),
-		OwnerUserID: principal.UserID,
-		OwnerOrgID:  principal.OrgID,
-		LeaseToken:  req.LeaseToken,
-		TTL:         leaseTTL(req),
-	})
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, lease)
-}
-
-func (deps ServerDeps) handleReleaseDataAgentJobLease(w http.ResponseWriter, r *http.Request) {
-	jobs, ok := deps.dataAgentJobStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "data agent jobs are not configured"})
-		return
-	}
-	var req runLeaseRequest
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	if strings.TrimSpace(req.LeaseToken) == "" {
-		writeError(w, http.StatusBadRequest, errors.New("lease_token is required"))
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	if err := jobs.ReleaseDataAgentJobLease(r.Context(), domain.ReleaseDataAgentJobLeaseInput{
-		JobID:       chi.URLParam(r, "job_id"),
-		OwnerUserID: principal.UserID,
-		OwnerOrgID:  principal.OrgID,
-		LeaseToken:  req.LeaseToken,
-	}); err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]bool{"released": true})
-}
-
-func (deps ServerDeps) dispatchDataAgentJob(ctx context.Context, jobs dataAgentJobStore, job domain.DataAgentJobRecord, principal requestPrincipal) error {
-	if deps.DataAgentJobs == nil {
-		return nil
-	}
-	dispatchID := domain.NewID("dispatch")
-	envelope := eventbus.DataAgentJob{
-		JobID:         job.JobID,
-		DispatchID:    dispatchID,
-		OwnerUserID:   job.OwnerUserID,
-		OwnerOrgID:    job.OwnerOrgID,
-		ProjectID:     job.ProjectID,
-		JobType:       job.JobType,
-		ResourceIDs:   metadataStringSlice(job.InputSelector["resource_ids"]),
-		ResourceCount: job.ResourceCount,
-		InputSelector: cloneHTTPJSONMap(job.InputSelector),
-		Metadata:      cloneHTTPJSONMap(job.Metadata),
-	}
-	if err := deps.DataAgentJobs.PublishDataAgentJob(ctx, envelope); err != nil {
-		failureText := fmt.Sprintf("failed to enqueue data-agent job: %v", err)
-		if _, _, markErr := jobs.UpdateDataAgentJob(ctx, domain.UpdateDataAgentJobInput{
-			JobID:             job.JobID,
-			OwnerUserID:       job.OwnerUserID,
-			OwnerOrgID:        job.OwnerOrgID,
-			Status:            "failed",
-			ProgressCompleted: job.ProgressCompleted,
-			ProgressTotal:     job.ProgressTotal,
-			Error:             failureText,
-			ActorUserID:       principal.UserID,
-			ActorOrgID:        principal.OrgID,
-			Message:           "Data Agent job failed before worker dispatch.",
-			UpdatedAt:         domain.Now(),
-			EventMetadata: domain.JSONMap{
-				"stage": "job_enqueue",
-				"error": failureText,
-			},
-		}); markErr != nil {
-			return fmt.Errorf("publish data-agent job: %w; additionally failed to mark job failed: %v", err, markErr)
-		}
-		return fmt.Errorf("publish data-agent job: %w", err)
-	}
-	_, err := jobs.AppendDataAgentJobEvent(ctx, domain.AppendDataAgentJobEventInput{
-		JobID:       job.JobID,
-		EventType:   "data_agent.job.dispatched",
-		ActorUserID: principal.UserID,
-		ActorOrgID:  principal.OrgID,
-		TS:          domain.Now(),
-		Message:     "Data Agent job dispatched.",
-		Metadata: domain.JSONMap{
-			"dispatch_id":    dispatchID,
-			"job_type":       job.JobType,
-			"resource_count": job.ResourceCount,
-		},
-	})
-	if err != nil {
-		return fmt.Errorf("append data-agent dispatch event: %w", err)
-	}
-	return nil
-}
-
 func normalizeResourceCollectionType(value string) (string, error) {
 	value = strings.ToLower(strings.TrimSpace(value))
 	if value == "" {
@@ -6688,73 +5560,11 @@ func normalizeResourceCollectionType(value string) (string, error) {
 	}
 }
 
-func normalizeDataAgentJobType(value string) (string, error) {
-	value = strings.ToLower(strings.TrimSpace(value))
-	switch value {
-	case "caption_resources", "extract_metadata", "organize_resources", "deduplicate_resources", "quality_check_resources", "batch_tag_resources", "create_dataset_snapshot":
-		return value, nil
-	default:
-		return "", errors.New("job_type must be caption_resources, extract_metadata, organize_resources, deduplicate_resources, quality_check_resources, batch_tag_resources, or create_dataset_snapshot")
-	}
-}
-
-func normalizeDataAgentJobStatus(value string) (string, error) {
-	value = strings.ToLower(strings.TrimSpace(value))
-	switch value {
-	case "queued", "running", "succeeded", "failed", "canceled":
-		return value, nil
-	default:
-		return "", errors.New("status must be queued, running, succeeded, failed, or canceled")
-	}
-}
-
-func normalizeDataAgentJobAppendEventType(value string) (string, error) {
-	value = strings.ToLower(strings.TrimSpace(value))
-	switch value {
-	case "data_agent.job.skipped":
-		return value, nil
-	default:
-		return "", errors.New("event_type must be data_agent.job.skipped")
-	}
-}
-
-func dataAgentJobEventsContain(events []domain.DataAgentJobEventRecord, eventID string, eventType string) bool {
-	eventID = strings.TrimSpace(eventID)
-	eventType = strings.TrimSpace(eventType)
-	for _, event := range events {
-		if event.EventID == eventID && event.EventType == eventType {
-			return true
-		}
-	}
-	return false
-}
-
-func normalizeDataAgentJobControlAction(value string) (string, error) {
-	value = strings.ToLower(strings.TrimSpace(value))
-	switch value {
-	case "cancel", "retry":
-		return value, nil
-	default:
-		return "", errors.New("action must be cancel or retry")
-	}
-}
-
 func mapOrEmptyJSON(value domain.JSONMap) domain.JSONMap {
 	if value == nil {
 		return domain.JSONMap{}
 	}
 	return value
-}
-
-func cloneHTTPJSONMap(value domain.JSONMap) domain.JSONMap {
-	if value == nil {
-		return nil
-	}
-	cloned := domain.JSONMap{}
-	for key, item := range value {
-		cloned[key] = item
-	}
-	return cloned
 }
 
 func uniqueTrimmedStringValues(values []string) []string {
@@ -6894,118 +5704,6 @@ func validateResourceMetadataFilter(path string, operator string, value string) 
 		return errors.New("metadata_filter value is required")
 	}
 	return nil
-}
-
-func datasetSnapshotResourceQueryFromRequest(req *datasetSnapshotResourceQueryRequest) *domain.DatasetSnapshotResourceQuery {
-	if req == nil {
-		return nil
-	}
-	query := strings.TrimSpace(req.Query)
-	kind := strings.ToLower(strings.TrimSpace(req.Kind))
-	source := strings.ToLower(strings.TrimSpace(req.Source))
-	projectID := strings.TrimSpace(req.ProjectID)
-	sharing := strings.ToLower(strings.TrimSpace(req.Sharing))
-	tags := uniqueTrimmedStringValues(req.Tags)
-	descriptors := uniqueTrimmedStringValues(req.Descriptors)
-	metadataFilters := normalizeResourceMetadataFilters(req.MetadataFilters)
-	createdAfter := normalizeResourceQueryCreatedBound(req.CreatedAfter, false)
-	createdBefore := normalizeResourceQueryCreatedBound(req.CreatedBefore, true)
-	processingStatus := normalizeResourceProcessingStatus(req.ProcessingStatus)
-	if query == "" && kind == "" && source == "" && projectID == "" && sharing == "" && len(tags) == 0 && len(descriptors) == 0 && len(metadataFilters) == 0 && createdAfter.IsZero() && createdBefore.IsZero() && processingStatus == "" {
-		return nil
-	}
-	return &domain.DatasetSnapshotResourceQuery{
-		Query:            query,
-		Kind:             kind,
-		Source:           source,
-		ProjectID:        projectID,
-		Sharing:          sharing,
-		Tags:             tags,
-		Descriptors:      descriptors,
-		MetadataFilters:  metadataFilters,
-		CreatedAfter:     createdAfter,
-		CreatedBefore:    createdBefore,
-		ProcessingStatus: processingStatus,
-	}
-}
-
-func normalizeResourceQueryCreatedBound(value string, endOfDay bool) time.Time {
-	ts, err := parseResourceCreatedBound(value, endOfDay)
-	if err != nil {
-		return time.Time{}
-	}
-	return ts
-}
-
-func normalizeResourceProcessingStatus(value string) string {
-	processingStatus, err := validateResourceProcessingStatus(value)
-	if err != nil {
-		return ""
-	}
-	return processingStatus
-}
-
-func normalizeResourceMetadataFilters(filters []domain.ResourceMetadataFilter) []domain.ResourceMetadataFilter {
-	out := make([]domain.ResourceMetadataFilter, 0, len(filters))
-	for _, filter := range filters {
-		path := strings.TrimSpace(filter.Path)
-		operator := strings.ToLower(strings.TrimSpace(filter.Operator))
-		value := strings.TrimSpace(filter.Value)
-		if validateResourceMetadataFilter(path, operator, value) != nil {
-			continue
-		}
-		out = append(out, domain.ResourceMetadataFilter{Path: path, Operator: operator, Value: value})
-	}
-	return out
-}
-
-func datasetSnapshotResourceQuerySelector(query *domain.DatasetSnapshotResourceQuery) domain.JSONMap {
-	if query == nil {
-		return nil
-	}
-	selector := domain.JSONMap{}
-	if strings.TrimSpace(query.Query) != "" {
-		selector["q"] = strings.TrimSpace(query.Query)
-	}
-	if strings.TrimSpace(query.Kind) != "" {
-		selector["kind"] = strings.TrimSpace(query.Kind)
-	}
-	if strings.TrimSpace(query.Source) != "" {
-		selector["source"] = strings.TrimSpace(query.Source)
-	}
-	if strings.TrimSpace(query.ProjectID) != "" {
-		selector["project_id"] = strings.TrimSpace(query.ProjectID)
-	}
-	if strings.TrimSpace(query.Sharing) != "" {
-		selector["sharing"] = strings.TrimSpace(query.Sharing)
-	}
-	if len(query.Tags) > 0 {
-		selector["tags"] = append([]string(nil), query.Tags...)
-	}
-	if len(query.Descriptors) > 0 {
-		selector["descriptors"] = append([]string(nil), query.Descriptors...)
-	}
-	if len(query.MetadataFilters) > 0 {
-		filters := make([]domain.JSONMap, 0, len(query.MetadataFilters))
-		for _, filter := range query.MetadataFilters {
-			filters = append(filters, domain.JSONMap{
-				"path":     filter.Path,
-				"operator": filter.Operator,
-				"value":    filter.Value,
-			})
-		}
-		selector["metadata_filters"] = filters
-	}
-	if !query.CreatedAfter.IsZero() {
-		selector["created_after"] = query.CreatedAfter.UTC().Format(time.RFC3339Nano)
-	}
-	if !query.CreatedBefore.IsZero() {
-		selector["created_before"] = query.CreatedBefore.UTC().Format(time.RFC3339Nano)
-	}
-	if strings.TrimSpace(query.ProcessingStatus) != "" {
-		selector["processing_status"] = strings.TrimSpace(query.ProcessingStatus)
-	}
-	return selector
 }
 
 func resourceVisibleToPrincipal(resource resourceRecord, principal requestPrincipal) bool {
@@ -7478,7 +6176,7 @@ func (deps ServerDeps) handlePatchResource(w http.ResponseWriter, r *http.Reques
 			sourcePath,
 		)
 		if authorityErr != nil {
-			writeImageSourceAuthorityError(w, authorityErr)
+			writeImageSourceAuthorityError(w, r, authorityErr)
 			return
 		}
 		sanitizeScalarMaskCapability(
@@ -7950,124 +6648,6 @@ func (deps ServerDeps) handleBulkRestoreResources(w http.ResponseWriter, r *http
 	})
 }
 
-func (deps ServerDeps) handleListResourceEventLog(w http.ResponseWriter, r *http.Request) {
-	eventLog, ok := deps.Store.(resourceEventLogStore)
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource event log is not configured"})
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	limit := clampLimit(parseLimit(r, 200), 1000)
-	offset := parseOffset(r)
-	page, err := eventLog.ListResourceEventsForUser(r.Context(), domain.ResourceEventListInput{
-		UserID:      principal.UserID,
-		OrgID:       principal.OrgID,
-		ResourceID:  strings.TrimSpace(r.URL.Query().Get("resource_id")),
-		EventType:   strings.TrimSpace(r.URL.Query().Get("event_type")),
-		ActorUserID: strings.TrimSpace(r.URL.Query().Get("actor_user_id")),
-		Limit:       limit,
-		Offset:      offset,
-	})
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resourceEventListResponse{
-		Count:      len(page.Events),
-		TotalCount: page.TotalCount,
-		Limit:      page.Limit,
-		Offset:     page.Offset,
-		Events:     page.Events,
-	})
-}
-
-func (deps ServerDeps) handleListResourceEvents(w http.ResponseWriter, r *http.Request) {
-	catalog, ok := deps.resourceCatalogStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource catalog is not configured"})
-		return
-	}
-	eventLog, ok := deps.Store.(resourceEventLogStore)
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource event log is not configured"})
-		return
-	}
-	root, err := deps.resolvedUploadRoot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	if err := deps.ensureUploadCatalogMigrated(r.Context(), root); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	fileID := chi.URLParam(r, "file_id")
-	principal := deps.principalFromRequest(r, "")
-	if _, err := catalog.GetResourceForUser(r.Context(), fileID, principal.UserID, principal.OrgID); err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	events, err := eventLog.ListResourceEvents(r.Context(), fileID, parseLimit(r, 200))
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resourceEventsResponse{ResourceID: fileID, Count: len(events), Events: events})
-}
-
-func (deps ServerDeps) handleBulkTagResources(w http.ResponseWriter, r *http.Request) {
-	tagger, ok := deps.Store.(resourceTagStore)
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource tags are not configured"})
-		return
-	}
-	root, err := deps.resolvedUploadRoot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	if err := deps.ensureUploadCatalogMigrated(r.Context(), root); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	var request bulkTagResourcesRequest
-	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-		writeError(w, http.StatusBadRequest, err)
-		return
-	}
-	if len(uniqueTrimmedStringValues(request.ResourceIDs)) == 0 {
-		writeError(w, http.StatusBadRequest, errors.New("resource_ids are required"))
-		return
-	}
-	if len(uniqueTrimmedStringValues(request.Tags)) == 0 {
-		writeError(w, http.StatusBadRequest, errors.New("tags are required"))
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	result, err := tagger.BulkTagResourcesForUser(r.Context(), domain.BulkTagResourcesInput{
-		OwnerUserID: principal.UserID,
-		OwnerOrgID:  principal.OrgID,
-		ActorUserID: principal.UserID,
-		ActorOrgID:  principal.OrgID,
-		ResourceIDs: request.ResourceIDs,
-		Tags:        request.Tags,
-		Metadata:    request.Metadata,
-	})
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	records := make([]resourceRecord, 0, len(result.Resources))
-	for _, resource := range result.Resources {
-		records = append(records, deps.resourceRecordFromCatalog(root, resource))
-	}
-	writeJSON(w, http.StatusOK, bulkTagResourcesResponse{
-		Count:     result.UpdatedCount,
-		Resources: records,
-		Events:    result.Events,
-	})
-}
-
 func (deps ServerDeps) handleCreateResourceShareGrant(w http.ResponseWriter, r *http.Request) {
 	shareGrants, ok := deps.Store.(resourceShareGrantStore)
 	if !ok {
@@ -8284,13 +6864,13 @@ func (deps ServerDeps) handleServeUpload(w http.ResponseWriter, r *http.Request)
 	// display/preview PNG natively via the ngff-service (its /slice is the omero-aware plane
 	// render). Covers both /display and /preview, which share this handler.
 	if deps.servesViaNgff(record, path) {
-		q := url.Values{"path": {path}}
+		q := url.Values{}
 		for _, key := range []string{"t", "z", "channels"} {
 			if v := strings.TrimSpace(r.URL.Query().Get(key)); v != "" {
 				q.Set(key, v)
 			}
 		}
-		deps.ngffDeps().proxyImageServiceCached(w, r, "/slice", q)
+		deps.ngffService().proxyPicture(w, r, deps.imageCache, "/slice", q, "", path)
 		return
 	}
 	if isNiftiUpload(record.OriginalName, record.ContentType) {
@@ -8476,41 +7056,6 @@ func (deps ServerDeps) handleGetUploadHistogram(w http.ResponseWriter, r *http.R
 	}
 	result.FileID = record.FileID
 	writeJSON(w, http.StatusOK, result)
-}
-
-func (deps ServerDeps) handleGetUploadCaption(w http.ResponseWriter, r *http.Request) {
-	root, err := deps.resolvedUploadRoot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	record, path, err := deps.findUploadResourceForRequest(r.Context(), root, deps.principalFromRequest(r, ""), chi.URLParam(r, "file_id"))
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	imageInfo := uploadImageDescriptorForPath(path, record.ContentType)
-	width, height, warnings := imageInfo.Width, imageInfo.Height, imageInfo.Warnings
-	contentType := strings.TrimSpace(record.ContentType)
-	caption := fmt.Sprintf("Uploaded file %s", record.OriginalName)
-	if strings.HasPrefix(contentType, "image/") {
-		if len(warnings) == 0 && width > 0 && height > 0 {
-			caption = fmt.Sprintf(
-				"Uploaded image %s (%d x %d pixels, %s).",
-				record.OriginalName,
-				width,
-				height,
-				contentType,
-			)
-		} else {
-			caption = fmt.Sprintf("Uploaded image %s (%s); detailed dimensions are unavailable.", record.OriginalName, contentType)
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"file_id": record.FileID,
-		"caption": caption,
-		"source":  "fallback",
-	})
 }
 
 func (deps ServerDeps) handleGetUploadViewer(w http.ResponseWriter, r *http.Request) {
@@ -8909,21 +7454,6 @@ func (deps ServerDeps) writeNiftiUploadViewer(w http.ResponseWriter, root string
 			},
 		},
 	})
-}
-
-func (deps ServerDeps) handleListRuns(w http.ResponseWriter, r *http.Request) {
-	if !deps.ready(w) {
-		return
-	}
-	principal := deps.principalFromRequest(r, "")
-	threadID := strings.TrimSpace(r.URL.Query().Get("thread_id"))
-	status := strings.TrimSpace(r.URL.Query().Get("status"))
-	runs, err := deps.Store.ListRunsForUser(r.Context(), principal.UserID, threadID, status, parseLimit(r, 100), parseOffset(r))
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, runsResponse{Count: len(runs), Runs: runs})
 }
 
 func (deps ServerDeps) handleGetRun(w http.ResponseWriter, r *http.Request) {
@@ -10824,7 +9354,8 @@ func writeResourceQuotaError(w http.ResponseWriter, err error) {
 	writeError(w, http.StatusInternalServerError, err)
 }
 
-func (deps ServerDeps) enforceResourceQuota(ctx context.Context, principal requestPrincipal, projectID string, requestedBytes int64) error {
+// enforceResourceQuota refuses new files that would exceed a limit of their owner, organization or project.
+func (deps ServerDeps) enforceResourceQuota(ctx context.Context, principal requestPrincipal, projectID string, requestedResources int, requestedBytes int64) error {
 	userID := strings.TrimSpace(principal.UserID)
 	if userID == "" {
 		userID = "local-user"
@@ -10874,7 +9405,7 @@ func (deps ServerDeps) enforceResourceQuota(ctx context.Context, principal reque
 		if err != nil {
 			return err
 		}
-		return checkResourceQuota(scope, scopeID, projectID, quota, usage, requestedBytes)
+		return checkResourceQuota(scope, scopeID, projectID, quota, usage, requestedResources, requestedBytes)
 	}
 	if accounts, ok := deps.Store.(accountStore); ok {
 		if account, found, err := accounts.GetUserByID(ctx, userID); err != nil {
@@ -10936,22 +9467,6 @@ func (deps ServerDeps) organizationByID(ctx context.Context, orgID string) (doma
 	return domain.Organization{}, false, nil
 }
 
-func checkResourceQuotaMetadata(scopeType string, scopeID string, projectID string, metadata domain.JSONMap, usage resourceOwnerAccounting, requestedBytes int64) error {
-	quota := resourceQuotaFromMetadata(metadata)
-	if quota.limitResources <= 0 && quota.limitBytes <= 0 {
-		return nil
-	}
-	return checkResourceQuota(scopeType, scopeID, projectID, quota, usage, requestedBytes)
-}
-
-func checkProjectResourceQuotaMetadata(scopeType string, projectID string, metadata domain.JSONMap, usage resourceOwnerAccounting, requestedBytes int64) error {
-	quota, ok := projectResourceQuotaFromMetadata(metadata, projectID)
-	if !ok || (quota.limitResources <= 0 && quota.limitBytes <= 0) {
-		return nil
-	}
-	return checkResourceQuota(scopeType, projectID, projectID, quota, usage, requestedBytes)
-}
-
 type resourceQuotaLimits struct {
 	limitResources int
 	limitBytes     int64
@@ -10961,8 +9476,8 @@ func resourceQuotaConfigured(quota resourceQuotaLimits) bool {
 	return quota.limitResources > 0 || quota.limitBytes > 0
 }
 
-func checkResourceQuota(scopeType string, scopeID string, projectID string, quota resourceQuotaLimits, usage resourceOwnerAccounting, requestedBytes int64) error {
-	if quota.limitResources > 0 && usage.Uploads+1 > quota.limitResources {
+func checkResourceQuota(scopeType string, scopeID string, projectID string, quota resourceQuotaLimits, usage resourceOwnerAccounting, requestedResources int, requestedBytes int64) error {
+	if quota.limitResources > 0 && usage.Uploads+requestedResources > quota.limitResources {
 		return &resourceQuotaError{
 			ScopeType:        scopeType,
 			ScopeID:          scopeID,
@@ -11114,26 +9629,6 @@ func (deps ServerDeps) resourceAccounting(ctx context.Context) resourceAccountin
 	accounting.ActiveResources = uploads
 	accounting.ActiveBytes = bytes
 	return accounting
-}
-
-func (deps ServerDeps) handleEmptyTrainingDatasets(w http.ResponseWriter, r *http.Request) {
-	_ = deps
-	writeJSON(w, http.StatusOK, map[string]any{"count": 0, "datasets": []any{}})
-}
-
-func (deps ServerDeps) handleEmptyTrainingUpdateProposals(w http.ResponseWriter, r *http.Request) {
-	_ = deps
-	writeJSON(w, http.StatusOK, map[string]any{"count": 0, "proposals": []any{}})
-}
-
-func (deps ServerDeps) handleEmptyTrainingMergeRequests(w http.ResponseWriter, r *http.Request) {
-	_ = deps
-	writeJSON(w, http.StatusOK, map[string]any{"count": 0, "merge_requests": []any{}})
-}
-
-func (deps ServerDeps) handleModelHealth(w http.ResponseWriter, r *http.Request) {
-	_ = deps
-	writeJSON(w, http.StatusOK, map[string]any{"count": 0, "models": []any{}})
 }
 
 func (deps ServerDeps) handleNotConfigured(message string) http.HandlerFunc {
@@ -11680,149 +10175,6 @@ func (deps ServerDeps) handleDownloadArtifact(w http.ResponseWriter, r *http.Req
 	deps.serveArtifactRecord(w, r, artifact)
 }
 
-func (deps ServerDeps) handlePromoteArtifactResource(w http.ResponseWriter, r *http.Request) {
-	if !deps.ready(w) {
-		return
-	}
-	catalog, ok := deps.resourceCatalogStore()
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "resource catalog is not configured"})
-		return
-	}
-	if strings.TrimSpace(deps.ArtifactRoot) == "" {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "artifact root is not configured"})
-		return
-	}
-	uploadRoot, err := deps.resolvedUploadRoot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	var req promoteArtifactResourceRequest
-	if r.Body != nil && r.ContentLength != 0 {
-		if !decodeJSON(w, r, &req) {
-			return
-		}
-	}
-	principal := deps.principalFromRequest(r, "")
-	artifact, err := deps.Store.GetArtifactForUser(r.Context(), chi.URLParam(r, "artifact_id"), principal.UserID)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	artifactPath, err := resolveArtifactDownloadPath(deps.ArtifactRoot, artifact)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err)
-		return
-	}
-	originalName := safeOriginalFilename(req.OriginalName)
-	if originalName == "upload.bin" && strings.TrimSpace(req.OriginalName) == "" {
-		originalName = artifactName(artifact, artifactPath)
-	}
-	record, err := copyFileIntoUploadRoot(uploadRoot, artifactPath, originalName, artifact.MimeType, principal, uploadMetadataRecord{
-		Principal:  principal.record(),
-		SourceURI:  "/v2/artifacts/" + artifact.ArtifactID,
-		SourceType: "artifact",
-		ProjectID:  strings.TrimSpace(req.ProjectID),
-	})
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	if err := deps.enforceResourceQuota(r.Context(), principal, record.ProjectID, record.SizeBytes); err != nil {
-		if cleanupErr := rollbackUncatalogedUpload(r.Context(), uploadRoot, record); cleanupErr != nil {
-			slog.ErrorContext(r.Context(), "promotion quota rollback left a retryable upload deletion intent",
-				"resource_id", record.FileID, "error", cleanupErr)
-			writeError(w, http.StatusInternalServerError, fmt.Errorf("promotion quota rollback cleanup failed: %w", cleanupErr))
-			return
-		}
-		writeResourceQuotaError(w, err)
-		return
-	}
-	resourceRecord := resourceRecord{
-		FileID:        record.FileID,
-		OriginalName:  record.OriginalName,
-		ContentType:   record.ContentType,
-		SizeBytes:     record.SizeBytes,
-		SHA256:        record.SHA256,
-		CreatedAt:     record.CreatedAt,
-		SourceType:    "artifact",
-		ResourceKind:  resourceKindForContent(record.OriginalName, record.ContentType),
-		SourceURI:     record.SourceURI,
-		ProjectID:     strings.TrimSpace(req.ProjectID),
-		PreviewURL:    record.PreviewURL,
-		Principal:     principal.record(),
-		StagedLocally: true,
-		CacheReady:    true,
-	}
-	if err := deps.catalogResourceRecord(r.Context(), uploadRoot, resourceRecord, "resource.promoted"); err != nil {
-		var unknownOutcome *catalogWriteOutcomeUnknownError
-		if errors.As(err, &unknownOutcome) {
-			if intentErr := writeUploadCatalogReconciliationIntent(uploadRoot, record); intentErr != nil {
-				err = errors.Join(err, fmt.Errorf("persist catalog reconciliation intent: %w", intentErr))
-			} else {
-				deps.requestUploadCatalogReconciliation(uploadRoot)
-			}
-			slog.ErrorContext(r.Context(), "promotion catalog outcome is ambiguous; retaining owned bytes for reconciliation",
-				"resource_id", record.FileID, "error", err)
-		} else if cleanupErr := rollbackUncatalogedUpload(r.Context(), uploadRoot, record); cleanupErr != nil {
-			err = errors.Join(err, fmt.Errorf("uncataloged promotion cleanup failed: %w", cleanupErr))
-		}
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	resource, err := catalog.GetResourceForUser(r.Context(), record.FileID, principal.UserID, principal.OrgID)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	promotionMetadata := domain.JSONMap{
-		"artifact_id":            artifact.ArtifactID,
-		"run_id":                 artifact.RunID,
-		"artifact_kind":          artifact.Kind,
-		"artifact_path":          artifact.Path,
-		"artifact_title":         artifact.Title,
-		"artifact_mime_type":     artifact.MimeType,
-		"promoted_resource_id":   resource.ResourceID,
-		"promoted_original_name": resource.OriginalName,
-		"source_uri":             resource.SourceURI,
-		"source_type":            resource.SourceType,
-		"resource_kind":          resource.ResourceKind,
-		"content_type":           resource.ContentType,
-		"size_bytes":             resource.SizeBytes,
-		"sha256":                 resource.SHA256,
-	}
-	if strings.TrimSpace(artifact.SourcePath) != "" {
-		promotionMetadata["artifact_source_path"] = artifact.SourcePath
-	}
-	if strings.TrimSpace(artifact.PreviewPath) != "" {
-		promotionMetadata["artifact_preview_path"] = artifact.PreviewPath
-	}
-	if strings.TrimSpace(artifact.ResultGroupID) != "" {
-		promotionMetadata["artifact_result_group_id"] = artifact.ResultGroupID
-	}
-	if strings.TrimSpace(artifact.StorageURI) != "" {
-		promotionMetadata["artifact_storage_uri"] = artifact.StorageURI
-	}
-	if strings.TrimSpace(artifact.SHA256) != "" {
-		promotionMetadata["artifact_sha256"] = artifact.SHA256
-	}
-	if artifact.SizeBytes > 0 {
-		promotionMetadata["artifact_size_bytes"] = artifact.SizeBytes
-	}
-	if strings.TrimSpace(artifact.ToolName) != "" {
-		promotionMetadata["artifact_tool_name"] = artifact.ToolName
-	}
-	if strings.TrimSpace(artifact.Category) != "" {
-		promotionMetadata["artifact_category"] = artifact.Category
-	}
-	if strings.TrimSpace(resource.ProjectID) != "" {
-		promotionMetadata["project_id"] = resource.ProjectID
-	}
-	deps.recordResourceEvent(r.Context(), resource.ResourceID, principal, "resource.artifact_promoted", promotionMetadata)
-	writeJSON(w, http.StatusCreated, resourceResponse{Resource: deps.resourceRecordFromCatalog(uploadRoot, resource)})
-}
-
 func (deps ServerDeps) serveArtifactRecord(w http.ResponseWriter, r *http.Request, artifact domain.ArtifactRecord) {
 	path, err := resolveArtifactDownloadPath(deps.ArtifactRoot, artifact)
 	if err != nil {
@@ -11910,7 +10262,7 @@ var errUnsafeArtifactPath = errors.New("artifact path escapes artifact root")
 // Every path is re-validated against ArtifactRoot before a single unlink. These
 // URIs come out of the database, and a value that had ever been poisoned would
 // otherwise turn conversation deletion into an arbitrary-file-delete primitive;
-// pathIsUnderRoot is the same containment gate the download path uses. Non-file
+// resources.PathIsUnderRoot is the same containment gate the download path uses. Non-file
 // URIs are skipped rather than guessed at — a future object-store backend needs
 // its own deliberate implementation, not a filepath heuristic.
 //
@@ -11931,7 +10283,7 @@ func (deps ServerDeps) deleteArtifactBlobs(ctx context.Context, storageURIs []st
 			continue
 		}
 		resolved := filepath.Clean(path)
-		if !pathIsUnderRoot(root, resolved) {
+		if !resources.PathIsUnderRoot(root, resolved) {
 			// Outside the root we own: refuse, and say so — this is the shape a
 			// poisoned storage_uri would take.
 			slog.WarnContext(ctx, "refusing to unlink artifact outside artifact root",
@@ -11985,77 +10337,10 @@ func resolveArtifactPathCandidate(root string, runID string, candidate string) (
 		}
 		resolved = filepath.Join(root, runID, clean)
 	}
-	if !pathIsUnderRoot(root, resolved) {
+	if !resources.PathIsUnderRoot(root, resolved) {
 		return "", errUnsafeArtifactPath
 	}
 	return resolved, nil
-}
-
-func pathIsUnderRoot(root string, candidate string) bool {
-	rel, err := filepath.Rel(root, candidate)
-	if err != nil {
-		return false
-	}
-	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
-}
-
-func safePathToken(value string) string {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return ""
-	}
-	var builder strings.Builder
-	for _, char := range value {
-		switch {
-		case char >= 'a' && char <= 'z':
-			builder.WriteRune(char)
-		case char >= 'A' && char <= 'Z':
-			builder.WriteRune(char)
-		case char >= '0' && char <= '9':
-			builder.WriteRune(char)
-		case unicode.IsLetter(char) || unicode.IsDigit(char):
-			builder.WriteRune(char)
-		case char == '.' || char == '_' || char == '-':
-			builder.WriteRune(char)
-		default:
-			builder.WriteRune('_')
-		}
-	}
-	cleaned := strings.Trim(builder.String(), ".")
-	if cleaned == "" {
-		return ""
-	}
-	return cleaned
-}
-
-func uploadSessionStagingRoot(root string, sessionID string) string {
-	return filepath.Join(root, ".upload_sessions", safePathToken(sessionID))
-}
-
-func uploadSessionFileStagingDir(root string, sessionID string, fileToken string) string {
-	return filepath.Join(uploadSessionStagingRoot(root, sessionID), safePathToken(fileToken))
-}
-
-func uploadSessionChunkPath(root string, sessionID string, fileToken string, chunkIndex int) string {
-	return filepath.Join(uploadSessionFileStagingDir(root, sessionID, fileToken), fmt.Sprintf("chunk-%08d.part", chunkIndex))
-}
-
-func uploadSessionChunkLocalPath(root string, sessionID string, chunk domain.UploadChunkRecord) (string, error) {
-	path := ""
-	if strings.TrimSpace(chunk.StorageURI) != "" {
-		parsed, err := url.Parse(strings.TrimSpace(chunk.StorageURI))
-		if err == nil && parsed.Scheme == "file" {
-			path = parsed.Path
-		}
-	}
-	if path == "" {
-		path = uploadSessionChunkPath(root, sessionID, chunk.FileToken, chunk.ChunkIndex)
-	}
-	path = filepath.Clean(path)
-	if !pathIsUnderRoot(uploadSessionFileStagingDir(root, sessionID, chunk.FileToken), path) {
-		return "", errUnsafeArtifactPath
-	}
-	return path, nil
 }
 
 func uploadSessionSourceURI(sessionID string, fileToken string) string {
@@ -12100,22 +10385,6 @@ func (deps ServerDeps) resourceCollectionStore() (resourceCollectionStore, bool)
 	}
 	collections, ok := deps.Store.(resourceCollectionStore)
 	return collections, ok
-}
-
-func (deps ServerDeps) datasetSnapshotStore() (datasetSnapshotStore, bool) {
-	if deps.Store == nil {
-		return nil, false
-	}
-	snapshots, ok := deps.Store.(datasetSnapshotStore)
-	return snapshots, ok
-}
-
-func (deps ServerDeps) dataAgentJobStore() (dataAgentJobStore, bool) {
-	if deps.Store == nil {
-		return nil, false
-	}
-	jobs, ok := deps.Store.(dataAgentJobStore)
-	return jobs, ok
 }
 
 func (deps ServerDeps) uploadSessionStore() (uploadSessionStore, bool) {
@@ -12341,7 +10610,7 @@ func (deps ServerDeps) migrateUploadCatalog(ctx context.Context, root string) er
 			continue
 		}
 		path := filepath.Clean(filepath.Join(root, entry.Name()))
-		if !pathIsUnderRoot(root, path) {
+		if !resources.PathIsUnderRoot(root, path) {
 			continue
 		}
 		fileID, _ := uploadNameParts(entry.Name())
@@ -12401,7 +10670,10 @@ func (deps ServerDeps) migrateUploadCatalog(ctx context.Context, root string) er
 			continue
 		}
 		if err := deps.catalogResourceRecordAtPathWithEventMetadata(ctx, root, candidate.path, record, "resource.migrated", nil); err != nil {
-			return err
+			if !errors.Is(err, store.ErrConflict) {
+				return err
+			}
+			slog.WarnContext(ctx, "skipped a file the catalog already knows differently", "resource_id", candidate.fileID, "error", err)
 		}
 	}
 	return nil
@@ -12449,10 +10721,6 @@ func (deps ServerDeps) catalogUploadedFileAtPath(ctx context.Context, root strin
 		TrustedSourceRunID: record.TrustedSourceRunID,
 	}
 	return deps.catalogResourceRecordAtPathWithEventMetadata(ctx, root, path, resource, eventType, nil)
-}
-
-func (deps ServerDeps) catalogResourceRecord(ctx context.Context, root string, record resourceRecord, eventType string) error {
-	return deps.catalogResourceRecordWithEventMetadata(ctx, root, record, eventType, nil)
 }
 
 func (deps ServerDeps) catalogResourceRecordWithEventMetadata(ctx context.Context, root string, record resourceRecord, eventType string, eventMetadata domain.JSONMap) error {
@@ -12529,7 +10797,7 @@ func (deps ServerDeps) catalogResourceRecordAtPathWithEventMetadata(ctx context.
 	}
 	record.Principal = normalizedResourcePrincipal(record.Principal)
 	path = filepath.Clean(path)
-	if !pathIsUnderRoot(root, path) {
+	if !resources.PathIsUnderRoot(root, path) {
 		return errUnsafeArtifactPath
 	}
 	if _, err := os.Stat(path); err != nil {
@@ -12807,7 +11075,7 @@ func saveUploadedFile(root string, header *multipart.FileHeader, principal reque
 	fileID := domain.NewID("file")
 	originalName := safeOriginalFilename(header.Filename)
 	target := filepath.Join(root, fileID+"__"+originalName)
-	if !pathIsUnderRoot(root, target) {
+	if !resources.PathIsUnderRoot(root, target) {
 		return uploadedFileRecord{}, errUnsafeArtifactPath
 	}
 	destination, err := os.Create(target)
@@ -12846,72 +11114,6 @@ func saveUploadedFile(root string, header *multipart.FileHeader, principal reque
 		PreviewURL:   "/v2/uploads/" + url.PathEscape(fileID) + "/preview",
 		ProjectID:    strings.TrimSpace(projectID),
 		Principal:    principal.record(),
-	}, nil
-}
-
-func copyFileIntoUploadRoot(root string, sourcePath string, originalName string, contentType string, principal requestPrincipal, metadata uploadMetadataRecord) (uploadedFileRecord, error) {
-	sourcePath = filepath.Clean(sourcePath)
-	source, err := os.Open(sourcePath)
-	if err != nil {
-		return uploadedFileRecord{}, err
-	}
-	defer source.Close()
-
-	fileID := domain.NewID("file")
-	if strings.TrimSpace(originalName) == "" {
-		originalName = filepath.Base(sourcePath)
-	}
-	originalName = safeOriginalFilename(originalName)
-	target := filepath.Join(root, fileID+"__"+originalName)
-	if !pathIsUnderRoot(root, target) {
-		return uploadedFileRecord{}, errUnsafeArtifactPath
-	}
-	destination, err := os.Create(target)
-	if err != nil {
-		return uploadedFileRecord{}, err
-	}
-	hasher := sha256.New()
-	size, copyErr := io.Copy(io.MultiWriter(destination, hasher), source)
-	closeErr := destination.Close()
-	if copyErr != nil {
-		_ = os.Remove(target)
-		return uploadedFileRecord{}, copyErr
-	}
-	if closeErr != nil {
-		_ = os.Remove(target)
-		return uploadedFileRecord{}, closeErr
-	}
-	info, err := os.Stat(target)
-	if err != nil {
-		return uploadedFileRecord{}, err
-	}
-	if info.Size() > 0 {
-		size = info.Size()
-	}
-	if metadata.Principal.UserID == "" {
-		metadata.Principal = principal.record()
-	}
-	if metadata.SourceType == "" {
-		metadata.SourceType = "upload"
-	}
-	if err := writeUploadMetadataRecord(root, fileID, metadata); err != nil {
-		_ = os.Remove(target)
-		return uploadedFileRecord{}, err
-	}
-	if strings.TrimSpace(contentType) == "" {
-		contentType = contentTypeForUpload(originalName, "")
-	}
-	return uploadedFileRecord{
-		FileID:       fileID,
-		OriginalName: originalName,
-		ContentType:  contentTypeForUpload(originalName, contentType),
-		SizeBytes:    size,
-		SHA256:       hex.EncodeToString(hasher.Sum(nil)),
-		CreatedAt:    info.ModTime().UTC().Format(time.RFC3339Nano),
-		SourceURI:    metadata.SourceURI,
-		ProjectID:    strings.TrimSpace(metadata.ProjectID),
-		PreviewURL:   "/v2/uploads/" + url.PathEscape(fileID) + "/preview",
-		Principal:    metadata.Principal,
 	}, nil
 }
 
@@ -13300,7 +11502,7 @@ func writeUploadMetadataRecord(root string, fileID string, payload uploadMetadat
 	}
 	defer metaRoot.Close()
 	name := fileID + ".json"
-	temporary := "." + name + ".tmp-" + safePathToken(domain.NewID("meta"))
+	temporary := "." + name + ".tmp-" + resources.SafePathToken(domain.NewID("meta"))
 	file, err := metaRoot.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
@@ -13337,7 +11539,7 @@ func readUploadMetadata(root string, fileID string) uploadMetadataRecord {
 		return uploadMetadataRecord{}
 	}
 	path := uploadMetadataPath(root, fileID)
-	if !pathIsUnderRoot(root, path) {
+	if !resources.PathIsUnderRoot(root, path) {
 		return uploadMetadataRecord{}
 	}
 	data, err := os.ReadFile(path)
@@ -13430,7 +11632,7 @@ func findUploadResourceWithDeps(deps ServerDeps, root string, fileID string) (re
 		sort.Strings(matches)
 		for _, path := range matches {
 			resolved := filepath.Clean(path)
-			if !pathIsUnderRoot(root, resolved) {
+			if !resources.PathIsUnderRoot(root, resolved) {
 				continue
 			}
 			record, err := uploadResourceFromPathWithDeps(deps, root, resolved)
@@ -13625,7 +11827,7 @@ func resolveCatalogResourcePath(root string, resource domain.ResourceRecord) (st
 	}
 	for _, candidate := range candidates {
 		resolved := filepath.Clean(candidate)
-		if !pathIsUnderRoot(root, resolved) {
+		if !resources.PathIsUnderRoot(root, resolved) {
 			continue
 		}
 		return resolved, nil
@@ -13669,7 +11871,7 @@ func uploadResourceFromPath(root string, path string) (resourceRecord, error) {
 
 func uploadResourceFromPathWithDeps(deps ServerDeps, root string, path string) (resourceRecord, error) {
 	resolved := filepath.Clean(path)
-	if !pathIsUnderRoot(root, resolved) {
+	if !resources.PathIsUnderRoot(root, resolved) {
 		return resourceRecord{}, errUnsafeArtifactPath
 	}
 	info, err := os.Lstat(resolved)
@@ -13960,6 +12162,14 @@ func uploadArrayLayout(height int, width int, channelCount int) (string, []int) 
 	return "YXC", []int{height, width, channelCount}
 }
 
+// A description claims any size with a few characters, and each channel and each plane takes memory here.
+// No real file has so many channels. The planes above the limit are found by the order of the axes, see
+// omeIFDForSelection.
+const (
+	omeMaxChannels = 1 << 16
+	omeMaxPlanes   = 1 << 20
+)
+
 func omeTIFFMetadataForPath(path string) (*omeTIFFMetadata, error) {
 	description, err := tiffImageDescription(path)
 	if err != nil {
@@ -13979,6 +12189,9 @@ func omeTIFFMetadataForPath(path string) (*omeTIFFMetadata, error) {
 	pixels := imageMeta.Pixels
 	if pixels.SizeX <= 0 || pixels.SizeY <= 0 {
 		return nil, errors.New("OME metadata has invalid pixel dimensions")
+	}
+	if pixels.SizeC > omeMaxChannels {
+		return nil, errors.New("OME metadata claims too many channels")
 	}
 	meta := &omeTIFFMetadata{
 		DimensionOrder:  strings.ToUpper(strings.TrimSpace(pixels.DimensionOrder)),
@@ -14030,8 +12243,10 @@ func omeTIFFMetadataForPath(path string) (*omeTIFFMetadata, error) {
 			Color: omeColorToHex("", index),
 		})
 	}
+	planes := 0
 	for _, entry := range pixels.TiffData {
-		planeCount := positiveIntOr(entry.PlaneCount, 1)
+		planeCount := min(positiveIntOr(entry.PlaneCount, 1), omeMaxPlanes-planes)
+		planes += planeCount
 		for offset := 0; offset < planeCount; offset++ {
 			t, z, c := omePlaneCoordinatesForOffset(meta, entry.FirstT, entry.FirstZ, entry.FirstC, offset)
 			if t >= 0 && t < meta.SizeT && z >= 0 && z < meta.SizeZ && c >= 0 && c < meta.SizeC {
@@ -16979,8 +15194,17 @@ func writeBulkLifecycleStoreError(w http.ResponseWriter, err error) {
 	writeStoreError(w, err)
 }
 
+// writeError answers with the reason. An internal error stays on the server: the client
+// reads "internal error", and guardResponseWriter logs the cause.
 func writeError(w http.ResponseWriter, status int, err error) {
-	writeJSON(w, status, map[string]string{"error": err.Error()})
+	if g, ok := w.(*guardedResponseWriter); ok {
+		g.err = err
+	}
+	message := err.Error()
+	if status == http.StatusInternalServerError {
+		message = "internal error"
+	}
+	writeJSON(w, status, map[string]string{"error": message})
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {

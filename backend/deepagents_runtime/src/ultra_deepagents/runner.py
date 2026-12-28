@@ -10,11 +10,10 @@ import re
 import shutil
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage
 from openai import APIConnectionError
 from PIL import Image, UnidentifiedImageError
 
@@ -42,19 +41,6 @@ from ultra_deepagents.code_execution.progress import (
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.context_tools import authorize_steer_files, stage_uploaded_files
-from ultra_deepagents.evaluation_profiles import (
-    EVALUATION_PROFILE_EVENT_KIND,
-    EVALUATION_SURFACE_EVENT_KIND,
-    EvaluationProfileError,
-    build_evaluation_profile_attestation,
-    build_evaluation_surface_attestation,
-    evaluation_artifact_dir,
-    evaluation_profile_policy,
-    evaluation_workspace_dir,
-    goal_only_messages,
-    materialize_evaluation_profile_attestation,
-    materialize_evaluation_surface_attestation,
-)
 from ultra_deepagents.events import (
     RunEvent,
     normalize_artifact_created,
@@ -111,15 +97,6 @@ from ultra_deepagents.trace_lens_inputs import (
 
 PublishEvent = Callable[[dict[str, Any]], Awaitable[None]]
 logger = logging.getLogger(__name__)
-
-ASYNC_TASK_TOOL_NAMES = {
-    "start_async_task",
-    "check_async_task",
-    "update_async_task",
-    "cancel_async_task",
-    "list_async_tasks",
-}
-ASYNC_FAILURE_STATUSES = {"error", "failed", "failure", "timeout", "interrupted"}
 
 
 class RunEventSequencer:
@@ -655,29 +632,9 @@ async def run_job(
     on_event_emission_ready: Callable[[], None] | None = None,
 ) -> str:
     workspace_root = Path(settings.workspace_root).expanduser()
-    evaluation_policy = evaluation_profile_policy(job.evaluation_profile)
-    effective_messages, quarantined_history_message_count = (
-        _effective_job_messages_with_diagnostics(job)
-    )
-    workspace_dir = (
-        evaluation_workspace_dir(
-            workspace_root,
-            evaluation_policy.name,
-            job.run_id,
-        )
-        if evaluation_policy is not None
-        else workspace_root / job.run_id
-    )
-    artifact_root = Path(settings.artifact_root).expanduser()
-    artifact_dir = (
-        evaluation_artifact_dir(
-            artifact_root,
-            evaluation_policy.name,
-            job.run_id,
-        )
-        if evaluation_policy is not None
-        else artifact_root / job.run_id
-    )
+    effective_messages, quarantined_history_message_count = _effective_job_messages(job)
+    workspace_dir = workspace_root / job.run_id
+    artifact_dir = Path(settings.artifact_root).expanduser() / job.run_id
     # Opportunistically reclaim expired scratch workspaces before creating this
     # run's. Best-effort: never fail a run because retention GC could not run.
     if settings.workspace_retention_seconds > 0:
@@ -689,23 +646,6 @@ async def run_job(
             )
         except Exception:
             pass
-    evaluation_attestation: dict[str, Any] | None = None
-    if evaluation_policy is not None:
-        evaluation_attestation = build_evaluation_profile_attestation(
-            profile=evaluation_policy.name,
-            run_id=job.run_id,
-            thread_id=job.thread_id,
-            user_id=job.user_id,
-            goal=effective_messages[0]["content"],
-            provided_message_count=len(job.messages),
-        )
-        await asyncio.to_thread(
-            materialize_evaluation_profile_attestation,
-            memory_root=settings.memory_root,
-            workspace_dir=workspace_dir,
-            artifact_dir=artifact_dir,
-            attestation=evaluation_attestation,
-        )
     workspace_dir.mkdir(parents=True, exist_ok=True)
     artifact_dir.mkdir(parents=True, exist_ok=True)
     context = job.to_context(
@@ -729,11 +669,10 @@ async def run_job(
         sequencer = RunEventSequencer(context.run_id, start=sequence_floor)
     # Mirror the user's self-described profile into app-owned durable memory.
     # Best-effort: never fail a run because profile seeding could not write.
-    if evaluation_policy is None:
-        _seed_user_profile_memory(
-            resolve_user_memory_root(settings, context.user_id, thread_id=context.thread_id),
-            user_profile,
-        )
+    _seed_user_profile_memory(
+        resolve_user_memory_root(settings, context.user_id, thread_id=context.thread_id),
+        user_profile,
+    )
 
     # A restored completed graph must be classified before publishing any new
     # source-sequenced event. During terminal ingest lag the control plane's
@@ -763,24 +702,6 @@ async def run_job(
         nonlocal run_prelude_published
         if run_prelude_published:
             return
-        _write_workspace_lease(context, status="running")
-        if evaluation_attestation is not None:
-            await publish_event(
-                sequencer.stamp(
-                    RunEvent(
-                        run_id=context.run_id,
-                        thread_id=context.thread_id,
-                        event_kind=EVALUATION_PROFILE_EVENT_KIND,
-                        event_type="run",
-                        node_name="worker",
-                        agent_role="worker",
-                        level="info",
-                        message="Worker enforced the trusted evaluation profile.",
-                        payload=evaluation_attestation,
-                    ).to_dict()
-                )
-            )
-
         if quarantined_history_message_count > 0:
             await publish_event(
                 sequencer.stamp(
@@ -837,67 +758,41 @@ async def run_job(
             resolve_docker_image_id,
             settings.sandbox_image,
         )
-        if evaluation_policy is None:
-            context = await asyncio.to_thread(
-                _preload_arxiv_papers_for_context,
-                context,
-                goal=job.goal,
-                messages=messages,
-                cache_root=Path(settings.memory_root).expanduser() / "papers",
-            )
-            context = await asyncio.to_thread(
-                _preload_uploaded_pdf_papers_for_context,
-                context,
-                upload_roots=settings.rarespot_upload_roots,
-                cache_root=Path(settings.memory_root).expanduser() / "papers",
-            )
-        evaluation_surface: dict[str, str] = {}
+        context = await asyncio.to_thread(
+            _preload_arxiv_papers_for_context,
+            context,
+            goal=job.goal,
+            messages=messages,
+            cache_root=Path(settings.memory_root).expanduser() / "papers",
+        )
+        context = await asyncio.to_thread(
+            _preload_uploaded_pdf_papers_for_context,
+            context,
+            upload_roots=settings.rarespot_upload_roots,
+            cache_root=Path(settings.memory_root).expanduser() / "papers",
+        )
         trace_surface: dict[str, Any] = {}
-        surface_attestation: dict[str, Any] | None = None
-        # Mid-run steering: cleanroom evaluation profiles run with a sealed
-        # surface, so they never grow a steering channel.
         steering_inbox = (
-            build_steering_inbox(settings, run_id=context.run_id)
-            if evaluation_policy is None and not notes_content_boundary
-            else None
+            None
+            if notes_content_boundary
+            else build_steering_inbox(settings, run_id=context.run_id)
         )
         if steering_inbox is not None:
             # A fresh attempt accepts steers again: a JetStream redelivery
             # (no control-plane requeue) would otherwise inherit the crashed
             # attempt's closed finalization barrier for the whole retry.
             await steering_inbox.reopen_barrier()
-        agent = _build_agent_with_optional_checkpointer(
-            agent_factory,
+        agent = agent_factory(
             settings,
             workspace_dir=workspace_dir,
             artifact_dir=artifact_dir,
             context=context,
             checkpointer=checkpointer,
-            surface_attestation_sink=evaluation_surface.update,
             trace_surface_sink=(
                 trace_surface.update if settings.trace_lens_inputs_enabled else None
             ),
             steering_inbox=steering_inbox,
         )
-        if evaluation_policy is not None and not evaluation_surface:
-            if agent_factory is build_research_agent:
-                raise EvaluationProfileError(
-                    "production evaluation agent omitted its surface attestation"
-                )
-        elif evaluation_attestation is not None:
-            surface_attestation = build_evaluation_surface_attestation(
-                profile_attestation=evaluation_attestation,
-                runtime_image_digest=sandbox_image_digest,
-                surface=evaluation_surface,
-                model_id=settings.openai_model,
-                provider_id=settings.model_provider_id,
-            )
-            await asyncio.to_thread(
-                materialize_evaluation_surface_attestation,
-                memory_root=settings.memory_root,
-                profile_attestation=evaluation_attestation,
-                surface_attestation=surface_attestation,
-            )
         run_config = run_graph_config(
             context.run_id, recursion_limit=settings.langgraph_recursion_limit
         )
@@ -939,27 +834,8 @@ async def run_job(
         # Only a proven-absent or pending checkpoint may reach event emission.
         # Keeping this block after classification prevents a completed graph's
         # terminal sequence from being reused while control-plane ingest lags.
-        # It also leaves an existing terminal workspace lease untouched during
-        # that reconciliation window instead of regressing it back to running.
         signal_event_emission_ready()
         await publish_run_prelude()
-
-        if surface_attestation is not None:
-            await publish_event(
-                sequencer.stamp(
-                    RunEvent(
-                        run_id=context.run_id,
-                        thread_id=context.thread_id,
-                        event_kind=EVALUATION_SURFACE_EVENT_KIND,
-                        event_type="run",
-                        node_name="worker",
-                        agent_role="worker",
-                        level="info",
-                        message="Worker sealed the constructed evaluation surface.",
-                        payload=surface_attestation,
-                    ).to_dict()
-                )
-            )
 
         # The sidebar title depends only on the request, so its model call runs
         # concurrently with the agent instead of extending the run; it is joined
@@ -1459,21 +1335,15 @@ async def run_job(
     except CheckpointReconciliationPendingError:
         # The completed graph is authoritative even when its terminal event has
         # not reached the control plane yet. Do not publish a replacement
-        # failure or mutate the workspace lease into a terminal state; the
-        # worker will retain the checkpoint and redeliver for reconciliation.
+        # failure; the worker will retain the checkpoint and redeliver for
+        # reconciliation.
         _cancel_title_task(title_task)
         raise
     except asyncio.CancelledError:
         _cancel_title_task(title_task)
-        _write_workspace_lease(context, status="canceled", error="canceled")
         raise
     except Exception as exc:
         _cancel_title_task(title_task)
-        _write_workspace_lease(
-            context,
-            status="failed",
-            error="notes_run_failed" if notes_content_boundary else str(exc),
-        )
         await publish_event(
             sequencer.stamp(
                 normalize_run_failed(
@@ -1485,7 +1355,6 @@ async def run_job(
         )
         raise
 
-    _write_workspace_lease(context, status="succeeded")
     title_result = await resolve_conversation_title_task(
         title_task,
         settings=settings,
@@ -1637,48 +1506,6 @@ async def _steer_barrier_continuation(
     return True
 
 
-def _build_agent_with_optional_checkpointer(
-    agent_factory: Callable[..., Any],
-    settings: RuntimeSettings,
-    *,
-    workspace_dir: Any,
-    artifact_dir: Any,
-    context: AgentRunContext,
-    checkpointer: Any | None,
-    surface_attestation_sink: Callable[[dict[str, str]], None] | None = None,
-    trace_surface_sink: Callable[[dict[str, Any]], None] | None = None,
-    steering_inbox: Any | None = None,
-) -> Any:
-    """Build the agent, passing the checkpointer only when the factory accepts
-    it so custom/test factories without that parameter still work."""
-    kwargs: dict[str, Any] = {
-        "workspace_dir": workspace_dir,
-        "artifact_dir": artifact_dir,
-        "context": context,
-    }
-    try:
-        parameters = inspect.signature(agent_factory).parameters
-    except (TypeError, ValueError):
-        parameters = {}
-    accepts_var_kwargs = any(
-        parameter.kind == inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()
-    )
-    if checkpointer is not None:
-        if "checkpointer" in parameters or accepts_var_kwargs:
-            kwargs["checkpointer"] = checkpointer
-    if surface_attestation_sink is not None and (
-        "surface_attestation_sink" in parameters or accepts_var_kwargs
-    ):
-        kwargs["surface_attestation_sink"] = surface_attestation_sink
-    if trace_surface_sink is not None and (
-        "trace_surface_sink" in parameters or accepts_var_kwargs
-    ):
-        kwargs["trace_surface_sink"] = trace_surface_sink
-    if steering_inbox is not None and ("steering_inbox" in parameters or accepts_var_kwargs):
-        kwargs["steering_inbox"] = steering_inbox
-    return agent_factory(settings, **kwargs)
-
-
 async def _stream_agent_attempt(
     agent: Any,
     *,
@@ -1743,15 +1570,7 @@ async def _stream_agent_attempt(
         payload = None
     else:
         payload = {"messages": messages}
-    stream = _start_agent_event_stream(
-        agent,
-        payload,
-        context=context,
-        version="v3",
-        config=config,
-    )
-    if inspect.isawaitable(stream):
-        stream = await stream
+    stream = await agent.astream_events(payload, config=config, context=context, version="v3")
     has_streamed_text = False
     saw_tool_event = False
     pending_task_subagent_names: list[str] = []
@@ -1760,7 +1579,6 @@ async def _stream_agent_attempt(
     attempt_model = ""
     attempt_finish_reason = ""
     delegation_evidence: dict[str, int] = {}
-    usage_index = 0
     trace_surface_attached = False
     stream_iter = stream.__aiter__()
     execute_progress_streamer = ExecuteProgressEventStreamer(
@@ -1838,27 +1656,25 @@ async def _stream_agent_attempt(
             pending_task_subagent_names,
             dynamic_namespace_subagent_names,
         )
-        finish_reason = _finish_reason_from_stream_event(event)
-        if finish_reason:
-            attempt_finish_reason = finish_reason
-        usage = _usage_from_stream_event(event)
-        if usage is not None:
-            # Every model call (coordinator + subagents) reports usage on its
-            # ``on_chat_model_end`` event; sum them for the attempt-level total.
-            model_name = _model_name_from_event(event)
-            provider_name = _provider_name_from_event(event)
+        finished_call = _finished_model_call(event)
+        if finished_call is not None:
+            finish, metadata = finished_call
+            finish_reason = _finish_reason_from_mapping(finish.get("metadata") or {})
+            if finish_reason:
+                attempt_finish_reason = finish_reason
+            # Every model call (coordinator + subagents) reports its own usage;
+            # sum them for the attempt-level total.
+            usage = _normalize_usage_counts(finish.get("usage"))
+            if usage is None:
+                continue
+            model_name = str(metadata.get("ls_model_name") or "")
+            provider_name = str(metadata.get("ls_provider") or "")
             if primary_provider_id and (not model_name or model_name == primary_model_id):
                 # LangChain's ls_provider identifies its generic transport (or
                 # is absent for v3/vLLM). The worker-owned provider identity is
                 # the release evidence for the instantiated primary endpoint.
                 provider_name = primary_provider_id
-            usage_index += 1
-            usage_event_id = _usage_event_id_from_stream_event(
-                context,
-                event,
-                usage,
-                usage_index,
-            )
+            usage_event_id = _usage_event_id(context, metadata)
             usage_event = _annotate_usage_event_scope(
                 normalize_token_usage(
                     context,
@@ -1872,7 +1688,7 @@ async def _stream_agent_attempt(
             )
             if trace_input_callback is not None:
                 logical_input = trace_input_callback.take_exact_match(
-                    event,
+                    metadata,
                     logical_call_id=usage_event_id,
                 )
                 if logical_input is not None:
@@ -1898,7 +1714,7 @@ async def _stream_agent_attempt(
             attempt_usage["total_tokens"] += usage["total_tokens"]
             if not attempt_model:
                 attempt_model = model_name
-            if _is_coordinator_stream(event):
+            if not _event_namespace(event):
                 explicit_model_output_activity_at = last_stream_activity_at
             continue
         tool_event = _tool_event_from_stream_event(context, event, tool_names_by_call_id)
@@ -1989,7 +1805,7 @@ async def _stream_agent_attempt(
             explicit_model_output_activity_at = last_stream_activity_at
             await publish_event(sequencer.stamp(subagent_event))
             continue
-        if not _is_coordinator_stream(event):
+        if _event_namespace(event):
             continue
         values_state = _deepagents_values_state(event)
         if values_state is not None:
@@ -2295,47 +2111,20 @@ def _track_active_tool_call(
         active_tool_calls.pop(key, None)
 
 
-def _start_agent_event_stream(
-    agent: Any,
-    payload: dict[str, Any],
-    *,
-    context: AgentRunContext,
-    version: str,
-    config: dict[str, Any],
-) -> Any:
-    method = agent.astream_events
-    try:
-        signature = inspect.signature(method)
-    except (TypeError, ValueError):
-        return method(payload, config=config, context=context, version=version)
-    accepts_var_kwargs = any(
-        parameter.kind == inspect.Parameter.VAR_KEYWORD
-        for parameter in signature.parameters.values()
-    )
-    if "config" in signature.parameters or accepts_var_kwargs:
-        return method(payload, config=config, context=context, version=version)
-    return method(payload, context=context, version=version)
-
-
 def _track_delegation_evidence(evidence: dict[str, int], tool_event: dict[str, Any]) -> None:
     payload = tool_event.get("payload")
     if not isinstance(payload, dict):
         return
-    tool_name = str(payload.get("tool_name") or "").strip()
+    if str(payload.get("tool_name") or "").strip() != "task":
+        return
     status = str(payload.get("status") or "").strip().lower()
-    if tool_name == "task":
-        task_failed_semantically = payload.get("delegation_failure") is True
-        if status == "started":
-            evidence["task_started"] = evidence.get("task_started", 0) + 1
-        elif status == "completed" and not task_failed_semantically:
-            evidence["task_completed"] = evidence.get("task_completed", 0) + 1
-        elif status in {"failed", "error"} or task_failed_semantically:
-            evidence["task_failed"] = evidence.get("task_failed", 0) + 1
-    elif tool_name in ASYNC_TASK_TOOL_NAMES:
-        if status == "completed" and payload.get("async_failure") is not True:
-            evidence["async_completed"] = evidence.get("async_completed", 0) + 1
-        elif status in {"failed", "error"} or payload.get("async_failure") is True:
-            evidence["async_failed"] = evidence.get("async_failed", 0) + 1
+    task_failed_semantically = payload.get("delegation_failure") is True
+    if status == "started":
+        evidence["task_started"] = evidence.get("task_started", 0) + 1
+    elif status == "completed" and not task_failed_semantically:
+        evidence["task_completed"] = evidence.get("task_completed", 0) + 1
+    elif status in {"failed", "error"} or task_failed_semantically:
+        evidence["task_failed"] = evidence.get("task_failed", 0) + 1
 
 
 _PROFILE_MEMORY_FIELDS = (
@@ -2383,48 +2172,6 @@ def _format_profile_markdown(profile: dict[str, Any]) -> str:
     return header + "\n\n" + "\n\n".join(sections) + "\n"
 
 
-def _write_workspace_lease(
-    context: AgentRunContext,
-    *,
-    status: str,
-    cleanup_state: str = "active",
-    error: str | None = None,
-) -> None:
-    workspace = Path(context.workspace_root)
-    workspace.mkdir(parents=True, exist_ok=True)
-    lease_path = workspace / "lease.json"
-    now = _utc_now()
-    created_at = now
-    if lease_path.exists():
-        try:
-            existing = json.loads(lease_path.read_text())
-            if isinstance(existing, dict) and isinstance(existing.get("created_at"), str):
-                created_at = existing["created_at"]
-        except (OSError, json.JSONDecodeError):
-            created_at = now
-    lease: dict[str, Any] = {
-        "run_id": context.run_id,
-        "thread_id": context.thread_id,
-        "user_id": context.user_id,
-        "org_id": context.org_id,
-        "status": status,
-        "cleanup_state": cleanup_state,
-        "workspace_root": context.workspace_root,
-        "artifact_root": context.artifact_root,
-        "created_at": created_at,
-        "updated_at": now,
-    }
-    if error:
-        lease["error"] = error
-    tmp_path = lease_path.with_suffix(".json.tmp")
-    tmp_path.write_text(json.dumps(lease, indent=2, sort_keys=True))
-    tmp_path.replace(lease_path)
-
-
-def _utc_now() -> str:
-    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
-
-
 _ANIMATION_FRAME_RE = re.compile(
     r"(^|[_-])frames?[_-]?\d+\.(?:png|jpe?g|webp)$|^frame[_-]?\d+\.(?:png|jpe?g|webp)$",
     re.IGNORECASE,
@@ -2455,6 +2202,7 @@ _SKIP_OUTPUT_DIRS = {
     "prediction_xml",
     "yolov5",
 }
+# "lease.json": earlier workers left one in workspaces that a resumed run can still have.
 _SKIP_OUTPUT_FILES = {"lease.json", "run.lock", "matplotlibrc"}
 _CODE_SUFFIXES = {".py", ".ipynb", ".r", ".R", ".js", ".ts", ".tsx", ".jsx", ".jl", ".m", ".sh"}
 _TABLE_SUFFIXES = {".csv", ".tsv", ".xlsx", ".xls", ".parquet", ".jsonl"}
@@ -2916,19 +2664,6 @@ _DIRECT_MODEL_OUTPUT_REQUEST_RE = re.compile(
     r"(?:saved|returned|provided|downloadable|exported|included|delivered|attached)\b",
     re.IGNORECASE,
 )
-_DURABLE_OUTPUT_REQUEST_RE = re.compile(
-    r"\b(save|saved|return|provide|download|durable|outputs?|artifacts?|deliverables?)\b",
-    re.IGNORECASE,
-)
-
-
-_RESPONSE_REQUEST_RE = re.compile(
-    r"\b("
-    r"briefly|explain|explanation|summari[sz]e|summary|interpret|interpretation|"
-    r"compare|comparison|discuss|describe|walk\s+through|takeaways?|conclusions?|report"
-    r")\b",
-    re.IGNORECASE,
-)
 
 
 def _missing_requested_artifact_kinds(
@@ -3059,26 +2794,8 @@ def _missing_render_proof_kinds(
     return ["render_proof"]
 
 
-_RIGOR_UNCERTAINTY_RE = re.compile(r"±|\+/-|\\pm\b")
-_RIGOR_SAMPLING_RE = re.compile(
-    r"\b(ICs?|initial conditions?|seeds?|n_ics|n_seeds)\b",
-    re.IGNORECASE,
-)
 _RIGOR_DURATION_RE = re.compile(
     r"\b(durations?|observation durations?|measurement windows?|periods?)\b",
-    re.IGNORECASE,
-)
-_RIGOR_STEP_SIZE_RE = re.compile(
-    r"\b(step size|time step|dt\s*=|h\s*=|h\s+is|steps per)\b",
-    re.IGNORECASE,
-)
-_RIGOR_DECISION_RULE_RE = re.compile(
-    r"decision rule|3\s*[×x]\s*(?:σ|sigma|std|spread)|3\s*(?:σ|sigma)",
-    re.IGNORECASE,
-)
-_RIGOR_DISCRIMINATOR_RE = re.compile(
-    r"\b(discriminator|poincar[eé]|phase portrait|bifurcation|histogram|"
-    r"independent check|independent evidence)\b",
     re.IGNORECASE,
 )
 _RIGOR_LIMITATIONS_RE = re.compile(r"limitation", re.IGNORECASE)
@@ -3432,35 +3149,20 @@ def _missing_delegation_evidence_kinds(attempt_result: AgentAttemptResult) -> li
 
 
 def _annotate_task_delegation_failure(tool_event: dict[str, Any]) -> dict[str, Any]:
-    payload = tool_event.get("payload")
-    if not isinstance(payload, dict):
+    payload = tool_event["payload"]
+    if payload["tool_name"] != "task" or payload["status"] != "completed":
         return tool_event
-    if str(payload.get("tool_name") or "").strip() != "task":
+    reply = " ".join(payload.get("output_preview", "").split())
+    if not _TASK_DELEGATION_FAILURE_RE.search(reply):
         return tool_event
-    if str(payload.get("status") or "").strip().lower() != "completed":
-        return tool_event
-    failure_text = _task_delegation_failure_text(payload)
-    if not failure_text:
-        return tool_event
-    annotated = dict(tool_event)
-    annotated_payload = dict(payload)
-    annotated_payload["delegation_failure"] = True
-    annotated_payload["delegation_failure_reason"] = failure_text[:500]
-    annotated["payload"] = annotated_payload
-    return annotated
-
-
-def _task_delegation_failure_text(payload: dict[str, Any]) -> str:
-    parts = _payload_strings(payload.get("error"))
-    parts.extend(_payload_strings(payload.get("output_preview")))
-    parts.extend(_payload_strings(payload.get("output")))
-    text = " ".join(" ".join(part.split()) for part in parts if part)
-    if not text:
-        return ""
-    match = _TASK_DELEGATION_FAILURE_RE.search(text)
-    if not match:
-        return ""
-    return text
+    return {
+        **tool_event,
+        "payload": {
+            **payload,
+            "delegation_failure": True,
+            "delegation_failure_reason": reply[:500],
+        },
+    }
 
 
 def _response_references_artifacts(
@@ -3488,8 +3190,6 @@ def _is_steering_seed_message(message: dict[str, Any]) -> bool:
 
 
 def _run_request_text(job: RunJobEnvelope) -> str:
-    if evaluation_profile_policy(job.evaluation_profile) is not None:
-        return job.goal
     parts = [job.goal]
     # The request = the last NON-steering user message. A requeue-seeded
     # steer ("also label the axes") must not become the whole request and
@@ -3514,12 +3214,9 @@ def _run_request_text(job: RunJobEnvelope) -> str:
     return "\n".join(part for part in parts if part)
 
 
-def _effective_job_messages_with_diagnostics(
+def _effective_job_messages(
     job: RunJobEnvelope,
 ) -> tuple[list[dict[str, Any]], int]:
-    policy = evaluation_profile_policy(job.evaluation_profile)
-    if policy is not None:
-        return list(goal_only_messages(policy.name, job.goal)), 0
     messages = list(job.messages or [{"role": "user", "content": job.goal}])
     # Requeue-seeded steering rows carry their thread message_id as the graph
     # message id, unifying the add_messages id-dedup invariant with the
@@ -3570,11 +3267,6 @@ def _effective_job_messages_with_diagnostics(
     if not normalized:
         normalized.append({"role": "user", "content": job.goal})
     return normalized, quarantined
-
-
-def _effective_job_messages(job: RunJobEnvelope) -> list[dict[str, Any]]:
-    messages, _ = _effective_job_messages_with_diagnostics(job)
-    return messages
 
 
 def _requested_artifact_kinds(text: str) -> list[str]:
@@ -3822,9 +3514,7 @@ def _progress_stall_recovery_prompt(
         "hypothesis, and CHANGE the code or inputs before any re-run.\n"
         "2. If waiting on something, replace repeated polling with a single blocking "
         "command that has a timeout.\n"
-        "3. Delegate the remaining build/debug loop to the builder subagent via task() "
-        "with a precise, checkable done-when.\n"
-        "4. If no further distinct approach remains, finalize the requested answer "
+        "3. If no further distinct approach remains, finalize the requested answer "
         "honestly with the current results and state clearly what did not converge and why.\n"
         "Do not re-run any repeated command unless you changed the code, inputs, or "
         "environment first.\n"
@@ -3863,18 +3553,6 @@ def _title_from_path(path: Path) -> str:
     return title.title() if title else path.name
 
 
-def _is_coordinator_stream(event: dict[str, Any]) -> bool:
-    metadata = event.get("metadata") or {}
-    node = str(metadata.get("langgraph_node") or "").lower()
-    agent_name = str(metadata.get("lc_agent_name") or "").lower()
-    namespace = _event_namespace(event)
-    if node and node not in {"agent", "coordinator", "main", "ultra-research-agent"}:
-        return False
-    if agent_name and agent_name not in {"ultra-research-agent", "main-agent", "coordinator"}:
-        return False
-    return not namespace
-
-
 def _tool_event_name(tool_event: dict[str, Any]) -> str:
     payload = tool_event.get("payload")
     if isinstance(payload, dict):
@@ -3882,76 +3560,33 @@ def _tool_event_name(tool_event: dict[str, Any]) -> str:
     return ""
 
 
+_TOOL_STATUS_BY_EVENT = {
+    "tool-started": "started",
+    "tool-finished": "completed",
+    "tool-error": "failed",
+}
+
+
 def _tool_event_from_stream_event(
-    context: AgentRunContext,
-    event: dict[str, Any],
-    tool_names_by_call_id: dict[str, str] | None = None,
-) -> dict[str, Any] | None:
-    raw_event = str(event.get("event") or event.get("method") or "").strip()
-    if event.get("method") == "tools":
-        return _tool_event_from_deepagents_tools_protocol(
-            context,
-            event,
-            tool_names_by_call_id if tool_names_by_call_id is not None else {},
-        )
-    if raw_event == "on_tool_start":
-        tool_name = _tool_name_from_event(event)
-        if not tool_name:
-            return None
-        return _normalize_stream_tool_call(
-            context,
-            tool_name=tool_name,
-            status="started",
-            payload=_tool_start_payload(event),
-        )
-    if raw_event == "on_tool_end":
-        tool_name = _tool_name_from_event(event)
-        if not tool_name:
-            return None
-        return _normalize_stream_tool_call(
-            context,
-            tool_name=tool_name,
-            status="completed",
-            payload=_tool_end_payload(event),
-        )
-    if raw_event == "on_tool_error":
-        tool_name = _tool_name_from_event(event)
-        if not tool_name:
-            return None
-        return _normalize_stream_tool_call(
-            context,
-            tool_name=tool_name,
-            status="failed",
-            payload=_tool_error_payload(event),
-        )
-    return None
-
-
-def _tool_event_from_deepagents_tools_protocol(
     context: AgentRunContext,
     event: dict[str, Any],
     tool_names_by_call_id: dict[str, str],
 ) -> dict[str, Any] | None:
-    params = event.get("params")
-    if not isinstance(params, dict):
+    if event["method"] != "tools":
         return None
-    data = params.get("data")
-    if not isinstance(data, dict):
+    data = event["params"]["data"]
+    status = _TOOL_STATUS_BY_EVENT.get(data["event"])
+    if status is None:
         return None
-    raw_status = _first_nonempty_string(data.get("event"), data.get("status"))
-    status = _normalize_tool_status(raw_status)
-    tool_call_id = _first_nonempty_string(
-        data.get("tool_call_id"), data.get("id"), data.get("run_id")
-    )
-    tool_name = _first_nonempty_string(
-        data.get("tool_name"),
-        data.get("name"),
-        tool_names_by_call_id.get(tool_call_id),
-    )
-    if tool_call_id and tool_name:
-        tool_names_by_call_id[tool_call_id] = tool_name
+    tool_call_id = data["tool_call_id"]
+    if status == "started":
+        # Only the start of a call names its tool.
+        tool_names_by_call_id[tool_call_id] = data["tool_name"]
+    tool_name = tool_names_by_call_id.get(tool_call_id)
     if not tool_name:
         return None
+    tool_input = data.get("input")
+    output = data.get("output")
     if tool_name in NOTE_TOOL_NAMES:
         return _normalize_stream_tool_call(
             context,
@@ -3961,119 +3596,27 @@ def _tool_event_from_deepagents_tools_protocol(
                 tool_name,
                 status,
                 tool_call_id=tool_call_id,
-                tool_input=data.get("input"),
-                tool_output=data.get("output"),
+                tool_input=tool_input,
+                tool_output=output,
             ),
         )
     payload: dict[str, Any] = {"tool_call_id": tool_call_id}
-    tool_input = data.get("input")
-    if isinstance(tool_input, dict):
+    if tool_input is not None:
         payload.update(_compact_payload_mapping(tool_input))
         payload["input"] = _compact_payload_value(tool_input)
-    elif tool_input is not None:
-        payload["input"] = _compact_payload_value(tool_input)
-    output = data.get("output")
     if output is not None:
         payload["output_preview"] = _payload_preview_text(output)
         payload["output_size_chars"] = len(str(output))
         if tool_name == "execute":
-            exit_code = _execute_exit_code_from_output(output)
-            if exit_code is not None:
-                payload["exit_code"] = exit_code
-    error = data.get("error")
-    if error is not None:
-        payload["error"] = _payload_preview_text(error)
+            payload["exit_code"] = _execute_exit_code_from_output(output)
+    if status == "failed":
+        payload["error"] = _payload_preview_text(data["message"])
     return _normalize_stream_tool_call(
         context,
         tool_name=tool_name,
         status=status,
         payload=_drop_empty_payload_values(payload),
     )
-
-
-def _tool_name_from_event(event: dict[str, Any]) -> str:
-    data = event.get("data")
-    data_mapping = data if isinstance(data, dict) else {}
-    return _first_nonempty_string(
-        event.get("name"),
-        event.get("tool_name"),
-        data_mapping.get("name"),
-        data_mapping.get("tool_name"),
-    )
-
-
-def _tool_start_payload(event: dict[str, Any]) -> dict[str, Any]:
-    raw_data = event.get("data")
-    data: dict[str, Any] = raw_data if isinstance(raw_data, dict) else {}
-    payload: dict[str, Any] = {
-        "tool_call_id": _first_nonempty_string(
-            event.get("run_id"), data.get("run_id"), data.get("id")
-        ),
-    }
-    tool_input = data.get("input")
-    tool_name = _tool_name_from_event(event)
-    if tool_name in NOTE_TOOL_NAMES:
-        return _notes_tool_event_payload(
-            tool_name,
-            "started",
-            tool_call_id=str(payload.get("tool_call_id") or ""),
-            tool_input=tool_input,
-        )
-    if isinstance(tool_input, dict):
-        payload.update(_compact_payload_mapping(tool_input))
-        payload["input"] = _compact_payload_value(tool_input)
-    elif tool_input is not None:
-        payload["input"] = _compact_payload_value(tool_input)
-    return _drop_empty_payload_values(payload)
-
-
-def _tool_end_payload(event: dict[str, Any]) -> dict[str, Any]:
-    raw_data = event.get("data")
-    data: dict[str, Any] = raw_data if isinstance(raw_data, dict) else {}
-    output = data.get("output")
-    payload: dict[str, Any] = {
-        "tool_call_id": _first_nonempty_string(
-            event.get("run_id"), data.get("run_id"), data.get("id")
-        ),
-    }
-    tool_name = _tool_name_from_event(event)
-    if tool_name in NOTE_TOOL_NAMES:
-        return _notes_tool_event_payload(
-            tool_name,
-            "completed",
-            tool_call_id=str(payload.get("tool_call_id") or ""),
-            tool_output=output,
-        )
-    if output is not None:
-        output_text = _payload_preview_text(output)
-        payload["output_preview"] = output_text
-        payload["output_size_chars"] = len(str(output))
-        if tool_name == "execute":
-            exit_code = _execute_exit_code_from_output(output)
-            if exit_code is not None:
-                payload["exit_code"] = exit_code
-    return _drop_empty_payload_values(payload)
-
-
-def _tool_error_payload(event: dict[str, Any]) -> dict[str, Any]:
-    raw_data = event.get("data")
-    data: dict[str, Any] = raw_data if isinstance(raw_data, dict) else {}
-    error = data.get("error") or event.get("error")
-    payload: dict[str, Any] = {
-        "tool_call_id": _first_nonempty_string(
-            event.get("run_id"), data.get("run_id"), data.get("id")
-        ),
-    }
-    tool_name = _tool_name_from_event(event)
-    if tool_name in NOTE_TOOL_NAMES:
-        return _notes_tool_event_payload(
-            tool_name,
-            "failed",
-            tool_call_id=str(payload.get("tool_call_id") or ""),
-        )
-    if error is not None:
-        payload["error"] = _payload_preview_text(error)
-    return _drop_empty_payload_values(payload)
 
 
 def _notes_tool_event_payload(
@@ -4257,17 +3800,11 @@ def _normalize_stream_tool_call(
         normalized_payload = {"redacted": True}
         if tool_call_id:
             normalized_payload["tool_call_id"] = tool_call_id[:256]
-        return normalize_tool_call(
-            context,
-            tool_name=tool_name,
-            status=status,
-            payload=normalized_payload,
-        )
     return normalize_tool_call(
         context,
         tool_name=tool_name,
         status=status,
-        payload=_annotate_async_delegation_payload(tool_name, status, normalized_payload),
+        payload=normalized_payload,
     )
 
 
@@ -4286,182 +3823,6 @@ def _annotate_execute_runtime_image(
     annotated = dict(tool_event)
     annotated["payload"] = {**payload, "runtime_image_digest": normalized}
     return annotated
-
-
-def _annotate_async_delegation_payload(
-    tool_name: str,
-    status: str,
-    payload: dict[str, Any] | None,
-) -> dict[str, Any]:
-    event_payload = dict(payload or {})
-    if tool_name not in ASYNC_TASK_TOOL_NAMES:
-        return event_payload
-
-    event_payload.setdefault("delegation_mode", "async_subagent")
-    task_ids = _payload_strings(event_payload.get("async_task_id"))
-    task_ids += _payload_strings(event_payload.get("async_task_ids"))
-    task_ids += _payload_strings(event_payload.get("task_id"))
-    task_ids += _payload_strings(event_payload.get("thread_id"))
-
-    subagent_names = _payload_strings(event_payload.get("async_subagent_name"))
-    subagent_names += _payload_strings(event_payload.get("async_subagent_names"))
-    subagent_names += _payload_strings(event_payload.get("subagent_type"))
-    subagent_names += _payload_strings(event_payload.get("agent_name"))
-    subagent_names += _payload_strings(event_payload.get("agent"))
-
-    statuses = _payload_strings(event_payload.get("async_status"))
-    statuses += _payload_strings(event_payload.get("async_statuses"))
-    errors = _payload_strings(event_payload.get("async_error"))
-    errors += _payload_strings(event_payload.get("async_errors"))
-    errors += _payload_strings(event_payload.get("error"))
-
-    output_text = str(event_payload.get("output_preview") or event_payload.get("output") or "")
-    parsed = _json_object_from_text(output_text)
-    if parsed:
-        task_ids += _payload_strings(parsed.get("thread_id"))
-        task_ids += _payload_strings(parsed.get("task_id"))
-        subagent_names += _payload_strings(parsed.get("subagent_name"))
-        subagent_names += _payload_strings(parsed.get("subagent_type"))
-        subagent_names += _payload_strings(parsed.get("agent_name"))
-        subagent_names += _payload_strings(parsed.get("agent"))
-        statuses += _payload_strings(parsed.get("status"))
-        errors += _payload_strings(parsed.get("error"))
-        result = _first_nonempty_string(parsed.get("result"))
-        if result:
-            event_payload.setdefault("async_result_preview", _payload_preview_text(result))
-
-    task_ids += _async_task_ids_from_text(output_text)
-    subagent_names += _async_agent_names_from_text(output_text)
-    statuses += _async_statuses_from_text(output_text)
-    failure_text = _async_failure_text(output_text)
-    if failure_text:
-        errors.append(failure_text)
-    else:
-        errors += _async_errors_from_text(output_text)
-
-    task_ids = _dedupe_strings(task_ids)
-    subagent_names = _dedupe_strings(subagent_names)
-    statuses = _dedupe_strings(statuses)
-    errors = _dedupe_strings(errors)
-
-    if task_ids:
-        event_payload["async_task_ids"] = task_ids
-        event_payload.setdefault("async_task_id", task_ids[0])
-    if subagent_names:
-        event_payload["async_subagent_names"] = subagent_names
-        event_payload.setdefault("async_subagent_name", subagent_names[0])
-    if statuses:
-        event_payload["async_statuses"] = statuses
-        event_payload.setdefault("async_status", statuses[0])
-    if errors:
-        event_payload["async_errors"] = errors
-        event_payload.setdefault("async_error", errors[0])
-
-    has_failure_status = any(status.lower() in ASYNC_FAILURE_STATUSES for status in statuses)
-    if status in {"failed", "error"} or has_failure_status or errors:
-        event_payload["async_failure"] = True
-    return event_payload
-
-
-def _payload_strings(value: Any) -> list[str]:
-    if value is None:
-        return []
-    if isinstance(value, list | tuple | set):
-        values: list[str] = []
-        for item in value:
-            values.extend(_payload_strings(item))
-        return values
-    text = str(value).strip()
-    return [text] if text else []
-
-
-def _dedupe_strings(values: list[str]) -> list[str]:
-    deduped: list[str] = []
-    seen: set[str] = set()
-    for value in values:
-        normalized = value.strip()
-        if not normalized or normalized in seen:
-            continue
-        seen.add(normalized)
-        deduped.append(normalized)
-    return deduped
-
-
-def _async_task_ids_from_text(text: str) -> list[str]:
-    ids: list[str] = []
-    for match in re.finditer(r"\btask_id:\s*([^\s,;]+)", text):
-        task_id = match.group(1).strip()
-        if task_id:
-            ids.append(task_id)
-    for match in re.finditer(r"\bCancelled async subagent task:\s*([^\s,;]+)", text):
-        task_id = match.group(1).strip()
-        if task_id:
-            ids.append(task_id)
-    return ids
-
-
-def _async_agent_names_from_text(text: str) -> list[str]:
-    names: list[str] = []
-    for match in re.finditer(r"\bagent:\s*([^\s,;]+)", text):
-        name = match.group(1).strip()
-        if name:
-            names.append(name)
-    for match in re.finditer(r"async subagent ['\"]([^'\"]+)['\"]", text, re.IGNORECASE):
-        name = match.group(1).strip()
-        if name:
-            names.append(name)
-    return names
-
-
-def _async_statuses_from_text(text: str) -> list[str]:
-    statuses: list[str] = []
-    for match in re.finditer(r"\bstatus:\s*([A-Za-z_:-]+)", text):
-        status = match.group(1).strip()
-        if status:
-            statuses.append(status)
-    if re.search(r"\bCancelled async subagent task:\s*[^\s,;]+", text):
-        statuses.append("cancelled")
-    return statuses
-
-
-def _async_errors_from_text(text: str) -> list[str]:
-    errors: list[str] = []
-    for line in text.splitlines():
-        for match in re.finditer(
-            r"\berror:\s*(.+?)(?=\s+\b(?:task_id|agent|status|error):|$)",
-            line,
-        ):
-            error = " ".join(match.group(1).strip().split())
-            if error:
-                errors.append(error)
-    return errors
-
-
-def _async_failure_text(text: str) -> str:
-    stripped = " ".join(text.strip().split())
-    if not stripped:
-        return ""
-    lowered = stripped.lower()
-    failure_prefixes = (
-        "failed to launch async subagent",
-        "failed to get run status",
-        "failed to update async subagent",
-        "failed to cancel run",
-        "unknown async subagent type",
-        "no async subagents are configured",
-        "no tracked task found",
-        "unknown async subagent task",
-        "async subagent task is missing required state",
-        "task_id is required",
-        "start_async_task description is required",
-        "update_async_task message is required",
-        "agentruncontext is required",
-    )
-    if any(lowered.startswith(prefix) for prefix in failure_prefixes):
-        return stripped[:500]
-    if "requires async invocation" in lowered:
-        return stripped[:500]
-    return ""
 
 
 def _json_object_from_text(text: str) -> dict[str, Any] | None:
@@ -4483,15 +3844,6 @@ def _json_object_from_text(text: str) -> dict[str, Any] | None:
     return None
 
 
-def _normalize_tool_status(status: str) -> str:
-    normalized = status.strip().lower()
-    if normalized in {"end", "complete", "completed", "success", "succeeded", "tool-finished"}:
-        return "completed"
-    if normalized in {"error", "errored", "failed", "failure", "tool-error", "tool-failed"}:
-        return "failed"
-    return "started"
-
-
 def _subagent_message_event_from_stream_event(
     context: AgentRunContext,
     event: dict[str, Any],
@@ -4503,14 +3855,13 @@ def _subagent_message_event_from_stream_event(
     text = _stream_text_delta(event)
     if not text:
         return None
-    namespace = _event_namespace_list(event)
-    task_id = _first_nonempty_string(event.get("run_id"), _metadata_value(event, "run_id"))
+    _, metadata = event["params"]["data"]
     return normalize_subagent_message_delta(
         context,
         name=source,
         text=text,
-        task_id=task_id or None,
-        payload={"namespace": namespace} if namespace else None,
+        task_id=metadata.get("run_id"),
+        payload={"namespace": _event_namespace(event)},
         redacted=note_access_from_selection_context(context.selection_context).enabled,
     )
 
@@ -4526,10 +3877,8 @@ def _annotate_tool_event_scope(
     )
     if not subagent_name:
         return tool_event
-    namespace = _event_namespace_list(stream_event)
     payload = dict(tool_event.get("payload") or {})
-    if namespace:
-        payload.setdefault("namespace", namespace)
+    payload.setdefault("namespace", _event_namespace(stream_event))
     payload.setdefault("subagent_name", subagent_name)
     scoped = dict(tool_event)
     scoped["payload"] = payload
@@ -4552,9 +3901,7 @@ def _annotate_usage_event_scope(
     if not subagent_name:
         return usage_event
     payload = dict(usage_event.get("payload") or {})
-    namespace = _event_namespace_list(stream_event)
-    if namespace:
-        payload.setdefault("namespace", namespace)
+    payload.setdefault("namespace", _event_namespace(stream_event))
     payload.setdefault("subagent_name", subagent_name)
     scoped = dict(usage_event)
     scoped["payload"] = payload
@@ -4610,41 +3957,8 @@ def _subagent_source_from_event(
 
 
 def _raw_subagent_source_from_event(event: dict[str, Any]) -> str:
-    namespace = _event_namespace_list(event)
-    if namespace:
-        return str(namespace[-1]).strip()
-    agent_name = _metadata_value(event, "lc_agent_name")
-    if not isinstance(agent_name, str) or not agent_name.strip():
-        return ""
-    normalized = agent_name.strip()
-    if normalized.lower() in {"ultra-research-agent", "main-agent", "coordinator"}:
-        return ""
-    return normalized
-
-
-def _event_namespace_list(event: dict[str, Any]) -> list[Any]:
     namespace = _event_namespace(event)
-    if isinstance(namespace, list | tuple):
-        return list(namespace)
-    if namespace:
-        return [namespace]
-    return []
-
-
-def _metadata_value(event: dict[str, Any], key: str) -> Any:
-    metadata = event.get("metadata")
-    if isinstance(metadata, dict) and key in metadata:
-        return metadata.get(key)
-    params = event.get("params")
-    if isinstance(params, dict):
-        data = params.get("data")
-        if isinstance(data, list | tuple):
-            for item in data:
-                if isinstance(item, dict) and key in item:
-                    return item.get(key)
-        if isinstance(data, dict) and key in data:
-            return data.get(key)
-    return None
+    return namespace[-1] if namespace else ""
 
 
 def _first_nonempty_string(*values: Any) -> str:
@@ -4773,83 +4087,28 @@ def _execute_exit_code_from_output(value: Any) -> int | None:
     return int(match.group(1)) if match else None
 
 
-def _event_namespace(event: dict[str, Any]) -> Any:
-    if "namespace" in event:
-        return event.get("namespace")
-    params = event.get("params")
-    if isinstance(params, dict):
-        return params.get("namespace")
-    return None
+def _event_namespace(event: dict[str, Any]) -> list[str]:
+    """The path to the subagent an event comes from; empty for the coordinator."""
+    namespace: list[str] = event["params"]["namespace"]
+    return namespace
 
 
 def _deepagents_values_state(event: dict[str, Any]) -> dict[str, Any] | None:
-    if event.get("method") != "values":
-        return None
-    params = event.get("params")
-    if not isinstance(params, dict):
-        return None
-    data = params.get("data")
-    if isinstance(data, dict):
-        return data
-    return None
+    return event["params"]["data"] if event["method"] == "values" else None
 
 
-def _v3_message_finish_data(event: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]] | None:
-    """Return ``(chunk, metadata)`` for a v3 deepagents ``message-finish`` event.
+def _finished_model_call(event: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """``(finish, metadata)`` of the event that ends a model call, else None.
 
-    The runner streams the compiled graph with ``version="v3"``, whose Pregel
-    "messages" protocol emits, once per model call, a chunk of the shape
-    ``{"event": "message-finish", "usage": {...}, "metadata": {...}}`` as
-    ``params.data[0]``; ``params.data[1]`` is the LangGraph metadata
-    (``ls_model_name``, ``langgraph_checkpoint_ns``, etc.). This is where
-    per-call token usage actually lives — the v3 protocol never emits the v2
-    ``on_chat_model_end`` event the older extractor keyed on. Returns ``None``
-    for any other event so the caller keeps streaming normally.
+    ``finish`` carries the call's token usage and its finish reason, ``metadata``
+    is LangGraph's (``ls_model_name``, ``langgraph_checkpoint_ns``, ...).
     """
-    if event.get("method") != "messages":
+    if event["method"] != "messages":
         return None
-    params = event.get("params")
-    if not isinstance(params, dict):
-        return None
-    data = params.get("data")
-    if not isinstance(data, list | tuple) or not data:
-        return None
-    chunk = data[0]
-    if not isinstance(chunk, dict) or chunk.get("event") != "message-finish":
-        return None
-    metadata = data[1] if len(data) > 1 and isinstance(data[1], dict) else {}
-    return chunk, metadata
-
-
-def _finish_reason_from_stream_event(event: dict[str, Any]) -> str:
-    finish = _v3_message_finish_data(event)
-    if finish is not None:
-        chunk, metadata = finish
-        reason = _finish_reason_from_mapping(chunk)
-        if reason:
-            return reason
-        chunk_metadata = chunk.get("metadata")
-        if isinstance(chunk_metadata, dict):
-            reason = _finish_reason_from_mapping(chunk_metadata)
-            if reason:
-                return reason
-        return _finish_reason_from_mapping(metadata)
-    if str(event.get("event") or "").strip() != "on_chat_model_end":
-        return ""
-    data = event.get("data")
-    if not isinstance(data, dict):
-        return ""
-    output = data.get("output")
-    response_metadata = (
-        output.get("response_metadata")
-        if isinstance(output, dict)
-        else getattr(output, "response_metadata", None)
-    )
-    return (
-        _finish_reason_from_mapping(response_metadata)
-        if isinstance(response_metadata, dict)
-        else ""
-    )
+    chunk, metadata = event["params"]["data"]
+    if isinstance(chunk, dict) and chunk["event"] == "message-finish":
+        return chunk, metadata
+    return None
 
 
 def _finish_reason_from_final_state(state: dict[str, Any]) -> str:
@@ -4877,40 +4136,8 @@ def _finish_reason_from_mapping(metadata: dict[str, Any]) -> str:
     )
 
 
-def _usage_from_stream_event(event: dict[str, Any]) -> dict[str, int] | None:
-    """Extract per-call token usage from a model-call completion event.
-
-    Handles the v3 Pregel ``message-finish`` event the runner actually streams,
-    and falls back to the v2 ``on_chat_model_end`` event (used by direct-model
-    streaming and the test harness). Returns ``None`` for every other event so
-    the caller can keep streaming normally.
-    """
-    if not isinstance(event, dict):
-        return None
-    finish = _v3_message_finish_data(event)
-    if finish is not None:
-        return _normalize_usage_counts(finish[0].get("usage"))
-    if str(event.get("event") or "").strip() == "on_chat_model_end":
-        data = event.get("data")
-        if isinstance(data, dict):
-            return _usage_metadata_from_output(data.get("output"))
-    return None
-
-
-def _usage_metadata_from_output(output: Any) -> dict[str, int] | None:
-    if isinstance(output, dict):
-        meta = output.get("usage_metadata")
-    else:
-        meta = getattr(output, "usage_metadata", None)
-    return _normalize_usage_counts(meta)
-
-
 def _normalize_usage_counts(meta: Any) -> dict[str, int] | None:
-    """Coerce a ``{input,output,total}_tokens`` mapping to non-negative ints.
-
-    Shared by the v3 ``message-finish`` usage block and the v2
-    ``usage_metadata`` output, which carry the same three keys.
-    """
+    """Coerce a ``{input,output,total}_tokens`` mapping to non-negative ints."""
     if not isinstance(meta, dict):
         return None
     input_tokens = _coerce_int(meta.get("input_tokens"))
@@ -4927,64 +4154,11 @@ def _normalize_usage_counts(meta: Any) -> dict[str, int] | None:
     }
 
 
-def _usage_event_id_from_stream_event(
-    context: AgentRunContext,
-    event: dict[str, Any],
-    usage: dict[str, int],
-    usage_index: int,
-) -> str:
-    # v3 message-finish: the LangGraph checkpoint namespace is unique per model
-    # call within a run, so it is a stable dedup key across NATS redelivery and
-    # checkpoint resume (the control plane and UI both dedup on usage_event_id).
-    finish = _v3_message_finish_data(event)
-    if finish is not None:
-        _, finish_metadata = finish
-        checkpoint_ns = _first_nonempty_string(
-            finish_metadata.get("langgraph_checkpoint_ns"),
-            finish_metadata.get("checkpoint_ns"),
-        )
-        if checkpoint_ns:
-            return f"{context.run_id}:model:{_stable_id_component(checkpoint_ns)}"
-
-    data = event.get("data")
-    metadata = event.get("metadata")
-    output = data.get("output") if isinstance(data, dict) else None
-    response_metadata: Any
-    if isinstance(output, dict):
-        response_metadata = output.get("response_metadata")
-        output_id = _first_nonempty_string(output.get("id"))
-    else:
-        response_metadata = getattr(output, "response_metadata", None)
-        output_id = _first_nonempty_string(getattr(output, "id", None))
-
-    event_run_id = _first_nonempty_string(
-        event.get("run_id"),
-        event.get("id"),
-        metadata.get("run_id") if isinstance(metadata, dict) else "",
-        metadata.get("langsmith_run_id") if isinstance(metadata, dict) else "",
-        output_id,
-        response_metadata.get("id") if isinstance(response_metadata, dict) else "",
-        response_metadata.get("response_id") if isinstance(response_metadata, dict) else "",
-    )
-    if event_run_id:
-        return f"{context.run_id}:model:{_stable_id_component(event_run_id)}"
-
-    fingerprint_payload = {
-        "event": event.get("event"),
-        "index": usage_index,
-        "metadata": {
-            "checkpoint_id": metadata.get("checkpoint_id") if isinstance(metadata, dict) else "",
-            "checkpoint_ns": metadata.get("checkpoint_ns") if isinstance(metadata, dict) else "",
-            "langgraph_node": metadata.get("langgraph_node") if isinstance(metadata, dict) else "",
-            "langgraph_step": metadata.get("langgraph_step") if isinstance(metadata, dict) else "",
-            "task_id": metadata.get("task_id") if isinstance(metadata, dict) else "",
-        },
-        "model": _model_name_from_event(event),
-        "usage": usage,
-    }
-    encoded = json.dumps(fingerprint_payload, sort_keys=True, separators=(",", ":"), default=str)
-    digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:24]
-    return f"{context.run_id}:model:{digest}"
+def _usage_event_id(context: AgentRunContext, metadata: dict[str, Any]) -> str:
+    # LangGraph's checkpoint namespace is unique per model call within a run, so
+    # it is a stable dedup key across NATS redelivery and checkpoint resume (the
+    # control plane and UI both dedup on usage_event_id).
+    return f"{context.run_id}:model:{_stable_id_component(metadata['langgraph_checkpoint_ns'])}"
 
 
 def _stable_id_component(value: Any) -> str:
@@ -4996,59 +4170,6 @@ def _stable_id_component(value: Any) -> str:
         return cleaned
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:24]
     return digest
-
-
-def _model_name_from_event(event: dict[str, Any]) -> str:
-    finish = _v3_message_finish_data(event)
-    if finish is not None:
-        _, finish_metadata = finish
-        name = _first_nonempty_string(
-            finish_metadata.get("ls_model_name"),
-            finish_metadata.get("model_name"),
-        )
-        if name:
-            return name
-    metadata = event.get("metadata")
-    if isinstance(metadata, dict):
-        name = _first_nonempty_string(metadata.get("ls_model_name"), metadata.get("model_name"))
-        if name:
-            return name
-    data = event.get("data")
-    if isinstance(data, dict):
-        output = data.get("output")
-        if isinstance(output, dict):
-            response_metadata = output.get("response_metadata")
-        else:
-            response_metadata = getattr(output, "response_metadata", None)
-        if isinstance(response_metadata, dict):
-            return _first_nonempty_string(
-                response_metadata.get("model_name"),
-                response_metadata.get("model"),
-            )
-    return ""
-
-
-def _provider_name_from_event(event: dict[str, Any]) -> str:
-    finish = _v3_message_finish_data(event)
-    if finish is not None:
-        _, finish_metadata = finish
-        provider = _first_nonempty_string(
-            finish_metadata.get("ls_provider"),
-            finish_metadata.get("provider"),
-            finish_metadata.get("provider_name"),
-        )
-        if provider:
-            return provider
-    metadata = event.get("metadata")
-    if isinstance(metadata, dict):
-        provider = _first_nonempty_string(
-            metadata.get("ls_provider"),
-            metadata.get("provider"),
-            metadata.get("provider_name"),
-        )
-        if provider:
-            return provider
-    return ""
 
 
 def _coerce_int(value: Any) -> int:
@@ -5093,26 +4214,13 @@ def _run_usage_payload(run_usage: dict[str, int], model: str) -> dict[str, Any] 
 
 
 def _stream_text_delta(event: dict[str, Any]) -> str:
-    if event.get("event") == "on_chat_model_stream":
-        return _chunk_text((event.get("data") or {}).get("chunk"))
-    if event.get("method") != "messages":
+    if event["method"] != "messages":
         return ""
-    params = event.get("params")
-    if not isinstance(params, dict):
-        return ""
-    data = params.get("data")
-    if not isinstance(data, list | tuple) or not data:
-        return ""
-    chunk = data[0]
-    if not isinstance(chunk, dict):
-        if isinstance(chunk, AIMessage | AIMessageChunk):
-            return _chunk_text(chunk)
-        if isinstance(chunk, HumanMessage | SystemMessage):
-            return ""
-        return ""
-    if chunk.get("event") != "content-block-delta":
-        return ""
-    return _chunk_text(chunk.get("delta"))
+    chunk, _metadata = event["params"]["data"]
+    if isinstance(chunk, dict):
+        return _chunk_text(chunk["delta"]) if chunk["event"] == "content-block-delta" else ""
+    # A message that a node added without streaming it arrives whole.
+    return _chunk_text(chunk) if isinstance(chunk, AIMessage) else ""
 
 
 def _response_text_from_final_state(state: dict[str, Any] | None) -> str:

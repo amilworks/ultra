@@ -270,6 +270,9 @@ def train(hyp, opt, device, callbacks):  # hyp is path/to/hyp.yaml or hyp dictio
     for epoch in range(start_epoch, epochs):  # epoch ------------------------------------------------------------------
         callbacks.run('on_train_epoch_start')
         model.train()
+        for k, m in de_parallel(model).named_modules():
+            if isinstance(m, nn.modules.batchnorm._BatchNorm) and any(x in k for x in freeze):
+                m.eval()  # model.train() switches frozen layers back to the statistics of the batch
 
         # Update image weights (optional, single-GPU only)
         if opt.image_weights:

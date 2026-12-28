@@ -12,22 +12,23 @@ resolve symbols and current constants before relying on line numbers or defaults
 `app.New` with `ULTRA_CONTROL_NATS_URL` set builds
 `bus = SplitBus(jobs: NATSBus, events: MemoryBus)`:
 
-- Go publishes **jobs, data-agent jobs, cancels** to JetStream.
+- Go publishes **run, image and training jobs, cancels** to JetStream.
 - Go **never publishes run events to NATS** in production. `SplitBus.PublishRunEvent`
   goes to the local MemoryBus (4096-buffered, drop-on-full per subscriber), which
   feeds SSE **after** Postgres ingest. The ONLY NATS run-event producer is the
   Python worker. Do not change this without revisiting dedup/ordering end to end.
 - Runtime summary strings: `DispatchMode/JobTransport = "nats_jetstream"`,
   `EventTransport = "nats_jetstream_to_local_fanout"`.
-- No NATS URL → MemoryBus everywhere + in-process StubWorker (local dev mode).
+- No NATS URL → MemoryBus everywhere and no worker: runs stay queued (tests, API-only development).
 
 ## Stream
 
 One stream, default `ULTRA_RUNS`. Subjects: `ultra.runs.jobs`, `ultra.runs.events`
 (legacy base), `ultra.runs.events.p.*` (partition wildcard), `ultra.runs.cancel`,
-`ultra.data_agent.jobs`. FileStorage; `Duplicates` 24h; `MaxAge` default 72h;
-`MaxBytes` default 8 GiB; Replicas/Retention/Discard left at server defaults (R1,
-LimitsPolicy, DiscardOld). Rationale (comment nats.go:146-151): **Postgres is the
+`ultra.data_agent.jobs` (image jobs), `ultra.training.jobs`. FileStorage;
+`Duplicates` 24h; `MaxAge` default 72h; `MaxBytes` default 8 GiB;
+Replicas/Retention/Discard left at server defaults (R1, LimitsPolicy,
+DiscardOld). Rationale (comment nats.go:146-151): **Postgres is the
 archive; the stream is transport** — retention only needs to exceed control-plane
 downtime.
 
@@ -59,7 +60,8 @@ Deterministic `Nats-Msg-Id` per payload type (24h broker dedup window):
 | Payload | Msg-Id |
 |---|---|
 | Job | `job:<run_id>` or `job:<run_id>:<dispatch_id>` |
-| Data-agent job | `data-agent-job:<job_id>[:<dispatch_id>]` |
+| Image job | `image-job:<job_id>` |
+| Training job | `training-job:<job_id>[:<dispatch_id>]` |
 | Run event | `event:<event_id>` |
 | Cancel | `cancel:<run_id>[:<reason>]` |
 
@@ -83,9 +85,9 @@ missing; if config differs per `runEventConsumerConfigMatches` (compares 10 fiel
 update the matcher too** or reconcile silently no-ops / thrashes.
 
 **Job consumers (Python-owned, pull):** durable `ultra-deepagents-worker`
-(ack_wait 300s, max_deliver 5, max_ack_pending = worker concurrency 64) and
-`ultra-data-agent-worker`. Go's `ConsumerTargets` are diagnostics-only labels
-surfaced via `QueueDiagnostics` in the admin overview.
+(ack_wait 300s, max_deliver 5, max_ack_pending = worker concurrency 64). Go's
+`ConsumerTargets` are diagnostics-only labels surfaced via `QueueDiagnostics` in
+the admin overview.
 
 ## The ingest pipeline, stage by stage
 

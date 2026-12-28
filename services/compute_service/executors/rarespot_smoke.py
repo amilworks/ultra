@@ -1,6 +1,6 @@
 """``rarespot.smoke`` executor — structural sanity check on candidate weights.
 
-A thin wrapper over ``RareSpotAdapter.smoke_test_local`` (plan 6.2: assert names/nc
+A thin wrapper over the adapter's ``smoke_test_local`` (plan 6.2: assert names/nc
 on the checkpoint + one real detect pass). It needs torch + the yolov5 fork, which
 the CPU training worker doesn't have, so the worker offloads it here. It runs
 BEFORE model-version registration; a failure raises, the job fails, and the training
@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ultra_deepagents.training.rarespot_adapter import RareSpotAdapter
+from ultra_deepagents.training.rarespot.evaluate import smoke_test_local
 
 from .base import ExecutorManifest, JobContext
 
@@ -38,7 +38,7 @@ class RareSpotSmokeExecutor:
         ctx.progress(total=1, message="running smoke test", phase="smoke")
         ctx.check_cancelled()
         # Raises if the candidate weights are structurally unusable.
-        RareSpotAdapter().smoke_test_local(weights_uri, gold_sample)
+        smoke_test_local(weights_uri, gold_sample)
         ctx.progress(completed=1, total=1, message="smoke test passed", phase="smoke")
         return {"ok": True}
 

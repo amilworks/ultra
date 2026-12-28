@@ -20,12 +20,14 @@ from PIL import Image, ImageDraw
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.training.adapters import MaterializeContext, TrainContext
 from ultra_deepagents.training.envelope import TrainingJobEnvelope
-from ultra_deepagents.training.rarespot_adapter import (
-    RareSpotAdapter,
-    _flight,
-    _review_manifest,
-    _source_groups,
-    _validation_units,
+from ultra_deepagents.training.rarespot import finetune as finetune_module
+from ultra_deepagents.training.rarespot.adapter import RareSpotAdapter
+from ultra_deepagents.training.rarespot.finetune import assemble_finetune_dataset
+from ultra_deepagents.training.rarespot.splits import (
+    flight,
+    review_manifest,
+    source_groups,
+    validation_units,
 )
 from ultra_deepagents.training.worker import TrainingJobProcessor, TrainingWorkerSettings
 
@@ -191,18 +193,18 @@ def test_review_manifest_rejects_tampered_or_missing_snapshot(tmp_path):
     snap.mkdir()
     digest = _snapshot(snap, [_frame("f1", "A__0001.JPG")], score=False)
     params = {"frame_source_dir": str(snap), "review_pool_digest": digest}
-    assert set(_review_manifest(params)) == {"f1"}
+    assert set(review_manifest(params)) == {"f1"}
     (snap / "f1.JPG.xml").write_text("<image/>")
     with pytest.raises(ValueError, match="labels changed"):
-        _review_manifest(params)
+        review_manifest(params)
     # A removed or unreadable snapshot is a reviewer-facing message, not an OSError.
     for bad in ({**params, "frame_source_dir": str(tmp_path / "gone")}, {}):
         with pytest.raises(ValueError, match="no longer available"):
-            _review_manifest(bad)
+            review_manifest(bad)
     (snap / "review-manifest.json").write_bytes(b"not json")
     garbled = {**params, "review_pool_digest": hashlib.sha256(b"not json").hexdigest()}
     with pytest.raises(ValueError, match="no longer available"):
-        _review_manifest(garbled)
+        review_manifest(garbled)
 
 
 def test_review_sync_receipt_counts_groups_and_discards_tiles(tmp_path):
@@ -273,13 +275,13 @@ def _rows_by_split(dataset: Path) -> dict[str, set[str]]:
 
 def test_validation_units_follow_labeled_tile_share():
     # 45 images of one flight and 5 of another: the large flight never validates alone.
-    assert _validation_units({"big": 450, "small": 50}) == {"small"}
-    assert _validation_units({"big": 9, "small": 1}) == {"small"}
+    assert validation_units({"big": 450, "small": 50}) == {"small"}
+    assert validation_units({"big": 9, "small": 1}) == {"small"}
     # Smallest first until about 10% of labeled tiles; at least one unit trains.
-    assert _validation_units({"a": 1, "b": 1, "c": 1, "d": 100}) == {"a", "b", "c"}
-    assert _validation_units({"a": 5, "b": 5}) == {"a"}
+    assert validation_units({"a": 1, "b": 1, "c": 1, "d": 100}) == {"a", "b", "c"}
+    assert validation_units({"a": 5, "b": 5}) == {"a"}
     shares = {f"g{i}": 10 for i in range(30)}
-    assert len(_validation_units(shares)) == 3
+    assert len(validation_units(shares)) == 3
 
 
 def test_finetune_split_holds_out_the_small_flight(tmp_path):
@@ -291,7 +293,7 @@ def test_finetune_split_holds_out_the_small_flight(tmp_path):
     work = tmp_path / "job"
     work.mkdir()
     ctx = TrainContext(params={"frame_source_dir": str(source)}, workdir=work)
-    RareSpotAdapter()._assemble_finetune_dataset(ctx)
+    assemble_finetune_dataset(ctx)
     split = _rows_by_split(work / "dataset")
     assert split["val"] == {"SmallRun__0001"}
     assert split["train"] == {f"BigRun__{i:04d}" for i in range(1, 5)}
@@ -308,7 +310,7 @@ def test_single_flight_bisque_pool_validates_whole_frames(tmp_path):
     work = tmp_path / "job"
     work.mkdir()
     ctx = TrainContext(params={"frame_source_dir": str(source)}, workdir=work)
-    RareSpotAdapter()._assemble_finetune_dataset(ctx)
+    assemble_finetune_dataset(ctx)
     split = _rows_by_split(work / "dataset")
     assert split["train"] and split["val"] and split["train"].isdisjoint(split["val"])
     manifest = json.loads((work / "dataset" / "manifest.json").read_text())
@@ -332,13 +334,11 @@ def test_review_pool_needs_two_independent_flights(tmp_path):
         "review_pool_digest": digest,
     }
     with pytest.raises(RuntimeError, match="two independent flights"):
-        RareSpotAdapter()._assemble_finetune_dataset(TrainContext(params=params, workdir=work))
+        assemble_finetune_dataset(TrainContext(params=params, workdir=work))
 
 
 def test_redelivery_reuses_the_first_complete_dataset(tmp_path):
     from unittest import mock
-
-    import ultra_deepagents.training.rarespot_adapter as adapter_module
 
     source = tmp_path / "frames"
     _local_pool(source, [("RunA__0001", 1), ("RunB__0001", 2)])
@@ -348,8 +348,7 @@ def test_redelivery_reuses_the_first_complete_dataset(tmp_path):
     (dataset / "images" / "train").mkdir(parents=True)
     (dataset / "images" / "train" / "Stale__0001_0_0.jpg").write_bytes(b"stale")
     ctx = TrainContext(params={"frame_source_dir": str(source)}, workdir=work, job_id="job-1")
-    adapter = RareSpotAdapter()
-    first = adapter._assemble_finetune_dataset(ctx)
+    first = assemble_finetune_dataset(ctx)
     assert first[3] == {"split_unit": "source_group", "validation_share": 0.5, "warnings": []}
     assert not list(dataset.glob("images/*/Stale__*"))
     assert dataset.stat().st_mode & 0o777 == 0o755
@@ -357,14 +356,14 @@ def test_redelivery_reuses_the_first_complete_dataset(tmp_path):
     marker = dataset / "in-use-by-compute-service"
     marker.write_text("open")
     # A redelivery while the fine-tune still reads the dataset touches nothing.
-    assert adapter._assemble_finetune_dataset(ctx) == first
+    assert assemble_finetune_dataset(ctx) == first
     # Neither do changed labels: the resumed fine-tune reopens these files, so
     # the job keeps its first dataset, manifest digest and tile count.
     (source / "RunB__0001.JPG.xml").write_text(
         _go_xml("RunB__0001.JPG", [DOG, ("burrow", 300, 300, 30, 30)])
     )
-    with mock.patch.object(adapter_module.logger, "warning") as warning:
-        assert adapter._assemble_finetune_dataset(ctx) == first
+    with mock.patch.object(finetune_module.logger, "warning") as warning:
+        assert assemble_finetune_dataset(ctx) == first
     message, job_id = warning.call_args.args
     assert "keeps its first dataset" in message and job_id == "job-1"
     assert marker.exists()
@@ -376,8 +375,6 @@ def test_redelivery_reuses_the_first_complete_dataset(tmp_path):
 
 
 def test_redelivery_keeps_a_dataset_with_the_older_manifest_layout(tmp_path):
-    from ultra_deepagents.training.rarespot_adapter import _sha256_file
-
     # A fine-tune running when this worker is deployed reads a dataset whose
     # manifest has no split_unit, splits or warnings. It is kept too.
     source = tmp_path / "frames"
@@ -393,11 +390,11 @@ def test_redelivery_keeps_a_dataset_with_the_older_manifest_layout(tmp_path):
     older = json.dumps({"excluded_frames": 0, "phash_kernel": "k", "rows": rows}).encode()
     (dataset / "manifest.json").write_bytes(older)
     ctx = TrainContext(params={"frame_source_dir": str(source)}, workdir=dataset.parent)
-    data_yaml, digest, tile_count, split = RareSpotAdapter()._assemble_finetune_dataset(ctx)
+    data_yaml, digest, tile_count, split = assemble_finetune_dataset(ctx)
     assert (dataset / "manifest.json").read_bytes() == older
     assert (data_yaml, digest, tile_count) == (
         str(dataset / "data.yaml"),
-        _sha256_file(dataset / "manifest.json"),
+        _sha(dataset / "manifest.json"),
         3,
     )
     assert split == {"split_unit": None, "validation_share": 0.5, "warnings": []}
@@ -412,7 +409,7 @@ def test_small_held_out_flight_is_reported_as_a_low_validation_share(tmp_path):
         work = tmp_path / f"job-{big}"
         work.mkdir()
         ctx = TrainContext(params={"frame_source_dir": str(source)}, workdir=work)
-        *_, split = RareSpotAdapter()._assemble_finetune_dataset(ctx)
+        *_, split = assemble_finetune_dataset(ctx)
         assert split == {
             "split_unit": "source_group",
             "validation_share": round(1 / (big + 1), 4),
@@ -424,8 +421,6 @@ def test_small_held_out_flight_is_reported_as_a_low_validation_share(tmp_path):
 
 
 def test_train_reports_the_split_and_resubmits_the_same_fine_tune(tmp_path, monkeypatch):
-    import ultra_deepagents.training.rarespot_adapter as adapter_module
-
     source = tmp_path / "frames"
     _local_pool(source, [("RunA__0001", 1), ("RunB__0001", 2)])
     best = tmp_path / "best.pt"
@@ -441,7 +436,7 @@ def test_train_reports_the_split_and_resubmits_the_same_fine_tune(tmp_path, monk
             submitted.append((idempotency_key, spec))
             return {"weights_uri": str(best)}
 
-    monkeypatch.setattr(adapter_module, "_compute_service_client", ComputeService)
+    monkeypatch.setattr(finetune_module, "compute_service_client", ComputeService)
     work = tmp_path / "job"
     work.mkdir()
     params = {"frame_source_dir": str(source), "weights_uri": str(warm)}
@@ -512,7 +507,7 @@ def test_tiles_holding_part_of_a_dropped_box_are_not_background(tmp_path) -> Non
     work = tmp_path / "job"
     work.mkdir()
     ctx = TrainContext(params={"frame_source_dir": str(source)}, workdir=work)
-    RareSpotAdapter()._assemble_finetune_dataset(ctx)
+    assemble_finetune_dataset(ctx)
     manifest = json.loads((work / "dataset" / "manifest.json").read_text())
     tiles = {row["tile"] for row in manifest["rows"]}
     assert {"RunA__0001_0_0.jpg", "RunB__0001_0_0.jpg"} <= tiles
@@ -520,7 +515,7 @@ def test_tiles_holding_part_of_a_dropped_box_are_not_background(tmp_path) -> Non
 
 
 def test_transitive_flight_and_geographic_groups():
-    assert _flight("Run1__0001.JPG") == _flight("Run1__0099.JPG") == "run1"
+    assert flight("Run1__0001.JPG") == flight("Run1__0099.JPG") == "run1"
     items = [
         {"item_id": "a", "flight": "run1", "content_sha256": "a"},
         {
@@ -539,4 +534,4 @@ def test_transitive_flight_and_geographic_groups():
         {"item_id": "d", "flight": "run3", "content_sha256": "d", "phash": "0000000000000001"},
         {"item_id": "e", "flight": "run4", "content_sha256": "e", "phash": "ffffffffffffffff"},
     ]
-    assert _source_groups(items) == {"a": "a", "b": "a", "c": "a", "d": "a", "e": "e"}
+    assert source_groups(items) == {"a": "a", "b": "a", "c": "a", "d": "a", "e": "e"}

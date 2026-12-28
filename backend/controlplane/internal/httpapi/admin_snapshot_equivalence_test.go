@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"reflect"
 	"sort"
 	"strings"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/testdb"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -24,17 +24,8 @@ type adminEquivalenceFixture struct {
 
 func newAdminEquivalenceFixture(t testing.TB) *adminEquivalenceFixture {
 	t.Helper()
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
-	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	t.Cleanup(pool.Close)
-	if err := store.ApplyPostgresSchema(ctx, pool); err != nil {
+	pool := testdb.Pool(t)
+	if err := store.ApplyPostgresSchema(context.Background(), pool); err != nil {
 		t.Fatalf("ApplyPostgresSchema: %v", err)
 	}
 	pgStore := store.NewPostgresStore(pool)

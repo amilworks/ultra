@@ -15,6 +15,7 @@ import { formatCount, formatMetric, formatTimestamp, plainText } from "./format"
 import { GateBVerdict } from "./GateBVerdict";
 import { Provenance } from "./Provenance";
 import { Caveat, Step } from "./Step";
+import { TorchCaveat } from "./TorchCaveat";
 
 const testSetLabel = (status: TrainingModelStatus): string => {
   const version = status.gold?.gold_set_version;
@@ -133,6 +134,7 @@ export function FocalCard({
     return (
       <GateBVerdict
         state={state}
+        status={status}
         guardrails={(state.candidate.metadata?.guardrails ?? {}) as GateGuardrailsWire}
         testSet={testSet}
         heldOutPending={gold?.held_out_state === "pending_new_survey"}
@@ -235,6 +237,9 @@ export function FocalCard({
               value={canary.runs_observed}
               max={canary.min_soak_runs}
             />
+          ) : null}
+          {state.primary === "promote-active" || state.requiresOverride ? (
+            <TorchCaveat version={state.canary} status={status} />
           ) : null}
           {state.requiresOverride ? (
             <>

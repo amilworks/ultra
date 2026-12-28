@@ -2,10 +2,7 @@ package store
 
 import (
 	"context"
-	"os"
 	"testing"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // The in-memory store has no foreign keys, so the hard-delete tests there can
@@ -26,16 +23,8 @@ import (
 // references control_runs or control_threads with confdeltype <> 'c' must be
 // handled explicitly in HardDeleteThreadForUser.
 func TestHardDeleteSweepsEveryNonCascadingReferencer(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
+	store := newPostgresTestStore(t)
 
 	// HardDeleteThreadForUser discovers these from the catalog at runtime, so
 	// this test does not police a hand-maintained list. It asserts the weaker but
@@ -44,7 +33,7 @@ func TestHardDeleteSweepsEveryNonCascadingReferencer(t *testing.T) {
 	// run references). A composite or oddly-named key would slip past the sweep,
 	// and that is what this catches.
 
-	rows, err := pool.Query(ctx, `
+	rows, err := store.pool.Query(ctx, `
 SELECT src.relname, a.attname, tgt.relname
 FROM pg_constraint c
 JOIN pg_class src ON src.oid = c.conrelid

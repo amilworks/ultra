@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -263,6 +265,47 @@ func TestImageCacheKeyRejectsSameSizeSameMtimeReplacement(t *testing.T) {
 	}
 }
 
+// An image service that dies while it answers leaves a body that is too short. Such a body must reach
+// neither the viewer nor the cache, where it would stay until the entry is pushed out.
+func TestImageCacheRefusesABodyThatWasCutOff(t *testing.T) {
+	whole := testPNGBytes(t, 64, 64)
+	var calls atomic.Int64
+	imageService := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Content-Length", strconv.Itoa(len(whole)))
+		if calls.Add(1) > 1 {
+			_, _ = w.Write(whole)
+			return
+		}
+		_, _ = w.Write(whole[:len(whole)/2])
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler)
+	}))
+	defer imageService.Close()
+	mem := store.NewMemoryStore()
+	router := NewRouter(ServerDeps{
+		Runs: runcontrol.NewService(mem, eventbus.NewMemoryBus()), Store: mem,
+		UploadRoot: t.TempDir(), ImageServiceURL: imageService.URL,
+	})
+	fileID := uploadNamedFileForProxyTest(t, router, "plain.tif", testTIFFPagesBytes(t, 4, 4, 1, "", make([]uint16, 16)))
+
+	for request, want := range []int{http.StatusBadGateway, http.StatusOK, http.StatusOK} {
+		req := httptest.NewRequest(http.MethodGet, "/v2/uploads/"+fileID+"/slice?z=0", nil)
+		setProxyOwnerHeaders(req)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("request %d = %d with %d bytes, want %d", request+1, rec.Code, rec.Body.Len(), want)
+		}
+		if want == http.StatusOK && !bytes.Equal(rec.Body.Bytes(), whole) {
+			t.Fatalf("request %d has %d bytes, want the whole image of %d", request+1, rec.Body.Len(), len(whole))
+		}
+	}
+	if calls.Load() != 2 {
+		t.Errorf("the image service was asked %d times, want 2: the whole answer is kept, the short one is not", calls.Load())
+	}
+}
+
 func TestCachedViewerInfoCoalescesConcurrentMisses(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "source.czi")
 	if err := os.WriteFile(path, []byte("source"), 0o600); err != nil {
@@ -288,7 +331,7 @@ func TestCachedViewerInfoCoalescesConcurrentMisses(t *testing.T) {
 	}))
 	defer imageSvc.Close()
 
-	deps := ServerDeps{ImageServiceURL: imageSvc.URL}
+	service := ServerDeps{ImageServiceURL: imageSvc.URL}.imageService()
 	cache := newImageResponseCache(8 << 20)
 	const concurrency = 16
 	start := make(chan struct{})
@@ -302,7 +345,7 @@ func TestCachedViewerInfoCoalescesConcurrentMisses(t *testing.T) {
 			defer done.Done()
 			ready.Done()
 			<-start
-			info, err := deps.cachedImageServiceViewerInfoVia(context.Background(), path, cache)
+			info, err := service.viewerInfo(context.Background(), path, cache)
 			if err == nil {
 				if _, _, _, ok := sourceViewerAxes(info); !ok {
 					errs <- fmt.Errorf("viewer info axes are malformed: %#v", info)

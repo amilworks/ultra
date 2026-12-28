@@ -1,8 +1,7 @@
 """Worker-side client for the GPU compute service (services/compute_service).
 
 The training worker runs on a CPU node and offloads GPU work (finetune, evaluate)
-to the compute service. This is the thin HTTP client the RareSpot adapter uses in
-place of the old ssh+rsync+docker recipe.
+to the compute service. This is the thin HTTP client the RareSpot adapter uses.
 
 Two properties matter for the user's "launch back to back to back with no errors":
 - **Idempotency**: ``submit_and_wait`` keys the job on ``idempotency_key`` (the
@@ -10,7 +9,7 @@ Two properties matter for the user's "launch back to back to back with no errors
   already-running service job instead of launching a duplicate — the service returns
   the existing record and we keep polling it to completion.
 - **Cancellation**: if the worker's run is cancelled mid-poll, we POST /cancel so the
-  service kills the GPU process group (the ssh path orphaned it).
+  service kills the GPU process group.
 
 Configuration (worker env; deliberately UNSET on the service node so the adapter's
 routing does not recurse):
@@ -54,7 +53,7 @@ class ComputeServiceConfig:
     def from_env(cls) -> "ComputeServiceConfig | None":
         base_url = str(os.getenv("ULTRA_COMPUTE_SERVICE_URL") or "").strip().rstrip("/")
         if not base_url:
-            return None  # not configured => adapter uses its legacy/local path
+            return None  # not configured
         token = str(os.getenv("ULTRA_COMPUTE_SERVICE_TOKEN") or "").strip()
 
         def _float(name: str, default: float) -> float:

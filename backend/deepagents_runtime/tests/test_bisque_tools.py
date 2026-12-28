@@ -4,7 +4,6 @@ from ultra_deepagents.bisque.tools import (
     bisque_dataset_annotation_summary,
     bisque_dataset_member_count,
     bisque_image_annotation_count,
-    bisque_mutation_goal_authorized,
     control_post_json,
     create_bisque_dataset,
     download_bisque_resources,
@@ -86,18 +85,6 @@ def test_bisque_mutations_require_exact_server_authored_scope():
         )
         is False
     )
-
-
-def test_goal_heuristic_rejects_explanatory_and_hypothetical_non_consent():
-    for goal in (
-        "Explain how users upload files to BisQue.",
-        "Can Ultra upload files to BisQue?",
-        "If I asked you to upload a plot to BisQue, what would happen?",
-        "I didn't ask you to upload the plot to BisQue.",
-        "Explain how to create a dataset in BisQue.",
-    ):
-        assert bisque_mutation_goal_authorized(goal, "upload") is False
-        assert bisque_mutation_goal_authorized(goal, "create_dataset") is False
 
 
 def test_research_agent_registers_bisque_tools_for_selected_resource_context(monkeypatch):

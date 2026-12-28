@@ -12,6 +12,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from ultra_deepagents.rarespot.recipe import RECIPE
+
 CAPABILITY_SYNC = "SYNC"
 CAPABILITY_ASSEMBLE = "ASSEMBLE"
 CAPABILITY_FINETUNE = "FINETUNE"
@@ -80,7 +82,7 @@ RARESPOT_MANIFEST = ModelManifest(
     model_key="yolov5_rarespot",
     task_type="detection",
     display_name="RareSpot prairie-dog/burrow",
-    dataset_format="yolo_txt_tiles_512",
+    dataset_format=f"yolo_txt_tiles_{RECIPE.tile_size}",
     metric_schema="detection.v1",
     requires_phash=True,
     capabilities=(
@@ -89,7 +91,7 @@ RARESPOT_MANIFEST = ModelManifest(
         CAPABILITY_FINETUNE,
         CAPABILITY_BENCHMARK,
     ),
-    classes={"0": "prairie_dog", "1": "burrow"},
+    classes={str(index): name for index, name in enumerate(RECIPE.class_names)},
     leakage_defenses_extra=("aerial_geospatial_overlap",),
     gt_layer_priority=("gt2", "New Ground Truth"),
     executor={

@@ -51,7 +51,7 @@ describe("model Notes release gates", () => {
   });
 
   it("keeps the browser mock opted in for visual and interaction QA", () => {
-    expect(mockApiSource.match(/features: \{ model_notes_read: true \}/g)).toHaveLength(2);
+    expect(mockApiSource).toContain("features: { model_notes_read: true }");
   });
 
   it("loads render-heavy Notes chat surfaces only when they are needed", () => {

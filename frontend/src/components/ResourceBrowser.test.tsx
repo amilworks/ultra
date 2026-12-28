@@ -2117,7 +2117,7 @@ describe("ResourceBrowser", () => {
     );
   });
 
-  it("keeps Data Agent job controls out of the core resource browser", () => {
+  it("starts with only new, filters and refresh as controls", () => {
     render(<ResourceBrowser {...baseProps} />);
 
     expect(namesOf("button")).toEqual(["New", "Filters", "Refresh resources"]);
@@ -2730,7 +2730,7 @@ describe("ResourceBrowser", () => {
     ).toEqual(["Restore", "Clear"]);
   });
 
-  it("keeps dataset snapshot controls out of the core resource browser", () => {
+  it("offers only new folder, trash and clear for a selection", () => {
     const onCreateCollectionFromSelection = vi.fn().mockResolvedValue(undefined);
     const onDeleteSelectedResources = vi.fn().mockResolvedValue(undefined);
     render(
@@ -2748,7 +2748,7 @@ describe("ResourceBrowser", () => {
     expect(namesOf("button")).toEqual(["New", "Move to trash", "Clear"]);
   });
 
-  it("keeps Data Agent launchers out of selected and filtered resource views", () => {
+  it("offers the same actions for a selection in a filtered view", () => {
     const onDeleteSelectedResources = vi.fn().mockResolvedValue(undefined);
     render(
       <ResourceBrowser

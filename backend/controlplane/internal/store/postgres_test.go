@@ -14,24 +14,21 @@ import (
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/testdb"
 )
 
+func newPostgresTestStore(t testing.TB) *PostgresStore {
+	t.Helper()
+	pool := testdb.Pool(t)
+	if err := ApplyPostgresSchema(context.Background(), pool); err != nil {
+		t.Fatal(err)
+	}
+	return NewPostgresStore(pool)
+}
+
 func TestPostgresResourceLifecycleMutationRollsBackWithoutAuditEvent(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	if err := ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
-	store := NewPostgresStore(pool)
+	store := newPostgresTestStore(t)
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	resourceID := "pg-lifecycle-atomic-" + suffix
 	ownerID := "pg-lifecycle-owner-" + suffix
@@ -75,20 +72,8 @@ func TestPostgresResourceLifecycleMutationRollsBackWithoutAuditEvent(t *testing.
 }
 
 func TestPostgresViewerCalibrationCASAllowsExactlyOneConcurrentWriter(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
-	if err := ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatalf("ApplyPostgresSchema: %v", err)
-	}
-	store := NewPostgresStore(pool)
+	store := newPostgresTestStore(t)
 	resourceID := "pg-viewer-cas-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	ownerUserID := "pg-viewer-owner-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	if _, err := store.UpsertResource(ctx, domain.UpsertResourceInput{
@@ -159,21 +144,9 @@ func TestPostgresViewerCalibrationCASAllowsExactlyOneConcurrentWriter(t *testing
 }
 
 func TestPostgresStoreThreadRunEventArtifactFlow(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
 
-	if err := ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatalf("ApplyPostgresSchema: %v", err)
-	}
-	store := NewPostgresStore(pool)
+	store := newPostgresTestStore(t)
 	thread, err := store.CreateThread(ctx, domain.CreateThreadInput{
 		UserID: "pg-user",
 		Title:  "Postgres flow",
@@ -206,20 +179,8 @@ func TestPostgresStoreThreadRunEventArtifactFlow(t *testing.T) {
 }
 
 func TestPostgresNoteProposalCommitUndoAndHardDeleteCascade(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
-	if err := ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatalf("ApplyPostgresSchema: %v", err)
-	}
-	store := NewPostgresStore(pool)
+	store := newPostgresTestStore(t)
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	userID := "pg-note-user-" + suffix
 	thread, err := store.CreateThread(ctx, domain.CreateThreadInput{UserID: userID, Title: "note proposal"})
@@ -276,7 +237,7 @@ func TestPostgresNoteProposalCommitUndoAndHardDeleteCascade(t *testing.T) {
 		}
 	}
 	var expiredGrantCount int
-	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM control_note_read_grants WHERE token_hash = $1`, domain.NoteBodySHA256(expiredReadToken)).Scan(&expiredGrantCount); err != nil || expiredGrantCount != 0 {
+	if err := store.pool.QueryRow(ctx, `SELECT COUNT(*) FROM control_note_read_grants WHERE token_hash = $1`, domain.NoteBodySHA256(expiredReadToken)).Scan(&expiredGrantCount); err != nil || expiredGrantCount != 0 {
 		t.Fatalf("expired read grant count = %d err=%v", expiredGrantCount, err)
 	}
 	expiredInput := domain.CreateNoteAppendProposalInput{
@@ -369,7 +330,7 @@ func TestPostgresNoteProposalCommitUndoAndHardDeleteCascade(t *testing.T) {
 		"control_note_append_operations": {"operation_id", receipt.OperationID},
 	} {
 		var count int
-		if err := pool.QueryRow(ctx, "SELECT COUNT(*) FROM "+table+" WHERE "+key[0]+" = $1", key[1]).Scan(&count); err != nil {
+		if err := store.pool.QueryRow(ctx, "SELECT COUNT(*) FROM "+table+" WHERE "+key[0]+" = $1", key[1]).Scan(&count); err != nil {
 			t.Fatalf("count %s: %v", table, err)
 		}
 		if count != 0 {
@@ -379,20 +340,8 @@ func TestPostgresNoteProposalCommitUndoAndHardDeleteCascade(t *testing.T) {
 }
 
 func TestPostgresCheckpointRowsCascadeOnRunAndThreadHardDelete(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
-	if err := ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatalf("ApplyPostgresSchema: %v", err)
-	}
-	control := NewPostgresStore(pool)
+	control := newPostgresTestStore(t)
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	userID := "pg-checkpoint-user-" + suffix
 	thread, err := control.CreateThread(ctx, domain.CreateThreadInput{UserID: userID, Title: "checkpoint cascade"})
@@ -406,7 +355,7 @@ func TestPostgresCheckpointRowsCascadeOnRunAndThreadHardDelete(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CreateRun(%q): %v", goal, err)
 		}
-		if _, err := pool.Exec(ctx, `
+		if _, err := control.pool.Exec(ctx, `
 INSERT INTO deepagents_checkpoint_threads (thread_id, state, updated_at)
 VALUES ($1, $2, now())`, run.RunID, []byte("temporary Note-bearing run context")); err != nil {
 			t.Fatalf("insert checkpoint for %s: %v", run.RunID, err)
@@ -415,7 +364,7 @@ VALUES ($1, $2, now())`, run.RunID, []byte("temporary Note-bearing run context")
 	}
 	countCheckpoint := func(runID string) int {
 		var count int
-		if err := pool.QueryRow(ctx, `
+		if err := control.pool.QueryRow(ctx, `
 SELECT COUNT(*) FROM deepagents_checkpoint_threads WHERE thread_id = $1`, runID).Scan(&count); err != nil {
 			t.Fatalf("count checkpoint for %s: %v", runID, err)
 		}
@@ -423,7 +372,7 @@ SELECT COUNT(*) FROM deepagents_checkpoint_threads WHERE thread_id = $1`, runID)
 	}
 
 	directRun := createRun("direct run delete")
-	if _, err := pool.Exec(ctx, `DELETE FROM control_runs WHERE run_id = $1`, directRun.RunID); err != nil {
+	if _, err := control.pool.Exec(ctx, `DELETE FROM control_runs WHERE run_id = $1`, directRun.RunID); err != nil {
 		t.Fatalf("delete run: %v", err)
 	}
 	if count := countCheckpoint(directRun.RunID); count != 0 {
@@ -437,7 +386,7 @@ SELECT COUNT(*) FROM deepagents_checkpoint_threads WHERE thread_id = $1`, runID)
 	if count := countCheckpoint(threadRun.RunID); count != 0 {
 		t.Fatalf("thread hard delete retained %d checkpoint rows", count)
 	}
-	if _, err := pool.Exec(ctx, `
+	if _, err := control.pool.Exec(ctx, `
 INSERT INTO deepagents_checkpoint_threads (thread_id, state, updated_at)
 VALUES ($1, $2, now())`, threadRun.RunID, []byte("late worker write")); err == nil {
 		t.Fatal("late checkpoint write resurrected a hard-deleted run")
@@ -445,20 +394,8 @@ VALUES ($1, $2, now())`, threadRun.RunID, []byte("late worker write")); err == n
 }
 
 func TestPostgresNoteDerivedRunStaysInSourceButNotCrossConversationHistory(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
-	if err := ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatalf("ApplyPostgresSchema: %v", err)
-	}
-	history := NewPostgresStore(pool)
+	history := newPostgresTestStore(t)
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	userID := "pg-note-history-owner-" + suffix
 	createSucceededRun := func(title, goal, response string, metadata domain.JSONMap) domain.RunRecord {
@@ -507,37 +444,11 @@ func TestPostgresNoteDerivedRunStaysInSourceButNotCrossConversationHistory(t *te
 	if err != nil || stored.ResponseText != "Answer copied from "+noteSentinel {
 		t.Fatalf("source Postgres Note run response = %q err=%v, want preserved", stored.ResponseText, err)
 	}
-	unscoped, err := history.ListRunsForUser(ctx, userID, "", "", 20, 0)
-	if err != nil {
-		t.Fatalf("ListRunsForUser unscoped: %v", err)
-	}
-	seenNote, seenOrdinary := false, false
-	for _, run := range unscoped {
-		if run.RunID == noteRun.RunID {
-			seenNote = true
-			if run.ResponseText != "" {
-				t.Fatalf("unscoped Postgres run list copied Note-derived response %q", run.ResponseText)
-			}
-		}
-		if run.RunID == ordinaryRun.RunID {
-			seenOrdinary = true
-			if run.ResponseText == "" {
-				t.Fatal("unscoped Postgres run list redacted ordinary response")
-			}
-		}
-	}
-	if !seenNote || !seenOrdinary {
-		t.Fatalf("unscoped Postgres run list omitted lifecycle records: note=%t ordinary=%t", seenNote, seenOrdinary)
-	}
-	scoped, err := history.ListRunsForUser(ctx, userID, noteRun.ThreadID, "", 20, 0)
-	if err != nil || len(scoped) != 1 || scoped[0].ResponseText != stored.ResponseText {
-		t.Fatalf("source-thread Postgres run list = %+v err=%v, want preserved response", scoped, err)
-	}
 	allRuns, err := history.ListRuns(ctx, "", "", 500, 0)
 	if err != nil {
 		t.Fatalf("ListRuns unscoped: %v", err)
 	}
-	seenNote = false
+	seenNote := false
 	for _, run := range allRuns {
 		if run.RunID == noteRun.RunID {
 			seenNote = true
@@ -552,20 +463,8 @@ func TestPostgresNoteDerivedRunStaysInSourceButNotCrossConversationHistory(t *te
 }
 
 func TestPostgresNoteCASAllowsExactlyOneConcurrentWriter(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
-	if err := ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatalf("ApplyPostgresSchema: %v", err)
-	}
-	notes := NewPostgresStore(pool)
+	notes := newPostgresTestStore(t)
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	userID := "pg-note-cas-user-" + suffix
 	note, err := notes.CreateNote(ctx, domain.NoteRecord{
@@ -615,20 +514,8 @@ func TestPostgresNoteCASAllowsExactlyOneConcurrentWriter(t *testing.T) {
 }
 
 func TestPostgresNoteRecencySearchAndDirectAppendMatchMemoryContract(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
-	if err := ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatalf("ApplyPostgresSchema: %v", err)
-	}
-	notes := NewPostgresStore(pool)
+	notes := newPostgresTestStore(t)
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	userID := "pg-note-recency-" + suffix
 	base := domain.Now().Add(-4 * time.Hour)
@@ -675,7 +562,7 @@ func TestPostgresNoteRecencySearchAndDirectAppendMatchMemoryContract(t *testing.
 		t.Fatalf("delete idempotently-created Note: %v", err)
 	}
 	var tombstoneNoteID, tombstoneDigest *string
-	if err := pool.QueryRow(ctx, `
+	if err := notes.pool.QueryRow(ctx, `
 SELECT note_id, request_digest FROM control_note_create_receipts
 WHERE user_id = $1 AND idempotency_key = $2`, userID, createInput.IdempotencyKey).Scan(&tombstoneNoteID, &tombstoneDigest); err != nil {
 		t.Fatalf("inspect create tombstone: %v", err)
@@ -882,7 +769,7 @@ WHERE user_id = $1 AND idempotency_key = $2`, userID, createInput.IdempotencyKey
 		t.Fatalf("PG oversize direct append mutated Note: revision=%d body=%d err=%v", fullCurrent.Revision, len(fullCurrent.BodyMarkdown), err)
 	}
 	var fullReceiptCount int
-	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM control_note_direct_append_operations WHERE operation_id = $1`, fullInput.OperationID).Scan(&fullReceiptCount); err != nil || fullReceiptCount != 0 {
+	if err := notes.pool.QueryRow(ctx, `SELECT COUNT(*) FROM control_note_direct_append_operations WHERE operation_id = $1`, fullInput.OperationID).Scan(&fullReceiptCount); err != nil || fullReceiptCount != 0 {
 		t.Fatalf("PG oversize direct append receipt count = %d err=%v", fullReceiptCount, err)
 	}
 	undone, err := notes.UndoDirectNoteAppendForUser(ctx, domain.UndoDirectNoteAppendInput{
@@ -895,7 +782,7 @@ WHERE user_id = $1 AND idempotency_key = $2`, userID, createInput.IdempotencyKey
 		t.Fatalf("DeleteNoteForUser: %v", err)
 	}
 	var receiptCount int
-	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM control_note_direct_append_operations WHERE note_id = $1`, newer.NoteID).Scan(&receiptCount); err != nil || receiptCount != 0 {
+	if err := notes.pool.QueryRow(ctx, `SELECT COUNT(*) FROM control_note_direct_append_operations WHERE note_id = $1`, newer.NoteID).Scan(&receiptCount); err != nil || receiptCount != 0 {
 		t.Fatalf("direct receipt count after hard delete = %d err=%v", receiptCount, err)
 	}
 	if _, found, err := notes.FindNoteDirectAppendReplayForUser(ctx, userID, directInput.IdempotencyKey, directInput.RequestDigest); err != nil || found {
@@ -904,20 +791,8 @@ WHERE user_id = $1 AND idempotency_key = $2`, userID, createInput.IdempotencyKey
 }
 
 func TestPostgresNoteRetrievalBudgetIsDurableAndOwnerBound(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
-	if err := ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatalf("ApplyPostgresSchema: %v", err)
-	}
-	notes := NewPostgresStore(pool)
+	notes := newPostgresTestStore(t)
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	userID := "pg-note-budget-user-" + suffix
 	thread, err := notes.CreateThread(ctx, domain.CreateThreadInput{UserID: userID, Title: "budget"})
@@ -963,20 +838,8 @@ func TestPostgresNoteRetrievalBudgetIsDurableAndOwnerBound(t *testing.T) {
 }
 
 func TestPostgresStoreUpdateUserProfile(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
-	if err := ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatalf("ApplyPostgresSchema: %v", err)
-	}
-	store := NewPostgresStore(pool)
+	store := newPostgresTestStore(t)
 
 	userID := "pg-prof-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	if _, err := store.CreateUser(ctx, domain.CreateUserInput{
@@ -1025,32 +888,26 @@ func TestPostgresStoreUpdateUserProfile(t *testing.T) {
 }
 
 func TestPostgresStoreRecordsAndReadsTokenUsage(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
-	if err := ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatalf("ApplyPostgresSchema: %v", err)
-	}
-	store := NewPostgresStore(pool)
+	store := newPostgresTestStore(t)
 
 	userID := "pg-tok-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	day1 := time.Date(2026, 6, 9, 0, 0, 0, 0, time.UTC)
 	day2 := time.Date(2026, 6, 10, 0, 0, 0, 0, time.UTC)
 
-	for _, in := range []domain.RecordUserTokenUsageInput{
-		{UserID: userID, Day: day1, InputTokens: 100, OutputTokens: 20, TotalTokens: 120},
-		{UserID: userID, Day: day2, InputTokens: 200, OutputTokens: 40, TotalTokens: 240},
-		{UserID: userID, Day: day2, InputTokens: 50, OutputTokens: 10, TotalTokens: 60},
+	for index, usage := range []domain.RecordRunTokenUsageInput{
+		{OccurredAt: day1, InputTokens: 100, OutputTokens: 20, TotalTokens: 120},
+		{OccurredAt: day2, InputTokens: 200, OutputTokens: 40, TotalTokens: 240},
+		{OccurredAt: day2, InputTokens: 50, OutputTokens: 10, TotalTokens: 60},
 	} {
-		if err := store.RecordUserTokenUsage(ctx, in); err != nil {
-			t.Fatalf("RecordUserTokenUsage: %v", err)
+		usage.UserID = userID
+		usage.RunID = userID + "-run-" + strconv.Itoa(index)
+		usage.UsageEventID = "model-call-1"
+		if _, _, err := store.RecordRunTokenUsage(ctx, usage); err != nil {
+			t.Fatalf("RecordRunTokenUsage: %v", err)
+		}
+		if _, _, err := store.FinalizeRunTokenUsage(ctx, domain.FinalizeRunTokenUsageInput{RunID: usage.RunID, CompletedAt: usage.OccurredAt}); err != nil {
+			t.Fatalf("FinalizeRunTokenUsage: %v", err)
 		}
 	}
 
@@ -1100,18 +957,8 @@ func TestPostgresStoreRecordsAndReadsTokenUsage(t *testing.T) {
 }
 
 func TestPostgresStoreRejectsDuplicateRunIdempotencyKey(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
-
-	store := NewPostgresStore(pool)
+	store := newPostgresTestStore(t)
 	userID := "pg-idempotency-" + domain.NewID("test")
 	thread, err := store.CreateThread(ctx, domain.CreateThreadInput{
 		UserID: userID,
@@ -1144,18 +991,8 @@ func TestPostgresStoreRejectsDuplicateRunIdempotencyKey(t *testing.T) {
 }
 
 func TestPostgresStoreTenantScopedQueriesFilterByUser(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
-
-	store := NewPostgresStore(pool)
+	store := newPostgresTestStore(t)
 	suffix := domain.NewID("tenant")
 	aliceID := "alice-" + suffix
 	bobID := "bob-" + suffix
@@ -1222,13 +1059,6 @@ func TestPostgresStoreTenantScopedQueriesFilterByUser(t *testing.T) {
 	if _, err := store.GetRunForUser(ctx, aliceRun.RunID, bobID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("GetRunForUser bob err = %v, want ErrNotFound", err)
 	}
-	bobRuns, err := store.ListRunsForUser(ctx, bobID, "", "", 10, 0)
-	if err != nil {
-		t.Fatalf("ListRunsForUser bob: %v", err)
-	}
-	if len(bobRuns) != 1 || bobRuns[0].UserID != bobID {
-		t.Fatalf("bob runs = %+v, want only bob run", bobRuns)
-	}
 	if _, err := store.ListRunEventsForUser(ctx, aliceRun.RunID, bobID, 10); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("ListRunEventsForUser bob err = %v, want ErrNotFound", err)
 	}
@@ -1241,18 +1071,8 @@ func TestPostgresStoreTenantScopedQueriesFilterByUser(t *testing.T) {
 }
 
 func TestPostgresStoreResourceCatalogFiltersSoftDeletesAndRestores(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
-
-	store := NewPostgresStore(pool)
+	store := newPostgresTestStore(t)
 	suffix := domain.NewID("resource")
 	resourceID := "file_alice_" + suffix
 	bobResourceID := "file_bob_" + suffix
@@ -1370,20 +1190,8 @@ func TestPostgresStoreResourceCatalogFiltersSoftDeletesAndRestores(t *testing.T)
 }
 
 func TestPostgresStoreListResourcesPastRetentionIncludesStorageURI(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
-	if err := ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatalf("ApplyPostgresSchema: %v", err)
-	}
-	store := NewPostgresStore(pool)
+	store := newPostgresTestStore(t)
 	suffix := domain.NewID("resource")
 	resourceID := "file_expired_" + suffix
 	storageURI := "file:///srv/ultra/shared/uploads/" + resourceID + "__cells.ome.tiff"
@@ -1427,20 +1235,8 @@ func TestPostgresStoreListResourcesPastRetentionIncludesStorageURI(t *testing.T)
 }
 
 func TestPostgresStoreRetentionClaimIsAtomicAndExpiredRestoreIsHidden(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
-	if err := ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatalf("ApplyPostgresSchema: %v", err)
-	}
-	resourceStore := NewPostgresStore(pool)
+	resourceStore := newPostgresTestStore(t)
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	resourceID := "file_retention_claim_" + suffix
 	ownerID := "retention-owner-" + suffix
@@ -1556,26 +1352,14 @@ func TestPostgresStoreRetentionClaimIsAtomicAndExpiredRestoreIsHidden(t *testing
 }
 
 func TestPostgresStoreRetentionClaimPrioritizesManagedBeforeLimit(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	if err := ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
-	resourceStore := NewPostgresStore(pool)
+	resourceStore := newPostgresTestStore(t)
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	poisonID := "file_claim_poison_" + suffix
 	managedID := "file_claim_managed_" + suffix
 	resourceIDs := []string{poisonID, managedID}
 	defer func() {
-		_, _ = pool.Exec(context.Background(), `DELETE FROM control_resources WHERE resource_id = ANY($1::text[])`, resourceIDs)
+		_, _ = resourceStore.pool.Exec(context.Background(), `DELETE FROM control_resources WHERE resource_id = ANY($1::text[])`, resourceIDs)
 	}()
 	for _, input := range []domain.UpsertResourceInput{
 		{
@@ -1614,20 +1398,8 @@ func TestPostgresStoreRetentionClaimPrioritizesManagedBeforeLimit(t *testing.T) 
 }
 
 func TestPostgresStoreLifecycleFenceCandidatesAreStable(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	if err := ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
-	resourceStore := NewPostgresStore(pool)
+	resourceStore := newPostgresTestStore(t)
 	prefix := "zzzz_file_lifecycle_fence_" + strconv.FormatInt(time.Now().UnixNano(), 36) + "_"
 	terminalIDs := []string{
 		prefix + " legacy ",
@@ -1640,7 +1412,7 @@ func TestPostgresStoreLifecycleFenceCandidatesAreStable(t *testing.T) {
 	activeID := prefix + "z_active"
 	resourceIDs := append(append([]string{}, terminalIDs...), activeID)
 	defer func() {
-		_, _ = pool.Exec(context.Background(), `DELETE FROM control_resources WHERE resource_id = ANY($1::text[])`, resourceIDs)
+		_, _ = resourceStore.pool.Exec(context.Background(), `DELETE FROM control_resources WHERE resource_id = ANY($1::text[])`, resourceIDs)
 	}()
 	for index, resourceID := range terminalIDs[1:] {
 		statuses := []string{
@@ -1659,7 +1431,7 @@ func TestPostgresStoreLifecycleFenceCandidatesAreStable(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `
+	if _, err := resourceStore.pool.Exec(ctx, `
 		INSERT INTO control_resources (
 			resource_id, owner_user_id, original_name, status, created_at, updated_at
 		) VALUES ($1, 'fence-owner', 'legacy', 'deleted', clock_timestamp(), clock_timestamp())`, terminalIDs[0]); err != nil {
@@ -1698,20 +1470,8 @@ func TestPostgresStoreLifecycleFenceCandidatesAreStable(t *testing.T) {
 }
 
 func TestPostgresStoreUpsertCannotReactivateDeletedOrTransferOwnership(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	if err := ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
-	resourceStore := NewPostgresStore(pool)
+	resourceStore := newPostgresTestStore(t)
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	resourceID := "file_upsert_lifecycle_" + suffix
 	if _, err := resourceStore.UpsertResource(ctx, domain.UpsertResourceInput{
@@ -1754,20 +1514,8 @@ func TestPostgresStoreUpsertCannotReactivateDeletedOrTransferOwnership(t *testin
 }
 
 func TestPostgresStoreRetentionBlockedRowsAreDurableAndVisible(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	if err := ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
-	resourceStore := NewPostgresStore(pool)
+	resourceStore := newPostgresTestStore(t)
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	resourceID := "file_retention_blocked_" + suffix
 	ownerID := "blocked-owner-" + suffix
@@ -1825,16 +1573,8 @@ func TestPostgresStoreRetentionBlockedRowsAreDurableAndVisible(t *testing.T) {
 }
 
 func TestRetentionMigrationRollbackAndReapplyPreservesPurgeTombstones(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
+	pool := testdb.Pool(t)
 	up, err := os.ReadFile("../../migrations/000013_resource_retention_claim_indexes.up.sql")
 	if err != nil {
 		t.Fatal(err)
@@ -1887,162 +1627,10 @@ func TestRetentionMigrationRollbackAndReapplyPreservesPurgeTombstones(t *testing
 	}
 }
 
-func TestPostgresStoreListResourceEventsForUserScopesAndFilters(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
-	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
-
-	if err := ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatalf("ApplyPostgresSchema: %v", err)
-	}
-	store := NewPostgresStore(pool)
-	suffix := domain.NewID("audit")
-	base := time.Date(2026, 6, 8, 12, 0, 0, 0, time.UTC)
-	alice := "alice-" + suffix
-	bob := "bob-" + suffix
-	charlie := "charlie-" + suffix
-	activeID := "file_audit_active_" + suffix
-	deletedID := "file_audit_deleted_" + suffix
-	bobPrivateID := "file_audit_bob_private_" + suffix
-	inputs := []domain.UpsertResourceInput{
-		{
-			ResourceID:   activeID,
-			OwnerUserID:  alice,
-			OwnerOrgID:   "org-a",
-			OriginalName: "audit-active.nii.gz",
-			SourceType:   "upload",
-			ResourceKind: "image",
-			Status:       "active",
-			CreatedAt:    base,
-		},
-		{
-			ResourceID:   deletedID,
-			OwnerUserID:  alice,
-			OwnerOrgID:   "org-a",
-			OriginalName: "audit-deleted.nii.gz",
-			SourceType:   "upload",
-			ResourceKind: "image",
-			Status:       "deleted",
-			CreatedAt:    base.Add(time.Minute),
-			DeletedAt:    base.Add(5 * time.Minute),
-		},
-		{
-			ResourceID:   bobPrivateID,
-			OwnerUserID:  bob,
-			OwnerOrgID:   "org-b",
-			OriginalName: "bob-private.nii.gz",
-			SourceType:   "upload",
-			ResourceKind: "image",
-			Status:       "active",
-			CreatedAt:    base.Add(2 * time.Minute),
-		},
-	}
-	for _, input := range inputs {
-		if _, err := store.UpsertResource(ctx, input); err != nil {
-			t.Fatalf("UpsertResource(%s): %v", input.ResourceID, err)
-		}
-	}
-	if _, err := store.CreateResourceShareGrant(ctx, domain.CreateResourceShareGrantInput{
-		ResourceID:      activeID,
-		OwnerUserID:     alice,
-		OwnerOrgID:      "org-a",
-		GranteeUserID:   bob,
-		GranteeOrgID:    "org-b",
-		Role:            "read",
-		Status:          "active",
-		CreatedByUserID: alice,
-		CreatedAt:       base.Add(3 * time.Minute),
-	}); err != nil {
-		t.Fatalf("CreateResourceShareGrant: %v", err)
-	}
-	events := []domain.AppendResourceEventInput{
-		{ResourceID: activeID, ActorUserID: alice, ActorOrgID: "org-a", EventType: "resource.tagged", TS: base.Add(4 * time.Minute), Metadata: domain.JSONMap{"tag": "NPH"}},
-		{ResourceID: deletedID, ActorUserID: alice, ActorOrgID: "org-a", EventType: "resource.deleted", TS: base.Add(5 * time.Minute)},
-		{ResourceID: bobPrivateID, ActorUserID: bob, ActorOrgID: "org-b", EventType: "resource.tagged", TS: base.Add(6 * time.Minute), Metadata: domain.JSONMap{"tag": "private"}},
-	}
-	for _, event := range events {
-		if _, err := store.CreateResourceEvent(ctx, event); err != nil {
-			t.Fatalf("CreateResourceEvent(%s): %v", event.ResourceID, err)
-		}
-	}
-
-	aliceEvents, err := store.ListResourceEventsForUser(ctx, domain.ResourceEventListInput{
-		UserID: alice,
-		OrgID:  "org-a",
-		Limit:  10,
-	})
-	if err != nil {
-		t.Fatalf("ListResourceEventsForUser alice: %v", err)
-	}
-	if aliceEvents.TotalCount != 2 || len(aliceEvents.Events) != 2 {
-		t.Fatalf("alice events = %+v, want active and deleted owned events", aliceEvents)
-	}
-	if aliceEvents.Events[0].ResourceID != deletedID || aliceEvents.Events[1].ResourceID != activeID {
-		t.Fatalf("alice event order = %+v, want deleted then active", aliceEvents.Events)
-	}
-
-	deletedEvents, err := store.ListResourceEventsForUser(ctx, domain.ResourceEventListInput{
-		UserID:    alice,
-		OrgID:     "org-a",
-		EventType: "resource.deleted",
-		Limit:     10,
-	})
-	if err != nil {
-		t.Fatalf("ListResourceEventsForUser deleted: %v", err)
-	}
-	if deletedEvents.TotalCount != 1 || len(deletedEvents.Events) != 1 || deletedEvents.Events[0].ResourceID != deletedID {
-		t.Fatalf("deleted events = %+v, want only deleted resource event", deletedEvents)
-	}
-
-	bobEvents, err := store.ListResourceEventsForUser(ctx, domain.ResourceEventListInput{
-		UserID:     bob,
-		OrgID:      "org-b",
-		ResourceID: activeID,
-		Limit:      10,
-	})
-	if err != nil {
-		t.Fatalf("ListResourceEventsForUser bob shared resource: %v", err)
-	}
-	if bobEvents.TotalCount != 1 || len(bobEvents.Events) != 1 || bobEvents.Events[0].ResourceID != activeID {
-		t.Fatalf("bob shared events = %+v, want only shared active resource event", bobEvents)
-	}
-
-	foreignEvents, err := store.ListResourceEventsForUser(ctx, domain.ResourceEventListInput{
-		UserID: charlie,
-		OrgID:  "org-c",
-		Limit:  10,
-	})
-	if err != nil {
-		t.Fatalf("ListResourceEventsForUser charlie: %v", err)
-	}
-	if foreignEvents.TotalCount != 0 || len(foreignEvents.Events) != 0 {
-		t.Fatalf("charlie events = %+v, want no leaked audit events", foreignEvents)
-	}
-}
-
 func TestPostgresStoreListResourceIDsForOwner(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
-	if err := ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatalf("ApplyPostgresSchema: %v", err)
-	}
 
-	store := NewPostgresStore(pool)
+	store := newPostgresTestStore(t)
 	suffix := strings.ReplaceAll(domain.NewID("owner_lookup"), "-", "_")
 	alice := "alice-" + suffix
 	bob := "bob-" + suffix
@@ -2103,18 +1691,8 @@ func TestPostgresStoreListResourceIDsForOwner(t *testing.T) {
 }
 
 func TestPostgresStoreResourceReadGrantMakesResourceVisibleToGrantee(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
-
-	store := NewPostgresStore(pool)
+	store := newPostgresTestStore(t)
 	suffix := domain.NewID("share")
 	resourceID := "file_shared_read_" + suffix
 	aliceID := "alice-" + suffix
@@ -2197,18 +1775,8 @@ func TestPostgresStoreResourceReadGrantMakesResourceVisibleToGrantee(t *testing.
 }
 
 func TestPostgresStoreGetResourceForUserHonorsActivePublicGrant(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
-
-	store := NewPostgresStore(pool)
+	store := newPostgresTestStore(t)
 	suffix := domain.NewID("public-share")
 	resourceID := "file_public_calpha_" + suffix
 	ownerID := "calphad-owner-" + suffix
@@ -2257,18 +1825,8 @@ func TestPostgresStoreGetResourceForUserHonorsActivePublicGrant(t *testing.T) {
 }
 
 func TestPostgresStoreResourceShareGrantRevocationRemovesCollaboratorAccess(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
-
-	store := NewPostgresStore(pool)
+	store := newPostgresTestStore(t)
 	suffix := domain.NewID("share")
 	resourceID := "file_revoked_share_" + suffix
 	aliceID := "alice-" + suffix
@@ -2353,21 +1911,9 @@ func TestPostgresStoreResourceShareGrantRevocationRemovesCollaboratorAccess(t *t
 }
 
 func TestPostgresStoreUploadSessionLifecycle(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
 
-	if err := ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatalf("ApplyPostgresSchema: %v", err)
-	}
-	store := NewPostgresStore(pool)
+	store := newPostgresTestStore(t)
 	suffix := strings.ReplaceAll(domain.NewID("test"), "-", "_")
 	sessionID := "upload_session_" + suffix
 	userID := "upload-user-" + suffix
@@ -2431,21 +1977,9 @@ func TestPostgresStoreUploadSessionLifecycle(t *testing.T) {
 }
 
 func TestPostgresStoreUploadSessionCountersUpdateIncrementally(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
 
-	if err := ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatalf("ApplyPostgresSchema: %v", err)
-	}
-	store := NewPostgresStore(pool)
+	store := newPostgresTestStore(t)
 	suffix := strings.ReplaceAll(domain.NewID("upload_counters"), "-", "_")
 	sessionID := "upload_session_counters_" + suffix
 	userID := "counter-user-" + suffix
@@ -2553,21 +2087,9 @@ func TestPostgresStoreUploadSessionCountersUpdateIncrementally(t *testing.T) {
 }
 
 func TestPostgresStoreUploadChunkDoesNotReplaceVerifiedBytes(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
 
-	if err := ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatalf("ApplyPostgresSchema: %v", err)
-	}
-	store := NewPostgresStore(pool)
+	store := newPostgresTestStore(t)
 	suffix := strings.ReplaceAll(domain.NewID("verified_conflict"), "-", "_")
 	sessionID := "upload_session_" + suffix
 	fileToken := "file_" + suffix
@@ -2632,21 +2154,9 @@ func TestPostgresStoreUploadChunkDoesNotReplaceVerifiedBytes(t *testing.T) {
 }
 
 func TestPostgresStoreUploadSessionOperationalMetrics(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
 
-	if err := ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatalf("ApplyPostgresSchema: %v", err)
-	}
-	store := NewPostgresStore(pool)
+	store := newPostgresTestStore(t)
 	before, err := store.UploadSessionOperationalMetrics(ctx)
 	if err != nil {
 		t.Fatalf("UploadSessionOperationalMetrics before: %v", err)
@@ -2711,21 +2221,9 @@ func TestPostgresStoreUploadSessionOperationalMetrics(t *testing.T) {
 }
 
 func TestPostgresStoreUploadSessionEvents(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
 
-	if err := ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatalf("ApplyPostgresSchema: %v", err)
-	}
-	store := NewPostgresStore(pool)
+	store := newPostgresTestStore(t)
 	suffix := strings.ReplaceAll(domain.NewID("test"), "-", "_")
 	session, err := store.CreateUploadSession(ctx, domain.CreateUploadSessionInput{
 		SessionID:   "upload_session_events_" + suffix,
@@ -2777,21 +2275,9 @@ func TestPostgresStoreUploadSessionEvents(t *testing.T) {
 }
 
 func TestPostgresStoreResourceCatalogFiltersByTags(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
 
-	if err := ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatalf("ApplyPostgresSchema: %v", err)
-	}
-	store := NewPostgresStore(pool)
+	store := newPostgresTestStore(t)
 	suffix := strings.ReplaceAll(domain.NewID("tags"), "-", "_")
 	userID := "tag-user-" + suffix
 	orgID := "tag-org-" + suffix
@@ -2874,21 +2360,9 @@ func TestPostgresStoreResourceCatalogFiltersByTags(t *testing.T) {
 }
 
 func TestPostgresStoreResourceCatalogFiltersScientificMetadata(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
 
-	if err := ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatalf("ApplyPostgresSchema: %v", err)
-	}
-	store := NewPostgresStore(pool)
+	store := newPostgresTestStore(t)
 	suffix := strings.ReplaceAll(domain.NewID("metadata"), "-", "_")
 	userID := "metadata-user-" + suffix
 	orgID := "metadata-org-" + suffix
@@ -2970,21 +2444,9 @@ func TestPostgresStoreResourceCatalogFiltersScientificMetadata(t *testing.T) {
 }
 
 func TestPostgresStoreResourceSearchParsesScientificPredicatesAndFilePatterns(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
 
-	if err := ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatalf("ApplyPostgresSchema: %v", err)
-	}
-	store := NewPostgresStore(pool)
+	store := newPostgresTestStore(t)
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	userID := "pg-search-" + suffix
 	orgID := "org-search-" + suffix
@@ -3166,21 +2628,9 @@ func TestPostgresStoreResourceSearchParsesScientificPredicatesAndFilePatterns(t 
 }
 
 func TestPostgresStoreBackfillsResourceSearchFactsForExistingResources(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
 
-	if err := ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatalf("ApplyPostgresSchema: %v", err)
-	}
-	store := NewPostgresStore(pool)
+	store := newPostgresTestStore(t)
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	userID := "pg-search-backfill-" + suffix
 	orgID := "org-search-backfill-" + suffix
@@ -3204,7 +2654,7 @@ func TestPostgresStoreBackfillsResourceSearchFactsForExistingResources(t *testin
 			created:  now.Add(time.Second),
 		},
 	} {
-		_, err := pool.Exec(ctx, `
+		_, err := store.pool.Exec(ctx, `
 INSERT INTO control_resources (
   resource_id, owner_user_id, owner_org_id, original_name, content_type, size_bytes, source_type,
   resource_kind, status, created_at, updated_at, metadata
@@ -3222,7 +2672,7 @@ VALUES ($1, $2, $3, $4, 'application/gzip', 128, 'upload', 'file', 'active', $5,
 		}
 	}
 
-	if err := BackfillPostgresResourceSearchIndexes(ctx, pool); err != nil {
+	if err := BackfillPostgresResourceSearchIndexes(ctx, store.pool); err != nil {
 		t.Fatalf("BackfillPostgresResourceSearchIndexes: %v", err)
 	}
 
@@ -3254,21 +2704,9 @@ VALUES ($1, $2, $3, $4, 'application/gzip', 128, 'upload', 'file', 'active', $5,
 }
 
 func TestPostgresStoreResourceCollectionBulkMembership(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
 
-	if err := ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatalf("ApplyPostgresSchema: %v", err)
-	}
-	store := NewPostgresStore(pool)
+	store := newPostgresTestStore(t)
 	suffix := strings.ReplaceAll(domain.NewID("test"), "-", "_")
 	userID := "collection-user-" + suffix
 	orgID := "collection-org-" + suffix
@@ -3384,21 +2822,9 @@ func TestPostgresStoreResourceCollectionBulkMembership(t *testing.T) {
 }
 
 func TestPostgresStoreResourceCollectionShareGrantAppliesToFutureMembers(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
 
-	if err := ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatalf("ApplyPostgresSchema: %v", err)
-	}
-	store := NewPostgresStore(pool)
+	store := newPostgresTestStore(t)
 	suffix := strings.ReplaceAll(domain.NewID("folder_acl"), "-", "_")
 	aliceID := "alice-" + suffix
 	bobID := "bob-" + suffix
@@ -3547,496 +2973,9 @@ func TestPostgresStoreResourceCollectionShareGrantAppliesToFutureMembers(t *test
 	}
 }
 
-func TestPostgresStoreDatasetSnapshotFreezesResourceManifest(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
-	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
-
-	store := NewPostgresStore(pool)
-	suffix := strings.ReplaceAll(domain.NewID("snapshot"), "-", "_")
-	userID := "snapshot-user-" + suffix
-	orgID := "snapshot-org-" + suffix
-	now := domain.Now()
-	resourceID := "file_snapshot_" + suffix
-	if _, err := store.UpsertResource(ctx, domain.UpsertResourceInput{
-		ResourceID:   resourceID,
-		OriginalName: "nph-postgres.nii.gz",
-		ResourceKind: "file",
-		SourceType:   "upload",
-		SizeBytes:    64,
-		SHA256:       "sha-before-" + suffix,
-		OwnerUserID:  userID,
-		OwnerOrgID:   orgID,
-		ProjectID:    "snapshot-project-" + suffix,
-		Status:       "active",
-		CreatedAt:    now,
-		UpdatedAt:    now,
-	}); err != nil {
-		t.Fatalf("UpsertResource: %v", err)
-	}
-	snapshot, entries, err := store.CreateDatasetSnapshot(ctx, domain.CreateDatasetSnapshotInput{
-		SnapshotID:      "dataset_snapshot_" + suffix,
-		OwnerUserID:     userID,
-		OwnerOrgID:      orgID,
-		ProjectID:       "snapshot-project-" + suffix,
-		Name:            "Postgres frozen dataset",
-		ResourceIDs:     []string{resourceID},
-		CreatedByUserID: userID,
-		CreatedAt:       now.Add(time.Second),
-	})
-	if err != nil {
-		t.Fatalf("CreateDatasetSnapshot: %v", err)
-	}
-	if snapshot.ResourceCount != 1 || snapshot.TotalBytes != 64 || len(entries) != 1 || entries[0].SHA256 != "sha-before-"+suffix {
-		t.Fatalf("snapshot = %+v entries=%+v, want frozen resource manifest", snapshot, entries)
-	}
-	if _, err := store.UpsertResource(ctx, domain.UpsertResourceInput{
-		ResourceID:   resourceID,
-		OriginalName: "nph-postgres-renamed.nii.gz",
-		ResourceKind: "file",
-		SourceType:   "upload",
-		SizeBytes:    128,
-		SHA256:       "sha-after-" + suffix,
-		OwnerUserID:  userID,
-		OwnerOrgID:   orgID,
-		ProjectID:    "snapshot-project-" + suffix,
-		Status:       "active",
-		CreatedAt:    now,
-		UpdatedAt:    now.Add(2 * time.Second),
-	}); err != nil {
-		t.Fatalf("mutate resource: %v", err)
-	}
-	_, loadedEntries, err := store.GetDatasetSnapshotForUser(ctx, snapshot.SnapshotID, userID, orgID)
-	if err != nil {
-		t.Fatalf("GetDatasetSnapshotForUser: %v", err)
-	}
-	if len(loadedEntries) != 1 || loadedEntries[0].OriginalName != "nph-postgres.nii.gz" || loadedEntries[0].SizeBytes != 64 || loadedEntries[0].SHA256 != "sha-before-"+suffix {
-		t.Fatalf("loaded entries = %+v, want immutable manifest", loadedEntries)
-	}
-}
-
-func TestPostgresStoreDatasetSnapshotShareGrantAllowsCollaboratorRead(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
-	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
-	if err := ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatalf("ApplyPostgresSchema: %v", err)
-	}
-
-	store := NewPostgresStore(pool)
-	suffix := strings.ReplaceAll(domain.NewID("snapshot_share"), "-", "_")
-	ownerUserID := "snapshot-owner-" + suffix
-	ownerOrgID := "snapshot-org-" + suffix
-	granteeUserID := "snapshot-grantee-" + suffix
-	granteeOrgID := "snapshot-grantee-org-" + suffix
-	resourceID := "file_snapshot_share_" + suffix
-	now := domain.Now()
-	if _, err := store.UpsertResource(ctx, domain.UpsertResourceInput{
-		ResourceID:   resourceID,
-		OriginalName: "shared-postgres.nii.gz",
-		ResourceKind: "file",
-		SourceType:   "upload",
-		SizeBytes:    72,
-		SHA256:       "sha-share-" + suffix,
-		OwnerUserID:  ownerUserID,
-		OwnerOrgID:   ownerOrgID,
-		ProjectID:    "snapshot-share-project-" + suffix,
-		Status:       "active",
-		CreatedAt:    now,
-		UpdatedAt:    now,
-	}); err != nil {
-		t.Fatalf("UpsertResource: %v", err)
-	}
-	snapshot, _, err := store.CreateDatasetSnapshot(ctx, domain.CreateDatasetSnapshotInput{
-		SnapshotID:      "dataset_snapshot_share_" + suffix,
-		OwnerUserID:     ownerUserID,
-		OwnerOrgID:      ownerOrgID,
-		ProjectID:       "snapshot-share-project-" + suffix,
-		Name:            "Shared Postgres dataset",
-		ResourceIDs:     []string{resourceID},
-		CreatedByUserID: ownerUserID,
-		CreatedAt:       now.Add(time.Second),
-	})
-	if err != nil {
-		t.Fatalf("CreateDatasetSnapshot: %v", err)
-	}
-	if _, _, err := store.GetDatasetSnapshotForUser(ctx, snapshot.SnapshotID, granteeUserID, granteeOrgID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("GetDatasetSnapshotForUser before grant err = %v, want ErrNotFound", err)
-	}
-	ownerEvents, err := store.ListDatasetSnapshotEventsForUser(ctx, domain.DatasetSnapshotEventListInput{
-		SnapshotID: snapshot.SnapshotID,
-		UserID:     ownerUserID,
-		OrgID:      ownerOrgID,
-		Limit:      10,
-	})
-	if err != nil {
-		t.Fatalf("ListDatasetSnapshotEventsForUser owner after create: %v", err)
-	}
-	if ownerEvents.TotalCount != 1 || len(ownerEvents.Events) != 1 || ownerEvents.Events[0].EventType != "dataset_snapshot.created" {
-		t.Fatalf("owner events after create = %+v, want created event", ownerEvents)
-	}
-	grant, err := store.CreateDatasetSnapshotShareGrant(ctx, domain.CreateDatasetSnapshotShareGrantInput{
-		SnapshotID:      snapshot.SnapshotID,
-		OwnerUserID:     ownerUserID,
-		OwnerOrgID:      ownerOrgID,
-		GranteeUserID:   granteeUserID,
-		GranteeOrgID:    granteeOrgID,
-		Role:            "read",
-		CreatedByUserID: ownerUserID,
-		CreatedAt:       now.Add(2 * time.Second),
-	})
-	if err != nil {
-		t.Fatalf("CreateDatasetSnapshotShareGrant: %v", err)
-	}
-	granteeEvents, err := store.ListDatasetSnapshotEventsForUser(ctx, domain.DatasetSnapshotEventListInput{
-		SnapshotID: snapshot.SnapshotID,
-		UserID:     granteeUserID,
-		OrgID:      granteeOrgID,
-		Limit:      10,
-	})
-	if err != nil {
-		t.Fatalf("ListDatasetSnapshotEventsForUser grantee after grant: %v", err)
-	}
-	if granteeEvents.TotalCount != 2 || len(granteeEvents.Events) != 2 || granteeEvents.Events[0].EventType != "dataset_snapshot.shared" {
-		t.Fatalf("grantee events after grant = %+v, want shared then created", granteeEvents)
-	}
-	loaded, loadedEntries, err := store.GetDatasetSnapshotForUser(ctx, snapshot.SnapshotID, granteeUserID, granteeOrgID)
-	if err != nil {
-		t.Fatalf("GetDatasetSnapshotForUser after grant: %v", err)
-	}
-	if loaded.SnapshotID != snapshot.SnapshotID || loaded.OwnerUserID != ownerUserID || len(loadedEntries) != 1 || loadedEntries[0].SHA256 != "sha-share-"+suffix {
-		t.Fatalf("loaded shared snapshot = %+v entries=%+v, want frozen collaborator manifest", loaded, loadedEntries)
-	}
-	page, err := store.ListDatasetSnapshotsForUser(ctx, domain.DatasetSnapshotListInput{
-		UserID: granteeUserID,
-		OrgID:  granteeOrgID,
-		Limit:  10,
-	})
-	if err != nil {
-		t.Fatalf("ListDatasetSnapshotsForUser after grant: %v", err)
-	}
-	if page.TotalCount < 1 {
-		t.Fatalf("shared snapshot page = %+v, want at least the granted snapshot", page)
-	}
-	revoked, err := store.RevokeDatasetSnapshotShareGrant(ctx, domain.RevokeDatasetSnapshotShareGrantInput{
-		SnapshotID:      snapshot.SnapshotID,
-		GrantID:         grant.GrantID,
-		OwnerUserID:     ownerUserID,
-		OwnerOrgID:      ownerOrgID,
-		RevokedByUserID: ownerUserID,
-		RevokedAt:       now.Add(3 * time.Second),
-	})
-	if err != nil {
-		t.Fatalf("RevokeDatasetSnapshotShareGrant: %v", err)
-	}
-	if revoked.Status != "revoked" || revoked.RevokedAt.IsZero() {
-		t.Fatalf("revoked grant = %+v, want revoked lifecycle", revoked)
-	}
-	ownerEvents, err = store.ListDatasetSnapshotEventsForUser(ctx, domain.DatasetSnapshotEventListInput{
-		SnapshotID: snapshot.SnapshotID,
-		UserID:     ownerUserID,
-		OrgID:      ownerOrgID,
-		Limit:      10,
-	})
-	if err != nil {
-		t.Fatalf("ListDatasetSnapshotEventsForUser owner after revoke: %v", err)
-	}
-	gotEventTypes := []string{}
-	for _, event := range ownerEvents.Events {
-		gotEventTypes = append(gotEventTypes, event.EventType)
-	}
-	if !reflect.DeepEqual(gotEventTypes, []string{"dataset_snapshot.share_revoked", "dataset_snapshot.shared", "dataset_snapshot.created"}) {
-		t.Fatalf("owner event types after revoke = %v, want revoke/share/create", gotEventTypes)
-	}
-	if _, _, err := store.GetDatasetSnapshotForUser(ctx, snapshot.SnapshotID, granteeUserID, granteeOrgID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("GetDatasetSnapshotForUser after revoke err = %v, want ErrNotFound", err)
-	}
-	if _, err := store.ListDatasetSnapshotEventsForUser(ctx, domain.DatasetSnapshotEventListInput{
-		SnapshotID: snapshot.SnapshotID,
-		UserID:     granteeUserID,
-		OrgID:      granteeOrgID,
-		Limit:      10,
-	}); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("ListDatasetSnapshotEventsForUser grantee after revoke err = %v, want ErrNotFound", err)
-	}
-}
-
-func TestPostgresStoreDataAgentJobLifecycleRecordsEvents(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
-	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
-
-	store := NewPostgresStore(pool)
-	suffix := strings.ReplaceAll(domain.NewID("data_agent"), "-", "_")
-	userID := "agent-user-" + suffix
-	orgID := "agent-org-" + suffix
-	now := domain.Now()
-	resourceIDs := []string{"file_agent_a_" + suffix, "file_agent_b_" + suffix}
-	for index, resourceID := range resourceIDs {
-		if _, err := store.UpsertResource(ctx, domain.UpsertResourceInput{
-			ResourceID:   resourceID,
-			OriginalName: "agent-" + strconv.Itoa(index) + ".nii.gz",
-			ResourceKind: "file",
-			SourceType:   "upload",
-			SizeBytes:    int64(20 + index),
-			OwnerUserID:  userID,
-			OwnerOrgID:   orgID,
-			ProjectID:    "agent-project-" + suffix,
-			Status:       "active",
-			CreatedAt:    now.Add(time.Duration(index) * time.Second),
-			UpdatedAt:    now.Add(time.Duration(index) * time.Second),
-		}); err != nil {
-			t.Fatalf("UpsertResource(%s): %v", resourceID, err)
-		}
-	}
-
-	job, err := store.CreateDataAgentJob(ctx, domain.CreateDataAgentJobInput{
-		JobID:           "data_agent_job_" + suffix,
-		OwnerUserID:     userID,
-		OwnerOrgID:      orgID,
-		ProjectID:       "agent-project-" + suffix,
-		JobType:         "caption_resources",
-		ResourceIDs:     resourceIDs,
-		InputSelector:   domain.JSONMap{"label": "NPH"},
-		CreatedByUserID: userID,
-		CreatedAt:       now.Add(2 * time.Second),
-	})
-	if err != nil {
-		t.Fatalf("CreateDataAgentJob: %v", err)
-	}
-	if job.Status != "queued" || job.ResourceCount != 2 || job.ProgressTotal != 2 {
-		t.Fatalf("job = %+v, want queued two-resource job", job)
-	}
-	running, runningEvent, err := store.UpdateDataAgentJob(ctx, domain.UpdateDataAgentJobInput{
-		JobID:             job.JobID,
-		OwnerUserID:       userID,
-		OwnerOrgID:        orgID,
-		Status:            "running",
-		ProgressCompleted: 1,
-		ProgressTotal:     2,
-		ActorUserID:       userID,
-		ActorOrgID:        orgID,
-		Message:           "Captioned first resource",
-		UpdatedAt:         now.Add(3 * time.Second),
-	})
-	if err != nil {
-		t.Fatalf("UpdateDataAgentJob: %v", err)
-	}
-	if running.Status != "running" || running.ProgressCompleted != 1 || runningEvent.EventType != "data_agent.job.progressed" {
-		t.Fatalf("running job = %+v event=%+v, want progressed job", running, runningEvent)
-	}
-	canceled, canceledEvent, err := store.ControlDataAgentJob(ctx, domain.ControlDataAgentJobInput{
-		JobID:       job.JobID,
-		OwnerUserID: userID,
-		OwnerOrgID:  orgID,
-		Action:      "cancel",
-		Reason:      "Paused before retry.",
-		ActorUserID: userID,
-		ActorOrgID:  orgID,
-		TS:          now.Add(4 * time.Second),
-	})
-	if err != nil {
-		t.Fatalf("ControlDataAgentJob cancel: %v", err)
-	}
-	if canceled.Status != "canceled" || canceledEvent.EventType != "data_agent.job.canceled" {
-		t.Fatalf("canceled job = %+v event=%+v, want canceled job", canceled, canceledEvent)
-	}
-	retried, retriedEvent, err := store.ControlDataAgentJob(ctx, domain.ControlDataAgentJobInput{
-		JobID:       job.JobID,
-		OwnerUserID: userID,
-		OwnerOrgID:  orgID,
-		Action:      "retry",
-		Reason:      "Retry from Postgres test.",
-		ActorUserID: userID,
-		ActorOrgID:  orgID,
-		TS:          now.Add(5 * time.Second),
-	})
-	if err != nil {
-		t.Fatalf("ControlDataAgentJob retry: %v", err)
-	}
-	if retried.Status != "queued" || retried.ProgressCompleted != 0 || retried.Error != "" || retriedEvent.EventType != "data_agent.job.retried" {
-		t.Fatalf("retried job = %+v event=%+v, want reset queued job", retried, retriedEvent)
-	}
-	loaded, err := store.GetDataAgentJobForUser(ctx, job.JobID, userID, orgID)
-	if err != nil {
-		t.Fatalf("GetDataAgentJobForUser: %v", err)
-	}
-	if loaded.JobID != job.JobID || loaded.InputSelector["label"] != "NPH" {
-		t.Fatalf("loaded job = %+v, want persisted selector", loaded)
-	}
-	page, err := store.ListDataAgentJobsForUser(ctx, domain.DataAgentJobListInput{
-		UserID:  userID,
-		OrgID:   orgID,
-		Status:  "queued",
-		JobType: "caption_resources",
-		Limit:   10,
-	})
-	if err != nil {
-		t.Fatalf("ListDataAgentJobsForUser: %v", err)
-	}
-	if page.TotalCount != 1 || len(page.Jobs) != 1 || page.Jobs[0].JobID != job.JobID {
-		t.Fatalf("job page = %+v, want created job", page)
-	}
-	events, err := store.ListDataAgentJobEvents(ctx, job.JobID, userID, orgID, 10)
-	if err != nil {
-		t.Fatalf("ListDataAgentJobEvents: %v", err)
-	}
-	if len(events) != 4 || events[0].EventType != "data_agent.job.created" || events[1].EventType != "data_agent.job.progressed" || events[3].EventType != "data_agent.job.retried" {
-		t.Fatalf("events = %+v, want ordered lifecycle events", events)
-	}
-}
-
-func TestPostgresStoreRecoversDispatchFailedDataAgentJobWithoutLease(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
-	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
-	if err := ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatalf("ApplyPostgresSchema: %v", err)
-	}
-
-	store := NewPostgresStore(pool)
-	suffix := strings.ReplaceAll(domain.NewID("data_agent_retry"), "-", "_")
-	userID := "agent-user-" + suffix
-	orgID := "agent-org-" + suffix
-	now := domain.Now()
-	resourceID := "file_agent_retry_" + suffix
-	if _, err := store.UpsertResource(ctx, domain.UpsertResourceInput{
-		ResourceID:   resourceID,
-		OriginalName: "retry.nii.gz",
-		ResourceKind: "file",
-		SourceType:   "upload",
-		SizeBytes:    42,
-		OwnerUserID:  userID,
-		OwnerOrgID:   orgID,
-		ProjectID:    "agent-project-" + suffix,
-		Status:       "active",
-		CreatedAt:    now,
-		UpdatedAt:    now,
-	}); err != nil {
-		t.Fatalf("UpsertResource: %v", err)
-	}
-	job, err := store.CreateDataAgentJob(ctx, domain.CreateDataAgentJobInput{
-		JobID:           "data_agent_job_retry_" + suffix,
-		OwnerUserID:     userID,
-		OwnerOrgID:      orgID,
-		ProjectID:       "agent-project-" + suffix,
-		JobType:         "extract_metadata",
-		ResourceIDs:     []string{resourceID},
-		InputSelector:   domain.JSONMap{"resource_ids": []any{resourceID}},
-		CreatedByUserID: userID,
-		CreatedAt:       now.Add(time.Second),
-	})
-	if err != nil {
-		t.Fatalf("CreateDataAgentJob: %v", err)
-	}
-	if _, err := store.AppendDataAgentJobEvent(ctx, domain.AppendDataAgentJobEventInput{
-		JobID:       job.JobID,
-		EventType:   "data_agent.job.dispatch_failed",
-		ActorUserID: userID,
-		ActorOrgID:  orgID,
-		TS:          now.Add(2 * time.Second),
-		Message:     "Data Agent job dispatch failed.",
-		Metadata:    domain.JSONMap{"error": "nats publish unavailable"},
-	}); err != nil {
-		t.Fatalf("AppendDataAgentJobEvent dispatch_failed: %v", err)
-	}
-
-	result, err := store.RecoverExpiredDataAgentJobLeases(ctx, domain.RecoverExpiredDataAgentJobLeasesInput{
-		Now:    now.Add(3 * time.Second),
-		Reason: "automatic expired data-agent lease recovery",
-		Limit:  1000,
-	})
-	if err != nil {
-		t.Fatalf("RecoverExpiredDataAgentJobLeases: %v", err)
-	}
-	found := false
-	for _, recovered := range result.RequeuedJobs {
-		if recovered.JobID != job.JobID {
-			continue
-		}
-		found = true
-		if recovered.Status != "queued" || recovered.OwnerUserID != userID || recovered.OwnerOrgID != orgID {
-			t.Fatalf("recovered retry job = %+v, want queued owner-scoped job", recovered)
-		}
-	}
-	if !found {
-		t.Fatalf("recovery result = %+v, want dispatch-failed job %s", result, job.JobID)
-	}
-	events, err := store.ListDataAgentJobEvents(ctx, job.JobID, userID, orgID, 10)
-	if err != nil {
-		t.Fatalf("ListDataAgentJobEvents: %v", err)
-	}
-	if got := events[len(events)-1].EventType; got != "data_agent.job.dispatch_failed" {
-		t.Fatalf("last event after store retry lookup = %s, want dispatch_failed until app publishes", got)
-	}
-
-	if _, err := store.AppendDataAgentJobEvent(ctx, domain.AppendDataAgentJobEventInput{
-		JobID:       job.JobID,
-		EventType:   "data_agent.job.dispatched",
-		ActorUserID: userID,
-		ActorOrgID:  orgID,
-		TS:          now.Add(4 * time.Second),
-		Message:     "Data Agent job dispatched after retry.",
-		Metadata:    domain.JSONMap{"dispatch_id": "dispatch_retry_success"},
-	}); err != nil {
-		t.Fatalf("AppendDataAgentJobEvent dispatched: %v", err)
-	}
-	result, err = store.RecoverExpiredDataAgentJobLeases(ctx, domain.RecoverExpiredDataAgentJobLeasesInput{
-		Now:    now.Add(5 * time.Second),
-		Reason: "automatic expired data-agent lease recovery",
-		Limit:  1000,
-	})
-	if err != nil {
-		t.Fatalf("RecoverExpiredDataAgentJobLeases after dispatched: %v", err)
-	}
-	for _, recovered := range result.RequeuedJobs {
-		if recovered.JobID == job.JobID {
-			t.Fatalf("recovery result after dispatched = %+v, want job excluded once latest event is dispatched", result)
-		}
-	}
-}
-
 func TestPostgresStoreCompleteRunRepairsSucceededRunMissingResponseText(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
-
-	store := NewPostgresStore(pool)
+	store := newPostgresTestStore(t)
 	userID := "pg-terminal-repair-" + domain.NewID("test")
 	thread, err := store.CreateThread(ctx, domain.CreateThreadInput{
 		UserID: userID,
@@ -4081,18 +3020,8 @@ func TestPostgresStoreCompleteRunRepairsSucceededRunMissingResponseText(t *testi
 }
 
 func TestPostgresStoreClearRunLeaseEvictsAnyActiveToken(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
-
-	store := NewPostgresStore(pool)
+	store := newPostgresTestStore(t)
 	userID := "pg-clear-lease-" + domain.NewID("test")
 	thread, err := store.CreateThread(ctx, domain.CreateThreadInput{
 		UserID: userID,
@@ -4147,18 +3076,8 @@ func TestPostgresStoreClearRunLeaseEvictsAnyActiveToken(t *testing.T) {
 }
 
 func TestPostgresStoreCreateAndListOrganizations(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
-
-	store := NewPostgresStore(pool)
+	store := newPostgresTestStore(t)
 	orgID := "pg-org-" + domain.NewID("test")
 	org, err := store.CreateOrganization(ctx, domain.CreateOrganizationInput{
 		OrgID:    orgID,
@@ -4193,18 +3112,8 @@ func TestPostgresStoreCreateAndListOrganizations(t *testing.T) {
 }
 
 func TestPostgresStoreUpsertsAndListsWorkerHeartbeats(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
-
-	store := NewPostgresStore(pool)
+	store := newPostgresTestStore(t)
 	workerID := "pg-worker-" + domain.NewID("test")
 	started := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	firstBeat := started.Add(10 * time.Second)

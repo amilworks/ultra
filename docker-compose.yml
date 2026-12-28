@@ -129,12 +129,8 @@ services:
         condition: service_healthy
       image-service:
         condition: service_started
-      # MUST start after the control plane. The control plane owns
-      # ultra.data_agent.jobs as a subject of its ULTRA_RUNS stream
-      # (ULTRA_CONTROL_NATS_DATA_AGENT_JOBS_SUBJECT); if this worker wins the race
-      # it creates its own stream claiming that subject and the control plane then
-      # dies with "nats: subjects overlap with an existing stream". Production is
-      # never exposed to that race because the control plane is long-lived.
+      # After the control plane, which owns the ULTRA_RUNS stream with this subject
+      # (ULTRA_CONTROL_NATS_DATA_AGENT_JOBS_SUBJECT) and sets its limits.
       control-plane:
         condition: service_started
 
@@ -346,9 +342,6 @@ services:
       # the serve command's mm-processor max_pixels.
       QWEN_VLM_MAX_INPUT_TOKENS: ${ULTRA_QWEN_VLM_MAX_INPUT_TOKENS:-131072}
       QWEN_VLM_CLIENT_MAX_EDGE: ${ULTRA_QWEN_VLM_CLIENT_MAX_EDGE:-1280}
-      # Optional external GPU MegaSeg inference service — off unless a URL is set.
-      MEGASEG_SERVICE_URL: ${ULTRA_MEGASEG_SERVICE_URL:-}
-      MEGASEG_SERVICE_API_KEY: ${ULTRA_MEGASEG_SERVICE_API_KEY:-}
     volumes:
       - ultra-uploads:/data/uploads
       - ${ULTRA_DATA_DIR:-/tmp/ultra-data}:${ULTRA_DATA_DIR:-/tmp/ultra-data}

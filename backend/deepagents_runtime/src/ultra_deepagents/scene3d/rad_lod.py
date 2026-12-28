@@ -30,13 +30,15 @@ from ultra_deepagents.imaging.derivative_manifest import TransientDerivativeErro
 
 __all__ = [
     "RAD_BUILDER_REVISION",
+    "RAD_FORMAT",
     "RadArtifact",
     "RadLodResult",
     "build_paged_rad",
-    "builder_available",
     "is_rad_artifact_name",
 ]
 
+# What a job asks for, and what a manifest calls the layer and its LoD tree.
+RAD_FORMAT = "spark-rad-v1"
 RAD_BUILDER_REVISION = "spark-build-lod-2.1.0-f22236f"
 RAD_HEADER_NAME = "scene-lod.rad"
 _RAD_CHUNK_RE = re.compile(r"^scene-lod-(0|[1-9][0-9]*)\.radc$")
@@ -79,12 +81,6 @@ def _resolved_executable() -> str | None:
             return None
         return configured if stat.S_ISREG(info.st_mode) and os.access(configured, os.X_OK) else None
     return shutil.which(configured)
-
-
-def builder_available() -> bool:
-    """Whether this worker can publish the preferred paged Gaussian representation."""
-
-    return _resolved_executable() is not None
 
 
 def is_rad_artifact_name(name: str) -> bool:

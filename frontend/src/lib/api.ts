@@ -51,17 +51,6 @@ import type {
   PrairieRetrainRequest,
   PrairieStatusResponse,
   ProgressEvent,
-  DataAgentJobControlRequest,
-  DataAgentJobCreateRequest,
-  DataAgentJobListResponse,
-  DataAgentJobResponse,
-  DatasetSnapshotCreateRequest,
-  DatasetSnapshotEventListResponse,
-  DatasetSnapshotListResponse,
-  DatasetSnapshotResponse,
-  DatasetSnapshotShareGrantCreateRequest,
-  DatasetSnapshotShareGrantListResponse,
-  DatasetSnapshotShareGrantResponse,
   ResourceCollectionAddResourcesResponse,
   ResourceCollectionCreateRequest,
   ResourceCollectionListResponse,
@@ -71,8 +60,6 @@ import type {
   ResourceCollectionShareGrantsCreateResponse,
   ResourceBulkLifecycleRequest,
   ResourceBulkLifecycleResponse,
-  ResourceBulkTagRequest,
-  ResourceBulkTagResponse,
   ResourceListResponse,
   ResourceMetadataFilter,
   ResourceRecord,
@@ -90,7 +77,7 @@ import type {
   TrainingDomainListResponse,
   TrainingLineageListResponse,
   TrainingModelVersionListResponse,
-  TrainingModelVersionResponse,
+  TrainingModelVersionRecord,
   TrainingVersionPromoteRequest,
   TrainingVersionRollbackRequest,
   RunResultResponse,
@@ -3108,7 +3095,7 @@ export class ApiClient {
   async promoteTrainingModelVersion(
     versionId: string,
     request: TrainingVersionPromoteRequest
-  ): Promise<TrainingModelVersionResponse> {
+  ): Promise<TrainingModelVersionRecord> {
     const response = await fetch(
       buildUrl(this.baseUrl, `/v2/training/model-versions/${encodeURIComponent(versionId)}/promote`),
       {
@@ -3121,7 +3108,7 @@ export class ApiClient {
     if (!response.ok) {
       return parseError(response);
     }
-    return (await response.json()) as TrainingModelVersionResponse;
+    return (await response.json()) as TrainingModelVersionRecord;
   }
 
   // GoldGate generic write routes (minted generic in the plan's section 3.6;
@@ -3181,7 +3168,7 @@ export class ApiClient {
   async rollbackTrainingModelVersion(
     versionId: string,
     request: TrainingVersionRollbackRequest
-  ): Promise<TrainingModelVersionResponse> {
+  ): Promise<TrainingModelVersionRecord> {
     const response = await fetch(
       buildUrl(this.baseUrl, `/v2/training/model-versions/${encodeURIComponent(versionId)}/rollback`),
       {
@@ -3194,7 +3181,7 @@ export class ApiClient {
     if (!response.ok) {
       return parseError(response);
     }
-    return (await response.json()) as TrainingModelVersionResponse;
+    return (await response.json()) as TrainingModelVersionRecord;
   }
 
   async getBisqueSession(): Promise<BisqueAuthSessionResponse> {
@@ -4515,23 +4502,6 @@ export class ApiClient {
     return (await response.json()) as ResourceListResponse;
   }
 
-  async bulkTagResources(request: ResourceBulkTagRequest): Promise<ResourceBulkTagResponse> {
-    const response = await fetch(buildUrl(this.baseUrl, "/v2/resources/tags/bulk"), {
-      method: "POST",
-      headers: this.headers({ "Content-Type": "application/json" }),
-      body: JSON.stringify({
-        resource_ids: uniqueTrimmedStrings(request.resource_ids),
-        tags: uniqueTrimmedStrings(request.tags),
-        ...(request.metadata ? { metadata: request.metadata } : {}),
-      }),
-      credentials: "include",
-    });
-    if (!response.ok) {
-      return parseError(response);
-    }
-    return (await response.json()) as ResourceBulkTagResponse;
-  }
-
   async deleteResources(
     request: ResourceBulkLifecycleRequest
   ): Promise<ResourceBulkLifecycleResponse> {
@@ -4989,292 +4959,6 @@ export class ApiClient {
       return parseError(response);
     }
     return (await response.json()) as ResourceListResponse;
-  }
-
-  async createDatasetSnapshot(request: DatasetSnapshotCreateRequest): Promise<DatasetSnapshotResponse> {
-    const response = await fetch(buildUrl(this.baseUrl, "/v2/dataset-snapshots"), {
-      method: "POST",
-      headers: this.headers({ "Content-Type": "application/json" }),
-      body: JSON.stringify(request),
-      credentials: "include",
-    });
-    if (!response.ok) {
-      return parseError(response);
-    }
-    return (await response.json()) as DatasetSnapshotResponse;
-  }
-
-  async listDatasetSnapshots(options?: {
-    limit?: number;
-    offset?: number;
-    query?: string;
-    projectId?: string;
-    sourceCollectionId?: string;
-    status?: string;
-  }): Promise<DatasetSnapshotListResponse> {
-    const params: Record<string, string> = {
-      limit: String(Math.max(1, Math.min(1000, Number(options?.limit) || 200))),
-      offset: String(Math.max(0, Number(options?.offset) || 0)),
-    };
-    const query = String(options?.query ?? "").trim();
-    if (query) {
-      params.q = query;
-    }
-    const projectId = String(options?.projectId ?? "").trim();
-    if (projectId) {
-      params.project_id = projectId;
-    }
-    const sourceCollectionId = String(options?.sourceCollectionId ?? "").trim();
-    if (sourceCollectionId) {
-      params.source_collection_id = sourceCollectionId;
-    }
-    const status = String(options?.status ?? "").trim();
-    if (status && status !== "active") {
-      params.status = status;
-    }
-    const response = await fetch(buildUrl(this.baseUrl, "/v2/dataset-snapshots", params), {
-      method: "GET",
-      headers: this.headers(),
-      credentials: "include",
-    });
-    if (!response.ok) {
-      return parseError(response);
-    }
-    return (await response.json()) as DatasetSnapshotListResponse;
-  }
-
-  async deleteDatasetSnapshot(snapshotId: string): Promise<DatasetSnapshotResponse> {
-    const response = await fetch(
-      buildUrl(this.baseUrl, `/v2/dataset-snapshots/${encodeURIComponent(snapshotId)}`),
-      {
-        method: "DELETE",
-        headers: this.headers(),
-        credentials: "include",
-      }
-    );
-    if (!response.ok) {
-      return parseError(response);
-    }
-    return (await response.json()) as DatasetSnapshotResponse;
-  }
-
-  async restoreDatasetSnapshot(snapshotId: string): Promise<DatasetSnapshotResponse> {
-    const response = await fetch(
-      buildUrl(this.baseUrl, `/v2/dataset-snapshots/${encodeURIComponent(snapshotId)}/restore`),
-      {
-        method: "POST",
-        headers: this.headers(),
-        credentials: "include",
-      }
-    );
-    if (!response.ok) {
-      return parseError(response);
-    }
-    return (await response.json()) as DatasetSnapshotResponse;
-  }
-
-  async getDatasetSnapshot(snapshotId: string): Promise<DatasetSnapshotResponse> {
-    const response = await fetch(
-      buildUrl(this.baseUrl, `/v2/dataset-snapshots/${encodeURIComponent(snapshotId)}`),
-      {
-        method: "GET",
-        headers: this.headers(),
-        credentials: "include",
-      }
-    );
-    if (!response.ok) {
-      return parseError(response);
-    }
-    return (await response.json()) as DatasetSnapshotResponse;
-  }
-
-  async listDatasetSnapshotEvents(
-    snapshotId: string,
-    options?: {
-      limit?: number;
-      offset?: number;
-      eventType?: string;
-      actorUserId?: string;
-    }
-  ): Promise<DatasetSnapshotEventListResponse> {
-    const params: Record<string, string> = {
-      limit: String(Math.max(1, Math.min(1000, Number(options?.limit) || 200))),
-      offset: String(Math.max(0, Number(options?.offset) || 0)),
-    };
-    const eventType = String(options?.eventType ?? "").trim();
-    if (eventType) {
-      params.event_type = eventType;
-    }
-    const actorUserId = String(options?.actorUserId ?? "").trim();
-    if (actorUserId) {
-      params.actor_user_id = actorUserId;
-    }
-    const response = await fetch(
-      buildUrl(
-        this.baseUrl,
-        `/v2/dataset-snapshots/${encodeURIComponent(snapshotId)}/events`,
-        params
-      ),
-      {
-        method: "GET",
-        headers: this.headers(),
-        credentials: "include",
-      }
-    );
-    if (!response.ok) {
-      return parseError(response);
-    }
-    return (await response.json()) as DatasetSnapshotEventListResponse;
-  }
-
-  async listDatasetSnapshotShareGrants(
-    snapshotId: string,
-    options?: { limit?: number; status?: string }
-  ): Promise<DatasetSnapshotShareGrantListResponse> {
-    const params: Record<string, string> = {
-      limit: String(Math.max(1, Math.min(1000, Number(options?.limit) || 200))),
-    };
-    const status = String(options?.status ?? "").trim();
-    if (status) {
-      params.status = status;
-    }
-    const response = await fetch(
-      buildUrl(
-        this.baseUrl,
-        `/v2/dataset-snapshots/${encodeURIComponent(snapshotId)}/shares`,
-        params
-      ),
-      {
-        method: "GET",
-        headers: this.headers(),
-        credentials: "include",
-      }
-    );
-    if (!response.ok) {
-      return parseError(response);
-    }
-    return (await response.json()) as DatasetSnapshotShareGrantListResponse;
-  }
-
-  async createDatasetSnapshotShareGrant(
-    snapshotId: string,
-    request: DatasetSnapshotShareGrantCreateRequest
-  ): Promise<DatasetSnapshotShareGrantResponse> {
-    const response = await fetch(
-      buildUrl(this.baseUrl, `/v2/dataset-snapshots/${encodeURIComponent(snapshotId)}/shares`),
-      {
-        method: "POST",
-        headers: this.headers({ "Content-Type": "application/json" }),
-        body: JSON.stringify(request),
-        credentials: "include",
-      }
-    );
-    if (!response.ok) {
-      return parseError(response);
-    }
-    return (await response.json()) as DatasetSnapshotShareGrantResponse;
-  }
-
-  async revokeDatasetSnapshotShareGrant(
-    snapshotId: string,
-    grantId: string
-  ): Promise<DatasetSnapshotShareGrantResponse> {
-    const response = await fetch(
-      buildUrl(
-        this.baseUrl,
-        `/v2/dataset-snapshots/${encodeURIComponent(snapshotId)}/shares/${encodeURIComponent(grantId)}`
-      ),
-      {
-        method: "DELETE",
-        headers: this.headers(),
-        credentials: "include",
-      }
-    );
-    if (!response.ok) {
-      return parseError(response);
-    }
-    return (await response.json()) as DatasetSnapshotShareGrantResponse;
-  }
-
-  async createDataAgentJob(request: DataAgentJobCreateRequest): Promise<DataAgentJobResponse> {
-    const response = await fetch(buildUrl(this.baseUrl, "/v2/data-agent/jobs"), {
-      method: "POST",
-      headers: this.headers({ "Content-Type": "application/json" }),
-      body: JSON.stringify(request),
-      credentials: "include",
-    });
-    if (!response.ok) {
-      return parseError(response);
-    }
-    return (await response.json()) as DataAgentJobResponse;
-  }
-
-  async listDataAgentJobs(options?: {
-    limit?: number;
-    offset?: number;
-    status?: string;
-    jobType?: string;
-    projectId?: string;
-  }): Promise<DataAgentJobListResponse> {
-    const params: Record<string, string> = {
-      limit: String(Math.max(1, Math.min(1000, Number(options?.limit) || 200))),
-      offset: String(Math.max(0, Number(options?.offset) || 0)),
-    };
-    const status = String(options?.status ?? "").trim();
-    if (status) {
-      params.status = status;
-    }
-    const jobType = String(options?.jobType ?? "").trim();
-    if (jobType) {
-      params.job_type = jobType;
-    }
-    const projectId = String(options?.projectId ?? "").trim();
-    if (projectId) {
-      params.project_id = projectId;
-    }
-    const response = await fetch(buildUrl(this.baseUrl, "/v2/data-agent/jobs", params), {
-      method: "GET",
-      headers: this.headers(),
-      credentials: "include",
-    });
-    if (!response.ok) {
-      return parseError(response);
-    }
-    return (await response.json()) as DataAgentJobListResponse;
-  }
-
-  async getDataAgentJob(jobId: string): Promise<DataAgentJobResponse> {
-    const response = await fetch(
-      buildUrl(this.baseUrl, `/v2/data-agent/jobs/${encodeURIComponent(jobId)}`),
-      {
-        method: "GET",
-        headers: this.headers(),
-        credentials: "include",
-      }
-    );
-    if (!response.ok) {
-      return parseError(response);
-    }
-    return (await response.json()) as DataAgentJobResponse;
-  }
-
-  async controlDataAgentJob(
-    jobId: string,
-    request: DataAgentJobControlRequest
-  ): Promise<DataAgentJobResponse> {
-    const response = await fetch(
-      buildUrl(this.baseUrl, `/v2/data-agent/jobs/${encodeURIComponent(jobId)}/control`),
-      {
-        method: "POST",
-        headers: this.headers({ "Content-Type": "application/json" }),
-        body: JSON.stringify(request),
-        credentials: "include",
-      }
-    );
-    if (!response.ok) {
-      return parseError(response);
-    }
-    return (await response.json()) as DataAgentJobResponse;
   }
 
   // Fetch a single resource by id (GET /v2/resources/{file_id}). Used to restore a

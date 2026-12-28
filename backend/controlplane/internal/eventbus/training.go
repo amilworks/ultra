@@ -63,11 +63,3 @@ func (b *MemoryBus) TrainingJobs() []TrainingJob {
 	copy(jobs, b.trainingJobs)
 	return jobs
 }
-
-func (b *SplitBus) PublishTrainingJob(ctx context.Context, job TrainingJob) error {
-	publisher, ok := b.jobs.(TrainingJobPublisher)
-	if !ok {
-		return errors.New("training job publisher is not configured")
-	}
-	return publisher.PublishTrainingJob(ctx, job)
-}

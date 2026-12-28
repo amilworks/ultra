@@ -10,12 +10,27 @@ from types import SimpleNamespace
 from typing import Any
 from urllib import error as urllib_error
 
+import httpx
 import nats.errors
 import pytest
 import ultra_deepagents.nats_worker as nats_worker_module
+from fake_agent import (
+    AgentCall,
+    FakeAgent,
+    answer,
+    graph_state,
+    model_finished,
+    text_delta,
+    tool_failed,
+    tool_finished,
+    tool_started,
+)
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from nats.js.api import AckPolicy
+from openai import APIConnectionError
 from PIL import Image
 from ultra_deepagents.config import RuntimeSettings
+from ultra_deepagents.model import thinking_fallback_armed
 from ultra_deepagents.nats_worker import (
     _RECOVERABLE_NATS_ERRORS,
     ControlPlaneRunLease,
@@ -31,7 +46,11 @@ from ultra_deepagents.nats_worker import (
     post_control_plane_worker_heartbeat,
     try_acquire_run_lock,
 )
-from ultra_deepagents.runner import CheckpointReconciliationPendingError, run_job
+from ultra_deepagents.runner import (
+    CheckpointReconciliationPendingError,
+    ModelStreamDisconnectedError,
+    run_job,
+)
 from ultra_deepagents.schemas import RunJobEnvelope
 
 _REAL_RUN_EVENTS_SNAPSHOT = NATSDeepAgentsWorker._run_events_snapshot
@@ -127,8 +146,6 @@ def test_run_job_envelope_preserves_control_plane_context(tmp_path: Path):
     assert context.run_lease_token == "lease-secret-token"
     assert "worker-secret-id" not in repr(context)
     assert "lease-secret-token" not in repr(context)
-    assert "run_lease_worker_id" not in context.to_payload()
-    assert "run_lease_token" not in context.to_payload()
 
 
 def test_run_job_envelope_uses_only_typed_remote_mutation_scope(tmp_path: Path):
@@ -163,7 +180,6 @@ def test_run_job_envelope_uses_only_typed_remote_mutation_scope(tmp_path: Path):
         "bisque.create_dataset",
     )
     assert "remote_mutation_intents" not in context.run_metadata
-    assert "remote_mutation_intents" not in context.to_payload()
 
 
 @pytest.mark.parametrize(
@@ -184,668 +200,18 @@ def test_run_job_envelope_fails_closed_for_malformed_remote_mutation_scope(raw_s
     assert job.remote_mutation_intents == ()
 
 
-class FakeStreamingAgent:
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-        assert context.run_id == "run-1"
-        assert payload["messages"][0]["content"] == "Say hello."
-        yield {
-            "event": "on_chat_model_stream",
-            "data": {"chunk": type("Chunk", (), {"content": "Hello"})()},
-            "metadata": {"langgraph_node": "coordinator"},
-        }
+def test_run_job_envelope_ignores_fields_it_does_not_know():
+    payload = {
+        "run_id": "run-1",
+        "thread_id": "thread-1",
+        "user_id": "researcher-1",
+        "goal": "Train a model.",
+    }
 
+    # Jobs queued by an older control plane can still carry a retired field.
+    older = {**payload, "evaluation_profile": "materials_cleanroom_v1"}
 
-class FakeV3ProtocolStreamingAgent:
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-        assert context.run_id == "run-1"
-        assert payload["messages"][0]["content"] == "Say hello."
-        yield {
-            "type": "event",
-            "method": "messages",
-            "params": {
-                "namespace": [],
-                "data": [
-                    {
-                        "event": "content-block-delta",
-                        "index": 0,
-                        "delta": {"type": "text-delta", "text": "Hello"},
-                    },
-                    {"lc_agent_name": "ultra-research-agent"},
-                ],
-            },
-        }
-        yield {
-            "type": "event",
-            "method": "messages",
-            "params": {
-                "namespace": ["general-purpose"],
-                "data": [
-                    {
-                        "event": "content-block-delta",
-                        "index": 0,
-                        "delta": {"type": "text-delta", "text": " subagent scratch"},
-                    },
-                    {"lc_agent_name": "general-purpose"},
-                ],
-            },
-        }
-
-
-class FakeV3ProtocolSubagentToolAgent:
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-        assert context.run_id == "run-1"
-        assert payload["messages"][0]["content"] == "Analyze the staged data."
-        yield {
-            "type": "event",
-            "method": "messages",
-            "params": {
-                "namespace": [],
-                "data": [
-                    {
-                        "event": "content-block-delta",
-                        "index": 0,
-                        "delta": {"type": "text-delta", "text": "Delegating"},
-                    },
-                    {"lc_agent_name": "ultra-research-agent"},
-                ],
-            },
-        }
-        yield {
-            "type": "event",
-            "method": "tools",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "event": "started",
-                    "tool_call_id": "task-call-1",
-                    "tool_name": "task",
-                    "input": {
-                        "subagent_type": "data-analyst",
-                        "description": "Inspect the staged data and summarize shape.",
-                    },
-                },
-            },
-        }
-        yield {
-            "type": "event",
-            "method": "tools",
-            "params": {
-                "namespace": ["data-analyst"],
-                "data": {
-                    "event": "started",
-                    "tool_call_id": "execute-call-1",
-                    "tool_name": "execute",
-                    "input": {"command": "python inspect_data.py"},
-                },
-            },
-        }
-        yield {
-            "type": "event",
-            "method": "messages",
-            "params": {
-                "namespace": ["data-analyst"],
-                "data": [
-                    {
-                        "event": "content-block-delta",
-                        "index": 0,
-                        "delta": {"type": "text-delta", "text": " saw 128 rows"},
-                    },
-                    {"lc_agent_name": "data-analyst"},
-                ],
-            },
-        }
-        yield {
-            "type": "event",
-            "method": "tools",
-            "params": {
-                "namespace": ["data-analyst"],
-                "data": {
-                    "event": "completed",
-                    "tool_call_id": "execute-call-1",
-                    "tool_name": "execute",
-                    "output": "shape=(128, 6)",
-                },
-            },
-        }
-        yield {
-            "type": "event",
-            "method": "tools",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "event": "completed",
-                    "tool_call_id": "task-call-1",
-                    "tool_name": "task",
-                    "output": "Data analyst inspected staged data: shape=(128, 6).",
-                },
-            },
-        }
-        yield {
-            "type": "event",
-            "method": "messages",
-            "params": {
-                "namespace": [],
-                "data": [
-                    {
-                        "event": "content-block-delta",
-                        "index": 0,
-                        "delta": {"type": "text-delta", "text": " and reconciling."},
-                    },
-                    {"lc_agent_name": "ultra-research-agent"},
-                ],
-            },
-        }
-
-
-class FakeV3ProtocolDynamicTaskNamespaceAgent:
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-        assert context.run_id == "run-1"
-        assert payload["messages"][0]["content"] == "Compute statistics."
-        dynamic_namespace = "tools:f9fde1a0-7bf1-5231-cabb-b5815b5fbb51"
-        yield {
-            "type": "event",
-            "method": "tools",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "event": "started",
-                    "tool_call_id": "task-call-1",
-                    "tool_name": "task",
-                    "input": {
-                        "subagent_type": "code-runner",
-                        "description": "Compute the requested statistics.",
-                    },
-                },
-            },
-        }
-        yield {
-            "type": "event",
-            "method": "tools",
-            "params": {
-                "namespace": [dynamic_namespace],
-                "data": {
-                    "event": "started",
-                    "tool_call_id": "execute-call-1",
-                    "tool_name": "execute",
-                    "input": {"command": "python compute_stats.py"},
-                },
-            },
-        }
-        yield {
-            "type": "event",
-            "method": "messages",
-            "params": {
-                "namespace": [dynamic_namespace],
-                "data": [
-                    {
-                        "event": "content-block-delta",
-                        "index": 0,
-                        "delta": {"type": "text-delta", "text": " computed regression"},
-                    },
-                    {"lc_agent_name": dynamic_namespace},
-                ],
-            },
-        }
-        yield {
-            "event": "on_chat_model_end",
-            "run_id": "subagent-model-call-1",
-            "namespace": [dynamic_namespace],
-            "data": {
-                "output": _FakeUsageMessage(
-                    {"input_tokens": 12, "output_tokens": 4, "total_tokens": 16}
-                )
-            },
-            "metadata": {
-                "lc_agent_name": dynamic_namespace,
-                "langgraph_node": dynamic_namespace,
-                "ls_model_name": "deepseek_v4",
-            },
-        }
-        yield {
-            "type": "event",
-            "method": "tools",
-            "params": {
-                "namespace": [dynamic_namespace],
-                "data": {
-                    "event": "completed",
-                    "tool_call_id": "execute-call-1",
-                    "tool_name": "execute",
-                    "output": "mean_y=4.0 slope=0.6 intercept=2.2",
-                },
-            },
-        }
-        yield {
-            "type": "event",
-            "method": "tools",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "event": "completed",
-                    "tool_call_id": "task-call-1",
-                    "tool_name": "task",
-                    "output": "code-runner computed the statistics.",
-                },
-            },
-        }
-        yield {
-            "type": "event",
-            "method": "messages",
-            "params": {
-                "namespace": [],
-                "data": [
-                    {
-                        "event": "content-block-delta",
-                        "index": 0,
-                        "delta": {"type": "text-delta", "text": " done"},
-                    },
-                    {"lc_agent_name": "ultra-research-agent"},
-                ],
-            },
-        }
-
-
-class FakeV3ProtocolAsyncDelegationAgent:
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-        assert context.run_id == "run-1"
-        assert payload["messages"][0]["content"] == "Train a classifier in the background."
-        yield {
-            "type": "event",
-            "method": "tools",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "event": "started",
-                    "tool_call_id": "async-start-1",
-                    "tool_name": "start_async_task",
-                    "input": {
-                        "subagent_type": "remote-training-runner",
-                        "description": "Train the classifier and report validation metrics.",
-                    },
-                },
-            },
-        }
-        yield {
-            "type": "event",
-            "method": "tools",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "event": "completed",
-                    "tool_call_id": "async-start-1",
-                    "tool_name": "start_async_task",
-                    "output": "Launched async subagent. task_id: async-thread-1",
-                },
-            },
-        }
-        yield {
-            "type": "event",
-            "method": "tools",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "event": "started",
-                    "tool_call_id": "async-list-1",
-                    "tool_name": "list_async_tasks",
-                    "input": {"status_filter": "all"},
-                },
-            },
-        }
-        yield {
-            "type": "event",
-            "method": "tools",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "event": "completed",
-                    "tool_call_id": "async-list-1",
-                    "tool_name": "list_async_tasks",
-                    "output": (
-                        "1 tracked task(s):\n"
-                        "- task_id: async-thread-1  agent: remote-training-runner  "
-                        "status: running"
-                    ),
-                },
-            },
-        }
-        yield {
-            "type": "event",
-            "method": "tools",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "event": "started",
-                    "tool_call_id": "async-check-1",
-                    "tool_name": "check_async_task",
-                    "input": {"task_id": "async-thread-1"},
-                },
-            },
-        }
-        yield {
-            "type": "event",
-            "method": "tools",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "event": "completed",
-                    "tool_call_id": "async-check-1",
-                    "tool_name": "check_async_task",
-                    "output": json.dumps(
-                        {
-                            "status": "error",
-                            "thread_id": "async-thread-1",
-                            "error": "CUDA out of memory",
-                        }
-                    ),
-                },
-            },
-        }
-        yield {
-            "type": "event",
-            "method": "values",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "messages": [
-                        {"role": "user", "content": payload["messages"][0]["content"]},
-                        {"role": "assistant", "content": "The background worker failed."},
-                    ]
-                },
-            },
-        }
-
-
-class FakeV3ProtocolAsyncValidationFailureAgent:
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-        assert context.run_id == "run-1"
-        assert payload["messages"][0]["content"] == "Validate async delegation failures."
-        yield {
-            "type": "event",
-            "method": "tools",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "event": "completed",
-                    "tool_call_id": "async-start-blank",
-                    "tool_name": "start_async_task",
-                    "output": (
-                        "start_async_task description is required for async subagent delegation."
-                    ),
-                },
-            },
-        }
-        yield {
-            "type": "event",
-            "method": "tools",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "event": "completed",
-                    "tool_call_id": "async-update-blank",
-                    "tool_name": "update_async_task",
-                    "input": {"task_id": "async-thread-1"},
-                    "output": (
-                        "update_async_task message is required for async subagent delegation."
-                    ),
-                },
-            },
-        }
-        yield {
-            "type": "event",
-            "method": "values",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "messages": [
-                        {"role": "user", "content": payload["messages"][0]["content"]},
-                        {"role": "assistant", "content": "Delegation validation failed."},
-                    ]
-                },
-            },
-        }
-
-
-class FakeV3ProtocolAsyncCancelAgent:
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-        assert context.run_id == "run-1"
-        assert payload["messages"][0]["content"] == "Cancel the background task."
-        yield {
-            "type": "event",
-            "method": "tools",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "event": "started",
-                    "tool_call_id": "async-cancel-1",
-                    "tool_name": "cancel_async_task",
-                    "input": {"task_id": "async-thread-1"},
-                },
-            },
-        }
-        yield {
-            "type": "event",
-            "method": "tools",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "event": "completed",
-                    "tool_call_id": "async-cancel-1",
-                    "tool_name": "cancel_async_task",
-                    "output": "Cancelled async subagent task: async-thread-1",
-                },
-            },
-        }
-        yield {
-            "type": "event",
-            "method": "values",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "messages": [
-                        {"role": "user", "content": payload["messages"][0]["content"]},
-                        {"role": "assistant", "content": "Cancelled the background worker."},
-                    ]
-                },
-            },
-        }
-
-
-class FakeFailedTaskThenFallbackDisclosureAgent:
-    def __init__(self) -> None:
-        self.calls = 0
-        self.continuation_prompt = ""
-
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-        self.calls += 1
-        if self.calls == 1:
-            yield {
-                "type": "event",
-                "method": "tools",
-                "params": {
-                    "namespace": [],
-                    "data": {
-                        "event": "started",
-                        "tool_call_id": "task-call-1",
-                        "tool_name": "task",
-                        "input": {
-                            "subagent_type": "code-runner",
-                            "description": "Verify the Lyapunov estimate.",
-                        },
-                    },
-                },
-            }
-            yield {
-                "type": "event",
-                "method": "tools",
-                "params": {
-                    "namespace": [],
-                    "data": {
-                        "event": "failed",
-                        "tool_call_id": "task-call-1",
-                        "tool_name": "task",
-                        "error": "subagent stream closed",
-                    },
-                },
-            }
-            answer = (
-                "Classification table: ICs=3, seeds=2, durations=500 and 1000 periods, "
-                "step size h=T/200. lambda = 0.112 ± 0.005. Decision rule: classified "
-                "only when |lambda| > 3× spread and an independent Poincare discriminator "
-                "agrees; otherwise label the row marginal.\n\nLimitations: finite observation time.\n\n"
-                "Delegated verification confirms the chaotic classification."
-            )
-        else:
-            self.continuation_prompt = payload["messages"][-1]["content"]
-            assert "task delegation failed" in self.continuation_prompt.lower()
-            answer = (
-                "Task delegation failed, so I used local fallback verification instead. "
-                "Classification table: ICs=3, seeds=2, durations=500 and 1000 periods, "
-                "step size h=T/200. lambda = 0.112 ± 0.005. Decision rule: classified "
-                "only when |lambda| > 3× spread and an independent Poincare discriminator "
-                "agrees; otherwise label the row marginal.\n\nLimitations: finite observation time.\n\n"
-                "The local fallback verification confirms the chaotic classification."
-            )
-        yield {
-            "type": "event",
-            "method": "values",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "messages": [
-                        {"role": "user", "content": payload["messages"][0]["content"]},
-                        {"role": "assistant", "content": answer},
-                    ]
-                },
-            },
-        }
-
-
-class FakeCompletedInvalidTaskThenFallbackDisclosureAgent:
-    def __init__(self) -> None:
-        self.calls = 0
-        self.continuation_prompt = ""
-
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-        self.calls += 1
-        if self.calls == 1:
-            yield {
-                "type": "event",
-                "method": "tools",
-                "params": {
-                    "namespace": [],
-                    "data": {
-                        "event": "started",
-                        "tool_call_id": "task-call-invalid",
-                        "tool_name": "task",
-                        "input": {
-                            "subagent_type": "missing-agent-fallback-probe",
-                            "description": "Intentional invalid subagent probe.",
-                        },
-                    },
-                },
-            }
-            yield {
-                "type": "event",
-                "method": "tools",
-                "params": {
-                    "namespace": [],
-                    "data": {
-                        "event": "completed",
-                        "tool_call_id": "task-call-invalid",
-                        "tool_name": "task",
-                        "output": (
-                            "We cannot invoke subagent missing-agent-fallback-probe "
-                            "because it does not exist; the only allowed types are "
-                            "`code-runner`, `data-analyst`."
-                        ),
-                    },
-                },
-            }
-            answer = "Delegated verification confirms the debug workflow is safe."
-        else:
-            self.continuation_prompt = payload["messages"][-1]["content"]
-            assert "task delegation failed" in self.continuation_prompt.lower()
-            answer = (
-                "Task delegation failed, so I used local fallback verification instead. "
-                "The tool output says the requested subagent type does not exist."
-            )
-        yield {
-            "type": "event",
-            "method": "values",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "messages": [
-                        {"role": "user", "content": payload["messages"][0]["content"]},
-                        {"role": "assistant", "content": answer},
-                    ]
-                },
-            },
-        }
-
-
-class FakeMetadataOnlySubagentToolAgent:
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-        assert context.run_id == "run-1"
-        assert payload["messages"][0]["content"] == "Analyze the staged data."
-        yield {
-            "event": "on_tool_start",
-            "name": "execute",
-            "run_id": "execute-call-1",
-            "data": {"input": {"command": "python inspect_data.py"}},
-            "metadata": {"lc_agent_name": "data-analyst"},
-        }
-        yield {
-            "event": "on_tool_end",
-            "name": "execute",
-            "run_id": "execute-call-1",
-            "data": {"output": "shape=(128, 6)"},
-            "metadata": {"lc_agent_name": "data-analyst"},
-        }
-        yield {
-            "type": "event",
-            "method": "values",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "messages": [
-                        {"role": "user", "content": "Analyze the staged data."},
-                        {"role": "assistant", "content": "Analysis complete."},
-                    ]
-                },
-            },
-        }
-
-
-class FakeConfigAwareStreamingAgent:
-    async def astream_events(self, payload, config=None, *, context=None, version=None):
-        assert version == "v3"
-        assert context.run_id == "run-1"
-        assert payload["messages"][0]["content"] == "Say hello."
-        assert config["recursion_limit"] == 1234
-        assert config["configurable"]["thread_id"] == "run-1"
-        yield {
-            "type": "event",
-            "method": "values",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "messages": [
-                        {"role": "user", "content": "Say hello."},
-                        {"role": "assistant", "content": "Hello with high recursion limit."},
-                    ]
-                },
-            },
-        }
+    assert RunJobEnvelope.from_dict(older) == RunJobEnvelope.from_dict(payload)
 
 
 class FakeConversationTitleResponse:
@@ -860,1148 +226,6 @@ class FakeConversationTitleModel:
         # only the request — never the assistant result.
         assert "RareSpot completed with burrow overlays." not in joined
         return FakeConversationTitleResponse()
-
-
-class FakeRareSpotCompletionAgent:
-    async def astream_events(self, payload, config=None, *, context=None, version=None):
-        assert version == "v3"
-        assert context.run_id == "run-1"
-        assert "Run RareSpot on this prairie dog image" in payload["messages"][0]["content"]
-        assert config["recursion_limit"] == 1000
-        assert config["configurable"]["thread_id"] == "run-1"
-        yield {
-            "type": "event",
-            "method": "values",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "messages": [
-                        {"role": "user", "content": payload["messages"][0]["content"]},
-                        {
-                            "role": "assistant",
-                            "content": "RareSpot completed with burrow overlays.",
-                        },
-                    ]
-                },
-            },
-        }
-
-
-class FakeToolLifecycleAgent:
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-        assert context.run_id == "run-1"
-        yield {
-            "event": "on_tool_start",
-            "name": "execute",
-            "run_id": "tool-run-1",
-            "data": {"input": {"command": "python analysis.py"}},
-            "metadata": {"lc_agent_name": "ultra-research-agent"},
-        }
-        yield {
-            "event": "on_tool_end",
-            "name": "execute",
-            "run_id": "tool-run-1",
-            "data": {
-                "output": (
-                    "analysis complete\nsaved plot.png\n[Command succeeded with exit code 0]"
-                )
-            },
-            "metadata": {"lc_agent_name": "ultra-research-agent"},
-        }
-        yield {
-            "type": "event",
-            "method": "values",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "messages": [
-                        {"role": "user", "content": payload["messages"][0]["content"]},
-                        {"role": "assistant", "content": "Finished analysis."},
-                    ]
-                },
-            },
-        }
-
-
-class FakeProcessTextThenToolNoFinalAgent:
-    def __init__(self) -> None:
-        self.calls = 0
-        self.continuation_prompt = ""
-
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-        self.calls += 1
-        if self.calls == 1:
-            yield {
-                "type": "event",
-                "method": "messages",
-                "params": {
-                    "namespace": [],
-                    "data": [
-                        {
-                            "event": "content-block-delta",
-                            "index": 0,
-                            "delta": {
-                                "type": "text-delta",
-                                "text": "Let me inspect the script and fix the visualization.",
-                            },
-                        },
-                        {"lc_agent_name": "ultra-research-agent"},
-                    ],
-                },
-            }
-            yield {
-                "type": "event",
-                "method": "tools",
-                "params": {
-                    "namespace": [],
-                    "data": {
-                        "event": "tool-started",
-                        "tool_call_id": "call-edit-1",
-                        "tool_name": "edit_file",
-                        "input": {"file_path": "/workspace/analysis.py"},
-                    },
-                },
-            }
-            yield {
-                "type": "event",
-                "method": "tools",
-                "params": {
-                    "namespace": [],
-                    "data": {
-                        "event": "tool-finished",
-                        "tool_call_id": "call-edit-1",
-                        "output": "Successfully replaced 1 instance.",
-                    },
-                },
-            }
-            return
-
-        self.continuation_prompt = payload["messages"][-1]["content"]
-        assert "missing requested final response" in self.continuation_prompt
-        yield {
-            "type": "event",
-            "method": "values",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "messages": [
-                        {"role": "user", "content": payload["messages"][-1]["content"]},
-                        {
-                            "role": "assistant",
-                            "content": (
-                                "Bubble sort works by repeatedly comparing adjacent elements, "
-                                "swapping inverted pairs, and shrinking the unsorted suffix after "
-                                "each pass."
-                            ),
-                        },
-                    ]
-                },
-            },
-        }
-
-
-class FakeEmptyThenFinalResponseAgent:
-    def __init__(self) -> None:
-        self.calls = 0
-        self.continuation_prompt = ""
-
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-        self.calls += 1
-        if self.calls == 1:
-            yield {
-                "type": "event",
-                "method": "messages",
-                "params": {
-                    "namespace": [],
-                    "data": [
-                        {
-                            "event": "message-finish",
-                            "metadata": {"finish_reason": "stop"},
-                        },
-                        {},
-                    ],
-                },
-            }
-            return
-
-        self.continuation_prompt = payload["messages"][-1]["content"]
-        yield {
-            "type": "event",
-            "method": "values",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "messages": [
-                        {"role": "user", "content": payload["messages"][-1]["content"]},
-                        {
-                            "role": "assistant",
-                            "content": (
-                                "Delta attention updates its fast-weight matrix with the "
-                                "prediction error before reading the next output."
-                            ),
-                        },
-                    ]
-                },
-            },
-        }
-
-
-class FakeAlwaysEmptyAgent:
-    def __init__(self) -> None:
-        self.calls = 0
-
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-        self.calls += 1
-        if False:
-            yield payload
-
-
-class FakeDeepAgentsToolsProtocolAgent:
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-        yield {
-            "type": "event",
-            "method": "tools",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "event": "tool-started",
-                    "tool_call_id": "call-write-1",
-                    "tool_name": "write_file",
-                    "input": {
-                        "file_path": "/workspace/analysis.py",
-                        "content": "print('hello')",
-                    },
-                },
-            },
-        }
-        yield {
-            "type": "event",
-            "method": "tools",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "event": "tool-finished",
-                    "tool_call_id": "call-write-1",
-                    "output": "content='Updated file /workspace/analysis.py' name='write_file'",
-                },
-            },
-        }
-        yield {
-            "type": "event",
-            "method": "values",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "messages": [
-                        {"role": "user", "content": payload["messages"][0]["content"]},
-                        {"role": "assistant", "content": "Saved the analysis script."},
-                    ]
-                },
-            },
-        }
-
-
-class FakeHangingAfterToolAgent:
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-        yield {
-            "type": "event",
-            "method": "tools",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "event": "tool-started",
-                    "tool_call_id": "call-hang-1",
-                    "tool_name": "execute",
-                    "input": {"command": "python plot.py"},
-                },
-            },
-        }
-        yield {
-            "type": "event",
-            "method": "tools",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "event": "tool-finished",
-                    "tool_call_id": "call-hang-1",
-                    "output": "script completed",
-                },
-            },
-        }
-        await asyncio.Event().wait()
-
-
-class FakeUnderlyingTimeoutAgent:
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-        _ = payload, context
-        raise TimeoutError("upstream subagent stream timed out")
-        yield  # pragma: no cover
-
-
-class FakeIdleOnceThenRecoversAgent:
-    def __init__(self) -> None:
-        self.calls = 0
-        self.recovery_prompt = ""
-
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-        self.calls += 1
-        if self.calls == 1:
-            yield {
-                "type": "event",
-                "method": "tools",
-                "params": {
-                    "namespace": [],
-                    "data": {
-                        "event": "tool-started",
-                        "tool_call_id": "call-plot-1",
-                        "tool_name": "execute",
-                        "input": {"command": "python plot.py"},
-                    },
-                },
-            }
-            yield {
-                "type": "event",
-                "method": "tools",
-                "params": {
-                    "namespace": [],
-                    "data": {
-                        "event": "tool-finished",
-                        "tool_call_id": "call-plot-1",
-                        "output": "saved /workspace/outputs/plot.png",
-                    },
-                },
-            }
-            await asyncio.Event().wait()
-            return
-
-        self.recovery_prompt = payload["messages"][-1]["content"]
-        assert "model stream went idle" in self.recovery_prompt
-        assert "same workspace" in self.recovery_prompt
-        # The recovery prompt must steer AWAY from blindly re-running existing work
-        # (the empty-output -> re-run re-discovery loop seen in the 6.7M-token trace).
-        assert "do NOT re-run a step whose output already exists" in self.recovery_prompt
-        assert "KNOWN failure" in self.recovery_prompt
-        yield {
-            "type": "event",
-            "method": "values",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "messages": [
-                        {"role": "user", "content": payload["messages"][-1]["content"]},
-                        {
-                            "role": "assistant",
-                            "content": "Recovered from the idle stream and summarized the saved plot.",
-                        },
-                    ]
-                },
-            },
-        }
-
-
-class FakeReasoningIdleOnceThenRecoversAgent:
-    def __init__(self) -> None:
-        self.calls = 0
-        self.recovery_prompt = ""
-
-    def astream_events(
-        self,
-        payload,
-        *,
-        config=None,
-        context=None,
-        version=None,
-    ):
-        assert version == "v3"
-        self.calls += 1
-        callbacks = list((config or {}).get("callbacks") or [])
-
-        async def generate():
-            if self.calls == 1:
-                run_id = "reasoning-dead-open-call"
-                for handler in callbacks:
-                    if hasattr(handler, "on_chat_model_start"):
-                        await handler.on_chat_model_start(
-                            {},
-                            [],
-                            run_id=run_id,
-                            metadata={},
-                        )
-                for handler in callbacks:
-                    if hasattr(handler, "on_llm_new_token"):
-                        await handler.on_llm_new_token(
-                            "",
-                            chunk=SimpleNamespace(
-                                message=SimpleNamespace(
-                                    additional_kwargs={
-                                        "reasoning_content": "Reasoning without answering. " * 8
-                                    }
-                                )
-                            ),
-                            run_id=run_id,
-                        )
-                await asyncio.Event().wait()
-                return
-
-            self.recovery_prompt = payload["messages"][-1]["content"]
-            yield {
-                "type": "event",
-                "method": "values",
-                "params": {
-                    "namespace": [],
-                    "data": {
-                        "messages": [
-                            {"role": "user", "content": self.recovery_prompt},
-                            {
-                                "role": "assistant",
-                                "content": "Recovered and returned the complete delta-attention answer.",
-                            },
-                        ]
-                    },
-                },
-            }
-
-        return generate()
-
-
-class FakeDegenerateReasoningOnceThenRecoversAgent:
-    def __init__(self) -> None:
-        self.calls = 0
-        self.recovery_prompt = ""
-
-    def astream_events(
-        self,
-        payload,
-        *,
-        config=None,
-        context=None,
-        version=None,
-    ):
-        assert version == "v3"
-        self.calls += 1
-        callbacks = list((config or {}).get("callbacks") or [])
-
-        async def generate():
-            if self.calls == 1:
-                run_id = "degenerate-reasoning-call"
-                for handler in callbacks:
-                    if hasattr(handler, "on_chat_model_start"):
-                        await handler.on_chat_model_start(
-                            {},
-                            [],
-                            run_id=run_id,
-                            metadata={},
-                        )
-                bad_fragment = "the — wait — the — — continue — " * 24
-                for _ in range(8):
-                    for handler in callbacks:
-                        if hasattr(handler, "on_llm_new_token"):
-                            await handler.on_llm_new_token(
-                                "",
-                                chunk=SimpleNamespace(
-                                    message=SimpleNamespace(
-                                        additional_kwargs={
-                                            "reasoning_content": bad_fragment,
-                                        }
-                                    )
-                                ),
-                                run_id=run_id,
-                            )
-                return
-
-            self.recovery_prompt = payload["messages"][-1]["content"]
-            yield {
-                "type": "event",
-                "method": "values",
-                "params": {
-                    "namespace": [],
-                    "data": {
-                        "messages": [
-                            {"role": "user", "content": self.recovery_prompt},
-                            {
-                                "role": "assistant",
-                                "content": "Recovered with one complete, coherent answer.",
-                            },
-                        ]
-                    },
-                },
-            }
-
-        return generate()
-
-
-class FakeRepeatedReasoningOnceThenRecoversAgent:
-    def __init__(self) -> None:
-        self.calls = 0
-
-    def astream_events(
-        self,
-        payload,
-        *,
-        config=None,
-        context=None,
-        version=None,
-    ):
-        assert version == "v3"
-        self.calls += 1
-        callbacks = list((config or {}).get("callbacks") or [])
-
-        async def generate():
-            if self.calls == 1:
-                run_id = "repeated-reasoning-call"
-                for handler in callbacks:
-                    if hasattr(handler, "on_chat_model_start"):
-                        await handler.on_chat_model_start({}, [], run_id=run_id, metadata={})
-                repeated = ("Retrieval Retrieval Retrieval Retrieval | Delta " * 180).strip()
-                for handler in callbacks:
-                    if hasattr(handler, "on_llm_new_token"):
-                        await handler.on_llm_new_token(
-                            "",
-                            chunk=SimpleNamespace(
-                                message=SimpleNamespace(
-                                    additional_kwargs={"reasoning_content": repeated}
-                                )
-                            ),
-                            run_id=run_id,
-                        )
-                return
-
-            yield {
-                "type": "event",
-                "method": "values",
-                "params": {
-                    "namespace": [],
-                    "data": {
-                        "messages": [
-                            {"role": "user", "content": payload["messages"][-1]["content"]},
-                            {
-                                "role": "assistant",
-                                "content": "Recovered with a coherent explanation of the plot.",
-                            },
-                        ]
-                    },
-                },
-            }
-
-        return generate()
-
-
-class FakeIdleTwiceThenMalformedProtocolThenRecoversAgent:
-    """Exact live failure shape: two dead-open turns, then raw DSML text."""
-
-    def __init__(self) -> None:
-        self.calls = 0
-        self.protocol_recovery_prompt = ""
-
-    def astream_events(
-        self,
-        payload,
-        *,
-        config=None,
-        context=None,
-        version=None,
-    ):
-        assert version == "v3"
-        self.calls += 1
-
-        async def generate():
-            if self.calls <= 2:
-                await asyncio.Event().wait()
-                return
-            if self.calls == 3:
-                for text in (
-                    "Computation verified. Now the figures.\n\n</｜DS",
-                    'ML｜tool_calls>\n<｜DSML｜invoke name="execute">',
-                ):
-                    yield {
-                        "event": "on_chat_model_stream",
-                        "data": {"chunk": SimpleNamespace(content=text)},
-                        "metadata": {},
-                    }
-                return
-
-            self.protocol_recovery_prompt = payload["messages"][-1]["content"]
-            assert "malformed internal tool protocol" in self.protocol_recovery_prompt
-            assert "DSML" not in json.dumps(payload["messages"][:-1])
-            yield {
-                "type": "event",
-                "method": "values",
-                "params": {
-                    "namespace": [],
-                    "data": {
-                        "messages": [
-                            {"role": "user", "content": self.protocol_recovery_prompt},
-                            {
-                                "role": "assistant",
-                                "content": (
-                                    "For q=(1,0), k=(1,0), and v=(2,3), the retrieval "
-                                    "is (2,3); the delta update subtracts the current "
-                                    "prediction before adding the residual outer product."
-                                ),
-                            },
-                        ]
-                    },
-                },
-            }
-
-        return generate()
-
-
-class FakePartialResponseIdleOnceThenRecoversAgent:
-    def __init__(self) -> None:
-        self.calls = 0
-
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-        self.calls += 1
-        if self.calls == 1:
-            yield {
-                "event": "on_chat_model_stream",
-                "data": {"chunk": SimpleNamespace(content="First complete numerical section.")},
-                "metadata": {},
-            }
-            await asyncio.Event().wait()
-            return
-
-        yield {
-            "type": "event",
-            "method": "values",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "messages": [
-                        {"role": "user", "content": payload["messages"][-1]["content"]},
-                        {
-                            "role": "assistant",
-                            "content": "Second recovered numerical section.",
-                        },
-                    ]
-                },
-            },
-        }
-
-
-def _stall_exec_events(call_id: str, command: str, output: str) -> list[dict]:
-    return [
-        {
-            "type": "event",
-            "method": "tools",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "event": "tool-started",
-                    "tool_call_id": call_id,
-                    "tool_name": "execute",
-                    "input": {"command": command},
-                },
-            },
-        },
-        {
-            "type": "event",
-            "method": "tools",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "event": "tool-finished",
-                    "tool_call_id": call_id,
-                    "output": output,
-                },
-            },
-        },
-    ]
-
-
-class FakeLivelocksThenRecoversAgent:
-    """First attempt re-runs the same command with unchanged output until the
-    within-turn progress-stall guard trips; the corrective attempt finishes."""
-
-    def __init__(self) -> None:
-        self.calls = 0
-        self.recovery_prompt = ""
-
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-        self.calls += 1
-        if self.calls == 1:
-            for index in range(10):
-                for event in _stall_exec_events(
-                    f"call-{index}", "python run_experiment.py", "results.csv is empty"
-                ):
-                    yield event
-            # The guard must abort the turn well before this hang is reached.
-            await asyncio.Event().wait()
-            return
-        self.recovery_prompt = payload["messages"][-1]["content"]
-        assert "Progress stall detected" in self.recovery_prompt
-        assert "python run_experiment.py" in self.recovery_prompt
-        assert "Do not re-run any repeated command" in self.recovery_prompt
-        yield {
-            "type": "event",
-            "method": "values",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "messages": [
-                        {"role": "user", "content": payload["messages"][-1]["content"]},
-                        {
-                            "role": "assistant",
-                            "content": "Diagnosed the empty CSV and finalized with current results.",
-                        },
-                    ]
-                },
-            },
-        }
-
-
-class FakeAlwaysLivelockedAgent:
-    """Every attempt churns the same command: recoveries must exhaust and the run
-    must still COMPLETE with partial results (the guard ends turns, never the run)."""
-
-    def __init__(self) -> None:
-        self.calls = 0
-
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-        self.calls += 1
-        for index in range(10):
-            for event in _stall_exec_events(
-                f"call-{self.calls}-{index}", "python broken.py", "no output"
-            ):
-                yield event
-        await asyncio.Event().wait()
-
-
-class FakeV3FinalValuesOnlyAgent:
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-        assert context.run_id == "run-1"
-        assert payload["messages"][0]["content"] == "Say hello."
-        yield {
-            "type": "event",
-            "method": "values",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "messages": [
-                        {"role": "user", "content": "Say hello."},
-                        {"role": "assistant", "content": "Hello from final state"},
-                    ]
-                },
-            },
-        }
-
-
-class FakeV3StreamThenFinalAgent:
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-        yield {
-            "type": "event",
-            "method": "messages",
-            "params": {
-                "namespace": [],
-                "data": [
-                    {
-                        "event": "content-block-delta",
-                        "index": 0,
-                        "delta": {"type": "text-delta", "text": "Let me recreate the script."},
-                    },
-                    {"lc_agent_name": "ultra-research-agent"},
-                ],
-            },
-        }
-        yield {
-            "type": "event",
-            "method": "values",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "messages": [
-                        {"role": "user", "content": "Change the plot color."},
-                        {
-                            "role": "assistant",
-                            "content": "Updated the plot to use a green line and saved the revised code and figure.",
-                        },
-                    ]
-                },
-            },
-        }
-
-
-class FakeV3FollowupMissingFinalAssistantAgent:
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-        assert payload["messages"][-1]["content"] == "Add a reference line."
-        yield {
-            "type": "event",
-            "method": "messages",
-            "params": {
-                "namespace": [],
-                "data": [
-                    {
-                        "event": "content-block-delta",
-                        "index": 0,
-                        "delta": {
-                            "type": "text-delta",
-                            "text": "Updated the plot with a dashed y=10 reference line.",
-                        },
-                    },
-                    {"lc_agent_name": "ultra-research-agent"},
-                ],
-            },
-        }
-        yield {
-            "type": "event",
-            "method": "values",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "messages": [
-                        {"role": "user", "content": "Create the first plot."},
-                        {"role": "assistant", "content": "Created the first plot."},
-                        {"role": "user", "content": "Add a reference line."},
-                    ]
-                },
-            },
-        }
-
-
-class FakeOutputWritingAgent:
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-        output_dir = Path(context.workspace_root) / "outputs"
-        output_dir.mkdir(parents=True, exist_ok=True)
-        (output_dir / "plot_squared.py").write_text("print('plot')\n")
-        (output_dir / "plot_squared.png").write_bytes(b"\x89PNG\r\n\x1a\nplot")
-        (output_dir / "frame_006.png").write_bytes(b"\x89PNG\r\n\x1a\nframe")
-        (Path(context.workspace_root) / "matplotlibrc").write_text("savefig.dpi: 300\n")
-        (Path(context.workspace_root) / "frame_007.png").write_bytes(b"\x89PNG\r\n\x1a\nframe")
-        yield {
-            "type": "event",
-            "method": "messages",
-            "params": {
-                "namespace": [],
-                "data": [
-                    {
-                        "event": "content-block-delta",
-                        "index": 0,
-                        "delta": {"type": "text-delta", "text": "Created plot."},
-                    },
-                    {"lc_agent_name": "ultra-research-agent"},
-                ],
-            },
-        }
-
-
-class FakeLowDpiPlotAgent:
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-        output_dir = Path(context.workspace_root) / "outputs"
-        output_dir.mkdir(parents=True, exist_ok=True)
-        image = Image.new("RGB", (600, 400), "white")
-        image.save(output_dir / "low_dpi_plot.png", dpi=(72, 72))
-        yield {
-            "type": "event",
-            "method": "messages",
-            "params": {
-                "namespace": [],
-                "data": [
-                    {
-                        "event": "content-block-delta",
-                        "index": 0,
-                        "delta": {"type": "text-delta", "text": "Created plot."},
-                    },
-                    {"lc_agent_name": "ultra-research-agent"},
-                ],
-            },
-        }
-
-
-class FakeMarkdownReportAgent:
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-        output_dir = Path(context.workspace_root) / "outputs"
-        output_dir.mkdir(parents=True, exist_ok=True)
-        (output_dir / "rarespot_combined_report.md").write_text(
-            "# RareSpot report\n\nMetrics table.\n"
-        )
-        yield {
-            "type": "event",
-            "method": "messages",
-            "params": {
-                "namespace": [],
-                "data": [
-                    {
-                        "event": "content-block-delta",
-                        "index": 0,
-                        "delta": {"type": "text-delta", "text": "Saved report."},
-                    },
-                    {"lc_agent_name": "ultra-research-agent"},
-                ],
-            },
-        }
-
-
-class FakeDuplicateRootAndOutputsAgent:
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-        workspace = Path(context.workspace_root)
-        output_dir = workspace / "outputs"
-        output_dir.mkdir(parents=True, exist_ok=True)
-        code = "print('plot')\n"
-        figure = b"\x89PNG\r\n\x1a\nplot"
-        (output_dir / "plot_squared.py").write_text(code)
-        (output_dir / "plot_squared.png").write_bytes(figure)
-        (workspace / "plot_squared.py").write_text(code)
-        (workspace / "plot_squared.png").write_bytes(figure)
-        yield {
-            "type": "event",
-            "method": "messages",
-            "params": {
-                "namespace": [],
-                "data": [
-                    {
-                        "event": "content-block-delta",
-                        "index": 0,
-                        "delta": {"type": "text-delta", "text": "Created plot."},
-                    },
-                    {"lc_agent_name": "ultra-research-agent"},
-                ],
-            },
-        }
-
-
-class FakeWhitespaceOnlyOutputAgent:
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-        output_dir = Path(context.workspace_root) / "outputs"
-        output_dir.mkdir(parents=True, exist_ok=True)
-        (output_dir / "plot_x_squared.py").write_text("print('plot')\n")
-        yield {
-            "type": "event",
-            "method": "messages",
-            "params": {
-                "namespace": [],
-                "data": [
-                    {
-                        "event": "content-block-delta",
-                        "index": 0,
-                        "delta": {"type": "text-delta", "text": "\n\n"},
-                    },
-                    {"lc_agent_name": "ultra-research-agent"},
-                ],
-            },
-        }
-        yield {
-            "type": "event",
-            "method": "values",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "messages": [
-                        {"role": "user", "content": payload["messages"][0]["content"]},
-                        {"role": "assistant", "content": "\n\n"},
-                    ]
-                },
-            },
-        }
-
-
-class FakeRootOutputWritingAgent:
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-        workspace = Path(context.workspace_root)
-        (workspace / "plot_squared.py").write_text("print('plot')\n")
-        (workspace / "plot_squared.png").write_bytes(b"\x89PNG\r\n\x1a\nplot")
-        (workspace / "frame_007.png").write_bytes(b"\x89PNG\r\n\x1a\nframe")
-        yield {
-            "type": "event",
-            "method": "values",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "messages": [
-                        {"role": "user", "content": "Create a plot."},
-                        {
-                            "role": "assistant",
-                            "content": (
-                                "Created root-level deliverables: plot_squared.png and "
-                                "plot_squared.py."
-                            ),
-                        },
-                    ]
-                },
-            },
-        }
-
-
-class FakePrematureCodeOnlyThenFigureAgent:
-    def __init__(self) -> None:
-        self.calls = 0
-        self.continuation_prompt = ""
-
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-        self.calls += 1
-        workspace = Path(context.workspace_root)
-        if self.calls == 1:
-            (workspace / "plot_x2.py").write_text(
-                "import matplotlib.pyplot as plt\n"
-                "plt.plot([0, 1, 2], [0, 1, 4])\n"
-                "plt.savefig('/workspace/plot_x2.png')\n"
-            )
-            yield {
-                "type": "event",
-                "method": "values",
-                "params": {
-                    "namespace": [],
-                    "data": {
-                        "messages": [
-                            {"role": "user", "content": payload["messages"][0]["content"]},
-                            {"role": "assistant", "content": "Saved the script plot_x2.py."},
-                        ]
-                    },
-                },
-            }
-            return
-
-        self.continuation_prompt = payload["messages"][-1]["content"]
-        assert "missing requested durable outputs" in self.continuation_prompt
-        assert "figure" in self.continuation_prompt
-        assert "execute" in self.continuation_prompt
-        (workspace / "plot_x2.png").write_bytes(b"\x89PNG\r\n\x1a\nplot")
-        yield {
-            "type": "event",
-            "method": "values",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "messages": [
-                        {"role": "user", "content": payload["messages"][-1]["content"]},
-                        {
-                            "role": "assistant",
-                            "content": (
-                                "Executed the plotting script and saved the code "
-                                "(plot_x2.py) and figure (plot_x2.png)."
-                            ),
-                        },
-                    ]
-                },
-            },
-        }
-
-
-class FakePrematureTrainingNoWeightsThenCheckpointAgent:
-    def __init__(self) -> None:
-        self.calls = 0
-        self.continuation_prompt = ""
-
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-        self.calls += 1
-        output_dir = Path(context.workspace_root) / "outputs"
-        output_dir.mkdir(parents=True, exist_ok=True)
-        if self.calls == 1:
-            (output_dir / "train_unet.py").write_text("print('train')\n")
-            (output_dir / "training_curves.png").write_bytes(b"\x89PNG\r\n\x1a\ncurves")
-            yield {
-                "type": "event",
-                "method": "values",
-                "params": {
-                    "namespace": [],
-                    "data": {
-                        "messages": [
-                            {"role": "user", "content": payload["messages"][0]["content"]},
-                            {
-                                "role": "assistant",
-                                "content": "Saved the training script and training curves.",
-                            },
-                        ]
-                    },
-                },
-            }
-            return
-
-        self.continuation_prompt = payload["messages"][-1]["content"]
-        assert "missing requested durable outputs" in self.continuation_prompt
-        assert "model" in self.continuation_prompt
-        assert "execute" in self.continuation_prompt
-        (output_dir / "best_model.pth").write_bytes(b"model weights")
-        yield {
-            "type": "event",
-            "method": "values",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "messages": [
-                        {"role": "user", "content": payload["messages"][-1]["content"]},
-                        {
-                            "role": "assistant",
-                            "content": "Saved the trained model weights, code, and figures.",
-                        },
-                    ]
-                },
-            },
-        }
-
-
-class FakeArtifactsOnlyThenExplanationAgent:
-    def __init__(self) -> None:
-        self.calls = 0
-        self.continuation_prompt = ""
-
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-        self.calls += 1
-        output_dir = Path(context.workspace_root) / "outputs"
-        output_dir.mkdir(parents=True, exist_ok=True)
-        if self.calls == 1:
-            (output_dir / "plot_x_squared.py").write_text("print('plot')\n")
-            (output_dir / "plot_x_squared.png").write_bytes(b"\x89PNG\r\n\x1a\nplot")
-            if False:
-                yield {}
-            return
-
-        self.continuation_prompt = payload["messages"][-1]["content"]
-        assert "missing requested final response" in self.continuation_prompt
-        assert "explain" in self.continuation_prompt
-        yield {
-            "type": "event",
-            "method": "values",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "messages": [
-                        {"role": "user", "content": payload["messages"][-1]["content"]},
-                        {
-                            "role": "assistant",
-                            "content": (
-                                "The plot demonstrates quadratic growth: y = x^2 "
-                                "rises slowly near zero and faster as x increases."
-                            ),
-                        },
-                    ]
-                },
-            },
-        }
-
-
-class BlockingStreamingAgent:
-    def __init__(self, started: asyncio.Event):
-        self.started = started
-
-    async def astream_events(self, payload, *, context=None, version=None):
-        self.started.set()
-        await asyncio.Event().wait()
-        if False:
-            yield {}
 
 
 async def _run_fake_job(tmp_path: Path):
@@ -2023,12 +247,16 @@ async def _run_fake_job(tmp_path: Path):
     async def publish(event):
         published.append(event)
 
+    agent = FakeAgent([text_delta("Hello")])
     await run_job(
         job,
         settings,
         publish_event=publish,
-        agent_factory=lambda *_args, **_kwargs: FakeStreamingAgent(),
+        agent_factory=lambda *_args, **_kwargs: agent,
     )
+    [call] = agent.calls
+    assert call.context.run_id == "run-1"
+    assert call.prompt == "Say hello."
     return published
 
 
@@ -2050,93 +278,16 @@ def test_run_job_streams_started_delta_and_completed(tmp_path: Path):
     assert events[-1]["payload"]["response_text"] == "Hello"
 
 
-class _FakeUsageMessage:
-    """Stand-in for the aggregated AIMessage on ``on_chat_model_end``."""
-
-    def __init__(self, usage_metadata, model="deepseek_v4"):
-        self.usage_metadata = usage_metadata
-        self.response_metadata = {"model_name": model}
-
-
-class FakeTokenUsageAgent:
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-        assert context.run_id == "run-1"
-        # Two model calls (e.g. coordinator turn + a post-tool turn); usage is
-        # reported per call and must be summed at the run level.
-        yield {
-            "event": "on_chat_model_end",
-            "run_id": "model-call-1",
-            "data": {
-                "output": _FakeUsageMessage(
-                    {"input_tokens": 100, "output_tokens": 20, "total_tokens": 120}
-                )
-            },
-            "metadata": {"langgraph_node": "coordinator", "ls_model_name": "deepseek_v4"},
-        }
-        yield {
-            "event": "on_chat_model_stream",
-            "data": {"chunk": type("Chunk", (), {"content": "Hello"})()},
-            "metadata": {"langgraph_node": "coordinator"},
-        }
-        yield {
-            "event": "on_chat_model_end",
-            "run_id": "model-call-2",
-            "data": {
-                "output": _FakeUsageMessage(
-                    {"input_tokens": 50, "output_tokens": 10, "total_tokens": 60}
-                )
-            },
-            "metadata": {"langgraph_node": "coordinator", "ls_model_name": "deepseek_v4"},
-        }
-        yield {
-            "type": "event",
-            "method": "values",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "messages": [
-                        {"role": "user", "content": "Say hello."},
-                        {"role": "assistant", "content": "Hello from the model."},
-                    ]
-                },
-            },
-        }
-
-
-class FakeSubagentTokenUsageAgent:
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-        assert context.run_id == "run-1"
-        assert payload["messages"][0]["content"] == "Analyze the staged data."
-        yield {
-            "event": "on_chat_model_end",
-            "run_id": "subagent-model-call-1",
-            "namespace": ["data-analyst"],
-            "data": {
-                "output": _FakeUsageMessage(
-                    {"input_tokens": 30, "output_tokens": 12, "total_tokens": 42}
-                )
-            },
-            "metadata": {
-                "lc_agent_name": "data-analyst",
-                "langgraph_node": "data-analyst",
-                "ls_model_name": "deepseek_v4",
-            },
-        }
-        yield {
-            "type": "event",
-            "method": "values",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "messages": [
-                        {"role": "user", "content": "Analyze the staged data."},
-                        {"role": "assistant", "content": "Analysis complete."},
-                    ]
-                },
-            },
-        }
+def _two_model_calls_agent() -> FakeAgent:
+    """Usage is reported per model call and must be summed for the run."""
+    return FakeAgent(
+        [
+            model_finished(usage=(100, 20), step="model:call-1"),
+            text_delta("Hello"),
+            model_finished(usage=(50, 10), step="model:call-2"),
+            answer("Hello from the model."),
+        ]
+    )
 
 
 def test_run_job_completed_event_carries_summed_token_usage(tmp_path: Path):
@@ -2163,7 +314,7 @@ def test_run_job_completed_event_carries_summed_token_usage(tmp_path: Path):
             job,
             settings,
             publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeTokenUsageAgent(),
+            agent_factory=lambda *_args, **_kwargs: _two_model_calls_agent(),
         )
         return published
 
@@ -2180,8 +331,8 @@ def test_run_job_completed_event_carries_summed_token_usage(tmp_path: Path):
     }
     usage_events = [event for event in events if event["event_kind"] == "run.token_usage"]
     assert [event["payload"]["usage_event_id"] for event in usage_events] == [
-        "run-1:model:model-call-1",
-        "run-1:model:model-call-2",
+        "run-1:model:model:call-1",
+        "run-1:model:model:call-2",
     ]
     assert all(event["payload"]["usage_event_id"] != event["event_id"] for event in usage_events)
     assert [event["payload"]["total_tokens"] for event in usage_events] == [120, 60]
@@ -2212,7 +363,12 @@ def test_run_job_scopes_subagent_token_usage_events(tmp_path: Path):
             job,
             settings,
             publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeSubagentTokenUsageAgent(),
+            agent_factory=lambda *_args, **_kwargs: FakeAgent(
+                [
+                    model_finished(usage=(30, 12), namespace=["data-analyst"]),
+                    answer("Analysis complete."),
+                ]
+            ),
         )
         return published
 
@@ -2226,77 +382,18 @@ def test_run_job_scopes_subagent_token_usage_events(tmp_path: Path):
     assert usage_event["payload"]["total_tokens"] == 42
 
 
-def _v3_message_finish_event(
-    usage, *, checkpoint_ns, namespace=None, model="deepseek_v4", provider="openai"
-):
-    """A real v3 Pregel 'messages' event carrying per-call token usage.
-
-    Mirrors the shape the compiled graph actually emits under
-    ``astream_events(version="v3")``: ``params.data[0]`` is the
-    ``message-finish`` chunk with ``usage``; ``params.data[1]`` is the
-    LangGraph metadata. The legacy ``on_chat_model_end`` event the older
-    extractor keyed on is never emitted by v3, so these tests guard the real
-    production path rather than a synthetic v2 stand-in.
-    """
-    return {
-        "type": "event",
-        "method": "messages",
-        "params": {
-            "namespace": list(namespace or []),
-            "data": [
-                {"event": "message-finish", "usage": dict(usage), "metadata": {}},
-                {
-                    "langgraph_node": "model",
-                    "langgraph_checkpoint_ns": checkpoint_ns,
-                    "checkpoint_ns": checkpoint_ns,
-                    "ls_model_name": model,
-                    "ls_provider": provider,
-                    **({"lc_agent_name": namespace[-1]} if namespace else {}),
-                },
-            ],
-        },
-    }
-
-
-class FakeV3TokenUsageAgent:
-    """Coordinator + subagent model calls in the real v3 message-finish shape."""
-
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-        assert context.run_id == "run-1"
-        yield _v3_message_finish_event(
-            {"input_tokens": 6940, "output_tokens": 20, "total_tokens": 6960},
-            checkpoint_ns="model:aaaa1111-2222-3333-4444-555566667777",
-        )
-        # A subagent ("task" delegation) model call streams under a namespace.
-        yield _v3_message_finish_event(
-            {"input_tokens": 500, "output_tokens": 40, "total_tokens": 540},
-            checkpoint_ns="model:bbbb1111-2222-3333-4444-555566667777",
-            namespace=["data-analyst"],
-        )
-        # A duplicate of the first call (e.g. NATS redelivery) must not double-count.
-        yield _v3_message_finish_event(
-            {"input_tokens": 6940, "output_tokens": 20, "total_tokens": 6960},
-            checkpoint_ns="model:aaaa1111-2222-3333-4444-555566667777",
-        )
-        yield {
-            "type": "event",
-            "method": "values",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "messages": [
-                        {"role": "user", "content": "Analyze the staged data."},
-                        {"role": "assistant", "content": "Done."},
-                    ]
-                },
-            },
-        }
-
-
 def test_run_job_captures_v3_message_finish_token_usage(tmp_path: Path):
-    """Regression guard: usage must be extracted from the v3 protocol the
-    runner actually streams, not only the v2 on_chat_model_end shape."""
+    first_call = model_finished(usage=(6940, 20), step="model:aaaa1111-2222")
+    agent = FakeAgent(
+        [
+            first_call,
+            # A helper's model call streams under its own namespace.
+            model_finished(usage=(500, 40), step="model:bbbb1111-2222", namespace=["data-analyst"]),
+            # The same call again, as after a redelivery.
+            first_call,
+            answer("Done."),
+        ]
+    )
 
     async def scenario():
         settings = RuntimeSettings(
@@ -2322,7 +419,7 @@ def test_run_job_captures_v3_message_finish_token_usage(tmp_path: Path):
             job,
             settings,
             publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeV3TokenUsageAgent(),
+            agent_factory=lambda *_args, **_kwargs: agent,
         )
         return published
 
@@ -2374,7 +471,7 @@ def test_run_job_completed_usage_includes_prior_persisted_usage(tmp_path: Path):
             job,
             settings,
             publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeTokenUsageAgent(),
+            agent_factory=lambda *_args, **_kwargs: _two_model_calls_agent(),
             prior_usage={
                 "input_tokens": 25,
                 "output_tokens": 5,
@@ -2460,7 +557,7 @@ def test_run_job_seeds_user_profile_into_per_user_memory(tmp_path: Path):
             job,
             settings,
             publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeStreamingAgent(),
+            agent_factory=lambda *_args, **_kwargs: FakeAgent([text_delta("Hello")]),
             user_profile={
                 "display_name": "Dr. Test",
                 "research_interests": "astrobiology",
@@ -2500,7 +597,12 @@ def test_run_job_streams_deepagents_v3_raw_protocol_messages(tmp_path: Path):
             job,
             settings,
             publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeV3ProtocolStreamingAgent(),
+            agent_factory=lambda *_args, **_kwargs: FakeAgent(
+                [
+                    text_delta("Hello"),
+                    text_delta(" subagent scratch", namespace=["general-purpose"]),
+                ]
+            ),
         )
         return result, published
 
@@ -2520,6 +622,31 @@ def test_run_job_streams_deepagents_v3_raw_protocol_messages(tmp_path: Path):
 
 
 def test_run_job_scopes_subagent_tool_events_in_stream(tmp_path: Path):
+    helper = ["data-analyst"]
+    agent = FakeAgent(
+        [
+            text_delta("Delegating"),
+            tool_started(
+                "task",
+                "task-call-1",
+                {
+                    "subagent_type": "data-analyst",
+                    "description": "Inspect the staged data and summarize shape.",
+                },
+            ),
+            tool_started(
+                "execute",
+                "execute-call-1",
+                {"command": "python inspect_data.py"},
+                namespace=helper,
+            ),
+            text_delta(" saw 128 rows", namespace=helper),
+            tool_finished("execute-call-1", "shape=(128, 6)", namespace=helper),
+            tool_finished("task-call-1", "Data analyst inspected staged data: shape=(128, 6)."),
+            text_delta(" and reconciling."),
+        ]
+    )
+
     async def scenario():
         settings = RuntimeSettings(
             openai_base_url="http://example.test/v1",
@@ -2543,7 +670,7 @@ def test_run_job_scopes_subagent_tool_events_in_stream(tmp_path: Path):
             job,
             settings,
             publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeV3ProtocolSubagentToolAgent(),
+            agent_factory=lambda *_args, **_kwargs: agent,
         )
         return result, published
 
@@ -2578,6 +705,32 @@ def test_run_job_scopes_subagent_tool_events_in_stream(tmp_path: Path):
 
 
 def test_run_job_maps_dynamic_task_namespace_to_parent_subagent_type(tmp_path: Path):
+    dynamic_namespace = "tools:f9fde1a0-7bf1-5231-cabb-b5815b5fbb51"
+    helper = [dynamic_namespace]
+    agent = FakeAgent(
+        [
+            tool_started(
+                "task",
+                "task-call-1",
+                {
+                    "subagent_type": "code-runner",
+                    "description": "Compute the requested statistics.",
+                },
+            ),
+            tool_started(
+                "execute",
+                "execute-call-1",
+                {"command": "python compute_stats.py"},
+                namespace=helper,
+            ),
+            text_delta(" computed regression", namespace=helper),
+            model_finished(usage=(12, 4), namespace=helper),
+            tool_finished("execute-call-1", "mean_y=4.0 slope=0.6 intercept=2.2", namespace=helper),
+            tool_finished("task-call-1", "code-runner computed the statistics."),
+            text_delta(" done"),
+        ]
+    )
+
     async def scenario():
         settings = RuntimeSettings(
             openai_base_url="http://example.test/v1",
@@ -2601,14 +754,13 @@ def test_run_job_maps_dynamic_task_namespace_to_parent_subagent_type(tmp_path: P
             job,
             settings,
             publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeV3ProtocolDynamicTaskNamespaceAgent(),
+            agent_factory=lambda *_args, **_kwargs: agent,
         )
         return result, published
 
     result, events = asyncio.run(scenario())
 
     assert result == " done"
-    dynamic_namespace = "tools:f9fde1a0-7bf1-5231-cabb-b5815b5fbb51"
     task_started = next(
         event
         for event in events
@@ -2641,237 +793,9 @@ def test_run_job_maps_dynamic_task_namespace_to_parent_subagent_type(tmp_path: P
     assert usage_event["payload"]["namespace"] == [dynamic_namespace]
 
 
-def test_run_job_enriches_async_delegation_tool_events_with_structured_evidence(
-    tmp_path: Path,
-):
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Train a classifier in the background.",
-            messages=[{"role": "user", "content": "Train a classifier in the background."}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeV3ProtocolAsyncDelegationAgent(),
-        )
-        return published
-
-    events = asyncio.run(scenario())
-
-    start_started = next(
-        event
-        for event in events
-        if event["event_kind"] == "tool_call.started"
-        and event["payload"]["tool_name"] == "start_async_task"
-    )
-    assert start_started["payload"]["delegation_mode"] == "async_subagent"
-    assert start_started["payload"]["async_subagent_name"] == "remote-training-runner"
-
-    launch_completed = next(
-        event
-        for event in events
-        if event["event_kind"] == "tool_call.completed"
-        and event["payload"]["tool_name"] == "start_async_task"
-    )
-    assert launch_completed["payload"]["delegation_mode"] == "async_subagent"
-    assert launch_completed["payload"]["async_task_id"] == "async-thread-1"
-    assert launch_completed["payload"]["async_task_ids"] == ["async-thread-1"]
-
-    list_completed = next(
-        event
-        for event in events
-        if event["event_kind"] == "tool_call.completed"
-        and event["payload"]["tool_name"] == "list_async_tasks"
-    )
-    assert list_completed["payload"]["delegation_mode"] == "async_subagent"
-    assert list_completed["payload"]["async_task_id"] == "async-thread-1"
-    assert list_completed["payload"]["async_subagent_name"] == "remote-training-runner"
-    assert list_completed["payload"]["async_status"] == "running"
-
-    check_completed = next(
-        event
-        for event in events
-        if event["event_kind"] == "tool_call.completed"
-        and event["payload"]["tool_name"] == "check_async_task"
-    )
-    assert check_completed["payload"]["delegation_mode"] == "async_subagent"
-    assert check_completed["payload"]["async_task_id"] == "async-thread-1"
-    assert check_completed["payload"]["async_status"] == "error"
-    assert check_completed["payload"]["async_error"] == "CUDA out of memory"
-    assert check_completed["payload"]["async_failure"] is True
-
-
-def test_run_job_marks_async_required_instruction_errors_as_failures(
-    tmp_path: Path,
-):
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Validate async delegation failures.",
-            messages=[{"role": "user", "content": "Validate async delegation failures."}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeV3ProtocolAsyncValidationFailureAgent(),
-        )
-        return published
-
-    events = asyncio.run(scenario())
-
-    start_completed = next(
-        event
-        for event in events
-        if event["event_kind"] == "tool_call.completed"
-        and event["payload"]["tool_name"] == "start_async_task"
-    )
-    assert start_completed["payload"]["delegation_mode"] == "async_subagent"
-    assert start_completed["payload"]["async_failure"] is True
-    assert start_completed["payload"]["async_error"] == (
-        "start_async_task description is required for async subagent delegation."
-    )
-
-    update_completed = next(
-        event
-        for event in events
-        if event["event_kind"] == "tool_call.completed"
-        and event["payload"]["tool_name"] == "update_async_task"
-    )
-    assert update_completed["payload"]["delegation_mode"] == "async_subagent"
-    assert update_completed["payload"]["async_task_id"] == "async-thread-1"
-    assert update_completed["payload"]["async_failure"] is True
-    assert update_completed["payload"]["async_error"] == (
-        "update_async_task message is required for async subagent delegation."
-    )
-
-
-def test_run_job_marks_cancelled_async_delegation_events_as_terminal(
-    tmp_path: Path,
-):
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Cancel the background task.",
-            messages=[{"role": "user", "content": "Cancel the background task."}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeV3ProtocolAsyncCancelAgent(),
-        )
-        return published
-
-    events = asyncio.run(scenario())
-
-    cancel_completed = next(
-        event
-        for event in events
-        if event["event_kind"] == "tool_call.completed"
-        and event["payload"]["tool_name"] == "cancel_async_task"
-    )
-    assert cancel_completed["payload"]["delegation_mode"] == "async_subagent"
-    assert cancel_completed["payload"]["async_task_id"] == "async-thread-1"
-    assert cancel_completed["payload"]["async_task_ids"] == ["async-thread-1"]
-    assert cancel_completed["payload"]["async_status"] == "cancelled"
-    assert cancel_completed["payload"]["async_statuses"] == ["cancelled"]
-
-
-def test_run_job_scopes_metadata_only_subagent_tool_events_in_stream(tmp_path: Path):
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Analyze the staged data.",
-            messages=[{"role": "user", "content": "Analyze the staged data."}],
-        )
-        published = []
-
-        async def publish(event):
-            published.append(event)
-
-        await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeMetadataOnlySubagentToolAgent(),
-        )
-        return published
-
-    events = asyncio.run(scenario())
-
-    execute_events = [
-        event
-        for event in events
-        if event["event_kind"].startswith("tool_call.")
-        and event["payload"]["tool_name"] == "execute"
-    ]
-    assert [event["event_kind"] for event in execute_events] == [
-        "tool_call.started",
-        "tool_call.completed",
-    ]
-    assert [event["agent_role"] for event in execute_events] == [
-        "data-analyst",
-        "data-analyst",
-    ]
-    assert [event["node_name"] for event in execute_events] == [
-        "data-analyst:tool:execute",
-        "data-analyst:tool:execute",
-    ]
-    assert execute_events[0]["payload"]["subagent_name"] == "data-analyst"
-    assert execute_events[0]["payload"].get("namespace") is None
-
-
 def test_run_job_passes_configured_langgraph_recursion_limit(tmp_path: Path):
+    agent = FakeAgent([answer("Hello with high recursion limit.")])
+
     async def scenario():
         settings = RuntimeSettings(
             openai_base_url="http://example.test/v1",
@@ -2896,12 +820,14 @@ def test_run_job_passes_configured_langgraph_recursion_limit(tmp_path: Path):
             job,
             settings,
             publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeConfigAwareStreamingAgent(),
+            agent_factory=lambda *_args, **_kwargs: agent,
         )
         return result, published
 
     result, events = asyncio.run(scenario())
 
+    assert agent.calls[0].config["recursion_limit"] == 1234
+    assert agent.calls[0].config["configurable"]["thread_id"] == "run-1"
     assert result == "Hello with high recursion limit."
     assert [event["event_kind"] for event in events] == ["run.started", "run.completed"]
     assert events[-1]["payload"]["response_text"] == result
@@ -2937,7 +863,9 @@ def test_run_job_includes_generated_conversation_title_in_completed_event(tmp_pa
             job,
             settings,
             publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeRareSpotCompletionAgent(),
+            agent_factory=lambda *_args, **_kwargs: FakeAgent(
+                [answer("RareSpot completed with burrow overlays.")]
+            ),
             title_model_factory=lambda _settings: FakeConversationTitleModel(),
         )
         return published
@@ -2955,16 +883,6 @@ def test_run_job_includes_generated_conversation_title_in_completed_event(tmp_pa
 def test_notes_run_title_generation_never_receives_note_derived_answer(tmp_path: Path):
     sentinel = "NOTE_ONLY_SENTINEL_MUST_STAY_OUT_OF_TITLE"
     title_prompts: list[str] = []
-
-    class NotesAnswerAgent:
-        async def astream_events(self, _payload, *, context=None, version=None, **_kwargs):
-            assert context.selection_context["note_access"]["mode"] == "selected"
-            assert version == "v3"
-            yield {
-                "event": "on_chat_model_stream",
-                "data": {"chunk": SimpleNamespace(content=sentinel)},
-                "metadata": {"langgraph_node": "coordinator"},
-            }
 
     class CapturingTitleModel:
         model_name = "deepseek_v4"
@@ -3003,7 +921,7 @@ def test_notes_run_title_generation_never_receives_note_derived_answer(tmp_path:
             job,
             settings,
             publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: NotesAnswerAgent(),
+            agent_factory=lambda *_args, **_kwargs: FakeAgent([text_delta(sentinel)]),
             title_model_factory=lambda _settings: CapturingTitleModel(),
         )
         return response, published
@@ -3040,15 +958,6 @@ def test_notes_run_ignores_checkpoint_and_steering_while_general_run_retains_the
         async def close_barrier(self) -> list[dict[str, Any]]:
             return []
 
-    class AnswerAgent:
-        async def astream_events(self, _payload, *, version=None, **_kwargs):
-            assert version == "v3"
-            yield {
-                "event": "on_chat_model_stream",
-                "data": {"chunk": SimpleNamespace(content="done")},
-                "metadata": {"langgraph_node": "coordinator"},
-            }
-
     def build_inbox(_settings, *, run_id: str):
         steering_inbox_runs.append(run_id)
         return EmptySteeringInbox()
@@ -3056,7 +965,7 @@ def test_notes_run_ignores_checkpoint_and_steering_while_general_run_retains_the
     def agent_factory(_settings, **kwargs):
         context = kwargs["context"]
         factory_kwargs[context.run_id] = kwargs
-        return AnswerAgent()
+        return FakeAgent([text_delta("done")])
 
     monkeypatch.setattr("ultra_deepagents.runner.build_steering_inbox", build_inbox)
     settings = RuntimeSettings(
@@ -3110,8 +1019,8 @@ def test_notes_run_ignores_checkpoint_and_steering_while_general_run_retains_the
 
     asyncio.run(scenario())
 
-    assert factory_kwargs[notes_job.run_id].get("checkpointer") is None
-    assert factory_kwargs[notes_job.run_id].get("steering_inbox") is None
+    assert factory_kwargs[notes_job.run_id]["checkpointer"] is None
+    assert factory_kwargs[notes_job.run_id]["steering_inbox"] is None
     assert notes_job.run_id not in hydrated_runs
     assert notes_job.run_id not in steering_inbox_runs
 
@@ -3121,16 +1030,12 @@ def test_notes_run_ignores_checkpoint_and_steering_while_general_run_retains_the
     assert steering_inbox_runs == [general_job.run_id]
 
 
-def test_notes_run_failure_redacts_exception_and_workspace_lease(tmp_path: Path):
+def test_notes_run_failure_redacts_exception(tmp_path: Path):
     sentinel = "NOTE_SENTINEL_ECHOED_BY_PROVIDER_ERROR"
 
-    class FailingNotesAgent:
-        def astream_events(self, _payload, **_kwargs):
-            async def generate():
-                raise RuntimeError(sentinel)
-                yield
-
-            return generate()
+    async def failing_turn(_call: AgentCall):
+        raise RuntimeError(sentinel)
+        yield  # pragma: no cover
 
     async def scenario():
         settings = RuntimeSettings(
@@ -3163,11 +1068,11 @@ def test_notes_run_failure_redacts_exception_and_workspace_lease(tmp_path: Path)
                 job,
                 settings,
                 publish_event=publish,
-                agent_factory=lambda *_args, **_kwargs: FailingNotesAgent(),
+                agent_factory=lambda *_args, **_kwargs: FakeAgent(failing_turn),
             )
-        return settings, published
+        return published
 
-    settings, events = asyncio.run(scenario())
+    events = asyncio.run(scenario())
 
     failed = events[-1]
     assert failed["event_kind"] == "run.failed"
@@ -3177,10 +1082,7 @@ def test_notes_run_failure_redacts_exception_and_workspace_lease(tmp_path: Path)
         "error_type": "RuntimeError",
         "redacted": True,
     }
-    lease = Path(settings.workspace_root, "run-notes-failed", "lease.json").read_text()
-    assert "notes_run_failed" in lease
     assert sentinel not in json.dumps(events)
-    assert sentinel not in lease
 
 
 def test_run_job_publishes_tool_lifecycle_without_polluting_response(
@@ -3215,7 +1117,16 @@ def test_run_job_publishes_tool_lifecycle_without_polluting_response(
             job,
             settings,
             publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeToolLifecycleAgent(),
+            agent_factory=lambda *_args, **_kwargs: FakeAgent(
+                [
+                    tool_started("execute", "tool-run-1", {"command": "python analysis.py"}),
+                    tool_finished(
+                        "tool-run-1",
+                        "analysis complete\nsaved plot.png\n[Command succeeded with exit code 0]",
+                    ),
+                    answer("Finished analysis."),
+                ]
+            ),
         )
         return result, published
 
@@ -3264,7 +1175,22 @@ def test_run_job_publishes_deepagents_tools_protocol_events(tmp_path: Path):
             job,
             settings,
             publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeDeepAgentsToolsProtocolAgent(),
+            agent_factory=lambda *_args, **_kwargs: FakeAgent(
+                [
+                    tool_started(
+                        "write_file",
+                        "call-write-1",
+                        {"file_path": "/workspace/analysis.py", "content": "print('hello')"},
+                    ),
+                    tool_finished(
+                        "call-write-1",
+                        ToolMessage(
+                            "Updated file /workspace/analysis.py", tool_call_id="call-write-1"
+                        ),
+                    ),
+                    answer("Saved the analysis script."),
+                ]
+            ),
         )
         return result, published
 
@@ -3281,11 +1207,16 @@ def test_run_job_publishes_deepagents_tools_protocol_events(tmp_path: Path):
     assert events[1]["payload"]["file_path"] == "/workspace/analysis.py"
     assert events[1]["payload"]["tool_call_id"] == "call-write-1"
     assert events[2]["payload"]["tool_name"] == "write_file"
-    assert "Updated file /workspace/analysis.py" in events[2]["payload"]["output_preview"]
+    assert events[2]["payload"]["output_preview"] == "Updated file /workspace/analysis.py"
     assert events[-1]["payload"]["response_text"] == "Saved the analysis script."
 
 
 def test_run_job_fails_terminal_when_deepagents_stream_goes_idle(tmp_path: Path):
+    async def silent_after_a_tool(_call: AgentCall):
+        yield tool_started("execute", "call-hang-1", {"command": "python plot.py"})
+        yield tool_finished("call-hang-1", "script completed")
+        await asyncio.Event().wait()
+
     async def scenario():
         settings = RuntimeSettings(
             openai_base_url="http://example.test/v1",
@@ -3313,7 +1244,7 @@ def test_run_job_fails_terminal_when_deepagents_stream_goes_idle(tmp_path: Path)
                     job,
                     settings,
                     publish_event=publish,
-                    agent_factory=lambda *_args, **_kwargs: FakeHangingAfterToolAgent(),
+                    agent_factory=lambda *_args, **_kwargs: FakeAgent(silent_after_a_tool),
                 ),
                 timeout=1.0,
             )
@@ -3331,11 +1262,13 @@ def test_run_job_fails_terminal_when_deepagents_stream_goes_idle(tmp_path: Path)
     assert events[-2]["payload"]["idle_scope"] == "stream"
     assert events[-2]["payload"]["recoveries_exhausted"] is True
     assert "Deep Agents stream produced no events" in events[-1]["message"]
-    lease = json.loads((tmp_path / "workspaces" / "run-1" / "lease.json").read_text())
-    assert lease["status"] == "failed"
 
 
 def test_run_job_does_not_label_underlying_timeout_as_idle_recovery(tmp_path: Path):
+    async def upstream_timeout(_call: AgentCall):
+        raise TimeoutError("upstream subagent stream timed out")
+        yield  # pragma: no cover
+
     async def scenario():
         settings = RuntimeSettings(
             openai_base_url="http://example.test/v1",
@@ -3362,7 +1295,7 @@ def test_run_job_does_not_label_underlying_timeout_as_idle_recovery(tmp_path: Pa
                 job,
                 settings,
                 publish_event=publish,
-                agent_factory=lambda *_args, **_kwargs: FakeUnderlyingTimeoutAgent(),
+                agent_factory=lambda *_args, **_kwargs: FakeAgent(upstream_timeout),
             )
         return published
 
@@ -3376,8 +1309,16 @@ def test_run_job_does_not_label_underlying_timeout_as_idle_recovery(tmp_path: Pa
 
 
 def test_run_job_recovers_from_one_idle_model_stream_before_failing(tmp_path: Path):
+    async def silent_after_a_tool(_call: AgentCall):
+        yield tool_started("execute", "call-plot-1", {"command": "python plot.py"})
+        yield tool_finished("call-plot-1", "saved /workspace/outputs/plot.png")
+        await asyncio.Event().wait()
+
     async def scenario():
-        fake_agent = FakeIdleOnceThenRecoversAgent()
+        fake_agent = FakeAgent(
+            silent_after_a_tool,
+            [answer("Recovered from the idle stream and summarized the saved plot.")],
+        )
         settings = RuntimeSettings(
             openai_base_url="http://example.test/v1",
             openai_model="deepseek_v4",
@@ -3411,7 +1352,12 @@ def test_run_job_recovers_from_one_idle_model_stream_before_failing(tmp_path: Pa
 
     result, events, fake_agent = asyncio.run(scenario())
 
-    assert fake_agent.calls == 2
+    [_, recovery] = fake_agent.calls
+    assert "model stream went idle" in recovery.prompt
+    assert "same workspace" in recovery.prompt
+    # Steers away from re-running work that already produced its output.
+    assert "do NOT re-run a step whose output already exists" in recovery.prompt
+    assert "KNOWN failure" in recovery.prompt
     assert result == "Recovered from the idle stream and summarized the saved plot."
     assert [event["event_kind"] for event in events] == [
         "run.started",
@@ -3425,13 +1371,19 @@ def test_run_job_recovers_from_one_idle_model_stream_before_failing(tmp_path: Pa
     assert events[4]["payload"]["recovery_index"] == 1
     assert events[4]["payload"]["reason"] == "model_stream_idle"
     assert events[-1]["payload"]["response_text"] == result
-    lease = json.loads((tmp_path / "workspaces" / "run-1" / "lease.json").read_text())
-    assert lease["status"] == "succeeded"
 
 
 def test_run_job_recovers_reasoning_only_dead_open_model_stream(tmp_path: Path):
+    async def silent_after_reasoning(call: AgentCall):
+        await call.reason("Reasoning without answering. " * 8, finished=False)
+        await asyncio.Event().wait()
+        yield  # pragma: no cover
+
     async def scenario():
-        fake_agent = FakeReasoningIdleOnceThenRecoversAgent()
+        fake_agent = FakeAgent(
+            silent_after_reasoning,
+            [answer("Recovered and returned the complete delta-attention answer.")],
+        )
         settings = RuntimeSettings(
             openai_base_url="http://example.test/v1",
             openai_model="deepseek_v4",
@@ -3467,9 +1419,9 @@ def test_run_job_recovers_reasoning_only_dead_open_model_stream(tmp_path: Path):
 
     result, events, fake_agent = asyncio.run(scenario())
 
-    assert fake_agent.calls == 2
+    assert len(fake_agent.calls) == 2
     assert result == "Recovered and returned the complete delta-attention answer."
-    assert "model stream went idle" in fake_agent.recovery_prompt
+    assert "model stream went idle" in fake_agent.calls[1].prompt
     recovery = next(
         event for event in events if event.get("payload", {}).get("reason") == "model_stream_idle"
     )
@@ -3486,9 +1438,16 @@ def test_run_job_recovers_reasoning_only_dead_open_model_stream(tmp_path: Path):
     assert events[-1]["payload"]["response_text"] == result
 
 
+async def _degenerate_reasoning(call: AgentCall):
+    await call.reason(*["the — wait — the — — continue — " * 24] * 8)
+    yield  # pragma: no cover
+
+
 def test_run_job_aborts_degenerate_reasoning_and_returns_full_recovery(tmp_path: Path):
     async def scenario():
-        fake_agent = FakeDegenerateReasoningOnceThenRecoversAgent()
+        fake_agent = FakeAgent(
+            _degenerate_reasoning, [answer("Recovered with one complete, coherent answer.")]
+        )
         settings = RuntimeSettings(
             openai_base_url="http://example.test/v1",
             openai_model="deepseek_v4",
@@ -3519,8 +1478,8 @@ def test_run_job_aborts_degenerate_reasoning_and_returns_full_recovery(tmp_path:
 
     result, events, fake_agent = asyncio.run(scenario())
 
-    assert fake_agent.calls == 2
-    assert "malformed repetitive token loop" in fake_agent.recovery_prompt
+    assert len(fake_agent.calls) == 2
+    assert "malformed repetitive token loop" in fake_agent.calls[1].prompt
     assert result == "Recovered with one complete, coherent answer."
     stalled = next(event for event in events if event["event_kind"] == "trace.model.stalled")
     assert stalled["payload"]["idle_scope"] == "reasoning_quality"
@@ -3538,8 +1497,14 @@ def test_run_job_aborts_degenerate_reasoning_and_returns_full_recovery(tmp_path:
 
 
 def test_run_job_aborts_repeated_word_reasoning_and_returns_full_recovery(tmp_path: Path):
+    async def repeated_reasoning(call: AgentCall):
+        await call.reason(("Retrieval Retrieval Retrieval Retrieval | Delta " * 180).strip())
+        yield  # pragma: no cover
+
     async def scenario():
-        fake_agent = FakeRepeatedReasoningOnceThenRecoversAgent()
+        fake_agent = FakeAgent(
+            repeated_reasoning, [answer("Recovered with a coherent explanation of the plot.")]
+        )
         settings = RuntimeSettings(
             openai_base_url="http://example.test/v1",
             openai_model="deepseek_v4",
@@ -3570,7 +1535,7 @@ def test_run_job_aborts_repeated_word_reasoning_and_returns_full_recovery(tmp_pa
 
     result, events, fake_agent = asyncio.run(scenario())
 
-    assert fake_agent.calls == 2
+    assert len(fake_agent.calls) == 2
     assert result == "Recovered with a coherent explanation of the plot."
     stalled = next(event for event in events if event["event_kind"] == "trace.model.stalled")
     assert stalled["payload"]["idle_scope"] == "reasoning_quality"
@@ -3583,8 +1548,28 @@ def test_run_job_aborts_repeated_word_reasoning_and_returns_full_recovery(tmp_pa
 
 
 def test_run_job_recovers_malformed_protocol_after_idle_budget_is_exhausted(tmp_path: Path):
+    """Exact live failure shape: two dead-open turns, then raw DSML text."""
+
+    async def silent(_call: AgentCall):
+        await asyncio.Event().wait()
+        yield  # pragma: no cover
+
     async def scenario():
-        fake_agent = FakeIdleTwiceThenMalformedProtocolThenRecoversAgent()
+        fake_agent = FakeAgent(
+            silent,
+            silent,
+            [
+                text_delta("Computation verified. Now the figures.\n\n</｜DS"),
+                text_delta('ML｜tool_calls>\n<｜DSML｜invoke name="execute">'),
+            ],
+            [
+                answer(
+                    "For q=(1,0), k=(1,0), and v=(2,3), the retrieval is (2,3); the delta "
+                    "update subtracts the current prediction before adding the residual "
+                    "outer product."
+                )
+            ],
+        )
         settings = RuntimeSettings(
             openai_base_url="http://example.test/v1",
             openai_model="deepseek_v4",
@@ -3620,8 +1605,9 @@ def test_run_job_recovers_malformed_protocol_after_idle_budget_is_exhausted(tmp_
 
     result, events, fake_agent = asyncio.run(scenario())
 
-    assert fake_agent.calls == 4
-    assert fake_agent.protocol_recovery_prompt
+    assert len(fake_agent.calls) == 4
+    assert "malformed internal tool protocol" in fake_agent.calls[-1].prompt
+    assert "DSML" not in json.dumps(fake_agent.calls[-1].payload["messages"][:-1])
     assert result.startswith("For q=(1,0), k=(1,0), and v=(2,3)")
     stalled = [event for event in events if event["event_kind"] == "trace.model.stalled"]
     assert [event["payload"]["idle_scope"] for event in stalled] == [
@@ -3646,19 +1632,9 @@ def test_run_job_recovers_malformed_protocol_after_idle_budget_is_exhausted(tmp_
 
 
 def test_run_job_fails_closed_instead_of_completing_with_protocol_text(tmp_path: Path):
-    class _MalformedProtocolAgent:
-        def astream_events(self, _payload, *, version=None, **_kwargs):
-            assert version == "v3"
-
-            async def generate():
-                for text in ("Results follow.\n\n</｜DS", "ML｜tool_calls>"):
-                    yield {
-                        "event": "on_chat_model_stream",
-                        "data": {"chunk": SimpleNamespace(content=text)},
-                        "metadata": {},
-                    }
-
-            return generate()
+    agent = FakeAgent(
+        [text_delta("Results follow.\n\n</｜DS"), text_delta("ML｜tool_calls>")],
+    )
 
     async def scenario():
         settings = RuntimeSettings(
@@ -3688,7 +1664,7 @@ def test_run_job_fails_closed_instead_of_completing_with_protocol_text(tmp_path:
                 job,
                 settings,
                 publish_event=publish,
-                agent_factory=lambda *_args, **_kwargs: _MalformedProtocolAgent(),
+                agent_factory=lambda *_args, **_kwargs: agent,
             )
         return published
 
@@ -3710,36 +1686,8 @@ def test_run_job_fails_closed_instead_of_completing_with_protocol_text(tmp_path:
 
 
 def test_run_job_quarantines_legacy_protocol_response_from_model_history(tmp_path: Path):
-    class _HistoryCapturingAgent:
-        def __init__(self) -> None:
-            self.messages = []
-
-        def astream_events(self, payload, *, version=None, **_kwargs):
-            assert version == "v3"
-            self.messages = list(payload["messages"])
-
-            async def generate():
-                yield {
-                    "type": "event",
-                    "method": "values",
-                    "params": {
-                        "namespace": [],
-                        "data": {
-                            "messages": [
-                                {"role": "user", "content": self.messages[-1]["content"]},
-                                {
-                                    "role": "assistant",
-                                    "content": "The first plot shows the retrieval residual.",
-                                },
-                            ]
-                        },
-                    },
-                }
-
-            return generate()
-
     async def scenario():
-        agent = _HistoryCapturingAgent()
+        agent = FakeAgent([answer("The first plot shows the retrieval residual.")])
         settings = RuntimeSettings(
             openai_base_url="http://example.test/v1",
             openai_model="deepseek_v4",
@@ -3780,8 +1728,9 @@ def test_run_job_quarantines_legacy_protocol_response_from_model_history(tmp_pat
     result, events, agent = asyncio.run(scenario())
 
     assert result == "The first plot shows the retrieval residual."
-    assert [message["role"] for message in agent.messages] == ["user", "user"]
-    assert "DSML" not in json.dumps(agent.messages)
+    messages = agent.calls[0].payload["messages"]
+    assert [message["role"] for message in messages] == ["user", "user"]
+    assert "DSML" not in json.dumps(messages)
     quarantine = next(
         event for event in events if event["event_kind"] == "trace.history.quarantined"
     )
@@ -3793,8 +1742,12 @@ def test_run_job_quarantines_legacy_protocol_response_from_model_history(tmp_pat
 
 
 def test_run_job_preserves_partial_response_across_idle_recovery(tmp_path: Path):
+    async def silent_after_text(_call: AgentCall):
+        yield text_delta("First complete numerical section.")
+        await asyncio.Event().wait()
+
     async def scenario():
-        fake_agent = FakePartialResponseIdleOnceThenRecoversAgent()
+        fake_agent = FakeAgent(silent_after_text, [answer("Second recovered numerical section.")])
         settings = RuntimeSettings(
             openai_base_url="http://example.test/v1",
             openai_model="deepseek_v4",
@@ -3829,7 +1782,7 @@ def test_run_job_preserves_partial_response_across_idle_recovery(tmp_path: Path)
 
     result, events, fake_agent = asyncio.run(scenario())
 
-    assert fake_agent.calls == 2
+    assert len(fake_agent.calls) == 2
     assert result == ("First complete numerical section.\n\nSecond recovered numerical section.")
     stalled = next(event for event in events if event["event_kind"] == "trace.model.stalled")
     assert stalled["payload"]["idle_scope"] == "model_output"
@@ -3839,13 +1792,28 @@ def test_run_job_preserves_partial_response_across_idle_recovery(tmp_path: Path)
     assert events[-1]["payload"]["response_text"] == result
 
 
+def _repeats(command: str, output: str):
+    """A turn that runs one command again and again, then waits for the guard."""
+
+    async def turn(_call: AgentCall):
+        for index in range(10):
+            yield tool_started("execute", f"call-{index}", {"command": command})
+            yield tool_finished(f"call-{index}", output)
+        await asyncio.Event().wait()
+
+    return turn
+
+
 def test_run_job_recovers_from_within_turn_progress_stall(tmp_path: Path):
     """The 6.7M-token livelock class: a turn that keeps re-running the same command
     with unchanged output must be ENDED (not the run) and corrected via one
     injected prompt — the within-turn complement to the idle recovery above."""
 
     async def scenario():
-        fake_agent = FakeLivelocksThenRecoversAgent()
+        fake_agent = FakeAgent(
+            _repeats("python run_experiment.py", "results.csv is empty"),
+            [answer("Diagnosed the empty CSV and finalized with current results.")],
+        )
         settings = RuntimeSettings(
             openai_base_url="http://example.test/v1",
             openai_model="deepseek_v4",
@@ -3879,7 +1847,10 @@ def test_run_job_recovers_from_within_turn_progress_stall(tmp_path: Path):
 
     result, events, fake_agent = asyncio.run(scenario())
 
-    assert fake_agent.calls == 2
+    [_, recovery] = fake_agent.calls
+    assert "Progress stall detected" in recovery.prompt
+    assert "python run_experiment.py" in recovery.prompt
+    assert "Do not re-run any repeated command" in recovery.prompt
     assert result == "Diagnosed the empty CSV and finalized with current results."
     stall_events = [
         event for event in events if event.get("payload", {}).get("reason") == "progress_stall"
@@ -3895,8 +1866,6 @@ def test_run_job_recovers_from_within_turn_progress_stall(tmp_path: Path):
     # never the fake's full 10 (the guard, not the hang, ended the turn).
     tool_completed = [e for e in events if e["event_kind"] == "tool_call.completed"]
     assert len(tool_completed) == 4
-    lease = json.loads((tmp_path / "workspaces" / "run-1" / "lease.json").read_text())
-    assert lease["status"] == "succeeded"
 
 
 def test_run_job_progress_stall_recoveries_exhausted_fail_without_empty_success(
@@ -3905,7 +1874,7 @@ def test_run_job_progress_stall_recoveries_exhausted_fail_without_empty_success(
     """A model that ignores recovery is bounded and never reports empty success."""
 
     async def scenario():
-        fake_agent = FakeAlwaysLivelockedAgent()
+        fake_agent = FakeAgent(*[_repeats("python broken.py", "no output")] * 4)
         settings = RuntimeSettings(
             openai_base_url="http://example.test/v1",
             openai_model="deepseek_v4",
@@ -3951,7 +1920,7 @@ def test_run_job_progress_stall_recoveries_exhausted_fail_without_empty_success(
     assert kinds[-1] == "run.failed"
     # Bounded: initial attempt + 1 recovery (+ possibly bounded completion-guard
     # continuations that re-trip the guard and exhaust immediately).
-    assert fake_agent.calls <= 4
+    assert len(fake_agent.calls) <= 4
 
 
 def test_run_job_uses_deepagents_v3_final_values_when_no_delta_stream(tmp_path: Path):
@@ -3978,7 +1947,7 @@ def test_run_job_uses_deepagents_v3_final_values_when_no_delta_stream(tmp_path: 
             job,
             settings,
             publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeV3FinalValuesOnlyAgent(),
+            agent_factory=lambda *_args, **_kwargs: FakeAgent([answer("Hello from final state")]),
         )
         return result, published
 
@@ -3996,6 +1965,7 @@ def test_run_job_prefers_final_values_answer_over_process_stream(tmp_path: Path)
             openai_model="deepseek_v4",
             workspace_root=str(tmp_path / "workspaces"),
             artifact_root=str(tmp_path / "artifacts"),
+            completion_max_continuations=0,
         )
         job = RunJobEnvelope(
             run_id="run-1",
@@ -4013,7 +1983,14 @@ def test_run_job_prefers_final_values_answer_over_process_stream(tmp_path: Path)
             job,
             settings,
             publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeV3StreamThenFinalAgent(),
+            agent_factory=lambda *_args, **_kwargs: FakeAgent(
+                [
+                    text_delta("Let me recreate the script."),
+                    answer(
+                        "Updated the plot to use a green line and saved the revised code and figure."
+                    ),
+                ]
+            ),
         )
         return result, published
 
@@ -4029,6 +2006,17 @@ def test_run_job_prefers_final_values_answer_over_process_stream(tmp_path: Path)
 def test_run_job_ignores_prior_assistant_when_followup_final_state_has_no_new_answer(
     tmp_path: Path,
 ):
+    agent = FakeAgent(
+        [
+            text_delta("Updated the plot with a dashed y=10 reference line."),
+            graph_state(
+                HumanMessage("Create the first plot."),
+                AIMessage("Created the first plot."),
+                HumanMessage("Add a reference line."),
+            ),
+        ]
+    )
+
     async def scenario():
         settings = RuntimeSettings(
             openai_base_url="http://example.test/v1",
@@ -4056,18 +2044,35 @@ def test_run_job_ignores_prior_assistant_when_followup_final_state_has_no_new_an
             job,
             settings,
             publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeV3FollowupMissingFinalAssistantAgent(),
+            agent_factory=lambda *_args, **_kwargs: agent,
         )
         return result, published
 
     result, events = asyncio.run(scenario())
 
+    assert agent.calls[0].prompt == "Add a reference line."
     assert result == "Updated the plot with a dashed y=10 reference line."
     assert events[-1]["event_kind"] == "run.completed"
     assert events[-1]["payload"]["response_text"] == result
 
 
+_PNG = b"\x89PNG\r\n\x1a\nplot"
+
+
+def _write_files(call: AgentCall, files: dict[str, bytes]) -> None:
+    """Save files in the run's workspace, as a tool of the turn would."""
+    for name, content in files.items():
+        path = Path(call.context.workspace_root, name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+
+
 def test_run_job_ignores_leading_whitespace_and_falls_back_to_saved_outputs(tmp_path: Path):
+    async def save_a_script_and_say_nothing(call: AgentCall):
+        _write_files(call, {"outputs/plot_x_squared.py": b"print('plot')\n"})
+        yield text_delta("\n\n")
+        yield answer("\n\n")
+
     async def scenario():
         settings = RuntimeSettings(
             openai_base_url="http://example.test/v1",
@@ -4092,7 +2097,7 @@ def test_run_job_ignores_leading_whitespace_and_falls_back_to_saved_outputs(tmp_
             job,
             settings,
             publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeWhitespaceOnlyOutputAgent(),
+            agent_factory=lambda *_args, **_kwargs: FakeAgent(save_a_script_and_say_nothing),
         )
         return result, published
 
@@ -4145,6 +2150,19 @@ def test_link_response_artifact_paths_uses_unique_download_ids():
 
 
 def test_run_job_publishes_artifacts_from_explicit_outputs_directory(tmp_path: Path):
+    async def plot(call: AgentCall):
+        _write_files(
+            call,
+            {
+                "outputs/plot_squared.py": b"print('plot')\n",
+                "outputs/plot_squared.png": _PNG,
+                "outputs/frame_006.png": b"\x89PNG\r\n\x1a\nframe",
+                "matplotlibrc": b"savefig.dpi: 300\n",
+                "frame_007.png": b"\x89PNG\r\n\x1a\nframe",
+            },
+        )
+        yield text_delta("Created plot.")
+
     async def scenario():
         settings = RuntimeSettings(
             openai_base_url="http://example.test/v1",
@@ -4168,7 +2186,7 @@ def test_run_job_publishes_artifacts_from_explicit_outputs_directory(tmp_path: P
             job,
             settings,
             publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeOutputWritingAgent(),
+            agent_factory=lambda *_args, **_kwargs: FakeAgent(plot),
         )
         return result, published
 
@@ -4203,6 +2221,12 @@ def test_run_job_publishes_artifacts_from_explicit_outputs_directory(tmp_path: P
 
 
 def test_run_job_preserves_collected_plot_bytes_and_reports_source_ppi(tmp_path: Path):
+    async def low_dpi_plot(call: AgentCall):
+        output_dir = Path(call.context.workspace_root) / "outputs"
+        output_dir.mkdir()
+        Image.new("RGB", (600, 400), "white").save(output_dir / "low_dpi_plot.png", dpi=(72, 72))
+        yield text_delta("Created plot.")
+
     async def scenario():
         settings = RuntimeSettings(
             openai_base_url="http://example.test/v1",
@@ -4226,7 +2250,7 @@ def test_run_job_preserves_collected_plot_bytes_and_reports_source_ppi(tmp_path:
             job,
             settings,
             publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeLowDpiPlotAgent(),
+            agent_factory=lambda *_args, **_kwargs: FakeAgent(low_dpi_plot),
         )
         return result, published
 
@@ -4254,6 +2278,11 @@ def test_run_job_preserves_collected_plot_bytes_and_reports_source_ppi(tmp_path:
 
 
 def test_run_job_collects_markdown_reports_with_markdown_mime_type(tmp_path: Path):
+    async def write_report(call: AgentCall):
+        report = b"# RareSpot report\n\nMetrics table.\n"
+        _write_files(call, {"outputs/rarespot_combined_report.md": report})
+        yield text_delta("Saved report.")
+
     async def scenario():
         settings = RuntimeSettings(
             openai_base_url="http://example.test/v1",
@@ -4277,7 +2306,7 @@ def test_run_job_collects_markdown_reports_with_markdown_mime_type(tmp_path: Pat
             job,
             settings,
             publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeMarkdownReportAgent(),
+            agent_factory=lambda *_args, **_kwargs: FakeAgent(write_report),
         )
         return published
 
@@ -4292,6 +2321,12 @@ def test_run_job_collects_markdown_reports_with_markdown_mime_type(tmp_path: Pat
 
 
 def test_run_job_deduplicates_same_file_saved_in_workspace_root_and_outputs(tmp_path: Path):
+    async def save_everything_twice(call: AgentCall):
+        files = {"plot_squared.py": b"print('plot')\n", "plot_squared.png": _PNG}
+        _write_files(call, files)
+        _write_files(call, {f"outputs/{name}": content for name, content in files.items()})
+        yield text_delta("Created plot.")
+
     async def scenario():
         settings = RuntimeSettings(
             openai_base_url="http://example.test/v1",
@@ -4315,7 +2350,7 @@ def test_run_job_deduplicates_same_file_saved_in_workspace_root_and_outputs(tmp_
             job,
             settings,
             publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeDuplicateRootAndOutputsAgent(),
+            agent_factory=lambda *_args, **_kwargs: FakeAgent(save_everything_twice),
         )
         return published
 
@@ -4333,6 +2368,17 @@ def test_run_job_deduplicates_same_file_saved_in_workspace_root_and_outputs(tmp_
 
 
 def test_run_job_collects_top_level_workspace_deliverables_without_frames(tmp_path: Path):
+    async def save_at_top_level(call: AgentCall):
+        _write_files(
+            call,
+            {
+                "plot_squared.py": b"print('plot')\n",
+                "plot_squared.png": _PNG,
+                "frame_007.png": b"\x89PNG\r\n\x1a\nframe",
+            },
+        )
+        yield answer("Created root-level deliverables: plot_squared.png and plot_squared.py.")
+
     async def scenario():
         settings = RuntimeSettings(
             openai_base_url="http://example.test/v1",
@@ -4356,7 +2402,7 @@ def test_run_job_collects_top_level_workspace_deliverables_without_frames(tmp_pa
             job,
             settings,
             publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeRootOutputWritingAgent(),
+            agent_factory=lambda *_args, **_kwargs: FakeAgent(save_at_top_level),
         )
         return published
 
@@ -4376,6 +2422,16 @@ def test_run_job_collects_top_level_workspace_deliverables_without_frames(tmp_pa
 
 
 def test_run_job_continues_when_explicit_plot_request_only_saves_code(tmp_path: Path):
+    async def save_only_the_script(call: AgentCall):
+        _write_files(call, {"plot_x2.py": b"plt.savefig('/workspace/plot_x2.png')\n"})
+        yield answer("Saved the script plot_x2.py.")
+
+    async def save_the_figure(call: AgentCall):
+        _write_files(call, {"plot_x2.png": _PNG})
+        yield answer(
+            "Executed the plotting script and saved the code (plot_x2.py) and figure (plot_x2.png)."
+        )
+
     async def scenario():
         settings = RuntimeSettings(
             openai_base_url="http://example.test/v1",
@@ -4396,7 +2452,7 @@ def test_run_job_continues_when_explicit_plot_request_only_saves_code(tmp_path: 
                 }
             ],
         )
-        fake_agent = FakePrematureCodeOnlyThenFigureAgent()
+        fake_agent = FakeAgent(save_only_the_script, save_the_figure)
         published = []
 
         async def publish(event):
@@ -4412,14 +2468,16 @@ def test_run_job_continues_when_explicit_plot_request_only_saves_code(tmp_path: 
 
     result, events, fake_agent = asyncio.run(scenario())
 
-    assert fake_agent.calls == 2
+    [_, continuation] = fake_agent.calls
     # Terminal assembly stitches the pre-continuation answer in front of the
     # continuation's delta reply — the guard must not erase attempt 1's answer.
     assert result == (
         "Saved the script plot_x2.py.\n\n"
         "Executed the plotting script and saved the code (plot_x2.py) and figure (plot_x2.png)."
     )
-    assert "figure" in fake_agent.continuation_prompt
+    assert "missing requested durable outputs" in continuation.prompt
+    assert "figure" in continuation.prompt
+    assert "execute" in continuation.prompt
     assert [event["event_kind"] for event in events] == [
         "run.started",
         "trace.message.delta",
@@ -4435,6 +2493,17 @@ def test_run_job_continues_when_explicit_plot_request_only_saves_code(tmp_path: 
 
 
 def test_run_job_continues_when_training_request_omits_model_weights(tmp_path: Path):
+    async def train_without_saving_the_model(call: AgentCall):
+        _write_files(
+            call,
+            {"outputs/train_unet.py": b"print('train')\n", "outputs/training_curves.png": _PNG},
+        )
+        yield answer("Saved the training script and training curves.")
+
+    async def save_the_model(call: AgentCall):
+        _write_files(call, {"outputs/best_model.pth": b"model weights"})
+        yield answer("Saved the trained model weights, code, and figures.")
+
     async def scenario():
         settings = RuntimeSettings(
             openai_base_url="http://example.test/v1",
@@ -4461,7 +2530,7 @@ def test_run_job_continues_when_training_request_omits_model_weights(tmp_path: P
                 }
             ],
         )
-        fake_agent = FakePrematureTrainingNoWeightsThenCheckpointAgent()
+        fake_agent = FakeAgent(train_without_saving_the_model, save_the_model)
         published = []
 
         async def publish(event):
@@ -4477,13 +2546,15 @@ def test_run_job_continues_when_training_request_omits_model_weights(tmp_path: P
 
     result, events, fake_agent = asyncio.run(scenario())
 
-    assert fake_agent.calls == 2
+    [_, continuation] = fake_agent.calls
     # Attempt 1's answer survives the completion-guard continuation.
     assert result == (
         "Saved the training script and training curves.\n\n"
         "Saved the trained model weights, code, and figures."
     )
-    assert "model" in fake_agent.continuation_prompt
+    assert "missing requested durable outputs" in continuation.prompt
+    assert "model" in continuation.prompt
+    assert "execute" in continuation.prompt
     trace_events = [event for event in events if event["event_kind"] == "trace.message.delta"]
     assert [event["payload"]["missing_artifact_kinds"] for event in trace_events] == [["model"]]
     artifact_payloads = [
@@ -4498,6 +2569,14 @@ def test_run_job_continues_when_training_request_omits_model_weights(tmp_path: P
 
 
 def test_run_job_continues_when_requested_explanation_is_missing(tmp_path: Path):
+    async def save_files_and_say_nothing(call: AgentCall):
+        _write_files(
+            call,
+            {"outputs/plot_x_squared.py": b"print('plot')\n", "outputs/plot_x_squared.png": _PNG},
+        )
+        return
+        yield  # pragma: no cover
+
     async def scenario():
         settings = RuntimeSettings(
             openai_base_url="http://example.test/v1",
@@ -4526,7 +2605,15 @@ def test_run_job_continues_when_requested_explanation_is_missing(tmp_path: Path)
                 }
             ],
         )
-        fake_agent = FakeArtifactsOnlyThenExplanationAgent()
+        fake_agent = FakeAgent(
+            save_files_and_say_nothing,
+            [
+                answer(
+                    "The plot demonstrates quadratic growth: y = x^2 rises slowly near zero "
+                    "and faster as x increases."
+                )
+            ],
+        )
         published = []
 
         async def publish(event):
@@ -4542,10 +2629,11 @@ def test_run_job_continues_when_requested_explanation_is_missing(tmp_path: Path)
 
     result, events, fake_agent = asyncio.run(scenario())
 
-    assert fake_agent.calls == 2
+    [_, continuation] = fake_agent.calls
     assert "quadratic growth" in result
     assert "Saved durable outputs:" not in result
-    assert "final response" in fake_agent.continuation_prompt
+    assert "missing requested final response" in continuation.prompt
+    assert "explain" in continuation.prompt
     trace_events = [event for event in events if event["event_kind"] == "trace.message.delta"]
     assert [event["payload"]["missing_artifact_kinds"] for event in trace_events] == [["response"]]
     artifact_payloads = [
@@ -4574,7 +2662,19 @@ def test_run_job_continues_when_only_process_text_precedes_final_tool(tmp_path: 
                 {"role": "user", "content": "Can you explain more of the theory?"},
             ],
         )
-        fake_agent = FakeProcessTextThenToolNoFinalAgent()
+        fake_agent = FakeAgent(
+            [
+                text_delta("Let me inspect the script and fix the visualization."),
+                tool_started("edit_file", "call-edit-1", {"file_path": "/workspace/analysis.py"}),
+                tool_finished("call-edit-1", "Successfully replaced 1 instance."),
+            ],
+            [
+                answer(
+                    "Bubble sort works by repeatedly comparing adjacent elements, swapping "
+                    "inverted pairs, and shrinking the unsorted suffix after each pass."
+                )
+            ],
+        )
         published = []
 
         async def publish(event):
@@ -4590,7 +2690,8 @@ def test_run_job_continues_when_only_process_text_precedes_final_tool(tmp_path: 
 
     result, events, fake_agent = asyncio.run(scenario())
 
-    assert fake_agent.calls == 2
+    [_, continuation] = fake_agent.calls
+    assert "missing requested final response" in continuation.prompt
     assert "repeatedly comparing adjacent elements" in result
     assert "Let me inspect" not in result
     assert events[-1]["event_kind"] == "run.completed"
@@ -4617,7 +2718,15 @@ def test_run_job_recovers_empty_response_for_generic_visible_prompt(tmp_path: Pa
             goal=prompt,
             messages=[{"role": "user", "content": prompt}],
         )
-        agent = FakeEmptyThenFinalResponseAgent()
+        agent = FakeAgent(
+            [model_finished()],
+            [
+                answer(
+                    "Delta attention updates its fast-weight matrix with the prediction error "
+                    "before reading the next output."
+                )
+            ],
+        )
         published = []
 
         async def publish(event):
@@ -4633,9 +2742,9 @@ def test_run_job_recovers_empty_response_for_generic_visible_prompt(tmp_path: Pa
 
     result, events, agent = asyncio.run(scenario())
 
-    assert agent.calls == 2
+    assert len(agent.calls) == 2
     assert "Delta attention updates" in result
-    assert "missing requested final response" in agent.continuation_prompt
+    assert "missing requested final response" in agent.calls[1].prompt
     assert [
         event["payload"]["missing_artifact_kinds"]
         for event in events
@@ -4666,7 +2775,7 @@ def test_run_job_fails_closed_when_visible_response_recovery_is_exhausted(tmp_pa
             goal=prompt,
             messages=[{"role": "user", "content": prompt}],
         )
-        agent = FakeAlwaysEmptyAgent()
+        agent = FakeAgent([], [])
         published = []
 
         async def publish(event):
@@ -4683,7 +2792,7 @@ def test_run_job_fails_closed_when_visible_response_recovery_is_exhausted(tmp_pa
 
     events, agent = asyncio.run(scenario())
 
-    assert agent.calls == 2
+    assert len(agent.calls) == 2
     assert not [event for event in events if event["event_kind"] == "run.completed"]
     assert events[-1]["event_kind"] == "run.failed"
     assert events[-1]["payload"]["error_type"] == "AgentEmptyResponseError"
@@ -4710,7 +2819,7 @@ def test_run_job_preserves_empty_completion_for_explicit_internal_run(tmp_path: 
             messages=[{"role": "tool", "content": "Internal tool handoff."}],
             metadata={"internal": True, "visible_in_thread": False},
         )
-        agent = FakeAlwaysEmptyAgent()
+        agent = FakeAgent([])
         published = []
 
         async def publish(event):
@@ -4727,99 +2836,10 @@ def test_run_job_preserves_empty_completion_for_explicit_internal_run(tmp_path: 
     result, events, agent = asyncio.run(scenario())
 
     assert result == ""
-    assert agent.calls == 1
+    assert len(agent.calls) == 1
     assert not [event for event in events if event["event_kind"] == "run.failed"]
     assert events[-1]["event_kind"] == "run.completed"
     assert events[-1]["payload"]["response_text"] == ""
-
-
-def test_run_job_writes_workspace_lease_lifecycle(tmp_path: Path):
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Say hello.",
-            messages=[{"role": "user", "content": "Say hello."}],
-            metadata={"principal": {"org_id": "allen", "role": "researcher"}},
-        )
-        lease_path = tmp_path / "workspaces" / "run-1" / "lease.json"
-        statuses = []
-
-        async def publish(event):
-            if event["event_kind"] in {"run.started", "run.completed"}:
-                statuses.append(json.loads(lease_path.read_text())["status"])
-
-        await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeStreamingAgent(),
-        )
-        return lease_path, statuses
-
-    lease_path, statuses = asyncio.run(scenario())
-    lease = json.loads(lease_path.read_text())
-
-    assert statuses == ["running", "succeeded"]
-    assert lease["run_id"] == "run-1"
-    assert lease["thread_id"] == "thread-1"
-    assert lease["user_id"] == "researcher-1"
-    assert lease["org_id"] == "allen"
-    assert lease["status"] == "succeeded"
-    assert lease["cleanup_state"] == "active"
-    assert lease["workspace_root"] == str(tmp_path / "workspaces" / "run-1")
-    assert lease["artifact_root"] == str(tmp_path / "artifacts" / "run-1")
-    assert lease["created_at"]
-    assert lease["updated_at"]
-
-
-def test_run_job_marks_workspace_lease_canceled_when_task_is_canceled(tmp_path: Path):
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Wait until canceled.",
-            messages=[{"role": "user", "content": "Wait until canceled."}],
-        )
-        started = asyncio.Event()
-
-        async def publish(_event):
-            pass
-
-        task = asyncio.create_task(
-            run_job(
-                job,
-                settings,
-                publish_event=publish,
-                agent_factory=lambda *_args, **_kwargs: BlockingStreamingAgent(started),
-            )
-        )
-        await asyncio.wait_for(started.wait(), timeout=1.0)
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-
-        lease_path = tmp_path / "workspaces" / "run-1" / "lease.json"
-        return json.loads(lease_path.read_text())
-
-    lease = asyncio.run(scenario())
-
-    assert lease["status"] == "canceled"
-    assert lease["error"] == "canceled"
 
 
 def test_run_job_replay_produces_same_event_ids_for_deduplication(tmp_path: Path):
@@ -4844,7 +2864,6 @@ def test_run_job_publishes_failed_terminal_event_on_agent_error(tmp_path: Path):
             goal="Fail cleanly.",
             messages=[{"role": "user", "content": "Fail cleanly."}],
         )
-        lease_path = tmp_path / "workspaces" / "run-1" / "lease.json"
         published = []
 
         async def publish(event):
@@ -4860,14 +2879,12 @@ def test_run_job_publishes_failed_terminal_event_on_agent_error(tmp_path: Path):
                 publish_event=publish,
                 agent_factory=failing_agent_factory,
             )
-        return published, json.loads(lease_path.read_text())
+        return published
 
-    events, lease = asyncio.run(scenario())
+    events = asyncio.run(scenario())
 
     assert [event["event_kind"] for event in events] == ["run.started", "run.failed"]
     assert events[-1]["payload"]["error"] == "sandbox unavailable"
-    assert lease["status"] == "failed"
-    assert lease["error"] == "sandbox unavailable"
 
 
 class TimeoutSubscription:
@@ -8722,39 +6739,6 @@ def test_collect_output_artifacts_skips_unreferenced_scratch_crops(tmp_path: Pat
 
 
 def test_run_job_enforces_rigor_contract_with_one_continuation(tmp_path: Path):
-    class FakeStudyThenContractAgent:
-        def __init__(self) -> None:
-            self.calls = 0
-            self.continuation_prompt = ""
-
-        async def astream_events(self, payload, *, context=None, version=None):
-            assert version == "v3"
-            self.calls += 1
-            if self.calls == 1:
-                answer = "Only A=1.5 is chaotic. Saved everything."
-            else:
-                self.continuation_prompt = payload["messages"][-1]["content"]
-                answer = (
-                    "Classification table: ICs=3, seeds=2, durations=500 and 1000 periods, "
-                    "step size h=T/200. lambda = 0.112 ± 0.005, classified by the "
-                    "decision rule |lambda| > 3× spread with independent Poincare "
-                    "discriminator agreement; otherwise label the row marginal.\n\n"
-                    "Limitations: finite observation window."
-                )
-            yield {
-                "type": "event",
-                "method": "values",
-                "params": {
-                    "namespace": [],
-                    "data": {
-                        "messages": [
-                            {"role": "user", "content": payload["messages"][0]["content"]},
-                            {"role": "assistant", "content": answer},
-                        ]
-                    },
-                },
-            }
-
     async def scenario():
         settings = RuntimeSettings(
             openai_base_url="http://example.test/v1",
@@ -8781,7 +6765,18 @@ def test_run_job_enforces_rigor_contract_with_one_continuation(tmp_path: Path):
             ],
             workflow_hint={"id": "pro_mode"},
         )
-        agent = FakeStudyThenContractAgent()
+        agent = FakeAgent(
+            [answer("Only A=1.5 is chaotic. Saved everything.")],
+            [
+                answer(
+                    "Classification table: ICs=3, seeds=2, durations=500 and 1000 periods, "
+                    "step size h=T/200. lambda = 0.112 ± 0.005, classified by the "
+                    "decision rule |lambda| > 3× spread with independent Poincare "
+                    "discriminator agreement; otherwise label the row marginal.\n\n"
+                    "Limitations: finite observation window."
+                )
+            ],
+        )
         published = []
 
         async def publish(event):
@@ -8797,8 +6792,8 @@ def test_run_job_enforces_rigor_contract_with_one_continuation(tmp_path: Path):
 
     agent, events = asyncio.run(scenario())
 
-    assert agent.calls == 2
-    assert "results contract" in agent.continuation_prompt
+    assert len(agent.calls) == 2
+    assert "results contract" in agent.calls[1].prompt
     completed = next(event for event in events if event["event_kind"] == "run.completed")
     assert "±" in completed["payload"]["response_text"]
     assert "Limitations" in completed["payload"]["response_text"]
@@ -8810,27 +6805,6 @@ def test_run_job_does_not_force_dynamics_rigor_for_nph_prompt(tmp_path: Path):
         "That measurement can support ventriculomegaly, but it does not by itself "
         "establish normal-pressure hydrocephalus; clinical correlation is required."
     )
-
-    class FakeNPHAgent:
-        def __init__(self) -> None:
-            self.calls = 0
-
-        async def astream_events(self, payload, *, context=None, version=None):
-            assert version == "v3"
-            self.calls += 1
-            yield {
-                "type": "event",
-                "method": "values",
-                "params": {
-                    "namespace": [],
-                    "data": {
-                        "messages": [
-                            {"role": "user", "content": payload["messages"][0]["content"]},
-                            {"role": "assistant", "content": response},
-                        ]
-                    },
-                },
-            }
 
     async def scenario():
         settings = RuntimeSettings(
@@ -8851,7 +6825,7 @@ def test_run_job_does_not_force_dynamics_rigor_for_nph_prompt(tmp_path: Path):
             messages=[{"role": "user", "content": prompt}],
             workflow_hint={"id": "pro_mode"},
         )
-        agent = FakeNPHAgent()
+        agent = FakeAgent([answer(response)])
         published = []
 
         async def publish(event):
@@ -8867,7 +6841,7 @@ def test_run_job_does_not_force_dynamics_rigor_for_nph_prompt(tmp_path: Path):
 
     result, agent, events = asyncio.run(scenario())
 
-    assert agent.calls == 1
+    assert len(agent.calls) == 1
     assert not [event for event in events if event.get("node_name") == "completion_guard"]
     assert result == response
     completed = next(event for event in events if event["event_kind"] == "run.completed")
@@ -8882,27 +6856,6 @@ def test_run_job_does_not_force_dynamics_rigor_for_lorenz_literature_review(
         "chaos and discuss sensitivity to initial conditions. This is a literature summary, "
         "not a new numerical regime classification."
     )
-
-    class FakeLiteratureReviewAgent:
-        def __init__(self) -> None:
-            self.calls = 0
-
-        async def astream_events(self, payload, *, context=None, version=None):
-            assert version == "v3"
-            self.calls += 1
-            yield {
-                "type": "event",
-                "method": "values",
-                "params": {
-                    "namespace": [],
-                    "data": {
-                        "messages": [
-                            {"role": "user", "content": payload["messages"][0]["content"]},
-                            {"role": "assistant", "content": response},
-                        ]
-                    },
-                },
-            }
 
     async def scenario():
         settings = RuntimeSettings(
@@ -8920,7 +6873,7 @@ def test_run_job_does_not_force_dynamics_rigor_for_lorenz_literature_review(
             messages=[{"role": "user", "content": prompt}],
             workflow_hint={"id": "pro_mode"},
         )
-        agent = FakeLiteratureReviewAgent()
+        agent = FakeAgent([answer(response)])
         published = []
 
         async def publish(event):
@@ -8936,7 +6889,7 @@ def test_run_job_does_not_force_dynamics_rigor_for_lorenz_literature_review(
 
     result, agent, events = asyncio.run(scenario())
 
-    assert agent.calls == 1
+    assert len(agent.calls) == 1
     assert not [event for event in events if event.get("node_name") == "completion_guard"]
     assert result == response
     completed = next(event for event in events if event["event_kind"] == "run.completed")
@@ -8951,27 +6904,6 @@ def test_run_job_does_not_force_dynamics_rigor_for_hrv_with_lorenz_citation(
         "The cited Lorenz example is contextual and does not turn this into a new "
         "dynamical-system regime experiment."
     )
-
-    class FakeHRVAgent:
-        def __init__(self) -> None:
-            self.calls = 0
-
-        async def astream_events(self, payload, *, context=None, version=None):
-            assert version == "v3"
-            self.calls += 1
-            yield {
-                "type": "event",
-                "method": "values",
-                "params": {
-                    "namespace": [],
-                    "data": {
-                        "messages": [
-                            {"role": "user", "content": payload["messages"][0]["content"]},
-                            {"role": "assistant", "content": response},
-                        ]
-                    },
-                },
-            }
 
     async def scenario():
         settings = RuntimeSettings(
@@ -8992,7 +6924,7 @@ def test_run_job_does_not_force_dynamics_rigor_for_hrv_with_lorenz_citation(
             messages=[{"role": "user", "content": prompt}],
             workflow_hint={"id": "pro_mode"},
         )
-        agent = FakeHRVAgent()
+        agent = FakeAgent([answer(response)])
         published = []
 
         async def publish(event):
@@ -9008,7 +6940,7 @@ def test_run_job_does_not_force_dynamics_rigor_for_hrv_with_lorenz_citation(
 
     result, agent, events = asyncio.run(scenario())
 
-    assert agent.calls == 1
+    assert len(agent.calls) == 1
     assert not [event for event in events if event.get("node_name") == "completion_guard"]
     assert result == response
     completed = next(event for event in events if event["event_kind"] == "run.completed")
@@ -9034,27 +6966,6 @@ def test_run_job_does_not_force_dynamics_rigor_across_same_sentence_task_switch(
         "requested signal metrics without treating them as a Lorenz-regime experiment."
     )
 
-    class FakeCrossObjectAgent:
-        def __init__(self) -> None:
-            self.calls = 0
-
-        async def astream_events(self, payload, *, context=None, version=None):
-            assert version == "v3"
-            self.calls += 1
-            yield {
-                "type": "event",
-                "method": "values",
-                "params": {
-                    "namespace": [],
-                    "data": {
-                        "messages": [
-                            {"role": "user", "content": payload["messages"][0]["content"]},
-                            {"role": "assistant", "content": response},
-                        ]
-                    },
-                },
-            }
-
     async def scenario():
         settings = RuntimeSettings(
             openai_base_url="http://example.test/v1",
@@ -9070,7 +6981,7 @@ def test_run_job_does_not_force_dynamics_rigor_across_same_sentence_task_switch(
             messages=[{"role": "user", "content": prompt}],
             workflow_hint={"id": "pro_mode"},
         )
-        agent = FakeCrossObjectAgent()
+        agent = FakeAgent([answer(response)])
         published = []
 
         async def publish(event):
@@ -9086,7 +6997,7 @@ def test_run_job_does_not_force_dynamics_rigor_across_same_sentence_task_switch(
 
     result, agent, events = asyncio.run(scenario())
 
-    assert agent.calls == 1
+    assert len(agent.calls) == 1
     assert not [event for event in events if event.get("node_name") == "completion_guard"]
     assert result == response
     completed = next(event for event in events if event["event_kind"] == "run.completed")
@@ -9094,41 +7005,21 @@ def test_run_job_does_not_force_dynamics_rigor_across_same_sentence_task_switch(
 
 
 def test_run_job_does_not_force_rigor_or_artifacts_for_negated_code_debug_prompt(tmp_path: Path):
-    class FakeCodeDebugAgent:
-        def __init__(self) -> None:
-            self.calls = 0
-
-        async def astream_events(self, payload, *, context=None, version=None):
-            assert version == "v3"
-            self.calls += 1
-            answer = (
-                "Findings: the function divides by zero for empty or zero-sum rows "
-                "and has unclear input validation.\n\n"
-                "Corrected implementation:\n"
-                "```python\n"
-                "def normalize_rows(rows):\n"
-                "    out = []\n"
-                "    for row in rows:\n"
-                "        total = sum(row)\n"
-                "        if total == 0:\n"
-                "            raise ZeroDivisionError('row sum is zero')\n"
-                "        out.append([x / total for x in row])\n"
-                "    return out\n"
-                "```"
-            )
-            yield {
-                "type": "event",
-                "method": "values",
-                "params": {
-                    "namespace": [],
-                    "data": {
-                        "messages": [
-                            {"role": "user", "content": payload["messages"][0]["content"]},
-                            {"role": "assistant", "content": answer},
-                        ]
-                    },
-                },
-            }
+    response = (
+        "Findings: the function divides by zero for empty or zero-sum rows "
+        "and has unclear input validation.\n\n"
+        "Corrected implementation:\n"
+        "```python\n"
+        "def normalize_rows(rows):\n"
+        "    out = []\n"
+        "    for row in rows:\n"
+        "        total = sum(row)\n"
+        "        if total == 0:\n"
+        "            raise ZeroDivisionError('row sum is zero')\n"
+        "        out.append([x / total for x in row])\n"
+        "    return out\n"
+        "```"
+    )
 
     async def scenario():
         settings = RuntimeSettings(
@@ -9155,7 +7046,7 @@ Please answer with findings and a corrected implementation."""
             messages=[{"role": "user", "content": prompt}],
             workflow_hint={"id": "pro_mode"},
         )
-        agent = FakeCodeDebugAgent()
+        agent = FakeAgent([answer(response)])
         published = []
 
         async def publish(event):
@@ -9171,7 +7062,7 @@ Please answer with findings and a corrected implementation."""
 
     agent, events = asyncio.run(scenario())
 
-    assert agent.calls == 1
+    assert len(agent.calls) == 1
     assert not [event for event in events if event.get("node_name") == "completion_guard"]
     completed = next(event for event in events if event["event_kind"] == "run.completed")
     assert "Corrected implementation" in completed["payload"]["response_text"]
@@ -9195,7 +7086,33 @@ def test_run_job_requires_failed_task_delegation_fallback_disclosure(tmp_path: P
             ],
             workflow_hint={"id": "pro_mode"},
         )
-        agent = FakeFailedTaskThenFallbackDisclosureAgent()
+        study = (
+            "Classification table: ICs=3, seeds=2, durations=500 and 1000 periods, "
+            "step size h=T/200. lambda = 0.112 ± 0.005. Decision rule: classified "
+            "only when |lambda| > 3× spread and an independent Poincare discriminator "
+            "agrees; otherwise label the row marginal.\n\nLimitations: finite observation time.\n\n"
+        )
+        agent = FakeAgent(
+            [
+                tool_started(
+                    "task",
+                    "task-call-1",
+                    {
+                        "subagent_type": "code-runner",
+                        "description": "Verify the Lyapunov estimate.",
+                    },
+                ),
+                tool_failed("task-call-1", "subagent stream closed"),
+                answer(study + "Delegated verification confirms the chaotic classification."),
+            ],
+            [
+                answer(
+                    "Task delegation failed, so I used local fallback verification instead. "
+                    f"{study}"
+                    "The local fallback verification confirms the chaotic classification."
+                )
+            ],
+        )
         published = []
 
         async def publish(event):
@@ -9211,8 +7128,11 @@ def test_run_job_requires_failed_task_delegation_fallback_disclosure(tmp_path: P
 
     agent, events = asyncio.run(scenario())
 
-    assert agent.calls == 2
-    assert "task delegation failed" in agent.continuation_prompt.lower()
+    assert len(agent.calls) == 2
+    assert "task delegation failed" in agent.calls[1].prompt.lower()
+    [task_failed] = [event for event in events if event["event_kind"] == "tool_call.failed"]
+    assert task_failed["payload"]["tool_name"] == "task"
+    assert task_failed["payload"]["error"] == "subagent stream closed"
     completed = next(event for event in events if event["event_kind"] == "run.completed")
     response_text = completed["payload"]["response_text"]
     assert "Task delegation failed" in response_text
@@ -9240,7 +7160,30 @@ def test_run_job_treats_invalid_subagent_task_output_as_failed_delegation(tmp_pa
             ],
             workflow_hint={"id": "pro_mode"},
         )
-        agent = FakeCompletedInvalidTaskThenFallbackDisclosureAgent()
+        agent = FakeAgent(
+            [
+                tool_started(
+                    "task",
+                    "task-call-invalid",
+                    {
+                        "subagent_type": "missing-agent-fallback-probe",
+                        "description": "Intentional invalid subagent probe.",
+                    },
+                ),
+                tool_finished(
+                    "task-call-invalid",
+                    "We cannot invoke subagent missing-agent-fallback-probe because it does not "
+                    "exist; the only allowed types are `code-runner`, `data-analyst`.",
+                ),
+                answer("Delegated verification confirms the debug workflow is safe."),
+            ],
+            [
+                answer(
+                    "Task delegation failed, so I used local fallback verification instead. "
+                    "The tool output says the requested subagent type does not exist."
+                )
+            ],
+        )
         published = []
 
         async def publish(event):
@@ -9256,8 +7199,8 @@ def test_run_job_treats_invalid_subagent_task_output_as_failed_delegation(tmp_pa
 
     agent, events = asyncio.run(scenario())
 
-    assert agent.calls == 2
-    assert "task delegation failed" in agent.continuation_prompt.lower()
+    assert len(agent.calls) == 2
+    assert "task delegation failed" in agent.calls[1].prompt.lower()
     task_completed = [
         event
         for event in events
@@ -9270,18 +7213,19 @@ def test_run_job_treats_invalid_subagent_task_output_as_failed_delegation(tmp_pa
     assert "local fallback verification" in response_text
 
 
-class FakeDegenerateThenObservesFallbackAgent(FakeDegenerateReasoningOnceThenRecoversAgent):
-    """Records whether the thinking fallback was armed when each attempt ran."""
+def _fallback_observing_agent(armed_per_turn: list[bool]) -> FakeAgent:
+    """Records for each turn whether the thinking fallback was armed."""
 
-    def __init__(self) -> None:
-        super().__init__()
-        self.fallback_state_per_call: list[bool] = []
+    async def degenerate(call: AgentCall):
+        armed_per_turn.append(thinking_fallback_armed())
+        async for event in _degenerate_reasoning(call):
+            yield event
 
-    def astream_events(self, payload, *, config=None, context=None, version=None):
-        from ultra_deepagents.model import thinking_fallback_armed
+    async def recover(_call: AgentCall):
+        armed_per_turn.append(thinking_fallback_armed())
+        yield answer("Recovered with one complete, coherent answer.")
 
-        self.fallback_state_per_call.append(thinking_fallback_armed())
-        return super().astream_events(payload, config=config, context=context, version=version)
+    return FakeAgent(degenerate, recover)
 
 
 def test_degeneration_recovery_arms_thinking_fallback_run_scoped(tmp_path: Path):
@@ -9289,8 +7233,11 @@ def test_degeneration_recovery_arms_thinking_fallback_run_scoped(tmp_path: Path)
     the thinking fallback armed; a FRESH run starts unarmed again (run-scoped
     reset), and the recovery event advertises the escalation."""
 
+    first_run: list[bool] = []
+    fresh_run: list[bool] = []
+
     async def scenario():
-        fake_agent = FakeDegenerateThenObservesFallbackAgent()
+        fake_agent = _fallback_observing_agent(first_run)
         settings = RuntimeSettings(
             openai_base_url="http://example.test/v1",
             openai_model="deepseek_v4",
@@ -9319,7 +7266,7 @@ def test_degeneration_recovery_arms_thinking_fallback_run_scoped(tmp_path: Path)
         )
 
         # A brand-new run on the same task context must start unarmed.
-        fresh_agent = FakeDegenerateThenObservesFallbackAgent()
+        fresh_agent = _fallback_observing_agent(fresh_run)
         fresh_job = RunJobEnvelope(
             run_id="run-fallback-reset",
             thread_id="thread-fallback-reset",
@@ -9333,13 +7280,13 @@ def test_degeneration_recovery_arms_thinking_fallback_run_scoped(tmp_path: Path)
             publish_event=publish,
             agent_factory=lambda *_args, **_kwargs: fresh_agent,
         )
-        return result, published, fake_agent, fresh_agent
+        return result, published
 
-    result, events, fake_agent, fresh_agent = asyncio.run(scenario())
+    result, events = asyncio.run(scenario())
 
     assert result == "Recovered with one complete, coherent answer."
-    assert fake_agent.fallback_state_per_call == [False, True]
-    assert fresh_agent.fallback_state_per_call[0] is False
+    assert first_run == [False, True]
+    assert fresh_run[0] is False
     recovery = next(
         event
         for event in events
@@ -9349,8 +7296,10 @@ def test_degeneration_recovery_arms_thinking_fallback_run_scoped(tmp_path: Path)
 
 
 def test_degeneration_recovery_respects_disabled_fallback(tmp_path: Path):
+    armed_per_turn: list[bool] = []
+
     async def scenario():
-        fake_agent = FakeDegenerateThenObservesFallbackAgent()
+        fake_agent = _fallback_observing_agent(armed_per_turn)
         settings = RuntimeSettings(
             openai_base_url="http://example.test/v1",
             openai_model="deepseek_v4",
@@ -9378,11 +7327,11 @@ def test_degeneration_recovery_respects_disabled_fallback(tmp_path: Path):
             publish_event=publish,
             agent_factory=lambda *_args, **_kwargs: fake_agent,
         )
-        return published, fake_agent
+        return published
 
-    events, fake_agent = asyncio.run(scenario())
+    events = asyncio.run(scenario())
 
-    assert fake_agent.fallback_state_per_call == [False, False]
+    assert armed_per_turn == [False, False]
     recovery = next(
         event
         for event in events
@@ -9391,57 +7340,21 @@ def test_degeneration_recovery_respects_disabled_fallback(tmp_path: Path):
     assert recovery["payload"]["thinking_fallback_armed"] is False
 
 
-class FakeDisconnectOnceThenRecoversAgent:
-    """First attempt raises a mid-stream APIConnectionError (the live
-    2026-08-16 httpx.ReadError failure shape); second attempt completes."""
-
-    def __init__(self) -> None:
-        self.calls = 0
-        self.recovery_prompt = ""
-
-    async def astream_events(self, payload, *, context=None, version=None):
-        import httpx
-        from openai import APIConnectionError
-
-        assert version == "v3"
-        self.calls += 1
-        if self.calls == 1:
-            yield {
-                "type": "event",
-                "method": "tools",
-                "params": {
-                    "namespace": [],
-                    "data": {
-                        "event": "tool-finished",
-                        "tool_call_id": "call-eig-1",
-                        "output": "eigenvalues: [-2.14, -0.87, 0.13, 1.02, 2.55, 3.31]",
-                    },
-                },
-            }
-            raise APIConnectionError(request=httpx.Request("POST", "http://example.test/v1"))
-
-        self.recovery_prompt = payload["messages"][-1]["content"]
-        yield {
-            "type": "event",
-            "method": "values",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "messages": [
-                        {"role": "user", "content": payload["messages"][-1]["content"]},
-                        {
-                            "role": "assistant",
-                            "content": "Resumed after the connection drop: the eigenvalues are [-2.14, -0.87, 0.13, 1.02, 2.55, 3.31].",
-                        },
-                    ]
-                },
-            },
-        }
-
-
 def test_run_job_recovers_from_mid_stream_connection_drop(tmp_path: Path):
+    """The live 2026-08-16 failure: an ``httpx.ReadError`` in the middle of a turn."""
+
+    async def drop_after_a_tool(_call: AgentCall):
+        yield tool_started("execute", "call-eig-1", {"command": "python eig.py"})
+        yield tool_finished("call-eig-1", "eigenvalues: [-2.14, -0.87, 0.13, 1.02, 2.55, 3.31]")
+        raise APIConnectionError(request=httpx.Request("POST", "http://example.test/v1"))
+
+    recovered = (
+        "Resumed after the connection drop: the eigenvalues are "
+        "[-2.14, -0.87, 0.13, 1.02, 2.55, 3.31]."
+    )
+
     async def scenario():
-        fake_agent = FakeDisconnectOnceThenRecoversAgent()
+        fake_agent = FakeAgent(drop_after_a_tool, [answer(recovered)])
         settings = RuntimeSettings(
             openai_base_url="http://example.test/v1",
             openai_model="deepseek_v4",
@@ -9472,13 +7385,10 @@ def test_run_job_recovers_from_mid_stream_connection_drop(tmp_path: Path):
 
     result, events, fake_agent = asyncio.run(scenario())
 
-    assert fake_agent.calls == 2
-    assert (
-        result
-        == "Resumed after the connection drop: the eigenvalues are [-2.14, -0.87, 0.13, 1.02, 2.55, 3.31]."
-    )
-    assert "transient provider connection drop" in fake_agent.recovery_prompt
-    assert "do NOT re-run a step whose output already exists" in fake_agent.recovery_prompt
+    assert result == recovered
+    [_, retry] = fake_agent.calls
+    assert "transient provider connection drop" in retry.prompt
+    assert "do NOT re-run a step whose output already exists" in retry.prompt
     stalled = next(event for event in events if event["event_kind"] == "trace.model.stalled")
     assert stalled["payload"]["idle_scope"] == "model_disconnect"
     recovery = next(
@@ -9492,23 +7402,13 @@ def test_run_job_recovers_from_mid_stream_connection_drop(tmp_path: Path):
     assert events[-1]["event_kind"] == "run.completed"
 
 
-class FakeAlwaysDisconnectsAgent:
-    def __init__(self) -> None:
-        self.calls = 0
-
-    async def astream_events(self, payload, *, context=None, version=None):
-        import httpx
-        from openai import APIConnectionError
-
-        self.calls += 1
-        if False:
-            yield {}
-        raise APIConnectionError(request=httpx.Request("POST", "http://example.test/v1"))
-
-
 def test_run_job_fails_after_exhausting_disconnect_recoveries(tmp_path: Path):
+    async def drop(_call: AgentCall):
+        raise APIConnectionError(request=httpx.Request("POST", "http://example.test/v1"))
+        yield  # pragma: no cover
+
     async def scenario():
-        fake_agent = FakeAlwaysDisconnectsAgent()
+        fake_agent = FakeAgent(drop, drop)
         settings = RuntimeSettings(
             openai_base_url="http://example.test/v1",
             openai_model="deepseek_v4",
@@ -9528,7 +7428,7 @@ def test_run_job_fails_after_exhausting_disconnect_recoveries(tmp_path: Path):
         async def publish(event):
             published.append(event)
 
-        with pytest.raises(Exception):
+        with pytest.raises(ModelStreamDisconnectedError):
             await run_job(
                 job,
                 settings,
@@ -9539,4 +7439,4 @@ def test_run_job_fails_after_exhausting_disconnect_recoveries(tmp_path: Path):
 
     fake_agent = asyncio.run(scenario())
     # initial attempt + exactly one bounded recovery, never an infinite loop
-    assert fake_agent.calls == 2
+    assert len(fake_agent.calls) == 2

@@ -110,11 +110,3 @@ var errNgffServiceNotConfigured = errors.New(
 	"this resource is an OME-Zarr served by the ngff-service, which is not configured for this " +
 		"control plane (set ULTRA_CONTROL_NGFF_SERVICE_URL); it cannot be rendered via libbioimage",
 )
-
-// ngffDeps returns a copy of deps with ImageServiceURL pointed at the ngff-service, so
-// the existing proxy helpers (cache, backpressure, fallback) route to it unchanged.
-func (deps ServerDeps) ngffDeps() ServerDeps {
-	d := deps
-	d.ImageServiceURL = deps.NgffServiceURL
-	return d
-}

@@ -46,6 +46,16 @@ func seedTextResource(t *testing.T, mem *store.MemoryStore, root, id, name, cont
 	}
 }
 
+func authedGet(t *testing.T, router http.Handler, path, user, org string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	req.Header.Set("X-Ultra-User-Id", user)
+	req.Header.Set("X-Ultra-Org-Id", org)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	return rec
+}
+
 func TestResourceTextHeadBoundedWindow(t *testing.T) {
 	t.Parallel()
 	mem := store.NewMemoryStore()
@@ -59,7 +69,7 @@ func TestResourceTextHeadBoundedWindow(t *testing.T) {
 	body := []byte(sb.String())
 	seedTextResource(t, mem, root, "txt-1", "notes.txt", "text/plain", "document", body)
 
-	rec := analysisAuthedGet(t, router, "/v2/resources/txt-1/text-head?max_bytes=1024", textViewerUser, textViewerOrg)
+	rec := authedGet(t, router, "/v2/resources/txt-1/text-head?max_bytes=1024", textViewerUser, textViewerOrg)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -90,7 +100,7 @@ func TestResourceTextHeadBoundedWindow(t *testing.T) {
 		t.Fatalf("approx_total_lines %d should be >= window line_count %d", resp.ApproxTotalLines, resp.LineCount)
 	}
 	// Loading from next_offset should advance.
-	rec2 := analysisAuthedGet(t, router, fmt.Sprintf("/v2/resources/txt-1/text-head?max_bytes=1024&offset=%d", resp.NextOffset), textViewerUser, textViewerOrg)
+	rec2 := authedGet(t, router, fmt.Sprintf("/v2/resources/txt-1/text-head?max_bytes=1024&offset=%d", resp.NextOffset), textViewerUser, textViewerOrg)
 	var resp2 resourceTextHeadResponse
 	if err := json.Unmarshal(rec2.Body.Bytes(), &resp2); err != nil {
 		t.Fatalf("decode page2: %v", err)
@@ -112,7 +122,7 @@ func TestResourceTextHeadFullSmallFile(t *testing.T) {
 	body := []byte("{\n  \"a\": 1,\n  \"b\": true\n}\n")
 	seedTextResource(t, mem, root, "json-1", "config.json", "application/json", "document", body)
 
-	rec := analysisAuthedGet(t, router, "/v2/resources/json-1/text-head", textViewerUser, textViewerOrg)
+	rec := authedGet(t, router, "/v2/resources/json-1/text-head", textViewerUser, textViewerOrg)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -147,7 +157,7 @@ func TestResourceCsvRowsCursorPagination(t *testing.T) {
 	}
 	seedTextResource(t, mem, root, "csv-1", "data.csv", "text/csv", "table", []byte(sb.String()))
 
-	rec := analysisAuthedGet(t, router, "/v2/resources/csv-1/csv/rows?limit=4", textViewerUser, textViewerOrg)
+	rec := authedGet(t, router, "/v2/resources/csv-1/csv/rows?limit=4", textViewerUser, textViewerOrg)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -172,7 +182,7 @@ func TestResourceCsvRowsCursorPagination(t *testing.T) {
 	}
 
 	// Cursor to the next page.
-	rec2 := analysisAuthedGet(t, router, fmt.Sprintf("/v2/resources/csv-1/csv/rows?limit=4&offset_bytes=%d", page1.NextOffsetBytes), textViewerUser, textViewerOrg)
+	rec2 := authedGet(t, router, fmt.Sprintf("/v2/resources/csv-1/csv/rows?limit=4&offset_bytes=%d", page1.NextOffsetBytes), textViewerUser, textViewerOrg)
 	var page2 resourceCsvRowsResponse
 	if err := json.Unmarshal(rec2.Body.Bytes(), &page2); err != nil {
 		t.Fatalf("decode page2: %v", err)
@@ -194,7 +204,7 @@ func TestResourceCsvRowsQuoteAwareNewlines(t *testing.T) {
 	body := "id,note\n1,\"line one\nline two\"\n2,plain\n"
 	seedTextResource(t, mem, root, "csv-q", "notes.csv", "text/csv", "table", []byte(body))
 
-	rec := analysisAuthedGet(t, router, "/v2/resources/csv-q/csv/rows?limit=10", textViewerUser, textViewerOrg)
+	rec := authedGet(t, router, "/v2/resources/csv-q/csv/rows?limit=10", textViewerUser, textViewerOrg)
 	var page resourceCsvRowsResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
 		t.Fatalf("decode: %v", err)
@@ -222,7 +232,7 @@ func TestResourceCsvRowsSemicolonDelimiterAcrossPages(t *testing.T) {
 
 	// Page 1 sniffs ';'. Page 2 omits the delimiter param entirely — the server must
 	// still sniff ';' from the continuation window, not fall back to comma.
-	rec1 := analysisAuthedGet(t, router, "/v2/resources/semi-1/csv/rows?limit=3", textViewerUser, textViewerOrg)
+	rec1 := authedGet(t, router, "/v2/resources/semi-1/csv/rows?limit=3", textViewerUser, textViewerOrg)
 	var page1 resourceCsvRowsResponse
 	if err := json.Unmarshal(rec1.Body.Bytes(), &page1); err != nil {
 		t.Fatalf("decode page1: %v", err)
@@ -230,7 +240,7 @@ func TestResourceCsvRowsSemicolonDelimiterAcrossPages(t *testing.T) {
 	if page1.Delimiter != ";" {
 		t.Fatalf("page1 delimiter = %q, want ;", page1.Delimiter)
 	}
-	rec2 := analysisAuthedGet(t, router, fmt.Sprintf("/v2/resources/semi-1/csv/rows?limit=3&offset_bytes=%d", page1.NextOffsetBytes), textViewerUser, textViewerOrg)
+	rec2 := authedGet(t, router, fmt.Sprintf("/v2/resources/semi-1/csv/rows?limit=3&offset_bytes=%d", page1.NextOffsetBytes), textViewerUser, textViewerOrg)
 	var page2 resourceCsvRowsResponse
 	if err := json.Unmarshal(rec2.Body.Bytes(), &page2); err != nil {
 		t.Fatalf("decode page2: %v", err)
@@ -257,7 +267,7 @@ func TestResourceCsvRowsLastRecordReachableWithoutTrailingNewline(t *testing.T) 
 	collected := [][]string{}
 	offset := int64(0)
 	for guard := 0; guard < 10; guard++ {
-		rec := analysisAuthedGet(t, router, fmt.Sprintf("/v2/resources/tail-1/csv/rows?limit=2&offset_bytes=%d", offset), textViewerUser, textViewerOrg)
+		rec := authedGet(t, router, fmt.Sprintf("/v2/resources/tail-1/csv/rows?limit=2&offset_bytes=%d", offset), textViewerUser, textViewerOrg)
 		var page resourceCsvRowsResponse
 		if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
 			t.Fatalf("decode: %v", err)
@@ -286,7 +296,7 @@ func TestResourceCsvRowsTabDelimiterFromExtension(t *testing.T) {
 	body := "id\tname\n1\talpha\n2\tbeta\n"
 	seedTextResource(t, mem, root, "tsv-1", "data.tsv", "text/tab-separated-values", "table", []byte(body))
 
-	rec := analysisAuthedGet(t, router, "/v2/resources/tsv-1/csv/rows", textViewerUser, textViewerOrg)
+	rec := authedGet(t, router, "/v2/resources/tsv-1/csv/rows", textViewerUser, textViewerOrg)
 	var page resourceCsvRowsResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
 		t.Fatalf("decode: %v", err)
@@ -343,7 +353,7 @@ func TestResourceClassificationRepairOnRead(t *testing.T) {
 		{"oct-1", "text/csv", "table"},
 		{"oct-2", "application/json", "document"},
 	} {
-		rec := analysisAuthedGet(t, router, "/v2/resources/"+tc.id, textViewerUser, textViewerOrg)
+		rec := authedGet(t, router, "/v2/resources/"+tc.id, textViewerUser, textViewerOrg)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s status = %d, body=%s", tc.id, rec.Code, rec.Body.String())
 		}
@@ -373,7 +383,7 @@ func TestResourceTextHeadCrossUserDenied(t *testing.T) {
 
 	seedTextResource(t, mem, root, "priv-1", "secret.csv", "text/csv", "table", []byte("a,b\n1,2\n"))
 
-	rec := analysisAuthedGet(t, router, "/v2/resources/priv-1/text-head", "intruder", "other-org")
+	rec := authedGet(t, router, "/v2/resources/priv-1/text-head", "intruder", "other-org")
 	if rec.Code == http.StatusOK {
 		t.Fatalf("cross-user text-head should not return 200; got body=%s", rec.Body.String())
 	}

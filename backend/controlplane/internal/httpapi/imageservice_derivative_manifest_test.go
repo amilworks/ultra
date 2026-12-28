@@ -498,7 +498,7 @@ func TestIntrinsicDerivativeCapabilityLimitationFallsBackWithoutRepair(t *testin
 		Store:           mem,
 		UploadRoot:      root,
 		ImageServiceURL: imageSvc.URL,
-		DataAgentJobs:   bus,
+		ImageJobs:       bus,
 	})
 	fileID := uploadNamedFileForProxyTest(t, router, "repair.bin", testPNGBytes(t, 4, 4))
 	record := uploadedResourceRecordForTest(t, mem, fileID)
@@ -516,7 +516,7 @@ func TestIntrinsicDerivativeCapabilityLimitationFallsBackWithoutRepair(t *testin
 		t.Fatalf("tile status=%d body=%s", recorder.Code, recorder.Body.String())
 	}
 	select {
-	case job := <-bus.DataAgentJobs():
+	case job := <-bus.ImageJobs():
 		t.Fatalf("intrinsic capability limitation scheduled futile repair: %+v", job)
 	default:
 	}
@@ -531,10 +531,10 @@ func TestDerivativeCapabilityContractCorruptionEnqueuesRepair(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(viewerInfo)
 	}))
 	defer imageSvc.Close()
-	pub := &recordingDataAgentJobPublisher{}
+	pub := &recordingImageJobPublisher{}
 	deps := ServerDeps{
 		ImageServiceURL: imageSvc.URL,
-		DataAgentJobs:   pub,
+		ImageJobs:       pub,
 	}
 
 	if path, _, compatible := deps.compatibleDerivedPyramid(

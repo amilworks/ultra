@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 )
 
 // Bundle uploads: directory-shaped special formats (OME-Zarr) arrive as a SET of upload
@@ -25,13 +26,13 @@ import (
 // list and stored on the session metadata, so the per-file complete handler and the
 // finalize step agree on the bundle id + on-disk layout.
 
-const bundlesDirName = "bundles"
+const bundlesDirName = resources.BundlesDir
 
 const (
 	resourceTreeIdentitySchema = "ultra.resource-tree-identity.v1"
 	treeManifestSchema         = "ultra.tree-manifest.v1"
 	canonicalJSONSchema        = "ultra.canonical-json.v1"
-	treeManifestPath           = ".ultra/tree-manifest.json"
+	treeManifestPath           = resources.TreeManifestPath
 	treeIdentityScope          = "all_regular_files_except_tree_manifest"
 )
 
@@ -207,10 +208,34 @@ func bundleMemberTarget(root string, session domain.UploadSessionRecord, file do
 	}
 	bundleRoot := filepath.Join(root, bundlesDirName, b.ID)
 	dest := filepath.Join(bundleRoot, safeRel)
-	if !pathIsUnderRoot(bundleRoot, dest) {
+	if !resources.PathIsUnderRoot(bundleRoot, dest) {
 		return "", bundleInfo{}, false
 	}
 	return dest, b, true
+}
+
+// bundleMemberRecord answers for a file inside a folder upload: the folder is the resource, not the file.
+func bundleMemberRecord(session domain.UploadSessionRecord, file domain.UploadSessionFileRecord, bundle bundleInfo, principal requestPrincipal) uploadedFileRecord {
+	return uploadedFileRecord{
+		FileID:       bundle.ID,
+		OriginalName: bundle.Name,
+		ContentType:  "application/octet-stream",
+		SizeBytes:    file.SizeBytes,
+		SHA256:       file.ComputedSHA256,
+		ProjectID:    session.ProjectID,
+		Principal:    principal.record(),
+	}
+}
+
+// uploadResourceCount is how many resources the files of an upload become: one per folder and one per other file.
+func uploadResourceCount(files []domain.UpsertUploadSessionFileInput, bundles map[string]bundleInfo) int {
+	count := len(bundles)
+	for _, file := range files {
+		if _, member := bundles[firstPathSegment(file.RelativePath)]; !member {
+			count++
+		}
+	}
+	return count
 }
 
 // bundleFinalizeReHashMaxTotalBytes is the total bundle size at or below which

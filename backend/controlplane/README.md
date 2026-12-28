@@ -25,6 +25,8 @@ make control-integration
 
 The control plane also runs an enabled-by-default expired-lease recovery loop. Configure it with `ULTRA_CONTROL_RUN_RECOVERY_ENABLED`, `ULTRA_CONTROL_RUN_RECOVERY_INTERVAL_SECONDS`, and `ULTRA_CONTROL_RUN_RECOVERY_BATCH_LIMIT`. The loop only requeues non-terminal runs whose Go-owned worker lease has expired, so a browser refresh or worker crash does not strand an autonomous chat while active workers keep their lease.
 
+Once an hour the server removes the pieces of uploads that are over: finished, cancelled, or without activity for a week. An upload that rested that long is cancelled first, so a browser that comes back starts it anew. The pieces of a file whose stored copy is missing or cut off stay, and the log names them. One pass handles at most 1,000 uploads and takes at most ten minutes.
+
 Notes rollout is deliberately fail-closed. All three gates default to `false` when absent: `ULTRA_CONTROL_NOTES_REQUIRE_EXPECTED_REVISION` makes browser PATCH require the revision it read, `ULTRA_CONTROL_MODEL_NOTES_READ_ENABLED` enables bounded run-scoped search/read, and `ULTRA_CONTROL_MODEL_NOTES_PROPOSALS_ENABLED` enables proposal review surfaces. Proposal creation and commit additionally require strict revision enforcement even if the proposal flag is accidentally enabled early. Values are read at control-plane startup and only explicit `true`, `1`, `on`, `yes`, or `enabled` turns a gate on.
 
 Both model gates are exposed read-only as `features.model_notes_read` and `features.model_notes_proposals` from `/v1/config/public` and `/v2/config/public`; proposal availability is reported only when strict revision enforcement is active. Creating a new run with `selection_context.note_access` returns `503` while model reads are disabled. A matching idempotent replay of an already-created Notes run remains available during rollback or a kill-switch event and is reconciled against its stored canonical Note revisions instead of rereading mutable or deleted Notes. Notes access is a dedicated private-context run mode and cannot currently be combined with selected files, resources, datasets, knowledge, workflows, or tools. `allow_append_proposal` only lets the model create a browser-review proposal; it is never write authority by itself.
@@ -50,11 +52,15 @@ cd backend/controlplane
 ULTRA_CONTROL_TEST_NATS_URL=nats://127.0.0.1:4223 go test ./internal/eventbus -run TestNATSBusPublishesJobAndRunEvent -count=1
 ```
 
+Without these addresses the tests that need a server are skipped. Set `ULTRA_CONTROL_TEST_REQUIRE_SERVICES=1` where both servers are meant to be there, as in CI: a missing address then fails the test.
+
 The NATS integration gate also verifies deterministic `Nats-Msg-Id` retry deduplication for jobs, worker events, and cancellation signals so uncertain publish retries do not enqueue duplicate autonomous work.
 
 ## Contract
 
-The public contract lives in `api/openapi.yaml`. Regenerate Go types and sqlc queries with:
+The public contract lives in `api/openapi.yaml`. It is written by hand; the tests in `internal/openapi` compare it with the router.
+
+Regenerate the sqlc queries after a change of `internal/store/schema.sql` or `internal/store/queries.sql` with:
 
 ```bash
 make control-generate

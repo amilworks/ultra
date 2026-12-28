@@ -1,8 +1,8 @@
 # Control plane architecture & conventions
 
 Module `github.com/amilworks/bisque-ultra/backend/controlplane`, Go 1.25.0.
-Deps: chi/v5, pgx/v5, nats.go v1.52.0, oapi-codegen runtime, kin-openapi, workos-go/v8,
-x/sync (singleflight). Pure Go, `CGO_ENABLED=0`.
+Deps: chi/v5, pgx/v5, nats.go v1.52.0, workos-go/v8, x/sync (singleflight), kin-openapi
+(tests only). Pure Go, `CGO_ENABLED=0`.
 
 Historical implementation map from 2026-07-04. Resolve symbols in current code
 before relying on a default, line number, or claim about what is absent. Package
@@ -12,15 +12,13 @@ manifests and executable tests override version snapshots here.
 
 ```
 cmd/ultra-control          → app, config          (main.go; subcommands: serve [default], migrate)
-internal/app               → config, domain, eventbus, httpapi, runcontrol, store, worker
+internal/app               → config, domain, eventbus, httpapi, runcontrol, store
 internal/httpapi           → domain, eventbus, runcontrol, store, chi
 internal/runcontrol        → domain, eventbus, store
 internal/store (+store/sqlc generated) → domain, pgx
 internal/eventbus          → domain only
 internal/domain            → stdlib only
-internal/latency           → stdlib only (SLO constants, asserted by tests)
-internal/openapi           → generated; imported by NOTHING in production (tests only)
-internal/worker            → StubWorker (local-memory mode) + in-process DataAgentWorker
+internal/openapi           → tests only: the contract checks of api/openapi.yaml
 ```
 
 ALL wiring/DI happens in `app.New(cfg)` (app.go:44-294): store selection (Postgres if
@@ -40,7 +38,8 @@ is the logging convention everywhere — no logger injection, no metrics library
   Unimplemented endpoints: `deps.handleNotConfigured("...")`, not 404.
 - Handler shape: `func (deps ServerDeps) handleX(w http.ResponseWriter, r *http.Request)`
   — value receiver on ServerDeps; first line `if !deps.ready(w) { return }` (503 when
-  store/runs not configured). Path params: `chi.URLParam(r, "run_id")`.
+  store/runs not configured). Path params: `chi.URLParam(r, "run_id")`, already decoded
+  by `decodePathParameters`; one that contains a slash is refused before the handler (400).
 - Decode: `decodeJSON(w, r, &target)` — MaxBytesReader 16MiB, rejects trailing JSON,
   413/400 written for you, returns bool.
 - Errors: `writeError(w, status, err)` → `{"error": "..."}`;
@@ -61,7 +60,7 @@ is the logging convention everywhere — no logger injection, no metrics library
 ## Auth model
 
 Resolved by `deps.principalFromRequest(r, fallback)` → `requestPrincipal{UserID, OrgID, Role}`.
-Priority: worker-run principal → worker-data-agent principal → WorkOS cookie → dev
+Priority: worker-run principal → video-frame principal → WorkOS cookie → dev
 headers/cookie → `"local-user"`.
 
 - **Worker token**: `X-Ultra-Worker-Token` or `Authorization: Bearer` vs
@@ -70,7 +69,7 @@ headers/cookie → `"local-user"`.
   falls through to user scoping. Worker-allowed endpoints are whitelisted by
   method+regex (`isWorkerScopedEndpoint`). Worker requests are anchored to the run
   owner via `X-Ultra-Run-Id` (`workerRunPrincipal`) so staged files land in the owning
-  user's catalog; data-agent endpoints take `X-Ultra-User-Id` explicitly.
+  user's catalog; the frame route of the image worker takes `X-Ultra-User-Id` explicitly.
 - **WorkOS** (prod, `ULTRA_CONTROL_AUTH_PROVIDER=workos`): sealed cookie
   `ultra_workos_session` (7d) + PKCE state cookie (10m); refresh via singleflight +
   1-minute sha256-keyed grace cache (WorkOS rotates single-use refresh tokens);
@@ -95,7 +94,7 @@ headers/cookie → `"local-user"`.
   + type assertion (`deps.Store.(accountStore)` pattern — httpapi declares dozens).
 - sqlc: schema `internal/store/schema.sql`, queries `internal/store/queries.sql`,
   output `internal/store/sqlc` (committed). Regenerate with `make control-generate`
-  (sqlc v1.31.1 + oapi-codegen v2.7.0 pinned via `go run ...@version`). Query naming
+  (sqlc v1.31.1 pinned via `go run ...@version`). Query naming
   `-- name: X :one|:many|:exec`; tenant variants suffixed `ForUser`/`ForOwner`.
   Usage is mixed: `s.queries.X(...)` for simple queries; newer/complex SQL inline via
   `s.pool.QueryRow/Exec` with `pgx.CollectOneRow(rows, pgx.RowToStructByName[...])`;
@@ -121,12 +120,10 @@ headers/cookie → `"local-user"`.
 ## OpenAPI — NOT spec-first
 
 Handlers and routes are 100% hand-written in httpapi. `api/openapi.yaml` is
-documentation-as-contract, enforced by tests: `openapi_test.go` requires every
-frontend-used `/v2` path (parsed from `frontend/src/lib/api.ts`) to be documented,
-plus a required list of paths/`V2Xxx` schema names. `internal/openapi/generated.gen.go`
-is generated (`chi-server: true, strict-server: true, embedded-spec: true`) and
-committed but imported only by its own test — keep it compiling via
-`make control-generate` after spec edits.
+documentation-as-contract, also written by hand, and enforced by the tests in
+`internal/openapi`: it must be a valid document, name exactly the routes of
+`NewRouter`, and name every `/v2` path in `frontend/src/lib/api.ts`. Nothing is
+generated from it.
 
 ## Config
 
@@ -141,8 +138,8 @@ captioning, NIfTI decompress, etc.).
 
 Key defaults: HTTP `127.0.0.1:8088` (container: `0.0.0.0:8000`); stream `ULTRA_RUNS`;
 subjects `ultra.runs.jobs` / `ultra.runs.events` / `ultra.runs.cancel` /
-`ultra.data_agent.jobs`; ingest consumer `ultra-control-event-ingest`; worker durables
-`ultra-deepagents-worker` / `ultra-data-agent-worker`; partitions 64 (env chain
+`ultra.data_agent.jobs` (image jobs) / `ultra.training.jobs`; ingest consumer
+`ultra-control-event-ingest`; worker durable `ultra-deepagents-worker`; partitions 64 (env chain
 `ULTRA_NATS_EVENT_PARTITIONS` → `ULTRA_CONTROL_NATS_EVENT_PARTITIONS` — deliberately
 mirrors the Python worker so one var keeps both sides agreeing); retention 72h/8GiB;
 DB pool max 8; run recovery on (30s interval); retention GC OFF by default (deletes
@@ -156,8 +153,7 @@ data); delta TTL 0 = disabled.
   append SQL (postgres.go ~1925) — keep them in sync.
 - Errors: wrap with `fmt.Errorf("context: %w", err)`; classify with
   `errors.Is/As` against sentinels (`store.ErrNotFound`, `store.ErrConflict`,
-  `runcontrol.ErrRunEventPredecessorPending`, `runcontrol.ErrRunEventFanoutUnavailable`,
-  `worker.ErrDataAgentJobLeaseConflict/Lost`).
+  `runcontrol.ErrRunEventPredecessorPending`, `runcontrol.ErrRunEventFanoutUnavailable`).
 - Context values only via typed key structs (`runEventGateBypassKey{}` pattern).
 - Concurrency: striped mutexes for idempotency (`[64]sync.Mutex` /
   `[128]sync.Mutex` in runcontrol), singleflight for shared expensive ops.
@@ -166,8 +162,6 @@ data); delta TTL 0 = disabled.
 
 ## Latency expectations
 
-`internal/latency/targets.go` holds SLO constants (e.g. `CreateRunAcceptedP95 = 200ms`)
-asserted by tests. If your change adds work to a hot path (run create, event ingest,
-event list), check whether a latency test pins it, and benchmark ingest changes
-(`BenchmarkIngestRunEventPostgres` — the consumer is serial per partition, so
-events/sec ≈ 1e9/(ns/op)).
+If your change adds work to a hot path (run create, event ingest, event list),
+benchmark ingest changes (`BenchmarkIngestRunEventPostgres` — the consumer is serial
+per partition, so events/sec ≈ 1e9/(ns/op)).

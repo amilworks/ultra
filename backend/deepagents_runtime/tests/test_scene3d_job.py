@@ -1,7 +1,8 @@
 """End-to-end derive: manifest schema, chunk bytes, poster, failure taxonomy.
 
-The slow test at the bottom runs the real 14,469,103-splat file. It is skipped unless
-``ULTRA_SCENE3D_REAL_PLY`` names it, because it reads 3.4 GB and takes minutes.
+Spark's native builder is not on a developer machine, so splat scenes run against
+:func:`stub_rad_builder`. The slow test at the bottom measures the real 14,469,103-splat
+file. It is skipped unless ``ULTRA_SCENE3D_REAL_PLY`` names it, because it reads 3.4 GB.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ import os
 import struct
 import sys
 import zipfile
+from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
@@ -31,7 +33,7 @@ from ultra_deepagents.imaging.derivative_manifest import (
     TransientDerivativeError,
 )
 from ultra_deepagents.scene3d import job as scene_job
-from ultra_deepagents.scene3d import ply, rad_lod, spark_encode
+from ultra_deepagents.scene3d import ply, poster, rad_lod, streaming
 from ultra_deepagents.scene3d.job import (
     MANIFEST_NAME,
     POSTER_NAME,
@@ -45,22 +47,49 @@ REAL_SPLAT_COUNT = 14_469_103
 REAL_SPLAT_STRIDE = 236
 
 
-def _derive(tmp_path, src, **options):
-    payload = src.read_bytes()
-    digest = hashlib.sha256(payload).hexdigest()
-    dst = tmp_path / "derived" / f"file-1__scene3d.v5.sha256-{digest}"
-    result = run_scene3d_derive_job(
-        {
-            "resource_id": "file-1",
-            "src_path": str(src),
-            "dst_dir": str(dst),
-            "source_sha256": digest,
-            "source_size_bytes": len(payload),
-            **options,
-        }
-    )
-    document = json.loads((dst / MANIFEST_NAME).read_text())
-    return result, document, dst
+def scene_payload(tmp_path, src, **options):
+    """The job the control plane publishes for ``src``."""
+    content = src.read_bytes()
+    digest = hashlib.sha256(content).hexdigest()
+    return {
+        "resource_id": "file-1",
+        "src_path": str(src),
+        "dst_dir": str(tmp_path / "derived" / f"file-1__scene3d.v5.sha256-{digest}"),
+        "source_sha256": digest,
+        "source_size_bytes": len(content),
+        "splat_delivery": "spark-rad-v1",
+        **options,
+    }
+
+
+def derive_scene(tmp_path, src, **options):
+    payload = scene_payload(tmp_path, src, **options)
+    result = run_scene3d_derive_job(payload)
+    dst = Path(payload["dst_dir"])
+    return result, json.loads((dst / MANIFEST_NAME).read_text()), dst
+
+
+def stub_rad_builder(monkeypatch):
+    """Stand in for Spark's native builder; returns the degrees it was asked to retain."""
+    degrees = []
+
+    def build(_source, directory, *, retained_sh_degree):
+        degrees.append(retained_sh_degree)
+        Path(directory, "scene-lod.rad").write_bytes(b"RAD header")
+        Path(directory, "scene-lod-0.radc").write_bytes(b"RAD page")
+        return rad_lod.RadLodResult(
+            header=rad_lod.RadArtifact("scene-lod.rad", 10),
+            chunks=[rad_lod.RadArtifact("scene-lod-0.radc", 8)],
+            method="bhatt-lod-quality",
+            builder_revision=rad_lod.RAD_BUILDER_REVISION,
+        )
+
+    monkeypatch.setattr(rad_lod, "build_paged_rad", build)
+    return degrees
+
+
+def read_failure(payload):
+    return json.loads(Path(failure_marker_path(payload["dst_dir"])).read_text())
 
 
 def _chunk_header(blob):
@@ -73,13 +102,20 @@ def _chunk_header(blob):
     return magic, version, flags, count, sh_degree, bbox_min, bbox_max, origin
 
 
-def test_splat_derive_emits_the_section_6_manifest(tmp_path):
+def test_splat_derive_emits_the_section_6_manifest_around_a_paged_rad_tree(tmp_path, monkeypatch):
+    degrees = stub_rad_builder(monkeypatch)
     src = write_postshot_splats(tmp_path / "scene.ply", count=5000)
 
-    result, document, dst = _derive(tmp_path, src, max_splats_per_chunk=800, tier_count=3)
+    result, document, dst = derive_scene(tmp_path, src)
 
+    # The fixture declares degree 3 but every higher band is zero, so the exact scan strips
+    # those empty texture planes.
+    assert degrees == [0]
     assert result["status"] == "succeeded"
+    assert result["chunk_count"] == 2
+    assert result["tier_count"] == 0
     assert document["schema"] == "ultra.scene3d.v1"
+    assert document["generator_revision"] == "scene3d-rad-v5"
     assert document["scene_kind"] == "splat"
     assert document["source"] == {
         "format": "ply",
@@ -118,25 +154,33 @@ def test_splat_derive_emits_the_section_6_manifest(tmp_path):
     assert document["service_urls"] == {
         "chunk": "/v2/uploads/file-1/scene3d/chunk/{index}",
         "download": "/v2/resources/file-1/download",
+        "lod": "/v2/uploads/file-1/scene3d/lod/scene-lod.rad",
     }
     layer = document["layers"][0]
     assert layer["type"] == "splats"
-    assert layer["encoding"] == "usx-v1"
+    assert layer["encoding"] == "spark-rad-v1"
     assert layer["total"] == 5000
     assert layer["activation_domain"] == "post"
     assert layer["source_frame"] == "source"
-    assert set(layer["quantization"]) == {
-        "center",
-        "scale",
-        "rotation",
-        "color",
-        "out_of_range_color_fraction",
-    }
-    assert sum(chunk["count"] for chunk in layer["chunks"]) == 5000
-    assert sorted(index for tier in layer["tiers"] for index in tier) == list(
-        range(len(layer["chunks"]))
-    )
+    assert layer["chunks"] == []
+    assert layer["tiers"] == []
+    assert layer["lod"]["method"] == "bhatt-lod-quality"
+    assert layer["lod"]["max_sh_degree"] == 0
+    assert layer["lod"]["header"] == {"name": "scene-lod.rad", "bytes": 10}
+    assert (dst / "scene-lod-0.radc").read_bytes() == b"RAD page"
     assert (dst / POSTER_NAME).exists()
+
+
+def test_a_redelivered_splat_job_reuses_the_committed_rad_tree(tmp_path, monkeypatch):
+    degrees = stub_rad_builder(monkeypatch)
+    src = write_postshot_splats(tmp_path / "scene.ply", count=500)
+    derive_scene(tmp_path, src)
+
+    reused, _document, _dst = derive_scene(tmp_path, src)
+
+    assert degrees == [0]  # built once
+    assert reused["reused"] is True
+    assert reused["chunk_count"] == 2
 
 
 def test_colmap_zip_with_multiple_models_fails_before_model_selection(tmp_path):
@@ -147,11 +191,7 @@ def test_colmap_zip_with_multiple_models_fails_before_model_selection(tmp_path):
             archive.writestr(f"{model}/images.bin", b"")
 
     with pytest.raises(DeterministicDerivativeError, match="ambiguous_colmap_models"):
-        run_scene3d_derive_job(
-            str(src),
-            str(tmp_path / "derived"),
-            resource_id="file-ambiguous",
-        )
+        derive_scene(tmp_path, src)
 
 
 def test_colmap_zip_discovery_is_case_insensitive(tmp_path):
@@ -164,149 +204,64 @@ def test_colmap_zip_discovery_is_case_insensitive(tmp_path):
     destination = tmp_path / "extracted"
     destination.mkdir()
 
-    assert scene_job._extract_colmap_zip(str(src), str(destination)) == str(
-        destination / "Sparse" / "0"
-    )
+    extracted = scene_job._extract_scene3d_zip(str(src), str(destination))
+
+    assert extracted.model_dir == str(destination / "Sparse" / "0")
 
 
-def test_production_splat_delivery_publishes_paged_quality_rad(tmp_path, monkeypatch):
-    src = write_postshot_splats(tmp_path / "scene.ply", count=5000)
-
-    def fake_build(_source, directory, *, retained_sh_degree):
-        # The fixture declares degree 3 but its full source contains only zero-valued
-        # higher bands, so the exact scan safely strips those empty texture planes.
-        assert retained_sh_degree == 0
-        root = os.fspath(directory)
-        with open(os.path.join(root, "scene-lod.rad"), "wb") as stream:
-            stream.write(b"RAD header")
-        with open(os.path.join(root, "scene-lod-0.radc"), "wb") as stream:
-            stream.write(b"RAD page")
-        return rad_lod.RadLodResult(
-            header=rad_lod.RadArtifact("scene-lod.rad", 10),
-            chunks=[rad_lod.RadArtifact("scene-lod-0.radc", 8)],
-            method="bhatt-lod-quality",
-            builder_revision=rad_lod.RAD_BUILDER_REVISION,
-        )
-
-    monkeypatch.setattr(scene_job.rad_lod, "build_paged_rad", fake_build)
-    result, document, dst = _derive(
-        tmp_path,
-        src,
-        max_splats_per_chunk=800,
-        tier_count=3,
-        splat_delivery="spark-rad-v1",
-    )
-
-    assert result["chunk_count"] == 2
-    assert result["tier_count"] == 0
-    assert document["generator_revision"] == "scene3d-rad-v5"
-    assert document["source"]["property_provenance"]["synthesized"] == []
-    assert document["source"]["property_provenance"]["omitted"] == [
-        f"f_rest_{index}" for index in range(45)
-    ]
-    layer = document["layers"][0]
-    assert layer["encoding"] == "spark-rad-v1"
-    assert layer["chunks"] == []
-    assert layer["tiers"] == []
-    assert layer["lod"]["method"] == "bhatt-lod-quality"
-    assert layer["lod"]["max_sh_degree"] == 0
-    assert layer["lod"]["header"] == {"name": "scene-lod.rad", "bytes": 10}
-    assert document["service_urls"]["lod"].endswith("/scene3d/lod/scene-lod.rad")
-    assert (dst / "scene-lod-0.radc").read_bytes() == b"RAD page"
-
-    def unexpected_rad_rederive(*_args, **_kwargs):
-        raise AssertionError("a committed RAD generation was derived twice")
-
-    monkeypatch.setattr(scene_job.rad_lod, "build_paged_rad", unexpected_rad_rederive)
-    payload = src.read_bytes()
-    reused = run_scene3d_derive_job(
-        {
-            "resource_id": "file-1",
-            "src_path": str(src),
-            "dst_dir": str(dst),
-            "source_sha256": hashlib.sha256(payload).hexdigest(),
-            "source_size_bytes": len(payload),
-            "splat_delivery": "spark-rad-v1",
-        }
-    )
-    assert reused["reused"] is True
-    assert reused["chunk_count"] == 2
-
-
-def test_production_splat_delivery_retains_a_band_populated_only_in_the_final_row(
-    tmp_path, monkeypatch
-):
+def test_a_band_populated_only_in_the_final_row_is_retained(tmp_path, monkeypatch):
+    degrees = stub_rad_builder(monkeypatch)
     count = 512
     f_rest = np.zeros((count, 45), np.float32)
-    f_rest[-1, 8] = 0.25  # first coefficient in degree 3, outside a tiny sample
+    f_rest[-1, 8] = 0.25  # the first coefficient of degree 3
     src = write_postshot_splats(tmp_path / "late-sh.ply", count=count, f_rest=f_rest)
 
-    def fake_build(_source, directory, *, retained_sh_degree):
-        assert retained_sh_degree == 3
-        root = os.fspath(directory)
-        with open(os.path.join(root, "scene-lod.rad"), "wb") as stream:
-            stream.write(b"RAD header")
-        with open(os.path.join(root, "scene-lod-0.radc"), "wb") as stream:
-            stream.write(b"RAD page")
-        return rad_lod.RadLodResult(
-            header=rad_lod.RadArtifact("scene-lod.rad", 10),
-            chunks=[rad_lod.RadArtifact("scene-lod-0.radc", 8)],
-            method="bhatt-lod-quality",
-            builder_revision=rad_lod.RAD_BUILDER_REVISION,
-        )
+    result, document, _dst = derive_scene(tmp_path, src)
 
-    monkeypatch.setattr(scene_job.rad_lod, "build_paged_rad", fake_build)
-    result, document, _dst = _derive(
-        tmp_path,
-        src,
-        sh_sample=1,
-        splat_delivery="spark-rad-v1",
-    )
-
+    assert degrees == [3]
     assert result["measured_sh_degree"] == 3
     assert document["source"]["measured_sh_degree"] == 3
+    assert document["source"]["property_provenance"]["omitted"] == []
     assert document["layers"][0]["lod"]["max_sh_degree"] == 3
+    assert "declares spherical-harmonic degree" not in " ".join(document["limitations"])
 
 
-def test_production_splat_delivery_rejects_nonfinite_coordinates_before_build(
-    tmp_path, monkeypatch
-):
+def test_nonfinite_splat_coordinates_are_refused_before_the_build(tmp_path, monkeypatch):
+    degrees = stub_rad_builder(monkeypatch)
     rows = splat_rows(32)
     rows["x"][7] = np.nan
     src = write_ply(tmp_path / "invalid-scene.ply", props=POSTSHOT_SPLAT_PROPS, rows=rows)
 
-    def unexpected_build(*_args, **_kwargs):
-        raise AssertionError("the RAD builder must not receive non-finite geometry")
-
-    monkeypatch.setattr(scene_job.rad_lod, "build_paged_rad", unexpected_build)
     with pytest.raises(DeterministicDerivativeError, match="nonfinite_scene_coordinates"):
-        _derive(tmp_path, src, splat_delivery="spark-rad-v1")
+        derive_scene(tmp_path, src)
+
+    assert degrees == []
 
 
 def test_chunk_bytes_match_their_manifest_entry_and_reconstruct_world_positions(tmp_path):
-    rows = splat_rows(2000)
-    src = write_ply(tmp_path / "scene.ply", props=POSTSHOT_SPLAT_PROPS, rows=rows)
+    rng = np.random.default_rng(3)
+    # Far from the origin, where float32 centres need the chunk-local frame.
+    world = rng.uniform([1000, -200, 0], [1449, -87, 1119], (2000, 3)).astype(np.float32)
+    rows = {axis: world[:, column] for column, axis in enumerate("xyz")}
+    src = write_ply(tmp_path / "scene.ply", props=list(rows), rows=rows)
 
-    _result, document, dst = _derive(tmp_path, src, max_splats_per_chunk=300, tier_count=2)
+    _result, document, dst = derive_scene(tmp_path, src, max_splats_per_chunk=300, tier_count=2)
 
-    world = np.stack([rows["x"], rows["y"], rows["z"]], axis=1)
     seen = []
     for entry in document["layers"][0]["chunks"]:
         blob = (dst / f"chunk_{entry['index']:05d}.bin").read_bytes()
         magic, version, _flags, count, sh_degree, bbox_min, bbox_max, origin = _chunk_header(blob)
-        assert magic == b"USX1"
+        assert magic == b"UPC1"
         assert version == 1
-        assert sh_degree == 0  # measured, and this file's f_rest is all zero
+        assert sh_degree == 0
         assert count == entry["count"]
-        assert len(blob) == entry["bytes"] == 64 + count * 32
+        assert len(blob) == entry["bytes"] == 64 + count * 16
         assert np.array_equal(origin, np.asarray(entry["origin"], dtype=np.float32))
-        ext_a = np.frombuffer(blob[64 : 64 + count * 16], "<u4").reshape(count, 4)
-        local = ext_a[:, 0:3].copy().view(np.float32)
+        local = np.frombuffer(blob[64 : 64 + count * 12], "<f4").reshape(count, 3)
         assert np.all(local >= bbox_min) and np.all(local <= bbox_max)
         seen.append(local + origin)
     # Every source position comes back, exactly, from chunk-local + origin.
     recovered = np.concatenate(seen)
-    assert recovered.shape == world.shape
     assert np.array_equal(recovered[np.lexsort(recovered.T)], world[np.lexsort(world.T)])
 
 
@@ -321,7 +276,7 @@ def test_point_cloud_derive_emits_upc1_with_source_srgb_colors(tmp_path):
         axis=1,
     )
 
-    _result, document, dst = _derive(tmp_path, src, max_splats_per_chunk=400, tier_count=2)
+    _result, document, dst = derive_scene(tmp_path, src, max_splats_per_chunk=400, tier_count=2)
 
     assert document["scene_kind"] == "pointcloud"
     layer = document["layers"][0]
@@ -359,7 +314,7 @@ def test_colorless_point_cloud_reports_synthesized_white_display_color(tmp_path)
     }
     src = write_ply(tmp_path / "colorless.ply", props=list(rows), rows=rows)
 
-    _result, document, dst = _derive(tmp_path, src, max_splats_per_chunk=256)
+    _result, document, dst = derive_scene(tmp_path, src, max_splats_per_chunk=256)
 
     assert document["source"]["property_provenance"] == {
         "preserved": ["x", "y", "z"],
@@ -388,7 +343,7 @@ def test_mesh_ply_discloses_omitted_face_topology(tmp_path):
         + struct.pack("<iii", 0, 1, 0)
     )
 
-    _result, document, _dst = _derive(tmp_path, src, max_splats_per_chunk=256)
+    _result, document, _dst = derive_scene(tmp_path, src, max_splats_per_chunk=256)
 
     assert document["scene_kind"] == "pointcloud"
     assert document["source"]["property_provenance"]["omitted_elements"] == [
@@ -397,86 +352,67 @@ def test_mesh_ply_discloses_omitted_face_topology(tmp_path):
     assert "face topology" in " ".join(document["limitations"])
 
 
-def test_ply_derivation_does_not_build_a_whole_scene_octree_or_column_table(tmp_path, monkeypatch):
-    """A large scene must stay bounded by its read/chunk size, not vertex count.
-
-    The original implementation allocated full x/y/z columns and a global octree plan.
-    That peaks near 425 MB for the 53 MB real point fixture and exceeds a worker's memory
-    budget for the 3.2 GB splat fixture. The streaming path must not call either helper.
-    """
-
+def test_tiers_partition_the_points_and_tier_zero_is_a_reduced_preview(tmp_path):
     src = write_colmap_points(tmp_path / "large-points.ply", count=50_000)
 
-    def whole_scene_allocation(*_args, **_kwargs):
-        raise AssertionError("whole-scene allocation path was used")
-
-    monkeypatch.setattr(scene_job, "_read_columns", whole_scene_allocation)
-    monkeypatch.setattr(scene_job.chunker, "build_chunk_plan", whole_scene_allocation)
-
-    result, document, _dst = _derive(
-        tmp_path,
-        src,
-        max_splats_per_chunk=1_000,
-        tier_count=4,
-        preview_points=5_000,
+    result, document, _dst = derive_scene(
+        tmp_path, src, max_splats_per_chunk=1_000, tier_count=4, preview_points=5_000
     )
 
     layer = document["layers"][0]
     assert result["total"] == 50_000
     assert sum(chunk["count"] for chunk in layer["chunks"]) == 50_000
+    assert sorted(index for tier in layer["tiers"] for index in tier) == list(
+        range(len(layer["chunks"]))
+    )
     tier_zero_count = sum(layer["chunks"][index]["count"] for index in layer["tiers"][0])
-    assert 0 < tier_zero_count < 50_000
+    assert 0.8 * 5_000 < tier_zero_count < 1.2 * 5_000
 
 
-def test_limitations_state_the_measured_versus_declared_sh_degree(tmp_path):
+def test_limitations_state_the_measured_versus_declared_sh_degree(tmp_path, monkeypatch):
+    stub_rad_builder(monkeypatch)
     src = write_postshot_splats(tmp_path / "zeros.ply", count=800)
 
-    _result, document, _dst = _derive(tmp_path, src)
+    _result, document, _dst = derive_scene(tmp_path, src)
 
     joined = " ".join(document["limitations"])
     assert "declares spherical-harmonic degree 3" in joined
-    assert "measured degree 0" in joined
-    assert "display-referred" in joined
-    assert "outside [0,1]" in joined
-    assert "remain preserved" in joined
+    assert "exactly zero across all 800 source splats" in joined
     assert "not the WebGL render" in joined
-    assert "Tier 0" in joined
     assert "view hint" in joined
 
 
-def test_limitations_state_dropped_bands_when_the_source_really_has_them(tmp_path):
-    f_rest = np.zeros((600, 45), np.float32)
-    f_rest[:, 8] = 0.5  # band 3
-    src = write_postshot_splats(tmp_path / "sh3.ply", count=600, f_rest=f_rest)
-
-    result, document, _dst = _derive(tmp_path, src)
-
-    assert result["measured_sh_degree"] == 3
-    assert document["source"]["measured_sh_degree"] == 3
-    joined = " ".join(document["limitations"])
-    assert "view-dependent spherical-harmonic band(s)" in joined
-    assert "declares spherical-harmonic degree" not in joined  # nothing was over-declared
-
-
-def test_out_of_range_color_fraction_is_reported_without_altering_splat_values(tmp_path):
+def test_out_of_range_color_fraction_is_reported(tmp_path, monkeypatch):
+    stub_rad_builder(monkeypatch)
     rows = splat_rows(400)
     for i in range(3):
         rows[f"f_dc_{i}"] = np.full(400, 6.0, dtype=np.float32)  # 0.5 + C0*6 = 2.19
-
     src = write_ply(tmp_path / "hot.ply", props=POSTSHOT_SPLAT_PROPS, rows=rows)
-    _result, document, _dst = _derive(tmp_path, src)
+
+    _result, document, _dst = derive_scene(tmp_path, src)
 
     assert document["layers"][0]["quantization"]["out_of_range_color_fraction"] == 1.0
-    assert "100.00%" in " ".join(document["limitations"])
 
 
-def test_poster_is_a_small_deterministic_png(tmp_path):
+def test_splat_base_colour_is_the_value_sparks_ply_reader_encodes():
+    """``0.5 + SH_C0 * f_dc``, display-referred, HDR tails kept."""
+    f_dc = np.array([[0.0, 1.0, -1.0], [2.5, -0.6, 0.31], [-3.5834, 7.8135, 0.0454]], np.float32)
+
+    base, out_of_range = streaming.dc_to_base_color(f_dc)
+
+    assert np.allclose(base, f_dc.astype(np.float64) * 0.28209479177387814 + 0.5, atol=1e-7)
+    assert base[0, 0] == 0.5
+    assert out_of_range == 3
+
+
+def test_poster_is_a_small_deterministic_png(tmp_path, monkeypatch):
+    stub_rad_builder(monkeypatch)
     src = write_postshot_splats(tmp_path / "scene.ply", count=2000)
 
-    _result, _document, dst = _derive(tmp_path, src)
+    _result, _document, dst = derive_scene(tmp_path, src)
     first = (dst / POSTER_NAME).read_bytes()
     (dst / POSTER_NAME).unlink()
-    _derive(tmp_path, src)
+    derive_scene(tmp_path, src)
     second = (dst / POSTER_NAME).read_bytes()
 
     with Image.open(dst / POSTER_NAME) as image:
@@ -486,61 +422,38 @@ def test_poster_is_a_small_deterministic_png(tmp_path):
     assert first == second  # byte-identical across runs
 
 
-def test_manifest_is_written_last_so_a_reader_never_sees_a_partial_derive(tmp_path):
-    src = write_postshot_splats(tmp_path / "scene.ply", count=500)
-    dst = tmp_path / "derived"
-    order: list[str] = []
+def test_manifest_is_written_last_so_a_reader_never_sees_a_partial_derive(tmp_path, monkeypatch):
+    src = write_colmap_points(tmp_path / "scene.ply", count=500)
+    written_before_the_poster = []
+    render_poster = poster.render_poster
 
     def spy(path, **kwargs):
-        order.append(os.path.basename(str(path)))
-        from ultra_deepagents.scene3d import poster
+        written_before_the_poster.extend(sorted(os.listdir(os.path.dirname(path))))
+        return render_poster(path, **kwargs)
 
-        return poster.render_poster(path, **kwargs)
+    monkeypatch.setattr(poster, "render_poster", spy)
+    _result, document, dst = derive_scene(tmp_path, src)
 
-    run_scene3d_derive_job(
-        Scene3dDeriveJob(resource_id="f", src_path=str(src), dst_dir=str(dst)), poster_fn=spy
-    )
-
-    written = sorted(os.listdir(dst))
-    assert order == [POSTER_NAME]
-    assert MANIFEST_NAME in written
-    assert os.path.getmtime(dst / MANIFEST_NAME) >= os.path.getmtime(dst / POSTER_NAME)
+    chunks = [f"chunk_{entry['index']:05d}.bin" for entry in document["layers"][0]["chunks"]]
+    assert written_before_the_poster == chunks
+    assert sorted(os.listdir(dst)) == sorted([*chunks, MANIFEST_NAME, POSTER_NAME])
 
 
-def test_missing_source_is_deterministic_and_writes_a_failure_marker(tmp_path):
-    dst = tmp_path / "derived"
-
-    with pytest.raises(DeterministicDerivativeError) as caught:
-        run_scene3d_derive_job(str(tmp_path / "absent.ply"), str(dst), resource_id="f")
-
-    assert caught.value.code == "scene_source_missing"
-    marker = json.loads(open(failure_marker_path(str(dst))).read())
-    assert marker["code"] == "scene_source_missing"
-    assert marker["schema"] == "ultra.scene3d-derive-failure.v1"
-
-
-def test_ascii_source_is_deterministic_not_transient(tmp_path):
+def test_ascii_source_is_deterministic_and_writes_a_failure_marker(tmp_path):
     src = tmp_path / "ascii.ply"
     src.write_text(
         "ply\nformat ascii 1.0\nelement vertex 2\nproperty float x\nproperty float y\n"
         "property float z\nend_header\n0 0 0\n1 1 1\n"
     )
+    payload = scene_payload(tmp_path, src)
 
     with pytest.raises(DeterministicDerivativeError) as caught:
-        run_scene3d_derive_job(str(src), str(tmp_path / "derived"), resource_id="f")
+        run_scene3d_derive_job(payload)
 
     assert caught.value.code == "unsupported_scene_encoding"
-
-
-def test_truncated_source_is_deterministic(tmp_path):
-    src = write_postshot_splats(tmp_path / "cut.ply", count=200)
-    payload = src.read_bytes()
-    src.write_bytes(payload[: len(payload) - 236 * 20])  # 20 records short of the header
-
-    with pytest.raises(DeterministicDerivativeError) as caught:
-        run_scene3d_derive_job(str(src), str(tmp_path / "derived"), resource_id="f")
-
-    assert caught.value.code == "truncated_scene_source"
+    marker = read_failure(payload)
+    assert marker["schema"] == "ultra.scene3d-derive-failure.v1"
+    assert marker["code"] == "unsupported_scene_encoding"
 
 
 def test_strict_job_rejects_a_catalog_digest_mismatch_without_publishing(tmp_path):
@@ -549,15 +462,7 @@ def test_strict_job_rejects_a_catalog_digest_mismatch_without_publishing(tmp_pat
     dst = tmp_path / "derived" / f"file-1__scene3d.v5.sha256-{wrong_digest}"
 
     with pytest.raises(StaleDerivativeJobError) as caught:
-        run_scene3d_derive_job(
-            {
-                "resource_id": "file-1",
-                "src_path": str(src),
-                "dst_dir": str(dst),
-                "source_sha256": wrong_digest,
-                "source_size_bytes": src.stat().st_size,
-            }
-        )
+        derive_scene(tmp_path, src, dst_dir=str(dst), source_sha256=wrong_digest)
 
     assert caught.value.code == "catalog_source_digest_mismatch"
     assert not dst.exists()
@@ -567,21 +472,11 @@ def test_strict_job_rejects_a_catalog_digest_mismatch_without_publishing(tmp_pat
 @pytest.mark.parametrize("legacy_revision", ("", ".v2"))
 def test_strict_job_rejects_a_legacy_generation_name(tmp_path, legacy_revision):
     src = write_postshot_splats(tmp_path / "scene.ply", count=64)
-    payload = src.read_bytes()
-    digest = hashlib.sha256(payload).hexdigest()
+    digest = hashlib.sha256(src.read_bytes()).hexdigest()
     legacy_dst = tmp_path / "derived" / f"file-1__scene3d{legacy_revision}.sha256-{digest}"
 
     with pytest.raises(StaleDerivativeJobError) as caught:
-        run_scene3d_derive_job(
-            {
-                "resource_id": "file-1",
-                "src_path": str(src),
-                "dst_dir": str(legacy_dst),
-                "source_sha256": digest,
-                "source_size_bytes": len(payload),
-                "splat_delivery": "spark-rad-v1",
-            }
-        )
+        derive_scene(tmp_path, src, dst_dir=str(legacy_dst))
 
     assert caught.value.code == "scene_destination_identity_mismatch"
     assert not legacy_dst.exists()
@@ -589,27 +484,17 @@ def test_strict_job_rejects_a_legacy_generation_name(tmp_path, legacy_revision):
 
 def test_strict_deterministic_failure_is_atomic_and_does_not_leak_source_path(tmp_path):
     src = write_postshot_splats(tmp_path / "private-scene-name.ply", count=80)
-    payload = src.read_bytes()[:-236]
-    src.write_bytes(payload)
-    digest = hashlib.sha256(payload).hexdigest()
-    dst = tmp_path / "derived" / f"file-1__scene3d.v5.sha256-{digest}"
+    src.write_bytes(src.read_bytes()[:-236])
+    payload = scene_payload(tmp_path, src)
+    dst = Path(payload["dst_dir"])
 
     with pytest.raises(DeterministicDerivativeError) as caught:
-        run_scene3d_derive_job(
-            {
-                "resource_id": "file-1",
-                "src_path": str(src),
-                "dst_dir": str(dst),
-                "source_sha256": digest,
-                "source_size_bytes": len(payload),
-            }
-        )
+        run_scene3d_derive_job(payload)
 
     assert caught.value.code == "truncated_scene_source"
-    marker_path = failure_marker_path(str(dst))
-    marker_text = open(marker_path, encoding="utf-8").read()
+    marker_text = Path(failure_marker_path(str(dst))).read_text()
     marker = json.loads(marker_text)
-    assert marker["source_sha256"] == digest
+    assert marker["source_sha256"] == payload["source_sha256"]
     assert marker["code"] == "truncated_scene_source"
     assert "src_path" not in marker_text
     assert str(src) not in marker_text
@@ -620,34 +505,53 @@ def test_strict_deterministic_failure_is_atomic_and_does_not_leak_source_path(tm
 def test_strict_redelivery_reuses_the_committed_generation_without_rederiving(
     tmp_path, monkeypatch
 ):
-    src = write_postshot_splats(tmp_path / "scene.ply", count=128)
-    first, _document, dst = _derive(tmp_path, src)
+    src = write_colmap_points(tmp_path / "scene.ply", count=128)
+    first, _document, _dst = derive_scene(tmp_path, src)
 
     def unexpected_rederive(*_args, **_kwargs):
         raise AssertionError("a committed immutable generation was derived twice")
 
-    monkeypatch.setattr(scene_job.streaming, "derive_ply", unexpected_rederive)
-    payload = src.read_bytes()
-    second = run_scene3d_derive_job(
-        {
-            "resource_id": "file-1",
-            "src_path": str(src),
-            "dst_dir": str(dst),
-            "source_sha256": hashlib.sha256(payload).hexdigest(),
-            "source_size_bytes": len(payload),
-        }
-    )
+    monkeypatch.setattr(streaming, "derive_points", unexpected_rederive)
+    second, _document, _dst = derive_scene(tmp_path, src)
 
     assert first["status"] == second["status"] == "succeeded"
     assert second["reused"] is True
 
 
+def test_a_published_scene_with_uniform_splat_chunks_is_still_recognised(tmp_path):
+    """Earlier releases delivered splats as ``usx-v1`` chunks; those scenes stay readable."""
+    content = b"immutable splat source"
+    source = tmp_path / "scene.ply"
+    source.write_bytes(content)
+    payload = scene_payload(tmp_path, source)
+    dst = Path(payload["dst_dir"])
+    dst.mkdir(parents=True)
+    (dst / POSTER_NAME).write_bytes(b"poster")
+    (dst / "chunk_00000.bin").write_bytes(b"USX1")
+    (dst / MANIFEST_NAME).write_text(
+        json.dumps(
+            {
+                "schema": "ultra.scene3d.v1",
+                "generator_revision": "scene3d-rad-v5",
+                "scene_kind": "splat",
+                "source": {"sha256": payload["source_sha256"], "bytes": len(content)},
+                "layers": [{"encoding": "usx-v1", "chunks": [{"index": 0, "bytes": 4}]}],
+            }
+        )
+    )
+
+    result = run_scene3d_derive_job(payload)
+
+    assert result["reused"] is True
+    assert result["chunk_count"] == 1
+
+
 def test_reconstruction_commit_requires_every_advertised_camera_preview(tmp_path):
-    payload = b"immutable reconstruction archive"
-    digest = hashlib.sha256(payload).hexdigest()
+    content = b"immutable reconstruction archive"
     source = tmp_path / "scene.zip"
-    source.write_bytes(payload)
-    destination = tmp_path / "derived" / f"file-1__scene3d.v5.sha256-{digest}"
+    source.write_bytes(content)
+    payload = scene_payload(tmp_path, source)
+    destination = Path(payload["dst_dir"])
     destination.mkdir(parents=True)
     (destination / POSTER_NAME).write_bytes(b"poster")
     (destination / MANIFEST_NAME).write_text(
@@ -656,21 +560,13 @@ def test_reconstruction_commit_requires_every_advertised_camera_preview(tmp_path
                 "schema": "ultra.scene3d.v1",
                 "generator_revision": "scene3d-rad-v5",
                 "scene_kind": "reconstruction",
-                "source": {"sha256": digest, "bytes": len(payload)},
+                "source": {"sha256": payload["source_sha256"], "bytes": len(content)},
                 "layers": [],
                 "reconstruction": {"preview_images": 1},
             }
         )
     )
-    job = Scene3dDeriveJob.from_dict(
-        {
-            "resource_id": "file-1",
-            "src_path": str(source),
-            "dst_dir": str(destination),
-            "source_sha256": digest,
-            "source_size_bytes": len(payload),
-        }
-    )
+    job = Scene3dDeriveJob.from_dict(payload)
 
     assert scene_job._published_scene_matches(destination, job) is False
     (destination / "camera-image_00000.jpg").write_bytes(b"jpeg")
@@ -683,120 +579,77 @@ def test_reconstruction_commit_requires_every_advertised_camera_preview(tmp_path
         ("max_splats_per_chunk", 255),
         ("max_splats_per_chunk", 250_001),
         ("tier_count", 9),
-        ("sh_sample", 500_001),
         ("poster_sample", 500_001),
-        ("preview_splats", 100_001),
         ("preview_points", 280_001),
+        ("splat_delivery", "uniform-preview"),
+        ("splat_delivery", ""),
     ],
 )
-def test_queue_job_bounds_every_allocation_multiplier(tmp_path, option, value):
-    src = write_postshot_splats(tmp_path / "scene.ply", count=32)
-    payload = src.read_bytes()
-    digest = hashlib.sha256(payload).hexdigest()
-    dst = tmp_path / "derived" / f"file-1__scene3d.v5.sha256-{digest}"
+def test_a_job_outside_the_supported_options_is_refused(tmp_path, option, value):
+    src = write_colmap_points(tmp_path / "scene.ply", count=32)
+    payload = scene_payload(tmp_path, src, **{option: value})
 
     with pytest.raises(DeterministicDerivativeError) as caught:
-        run_scene3d_derive_job(
-            {
-                "resource_id": "file-1",
-                "src_path": str(src),
-                "dst_dir": str(dst),
-                "source_sha256": digest,
-                "source_size_bytes": len(payload),
-                option: value,
-            }
-        )
+        run_scene3d_derive_job(payload)
 
     assert caught.value.code == "invalid_scene_job"
-    assert not dst.exists()
-    assert json.loads(open(failure_marker_path(str(dst)), encoding="utf-8").read())["code"] == (
-        "invalid_scene_job"
-    )
+    assert not Path(payload["dst_dir"]).exists()
+    assert read_failure(payload)["code"] == "invalid_scene_job"
 
 
-def test_unreadable_source_is_transient(tmp_path):
-    src = write_postshot_splats(tmp_path / "scene.ply", count=32)
+def test_a_job_must_name_its_splat_delivery(tmp_path):
+    src = write_colmap_points(tmp_path / "scene.ply", count=32)
+    payload = scene_payload(tmp_path, src)
+    del payload["splat_delivery"]
 
-    def unavailable(path):
+    with pytest.raises(DeterministicDerivativeError, match="invalid_scene_job"):
+        run_scene3d_derive_job(payload)
+
+
+def test_unreadable_source_is_transient(tmp_path, monkeypatch):
+    src = write_colmap_points(tmp_path / "scene.ply", count=32)
+    payload = scene_payload(tmp_path, src)
+
+    def unavailable(_path):
         raise OSError(5, "device is busy")
 
+    monkeypatch.setattr(ply, "read_header", unavailable)
     with pytest.raises(TransientDerivativeError) as caught:
-        run_scene3d_derive_job(
-            str(src), str(tmp_path / "derived"), resource_id="f", read_header_fn=unavailable
-        )
+        run_scene3d_derive_job(payload)
 
     assert caught.value.code == "scene_source_unavailable"
-    assert not os.path.exists(failure_marker_path(str(tmp_path / "derived")))
+    assert not os.path.exists(failure_marker_path(payload["dst_dir"]))
 
 
 def test_a_successful_derive_clears_a_previous_failure_marker(tmp_path):
-    dst = tmp_path / "derived"
-    dst.mkdir()
-    marker = failure_marker_path(str(dst))
-    with open(marker, "w") as stream:
-        stream.write("{}")
-    src = write_postshot_splats(tmp_path / "scene.ply", count=64)
+    src = write_colmap_points(tmp_path / "scene.ply", count=64)
+    payload = scene_payload(tmp_path, src)
+    marker = Path(failure_marker_path(payload["dst_dir"]))
+    marker.parent.mkdir(parents=True)
+    marker.write_text("{}")
 
-    run_scene3d_derive_job(str(src), str(dst), resource_id="f")
+    run_scene3d_derive_job(payload)
 
-    assert not os.path.exists(marker)
-
-
-def test_the_runner_is_injectable_without_touching_the_filesystem_reader(tmp_path):
-    """The point of the injection seams: exercise the job with a stub reader."""
-    src = write_postshot_splats(tmp_path / "scene.ply", count=128)
-    calls: list[int] = []
-
-    def measure(path, header, sample):
-        calls.append(sample)
-        return 0
-
-    result = run_scene3d_derive_job(
-        Scene3dDeriveJob(
-            resource_id="f", src_path=str(src), dst_dir=str(tmp_path / "d"), sh_sample=77
-        ),
-        measure_sh_fn=measure,
-    )
-
-    assert calls == [77]
-    assert result["total"] == 128
+    assert not marker.exists()
 
 
 @pytest.mark.slow
 @pytest.mark.skipif(
     not REAL_SPLAT_PLY or not os.path.exists(REAL_SPLAT_PLY or ""),
-    reason="set ULTRA_SCENE3D_REAL_PLY to the 14.5M-splat source to run the full derive",
+    reason="set ULTRA_SCENE3D_REAL_PLY to the 14.5M-splat source to measure the full file",
 )
-def test_real_splat_file_derives_with_exact_counts(tmp_path):
+def test_real_splat_file_measures_with_exact_counts():
     """The whole 3.4 GB file: header, measured SH degree, and an exact element count."""
     header = ply.read_header(REAL_SPLAT_PLY)
     assert header.count == REAL_SPLAT_COUNT
     assert header.stride == REAL_SPLAT_STRIDE
     assert header.data_offset == 1512
+    assert ply.source_writer(header) == "postshot"
     assert ply.detect_scene_kind(header) == "splat"
     assert ply.declared_sh_degree(header) == 3
-    assert ply.measured_sh_degree(REAL_SPLAT_PLY, header) == 0  # 45 declared, all zero
 
-    dst = tmp_path / "derived"
-    result = run_scene3d_derive_job(
-        {"resource_id": "willa", "src_path": REAL_SPLAT_PLY, "dst_dir": str(dst)}
-    )
+    analysis = streaming.analyze_splats(path=REAL_SPLAT_PLY, header=header, poster_sample=1000)
 
-    assert result["total"] == REAL_SPLAT_COUNT
-    document = json.loads((dst / MANIFEST_NAME).read_text())
-    assert document["source"]["vertex_count"] == REAL_SPLAT_COUNT
-    assert document["source"]["stride_bytes"] == REAL_SPLAT_STRIDE
-    assert document["source"]["writer"] == "postshot"
-    assert document["source"]["declared_sh_degree"] == 3
-    assert document["source"]["measured_sh_degree"] == 0
-    layer = document["layers"][0]
-    assert layer["total"] == REAL_SPLAT_COUNT
-    assert sum(chunk["count"] for chunk in layer["chunks"]) == REAL_SPLAT_COUNT
-    assert (
-        sum(layer["chunks"][index]["count"] for tier in layer["tiers"] for index in tier)
-        == REAL_SPLAT_COUNT
-    )
-    assert all(
-        chunk["bytes"] == spark_encode.CHUNK_HEADER_BYTES + chunk["count"] * 32
-        for chunk in layer["chunks"]
-    )
+    assert analysis.total == REAL_SPLAT_COUNT
+    assert analysis.nonfinite == 0
+    assert analysis.measured_sh_degree == 0  # 45 declared, all zero

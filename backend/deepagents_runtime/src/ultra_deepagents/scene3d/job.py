@@ -5,19 +5,19 @@ node and reuses its failure taxonomy: a
 :class:`~ultra_deepagents.imaging.derivative_manifest.DeterministicDerivativeError` means
 this immutable source will fail identically forever (mark it and stop), a
 :class:`~ultra_deepagents.imaging.derivative_manifest.TransientDerivativeError` means try
-again. The runner is pure and injectable so it is unit-tested without a real scene file;
-the NATS worker wraps it.
+again. The NATS worker wraps :func:`run_scene3d_derive_job`.
 
 PLY point conversion makes two sequential passes deliberately and writes bounded additive
 density tiers. Gaussian PLY conversion measures the same source independently, then uses
 Spark's pinned quality builder to publish a paged, view-adaptive RAD tree. Unlike uniform
 subsampling, its coarse nodes merge Gaussian distributions and preserve scene coverage.
 
-A COLMAP sparse model (a *directory*, not a file) derives through the same bounded
-two-pass point stream as PLY and emits ``UPC1`` tiers; its posed cameras become one
-extra ``cameras`` layer carrying a single JSON chunk. That chunk is written
-**after** every point chunk so point chunk indices — and therefore every cached chunk URL
-— are identical whether or not the model has cameras.
+A COLMAP sparse model arrives as a ZIP: a regular file gets Range serving, sha dedupe,
+retention GC and agent staging for free. It derives through the same bounded two-pass
+point stream as PLY and emits ``UPC1`` tiers; its posed cameras become one extra
+``cameras`` layer carrying a single JSON chunk. That chunk is written **after** every
+point chunk so point chunk indices — and therefore every cached chunk URL — are identical
+whether or not the model has cameras.
 """
 
 from __future__ import annotations
@@ -33,7 +33,6 @@ import stat
 import tempfile
 import threading
 import zipfile
-from collections.abc import Callable
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -43,7 +42,6 @@ import numpy as np
 from PIL import Image, UnidentifiedImageError
 
 from ultra_deepagents.imaging.derivative_manifest import (
-    DerivativeJobError,
     DeterministicDerivativeError,
     StaleDerivativeJobError,
     TransientDerivativeError,
@@ -51,19 +49,14 @@ from ultra_deepagents.imaging.derivative_manifest import (
     _verify_catalog_source,
 )
 from ultra_deepagents.safe_storage import open_directory_chain_no_follow
-from ultra_deepagents.scene3d import (
-    chunker,
-    colmap,
-    manifest,
-    ply,
-    poster,
-    rad_lod,
-    spark_encode,
-    streaming,
+from ultra_deepagents.scene3d import colmap, manifest, ply, poster, rad_lod, streaming
+from ultra_deepagents.scene3d.chunks import (
+    CHUNK_NAME,
+    DEFAULT_MAX_PER_CHUNK,
+    DEFAULT_TIER_COUNT,
 )
 
 __all__ = [
-    "CHUNK_NAME",
     "MANIFEST_NAME",
     "POSTER_NAME",
     "Scene3dDeriveJob",
@@ -71,14 +64,8 @@ __all__ = [
     "run_scene3d_derive_job",
 ]
 
-ReadHeaderFn = Callable[..., ply.PlyHeader]
-IterChunksFn = Callable[..., Any]
-MeasureShFn = Callable[..., int]
-PosterFn = Callable[..., poster.PosterResult]
-PackFn = Callable[[chunker.Chunk], bytes]
 
 FAILURE_SCHEMA = "ultra.scene3d-derive-failure.v1"
-CHUNK_NAME = "chunk_{index:05d}.bin"
 MANIFEST_NAME = "manifest.json"
 POSTER_NAME = "poster.png"
 _SCALE_NAMES = ("scale_0", "scale_1", "scale_2")
@@ -89,27 +76,25 @@ _RESOURCE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 _MIN_CHUNK_ELEMENTS = 256
 _MAX_CHUNK_ELEMENTS = 250_000
 _MAX_TIER_COUNT = 8
-_MAX_SH_SAMPLE = 500_000
 _MAX_POSTER_SAMPLE = 500_000
 
 
-@dataclass
+@dataclass(frozen=True)
 class Scene3dDeriveJob:
     """The ``scene.derive`` payload (contract §7)."""
 
     resource_id: str
     src_path: str
     dst_dir: str
-    max_splats_per_chunk: int = chunker.DEFAULT_MAX_PER_CHUNK
-    tier_count: int = chunker.DEFAULT_TIER_COUNT
-    sh_sample: int = ply.DEFAULT_SH_SAMPLE
+    source_sha256: str
+    source_size_bytes: int
+    # How the producer expects Gaussian splats to be delivered. Required, so a producer
+    # and a worker of different releases refuse each other instead of guessing.
+    splat_delivery: str
+    max_splats_per_chunk: int = DEFAULT_MAX_PER_CHUNK
+    tier_count: int = DEFAULT_TIER_COUNT
     poster_sample: int = poster.DEFAULT_POSTER_SAMPLE
-    preview_splats: int = streaming.DEFAULT_SPLAT_PREVIEW
     preview_points: int = streaming.DEFAULT_POINT_PREVIEW
-    splat_delivery: str = "uniform-preview"
-    source_sha256: str | None = None
-    source_size_bytes: int | None = None
-    force_id: str = ""
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> Scene3dDeriveJob:
@@ -117,46 +102,30 @@ class Scene3dDeriveJob:
             resource_id=str(payload["resource_id"]),
             src_path=str(payload["src_path"]),
             dst_dir=str(payload["dst_dir"]),
-            max_splats_per_chunk=int(
-                payload.get("max_splats_per_chunk", chunker.DEFAULT_MAX_PER_CHUNK)
-            ),
-            tier_count=int(payload.get("tier_count", chunker.DEFAULT_TIER_COUNT)),
-            sh_sample=int(payload.get("sh_sample", ply.DEFAULT_SH_SAMPLE)),
+            source_sha256=str(payload["source_sha256"]),
+            source_size_bytes=int(payload["source_size_bytes"]),
+            splat_delivery=str(payload.get("splat_delivery", "")),
+            max_splats_per_chunk=int(payload.get("max_splats_per_chunk", DEFAULT_MAX_PER_CHUNK)),
+            tier_count=int(payload.get("tier_count", DEFAULT_TIER_COUNT)),
             poster_sample=int(payload.get("poster_sample", poster.DEFAULT_POSTER_SAMPLE)),
-            preview_splats=int(payload.get("preview_splats", streaming.DEFAULT_SPLAT_PREVIEW)),
             preview_points=int(payload.get("preview_points", streaming.DEFAULT_POINT_PREVIEW)),
-            splat_delivery=str(payload.get("splat_delivery", "uniform-preview")),
-            source_sha256=(
-                str(payload["source_sha256"]) if payload.get("source_sha256") is not None else None
-            ),
-            source_size_bytes=(
-                int(payload["source_size_bytes"])
-                if payload.get("source_size_bytes") is not None
-                else None
-            ),
-            force_id=str(payload.get("force_id", "")),
         )
 
 
-def _validate_job_options(job: Scene3dDeriveJob, *, strict: bool) -> None:
+def _validate_job_options(job: Scene3dDeriveJob) -> None:
     """Bound every allocation and queue-controlled file-count multiplier.
 
     These values arrive over NATS. The control plane publishes fixed production values,
-    but the worker still owns its safety boundary: a hostile or stale producer must not
-    turn ``tier_count * chunk_capacity`` into an allocation bomb or emit millions of
-    one-record files. Direct fixture/developer calls may deliberately use tiny chunks,
-    so only source-identified queue jobs enforce the production file-count floor.
+    but the worker still owns its safety boundary, so ``tier_count * chunk_capacity`` and
+    the number of files stay bounded whatever a producer sends.
     """
 
-    min_chunk_elements = _MIN_CHUNK_ELEMENTS if strict else 1
     valid = (
-        min_chunk_elements <= job.max_splats_per_chunk <= _MAX_CHUNK_ELEMENTS
+        _MIN_CHUNK_ELEMENTS <= job.max_splats_per_chunk <= _MAX_CHUNK_ELEMENTS
         and 1 <= job.tier_count <= _MAX_TIER_COUNT
-        and 1 <= job.sh_sample <= _MAX_SH_SAMPLE
         and 1 <= job.poster_sample <= _MAX_POSTER_SAMPLE
-        and 1 <= job.preview_splats <= streaming.DEFAULT_SPLAT_PREVIEW
         and 1 <= job.preview_points <= streaming.DEFAULT_POINT_PREVIEW
-        and job.splat_delivery in {"uniform-preview", "spark-rad-v1"}
+        and job.splat_delivery == rad_lod.RAD_FORMAT
     )
     if not valid:
         raise DeterministicDerivativeError("invalid_scene_job")
@@ -200,7 +169,6 @@ def _write_failure_marker(job: Scene3dDeriveJob, exc: DeterministicDerivativeErr
         "conversion_spec": {
             "max_splats_per_chunk": job.max_splats_per_chunk,
             "tier_count": job.tier_count,
-            "preview_splats": job.preview_splats,
             "preview_points": job.preview_points,
             "splat_delivery": job.splat_delivery,
         },
@@ -222,39 +190,25 @@ _SCENE_PUBLICATION_LOCKS_GUARD = threading.Lock()
 _SCENE_PUBLICATION_LOCKS: dict[str, _ScenePublicationLockEntry] = {}
 
 
-def _validate_scene_identity(job: Scene3dDeriveJob) -> tuple[Path, dict[str, int]] | None:
-    """Validate a queue job's immutable source identity before reading gigabytes."""
+def _validate_scene_identity(job: Scene3dDeriveJob) -> tuple[Path, dict[str, int]]:
+    """Validate a job's immutable source identity before reading gigabytes."""
 
-    if job.source_sha256 is None and job.source_size_bytes is None:
-        return None  # local/direct compatibility; the NATS worker rejects this form
-    if (
-        not isinstance(job.source_sha256, str)
-        or _SHA256_RE.fullmatch(job.source_sha256) is None
-        or isinstance(job.source_size_bytes, bool)
-        or not isinstance(job.source_size_bytes, int)
-        or job.source_size_bytes < 0
-    ):
+    if _SHA256_RE.fullmatch(job.source_sha256) is None or job.source_size_bytes < 0:
         raise StaleDerivativeJobError("scene_source_identity_invalid")
-    if (
-        _RESOURCE_ID_RE.fullmatch(job.resource_id) is None
-        or Path(job.resource_id).name != job.resource_id
-    ):
+    if _RESOURCE_ID_RE.fullmatch(job.resource_id) is None:
         raise StaleDerivativeJobError("scene_resource_identity_invalid")
 
     destination = Path(os.path.abspath(job.dst_dir))
     # The derivative revision is part of the immutable filesystem identity. It prevents
     # a worker with new pixel/geometry semantics from reusing a same-shaped generation
-    # produced by the legacy uniform-preview pipeline.
+    # that an earlier pipeline produced.
     expected_name = (
         f"{job.resource_id}__scene3d.{manifest.DERIVATIVE_REVISION}.sha256-{job.source_sha256}"
     )
     if destination.name != expected_name or destination.parent.name != "derived":
         raise StaleDerivativeJobError("scene_destination_identity_mismatch")
-    source = Path(job.src_path)
     source_stat = _verify_catalog_source(
-        source,
-        job.source_sha256,
-        job.source_size_bytes,
+        Path(job.src_path), job.source_sha256, job.source_size_bytes
     )
     return destination, source_stat
 
@@ -323,8 +277,6 @@ def _scene_cross_process_lock(
                 if _scene_resource_tombstoned(upload_root, resource_id):
                     raise StaleDerivativeJobError("resource_deleted")
                 yield
-        except DerivativeJobError:
-            raise
         except (OSError, ValueError) as exc:
             raise TransientDerivativeError(unavailable_code) from exc
     finally:
@@ -414,8 +366,8 @@ def _published_scene_matches(destination: Path, job: Scene3dDeriveJob) -> bool:
                 ):
                     return False
             lod = layer.get("lod")
-            if layer.get("encoding") == "spark-rad-v1":
-                if not isinstance(lod, dict) or lod.get("format") != "spark-rad-v1":
+            if layer.get("encoding") == rad_lod.RAD_FORMAT:
+                if not isinstance(lod, dict) or lod.get("format") != rad_lod.RAD_FORMAT:
                     return False
                 lod_chunks = lod.get("chunks")
                 if (
@@ -677,29 +629,17 @@ def _extract_scene3d_zip(src_path: str, dest_dir: str) -> _ExtractedSceneArchive
     )
 
 
-def _extract_colmap_zip(src_path: str, dest_dir: str) -> str | None:
-    """Compatibility seam for callers that only need the unique model directory."""
-    extracted = _extract_scene3d_zip(src_path, dest_dir)
-    return extracted.model_dir if extracted is not None else None
-
-
-def _require(header: ply.PlyHeader, names: tuple[str, ...], code: str) -> None:
-    if not header.has(*names):
-        raise DeterministicDerivativeError(code)
-
-
 def _ply_property_provenance(
     header: ply.PlyHeader,
     scene_kind: str,
     *,
-    retained_sh_degree: int | None = None,
+    retained_sh_degree: int = 0,
 ) -> dict[str, Any]:
     """Describe exactly which declared properties reach the viewer.
 
-    ``retained_sh_degree=None`` is the legacy USX splat path, which carries DC
-    colour only. RAD supplies its measured retained degree. Point display values
-    that do not exist in the source are named explicitly rather than being
-    presented as source colour.
+    ``retained_sh_degree`` is the highest spherical-harmonic band the splat artifact
+    keeps. Point display values that do not exist in the source are named explicitly
+    rather than being presented as source colour.
     """
 
     names = header.names
@@ -779,36 +719,6 @@ def _ply_provenance_limitations(
     return sentences
 
 
-def _read_columns(
-    job: Scene3dDeriveJob,
-    header: ply.PlyHeader,
-    iter_chunks_fn: IterChunksFn,
-    names: tuple[str, ...],
-) -> dict[str, np.ndarray]:
-    """Pass 1: pull the named columns into preallocated float32 arrays.
-
-    Preallocated rather than list-then-concatenate: for the measured 14.5M-splat file
-    that is the difference between one 406 MB working set and a 812 MB peak.
-    """
-    columns = {name: np.empty(header.count, dtype=np.float32) for name in names}
-    offset = 0
-    for block in iter_chunks_fn(job.src_path, header, names=names):
-        size = int(block.shape[0])
-        for name in names:
-            columns[name][offset : offset + size] = block[name]
-        offset += size
-    if offset != header.count:
-        # The header is the contract for how many records exist. A short file is a
-        # deterministic defect of this immutable source, not something a retry fixes.
-        raise DeterministicDerivativeError("truncated_scene_source")
-    return columns
-
-
-def _stack(columns: dict[str, np.ndarray], names: tuple[str, ...]) -> np.ndarray:
-    stacked: np.ndarray = np.ascontiguousarray(np.stack([columns[name] for name in names], axis=1))
-    return stacked
-
-
 def _robust_bbox(positions: np.ndarray, sample_cap: int = 2_000_000) -> list[float]:
     """The 1st..99th percentile box — what a viewer should frame on.
 
@@ -831,235 +741,12 @@ def _robust_bbox(positions: np.ndarray, sample_cap: int = 2_000_000) -> list[flo
     return [*(float(v) for v in low), *(float(v) for v in high)]
 
 
-def _chunk_local(positions: np.ndarray, plan: chunker.ChunkPlan) -> np.ndarray:
-    """World positions rearranged into chunk-output-row order and made chunk-local."""
-    local: np.ndarray = np.empty_like(positions)
-    for chunk in plan.chunks:
-        rows = slice(int(plan.starts[chunk.index]), int(plan.starts[chunk.index + 1]))
-        local[rows] = positions[chunk.order] - chunk.origin
-    return local
-
-
-def _chunk_entry(chunk: chunker.Chunk, size: int) -> dict[str, Any]:
-    return {
-        "index": chunk.index,
-        "count": chunk.count,
-        "bytes": int(size),
-        "origin": [float(value) for value in chunk.origin],
-        "bbox": [float(value) for value in (*chunk.bbox_min, *chunk.bbox_max)],
-    }
-
-
-def _derive_splats(
-    job: Scene3dDeriveJob,
-    header: ply.PlyHeader,
-    *,
-    iter_chunks_fn: IterChunksFn,
-    measure_sh_fn: MeasureShFn,
-) -> tuple[chunker.ChunkPlan, PackFn, dict[str, Any], dict[str, Any]]:
-    """Plan and encode every splat.
-
-    Returns the plan, a per-chunk packer (called lazily so only one payload is resident
-    at a time), the measured facts the manifest needs, and the poster's stride sample.
-    """
-    _require(header, ("x", "y", "z", "opacity", *_SCALE_NAMES, *_ROT_NAMES), "splat_fields")
-    measured = measure_sh_fn(job.src_path, header, job.sh_sample)
-
-    columns = _read_columns(job, header, iter_chunks_fn, ("x", "y", "z", "opacity", *_SCALE_NAMES))
-    positions = _stack(columns, ("x", "y", "z"))
-    # Only the largest log-scale matters for importance, so reduce the three columns in
-    # place rather than materializing another (n, 3) table beside `positions`.
-    largest_ln_scale = np.maximum.reduce([columns[name] for name in _SCALE_NAMES])
-    plan = chunker.build_chunk_plan(
-        positions,
-        importance=chunker.splat_importance(columns["opacity"], largest_ln_scale[:, None]),
-        max_per_chunk=job.max_splats_per_chunk,
-        tier_count=job.tier_count,
-    )
-    del columns, largest_ln_scale
-
-    total = int(positions.shape[0])
-    local = _chunk_local(positions, plan)
-    stride = poster.poster_stride(total, job.poster_sample)
-    # Copy the poster's sample out and drop the world table before the encoded planes are
-    # allocated: a strided view would keep all 174 MB of it alive for no reason.
-    poster_positions = positions[::stride].copy()
-    bbox_robust = _robust_bbox(positions)
-    del positions
-    ext_a = np.zeros((total, 4), dtype=np.uint32)
-    ext_b = np.zeros((total, 4), dtype=np.uint32)
-    drawn: dict[str, list[np.ndarray]] = {"rgb": [], "alpha": [], "radius": []}
-    out_of_range = 0
-    offset = 0
-    for block in iter_chunks_fn(
-        job.src_path, header, names=(*_DC_NAMES, "opacity", *_SCALE_NAMES, *_ROT_NAMES)
-    ):
-        size = int(block.shape[0])
-        rows = plan.dest[offset : offset + size]
-        ln_scales = np.stack([np.asarray(block[name], np.float32) for name in _SCALE_NAMES], 1)
-        f_dc = np.stack([np.asarray(block[name], np.float32) for name in _DC_NAMES], 1)
-        encoded = spark_encode.encode_ext_splats(
-            positions=local[rows],
-            ln_scales=ln_scales,
-            quat_wxyz=np.stack([np.asarray(block[name], np.float64) for name in _ROT_NAMES], 1),
-            raw_opacity=np.asarray(block["opacity"], np.float32),
-            f_dc=f_dc,
-        )
-        ext_a[rows] = encoded.ext_a
-        ext_b[rows] = encoded.ext_b
-        out_of_range += encoded.out_of_range_color_components
-        picked = np.flatnonzero(np.arange(offset, offset + size) % stride == 0)
-        if picked.size:
-            base, _ = spark_encode.dc_to_base_color(f_dc[picked])
-            drawn["rgb"].append(np.clip(base, 0.0, 1.0))
-            drawn["alpha"].append(spark_encode.sigmoid(block["opacity"][picked]))
-            # Footprint of the projected ellipse, approximated by the equal-area circle
-            # of its two largest axes.
-            biggest = np.sort(np.exp(ln_scales[picked].astype(np.float64)), axis=1)[:, 1:]
-            drawn["radius"].append(np.sqrt(biggest[:, 0] * biggest[:, 1]))
-        offset += size
-    if offset != total:
-        raise DeterministicDerivativeError("truncated_scene_source")
-
-    def pack(chunk: chunker.Chunk) -> bytes:
-        rows = slice(int(plan.starts[chunk.index]), int(plan.starts[chunk.index + 1]))
-        payload: bytes = spark_encode.pack_usx1_chunk(
-            spark_encode.ExtSplatEncoding(
-                ext_a=ext_a[rows],
-                ext_b=ext_b[rows],
-                out_of_range_color_components=0,
-            ),
-            sh_degree=measured,
-            bbox_min=chunk.bbox_min,
-            bbox_max=chunk.bbox_max,
-            origin=chunk.origin,
-        )
-        return payload
-
-    facts: dict[str, Any] = {
-        "measured_sh_degree": int(measured),
-        "out_of_range_color_fraction": out_of_range / (3.0 * total),
-    }
-    facts["bbox_robust"] = bbox_robust
-    sample = {
-        "positions": poster_positions,
-        "colors": np.concatenate(drawn["rgb"]),
-        "opacities": np.concatenate(drawn["alpha"]),
-        "radii": np.concatenate(drawn["radius"]),
-    }
-    return plan, pack, facts, sample
-
-
-def _plan_points(job: Scene3dDeriveJob, positions: np.ndarray) -> chunker.ChunkPlan:
-    """The octree partition for a point layer.
-
-    Source order is the ordering key: a scan's own order carries structure, and no point
-    is intrinsically more important than another.
-    """
-    return chunker.build_chunk_plan(
-        positions,
-        importance=None,
-        max_per_chunk=job.max_splats_per_chunk,
-        tier_count=job.tier_count,
-    )
-
-
-def _point_layer_outputs(
-    job: Scene3dDeriveJob,
-    positions: np.ndarray,
-    plan: chunker.ChunkPlan,
-    rgba: np.ndarray,
-    *,
-    has_alpha: bool,
-) -> tuple[PackFn, dict[str, Any], dict[str, Any]]:
-    """Packer, manifest facts and poster sample for a planned point layer.
-
-    ``rgba`` is already in chunk-output-row order (scattered through ``plan.dest``), so
-    both the PLY and COLMAP point paths share this tail unchanged.
-    """
-    total = int(positions.shape[0])
-    local = _chunk_local(positions, plan)
-
-    def pack(chunk: chunker.Chunk) -> bytes:
-        rows = slice(int(plan.starts[chunk.index]), int(plan.starts[chunk.index + 1]))
-        payload: bytes = spark_encode.pack_upc1_chunk(
-            positions=local[rows],
-            colors_rgba=rgba[rows],
-            bbox_min=chunk.bbox_min,
-            bbox_max=chunk.bbox_max,
-            origin=chunk.origin,
-            has_alpha=has_alpha,
-        )
-        return payload
-
-    stride = poster.poster_stride(total, job.poster_sample)
-    sample = {
-        "positions": positions[::stride],
-        # rgba is in output-row order; dest maps a source index to its row, so this is
-        # the same stride sample of source order the positions above take.
-        "colors": rgba[plan.dest[::stride], 0:3].astype(np.float32) / np.float32(255.0),
-        "opacities": None,
-        "radii": None,
-    }
-    facts = {
-        "measured_sh_degree": 0,
-        "out_of_range_color_fraction": 0.0,
-        "bbox_robust": _robust_bbox(positions),
-    }
-    return pack, facts, sample
-
-
-def _derive_points(
-    job: Scene3dDeriveJob,
-    header: ply.PlyHeader,
-    *,
-    iter_chunks_fn: IterChunksFn,
-) -> tuple[chunker.ChunkPlan, PackFn, dict[str, Any], dict[str, Any]]:
-    """Plan and encode every point (UPC1, source sRGB colours preserved)."""
-    _require(header, ("x", "y", "z"), "point_fields")
-    has_color = header.has("red", "green", "blue")
-    has_alpha = header.has("alpha")
-    columns = _read_columns(job, header, iter_chunks_fn, ("x", "y", "z"))
-    positions = _stack(columns, ("x", "y", "z"))
-    del columns
-    plan = _plan_points(job, positions)
-    total = int(positions.shape[0])
-    rgba = np.full((total, 4), 255, dtype=np.uint8)
-    if has_color:
-        names = ("red", "green", "blue", "alpha") if has_alpha else ("red", "green", "blue")
-        offset = 0
-        for block in iter_chunks_fn(job.src_path, header, names=names):
-            size = int(block.shape[0])
-            rows = plan.dest[offset : offset + size]
-            for channel, name in enumerate(names):
-                rgba[rows, channel] = _to_byte(block[name])
-            offset += size
-        if offset != total:
-            raise DeterministicDerivativeError("truncated_scene_source")
-
-    pack, facts, sample = _point_layer_outputs(job, positions, plan, rgba, has_alpha=has_alpha)
-    return plan, pack, facts, sample
-
-
-def _to_byte(values: np.ndarray) -> np.ndarray:
-    """Colour channel -> uint8. Float channels are [0,1]; integer channels are bytes."""
-    array = np.asarray(values)
-    if array.dtype.kind == "f":
-        byte_values: np.ndarray = np.asarray(
-            np.clip(np.rint(array * 255.0), 0, 255), dtype=np.uint8
-        )
-        return byte_values
-    byte_values = np.clip(array, 0, 255).astype(np.uint8)
-    return byte_values
-
-
 @dataclass
 class _ColmapModel:
     """What one COLMAP model directory yielded, before anything is written."""
 
     model_dir: str
     files: colmap.ColmapModelFiles
-    source_bytes: int
     cameras: dict[int, colmap.ColmapCamera]
     images_total: int  # every registered image, including any we cannot draw
     drawn: list[colmap.ColmapImage]  # images whose camera_id is calibrated
@@ -1097,7 +784,6 @@ def _read_colmap_model(model_dir: str) -> _ColmapModel:
     return _ColmapModel(
         model_dir=model_dir,
         files=files,
-        source_bytes=colmap.model_bytes(model_dir),
         cameras=cameras,
         images_total=len(images),
         drawn=drawn,
@@ -1249,21 +935,12 @@ def _next_manifest_chunk_index(document: dict[str, Any]) -> int:
 def _run_reconstruction_bundle(
     job: Scene3dDeriveJob,
     extracted: _ExtractedSceneArchive,
-    *,
-    read_header_fn: ReadHeaderFn,
-    iter_chunks_fn: IterChunksFn,
-    measure_sh_fn: MeasureShFn,
-    poster_fn: PosterFn,
 ) -> dict[str, Any]:
     if extracted.ply_path is None or extracted.geometry_member is None:
         raise DeterministicDerivativeError("reconstruction_geometry_missing")
     geometry_job = replace(job, src_path=extracted.ply_path)
     result = _run(
         geometry_job,
-        read_header_fn=read_header_fn,
-        iter_chunks_fn=iter_chunks_fn,
-        measure_sh_fn=measure_sh_fn,
-        poster_fn=poster_fn,
     )
     manifest_path = os.path.join(job.dst_dir, MANIFEST_NAME)
     with open(manifest_path, encoding="utf-8") as stream:
@@ -1321,8 +998,8 @@ def _run_reconstruction_bundle(
     source["geometry_member"] = extracted.geometry_member
     source["colmap_model_path"] = extracted.model_member_path
     source["geometry_bytes"] = source["bytes"]
-    source["container_bytes"] = job.source_size_bytes or os.path.getsize(job.src_path)
-    source["bytes"] = source["container_bytes"]
+    source["container_bytes"] = job.source_size_bytes
+    source["bytes"] = job.source_size_bytes
     document["reconstruction"] = {
         "registered_images": image_stats["registered"],
         "matched_images": image_stats["matched"],
@@ -1352,31 +1029,23 @@ def _run_reconstruction_bundle(
             "camera_count": model.camera_count,
             "camera_image_count": image_stats["published"],
             "chunk_count": int(result.get("chunk_count", 0)) + 1,
-            "source_bytes": job.source_size_bytes or os.path.getsize(job.src_path),
+            "source_bytes": job.source_size_bytes,
         }
     )
     return result
 
 
-def _run_colmap(
-    job: Scene3dDeriveJob,
-    model_dir: str,
-    *,
-    poster_fn: PosterFn,
-    source_bytes_override: int | None = None,
-) -> dict[str, Any]:
+def _run_colmap(job: Scene3dDeriveJob, model_dir: str) -> dict[str, Any]:
     """Derive a COLMAP sparse model: points through the normal path, cameras beside it."""
     try:
         model = _read_colmap_model(model_dir)
-    except DerivativeJobError:
-        raise
     except ValueError as exc:  # ColmapFormatError and json's non-finite guard
         raise DeterministicDerivativeError("unsupported_scene_source") from exc
     except MemoryError as exc:
         raise TransientDerivativeError("scene_derive_resources") from exc
     except OSError as exc:
         raise TransientDerivativeError("scene_source_unavailable") from exc
-    point_scan = streaming.PlyScan(0, 0, 0, [0.0] * 6, [0.0] * 6)
+    point_scan = streaming.PointScan(0, 0, 0, [0.0] * 6, [0.0] * 6)
     if model.files.points3d:
         try:
             point_scan = streaming.scan_points(lambda: colmap.iter_points3d(model.model_dir))
@@ -1389,8 +1058,7 @@ def _run_colmap(
     if point_scan.valid_total < 1 and model.camera_count < 1:
         raise DeterministicDerivativeError("empty_scene_source")
 
-    derived: streaming.StreamedPlyResult | None = None
-    facts: dict[str, Any] = {"measured_sh_degree": 0, "out_of_range_color_fraction": 0.0}
+    derived: streaming.StreamedPoints | None = None
     sample = _camera_poster_sample(model.centers)
     if point_scan.valid_total:
         try:
@@ -1403,17 +1071,13 @@ def _run_colmap(
                 preview_points=job.preview_points,
                 poster_sample=job.poster_sample,
             )
-            facts["bbox_robust"] = derived.bbox_robust
             sample = derived.sample
-        except DerivativeJobError:
-            raise
         except ValueError as exc:
             raise DeterministicDerivativeError("unsupported_scene_source") from exc
         except MemoryError as exc:
             raise TransientDerivativeError("scene_derive_resources") from exc
 
     try:
-        os.makedirs(job.dst_dir, exist_ok=True)
         entries = derived.entries if derived is not None else []
         camera_entry: dict[str, Any] | None = None
         if model.camera_count:
@@ -1431,7 +1095,7 @@ def _run_colmap(
                 "origin": [0.0, 0.0, 0.0],
                 "bbox": _bbox_of(model.centers),
             }
-        rendered = poster_fn(
+        rendered = poster.render_poster(
             os.path.join(job.dst_dir, POSTER_NAME),
             positions=sample["positions"],
             colors=sample["colors"],
@@ -1439,30 +1103,13 @@ def _run_colmap(
             radii=sample["radii"],
             total=point_scan.valid_total or model.camera_count,
         )
-        source_bytes = (
-            source_bytes_override
-            if source_bytes_override is not None
-            else (
-                job.source_size_bytes if job.source_size_bytes is not None else model.source_bytes
-            )
-        )
         document = _build_colmap_manifest(
-            job,
-            model,
-            derived,
-            point_scan,
-            entries,
-            camera_entry,
-            facts,
-            rendered,
-            source_bytes=source_bytes,
+            job, model, derived, point_scan, entries, camera_entry, rendered
         )
         _atomic_write(
             os.path.join(job.dst_dir, MANIFEST_NAME),
             json.dumps(document, indent=2, allow_nan=False) + "\n",
         )
-    except DerivativeJobError:
-        raise
     except ValueError as exc:
         # `allow_nan=False` refusing a non-finite number it was handed. Point coordinates
         # and poses are filtered upstream, so reaching here means this source produced a
@@ -1484,8 +1131,7 @@ def _run_colmap(
         "declared_sh_degree": 0,
         "measured_sh_degree": 0,
         "stride_bytes": 0,
-        "source_bytes": source_bytes,
-        "model_dir": model.model_dir,
+        "source_bytes": job.source_size_bytes,
         "manifest_path": os.path.join(job.dst_dir, MANIFEST_NAME),
         "poster_path": rendered.path,
     }
@@ -1494,14 +1140,11 @@ def _run_colmap(
 def _build_colmap_manifest(
     job: Scene3dDeriveJob,
     model: _ColmapModel,
-    derived: streaming.StreamedPlyResult | None,
-    point_scan: streaming.PlyScan,
+    derived: streaming.StreamedPoints | None,
+    point_scan: streaming.PointScan,
     entries: list[dict[str, Any]],
     camera_entry: dict[str, Any] | None,
-    facts: dict[str, Any],
     rendered: poster.PosterResult,
-    *,
-    source_bytes: int,
 ) -> dict[str, Any]:
     """The §6 manifest for a COLMAP model: a point layer, a cameras layer, or both."""
     point_bbox = derived.bbox if derived is not None else None
@@ -1514,7 +1157,7 @@ def _build_colmap_manifest(
         # The frusta are part of the scene, so the reported box covers them. Framing
         # still happens on bbox_robust, which stays the geometry's percentile box.
         bbox = _union_bbox(point_bbox, camera_bbox)
-    bbox_robust = facts.get("bbox_robust") or _robust_bbox(model.centers)
+    bbox_robust = derived.bbox_robust if derived is not None else _robust_bbox(model.centers)
     up_axis, up_basis = manifest.infer_up_axis(bbox)
 
     layers: list[dict[str, Any]] = []
@@ -1594,7 +1237,7 @@ def _build_colmap_manifest(
         # What the source declares, not what survived: the layer's `total` carries the
         # kept count, and the difference is spelled out in `limitations`.
         vertex_count=point_scan.source_total,
-        source_bytes=source_bytes,
+        source_bytes=job.source_size_bytes,
         declared_sh_degree=0,
         measured_sh_degree=0,
         # COLMAP records are variable-width by construction — a name of arbitrary length
@@ -1610,71 +1253,25 @@ def _build_colmap_manifest(
     )
 
 
-def _resolve_job(
-    job: dict[str, Any] | Scene3dDeriveJob | str,
-    dst_dir: str | None,
-    resource_id: str,
-    options: dict[str, Any],
-) -> Scene3dDeriveJob:
-    if isinstance(job, str):
-        if dst_dir is None:
-            raise ValueError("dst_dir is required when calling with a source path")
-        return Scene3dDeriveJob.from_dict(
-            {"resource_id": resource_id, "src_path": job, "dst_dir": dst_dir, **options}
-        )
-    if options:
-        raise ValueError("job options belong in the payload when passing a job payload")
-    if isinstance(job, Scene3dDeriveJob):
-        return job
-    return Scene3dDeriveJob.from_dict(job)
-
-
-def run_scene3d_derive_job(
-    job: dict[str, Any] | Scene3dDeriveJob | str,
-    dst_dir: str | None = None,
-    *,
-    resource_id: str = "",
-    read_header_fn: ReadHeaderFn = ply.read_header,
-    iter_chunks_fn: IterChunksFn = ply.iter_chunks,
-    measure_sh_fn: MeasureShFn = ply.measured_sh_degree,
-    poster_fn: PosterFn = poster.render_poster,
-    **options: Any,
-) -> dict[str, Any]:
+def run_scene3d_derive_job(payload: dict[str, Any]) -> dict[str, Any]:
     """Run a ``scene.derive`` job and return a completion-event payload.
 
-    Accepts the queue payload (dict or :class:`Scene3dDeriveJob`) or the direct
-    ``(src_path, dst_dir, **options)`` form. ``read_header_fn`` / ``iter_chunks_fn`` /
-    ``measure_sh_fn`` / ``poster_fn`` are injectable so the runner is testable without a
-    real scene file.
-
-    Queue jobs carry an immutable source digest and publish a complete digest-named
-    directory with one atomic rename. Direct local calls without catalog identity retain
-    their historical destination semantics for fixture generation and developer tools.
+    The job names its source by digest, and the complete digest-named directory becomes
+    visible with one atomic rename.
     """
-    spec = _resolve_job(job, dst_dir, resource_id, options)
-    identity: tuple[Path, dict[str, int]] | None = None
+    job = Scene3dDeriveJob.from_dict(payload)
+    destination, source_stat = _validate_scene_identity(job)
+    source = Path(job.src_path)
     try:
-        identity = _validate_scene_identity(spec)
-        _validate_job_options(spec, strict=identity is not None)
-        if identity is None:
-            result = _run(
-                spec,
-                read_header_fn=read_header_fn,
-                iter_chunks_fn=iter_chunks_fn,
-                measure_sh_fn=measure_sh_fn,
-                poster_fn=poster_fn,
-            )
-            with suppress(OSError):
-                os.remove(failure_marker_path(spec.dst_dir))
-            return result
-        destination, source_stat = identity
-        upload_root = destination.parent.parent
-        with _scene_derivation_lock(destination, spec.resource_id):
-            _require_source_generation(Path(spec.src_path), source_stat)
-            if _published_scene_matches(destination, spec):
-                return _published_scene_result(destination, spec)
+        _validate_job_options(job)
+        with _scene_derivation_lock(destination, job.resource_id):
+            _require_source_generation(source, source_stat)
+            if _published_scene_matches(destination, job):
+                return _published_scene_result(destination, job)
             try:
-                with open_directory_chain_no_follow(upload_root, ("derived",), create=True):
+                with open_directory_chain_no_follow(
+                    destination.parent.parent, ("derived",), create=True
+                ):
                     pass
                 temporary = Path(
                     tempfile.mkdtemp(prefix=f".{destination.name}.tmp-", dir=destination.parent)
@@ -1682,25 +1279,17 @@ def run_scene3d_derive_job(
             except (OSError, ValueError) as exc:
                 raise TransientDerivativeError("scene_output_unavailable") from exc
             try:
-                staged_spec = replace(spec, dst_dir=str(temporary))
-                result = _run(
-                    staged_spec,
-                    read_header_fn=read_header_fn,
-                    iter_chunks_fn=iter_chunks_fn,
-                    measure_sh_fn=measure_sh_fn,
-                    poster_fn=poster_fn,
-                )
-                _require_source_generation(Path(spec.src_path), source_stat)
-                with _scene_publication_lock(destination, spec.resource_id):
-                    _require_source_generation(Path(spec.src_path), source_stat)
+                result = _run(replace(job, dst_dir=str(temporary)))
+                _require_source_generation(source, source_stat)
+                with _scene_publication_lock(destination, job.resource_id):
+                    _require_source_generation(source, source_stat)
                     if destination.exists() or destination.is_symlink():
-                        if not _published_scene_matches(destination, spec):
-                            existing = destination.lstat()
-                            if not stat.S_ISDIR(existing.st_mode) or stat.S_ISLNK(existing.st_mode):
-                                raise TransientDerivativeError("scene_destination_invalid")
-                            shutil.rmtree(destination)
-                        else:
-                            return _published_scene_result(destination, spec)
+                        if _published_scene_matches(destination, job):
+                            return _published_scene_result(destination, job)
+                        existing = destination.lstat()
+                        if not stat.S_ISDIR(existing.st_mode) or stat.S_ISLNK(existing.st_mode):
+                            raise TransientDerivativeError("scene_destination_invalid")
+                        shutil.rmtree(destination)
                     os.replace(temporary, destination)
                     directory_descriptor = os.open(destination.parent, os.O_RDONLY)
                     try:
@@ -1714,44 +1303,19 @@ def run_scene3d_derive_job(
                 result["poster_path"] = str(destination / POSTER_NAME)
                 return result
             finally:
-                if temporary.exists() and temporary != destination:
+                if temporary.exists():
                     shutil.rmtree(temporary, ignore_errors=True)
     except DeterministicDerivativeError as exc:
-        if identity is None:
-            _write_failure_marker(spec, exc)
-        else:
-            destination, source_stat = identity
-            with _scene_publication_lock(destination, spec.resource_id):
-                _require_source_generation(Path(spec.src_path), source_stat)
-                _write_failure_marker(spec, exc)
+        with _scene_publication_lock(destination, job.resource_id):
+            _require_source_generation(source, source_stat)
+            _write_failure_marker(job, exc)
         raise
 
 
-def _run(
-    job: Scene3dDeriveJob,
-    *,
-    read_header_fn: ReadHeaderFn,
-    iter_chunks_fn: IterChunksFn,
-    measure_sh_fn: MeasureShFn,
-    poster_fn: PosterFn,
-) -> dict[str, Any]:
-    # A COLMAP model is a directory, so this has to be decided before anything opens the
-    # source as a file: `read_header` on a directory raises IsADirectoryError, which is an
-    # OSError, which the PLY path would (wrongly) classify as transient and retry forever.
-    try:
-        model_dirs = colmap.detect_model_dirs(job.src_path)
-    except OSError as exc:
-        raise TransientDerivativeError("scene_source_unavailable") from exc
-    if len(model_dirs) > 1:
-        raise DeterministicDerivativeError("ambiguous_colmap_models")
-    if model_dirs:
-        return _run_colmap(job, model_dirs[0], poster_fn=poster_fn)
-
-    # A COLMAP model also arrives as a ZIP, because that is how reconstructions are
-    # actually distributed and because a zip is a regular file — it gets Range serving,
-    # sha dedupe, retention GC and agent staging for free, none of which a directory
-    # bundle has today. The control plane already recognises one from its central
-    # directory alone, so refusing it here would promise a derive we never run.
+def _run(job: Scene3dDeriveJob) -> dict[str, Any]:
+    """Write one complete scene into the job's (private) destination directory."""
+    # The control plane recognises a COLMAP model or a reconstruction bundle from the
+    # archive's central directory alone.
     if _looks_like_zip(job.src_path):
         with tempfile.TemporaryDirectory(prefix="scene3d-zip-") as staged:
             try:
@@ -1763,28 +1327,12 @@ def _run(
             if extracted is None:
                 raise DeterministicDerivativeError("unsupported_scene_source")
             if extracted.ply_path is not None:
-                return _run_reconstruction_bundle(
-                    job,
-                    extracted,
-                    read_header_fn=read_header_fn,
-                    iter_chunks_fn=iter_chunks_fn,
-                    measure_sh_fn=measure_sh_fn,
-                    poster_fn=poster_fn,
-                )
-            return _run_colmap(
-                job,
-                extracted.model_dir,
-                poster_fn=poster_fn,
-                source_bytes_override=os.path.getsize(job.src_path),
-            )
+                return _run_reconstruction_bundle(job, extracted)
+            return _run_colmap(job, extracted.model_dir)
 
     try:
         source_bytes = os.path.getsize(job.src_path)
-        header = read_header_fn(job.src_path)
-    except DerivativeJobError:
-        raise
-    except FileNotFoundError as exc:
-        raise DeterministicDerivativeError("scene_source_missing") from exc
+        header = ply.read_header(job.src_path)
     except NotImplementedError as exc:
         raise DeterministicDerivativeError("unsupported_scene_encoding") from exc
     except ply.PlyFormatError as exc:
@@ -1799,35 +1347,29 @@ def _run(
         raise DeterministicDerivativeError("empty_scene_source")
 
     try:
-        os.makedirs(job.dst_dir, exist_ok=True)
         scene_kind = ply.detect_scene_kind(header)
-        if scene_kind == "splat" and job.splat_delivery == "spark-rad-v1":
+        if scene_kind == "splat":
             analysis = streaming.analyze_splats(
                 path=job.src_path,
                 header=header,
                 poster_sample=job.poster_sample,
-                sh_sample=job.sh_sample,
-                iter_chunks_fn=iter_chunks_fn,
-                measure_sh_fn=measure_sh_fn,
             )
             if analysis.nonfinite:
-                # Spark's native builder reads the original PLY. Unlike Ultra's legacy
-                # preview encoder, it cannot omit invalid rows while preserving a
-                # source-index proof, so publishing that artifact would make its count
-                # and spatial tree disagree with the manifest. Fail closed rather than
-                # present a plausible but scientifically unaccounted-for scene.
+                # Spark's native builder reads the original PLY and cannot omit invalid
+                # rows while preserving a source-index proof, so publishing that artifact
+                # would make its count and spatial tree disagree with the manifest. Fail
+                # closed rather than present a plausible but scientifically unaccounted-for
+                # scene.
                 raise DeterministicDerivativeError("nonfinite_scene_coordinates")
-            # Unlike the bounded provenance sample used by the legacy preview, RAD's
-            # retained degree changes both source semantics and browser residency. Scan
-            # every row before allowing the native builder to omit a band: one non-zero
-            # coefficient anywhere in the source is sufficient to retain it.
-            retained_sh_degree = analysis.measured_sh_degree
+            # The retained degree changes both source semantics and browser residency, so
+            # it comes from a scan of every row: one non-zero coefficient anywhere in the
+            # source is sufficient to retain its band.
             lod = rad_lod.build_paged_rad(
                 job.src_path,
                 job.dst_dir,
-                retained_sh_degree=retained_sh_degree,
+                retained_sh_degree=analysis.measured_sh_degree,
             )
-            rendered = poster_fn(
+            rendered = poster.render_poster(
                 os.path.join(job.dst_dir, POSTER_NAME),
                 positions=analysis.sample["positions"],
                 colors=analysis.sample["colors"],
@@ -1856,20 +1398,17 @@ def _run(
                 "poster_path": rendered.path,
             }
 
-        derived = streaming.derive_ply(
-            path=job.src_path,
+        derived = streaming.derive_points(
             directory=job.dst_dir,
-            header=header,
+            iter_blocks=streaming.ply_blocks(job.src_path, header),
+            scan=streaming.scan_ply(job.src_path, header),
             max_per_chunk=job.max_splats_per_chunk,
             tier_count=job.tier_count,
-            preview_splats=job.preview_splats,
             preview_points=job.preview_points,
             poster_sample=job.poster_sample,
-            sh_sample=job.sh_sample,
-            iter_chunks_fn=iter_chunks_fn,
-            measure_sh_fn=measure_sh_fn,
+            has_alpha=header.has("alpha"),
         )
-        rendered = poster_fn(
+        rendered = poster.render_poster(
             os.path.join(job.dst_dir, POSTER_NAME),
             positions=derived.sample["positions"],
             colors=derived.sample["colors"],
@@ -1877,13 +1416,11 @@ def _run(
             radii=derived.sample["radii"],
             total=derived.total,
         )
-        document = _build_streamed_manifest(job, header, derived, rendered, source_bytes)
+        document = _build_point_manifest(job, header, derived, rendered, source_bytes)
         _atomic_write(
             os.path.join(job.dst_dir, MANIFEST_NAME),
             json.dumps(document, indent=2, allow_nan=False) + "\n",
         )
-    except DerivativeJobError:
-        raise
     except NotImplementedError as exc:
         raise DeterministicDerivativeError("unsupported_scene_encoding") from exc
     except ValueError as exc:
@@ -1897,30 +1434,17 @@ def _run(
         "resource_id": job.resource_id,
         "dst_dir": job.dst_dir,
         "status": "succeeded",
-        "scene_kind": derived.scene_kind,
+        "scene_kind": scene_kind,
         "total": derived.total,
         "chunk_count": len(derived.entries),
         "tier_count": len(derived.tiers),
-        "declared_sh_degree": ply.declared_sh_degree(header),
-        "measured_sh_degree": derived.measured_sh_degree,
+        "declared_sh_degree": 0,
+        "measured_sh_degree": 0,
         "stride_bytes": header.stride,
         "source_bytes": source_bytes,
         "manifest_path": os.path.join(job.dst_dir, MANIFEST_NAME),
         "poster_path": rendered.path,
     }
-
-
-def _world_bbox(entries: list[dict[str, Any]]) -> list[float]:
-    """World bounds of a set of chunk entries, whose own bboxes are chunk-local."""
-    corners_min = [
-        np.asarray(entry["bbox"][0:3]) + np.asarray(entry["origin"]) for entry in entries
-    ]
-    corners_max = [
-        np.asarray(entry["bbox"][3:6]) + np.asarray(entry["origin"]) for entry in entries
-    ]
-    world_min = np.minimum.reduce(corners_min)
-    world_max = np.maximum.reduce(corners_max)
-    return [*(float(value) for value in world_min), *(float(value) for value in world_max)]
 
 
 def _build_rad_manifest(
@@ -1938,7 +1462,7 @@ def _build_rad_manifest(
     retained = analysis.measured_sh_degree
     layer = manifest.build_layer(
         layer_type="splats",
-        encoding="spark-rad-v1",
+        encoding=rad_lod.RAD_FORMAT,
         total=analysis.total,
         chunks=[],
         tiers=[],
@@ -1953,7 +1477,7 @@ def _build_rad_manifest(
         },
     )
     layer["lod"] = {
-        "format": "spark-rad-v1",
+        "format": rad_lod.RAD_FORMAT,
         "method": lod.method,
         "builder_revision": lod.builder_revision,
         "paged": True,
@@ -2012,62 +1536,38 @@ def _build_rad_manifest(
     return document
 
 
-def _build_streamed_manifest(
+def _build_point_manifest(
     job: Scene3dDeriveJob,
     header: ply.PlyHeader,
-    derived: streaming.StreamedPlyResult,
+    derived: streaming.StreamedPoints,
     rendered: poster.PosterResult,
     source_bytes: int,
 ) -> dict[str, Any]:
-    """Manifest for the bounded PLY path.
+    """Manifest for a PLY point map.
 
     Tiers are additive partitions: every finite source row appears in exactly one tier,
-    and their cumulative union is the complete source.  Unlike the former global octree,
-    deriving these tiers never allocates arrays proportional to the full vertex count.
+    and their cumulative union is the complete source.
     """
 
-    is_splat = derived.scene_kind == "splat"
     up_axis, up_basis = manifest.infer_up_axis(derived.bbox)
     centre_quantization = (
         "f32-exact"
         if derived.max_position_error == 0.0
         else f"f32, max absolute source error {derived.max_position_error:.9g}"
     )
-    quantization: dict[str, Any] = (
-        {
-            "center": centre_quantization,
-            "scale": "half-log",
-            "rotation": "oct-10-10-12",
-            "color": "half-display-referred",
-            "out_of_range_color_fraction": round(derived.out_of_range_color_fraction, 6),
-        }
-        if is_splat
-        else {"center": centre_quantization, "color": "u8-srgb"}
-    )
     layer = manifest.build_layer(
-        layer_type="splats" if is_splat else "points",
-        encoding="usx-v1" if is_splat else "upc-v1",
+        layer_type="points",
+        encoding="upc-v1",
         total=derived.total,
         chunks=derived.entries,
         tiers=derived.tiers,
         activation_domain="post",
         source_frame="source",
-        quantization=quantization,
+        quantization={"center": centre_quantization, "color": "u8-srgb"},
     )
 
-    limitations: list[str] = []
-    property_provenance = _ply_property_provenance(header, derived.scene_kind)
-    if is_splat:
-        limitations.extend(
-            manifest.splat_limitations(
-                declared_sh_degree=ply.declared_sh_degree(header),
-                measured_sh_degree=derived.measured_sh_degree,
-                sh_sample=min(job.sh_sample, header.count),
-                out_of_range_color_fraction=derived.out_of_range_color_fraction,
-                position_error=derived.max_position_error,
-            )
-        )
-    limitations.extend(_ply_provenance_limitations(header, derived.scene_kind, property_provenance))
+    property_provenance = _ply_property_provenance(header, "pointcloud")
+    limitations = _ply_provenance_limitations(header, "pointcloud", property_provenance)
     tier_zero = sum(derived.entries[index]["count"] for index in derived.tiers[0])
     limitations.append(
         f"Tier 0 is a deterministic uniform sample of {tier_zero:,} of {derived.total:,} "
@@ -2084,13 +1584,13 @@ def _build_streamed_manifest(
     limitations.extend(_view_limitations(rendered, up_axis, up_basis))
     return manifest.build_manifest(
         resource_id=job.resource_id,
-        scene_kind=derived.scene_kind,
+        scene_kind="pointcloud",
         source_format="ply",
         writer=ply.source_writer(header),
         vertex_count=derived.source_total,
         source_bytes=source_bytes,
-        declared_sh_degree=ply.declared_sh_degree(header),
-        measured_sh_degree=derived.measured_sh_degree,
+        declared_sh_degree=0,
+        measured_sh_degree=0,
         stride_bytes=header.stride,
         bbox=derived.bbox,
         bbox_robust=derived.bbox_robust,
@@ -2101,30 +1601,6 @@ def _build_streamed_manifest(
         source_sha256=job.source_sha256,
         property_provenance=property_provenance,
     )
-
-
-def _plan_limitations(job: Scene3dDeriveJob, plan: chunker.ChunkPlan) -> list[str]:
-    """What the chunk plan itself owes the reader: tiering, and where it overshot."""
-    sentences = [
-        f"Tier 0 loads 1 chunk in {len(plan.tiers)}, interleaved through a spatially sorted "
-        f"order, so it spans the whole scene at reduced density rather than showing one corner "
-        f"of it. All {plan.total:,} elements are present across the full tier set; nothing was "
-        "dropped."
-    ]
-    if plan.oversized_cells:
-        sentences.append(
-            f"{plan.oversized_cells} octree cell(s) reached the minimum cell size while still "
-            f"holding more than {job.max_splats_per_chunk:,} elements, so their chunks exceed the "
-            "target size. Every element was kept."
-        )
-    if plan.zero_origin_chunks:
-        sentences.append(
-            f"{plan.zero_origin_chunks} of {len(plan.chunks)} chunk(s) pin at least one axis to a "
-            "zero origin, because a chunk-local offset could not reproduce coordinates near zero "
-            "on that axis exactly in float32. Those axes keep world coordinates, so they keep the "
-            "source's precision and no more."
-        )
-    return sentences
 
 
 def _view_limitations(rendered: poster.PosterResult, up_axis: str, up_basis: str) -> list[str]:

@@ -9,17 +9,19 @@ from statistics import mean, median
 from typing import Any
 
 import torch
+from torchvision.ops import box_iou
 
 from ultra_deepagents.rarespot._matching import hungarian_min_cost
+from ultra_deepagents.rarespot.recipe import RECIPE
 
 
 @dataclass(frozen=True)
 class SpectralInstabilityConfig:
-    imgsz: int = 512
+    imgsz: int = RECIPE.tile_size
     batch_size: int = 4
-    conf_thres: float = 0.25
-    iou_thres: float = 0.45
-    match_iou_thresh: float = 0.50
+    conf_thres: float = RECIPE.conf
+    iou_thres: float = RECIPE.iou
+    match_iou_thresh: float = RECIPE.match_iou
     stable_iou_thresh: float = 0.70
     preservation_ratio: float = 0.90
     lost_weight: float = 2.0
@@ -246,22 +248,6 @@ def _empty_breakdown(
         "mean_confidence_drop": 0.0,
         "score": float(score),
     }
-
-
-def box_iou(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
-    if a.numel() == 0 or b.numel() == 0:
-        return torch.zeros((a.shape[0], b.shape[0]), device=a.device, dtype=torch.float32)
-    inter_x1 = torch.maximum(a[:, None, 0], b[None, :, 0])
-    inter_y1 = torch.maximum(a[:, None, 1], b[None, :, 1])
-    inter_x2 = torch.minimum(a[:, None, 2], b[None, :, 2])
-    inter_y2 = torch.minimum(a[:, None, 3], b[None, :, 3])
-    inter_w = torch.clamp(inter_x2 - inter_x1, min=0)
-    inter_h = torch.clamp(inter_y2 - inter_y1, min=0)
-    inter_area = inter_w * inter_h
-    area_a = torch.clamp(a[:, 2] - a[:, 0], min=0) * torch.clamp(a[:, 3] - a[:, 1], min=0)
-    area_b = torch.clamp(b[:, 2] - b[:, 0], min=0) * torch.clamp(b[:, 3] - b[:, 1], min=0)
-    denom = torch.clamp(area_a[:, None] + area_b[None, :] - inter_area, min=1e-12)
-    return inter_area / denom
 
 
 def nms(boxes: torch.Tensor, scores: torch.Tensor, threshold: float) -> torch.Tensor:

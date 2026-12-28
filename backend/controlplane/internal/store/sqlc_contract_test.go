@@ -56,11 +56,6 @@ func TestSQLCThreadListContractIncludesPaginationAndCount(t *testing.T) {
 			gen:    "func (q *Queries) ListThreadsForUser",
 		},
 		{
-			name:   "tenant run list query",
-			source: "-- name: ListRunsForUser :many",
-			gen:    "func (q *Queries) ListRunsForUser",
-		},
-		{
 			name:   "tenant artifact lookup query",
 			source: "-- name: GetArtifactForUser :one",
 			gen:    "func (q *Queries) GetArtifactForUser",
@@ -518,7 +513,6 @@ func TestSchemaDoesNotCarryRedundantSequenceIndexes(t *testing.T) {
 		for _, redundant := range []string{
 			"CREATE INDEX IF NOT EXISTS control_run_events_run_sequence_idx",
 			"CREATE INDEX IF NOT EXISTS control_run_events_run_event_idx",
-			"CREATE INDEX IF NOT EXISTS control_data_agent_job_events_job_sequence_idx",
 		} {
 			if strings.Contains(ddl.text, redundant) {
 				t.Fatalf("%s still creates redundant hot-path index %q", ddl.name, redundant)

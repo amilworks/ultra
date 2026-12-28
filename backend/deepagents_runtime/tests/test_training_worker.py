@@ -663,9 +663,13 @@ def test_worker_settings_env_defaults(monkeypatch) -> None:
         "ULTRA_CONTROL_NATS_TRAINING_WORKER_DURABLE",
         "ULTRA_TRAINING_NATS_ACK_WAIT_SECONDS",
         "ULTRA_TRAINING_CONTROL_LEASE_TTL_SECONDS",
+        "ULTRA_TRAINING_NATS_URL",
+        "ULTRA_CONTROL_NATS_TRAINING_STREAM",
     ):
         monkeypatch.delenv(name, raising=False)
-    settings = TrainingWorkerSettings.from_env(_runtime_settings())
+    runtime = _runtime_settings(nats_url="nats://shared:4222", nats_stream="SHARED")
+    settings = TrainingWorkerSettings.from_env(runtime)
+    assert (settings.nats_url, settings.stream) == ("nats://shared:4222", "SHARED")
     assert settings.jobs_subject == "ultra.training.jobs"
     assert settings.durable == "ultra-training-worker"
     # Short AckWait bounds crash recovery (in_progress() keepalive touches
@@ -676,7 +680,10 @@ def test_worker_settings_env_defaults(monkeypatch) -> None:
 
     monkeypatch.setenv("ULTRA_CONTROL_NATS_TRAINING_JOBS_SUBJECT", "ultra.training.jobs.test")
     monkeypatch.setenv("ULTRA_CONTROL_NATS_TRAINING_WORKER_DURABLE", "ultra-training-worker-test")
-    settings = TrainingWorkerSettings.from_env(_runtime_settings())
+    monkeypatch.setenv("ULTRA_TRAINING_NATS_URL", "nats://training:4222")
+    monkeypatch.setenv("ULTRA_CONTROL_NATS_TRAINING_STREAM", "TRAINING")
+    settings = TrainingWorkerSettings.from_env(runtime)
+    assert (settings.nats_url, settings.stream) == ("nats://training:4222", "TRAINING")
     assert settings.jobs_subject == "ultra.training.jobs.test"
     assert settings.durable == "ultra-training-worker-test"
 

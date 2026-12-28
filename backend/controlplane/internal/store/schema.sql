@@ -821,127 +821,6 @@ CREATE TABLE IF NOT EXISTS control_resource_collection_members (
   PRIMARY KEY (collection_id, resource_id)
 );
 
-CREATE TABLE IF NOT EXISTS control_dataset_snapshots (
-  snapshot_id text PRIMARY KEY,
-  owner_user_id text NOT NULL,
-  owner_org_id text,
-  owner_role text,
-  project_id text,
-  source_collection_id text REFERENCES control_resource_collections(collection_id) ON DELETE SET NULL,
-  name text NOT NULL,
-  description text,
-  status text NOT NULL DEFAULT 'active',
-  resource_count bigint NOT NULL DEFAULT 0,
-  total_bytes bigint NOT NULL DEFAULT 0,
-  created_by_user_id text,
-  created_at timestamptz NOT NULL,
-  metadata jsonb NOT NULL DEFAULT '{}'
-);
-
-CREATE TABLE IF NOT EXISTS control_dataset_snapshot_resources (
-  snapshot_id text NOT NULL REFERENCES control_dataset_snapshots(snapshot_id) ON DELETE CASCADE,
-  resource_id text NOT NULL,
-  position bigint NOT NULL,
-  original_name text NOT NULL,
-  content_type text,
-  size_bytes bigint NOT NULL DEFAULT 0,
-  sha256 text,
-  source_type text NOT NULL DEFAULT 'upload',
-  resource_kind text NOT NULL DEFAULT 'file',
-  storage_uri text,
-  source_uri text,
-  project_id text,
-  resource_created_at timestamptz,
-  metadata jsonb NOT NULL DEFAULT '{}',
-  PRIMARY KEY (snapshot_id, resource_id)
-);
-
-CREATE TABLE IF NOT EXISTS control_dataset_snapshot_share_grants (
-  grant_id text PRIMARY KEY,
-  snapshot_id text NOT NULL REFERENCES control_dataset_snapshots(snapshot_id) ON DELETE CASCADE,
-  owner_user_id text NOT NULL,
-  owner_org_id text,
-  owner_role text,
-  grantee_user_id text,
-  grantee_org_id text,
-  role text NOT NULL DEFAULT 'read',
-  status text NOT NULL DEFAULT 'active',
-  created_by_user_id text,
-  created_at timestamptz NOT NULL,
-  updated_at timestamptz NOT NULL,
-  revoked_at timestamptz,
-  metadata jsonb NOT NULL DEFAULT '{}'
-);
-
-CREATE TABLE IF NOT EXISTS control_dataset_snapshot_events (
-  event_id text PRIMARY KEY,
-  snapshot_id text NOT NULL REFERENCES control_dataset_snapshots(snapshot_id) ON DELETE CASCADE,
-  actor_user_id text,
-  actor_org_id text,
-  event_type text NOT NULL,
-  ts timestamptz NOT NULL,
-  metadata jsonb NOT NULL DEFAULT '{}'
-);
-
-CREATE TABLE IF NOT EXISTS control_data_agent_jobs (
-  job_id text PRIMARY KEY,
-  owner_user_id text NOT NULL,
-  owner_org_id text,
-  owner_role text,
-  project_id text,
-  job_type text NOT NULL,
-  status text NOT NULL DEFAULT 'queued',
-  resource_count bigint NOT NULL DEFAULT 0,
-  progress_completed bigint NOT NULL DEFAULT 0,
-  progress_total bigint NOT NULL DEFAULT 0,
-  error text,
-  created_by_user_id text,
-  created_at timestamptz NOT NULL,
-  updated_at timestamptz NOT NULL,
-  started_at timestamptz,
-  completed_at timestamptz,
-  input_selector jsonb NOT NULL DEFAULT '{}',
-  output_summary jsonb NOT NULL DEFAULT '{}',
-  metadata jsonb NOT NULL DEFAULT '{}'
-);
-
-CREATE TABLE IF NOT EXISTS control_data_agent_job_resources (
-  job_id text NOT NULL REFERENCES control_data_agent_jobs(job_id) ON DELETE CASCADE,
-  resource_id text NOT NULL REFERENCES control_resources(resource_id) ON DELETE CASCADE,
-  position bigint NOT NULL DEFAULT 0,
-  metadata jsonb NOT NULL DEFAULT '{}',
-  PRIMARY KEY (job_id, resource_id)
-);
-
--- Batch-analysis jobs (analysis.megaseg / analysis.rarespot) register the resources
--- they PRODUCE (masks, bbox CSV, report) in this same junction with io_role='output',
--- distinct from the 'input' images. Lets a job report "what did you produce?".
-ALTER TABLE control_data_agent_job_resources ADD COLUMN IF NOT EXISTS io_role text NOT NULL DEFAULT 'input';
-CREATE INDEX IF NOT EXISTS idx_data_agent_job_resources_io_role
-  ON control_data_agent_job_resources (job_id, io_role);
-
-CREATE TABLE IF NOT EXISTS control_data_agent_job_events (
-  event_id text PRIMARY KEY,
-  job_id text NOT NULL REFERENCES control_data_agent_jobs(job_id) ON DELETE CASCADE,
-  sequence bigint NOT NULL,
-  event_type text NOT NULL,
-  actor_user_id text,
-  actor_org_id text,
-  ts timestamptz NOT NULL,
-  message text,
-  metadata jsonb NOT NULL DEFAULT '{}',
-  UNIQUE (job_id, sequence)
-);
-
-CREATE TABLE IF NOT EXISTS control_data_agent_job_leases (
-  job_id text PRIMARY KEY REFERENCES control_data_agent_jobs(job_id) ON DELETE CASCADE,
-  worker_id text NOT NULL,
-  lease_token text NOT NULL UNIQUE,
-  lease_expires_at timestamptz NOT NULL,
-  created_at timestamptz NOT NULL,
-  updated_at timestamptz NOT NULL
-);
-
 CREATE TABLE IF NOT EXISTS control_upload_sessions (
   session_id text PRIMARY KEY,
   owner_user_id text NOT NULL,
@@ -1031,7 +910,6 @@ CREATE TABLE IF NOT EXISTS control_bisque_credentials (
 
 DROP INDEX IF EXISTS control_run_events_run_sequence_idx;
 DROP INDEX IF EXISTS control_run_events_run_event_idx;
-DROP INDEX IF EXISTS control_data_agent_job_events_job_sequence_idx;
 
 CREATE INDEX IF NOT EXISTS control_thread_messages_thread_created_idx ON control_thread_messages(thread_id, created_at);
 CREATE INDEX IF NOT EXISTS control_runs_user_status_updated_idx ON control_runs(user_id, status, updated_at DESC);
@@ -1121,21 +999,6 @@ CREATE INDEX IF NOT EXISTS control_resource_collection_share_grants_grantee_user
 CREATE INDEX IF NOT EXISTS control_resource_collection_share_grants_grantee_org_idx ON control_resource_collection_share_grants(grantee_org_id, status);
 CREATE INDEX IF NOT EXISTS control_resource_collection_members_resource_idx ON control_resource_collection_members(resource_id);
 CREATE INDEX IF NOT EXISTS control_resource_collection_members_position_idx ON control_resource_collection_members(collection_id, position, added_at);
-CREATE INDEX IF NOT EXISTS control_dataset_snapshots_owner_status_idx ON control_dataset_snapshots(owner_user_id, owner_org_id, status, created_at DESC);
-CREATE INDEX IF NOT EXISTS control_dataset_snapshots_collection_idx ON control_dataset_snapshots(source_collection_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS control_dataset_snapshot_resources_position_idx ON control_dataset_snapshot_resources(snapshot_id, position);
-CREATE INDEX IF NOT EXISTS control_dataset_snapshot_resources_resource_idx ON control_dataset_snapshot_resources(resource_id);
-CREATE INDEX IF NOT EXISTS control_dataset_snapshot_share_grants_snapshot_status_idx ON control_dataset_snapshot_share_grants(snapshot_id, status);
-CREATE INDEX IF NOT EXISTS control_dataset_snapshot_share_grants_grantee_user_idx ON control_dataset_snapshot_share_grants(grantee_user_id, status);
-CREATE INDEX IF NOT EXISTS control_dataset_snapshot_share_grants_grantee_org_idx ON control_dataset_snapshot_share_grants(grantee_org_id, status);
-CREATE INDEX IF NOT EXISTS control_dataset_snapshot_events_snapshot_ts_idx ON control_dataset_snapshot_events(snapshot_id, ts DESC);
-CREATE INDEX IF NOT EXISTS control_dataset_snapshot_events_type_ts_idx ON control_dataset_snapshot_events(event_type, ts DESC);
-CREATE INDEX IF NOT EXISTS control_data_agent_jobs_owner_status_idx ON control_data_agent_jobs(owner_user_id, owner_org_id, status, updated_at DESC);
-CREATE INDEX IF NOT EXISTS control_data_agent_jobs_type_idx ON control_data_agent_jobs(job_type, status, updated_at DESC);
-CREATE INDEX IF NOT EXISTS control_data_agent_jobs_project_idx ON control_data_agent_jobs(project_id, status, updated_at DESC);
-CREATE INDEX IF NOT EXISTS control_data_agent_job_resources_resource_idx ON control_data_agent_job_resources(resource_id);
-CREATE INDEX IF NOT EXISTS control_data_agent_job_resources_position_idx ON control_data_agent_job_resources(job_id, position);
-CREATE INDEX IF NOT EXISTS control_data_agent_job_leases_expires_idx ON control_data_agent_job_leases(lease_expires_at);
 CREATE INDEX IF NOT EXISTS control_upload_sessions_owner_status_idx ON control_upload_sessions(owner_user_id, owner_org_id, status, updated_at DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS control_upload_sessions_idempotency_idx
   ON control_upload_sessions(owner_user_id, COALESCE(owner_org_id, ''), idempotency_key)

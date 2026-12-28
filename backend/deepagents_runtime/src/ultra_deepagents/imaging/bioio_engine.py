@@ -65,7 +65,7 @@ from ultra_deepagents.imaging.engine import (
     _window_to_uint8,
 )
 
-__all__ = ["BioioEngine", "TIFF_EXTENSIONS", "BIOIO_EXTENSIONS", "can_read"]
+__all__ = ["BioioEngine", "TIFF_EXTENSIONS", "BIOIO_EXTENSIONS"]
 
 # TIFF family read directly with tifffile: it handles OME-TIFF, BigTIFF,
 # multi-resolution (SubIFD/pyramid) series and the whole-slide TIFF variants,
@@ -130,11 +130,6 @@ def _lower_ext(path: str) -> str:
             return ext
     _, dot_ext = os.path.splitext(name)
     return dot_ext
-
-
-def can_read(path: str) -> bool:
-    """True when this engine has a reader for ``path``'s extension."""
-    return _lower_ext(path) in (*TIFF_EXTENSIONS, *BIOIO_EXTENSIONS)
 
 
 def _exact_index(value: Any, field: str) -> int:
@@ -222,6 +217,12 @@ class _PreparedDecodedChunkGeometry:
     max_chunk_bytes: int
 
     def estimate(self, selection: Sequence[Any]) -> int:
+        """Sum every decoded chunk intersected by an N-D selection.
+
+        Chunk bytes, including smaller edge chunks, are charged in full because
+        TIFF/Zarr and Dask decompress the complete intersected chunk even for a
+        one-pixel crop.
+        """
         try:
             selection_rank = len(selection)
         except TypeError as exc:
@@ -345,21 +346,6 @@ def _prepare_decoded_chunk_geometry(
         itemsize=itemsize,
         max_chunk_bytes=max_chunk_bytes,
     )
-
-
-def _decoded_selection_work_bytes(
-    shape: Any,
-    chunks: Any,
-    dtype: Any,
-    selection: Sequence[Any],
-) -> int:
-    """Sum every decoded chunk intersected by an N-D selection.
-
-    Chunk bytes, including smaller edge chunks, are charged in full because
-    TIFF/Zarr and Dask decompress the complete intersected chunk even for a
-    one-pixel crop.
-    """
-    return _prepare_decoded_chunk_geometry(shape, chunks, dtype).estimate(selection)
 
 
 def _zero_based(channels: Sequence[int] | None, count: int) -> list[int]:
@@ -1159,11 +1145,6 @@ def _tiff_spacing_with_units(
     return (1.0, 1.0, 1.0), ("voxel", "voxel", "voxel")
 
 
-def _tiff_spacing(tf: Any, series: Any) -> tuple[float, float, float]:
-    """Compatibility wrapper returning only the numeric (z, y, x) spacing."""
-    return _tiff_spacing_with_units(tf, series)[0]
-
-
 class BioioEngine(_Hdf5EngineMixin):
     """Real-decode engine without the native wheel. See module docstring."""
 
@@ -1356,9 +1337,6 @@ class BioioEngine(_Hdf5EngineMixin):
         return buf.getvalue()
 
     # -- ImageEngine API ------------------------------------------------------
-    def formats(self) -> list[str]:
-        return sorted({e.lstrip(".") for e in (*TIFF_EXTENSIONS, *BIOIO_EXTENSIONS)})
-
     def meta(self, path: str) -> dict[str, Any]:
         """A libbioimage-SHAPED metadata dict, so viewerinfo stays shared."""
         source = self._source(path)
@@ -1626,7 +1604,6 @@ class BioioEngine(_Hdf5EngineMixin):
         z=0,
         channels=None,
         colors=None,
-        windows=None,
     ) -> bytes:
         source = self._source(path)
         _require_single_scene(source)
@@ -1652,36 +1629,6 @@ class BioioEngine(_Hdf5EngineMixin):
         except Exception as exc:  # noqa: BLE001
             raise _as_decode_error(path, exc) from exc
 
-    def region(
-        self, path, *, x1, y1, x2, y2, region_scale=None, channels=None, colors=None, windows=None
-    ) -> bytes:
-        source = self._source(path)
-        _require_single_scene(source)
-        height, width = source.level_shapes[0]
-        box = (max(0, int(y1)), min(int(y2), height), max(0, int(x1)), min(int(x2), width))
-        if box[1] <= box[0] or box[3] <= box[2]:
-            raise ValueError("engine returned an empty region (degenerate ROI)")
-        max_dim = None
-        if region_scale and 0 < float(region_scale) < 1:
-            # Scale the LONG edge — deriving it from the width alone shrank tall
-            # ROIs by their aspect ratio.
-            long_edge = max(box[1] - box[0], box[3] - box[2])
-            max_dim = max(1, int(round(long_edge * float(region_scale))))
-        try:
-            return self._render(
-                source,
-                path,
-                t=0,
-                z=0,
-                level=0,
-                channels=channels,
-                colors=colors,
-                box=box,
-                max_dim=max_dim,
-            )
-        except Exception as exc:  # noqa: BLE001
-            raise _as_decode_error(path, exc) from exc
-
     def slice_plane(
         self,
         path,
@@ -1689,10 +1636,8 @@ class BioioEngine(_Hdf5EngineMixin):
         z=None,
         t=None,
         level=None,
-        plane_scale=None,
         channels=None,
         colors=None,
-        windows=None,
         full_resolution=True,
         scalar_render_mode="intensity",
         scalar_threshold_value=None,
@@ -1771,7 +1716,6 @@ class BioioEngine(_Hdf5EngineMixin):
         level=None,
         channels=None,
         colors=None,
-        windows=None,
     ) -> bytes:
         hdf5_png = self._maybe_hdf5_thumbnail(path, max_size)
         if hdf5_png is not None:
@@ -1901,19 +1845,14 @@ class BioioEngine(_Hdf5EngineMixin):
         self,
         path,
         *,
-        grid=None,
         level=None,
-        atlas_scale=None,
         channels=None,
         colors=None,
-        windows=None,
         t=0,
     ) -> bytes:
         """Sequential atlas — same plan/cells as the parallel path, so both agree."""
         try:
             plan = self.atlas_plan(path, channels=channels, colors=colors, level=level, t=t)
-            if grid:
-                plan = {**plan, "rows": int(grid[0]), "columns": int(grid[1])}
             cell_windows = self.atlas_windows(
                 path,
                 depth=plan["depth"],

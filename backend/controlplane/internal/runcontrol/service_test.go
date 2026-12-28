@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -13,7 +12,7 @@ import (
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/testdb"
 )
 
 func TestServiceCreateRunEmitsAcceptedAndDispatches(t *testing.T) {
@@ -1116,6 +1115,53 @@ func TestServiceRecoverExpiredRunLeasesDoesNotStormRedispatchedRun(t *testing.T)
 	_ = run
 }
 
+// A job that the queue refuses, for example because the conversation is too long for one message,
+// must not keep the runs behind it from being sent again.
+func TestServiceRecoverExpiredRunLeasesContinuesPastARunThatFails(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	mem := store.NewMemoryStore()
+	bus := &refusingJobBus{MemoryBus: eventbus.NewMemoryBus(), err: errors.New("nats: maximum payload exceeded")}
+	service := NewService(mem, bus)
+
+	runIDs := make([]string, 0, 3)
+	for range 3 {
+		thread, err := service.CreateThread(ctx, CreateThreadRequest{UserID: "user-1", Title: "Lost job"})
+		if err != nil {
+			t.Fatalf("CreateThread: %v", err)
+		}
+		run, err := service.CreateRun(ctx, CreateRunRequest{
+			ThreadID: thread.ThreadID, UserID: "user-1", Goal: "lost job",
+			Messages: []domain.ThreadMessage{{Role: "user", Content: "lost job"}},
+		})
+		if err != nil {
+			t.Fatalf("CreateRun: %v", err)
+		}
+		runIDs = append(runIDs, run.RunID)
+	}
+
+	for _, refused := range runIDs {
+		bus.refusedRunID = refused
+		result, err := service.RecoverExpiredRunLeases(ctx, RecoverExpiredRunLeasesRequest{
+			Now:   domain.Now().Add(24 * time.Hour),
+			Limit: 100,
+		})
+		if !errors.Is(err, bus.err) || !strings.Contains(err.Error(), refused) {
+			t.Fatalf("err = %v, want the refusal with run %s", err, refused)
+		}
+		sentAgain := map[string]bool{}
+		for _, run := range result.RequeuedRuns {
+			sentAgain[run.RunID] = true
+		}
+		for _, runID := range runIDs {
+			if sentAgain[runID] != (runID != refused) {
+				t.Errorf("run %s refused: sent again %v, want every other run of %v", refused, sentAgain, runIDs)
+				break
+			}
+		}
+	}
+}
+
 func TestServiceRecoverExpiredRunLeasesLeavesRunningLeaselessRunAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1227,9 +1273,9 @@ func TestServiceIngestRunEventUpdatesLifecycleAndArtifacts(t *testing.T) {
 	if updated.Status != domain.RunStatusSucceeded || updated.ResponseText != "done" {
 		t.Fatalf("updated run = %+v, want succeeded with response text", updated)
 	}
-	artifacts, err := mem.ListRunArtifacts(ctx, run.RunID, 10)
+	artifacts, err := mem.ListRunArtifactsForUser(ctx, run.RunID, run.UserID, 10)
 	if err != nil {
-		t.Fatalf("ListRunArtifacts: %v", err)
+		t.Fatalf("ListRunArtifactsForUser: %v", err)
 	}
 	if len(artifacts) != 1 || artifacts[0].Path != "outputs/report.md" {
 		t.Fatalf("artifacts = %+v, want ingested artifact", artifacts)
@@ -1521,21 +1567,18 @@ func TestServiceIngestRunCompletedPreservesLegacyMessageResponse(t *testing.T) {
 	}
 }
 
+func newPostgresStore(t testing.TB) *store.PostgresStore {
+	t.Helper()
+	pool := testdb.Pool(t)
+	if err := store.ApplyPostgresSchema(context.Background(), pool); err != nil {
+		t.Fatal(err)
+	}
+	return store.NewPostgresStore(pool)
+}
+
 func TestServiceIngestRunCompletedFailsClosedForEmptyVisibleResponseInPostgres(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
-	if err := store.ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatalf("ApplyPostgresSchema: %v", err)
-	}
-	pg := store.NewPostgresStore(pool)
+	pg := newPostgresStore(t)
 	service := NewService(pg, eventbus.NewMemoryBus())
 	userID := "user-empty-response-" + domain.NewID("test")
 
@@ -1810,20 +1853,8 @@ func TestServiceIngestRunTokenUsageEventsAreDurableAndFinalizedOnce(t *testing.T
 }
 
 func TestServiceIngestRunCompletedRecordsTokenUsageInPostgres(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	defer pool.Close()
-	if err := store.ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatalf("ApplyPostgresSchema: %v", err)
-	}
-	pg := store.NewPostgresStore(pool)
+	pg := newPostgresStore(t)
 	service := NewService(pg, eventbus.NewMemoryBus())
 
 	userID := fmt.Sprintf("rc-tok-%d", time.Now().UnixNano())
@@ -2027,9 +2058,9 @@ func TestServiceIngestRunEventIsIdempotentForDuplicateWorkerEvents(t *testing.T)
 	if artifactEvents != 1 {
 		t.Fatalf("artifact event count = %d, want 1; events=%+v", artifactEvents, events)
 	}
-	artifacts, err := mem.ListRunArtifacts(ctx, run.RunID, 20)
+	artifacts, err := mem.ListRunArtifactsForUser(ctx, run.RunID, run.UserID, 20)
 	if err != nil {
-		t.Fatalf("ListRunArtifacts: %v", err)
+		t.Fatalf("ListRunArtifactsForUser: %v", err)
 	}
 	if len(artifacts) != 1 || artifacts[0].ArtifactID != "artifact-python" {
 		t.Fatalf("artifacts = %+v, want one Python artifact", artifacts)
@@ -2087,9 +2118,9 @@ func TestServiceIngestDuplicateArtifactEventWithoutArtifactIDCreatesOneArtifact(
 		t.Fatalf("IngestRunEvent duplicate: %v", err)
 	}
 
-	artifacts, err := mem.ListRunArtifacts(ctx, run.RunID, 20)
+	artifacts, err := mem.ListRunArtifactsForUser(ctx, run.RunID, run.UserID, 20)
 	if err != nil {
-		t.Fatalf("ListRunArtifacts: %v", err)
+		t.Fatalf("ListRunArtifactsForUser: %v", err)
 	}
 	if len(artifacts) != 1 {
 		t.Fatalf("artifacts = %+v, want one artifact after duplicate event replay", artifacts)
@@ -2355,9 +2386,9 @@ func TestServiceIngestDuplicateArtifactEventDoesNotTrustMutatedReplay(t *testing
 		t.Fatalf("IngestRunEvent duplicate artifact replay: %v", err)
 	}
 
-	artifacts, err := mem.ListRunArtifacts(ctx, run.RunID, 10)
+	artifacts, err := mem.ListRunArtifactsForUser(ctx, run.RunID, run.UserID, 10)
 	if err != nil {
-		t.Fatalf("ListRunArtifacts: %v", err)
+		t.Fatalf("ListRunArtifactsForUser: %v", err)
 	}
 	if len(artifacts) != 1 {
 		t.Fatalf("artifact count = %d, want only stored artifact; artifacts=%+v", len(artifacts), artifacts)
@@ -2846,7 +2877,7 @@ func TestServiceCreateRunRecoversExistingRunAfterStoreIdempotencyConflict(t *tes
 
 func TestServiceCompletedRunPersistsAssistantBeforeTerminalStatusVisible(t *testing.T) {
 	ctx := context.Background()
-	mem := &blockingAppendThreadMessageStore{
+	mem := &blockingCompleteRunStore{
 		MemoryStore: store.NewMemoryStore(),
 		started:     make(chan struct{}),
 		release:     make(chan struct{}),
@@ -3279,9 +3310,9 @@ func TestServiceControlPlaneSoakHighVolumeToolEventsRemainReplayable(t *testing.
 	if storedRun.ResponseText != "Final coordinator answer from the tool-heavy run." {
 		t.Fatalf("response text = %q, want final coordinator answer only", storedRun.ResponseText)
 	}
-	artifacts, err := mem.ListRunArtifacts(ctx, run.RunID, expectedArtifacts+1)
+	artifacts, err := mem.ListRunArtifactsForUser(ctx, run.RunID, run.UserID, expectedArtifacts+1)
 	if err != nil {
-		t.Fatalf("ListRunArtifacts: %v", err)
+		t.Fatalf("ListRunArtifactsForUser: %v", err)
 	}
 	if got := len(artifacts); got != expectedArtifacts {
 		t.Fatalf("artifacts = %d, want %d", got, expectedArtifacts)
@@ -4472,26 +4503,14 @@ func (s *conflictingIdempotencyStore) CreateRun(ctx context.Context, input domai
 	return domain.RunRecord{}, store.ErrConflict
 }
 
-type blockingAppendThreadMessageStore struct {
+type blockingCompleteRunStore struct {
 	*store.MemoryStore
 	once    sync.Once
 	started chan struct{}
 	release chan struct{}
 }
 
-func (s *blockingAppendThreadMessageStore) AppendThreadMessage(ctx context.Context, message domain.ThreadMessage) (domain.ThreadMessage, error) {
-	if strings.EqualFold(strings.TrimSpace(message.Role), "assistant") {
-		s.once.Do(func() { close(s.started) })
-		select {
-		case <-s.release:
-		case <-ctx.Done():
-			return domain.ThreadMessage{}, ctx.Err()
-		}
-	}
-	return s.MemoryStore.AppendThreadMessage(ctx, message)
-}
-
-func (s *blockingAppendThreadMessageStore) CompleteRun(ctx context.Context, input domain.CompleteRunInput) (domain.RunRecord, error) {
+func (s *blockingCompleteRunStore) CompleteRun(ctx context.Context, input domain.CompleteRunInput) (domain.RunRecord, error) {
 	if strings.TrimSpace(input.ResponseText) != "" {
 		s.once.Do(func() { close(s.started) })
 		select {
@@ -4728,6 +4747,19 @@ func (b *failingJobBus) PublishRunEvent(ctx context.Context, event domain.RunEve
 	_ = ctx
 	b.events = append(b.events, event)
 	return nil
+}
+
+type refusingJobBus struct {
+	*eventbus.MemoryBus
+	refusedRunID string
+	err          error
+}
+
+func (b *refusingJobBus) PublishJob(ctx context.Context, job eventbus.Job) error {
+	if job.RunID == b.refusedRunID {
+		return b.err
+	}
+	return b.MemoryBus.PublishJob(ctx, job)
 }
 
 type failingRunEventBus struct {
@@ -4969,20 +5001,8 @@ func TestServiceIngestActiveRunMissingPredecessorStillPends(t *testing.T) {
 // must resolve to a clean drop (ack), never a hard error that InProgress-loops.
 // Uses live Postgres, which enforces the UNIQUE(run_id, source_sequence) index.
 func TestServiceIngestSourceSequenceCollisionDropsNotStalls(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pool: %v", err)
-	}
-	defer pool.Close()
-	if err := store.ApplyPostgresSchema(ctx, pool); err != nil {
-		t.Fatalf("schema: %v", err)
-	}
-	pg := store.NewPostgresStore(pool)
+	pg := newPostgresStore(t)
 	service := NewService(pg, eventbus.NewMemoryBus())
 	uid := fmt.Sprintf("collide-%d", time.Now().UnixNano())
 	thread, err := pg.CreateThread(ctx, domain.CreateThreadInput{UserID: uid, Title: "t"})

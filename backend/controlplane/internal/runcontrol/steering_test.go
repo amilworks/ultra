@@ -400,12 +400,6 @@ func TestListRunSteerMessagesReadRepairsMissedSweep(t *testing.T) {
 	}
 }
 
-// NOTE: SteerRun also rejects evaluation-profile (cleanroom) runs — their
-// workers never build a steering inbox. domain.ParseEvaluationProfile
-// currently accepts NO profiles, so the branch is future-proofing that cannot
-// be exercised through CreateRun; when a profile is reintroduced, add the
-// rejection test alongside it.
-
 func TestSteerEventsDoNotCountAsWorkerProgress(t *testing.T) {
 	t.Parallel()
 	// A user steering a dead worker's run must not veto recovery requeue;

@@ -194,10 +194,10 @@ The `/v1` suffix matters here too. BisQue Ultra uses an OpenAI client under the 
 
 ## Step 3: Install Dependencies
 
-Install the backend:
+Install the Python runtime with its test and quality tools:
 
 ```bash
-uv sync
+make dev
 ```
 
 Install the frontend:
@@ -327,13 +327,11 @@ http://localhost:11434
 
 ## Optional Assets
 
-The repo does not vendor large model weights or scientific checkpoints. If you want the full imaging tool surface locally, provision these separately:
+The repo does not vendor model weights. Prairie-dog detection and its fine-tuning need one file, which you provide yourself:
 
-- `data/models/medsam2/checkpoints/`
-- `data/models/sam3/`
-- YOLO or prairie-dog weights such as `RareSpotWeights.pt` and `yolo26x.pt`
+- `data/models/yolo/RareSpotWeights.pt`
 
-The absence of those assets does not stop the web stack from booting. It only narrows which tools can run successfully.
+The stack starts without it. The sandbox image takes the file in when it is built, so put it there before `make up` or `make codeexec-image`.
 
 ## Repo Layout
 
@@ -347,10 +345,12 @@ The absence of those assets does not stop the web stack from booting. It only na
 These are the local checks that mirror the active GitHub verification workflows:
 
 ```bash
-uv sync --frozen --extra dev
+make dev
 pnpm --dir frontend install --frozen-lockfile
 make quality
-uv run pytest -q
+make test
+make deepagents-test
+make control-test
 pnpm --dir frontend lint
 pnpm --dir frontend typecheck
 pnpm --dir frontend test:unit
@@ -386,7 +386,7 @@ If you already know which model you want, this is the whole story:
 
 ```bash
 cp .env.example .env
-uv sync
+make dev
 pnpm --dir frontend install
 make restart-control-stack
 make verify-integration
@@ -395,3 +395,7 @@ make verify-integration
 Then point your browser at [http://localhost:5174](http://localhost:5174).
 
 The rest of this README exists to make that path legible, not longer.
+
+## License
+
+BisQue Ultra is published under the [MIT License](LICENSE). The folder `third_party/yolov5` is a modified copy of YOLOv5 v7.0 by Ultralytics, under the GNU General Public License v3.0. Its [UPSTREAM.md](third_party/yolov5/UPSTREAM.md) names the source and every change.

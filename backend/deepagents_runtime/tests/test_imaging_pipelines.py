@@ -22,20 +22,14 @@ def test_tile_with_channels():
     assert p.tile(256, 0, 0, 0, channels=[2, 1, 3]) == "-tile 256,0,0,0 -remap 2,1,3 -depth 8,D,U"
 
 
-def test_region_with_scale():
-    assert p.region(10, 20, 110, 120, region_scale=0.5) == "-tile-roi 10,20,110,120,0.5 -depth 8,D,U"
-
-
-def test_region_without_scale():
-    assert p.region(0, 0, 256, 256) == "-tile-roi 0,0,256,256 -depth 8,D,U"
-
-
 def test_slice_plane_z_and_t():
     assert p.slice_plane(z=5, t=0) == "-slice z:5,t:0 -depth 8,D,U"
 
 
 def test_slice_plane_with_level_and_channels():
-    assert p.slice_plane(z=2, level=1, channels=[1]) == "-slice z:2 -res-level 1 -remap 1 -depth 8,D,U"
+    assert (
+        p.slice_plane(z=2, level=1, channels=[1]) == "-slice z:2 -res-level 1 -remap 1 -depth 8,D,U"
+    )
 
 
 def test_slice_plane_max_dim_caps_long_edge_for_scrub():
@@ -66,14 +60,6 @@ def test_thumbnail_flat():
     assert p.thumbnail(128) == "-resize 128,128,BC,MX -depth 8,D,U"
 
 
-def test_atlas_auto():
-    assert p.atlas() == "-textureatlas -depth 8,D,U"
-
-
-def test_atlas_grid_and_level():
-    assert p.atlas(grid=(5, 7), level=2) == "-res-level 2 -texturegrid 5,7 -depth 8,D,U"
-
-
 def test_scalar_volume_plane_is_float():
     assert p.scalar_volume_plane(5, channel=0) == "-slice z:5 -remap 1 -depth 32,D,F"
 
@@ -82,7 +68,6 @@ def test_token_builders():
     assert p.depth(32, "D", "F") == "-depth 32,D,F"
     assert p.remap([1, 2, 3]) == "-remap 1,2,3"
     assert p.res_level(2) == "-res-level 2"
-    assert p.scale(0.25) == "-scale 0.25"
     assert p.resize(640, 0, "NN") == "-resize 640,0,NN"
     assert p.nd_slice(z=2) == "-slice z:2"
 
@@ -96,9 +81,6 @@ def test_build_drops_empties():
     [
         lambda: p.tile(0, 0, 0, 0),
         lambda: p.tile(512, -1, 0, 0),
-        lambda: p.region(100, 0, 50, 100),  # x2 <= x1
-        lambda: p.region(0, 0, 10, 10, region_scale=1.5),
-        lambda: p.scale(0.0),
         lambda: p.depth(7),
         lambda: p.depth(8, "Z"),
         lambda: p.remap([]),

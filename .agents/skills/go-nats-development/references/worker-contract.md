@@ -47,8 +47,8 @@ Dispatch IDs distinguish deliberate requeues from a duplicate publish:
 
 - Jobs: `job:<run_id>[:<dispatch_id>]`.
 - Events: `event:<event_id>`; inspect the fallback for events missing an ID.
-- Cancellation and data-agent jobs have their own deterministic formats in the
-  Go publisher. Change their producers and consumers together.
+- Cancellations, image jobs and training jobs have their own deterministic formats
+  in the Go publisher. Change their producers and consumers together.
 
 `TestJobJSONMatchesPythonWorkerEnvelope` checks selected Go-marshaled fields.
 Add independently consumed Go/Python fixtures when changing a contract that

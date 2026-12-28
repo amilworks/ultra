@@ -16,6 +16,7 @@ import {
   deriveBindingConstraint,
   deriveDigest,
   deriveOverlay,
+  deriveTorchMismatch,
   deriveTrainingPhase,
   groupVerdict,
   normalizeGateClauses,
@@ -469,6 +470,27 @@ describe("degradations and variants", () => {
   it("not-configured overlay derives from the registry record", () => {
     expect(deriveOverlay(model({ default_config: { training_state: "not_configured" } }))).toBe("not-configured");
     expect(deriveOverlay(model())).toBeNull();
+  });
+});
+
+describe("the PyTorch a version was measured on", () => {
+  const measuredOn = (torch?: string) => ({
+    ...version("v1", "candidate"),
+    metrics: { eval: { kernel: "yolov5_two_pass/v1", ...(torch ? { runtime: { torch, device: "NVIDIA H200" } } : {}) } },
+  });
+
+  it("differs from the one that answers live requests by release, not by build", () => {
+    expect(deriveTorchMismatch(measuredOn("2.3.1+cu121"), status({ serving_torch: "2.12.1" }))).toEqual({
+      measured: "2.3.1",
+      serving: "2.12.1",
+    });
+    expect(deriveTorchMismatch(measuredOn("2.12.1+cu121"), status({ serving_torch: "2.12.1" }))).toBeNull();
+  });
+
+  it("says nothing where one of the two is unknown", () => {
+    expect(deriveTorchMismatch(measuredOn(), status({ serving_torch: "2.12.1" }))).toBeNull();
+    expect(deriveTorchMismatch(version("v0", "active"), status({ serving_torch: "2.12.1" }))).toBeNull();
+    expect(deriveTorchMismatch(measuredOn("2.3.1"), status())).toBeNull();
   });
 });
 

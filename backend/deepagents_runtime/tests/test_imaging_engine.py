@@ -51,17 +51,15 @@ def test_stub_varies_by_request(stub):
 
 
 def test_stub_all_image_ops_return_png(stub):
-    assert stub.region("a.czi", x1=0, y1=0, x2=64, y2=64).startswith(_PNG_MAGIC)
     assert stub.slice_plane("a.czi", z=3).startswith(_PNG_MAGIC)
     assert stub.thumbnail("a.czi", max_size=32, z=1).startswith(_PNG_MAGIC)
-    assert stub.atlas("a.czi", grid=(2, 2)).startswith(_PNG_MAGIC)
+    assert stub.atlas("a.czi").startswith(_PNG_MAGIC)
 
 
-def test_stub_meta_and_formats(stub):
+def test_stub_meta(stub):
     meta = stub.meta("a.czi")
     assert meta["image_num_z"] >= 1
     assert meta["image_num_c"] >= 1
-    assert "czi" in stub.formats()
 
 
 def test_stub_histogram_shape(stub):

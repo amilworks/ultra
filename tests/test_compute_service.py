@@ -1,7 +1,7 @@
 """Tests for the model-agnostic GPU compute service framework.
 
 The framework is exercised with tiny fake executors (no torch) so these run in CI
-without a GPU. The real rarespot/megaseg executors are validated at image build
+without a GPU. The real rarespot executors are validated at image build
 time (services/compute_service/Dockerfile) and on the GPU node.
 """
 
@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+
 from services.compute_service import executors as registry
 from services.compute_service.app import create_app
 from services.compute_service.executors.base import ExecutorManifest, JobCancelled, JobContext

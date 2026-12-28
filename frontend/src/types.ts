@@ -374,11 +374,6 @@ export type TrainingVersionRollbackRequest = {
   note?: string | null;
 };
 
-export type TrainingModelVersionResponse = {
-  version: TrainingModelVersionRecord;
-  lineage: TrainingLineageRecord;
-};
-
 export type PrairieStatusResponse = {
   dataset_name: string;
   dataset_id?: string | null;
@@ -539,6 +534,8 @@ export type TrainingModelStatus = PrairieStatusResponse & {
   running_benchmark?: TrainingRunningBenchmark | null;
   running_finetune?: TrainingRunningFinetune | null;
   recent_events?: TrainingRecentEvent[];
+  // The PyTorch release that answers live requests with this model.
+  serving_torch?: string | null;
 };
 
 export type UploadedFileRecord = {
@@ -766,18 +763,6 @@ export type ResourceEventRecord = {
   metadata?: Record<string, unknown> | null;
 };
 
-export type ResourceBulkTagRequest = {
-  resource_ids: string[];
-  tags: string[];
-  metadata?: Record<string, unknown> | null;
-};
-
-export type ResourceBulkTagResponse = {
-  count: number;
-  resources: ResourceRecord[];
-  events: ResourceEventRecord[];
-};
-
 export type ResourceBulkLifecycleRequest = {
   resource_ids: string[];
 };
@@ -927,202 +912,6 @@ export type ResourceCollectionRemoveResourcesResponse = {
   memberships: ResourceCollectionMembershipRecord[];
 };
 
-export type DatasetSnapshotRecord = {
-  snapshot_id: string;
-  owner_user_id: string;
-  owner_org_id?: string | null;
-  owner_role?: string | null;
-  project_id?: string | null;
-  source_collection_id?: string | null;
-  name: string;
-  description?: string | null;
-  status: "active" | "deleted" | string;
-  resource_count: number;
-  total_bytes: number;
-  created_by_user_id?: string | null;
-  created_at: string;
-  metadata?: Record<string, unknown> | null;
-};
-
-export type DatasetSnapshotResourceRecord = {
-  snapshot_id: string;
-  resource_id: string;
-  position: number;
-  original_name: string;
-  content_type?: string | null;
-  size_bytes: number;
-  sha256?: string | null;
-  source_type: "upload" | "bisque_import" | string;
-  resource_kind: "image" | "video" | "table" | "document" | "file" | string;
-  storage_uri?: string | null;
-  source_uri?: string | null;
-  project_id?: string | null;
-  resource_created_at?: string | null;
-  metadata?: Record<string, unknown> | null;
-};
-
-export type DatasetSnapshotCreateRequest = {
-  name: string;
-  description?: string | null;
-  source_collection_id?: string | null;
-  resource_ids?: string[];
-  resource_query?: DatasetSnapshotResourceQuery | null;
-  project_id?: string | null;
-  metadata?: Record<string, unknown> | null;
-};
-
-export type DatasetSnapshotResourceQuery = {
-  q?: string;
-  kind?: string;
-  source?: string;
-  project_id?: string | null;
-  sharing?: string;
-  tags?: string[];
-  descriptors?: string[];
-  metadata_filters?: ResourceMetadataFilter[];
-  created_after?: string;
-  created_before?: string;
-  processing_status?: string;
-};
-
-export type DatasetSnapshotResponse = {
-  snapshot: DatasetSnapshotRecord;
-  resources: DatasetSnapshotResourceRecord[];
-};
-
-export type DatasetSnapshotListResponse = {
-  count: number;
-  snapshots: DatasetSnapshotRecord[];
-};
-
-export type DatasetSnapshotEventRecord = {
-  event_id: string;
-  snapshot_id: string;
-  actor_user_id?: string | null;
-  actor_org_id?: string | null;
-  event_type: string;
-  ts: string;
-  metadata?: Record<string, unknown> | null;
-};
-
-export type DatasetSnapshotEventListResponse = {
-  snapshot_id: string;
-  count: number;
-  total_count: number;
-  limit: number;
-  offset: number;
-  events: DatasetSnapshotEventRecord[];
-};
-
-export type DatasetSnapshotShareGrantRecord = {
-  grant_id: string;
-  snapshot_id: string;
-  owner_user_id: string;
-  owner_org_id?: string | null;
-  owner_role?: string | null;
-  grantee_user_id?: string | null;
-  grantee_org_id?: string | null;
-  role: "read" | string;
-  status: "active" | "revoked" | string;
-  created_by_user_id?: string | null;
-  created_at: string;
-  updated_at: string;
-  revoked_at?: string | null;
-  metadata?: Record<string, unknown> | null;
-};
-
-export type DatasetSnapshotShareGrantCreateRequest = {
-  grantee_user_id?: string | null;
-  grantee_org_id?: string | null;
-  role?: "read" | string;
-  metadata?: Record<string, unknown> | null;
-};
-
-export type DatasetSnapshotShareGrantResponse = {
-  grant: DatasetSnapshotShareGrantRecord;
-};
-
-export type DatasetSnapshotShareGrantListResponse = {
-  count: number;
-  grants: DatasetSnapshotShareGrantRecord[];
-};
-
-export type DataAgentJobRecord = {
-  job_id: string;
-  owner_user_id: string;
-  owner_org_id?: string | null;
-  owner_role?: string | null;
-  project_id?: string | null;
-  job_type:
-    | "caption_resources"
-    | "extract_metadata"
-    | "organize_resources"
-    | "deduplicate_resources"
-    | "quality_check_resources"
-    | "batch_tag_resources"
-    | "create_dataset_snapshot"
-    | string;
-  status: "queued" | "running" | "succeeded" | "failed" | "canceled" | string;
-  resource_count: number;
-  progress_completed: number;
-  progress_total: number;
-  error?: string | null;
-  created_by_user_id?: string | null;
-  created_at: string;
-  updated_at: string;
-  started_at?: string | null;
-  completed_at?: string | null;
-  input_selector?: Record<string, unknown> | null;
-  output_summary?: Record<string, unknown> | null;
-  metadata?: Record<string, unknown> | null;
-};
-
-export type DataAgentJobEventRecord = {
-  event_id: string;
-  job_id: string;
-  sequence: number;
-  event_type: string;
-  actor_user_id?: string | null;
-  actor_org_id?: string | null;
-  ts: string;
-  message?: string | null;
-  metadata?: Record<string, unknown> | null;
-};
-
-export type DataAgentJobCreateRequest = {
-  job_type:
-    | "caption_resources"
-    | "extract_metadata"
-    | "organize_resources"
-    | "deduplicate_resources"
-    | "quality_check_resources"
-    | "batch_tag_resources"
-    | "create_dataset_snapshot"
-    | string;
-  resource_ids?: string[];
-  source_collection_id?: string | null;
-  project_id?: string | null;
-  resource_query?: DatasetSnapshotResourceQuery | null;
-  input_selector?: Record<string, unknown> | null;
-  metadata?: Record<string, unknown> | null;
-};
-
-export type DataAgentJobControlRequest = {
-  action: "cancel" | "retry" | string;
-  reason?: string | null;
-  metadata?: Record<string, unknown> | null;
-};
-
-export type DataAgentJobResponse = {
-  job: DataAgentJobRecord;
-  events: DataAgentJobEventRecord[];
-};
-
-export type DataAgentJobListResponse = {
-  count: number;
-  jobs: DataAgentJobRecord[];
-};
-
 export type ConversationRecord = {
   conversation_id: string;
   title: string;
@@ -1200,11 +989,9 @@ export type AdminRuntimeSummary = {
   dispatch_mode: string;
   job_transport: string;
   event_transport: string;
-  stub_worker_enabled: boolean;
   nats_configured: boolean;
   nats_stream?: string;
   nats_jobs_subject?: string;
-  nats_rarespot_jobs_subject?: string;
   nats_events_subject?: string;
   nats_cancel_subject?: string;
   nats_event_consumer?: string;

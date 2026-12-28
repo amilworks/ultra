@@ -11,9 +11,17 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+from fake_agent import (
+    AgentCall,
+    FakeAgent,
+    answer,
+    graph_state,
+    text_delta,
+    tool_finished,
+    tool_started,
+)
 from langchain_core.messages import (
     AIMessage,
-    AIMessageChunk,
     HumanMessage,
     SystemMessage,
     ToolMessage,
@@ -97,21 +105,19 @@ def test_final_state_empty_returns_empty():
     assert _response_text_from_final_state({"messages": []}) == ""
 
 
-def test_v3_raw_role_messages_never_publish_user_or_system_as_assistant_deltas():
-    for message in (
-        HumanMessage(content="private user request"),
-        SystemMessage(content="private system rules"),
-        ToolMessage(content="tool output", tool_call_id="tool-1"),
-    ):
-        event = {"method": "messages", "params": {"data": [message]}}
-        assert _stream_text_delta(event) == ""
+def test_only_whole_assistant_messages_are_published_as_text():
+    def published(message) -> str:
+        return _stream_text_delta(
+            {"method": "messages", "params": {"namespace": [], "data": (message, {})}}
+        )
 
-    assert _stream_text_delta(
-        {"method": "messages", "params": {"data": [AIMessage(content="answer")]}}
-    ) == "answer"
-    assert _stream_text_delta(
-        {"method": "messages", "params": {"data": [AIMessageChunk(content="delta")]}}
-    ) == "delta"
+    assert published(AIMessage("answer")) == "answer"
+    for message in (
+        HumanMessage("private user request"),
+        SystemMessage("private system rules"),
+        ToolMessage("tool output", tool_call_id="tool-1"),
+    ):
+        assert published(message) == ""
 
 
 def test_choose_response_prefers_fuller_post_tool_when_final_is_short_suffix():
@@ -162,64 +168,22 @@ def test_choose_response_empty_final_falls_back_in_priority_order():
     assert chosen == "full stream"
 
 
-class FakeReportTodoCodaAgent:
-    """Streams the exact turn shape from the truncated-response incident."""
-
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-
-        def text_delta(text: str):
-            return {
-                "type": "event",
-                "method": "messages",
-                "params": {
-                    "namespace": [],
-                    "data": [
-                        {
-                            "event": "content-block-delta",
-                            "index": 0,
-                            "delta": {"type": "text-delta", "text": text},
-                        },
-                        {"lc_agent_name": "ultra-research-agent"},
-                    ],
-                },
-            }
-
-        yield text_delta(REPORT)
-        for status in ("started", "completed"):
-            yield {
-                "type": "event",
-                "method": "tools",
-                "params": {
-                    "namespace": [],
-                    "data": {
-                        "event": status,
-                        "tool_call_id": "todos-1",
-                        "tool_name": "write_todos",
-                        "input": {"todos": []},
-                        **({"output": "Updated todo list"} if status == "completed" else {}),
-                    },
-                },
-            }
-        yield text_delta(CODA)
-        yield {
-            "type": "event",
-            "method": "values",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "messages": [
-                        {"role": "user", "content": payload["messages"][0]["content"]},
-                        {"role": "assistant", "content": REPORT},
-                        {"role": "tool", "name": "write_todos", "content": "Updated todo list"},
-                        {"role": "assistant", "content": CODA},
-                    ]
-                },
-            },
-        }
-
-
 def test_run_job_persists_report_across_trailing_write_todos(tmp_path: Path):
+    """The exact turn shape of the truncated-response incident."""
+    agent = FakeAgent(
+        [
+            text_delta(REPORT),
+            tool_started("write_todos", "todos-1", {"todos": []}),
+            tool_finished("todos-1", "Updated todo list"),
+            text_delta(CODA),
+            graph_state(
+                HumanMessage("Write the report."),
+                AIMessage(REPORT),
+                ToolMessage("Updated todo list", name="write_todos", tool_call_id="todos-1"),
+                AIMessage(CODA),
+            ),
+        ]
+    )
     settings = RuntimeSettings(
         openai_base_url="http://example.test/v1",
         openai_model="deepseek_v4",
@@ -243,7 +207,7 @@ def test_run_job_persists_report_across_trailing_write_todos(tmp_path: Path):
             job,
             settings,
             publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeReportTodoCodaAgent(),
+            agent_factory=lambda *_args, **_kwargs: agent,
         )
     )
 
@@ -264,50 +228,14 @@ ANALYSIS = (
 GUARD_CODA = "Added the requested figure."
 
 
-class FakeAnalysisThenFigureDeltaAgent:
-    """Attempt 1 answers with a full analysis but forgets the requested figure;
-    the completion-guard continuation (attempt 2) saves it and replies with
-    only the delta. Models the cross-attempt truncation incident."""
-
-    def __init__(self) -> None:
-        self.calls = 0
-
-    async def astream_events(self, payload, *, context=None, version=None):
-        assert version == "v3"
-        self.calls += 1
-        if self.calls == 1:
-            yield {
-                "type": "event",
-                "method": "values",
-                "params": {
-                    "namespace": [],
-                    "data": {
-                        "messages": [
-                            {"role": "user", "content": payload["messages"][0]["content"]},
-                            {"role": "assistant", "content": ANALYSIS},
-                        ]
-                    },
-                },
-            }
-            return
-        workspace = Path(context.workspace_root)
-        (workspace / "lyapunov.png").write_bytes(b"\x89PNG\r\n\x1a\nspectrum")
-        yield {
-            "type": "event",
-            "method": "values",
-            "params": {
-                "namespace": [],
-                "data": {
-                    "messages": [
-                        {"role": "user", "content": payload["messages"][-1]["content"]},
-                        {"role": "assistant", "content": GUARD_CODA},
-                    ]
-                },
-            },
-        }
-
-
 def test_run_job_keeps_earlier_attempt_answer_across_completion_guard(tmp_path: Path):
+    """The first turn answers with a full analysis but forgets the requested figure;
+    the next one saves it and replies with only the delta."""
+
+    async def save_the_figure(call: AgentCall):
+        Path(call.context.workspace_root, "lyapunov.png").write_bytes(b"\x89PNG\r\n\x1a\nspectrum")
+        yield answer(GUARD_CODA)
+
     settings = RuntimeSettings(
         openai_base_url="http://example.test/v1",
         openai_model="deepseek_v4",
@@ -323,7 +251,7 @@ def test_run_job_keeps_earlier_attempt_answer_across_completion_guard(tmp_path: 
         goal=goal,
         messages=[{"role": "user", "content": goal}],
     )
-    fake_agent = FakeAnalysisThenFigureDeltaAgent()
+    fake_agent = FakeAgent([answer(ANALYSIS)], save_the_figure)
     published = []
 
     async def publish(event):
@@ -338,7 +266,7 @@ def test_run_job_keeps_earlier_attempt_answer_across_completion_guard(tmp_path: 
         )
     )
 
-    assert fake_agent.calls == 2
+    assert len(fake_agent.calls) == 2
     completed = published[-1]
     assert completed["event_kind"] == "run.completed"
     response_text = completed["payload"]["response_text"]

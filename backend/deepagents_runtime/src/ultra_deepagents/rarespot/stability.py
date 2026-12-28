@@ -20,9 +20,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ultra_deepagents.rarespot._matching import matched_source_indices
+from ultra_deepagents.rarespot.recipe import RECIPE
 from ultra_deepagents.rarespot.tiling import classwise_nms, remap_tile_box, yolo_line_to_xyxy
-
-CLASS_NAMES = ["prairie_dog", "burrow"]
 
 # detect_fn(source_dir, project_subdir, name) -> labels_dir
 DetectFn = Callable[..., Path]
@@ -51,9 +50,9 @@ def perturbation_fns() -> list[tuple[str, Callable[[Any], Any]]]:
 
 
 def stability_label(stability: float) -> str:
-    if stability >= 0.75:
+    if stability >= RECIPE.trusted_stability:
         return "trusted"
-    if stability >= 0.5:
+    if stability >= RECIPE.borderline_stability:
         return "borderline"
     return "unstable"
 
@@ -115,7 +114,7 @@ def _perturbed_boxes_by_image_tag(
                 line=line,
                 width=int(tile_meta["width"]),
                 height=int(tile_meta["height"]),
-                class_names=CLASS_NAMES,
+                class_names=RECIPE.class_names,
             )
             if parsed is None:
                 continue
@@ -178,8 +177,8 @@ def run_detection_stability(
     output_dir: Path,
     tile_manifest: dict[str, dict[str, Any]],
     detect_fn: DetectFn,
-    match_iou: float = 0.5,
-    iou_threshold: float = 0.45,
+    match_iou: float,
+    iou_threshold: float,
     detection_tile_stems: set[str] | None = None,
 ) -> dict[str, Any]:
     """Orchestrate the stability pass and annotate `predictions` in place. `detect_fn` runs

@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"strconv"
@@ -107,6 +108,11 @@ func trainingModelRecordFromDomain(model domain.TrainingModelRecord) trainingMod
 func (deps ServerDeps) handleTrainingModelStatus(w http.ResponseWriter, r *http.Request) {
 	deps.writeTrainingModelStatus(w, r, strings.TrimSpace(chi.URLParam(r, "model_key")))
 }
+
+// servingTorch is the PyTorch release in the sandbox image, where users run the model.
+// A benchmark runs in the compute service's image and names its own release in
+// metrics.eval.runtime, so the two can be compared before a version is promoted.
+var servingTorch = map[string]string{store.TrainingSeedModelKey: "2.12.1"}
 
 // The benchmark readiness fields derive from the ACTIVE version's pinned
 // benchmark provenance (metadata.guardrails.benchmarked_at, the plan-pinned
@@ -222,6 +228,7 @@ func (deps ServerDeps) writeTrainingModelStatus(w http.ResponseWriter, r *http.R
 		"benchmark_ready":             canonicalReady,
 		"canonical_benchmark_ready":   canonicalReady,
 		"promotion_benchmark_ready":   promotionReady,
+		"serving_torch":               nullableString(servingTorch[status.ModelKey]),
 		"retrain_gate":                status.RetrainGate,
 		"retrain_gate_reasons":        status.RetrainGateReasons,
 		"retrain_gate_counts":         status.RetrainGateCounts,
@@ -465,4 +472,19 @@ func envIntDefault(name string, fallback int) int {
 		return fallback
 	}
 	return parsed
+}
+
+func jsonMapString(m domain.JSONMap, key string) string {
+	if m == nil {
+		return ""
+	}
+	value, ok := m[key]
+	if !ok {
+		return ""
+	}
+	text := strings.TrimSpace(fmt.Sprint(value))
+	if text == "<nil>" {
+		return ""
+	}
+	return text
 }

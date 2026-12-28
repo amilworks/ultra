@@ -208,6 +208,38 @@ describe("training dashboard versions tab", () => {
       expect(screen.queryByText("lease lost")).not.toBeInTheDocument();
     });
 
+    it.each([
+      ["candidate", "Start live trial"],
+      ["canary", "Use it for everyone"],
+    ])("says where a %s is promoted that it was measured on another PyTorch", async (stage, promote) => {
+      let servingTorch = "2.12.1";
+      const api = withVersions(
+        () => ({
+          ...status(50),
+          gold: { freeze_state: "frozen", held_out_state: "populated", gold_set_version: 2 },
+          canary: stage === "canary" ? { runs_observed: 20, min_soak_runs: 20, min_soak_hours: 0, soak_started_at: "2026-01-01T00:00:00Z" } : null,
+          serving_torch: servingTorch,
+        }),
+        [
+          version("v3", stage, {
+            metrics: { eval: { runtime: { torch: "2.3.1+cu121", device: "NVIDIA H200", yolov5: "0123456789ab" } } },
+            metadata: { guardrails: { passed: true, reasons: [] } },
+          }),
+          active,
+        ],
+      );
+      renderDashboard(api);
+      selectTab("Training & versions");
+      expect(await screen.findByRole("button", { name: promote })).toBeEnabled();
+      expect(screen.getByText(/ran on PyTorch 2\.3\.1, and live requests run on 2\.12\.1/)).toBeInTheDocument();
+
+      servingTorch = "2.3.1";
+      selectTab("Review");
+      selectTab("Training & versions");
+      await waitFor(() => expect(screen.queryByText(/ran on PyTorch/)).not.toBeInTheDocument());
+      expect(screen.getByRole("button", { name: promote })).toBeInTheDocument();
+    });
+
     it("needs a reason to switch everyone without a check on a new survey", async () => {
       const guardrails = { passed: true, reasons: [], benchmarked_at: "2026-12-02T12:00:00Z" };
       const api = withVersions(

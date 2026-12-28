@@ -1,4 +1,4 @@
-.PHONY: help install dev dev-stack run run-reload run-frontend restart-dev stop-dev status-dev restart-control-stack stop-control-stack status-control-stack deploy-control-stack release-artifact test test-chat-stack verify-integration postgres-up postgres-init postgres-down postgres-logs postgres-psql postgres-reset test-postgres-store migrate-run-store-postgres control-migrate lint format clean codeexec-image roll-workers ocr-golden-eval frontend-lint frontend-type-check frontend-test-unit frontend-test-smoke frontend-quality frontend-autonomy-test control-test control-integration control-soak control-run control-tidy control-generate deepagents-worker-lock deepagents-worker-lock-check deepagents-worker-env-check deepagents-test deepagents-worker-test deepagents-autonomy-test deepagents-smoke autonomy-live-smoke delegation-live-smoke async-delegation-live-smoke rigor-live-smoke episodic-live-smoke autonomy-gate up up-detached down down-clean logs ps scale-workers
+.PHONY: help install dev dev-stack run run-reload run-frontend restart-dev stop-dev status-dev restart-control-stack stop-control-stack status-control-stack deploy-control-stack release-artifact test test-chat-stack verify-integration postgres-up postgres-init postgres-down postgres-logs postgres-psql postgres-reset control-migrate lint format clean codeexec-image roll-workers ocr-golden-eval frontend-lint frontend-type-check frontend-test-unit frontend-test-smoke frontend-quality frontend-autonomy-test control-test control-integration control-soak control-run control-tidy control-generate deepagents-worker-lock deepagents-worker-lock-check deepagents-worker-env-check deepagents-test deepagents-worker-test deepagents-autonomy-test deepagents-smoke autonomy-live-smoke delegation-live-smoke rigor-live-smoke episodic-live-smoke autonomy-gate up up-detached down down-clean logs ps scale-workers
 .PHONY: codex-verify
 
 CODEX_PYTHON ?= python3
@@ -6,6 +6,8 @@ CODEX_PYTHON ?= python3
 ENV_FILE := $(if $(wildcard .env),.env,.env.example)
 COMPOSE_ENV_FILE := $(if $(wildcard .env.docker),.env.docker,.env.docker.example)
 DEEPAGENTS_WORKER_LOCK_OUTPUT ?= requirements.worker.lock
+# Python tools run from the repository root, with the runtime's locked `dev` extra.
+RUNTIME_RUN := uv run --project backend/deepagents_runtime --frozen --python 3.11 --extra dev
 PYTHON_QUALITY_SCOPE := backend/deepagents_runtime/src backend/deepagents_runtime/tests tests
 PYTHON_TYPECHECK_SCOPE := backend/deepagents_runtime/src
 PYTHON_STRICT_SCOPE := backend/deepagents_runtime/src
@@ -43,11 +45,11 @@ ps: ## Show status of the Docker stack
 scale-workers: ## Run N agent workers as a NATS queue group, e.g. make scale-workers N=3 (default 2 = prod-like)
 	docker compose --env-file $(COMPOSE_ENV_FILE) up --build -d --scale worker=$(or $(N),2)
 
-install: ## Install production dependencies
-	uv sync
+install: ## Install the Python runtime's production dependencies
+	uv sync --project backend/deepagents_runtime --frozen --python 3.11
 
-dev: ## Install all dependencies including dev tools
-	uv sync --all-extras
+dev: ## Install the Python runtime with its test and quality tools
+	uv sync --project backend/deepagents_runtime --frozen --python 3.11 --extra dev
 
 dev-stack: ## (native/no-Docker) Start the host Go stack + workers + frontend — prefer 'make up'
 	./scripts/restart_control_stack.sh restart
@@ -90,8 +92,8 @@ deploy-control-stack: ## Deploy Go control plane + Deep Agents worker stack (set
 release-artifact: ## Build immutable Go control + frontend release tarball
 	./scripts/build_ultra_release_artifact.sh
 
-test: ## Run tests with pytest
-	uv run --extra dev python -m pytest
+test: ## Run the tests of deployment files, scripts and services
+	$(RUNTIME_RUN) python -m pytest
 
 test-chat-stack: ## Run production-like Go control and Deep Agents chat checks
 	$(MAKE) control-test
@@ -127,48 +129,23 @@ postgres-reset: ## Drop local Postgres data volume directory
 	docker compose -f docker-compose.postgres.yml down -v
 	rm -rf data/postgres
 
-test-postgres-store: ## Run Postgres integration tests (requires RUN_STORE_POSTGRES_TEST_DSN)
-	@if [ ! -f tests/test_run_store_postgres.py ]; then \
-		echo "No dedicated Postgres store test is present in tests/."; \
-		exit 0; \
-	fi
-	@DSN="$${RUN_STORE_POSTGRES_TEST_DSN:-postgresql://postgres:postgres@127.0.0.1:55432/bisque_ultra_test}"; \
-	if command -v uv >/dev/null 2>&1; then \
-		RUN_STORE_POSTGRES_TEST_DSN="$$DSN" uv run pytest tests/test_run_store_postgres.py; \
-	else \
-		RUN_STORE_POSTGRES_TEST_DSN="$$DSN" ./.venv/bin/pytest tests/test_run_store_postgres.py; \
-	fi
-
-migrate-run-store-postgres: ## Migrate SQLite run-store to Postgres (set SQLITE_RUN_STORE_PATH + POSTGRES_RUN_STORE_DSN)
-	@SQLITE_PATH="$${SQLITE_RUN_STORE_PATH:-data/runs.db}"; \
-	POSTGRES_DSN="$${POSTGRES_RUN_STORE_DSN:-postgresql://postgres:postgres@127.0.0.1:55432/bisque_ultra}"; \
-	TRUNCATE_FLAG=""; if [ "$$MIGRATE_TRUNCATE" = "1" ]; then TRUNCATE_FLAG="--truncate-target"; fi; \
-	if command -v uv >/dev/null 2>&1; then \
-		uv run python scripts/migrate_run_store_to_postgres.py --sqlite-path "$$SQLITE_PATH" --postgres-dsn "$$POSTGRES_DSN" $$TRUNCATE_FLAG; \
-	else \
-		./.venv/bin/python scripts/migrate_run_store_to_postgres.py --sqlite-path "$$SQLITE_PATH" --postgres-dsn "$$POSTGRES_DSN" $$TRUNCATE_FLAG; \
-	fi
-
 control-migrate: ## Apply the Go control-plane Postgres schema
 	cd backend/controlplane && go run ./cmd/ultra-control migrate
 
-test-cov: ## Run tests with coverage report
-	uv run --extra dev python -m pytest --cov=backend/deepagents_runtime/src --cov-report=html --cov-report=term
-
 lint: ## Run linting checks
-	uv run --extra dev ruff check $(PYTHON_QUALITY_SCOPE)
+	$(RUNTIME_RUN) ruff check $(PYTHON_QUALITY_SCOPE)
 
 lint-strict: ## Run stricter backend lint checks on ratcheted backend scope
-	uv run --extra dev ruff check $(PYTHON_STRICT_SCOPE) $(PYTHON_STRICT_RULES)
+	$(RUNTIME_RUN) ruff check $(PYTHON_STRICT_SCOPE) $(PYTHON_STRICT_RULES)
 
 format: ## Format backend code with Ruff
-	uv run --extra dev ruff format $(PYTHON_QUALITY_SCOPE)
+	$(RUNTIME_RUN) ruff format $(PYTHON_QUALITY_SCOPE)
 
 format-check: ## Check backend formatting without making changes
-	uv run --extra dev ruff format --check $(PYTHON_QUALITY_SCOPE)
+	$(RUNTIME_RUN) ruff format --check $(PYTHON_QUALITY_SCOPE)
 
 type-check: ## Run type checking with mypy
-	uv run --extra dev mypy $(PYTHON_TYPECHECK_SCOPE)
+	$(RUNTIME_RUN) mypy $(PYTHON_TYPECHECK_SCOPE)
 
 quality: lint format-check type-check lint-strict ## Run all quality checks
 
@@ -195,10 +172,10 @@ clean: ## Clean up generated files
 	find . -type f -name "*.pyc" -delete
 	find . -type f -name "*.pyo" -delete
 	find . -type d -name "*.egg-info" -exec rm -rf {} + 2>/dev/null || true
-	rm -rf .pytest_cache htmlcov .coverage
+	rm -rf .pytest_cache
 
-shell: ## Open a shell in the virtual environment
-	uv run bash
+shell: ## Open a shell in the Python runtime's environment
+	$(RUNTIME_RUN) bash
 
 codeexec-image: ## Build Python sandbox image for execute_python_job (bakes RareSpot weights)
 	@test -f data/models/yolo/RareSpotWeights.pt || { \
@@ -234,7 +211,7 @@ control-run: ## Run Go control plane API
 control-tidy: ## Tidy Go control plane module
 	$(MAKE) -C backend/controlplane tidy
 
-control-generate: ## Regenerate Go control plane OpenAPI and sqlc code
+control-generate: ## Regenerate Go control plane sqlc code
 	$(MAKE) -C backend/controlplane generate
 
 deepagents-worker-lock: ## Regenerate the hash-locked production Deep Agents worker closure
@@ -382,24 +359,5 @@ episodic-live-smoke: ## Run opt-in live episodic-memory recall trace (seed a con
 		--followup "Search my past sessions: which method scored higher in my earlier synthetic benchmark, and by how much? Use your memory of past sessions, not a new computation." \
 		--timeout $${ULTRA_LIVE_TRACE_TIMEOUT_SECONDS:-400} \
 		--poll-interval $${ULTRA_LIVE_TRACE_POLL_INTERVAL_SECONDS:-2}
-
-async-delegation-live-smoke: ## Run opt-in live async/background subagent trace (requires a configured external Agent Protocol server)
-	@if [ -z "$$ULTRA_DEEPAGENTS_ENABLE_ASYNC_SUBAGENTS" ] || [ -z "$$ULTRA_DEEPAGENTS_ASYNC_SUBAGENTS_JSON" ]; then \
-		echo "SKIP: async subagents not configured (set ULTRA_DEEPAGENTS_ENABLE_ASYNC_SUBAGENTS=1 + ULTRA_DEEPAGENTS_ASYNC_SUBAGENTS_JSON pointing at a remote Agent Protocol server). This feature requires an external LangGraph deployment Ultra does not run by default."; \
-		exit 0; \
-	fi
-	cd backend/deepagents_runtime && uv run --python 3.11 --extra dev python -m ultra_deepagents.live_trace \
-		--base-url $${ULTRA_LIVE_TRACE_BASE_URL:-http://127.0.0.1:8000} \
-		--title "Async delegation live smoke" \
-		--prompt "Start by calling tool_capability_manifest. If available_async_subagents is non-empty, launch exactly one background task with start_async_task using an available async subagent. Ask it to run a concise scientific/code analysis and return the full task_id to me. After launching, stop and do not check status in this turn." \
-		--followup "Start by calling tool_capability_manifest. Use list_async_tasks to fetch current status for all async tasks. If a task is complete, call check_async_task once with the full task_id and summarize the status/result. If it is still running, report the full task_id and current status without polling." \
-		--timeout $${ULTRA_LIVE_TRACE_TIMEOUT_SECONDS:-600} \
-		--poll-interval $${ULTRA_LIVE_TRACE_POLL_INTERVAL_SECONDS:-1} \
-		--http-timeout $${ULTRA_LIVE_TRACE_HTTP_TIMEOUT_SECONDS:-15} \
-		--min-response-chars 30 \
-		--require-async-delegation-quality \
-		--require-tool-capability-quality \
-		--capability-matrix \
-		--require-thread-quality
 
 autonomy-gate: control-soak control-integration deepagents-worker-test deepagents-autonomy-test frontend-autonomy-test ## Run production autonomy durability gates

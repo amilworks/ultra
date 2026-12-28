@@ -57,7 +57,7 @@ class TrainingJobEnvelope:
         )
 
     def principal_headers(self, settings: Any | None = None) -> dict[str, str]:
-        """Same principal shape the data-agent worker sends to the control plane."""
+        """The owner of the job, as the control plane reads it from a worker's request."""
         headers = {
             "X-Ultra-User-Id": self.owner_user_id or "local-user",
             "X-Ultra-Org-Id": self.owner_org_id or "local-org",

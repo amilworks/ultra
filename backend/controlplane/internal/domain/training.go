@@ -118,9 +118,9 @@ type TrainingRetrainRequestRecord struct {
 }
 
 // ---------------------------------------------------------------------------
-// GoldGate training writes (M1): jobs/leases/events clone the data-agent job
-// family; gold sets carry the freeze-input lifecycle; versions + benchmark
-// runs + guardrail clauses feed the M2 gate engine.
+// GoldGate training writes (M1): jobs with their leases and events; gold sets
+// carry the freeze-input lifecycle; versions + benchmark runs + guardrail
+// clauses feed the M2 gate engine.
 // ---------------------------------------------------------------------------
 
 type TrainingJobRecord struct {

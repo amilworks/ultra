@@ -10,7 +10,6 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -27,6 +26,7 @@ import (
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
 
@@ -261,11 +261,6 @@ func (store *BisqueCredentialStore) PutLinked(ctx context.Context, input BisqueC
 	return record.SessionID, nil
 }
 
-func (store *BisqueCredentialStore) Get(sessionID string) (BisqueCredentials, bool) {
-	credentials, ok, _ := store.GetWithContext(context.Background(), sessionID)
-	return credentials, ok
-}
-
 func (store *BisqueCredentialStore) GetWithContext(ctx context.Context, sessionID string) (BisqueCredentials, bool, error) {
 	if store == nil {
 		return BisqueCredentials{}, false, nil
@@ -324,11 +319,6 @@ func (store *BisqueCredentialStore) OwnerPrincipal(ctx context.Context, sessionI
 		return "", "", false, nil
 	}
 	return strings.TrimSpace(record.UserID), strings.TrimSpace(record.OrgID), true, nil
-}
-
-func (store *BisqueCredentialStore) OwnerUserID(ctx context.Context, sessionID string) (string, bool, error) {
-	userID, _, known, err := store.OwnerPrincipal(ctx, sessionID)
-	return userID, known, err
 }
 
 // ResolveLinkedSessionForUser returns the session id and credentials of a user's
@@ -1059,17 +1049,6 @@ func writeBisquePushError(w http.ResponseWriter, err error) {
 	writeBisqueError(w, err)
 }
 
-func (deps ServerDeps) bisqueJobMetadataFromRequest(r *http.Request) domain.JSONMap {
-	metadata := domain.JSONMap{}
-	if deps.BisqueCredentials == nil {
-		return metadata
-	}
-	if sessionID := deps.resolveBisqueSessionForRequest(r); sessionID != "" {
-		metadata["bisque_session_id"] = sessionID
-	}
-	return metadata
-}
-
 // bisqueRunBindingFromRequest snapshots a non-secret digest of the exact
 // durable linked account selected when the authenticated user creates a run.
 // The opaque session id remains transient job metadata; its digest prevents an
@@ -1162,16 +1141,6 @@ func (deps ServerDeps) resolveBisqueSessionForRequest(r *http.Request) string {
 		return sessionID
 	}
 	return ""
-}
-
-func (deps ServerDeps) bisqueCredentialsFromRequest(ctx context.Context, r *http.Request) BisqueCredentials {
-	// A presented worker credential never consumes browser cookies or global
-	// service credentials. Worker handlers obtain credentials only from
-	// authorizeBisqueRequest after run/binding/lease validation.
-	if workerTokenFromRequest(r) != "" {
-		return BisqueCredentials{}
-	}
-	return deps.directBisqueCredentialsFromRequest(ctx, r, deps.principalFromRequest(r, ""))
 }
 
 func (deps ServerDeps) directBisqueCredentialsFromRequest(ctx context.Context, r *http.Request, principal requestPrincipal) BisqueCredentials {
@@ -2183,7 +2152,7 @@ func saveImportedUploadFile(root string, originalName string, contentType string
 	fileID := domain.NewID("file")
 	safeName := safeOriginalFilename(originalName)
 	target := filepath.Join(root, fileID+"__"+safeName)
-	if !pathIsUnderRoot(root, target) {
+	if !resources.PathIsUnderRoot(root, target) {
 		return uploadedFileRecord{}, errUnsafeArtifactPath
 	}
 	destination, err := os.Create(target)
@@ -2308,12 +2277,4 @@ func writeBisqueError(w http.ResponseWriter, err error) {
 	default:
 		writeError(w, http.StatusInternalServerError, err)
 	}
-}
-
-func prettyJSON(value any) string {
-	data, err := json.MarshalIndent(value, "", "  ")
-	if err != nil {
-		return fmt.Sprintf("%v", value)
-	}
-	return string(data)
 }

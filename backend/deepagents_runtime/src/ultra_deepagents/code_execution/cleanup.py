@@ -8,10 +8,11 @@ from pathlib import Path
 
 # Coarse ownership label stamped on every sandbox container (code_execution/docker.py).
 # It is the multi-tenant safety boundary: the reaper ONLY ever enumerates and removes
-# containers carrying this label, so postgres / megaseg / codeexec-service / sibling
+# containers carrying this label, so postgres / codeexec-service / sibling
 # tenants on a shared daemon are invisible to it.
 SANDBOX_LABEL = "ultra.sandbox=1"
-_DOCKER_CALL_TIMEOUT_SECONDS = 30
+# Short, because a worker that is told to stop has 30 seconds for everything.
+_DOCKER_CALL_TIMEOUT_SECONDS = 10
 _STOPPED_STATUSES = ("exited", "created", "dead")
 
 
@@ -66,7 +67,7 @@ def reap_orphaned_sandbox_containers(
     The primary cleanup is ``docker run --rm`` (daemon-side AutoRemove, which fires on exit
     even if our docker CLI is killed). This reaper only handles the two residual leak
     classes, and ONLY ever touches containers carrying the ``ultra.sandbox=1`` label — never
-    another tenant's container on a shared daemon (postgres, megaseg, codeexec-service, a
+    another tenant's container on a shared daemon (postgres, codeexec-service, a
     sibling worker). The kill set is derived solely from label-filtered ``docker ps -q`` IDs;
     there is no broad ``rm``, no ``container prune``, and no name/image/status-only match.
 

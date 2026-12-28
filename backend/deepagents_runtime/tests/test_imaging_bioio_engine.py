@@ -25,9 +25,7 @@ from ultra_deepagents.imaging import bioio_engine as bioio_engine_module  # noqa
 from ultra_deepagents.imaging.bioio_engine import (  # noqa: E402
     BioioEngine,
     _BioioPlane,
-    _decoded_selection_work_bytes,
     _max_chunk_bytes,
-    _tiff_spacing,
     _tiff_spacing_with_units,
     _TiffPlane,
 )
@@ -73,15 +71,12 @@ def test_decoder_chunk_shape_accounting_handles_zarr_and_dask_layouts():
 def test_intersected_chunk_accounting_includes_edges_and_every_touched_chunk():
     # A crop spanning the tail of the first Y chunk and both X chunks charges
     # both complete decoded chunks, including the short edge chunk.
-    assert (
-        _decoded_selection_work_bytes(
-            (1, 1, 1, 7, 9),
-            ((1,), (1,), (1,), (4, 3), (5, 4)),
-            np.dtype("uint16"),
-            (0, 0, 0, slice(3, 6), slice(4, 8)),
-        )
-        == 7 * 9 * 2
+    geometry = bioio_engine_module._prepare_decoded_chunk_geometry(
+        (1, 1, 1, 7, 9),
+        ((1,), (1,), (1,), (4, 3), (5, 4)),
+        np.dtype("uint16"),
     )
+    assert geometry.estimate((0, 0, 0, slice(3, 6), slice(4, 8))) == 7 * 9 * 2
 
 
 def _naive_decoded_selection_work(shape, chunks, itemsize, selection):
@@ -130,9 +125,9 @@ def test_prepared_decoded_chunk_geometry_matches_naive_oracle(shape, chunks, sel
         np.dtype("uint16"),
     )
 
-    expected = _naive_decoded_selection_work(shape, chunks, 2, selection)
-    assert prepared.estimate(selection) == expected
-    assert _decoded_selection_work_bytes(shape, chunks, np.dtype("uint16"), selection) == expected
+    assert prepared.estimate(selection) == _naive_decoded_selection_work(
+        shape, chunks, 2, selection
+    )
 
 
 def test_uniform_chunks_charge_nominal_tail_and_oversized_buffers():
@@ -1228,7 +1223,8 @@ class _FakeTiff:
     ],
 )
 def test_missing_unit_unitless_and_invalid_tiff_resolution_are_not_physical_spacing(tags):
-    assert _tiff_spacing(_FakeTiff(), _FakeSeries(tags)) == (1.0, 1.0, 1.0)
+    spacing, _units = _tiff_spacing_with_units(_FakeTiff(), _FakeSeries(tags))
+    assert spacing == (1.0, 1.0, 1.0)
 
 
 def test_multiple_tiff_series_report_scenes_and_withhold_volume(engine, tmp_path):
@@ -1958,17 +1954,9 @@ def test_tiff_resolution_unit_inch_is_converted(engine, tmp_path):
     assert engine.meta(path)["pixel_resolution_x"] == pytest.approx(254.0, rel=0.01)
 
 
-def test_whole_slide_tiff_extensions_are_accepted(tmp_path):
-    from ultra_deepagents.imaging.bioio_engine import can_read
-
-    for name in ("slide.svs", "scan.ndpi", "multiplex.qptiff", "leica.scn"):
-        assert can_read(str(tmp_path / name)), name
-
-
-def test_region_scale_applies_to_the_long_edge(engine, ome_tiff):
-    # Deriving the bound from the ROI width shrank tall ROIs by their aspect ratio.
-    png = engine.region(ome_tiff, x1=0, y1=0, x2=40, y2=200, region_scale=0.5)
-    assert _size(png) == (20, 100)
+@pytest.mark.parametrize("name", ["slide.svs", "scan.ndpi", "multiplex.qptiff", "leica.scn"])
+def test_whole_slide_tiff_extensions_are_accepted(name):
+    assert bioio_engine_module._lower_ext(name) in bioio_engine_module.TIFF_EXTENSIONS
 
 
 def test_meta_is_libbioimage_shaped(engine, ome_tiff):
@@ -2024,9 +2012,8 @@ def test_rgb_tiff_takes_the_photo_path(engine, rgb_tiff):
     assert Image.open(io.BytesIO(engine.thumbnail(rgb_tiff, max_size=64))).mode == "RGB"
 
 
-def test_tile_region_atlas_and_volume(engine, ome_tiff):
+def test_tile_atlas_and_volume(engine, ome_tiff):
     assert _size(engine.tile(ome_tiff, level=0, col=0, row=0, tile_size=128)) == (128, 128)
-    assert _size(engine.region(ome_tiff, x1=10, y1=10, x2=140, y2=90)) == (130, 80)
     assert engine.atlas(ome_tiff).startswith(_PNG_MAGIC)
     vol = engine.scalar_volume(ome_tiff, channel=0)
     assert (vol["width"], vol["height"], vol["depth"]) == (320, 256, 8)

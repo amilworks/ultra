@@ -10,12 +10,11 @@ import (
 type JSONMap map[string]any
 
 const (
-	DataAgentQueryResourceHardLimit = 100000
-	PublicResourceGranteeUserID     = "__public__"
-	ResourceStatusActive            = "active"
-	ResourceStatusDeleted           = "deleted"
-	ResourceStatusPurging           = "purging"
-	ResourceStatusRetentionBlocked  = "retention_blocked"
+	PublicResourceGranteeUserID    = "__public__"
+	ResourceStatusActive           = "active"
+	ResourceStatusDeleted          = "deleted"
+	ResourceStatusPurging          = "purging"
+	ResourceStatusRetentionBlocked = "retention_blocked"
 )
 
 type ThreadStatus string
@@ -319,23 +318,6 @@ type AppendResourceEventInput struct {
 	Metadata    JSONMap
 }
 
-type ResourceEventListInput struct {
-	UserID      string
-	OrgID       string
-	ResourceID  string
-	EventType   string
-	ActorUserID string
-	Limit       int
-	Offset      int
-}
-
-type ResourceEventListPage struct {
-	Events     []ResourceEventRecord
-	TotalCount int
-	Limit      int
-	Offset     int
-}
-
 type ResourceShareGrantRecord struct {
 	GrantID         string    `json:"grant_id"`
 	ResourceID      string    `json:"resource_id"`
@@ -563,304 +545,6 @@ type ResourceCollectionResourceListInput struct {
 	Offset           int
 }
 
-type DatasetSnapshotRecord struct {
-	SnapshotID         string    `json:"snapshot_id"`
-	OwnerUserID        string    `json:"owner_user_id"`
-	OwnerOrgID         string    `json:"owner_org_id,omitempty"`
-	OwnerRole          string    `json:"owner_role,omitempty"`
-	ProjectID          string    `json:"project_id,omitempty"`
-	SourceCollectionID string    `json:"source_collection_id,omitempty"`
-	Name               string    `json:"name"`
-	Description        string    `json:"description,omitempty"`
-	Status             string    `json:"status"`
-	ResourceCount      int       `json:"resource_count"`
-	TotalBytes         int64     `json:"total_bytes"`
-	CreatedByUserID    string    `json:"created_by_user_id,omitempty"`
-	CreatedAt          time.Time `json:"created_at"`
-	Metadata           JSONMap   `json:"metadata"`
-}
-
-type DatasetSnapshotResourceRecord struct {
-	SnapshotID        string    `json:"snapshot_id"`
-	ResourceID        string    `json:"resource_id"`
-	Position          int64     `json:"position"`
-	OriginalName      string    `json:"original_name"`
-	ContentType       string    `json:"content_type,omitempty"`
-	SizeBytes         int64     `json:"size_bytes"`
-	SHA256            string    `json:"sha256,omitempty"`
-	SourceType        string    `json:"source_type"`
-	ResourceKind      string    `json:"resource_kind"`
-	StorageURI        string    `json:"storage_uri,omitempty"`
-	SourceURI         string    `json:"source_uri,omitempty"`
-	ProjectID         string    `json:"project_id,omitempty"`
-	ResourceCreatedAt time.Time `json:"resource_created_at,omitempty"`
-	Metadata          JSONMap   `json:"metadata"`
-}
-
-type CreateDatasetSnapshotInput struct {
-	SnapshotID         string
-	OwnerUserID        string
-	OwnerOrgID         string
-	OwnerRole          string
-	ProjectID          string
-	SourceCollectionID string
-	Name               string
-	Description        string
-	ResourceIDs        []string
-	ResourceQuery      *DatasetSnapshotResourceQuery
-	CreatedByUserID    string
-	CreatedAt          time.Time
-	Metadata           JSONMap
-}
-
-type DatasetSnapshotResourceQuery struct {
-	Query            string
-	Kind             string
-	Source           string
-	ProjectID        string
-	Sharing          string
-	Tags             []string
-	Descriptors      []string
-	MetadataFilters  []ResourceMetadataFilter
-	CreatedAfter     time.Time
-	CreatedBefore    time.Time
-	ProcessingStatus string
-}
-
-type DatasetSnapshotListInput struct {
-	UserID             string
-	OrgID              string
-	Query              string
-	ProjectID          string
-	SourceCollectionID string
-	Status             string
-	Limit              int
-	Offset             int
-}
-
-type DatasetSnapshotListPage struct {
-	Snapshots  []DatasetSnapshotRecord
-	TotalCount int
-	Limit      int
-	Offset     int
-}
-
-type DatasetSnapshotEventRecord struct {
-	EventID     string    `json:"event_id"`
-	SnapshotID  string    `json:"snapshot_id"`
-	ActorUserID string    `json:"actor_user_id,omitempty"`
-	ActorOrgID  string    `json:"actor_org_id,omitempty"`
-	EventType   string    `json:"event_type"`
-	TS          time.Time `json:"ts"`
-	Metadata    JSONMap   `json:"metadata"`
-}
-
-type DatasetSnapshotEventListInput struct {
-	SnapshotID  string
-	UserID      string
-	OrgID       string
-	EventType   string
-	ActorUserID string
-	Limit       int
-	Offset      int
-}
-
-type DatasetSnapshotEventListPage struct {
-	Events     []DatasetSnapshotEventRecord
-	TotalCount int
-	Limit      int
-	Offset     int
-}
-
-type DatasetSnapshotShareGrantRecord struct {
-	GrantID         string    `json:"grant_id"`
-	SnapshotID      string    `json:"snapshot_id"`
-	OwnerUserID     string    `json:"owner_user_id"`
-	OwnerOrgID      string    `json:"owner_org_id,omitempty"`
-	OwnerRole       string    `json:"owner_role,omitempty"`
-	GranteeUserID   string    `json:"grantee_user_id,omitempty"`
-	GranteeOrgID    string    `json:"grantee_org_id,omitempty"`
-	Role            string    `json:"role"`
-	Status          string    `json:"status"`
-	CreatedByUserID string    `json:"created_by_user_id,omitempty"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
-	RevokedAt       time.Time `json:"revoked_at,omitempty"`
-	Metadata        JSONMap   `json:"metadata"`
-}
-
-type CreateDatasetSnapshotShareGrantInput struct {
-	GrantID         string
-	SnapshotID      string
-	OwnerUserID     string
-	OwnerOrgID      string
-	OwnerRole       string
-	GranteeUserID   string
-	GranteeOrgID    string
-	Role            string
-	Status          string
-	CreatedByUserID string
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
-	Metadata        JSONMap
-}
-
-type ListDatasetSnapshotShareGrantsInput struct {
-	SnapshotID  string
-	OwnerUserID string
-	OwnerOrgID  string
-	Status      string
-	Limit       int
-}
-
-type RevokeDatasetSnapshotShareGrantInput struct {
-	GrantID          string
-	SnapshotID       string
-	OwnerUserID      string
-	OwnerOrgID       string
-	RevokedByUserID  string
-	RevokedAt        time.Time
-	RevocationReason string
-}
-
-type DataAgentJobRecord struct {
-	JobID             string    `json:"job_id"`
-	OwnerUserID       string    `json:"owner_user_id"`
-	OwnerOrgID        string    `json:"owner_org_id,omitempty"`
-	OwnerRole         string    `json:"owner_role,omitempty"`
-	ProjectID         string    `json:"project_id,omitempty"`
-	JobType           string    `json:"job_type"`
-	Status            string    `json:"status"`
-	ResourceCount     int       `json:"resource_count"`
-	ProgressCompleted int       `json:"progress_completed"`
-	ProgressTotal     int       `json:"progress_total"`
-	Error             string    `json:"error,omitempty"`
-	CreatedByUserID   string    `json:"created_by_user_id,omitempty"`
-	CreatedAt         time.Time `json:"created_at"`
-	UpdatedAt         time.Time `json:"updated_at"`
-	StartedAt         time.Time `json:"started_at,omitempty"`
-	CompletedAt       time.Time `json:"completed_at,omitempty"`
-	InputSelector     JSONMap   `json:"input_selector"`
-	OutputSummary     JSONMap   `json:"output_summary"`
-	Metadata          JSONMap   `json:"metadata"`
-}
-
-type CreateDataAgentJobInput struct {
-	JobID             string
-	OwnerUserID       string
-	OwnerOrgID        string
-	OwnerRole         string
-	ProjectID         string
-	JobType           string
-	Status            string
-	ResourceIDs       []string
-	ResourceCount     int
-	ProgressCompleted int
-	ProgressTotal     int
-	Error             string
-	CreatedByUserID   string
-	CreatedAt         time.Time
-	UpdatedAt         time.Time
-	StartedAt         time.Time
-	CompletedAt       time.Time
-	InputSelector     JSONMap
-	OutputSummary     JSONMap
-	Metadata          JSONMap
-}
-
-type UpdateDataAgentJobInput struct {
-	JobID             string
-	OwnerUserID       string
-	OwnerOrgID        string
-	Status            string
-	ProgressCompleted int
-	ProgressTotal     int
-	Error             string
-	ActorUserID       string
-	ActorOrgID        string
-	Message           string
-	UpdatedAt         time.Time
-	StartedAt         time.Time
-	CompletedAt       time.Time
-	OutputSummary     JSONMap
-	Metadata          JSONMap
-	EventMetadata     JSONMap
-}
-
-type ControlDataAgentJobInput struct {
-	JobID       string
-	OwnerUserID string
-	OwnerOrgID  string
-	Action      string
-	Reason      string
-	ActorUserID string
-	ActorOrgID  string
-	TS          time.Time
-	Metadata    JSONMap
-}
-
-// LinkDataAgentJobResourceInput records a resource against a data-agent job in the
-// control_data_agent_job_resources junction. IORole is "input" for the images a job
-// consumes (recorded at creation) or "output" for results a job produces (masks,
-// bbox CSV, report) — registered by the worker as each item completes.
-type LinkDataAgentJobResourceInput struct {
-	JobID      string
-	ResourceID string
-	IORole     string
-	Position   int
-	Metadata   JSONMap
-}
-
-type DataAgentJobListInput struct {
-	UserID    string
-	OrgID     string
-	JobType   string
-	Status    string
-	ProjectID string
-	Limit     int
-	Offset    int
-}
-
-type DataAgentJobListPage struct {
-	Jobs       []DataAgentJobRecord
-	TotalCount int
-	Limit      int
-	Offset     int
-}
-
-type DataAgentJobEventRecord struct {
-	EventID     string    `json:"event_id"`
-	JobID       string    `json:"job_id"`
-	Sequence    int64     `json:"sequence"`
-	EventType   string    `json:"event_type"`
-	ActorUserID string    `json:"actor_user_id,omitempty"`
-	ActorOrgID  string    `json:"actor_org_id,omitempty"`
-	TS          time.Time `json:"ts"`
-	Message     string    `json:"message,omitempty"`
-	Metadata    JSONMap   `json:"metadata"`
-}
-
-type AppendDataAgentJobEventInput struct {
-	EventID     string
-	JobID       string
-	Sequence    int64
-	EventType   string
-	ActorUserID string
-	ActorOrgID  string
-	TS          time.Time
-	Message     string
-	Metadata    JSONMap
-}
-
-type DataAgentJobLeaseRecord struct {
-	JobID          string    `json:"job_id"`
-	WorkerID       string    `json:"worker_id"`
-	LeaseToken     string    `json:"lease_token"`
-	LeaseExpiresAt time.Time `json:"lease_expires_at"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
-}
-
 type UploadSessionRecord struct {
 	SessionID          string    `json:"session_id"`
 	OwnerUserID        string    `json:"owner_user_id"`
@@ -1060,7 +744,6 @@ type AdminDayModelTokens struct {
 // in currency is layered on in the handler from the configured model price map;
 // the store only reports token volumes and run counts.
 type AdminMetrics struct {
-	RangeDays            int
 	NorthStar            AdminNorthStar
 	WAU                  int
 	MAU                  int
@@ -1137,6 +820,15 @@ type UploadSessionFileRecord struct {
 	Metadata       JSONMap   `json:"metadata"`
 }
 
+// UploadedFile is a file of an upload with what the catalog says about the resource it became. The status is empty as
+// long as the catalog has no such resource.
+type UploadedFile struct {
+	UploadSessionFileRecord
+	ResourceStatus string
+	StorageURI     string
+	StoragePath    string
+}
+
 type UpsertUploadSessionFileInput struct {
 	SessionID      string
 	FileToken      string
@@ -1195,17 +887,6 @@ type UserAccount struct {
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 	Metadata    JSONMap   `json:"metadata"`
-}
-
-// RecordUserTokenUsageInput folds one completed run's token spend into the
-// per-user daily and lifetime aggregates.
-type RecordUserTokenUsageInput struct {
-	UserID       string
-	Day          time.Time
-	InputTokens  int64
-	OutputTokens int64
-	TotalTokens  int64
-	OccurredAt   time.Time
 }
 
 // RecordRunTokenUsageInput records one observed model-call usage delta. The
@@ -1457,11 +1138,6 @@ type CreateUserInput struct {
 	Metadata    JSONMap
 }
 
-type UpdateUserStatusInput struct {
-	UserID string
-	Status string
-}
-
 type CreateOrganizationInput struct {
 	OrgID    string
 	Name     string
@@ -1501,42 +1177,6 @@ type RenewRunLeaseInput struct {
 type ReleaseRunLeaseInput struct {
 	RunID      string
 	LeaseToken string
-}
-
-type AcquireDataAgentJobLeaseInput struct {
-	JobID       string
-	OwnerUserID string
-	OwnerOrgID  string
-	WorkerID    string
-	TTL         time.Duration
-	Now         time.Time
-}
-
-type RenewDataAgentJobLeaseInput struct {
-	JobID       string
-	OwnerUserID string
-	OwnerOrgID  string
-	LeaseToken  string
-	TTL         time.Duration
-	Now         time.Time
-}
-
-type ReleaseDataAgentJobLeaseInput struct {
-	JobID       string
-	OwnerUserID string
-	OwnerOrgID  string
-	LeaseToken  string
-}
-
-type RecoverExpiredDataAgentJobLeasesInput struct {
-	Now    time.Time
-	Reason string
-	Limit  int
-}
-
-type RecoverExpiredDataAgentJobLeasesResult struct {
-	Checked      int
-	RequeuedJobs []DataAgentJobRecord
 }
 
 type UpsertWorkerHeartbeatInput struct {

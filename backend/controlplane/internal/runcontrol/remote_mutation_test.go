@@ -50,49 +50,6 @@ func TestCreateRunIgnoresRemoteMutationIntentMetadataSpoof(t *testing.T) {
 	}
 }
 
-// No evaluation profile is currently supported, so a run that requests one
-// alongside remote mutation intents is rejected before dispatch. The
-// evaluation-profile/mutation exclusion in CreateRun stays as the guard that
-// re-arms if a profile is reintroduced.
-func TestCreateRunRejectsRemoteMutationIntentsForProtectedEvaluationProfile(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	mem := store.NewMemoryStore()
-	bus := eventbus.NewMemoryBus()
-	service := NewService(mem, bus)
-	thread, err := service.CreateThread(ctx, CreateThreadRequest{
-		UserID: "evaluator",
-		Title:  "protected evaluation",
-	})
-	if err != nil {
-		t.Fatalf("CreateThread: %v", err)
-	}
-
-	for _, intent := range []domain.RemoteMutationIntent{
-		domain.RemoteMutationIntentBisqueUpload,
-		domain.RemoteMutationIntentBisqueCreateDataset,
-	} {
-		t.Run(string(intent), func(t *testing.T) {
-			_, err := service.CreateRun(ctx, CreateRunRequest{
-				ThreadID:              thread.ThreadID,
-				UserID:                "evaluator",
-				Goal:                  "Evaluate analysis in a clean room.",
-				EvaluationProfile:     domain.EvaluationProfile("protected_profile_v1"),
-				RemoteMutationIntents: []domain.RemoteMutationIntent{intent},
-			})
-			if !errors.Is(err, ErrInvalidEvaluationProfile) {
-				t.Fatalf("CreateRun err = %v, want ErrInvalidEvaluationProfile", err)
-			}
-		})
-	}
-
-	select {
-	case job := <-bus.Jobs():
-		t.Fatalf("protected evaluation published mutation-capable job: %+v", job)
-	default:
-	}
-}
-
 func TestCreateRunIdempotencyConflictsWhenRemoteMutationIntentChanges(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

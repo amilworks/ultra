@@ -11,10 +11,12 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import stat
 import sys
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
@@ -64,6 +66,16 @@ _JOB = {
     "source_sha256": "a" * 64,
     "source_size_bytes": 123,
 }
+
+
+def test_the_worker_listens_by_default_where_the_control_plane_sends():
+    config = Path(__file__).resolve().parents[2] / "controlplane/internal/config/config.go"
+    defaults = dict(
+        re.findall(r'(\w+): +envString\("\w+", "([^"]*)"\)', config.read_text(encoding="utf-8"))
+    )
+
+    assert worker.DEFAULT_SUBJECT == defaults["NATSImageJobsSubject"]
+    assert worker.DEFAULT_STREAM == defaults["NATSStream"]
 
 
 def _strict_viewer_info():

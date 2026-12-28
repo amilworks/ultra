@@ -1342,6 +1342,9 @@ def test_equal_size_in_place_artifact_mutation_after_commit_is_rejected(monkeypa
                 stream.flush()
                 os.fsync(stream.fileno())
             os.utime(artifact, ns=(before.st_atime_ns, before.st_mtime_ns))
+            # Linux counts the time of a change in steps of a few milliseconds.
+            while artifact.stat().st_ctime_ns == before.st_ctime_ns:
+                os.utime(artifact, ns=(before.st_atime_ns, before.st_mtime_ns))
         return result
 
     monkeypatch.setattr(derivative_manifest.os, "replace", mutate_artifact_after_manifest_commit)
@@ -2092,7 +2095,7 @@ def test_runner_propagates_convert_failure():
         )
 
 
-def test_extract_payload_from_data_agent_envelope():
+def test_extract_payload_from_image_job_envelope():
     env = {
         "job_id": "derive-request-7",
         "job_type": "image.derive_pyramid",

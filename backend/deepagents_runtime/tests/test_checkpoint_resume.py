@@ -5,6 +5,7 @@ import pickle
 import uuid
 
 import pytest
+from fake_agent import FakeAgent, answer
 from langgraph.graph import END, START, StateGraph
 from typing_extensions import TypedDict
 from ultra_deepagents.checkpointing import (
@@ -363,36 +364,12 @@ def test_run_job_resumes_with_none_payload_and_seeded_sequencer_when_checkpoint_
     from ultra_deepagents.runner import run_job
     from ultra_deepagents.schemas import RunJobEnvelope
 
-    captured: dict = {}
+    agent = FakeAgent([answer("resumed answer")], pending=("tools",))
+    built_with: dict = {}
 
-    class _FakeResumingAgent:
-        async def aget_state(self, config):
-            # Report pending work so run_job chooses resume.
-            class _Snapshot:
-                next = ("tools",)
-
-            return _Snapshot()
-
-        async def astream_events(self, payload, config=None, *, context=None, version=None):
-            captured["payload"] = payload
-            captured["config"] = config
-            yield {
-                "type": "event",
-                "method": "values",
-                "params": {
-                    "namespace": [],
-                    "data": {
-                        "messages": [
-                            {"role": "user", "content": "resume me"},
-                            {"role": "assistant", "content": "resumed answer"},
-                        ]
-                    },
-                },
-            }
-
-    def fake_agent_factory(settings, **kwargs):
-        captured["factory_checkpointer"] = kwargs.get("checkpointer")
-        return _FakeResumingAgent()
+    def fake_agent_factory(_settings, **kwargs):
+        built_with.update(kwargs)
+        return agent
 
     published: list[dict] = []
     event_emission_ready_at_event_counts: list[int] = []
@@ -442,9 +419,10 @@ def test_run_job_resumes_with_none_payload_and_seeded_sequencer_when_checkpoint_
     # work, or a restarted worker always sees empty state and restarts the run.
     assert "run-resume-7" in _HydrateTrackingCheckpointer.hydrated_runs
     # Resume payload is None (continue from checkpoint), not the original messages.
-    assert captured["payload"] is None
-    assert captured["config"]["configurable"]["thread_id"] == "run-resume-7"
-    assert captured["factory_checkpointer"] is checkpointer
+    [call] = agent.calls
+    assert call.payload is None
+    assert call.config["configurable"]["thread_id"] == "run-resume-7"
+    assert built_with["checkpointer"] is checkpointer
     assert event_emission_ready_at_event_counts == [0]
     # The first stamped event sits above the seeded floor so it cannot collide
     # with the original partial run's persisted event ids.
@@ -460,26 +438,7 @@ def test_run_job_starts_fresh_when_no_checkpoint_pending(tmp_path):
     from ultra_deepagents.runner import run_job
     from ultra_deepagents.schemas import RunJobEnvelope
 
-    captured: dict = {}
-
-    class _FakeFreshAgent:
-        async def aget_state(self, config):
-            class _Snapshot:
-                next = ()  # no pending work -> fresh start
-
-            return _Snapshot()
-
-        async def astream_events(self, payload, config=None, *, context=None, version=None):
-            captured["payload"] = payload
-            yield {
-                "type": "event",
-                "method": "values",
-                "params": {
-                    "namespace": [],
-                    "data": {"messages": [{"role": "assistant", "content": "fresh"}]},
-                },
-            }
-
+    agent = FakeAgent([answer("fresh")])
     published: list[dict] = []
     event_emission_ready_at_event_counts: list[int] = []
 
@@ -510,14 +469,14 @@ def test_run_job_starts_fresh_when_no_checkpoint_pending(tmp_path):
             job,
             settings,
             publish_event=publish,
-            agent_factory=lambda settings, **kwargs: _FakeFreshAgent(),
+            agent_factory=lambda *_args, **_kwargs: agent,
             checkpointer=DurableCheckpointer(InMemoryCheckpointStateStore()),
             sequence_floor=0,
             on_event_emission_ready=on_event_emission_ready,
         )
     )
 
-    assert captured["payload"] == {"messages": [{"role": "user", "content": "hello"}]}
+    assert agent.calls[0].payload == {"messages": [{"role": "user", "content": "hello"}]}
     assert event_emission_ready_at_event_counts == [0]
 
 
@@ -528,22 +487,9 @@ def test_run_job_completed_checkpoint_waits_without_publishing_or_recomputing(tm
     from ultra_deepagents.runner import CheckpointReconciliationPendingError, run_job
     from ultra_deepagents.schemas import RunJobEnvelope
 
-    compute_started = False
+    agent = FakeAgent()
     published: list[dict] = []
     event_emission_ready_calls = 0
-
-    class _CompletedAgent:
-        async def aget_state(self, _config):
-            class _Snapshot:
-                next = ()
-
-            return _Snapshot()
-
-        async def astream_events(self, *_args, **_kwargs):
-            nonlocal compute_started
-            compute_started = True
-            raise AssertionError("completed checkpoint must not restart graph compute")
-            yield  # pragma: no cover
 
     class _CompletedCheckpointer(DurableCheckpointer):
         async def hydrate(self, thread_id: str) -> bool:
@@ -572,10 +518,6 @@ def test_run_job_completed_checkpoint_waits_without_publishing_or_recomputing(tm
         goal="do not replay",
         messages=[{"role": "user", "content": "do not replay"}],
     )
-    lease_path = tmp_path / "ws-completed" / "run-completed-lag" / "lease.json"
-    lease_path.parent.mkdir(parents=True, exist_ok=True)
-    original_lease = '{"status":"succeeded","sentinel":"original-terminal-lease"}'
-    lease_path.write_text(original_lease)
 
     async def scenario() -> None:
         with pytest.raises(CheckpointReconciliationPendingError):
@@ -583,7 +525,7 @@ def test_run_job_completed_checkpoint_waits_without_publishing_or_recomputing(tm
                 job,
                 settings,
                 publish_event=publish,
-                agent_factory=lambda settings, **kwargs: _CompletedAgent(),
+                agent_factory=lambda *_args, **_kwargs: agent,
                 checkpointer=_CompletedCheckpointer(InMemoryCheckpointStateStore()),
                 sequence_floor=41,
                 on_event_emission_ready=on_event_emission_ready,
@@ -591,10 +533,9 @@ def test_run_job_completed_checkpoint_waits_without_publishing_or_recomputing(tm
 
     asyncio.run(scenario())
 
-    assert compute_started is False
+    assert agent.calls == []
     assert published == []
     assert event_emission_ready_calls == 0
-    assert lease_path.read_text() == original_lease
 
 
 _POSTGRES_DSN = os.getenv(

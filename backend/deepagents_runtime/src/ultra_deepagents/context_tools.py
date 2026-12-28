@@ -403,7 +403,6 @@ def build_tool_capability_manifest(
     registered_tools: Iterable[Any],
     *,
     available_subagents: Iterable[dict[str, Any]] = (),
-    available_async_subagents: Iterable[dict[str, Any]] = (),
     compute_resources: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build the model-visible manifest for the active Deep Agents tool surface."""
@@ -415,7 +414,6 @@ def build_tool_capability_manifest(
         }
     )
     subagent_descriptors = _public_subagent_descriptors(available_subagents)
-    async_subagent_descriptors = _public_subagent_descriptors(available_async_subagents)
     builtin_tools = [
         {
             "name": "execute",
@@ -469,44 +467,10 @@ def build_tool_capability_manifest(
                 ),
             }
         )
-    if async_subagent_descriptors:
-        builtin_tools.extend(
-            [
-                {
-                    "name": "start_async_task",
-                    "category": "background_delegation",
-                    "purpose": (
-                        "Launch one configured remote async subagent as a background task "
-                        "and return its task ID immediately."
-                    ),
-                },
-                {
-                    "name": "check_async_task",
-                    "category": "background_delegation",
-                    "purpose": "Check the latest status or result for a configured async subagent task.",
-                },
-                {
-                    "name": "update_async_task",
-                    "category": "background_delegation",
-                    "purpose": "Send follow-up instructions to a running async subagent task.",
-                },
-                {
-                    "name": "cancel_async_task",
-                    "category": "background_delegation",
-                    "purpose": "Cancel a running async subagent task.",
-                },
-                {
-                    "name": "list_async_tasks",
-                    "category": "background_delegation",
-                    "purpose": "List tracked async subagent tasks with their latest known statuses.",
-                },
-            ]
-        )
     manifest: dict[str, Any] = {
         "deepagents_builtin_tools": builtin_tools,
         "registered_tools": registered_tool_names,
         "available_subagents": subagent_descriptors,
-        "available_async_subagents": async_subagent_descriptors,
         "selected_tool_names": (
             "The current run may include selected_tool_names in runtime context. "
             "Use domain tools only when they are relevant to the user goal."
@@ -582,14 +546,12 @@ def build_tool_capability_manifest_tool(
     registered_tools: Iterable[Any],
     *,
     available_subagents: Iterable[dict[str, Any]] = (),
-    available_async_subagents: Iterable[dict[str, Any]] = (),
     compute_resources: dict[str, Any] | None = None,
 ) -> Any:
     """Expose a compact, model-visible manifest of the active tool surface."""
     manifest = build_tool_capability_manifest(
         registered_tools,
         available_subagents=available_subagents,
-        available_async_subagents=available_async_subagents,
         compute_resources=compute_resources,
     )
 
@@ -823,49 +785,6 @@ def _bounded_catalog_binding(
     return binding
 
 
-def public_selected_resource_descriptor(value: Any) -> dict[str, Any]:
-    """Return a bounded selected-resource descriptor safe for delegated context."""
-
-    if not isinstance(value, dict):
-        return {}
-    if str(value.get("type") or "").strip() != "selected_resource":
-        return {}
-    if str(value.get("binding_schema") or "").strip() != "ultra.selected_resource.v1":
-        return {}
-    if str(value.get("authority") or "").strip() != "control_resource_catalog":
-        return {}
-    resource_id = str(value.get("resource_id") or "").strip()
-    file_id = str(value.get("file_id") or "").strip()
-    if not resource_id or resource_id != file_id or not _safe_upload_file_id(resource_id):
-        return {}
-    sha256 = str(value.get("sha256") or "").strip().lower()
-    size_bytes = _safe_nonnegative_int(value.get("size_bytes"))
-    if not re.fullmatch(r"[0-9a-f]{64}", sha256) or size_bytes is None:
-        return {}
-    public: dict[str, Any] = {
-        "type": "selected_resource",
-        "binding_schema": "ultra.selected_resource.v1",
-        "authority": "control_resource_catalog",
-        "resource_id": resource_id,
-        "file_id": file_id,
-        "sha256": sha256,
-        "size_bytes": size_bytes,
-    }
-    # Preserve the server-authored directory identity across delegation. The
-    # validator requires it to match the catalog's top-level digest.
-    tree_identity = _bounded_tree_identity(value.get("tree_identity"), sha256)
-    if tree_identity:
-        public["tree_identity"] = tree_identity
-    for key in ("original_name", "content_type", "resource_kind", "source_type"):
-        text = _bounded_metadata_string(value.get(key), 512)
-        if text:
-            public[key] = text
-    metadata = _public_selected_resource_metadata(value.get("metadata"))
-    if metadata:
-        public["metadata"] = metadata
-    return public
-
-
 def _bounded_tree_identity(value: Any, expected_sha256: str) -> dict[str, Any]:
     if not isinstance(value, dict) or not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
         return {}
@@ -932,15 +851,6 @@ def _bounded_string_list(value: Any, *, max_items: int) -> list[str]:
         return []
     items = [_bounded_metadata_string(item, 512) for item in value]
     if any(not item for item in items):
-        return []
-    return items
-
-
-def _bounded_scalar_list(value: Any, *, max_items: int) -> list[Any]:
-    if not isinstance(value, list | tuple) or not value or len(value) > max_items:
-        return []
-    items = [_bounded_metadata_scalar(item, max_string=512) for item in value]
-    if any(item is None for item in items):
         return []
     return items
 

@@ -1,9 +1,9 @@
 """``rarespot.evaluate`` executor — the two-pass detection kernel on the GPU node.
 
-A deliberately THIN wrapper over the adapter's ``RareSpotAdapter.evaluate`` so the
+A deliberately THIN wrapper over the adapter's ``evaluate_local`` so the
 service and the worker share ONE implementation of the ``detection.v1`` contract
-(val.py at conf 0.001 for curve metrics + the production detect path at conf 0.25
-for operating-point metrics). No logic is duplicated here; drift is impossible.
+(val.py at conf 0.001 for curve metrics + the production detect path at the recipe's
+confidence for operating-point metrics). No logic is duplicated here; drift is impossible.
 
 The worker assembles the gold eval slices (CPU) and passes the manifest by
 reference — every path in it must be readable inside this container.
@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ultra_deepagents.training.rarespot_adapter import RareSpotAdapter
+from ultra_deepagents.training.rarespot.evaluate import evaluate_local
 
 from .base import ExecutorManifest, JobContext
 
@@ -54,7 +54,7 @@ class RareSpotEvaluateExecutor:
         # GPU pinning is at the container level (CUDA_VISIBLE_DEVICES set before torch
         # inits). evaluate_local = the kernel directly; never the routing evaluate(),
         # so a service node that (mis)configures ULTRA_COMPUTE_SERVICE_URL can't recurse.
-        detection = RareSpotAdapter().evaluate_local(weights_uri, manifest, slice=slice_)
+        detection = evaluate_local(weights_uri, manifest, slice=slice_)
         aggregate = (detection or {}).get("aggregate") or {}
         ctx.progress(
             completed=1,

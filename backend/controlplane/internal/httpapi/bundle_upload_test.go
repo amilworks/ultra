@@ -16,6 +16,7 @@ import (
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
@@ -84,7 +85,7 @@ func TestBundleMemberTargetContainment(t *testing.T) {
 	if dest != want {
 		t.Fatalf("dest=%q want=%q", dest, want)
 	}
-	if !pathIsUnderRoot(filepath.Join(root, "bundles", "file_bundle1"), dest) {
+	if !resources.PathIsUnderRoot(filepath.Join(root, "bundles", "file_bundle1"), dest) {
 		t.Fatalf("dest escaped the bundle root")
 	}
 	// A traversal member is rejected.

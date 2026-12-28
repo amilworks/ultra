@@ -39,7 +39,6 @@ func TestApplyPostgresSchemaDropsRedundantHotPathIndexes(t *testing.T) {
 	for _, indexName := range []string{
 		"control_run_events_run_sequence_idx",
 		"control_run_events_run_event_idx",
-		"control_data_agent_job_events_job_sequence_idx",
 	} {
 		if !strings.Contains(execer.sql, "DROP INDEX IF EXISTS "+indexName) {
 			t.Fatalf("ApplyPostgresSchema() SQL missing redundant index drop for %s", indexName)

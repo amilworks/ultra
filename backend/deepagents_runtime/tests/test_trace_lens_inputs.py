@@ -5,6 +5,7 @@ import copy
 import json
 from uuid import UUID, uuid4
 
+from fake_agent import AgentCall, FakeAgent, answer, model_finished
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from ultra_deepagents.agent import build_research_agent
 from ultra_deepagents.config import RuntimeSettings
@@ -19,28 +20,6 @@ from ultra_deepagents.trace_lens_inputs import (
 )
 
 CALLBACK_RUN_ID = UUID("11111111-2222-3333-4444-555555555555")
-
-
-def _finish_event(checkpoint_ns: str) -> dict[str, object]:
-    return {
-        "type": "event",
-        "method": "messages",
-        "params": {
-            "namespace": [],
-            "data": [
-                {
-                    "event": "message-finish",
-                    "usage": {"input_tokens": 8, "output_tokens": 2, "total_tokens": 10},
-                    "metadata": {},
-                },
-                {
-                    "langgraph_node": "model",
-                    "langgraph_checkpoint_ns": checkpoint_ns,
-                    "ls_model_name": "deepseek_v4",
-                },
-            ],
-        },
-    }
 
 
 def _context() -> AgentRunContext:
@@ -137,7 +116,7 @@ def test_real_langchain_messages_keep_only_structural_counts_and_real_markers() 
         options={"ls_structured_output_format": {"schema": "SECRET_SCHEMA_CANARY"}},
     )
     record = callback.take_exact_match(
-        _finish_event("model:exact"),
+        {"langgraph_checkpoint_ns": "model:exact"},
         logical_call_id="run-trace-lens:model:stable-usage-id",
     )
 
@@ -196,7 +175,7 @@ def test_provider_bound_tools_distinguishes_unavailable_malformed_and_observed_e
         checkpoint_ns = f"model:availability-{index}"
         _invoke(callback, checkpoint_ns, **kwargs)
         record = callback.take_exact_match(
-            _finish_event(checkpoint_ns), logical_call_id=f"run:model:{index}"
+            {"langgraph_checkpoint_ns": checkpoint_ns}, logical_call_id=f"run:model:{index}"
         )
         assert record is not None
         tools = record["provider_bound_tools"]
@@ -214,7 +193,7 @@ def test_synthetic_callback_options_do_not_invent_structured_response_tools() ->
         options={"ls_structured_output_format": {"schema": "SECRET_SCHEMA_CANARY"}},
     )
     record = callback.take_exact_match(
-        _finish_event("model:no-synthetic-structured-output"),
+        {"langgraph_checkpoint_ns": "model:no-synthetic-structured-output"},
         logical_call_id="run:model:no-synthetic-structured-output",
     )
     assert record is not None
@@ -230,10 +209,10 @@ def test_callback_matches_concurrent_calls_in_reverse_completion_order() -> None
     _invoke(callback, "model:second", run_id=second_id)
 
     second = callback.take_exact_match(
-        _finish_event("model:second"), logical_call_id="run:model:second"
+        {"langgraph_checkpoint_ns": "model:second"}, logical_call_id="run:model:second"
     )
     first = callback.take_exact_match(
-        _finish_event("model:first"), logical_call_id="run:model:first"
+        {"langgraph_checkpoint_ns": "model:first"}, logical_call_id="run:model:first"
     )
     assert second is not None
     assert first is not None
@@ -244,43 +223,29 @@ def test_callback_matches_concurrent_calls_in_reverse_completion_order() -> None
 def test_callback_fails_closed_on_mismatch_ambiguity_and_saturation() -> None:
     callback = TraceLensInputCallback()
     _invoke(callback, "model:one")
-    assert callback.take_exact_match(_finish_event("model:two"), logical_call_id="x") is None
+    assert (
+        callback.take_exact_match({"langgraph_checkpoint_ns": "model:two"}, logical_call_id="x")
+        is None
+    )
 
     _invoke(callback, "model:one")
     _invoke(callback, "model:one")
-    assert callback.take_exact_match(_finish_event("model:one"), logical_call_id="x") is None
+    assert (
+        callback.take_exact_match({"langgraph_checkpoint_ns": "model:one"}, logical_call_id="x")
+        is None
+    )
 
     saturated = TraceLensInputCallback()
     for index in range(TRACE_LENS_MAX_PENDING_CALLS + 1):
         _invoke(saturated, f"model:bounded-{index}", run_id=uuid4())
     assert (
         saturated.take_exact_match(
-            _finish_event("model:bounded-0"), logical_call_id="run:model:bounded"
+            {"langgraph_checkpoint_ns": "model:bounded-0"}, logical_call_id="run:model:bounded"
         )
         is None
     )
     assert saturated._records == {}
     assert saturated._ambiguous == set()
-
-
-def test_callback_matches_v2_only_on_exact_callback_run_id() -> None:
-    callback = TraceLensInputCallback()
-    asyncio.run(
-        callback.on_chat_model_start(
-            {},
-            [[HumanMessage(content="SECRET")]],
-            run_id=CALLBACK_RUN_ID,
-            metadata={},
-            invocation_params={"tools": []},
-        )
-    )
-    assert (
-        callback.take_exact_match(
-            {"event": "on_chat_model_end", "run_id": str(CALLBACK_RUN_ID)},
-            logical_call_id="run:model:v2-call",
-        )
-        is not None
-    )
 
 
 def test_agent_configuration_is_honest_bounded_and_content_free() -> None:
@@ -295,10 +260,8 @@ def test_agent_configuration_is_honest_bounded_and_content_free() -> None:
         subagents=[
             {"name": "code-runner"},
             {"name": "operator-secret-agent"},
-            {"name": "builder"},
+            {"name": "vision-reasoner"},
         ],
-        async_subagent_count=4,
-        builder_enabled=True,
         declared_memory_count=3,
         declared_policy_count=1,
         declared_skill_count=1,
@@ -311,8 +274,7 @@ def test_agent_configuration_is_honest_bounded_and_content_free() -> None:
     assert configuration["domain_tool_declaration_count"] == 3
     assert configuration["domain_tool_names"] == ["artifact_manifest", "execute"]
     assert configuration["declared_local_subagent_count"] == 3
-    assert configuration["code_owned_subagent_names"] == ["builder", "code-runner"]
-    assert configuration["configured_async_subagent_count"] == 4
+    assert configuration["code_owned_subagent_names"] == ["code-runner", "vision-reasoner"]
     assert configuration["declared_memory_count"] == 3
     assert configuration["declared_policy_count"] == 1
     assert "operator-secret-agent" not in json.dumps(configuration)
@@ -320,7 +282,6 @@ def test_agent_configuration_is_honest_bounded_and_content_free() -> None:
 
 
 def test_agent_construction_isolates_a_raising_trace_sink(monkeypatch) -> None:
-    monkeypatch.setattr("ultra_deepagents.agent.build_builder_subagent", lambda *_a, **_k: None)
     monkeypatch.setattr(
         "ultra_deepagents.agent.create_deep_agent",
         lambda **_kwargs: "compiled-agent",
@@ -342,66 +303,33 @@ def test_agent_construction_isolates_a_raising_trace_sink(monkeypatch) -> None:
     assert agent == "compiled-agent"
 
 
-class _CallbackDrivingUsageAgent:
-    def __init__(
-        self,
-        *,
-        finish_checkpoint_ns: str = "model:exact",
-        leave_pending_record: bool = False,
-    ) -> None:
-        self.finish_checkpoint_ns = finish_checkpoint_ns
-        self.leave_pending_record = leave_pending_record
-        self.saw_trace_callback = False
-        self.trace_callback: TraceLensInputCallback | None = None
+def _usage_agent(
+    *, finish_checkpoint_ns: str = "model:exact", leave_pending_record: bool = False
+) -> FakeAgent:
+    async def turn(call: AgentCall):
+        started = {
+            "model:exact": {"tools": [{"type": "function", "function": {"name": "execute"}}]}
+        }
+        if leave_pending_record:
+            started["model:pending"] = {"tools": []}
+        for callback in _trace_callbacks(call):
+            for checkpoint_ns, invocation_params in started.items():
+                await callback.on_chat_model_start(
+                    {},
+                    [[HumanMessage(content="SECRET_PROMPT_CANARY")]],
+                    run_id=uuid4(),
+                    metadata={"langgraph_node": "model", "langgraph_checkpoint_ns": checkpoint_ns},
+                    invocation_params={**invocation_params, "tool_choice": "auto"},
+                )
+        yield model_finished(usage=(8, 2), step=finish_checkpoint_ns)
+        yield answer("done")
 
-    def astream_events(self, _payload, *, config=None, **_kwargs):
-        callbacks = list((config or {}).get("callbacks") or [])
-        self.saw_trace_callback = any(
-            isinstance(callback, TraceLensInputCallback) for callback in callbacks
-        )
-        self.trace_callback = next(
-            (callback for callback in callbacks if isinstance(callback, TraceLensInputCallback)),
-            None,
-        )
+    return FakeAgent(turn)
 
-        async def generate():
-            for callback in callbacks:
-                if isinstance(callback, TraceLensInputCallback):
-                    await callback.on_chat_model_start(
-                        {},
-                        [[HumanMessage(content="SECRET_PROMPT_CANARY")]],
-                        run_id=CALLBACK_RUN_ID,
-                        metadata={
-                            "langgraph_node": "model",
-                            "langgraph_checkpoint_ns": "model:exact",
-                        },
-                        invocation_params={
-                            "tools": [{"type": "function", "function": {"name": "execute"}}],
-                            "tool_choice": "auto",
-                        },
-                    )
-                    if self.leave_pending_record:
-                        await callback.on_chat_model_start(
-                            {},
-                            [[HumanMessage(content="SECRET_PENDING_CANARY")]],
-                            run_id=UUID("99999999-8888-7777-6666-555555555555"),
-                            metadata={
-                                "langgraph_node": "model",
-                                "langgraph_checkpoint_ns": "model:pending",
-                            },
-                            invocation_params={"tools": []},
-                        )
-            yield _finish_event(self.finish_checkpoint_ns)
-            yield {
-                "type": "event",
-                "method": "values",
-                "params": {
-                    "namespace": [],
-                    "data": {"messages": [{"role": "assistant", "content": "done"}]},
-                },
-            }
 
-        return generate()
+def _trace_callbacks(call: AgentCall) -> list[TraceLensInputCallback]:
+    callbacks = call.config["callbacks"]
+    return [callback for callback in callbacks if isinstance(callback, TraceLensInputCallback)]
 
 
 def _stream(agent: object, published: list[dict[str, object]], **kwargs: object) -> None:
@@ -423,7 +351,7 @@ def _stream(agent: object, published: list[dict[str, object]], **kwargs: object)
 
 def test_stream_enriches_one_existing_usage_event_with_schema_v2() -> None:
     published: list[dict[str, object]] = []
-    agent = _CallbackDrivingUsageAgent()
+    agent = _usage_agent()
     configuration = {
         "schema_version": 2,
         "capture_scope": "configuration",
@@ -437,7 +365,6 @@ def test_stream_enriches_one_existing_usage_event_with_schema_v2() -> None:
         trace_surface=configuration,
     )
 
-    assert agent.saw_trace_callback is True
     assert len(published) == 1
     event = published[0]
     assert event["event_kind"] == "run.token_usage"
@@ -458,18 +385,18 @@ def test_stream_enriches_one_existing_usage_event_with_schema_v2() -> None:
 
 def test_stream_finalization_clears_unmatched_callback_records() -> None:
     published: list[dict[str, object]] = []
-    agent = _CallbackDrivingUsageAgent(leave_pending_record=True)
+    agent = _usage_agent(leave_pending_record=True)
     _stream(agent, published, trace_lens_inputs_enabled=True)
     assert len(published) == 1
-    assert agent.trace_callback is not None
-    assert agent.trace_callback._records == {}
-    assert agent.trace_callback._ambiguous == set()
+    [callback] = _trace_callbacks(agent.calls[0])
+    assert callback._records == {}
+    assert callback._ambiguous == set()
 
 
 def test_stream_omits_trace_on_mismatch_and_when_disabled() -> None:
     mismatched: list[dict[str, object]] = []
     _stream(
-        _CallbackDrivingUsageAgent(finish_checkpoint_ns="model:different"),
+        _usage_agent(finish_checkpoint_ns="model:different"),
         mismatched,
         trace_lens_inputs_enabled=True,
     )
@@ -477,9 +404,9 @@ def test_stream_omits_trace_on_mismatch_and_when_disabled() -> None:
     assert "trace_lens" not in mismatched[0]["payload"]
 
     disabled: list[dict[str, object]] = []
-    agent = _CallbackDrivingUsageAgent()
+    agent = _usage_agent()
     _stream(agent, disabled)
-    assert agent.saw_trace_callback is False
+    assert _trace_callbacks(agent.calls[0]) == []
     assert len(disabled) == 1
     assert "trace_lens" not in disabled[0]["payload"]
 
@@ -487,8 +414,8 @@ def test_stream_omits_trace_on_mismatch_and_when_disabled() -> None:
 def test_disabled_path_is_deep_equal_to_the_uninstrumented_usage_event() -> None:
     first: list[dict[str, object]] = []
     second: list[dict[str, object]] = []
-    _stream(_CallbackDrivingUsageAgent(), first, trace_lens_inputs_enabled=False)
-    _stream(_CallbackDrivingUsageAgent(), second)
+    _stream(_usage_agent(), first, trace_lens_inputs_enabled=False)
+    _stream(_usage_agent(), second)
     for event in (*first, *second):
         event.pop("ts", None)
     assert first == second
@@ -503,7 +430,7 @@ def test_runner_isolates_a_raising_attachment(monkeypatch) -> None:
     monkeypatch.setattr(runner, "attach_trace_lens_metadata", raising_attach)
     published: list[dict[str, object]] = []
     _stream(
-        _CallbackDrivingUsageAgent(),
+        _usage_agent(),
         published,
         trace_lens_inputs_enabled=True,
     )
@@ -522,7 +449,7 @@ def test_runner_isolates_a_raising_callback_configuration(monkeypatch) -> None:
     monkeypatch.setattr(runner, "TraceLensInputCallback", RaisingCallback)
     published: list[dict[str, object]] = []
     _stream(
-        _CallbackDrivingUsageAgent(),
+        _usage_agent(),
         published,
         trace_lens_inputs_enabled=True,
     )
@@ -566,9 +493,7 @@ def test_maximum_valid_names_compact_without_losing_logical_input() -> None:
         model_id="provider/" + "m" * 63,
         provider_id="provider_id",
         registered_tools=[{"name": maximum_name("domain", index)} for index in range(80)],
-        subagents=[{"name": "code-runner"}, {"name": "builder"}],
-        async_subagent_count=8,
-        builder_enabled=True,
+        subagents=[{"name": "code-runner"}, {"name": "vision-reasoner"}],
         declared_memory_count=3,
         declared_policy_count=1,
         declared_skill_count=1,
@@ -588,7 +513,7 @@ def test_maximum_valid_names_compact_without_losing_logical_input() -> None:
         },
     )
     logical_input = callback.take_exact_match(
-        _finish_event("model:maximum-valid-names"),
+        {"langgraph_checkpoint_ns": "model:maximum-valid-names"},
         logical_call_id="run:model:maximum-valid-names",
     )
     assert logical_input is not None

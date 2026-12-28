@@ -22,7 +22,6 @@ func TestBuildAdminMetricsResponse(t *testing.T) {
 	prevWeek := thisWeek.AddDate(0, 0, -7)
 
 	m := domain.AdminMetrics{
-		RangeDays: 90,
 		NorthStar: domain.AdminNorthStar{Weekly: []domain.AdminWeekPoint{
 			{WeekStart: prevWeek, Value: 120},
 			{WeekStart: thisWeek, Value: 142},

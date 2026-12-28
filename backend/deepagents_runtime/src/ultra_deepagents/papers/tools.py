@@ -832,14 +832,6 @@ def paper_id_from_pdf_path(path: str | Path) -> str:
     return _safe_paper_id(stem)
 
 
-def _extract_pdf_pages(pdf_path: Path) -> list[dict[str, Any]]:
-    source_pdf_bytes = _read_bounded_pdf_bytes(pdf_path)
-    return _extract_pdf_pages_from_bytes(
-        source_pdf_bytes,
-        source_pdf_sha256=hashlib.sha256(source_pdf_bytes).hexdigest(),
-    )
-
-
 def _paper_text_extractor_binding() -> tuple[str, str]:
     fitz = _import_fitz()
     version = str(getattr(fitz, "VersionBind", "") or getattr(fitz, "__version__", "")).strip()
@@ -1289,14 +1281,6 @@ def _load_jsonl(path: Path) -> list[dict[str, Any]]:
 
 def _tokens(value: str) -> list[str]:
     return re.findall(r"[A-Za-z0-9_]+", value.lower())
-
-
-def _file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _is_under(path: Path, root: Path) -> bool:

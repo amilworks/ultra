@@ -739,10 +739,10 @@ func trainingRunServesCanary(runID string) bool {
 }
 
 // handleResolveTrainingServingWeights is THE shared serving-weights resolver
-// (section 8.1): every consumer (rarespot config, MegaSeg /v1/infer callers)
-// reads the lineage active pointer + the canary policy from here - promote,
-// canary, and rollback drive serving with no redeploy. No active version is a
-// 404 by design: consumers fail open to their baked weights.
+// (section 8.1): every consumer reads the lineage active pointer + the canary
+// policy from here - promote, canary, and rollback drive serving with no
+// redeploy. No active version is a 404 by design: consumers fail open to their
+// baked weights.
 func (deps ServerDeps) handleResolveTrainingServingWeights(w http.ResponseWriter, r *http.Request) {
 	training, ok := deps.trainingWriteStore()
 	if !ok {
@@ -960,9 +960,7 @@ func (deps ServerDeps) handleReleaseTrainingJobLease(w http.ResponseWriter, r *h
 
 func trainingLeaseTTL(seconds float64) time.Duration {
 	if seconds <= 0 {
-		// Training runs are HOURS long; the default sits far above the
-		// data-agent 300/600s defaults (section 9.2) and the OS-thread
-		// keepalive renews at TTL/3 regardless.
+		// Training runs are HOURS long; the OS-thread keepalive renews at TTL/3.
 		return 30 * time.Minute
 	}
 	return time.Duration(seconds * float64(time.Second))

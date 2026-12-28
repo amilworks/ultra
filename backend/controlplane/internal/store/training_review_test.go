@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -35,20 +34,9 @@ type reviewContractStore interface {
 
 func TestMemoryTrainingReviewContract(t *testing.T) { trainingReviewContract(t, NewMemoryStore()) }
 func TestPostgresTrainingReviewContract(t *testing.T) {
-	dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL not set")
-	}
-	pool, err := pgxpool.New(context.Background(), dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	if err = ApplyPostgresSchema(context.Background(), pool); err != nil {
-		t.Fatal(err)
-	}
-	trainingReviewContract(t, NewPostgresStore(pool))
-	t.Run("candidate lock order", func(t *testing.T) { reviewCandidateLockOrderContract(t, pool) })
+	s := newPostgresTestStore(t)
+	trainingReviewContract(t, s)
+	t.Run("candidate lock order", func(t *testing.T) { reviewCandidateLockOrderContract(t, s.pool) })
 }
 
 // A review candidate receipt must not wait on a version row that a promotion

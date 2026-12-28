@@ -95,13 +95,6 @@ func (deps ServerDeps) authorizeNoteWorkerRequest(w http.ResponseWriter, r *http
 		writeError(w, http.StatusUnauthorized, errors.New("active run lease required"))
 		return noteWorkerAuthority{}, false
 	}
-	if rawProfile, exists := run.Metadata[domain.EvaluationProfileMetadataKey]; exists {
-		profile, ok := rawProfile.(string)
-		if !ok || strings.TrimSpace(profile) != "" {
-			writeError(w, http.StatusForbidden, errors.New("protected runs cannot access Notes"))
-			return noteWorkerAuthority{}, false
-		}
-	}
 	principalMetadata, _ := jsonMapValue(run.Metadata["principal"])
 	role, _ := safeMetadataString(principalMetadata["role"], 128)
 	if trustedRunOrgID(run) == "" || role == "" {

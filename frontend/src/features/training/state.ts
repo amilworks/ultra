@@ -281,6 +281,21 @@ export const deriveTrainingPhase = (snapshot: TrainingSnapshot, now: Date = new 
   return build("idle", "rest", null);
 };
 
+// A version is measured in the compute service's image and answers live requests in the
+// sandbox image, which can hold another PyTorch: null where they agree or one is unknown.
+export const deriveTorchMismatch = (
+  version: TrainingModelVersionRecord | null,
+  status: TrainingModelStatus
+): { measured: string; serving: string } | null => {
+  const evaluation = version?.metrics?.eval as { runtime?: { torch?: unknown } } | undefined;
+  const torch = evaluation?.runtime?.torch;
+  if (typeof torch !== "string" || !status.serving_torch) {
+    return null;
+  }
+  const measured = torch.split("+")[0]; // "2.3.1+cu121" is the release 2.3.1, built for CUDA 12.1
+  return measured === status.serving_torch ? null : { measured, serving: status.serving_torch };
+};
+
 // --- Gate B clause normalization (plan section 14.4) -------------------------
 
 export type GateClause = {

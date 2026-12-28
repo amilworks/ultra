@@ -9,7 +9,7 @@ scene rather than an error.
 
 The reader is deliberately dumb about semantics: it yields numpy structured views
 over the raw records and leaves activation domains (``log`` scale, ``logit``
-opacity) to :mod:`~ultra_deepagents.scene3d.spark_encode`.
+opacity) to :mod:`~ultra_deepagents.scene3d.streaming`.
 """
 
 from __future__ import annotations
@@ -23,10 +23,8 @@ import numpy as np
 
 __all__ = [
     "DEFAULT_BATCH",
-    "DEFAULT_SH_SAMPLE",
-    "DEFAULT_SH_SEED",
-    "PlyFormatError",
     "PlyElement",
+    "PlyFormatError",
     "PlyHeader",
     "PlyProperty",
     "declared_sh_degree",
@@ -69,10 +67,6 @@ MAX_HEADER_BYTES = 64 << 10
 # 64k records per batch: ~15 MB for the 236 B splat record, small enough to keep the
 # working set in cache and large enough that per-batch numpy overhead disappears.
 DEFAULT_BATCH = 65536
-# The sample size and seed the contract's Appendix A measurement used; reproducing
-# them here means `measured_sh_degree` can be checked against that measurement.
-DEFAULT_SH_SAMPLE = 200_000
-DEFAULT_SH_SEED = 7
 _F_REST_RE = re.compile(r"^f_rest_(\d+)$")
 # Spherical-harmonic coefficient counts (all channels) for degrees 0..3. A band `l`
 # contributes 2l+1 coefficients per channel; the DC band lives in f_dc, so f_rest
@@ -409,45 +403,16 @@ def _rest_bands(count: int) -> np.ndarray:
     return np.asarray(np.floor(np.sqrt(coefficient + 1)), dtype=np.int64)
 
 
-def _sample_offsets(
-    path: str | os.PathLike[str], header: PlyHeader, index: np.ndarray
-) -> Iterator[np.ndarray]:
-    """Yield records at scattered indices as structured arrays, in blocks."""
-    block = 8192
-    with open(path, "rb") as stream:
-        descriptor = stream.fileno()
-        for start in range(0, index.size, block):
-            wanted = index[start : start + block]
-            buffer = bytearray(wanted.size * header.stride)
-            view = memoryview(buffer)
-            kept = 0
-            for position in wanted:
-                offset = header.data_offset + int(position) * header.stride
-                raw = os.pread(descriptor, header.stride, offset)
-                if len(raw) < header.stride:
-                    continue  # truncated tail; the derive reconciles totals separately
-                view[kept * header.stride : (kept + 1) * header.stride] = raw
-                kept += 1
-            if kept:
-                yield np.frombuffer(bytes(view[: kept * header.stride]), dtype=header.dtype())
-
-
-def measured_sh_degree(
-    path: str | os.PathLike[str],
-    header: PlyHeader,
-    sample: int = DEFAULT_SH_SAMPLE,
-    *,
-    seed: int = DEFAULT_SH_SEED,
-) -> int:
+def measured_sh_degree(path: str | os.PathLike[str], header: PlyHeader) -> int:
     """The highest SH band that actually carries a non-zero coefficient.
 
     Files routinely *declare* degree 3 and store 45 zeroes — the measured drone scene
     allocates 180 of its 236 bytes per splat to bands that are exactly 0.0 — so the
-    declared degree is not usable for anything. Returns 0 when every sampled
-    coefficient is zero, whatever the header claims.
+    declared degree is not usable for anything. Returns 0 when every coefficient is zero,
+    whatever the header claims.
 
-    Sampling is random (uniform over the element, fixed seed) rather than a prefix: a
-    prefix would miss a scene whose higher bands are only populated in a later region.
+    Every row is read. One late coefficient can be view-dependent signal, so a sample
+    could not prove that a band is empty.
     """
     names = f_rest_names(header)
     declared = declared_sh_degree(header)
@@ -459,17 +424,7 @@ def measured_sh_degree(
         )
     bands = _rest_bands(len(names))
     nonzero = np.zeros(len(names), dtype=bool)
-
-    if sample >= header.count:
-        blocks: Iterator[np.ndarray] = iter_chunks(path, header, names=names)
-    else:
-        rng = np.random.default_rng(seed)
-        # unique() both de-duplicates and sorts, turning scattered reads into a
-        # forward-only walk of the file.
-        index = np.unique(rng.integers(0, header.count, size=sample, dtype=np.int64))
-        blocks = _sample_offsets(path, header, index)
-
-    for block in blocks:
+    for block in iter_chunks(path, header, names=names):
         for slot, name in enumerate(names):
             if nonzero[slot]:
                 continue

@@ -275,6 +275,11 @@ def _project(rotation: np.ndarray, tvec: np.ndarray, point: np.ndarray, camera: 
     return fx * cam[0] / depth + cx, fy * cam[1] / depth + cy, depth
 
 
+def _read_points(module, model_dir: Path) -> tuple[np.ndarray, np.ndarray]:
+    blocks = list(module.iter_points3d(model_dir))
+    return np.concatenate([xyz for xyz, _ in blocks]), np.concatenate([rgb for _, rgb in blocks])
+
+
 def _colmap_module():
     """``ultra_deepagents.scene3d.colmap``, or a loud skip if it is not there yet."""
     try:
@@ -872,8 +877,8 @@ def test_reader_module_agrees_between_bin_and_txt(tmp_path: Path):
     assert module.read_cameras(binary_dir) == module.read_cameras(text_dir)
     assert module.read_images(binary_dir) == module.read_images(text_dir)
 
-    xyz_bin, rgb_bin = module.read_points3d(binary_dir)
-    xyz_txt, rgb_txt = module.read_points3d(text_dir)
+    xyz_bin, rgb_bin = _read_points(module, binary_dir)
+    xyz_txt, rgb_txt = _read_points(module, text_dir)
     assert np.array_equal(xyz_bin, xyz_txt)
     assert np.array_equal(rgb_bin, rgb_txt)
 
@@ -885,7 +890,7 @@ def test_reader_module_matches_the_independent_parser(tmp_path: Path):
     binary_dir = tmp_path / "sparse" / "0"
 
     mine = _MinimalReader.points3d_bin(binary_dir / "points3D.bin")
-    xyz, rgb = module.read_points3d(binary_dir)
+    xyz, rgb = _read_points(module, binary_dir)
     assert np.array_equal(xyz, np.array([record["xyz"] for record in mine]))
     assert np.array_equal(rgb, np.array([record["rgb"] for record in mine], dtype=np.uint8))
 
@@ -929,17 +934,6 @@ def test_reader_module_tolerates_rig_and_frame_sidecars(tmp_path: Path):
     legacy = tmp_path / "legacy"
     _small(legacy)
     assert not module.model_files(legacy / "sparse" / "0").has_rig_metadata
-
-
-def test_reader_module_discovers_the_generated_layout(tmp_path: Path):
-    """``sparse/0`` is what COLMAP's mapper writes and what this generator emits."""
-    module = _colmap_module()
-    _small(tmp_path)
-    found = module.detect_model_dir(tmp_path)
-    assert found is not None
-    assert Path(found) == tmp_path / "sparse" / "0"
-    assert module.detect_model_dir(tmp_path / "sparse_txt") == str(tmp_path / "sparse_txt")
-    assert module.model_bytes(found) > 0
 
 
 def test_reader_module_emits_the_pose_verbatim(tmp_path: Path):

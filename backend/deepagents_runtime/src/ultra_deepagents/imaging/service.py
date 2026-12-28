@@ -2,7 +2,7 @@
 
 Internal service: the Go control plane proxies its V2 image endpoints here and
 owns auth, quota, and catalog. This service owns decode/convert only. It returns
-PNG bytes for image operations and JSON for metadata/histogram/formats.
+PNG bytes for image operations and JSON for viewer info and histograms.
 
 ``create_app`` takes a runner (:class:`~ultra_deepagents.imaging.pool.ImagePool`
 in production, :class:`~ultra_deepagents.imaging.pool.InlineRunner` in tests).
@@ -25,8 +25,6 @@ from contextlib import contextmanager, suppress
 from typing import Any, cast
 
 from ultra_deepagents.imaging.constants import (
-    MAX_ATLAS_CELLS,
-    MAX_ATLAS_GRID_EDGE,
     MAX_COMPOSITE_CHANNELS,
     MAX_TILE_EDGE,
     is_ultra_owned_pyramid,
@@ -196,12 +194,6 @@ def _pyramid_cache_budget_bytes() -> int:
         except ValueError:
             pass
     return 64 * 1024 * 1024 * 1024  # 64 GiB
-
-
-def _is_derived_pyramid(path: str) -> bool:
-    """Compatibility alias for the shared owned-pyramid classifier."""
-
-    return bool(is_ultra_owned_pyramid(path))
 
 
 def _pyramid_access_marker(path: str) -> str:
@@ -377,7 +369,7 @@ def _evict_pyramid_cache(incoming: int) -> None:
 def localize_pyramid(path: str) -> str:
     """Return a local-disk copy of a derived pyramid (see module note); the original
     path for anything else or on any error (so reads never hard-fail)."""
-    if not _PYRAMID_CACHE_ENABLED or not _is_derived_pyramid(path):
+    if not _PYRAMID_CACHE_ENABLED or not is_ultra_owned_pyramid(path):
         return path
     try:
         source_identity = _regular_file_identity(path)
@@ -627,17 +619,6 @@ def create_app(runner: Any = None, *, prefer_real: bool = True):
     async def healthz() -> dict[str, Any]:
         return {"status": "ok", "workers": runner.workers}
 
-    @app.get("/formats")
-    async def formats() -> dict[str, Any]:
-        return {"formats": await runner.call("formats")}
-
-    @app.get("/meta")
-    async def meta(path: str) -> dict[str, Any]:
-        return cast(
-            dict[str, Any],
-            await runner.call("meta", await _localize_pyramid_async(path)),
-        )
-
     @app.get("/tile")
     async def tile(
         request: Request,
@@ -759,47 +740,16 @@ def create_app(runner: Any = None, *, prefer_real: bool = True):
     async def atlas(
         request: Request,
         path: str,
-        grid_rows: int | None = None,
-        grid_cols: int | None = None,
         level: int | None = None,
-        scale: float | None = None,
         t: int = 0,
         channels: str | None = None,
         channel_colors: str | None = None,
     ):
-        _reject_repeated_selectors(
-            request,
-            ("grid_rows", "grid_cols", "level", "scale", "t", "channels", "channel_colors"),
-        )
+        _reject_repeated_selectors(request, ("level", "t", "channels", "channel_colors"))
         if (level is not None and level < 0) or t < 0:
             raise HTTPException(
                 status_code=422,
                 detail="atlas level and time must be nonnegative",
-            )
-        if (grid_rows is None) != (grid_cols is None):
-            raise HTTPException(
-                status_code=422,
-                detail="atlas grid rows and columns must be supplied together",
-            )
-        if (
-            grid_rows is not None
-            and grid_cols is not None
-            and (
-                grid_rows < 1
-                or grid_cols < 1
-                or grid_rows > MAX_ATLAS_GRID_EDGE
-                or grid_cols > MAX_ATLAS_GRID_EDGE
-                or grid_rows * grid_cols > MAX_ATLAS_CELLS
-            )
-        ):
-            raise HTTPException(
-                status_code=422,
-                detail=f"atlas grid must contain 1 to {MAX_ATLAS_CELLS} bounded cells",
-            )
-        if scale is not None and (not math.isfinite(scale) or scale <= 0 or scale > 1):
-            raise HTTPException(
-                status_code=422,
-                detail="atlas scale must be greater than 0 and at most 1",
             )
         remap, fuse_colors = _parse_fusion_request(channels, channel_colors)
         path = await _localize_pyramid_async(path)
@@ -815,13 +765,10 @@ def create_app(runner: Any = None, *, prefer_real: bool = True):
             )
         else:
             # Single process (InlineRunner / externally-managed): the sequential path.
-            grid = (grid_rows, grid_cols) if grid_rows and grid_cols else None
             png = await runner.call(
                 "atlas",
                 path,
-                grid=grid,
                 level=level,
-                atlas_scale=scale,
                 channels=remap,
                 colors=fuse_colors,
                 t=t,

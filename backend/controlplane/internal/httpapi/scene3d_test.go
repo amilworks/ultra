@@ -819,18 +819,18 @@ func TestResourceIsScene3dCoversPlyAndColmap(t *testing.T) {
 	}
 }
 
-func newScene3dTestRouter(t *testing.T, imageServiceURL string) (http.Handler, *store.MemoryStore, string, *recordingDataAgentJobPublisher) {
+func newScene3dTestRouter(t *testing.T, imageServiceURL string) (http.Handler, *store.MemoryStore, string, *recordingImageJobPublisher) {
 	t.Helper()
 	mem := store.NewMemoryStore()
 	root := t.TempDir()
-	publisher := &recordingDataAgentJobPublisher{}
+	publisher := &recordingImageJobPublisher{}
 	router := NewRouter(ServerDeps{
 		Version:         "test-version",
 		Runs:            runcontrol.NewService(mem, eventbus.NewMemoryBus()),
 		Store:           mem,
 		UploadRoot:      root,
 		ImageServiceURL: imageServiceURL,
-		DataAgentJobs:   publisher,
+		ImageJobs:       publisher,
 	})
 	return router, mem, root, publisher
 }
@@ -932,7 +932,6 @@ func TestScene3dViewerDescriptorFromBothDispatchArms(t *testing.T) {
 					sceneJobs++
 					if job.Metadata["max_splats_per_chunk"] != scene3dMaxSplatsPerChunk ||
 						job.Metadata["tier_count"] != scene3dTierCount ||
-						job.Metadata["preview_splats"] != scene3dPreviewSplats ||
 						job.Metadata["preview_points"] != scene3dPreviewPoints ||
 						job.Metadata["splat_delivery"] != "spark-rad-v1" ||
 						job.Metadata["source_sha256"] != sourceSHA256 ||
@@ -1564,8 +1563,8 @@ func TestScene3dChunkIndexValidationRejectsTraversalAndJunk(t *testing.T) {
 		"007", "1000000", "99999999999999999999", "1%20", "1.0",
 	} {
 		rec := getAsOwner(t, router, "/v2/uploads/"+fileID+"/scene3d/chunk/"+raw, nil)
-		// Every one of these reaches the handler and is rejected by the index
-		// parser — not merely missed by the router.
+		// Every one of these is refused, by the index parser or for the slash in
+		// it — not merely missed by the router.
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("chunk index %q status = %d, want 400: %q", raw, rec.Code, rec.Body.String())
 		}

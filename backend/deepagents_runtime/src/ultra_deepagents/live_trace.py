@@ -1,14 +1,11 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import http.cookiejar
 import json
 import math
 import os
-import posixpath
 import re
-import stat
 import time
 import uuid
 from collections import Counter
@@ -284,7 +281,6 @@ def summarize_run_trace(
     )
     context_tool_hygiene = _context_tool_output_hygiene(events)
     delegation = _delegation_evidence(events)
-    async_delegation = _async_delegation_evidence(events)
     tool_lifecycle = _tool_lifecycle_evidence(events)
     token_usage = _token_usage_evidence(events)
     mutation_intents, mutation_scope_valid = _run_remote_mutation_intents(run)
@@ -304,7 +300,6 @@ def summarize_run_trace(
         "skill_scripts": skill_scripts,
         "context_tool_hygiene": context_tool_hygiene,
         "delegation": delegation,
-        "async_delegation": async_delegation,
         "tool_lifecycle": tool_lifecycle,
         "token_usage": token_usage,
         "remote_mutation_intents": mutation_intents,
@@ -1077,120 +1072,6 @@ def evaluate_delegation_trace_quality(
     }
 
 
-def evaluate_async_delegation_trace_quality(
-    result: dict[str, Any],
-    *,
-    min_score: float = 8.5,
-) -> dict[str, Any]:
-    turns = _trace_turn_summaries(result)
-    issues: list[str] = []
-    if not turns:
-        return {
-            "score": 0.0,
-            "passed": False,
-            "issues": ["no trace turns found"],
-            "turn_count": 0,
-        }
-
-    manifests = _trace_tool_capability_manifests(turns)
-    builtin_names = _manifest_builtin_tool_names(manifests)
-    available_async_subagents = _manifest_available_async_subagent_names(manifests)
-    async_delegation = _trace_async_delegation_evidence(turns)
-
-    terminal_ok = all(turn.get("status") == "succeeded" for turn in turns)
-    response_ok = all(int(turn.get("response_len") or 0) >= 50 for turn in turns)
-    async_tools_declared = ASYNC_TASK_TOOL_NAMES.issubset(builtin_names)
-    async_subagents_declared = bool(available_async_subagents)
-    start_used = int(async_delegation.get("start_call_count") or 0) > 0
-    task_id_captured = bool(async_delegation.get("task_ids"))
-    monitor_used = int(async_delegation.get("monitor_call_count") or 0) > 0
-    statuses_observed = bool(async_delegation.get("statuses"))
-    subagent_observed = bool(async_delegation.get("subagent_names"))
-    failure_statuses = sorted(
-        {
-            str(status)
-            for status in (async_delegation.get("statuses") or [])
-            if str(status).lower() in ASYNC_FAILURE_STATUSES
-        }
-    )
-    no_async_failures = (
-        int(async_delegation.get("failure_count") or 0) == 0 and not failure_statuses
-    )
-    no_recoveries = all(int(turn.get("idle_recovery_count") or 0) == 0 for turn in turns)
-
-    score = 0.0
-    if terminal_ok:
-        score += 1.0
-    else:
-        issues.append("one or more turns did not succeed")
-    if response_ok:
-        score += 0.75
-    else:
-        issues.append("one or more responses are too short for async delegation trace")
-    if async_tools_declared:
-        score += 1.25
-    else:
-        issues.append("async subagent tools were not declared by any captured manifest")
-    if async_subagents_declared:
-        score += 1.25
-    else:
-        issues.append("no available async subagents were declared by any captured manifest")
-    if start_used:
-        score += 1.5
-    else:
-        issues.append("start_async_task was not used")
-    if task_id_captured:
-        score += 1.0
-    else:
-        issues.append("no async task_id was captured")
-    if monitor_used:
-        score += 1.0
-    else:
-        issues.append("no async task monitor tool was used")
-    if statuses_observed:
-        score += 0.75
-    else:
-        issues.append("no async task statuses were observed")
-    if subagent_observed:
-        score += 0.75
-    else:
-        issues.append("no async subagent names were observed")
-    if not no_async_failures:
-        if int(async_delegation.get("failure_count") or 0) > 0:
-            issues.append("async subagent tool failure observed")
-        for status in failure_statuses:
-            issues.append(f"async task reported terminal failure status: {status}")
-        for error in async_delegation.get("errors") or []:
-            issues.append(f"async subagent error: {error}")
-    if no_recoveries:
-        score += 0.75
-    else:
-        issues.append("run had idle recoveries")
-
-    rounded_score = round(min(score, 10.0), 1)
-    return {
-        "score": rounded_score,
-        "passed": rounded_score >= min_score and not issues,
-        "issues": issues,
-        "turn_count": len(turns),
-        "signals": {
-            "terminal_ok": terminal_ok,
-            "response_ok": response_ok,
-            "async_tools_declared": async_tools_declared,
-            "async_subagents_declared": async_subagents_declared,
-            "start_used": start_used,
-            "task_id_captured": task_id_captured,
-            "monitor_used": monitor_used,
-            "statuses_observed": statuses_observed,
-            "subagent_observed": subagent_observed,
-            "no_async_failures": no_async_failures,
-            "no_idle_recoveries": no_recoveries,
-        },
-        "async_delegation": async_delegation,
-        "available_async_subagents": sorted(available_async_subagents),
-    }
-
-
 def evaluate_bisque_trace_quality(
     result: dict[str, Any],
     *,
@@ -1303,7 +1184,6 @@ def build_tool_capability_matrix(result: dict[str, Any]) -> dict[str, Any]:
     skill_reads = _trace_skill_records(turns, "skill_reads")
     skill_scripts = _trace_skill_records(turns, "skill_scripts")
     available_subagents = _manifest_available_subagent_names(manifests)
-    available_async_subagents = _manifest_available_async_subagent_names(manifests)
     scoped_subagent_context_tools = _manifest_scoped_subagent_context_tool_names(manifests)
     scoped_subagent_context_tools_declared = bool(scoped_subagent_context_tools) and all(
         _context_staging_tool_names().issubset(set(tool_names))
@@ -1311,7 +1191,6 @@ def build_tool_capability_matrix(result: dict[str, Any]) -> dict[str, Any]:
     )
     declared_names = builtin_names | registered_names | TOOL_CAPABILITY_TOOL_NAMES
     delegation = _trace_delegation_evidence(turns)
-    async_delegation = _trace_async_delegation_evidence(turns)
     all_used_tools = {
         str(tool_name)
         for turn in turns
@@ -1327,7 +1206,7 @@ def build_tool_capability_matrix(result: dict[str, Any]) -> dict[str, Any]:
         "glob",
         "grep",
         "task",
-    } | ASYNC_TASK_TOOL_NAMES
+    }
     storage_routes = [
         cast(dict[str, Any], storage)
         for manifest in manifests
@@ -1370,17 +1249,6 @@ def build_tool_capability_matrix(result: dict[str, Any]) -> dict[str, Any]:
             "scoped_subagent_context_tools_declared": scoped_subagent_context_tools_declared,
             "scoped_subagent_context_tools": scoped_subagent_context_tools,
         },
-        "background_delegation": {
-            "available": ASYNC_TASK_TOOL_NAMES.issubset(builtin_names)
-            and bool(available_async_subagents),
-            "used": int(async_delegation.get("start_call_count") or 0) > 0,
-            "available_async_subagents": sorted(available_async_subagents),
-            "start_call_count": int(async_delegation.get("start_call_count") or 0),
-            "monitor_call_count": int(async_delegation.get("monitor_call_count") or 0),
-            "failure_count": int(async_delegation.get("failure_count") or 0),
-            "statuses": list(async_delegation.get("statuses") or []),
-            "errors": list(async_delegation.get("errors") or []),
-        },
         "paper_review": {
             "available": bool(PAPER_TOOL_NAMES & registered_names),
             "used": bool(PAPER_TOOL_NAMES & all_used_tools),
@@ -1396,7 +1264,6 @@ def build_tool_capability_matrix(result: dict[str, Any]) -> dict[str, Any]:
             raw for raw in (turn.get("tool_capability_manifests") or []) if isinstance(raw, dict)
         ]
         turn_available_subagents = _manifest_available_subagent_names(turn_manifests)
-        turn_available_async_subagents = _manifest_available_async_subagent_names(turn_manifests)
         turn_scoped_subagent_context_tools = _manifest_scoped_subagent_context_tool_names(
             turn_manifests
         )
@@ -1410,7 +1277,6 @@ def build_tool_capability_matrix(result: dict[str, Any]) -> dict[str, Any]:
                 "status": turn.get("status"),
                 "tool_names": sorted(turn_tools),
                 "available_subagents": sorted(turn_available_subagents),
-                "available_async_subagents": sorted(turn_available_async_subagents),
                 "scoped_subagent_context_tools": turn_scoped_subagent_context_tools,
                 "artifact_count": len(
                     [
@@ -1449,16 +1315,6 @@ def build_tool_capability_matrix(result: dict[str, Any]) -> dict[str, Any]:
                             else {}
                         ).get("subagent_names")
                     ),
-                    "background_delegation": bool(ASYNC_TASK_TOOL_NAMES & turn_tools)
-                    or int(
-                        (
-                            turn.get("async_delegation", {})
-                            if isinstance(turn.get("async_delegation"), dict)
-                            else {}
-                        ).get("start_call_count")
-                        or 0
-                    )
-                    > 0,
                     "paper_review": bool(PAPER_TOOL_NAMES & turn_tools),
                     "rarespot_detection": _turn_has_rarespot_skill_script(turn),
                 },
@@ -1657,9 +1513,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--delegation-quality", action="store_true")
     parser.add_argument("--require-delegation-quality", action="store_true")
     parser.add_argument("--min-delegation-quality-score", type=float, default=8.5)
-    parser.add_argument("--async-delegation-quality", action="store_true")
-    parser.add_argument("--require-async-delegation-quality", action="store_true")
-    parser.add_argument("--min-async-delegation-quality-score", type=float, default=8.5)
     parser.add_argument("--bisque-quality", action="store_true")
     parser.add_argument("--require-bisque-quality", action="store_true")
     parser.add_argument("--min-bisque-quality-score", type=float, default=8.5)
@@ -1738,17 +1591,6 @@ def main(argv: list[str] | None = None) -> int:
             if args.require_delegation_quality and not delegation_quality["passed"]:
                 issues.extend(
                     f"delegation quality: {issue}" for issue in delegation_quality["issues"]
-                )
-        if args.async_delegation_quality or args.require_async_delegation_quality:
-            async_delegation_quality = evaluate_async_delegation_trace_quality(
-                result,
-                min_score=args.min_async_delegation_quality_score,
-            )
-            result["async_delegation_quality"] = async_delegation_quality
-            if args.require_async_delegation_quality and not async_delegation_quality["passed"]:
-                issues.extend(
-                    f"async delegation quality: {issue}"
-                    for issue in async_delegation_quality["issues"]
                 )
         if args.capability_matrix:
             result["capability_matrix"] = build_tool_capability_matrix(result)
@@ -2383,220 +2225,6 @@ def _delegation_evidence(events: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _async_delegation_evidence(events: list[dict[str, Any]]) -> dict[str, Any]:
-    start_call_count = 0
-    check_call_count = 0
-    update_call_count = 0
-    cancel_call_count = 0
-    list_call_count = 0
-    completed_result_count = 0
-    task_ids: set[str] = set()
-    subagent_names: set[str] = set()
-    statuses: set[str] = set()
-    tool_names: set[str] = set()
-    failure_count = 0
-    errors: set[str] = set()
-
-    for event in events:
-        event_kind = str(event.get("event_kind") or "")
-        payload = event.get("payload")
-        payload_dict = payload if isinstance(payload, dict) else {}
-        tool_name = str(
-            payload_dict.get("tool_name")
-            or payload_dict.get("name")
-            or payload_dict.get("tool")
-            or ""
-        ).strip()
-        if tool_name not in ASYNC_TASK_TOOL_NAMES:
-            continue
-        tool_names.add(tool_name)
-
-        event_failed = False
-        for task_id in _async_payload_values(payload_dict, "async_task_id", "async_task_ids"):
-            task_ids.add(task_id)
-        for agent_name in _async_payload_values(
-            payload_dict,
-            "async_subagent_name",
-            "async_subagent_names",
-        ):
-            subagent_names.add(agent_name)
-        for status in _async_payload_values(payload_dict, "async_status", "async_statuses"):
-            statuses.add(status)
-            if status.lower() in ASYNC_FAILURE_STATUSES:
-                event_failed = True
-        for error in _async_payload_values(payload_dict, "async_error", "async_errors"):
-            event_failed = True
-            errors.add(error)
-        if payload_dict.get("async_failure") is True:
-            event_failed = True
-
-        if event_kind == "tool_call.started":
-            if tool_name == "start_async_task":
-                start_call_count += 1
-                subagent_type = str(payload_dict.get("subagent_type") or "").strip()
-                if subagent_type:
-                    subagent_names.add(subagent_type)
-            elif tool_name == "check_async_task":
-                check_call_count += 1
-            elif tool_name == "update_async_task":
-                update_call_count += 1
-            elif tool_name == "cancel_async_task":
-                cancel_call_count += 1
-            elif tool_name == "list_async_tasks":
-                list_call_count += 1
-
-            task_id = str(payload_dict.get("task_id") or "").strip()
-            if task_id:
-                task_ids.add(task_id)
-            continue
-
-        if event_kind != "tool_call.completed":
-            continue
-
-        output_text = str(payload_dict.get("output_preview") or payload_dict.get("output") or "")
-        for task_id in _async_task_ids_from_text(output_text):
-            task_ids.add(task_id)
-        for agent_name in _async_agent_names_from_text(output_text):
-            subagent_names.add(agent_name)
-        for status in _async_statuses_from_text(output_text):
-            statuses.add(status)
-            if status.lower() in ASYNC_FAILURE_STATUSES:
-                event_failed = True
-        failure_text = _async_failure_text(output_text)
-        if failure_text:
-            event_failed = True
-            errors.add(failure_text)
-        else:
-            for error in _async_errors_from_text(output_text):
-                event_failed = True
-                errors.add(error)
-        parsed = _json_object_from_text(output_text)
-        if parsed:
-            task_id = str(parsed.get("thread_id") or parsed.get("task_id") or "").strip()
-            if task_id:
-                task_ids.add(task_id)
-            status = str(parsed.get("status") or "").strip()
-            if status:
-                statuses.add(status)
-                if status.lower() in ASYNC_FAILURE_STATUSES:
-                    event_failed = True
-            error = str(parsed.get("error") or "").strip()
-            if error:
-                event_failed = True
-                errors.add(error)
-            result = str(parsed.get("result") or "").strip()
-            if status == "success" and result:
-                completed_result_count += 1
-        if event_failed:
-            failure_count += 1
-
-    monitor_call_count = check_call_count + list_call_count
-    return {
-        "start_call_count": start_call_count,
-        "check_call_count": check_call_count,
-        "update_call_count": update_call_count,
-        "cancel_call_count": cancel_call_count,
-        "list_call_count": list_call_count,
-        "monitor_call_count": monitor_call_count,
-        "task_ids": sorted(task_ids),
-        "subagent_names": sorted(subagent_names),
-        "statuses": sorted(statuses),
-        "completed_result_count": completed_result_count,
-        "failure_count": failure_count,
-        "errors": sorted(errors),
-        "tool_names": sorted(tool_names),
-    }
-
-
-def _async_payload_values(payload: dict[str, Any], *keys: str) -> list[str]:
-    values: list[str] = []
-    for key in keys:
-        value = payload.get(key)
-        if isinstance(value, list | tuple | set):
-            for item in value:
-                text = str(item or "").strip()
-                if text:
-                    values.append(text)
-            continue
-        text = str(value or "").strip()
-        if text:
-            values.append(text)
-    return values
-
-
-def _async_task_ids_from_text(text: str) -> list[str]:
-    ids: list[str] = []
-    for match in re.finditer(r"\btask_id:\s*([^\s,;]+)", text):
-        task_id = match.group(1).strip()
-        if task_id:
-            ids.append(task_id)
-    for match in re.finditer(r"\bCancelled async subagent task:\s*([^\s,;]+)", text):
-        task_id = match.group(1).strip()
-        if task_id:
-            ids.append(task_id)
-    return ids
-
-
-def _async_agent_names_from_text(text: str) -> list[str]:
-    names: list[str] = []
-    for match in re.finditer(r"\bagent:\s*([^\s,;]+)", text):
-        name = match.group(1).strip()
-        if name:
-            names.append(name)
-    return names
-
-
-def _async_statuses_from_text(text: str) -> list[str]:
-    statuses: list[str] = []
-    for match in re.finditer(r"\bstatus:\s*([A-Za-z_:-]+)", text):
-        status = match.group(1).strip()
-        if status:
-            statuses.append(status)
-    if re.search(r"\bCancelled async subagent task:\s*[^\s,;]+", text):
-        statuses.append("cancelled")
-    return statuses
-
-
-def _async_errors_from_text(text: str) -> list[str]:
-    errors: list[str] = []
-    for line in text.splitlines():
-        for match in re.finditer(
-            r"\berror:\s*(.+?)(?=\s+\b(?:task_id|agent|status|error):|$)",
-            line,
-        ):
-            error = " ".join(match.group(1).strip().split())
-            if error:
-                errors.append(error)
-    return errors
-
-
-def _async_failure_text(text: str) -> str:
-    stripped = " ".join(text.strip().split())
-    if not stripped:
-        return ""
-    lowered = stripped.lower()
-    failure_prefixes = (
-        "failed to launch async subagent",
-        "failed to get run status",
-        "failed to update async subagent",
-        "failed to cancel run",
-        "unknown async subagent type",
-        "no async subagents are configured",
-        "no tracked task found",
-        "unknown async subagent task",
-        "async subagent task is missing required state",
-        "task_id is required",
-        "start_async_task description is required",
-        "update_async_task message is required",
-        "agentruncontext is required",
-    )
-    if any(lowered.startswith(prefix) for prefix in failure_prefixes):
-        return stripped[:500]
-    if "requires async invocation" in lowered:
-        return stripped[:500]
-    return ""
-
-
 def _json_object_from_text(text: str) -> dict[str, Any] | None:
     stripped = text.strip()
     if not stripped:
@@ -3054,19 +2682,6 @@ def _manifest_scoped_subagent_context_tool_names(
     return {name: sorted(tool_names) for name, tool_names in sorted(tools_by_subagent.items())}
 
 
-def _manifest_available_async_subagent_names(manifests: list[dict[str, Any]]) -> set[str]:
-    names: set[str] = set()
-    for manifest in manifests:
-        for raw in manifest.get("available_async_subagents") or []:
-            if isinstance(raw, dict):
-                name = str(raw.get("name") or "").strip()
-            else:
-                name = str(raw or "").strip()
-            if name:
-                names.add(name)
-    return names
-
-
 def _trace_delegation_evidence(turns: list[dict[str, Any]]) -> dict[str, Any]:
     task_call_count = 0
     subagent_names: set[str] = set()
@@ -3099,71 +2714,6 @@ def _trace_delegation_evidence(turns: list[dict[str, Any]]) -> dict[str, Any]:
         "subagent_message_delta_count": subagent_message_delta_count,
         "scoped_tool_event_count": scoped_tool_event_count,
         "scoped_usage_event_count": scoped_usage_event_count,
-    }
-
-
-def _trace_async_delegation_evidence(turns: list[dict[str, Any]]) -> dict[str, Any]:
-    start_call_count = 0
-    check_call_count = 0
-    update_call_count = 0
-    cancel_call_count = 0
-    list_call_count = 0
-    monitor_call_count = 0
-    completed_result_count = 0
-    task_ids: set[str] = set()
-    subagent_names: set[str] = set()
-    statuses: set[str] = set()
-    tool_names: set[str] = set()
-    failure_count = 0
-    errors: set[str] = set()
-
-    for turn in turns:
-        raw = turn.get("async_delegation")
-        if not isinstance(raw, dict):
-            continue
-        start_call_count += int(raw.get("start_call_count") or 0)
-        check_call_count += int(raw.get("check_call_count") or 0)
-        update_call_count += int(raw.get("update_call_count") or 0)
-        cancel_call_count += int(raw.get("cancel_call_count") or 0)
-        list_call_count += int(raw.get("list_call_count") or 0)
-        monitor_call_count += int(raw.get("monitor_call_count") or 0)
-        completed_result_count += int(raw.get("completed_result_count") or 0)
-        failure_count += int(raw.get("failure_count") or 0)
-        for name in raw.get("task_ids") or []:
-            normalized = str(name or "").strip()
-            if normalized:
-                task_ids.add(normalized)
-        for name in raw.get("subagent_names") or []:
-            normalized = str(name or "").strip()
-            if normalized:
-                subagent_names.add(normalized)
-        for status in raw.get("statuses") or []:
-            normalized = str(status or "").strip()
-            if normalized:
-                statuses.add(normalized)
-        for name in raw.get("tool_names") or []:
-            normalized = str(name or "").strip()
-            if normalized:
-                tool_names.add(normalized)
-        for error in raw.get("errors") or []:
-            normalized = str(error or "").strip()
-            if normalized:
-                errors.add(normalized)
-
-    return {
-        "start_call_count": start_call_count,
-        "check_call_count": check_call_count,
-        "update_call_count": update_call_count,
-        "cancel_call_count": cancel_call_count,
-        "list_call_count": list_call_count,
-        "monitor_call_count": monitor_call_count,
-        "task_ids": sorted(task_ids),
-        "subagent_names": sorted(subagent_names),
-        "statuses": sorted(statuses),
-        "completed_result_count": completed_result_count,
-        "failure_count": failure_count,
-        "errors": sorted(errors),
-        "tool_names": sorted(tool_names),
     }
 
 
@@ -3270,14 +2820,6 @@ def _trace_has_technical_content(turns: list[dict[str, Any]]) -> bool:
 
 
 TOOL_CAPABILITY_TOOL_NAMES = {"tool_capability_manifest"}
-ASYNC_TASK_TOOL_NAMES = {
-    "start_async_task",
-    "check_async_task",
-    "update_async_task",
-    "cancel_async_task",
-    "list_async_tasks",
-}
-ASYNC_FAILURE_STATUSES = {"error", "failed", "failure", "timeout", "interrupted"}
 
 
 def _turn_has_rarespot_skill_script(turn: dict[str, Any]) -> bool:

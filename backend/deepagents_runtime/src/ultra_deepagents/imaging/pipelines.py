@@ -9,14 +9,12 @@ call sites.
 Grammar reference (verified against the engine source, v3.23):
 
 - ``-tile SZ,XID,YID,L``          embedded tile: size, x-index, y-index, level
-- ``-tile-roi X1,Y1,X2,Y2,SCALE`` arbitrary region at a scale
 - ``-res-level L``                power-of-two pyramid level (0=native, 1=1/2, ...)
-- ``-scale S``                    nearest level to scale S (overrides -res-level)
 - ``-slice z:N,t:M``              N-D plane selection (z,t,serie,fov,...)
+- ``-page N``                     one page of a multi-page document
 - ``-depth BITS,MODE,TYPE``       output depth, e.g. ``8,D,U`` display / ``32,D,F`` float
 - ``-resize W,H,METHOD[,MX]``     resize; ``MX`` = bounding box, keep AR, no upsample
 - ``-remap C1,C2,...``            channel selection/reorder (1-based; 0=empty)
-- ``-textureatlas`` / ``-texturegrid R,C``   z-stack -> 2D grid
 
 Channel *selection* is done with ``-remap`` (1-based), not ``-slice c:``.
 
@@ -37,14 +35,11 @@ __all__ = [
     "resize",
     "remap",
     "res_level",
-    "scale",
     "nd_slice",
     "tile",
-    "region",
     "slice_plane",
     "page_plane",
     "thumbnail",
-    "atlas",
     "scalar_volume_plane",
 ]
 
@@ -66,16 +61,41 @@ _DEPTH_MODES = frozenset({"D", "F", "T", "E", "C", "N", "G", "L", "f1", "f2", "f
 _DEPTH_TYPES = frozenset({"U", "S", "F"})
 _RESIZE_METHODS = frozenset(
     {
-        "NN", "BL", "BC", "lanczos", "bessel", "point", "box", "hermite",
-        "hanning", "hamming", "blackman", "gaussian", "quadratic", "catrom",
-        "mitchell", "sinc", "blackmanbessel", "blackmansinc",
+        "NN",
+        "BL",
+        "BC",
+        "lanczos",
+        "bessel",
+        "point",
+        "box",
+        "hermite",
+        "hanning",
+        "hamming",
+        "blackman",
+        "gaussian",
+        "quadratic",
+        "catrom",
+        "mitchell",
+        "sinc",
+        "blackmanbessel",
+        "blackmansinc",
     }
 )
 _RESIZE_CONSTRAINTS = frozenset({"AR", "MX", "NOUP"})
 # N-D dimensions accepted by ``-slice`` (channel selection uses ``-remap``).
 _SLICE_DIMS = (
-    "z", "t", "serie", "fov", "rotation", "scene",
-    "illumination", "phase", "view", "item", "spectrum", "measure",
+    "z",
+    "t",
+    "serie",
+    "fov",
+    "rotation",
+    "scene",
+    "illumination",
+    "phase",
+    "view",
+    "item",
+    "spectrum",
+    "measure",
 )
 
 
@@ -126,13 +146,6 @@ def res_level(level: int) -> str:
     return f"-res-level {level}"
 
 
-def scale(factor: float) -> str:
-    """Build a ``-scale`` token; ``factor`` in (0, 1]."""
-    if not (0 < factor <= 1):
-        raise ValueError(f"scale must be in (0, 1], got {factor}")
-    return f"-scale {factor:g}"
-
-
 def resize(width: int, height: int = 0, method: str = "BC", constraint: str | None = None) -> str:
     """Build a ``-resize`` token. ``height=0`` preserves aspect ratio.
 
@@ -175,6 +188,7 @@ def nd_slice(**dims: int) -> str:
 
 # --- High-level per-endpoint builders -------------------------------------------------
 
+
 def tile(
     size: int,
     col: int,
@@ -200,43 +214,11 @@ def tile(
     )
 
 
-def region(
-    x1: int,
-    y1: int,
-    x2: int,
-    y2: int,
-    *,
-    region_scale: float | None = None,
-    out_depth: str = DEPTH_DISPLAY_8U,
-    channels: Sequence[int] | None = None,
-) -> str:
-    """Pipeline for an arbitrary region of interest (``-tile-roi``).
-
-    Reads only the sub-region (compositing overlapping source tiles), so it is a
-    bounded read for tiled/pyramidal sources.
-    """
-    for v, n in ((x1, "x1"), (y1, "y1"), (x2, "x2"), (y2, "y2")):
-        _check_nonneg_int(v, n)
-    if x2 <= x1 or y2 <= y1:
-        raise ValueError("region requires x2>x1 and y2>y1")
-    roi = f"-tile-roi {x1},{y1},{x2},{y2}"
-    if region_scale is not None:
-        if not (0 < region_scale <= 1):
-            raise ValueError(f"region_scale must be in (0, 1], got {region_scale}")
-        roi += f",{region_scale:g}"
-    return build(
-        roi,
-        remap(channels) if channels else None,
-        _depth_token(out_depth),
-    )
-
-
 def slice_plane(
     *,
     z: int | None = None,
     t: int | None = None,
     level: int | None = None,
-    plane_scale: float | None = None,
     out_depth: str = DEPTH_DISPLAY_8U,
     channels: Sequence[int] | None = None,
     max_dim: int | None = None,
@@ -255,7 +237,6 @@ def slice_plane(
     return build(
         nd_slice(**dims) if dims else None,
         res_level(level) if level is not None else None,
-        scale(plane_scale) if plane_scale is not None else None,
         remap(channels) if channels else None,
         resize(max_dim, max_dim, "BC", "MX") if max_dim else None,
         _depth_token(out_depth),
@@ -266,7 +247,6 @@ def page_plane(
     page: int,
     *,
     level: int | None = None,
-    plane_scale: float | None = None,
     out_depth: str = DEPTH_DISPLAY_8U,
     channels: Sequence[int] | None = None,
     max_dim: int | None = None,
@@ -277,13 +257,12 @@ def page_plane(
     document pages — reported as ``image_num_p`` with ``image_num_z == 1`` — which
     ``-slice z:N`` cannot address (it returns the first plane every time). This
     reads page ``N`` directly so a paged z-stack scrubs. Mirrors
-    :func:`slice_plane`'s level/scale/depth/``max_dim`` handling.
+    :func:`slice_plane`'s level/depth/``max_dim`` handling.
     """
     _check_nonneg_int(page, "page")
     return build(
         f"-page {page}",
         res_level(level) if level is not None else None,
-        scale(plane_scale) if plane_scale is not None else None,
         remap(channels) if channels else None,
         resize(max_dim, max_dim, "BC", "MX") if max_dim else None,
         _depth_token(out_depth),
@@ -310,37 +289,6 @@ def thumbnail(
         res_level(level) if level is not None else None,
         remap(channels) if channels else None,
         resize(max_size, max_size, "BC", "MX"),
-        _depth_token(out_depth),
-    )
-
-
-def atlas(
-    *,
-    grid: tuple[int, int] | None = None,
-    level: int | None = None,
-    atlas_scale: float | None = None,
-    out_depth: str = DEPTH_DISPLAY_8U,
-    channels: Sequence[int] | None = None,
-) -> str:
-    """Pipeline for a texture atlas (``/atlas`` endpoint): z-stack -> 2D grid.
-
-    Apply ``level``/``atlas_scale`` so only downsampled planes are composed
-    (bounded memory). ``grid`` forces rows,cols; otherwise the engine auto-fits.
-    ``channels`` (with a float ``out_depth``) selects the channels to read for
-    multi-channel fluorescence fusion.
-    """
-    if grid is not None:
-        rows, cols = grid
-        _check_positive_int(rows, "rows")
-        _check_positive_int(cols, "cols")
-        atlas_token = f"-texturegrid {rows},{cols}"
-    else:
-        atlas_token = "-textureatlas"
-    return build(
-        res_level(level) if level is not None else None,
-        scale(atlas_scale) if atlas_scale is not None else None,
-        atlas_token,
-        remap(channels) if channels else None,
         _depth_token(out_depth),
     )
 

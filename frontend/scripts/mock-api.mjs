@@ -19,7 +19,6 @@ const loadCiftiDump = (name) => {
 const ciftiCarpetDump = loadCiftiDump("carpet.json");
 const ciftiConnDump = loadCiftiDump("connectivity.json");
 const ciftiPconnDump = loadCiftiDump("pconn_connectivity.json");
-const guestCookieName = "bisque_ultra_session";
 const bisqueRoot = "https://bisque2.ece.ucsb.edu";
 
 const navLinks = {
@@ -29,85 +28,6 @@ const navLinks = {
   tables: `${bisqueRoot}/client_service/browser?resource=/data_service/table`,
 };
 const nowIso = new Date("2026-06-07T12:00:00Z").toISOString();
-const datasetSnapshotFixture = {
-  snapshot_id: "dataset_snapshot_nph_v1",
-  owner_user_id: "user_mobile_smoke",
-  owner_org_id: "org_research",
-  owner_role: "owner",
-  project_id: "project_nph",
-  source_collection_id: "collection_nph",
-  name: "NPH training cohort v1",
-  description: "Immutable NPH training cohort fixture.",
-  status: "active",
-  resource_count: 2,
-  total_bytes: 9956000,
-  created_by_user_id: "user_mobile_smoke",
-  created_at: nowIso,
-  metadata: { source: "mock_api" },
-};
-const datasetSnapshotResourcesFixture = [
-  {
-    snapshot_id: datasetSnapshotFixture.snapshot_id,
-    resource_id: "file_image",
-    position: 1,
-    original_name: "prairie-cell-image.png",
-    content_type: "image/png",
-    size_bytes: 156000,
-    sha256: "sha-image",
-    source_type: "bisque_import",
-    resource_kind: "image",
-    source_uri: "/data_service/image/file_image",
-    project_id: "project_nph",
-    resource_created_at: nowIso,
-    metadata: {},
-  },
-  {
-    snapshot_id: datasetSnapshotFixture.snapshot_id,
-    resource_id: "file_volume",
-    position: 2,
-    original_name: "NPH_shunt_002_70yo.nii.gz",
-    content_type: "application/gzip",
-    size_bytes: 9800000,
-    sha256: "sha-volume",
-    source_type: "upload",
-    resource_kind: "file",
-    storage_uri: "file:///mock/NPH_shunt_002_70yo.nii.gz",
-    project_id: "project_nph",
-    resource_created_at: nowIso,
-    metadata: {},
-  },
-];
-const datasetSnapshotShareGrantFixture = {
-  grant_id: "dataset_snapshot_grant_bob",
-  snapshot_id: datasetSnapshotFixture.snapshot_id,
-  owner_user_id: "user_mobile_smoke",
-  owner_org_id: "org_research",
-  owner_role: "owner",
-  grantee_user_id: "bob",
-  grantee_org_id: "org_research",
-  role: "read",
-  status: "active",
-  created_by_user_id: "user_mobile_smoke",
-  created_at: nowIso,
-  updated_at: nowIso,
-  metadata: { source: "mock_api" },
-};
-const datasetSnapshotEventFixture = {
-  event_id: "dataset_snapshot_event_created",
-  snapshot_id: datasetSnapshotFixture.snapshot_id,
-  actor_user_id: "user_mobile_smoke",
-  actor_org_id: "org_research",
-  event_type: "dataset_snapshot.created",
-  ts: nowIso,
-  metadata: {
-    snapshot_name: datasetSnapshotFixture.name,
-    resource_count: datasetSnapshotFixture.resource_count,
-    total_bytes: datasetSnapshotFixture.total_bytes,
-    project_id: datasetSnapshotFixture.project_id,
-    source_collection_id: datasetSnapshotFixture.source_collection_id,
-    source: "mock_api",
-  },
-};
 const resourceFixtures = [
   {
     file_id: "file_cifti_dtseries",
@@ -200,18 +120,6 @@ const resourceFixtures = [
       subject_age: 64,
       label: "NPH",
       scientific_descriptors: ["ventriculomegaly", "shunt review"],
-      data_agent: {
-        caption_resources: {
-          status: "succeeded",
-          caption: "NPH under-70 NIfTI volume with shunt-review metadata.",
-          completed_at: nowIso,
-        },
-        extract_metadata: {
-          status: "succeeded",
-          completed_at: nowIso,
-          descriptors: ["Evans index high", "lateral ventricle enlargement"],
-        },
-      },
     },
     share_summary: {
       share_status: "private",
@@ -236,13 +144,6 @@ const resourceFixtures = [
       subject_age: 68,
       label: "NPH",
       scientific_descriptors: ["ventriculomegaly", "training candidate"],
-      data_agent: {
-        extract_metadata: {
-          status: "succeeded",
-          completed_at: nowIso,
-          descriptors: ["Evans index high", "NIfTI volume"],
-        },
-      },
     },
     share_summary: {
       share_status: "private",
@@ -672,16 +573,6 @@ const resourceCollectionStatusOverrides = new Map();
 const resourceCollectionNameOverrides = new Map();
 const resourceCollectionCountOverrides = new Map();
 const removedCollectionResourceIds = new Map();
-const createdDatasetSnapshots = [];
-const createdDatasetSnapshotResources = new Map();
-const datasetSnapshotStatusOverrides = new Map();
-const datasetSnapshotShareGrants = new Map([
-  [datasetSnapshotFixture.snapshot_id, [datasetSnapshotShareGrantFixture]],
-]);
-const datasetSnapshotEvents = new Map([
-  [datasetSnapshotFixture.snapshot_id, [datasetSnapshotEventFixture]],
-]);
-const createdDataAgentJobs = [];
 const createdUploadSessions = new Map();
 const createdUploadSessionIdsByIdempotency = new Map();
 const createdUploadResources = [];
@@ -841,25 +732,6 @@ const recomputeUploadSessionCounters = (sessionRecord) => {
   sessionRecord.session.updated_at = new Date().toISOString();
 };
 
-const datasetSnapshotBaseById = (snapshotId) => {
-  if (snapshotId === datasetSnapshotFixture.snapshot_id) {
-    return datasetSnapshotFixture;
-  }
-  return createdDatasetSnapshots.find((snapshot) => snapshot.snapshot_id === snapshotId) || null;
-};
-
-const datasetSnapshotWithLifecycle = (snapshot) => {
-  const status = datasetSnapshotStatusOverrides.get(snapshot.snapshot_id) || snapshot.status || "active";
-  return { ...snapshot, status };
-};
-
-const datasetSnapshotResourcesById = (snapshotId) => {
-  if (snapshotId === datasetSnapshotFixture.snapshot_id) {
-    return datasetSnapshotResourcesFixture;
-  }
-  return createdDatasetSnapshotResources.get(snapshotId) || [];
-};
-
 const metadataValueAtPath = (metadata, path) => {
   const parts = String(path || "")
     .split(".")
@@ -1017,24 +889,6 @@ const descriptorValuesForResource = (resource) => [
   resource.metadata?.modality,
   resource.metadata?.organism,
   resource.metadata?.species,
-  resource.metadata?.data_agent?.caption_resources?.caption,
-  resource.metadata?.data_agent?.caption_resources?.summary,
-  resource.metadata?.data_agent?.extract_metadata?.caption,
-  resource.metadata?.data_agent?.extract_metadata?.summary,
-  resource.metadata?.data_agent?.extract_metadata?.label,
-  ...(Array.isArray(resource.metadata?.data_agent?.extract_metadata?.labels)
-    ? resource.metadata.data_agent.extract_metadata.labels
-    : []),
-  resource.metadata?.data_agent?.extract_metadata?.descriptor,
-  ...(Array.isArray(resource.metadata?.data_agent?.extract_metadata?.descriptors)
-    ? resource.metadata.data_agent.extract_metadata.descriptors
-    : []),
-  resource.metadata?.data_agent?.extract_metadata?.scientific_descriptor,
-  ...(Array.isArray(resource.metadata?.data_agent?.extract_metadata?.scientific_descriptors)
-    ? resource.metadata.data_agent.extract_metadata.scientific_descriptors
-    : []),
-  resource.metadata?.data_agent?.quality_check_resources?.summary,
-  resource.metadata?.data_agent?.organize_resources?.summary,
 ].filter((value) => String(value || "").trim());
 
 const descriptorFiltersFromQuery = (queryInput = {}) => {
@@ -1511,25 +1365,6 @@ const sendJson = (response, statusCode, payload, headers = {}) => {
   response.end(JSON.stringify(payload));
 };
 
-const browserLogoutRedirectUrl = (value) => {
-  const candidate = String(value || "").trim();
-  if (!candidate) {
-    return "/";
-  }
-  try {
-    const parsed = new URL(candidate, "http://localhost");
-    if (
-      ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname) ||
-      candidate.startsWith("/")
-    ) {
-      return candidate;
-    }
-  } catch {
-    // Fall through to local app root.
-  }
-  return "/";
-};
-
 const workosSession = () => ({
   authenticated: true,
   provider: "workos",
@@ -1546,13 +1381,6 @@ const workosSession = () => ({
   expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
   is_admin: false,
 });
-
-const readSessionMode = (request) =>
-  String(request.headers.cookie || "")
-    .split(";")
-    .map((value) => value.trim())
-    .find((value) => value.startsWith(`${guestCookieName}=`))
-    ?.slice(guestCookieName.length + 1) || null;
 
 // ---------------------------------------------------------------------------
 // Report-canvas seed: one completed conversation whose run registered a report
@@ -1688,25 +1516,6 @@ const server = http.createServer(async (request, response) => {
     return;
   }
 
-  if (request.method === "GET" && url.pathname === "/v1/health") {
-    sendJson(response, 200, { status: "ok", ts: new Date().toISOString() });
-    return;
-  }
-
-  if (request.method === "GET" && url.pathname === "/v1/config/public") {
-    sendJson(response, 200, {
-      bisque_root: bisqueRoot,
-      bisque_browser_url: navLinks.images,
-      bisque_urls: navLinks,
-      bisque_auth_enabled: true,
-      bisque_guest_enabled: true,
-      auth_provider: "local",
-      admin_enabled: false,
-      features: { model_notes_read: true },
-    });
-    return;
-  }
-
   if (request.method === "GET" && url.pathname === "/v2/config/public") {
     sendJson(response, 200, {
       bisque_root: bisqueRoot,
@@ -1743,11 +1552,6 @@ const server = http.createServer(async (request, response) => {
       mode: "workos",
       logout_url: "/",
     });
-    return;
-  }
-
-  if (request.method === "POST" && url.pathname === "/v2/auth/guest") {
-    sendJson(response, 200, workosSession());
     return;
   }
 
@@ -3020,325 +2824,6 @@ const server = http.createServer(async (request, response) => {
     return;
   }
 
-  if (request.method === "GET" && url.pathname === "/v2/data-agent/jobs") {
-    sendJson(response, 200, { count: createdDataAgentJobs.length, jobs: createdDataAgentJobs });
-    return;
-  }
-
-  if (request.method === "POST" && url.pathname === "/v2/data-agent/jobs") {
-    let body = "";
-    for await (const chunk of request) {
-      body += chunk;
-    }
-    const payload = body ? JSON.parse(body) : {};
-    const resourceIds = Array.isArray(payload.resource_ids) ? payload.resource_ids : [];
-    const resourceCount =
-      resourceIds.length > 0
-        ? resourceIds.length
-        : payload.resource_query
-          ? resourcesMatchingQuery(payload.resource_query).length
-          : Number(payload.metadata?.query_result_count || 0);
-    const inputSelector = {
-      ...(payload.input_selector || {}),
-      ...(resourceIds.length > 0 ? { resource_ids: resourceIds } : {}),
-      ...(payload.source_collection_id ? { source_collection_id: payload.source_collection_id } : {}),
-      ...(payload.resource_query ? { resource_query: payload.resource_query } : {}),
-    };
-    const job = {
-      job_id: `data_agent_job_mock_${createdDataAgentJobs.length + 1}`,
-      owner_user_id: "user_mobile_smoke",
-      owner_org_id: "org_research",
-      owner_role: "owner",
-      project_id: payload.project_id || "project_nph",
-      job_type: payload.job_type || "create_dataset_snapshot",
-      status: "queued",
-      resource_count: resourceCount,
-      progress_completed: 0,
-      progress_total: resourceCount,
-      created_by_user_id: "user_mobile_smoke",
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-      input_selector: inputSelector,
-      output_summary: {},
-      metadata: payload.metadata || {},
-    };
-    const event = {
-      event_id: `data_agent_event_mock_${createdDataAgentJobs.length + 1}`,
-      job_id: job.job_id,
-      sequence: 1,
-      event_type: "data_agent.job.created",
-      actor_user_id: "user_mobile_smoke",
-      actor_org_id: "org_research",
-      ts: job.created_at,
-      message: "Data Agent job queued.",
-      metadata: {},
-    };
-    createdDataAgentJobs.unshift(job);
-    sendJson(response, 202, { job, events: [event] });
-    return;
-  }
-
-  if (request.method === "GET" && url.pathname === "/v2/dataset-snapshots") {
-    const status = String(url.searchParams.get("status") || "active").trim();
-    const snapshots = [...createdDatasetSnapshots, datasetSnapshotFixture]
-      .map(datasetSnapshotWithLifecycle)
-      .filter((snapshot) => String(snapshot.status || "active") === status);
-    sendJson(response, 200, { count: snapshots.length, snapshots });
-    return;
-  }
-
-  if (request.method === "POST" && url.pathname === "/v2/dataset-snapshots") {
-    let body = "";
-    for await (const chunk of request) {
-      body += chunk;
-    }
-    const payload = body ? JSON.parse(body) : {};
-    const snapshotId = `dataset_snapshot_mock_${createdDatasetSnapshots.length + 1}`;
-    const resources = resourceFixtures.map((resource, index) => ({
-      snapshot_id: snapshotId,
-      resource_id: resource.file_id,
-      position: index,
-      original_name: resource.original_name,
-      content_type: resource.content_type,
-      size_bytes: resource.size_bytes,
-      sha256: resource.sha256,
-      source_type: resource.source_type,
-      resource_kind: resource.resource_kind,
-      project_id: resource.project_id,
-      resource_created_at: resource.created_at,
-      metadata: resource.metadata,
-    }));
-    const snapshot = {
-      snapshot_id: snapshotId,
-      owner_user_id: "user_mobile_smoke",
-      owner_org_id: "org_research",
-      owner_role: "owner",
-      project_id: "project_nph",
-      name: String(payload.name || "Query dataset snapshot"),
-      description: payload.description || null,
-      status: "active",
-      resource_count: resources.length,
-      total_bytes: resources.reduce((total, resource) => total + resource.size_bytes, 0),
-      created_by_user_id: "user_mobile_smoke",
-      created_at: new Date().toISOString(),
-      metadata: payload.metadata || { source: "mock_api" },
-    };
-    createdDatasetSnapshots.unshift(snapshot);
-    createdDatasetSnapshotResources.set(snapshotId, resources);
-    datasetSnapshotShareGrants.set(snapshotId, []);
-    datasetSnapshotEvents.set(snapshotId, [
-      {
-        event_id: `dataset_snapshot_event_mock_created_${createdDatasetSnapshots.length}`,
-        snapshot_id: snapshotId,
-        actor_user_id: "user_mobile_smoke",
-        actor_org_id: "org_research",
-        event_type: "dataset_snapshot.created",
-        ts: snapshot.created_at,
-        metadata: {
-          snapshot_name: snapshot.name,
-          resource_count: snapshot.resource_count,
-          total_bytes: snapshot.total_bytes,
-          project_id: snapshot.project_id,
-          source_collection_id: snapshot.source_collection_id || null,
-          source: snapshot.metadata?.source || "mock_api",
-        },
-      },
-    ]);
-    sendJson(response, 201, { snapshot, resources });
-    return;
-  }
-
-  const datasetSnapshotLifecycleMatch = url.pathname.match(
-    /^\/v2\/dataset-snapshots\/([^/]+)(?:\/restore)?$/
-  );
-  if (
-    datasetSnapshotLifecycleMatch &&
-    (request.method === "DELETE" || request.method === "POST")
-  ) {
-    const snapshotId = decodeURIComponent(datasetSnapshotLifecycleMatch[1] || "").trim();
-    const restore = url.pathname.endsWith("/restore");
-    if ((restore && request.method !== "POST") || (!restore && request.method !== "DELETE")) {
-      sendJson(response, 405, { error: "method not allowed" });
-      return;
-    }
-    const baseSnapshot = datasetSnapshotBaseById(snapshotId);
-    if (!baseSnapshot) {
-      sendJson(response, 404, { error: "dataset snapshot not found" });
-      return;
-    }
-    const status = restore ? "active" : "deleted";
-    const eventType = restore ? "dataset_snapshot.restored" : "dataset_snapshot.deleted";
-    const timestamp = new Date().toISOString();
-    datasetSnapshotStatusOverrides.set(snapshotId, status);
-    const snapshot = datasetSnapshotWithLifecycle(baseSnapshot);
-    const resources = datasetSnapshotResourcesById(snapshotId);
-    datasetSnapshotEvents.set(snapshotId, [
-      {
-        event_id: `dataset_snapshot_event_mock_${restore ? "restored" : "deleted"}_${Date.now()}`,
-        snapshot_id: snapshotId,
-        actor_user_id: "user_mobile_smoke",
-        actor_org_id: "org_research",
-        event_type: eventType,
-        ts: timestamp,
-        metadata: {
-          snapshot_id: snapshot.snapshot_id,
-          snapshot_name: snapshot.name,
-          resource_count: snapshot.resource_count,
-          total_bytes: snapshot.total_bytes,
-          project_id: snapshot.project_id,
-          source_collection_id: snapshot.source_collection_id,
-          source: "dataset_snapshot_lifecycle",
-          [restore ? "restored_at" : "deleted_at"]: timestamp,
-        },
-      },
-      ...(datasetSnapshotEvents.get(snapshotId) || []),
-    ]);
-    sendJson(response, 200, { snapshot, resources });
-    return;
-  }
-
-  const datasetEventsMatch = url.pathname.match(/^\/v2\/dataset-snapshots\/([^/]+)\/events$/);
-  if (datasetEventsMatch && request.method === "GET") {
-    const snapshotId = decodeURIComponent(datasetEventsMatch[1]);
-    const eventType = String(url.searchParams.get("event_type") || "").trim();
-    const actorUserId = String(url.searchParams.get("actor_user_id") || "").trim();
-    const limit = Math.max(1, Math.min(1000, Number(url.searchParams.get("limit") || "200")));
-    const offset = Math.max(0, Number(url.searchParams.get("offset") || "0"));
-    const events = (datasetSnapshotEvents.get(snapshotId) || []).filter((event) => {
-      if (eventType && event.event_type !== eventType) {
-        return false;
-      }
-      return !actorUserId || event.actor_user_id === actorUserId;
-    });
-    const page = events.slice(offset, offset + limit);
-    sendJson(response, 200, {
-      snapshot_id: snapshotId,
-      count: page.length,
-      total_count: events.length,
-      limit,
-      offset,
-      events: page,
-    });
-    return;
-  }
-
-  const datasetShareMatch = url.pathname.match(/^\/v2\/dataset-snapshots\/([^/]+)\/shares(?:\/([^/]+))?$/);
-  if (datasetShareMatch) {
-    const snapshotId = decodeURIComponent(datasetShareMatch[1]);
-    const grantId = datasetShareMatch[2] ? decodeURIComponent(datasetShareMatch[2]) : "";
-    const existing = datasetSnapshotShareGrants.get(snapshotId) || [];
-    if (request.method === "GET" && !grantId) {
-      const status = String(url.searchParams.get("status") || "").trim();
-      const grants = status ? existing.filter((grant) => grant.status === status) : existing;
-      sendJson(response, 200, { count: grants.length, grants });
-      return;
-    }
-    if (request.method === "POST" && !grantId) {
-      let body = "";
-      for await (const chunk of request) {
-        body += chunk;
-      }
-      const payload = body ? JSON.parse(body) : {};
-      const createdAt = new Date().toISOString();
-      const grant = {
-        grant_id: `dataset_snapshot_grant_mock_${existing.length + 1}`,
-        snapshot_id: snapshotId,
-        owner_user_id: "user_mobile_smoke",
-        owner_org_id: "org_research",
-        owner_role: "owner",
-        grantee_user_id: payload.grantee_user_id || null,
-        grantee_org_id: payload.grantee_org_id || null,
-        role: payload.role || "read",
-        status: "active",
-        created_by_user_id: "user_mobile_smoke",
-        created_at: createdAt,
-        updated_at: createdAt,
-        metadata: payload.metadata || { source: "mock_api" },
-      };
-      datasetSnapshotShareGrants.set(snapshotId, [grant, ...existing]);
-      datasetSnapshotEvents.set(snapshotId, [
-        {
-          event_id: `dataset_snapshot_event_mock_shared_${existing.length + 1}`,
-          snapshot_id: snapshotId,
-          actor_user_id: "user_mobile_smoke",
-          actor_org_id: "org_research",
-          event_type: "dataset_snapshot.shared",
-          ts: createdAt,
-          metadata: {
-            grant_id: grant.grant_id,
-            grantee_user_id: grant.grantee_user_id,
-            grantee_org_id: grant.grantee_org_id,
-            role: grant.role,
-          },
-        },
-        ...(datasetSnapshotEvents.get(snapshotId) || []),
-      ]);
-      sendJson(response, 201, { grant });
-      return;
-    }
-    if (request.method === "DELETE" && grantId) {
-      const updatedAt = new Date().toISOString();
-      const grants = existing.map((grant) =>
-        grant.grant_id === grantId
-          ? { ...grant, status: "revoked", revoked_at: updatedAt, updated_at: updatedAt }
-          : grant
-      );
-      datasetSnapshotShareGrants.set(snapshotId, grants);
-      const grant = grants.find((item) => item.grant_id === grantId);
-      if (!grant) {
-        sendJson(response, 404, { error: "dataset snapshot share grant not found" });
-        return;
-      }
-      datasetSnapshotEvents.set(snapshotId, [
-        {
-          event_id: `dataset_snapshot_event_mock_revoked_${grantId}`,
-          snapshot_id: snapshotId,
-          actor_user_id: "user_mobile_smoke",
-          actor_org_id: "org_research",
-          event_type: "dataset_snapshot.share_revoked",
-          ts: updatedAt,
-          metadata: {
-            grant_id: grant.grant_id,
-            grantee_user_id: grant.grantee_user_id,
-            grantee_org_id: grant.grantee_org_id,
-            role: grant.role,
-          },
-        },
-        ...(datasetSnapshotEvents.get(snapshotId) || []),
-      ]);
-      sendJson(response, 200, { grant });
-      return;
-    }
-  }
-
-  if (
-    request.method === "GET" &&
-    url.pathname === `/v2/dataset-snapshots/${datasetSnapshotFixture.snapshot_id}`
-  ) {
-    const snapshot = datasetSnapshotWithLifecycle(datasetSnapshotFixture);
-    if (snapshot.status === "deleted") {
-      sendJson(response, 404, { error: "dataset snapshot not found" });
-      return;
-    }
-    sendJson(response, 200, {
-      snapshot,
-      resources: datasetSnapshotResourcesFixture,
-    });
-    return;
-  }
-
-  for (const [snapshotId, resources] of createdDatasetSnapshotResources.entries()) {
-    if (request.method === "GET" && url.pathname === `/v2/dataset-snapshots/${snapshotId}`) {
-      const baseSnapshot = createdDatasetSnapshots.find((item) => item.snapshot_id === snapshotId);
-      const snapshot = baseSnapshot ? datasetSnapshotWithLifecycle(baseSnapshot) : null;
-      if (!snapshot || snapshot.status === "deleted") {
-        sendJson(response, 404, { error: "dataset snapshot not found" });
-        return;
-      }
-      sendJson(response, 200, { snapshot, resources });
-      return;
-    }
-  }
 
   if (request.method === "POST" && url.pathname === "/v2/bisque/search") {
     let body = "";
@@ -3592,135 +3077,6 @@ const server = http.createServer(async (request, response) => {
           updated_at: nowIso,
         },
       ],
-    });
-    return;
-  }
-
-  if (request.method === "GET" && url.pathname === "/v1/auth/session") {
-    const sessionMode = readSessionMode(request);
-    if (!sessionMode) {
-      sendJson(response, 200, { authenticated: false });
-      return;
-    }
-    sendJson(response, 200, {
-      authenticated: true,
-      username: sessionMode === "guest" ? "Mobile Smoke" : "Mock BisQue User",
-      bisque_root: bisqueRoot,
-      expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-      mode: sessionMode === "guest" ? "guest" : "bisque",
-      guest_profile:
-        sessionMode === "guest"
-          ? {
-              name: "Mobile Smoke",
-              email: "mobile.smoke@example.com",
-              affiliation: "BisQue Ultra QA",
-            }
-          : null,
-      is_admin: false,
-    });
-    return;
-  }
-
-  if (request.method === "POST" && url.pathname === "/v1/auth/login") {
-    let body = "";
-    for await (const chunk of request) {
-      body += chunk;
-    }
-    const payload = body ? JSON.parse(body) : {};
-    sendJson(
-      response,
-      200,
-      {
-        authenticated: true,
-        username: String(payload.username || "Mock BisQue User"),
-        bisque_root: bisqueRoot,
-        expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-        mode: "bisque",
-        guest_profile: null,
-        is_admin: false,
-      },
-      {
-        "Set-Cookie": `${guestCookieName}=bisque; Path=/; SameSite=Lax`,
-      }
-    );
-    return;
-  }
-
-  if (request.method === "POST" && url.pathname === "/v1/auth/logout") {
-    sendJson(
-      response,
-      200,
-      { authenticated: false },
-      {
-        "Set-Cookie": `${guestCookieName}=; Path=/; Max-Age=0; SameSite=Lax`,
-      }
-    );
-    return;
-  }
-
-  if (request.method === "GET" && url.pathname === "/v1/auth/logout/browser") {
-    response.writeHead(302, {
-      Location: browserLogoutRedirectUrl(url.searchParams.get("next")),
-      "Set-Cookie": `${guestCookieName}=; Path=/; Max-Age=0; SameSite=Lax`,
-    });
-    response.end();
-    return;
-  }
-
-  if (request.method === "POST" && url.pathname === "/v1/auth/guest") {
-    let body = "";
-    for await (const chunk of request) {
-      body += chunk;
-    }
-    const payload = body ? JSON.parse(body) : {};
-    sendJson(
-      response,
-      200,
-      {
-        authenticated: true,
-        username: String(payload.name || "Mobile Smoke"),
-        bisque_root: bisqueRoot,
-        expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-        mode: "guest",
-        guest_profile: {
-          name: String(payload.name || "Mobile Smoke"),
-          email: String(payload.email || "mobile.smoke@example.com"),
-          affiliation: String(payload.affiliation || "BisQue Ultra QA"),
-        },
-        is_admin: false,
-      },
-      {
-        "Set-Cookie": `${guestCookieName}=guest; Path=/; SameSite=Lax`,
-      }
-    );
-    return;
-  }
-
-  if (request.method === "GET" && url.pathname === "/v1/resources") {
-    sendJson(response, 200, { count: 0, resources: [] });
-    return;
-  }
-
-  if (request.method === "GET" && url.pathname === "/v1/conversations") {
-    sendJson(response, 200, {
-      count: 0,
-      conversations: [],
-      offset: 0,
-      limit: 50,
-      has_more: false,
-      next_offset: null,
-    });
-    return;
-  }
-
-  if (request.method === "GET" && url.pathname === "/v1/fun/weather/santa-barbara") {
-    sendJson(response, 200, {
-      success: false,
-      location: "Santa Barbara, CA",
-      micro_location: "Campus Point",
-      blip: "Weather is unavailable in smoke mode.",
-      summary: "Weather is unavailable in smoke mode.",
-      source: "mock",
     });
     return;
   }

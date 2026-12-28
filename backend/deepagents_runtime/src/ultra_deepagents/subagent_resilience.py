@@ -38,7 +38,7 @@ TASK_TOOL_NAME = "task"
 
 # Subagents whose work is BOUNDED (image analysis, paper review) and so should never run for
 # many minutes — a long silence from one is a hang, not progress. Only these get the per-task
-# wall-clock deadline. The COMPUTATIONAL delegates (code-runner, qwen-code-runner, builder)
+# wall-clock deadline. The COMPUTATIONAL delegates (code-runner, qwen-code-runner)
 # legitimately run 30-67 min on real training/sims (measured), so a total-time deadline would
 # false-kill them; they rely on the run-level idle watchdog + the sandbox wall-clock cap instead.
 # Failure ISOLATION (crash -> degraded) still applies to ALL subagents regardless of this set.

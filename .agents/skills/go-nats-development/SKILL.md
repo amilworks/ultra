@@ -83,7 +83,7 @@ relevant broader gate for substantive Go changes.
 - `make control-integration`: PostgreSQL/NATS gate with a curated selection.
   Inspect the selection and run newly affected tests explicitly when omitted.
 - `make control-soak`: deterministic run-control soak.
-- `make control-generate`: regenerate OpenAPI and sqlc after changing sources.
+- `make control-generate`: regenerate sqlc after changing `schema.sql` or `queries.sql`.
 - `make autonomy-gate`: cross-system qualification when the change warrants it.
 
 Use isolated test services. A test's unique stream name does not make every
@@ -93,7 +93,7 @@ coverage and skipped prerequisites; do not call unit evidence production proof.
 ## Common changes
 
 - Endpoint: owner/worker auth boundary → handler/router → store capability →
-  OpenAPI → generation → consumer normalization and behavior tests.
+  OpenAPI → consumer normalization and behavior tests.
 - Table/query: idempotent schema → schema verification/migration mirror → sqlc →
   both store implementations → caller and PostgreSQL tests.
 - Transport: inspect both languages, reconciliation and replay behavior; exercise

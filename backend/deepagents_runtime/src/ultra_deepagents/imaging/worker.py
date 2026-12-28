@@ -36,10 +36,11 @@ from ultra_deepagents.scene3d.job import run_scene3d_derive_job
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_SUBJECT = "ultra.image.jobs"
-DEFAULT_STREAM = "ULTRA_IMAGE"
+# The defaults of the control plane, which sends the jobs.
+DEFAULT_SUBJECT = "ultra.data_agent.jobs"
+DEFAULT_STREAM = "ULTRA_RUNS"
 DEFAULT_DURABLE = "ultra-image-convert-worker"
-# Redelivery cap for a failing convert job, mirroring the main data-agent worker's
+# Redelivery cap for a failing convert job, mirroring the chat worker's
 # ConsumerConfig.max_deliver. Bounds a poison job (a source that always fails to
 # convert) so it cannot loop forever. Override with ULTRA_IMGSVC_MAX_DELIVER.
 DEFAULT_MAX_DELIVER = 5
@@ -109,7 +110,7 @@ def _resolve_source_viewer_info_fn() -> Callable[[str], dict[str, Any]] | None:
 def extract_derive_pyramid_payload(envelope: dict[str, Any]) -> dict[str, Any] | None:
     """Return the derive-pyramid job params from a raw message, or None if not ours.
 
-    Accepts either a direct job dict or a Data Agent job envelope (where the
+    Accepts either a direct job dict or an image job envelope (where the
     convert params live under ``metadata`` and ``job_type`` selects the handler).
     """
     job_type = envelope.get("job_type")
@@ -386,7 +387,7 @@ async def _handle_message(
         # (criterion C4: "a poison job does not wedge the consumer forever"). Below the
         # cap we nak() for a transient retry; at the cap we term() so JetStream stops
         # redelivering this message for good, logged as a dead-letter for operators. The
-        # main data-agent worker gets this bound from ConsumerConfig.max_deliver; this
+        # chat worker gets this bound from ConsumerConfig.max_deliver; this
         # pull consumer enforces it message-side so it holds even against a pre-existing
         # server-side consumer whose config predates the cap.
         failure_class = _failure_class(exc)

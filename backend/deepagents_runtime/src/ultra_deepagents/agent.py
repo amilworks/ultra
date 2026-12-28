@@ -1,12 +1,10 @@
 from __future__ import annotations
 
-import hashlib
-import json
 import logging
 import re
 import time
 import unicodedata
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import suppress
 from copy import deepcopy
 from pathlib import Path
@@ -27,9 +25,7 @@ from langchain.agents.middleware.types import AgentMiddleware, ModelResponse
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.tools import BaseTool
 
-from ultra_deepagents.async_delegation import UltraAsyncSubagentContextMiddleware
 from ultra_deepagents.bisque.tools import build_bisque_tools
-from ultra_deepagents.builder import BUILDER_DELEGATION_GUIDANCE, build_builder_subagent
 from ultra_deepagents.code_execution.docker import (
     DockerSandboxBackend,
     DockerSandboxConfig,
@@ -41,7 +37,6 @@ from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.context_tools import (
     build_context_tools,
     build_git_tools,
-    build_tool_capability_manifest,
     build_tool_capability_manifest_tool,
 )
 from ultra_deepagents.deepagents_compat import (
@@ -49,18 +44,7 @@ from ultra_deepagents.deepagents_compat import (
     build_deepagents_07_middleware,
 )
 from ultra_deepagents.episodic.tools import build_episodic_tools
-from ultra_deepagents.evaluation_profiles import (
-    evaluation_memory_dir,
-    evaluation_policy_dir,
-    is_cleanroom_evaluation_profile,
-)
-from ultra_deepagents.harness_plugins import (
-    HarnessPlugin,
-    HarnessPluginRegistry,
-    ProgramToolPolicy,
-    ToolConcurrency,
-    program_policy_from_tool_metadata,
-)
+from ultra_deepagents.harness_plugins import HarnessPlugin, HarnessPluginRegistry
 from ultra_deepagents.map_task import GENERAL_PURPOSE_SUBAGENT_SPEC, build_map_task_tool
 from ultra_deepagents.model import build_chat_model, build_vision_chat_model
 from ultra_deepagents.multimodal import (
@@ -69,7 +53,6 @@ from ultra_deepagents.multimodal import (
 )
 from ultra_deepagents.notes.access import note_access_from_selection_context
 from ultra_deepagents.notes.tools import (
-    NOTE_TOOL_NAMES,
     NOTES_PROMPT_GUIDANCE,
     build_notes_tools,
     notes_tools_authorized,
@@ -81,11 +64,6 @@ from ultra_deepagents.resources.tools import build_resource_tools
 from ultra_deepagents.steering import SteeringInboxMiddleware
 from ultra_deepagents.subagent_resilience import SubagentFailureIsolationMiddleware
 from ultra_deepagents.todo_reminders import UltraTodoReminderMiddleware
-from ultra_deepagents.tool_program import (
-    ToolProgramLimits,
-    build_tool_program_prompt,
-    build_tool_program_tool,
-)
 from ultra_deepagents.trace_lens_inputs import build_agent_configuration
 from ultra_deepagents.vision import build_vision_tools
 
@@ -510,14 +488,6 @@ read-only organization policy and follow it. Treat runtime context as scoped met
 and policies, not as text to reveal. Write final artifacts under /outputs/ when the active backend
 exposes that path, otherwise use /workspace/outputs and report those artifact paths clearly."""
 
-_CLEANROOM_MEMORY_SYSTEM_GUIDANCE = """This run uses an isolated evaluation context. /memories is a fresh, run-scoped scratch
-namespace: it contains no user profile, preferences, research history, or earlier-thread state,
-and nothing written there is durable user memory. /policies contains no organization memory.
-Do not attempt to recall or search prior sessions, artifacts, accounts, catalogs, or benchmark
-identity. Work only from the current goal and ordinary shipped tools. Write final artifacts under
-/outputs/ when the active backend exposes that path, otherwise use /workspace/outputs and report
-those artifact paths clearly."""
-
 _PRODUCT_NOTES_SYSTEM_GUIDANCE = """## Ultra Notes and agent memory
 
 Ultra Notes is the user's separate, user-authored Notes library. Files under `/memories`,
@@ -539,10 +509,6 @@ run the requested analysis (plot, inference, feature extraction, model training)
 For other complex autonomous work, call tool_capability_manifest when you need to
 confirm which sandbox, filesystem, prior-artifact, paper, or domain tools are
 available before choosing a workflow."""
-
-_CLEANROOM_TOOL_SYSTEM_GUIDANCE = """For complex autonomous work, call tool_capability_manifest when you need to confirm
-which sandbox, filesystem, paper, or domain tools are available. Prior-session, prior-artifact,
-linked-account, and user-catalog context is intentionally unavailable for this run."""
 
 _NOTES_CONTEXT_BOUNDARY_GUIDANCE = """## Private Notes boundary
 
@@ -631,9 +597,7 @@ subagent states why the extra compute is necessary. For complex code,
 simulation, model-training, or multi-file implementation work, call
 tool_capability_manifest early. If it lists code-runner, delegate
 at least one focused verification, debugging, data-inspection, or experiment subtask
-with the task tool before the final answer. If it lists start_async_task/check_async_task,
-you may launch configured async subagents for long independent work, then check and
-reconcile their terminal status before the final answer. Use sandbox execution for
+with the task tool before the final answer. Use sandbox execution for
 code, statistics, image-analysis scripts, and reproducibility checks. Prefer measurable
 claims, cite uncertainty, and keep intermediate files inspectable.
 
@@ -1495,70 +1459,6 @@ def ensure_ultra_harness_profile() -> None:
     _ULTRA_HARNESS_PROFILE_REGISTERED = True
 
 
-_PROGRAM_CONTEXT_TOOLS = {
-    "artifact_manifest": ToolConcurrency.PARALLEL,
-    "stage_artifact_for_analysis": ToolConcurrency.EXCLUSIVE,
-    "stage_uploaded_files_for_analysis": ToolConcurrency.EXCLUSIVE,
-}
-_PROGRAM_PAPER_TOOLS = {
-    "ingest_arxiv_paper": ToolConcurrency.EXCLUSIVE,
-    "ingest_pdf_resource": ToolConcurrency.EXCLUSIVE,
-    "paper_manifest": ToolConcurrency.PARALLEL,
-    "search_paper": ToolConcurrency.PARALLEL,
-    "read_paper_pages": ToolConcurrency.PARALLEL,
-    "read_paper_section": ToolConcurrency.PARALLEL,
-    "bind_paper_text_literal": ToolConcurrency.PARALLEL,
-    "render_paper_page": ToolConcurrency.EXCLUSIVE,
-}
-_PROGRAM_BISQUE_TOOLS = {
-    "bisque_search_resources": ToolConcurrency.PARALLEL,
-    "bisque_dataset_members": ToolConcurrency.PARALLEL,
-    "bisque_image_annotations": ToolConcurrency.PARALLEL,
-    "bisque_dataset_annotation_summary": ToolConcurrency.PARALLEL,
-    "bisque_download_resource": ToolConcurrency.EXCLUSIVE,
-    "bisque_module_runs": ToolConcurrency.PARALLEL,
-}
-_PROGRAM_EPISODIC_TOOLS = {
-    "search_past_research": ToolConcurrency.PARALLEL,
-}
-_PROGRAM_RESOURCE_TOOLS = {
-    "search_resources": ToolConcurrency.PARALLEL,
-    "stage_resource_for_analysis": ToolConcurrency.EXCLUSIVE,
-}
-_PROGRAM_GIT_TOOLS = {
-    "stage_git_repo_for_analysis": ToolConcurrency.EXCLUSIVE,
-}
-_PROGRAM_JSON_OBJECT_SCHEMA = {"type": "object"}
-
-
-def _program_policies(
-    tools: Sequence[Any],
-    modes: Mapping[str, ToolConcurrency],
-) -> tuple[ProgramToolPolicy, ...]:
-    policies: list[ProgramToolPolicy] = []
-    for tool_object in tools:
-        name = str(getattr(tool_object, "name", "") or "").strip()
-        concurrency = modes.get(name)
-        if concurrency is None:
-            continue
-        policies.append(
-            ProgramToolPolicy(
-                tool_name=name,
-                concurrency=concurrency,
-                result_schema=_PROGRAM_JSON_OBJECT_SCHEMA,
-            )
-        )
-    return tuple(policies)
-
-
-def _custom_program_policies(tools: Sequence[Any]) -> tuple[ProgramToolPolicy, ...]:
-    return tuple(
-        policy
-        for tool_object in tools
-        if (policy := program_policy_from_tool_metadata(tool_object)) is not None
-    )
-
-
 def build_subagents(
     paper_tools: Sequence[BaseTool | Any] | None = None,
     *,
@@ -1638,65 +1538,6 @@ def build_subagents(
             )
         subagent["middleware"] = subagent_middleware
     return subagents
-
-
-def build_async_subagents(
-    settings: RuntimeSettings,
-    *,
-    context: AgentRunContext | None = None,
-) -> list[dict[str, Any]]:
-    """Configured remote/background Deep Agents subagents.
-
-    These are intentionally operator-configured rather than inferred from a
-    prompt. Deep Agents routes specs with ``graph_id`` through
-    AsyncSubAgentMiddleware, which exposes start/check/update/cancel/list tools.
-    """
-    if not _should_register_async_delegation_subagents(context):
-        return []
-    return [
-        _normalize_configured_async_subagent(spec, index=index)
-        for index, spec in enumerate(settings.async_subagents)
-    ]
-
-
-def _normalize_configured_async_subagent(spec: Any, *, index: int) -> dict[str, Any]:
-    if not isinstance(spec, dict):
-        raise ValueError(f"RuntimeSettings.async_subagents[{index}] must be an object")
-    prefix = f"RuntimeSettings.async_subagents[{index}]"
-    normalized = dict(spec)
-    normalized["name"] = _required_configured_async_subagent_string(
-        spec,
-        "name",
-        prefix=prefix,
-    )
-    normalized["description"] = _required_configured_async_subagent_string(
-        spec,
-        "description",
-        prefix=prefix,
-    )
-    normalized["graph_id"] = _required_configured_async_subagent_string(
-        spec,
-        "graph_id",
-        prefix=prefix,
-    )
-    return normalized
-
-
-def _required_configured_async_subagent_string(
-    spec: dict[str, Any],
-    field: str,
-    *,
-    prefix: str,
-) -> str:
-    if field not in spec or spec[field] is None:
-        raise ValueError(f"{prefix}.{field} is required")
-    value = spec[field]
-    if not isinstance(value, str):
-        raise ValueError(f"{prefix}.{field} must be a non-empty string")
-    value = value.strip()
-    if not value:
-        raise ValueError(f"{prefix}.{field} is required")
-    return value
 
 
 def _filter_tools_by_name(
@@ -1835,15 +1676,6 @@ def looks_dynamical_system_rigor_goal(goal: str) -> bool:
     return False
 
 
-def looks_quantitative_rigor_goal(goal: str) -> bool:
-    """Compatibility wrapper for the legacy runner import.
-
-    Despite the historical name, this now gates only the dynamical-systems
-    Pro contract. New callers should use ``looks_dynamical_system_rigor_goal``.
-    """
-    return looks_dynamical_system_rigor_goal(goal)
-
-
 def request_classification_text(text: str) -> str:
     """Normalize request text before keyword-based contract classification.
 
@@ -1873,73 +1705,14 @@ def _should_register_scoped_delegation_subagents(context: AgentRunContext | None
     return looks_scoped_delegation_goal(context.goal)
 
 
-def _should_register_async_delegation_subagents(context: AgentRunContext | None) -> bool:
-    if context is None:
-        return False
-    if is_cleanroom_evaluation_profile(context.evaluation_profile):
-        return False
-    goal = str(context.goal or "")
-    if looks_report_only_rarespot_goal(goal):
-        return False
-    lowered = " ".join(goal.lower().split())
-    if any(
-        token in lowered
-        for token in (
-            "rarespot",
-            "prairie dog",
-            "prairie dogs",
-            "burrow",
-            "burrows",
-        )
-    ):
-        return False
-    return any(
-        token in lowered
-        for token in (
-            "analy",
-            "async",
-            "background",
-            "code",
-            "debug",
-            "delegate",
-            "experiment",
-            "long-running",
-            "metric",
-            "model",
-            "plot",
-            "reproduc",
-            "script",
-            "simulation",
-            "statistics",
-            "train",
-            "workflow",
-        )
-    )
-
-
 def build_system_prompt(
     settings: RuntimeSettings,
     context: AgentRunContext | None = None,
     *,
     extension_sections: Sequence[str] = (),
 ) -> str:
-    cleanroom = bool(
-        context is not None and is_cleanroom_evaluation_profile(context.evaluation_profile)
-    )
-    system_prompt = SYSTEM_PROMPT
-    if cleanroom:
-        system_prompt = system_prompt.replace(
-            _DURABLE_MEMORY_SYSTEM_GUIDANCE,
-            _CLEANROOM_MEMORY_SYSTEM_GUIDANCE,
-            1,
-        )
-        system_prompt = system_prompt.replace(
-            _DURABLE_CATALOG_SYSTEM_GUIDANCE,
-            _CLEANROOM_TOOL_SYSTEM_GUIDANCE,
-            1,
-        )
     sections = [
-        system_prompt.strip(),
+        SYSTEM_PROMPT.strip(),
         WRITING_GUIDANCE.strip(),
         MATH_FORMATTING_GUIDANCE.strip(),
         PLOT_WORKFLOW_GUIDANCE.strip(),
@@ -1948,9 +1721,8 @@ def build_system_prompt(
     ]
     if not settings.model_supports_multimodal:
         sections.append(TEXT_ONLY_ARTIFACT_GUIDANCE.strip())
-    if not cleanroom:
-        sections.append(PRIOR_ARTIFACT_GUIDANCE.strip())
-        sections.append(UPLOADED_FILE_GUIDANCE.strip())
+    sections.append(PRIOR_ARTIFACT_GUIDANCE.strip())
+    sections.append(UPLOADED_FILE_GUIDANCE.strip())
     # Only advertise domain workflows when they apply to this run; otherwise the
     # model carries hundreds of tokens of instructions for tools it does not
     # have. Paper guidance keys on _should_register_paper_tools; BisQue guidance
@@ -1960,16 +1732,15 @@ def build_system_prompt(
     # Only advertise the BisQue tools when they are actually registered for this
     # run; otherwise the model is told to call tools it does not have (the
     # reported "bisque_module_runs is not among the registered tools" failure).
-    # Ultra Resources guidance rides with the catalog tools it describes: never in a
-    # cleanroom, and only when search_resources is registered for the run, so the
-    # model is never told to call (or link through) a tool it does not have.
-    if not cleanroom and (context is None or _should_register_resource_tools(context)):
+    # Ultra Resources guidance rides with the catalog tools it describes: only when
+    # search_resources is registered for the run, so the model is never told to call
+    # (or link through) a tool it does not have.
+    if context is None or _should_register_resource_tools(context):
         sections.append(ULTRA_RESOURCE_GUIDANCE.strip())
-    if not cleanroom:
-        if context is None or _should_register_bisque_tools(context):
-            sections.append(BISQUE_GUIDANCE.strip())
-        else:
-            sections.append(BISQUE_UNLINKED_HINT.strip())
+    if context is None or _should_register_bisque_tools(context):
+        sections.append(BISQUE_GUIDANCE.strip())
+    else:
+        sections.append(BISQUE_UNLINKED_HINT.strip())
     if context is None or _should_register_episodic_tools(context):
         sections.append(EPISODIC_GUIDANCE.strip())
     # Advertise the vision-reasoner only when it is actually registered for the run,
@@ -1979,14 +1750,7 @@ def build_system_prompt(
         sections.append(OCR_DELEGATION_GUIDANCE)
     if context is not None and _should_register_qwen_code_runner(context, settings):
         sections.append(QWEN_CODE_DELEGATION_GUIDANCE)
-    # Advertise the Builder's delegation discipline only when it is enabled (and thus
-    # registered): hand heavy/iterative coding to the Builder EARLY with the goal + data
-    # paths instead of debugging inline in the coordinator's own context. Two live traces
-    # motivated this: a 527K-token over-prep run, then a 6.7M-token livelock in which the
-    # coordinator drove 155 inline code-runner calls instead of delegating the loop.
-    if settings.builder_enabled:
-        sections.append(BUILDER_DELEGATION_GUIDANCE)
-    # Extension SDKs are deterministic for a frozen plugin surface. Per-run
+    # Plugin sections are deterministic for a frozen plugin surface. Per-run
     # identity, resources, and time are appended by middleware instead, so the
     # expensive static prefix remains cacheable and appears exactly once.
     sections.extend(section.strip() for section in extension_sections if section.strip())
@@ -2576,18 +2340,9 @@ def build_agent_backend(
     thread_id: str | None = None,
     org_id: str | None = None,
     run_id: str | None = None,
-    evaluation_profile: str = "",
 ) -> CompositeBackend:
     """Route sandbox execution separately from durable agent files."""
-    cleanroom = is_cleanroom_evaluation_profile(evaluation_profile)
-    if cleanroom:
-        memory_root = evaluation_memory_dir(
-            settings.memory_root,
-            evaluation_profile,
-            run_id or "",
-        )
-    else:
-        memory_root = resolve_user_memory_root(settings, user_id, thread_id=thread_id)
+    memory_root = resolve_user_memory_root(settings, user_id, thread_id=thread_id)
     artifact_root = Path(artifact_dir) if artifact_dir is not None else Path(settings.artifact_root)
     memory_root.mkdir(parents=True, exist_ok=True)
     artifact_root.mkdir(parents=True, exist_ok=True)
@@ -2603,11 +2358,7 @@ def build_agent_backend(
     skills_root = resolve_skills_root(settings)
     if skills_root is not None:
         routes["/skills/"] = FilesystemBackend(skills_root, virtual_mode=True)
-    policies_root = (
-        evaluation_policy_dir(settings.memory_root, evaluation_profile, run_id or "")
-        if cleanroom
-        else resolve_org_policies_root(settings, org_id)
-    )
+    policies_root = resolve_org_policies_root(settings, org_id)
     policies_root.mkdir(parents=True, exist_ok=True)
     routes["/policies/"] = FilesystemBackend(policies_root, virtual_mode=True)
 
@@ -2630,7 +2381,6 @@ def _build_notes_context_agent(
     tools: Sequence[BaseTool | Any] | None,
     context: AgentRunContext,
     checkpointer: Any | None,
-    surface_attestation_sink: Callable[[dict[str, str]], None] | None,
     trace_surface_sink: Callable[[dict[str, Any]], None] | None,
     steering_inbox: Any | None,
 ) -> Any:
@@ -2677,21 +2427,6 @@ def _build_notes_context_agent(
     if not settings.model_supports_multimodal:
         middleware.append(TextOnlyMultimodalMiddleware())
 
-    manifest = build_tool_capability_manifest(
-        note_tools,
-        available_subagents=[],
-        available_async_subagents=[],
-        compute_resources={},
-    )
-    if surface_attestation_sink is not None:
-        surface_attestation_sink(
-            {
-                "surface_source": "build_notes_context_agent",
-                "domain_tool_manifest_sha256": _agent_surface_sha256(manifest),
-                "full_tool_manifest_sha256": _agent_surface_sha256(manifest),
-                "system_prompt_sha256": hashlib.sha256(system_prompt.encode("utf-8")).hexdigest(),
-            }
-        )
     if trace_surface_sink is not None:
         with suppress(Exception):
             trace_surface_sink(
@@ -2700,8 +2435,6 @@ def _build_notes_context_agent(
                     provider_id=settings.model_provider_id,
                     registered_tools=note_tools,
                     subagents=[],
-                    async_subagent_count=0,
-                    builder_enabled=False,
                     declared_memory_count=0,
                     declared_policy_count=0,
                     declared_skill_count=0,
@@ -2786,7 +2519,6 @@ def build_research_agent(
     tools: Sequence[BaseTool | Any] | None = None,
     context: AgentRunContext | None = None,
     checkpointer: Any | None = None,
-    surface_attestation_sink: Callable[[dict[str, str]], None] | None = None,
     trace_surface_sink: Callable[[dict[str, Any]], None] | None = None,
     steering_inbox: Any | None = None,
 ) -> Any:
@@ -2811,13 +2543,9 @@ def build_research_agent(
             # Defense in depth: the Notes-only builder also ignores this value,
             # but do not propagate durable state into that privacy boundary.
             checkpointer=None,
-            surface_attestation_sink=surface_attestation_sink,
             trace_surface_sink=trace_surface_sink,
             steering_inbox=None,
         )
-    cleanroom = bool(
-        context is not None and is_cleanroom_evaluation_profile(context.evaluation_profile)
-    )
     resolved_backend = backend
     skills_sources: list[str] | None = None
     if resolved_backend is None and workspace_dir is not None:
@@ -2829,7 +2557,6 @@ def build_research_agent(
             thread_id=context.thread_id if context is not None else None,
             org_id=context.org_id if context is not None else None,
             run_id=context.run_id if context is not None else None,
-            evaluation_profile=context.evaluation_profile if context is not None else "",
         )
         # Skills ride the /skills/ route of the backend we just built; a
         # caller-supplied backend has no such route, so sources stay unset.
@@ -2877,9 +2604,7 @@ def build_research_agent(
         middleware.append(TextOnlyMultimodalMiddleware())
 
     caller_tools = list(tools or [])
-    context_tools = (
-        [] if cleanroom else build_context_tools(upload_roots=settings.rarespot_upload_roots)
-    )
+    context_tools = build_context_tools(upload_roots=settings.rarespot_upload_roots)
     paper_tools = (
         build_paper_tools(
             upload_roots=settings.rarespot_upload_roots,
@@ -2913,85 +2638,21 @@ def build_research_agent(
     )
     plugin_registry = HarnessPluginRegistry(
         (
-            HarnessPlugin(
-                name="caller",
-                order=0,
-                tools=tuple(caller_tools),
-                program_tools=(
-                    _custom_program_policies(caller_tools) if settings.tool_program_enabled else ()
-                ),
-            ),
-            HarnessPlugin(
-                name="context",
-                order=10,
-                tools=tuple(context_tools),
-                program_tools=(
-                    _program_policies(context_tools, _PROGRAM_CONTEXT_TOOLS)
-                    if settings.tool_program_enabled
-                    else ()
-                ),
-            ),
-            HarnessPlugin(
-                name="papers",
-                order=20,
-                tools=tuple(paper_tools),
-                program_tools=(
-                    _program_policies(paper_tools, _PROGRAM_PAPER_TOOLS)
-                    if settings.tool_program_enabled
-                    else ()
-                ),
-            ),
-            HarnessPlugin(
-                name="bisque",
-                order=30,
-                tools=tuple(bisque_tools),
-                program_tools=(
-                    _program_policies(bisque_tools, _PROGRAM_BISQUE_TOOLS)
-                    if settings.tool_program_enabled
-                    else ()
-                ),
-            ),
-            HarnessPlugin(
-                name="episodic",
-                order=40,
-                tools=tuple(episodic_tools),
-                program_tools=(
-                    _program_policies(episodic_tools, _PROGRAM_EPISODIC_TOOLS)
-                    if settings.tool_program_enabled
-                    else ()
-                ),
-            ),
-            HarnessPlugin(
-                name="resources",
-                order=50,
-                tools=tuple(resource_tools),
-                program_tools=(
-                    _program_policies(resource_tools, _PROGRAM_RESOURCE_TOOLS)
-                    if settings.tool_program_enabled
-                    else ()
-                ),
-            ),
+            HarnessPlugin(name="caller", order=0, tools=tuple(caller_tools)),
+            HarnessPlugin(name="context", order=10, tools=tuple(context_tools)),
+            HarnessPlugin(name="papers", order=20, tools=tuple(paper_tools)),
+            HarnessPlugin(name="bisque", order=30, tools=tuple(bisque_tools)),
+            HarnessPlugin(name="episodic", order=40, tools=tuple(episodic_tools)),
+            HarnessPlugin(name="resources", order=50, tools=tuple(resource_tools)),
             HarnessPlugin(
                 name="notes",
                 order=55,
                 tools=tuple(note_tools),
-                # Notes are coordinator-only and therefore deliberately have no
-                # tool-program policy.
                 prompt_sections=(NOTES_PROMPT_GUIDANCE,) if note_tools else (),
             ),
-            HarnessPlugin(
-                name="git",
-                order=60,
-                tools=tuple(git_tools),
-                program_tools=(
-                    _program_policies(git_tools, _PROGRAM_GIT_TOOLS)
-                    if settings.tool_program_enabled
-                    else ()
-                ),
-            ),
+            HarnessPlugin(name="git", order=60, tools=tuple(git_tools)),
         )
     )
-    resolved_tools = list(plugin_registry.freeze().tools)
     vision_tools = (
         build_vision_tools(
             settings,
@@ -3025,7 +2686,6 @@ def build_research_agent(
     # coding delegate (in the 6.7M-token livelock, code-runner owned 69% of the
     # spend — the amnesia has to be fixed where the loop actually runs). One shared
     # instance: the ledger is per-run state and the read path is mtime-cached.
-    ledger_middleware: UltraAttemptLedgerMiddleware | None = None
     if workspace_dir is not None:
         ledger_middleware = UltraAttemptLedgerMiddleware(attempt_ledger_path(Path(workspace_dir)))
         middleware.append(ledger_middleware)
@@ -3033,50 +2693,13 @@ def build_research_agent(
         for subagent in subagents:
             if subagent.get("name") in coding_delegates:
                 subagent.setdefault("middleware", []).append(ledger_middleware)
-    # The Builder: a model-agnostic autonomous-coding sub-coordinator (a full deep agent
-    # with its own GoalLoop + recursion cap) the coordinator delegates a verify-driven
-    # GOAL to, so iterative build/debug loops run in ITS isolated context instead of
-    # accumulating inline in the coordinator.
-    #
-    # CLEANUP CANDIDATE (2026-07-01): DISABLED by default (settings.builder_enabled=False)
-    # after a live A/B on the comp-bio task — it worked but concentrated ~92% of the run's
-    # tokens in its isolated context for little net gain over the plain coordinator +
-    # code-runner path (which the progress-stall guard already protects). This whole
-    # block, build_builder_subagent, BUILDER_DELEGATION_GUIDANCE, and the builder_*
-    # settings are removable if the Builder stays off. Returns None when disabled, so
-    # this is a no-op wire today; kept behind the flag for a future A/B.
-    builder_tools = [
-        tool
-        for tool in resolved_tools
-        if str(getattr(tool, "name", "") or "").strip() not in NOTE_TOOL_NAMES
-    ]
-    builder_subagent = build_builder_subagent(
-        settings,
-        tools=builder_tools,
-        backend=resolved_backend,
-        vision_tools=vision_tools,
-        # The Builder is a pre-compiled CompiledSubAgent, so deepagents does NOT inherit
-        # the coordinator's permissions onto it — pass the same memory denies explicitly
-        # so the Builder lead + its worker cannot write /policies, /skills, /memories.
-        permissions=resolved_permissions,
-        extra_middleware=[ledger_middleware] if ledger_middleware is not None else None,
-    )
-    if builder_subagent is not None:
-        subagents = [*subagents, builder_subagent]
-    async_subagents = build_async_subagents(settings, context=context)
-    if async_subagents:
-        middleware.append(UltraAsyncSubagentContextMiddleware(async_subagents))
-    # map_task: deterministic batched dispatch over the run's LOCAL subagents
-    # (async subagents are not mappable). Raw specs are enriched here with the
-    # run's resolved model — the same precondition create_deep_agent satisfies
-    # before compiling them for the task tool — plus a synthetic
-    # general-purpose entry so generic analysis batches always have a target.
+    # map_task: deterministic batched dispatch over the run's subagents. Raw specs
+    # are enriched here with the run's resolved model — the same precondition
+    # create_deep_agent satisfies before compiling them for the task tool — plus a
+    # synthetic general-purpose entry so generic analysis batches always have a target.
     map_model = model or build_chat_model(settings)
     mappable_specs: list[dict[str, Any]] = []
     for spec in subagents:
-        if "runnable" in spec:
-            mappable_specs.append(spec)
-            continue
         enriched = dict(spec)
         enriched.setdefault("model", map_model)
         enriched.setdefault("tools", [])
@@ -3096,33 +2719,11 @@ def build_research_agent(
             tools=(map_task_tool,),
         )
     )
-    program_surface = plugin_registry.freeze()
-    if settings.tool_program_enabled and program_surface.program_tools:
-        tool_program_tool = build_tool_program_tool(
-            program_surface.program_tools,
-            limits=ToolProgramLimits(
-                max_operations=settings.tool_program_max_operations,
-                max_concurrency=min(
-                    settings.tool_program_max_concurrency,
-                    settings.tool_program_max_operations,
-                ),
-            ),
-        )
-        plugin_registry.register(
-            HarnessPlugin(
-                name="tool-program",
-                order=80,
-                tools=(tool_program_tool,),
-                prompt_sections=(build_tool_program_prompt(program_surface.program_sdk),),
-            )
-        )
-    resolved_surface = plugin_registry.freeze()
-    resolved_tools = list(resolved_surface.tools)
+    resolved_tools = list(plugin_registry.freeze().tools)
     compute_resources = sandbox_compute_resources(settings)
     capability_manifest_tool = build_tool_capability_manifest_tool(
         resolved_tools,
         available_subagents=manifest_subagents,
-        available_async_subagents=async_subagents,
         compute_resources=compute_resources,
     )
     plugin_registry.register(
@@ -3132,36 +2733,13 @@ def build_research_agent(
             tools=(capability_manifest_tool,),
         )
     )
-    registered_surface = plugin_registry.freeze()
-    registered_tools = list(registered_surface.tools)
-    domain_manifest = build_tool_capability_manifest(
-        registered_tools,
-        available_subagents=manifest_subagents,
-        available_async_subagents=async_subagents,
-        compute_resources=compute_resources,
-    )
-    full_manifest = build_tool_capability_manifest(
-        registered_tools,
-        available_subagents=manifest_subagents,
-        available_async_subagents=async_subagents,
-        compute_resources=compute_resources,
-    )
+    surface = plugin_registry.freeze()
+    resolved_tools = list(surface.tools)
     system_prompt = build_system_prompt(
         settings,
         context,
-        extension_sections=registered_surface.prompt_sections,
+        extension_sections=surface.prompt_sections,
     )
-    if surface_attestation_sink is not None:
-        surface_attestation_sink(
-            {
-                "surface_source": "build_research_agent",
-                "domain_tool_manifest_sha256": _agent_surface_sha256(domain_manifest),
-                "full_tool_manifest_sha256": _agent_surface_sha256(full_manifest),
-                "system_prompt_sha256": hashlib.sha256(system_prompt.encode("utf-8")).hexdigest(),
-            }
-        )
-    resolved_tools = registered_tools
-    all_subagents = [*subagents, *async_subagents]
 
     if trace_surface_sink is not None:
         # Local diagnostics must not affect agent construction. Do not log
@@ -3174,17 +2752,11 @@ def build_research_agent(
                     provider_id=settings.model_provider_id,
                     registered_tools=resolved_tools,
                     subagents=subagents,
-                    async_subagent_count=len(async_subagents),
-                    builder_enabled=settings.builder_enabled,
-                    declared_memory_count=(
-                        0
-                        if cleanroom
-                        else sum(path.startswith("/memories/") for path in MEMORY_PATHS)
+                    declared_memory_count=sum(
+                        path.startswith("/memories/") for path in MEMORY_PATHS
                     ),
-                    declared_policy_count=(
-                        0
-                        if cleanroom
-                        else sum(path.startswith("/policies/") for path in MEMORY_PATHS)
+                    declared_policy_count=sum(
+                        path.startswith("/policies/") for path in MEMORY_PATHS
                     ),
                     declared_skill_count=len(skills_sources or ()),
                 )
@@ -3201,25 +2773,14 @@ def build_research_agent(
         tools=resolved_tools,
         system_prompt=system_prompt,
         context_schema=AgentRunContext,
-        subagents=all_subagents,
+        subagents=subagents,
         skills=skills_sources,
         backend=resolved_backend,
-        memory=[] if cleanroom else MEMORY_PATHS,
+        memory=MEMORY_PATHS,
         permissions=resolved_permissions,
         middleware=middleware,
         checkpointer=checkpointer,
     )
-
-
-def _agent_surface_sha256(value: Any) -> str:
-    encoded = json.dumps(
-        value,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-        allow_nan=False,
-    ).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
 
 
 def _should_register_paper_tools(context: AgentRunContext | None) -> bool:
@@ -3238,8 +2799,6 @@ def _has_ingested_papers(context: AgentRunContext) -> bool:
 
 def _should_register_bisque_tools(context: AgentRunContext | None) -> bool:
     if context is None:
-        return False
-    if is_cleanroom_evaluation_profile(context.evaluation_profile):
         return False
     if _has_bisque_account_binding(context):
         return True
@@ -3303,8 +2862,6 @@ def _should_register_episodic_tools(context: AgentRunContext | None) -> bool:
     search and skip the tool to keep their tool surface lean."""
     if context is None:
         return False
-    if is_cleanroom_evaluation_profile(context.evaluation_profile):
-        return False
     return bool(str(context.user_id or "").strip())
 
 
@@ -3315,8 +2872,6 @@ def _should_register_resource_tools(context: AgentRunContext | None) -> bool:
     an identity have no catalog to search and skip the tools."""
     if context is None:
         return False
-    if is_cleanroom_evaluation_profile(context.evaluation_profile):
-        return False
     return bool(str(context.user_id or "").strip())
 
 
@@ -3326,6 +2881,6 @@ def _should_register_notes_tools(
 ) -> bool:
     """Notes are explicit, leased, coordinator-only private context."""
 
-    if context is None or is_cleanroom_evaluation_profile(context.evaluation_profile):
+    if context is None:
         return False
     return notes_tools_authorized(settings, context)

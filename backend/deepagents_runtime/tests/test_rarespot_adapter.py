@@ -9,16 +9,20 @@ with synthetic inputs.
 
 from __future__ import annotations
 
+import ast
 import base64
 import hashlib
 import json
 import os
-import subprocess
+import platform
 import threading
 import xml.etree.ElementTree as ET
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import takewhile
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 import yaml
@@ -26,26 +30,35 @@ from ultra_deepagents.rarespot.tiling import build_sliding_tiles
 from ultra_deepagents.training.adapters import MaterializeContext, TrainContext
 from ultra_deepagents.training.gt2_census import layer_boxes, select_gt_layer
 from ultra_deepagents.training.phash import PHASH_KERNEL
-from ultra_deepagents.training.rarespot_adapter import (
-    GRAY_FILL_RGB,
+from ultra_deepagents.training.rarespot import evaluate as evaluate_module
+from ultra_deepagents.training.rarespot import finetune as finetune_module
+from ultra_deepagents.training.rarespot.adapter import RareSpotAdapter
+from ultra_deepagents.training.rarespot.evaluate import yolov5_revision
+from ultra_deepagents.training.rarespot.finetune import (
     HYP_PATH,
-    BisqueFrameSource,
-    LeakageCheckRefused,
-    LocalDirectoryFrameSource,
-    RareSpotAdapter,
-    assemble_detection_metrics,
-    bn_freeze_patch_source,
+    assemble_finetune_dataset,
     build_finetune_command,
-    match_operating_point,
-    parse_val_output,
-    reconcile_class,
 )
+from ultra_deepagents.training.rarespot.frames import (
+    BisqueFrameSource,
+    LocalDirectoryFrameSource,
+    resolve_frame_source,
+)
+from ultra_deepagents.training.rarespot.metrics import (
+    assemble_detection_metrics,
+    match_operating_point,
+    parse_runtime,
+    parse_val_output,
+)
+from ultra_deepagents.training.rarespot.splits import LeakageCheckRefused
+from ultra_deepagents.training.rarespot.tiles import GRAY_FILL_RGB, reconcile_class
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 TEST_PRAIRIE = REPO_ROOT / "test-prairie"
 FRAME = "EnrNE_Day2_Run1__0211"
 
-pytestmark = pytest.mark.skipif(
+# The survey frames are not in the repository; everything else runs without them.
+needs_survey_frames = pytest.mark.skipif(
     not (TEST_PRAIRIE / f"{FRAME}.JPG").is_file(),
     reason="test-prairie fixtures not present",
 )
@@ -81,6 +94,7 @@ def materialized(tmp_path_factory) -> tuple[dict, Path]:
 # -------------------------------------------------------------- frame source
 
 
+@needs_survey_frames
 def test_local_directory_frame_source_lists_gt_frames() -> None:
     source = LocalDirectoryFrameSource(TEST_PRAIRIE)
     frames = source.list_frames()
@@ -341,7 +355,7 @@ def test_resolve_frame_source_routes_bisque_with_params(monkeypatch, tmp_path) -
         params={"frame_source": "bisque", "frame_source_dir": str(tmp_path / "cache")},
         workdir=tmp_path,
     )
-    source = RareSpotAdapter()._resolve_frame_source(ctx)
+    source = resolve_frame_source(ctx)
     assert isinstance(source, BisqueFrameSource)
     assert source._cache_dir == tmp_path / "cache"
 
@@ -349,6 +363,7 @@ def test_resolve_frame_source_routes_bisque_with_params(monkeypatch, tmp_path) -
 # ------------------------------------------------------------ materialization
 
 
+@needs_survey_frames
 def test_materialize_emits_standard_item_with_exif_and_identity(materialized) -> None:
     manifest, _ = materialized
     assert manifest["model_key"] == "yolov5_rarespot"
@@ -377,6 +392,7 @@ def test_materialize_emits_standard_item_with_exif_and_identity(materialized) ->
     assert item["source_ref"]["frame_stem"] == FRAME
 
 
+@needs_survey_frames
 def test_materialize_selects_gt2_and_matches_census_counts(materialized) -> None:
     manifest, _ = materialized
     item = manifest["items"][0]
@@ -392,6 +408,7 @@ def test_materialize_selects_gt2_and_matches_census_counts(materialized) -> None
     assert len(item["metadata"]["ignore_boxes"]) == expected["prairie_dog_in_burrow"]
 
 
+@needs_survey_frames
 def test_materialize_tiles_full_frame_and_labels_only_model_classes(materialized) -> None:
     manifest, workdir = materialized
     item = manifest["items"][0]
@@ -409,6 +426,7 @@ def test_materialize_tiles_full_frame_and_labels_only_model_classes(materialized
     assert class_ids <= {0, 1}  # nc=2; no third class ever reaches the trainer
 
 
+@needs_survey_frames
 def test_pdib_boxes_became_gray_ignore_regions_with_no_label_rows(materialized) -> None:
     from PIL import Image
 
@@ -452,6 +470,7 @@ def test_pdib_boxes_became_gray_ignore_regions_with_no_label_rows(materialized) 
     assert checked > 0, "no pdib box landed strictly inside a tile - fixture assumption broke"
 
 
+@needs_survey_frames
 def test_ignore_sidecar_is_folded_into_gt_label_sha(materialized) -> None:
     manifest, _ = materialized
     item = manifest["items"][0]
@@ -629,8 +648,7 @@ def test_leakage_refuses_missing_inventory_config() -> None:
 # ---------------------------------------------------------- two-pass (pure)
 
 
-def test_parse_val_output_reads_the_vendored_table() -> None:
-    text = """
+VAL_OUTPUT = """
 val: data=/tmp/gold.yaml, weights=['w.pt'], conf_thres=0.001
                  Class     Images     Labels          P          R     mAP@.5 mAP@.5:.95
                    all        176         29      0.905      0.897      0.937      0.554
@@ -638,7 +656,10 @@ val: data=/tmp/gold.yaml, weights=['w.pt'], conf_thres=0.001
                 burrow        176         19       0.91       0.89       0.92       0.51
 Speed: 0.2ms pre-process, 5.1ms inference, 1.0ms NMS per image
 """
-    parsed = parse_val_output(text, class_names=["prairie_dog", "burrow"])
+
+
+def test_parse_val_output_reads_the_vendored_table() -> None:
+    parsed = parse_val_output(VAL_OUTPUT, class_names=["prairie_dog", "burrow"])
     assert parsed["map50"] == pytest.approx(0.937)
     assert parsed["map50_95"] == pytest.approx(0.554)
     assert parsed["labels"] == 29
@@ -738,6 +759,7 @@ def test_assemble_detection_metrics_empty_held_out_contract() -> None:
         operating_point={"conf": 0.25, "iou": 0.45},
         passes=3,
         wall_clock_s=12.5,
+        runtime={"torch": "2.3.1+cu121", "device": "NVIDIA H200", "yolov5": "0123456789ab"},
     )
     assert metrics["schema"] == "detection.v1"
     held_out = metrics["per_slice"]["held_out_test"]
@@ -754,7 +776,12 @@ def test_assemble_detection_metrics_empty_held_out_contract() -> None:
     assert aggregate["map50"] == pytest.approx(0.9)  # single populated slice
     assert aggregate["fp_per_empty_frame"] == 0.02
     assert aggregate["operating_point"] == {"conf": 0.25, "iou": 0.45}
-    assert metrics["eval"] == {"passes": 3, "kernel": "yolov5_two_pass/v1", "wall_clock_s": 12.5}
+    assert metrics["eval"] == {
+        "passes": 3,
+        "kernel": "yolov5_two_pass/v1",
+        "wall_clock_s": 12.5,
+        "runtime": {"torch": "2.3.1+cu121", "device": "NVIDIA H200", "yolov5": "0123456789ab"},
+    }
 
 
 def test_assemble_detection_metrics_fully_empty_gold() -> None:
@@ -773,6 +800,79 @@ def test_assemble_detection_metrics_fully_empty_gold() -> None:
         row = metrics["per_class"][class_name]
         assert row["predicted_count"] == 0 and row["label_count"] == 0
     assert metrics["eval"]["passes"] == 0
+
+
+@pytest.mark.parametrize("gpu", ["NVIDIA H200", None])
+def test_a_benchmark_records_the_runtime_it_was_measured_on(gpu, tmp_path, monkeypatch) -> None:
+    """The line about PyTorch and the device comes from YOLOv5's own select_device,
+    run on a stand-in for torch, which is not installed here."""
+    vendored = REPO_ROOT / "third_party" / "yolov5"
+    source = (vendored / "utils" / "torch_utils.py").read_text(encoding="utf-8")
+    select = next(n for n in ast.parse(source).body if getattr(n, "name", "") == "select_device")
+    printed: list[str] = []
+    scope = {
+        "os": os,
+        "platform": platform,
+        "git_describe": lambda: "",
+        "file_date": lambda: "2026-07-01",
+        "LOGGER": SimpleNamespace(info=printed.append),
+        "torch": SimpleNamespace(
+            __version__="2.3.1+cu121",
+            device=str,
+            cuda=SimpleNamespace(
+                is_available=lambda: gpu is not None,
+                get_device_properties=lambda _: SimpleNamespace(name=gpu, total_memory=141 << 30),
+            ),
+        ),
+    }
+    exec(compile(ast.Module([select], type_ignores=[]), "torch_utils.py", "exec"), scope)
+    scope["select_device"]()
+    monkeypatch.setattr(evaluate_module, "_run_val_pass", lambda **_: VAL_OUTPUT + printed[0])
+    metrics = evaluate_module.evaluate_local(
+        "/w.pt",
+        {
+            "slices": {"prior_train": {"label_count": 29, "data_yaml": "/gold.yaml"}},
+            "params": {"yolov5_path": str(vendored), "workdir": str(tmp_path)},
+        },
+    )
+    assert metrics["eval"]["runtime"] == {
+        "torch": "2.3.1+cu121",
+        "device": gpu or "CPU",
+        "yolov5": yolov5_revision(vendored),
+    }
+    with pytest.raises(ValueError, match="which PyTorch and device"):
+        parse_runtime(VAL_OUTPUT)
+
+
+def test_the_yolov5_revision_names_the_code_and_nothing_else(tmp_path) -> None:
+    (tmp_path / "utils").mkdir()
+    (tmp_path / "detect.py").write_text("a = 1\n", encoding="utf-8")
+    (tmp_path / "utils" / "general.py").write_text("b = 2\n", encoding="utf-8")
+    revision = yolov5_revision(tmp_path)
+    assert len(revision) == 12
+    (tmp_path / "README.md").write_text("words", encoding="utf-8")
+    assert yolov5_revision(tmp_path) == revision
+    (tmp_path / "utils" / "general.py").write_text("b = 3\n", encoding="utf-8")
+    assert yolov5_revision(tmp_path) != revision
+
+
+def test_the_yolov5_copy_has_every_module_it_imports() -> None:
+    """The copy leaves out parts of upstream. Many of its imports stand inside
+    functions, so a run finds a missing module only when it gets there."""
+    vendored = REPO_ROOT / "third_party" / "yolov5"
+    imported = set()
+    for path in vendored.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                imported.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                assert node.level == 0, path
+                imported.add(node.module)
+    own = {name for name in imported if name.split(".")[0] in {"models", "utils", "export", "val"}}
+    assert {"utils.segment.general", "models.tf", "export", "val"} <= own
+    for name in own:
+        module = vendored / name.replace(".", "/")
+        assert module.with_suffix(".py").is_file() or (module / "__init__.py").is_file(), name
 
 
 # ------------------------------------------------------------- finetune (M3)
@@ -834,11 +934,8 @@ def test_build_finetune_command_refuses_scratch_training() -> None:
         build_finetune_command({"weights_uri": "", "data_yaml": "/d.yaml", "run_dir": "/r"})
 
 
-def test_train_raises_the_m3_not_implemented_branch(tmp_path, monkeypatch) -> None:
-    # Neither the compute service nor the legacy ssh executor configured => the
-    # trainer fails cleanly with the reason (never wedges the job).
+def test_train_without_the_compute_service_fails_with_the_reason(tmp_path, monkeypatch) -> None:
     monkeypatch.delenv("ULTRA_COMPUTE_SERVICE_URL", raising=False)
-    monkeypatch.delenv("ULTRA_TRAINING_GPU_SSH_HOST", raising=False)
     adapter = RareSpotAdapter()
     ctx = TrainContext(
         params={
@@ -869,12 +966,10 @@ class _FakeComputeClient:
 
 
 def test_train_routes_to_compute_service_when_configured(tmp_path, monkeypatch) -> None:
-    import ultra_deepagents.training.rarespot_adapter as ra
-
     best = tmp_path / "best.pt"
     best.write_bytes(b"weights")
     fake = _FakeComputeClient({"weights_uri": str(best), "epochs": 40, "best_map50": 0.72})
-    monkeypatch.setattr(ra, "_compute_service_client", lambda: fake)
+    monkeypatch.setattr(finetune_module, "compute_service_client", lambda: fake)
 
     weights = tmp_path / "warm.pt"
     weights.write_bytes(b"warm")
@@ -895,7 +990,7 @@ def test_train_routes_to_compute_service_when_configured(tmp_path, monkeypatch) 
     )
     out = adapter.train(ctx)
     assert out["weights_uri"] == str(best)
-    assert out["gpu_host"] == "compute-service"
+    assert out["hyp_sha256"] == hashlib.sha256(HYP_PATH.read_bytes()).hexdigest()
     assert out["data_manifest_sha256"] == "manifestsha"
     assert out["split"] is None  # params supplied the dataset, not its split
     assert len(fake.calls) == 1
@@ -914,11 +1009,9 @@ def test_train_routes_to_compute_service_when_configured(tmp_path, monkeypatch) 
 
 
 def test_evaluate_routes_to_compute_service_when_configured(monkeypatch) -> None:
-    import ultra_deepagents.training.rarespot_adapter as ra
-
     detection = {"schema": "detection.v1", "aggregate": {"map50": 0.81}}
     fake = _FakeComputeClient({"detection": detection})
-    monkeypatch.setattr(ra, "_compute_service_client", lambda: fake)
+    monkeypatch.setattr(evaluate_module, "compute_service_client", lambda: fake)
 
     adapter = RareSpotAdapter()
     out = adapter.evaluate("/weights/best.pt", {"slices": {}}, None)
@@ -928,27 +1021,70 @@ def test_evaluate_routes_to_compute_service_when_configured(monkeypatch) -> None
 
 
 def test_evaluate_falls_through_to_local_when_service_unconfigured(monkeypatch) -> None:
-    import ultra_deepagents.training.rarespot_adapter as ra
-
-    monkeypatch.setattr(ra, "_compute_service_client", lambda: None)
+    monkeypatch.setattr(evaluate_module, "compute_service_client", lambda: None)
     captured: dict = {}
 
-    def _fake_local(self, weights_uri, gold_manifest, slice=None):  # noqa: A002
+    def _fake_local(weights_uri, gold_manifest, slice=None):  # noqa: A002
         captured["called"] = True
         return {"schema": "detection.v1"}
 
-    monkeypatch.setattr(ra.RareSpotAdapter, "evaluate_local", _fake_local)
+    monkeypatch.setattr(evaluate_module, "evaluate_local", _fake_local)
     out = RareSpotAdapter().evaluate("/w.pt", {"slices": {}}, None)
     assert captured.get("called") is True
     assert out == {"schema": "detection.v1"}
 
 
-def test_bn_freeze_patch_source_freezes_batchnorm() -> None:
-    source = bn_freeze_patch_source()
-    assert "_module.eval()" in source
-    assert "track_running_stats = False" in source
-    assert "range(10)" in source  # layers 0-9, matching --freeze 10
-    compile(source, "<bn-freeze-patch>", "exec")  # must be valid Python
+class _BatchNorm:
+    training = True
+
+    def eval(self) -> None:
+        self.training = False
+
+
+class _Model:
+    """What the start of an epoch needs of a YOLOv5 model: twelve layers with BatchNorm."""
+
+    def __init__(self) -> None:
+        self.batchnorm = {f"model.{index}.bn": _BatchNorm() for index in range(12)}
+
+    def named_modules(self):
+        return [("", self), *self.batchnorm.items()]
+
+    def train(self) -> None:
+        for module in self.batchnorm.values():
+            module.training = True
+
+
+def test_frozen_batchnorm_keeps_its_statistics_in_every_epoch() -> None:
+    """Runs the lines of YOLOv5's own train.py, in their order, on stand-in
+    modules: torch is not installed here."""
+    source = (REPO_ROOT / "third_party" / "yolov5" / "train.py").read_text(encoding="utf-8")
+    train = next(n for n in ast.parse(source).body if getattr(n, "name", "") == "train")
+    layers = next(n for n in train.body if ast.unparse(n).startswith("freeze = "))
+    [epochs] = [
+        n for n in ast.walk(train) if isinstance(n, ast.For) and ast.unparse(n.target) == "epoch"
+    ]
+    start_of_epoch = list(takewhile(lambda n: "image_weights" not in ast.unparse(n), epochs.body))
+
+    command = build_finetune_command(
+        {"weights_uri": "/w.pt", "data_yaml": "/d.yaml", "run_dir": "/r"}
+    )
+    model = _Model()
+    scope = {
+        "freeze": [int(command[command.index("--freeze") + 1])],
+        "model": model,
+        "de_parallel": lambda model: model,
+        "callbacks": mock.Mock(),
+        "nn": SimpleNamespace(
+            modules=SimpleNamespace(batchnorm=SimpleNamespace(_BatchNorm=_BatchNorm))
+        ),
+    }
+    exec(compile(ast.Module([layers], type_ignores=[]), "train.py", "exec"), scope)
+    for _ in range(2):
+        exec(compile(ast.Module(start_of_epoch, type_ignores=[]), "train.py", "exec"), scope)
+        assert [name for name, module in model.batchnorm.items() if not module.training] == [
+            f"model.{index}.bn" for index in range(10)
+        ]
 
 
 def test_hyp_file_matches_the_plan_recipe() -> None:
@@ -998,125 +1134,12 @@ def test_hyp_file_matches_the_plan_recipe() -> None:
     assert required <= set(hyp)
 
 
-# ------------------------------------------------------- remote GPU finetune
-
-
-def _train_workdir(tmp_path: Path) -> Path:
-    """A workdir shaped like the assemble step's output plus a stub vendored
-    yolov5 (train.py with the real injection anchor)."""
-    workdir = tmp_path / "job"
-    dataset = workdir / "dataset"
-    (dataset / "images" / "train").mkdir(parents=True)
-    (dataset / "labels" / "train").mkdir(parents=True)
-    (dataset / "data.yaml").write_text("path: x\n", encoding="utf-8")
-    yolov5 = tmp_path / "vendored-yolov5"
-    yolov5.mkdir()
-    (yolov5 / "train.py").write_text("    # freeze loop here\n    # Image size\n", encoding="utf-8")
-    weights = tmp_path / "active.pt"
-    weights.write_bytes(b"fake-checkpoint")
-    return workdir
-
-
-def test_train_assembles_and_runs_the_gpu_recipe(tmp_path, monkeypatch) -> None:
-    workdir = _train_workdir(tmp_path)
-    monkeypatch.setenv("ULTRA_TRAINING_GPU_SSH_HOST", "user@gpu.example.edu")
-    monkeypatch.setenv("ULTRA_TRAINING_GPU_DEVICE", "4")
-
-    recorded: list[list[str]] = []
-
-    def fake_run(command, **kwargs):
-        recorded.append(list(command))
-        if command[0] == "rsync" and command[-1].endswith("runs/finetune"):
-            best = workdir / "runs" / "finetune" / "weights" / "best.pt"
-            best.parent.mkdir(parents=True, exist_ok=True)
-            best.write_bytes(b"trained")
-        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
-
-    monkeypatch.setattr(subprocess, "run", fake_run)
-    adapter = RareSpotAdapter()
-    ctx = TrainContext(
-        params={
-            "weights_uri": str(tmp_path / "active.pt"),
-            "data_yaml": str(workdir / "dataset" / "data.yaml"),
-            "run_dir": str(workdir / "runs"),
-            "yolov5_path": str(tmp_path / "vendored-yolov5"),
-            "new_tile_count": 60,
-        },
-        workdir=workdir,
-    )
-    artifact = adapter.train(ctx)
-
-    assert artifact["weights_uri"] == str(workdir / "runs" / "finetune" / "weights" / "best.pt")
-    assert artifact["hyp_sha256"] == hashlib.sha256(HYP_PATH.read_bytes()).hexdigest()
-    assert artifact["gpu_host"] == "user@gpu.example.edu"
-
-    # Staged copies: warm weights, hyp, and the BN-patched train.py (the
-    # vendored file itself must stay pristine).
-    assert (workdir / "warmstart.pt").read_bytes() == b"fake-checkpoint"
-    assert (workdir / "hyp.yaml").is_file()
-    staged = (workdir / "yolov5" / "train.py").read_text(encoding="utf-8")
-    assert "GoldGate BN-freeze patch" in staged
-    assert "GoldGate" not in (tmp_path / "vendored-yolov5" / "train.py").read_text(encoding="utf-8")
-
-    # The remote sequence: mkdir, push, docker run, pull.
-    assert [c[0] for c in recorded] == ["ssh", "rsync", "ssh", "rsync"]
-    docker = " ".join(recorded[2])
-    assert "--gpus device=4" in docker
-    assert "--shm-size 8g" in docker
-    assert "GIT_PYTHON_REFRESH=quiet" in docker
-    assert "pytorch/pytorch:2.3.1-cuda12.1-cudnn8-runtime" in docker
-    assert "pillow<10" in docker and "tensorboard" in docker
-    assert "DejaVuSans.ttf" in docker  # font pre-seed; check_font's download 404s
-    # The exact plan-6.2 command against container paths.
-    assert "/workspace/yolov5/train.py" in docker
-    assert "/workspace/warmstart.pt" in docker
-    assert "/workspace/dataset/data.container.yaml" in docker
-    assert "--freeze 10" in docker
-    # data.container.yaml written with the container dataset root.
-    container_yaml = (workdir / "dataset" / "data.container.yaml").read_text(encoding="utf-8")
-    assert "path: /workspace/dataset" in container_yaml
-
-
-def test_train_translates_store_weights_to_the_models_mount(tmp_path, monkeypatch) -> None:
-    workdir = _train_workdir(tmp_path)
-    monkeypatch.setenv("ULTRA_TRAINING_GPU_SSH_HOST", "user@gpu.example.edu")
-    # The shared model store's host path is deployment config.
-    monkeypatch.setenv("ULTRA_TRAINING_GPU_MODELS_MOUNT", "/srv/model-store")
-    recorded: list[list[str]] = []
-
-    def fake_run(command, **kwargs):
-        recorded.append(list(command))
-        if command[0] == "rsync" and command[-1].endswith("runs/finetune"):
-            best = workdir / "runs" / "finetune" / "weights" / "best.pt"
-            best.parent.mkdir(parents=True, exist_ok=True)
-            best.write_bytes(b"trained")
-        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
-
-    monkeypatch.setattr(subprocess, "run", fake_run)
-    adapter = RareSpotAdapter()
-    ctx = TrainContext(
-        params={
-            "weights_uri": "/srv/model-store/yolo/RareSpotWeights.pt",
-            "data_yaml": str(workdir / "dataset" / "data.yaml"),
-            "run_dir": str(workdir / "runs"),
-            "yolov5_path": str(tmp_path / "vendored-yolov5"),
-        },
-        workdir=workdir,
-    )
-    adapter.train(ctx)
-    docker = " ".join(recorded[2])
-    # Store weights are served read-only via the /models mount, not rsynced.
-    assert "/models/yolo/RareSpotWeights.pt" in docker
-    assert "-v /srv/model-store:/models:ro" in docker
-    assert not (workdir / "warmstart.pt").exists()
-
-
+@needs_survey_frames
 def test_assemble_finetune_dataset_layout_exclusion_and_identity(tmp_path) -> None:
     source_root = tmp_path / "frames"
     source_root.mkdir()
     for suffix in (".JPG", ".JPG.xml"):
         os.symlink(TEST_PRAIRIE / f"{FRAME}{suffix}", source_root / f"{FRAME}{suffix}")
-    adapter = RareSpotAdapter()
     workdir = tmp_path / "job"
     workdir.mkdir()
     ctx = TrainContext(
@@ -1125,7 +1148,7 @@ def test_assemble_finetune_dataset_layout_exclusion_and_identity(tmp_path) -> No
     )
     # One labeled frame cannot be split into training and validation.
     with pytest.raises(RuntimeError, match="at least two images"):
-        adapter._assemble_finetune_dataset(ctx)
+        assemble_finetune_dataset(ctx)
     # Independent synthetic survey, with no shared GPS, flight or pixels.
     from PIL import Image, ImageDraw
 
@@ -1137,7 +1160,7 @@ def test_assemble_finetune_dataset_layout_exclusion_and_identity(tmp_path) -> No
         '<rectangle><vertex x="100" y="100"/><vertex x="120" y="120"/></rectangle>'
         "</gobject></gobject></image>"
     )
-    data_yaml, manifest_sha, tile_count, summary = adapter._assemble_finetune_dataset(ctx)
+    data_yaml, manifest_sha, tile_count, summary = assemble_finetune_dataset(ctx)
 
     dataset = workdir / "dataset"
     assert data_yaml == str(dataset / "data.yaml")
@@ -1176,4 +1199,4 @@ def test_assemble_finetune_dataset_layout_exclusion_and_identity(tmp_path) -> No
     )
     (tmp_path / "job2").mkdir()
     with pytest.raises(RuntimeError, match="zero labeled tiles"):
-        adapter._assemble_finetune_dataset(ctx_excluded)
+        assemble_finetune_dataset(ctx_excluded)

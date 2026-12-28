@@ -159,8 +159,8 @@ def test_handler_timeout_error_uses_generic_isolation(
 
 
 def test_deadline_excluded_for_compute_subagent():
-    """code-runner/builder legitimately run 30-67 min — the per-task deadline must NOT apply to
-    them (only to bounded subagents), or it would false-kill real training/sim work."""
+    """code-runner legitimately runs 30-67 min — the per-task deadline must NOT apply to it
+    (only to bounded subagents), or it would false-kill real training/sim work."""
     mw = SubagentFailureIsolationMiddleware(timeout_seconds=0.05)
     sentinel = ToolMessage("training done", tool_call_id="call_1")
 

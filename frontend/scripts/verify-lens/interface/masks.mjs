@@ -134,7 +134,7 @@ export const MASKS = [
       await button(other, "Replace it").click();
       await says(other, "Saved with the file");
       await type(visitor, "Threshold", 30_000);
-      await button(visitor, "Replace it").click();
+      await pressAgain(visitor, "Replace it");
       await says(visitor, "Somebody else has changed it meanwhile");
       await says(visitor, "Saved: 40000");
       await expectSight(visitor, `${this.name}, too late`, withMask(sight, 0, 30_000));

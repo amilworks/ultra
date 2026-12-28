@@ -18,6 +18,7 @@ export const REST = [
     name: "a step after a rest",
     isForSafari: true,
     isOnce: true,
+    isAlone: true,
     async run(visitor) {
       await show(visitor, moment([0, 0]), publish(moments()));
       await expectMoment(visitor, this.name, [0, 0]);

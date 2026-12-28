@@ -9,6 +9,7 @@ import { VIDEOS } from "./life/videos.mjs";
 /**
  * `isLong`: it mostly waits, and is started first. `isOnce`: it is not about graphics, so one
  * browser is enough. `graphics`: it is about this kind only. `isForSafari`: it is about something
- * that only the engine of Safari does, and nothing else of this is done there.
+ * that only the engine of Safari does, and nothing else of this is done there. `isAlone`: it measures
+ * time, and so comes last, when nothing else runs.
  */
 export const LIFE = [...HANGING, ...ACCIDENTS, ...REQUESTS, ...REST, ...VIDEOS];

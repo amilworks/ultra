@@ -118,14 +118,16 @@ if (isSpeed) {
       const here = one.isOnce ? suited.slice(0, 1) : suited;
       return here.map((where) => visitFor(one, where, scenes, slice));
     });
+  const together = others.filter(({ isAlone }) => !isAlone);
   await Promise.all([
     // Not all at once either: also those that only wait have to open a GPU first.
-    atMost(BROWSERS, tasksFor(others.filter(({ isLong }) => isLong))),
+    atMost(BROWSERS, tasksFor(together.filter(({ isLong }) => isLong))),
     atMost(BROWSERS, [
       ...places.flatMap((where) => drawAll(where, pictures)),
-      ...tasksFor(others.filter(({ isLong }) => !isLong)),
+      ...tasksFor(together.filter(({ isLong }) => !isLong)),
     ]),
   ]);
+  await atMost(1, tasksFor(others.filter(({ isAlone }) => isAlone)));
   const rows = [FIRST, { name: "pictures" }, ...SCREENS, ...LIFE, ...INTERFACE];
   printTable(
     rows.map(({ name }) => name),

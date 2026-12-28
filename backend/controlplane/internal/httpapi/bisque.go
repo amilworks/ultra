@@ -761,7 +761,7 @@ func bisqueSessionDigest(sessionID string) string {
 }
 
 func bisqueAccountBindingForRun(run domain.RunRecord) (domain.JSONMap, bool) {
-	binding, ok := jsonMapValue(run.Metadata[domain.BisqueAccountBindingMetadataKey])
+	binding, ok := jsonObject(run.Metadata[domain.BisqueAccountBindingMetadataKey])
 	if !ok {
 		return nil, false
 	}

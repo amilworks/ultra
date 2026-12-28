@@ -9,7 +9,6 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import Field, NonNegativeInt, PositiveInt
 
-from ultra_deepagents.imaging.constants import MAX_TILE_EDGE
 from ultra_deepagents.imaging.engine_api import ScalarVolume
 from ultra_deepagents.imaging.errors import (
     DatasetNotFoundError,
@@ -17,6 +16,7 @@ from ultra_deepagents.imaging.errors import (
     SourceDecodeError,
     SourceTooLargeError,
 )
+from ultra_deepagents.imaging.limits import MAX_TILE_EDGE
 from ultra_deepagents.imaging.pixels import RGB
 from ultra_deepagents.imaging.pool import Runner
 from ultra_deepagents.imaging.selectors import parse_fusion

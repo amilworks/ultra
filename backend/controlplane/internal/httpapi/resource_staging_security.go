@@ -219,7 +219,7 @@ func catalogResourceBundleDirectoryPath(resource domain.ResourceRecord) (string,
 // input. A contradictory nested principal fails closed to the empty org scope.
 func trustedRunOrgID(run domain.RunRecord) string {
 	orgID, _ := safeMetadataString(run.Metadata["org_id"], 512)
-	principal, ok := jsonMapValue(run.Metadata["principal"])
+	principal, ok := jsonObject(run.Metadata["principal"])
 	if !ok {
 		return orgID
 	}
@@ -249,7 +249,7 @@ func projectRunResourceMetadata(metadata domain.JSONMap) domain.JSONMap {
 	copySafeStringListKeys(out, metadata, []string{
 		"scientific_descriptors",
 	})
-	if header, ok := jsonMapValue(metadata["image_header"]); ok {
+	if header, ok := catalogImageHeader(metadata); ok {
 		if projected := projectRunImageHeader(header); len(projected) > 0 {
 			out["image_header"] = projected
 		}
@@ -283,7 +283,7 @@ func projectRunImageHeader(metadata domain.JSONMap) domain.JSONMap {
 		"source_metadata_reader",
 	})
 	copySafeScalarListKeys(out, metadata, []string{"array_shape"})
-	if spacing, ok := jsonMapValue(metadata["physical_spacing"]); ok {
+	if spacing, ok := jsonObject(metadata["physical_spacing"]); ok {
 		projected := domain.JSONMap{}
 		copySafeScalarKeys(projected, spacing, []string{"x", "y", "z"})
 		if len(projected) > 0 {
@@ -455,17 +455,6 @@ func metadataList(value any) ([]any, bool) {
 			out[index] = item
 		}
 		return out, true
-	default:
-		return nil, false
-	}
-}
-
-func jsonMapValue(value any) (domain.JSONMap, bool) {
-	switch typed := value.(type) {
-	case domain.JSONMap:
-		return typed, true
-	case map[string]any:
-		return domain.JSONMap(typed), true
 	default:
 		return nil, false
 	}

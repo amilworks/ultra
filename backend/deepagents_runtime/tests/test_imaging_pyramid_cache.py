@@ -12,7 +12,7 @@ import time
 import pytest
 from ultra_deepagents.derivatives.files import FileIdentity
 from ultra_deepagents.imaging import pyramid_cache
-from ultra_deepagents.imaging.constants import is_ultra_owned_pyramid
+from ultra_deepagents.imaging.derivative_manifest import is_ultra_owned_pyramid
 
 
 @pytest.fixture
@@ -157,7 +157,7 @@ def test_only_a_few_pyramids_are_copied_at_once(pyramids, slow_copies):
 def test_copies_that_do_not_fit_together_run_one_after_the_other(
     pyramids, slow_copies, monkeypatch, tmp_path
 ):
-    monkeypatch.setenv("ULTRA_IMGSVC_LOCAL_PYRAMID_CACHE_BYTES", "15")
+    monkeypatch.setattr(pyramid_cache, "_PYRAMID_CACHE_BYTES", 15)
     sources = [pyramids(name, name.encode() * 10) for name in ("a", "b")]
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
@@ -167,9 +167,10 @@ def test_copies_that_do_not_fit_together_run_one_after_the_other(
         slow_copies.release.set()
         localized = [request.result(timeout=5) for request in requests]
 
-    assert not set(localized) & set(sources)
-    assert slow_copies.most_at_once == 1
-    # The second copy took the place of the first.
+    assert (slow_copies.total, slow_copies.most_at_once) == (2, 1)
+    # The second copy took the place of the first. The first request reads the original if that
+    # happened before it could look for its copy.
+    assert set(localized) - set(sources)
     assert len([name for name in _cached_files(tmp_path) if name.endswith(".tif")]) == 1
 
 
@@ -184,6 +185,17 @@ def test_a_copy_that_fails_leaves_the_original_in_use(pyramids, monkeypatch, tmp
     assert pyramid_cache.localize_pyramid(source) == source
     assert _cached_files(tmp_path) == []
     assert os.strerror(errno.ENOSPC) in caplog.text
+
+
+def test_a_copy_that_gets_no_room_does_not_take_it_from_the_next(pyramids, monkeypatch):
+    def fail(_incoming):
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(pyramid_cache, "_evict_pyramid_cache", fail)
+
+    with pytest.raises(RuntimeError):
+        pyramid_cache.localize_pyramid(pyramids("fixture"))
+    assert pyramid_cache._pyramid_bytes_arriving == 0
 
 
 def test_cold_localized_pyramid_rejects_source_replacement_during_copy(
@@ -208,7 +220,7 @@ def test_cold_localized_pyramid_rejects_source_replacement_during_copy(
 
 def test_oversize_localized_pyramid_is_rejected_before_cache_eviction(pyramids, monkeypatch):
     source = pyramids("fixture", b"too large")
-    monkeypatch.setenv("ULTRA_IMGSVC_LOCAL_PYRAMID_CACHE_BYTES", "4")
+    monkeypatch.setattr(pyramid_cache, "_PYRAMID_CACHE_BYTES", 4)
     monkeypatch.setattr(
         pyramid_cache,
         "_evict_pyramid_cache",
@@ -232,7 +244,7 @@ def test_pyramid_cache_eviction_covers_owned_subdir_and_legacy_root(
     pyramid_cache._touch_pyramid_access_marker(str(legacy))
     pyramid_cache._touch_pyramid_access_marker(str(owned))
     monkeypatch.setattr(pyramid_cache, "_PYRAMID_CACHE_DIR", str(cache))
-    monkeypatch.setenv("ULTRA_IMGSVC_LOCAL_PYRAMID_CACHE_BYTES", "1")
+    monkeypatch.setattr(pyramid_cache, "_PYRAMID_CACHE_BYTES", 1)
 
     pyramid_cache._evict_pyramid_cache(incoming=1)
 

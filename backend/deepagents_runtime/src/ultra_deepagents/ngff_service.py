@@ -14,6 +14,8 @@ from __future__ import annotations
 import argparse
 import os
 
+from ultra_deepagents.environment import env_int
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(
@@ -21,11 +23,11 @@ def main() -> None:
         description="Run the native OME-Zarr (NGFF) serving microservice.",
     )
     parser.add_argument("--host", default="0.0.0.0")
-    parser.add_argument("--port", type=int, default=int(os.environ.get("ULTRA_NGFF_PORT", "8091")))
+    parser.add_argument("--port", type=int, default=env_int("ULTRA_NGFF_PORT", 8091))
     parser.add_argument(
         "--workers",
         type=int,
-        default=int(os.environ.get("ULTRA_NGFF_WORKERS", "0")) or None,
+        default=env_int("ULTRA_NGFF_WORKERS", 0) or None,
         help="uvicorn worker processes (default: ULTRA_NGFF_WORKERS or CPU count).",
     )
     args = parser.parse_args()
@@ -38,7 +40,9 @@ def main() -> None:
     workers = args.workers or (os.cpu_count() or 4)
     if workers and workers > 1:
         # Multiple worker processes need an import string (uvicorn re-imports per worker).
-        uvicorn.run("ultra_deepagents.ngff_service:app", host=args.host, port=args.port, workers=workers)
+        uvicorn.run(
+            "ultra_deepagents.ngff_service:app", host=args.host, port=args.port, workers=workers
+        )
     else:
         from ultra_deepagents.ngff.service import create_app
 

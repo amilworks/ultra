@@ -6,18 +6,15 @@ from __future__ import annotations
 
 import hashlib
 import io
-import os
 import re
-import sys
 import types
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import numpy as np
 import pytest
 from imaging_stand_ins import draw_atlas, native_library, read_volume
 from PIL import Image
 from ultra_deepagents.imaging import viewerinfo_cache
+from ultra_deepagents.imaging.atlas import atlas_cell
 from ultra_deepagents.imaging.convert import ConvertResult
 from ultra_deepagents.imaging.engine import RoutingEngine
 from ultra_deepagents.imaging.engine_api import EngineUnavailable, View
@@ -407,6 +404,26 @@ def test_libbioimage_slice_scrub_reads_bounded_level_but_settled_reads_native(
     assert re.findall(r"-res-level \d+", pipeline) == ([level] if level else [])
 
 
+@pytest.mark.parametrize(
+    ("depth", "asked"),
+    [({}, []), ({"image_num_z": 5}, ["-slice z:2"]), ({"image_num_p": 5}, ["-page 2"])],
+)
+def test_without_a_plane_the_middle_one_is_read(native, depth, asked):
+    engine, pipelines = native({"image_num_x": 64, "image_num_y": 48, **depth})
+    engine.slice_plane("/stack.czi", View())
+    engine.thumbnail("/stack.czi", View(), max_size=32)
+    assert [re.findall(r"-(?:slice|page) \S+", pipeline) for pipeline in pipelines] == [asked] * 2
+
+
+def test_a_tile_of_a_stack_is_refused_unless_it_shows_the_first_plane(native):
+    engine, pipelines = native({"image_num_x": 64, "image_num_y": 48, "image_num_z": 5})
+    for view in (View(), View(z=2)):
+        with pytest.raises(ImageRequestError, match="nonzero time/z"):
+            engine.tile("/stack.czi", view, col=0, row=0, size=64)
+    assert pipelines == []
+    assert engine.tile("/stack.czi", View(z=0), col=0, row=0, size=64).startswith(_PNG_MAGIC)
+
+
 def test_atlas_plan_keeps_the_chosen_channels_and_colours(native):
     engine, _pipelines = native(
         {"image_num_x": 100, "image_num_y": 80, "image_num_z": 10, "image_num_c": 6}
@@ -421,7 +438,9 @@ def test_without_colours_an_atlas_shows_one_channel_in_grey(native):
     engine, _pipelines = native({"image_num_x": 100, "image_num_y": 80, "image_num_c": 6})
     for channels, shown in ((None, [0]), ([3], [3]), ([4, 5], [4])):
         plan = engine.atlas_plan("/v.czi", View(channels=channels))
-        assert (plan.channels, plan.colors) == (shown, [(1.0, 1.0, 1.0)])
+        assert (plan.channels, plan.colors) == (shown, None)
+        picture = atlas_cell(np.ones((1, 80, 100), "float32"), plan, [(0.0, 2.0)])
+        assert picture.shape == (80, 100, 3) and (picture == 128).all()
 
 
 def test_a_multichannel_image_shows_its_first_channel_unless_it_is_a_photo(native):

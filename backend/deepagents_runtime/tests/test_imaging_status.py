@@ -20,8 +20,8 @@ from ultra_deepagents.imaging import (  # noqa: E402
     hdf5,
     scalar_semantics,
 )
-from ultra_deepagents.imaging.constants import MAX_COMPOSITE_CHANNELS, MAX_TILE_EDGE  # noqa: E402
 from ultra_deepagents.imaging.engine import RoutingEngine  # noqa: E402
+from ultra_deepagents.imaging.limits import MAX_COMPOSITE_CHANNELS, MAX_TILE_EDGE  # noqa: E402
 from ultra_deepagents.imaging.native_engine import LibBioImageEngine  # noqa: E402
 from ultra_deepagents.imaging.pool import InlineRunner  # noqa: E402
 from ultra_deepagents.imaging.service import create_app  # noqa: E402
@@ -172,6 +172,16 @@ STACKS = {"image": "stack.ome.tif", "ngff": "stack.ome.zarr"}
 )
 def test_a_good_request_is_answered(ask, service, route):
     assert ask(service, route, STACKS[service]).status_code == 200
+
+
+@pytest.mark.parametrize("route", ["/slice", "/tile", "/thumbnail"])
+@pytest.mark.parametrize("service", STACKS)
+def test_without_a_plane_a_picture_shows_the_one_that_the_viewer_opens_with(ask, service, route):
+    opened = ask(service, "/viewerinfo", STACKS[service]).json()["selected_indices"]["Z"]
+    planes = [ask(service, route, STACKS[service], z=z).content for z in range(4)]
+
+    assert ask(service, route, STACKS[service]).content == planes[opened]
+    assert opened == 2 and len(set(planes)) == 4
 
 
 @pytest.mark.parametrize(("service", "route", "params"), WRONG_REQUESTS)

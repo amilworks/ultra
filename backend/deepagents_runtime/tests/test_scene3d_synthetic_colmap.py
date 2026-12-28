@@ -30,12 +30,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
-import make_synthetic_colmap as gen  # noqa: E402
-import numpy as np  # noqa: E402
-import pytest  # noqa: E402
+import make_synthetic_colmap as gen
+import numpy as np
+import pytest
 
 # --------------------------------------------------------------------------------------
 # An independent reader, transcribed from the frozen COLMAP layout.

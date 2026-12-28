@@ -30,6 +30,7 @@ from typing import Any, cast
 import numpy as np
 
 from ultra_deepagents.derivatives.files import FileIdentity
+from ultra_deepagents.environment import env_int
 from ultra_deepagents.imaging.errors import (
     ImageRequestError,
     SourceDecodeError,
@@ -52,18 +53,12 @@ _MAX_ZARR_PATH_LENGTH = 1024
 # the open-image LRU could multiply a 256 MiB setting by 64 images (and again by every
 # worker). A full 2D plane is cached per (image,level,t,c,z) only when it is below a byte
 # threshold, while gigapixel level-0 planes are never materialized whole.
-_PLANE_CACHE_MAX_BYTES = int(
-    os.environ.get("ULTRA_NGFF_DECODE_CACHE_BYTES", str(256 * 1024 * 1024))
-)
-_PLANE_CACHE_MAX_PLANE_BYTES = int(
-    os.environ.get("ULTRA_NGFF_DECODE_CACHE_PLANE_BYTES", str(48 * 1024 * 1024))
-)
+_PLANE_CACHE_MAX_BYTES = env_int("ULTRA_NGFF_DECODE_CACHE_BYTES", 256 * 1024 * 1024)
+_PLANE_CACHE_MAX_PLANE_BYTES = env_int("ULTRA_NGFF_DECODE_CACHE_PLANE_BYTES", 48 * 1024 * 1024)
 # A cached plane is only as good as its chunk files, which are looked at on every request.
 # A plane with more files than this is read again instead.
-_PLANE_CACHE_MAX_DEPENDENCY_FILES = int(
-    os.environ.get("ULTRA_NGFF_DECODE_CACHE_DEPENDENCY_FILES", "4096")
-)
-_PLANE_CACHE_MAX_ENTRIES = int(os.environ.get("ULTRA_NGFF_DECODE_CACHE_ENTRIES", "4096"))
+_PLANE_CACHE_MAX_DEPENDENCY_FILES = env_int("ULTRA_NGFF_DECODE_CACHE_DEPENDENCY_FILES", 4096)
+_PLANE_CACHE_MAX_ENTRIES = env_int("ULTRA_NGFF_DECODE_CACHE_ENTRIES", 4096)
 _PROCESS_PLANE_CACHE_LOCK = threading.RLock()
 _PROCESS_PLANE_CACHE_BYTES = 0
 _PROCESS_PLANE_CACHE_LRU: OrderedDict[
@@ -73,38 +68,26 @@ _PROCESS_PLANE_CACHE_LRU: OrderedDict[
 # A display window is estimated from nine spatially distributed patches. Each patch is
 # at most this edge length and at most one quarter of the corresponding image dimension,
 # so a tile request cannot accidentally decode a complete thumbnail level for contrast.
-_DISPLAY_SAMPLE_PATCH_EDGE = int(os.environ.get("ULTRA_NGFF_DISPLAY_SAMPLE_PATCH_EDGE", "128"))
+_DISPLAY_SAMPLE_PATCH_EDGE = env_int("ULTRA_NGFF_DISPLAY_SAMPLE_PATCH_EDGE", 128, minimum=1)
 # Metadata must never present a sampled plane as the image's true range.  The exact
 # min/max scan is therefore allowed only when the *entire* smallest multiscale array
 # fits both caps.  Larger arrays report the range as unknown instead of sampling.
-_INTENSITY_RANGE_MAX_ELEMENTS = int(
-    os.environ.get("ULTRA_NGFF_INTENSITY_RANGE_MAX_ELEMENTS", "5000000")
-)
-_INTENSITY_RANGE_MAX_BYTES = int(
-    os.environ.get("ULTRA_NGFF_INTENSITY_RANGE_MAX_BYTES", str(64 * 1024 * 1024))
-)
+_INTENSITY_RANGE_MAX_ELEMENTS = env_int("ULTRA_NGFF_INTENSITY_RANGE_MAX_ELEMENTS", 5_000_000)
+_INTENSITY_RANGE_MAX_BYTES = env_int("ULTRA_NGFF_INTENSITY_RANGE_MAX_BYTES", 64 * 1024 * 1024)
 # Full-plane reads back the direct 2D/scrub endpoints. Large images are advertised through
 # the bounded tile path, so a direct read must never materialize an unbounded level-0 plane.
 # Elements and source bytes are capped independently because dtype width varies.
-_MAX_PLANE_READ_ELEMENTS = int(
-    os.environ.get("ULTRA_NGFF_MAX_PLANE_READ_ELEMENTS", str(64 * 1024 * 1024))
-)
-_MAX_PLANE_READ_BYTES = int(
-    os.environ.get("ULTRA_NGFF_MAX_PLANE_READ_BYTES", str(256 * 1024 * 1024))
-)
+_MAX_PLANE_READ_ELEMENTS = env_int("ULTRA_NGFF_MAX_PLANE_READ_ELEMENTS", 64 * 1024 * 1024)
+_MAX_PLANE_READ_BYTES = env_int("ULTRA_NGFF_MAX_PLANE_READ_BYTES", 256 * 1024 * 1024)
 # Zarr decodes a complete logical chunk before applying an array slice, so its declared size
 # is limited as well.
-_MAX_CHUNK_DECODED_BYTES = int(
-    os.environ.get("ULTRA_NGFF_MAX_CHUNK_DECODED_BYTES", str(256 * 1024 * 1024))
-)
+_MAX_CHUNK_DECODED_BYTES = env_int("ULTRA_NGFF_MAX_CHUNK_DECODED_BYTES", 256 * 1024 * 1024)
 # Every read looks at the files it needs first, and is refused if there are too many.
-_MAX_CHUNK_FILES_PER_READ = int(os.environ.get("ULTRA_NGFF_MAX_CHUNK_FILES_PER_READ", str(1 << 16)))
+_MAX_CHUNK_FILES_PER_READ = env_int("ULTRA_NGFF_MAX_CHUNK_FILES_PER_READ", 1 << 16)
 # Root metadata is upload-controlled. Bound bytes and nesting before json.loads so malformed
 # attributes fail as a domain error instead of exhausting memory or Python recursion.
-_MAX_METADATA_JSON_BYTES = int(
-    os.environ.get("ULTRA_NGFF_MAX_METADATA_BYTES", str(8 * 1024 * 1024))
-)
-_MAX_METADATA_JSON_DEPTH = int(os.environ.get("ULTRA_NGFF_MAX_METADATA_DEPTH", "200"))
+_MAX_METADATA_JSON_BYTES = env_int("ULTRA_NGFF_MAX_METADATA_BYTES", 8 * 1024 * 1024)
+_MAX_METADATA_JSON_DEPTH = env_int("ULTRA_NGFF_MAX_METADATA_DEPTH", 200)
 # The current display renderer is defined only for real scalar samples. Rejecting other kinds
 # avoids silently dropping the imaginary component or misinterpreting structured values.
 _RENDERABLE_DTYPE_KINDS = frozenset("biuf")
@@ -297,8 +280,7 @@ class NgffImage:
     def __post_init__(self) -> None:
         owner_id = id(self)
         self._plane_cache_owner_ref = weakref.ref(
-            self,
-            lambda _reference, owner_id=owner_id: _drop_process_plane_cache_owner(owner_id),
+            self, lambda _reference: _drop_process_plane_cache_owner(owner_id)
         )
 
     # --- canonical-size convenience ---
@@ -542,7 +524,7 @@ class NgffImage:
 
         level = len(self.levels) - 1
         h, w = self.level_yx(level)
-        patch_edge = max(1, _DISPLAY_SAMPLE_PATCH_EDGE)
+        patch_edge = _DISPLAY_SAMPLE_PATCH_EDGE
         patch_h = min(patch_edge, max(1, (h + 3) // 4))
         patch_w = min(patch_edge, max(1, (w + 3) // 4))
         y_starts = tuple(dict.fromkeys((0, (h - patch_h) // 2, h - patch_h)))
@@ -1226,6 +1208,7 @@ def open_ngff(path: str, *, multiscale: int | str | None = None) -> NgffImage:
             "semantics are not guessed by the OME-NGFF viewer"
         )
 
+    group: Any
     try:
         group = zarr.open_group(path, mode="r")
     except Exception:  # noqa: BLE001 - fall back to generic open

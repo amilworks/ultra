@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
-import io
+from collections.abc import Callable
 from typing import Any
 
-from ultra_deepagents.imaging.engine_api import XYZ, ScalarPlan, ScalarVolume
+import numpy as np
+
+from ultra_deepagents.imaging.atlas import atlas_layout, compose_atlas, fit_cell
+from ultra_deepagents.imaging.engine_api import XYZ, ScalarPlan, ScalarVolume, shown_plane
 from ultra_deepagents.imaging.errors import ImageRequestError, SourceDecodeError
 from ultra_deepagents.imaging.hdf5.attrs import _is_integer_dtype, _is_numeric_dtype
 from ultra_deepagents.imaging.hdf5.dream3d import (
@@ -24,7 +27,6 @@ from ultra_deepagents.imaging.hdf5.links import (
 from ultra_deepagents.imaging.hdf5.reading import _shape
 from ultra_deepagents.imaging.hdf5.volume import (
     _atlas_component_index,
-    _atlas_scheme,
     _classify_shallow,
     _global_window,
     _interpret_volume,
@@ -34,21 +36,11 @@ from ultra_deepagents.imaging.hdf5.volume import (
     _sample_statistics,
     _strided_sample,
 )
-from ultra_deepagents.imaging.pixels import value_range
+from ultra_deepagents.imaging.pixels import encode_png, shrink, value_range, window_to_uint8
 
 
-def _window_to_uint8(plane, lo: float, hi: float):
-    import numpy as np
-
-    scale = 255.0 / max(float(hi) - float(lo), 1e-6)
-    a = np.asarray(plane, dtype="float32")
-    return np.fmin(np.fmax((a - float(lo)) * scale, 0.0), 255.0).astype("uint8")
-
-
-def _label_to_rgb(plane):
+def _label_to_rgb(plane: Any) -> Any:
     """Deterministic categorical palette: label→distinct color, background(0)→black."""
-    import numpy as np
-
     p = np.asarray(plane).astype("int64")
     r = ((p * 131 + 53) % 256).astype("uint8")
     g = ((p * 197 + 97) % 256).astype("uint8")
@@ -58,48 +50,16 @@ def _label_to_rgb(plane):
     return out
 
 
-def _rgb_to_uint8(plane):
-    """A (H, W, C) plane → (H, W, 3) uint8. uint8 data passes through; other dtypes
-    are per-channel min/max scaled."""
-    import numpy as np
-
-    a = np.asarray(plane)
-    if a.ndim == 2:
-        a = a[..., np.newaxis]
-    a = a[..., :3]
-    if a.shape[-1] < 3:  # pad a 1/2-channel to 3 by repetition
-        a = np.repeat(a[..., :1], 3, axis=-1)
-    if a.dtype == np.uint8:
-        return np.ascontiguousarray(a)
-    out = np.empty(a.shape, dtype="uint8")
-    for c in range(a.shape[-1]):
-        ch = a[..., c].astype("float32")
-        lo, hi = value_range(ch)
-        scale = 255.0 / max(hi - lo, 1e-6)
-        out[..., c] = np.fmin(np.fmax((ch - lo) * scale, 0.0), 255.0).astype("uint8")
-    return out
-
-
-def _encode_png(arr) -> bytes:
-    """(H, W) grayscale, (H, W, 3) RGB, or (H, W, 4) RGBA → PNG bytes."""
-    import numpy as np
-    from PIL import Image
-
-    a = np.asarray(arr)
-    if 0 in a.shape:
-        raise SourceDecodeError("cannot encode an empty region")
-    if a.dtype != np.uint8:
-        a = a.astype("uint8")
-    mode = "L" if a.ndim == 2 else ("RGBA" if a.shape[-1] == 4 else "RGB")
-    buf = io.BytesIO()
-    Image.fromarray(a, mode=mode).save(buf, format="PNG")
-    return buf.getvalue()
+def _rgb_to_uint8(plane: Any) -> Any:
+    """Stored colors as they are. If they are not bytes, each is stretched over its own values."""
+    if plane.dtype == np.uint8:
+        return plane
+    colors = np.moveaxis(plane, -1, 0).astype("float32")
+    return np.moveaxis(window_to_uint8(colors, [value_range(color) for color in colors]), 0, -1)
 
 
 def _resize_nearest(array: Any, height: int, width: int):
     """Deterministic nearest-neighbor resize shared by filtered color and IDs."""
-    import numpy as np
-
     source = np.asarray(array)
     if source.ndim < 2 or source.shape[0] <= 0 or source.shape[1] <= 0:
         raise SourceDecodeError("cannot resize an empty feature preview")
@@ -119,8 +79,6 @@ def _resize_nearest(array: Any, height: int, width: int):
 
 def _feature_mask_rgba(image: Any, identities: Any, selected: tuple[int, ...]):
     """Apply global raw-ID equality after target normalization."""
-    import numpy as np
-
     rgb = np.asarray(image, dtype="uint8")
     if rgb.ndim == 2:
         rgb = np.stack([rgb, rgb, rgb], axis=-1)
@@ -135,9 +93,10 @@ def _feature_mask_rgba(image: Any, identities: Any, selected: tuple[int, ...]):
     return rgba
 
 
-def _volume_context(path: str, dataset_path: str):
-    """Open + resolve + interpret a dataset for a preview render. Raises
-    :class:`ImageRequestError` if the dataset is not a renderable volume."""
+def _volume_context(path: str, dataset_path: str) -> tuple[Any, Any, dict[str, Any], str]:
+    """Open + resolve + interpret a dataset for a preview render: the open file, the dataset, its
+    preview grid and what it shows. Raises :class:`ImageRequestError` if the dataset is not a
+    renderable volume."""
     h5 = _open(path)
     try:
         dset = _resolve_dataset(h5, dataset_path)
@@ -162,10 +121,10 @@ def _volume_context(path: str, dataset_path: str):
                     "euler_angles": "vector_volume",
                     "ipf_colors": "rgb_volume",
                 }[registration["target_role"]]
-                return h5, dset, dt, registration["target_volume"], exact_kind
+                return h5, dset, registration["target_volume"], exact_kind
             except ImageRequestError:
                 pass
-        vol = _interpret_volume(shape, dt)
+        vol = _interpret_volume(shape)
         if vol is None:
             raise ImageRequestError(
                 "unsupported: dataset shape cannot be rendered as a preview volume"
@@ -176,36 +135,33 @@ def _volume_context(path: str, dataset_path: str):
             s = _strided_sample(dset, vol, 0, min(SAMPLE_MAX_VALUES, 200_000))
             integer_unique = _sample_statistics(s, dt).get("unique_values")
         kind = _refine_preview_kind(shallow, dt, vol, name, integer_unique)
-        return h5, dset, dt, vol, kind
+        return h5, dset, vol, kind
     except Exception:
         _safe_close(h5)
         raise
 
 
-def thumbnail_png(path: str, *, max_size: int = 512) -> bytes:
-    """Grid thumbnail for an HDF5-data file: the default dataset's mid-Z preview
-    slice, bounded to ``max_size`` on the long edge. Raises
-    :class:`ImageRequestError` when the file holds no renderable dataset
-    (tables/scalars only), so the grid falls back to its icon."""
-    from PIL import Image
+def _painter(dset: Any, vol: dict[str, Any], kind: str, component: int) -> Callable[[Any], Any]:
+    """How to turn a preview plane into a picture: labels get a color each, stored colors stay,
+    and values are grey, over one window for the whole volume."""
+    if kind == "label_volume":
+        return _label_to_rgb
+    if kind == "rgb_volume":
+        return _rgb_to_uint8
+    window = _global_window(dset, vol, component)
+    return lambda plane: window_to_uint8(plane[np.newaxis], [window])[0]
 
-    dataset_path = default_dataset_path(path)
-    if not dataset_path:
-        raise ImageRequestError("no renderable dataset in HDF5 file (unsupported for preview)")
-    png = slice_png(path, dataset_path)
-    img = Image.open(io.BytesIO(png))
-    img.load()
-    width, height = img.size
-    long_edge = max(width, height)
-    if long_edge <= max_size:
-        return png
-    scale = max_size / long_edge
-    resized = img.resize(
-        (max(1, round(width * scale)), max(1, round(height * scale))), Image.BILINEAR
-    )
-    buf = io.BytesIO()
-    resized.save(buf, format="PNG")
-    return buf.getvalue()
+
+def _identity_plane(
+    registration: dict[str, Any], dset: Any, plane: Any, axis: str, index: int
+) -> Any:
+    """The feature that each voxel of ``plane`` belongs to; the plane itself can say it."""
+    identity = registration["identity"]
+    if _object_address(identity) != _object_address(dset):
+        volume = registration["identity_volume"]
+        plane = _read_preview_plane(identity, volume, axis, index, 0, rgb=False)
+    _validate_feature_identity_values(plane)
+    return plane
 
 
 def slice_png(
@@ -216,49 +172,36 @@ def slice_png(
     index: int | None = None,
     component: int = 0,
     feature_ids: str | None = None,
+    max_size: int | None = None,
 ) -> bytes:
-    """One preview slice as PNG. ``index`` is a preview-grid index (clamped, never 500)."""
+    """One preview slice as PNG, at most ``max_size`` pixels high and wide. ``index`` is a
+    preview-grid index (clamped, never 500)."""
     selected = _feature_filter_ids(feature_ids)
-    h5, dset, dt, vol, kind = _volume_context(path, dataset_path)
+    h5, dset, vol, kind = _volume_context(path, dataset_path)
     try:
         axis = axis if axis in ("z", "y", "x") else "z"
-        pdim = {"z": vol["pz"], "y": vol["py"], "x": vol["px"]}[axis]
-        if index is None:
-            index = pdim // 2
-        rgb = kind == "rgb_volume"
         component = _atlas_component_index(component, vol, kind)
-        plane = _read_preview_plane(dset, vol, axis, int(index), component, rgb=rgb)
-        if kind == "label_volume":
-            img = _label_to_rgb(plane)
-        elif kind == "rgb_volume":
-            img = _rgb_to_uint8(plane)
-        else:  # scalar_volume / vector_volume(component)
-            lo, hi = _global_window(dset, vol, component)
-            img = _window_to_uint8(plane, lo, hi)
+        index = shown_plane(index, vol[f"p{axis}"])
+        plane = _read_preview_plane(dset, vol, axis, index, component, rgb=kind == "rgb_volume")
+        picture = _painter(dset, vol, kind, component)(plane)
         if selected is not None:
             registration = _resolve_feature_registration(
-                h5,
-                dataset_path,
-                target=dset,
-                target_kind=kind,
+                h5, dataset_path, target=dset, target_kind=kind
             )
-            identity_plane = (
-                plane
-                if _object_address(registration["identity"]) == _object_address(dset)
-                else _read_preview_plane(
-                    registration["identity"],
-                    registration["identity_volume"],
-                    axis,
-                    int(index),
-                    0,
-                    rgb=False,
-                )
-            )
-            _validate_feature_identity_values(identity_plane)
-            img = _feature_mask_rgba(img, identity_plane, selected)
-        return _encode_png(img)
+            identities = _identity_plane(registration, dset, plane, axis, index)
+            picture = _feature_mask_rgba(picture, identities, selected)
+        return encode_png(picture if max_size is None else shrink(picture, max_size))
     finally:
         _safe_close(h5)
+
+
+def thumbnail_png(path: str, *, max_size: int = 512) -> bytes:
+    """The middle slice of the dataset that a file opens with. A file without one, with tables
+    and single numbers only, is refused, and the library shows an icon."""
+    dataset_path = default_dataset_path(path)
+    if not dataset_path:
+        raise ImageRequestError("no renderable dataset in HDF5 file (unsupported for preview)")
+    return slice_png(path, dataset_path, max_size=max_size)
 
 
 def atlas_png(
@@ -268,95 +211,48 @@ def atlas_png(
     component: int = 0,
     feature_ids: str | None = None,
 ) -> bytes:
-    """The Z-atlas mosaic PNG matching the summary's ``atlas_scheme``.
-
-    ``component`` selects the scalar component for vector volumes. Display-only
-    extras (enhancement/fusion_method/negative/channels) remain accepted no-ops for
-    compatibility with the shared atlas URL surface.
-    """
-    import numpy as np
-    from PIL import Image
-
+    """All slices of the preview grid as one PNG, laid out as the summary's ``atlas_scheme``."""
     selected = _feature_filter_ids(feature_ids)
-    h5, dset, dt, vol, kind = _volume_context(path, dataset_path)
+    h5, dset, vol, kind = _volume_context(path, dataset_path)
     try:
         component = _atlas_component_index(component, vol, kind)
-        pz, py, px = vol["pz"], vol["py"], vol["px"]
-        scheme = _atlas_scheme(px, py, pz)
-        cols, rows = scheme["columns"], scheme["rows"]
-        cell_w, cell_h = scheme["slice_width"], scheme["slice_height"]
-        channels = 4 if selected is not None else 3
-        atlas = np.zeros((cell_h * rows, cell_w * cols, channels), dtype="uint8")
-        lo, hi = (
-            _global_window(dset, vol, component)
-            if kind not in ("label_volume", "rgb_volume")
-            else (0.0, 1.0)
-        )
-        dataset_name = dataset_path.rsplit("/", 1)[-1] or dataset_path
-        preserve_voxel_colors = (
-            kind == "label_volume" or _semantic_role(dataset_name, kind) == "ipf_colors"
-        )
+        layout = atlas_layout(vol["px"], vol["py"], vol["pz"])
+        width, height = layout["slice_width"], layout["slice_height"]
+        paint = _painter(dset, vol, kind, component)
+        # Every label and every orientation color means something. The mean of two of them would
+        # be a third one that the file does not have.
+        name = dataset_path.rsplit("/", 1)[-1] or dataset_path
+        exact = kind == "label_volume" or _semantic_role(name, kind) == "ipf_colors"
         registration = None
         if selected is not None:
             registration = _resolve_feature_registration(
-                h5,
-                dataset_path,
-                target=dset,
-                target_kind=kind,
+                h5, dataset_path, target=dset, target_kind=kind
             )
-        for z in range(pz):
-            plane = _read_preview_plane(dset, vol, "z", z, component, rgb=(kind == "rgb_volume"))
-            if kind == "label_volume":
-                cell = _label_to_rgb(plane)
-            elif kind == "rgb_volume":
-                cell = _rgb_to_uint8(plane)
-            else:
-                gray = _window_to_uint8(plane, lo, hi)
-                cell = np.stack([gray, gray, gray], axis=-1)
+        cells = []
+        for z in range(vol["pz"]):
+            plane = _read_preview_plane(dset, vol, "z", z, component, rgb=kind == "rgb_volume")
+            cell = paint(plane)
+            if cell.ndim == 2:
+                cell = np.stack([cell] * 3, axis=-1)
             if selected is not None and registration is not None:
-                # Normalize the target first, then map both target and identities
-                # through one deterministic nearest-neighbor delivery grid.
-                cell = _resize_nearest(cell, cell_h, cell_w)
-                identity = (
-                    plane
-                    if _object_address(registration["identity"]) == _object_address(dset)
-                    else _read_preview_plane(
-                        registration["identity"],
-                        registration["identity_volume"],
-                        "z",
-                        z,
-                        0,
-                        rgb=False,
-                    )
+                # The picture and the ids are reduced alike, so that they still belong together.
+                identities = _identity_plane(registration, dset, plane, "z", z)
+                cell = _feature_mask_rgba(
+                    _resize_nearest(cell, height, width),
+                    _resize_nearest(identities, height, width),
+                    selected,
                 )
-                _validate_feature_identity_values(identity)
-                identity = _resize_nearest(identity, cell_h, cell_w)
-                cell = _feature_mask_rgba(cell, identity, selected)
-            elif cell.shape[0] != cell_h or cell.shape[1] != cell_w:
-                # Labels and IPF colors encode exact per-voxel identities/orientations.
-                # Bilinear resizing would invent categorical labels or orientation
-                # colors that do not occur in the source field.
-                if preserve_voxel_colors:
-                    cell = _resize_nearest(cell, cell_h, cell_w)
-                else:
-                    cell = np.asarray(
-                        Image.fromarray(cell).resize((cell_w, cell_h), Image.Resampling.BILINEAR),
-                        dtype="uint8",
-                    )
-            r, c = divmod(z, cols)
-            atlas[r * cell_h : (r + 1) * cell_h, c * cell_w : (c + 1) * cell_w, :] = cell
-        buf = io.BytesIO()
-        Image.fromarray(atlas, mode="RGBA" if selected is not None else "RGB").save(
-            buf, format="PNG"
-        )
-        return buf.getvalue()
+            elif exact:
+                cell = _resize_nearest(cell, height, width)
+            else:
+                cell = fit_cell(cell, width, height)
+            cells.append(cell)
+        return compose_atlas(cells, layout["columns"], layout["rows"])
     finally:
         _safe_close(h5)
 
 
 def _validate_feature_identity_values(values: Any) -> tuple[int, int]:
-    import numpy as np
-
     array = np.asarray(values)
     if array.size == 0:
         return (0, 0)
@@ -369,7 +265,7 @@ def _validate_feature_identity_values(values: Any) -> tuple[int, int]:
 
 def scalar_volume(path: str, dataset_path: str, *, channel: int = 0) -> ScalarVolume:
     """The voxels of the preview grid for the 3D view."""
-    h5, dset, _dt, vol, _kind = _volume_context(path, dataset_path)
+    h5, dset, vol, _kind = _volume_context(path, dataset_path)
     try:
         voxels = _read_preview_volume(dset, vol, channel)
     finally:

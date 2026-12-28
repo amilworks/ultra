@@ -237,6 +237,16 @@ def test_only_one_unambiguous_object_is_a_record(text: str) -> None:
         files.parse_strict_json(text.encode("utf-8"))
 
 
+@pytest.mark.parametrize("value", [2, 7])
+def test_a_whole_number_that_is_large_enough_is_a_count(value: object) -> None:
+    assert files.is_count(value, 2)
+
+
+@pytest.mark.parametrize("value", [1, True, 2.0, "2", None])
+def test_nothing_else_is_a_count(value: object) -> None:
+    assert not files.is_count(value, 1 if value is True else 2)
+
+
 def test_a_record_reads_back_as_it_was_written() -> None:
     record = {"b": [1, 0.5], "a": {"µ": None}}
     data = files.encode_record(record)

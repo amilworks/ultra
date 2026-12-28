@@ -11,10 +11,7 @@ from __future__ import annotations
 import io
 import json
 import os
-import sys
 import tracemalloc
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import pytest
 
@@ -22,7 +19,7 @@ np = pytest.importorskip("numpy")
 h5py = pytest.importorskip("h5py")
 pytest.importorskip("PIL")
 
-from ultra_deepagents.imaging import hdf5  # noqa: E402
+from ultra_deepagents.imaging import atlas, hdf5  # noqa: E402
 from ultra_deepagents.imaging.errors import (  # noqa: E402
     DatasetNotFoundError,
     ImageRequestError,
@@ -39,6 +36,7 @@ from ultra_deepagents.imaging.hdf5 import (  # noqa: E402
     tables,
     volume,
 )
+from ultra_deepagents.imaging.limits import ATLAS_CELL_CAP  # noqa: E402
 
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
@@ -1099,7 +1097,7 @@ def test_dataset_summary_rejects_geometry_group_shared_across_containers(tmp_pat
 
 def test_preview_stride_selection_is_algebraic_for_huge_sparse_shapes():
     shape = (10**12, 10**12, 10**12)
-    grid = volume._interpret_volume(shape, np.dtype("u1"), exact_zyx=shape)
+    grid = volume._interpret_volume(shape, exact_zyx=shape)
     assert grid is not None
     assert grid["pz"] * grid["py"] * grid["px"] <= limits.PREVIEW_MAX_VOXELS
     assert min(grid["sz"], grid["sy"], grid["sx"]) > 1
@@ -1107,17 +1105,13 @@ def test_preview_stride_selection_is_algebraic_for_huge_sparse_shapes():
 
 def test_delivery_grid_is_bounded_to_256_per_axis_for_deep_wide_metadata():
     shape = (1000, 300, 513)
-    grid = volume._interpret_volume(shape, np.dtype("u4"), exact_zyx=shape)
+    grid = volume._interpret_volume(shape, exact_zyx=shape)
     assert grid is not None
-    scheme = volume._atlas_scheme(grid["px"], grid["py"], grid["pz"])
+    scheme = atlas.atlas_layout(grid["px"], grid["py"], grid["pz"])
     assert grid["sz"] >= 4
-    assert scheme["slice_count"] <= limits.ATLAS_CELL_CAP
-    assert scheme["slice_height"] <= limits.ATLAS_CELL_CAP
-    assert scheme["slice_width"] <= limits.ATLAS_CELL_CAP
-    assert (
-        scheme["slice_count"] + scheme["slice_height"] + scheme["slice_width"]
-        <= 3 * limits.ATLAS_CELL_CAP
-    )
+    assert scheme["slice_count"] <= ATLAS_CELL_CAP
+    assert scheme["slice_height"] <= ATLAS_CELL_CAP
+    assert scheme["slice_width"] <= ATLAS_CELL_CAP
     assert (
         scheme["slice_count"]
         * scheme["slice_height"]
@@ -1146,7 +1140,7 @@ def test_deep_feature_filter_downsamples_z_and_stays_aligned(tmp_path):
 
     summary = hdf5.dataset_summary(path, "/DataContainers/Image/CellData/IPFColor")
     registration = summary["feature_filter"]
-    assert registration["preview_shape"][0] <= limits.ATLAS_CELL_CAP
+    assert registration["preview_shape"][0] <= ATLAS_CELL_CAP
     assert registration["preview_stride"]["z"] == 4
     assert summary["atlas_scheme"]["slice_count"] == registration["preview_shape"][0]
 
@@ -1182,12 +1176,7 @@ def test_nonintegral_nearest_grid_aligns_label_atlas_and_filter(tmp_path, monkey
         cell.create_dataset("FeatureIds", data=ids)
         cell.create_dataset("IPFColor", data=colors)
 
-    real_atlas_scheme = volume._atlas_scheme
-    monkeypatch.setattr(
-        render,
-        "_atlas_scheme",
-        lambda px, py, pz, **_kwargs: real_atlas_scheme(px, py, pz, cell_cap=5),
-    )
+    monkeypatch.setattr(atlas, "ATLAS_CELL_CAP", 5)
     delivered_ids = render._resize_nearest(ids[0, :, :, 0], 1, 5)
 
     label_atlas = np.asarray(

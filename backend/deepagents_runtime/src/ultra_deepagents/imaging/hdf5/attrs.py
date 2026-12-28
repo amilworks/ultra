@@ -6,6 +6,8 @@ import itertools
 import math
 from typing import Any
 
+import numpy as np
+
 from ultra_deepagents.imaging.hdf5.limits import (
     MAX_ATTR_ARRAY,
     MAX_ATTRS,
@@ -21,8 +23,6 @@ def _to_jsonable(value: Any, *, _depth: int = 0) -> Any:
     floats (→ None, since JSON has no NaN/Inf), and nested lists/tuples. Bounded in
     depth so a pathological object attribute can't recurse forever.
     """
-    import numpy as np
-
     if _depth > 6:
         return str(value)
     if value is None or isinstance(value, (bool, int)):
@@ -128,8 +128,6 @@ def _iter_bounded_attrs(obj: Any):
     are rejected from the response if their decoded payload exceeds the per-item or
     cumulative byte budget.
     """
-    import numpy as np
-
     total_bytes = 0
     try:
         keys = itertools.islice(obj.attrs.keys(), MAX_ATTRS)

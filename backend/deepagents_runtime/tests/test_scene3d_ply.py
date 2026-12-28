@@ -8,9 +8,6 @@ Postshot's 236 B LF-terminated splat record and the 27 B CRLF-terminated point r
 from __future__ import annotations
 
 import os
-import sys
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import numpy as np
 import pytest

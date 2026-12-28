@@ -34,14 +34,13 @@ def composite_channels(
     for index, (plane, color) in enumerate(zip(planes, colors, strict=True)):
         values = plane.astype("float32")
         if windows is not None:
-            low, high = windows[index]
+            black, white = windows[index]
         else:
             finite = values[np.isfinite(values)]
             if finite.size == 0:
                 continue
-            low, high = (float(np.percentile(finite, percent)) for percent in (1.0, 99.0))
-        span = high - low if high > low else 1.0
-        share = np.fmin(np.fmax((values - low) / span, 0.0), 1.0)
+            black, white = (float(np.percentile(finite, percent)) for percent in (1.0, 99.0))
+        share = np.fmin(np.fmax((values - black) / ((white - black) or 1.0), 0.0), 1.0)
         for part, amount in enumerate(color):
             light[..., part] += share * amount
     return (np.clip(light, 0.0, 1.0) * 255.0 + 0.5).astype("uint8")
@@ -52,5 +51,5 @@ def composite_channels(
 CONVENTION_CHANNEL_HEX = ["#1e90ff", "#00ff66", "#ff3b3b", "#ff00ff", "#ffd400", "#00e5ff"]
 
 
-def convention_channel_color(index: int) -> RGB:
-    return hex_to_rgb(CONVENTION_CHANNEL_HEX[index % len(CONVENTION_CHANNEL_HEX)])
+def convention_channel_color(index: int) -> str:
+    return CONVENTION_CHANNEL_HEX[index % len(CONVENTION_CHANNEL_HEX)]

@@ -9,12 +9,11 @@ from __future__ import annotations
 
 import dataclasses
 import io
+import math
 import os
 import pathlib
 import sys
 import types
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import pytest
 
@@ -337,6 +336,12 @@ def test_integer_mask_thresholds_are_membership_canonical(dtype, threshold, expe
     assert np.array_equal(samples > threshold, samples > canonical)
 
 
+def _pixels(png: bytes):
+    from PIL import Image
+
+    return np.asarray(Image.open(io.BytesIO(png)))
+
+
 def _size(png: bytes) -> tuple[int, int]:
     from PIL import Image
 
@@ -487,6 +492,29 @@ def test_plain_multipage_tiff_exposes_pages_as_depth(engine, tmp_path):
     assert engine.slice_plane(path, View(z=0)) != engine.slice_plane(path, View(z=7))
 
 
+@pytest.mark.parametrize(
+    ("counts", "options"),
+    [
+        ((3, 4), {}),
+        ((4, 3), {}),
+        ((2, 3, 2), {}),
+        ((1, 5), {}),
+        ((2, 3), {"metadata": {"axes": "QZYX"}}),
+    ],
+)
+def test_every_page_of_a_stack_with_several_page_axes_is_a_plane(engine, tmp_path, counts, options):
+    path = str(tmp_path / "pages.tif")
+    depth = math.prod(counts)
+    pages = np.arange(depth * 8 * 9, dtype="uint16").reshape(*counts, 8, 9)
+    tifffile.imwrite(path, pages, photometric="minisblack", **options)
+
+    assert engine.meta(path)["image_num_z"] == depth
+    assert read_volume(engine, path, sampling="nearest").data == pages.tobytes()
+    last_pixel = depth * 8 * 9 - 2
+    masks = [engine.slice_plane(path, View(z=z), mask_above=last_pixel) for z in range(depth)]
+    assert [_pixels(mask).any() for mask in masks] == [False] * (depth - 1) + [True]
+
+
 def test_rgb_photo_keeps_colour_fidelity(engine, tmp_path):
     # A percentile stretch renders a uniform photo as solid black/white.
     path = str(tmp_path / "flat.tif")
@@ -501,10 +529,7 @@ def test_rgb_photo_keeps_colour_fidelity(engine, tmp_path):
 def test_atlas_matches_the_advertised_scheme(engine, ome_tiff):
     # The frontend decodes the atlas with viewer-info's atlas_scheme; rendering
     # cells at native size mis-tiles the volume and inflates the PNG.
-    from ultra_deepagents.imaging import viewerinfo
-
-    meta = engine.meta(ome_tiff)
-    scheme = viewerinfo.build_atlas_scheme(meta, depth=meta["image_num_z"])
+    scheme = engine.viewer_info(ome_tiff)["viewer"]["atlas_scheme"]
     plan = engine.atlas_plan(ome_tiff, View())
     assert (plan.columns, plan.rows, plan.cell_width, plan.cell_height) == (
         scheme["columns"],

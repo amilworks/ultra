@@ -77,6 +77,19 @@ func TestAPictureIsDecodedOnlyWhenItFits(t *testing.T) {
 	}
 }
 
+// The header of a JPEG file may say that it has no rows, and it is then decoded to nothing.
+func TestAPictureWithoutPixelsIsRefused(t *testing.T) {
+	control := newImagingTest(t, "", "")
+	content := testJPEGBytes(t, 40, 30)
+	binary.BigEndian.PutUint16(content[bytes.Index(content, []byte{0xff, 0xc0})+5:], 0)
+	empty := uploadNamedFileForProxyTest(t, control.router, "photo.jpg", content)
+	for _, route := range []string{"/preview?negative=true", "/display?negative=true", "/histogram"} {
+		if answer := getAsOwner(t, control.router, "/v2/uploads/"+empty+route, nil); answer.Code != http.StatusUnsupportedMediaType {
+			t.Errorf("%s: status = %d, body = %s", route, answer.Code, answer.Body)
+		}
+	}
+}
+
 // Many TIFF files have their directory behind the pixels.
 func TestTheHeaderOfATIFFFileIsReadWithoutItsPixels(t *testing.T) {
 	const pixels = 64 << 20
@@ -99,8 +112,11 @@ func TestTheHeaderOfATIFFFileIsReadWithoutItsPixels(t *testing.T) {
 		}
 	}
 	for name, read := range map[string]func() bool{
-		"catalog": func() bool { return uploadImageDescriptorForPath(path, "image/tiff").Width == 40 },
-		"check":   func() bool { return validatePreviewSource(path) == nil },
+		"catalog": func() bool {
+			descriptor, err := uploadImageDescriptorForPath(path, "image/tiff")
+			return err == nil && descriptor.Width == 40
+		},
+		"check": func() bool { return validatePreviewSource(path) == nil },
 	} {
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)

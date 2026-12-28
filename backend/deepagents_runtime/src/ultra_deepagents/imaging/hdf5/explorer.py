@@ -6,6 +6,9 @@ import math
 import os
 from typing import Any
 
+import numpy as np
+
+from ultra_deepagents.imaging.atlas import atlas_layout
 from ultra_deepagents.imaging.errors import ImageRequestError
 from ultra_deepagents.imaging.hdf5.attrs import (
     _compound_row_to_dict,
@@ -49,7 +52,6 @@ from ultra_deepagents.imaging.hdf5.links import (
 from ultra_deepagents.imaging.hdf5.reading import _has_own_values, _read, _shape
 from ultra_deepagents.imaging.hdf5.volume import (
     _VOLUME_KINDS,
-    _atlas_scheme,
     _classify_shallow,
     _component_labels,
     _interpret_volume,
@@ -66,11 +68,9 @@ def _walk_tree(h5: Any) -> tuple[list[dict[str, Any]], dict[str, int], bool, int
     ``default_path`` is the largest renderable dataset (by element count), which the
     frontend uses as the initial selection.
     """
-    import numpy as np
-
     state = {"nodes": 0, "truncated": False, "groups": 0, "datasets": 0}
     dataset_kinds: dict[str, int] = {}
-    best_default = {"path": None, "score": -1.0}
+    best_default: dict[str, Any] = {"path": None, "score": -1.0}
     seen: set[int] = set()
     root_address = _object_address(h5)
     if root_address is not None:
@@ -175,7 +175,7 @@ def _walk_tree(h5: Any) -> tuple[list[dict[str, Any]], dict[str, int], bool, int
     return (
         tree,
         dataset_kinds,
-        state["truncated"],
+        bool(state["truncated"]),
         state["groups"],
         state["datasets"],
         best_default["path"],
@@ -262,7 +262,7 @@ def build_hdf5_viewer_info(
             try:
                 dset = _hard_object_at_path(h5, str(default_dataset_path))
                 if dset is not None and _is_dataset(dset):
-                    vol = _interpret_volume(tuple(dset.shape), dset.dtype)
+                    vol = _interpret_volume(tuple(dset.shape))
                     if vol is not None:
                         top["axis_sizes"] = {
                             "T": 1,
@@ -340,8 +340,6 @@ def _unsupported_hdf5(reason: str) -> dict[str, Any]:
 
 
 def dataset_summary(path: str, dataset_path: str, *, file_id: str = "") -> dict[str, Any]:
-    import numpy as np
-
     h5 = _open(path)
     try:
         dset = _resolve_dataset(h5, dataset_path)
@@ -378,7 +376,7 @@ def dataset_summary(path: str, dataset_path: str, *, file_id: str = "") -> dict[
                 "ipf_colors": "rgb_volume",
             }[registration["target_role"]]
         else:
-            vol = _interpret_volume(shape, dt) if shallow in _VOLUME_KINDS else None
+            vol = _interpret_volume(shape) if shallow in _VOLUME_KINDS else None
 
         attributes = _read_attrs(dset)
 
@@ -445,7 +443,7 @@ def dataset_summary(path: str, dataset_path: str, *, file_id: str = "") -> dict[
             slice_axes = ["z", "y", "x"] if pz > 1 else ["z"]
             preview_planes = _build_preview_planes(vol, slice_axes, physical_spacing)
             if volume_eligible and render_policy != "scalar":
-                atlas_scheme = _atlas_scheme(px, py, pz)
+                atlas_scheme = atlas_layout(px, py, pz)
 
         feature_filter = (
             _feature_filter_metadata(registration) if registration is not None else None

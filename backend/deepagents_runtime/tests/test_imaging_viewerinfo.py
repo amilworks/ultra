@@ -2,24 +2,15 @@
 
 from __future__ import annotations
 
-import os
-import sys
-
 import pytest
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-
 from ultra_deepagents.imaging.errors import SourceDecodeError
 from ultra_deepagents.imaging.viewerinfo import (
-    atlas_layout,
     build_acquisition,
-    build_atlas_scheme,
     build_mosaic,
     build_raw_header,
     build_tile_scheme,
     build_viewer_info,
     default_visible_channels,
-    paged_depth,
 )
 
 
@@ -189,6 +180,30 @@ def test_viewer_info_multichannel_zstack_defaults_to_composite_channels():
 
 
 @pytest.mark.parametrize(
+    ("written", "shown"),
+    [
+        ("0,0.5,1", "#0080ff"),
+        ("0,128,255", "#0080ff"),
+        ("255", "#ff0000"),
+        ("300,-5,0", "#ff0000"),
+        *((other, "#1e90ff") for other in ("", "red", "0,x,1", "nan,0,0", "inf,0,0")),
+    ],
+)
+def test_a_channel_has_the_color_of_the_file_or_else_the_usual_one(written, shown):
+    info = build_viewer_info(
+        {
+            "image_num_x": 8,
+            "image_num_y": 8,
+            "image_num_c": 2,
+            "channels/channel:0/color": written,
+        }
+    )
+
+    color = {"index": 0, "hex": shown, "rgb": list(bytes.fromhex(shown[1:]))}
+    assert info["channel_colors"][0] == info["phys"]["channel_colors"][0] == color
+
+
+@pytest.mark.parametrize(
     "meta",
     [
         {"image_num_x": 0, "image_num_y": 0, "format": "TIFF"},  # both zero
@@ -216,49 +231,9 @@ def test_paged_multipage_tiff_is_a_scrubbable_z_stack():
         "format": "TIFF",
         "image_pixel_depth": 8,
     }
-    assert paged_depth(meta) == 8
     vi = build_viewer_info(meta)
     assert vi["axis_sizes"]["Z"] == 8 and vi["is_volume"] is True
     assert vi["viewer"]["volume_mode"] == "slice_stack"
-
-
-def test_paged_depth_ignores_multichannel_or_time_paged_files():
-    # Pages that interleave channels/time are NOT pure z depth; leave to -slice.
-    assert paged_depth({"image_num_p": 8, "image_num_c": 2, "image_num_z": 1}) == 0
-    assert paged_depth({"image_num_p": 8, "image_num_t": 4, "image_num_z": 1}) == 0
-    assert paged_depth({"image_num_p": 70, "image_num_z": 70}) == 0  # already a real z-stack
-    assert paged_depth({"image_num_p": 1}) == 0
-
-
-def test_atlas_layout_near_square_grid_and_bounded_cell():
-    # 924x624 x 80 planes, cap 256: downsample 4 -> 231x156 cell, ceil(sqrt(80))=9 cols.
-    lay = atlas_layout(924, 624, 80, cell_cap=256)
-    assert lay == {
-        "downsample": 4,
-        "cell_w": 231,
-        "cell_h": 156,
-        "columns": 9,
-        "rows": 9,
-        "slice_count": 80,
-    }
-    # A small stack already under the cap is not upsampled (downsample 1).
-    assert atlas_layout(200, 120, 8, cell_cap=256)["downsample"] == 1
-
-
-def test_build_atlas_scheme_matches_frontend_decode_contract():
-    # The atlas image dims MUST equal cols*cell_w x rows*cell_h (what the engine
-    # assembles and the frontend atlasToVolumeTexture decodes).
-    scheme = build_atlas_scheme(
-        {"image_num_x": 924, "image_num_y": 624, "image_num_z": 80}, depth=80
-    )
-    assert scheme["columns"] == 9 and scheme["rows"] == 9
-    assert scheme["slice_width"] == 231 and scheme["slice_height"] == 156
-    assert scheme["atlas_width"] == 231 * 9 and scheme["atlas_height"] == 156 * 9
-    assert scheme["slice_count"] == 80 and scheme["downsample"] == 4
-
-
-def test_build_atlas_scheme_none_for_non_volume():
-    assert build_atlas_scheme({"image_num_x": 512, "image_num_y": 512, "image_num_z": 1}) is None
 
 
 def test_viewer_info_slice_stack_emits_atlas_scheme():

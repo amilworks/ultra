@@ -2,15 +2,7 @@
 
 from __future__ import annotations
 
-import asyncio
-import os
-import sys
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-
-import pytest
 from ultra_deepagents.imaging import video
-from ultra_deepagents.imaging.errors import ImageRequestError
 
 
 def test_poster_command_uses_input_seek_and_bounded_scale():
@@ -23,26 +15,6 @@ def test_poster_command_uses_input_seek_and_bounded_scale():
     vf = cmd[cmd.index("-vf") + 1]
     assert "force_original_aspect_ratio=decrease" in vf and "min(512,iw)" in vf
     assert "-frames:v" in cmd and cmd[cmd.index("-frames:v") + 1] == "1"
-
-
-def test_poster_command_rejects_bad_max_size():
-    for bad in (0, -10, True):
-        with pytest.raises(ValueError):
-            video.poster_command("/a.mp4", max_size=bad)
-
-
-@pytest.mark.parametrize("max_size", [0, -10, True])
-def test_a_bad_max_size_starts_no_program(monkeypatch, max_size):
-    started: list[list[str]] = []
-
-    async def run(argv, *, timeout):
-        started.append(argv)
-        return 0, b"{}", b""
-
-    monkeypatch.setattr(video, "_run", run)
-    with pytest.raises(ImageRequestError):
-        asyncio.run(video.extract_poster("/a.mp4", max_size=max_size))
-    assert started == []
 
 
 def test_probe_command_is_json_streams_and_format():
@@ -69,8 +41,12 @@ def test_parse_probe_extracts_video_stream():
                            {"codec_type": "video", "width": 1920, "height": 1080, "codec_name": "h264"}]}"""
     info = video._parse_probe(raw)
     assert info == {
-        "duration": 12.5, "width": 1920, "height": 1080,
-        "codec": "h264", "format": "mov,mp4", "has_video": True,
+        "duration": 12.5,
+        "width": 1920,
+        "height": 1080,
+        "codec": "h264",
+        "format": "mov,mp4",
+        "has_video": True,
     }
 
 

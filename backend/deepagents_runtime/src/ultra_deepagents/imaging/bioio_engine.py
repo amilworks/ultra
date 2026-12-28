@@ -25,13 +25,13 @@ from ultra_deepagents.imaging import scalar_semantics, viewerinfo
 from ultra_deepagents.imaging.atlas import (
     SCALAR_DECODE_WORK_MAX_BYTES,
     atlas_cell,
+    atlas_layout,
+    fit_cell,
     plan_atlas,
     plan_scalar_mask_native,
     plan_scalar_preview,
 )
-from ultra_deepagents.imaging.constants import MAX_VIEWERINFO_SIGNAL_CHANNELS
 from ultra_deepagents.imaging.engine_api import (
-    SCRUB_MAX_DIMENSION,
     XYZ,
     AtlasPlan,
     Engine,
@@ -39,9 +39,9 @@ from ultra_deepagents.imaging.engine_api import (
     ScalarPlan,
     View,
     _BoundedDict,
-    _engine_cache_entries,
     check_index,
     check_view,
+    shown_plane,
     wire_dtype,
 )
 from ultra_deepagents.imaging.errors import (
@@ -51,7 +51,18 @@ from ultra_deepagents.imaging.errors import (
     decoding,
 )
 from ultra_deepagents.imaging.fusion import composite_channels
-from ultra_deepagents.imaging.pixels import Window, encode_png, robust_window, window_to_uint8
+from ultra_deepagents.imaging.limits import MAX_VIEWERINFO_SIGNAL_CHANNELS, SCRUB_MAX_DIMENSION
+from ultra_deepagents.imaging.pixels import (
+    SIGNAL_SCORE_EDGE,
+    Box,
+    Window,
+    centre_box,
+    encode_png,
+    robust_window,
+    shrink,
+    signal_score,
+    window_to_uint8,
+)
 from ultra_deepagents.imaging.scalar_semantics import admit_reads
 
 __all__ = ["BioioEngine", "is_tiff"]
@@ -78,8 +89,8 @@ _REGION_MAX_BYTES = 4 * 1024 * 1024
 _ATLAS_PLANE_MAX_BYTES = 64 * 1024 * 1024
 _VOLUME_CHUNK_MAX_BYTES = 64 * 1024 * 1024
 
-#: Part of a plane: its first and last row, then its first and last column (the ends excluded).
-Box = tuple[int, int, int, int]
+# The axes that make up the depth of a stack. tifffile calls them I or Q if the file names none.
+_PAGE_AXES = "ZIQ"
 
 
 def _lower_ext(path: str) -> str:
@@ -160,10 +171,12 @@ class _ChunkGeometry:
 class _Plane:
     """An open file, of which a plane or a box in it can be read."""
 
-    # The axes of the stored array. I and Q are the pages of a stack that names no axis for them.
+    # The axes of the stored array.
     _axes = "TCZYX"
     _samples_as_channels = False
     reader: str
+    # Whether small values are bright.
+    white_is_zero = False
 
     def __init__(
         self,
@@ -183,6 +196,7 @@ class _Plane:
         tile_size: int | None = None,
         is_photo: bool = False,
         selected_scene_id: str | None = None,
+        page_counts: Sequence[int] = (),
     ) -> None:
         self.path = path
         self.identity = identity
@@ -199,6 +213,7 @@ class _Plane:
         self.max_decoded_chunk_bytes = max_decoded_chunk_bytes
         self.tile_size = tile_size
         self.is_photo = is_photo
+        self._page_counts = page_counts or (self.z,)
         self._geometries: dict[int, _ChunkGeometry] = {}
 
     def level_for(self, edge: int) -> int:
@@ -211,6 +226,11 @@ class _Plane:
         selection = self._selection(t=t, c=c, z=z, level=level, box=box)
         with decoding(self.path):
             return np.asarray(self._level_array(level)[selection])
+
+    def read_colors(self, *, t: int, z: int, level: int, box: Box | None = None) -> Any:
+        """The plane as (H, W, 3) in 8 bits if its stored values are numbers of colours in a
+        table. None if they are brightness, as in most files."""
+        return None
 
     def estimate_read_work(
         self, *, t: int, c: int, z: int, level: int, box: Box | None = None
@@ -242,13 +262,13 @@ class _Plane:
             "T": t,
             "C": c,
             "S": c if self._samples_as_channels else 0,
-            "Z": z,
-            "I": z,
-            "Q": z,
             "Y": slice(top, bottom),
             "X": slice(left, right),
         }
-        return tuple(places.get(axis, 0) for axis in self._axes)
+        pages = map(int, np.unravel_index(z, self._page_counts))
+        return tuple(
+            next(pages) if axis in _PAGE_AXES else places.get(axis, 0) for axis in self._axes
+        )
 
     def _level_array(self, level: int) -> Any:
         raise NotImplementedError
@@ -272,6 +292,12 @@ class _TiffPlane(_Plane):
         scene_count = len(self._tiff.series)
         self._axes = series.axes
         counts = dict(zip(series.axes, series.shape, strict=True))
+        # A plain stack can have several page axes: an array of 3 x 4 pictures is 12 planes.
+        page_counts = [
+            count
+            for axis, count in zip(series.axes, series.shape, strict=True)
+            if axis in _PAGE_AXES
+        ]
         # Colour samples without a channel axis are a photo. Its alpha is not shown.
         samples = counts.get("S", 0)
         self._samples_as_channels = samples >= 3 and "C" not in counts
@@ -293,7 +319,7 @@ class _TiffPlane(_Plane):
             shape=(
                 counts.get("T", 1),
                 channel_count,
-                next((counts[axis] for axis in "ZIQ" if counts.get(axis, 1) > 1), 1),
+                math.prod(page_counts),
                 counts.get("Y", 0),
                 counts.get("X", 0),
             ),
@@ -308,8 +334,29 @@ class _TiffPlane(_Plane):
             max_decoded_chunk_bytes=max(map(_page_chunk_bytes, pages)),
             tile_size=series.keyframe.tilewidth or None,
             is_photo=self._samples_as_channels,
+            page_counts=page_counts,
+        )
+        photometric = series.keyframe.photometric
+        self.white_is_zero = photometric == tifffile.PHOTOMETRIC.MINISWHITE
+        # The table in a file with several channels can only be that of one of them.
+        self._has_color_table = (
+            photometric == tifffile.PHOTOMETRIC.PALETTE and self.c == 1 and self.dtype.kind in "bui"
         )
         self._arrays: dict[int, Any] = {}
+
+    def read_colors(self, *, t: int, z: int, level: int, box: Box | None = None) -> Any:
+        if not self._has_color_table:
+            return None
+        # Only the pages of a plain stack can have a table each.
+        generic = self._series.kind == "generic"
+        page: Any = self._series.pages[z] if generic else self._series.keyframe
+        table = page.colormap
+        if table is None or table.ndim != 2 or not table.size:  # missing or damaged
+            return None
+        if table.max() > 255:  # the format wants 16 bits, but some programs write 8
+            table = table >> 8
+        numbers = self.read(t=t, c=0, z=z, level=level, box=box)
+        return np.take(table.astype("uint8").T, numbers, axis=0, mode="clip")
 
     def _level_array(self, level: int) -> Any:
         array = self._arrays.get(level)
@@ -604,13 +651,6 @@ def _read_regions(source: _Plane, *, t: int, c: int, z: int) -> Iterator[tuple[B
         yield box, values
 
 
-def _centre_box(size: tuple[int, int], edge: int) -> Box:
-    """The middle of a (height, width) plane, at most ``edge`` pixels high and wide."""
-    (height, width), (rows, columns) = size, (min(length, edge) for length in size)
-    top, left = (height - rows) // 2, (width - columns) // 2
-    return top, top + rows, left, left + columns
-
-
 def _admit_planes(source: _Plane, *, t: int, channel: int, zs: Iterable[int], label: str) -> None:
     boxes = _regions(source)
     reads = ({"t": t, "c": channel, "z": z, "level": 0, "box": box} for z in zs for box in boxes)
@@ -711,35 +751,12 @@ def _mask_plane(source: _Plane, *, t: int, channel: int, z: int, above: float) -
     return mask
 
 
-def _signal_score(plane: Any) -> float:
-    """How much neighbouring pixels are alike, from 0 for noise to 1."""
-    if min(plane.shape) < 4:
-        return 1.0  # too small to tell
-    plane = plane.astype("float32")
-    centered = plane - float(plane.mean())
-    variance = float((centered * centered).mean())
-    if variance <= 1e-9:
-        return 0.0
-    horizontal = float((centered[:, :-1] * centered[:, 1:]).mean()) / variance
-    vertical = float((centered[:-1, :] * centered[1:, :]).mean()) / variance
-    return max(0.0, min(1.0, (horizontal + vertical) * 0.5))
-
-
 def _type_range(dtype: np.dtype[Any]) -> Window:
     """The window of a photo. Any other would change its colours."""
     if dtype.kind not in "ui":
         return 0.0, 1.0
     limits = np.iinfo(dtype)
     return float(limits.min), float(limits.max)
-
-
-def _shrink(pixels: Any, max_dim: int, resampling: Image.Resampling) -> Any:
-    height, width = pixels.shape[:2]
-    scale = max_dim / max(height, width)
-    if scale >= 1:
-        return pixels
-    size = (max(1, round(width * scale)), max(1, round(height * scale)))
-    return np.asarray(Image.fromarray(pixels).resize(size, resampling))
 
 
 class BioioEngine(Engine):
@@ -754,9 +771,9 @@ class BioioEngine(Engine):
         # Only a few, because each holds a descriptor and up to hundreds of MB of page tables.
         self._max_sources = max(1, min(cache_size, 8))
         self._sources: dict[tuple[str, FileIdentity], _Plane] = {}
-        self._windows = _BoundedDict(_engine_cache_entries())
-        self._signal_scores = _BoundedDict(_engine_cache_entries())
-        self._profiles = _BoundedDict(_engine_cache_entries())
+        self._windows = _BoundedDict()
+        self._signal_scores = _BoundedDict()
+        self._profiles = _BoundedDict()
 
     def _source(self, path: str) -> _Plane:
         identity = _identity(path)
@@ -780,7 +797,6 @@ class BioioEngine(Engine):
             "image_dimensions": "TCZYX",
             "source_dimension_order": source.source_order,
             "image_num_scenes": source.scene_count,
-            "volume_preview_supported": source.scene_count == 1,
             "image_num_x": source.x,
             "image_num_y": source.y,
             "image_num_z": source.z,
@@ -827,8 +843,7 @@ class BioioEngine(Engine):
         file with several, :meth:`viewer_info` only tells what is in it."""
         source = self._source(path)
         info = viewerinfo.build_viewer_info(
-            {**self.meta(path), "image_num_scenes": 1, "volume_preview_supported": True},
-            reader=source.reader,
+            {**self.meta(path), "image_num_scenes": 1}, reader=source.reader
         )
         scene: dict[str, Any] = {"scene_count": source.scene_count, "selected_scene_index": 0}
         if source.selected_scene_id is not None:
@@ -845,11 +860,11 @@ class BioioEngine(Engine):
         scores: list[float] | None = self._signal_scores.get(key)
         if scores is not None:
             return scores
-        level = source.level_for(256)
-        box = _centre_box(source.level_shapes[level], 256)
+        level = source.level_for(SIGNAL_SCORE_EDGE)
+        box = centre_box(source.level_shapes[level], SIGNAL_SCORE_EDGE)
         try:
             scores = [
-                _signal_score(source.read(t=0, c=channel, z=source.z // 2, level=level, box=box))
+                signal_score(source.read(t=0, c=channel, z=source.z // 2, level=level, box=box))
                 for channel in range(source.c)
             ]
         except Exception:  # noqa: BLE001 - it is only a hint for the first view
@@ -862,17 +877,22 @@ class BioioEngine(Engine):
         key = (source.path, source.identity, level, channel, t)
         window: Window | None = self._windows.get(key)
         if window is None:
-            box = _centre_box(source.level_shapes[level], _SAMPLE_EDGE)
+            box = centre_box(source.level_shapes[level], _SAMPLE_EDGE)
             values = source.read(t=t, c=channel, z=source.z // 2, level=level, box=box)
-            window = self._windows[key] = robust_window(values.astype("float32"))
+            low, high = robust_window(values.astype("float32"))
+            window = self._windows[key] = (high, low) if source.white_is_zero else (low, high)
         return window
 
     def _draw(
         self, source: _Plane, view: View, *, z: int, level: int, box: Box | None = None
     ) -> Any:
-        """The channels in their colours on top of each other, a photo as it is, or else the first
-        channel in grey."""
+        """The channels in their colours on top of each other, a photo or a picture with a colour
+        table as it is, or else the first channel in grey."""
         t, channels = view.t or 0, view.channels
+        if view.colors is None:
+            picture = source.read_colors(t=t, z=z, level=level, box=box)
+            if picture is not None:
+                return picture
         if channels is None:
             channels = [0, 1, 2] if source.is_photo else [0]
         photo = source.is_photo and view.colors is None and len(channels) >= 3
@@ -901,7 +921,8 @@ class BioioEngine(Engine):
                 f"engine returned an empty region (tile {col},{row} past level {level})"
             )
         box = (top, min(top + size, height), left, min(left + size, width))
-        return encode_png(self._draw(source, view, z=view.z or 0, level=level, box=box))
+        z = shown_plane(view.z, source.z)
+        return encode_png(self._draw(source, view, z=z, level=level, box=box))
 
     def slice_plane(
         self,
@@ -914,7 +935,7 @@ class BioioEngine(Engine):
         source = self._source(path)
         _require_one_scene(source)
         _check_view(source, view)
-        z = view.z or 0
+        z = shown_plane(view.z, source.z)
         if mask_above is not None:
             channel = _mask_channel(source, view)
             pixels = _mask_plane(source, t=view.t or 0, channel=channel, z=z, above=mask_above)
@@ -924,27 +945,27 @@ class BioioEngine(Engine):
             pixels = self._draw(source, view, z=z, level=_level(source, view, default))
             resampling = Image.Resampling.BILINEAR
         if not full_resolution:
-            pixels = _shrink(pixels, SCRUB_MAX_DIMENSION, resampling)
+            pixels = shrink(pixels, SCRUB_MAX_DIMENSION, resampling)
         return encode_png(pixels)
 
     def thumbnail(self, path: str, view: View, *, max_size: int) -> bytes:
         source = self._source(path)
         _require_one_scene(source)
         _check_view(source, view)
-        z = source.z // 2 if view.z is None else view.z
+        z = shown_plane(view.z, source.z)
         level = _level(source, view, source.level_for(max_size))
         pixels = self._draw(source, view, z=z, level=level)
-        return encode_png(_shrink(pixels, max_size, Image.Resampling.BILINEAR))
+        return encode_png(shrink(pixels, max_size))
 
     def atlas_plan(self, path: str, view: View) -> AtlasPlan:
         source = self._source(path)
         _require_volume_source(source)
         _check_view(source, view)
-        layout = viewerinfo.atlas_layout(source.x, source.y, source.z)
-        level = _level(source, view, source.level_for(max(layout["cell_w"], layout["cell_h"])))
-        plan = plan_atlas(layout, view, depth=source.z, level=level)
+        layout = atlas_layout(source.x, source.y, source.z)
+        cell_edge = max(layout["slice_width"], layout["slice_height"])
+        plan = plan_atlas(layout, view, _level(source, view, source.level_for(cell_edge)))
         plane_bytes = (
-            math.prod(source.level_shapes[level]) * source.dtype.itemsize * len(plan.channels)
+            math.prod(source.level_shapes[plan.level]) * source.dtype.itemsize * len(plan.channels)
         )
         if plane_bytes > _ATLAS_PLANE_MAX_BYTES:
             raise SourceTooLargeError(
@@ -966,6 +987,11 @@ class BioioEngine(Engine):
         source = self._source(path)
         cells = []
         for z in zs:
+            if plan.colors is None:
+                picture = source.read_colors(t=plan.t, z=z, level=plan.level)
+                if picture is not None:
+                    cells.append(fit_cell(picture, plan.cell_width, plan.cell_height))
+                    continue
             planes = [
                 source.read(t=plan.t, c=channel, z=z, level=plan.level) for channel in plan.channels
             ]
@@ -1003,7 +1029,7 @@ class BioioEngine(Engine):
         _require_one_scene(source)
         _check_view(source, View(t=t, channels=channels))
         level = source.level_for(_SAMPLE_EDGE)
-        box = _centre_box(source.level_shapes[level], _SAMPLE_EDGE)
+        box = centre_box(source.level_shapes[level], _SAMPLE_EDGE)
         reads: list[dict[str, Any]] = [
             {"t": t, "c": channel, "z": source.z // 2, "level": level, "box": box}
             for channel in channels

@@ -36,13 +36,13 @@ from ultra_deepagents.derivatives.files import (
     digest_file,
     encode_record,
     fsync_directory,
+    is_count,
     parse_strict_json,
     read_regular,
     write_atomic,
 )
 from ultra_deepagents.derivatives.locks import DerivativeTarget, publication_lock, work_lock
-from ultra_deepagents.imaging.constants import MAX_COMPOSITE_CHANNELS
-from ultra_deepagents.imaging.engine_api import SCRUB_MAX_DIMENSION
+from ultra_deepagents.imaging.limits import MAX_COMPOSITE_CHANNELS, SCRUB_MAX_DIMENSION
 from ultra_deepagents.settings import RuntimeSettings
 
 VIDEO_MANIFEST_SCHEMA = "ultra.image-video-export-manifest.v1"
@@ -69,13 +69,13 @@ _HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 _ENCODER_MISSING_RE = re.compile(r"Unknown encoder|Unrecognized option")
 
 
-def _strict_int(value: Any, *, minimum: int = 0, field: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+def _strict_int(value: Any, *, minimum: int = 0) -> int:
+    if not is_count(value, minimum):
         raise DeterministicDerivativeError("invalid_video_recipe")
-    return int(value)
+    return value
 
 
-def _strict_string(value: Any, *, field: str) -> str:
+def _strict_string(value: Any) -> str:
     if not isinstance(value, str) or not value:
         raise DeterministicDerivativeError("invalid_video_recipe")
     return value
@@ -155,37 +155,37 @@ def _validate_recipe(recipe: dict[str, Any], render_id: str, resource_id: str) -
     source = ordered["source"]
     if not isinstance(source["sha256"], str) or _SHA256_RE.fullmatch(source["sha256"]) is None:
         raise DeterministicDerivativeError("invalid_video_recipe")
-    _strict_int(source["size_bytes"], field="source.size_bytes")
+    _strict_int(source["size_bytes"])
     axes = ordered["axes"]
     for axis in ("T", "C", "Z"):
-        _strict_int(axes[axis], minimum=1, field=f"axes.{axis}")
+        _strict_int(axes[axis], minimum=1)
     if ordered["mode"] not in {"z_sweep", "time_series"} or ordered["profile"] not in {
         "preview",
         "complete",
     }:
         raise DeterministicDerivativeError("invalid_video_recipe")
-    if _strict_int(ordered["fps"], minimum=1, field="fps") != FRAMES_PER_SECOND:
+    if _strict_int(ordered["fps"], minimum=1) != FRAMES_PER_SECOND:
         raise DeterministicDerivativeError("unsupported_video_recipe")
-    source_count = _strict_int(ordered["source_frame_count"], minimum=2, field="source_frame_count")
+    source_count = _strict_int(ordered["source_frame_count"], minimum=2)
     expected_source_count = axes["Z"] if ordered["mode"] == "z_sweep" else axes["T"]
     if source_count != expected_source_count:
         raise DeterministicDerivativeError("invalid_video_recipe")
     raw_indices = ordered["frame_indices"]
     if not isinstance(raw_indices, list) or not 1 <= len(raw_indices) <= MAX_FRAMES:
         raise DeterministicDerivativeError("invalid_video_recipe")
-    indices = [_strict_int(value, field="frame_indices") for value in raw_indices]
+    indices = [_strict_int(value) for value in raw_indices]
     if indices != sorted(set(indices)) or indices[0] != 0 or indices[-1] != source_count - 1:
         raise DeterministicDerivativeError("invalid_video_recipe")
     if ordered["profile"] == "complete" and indices != list(range(source_count)):
         raise DeterministicDerivativeError("invalid_video_recipe")
-    fixed_z = _strict_int(ordered["fixed_z"], field="fixed_z")
-    fixed_t = _strict_int(ordered["fixed_t"], field="fixed_t")
+    fixed_z = _strict_int(ordered["fixed_z"])
+    fixed_t = _strict_int(ordered["fixed_t"])
     if fixed_z >= axes["Z"] or fixed_t >= axes["T"]:
         raise DeterministicDerivativeError("invalid_video_recipe")
     channels = ordered["channels"]
     if not isinstance(channels, list) or not 1 <= len(channels) <= MAX_COMPOSITE_CHANNELS:
         raise DeterministicDerivativeError("invalid_video_recipe")
-    normalized_channels = [_strict_int(value, field="channels") for value in channels]
+    normalized_channels = [_strict_int(value) for value in channels]
     if len(set(normalized_channels)) != len(normalized_channels) or any(
         value >= axes["C"] for value in normalized_channels
     ):
@@ -207,7 +207,7 @@ def _validate_recipe(recipe: dict[str, Any], render_id: str, resource_id: str) -
     if not isinstance(ordered["negative"], bool) or ordered["full_resolution"] is not False:
         raise DeterministicDerivativeError("invalid_video_recipe")
     # Frames are asked for without their full resolution, and then have this size at most.
-    frame_edge = _strict_int(ordered["max_frame_edge"], minimum=1, field="max_frame_edge")
+    frame_edge = _strict_int(ordered["max_frame_edge"], minimum=1)
     if frame_edge != SCRUB_MAX_DIMENSION:
         raise DeterministicDerivativeError("unsupported_video_recipe")
     mode = ordered["scalar_render_mode"]
@@ -256,23 +256,23 @@ def _validate_job(job: dict[str, Any]) -> dict[str, Any]:
         or not expected.difference({"force_id"}).issubset(job)
     ):
         raise DeterministicDerivativeError("invalid_video_job")
-    resource_id = _strict_string(job["resource_id"], field="resource_id")
-    render_id = _strict_string(job["render_id"], field="render_id")
+    resource_id = _strict_string(job["resource_id"])
+    render_id = _strict_string(job["render_id"])
     if _RESOURCE_RE.fullmatch(resource_id) is None or _SHA256_RE.fullmatch(render_id) is None:
         raise DeterministicDerivativeError("invalid_video_job")
-    source_sha = _strict_string(job["source_sha256"], field="source_sha256")
-    source_size = _strict_int(job["source_size_bytes"], field="source_size_bytes")
+    source_sha = _strict_string(job["source_sha256"])
+    source_size = _strict_int(job["source_size_bytes"])
     if _SHA256_RE.fullmatch(source_sha) is None:
         raise DeterministicDerivativeError("invalid_video_job")
     recipe = _validate_recipe(job["recipe"], render_id, resource_id)
     if recipe["source"] != {"sha256": source_sha, "size_bytes": source_size}:
         raise DeterministicDerivativeError("invalid_video_job")
-    source = Path(_strict_string(job["src_path"], field="src_path"))
-    output = Path(_strict_string(job["output_path"], field="output_path"))
-    manifest = Path(_strict_string(job["manifest_path"], field="manifest_path"))
-    queued = Path(_strict_string(job["queued_path"], field="queued_path"))
-    progress = Path(_strict_string(job["progress_path"], field="progress_path"))
-    failed = Path(_strict_string(job["failed_path"], field="failed_path"))
+    source = Path(_strict_string(job["src_path"]))
+    output = Path(_strict_string(job["output_path"]))
+    manifest = Path(_strict_string(job["manifest_path"]))
+    queued = Path(_strict_string(job["queued_path"]))
+    progress = Path(_strict_string(job["progress_path"]))
+    failed = Path(_strict_string(job["failed_path"]))
     base = f"{resource_id}__video.{render_id}"
     expected_names = {
         output: base + ".mp4",
@@ -285,9 +285,9 @@ def _validate_job(job: dict[str, Any]) -> dict[str, Any]:
         raise DeterministicDerivativeError("invalid_video_job")
     if len({path.parent for path in expected_names}) != 1 or output.parent.name != "derived":
         raise DeterministicDerivativeError("invalid_video_job")
-    owner_user_id = _strict_string(job["owner_user_id"], field="owner_user_id")
-    owner_org_id = _strict_string(job["owner_org_id"], field="owner_org_id")
-    owner_role = _strict_string(job["owner_role"], field="owner_role")
+    owner_user_id = _strict_string(job["owner_user_id"])
+    owner_org_id = _strict_string(job["owner_org_id"])
+    owner_role = _strict_string(job["owner_role"])
     return {
         **job,
         "resource_id": resource_id,

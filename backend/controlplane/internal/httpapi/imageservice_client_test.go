@@ -21,6 +21,9 @@ import (
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/imagingtest"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
+	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
 )
 
 // imagingTest is a control plane in front of the two services that draw images.
@@ -34,7 +37,7 @@ type imagingTest struct {
 func newImagingTest(t *testing.T, imageServiceURL, ngffServiceURL string) imagingTest {
 	t.Helper()
 	test := imagingTest{store: store.NewMemoryStore(), root: t.TempDir(), jobs: &recordingImageJobPublisher{}}
-	test.router = NewRouter(ServerDeps{
+	test.router = describedAnswers(t, NewRouter(ServerDeps{
 		Version:         "test-version",
 		Runs:            runcontrol.NewService(test.store, eventbus.NewMemoryBus()),
 		Store:           test.store,
@@ -42,8 +45,35 @@ func newImagingTest(t *testing.T, imageServiceURL, ngffServiceURL string) imagin
 		ImageServiceURL: imageServiceURL,
 		NgffServiceURL:  ngffServiceURL,
 		ImageJobs:       test.jobs,
-	})
+	}))
 	return test
+}
+
+// apiDescription reads api/openapi.yaml once for all tests, which only read it.
+var apiDescription = sync.OnceValues(func() (*openapi3.T, error) {
+	return openapi3.NewLoader().LoadFromFile("../../api/openapi.yaml")
+})
+
+// describedAnswers fails a test when a status is missing from the API description. Any address may answer 500.
+func describedAnswers(t *testing.T, router http.Handler) http.Handler {
+	t.Helper()
+	description, err := apiDescription()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		route, answer := chi.NewRouteContext(), middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+		router.ServeHTTP(answer, r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, route)))
+		if answer.Status() == http.StatusInternalServerError {
+			return
+		}
+		address := description.Paths.Find(route.RoutePattern())
+		if address == nil || address.GetOperation(r.Method) == nil {
+			t.Errorf("%s %s is not described", r.Method, route.RoutePattern())
+		} else if address.GetOperation(r.Method).Responses.Status(answer.Status()) == nil {
+			t.Errorf("%s %s answers %d, which is not described", r.Method, route.RoutePattern(), answer.Status())
+		}
+	})
 }
 
 // testLog collects what is logged while a test runs. The logger belongs to the whole process, so such a test cannot
@@ -110,6 +140,34 @@ func TestAFileThatCannotBeReadIsNamedInTheLogOnly(t *testing.T) {
 			if lines := logged.take(); !strings.Contains(lines, path) {
 				t.Errorf("%s%s: the log does not say which file: %s", name, route, lines)
 			}
+		}
+	}
+}
+
+// departedBrowser takes nothing of an answer.
+type departedBrowser struct{ header http.Header }
+
+func (browser departedBrowser) Header() http.Header { return browser.header }
+func (browser departedBrowser) WriteHeader(int)     {}
+func (browser departedBrowser) Write([]byte) (int, error) {
+	return 0, errors.New("the browser has gone")
+}
+
+func TestAPictureIsNotRefusedWhenTheBrowserHasGone(t *testing.T) {
+	control := newImagingTest(t, "", "")
+	volume := uploadNamedFileForProxyTest(t, control.router, "volume.nii", testNifti1Uint16Bytes(t, 2, 2, 1, []uint16{1, 2, 3, 4}))
+	photo := uploadNamedFileForProxyTest(t, control.router, "photo.png", testPNGBytes(t, 4, 3))
+	logged := captureLog(t)
+	for _, target := range []string{volume + "/slice?axis=z&z=0", volume + "/preview", photo + "/preview?negative=true"} {
+		target = "/v2/uploads/" + target
+		if answer := getAsOwner(t, control.router, target, nil); answer.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d, body = %s", target, answer.Code, answer.Body)
+		}
+		request := httptest.NewRequest(http.MethodGet, target, nil)
+		setProxyOwnerHeaders(request)
+		control.router.ServeHTTP(departedBrowser{header: http.Header{}}, request)
+		if text := logged.take(); text != "" {
+			t.Errorf("%s: %s", target, text)
 		}
 	}
 }

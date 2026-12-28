@@ -6,7 +6,9 @@ import itertools
 import math
 import re
 from dataclasses import dataclass
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, TypeGuard
+
+import numpy as np
 
 from ultra_deepagents.imaging.errors import DatasetNotFoundError, ImageRequestError
 from ultra_deepagents.imaging.hdf5.attrs import (
@@ -81,8 +83,6 @@ def _bounded_geometry_vector(dset: Any) -> list[Any] | None:
     attach that name to an arbitrarily large dataset, so reject rather than eagerly
     materialize anything beyond the existing attribute-array bound.
     """
-    import numpy as np
-
     if dset is None or not _is_dataset(dset):
         return None
     try:
@@ -100,7 +100,7 @@ def _bounded_geometry_vector(dset: Any) -> list[Any] | None:
         return None
 
 
-def _valid_geometry_vector(values: Any, *, positive: bool) -> bool:
+def _valid_geometry_vector(values: Any, *, positive: bool) -> TypeGuard[list[Any]]:
     if not isinstance(values, list) or len(values) < 3:
         return False
     try:
@@ -148,7 +148,6 @@ def _read_bounded_phase_names(
 ) -> tuple[list[str], int, int]:
     """Read stored string labels one scalar at a time within count/byte caps."""
     import h5py
-    import numpy as np
 
     if not _is_dataset(dset) or max_names <= 0 or max_bytes <= 0:
         return [], 0, 0
@@ -274,8 +273,6 @@ def _scan_feature_ids(dset: Any) -> _FeatureIds | None:
     The number of different identities is itself capped. Crossing that cap gives None, which
     leaves the relationship unverified, rather than an answer from a sample.
     """
-    import numpy as np
-
     positive = np.zeros(0, dtype=dset.dtype)
     any_negative = False
     for selection in _bounded_hyperslabs(dset.shape, FEATURE_ID_SCAN_CHUNK_VALUES):
@@ -724,11 +721,7 @@ def _resolve_feature_registration(
         raise ImageRequestError(
             "unsupported: selected CellData map does not match native geometry ZYX"
         )
-    target_volume = _interpret_volume(
-        tuple(int(v) for v in target.shape),
-        target.dtype,
-        exact_zyx=expected_zyx,
-    )
+    target_volume = _interpret_volume(tuple(int(v) for v in target.shape), exact_zyx=expected_zyx)
     if target_volume is None or target_volume.get("layout") not in {"zyx", "zyxc"}:
         raise ImageRequestError("unsupported: selected CellData map has no exact ZYX volume layout")
     target_kind = (
@@ -764,7 +757,7 @@ def _resolve_feature_registration(
         raise ImageRequestError("unsupported: FeatureIds hard-linked ownership is ambiguous")
     identity_shape = tuple(int(value) for value in identity.shape)
     identity_zyx = _native_zyx_shape(identity)
-    identity_volume = _interpret_volume(identity_shape, identity.dtype, exact_zyx=expected_zyx)
+    identity_volume = _interpret_volume(identity_shape, exact_zyx=expected_zyx)
     if (
         getattr(identity.dtype, "kind", "") not in {"i", "u"}
         or identity_zyx != expected_zyx
@@ -911,7 +904,7 @@ def _find_materials(h5: Any) -> _Materials | None:
         # spatial arrays). Match the final normalized segment so similarly named
         # per-feature/per-phase groups never leak into the map list.
         if kind in _VOLUME_KINDS and _is_cell_data_group_path(parent):
-            vol = _interpret_volume(shape, dt)
+            vol = _interpret_volume(shape)
             if vol is not None and (vol["z"] > 1 or (vol["y"] > 1 and vol["x"] > 1)):
                 maps.append(_Map(path, base, kind, _semantic_role(base, kind)))
                 has_orientation_map |= _is_orientation_array(base, obj, shape)
@@ -989,8 +982,6 @@ def _feature_evidence(
 
 
 def materials_dashboard(path: str, *, file_id: str = "") -> dict[str, Any]:
-    import numpy as np
-
     h5 = _open(path)
     try:
         materials = _find_materials(h5)

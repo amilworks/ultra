@@ -8,13 +8,10 @@ from __future__ import annotations
 
 import asyncio
 import functools
-import json
 import logging
 import os
 import re
-import tempfile
 from collections.abc import Callable
-from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +22,9 @@ from ultra_deepagents.derivatives.errors import (
     StaleDerivativeJobError,
     TransientDerivativeError,
 )
+from ultra_deepagents.derivatives.files import encode_record, fsync_directory, write_atomic
 from ultra_deepagents.derivatives.locks import publication_lock
+from ultra_deepagents.environment import env_int
 from ultra_deepagents.imaging.derivative_manifest import pyramid_target
 from ultra_deepagents.imaging.job import run_derive_pyramid_job
 from ultra_deepagents.imaging.video_export import run_video_export_job, write_video_failure_marker
@@ -170,10 +169,9 @@ def _write_failure_marker(job: dict[str, Any] | None, exc: DeterministicDerivati
         if not dst or not src:
             return "not_applicable"
         with publication_lock(pyramid_target(Path(str(dst)), Path(str(src)))):
-            marker = _failure_marker_path(str(dst))
-            directory = os.path.dirname(marker)
-            os.makedirs(directory, exist_ok=True)
-            payload = {
+            marker = Path(_failure_marker_path(str(dst)))
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            record = {
                 "schema": "ultra.image-derived-pyramid-failure.v1",
                 "resource_id": (job or {}).get("resource_id"),
                 "source_sha256": (job or {}).get("source_sha256"),
@@ -186,31 +184,8 @@ def _write_failure_marker(job: dict[str, Any] | None, exc: DeterministicDerivati
                 },
                 "code": exc.code,
             }
-            descriptor, temporary = tempfile.mkstemp(
-                prefix=f".{os.path.basename(marker)}.", dir=directory
-            )
-            try:
-                with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-                    os.fchmod(stream.fileno(), 0o644)
-                    json.dump(
-                        payload,
-                        stream,
-                        allow_nan=False,
-                        separators=(",", ":"),
-                        sort_keys=True,
-                    )
-                    stream.write("\n")
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                os.replace(temporary, marker)
-                directory_descriptor = os.open(directory, os.O_RDONLY)
-                try:
-                    os.fsync(directory_descriptor)
-                finally:
-                    os.close(directory_descriptor)
-            finally:
-                with suppress(OSError):
-                    os.unlink(temporary)
+            write_atomic(marker, encode_record(record))
+            fsync_directory(marker.parent)
         return "written"
     except StaleDerivativeJobError:
         return "stale"
@@ -265,7 +240,6 @@ async def _handle(
                 meta_fn=meta_fn,
                 viewer_info_fn=viewer_info_fn,
                 source_viewer_info_fn=source_viewer_info_fn,
-                require_manifest=True,
             )
     except Exception as exc:
         return await _settle_failure(job_type, job, exc, delivery.attempt, max_deliver)
@@ -321,7 +295,7 @@ async def _settle_failure(
 async def run_worker_loop(
     *, nats_url: str | None = None, subject: str | None = None, durable: str | None = None
 ) -> None:
-    max_deliver = int(os.environ.get("ULTRA_IMGSVC_MAX_DELIVER") or DEFAULT_MAX_DELIVER)
+    max_deliver = env_int("ULTRA_IMGSVC_MAX_DELIVER", DEFAULT_MAX_DELIVER, minimum=1)
     consumer = ConsumerConfig(
         durable_name=durable
         or os.environ.get("ULTRA_CONTROL_NATS_IMAGE_WORKER_DURABLE", DEFAULT_DURABLE),

@@ -179,7 +179,7 @@ func (deps ServerDeps) completedWorkerBisqueMutation(
 	if err != nil || !found {
 		return nil, false, err
 	}
-	response, ok := jsonMapValue(event.Payload["response"])
+	response, ok := jsonObject(event.Payload["response"])
 	if !ok {
 		return nil, false, fmt.Errorf("sealed BisQue mutation response is malformed")
 	}
@@ -216,7 +216,7 @@ func (deps ServerDeps) workerBisqueUploadedResourceURIs(ctx context.Context, run
 			if event.EventKind != domain.EventRemoteMutationCompleted || event.Payload["action"] != "bisque.upload" {
 				continue
 			}
-			response, ok := jsonMapValue(event.Payload["response"])
+			response, ok := jsonObject(event.Payload["response"])
 			if !ok {
 				continue
 			}

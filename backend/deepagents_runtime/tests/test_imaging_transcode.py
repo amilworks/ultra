@@ -1,21 +1,19 @@
-"""Unit tests for the bioio transcode fallback (no bioio/native engine needed)."""
+"""Unit tests for the bioio transcode (no bioio/native engine needed)."""
 
 from __future__ import annotations
 
 import builtins
-import os
 import sys
 from types import ModuleType, SimpleNamespace
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-
+import numpy as np
 import pytest
 from ultra_deepagents.imaging.transcode import (
     TranscodeDependencyError,
+    TranscodedScene,
     TranscodeError,
     TranscodeOperationalError,
     TranscodeResourceError,
-    TranscodeResult,
     transcode_to_ome_tiff,
 )
 
@@ -35,24 +33,6 @@ def test_transcode_raises_when_bioio_missing(monkeypatch, tmp_path):
         transcode_to_ome_tiff(str(tmp_path / "x.lif"), str(tmp_path / "out.ome.tif"))
 
 
-def test_transcode_result_multichannel_or_volume_flag():
-    # Drives the fmt choice: any multichannel OR z-stack series must derive to
-    # OME-BigTIFF (plain BigTIFF would flatten channels/planes).
-    flat = TranscodeResult("p", 1, 0, "s", num_c=1, num_z=1, dtype="uint8", series_names=["s"])
-    multichannel = TranscodeResult(
-        "p", 1, 0, "s", num_c=2, num_z=1, dtype="uint8", series_names=["s"]
-    )
-    volume = TranscodeResult("p", 1, 0, "s", num_c=1, num_z=40, dtype="uint8", series_names=["s"])
-    timelapse = TranscodeResult(
-        "p", 1, 0, "s", num_c=1, num_z=1, dtype="uint8", series_names=["s"], num_t=61
-    )
-    assert flat.is_multichannel_or_volume is False
-    assert multichannel.is_multichannel_or_volume is True
-    assert volume.is_multichannel_or_volume is True
-    # A time-lapse (t>1) must also stay OME-BigTIFF or its frames collapse to one plane.
-    assert timelapse.is_multichannel_or_volume is True
-
-
 def _install_fake_bioio(monkeypatch, bio_image):
     bioio_module = ModuleType("bioio")
     bioio_module.BioImage = bio_image
@@ -60,6 +40,46 @@ def _install_fake_bioio(monkeypatch, bio_image):
     tifffile_module.imwrite = lambda *_args, **_kwargs: None
     monkeypatch.setitem(sys.modules, "bioio", bioio_module)
     monkeypatch.setitem(sys.modules, "tifffile", tifffile_module)
+
+
+def test_the_first_scene_is_written_with_its_channels_and_spacing(monkeypatch, tmp_path):
+    pixels = {"Overview": (1, 2, 3, 4, 5), "Mosaic": (1, 1, 1, 400, 500)}
+
+    class TwoScenes:
+        scenes = tuple(pixels)
+        channel_names = ["DAPI", "FITC"]
+        physical_pixel_sizes = SimpleNamespace(Z=1.5, Y=None, X=0.25)
+
+        def set_scene(self, index):
+            self.current_scene = self.scenes[index]
+
+        def get_image_data(self, dims):
+            assert dims == "TCZYX"
+            return np.zeros(pixels[self.current_scene], np.uint16)
+
+    _install_fake_bioio(monkeypatch, lambda _path: TwoScenes())
+    written = []
+    monkeypatch.setattr(
+        sys.modules["tifffile"], "imwrite", lambda *args, **options: written.append((args, options))
+    )
+
+    scene = transcode_to_ome_tiff("two.lif", "out.ome.tif")
+
+    assert scene == TranscodedScene(series_count=2, series_index=0, series_name="Overview")
+    [((destination, data), options)] = written
+    assert destination == "out.ome.tif" and data.shape == pixels["Overview"]
+    assert options == {
+        "ome": True,
+        "bigtiff": True,
+        "metadata": {
+            "axes": "TCZYX",
+            "PhysicalSizeX": 0.25,
+            "PhysicalSizeXUnit": "µm",
+            "PhysicalSizeZ": 1.5,
+            "PhysicalSizeZUnit": "µm",
+            "Channel": {"Name": ["DAPI", "FITC"]},
+        },
+    }
 
 
 def test_structured_transcode_failures_share_the_base_contract():

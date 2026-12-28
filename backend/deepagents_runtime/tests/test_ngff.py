@@ -527,7 +527,6 @@ def test_ngff_viewerinfo_preserves_ome_channel_defaults_in_canonical_shape(tmp_p
     assert viewer["phys"]["channel_colors"] == expected_colors
     assert viewer["channel_colors"] == expected_colors
     assert viewer["display_defaults"]["channels"] == [0, 2]
-    assert viewer["display_defaults"]["channel_colors"] == ["#0000FF", "#00FF00", "#FF0000"]
     assert "channel_color" in viewer["viewer"]["display_capabilities"]
     assert "channel_lut_transport" in viewer["viewer"]["display_capabilities"]
 
@@ -551,6 +550,21 @@ def test_a_missing_value_is_drawn_black(tmp_path):
     assert pixels[2, 2] > 0 and pixels[2, 4] > pixels[2, 2]
 
 
+def test_viewer_info_names_the_type_whatever_the_order_of_the_bytes(tmp_path):
+    import zarr
+    from ultra_deepagents.ngff.reader import open_ngff
+    from ultra_deepagents.ngff.viewerinfo import build_ngff_viewer_info
+
+    path = str(tmp_path / "big-endian.ome.zarr")
+    _write_single_level_ngff(path, dataset_transforms=[{"type": "scale", "scale": [1.0, 1.0]}])
+    group = zarr.open_group(path, mode="a")
+    group.create_array("0", shape=(4, 6), chunks=(4, 6), dtype=">u2", overwrite=True)
+
+    info = build_ngff_viewer_info(open_ngff(path))
+    assert info["dtype"] == info["metadata"]["array_dtype"] == "uint16"
+    assert (info["pixel_format"], info["pixel_depth"]) == ("u", 16)
+
+
 def test_ngff_colors_that_cannot_be_read_get_a_default(tmp_path):
     import zarr
     from ultra_deepagents.ngff.reader import open_ngff
@@ -565,7 +579,7 @@ def test_ngff_colors_that_cannot_be_read_get_a_default(tmp_path):
     }
 
     image = open_ngff(path)
-    colors = build_ngff_viewer_info(image)["display_defaults"]["channel_colors"]
+    colors = [color["hex"] for color in build_ngff_viewer_info(image)["channel_colors"]]
     assert colors == ["#1E90FF", "#FF0000", "#00FF00", "#0000FF"]
     assert render_slice_png(image).startswith(b"\x89PNG")
 

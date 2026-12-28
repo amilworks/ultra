@@ -2,11 +2,6 @@
 
 from __future__ import annotations
 
-import os
-import sys
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-
 import pytest
 from ultra_deepagents.imaging.convert import (
     ConversionDependencyError,
@@ -15,16 +10,13 @@ from ultra_deepagents.imaging.convert import (
     ConversionResourceError,
     PyramidSpec,
     convert_command,
-    pyramid_options,
 )
 
 
-def test_pyramid_options_default():
-    assert pyramid_options() == "compression lzw tiles 512 pyramid topdirs"
-
-
-def test_pyramid_options_custom():
-    assert pyramid_options(256, "zip", "topdirs") == "compression zip tiles 256 pyramid topdirs"
+def test_the_options_say_how_the_pyramid_is_written():
+    assert PyramidSpec().options() == "compression lzw tiles 512 pyramid topdirs"
+    spec = PyramidSpec(tile_size=256, compression="zip", layout="subdirs")
+    assert spec.options() == "compression zip tiles 256 pyramid subdirs"
 
 
 def test_convert_command_default_spec():
@@ -129,19 +121,19 @@ def test_derive_pyramid_keeps_unknown_nonzero_diagnostic_retryable(monkeypatch, 
         convert.derive_pyramid("source.tif", tmp_path / "out.tif")
 
 
-def test_pyramidspec_options_roundtrip():
-    assert PyramidSpec(tile_size=128).options() == "compression lzw tiles 128 pyramid topdirs"
-
-
 @pytest.mark.parametrize(
-    "call",
+    "option",
     [
-        lambda: pyramid_options(0),
-        lambda: pyramid_options(-512),
-        lambda: pyramid_options(512, "bogus"),
-        lambda: pyramid_options(512, "lzw", "sideways"),
+        {"tile_size": 0},
+        {"tile_size": -512},
+        {"tile_size": "512"},
+        {"tile_size": True},
+        {"compression": "bogus"},
+        {"layout": "sideways"},
+        {"fmt": "gif"},
     ],
+    ids=str,
 )
-def test_invalid_options_raise(call):
+def test_a_spec_with_an_unknown_option_is_refused(option):
     with pytest.raises(ValueError):
-        call()
+        PyramidSpec(**option)

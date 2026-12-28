@@ -82,17 +82,14 @@ func TestImageAliasesMediaAndStatusTruth(t *testing.T) {
 	}
 
 	for path, statuses := range map[string][]string{
-		"/v2/uploads/{file_id}/scalar-volume": {"400", "404", "415", "422", "502", "503"},
-		"/v2/uploads/{file_id}/histogram":     {"400", "404", "415", "422", "502"},
+		"/v2/uploads/{file_id}/scalar-volume": {"400", "404", "413", "415", "422", "501", "502", "503"},
+		"/v2/uploads/{file_id}/histogram":     {"400", "404", "413", "415", "422", "501", "502", "503"},
 	} {
 		for _, status := range statuses {
 			if document.Paths.Find(path).Get.Responses.Value(status) == nil {
 				t.Errorf("%s missing truthful status %s", path, status)
 			}
 		}
-	}
-	if document.Paths.Find("/v2/uploads/{file_id}/scalar-volume").Get.Responses.Value("501") != nil {
-		t.Error("scalar-volume advertises unreachable 501 response")
 	}
 	for path, status := range map[string]string{
 		"/v2/uploads/{file_id}/slice":  "400",

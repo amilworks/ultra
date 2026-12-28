@@ -15,15 +15,15 @@ import asyncio
 import json
 from typing import Any
 
-from ultra_deepagents.imaging.errors import ImageRequestError, SourceDecodeError
+from ultra_deepagents.imaging.errors import SourceDecodeError
 
 __all__ = [
     "FFMPEG",
     "FFPROBE",
-    "poster_command",
-    "probe_command",
-    "poster_seek_seconds",
     "extract_poster",
+    "poster_command",
+    "poster_seek_seconds",
+    "probe_command",
     "probe_info",
 ]
 
@@ -45,11 +45,6 @@ def poster_seek_seconds(duration: float, requested: float = 1.0) -> float:
     return req
 
 
-def _check_max_size(max_size: object) -> None:
-    if not isinstance(max_size, int) or isinstance(max_size, bool) or max_size <= 0:
-        raise ImageRequestError(f"max_size must be a positive int, got {max_size!r}")
-
-
 def poster_command(
     path: str, *, time_seconds: float = 1.0, max_size: int = 512, ffmpeg: str = FFMPEG
 ) -> list[str]:
@@ -59,7 +54,6 @@ def poster_command(
     ``-ss`` *before* ``-i`` is an input seek — O(1)-ish for long videos (jumps to
     the nearest keyframe) instead of decoding from the start.
     """
-    _check_max_size(max_size)
     t = max(0.0, float(time_seconds))
     scale = f"scale='min({max_size},iw)':'min({max_size},ih)':force_original_aspect_ratio=decrease"
     return [
@@ -103,7 +97,7 @@ async def _run(argv: list[str], *, timeout: float) -> tuple[int, bytes, bytes]:
     )
     try:
         out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-    except (asyncio.TimeoutError, TimeoutError) as exc:
+    except TimeoutError as exc:
         try:
             proc.kill()
         finally:
@@ -116,7 +110,7 @@ def _parse_probe(stdout: bytes) -> dict[str, Any]:
     data = json.loads(stdout or b"{}")
     fmt = data.get("format") or {}
     streams = data.get("streams") or []
-    vstream = next((s for s in streams if s.get("codec_type") == "video"), {})
+    vstream: dict[str, Any] = next((s for s in streams if s.get("codec_type") == "video"), {})
     try:
         duration = float(fmt.get("duration") or vstream.get("duration") or 0.0)
     except (TypeError, ValueError):
@@ -148,7 +142,6 @@ async def extract_poster(
     ffprobe: str = FFPROBE,
 ) -> bytes:
     """Return PNG bytes of a poster frame, clamping the seek for short clips."""
-    _check_max_size(max_size)  # before ffprobe is started for nothing
     seek = time_seconds
     try:
         info = await probe_info(path, timeout=min(timeout, 10.0), ffprobe=ffprobe)

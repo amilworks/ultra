@@ -41,7 +41,12 @@ from ultra_deepagents.derivatives.errors import (
     StaleDerivativeJobError,
     TransientDerivativeError,
 )
-from ultra_deepagents.derivatives.files import encode_record, fsync_directory, write_atomic
+from ultra_deepagents.derivatives.files import (
+    encode_record,
+    fsync_directory,
+    is_count,
+    write_atomic,
+)
 from ultra_deepagents.derivatives.locks import DerivativeTarget, publication_lock, work_lock
 from ultra_deepagents.safe_storage import open_directory_chain_no_follow
 from ultra_deepagents.scene3d import colmap, manifest, ply, poster, rad_lod, streaming
@@ -269,12 +274,7 @@ def _published_scene_matches(destination: Path, job: Scene3dDeriveJob) -> bool:
             if not isinstance(reconstruction, dict):
                 return False
             preview_images = reconstruction.get("preview_images")
-            if (
-                not isinstance(preview_images, int)
-                or isinstance(preview_images, bool)
-                or preview_images < 0
-                or preview_images > _BUNDLE_MAX_PREVIEWS
-            ):
+            if not is_count(preview_images) or preview_images > _BUNDLE_MAX_PREVIEWS:
                 return False
             for index in range(preview_images):
                 image_info = (destination / f"camera-image_{index:05d}.jpg").lstat()

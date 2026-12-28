@@ -807,6 +807,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/V2UploadVideoExportResponse" }
+        "400":
+          description: The request body is not one JSON object of the described form
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
         "404":
           description: Upload is not visible or its source object is missing
           content:
@@ -817,6 +822,8 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "415":
+          $ref: "#/components/responses/ImageNotReadable"
         "422":
           description: Invalid frame schedule, source selector, or display recipe
           content:
@@ -828,7 +835,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/V2NotConfiguredResponse" }
         "502":
-          description: Export could not be published to the background job queue
+          description: The image service failed, or the export could not be published to the background job queue
           content:
             application/json:
               schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
@@ -962,16 +969,19 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "413":
+          $ref: "#/components/responses/ImageTooLarge"
         "415":
-          description: The owned upload cannot be rendered as a browser preview
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+          $ref: "#/components/responses/ImageNotReadable"
         "422":
           description: The owned upload has malformed preview metadata
           content:
             application/json:
               schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "502":
+          $ref: "#/components/responses/ImageServiceFailed"
+        "503":
+          $ref: "#/components/responses/ImagesBusy"
   /v2/uploads/{file_id}/viewer:
     get:
       operationId: getUploadViewer
@@ -1031,21 +1041,17 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "415":
+          $ref: "#/components/responses/ImageNotReadable"
         "422":
           description: Upload viewer metadata is malformed
           content:
             application/json:
               schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
         "502":
-          description: Source viewer metadata is temporarily unavailable or malformed
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+          $ref: "#/components/responses/ImageServiceFailed"
         "503":
-          description: Upload viewer dependencies are temporarily unavailable
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+          $ref: "#/components/responses/ImagesBusy"
   /v2/uploads/{file_id}/display:
     get:
       operationId: getUploadDisplay
@@ -1146,16 +1152,19 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "413":
+          $ref: "#/components/responses/ImageTooLarge"
         "415":
-          description: The owned upload cannot be rendered with the requested transform
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+          $ref: "#/components/responses/ImageNotReadable"
         "422":
           description: The requested display transform is malformed
           content:
             application/json:
               schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "502":
+          $ref: "#/components/responses/ImageServiceFailed"
+        "503":
+          $ref: "#/components/responses/ImagesBusy"
   /v2/uploads/{file_id}/slice:
     get:
       operationId: getUploadSlice
@@ -1259,37 +1268,27 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "413":
+          $ref: "#/components/responses/ImageTooLarge"
         "415":
-          description: The owned source format cannot render the requested slice
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+          $ref: "#/components/responses/ImageNotReadable"
         "422":
           description: Invalid or ambiguous scientific selector or source metadata
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2APIErrorResponse"
-        "501":
-          description: Scientific slice delivery is not configured
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/V2NotConfiguredResponse" }
-        "502":
-          description: Source image metadata or rendering dependency is temporarily unavailable
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
-        "503":
-          description: NGFF scientific slice delivery is unavailable
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
         "500":
           description: Scientific slice rendering failed unexpectedly
           content:
             application/json:
               schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "501":
+          $ref: "#/components/responses/ImageServiceNotConfigured"
+        "502":
+          $ref: "#/components/responses/ImageServiceFailed"
+        "503":
+          $ref: "#/components/responses/ImagesBusy"
   /v2/uploads/{file_id}/scalar-volume:
     get:
       operationId: getUploadScalarVolume
@@ -1400,31 +1399,22 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "413":
+          $ref: "#/components/responses/ImageTooLarge"
+        "415":
+          $ref: "#/components/responses/ImageNotReadable"
         "422":
           description: Authoritative source axis metadata is malformed or the source cannot be rendered
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2APIErrorResponse"
-        "415":
-          description: Upload is not a supported NIfTI scalar volume or cannot be decoded
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
-        "503":
-          description: Scalar-volume admission is temporarily saturated or NGFF delivery is unavailable
-          headers:
-            Retry-After:
-              schema: { type: integer, minimum: 1 }
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "501":
+          $ref: "#/components/responses/ImageServiceNotConfigured"
         "502":
-          description: Authoritative source metadata is temporarily unavailable
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2APIErrorResponse"
+          $ref: "#/components/responses/ImageServiceFailed"
+        "503":
+          $ref: "#/components/responses/ImagesBusy"
   /v2/uploads/{file_id}/tiles/{axis}/{level}/{tile_x}/{tile_y}:
     get:
       operationId: getUploadTile
@@ -1490,6 +1480,10 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "413":
+          $ref: "#/components/responses/ImageTooLarge"
+        "415":
+          $ref: "#/components/responses/ImageNotReadable"
         "422":
           description: Invalid tile axis, size, selector, or missing owned storage object
           content:
@@ -1497,21 +1491,11 @@ paths:
               schema:
                 $ref: "#/components/schemas/V2APIErrorResponse"
         "501":
-          description: Upload tile pyramid preparation is not configured
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2NotConfiguredResponse"
+          $ref: "#/components/responses/ImageServiceNotConfigured"
         "502":
-          description: Tile rendering dependency is temporarily unavailable
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+          $ref: "#/components/responses/ImageServiceFailed"
         "503":
-          description: NGFF tile delivery is unavailable
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+          $ref: "#/components/responses/ImagesBusy"
   /v2/uploads/{file_id}/atlas:
     get:
       operationId: getUploadAtlas
@@ -1553,6 +1537,10 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "413":
+          $ref: "#/components/responses/ImageTooLarge"
+        "415":
+          $ref: "#/components/responses/ImageNotReadable"
         "422":
           description: Invalid time, channel, LUT, grid, or missing owned storage object
           content:
@@ -1560,16 +1548,11 @@ paths:
               schema:
                 $ref: "#/components/schemas/V2APIErrorResponse"
         "501":
-          description: Upload atlas preparation is not configured
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2NotConfiguredResponse"
+          $ref: "#/components/responses/ImageServiceNotConfigured"
         "502":
-          description: Atlas rendering dependency is temporarily unavailable
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+          $ref: "#/components/responses/ImageServiceFailed"
+        "503":
+          $ref: "#/components/responses/ImagesBusy"
   /v2/uploads/{file_id}/histogram:
     get:
       operationId: getUploadHistogram
@@ -1716,21 +1699,21 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "413":
+          $ref: "#/components/responses/ImageTooLarge"
         "415":
-          description: Upload histogram could not be decoded for this resource
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+          $ref: "#/components/responses/ImageNotReadable"
         "422":
           description: Source histogram metadata is malformed or owned storage is missing
           content:
             application/json:
               schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "501":
+          $ref: "#/components/responses/ImageServiceNotConfigured"
         "502":
-          description: Source histogram dependency is temporarily unavailable
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+          $ref: "#/components/responses/ImageServiceFailed"
+        "503":
+          $ref: "#/components/responses/ImagesBusy"
   /v2/uploads/{file_id}/cifti/carpet:
     get:
       operationId: getUploadCiftiCarpet
@@ -1781,6 +1764,11 @@ paths:
                         name: { type: string }
                         start: { type: integer }
                         end: { type: integer }
+        "404":
+          description: Upload is not visible to the current principal or its storage object is missing
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
         "415":
           description: Resource is not a CIFTI file or could not be read
           content:
@@ -1824,6 +1812,11 @@ paths:
                     type: array
                     description: Per-node structure/parcel label for axis banding.
                     items: { type: string }
+        "404":
+          description: Upload is not visible to the current principal or its storage object is missing
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
         "415":
           description: Resource is not a CIFTI file or could not be read
           content:
@@ -2236,12 +2229,22 @@ paths:
             application/json:
               schema:
                 type: object
+        "400":
+          $ref: "#/components/responses/Hdf5QueryMalformed"
+        "404":
+          $ref: "#/components/responses/Hdf5DatasetNotFound"
+        "413":
+          $ref: "#/components/responses/ImageTooLarge"
+        "415":
+          $ref: "#/components/responses/ImageNotReadable"
+        "422":
+          $ref: "#/components/responses/Hdf5DatasetNotShown"
         "501":
-          description: HDF5 preview is not configured
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2NotConfiguredResponse"
+          $ref: "#/components/responses/ImageServiceNotConfigured"
+        "502":
+          $ref: "#/components/responses/ImageServiceFailed"
+        "503":
+          $ref: "#/components/responses/ImagesBusy"
   /v2/uploads/{file_id}/hdf5/materials/dashboard:
     get:
       operationId: getUploadHdf5MaterialsDashboard
@@ -2255,12 +2258,22 @@ paths:
             application/json:
               schema:
                 type: object
+        "400":
+          $ref: "#/components/responses/Hdf5QueryMalformed"
+        "404":
+          $ref: "#/components/responses/Hdf5DatasetNotFound"
+        "413":
+          $ref: "#/components/responses/ImageTooLarge"
+        "415":
+          $ref: "#/components/responses/ImageNotReadable"
+        "422":
+          $ref: "#/components/responses/Hdf5DatasetNotShown"
         "501":
-          description: HDF5 preview is not configured
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2NotConfiguredResponse"
+          $ref: "#/components/responses/ImageServiceNotConfigured"
+        "502":
+          $ref: "#/components/responses/ImageServiceFailed"
+        "503":
+          $ref: "#/components/responses/ImagesBusy"
   /v2/uploads/{file_id}/hdf5/preview/slice:
     get:
       operationId: getUploadHdf5SlicePreview
@@ -2297,12 +2310,22 @@ paths:
               schema:
                 type: string
                 format: binary
+        "400":
+          $ref: "#/components/responses/Hdf5QueryMalformed"
+        "404":
+          $ref: "#/components/responses/Hdf5DatasetNotFound"
+        "413":
+          $ref: "#/components/responses/ImageTooLarge"
+        "415":
+          $ref: "#/components/responses/ImageNotReadable"
+        "422":
+          $ref: "#/components/responses/Hdf5DatasetNotShown"
         "501":
-          description: HDF5 preview is not configured
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2NotConfiguredResponse"
+          $ref: "#/components/responses/ImageServiceNotConfigured"
+        "502":
+          $ref: "#/components/responses/ImageServiceFailed"
+        "503":
+          $ref: "#/components/responses/ImagesBusy"
   /v2/uploads/{file_id}/hdf5/preview/atlas:
     get:
       operationId: getUploadHdf5AtlasPreview
@@ -2344,12 +2367,22 @@ paths:
               schema:
                 type: string
                 format: binary
+        "400":
+          $ref: "#/components/responses/Hdf5QueryMalformed"
+        "404":
+          $ref: "#/components/responses/Hdf5DatasetNotFound"
+        "413":
+          $ref: "#/components/responses/ImageTooLarge"
+        "415":
+          $ref: "#/components/responses/ImageNotReadable"
+        "422":
+          $ref: "#/components/responses/Hdf5DatasetNotShown"
         "501":
-          description: HDF5 preview is not configured
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2NotConfiguredResponse"
+          $ref: "#/components/responses/ImageServiceNotConfigured"
+        "502":
+          $ref: "#/components/responses/ImageServiceFailed"
+        "503":
+          $ref: "#/components/responses/ImagesBusy"
   /v2/uploads/{file_id}/hdf5/preview/scalar-volume:
     get:
       operationId: getUploadHdf5ScalarVolume
@@ -2425,12 +2458,22 @@ paths:
               schema:
                 type: string
                 format: binary
+        "400":
+          $ref: "#/components/responses/Hdf5QueryMalformed"
+        "404":
+          $ref: "#/components/responses/Hdf5DatasetNotFound"
+        "413":
+          $ref: "#/components/responses/ImageTooLarge"
+        "415":
+          $ref: "#/components/responses/ImageNotReadable"
+        "422":
+          $ref: "#/components/responses/Hdf5DatasetNotShown"
         "501":
-          description: HDF5 preview is not configured
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2NotConfiguredResponse"
+          $ref: "#/components/responses/ImageServiceNotConfigured"
+        "502":
+          $ref: "#/components/responses/ImageServiceFailed"
+        "503":
+          $ref: "#/components/responses/ImagesBusy"
   /v2/uploads/{file_id}/hdf5/preview/histogram:
     get:
       operationId: getUploadHdf5Histogram
@@ -2455,12 +2498,22 @@ paths:
             application/json:
               schema:
                 type: object
+        "400":
+          $ref: "#/components/responses/Hdf5QueryMalformed"
+        "404":
+          $ref: "#/components/responses/Hdf5DatasetNotFound"
+        "413":
+          $ref: "#/components/responses/ImageTooLarge"
+        "415":
+          $ref: "#/components/responses/ImageNotReadable"
+        "422":
+          $ref: "#/components/responses/Hdf5DatasetNotShown"
         "501":
-          description: HDF5 preview is not configured
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2NotConfiguredResponse"
+          $ref: "#/components/responses/ImageServiceNotConfigured"
+        "502":
+          $ref: "#/components/responses/ImageServiceFailed"
+        "503":
+          $ref: "#/components/responses/ImagesBusy"
   /v2/uploads/{file_id}/hdf5/preview/table:
     get:
       operationId: getUploadHdf5TablePreview
@@ -2485,12 +2538,22 @@ paths:
             application/json:
               schema:
                 type: object
+        "400":
+          $ref: "#/components/responses/Hdf5QueryMalformed"
+        "404":
+          $ref: "#/components/responses/Hdf5DatasetNotFound"
+        "413":
+          $ref: "#/components/responses/ImageTooLarge"
+        "415":
+          $ref: "#/components/responses/ImageNotReadable"
+        "422":
+          $ref: "#/components/responses/Hdf5DatasetNotShown"
         "501":
-          description: HDF5 preview is not configured
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2NotConfiguredResponse"
+          $ref: "#/components/responses/ImageServiceNotConfigured"
+        "502":
+          $ref: "#/components/responses/ImageServiceFailed"
+        "503":
+          $ref: "#/components/responses/ImagesBusy"
   /v2/uploads/from-bisque:
     post:
       operationId: importV2BisqueResources
@@ -3716,25 +3779,16 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
         "415":
-          description: Resource cannot be decoded as a thumbnail
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+          $ref: "#/components/responses/ImageNotReadable"
         "422":
           description: The owned catalog resource has no valid storage object
           content:
             application/json:
               schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
         "502":
-          description: Thumbnail rendering dependency is temporarily unavailable
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+          $ref: "#/components/responses/ImageServiceFailed"
         "503":
-          description: NGFF thumbnail delivery is unavailable
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+          $ref: "#/components/responses/ImagesBusy"
   /v2/runs/{run_id}:
     get:
       operationId: getRun
@@ -5289,36 +5343,6 @@ paths:
         "404": { description: "Version not found, or there is none to go back to" }
         "409": { description: The version is not the active one }
 components:
-  responses:
-    BisqueFailed:
-      description: >-
-        BisQue refused the request, which upstream_status tells, or it could not be reached or gave no answer that can
-        be used
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
-    ResourceQuotaExceeded:
-      description: The files do not fit into what the person, the organization or the project may keep
-      content:
-        application/json:
-          schema:
-            type: object
-            required: [error, quota]
-            properties:
-              error: { type: string, enum: [resource_quota_exceeded] }
-              quota:
-                type: object
-                description: The limit that refused the files. Only the limit that counted is given.
-                required: [scope_type, scope_id, current_resources, current_bytes, requested_bytes]
-                properties:
-                  scope_type: { type: string, enum: [user, org, project] }
-                  scope_id: { type: string }
-                  project_id: { type: string }
-                  limit_resources: { type: integer }
-                  current_resources: { type: integer }
-                  limit_bytes: { type: integer, format: int64 }
-                  current_bytes: { type: integer, format: int64 }
-                  requested_bytes: { type: integer, format: int64 }
   parameters:
     ReviewModelKey:
       name: model_key
@@ -5410,6 +5434,83 @@ components:
       in: cookie
       name: ultra_workos_session
       description: Sealed approved WorkOS session cookie used by interactive production callers.
+  responses:
+    BisqueFailed:
+      description: >-
+        BisQue refused the request, which upstream_status tells, or it could not be reached or gave no answer that can
+        be used
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+    ResourceQuotaExceeded:
+      description: The files do not fit into what the person, the organization or the project may keep
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error, quota]
+            properties:
+              error: { type: string, enum: [resource_quota_exceeded] }
+              quota:
+                type: object
+                description: The limit that refused the files. Only the limit that counted is given.
+                required: [scope_type, scope_id, current_resources, current_bytes, requested_bytes]
+                properties:
+                  scope_type: { type: string, enum: [user, org, project] }
+                  scope_id: { type: string }
+                  project_id: { type: string }
+                  limit_resources: { type: integer }
+                  current_resources: { type: integer }
+                  limit_bytes: { type: integer, format: int64 }
+                  current_bytes: { type: integer, format: int64 }
+                  requested_bytes: { type: integer, format: int64 }
+    ImageTooLarge:
+      description: The picture or the volume needs more memory than one answer may use
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+    ImageNotReadable:
+      description: Nothing here reads this kind of file in the requested way, or its content cannot be read
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+    ImageServiceNotConfigured:
+      description: The image service, which reads this kind of file, is not configured
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/V2NotConfiguredResponse" }
+    ImageServiceFailed:
+      description: The service that reads this kind of file cannot be reached, or its answer cannot be used
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+    ImagesBusy:
+      description: >-
+        The server is busy with other images, and Retry-After says when to ask
+        again. Without that header, the NGFF service, which reads OME-Zarr files,
+        is not configured.
+      headers:
+        Retry-After:
+          description: Seconds
+          schema: { type: integer, minimum: 1 }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+    Hdf5QueryMalformed:
+      description: A query parameter is missing, repeated, or malformed
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+    Hdf5DatasetNotFound:
+      description: Upload is not visible to the current principal, or the file holds no such dataset
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+    Hdf5DatasetNotShown:
+      description: The dataset cannot be shown in the requested way
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
   schemas:
     V2ReviewProgress:
       type: object
@@ -6737,7 +6838,12 @@ components:
           description: True when the frame schedule is a uniform subset of the source axis.
         download_url: { type: string }
         filename: { type: string }
-        error_code: { type: string }
+        error_code:
+          type: string
+          description: >-
+            Why the export failed. video_export_stalled means that the job stopped
+            without a result, or has waited for ten minutes; creating the export
+            again starts a new job.
     V2UploadBundleFinalizeResponse:
       type: object
       required: [bundles]

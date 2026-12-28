@@ -1260,25 +1260,6 @@ type uploadSessionFileCompleteResponse struct {
 	Resource uploadedFileRecord             `json:"resource"`
 }
 
-type uploadHistogramResponse struct {
-	FileID      string                 `json:"file_id"`
-	Bins        int                    `json:"bins"`
-	DType       string                 `json:"dtype"`
-	Channels    []int                  `json:"channels"`
-	Source      string                 `json:"source"`
-	SampleCount int                    `json:"sample_count"`
-	Histogram   uploadHistogramPayload `json:"histogram"`
-}
-
-type uploadHistogramPayload struct {
-	Bins           []int     `json:"bins"`
-	Edges          []float64 `json:"edges"`
-	Min            float64   `json:"min"`
-	Max            float64   `json:"max"`
-	ChannelIndices []int     `json:"channel_indices"`
-	TimeIndex      int       `json:"time_index"`
-}
-
 type resourceRecord struct {
 	FileID               string                      `json:"file_id"`
 	OriginalName         string                      `json:"original_name"`
@@ -4260,15 +4241,18 @@ func (deps ServerDeps) writeNativeUploadHistogram(w http.ResponseWriter, r *http
 // writeNativeUploadViewer describes what Go itself can show of an image: the first page of a TIFF, or a photo. When Go
 // cannot read the file, it writes nothing and returns false.
 func (deps ServerDeps) writeNativeUploadViewer(w http.ResponseWriter, record resourceRecord, path string) bool {
-	imageInfo := uploadImageDescriptorForPath(path, record.ContentType)
-	if imageInfo.Width == 1 && imageInfo.Height == 1 { // the placeholder for an unreadable header
+	imageInfo, err := uploadImageDescriptorForPath(path, record.ContentType)
+	if err != nil {
 		return false
 	}
 	if imageInfo.OME != nil {
+		if validatePreviewSource(path) != nil { // the text also describes samples that Go does not read
+			return false
+		}
 		deps.writeOMETiffUploadViewer(w, record, imageInfo)
 		return true
 	}
-	width, height, warnings := imageInfo.Width, imageInfo.Height, imageInfo.Warnings
+	width, height, warnings := imageInfo.Width, imageInfo.Height, []string{}
 	fileIDSegment := url.PathEscape(record.FileID)
 	channelCount := imageInfo.ChannelCount
 	isTIFF := isTIFFUpload(record.OriginalName, record.ContentType)
@@ -4456,7 +4440,7 @@ func (deps ServerDeps) writeOMETiffUploadViewer(w http.ResponseWriter, record re
 				"current_scene":      meta.SceneName,
 				"scene_names":        []string{meta.SceneName},
 			},
-			"warnings":     imageInfo.Warnings,
+			"warnings":     []string{},
 			"content_type": record.ContentType,
 			"size_bytes":   record.SizeBytes,
 			"sha256":       record.SHA256,
@@ -5869,7 +5853,10 @@ func uploadImageHeaderMetadataForPath(path string, record resourceRecord) domain
 	if record.ResourceKind != "image" && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(record.ContentType)), "image/") {
 		return nil
 	}
-	descriptor := uploadImageDescriptorForPath(path, record.ContentType)
+	descriptor, err := uploadImageDescriptorForPath(path, record.ContentType)
+	if err != nil {
+		return nil
+	}
 	reader := "go-image"
 	if descriptor.OME != nil {
 		reader = "ome-tiff+xml+go-image"
@@ -5884,7 +5871,6 @@ func uploadImageHeaderMetadataForPath(path string, record resourceRecord) domain
 		"dims_order":             descriptor.DimsOrder,
 		"array_shape":            intsAsJSONNumbers(descriptor.ArrayShape),
 		"array_dtype":            descriptor.ArrayDType,
-		"warnings":               append([]string(nil), descriptor.Warnings...),
 		"content_type":           record.ContentType,
 		"size_bytes":             float64(record.SizeBytes),
 		"sha256":                 record.SHA256,
@@ -6290,104 +6276,52 @@ type uploadImageDescriptor struct {
 	DimsOrder    string
 	ArrayShape   []int
 	ArrayDType   string
-	Warnings     []string
 	OME          *tiffmeta.OME
 }
 
-func uploadImageDescriptorForPath(path string, contentType string) uploadImageDescriptor {
+// uploadImageDescriptorForPath says what the header of an image tells. The OME text of a TIFF file comes first: it
+// counts the planes, and it also describes samples that Go does not read. It is an error if the size is not known.
+func uploadImageDescriptorForPath(path string, contentType string) (uploadImageDescriptor, error) {
+	if meta, err := tiffmeta.ReadOME(path); err == nil {
+		dimsOrder := meta.DimsOrder()
+		return uploadImageDescriptor{
+			Width:        meta.SizeX,
+			Height:       meta.SizeY,
+			Depth:        meta.SizeZ,
+			TimeCount:    meta.SizeT,
+			ChannelCount: meta.SizeC,
+			DimsOrder:    dimsOrder,
+			ArrayShape:   meta.Shape(dimsOrder),
+			ArrayDType:   meta.DType(),
+			OME:          meta,
+		}, nil
+	}
 	file, err := os.Open(path)
 	if err != nil {
-		return uploadImageDescriptorFallback(contentType, "image metadata could not be opened")
+		return uploadImageDescriptor{}, err
 	}
 	defer func() {
 		_ = file.Close()
 	}()
 	config, _, err := openUploadImage(file, 0)
 	if err != nil {
-		return uploadImageDescriptorFallback(contentType, "image dimensions could not be decoded")
+		return uploadImageDescriptor{}, err
 	}
-	width := config.Width
-	if width < 1 {
-		width = 1
-	}
-	height := config.Height
-	if height < 1 {
-		height = 1
+	if config.Width < 1 || config.Height < 1 {
+		return uploadImageDescriptor{}, errors.New("the header of the image does not say its size")
 	}
 	channelCount, dtype := uploadImageProfileFromConfig(config, contentType)
-	dimsOrder, shape := uploadArrayLayout(height, width, channelCount)
-	if omeMeta, err := tiffmeta.ReadOME(path); err == nil {
-		return uploadImageDescriptorFromOME(config, omeMeta)
-	}
+	dimsOrder, shape := uploadArrayLayout(config.Height, config.Width, channelCount)
 	return uploadImageDescriptor{
-		Width:        width,
-		Height:       height,
+		Width:        config.Width,
+		Height:       config.Height,
 		Depth:        1,
 		TimeCount:    1,
 		ChannelCount: channelCount,
 		DimsOrder:    dimsOrder,
 		ArrayShape:   shape,
 		ArrayDType:   dtype,
-		Warnings:     []string{},
-	}
-}
-
-func uploadImageDescriptorFallback(contentType string, warning string) uploadImageDescriptor {
-	channelCount := uploadChannelCount(contentType)
-	dimsOrder, shape := uploadArrayLayout(1, 1, channelCount)
-	return uploadImageDescriptor{
-		Width:        1,
-		Height:       1,
-		Depth:        1,
-		TimeCount:    1,
-		ChannelCount: channelCount,
-		DimsOrder:    dimsOrder,
-		ArrayShape:   shape,
-		ArrayDType:   "unknown",
-		Warnings:     []string{warning},
-	}
-}
-
-func uploadImageDescriptorFromOME(config image.Config, meta *tiffmeta.OME) uploadImageDescriptor {
-	width := meta.SizeX
-	if width < 1 {
-		width = config.Width
-	}
-	if width < 1 {
-		width = 1
-	}
-	height := meta.SizeY
-	if height < 1 {
-		height = config.Height
-	}
-	if height < 1 {
-		height = 1
-	}
-	depth := meta.SizeZ
-	if depth < 1 {
-		depth = 1
-	}
-	timeCount := meta.SizeT
-	if timeCount < 1 {
-		timeCount = 1
-	}
-	channelCount := meta.SizeC
-	if channelCount < 1 {
-		channelCount = 1
-	}
-	dimsOrder := meta.DimsOrder()
-	return uploadImageDescriptor{
-		Width:        width,
-		Height:       height,
-		Depth:        depth,
-		TimeCount:    timeCount,
-		ChannelCount: channelCount,
-		DimsOrder:    dimsOrder,
-		ArrayShape:   meta.Shape(dimsOrder),
-		ArrayDType:   meta.DType(),
-		Warnings:     []string{},
-		OME:          meta,
-	}
+	}, nil
 }
 
 func uploadImageProfileFromConfig(config image.Config, contentType string) (int, string) {
@@ -6421,12 +6355,6 @@ func uploadImageProfileFromConfig(config image.Config, contentType string) (int,
 }
 
 func uploadArrayLayout(height int, width int, channelCount int) (string, []int) {
-	if height < 1 {
-		height = 1
-	}
-	if width < 1 {
-		width = 1
-	}
 	if channelCount <= 1 {
 		return "YX", []int{height, width}
 	}
@@ -6534,9 +6462,15 @@ func serveUploadAsPNG(w http.ResponseWriter, path string, transform uploadPrevie
 		return err
 	}
 	defer release()
+	sendPNG(w, browserPreviewImage(uprightPhoto(img, path), transform))
+	return nil
+}
+
+// sendPNG answers with a picture. That only fails when the browser has gone away, which says nothing about the picture.
+func sendPNG(w http.ResponseWriter, picture image.Image) {
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Cache-Control", "private, max-age=3600")
-	return png.Encode(w, browserPreviewImage(uprightPhoto(img, path), transform))
+	_ = png.Encode(w, picture)
 }
 
 func decodeUploadPreviewImage(path string, transform uploadPreviewTransform, request ...*http.Request) (image.Image, func(), error) {
@@ -6565,12 +6499,15 @@ func decodeOpenImage(file *os.File, page int) (image.Image, func(), error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("image could not be decoded: %w", err)
 	}
+	if config.Width < 1 || config.Height < 1 {
+		return nil, nil, errors.New("image has no pixels")
+	}
 	pixels, counted := checkedNonNegativeProduct(int64(config.Width), int64(config.Height))
 	size, sized := checkedNonNegativeProduct(pixels, decodedBytesPerPixel)
 	if !counted || !sized {
 		return nil, nil, errImageTooLarge
 	}
-	release, err := previewInFlightBudget.admit(max(1, size))
+	release, err := previewInFlightBudget.admit(size)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -7029,9 +6966,8 @@ func (deps ServerDeps) serveNiftiSliceAsPNG(w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		return err
 	}
-	w.Header().Set("Content-Type", "image/png")
-	w.Header().Set("Cache-Control", "private, max-age=3600")
-	return png.Encode(w, plane.Draw(window, transform.Gamma, transform.Negative))
+	sendPNG(w, plane.Draw(window, transform.Gamma, transform.Negative))
+	return nil
 }
 
 // niftiWindow gives the physical values that become black and white. Where the request does not say, they come from the

@@ -18,6 +18,7 @@ from ultra_deepagents.derivatives.files import FileIdentity
 from ultra_deepagents.imaging.engine_api import XYZ, AtlasPlan, ScalarPlan, ScalarVolume, View
 from ultra_deepagents.imaging.errors import SourceDecodeError, SourceTooLargeError
 from ultra_deepagents.imaging.fusion import composite_channels
+from ultra_deepagents.imaging.limits import ATLAS_CELL_CAP
 from ultra_deepagents.imaging.pixels import Window, encode_png, value_range
 from ultra_deepagents.imaging.pool import Runner
 
@@ -29,6 +30,9 @@ __all__ = [
     "assemble_atlas",
     "assemble_scalar_volume",
     "atlas_cell",
+    "atlas_layout",
+    "compose_atlas",
+    "fit_cell",
     "plan_atlas",
     "plan_scalar_mask_native",
     "plan_scalar_preview",
@@ -47,22 +51,40 @@ SCALAR_DECODE_WORK_MAX_BYTES = 512 * 1024 * 1024 + 4 * 1024 * 1024
 _WHITE = (1.0, 1.0, 1.0)
 
 
-def plan_atlas(layout: dict[str, Any], view: View, *, depth: int, level: int) -> AtlasPlan:
-    """The atlas in the ``viewerinfo.atlas_layout`` that the viewer info announces. Without
-    colours it shows one channel, in grey."""
-    channels, colors = view.channels or [0], view.colors
-    if colors is None:
-        channels, colors = channels[:1], [_WHITE]
+def atlas_layout(width: int, height: int, depth: int) -> dict[str, Any]:
+    """The atlas of a stack as the viewer info announces it: a grid that is nearly square, with
+    the planes from left to right, each reduced to at most ``ATLAS_CELL_CAP`` pixels. The browser
+    cuts the picture by these numbers."""
+    downsample = max(1, math.ceil(max(width, height) / ATLAS_CELL_CAP))
+    cell_width, cell_height = (max(1, round(edge / downsample)) for edge in (width, height))
+    columns = math.ceil(math.sqrt(depth))
+    rows = math.ceil(depth / columns)
+    return {
+        "slice_count": depth,
+        "columns": columns,
+        "rows": rows,
+        "slice_width": cell_width,
+        "slice_height": cell_height,
+        "atlas_width": cell_width * columns,
+        "atlas_height": cell_height * rows,
+        "downsample": downsample,
+        "format": "png",
+    }
+
+
+def plan_atlas(layout: dict[str, Any], view: View, level: int) -> AtlasPlan:
+    """How to draw the atlas of this layout. Without colours it shows one channel."""
+    channels = view.channels or [0]
     return AtlasPlan(
         t=view.t or 0,
         level=level,
-        channels=channels,
-        colors=colors,
-        depth=depth,
+        channels=channels[:1] if view.colors is None else channels,
+        colors=view.colors,
+        depth=layout["slice_count"],
         columns=layout["columns"],
         rows=layout["rows"],
-        cell_width=layout["cell_w"],
-        cell_height=layout["cell_h"],
+        cell_width=layout["slice_width"],
+        cell_height=layout["slice_height"],
     )
 
 
@@ -163,7 +185,7 @@ async def assemble_atlas(runner: Runner, path: str, view: View) -> bytes:
     plan: AtlasPlan = await runner.call("atlas_plan", path, view)
     windows = await runner.call("atlas_windows", path, plan)
     cells = await _read_planes(runner, plan.depth, "atlas_cells", path, plan, windows)
-    return await asyncio.to_thread(_compose_atlas, cells, plan)
+    return await asyncio.to_thread(compose_atlas, cells, plan.columns, plan.rows)
 
 
 async def assemble_scalar_volume(runner: Runner, path: str, plan: ScalarPlan) -> ScalarVolume:
@@ -173,21 +195,25 @@ async def assemble_scalar_volume(runner: Runner, path: str, plan: ScalarPlan) ->
 
 
 def atlas_cell(planes: Any, plan: AtlasPlan, windows: Sequence[Window]) -> Any:
-    """The channels of one plane as a picture of exactly the announced size; with any other, the
-    browser would cut the atlas in the wrong places."""
-    cell = composite_channels(planes, plan.colors, windows=windows)
-    size = (plan.cell_width, plan.cell_height)
-    picture = Image.fromarray(cell)
-    if picture.size == size:
-        return cell
-    return np.asarray(picture.resize(size, Image.Resampling.BILINEAR))
+    """The channels of one plane on top of each other, or its only channel in grey."""
+    picture = composite_channels(planes, plan.colors or [_WHITE], windows=windows)
+    return fit_cell(picture, plan.cell_width, plan.cell_height)
 
 
-def _compose_atlas(cells: list[Any], plan: AtlasPlan) -> bytes:
-    width, height = plan.cell_width, plan.cell_height
-    atlas = np.zeros((plan.rows * height, plan.columns * width, 3), dtype="uint8")
-    for z, cell in enumerate(cells):
-        row, column = divmod(z, plan.columns)
+def fit_cell(picture: Any, width: int, height: int) -> Any:
+    """The picture of a plane in exactly the announced size; with any other, the browser would cut
+    the atlas in the wrong places."""
+    if picture.shape[:2] == (height, width):
+        return picture
+    return np.asarray(Image.fromarray(picture).resize((width, height), Image.Resampling.BILINEAR))
+
+
+def compose_atlas(cells: Sequence[Any], columns: int, rows: int) -> bytes:
+    """The cells of an atlas as one PNG. What is left of the last row stays black."""
+    height, width, colours = cells[0].shape
+    atlas = np.zeros((rows * height, columns * width, colours), dtype="uint8")
+    for index, cell in enumerate(cells):
+        row, column = divmod(index, columns)
         top, left = row * height, column * width
         atlas[top : top + height, left : left + width] = cell
     return encode_png(atlas)

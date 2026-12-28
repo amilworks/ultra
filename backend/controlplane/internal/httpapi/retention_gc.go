@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +12,7 @@ import (
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
 )
 
 // RetentionGCStore is the catalog surface the retention GC needs. Claims are
@@ -194,42 +194,6 @@ func RunRunEventDeltaRetentionGC(ctx context.Context, store RunEventRetentionSto
 			}
 		}
 	}
-}
-
-// resourceSourceRelativePath resolves only storage owned by the configured
-// upload root. A configured external locator is authoritative data that this
-// process cannot prove it deleted, so retention must preserve the catalog
-// tombstone instead of purging the row and allowing stale publishers to run.
-func resourceSourceRelativePath(root string, resource domain.ResourceRecord) (string, error) {
-	storageURI := strings.TrimSpace(resource.StorageURI)
-	if storageURI != "" {
-		parsed, err := url.Parse(storageURI)
-		if err != nil || parsed.Scheme != "file" || parsed.Host != "" || parsed.Path == "" {
-			return "", fmt.Errorf("resource storage URI is not managed by the upload root")
-		}
-		if relative, ok := relativePathUnderRoot(root, parsed.Path); ok {
-			return relative, nil
-		}
-		return "", fmt.Errorf("resource storage URI is outside the upload root")
-	}
-	storagePath := strings.TrimSpace(resource.StoragePath)
-	if storagePath == "" {
-		return "", fmt.Errorf("resource has no managed source locator")
-	}
-	var candidate string
-	if filepath.IsAbs(storagePath) {
-		candidate = filepath.Clean(storagePath)
-	} else {
-		clean := filepath.Clean(storagePath)
-		if clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
-			return "", fmt.Errorf("resource storage path escapes the upload root")
-		}
-		candidate = filepath.Join(root, clean)
-	}
-	if relative, ok := relativePathUnderRoot(root, candidate); ok {
-		return relative, nil
-	}
-	return "", fmt.Errorf("resource storage path is outside the upload root")
 }
 
 func reconcileResourceFilesystemFenceState(root *os.Root, resourceID string, status string) error {
@@ -890,7 +854,7 @@ func reclaimExpiredResourcesWithProgress(
 				blockClaim(errors.New("resource id is not canonical"))
 				continue
 			}
-			sourceRelative, sourceErr := resourceSourceRelativePath(root, resource)
+			sourceRelative, sourceErr := resources.SourcePath(root, resource)
 			if sourceErr != nil {
 				slog.WarnContext(ctx, "retention gc: resource storage is not locally managed",
 					"resource_id", resource.ResourceID, "error", sourceErr)

@@ -2,8 +2,10 @@ package store
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -15,6 +17,10 @@ type resourceStore interface {
 	CreateUploadSession(context.Context, domain.CreateUploadSessionInput) (domain.UploadSessionRecord, error)
 	GetUploadSessionForUser(context.Context, string, string, string) (domain.UploadSessionRecord, error)
 	CloseIdleUploadSessions(context.Context, []string, time.Duration) (map[string]string, error)
+	UpsertUploadSessionFile(context.Context, domain.UpsertUploadSessionFileInput) (domain.UploadSessionFileRecord, error)
+	ListUploadedFiles(context.Context, string) ([]domain.UploadedFile, error)
+	UpsertResource(context.Context, domain.UpsertResourceInput) (domain.ResourceRecord, error)
+	SoftDeleteResourceForUser(context.Context, string, string, string, time.Time) (domain.ResourceRecord, error)
 }
 
 // eachResourceStore runs a test against the in-memory store and, where a database is set, PostgreSQL.
@@ -67,6 +73,47 @@ func TestCloseIdleUploadSessions(t *testing.T) {
 		}
 		if session, err = store.GetUploadSessionForUser(ctx, notAsked, owner, ""); err != nil || session.Status != "active" {
 			t.Fatalf("an upload that was not asked for = %+v, %v, want it unchanged", session, err)
+		}
+	})
+}
+
+func TestTheFilesOfAnUploadSayWhatBecameOfThem(t *testing.T) {
+	eachResourceStore(t, func(t *testing.T, store resourceStore) {
+		ctx, owner := context.Background(), domain.NewID("user")
+		session, err := store.CreateUploadSession(ctx, domain.CreateUploadSessionInput{OwnerUserID: owner, OwnerOrgID: "lab", Status: "active"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		kept, deleted := domain.NewID("file"), domain.NewID("file")
+		for id, place := range map[string]string{kept: "kept", deleted: "deleted"} {
+			if _, err := store.UpsertResource(ctx, domain.UpsertResourceInput{
+				ResourceID: id, OriginalName: place, OwnerUserID: owner, OwnerOrgID: "lab", Status: "active",
+				StorageURI: "file:///uploads/" + place, StoragePath: place,
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, err = store.SoftDeleteResourceForUser(ctx, deleted, owner, "lab", domain.Now())
+		for token, resourceID := range map[string]string{"a": kept, "b": deleted, "c": "file_unknown", "d": ""} {
+			_, fileErr := store.UpsertUploadSessionFile(ctx, domain.UpsertUploadSessionFileInput{
+				SessionID: session.SessionID, FileToken: token, OriginalName: token, SizeBytes: 5, ResourceID: resourceID,
+			})
+			err = errors.Join(err, fileErr)
+		}
+		files, listErr := store.ListUploadedFiles(ctx, session.SessionID)
+		if err = errors.Join(err, listErr); err != nil {
+			t.Fatal(err)
+		}
+		var got [][5]string
+		for _, file := range files {
+			got = append(got, [5]string{file.FileToken, file.ResourceID, file.ResourceStatus, file.StorageURI, file.StoragePath})
+		}
+		want := [][5]string{
+			{"a", kept, "active", "file:///uploads/kept", "kept"}, {"b", deleted, "deleted", "file:///uploads/deleted", "deleted"},
+			{"c", "file_unknown"}, {"d"},
+		}
+		if !slices.Equal(got, want) || files[0].SizeBytes != 5 {
+			t.Fatalf("files = %v, want %v", got, want)
 		}
 	})
 }

@@ -26,13 +26,13 @@ import (
 // list and stored on the session metadata, so the per-file complete handler and the
 // finalize step agree on the bundle id + on-disk layout.
 
-const bundlesDirName = "bundles"
+const bundlesDirName = resources.BundlesDir
 
 const (
 	resourceTreeIdentitySchema = "ultra.resource-tree-identity.v1"
 	treeManifestSchema         = "ultra.tree-manifest.v1"
 	canonicalJSONSchema        = "ultra.canonical-json.v1"
-	treeManifestPath           = ".ultra/tree-manifest.json"
+	treeManifestPath           = resources.TreeManifestPath
 	treeIdentityScope          = "all_regular_files_except_tree_manifest"
 )
 

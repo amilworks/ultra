@@ -5,12 +5,14 @@ import (
 	"context"
 	"time"
 
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
 
 // Store is what the service needs from the database.
 type Store interface {
 	CloseIdleUploadSessions(ctx context.Context, sessionIDs []string, idle time.Duration) (map[string]string, error)
+	ListUploadedFiles(ctx context.Context, sessionID string) ([]domain.UploadedFile, error)
 }
 
 var (

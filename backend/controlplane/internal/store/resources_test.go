@@ -432,7 +432,7 @@ func TestAFileRemembersWhoCouldReadIt(t *testing.T) {
 			})
 			return err
 		}
-		start := domain.Now()
+		start := domain.Now().Truncate(time.Microsecond)
 		for step, change := range []struct {
 			event, reader, source string
 			do                    func(at time.Time) error

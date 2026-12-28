@@ -602,7 +602,7 @@ var folderContract = []contractCase{
 		file, deleted, outside := c.newFile(owner, domain.UpsertResourceInput{}), c.newFile(owner, domain.UpsertResourceInput{}), c.newFile(owner, domain.UpsertResourceInput{})
 		c.addFiles(folder, deleted.ResourceID)
 		c.deleteFile(deleted, time.Now())
-		before, at, name := len(c.history(deleted)), domain.Now(), "Maps"
+		before, at, name := len(c.history(deleted)), domain.Now().Truncate(time.Microsecond), "Maps"
 		for step, change := range c.folderChanges(folder, file) {
 			at = at.Add(time.Minute)
 			c.must(change.do(at))

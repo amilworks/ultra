@@ -5,13 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/config"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
@@ -118,15 +117,10 @@ var servingTorch = map[string]string{store.TrainingSeedModelKey: "2.12.1"}
 // detection runs ask for the promoted version, and only then can a live trial
 // count its runs.
 func servesPromotedVersions(modelKey string) bool {
-	if modelKey != store.TrainingSeedModelKey {
-		return false
-	}
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("ULTRA_RARESPOT_SERVING_RESOLVER"))) {
-	case "1", "true", "yes", "y", "on":
-		return true
-	}
-	return false
+	return modelKey == store.TrainingSeedModelKey && rareSpotServingResolver()
 }
+
+var rareSpotServingResolver = config.Setting("ULTRA_RARESPOT_SERVING_RESOLVER", false, config.Switch)
 
 // The benchmark readiness fields derive from the ACTIVE version's pinned
 // benchmark provenance (metadata.guardrails.benchmarked_at, the plan-pinned
@@ -431,8 +425,8 @@ func (deps ServerDeps) trainingStatusEchoes(
 					"canary_version_id": version.VersionID,
 					"soak_started_at":   version.UpdatedAt.UTC().Format(time.RFC3339),
 					"runs_observed":     len(runs),
-					"min_soak_runs":     envIntDefault("ULTRA_CONTROL_TRAINING_MIN_SOAK_RUNS", 20),
-					"min_soak_hours":    envIntDefault("ULTRA_CONTROL_TRAINING_MIN_SOAK_HOURS", 24),
+					"min_soak_runs":     trainingMinSoakRuns(),
+					"min_soak_hours":    trainingMinSoakHours(),
 					// The resolver's fnv1a32(run_id)%10 split.
 					"traffic_fraction": 0.1,
 				}
@@ -482,18 +476,6 @@ func (deps ServerDeps) runningFinetuneEcho(
 	return echo
 }
 
-func envIntDefault(name string, fallback int) int {
-	value := strings.TrimSpace(os.Getenv(name))
-	if value == "" {
-		return fallback
-	}
-	parsed, err := strconv.Atoi(value)
-	if err != nil {
-		return fallback
-	}
-	return parsed
-}
-
 func jsonMapString(m domain.JSONMap, key string) string {
 	if m == nil {
 		return ""
@@ -508,3 +490,8 @@ func jsonMapString(m domain.JSONMap, key string) string {
 	}
 	return text
 }
+
+var (
+	trainingMinSoakRuns  = config.Setting("ULTRA_CONTROL_TRAINING_MIN_SOAK_RUNS", 20, config.AtLeast(0))
+	trainingMinSoakHours = config.Setting("ULTRA_CONTROL_TRAINING_MIN_SOAK_HOURS", 24, config.AtLeast(0))
+)

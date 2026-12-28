@@ -26,12 +26,13 @@ Issue forms apply the right `type:` label for you (bug → `type: fix`, feature 
 ## Local development
 
 - **Run the stack:** `make up` starts the production-parity stack (see the [README](README.md)).
-- **Go control-plane:** `make -C backend/controlplane test`  ·  `go vet ./...`
+- **Go control-plane:** `make control-test`  ·  `make control-lint`
 - **Frontend:**
   - `pnpm --dir frontend test:unit`
   - `pnpm --dir frontend typecheck`
   - `pnpm --dir frontend lint`
-- **Python worker:** see `backend/deepagents_runtime/` (`uv` / `pyproject.toml`).
+- **Python:** `make deepagents-test` (the runtime)  ·  `make test` (deployment, scripts, services)
+- **Go and Python:** `make quality` fails when a count in `quality-budget.json` goes up
 
 Please keep changes focused, add tests where it makes sense, and never commit secrets or
 generated build artifacts.

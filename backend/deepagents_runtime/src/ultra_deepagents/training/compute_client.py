@@ -22,8 +22,9 @@ from __future__ import annotations
 import logging
 import os
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any
 
 import httpx
 
@@ -36,7 +37,7 @@ class ComputeServiceError(RuntimeError):
     """A compute-service job failed, or the service was unreachable/unauthorized."""
 
 
-class ComputeJobCancelled(RuntimeError):
+class ComputeJobCancelled(RuntimeError):  # noqa: N818 - somebody stopped the job, it did not fail
     """The job was cancelled on the compute service."""
 
 
@@ -48,7 +49,7 @@ class ComputeServiceConfig:
     request_timeout: float = 30.0
 
     @classmethod
-    def from_env(cls) -> "ComputeServiceConfig | None":
+    def from_env(cls) -> ComputeServiceConfig | None:
         base_url = str(os.getenv("ULTRA_COMPUTE_SERVICE_URL") or "").strip().rstrip("/")
         if not base_url:
             return None  # not configured
@@ -77,7 +78,9 @@ class ComputeServiceClient:
     def _url(self, path: str) -> str:
         return f"{self._config.base_url}{path}"
 
-    def submit(self, *, executor: str, spec: dict[str, Any], idempotency_key: str | None = None) -> str:
+    def submit(
+        self, *, executor: str, spec: dict[str, Any], idempotency_key: str | None = None
+    ) -> str:
         body: dict[str, Any] = {"executor": executor, "spec": spec}
         if idempotency_key:
             body["idempotency_key"] = idempotency_key
@@ -106,7 +109,9 @@ class ComputeServiceClient:
         except httpx.HTTPError as exc:
             raise ComputeServiceError(f"compute service get({job_id}) unreachable: {exc}") from exc
         if resp.status_code != 200:
-            raise ComputeServiceError(f"compute service get({job_id}) failed ({resp.status_code}): {resp.text[:200]}")
+            raise ComputeServiceError(
+                f"compute service get({job_id}) failed ({resp.status_code}): {resp.text[:200]}"
+            )
         return resp.json()
 
     def submit_and_wait(
@@ -137,7 +142,9 @@ class ComputeServiceClient:
                 transient_failures += 1
                 if transient_failures >= 6:
                     raise
-                logger.warning("compute poll %s transient failure %d/6: %s", job_id, transient_failures, exc)
+                logger.warning(
+                    "compute poll %s transient failure %d/6: %s", job_id, transient_failures, exc
+                )
                 continue
 
             progress = record.get("progress") or {}
@@ -154,6 +161,8 @@ class ComputeServiceClient:
             if status == "succeeded":
                 return dict(record.get("result") or {})
             if status == "failed":
-                raise ComputeServiceError(f"compute job {job_id} ({executor}) failed: {record.get('error')}")
+                raise ComputeServiceError(
+                    f"compute job {job_id} ({executor}) failed: {record.get('error')}"
+                )
             if status == "cancelled":
                 raise ComputeJobCancelled(f"compute job {job_id} ({executor}) was cancelled")

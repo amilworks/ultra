@@ -194,10 +194,8 @@ dedups.
   `ultra-control-event-ingest-p-<n>`.
 - Ingest retry logs are throttled (first + ~1/min) — absence of log spam does not
   mean absence of retry loop.
-- Dead code to be aware of: `NATSConfig.EventIngestConcurrency` (env
-  `ULTRA_CONTROL_NATS_EVENT_INGEST_CONCURRENCY`) is plumbed but unreferenced —
-  parallelism is strictly one goroutine per partition. Legacy base-subject durable
-  is still subscribed for old producers.
+- Ingest parallelism is strictly one goroutine per partition. The legacy base-subject
+  durable is still subscribed for old producers.
 
 ## Testing NATS changes
 

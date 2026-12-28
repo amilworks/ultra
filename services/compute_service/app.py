@@ -74,13 +74,14 @@ def create_app(settings: ServiceSettings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+        logging.basicConfig(
+            level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s"
+        )
         try:
             executor_registry.load_builtin_executors(only=resolved.executors)
             if not executor_registry.list_manifests():
                 raise RuntimeError(
-                    "no executors loaded; load errors: "
-                    + str(executor_registry.load_errors())
+                    "no executors loaded; load errors: " + str(executor_registry.load_errors())
                 )
             runtime.manager.start(asyncio.get_running_loop())
             runtime.startup_error = None
@@ -144,7 +145,9 @@ def create_app(settings: ServiceSettings | None = None) -> FastAPI:
     async def submit_job(request: Request, body: SubmitJobRequest) -> dict[str, Any]:
         _require_auth(request, runtime)
         if runtime.startup_error is not None:
-            raise HTTPException(status_code=503, detail=f"service not ready: {runtime.startup_error}")
+            raise HTTPException(
+                status_code=503, detail=f"service not ready: {runtime.startup_error}"
+            )
         if executor_registry.get_executor(body.executor) is None:
             raise HTTPException(
                 status_code=400,

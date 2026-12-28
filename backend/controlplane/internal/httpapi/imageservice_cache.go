@@ -6,10 +6,9 @@ import (
 	"encoding/hex"
 	"net/http"
 	"net/url"
-	"os"
-	"strconv"
-	"strings"
 	"sync"
+
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/config"
 )
 
 // imageResponseCache is a bounded in-process LRU over the image service's repeatable
@@ -65,28 +64,20 @@ func newImageResponseCache(maxBytes int64) *imageResponseCache {
 // newImageResponseCacheFromEnv reads ULTRA_CONTROL_IMAGE_CACHE_BYTES (default 512MiB;
 // "0" disables, returning nil so the proxy streams uncached).
 func newImageResponseCacheFromEnv() *imageResponseCache {
-	maxBytes := int64(512 << 20)
-	if raw := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_IMAGE_CACHE_BYTES")); raw != "" {
-		if v, err := strconv.ParseInt(raw, 10, 64); err == nil {
-			maxBytes = v
-		}
-	}
-	return newImageResponseCache(maxBytes)
+	return newImageResponseCache(imageCacheBytes())
 }
+
+var imageCacheBytes = config.Setting("ULTRA_CONTROL_IMAGE_CACHE_BYTES", 512<<20, config.AtLeast[int64](0))
 
 // newSliceResponseCacheFromEnv builds a SEPARATE, smaller cache dedicated to /slice
 // responses (default 128MiB; ULTRA_CONTROL_IMAGE_SLICE_CACHE_BYTES, "0" disables).
 // A z-scrub generates many one-shot slice URLs; routing them to their own partition
 // keeps them from evicting the DeepZoom viewer's hot tiles/atlas out of the main cache.
 func newSliceResponseCacheFromEnv() *imageResponseCache {
-	maxBytes := int64(128 << 20)
-	if raw := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_IMAGE_SLICE_CACHE_BYTES")); raw != "" {
-		if v, err := strconv.ParseInt(raw, 10, 64); err == nil {
-			maxBytes = v
-		}
-	}
-	return newImageResponseCache(maxBytes)
+	return newImageResponseCache(imageSliceCacheBytes())
 }
+
+var imageSliceCacheBytes = config.Setting("ULTRA_CONTROL_IMAGE_SLICE_CACHE_BYTES", 128<<20, config.AtLeast[int64](0))
 
 func (c *imageResponseCache) get(key string) (*cachedResponse, bool) {
 	c.mu.Lock()

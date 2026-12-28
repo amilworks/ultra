@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -27,6 +28,8 @@ from services.compute_service.jobs import (
     JobManager,
 )
 from services.compute_service.settings import ServiceSettings
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 # --------------------------------------------------------------- fake executors
@@ -147,7 +150,10 @@ def test_back_to_back_jobs_all_succeed(tmp_path, clean_registry):
     async def run():
         manager = _manager(tmp_path)
         manager.start(asyncio.get_running_loop())
-        ids = [manager.submit(executor_key="test.echo", spec={"value": n, "steps": 2}).job_id for n in range(6)]
+        ids = [
+            manager.submit(executor_key="test.echo", spec={"value": n, "steps": 2}).job_id
+            for n in range(6)
+        ]
         for job_id in ids:
             assert await _wait_terminal(manager, job_id) == "succeeded"
         first = manager.get(ids[0])
@@ -382,9 +388,7 @@ def test_idempotency_recovery_replays_newest_attempt_without_third_job(
     newest_id = "0" * 32
     assert newest_id < older_id  # Deliberately opposite the creation order.
     spec = {"payload": {"version": 1}}
-    sentinel_result = (
-        {"sentinel": "persisted-result"} if newest_status == "succeeded" else None
-    )
+    sentinel_result = {"sentinel": "persisted-result"} if newest_status == "succeeded" else None
     _persist_job_record(
         tmp_path,
         job_id=older_id,
@@ -707,7 +711,9 @@ def test_history_eviction_bounds_records(tmp_path, clean_registry):
     async def run():
         manager = _manager(tmp_path, history_limit=16)
         manager.start(asyncio.get_running_loop())
-        ids = [manager.submit(executor_key="test.echo", spec={"steps": 1}).job_id for _ in range(30)]
+        ids = [
+            manager.submit(executor_key="test.echo", spec={"steps": 1}).job_id for _ in range(30)
+        ]
         # The newest job is never evicted (eviction removes oldest terminal), so
         # once it is done the whole batch has drained. Early jobs are correctly
         # evicted, so get() returns None for them — that is the behaviour under test.
@@ -827,7 +833,11 @@ def test_kill_processes_escalates_to_sigkill(tmp_path):
     # A child that ignores SIGTERM must still be reaped (escalation to SIGKILL),
     # so a stubborn CUDA child can't wedge the job slot.
     proc = subprocess.Popen(
-        [sys.executable, "-c", "import signal,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);time.sleep(60)"],
+        [
+            sys.executable,
+            "-c",
+            "import signal,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);time.sleep(60)",
+        ],
         start_new_session=True,
     )
     ctx = JobContext(job_id="k", workdir=tmp_path, _emit=lambda _u: None)
@@ -883,7 +893,11 @@ def test_http_health_503_when_no_executors(tmp_path, clean_registry):
 def test_http_submit_get_cancel_flow(tmp_path, clean_registry):
     clean_registry.register(EchoExecutor())
     with _client(tmp_path) as client:
-        resp = client.post("/v1/jobs", headers=AUTH, json={"executor": "test.echo", "spec": {"value": 7, "steps": 2}})
+        resp = client.post(
+            "/v1/jobs",
+            headers=AUTH,
+            json={"executor": "test.echo", "spec": {"value": 7, "steps": 2}},
+        )
         assert resp.status_code == 202, resp.text
         job_id = resp.json()["job_id"]
         for _ in range(200):
@@ -932,9 +946,9 @@ def test_http_idempotency_conflict_is_generic_409_and_retains_one_job(
 
         jobs = client.get("/v1/jobs", headers=AUTH).json()["jobs"]
         assert [record["job_id"] for record in jobs] == [first.json()["job_id"]]
-        submit_responses = client.get("/openapi.json").json()["paths"]["/v1/jobs"][
-            "post"
-        ]["responses"]
+        submit_responses = client.get("/openapi.json").json()["paths"]["/v1/jobs"]["post"][
+            "responses"
+        ]
         assert "409" in submit_responses
 
 
@@ -945,8 +959,7 @@ def test_http_idempotency_non_finite_spec_is_validation_error(tmp_path, clean_re
             "/v1/jobs",
             headers={**AUTH, "Content-Type": "application/json"},
             content=(
-                '{"executor":"test.echo","spec":{"value":NaN},'
-                '"idempotency_key":"non-finite"}'
+                '{"executor":"test.echo","spec":{"value":NaN},"idempotency_key":"non-finite"}'
             ),
         )
         assert response.status_code == 422
@@ -987,3 +1000,37 @@ def test_load_builtin_executors_is_defensive(clean_registry):
     clean_registry.load_builtin_executors()
     # Either they loaded (dev env has torch) or they errored — never a crash.
     assert isinstance(clean_registry.load_errors(), dict)
+
+
+@pytest.mark.skipif(shutil.which("mypy") is None, reason="mypy is not installed")
+def test_the_code_of_the_gpu_image_runs_on_its_python(tmp_path: Path) -> None:
+    """The image has Python 3.10 and these tests a newer one, but mypy knows what each version has."""
+    executors = ("rarespot_train", "rarespot_evaluate", "rarespot_smoke")
+    modules = ["app", *(f"executors.{name}" for name in executors)]
+    code = "import importlib, sys\nfor m in sys.argv[1:]: importlib.import_module(m)\n"
+    code += "print(*{m.__file__ for m in sys.modules.values() if getattr(m, '__file__', None)}, sep='\\n')"
+    environment = {**os.environ, "PYTHONPATH": f"{ROOT}:{ROOT / 'backend/deepagents_runtime/src'}"}
+    command = [sys.executable, "-c", code, *(f"services.compute_service.{m}" for m in modules)]
+    loaded = subprocess.run(command, env=environment, capture_output=True, text=True, check=True)
+    ours = [
+        f
+        for f in loaded.stdout.splitlines()
+        if Path(f).is_relative_to(ROOT) and "site-packages" not in f
+    ]
+    assert any(f.endswith("ultra_deepagents/training/rarespot/finetune.py") for f in ours)
+
+    def findings(version: str) -> set[str]:
+        options = [
+            "--python-version",
+            version,
+            "--cache-dir",
+            str(tmp_path),
+            "--follow-imports",
+            "silent",
+        ]
+        command = ["mypy", "--python-executable", sys.executable, *options, *ours]
+        checked = subprocess.run(command, cwd=ROOT, env=environment, capture_output=True, text=True)
+        assert checked.returncode in (0, 1), checked.stdout + checked.stderr
+        return {line for line in checked.stdout.splitlines() if ": error: " in line}
+
+    assert findings("3.10") <= findings("3.11")

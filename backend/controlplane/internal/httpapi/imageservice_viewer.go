@@ -24,6 +24,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/config"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/cifti"
@@ -86,14 +87,7 @@ const pyramidFailureBackoff = time.Hour
 
 var derivativeFailureCodePattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
-func pyramidFailureBackoffWindow() time.Duration {
-	if raw := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_PYRAMID_FAILURE_BACKOFF_SECONDS")); raw != "" {
-		if secs, err := strconv.Atoi(raw); err == nil && secs >= 0 {
-			return time.Duration(secs) * time.Second
-		}
-	}
-	return pyramidFailureBackoff
-}
+var pyramidFailureBackoffWindow = config.Setting("ULTRA_CONTROL_PYRAMID_FAILURE_BACKOFF_SECONDS", pyramidFailureBackoff, config.Seconds(0))
 
 // recentPyramidFailure reports whether a permanent derivation failure was recorded for
 // this resource within the backoff window. Failure-isolated: any stat error falls

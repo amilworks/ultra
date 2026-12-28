@@ -9,7 +9,7 @@ new model never has to touch this file.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 
@@ -39,7 +39,7 @@ class ServiceSettings:
     executors: frozenset[str] | None = None
 
     @classmethod
-    def from_env(cls) -> "ServiceSettings":
+    def from_env(cls) -> ServiceSettings:
         api_key = _env("ULTRA_COMPUTE_API_KEY")
         if not api_key:
             raise RuntimeError("ULTRA_COMPUTE_API_KEY is required for the compute service.")

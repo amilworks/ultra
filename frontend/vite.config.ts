@@ -18,10 +18,6 @@ const apiProxy = {
     target: apiProxyTarget,
     changeOrigin: false,
   },
-  "/v3": {
-    target: apiProxyTarget,
-    changeOrigin: false,
-  },
 };
 
 export default defineConfig({

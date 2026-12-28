@@ -23,6 +23,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	xdraw "golang.org/x/image/draw"
 	"golang.org/x/sync/singleflight"
+
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/config"
 )
 
 // imageCaptioner generates calm, academic-style captions for run-output figures via
@@ -64,30 +66,21 @@ func readSecretMaybeFile(value, fileEnv string) string {
 	return ""
 }
 
+var (
+	captionsEnabled       = config.Setting("ULTRA_CONTROL_VLM_ENABLED", false, config.Switch)
+	captionMaxEdge        = config.Setting("ULTRA_CONTROL_VLM_MAX_EDGE", 1280, config.AtLeast(1))
+	captionTimeout        = config.Setting("ULTRA_CONTROL_VLM_TIMEOUT_S", 60*time.Second, config.Seconds(1))
+	captionMaxConcurrency = config.Setting("ULTRA_CONTROL_VLM_MAX_CONCURRENCY", 3, config.AtLeast(1))
+)
+
 // newImageCaptionerFromEnv builds the captioner. Disabled (a no-op) unless
-// ULTRA_CONTROL_VLM_ENABLED is truthy AND a base URL + model are configured.
+// ULTRA_CONTROL_VLM_ENABLED is on AND a base URL + model are configured.
 func newImageCaptionerFromEnv(artifactRoot string) *imageCaptioner {
-	enabled := false
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("ULTRA_CONTROL_VLM_ENABLED"))) {
-	case "1", "true", "yes", "on":
-		enabled = true
-	}
+	enabled := captionsEnabled()
 	baseURL := strings.TrimRight(strings.TrimSpace(os.Getenv("ULTRA_CONTROL_VLM_BASE_URL")), "/")
 	model := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_VLM_MODEL"))
 	if model == "" {
 		model = "Qwen3.6-27B"
-	}
-	maxEdge := 1280
-	if v, err := strconv.Atoi(strings.TrimSpace(os.Getenv("ULTRA_CONTROL_VLM_MAX_EDGE"))); err == nil && v > 0 {
-		maxEdge = v
-	}
-	timeout := 60 * time.Second
-	if v, err := strconv.Atoi(strings.TrimSpace(os.Getenv("ULTRA_CONTROL_VLM_TIMEOUT_S"))); err == nil && v > 0 {
-		timeout = time.Duration(v) * time.Second
-	}
-	concurrency := 3
-	if v, err := strconv.Atoi(strings.TrimSpace(os.Getenv("ULTRA_CONTROL_VLM_MAX_CONCURRENCY"))); err == nil && v > 0 {
-		concurrency = v
 	}
 	cacheDir := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_CAPTION_CACHE_DIR"))
 	if cacheDir == "" && strings.TrimSpace(artifactRoot) != "" {
@@ -101,11 +94,11 @@ func newImageCaptionerFromEnv(artifactRoot string) *imageCaptioner {
 		baseURL:    baseURL,
 		apiKey:     readSecretMaybeFile(os.Getenv("ULTRA_CONTROL_VLM_API_KEY"), "ULTRA_CONTROL_VLM_API_KEY_FILE"),
 		model:      model,
-		maxEdge:    maxEdge,
-		timeout:    timeout,
+		maxEdge:    captionMaxEdge(),
+		timeout:    captionTimeout(),
 		cacheDir:   cacheDir,
-		httpClient: &http.Client{Timeout: timeout},
-		sem:        make(chan struct{}, concurrency),
+		httpClient: &http.Client{Timeout: captionTimeout()},
+		sem:        make(chan struct{}, captionMaxConcurrency()),
 	}
 }
 

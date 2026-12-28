@@ -33,6 +33,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/config"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/cifti"
@@ -3254,26 +3255,8 @@ func (deps ServerDeps) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	req.ResourceDescriptors = withAuthorizedSelectedResourceDescriptors(
 		req.ResourceDescriptors, selectedResources,
 	)
-	runMetadata := domain.JSONMap(req.Metadata)
-	if runMetadata == nil {
-		runMetadata = domain.JSONMap{}
-	}
-	// Selected-resource capabilities are derived from the catalog above.
-	// Free-form request metadata cannot mint alternate file bindings.
-	delete(runMetadata, "file_ids")
-	delete(runMetadata, "resource_descriptors")
-	delete(runMetadata, domain.RemoteMutationIntentsMetadataKey)
-	delete(runMetadata, domain.BisqueAccountBindingMetadataKey)
-	delete(runMetadata, domain.NotePrivacyLineageMetadataKey)
-	delete(runMetadata, domain.ModelNotesProposalsEnabledMetadataKey)
-	// Selection context is a reserved, independently authorized run input. It
-	// cannot be minted through free-form metadata.
-	delete(runMetadata, "selection_context")
-	jobMetadata := domain.JSONMap{}
-	if sessionID, binding, bound := deps.bisqueRunBindingFromRequest(r, principal); bound {
-		runMetadata[domain.BisqueAccountBindingMetadataKey] = binding
-		jobMetadata["bisque_session_id"] = sessionID
-	} else if len(remoteMutationIntents) > 0 {
+	bisqueSessionID, bisqueAccountBinding, bound := deps.bisqueRunBindingFromRequest(r, principal)
+	if !bound {
 		// No durable BisQue account is linked, so a remote mutation cannot be
 		// authorized for this run. Start the run WITHOUT the mutation capability
 		// instead of failing the whole chat turn at creation — a mutating BisQue
@@ -3298,10 +3281,11 @@ func (deps ServerDeps) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 		Budgets:                    domain.JSONMap(req.Budgets),
 		Benchmark:                  domain.JSONMap(req.Benchmark),
 		ResourceDescriptors:        req.ResourceDescriptors,
+		BisqueAccountBinding:       bisqueAccountBinding,
+		BisqueSessionID:            bisqueSessionID,
 		ModelNotesProposalsEnabled: noteAccessPresent && deps.noteModelFeatures.proposalsAvailable(),
 		IdempotencyKey:             idempotencyKey,
-		Metadata:                   metadataWithPrincipal(runMetadata, principal),
-		JobMetadata:                jobMetadata,
+		Metadata:                   metadataWithPrincipal(domain.JSONMap(req.Metadata), principal),
 	})
 	if err != nil {
 		writeStoreError(w, err)
@@ -10562,15 +10546,11 @@ var (
 	niftiDecompressSem     chan struct{}
 )
 
+var niftiDecompressConcurrency = config.Setting("ULTRA_CONTROL_NIFTI_DECOMPRESS_CONCURRENCY", 3, config.AtLeast(1))
+
 func niftiDecompressSemaphore() chan struct{} {
 	niftiDecompressSemOnce.Do(func() {
-		n := 3
-		if raw := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_NIFTI_DECOMPRESS_CONCURRENCY")); raw != "" {
-			if v, err := strconv.Atoi(raw); err == nil && v > 0 {
-				n = v
-			}
-		}
-		niftiDecompressSem = make(chan struct{}, n)
+		niftiDecompressSem = make(chan struct{}, niftiDecompressConcurrency())
 	})
 	return niftiDecompressSem
 }
@@ -10578,24 +10558,9 @@ func niftiDecompressSemaphore() chan struct{} {
 // niftiDecompressTimeout caps a single sidecar build so a corrupt/truncated gzip (or a
 // stuck disk) can't leak a goroutine + open file handle forever. Generous (a 10GB+
 // decompress is legitimate); only a genuine hang trips it.
-func niftiDecompressTimeout() time.Duration {
-	if raw := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_NIFTI_DECOMPRESS_TIMEOUT_S")); raw != "" {
-		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
-			return time.Duration(v) * time.Second
-		}
-	}
-	return 30 * time.Minute
-}
+var niftiDecompressTimeout = config.Setting("ULTRA_CONTROL_NIFTI_DECOMPRESS_TIMEOUT_S", 30*time.Minute, config.Seconds(1))
 
-func niftiDecompressCacheEnabled() bool {
-	if raw, ok := os.LookupEnv("ULTRA_CONTROL_NIFTI_DECOMPRESS_CACHE"); ok {
-		switch strings.ToLower(strings.TrimSpace(raw)) {
-		case "0", "false", "no", "off":
-			return false
-		}
-	}
-	return true
-}
+var niftiDecompressCacheEnabled = config.Setting("ULTRA_CONTROL_NIFTI_DECOMPRESS_CACHE", true, config.Switch)
 
 type niftiDecompressedSidecarIdentity struct {
 	root         string

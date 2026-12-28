@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/config"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/imaging/scene3d"
@@ -127,14 +128,7 @@ func scene3dManifestPath(root, fileID, sourceSHA256 string) string {
 	return filepath.Join(derivedScene3dDir(root, fileID, sourceSHA256), scene3dManifestName)
 }
 
-func scene3dFailureBackoffWindow() time.Duration {
-	if raw := strings.TrimSpace(os.Getenv("ULTRA_CONTROL_SCENE3D_FAILURE_BACKOFF_SECONDS")); raw != "" {
-		if seconds, err := strconv.Atoi(raw); err == nil && seconds >= 0 {
-			return time.Duration(seconds) * time.Second
-		}
-	}
-	return scene3dFailureBackoff
-}
+var scene3dFailureBackoffWindow = config.Setting("ULTRA_CONTROL_SCENE3D_FAILURE_BACKOFF_SECONDS", scene3dFailureBackoff, config.Seconds(0))
 
 // recentScene3dFailure reports whether a permanent derive failure was recorded
 // within the backoff window. The contract freezes the marker's PATH only, so

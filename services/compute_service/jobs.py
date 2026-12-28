@@ -229,9 +229,7 @@ class JobManager:
 
     def _idempotency_attempts_locked(self, idempotency_key: str) -> list[JobRecord]:
         return [
-            record
-            for record in self._records.values()
-            if record.idempotency_key == idempotency_key
+            record for record in self._records.values() if record.idempotency_key == idempotency_key
         ]
 
     @staticmethod
@@ -264,10 +262,7 @@ class JobManager:
             record.job_id
             for record in self._records.values()
             if record.status == STATUS_QUEUED
-            and (
-                record.idempotency_key is None
-                or record.job_id in authoritative_queued
-            )
+            and (record.idempotency_key is None or record.job_id in authoritative_queued)
         ]
 
     def _rebuild_idempotency_index_locked(self) -> None:
@@ -315,9 +310,7 @@ class JobManager:
         admitted_spec = deepcopy(spec or {})
         validate_job_spec(admitted_spec)
         request_identity = (
-            _request_identity(executor_key, admitted_spec)
-            if idempotency_key is not None
-            else None
+            _request_identity(executor_key, admitted_spec) if idempotency_key is not None else None
         )
         with self._lock:
             if idempotency_key is not None:
@@ -484,11 +477,15 @@ class JobManager:
                 self._write_disk(record)
                 self._last_persist[job_id] = now
 
-    def _finish(self, job_id: str, status: str, *, result: dict | None = None, error: str | None = None) -> None:
+    def _finish(
+        self, job_id: str, status: str, *, result: dict | None = None, error: str | None = None
+    ) -> None:
         with self._lock:
             self._finish_locked(job_id, status, result=result, error=error)
 
-    def _finish_locked(self, job_id: str, status: str, *, result: dict | None = None, error: str | None = None) -> None:
+    def _finish_locked(
+        self, job_id: str, status: str, *, result: dict | None = None, error: str | None = None
+    ) -> None:
         record = self._records.get(job_id)
         if record is None:
             return

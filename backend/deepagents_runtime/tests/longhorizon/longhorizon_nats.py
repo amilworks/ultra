@@ -29,7 +29,6 @@ import asyncio
 import contextlib
 import itertools
 import json
-import shutil
 import socket
 import subprocess
 import time
@@ -60,21 +59,6 @@ NATS_IMAGE = "nats:2.10-alpine"
 _namespace_counter = itertools.count(1)
 
 
-def docker_available() -> bool:
-    if shutil.which("docker") is None:
-        return False
-    try:
-        probe = subprocess.run(
-            ["docker", "info", "--format", "{{.ServerVersion}}"],
-            capture_output=True,
-            timeout=10,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return probe.returncode == 0
-
-
 def _free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -85,7 +69,8 @@ class NatsServerContainer:
     """One dockerized JetStream server per test session; tests isolate via
     per-test stream names and subject namespaces."""
 
-    def __init__(self) -> None:
+    def __init__(self, docker: str) -> None:
+        self._docker = docker
         self.port = _free_port()
         self.name = f"ultra-chaos-nats-{self.port}"
         self.url = f"nats://127.0.0.1:{self.port}"
@@ -93,7 +78,7 @@ class NatsServerContainer:
     def start(self) -> None:
         subprocess.run(
             [
-                "docker",
+                self._docker,
                 "run",
                 "-d",
                 "--rm",
@@ -111,7 +96,7 @@ class NatsServerContainer:
 
     def stop(self) -> None:
         subprocess.run(
-            ["docker", "rm", "-f", self.name],
+            [self._docker, "rm", "-f", self.name],
             check=False,
             capture_output=True,
             timeout=30,
@@ -123,7 +108,7 @@ class NatsServerContainer:
         the same shape as a NATS node reboot in production."""
         await asyncio.to_thread(
             subprocess.run,
-            ["docker", "restart", self.name],
+            [self._docker, "restart", self.name],
             check=True,
             capture_output=True,
             timeout=60,

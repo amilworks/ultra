@@ -9,7 +9,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/config"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
@@ -44,29 +44,18 @@ func (config noteModelFeatureConfig) proposalsAvailable() bool {
 	return config.proposalEnabled && config.requireExpectedRevision
 }
 
+var (
+	modelNotesReadEnabled        = config.Setting("ULTRA_CONTROL_MODEL_NOTES_READ_ENABLED", false, config.Switch)
+	modelNotesProposalsEnabled   = config.Setting("ULTRA_CONTROL_MODEL_NOTES_PROPOSALS_ENABLED", false, config.Switch)
+	notesRequireExpectedRevision = config.Setting("ULTRA_CONTROL_NOTES_REQUIRE_EXPECTED_REVISION", false, config.Switch)
+)
+
 func newNoteModelFeatureConfigFromEnv() noteModelFeatureConfig {
 	return noteModelFeatureConfig{
 		initialized:             true,
-		readEnabled:             envFeatureEnabled("ULTRA_CONTROL_MODEL_NOTES_READ_ENABLED"),
-		proposalEnabled:         envFeatureEnabled("ULTRA_CONTROL_MODEL_NOTES_PROPOSALS_ENABLED"),
-		requireExpectedRevision: envFeatureEnabled("ULTRA_CONTROL_NOTES_REQUIRE_EXPECTED_REVISION"),
-	}
-}
-
-func envFeatureEnabled(name string) bool {
-	raw, exists := os.LookupEnv(name)
-	return featureSettingEnabled(raw, exists)
-}
-
-func featureSettingEnabled(raw string, exists bool) bool {
-	if !exists {
-		return false
-	}
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "1", "true", "on", "yes", "enabled":
-		return true
-	default:
-		return false
+		readEnabled:             modelNotesReadEnabled(),
+		proposalEnabled:         modelNotesProposalsEnabled(),
+		requireExpectedRevision: notesRequireExpectedRevision(),
 	}
 }
 

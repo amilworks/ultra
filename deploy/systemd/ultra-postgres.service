@@ -8,10 +8,13 @@ Requires=docker.service
 Type=simple
 # Data MUST live on local disk (never NFS): NFSv3 fsync/locking is unsafe for
 # Postgres. Default points at a node-local path, not the barrel symlink tree.
+# A stop writes what is still in memory to disk, up to the size of the shared
+# buffers. Cut short, the next start has to recover the database first.
 EnvironmentFile=/etc/ultra/postgres-control.env
 ExecStartPre=/bin/sh -lc '/bin/mkdir -p "${ULTRA_PG_DATA_DIR:-/srv/ultra-local/postgres-control}"'
 ExecStartPre=-/usr/bin/docker rm -f ultra-postgres
 ExecStart=/bin/sh -lc '/usr/bin/docker run --rm --name ultra-postgres \
+  --stop-timeout 100 \
   --env-file /etc/ultra/postgres-control.env \
   -p ${ULTRA_PG_BIND:-127.0.0.1}:${ULTRA_PG_PORT:-55433}:5432 \
   -v ${ULTRA_PG_DATA_DIR:-/srv/ultra-local/postgres-control}:/var/lib/postgresql \

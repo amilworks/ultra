@@ -154,9 +154,20 @@ def compile_upstream_vf(glyphs_file: Path, out: Path) -> Path:
     if out.exists():
         return out
     result = subprocess.run(
-        [sys.executable, "-m", "fontmake", "-g", str(glyphs_file), "-o", "variable",
-         "--output-path", str(out)],
-        capture_output=True, text=True, cwd=str(SOURCES),
+        [
+            sys.executable,
+            "-m",
+            "fontmake",
+            "-g",
+            str(glyphs_file),
+            "-o",
+            "variable",
+            "--output-path",
+            str(out),
+        ],
+        capture_output=True,
+        text=True,
+        cwd=str(SOURCES),
     )
     if result.returncode != 0:
         raise SystemExit(f"fontmake failed for {glyphs_file.name}:\n{result.stderr[-2000:]}")
@@ -164,6 +175,7 @@ def compile_upstream_vf(glyphs_file: Path, out: Path) -> Path:
 
 
 # ---------------------------------------------------------------- outline maths
+
 
 def glyph_coords(font: TTFont, name: str):
     """(coords, endPts, flags) of a simple glyph."""
@@ -228,7 +240,8 @@ def scanline_stem(font: TTFont, ch: str, y: float) -> float | None:
         if op == "moveTo":
             cur = start = args[0]
         elif op == "lineTo":
-            segs.append((cur, args[0])); cur = args[0]
+            segs.append((cur, args[0]))
+            cur = args[0]
         elif op == "qCurveTo":
             pts = list(args)
             if pts[-1] is None:  # TrueType all-offcurve contour
@@ -245,7 +258,8 @@ def scanline_stem(font: TTFont, ch: str, y: float) -> float | None:
                 flat = flat_q(prev, c, end)
                 p = prev
                 for q in flat:
-                    segs.append((p, q)); p = q
+                    segs.append((p, q))
+                    p = q
                 prev = end
             cur = pts[-1]
         elif op == "curveTo":
@@ -257,7 +271,8 @@ def scanline_stem(font: TTFont, ch: str, y: float) -> float | None:
                 mt = 1 - t
                 x = mt**3 * p0[0] + 3 * mt**2 * t * c1[0] + 3 * mt * t**2 * c2[0] + t**3 * p3[0]
                 yy = mt**3 * p0[1] + 3 * mt**2 * t * c1[1] + 3 * mt * t**2 * c2[1] + t**3 * p3[1]
-                segs.append((prev, (x, yy))); prev = (x, yy)
+                segs.append((prev, (x, yy)))
+                prev = (x, yy)
             cur = p3
         elif op == "closePath":
             if cur is not None and start is not None and cur != start:
@@ -274,6 +289,7 @@ def scanline_stem(font: TTFont, ch: str, y: float) -> float | None:
 
 
 # ------------------------------------------------------------------- pipeline
+
 
 def instance_master(vf_path: Path, wght: int, pin: dict) -> TTFont:
     font = TTFont(vf_path)
@@ -321,9 +337,12 @@ def jb_stem_curve(jb_path: Path, ch: str, y: float) -> list[tuple[int, float]]:
 
 
 def solve_weight(curve: list[tuple[int, float]], target: float) -> int:
-    best = min(range(len(curve) - 1),
-               key=lambda i: 0 if curve[i][1] <= target <= curve[i + 1][1] else
-               min(abs(curve[i][1] - target), abs(curve[i + 1][1] - target)))
+    best = min(
+        range(len(curve) - 1),
+        key=lambda i: 0
+        if curve[i][1] <= target <= curve[i + 1][1]
+        else min(abs(curve[i][1] - target), abs(curve[i + 1][1] - target)),
+    )
     (w1, s1), (w2, s2) = curve[best], curve[best + 1]
     if s2 == s1:
         return w1
@@ -331,8 +350,14 @@ def solve_weight(curve: list[tuple[int, float]], target: float) -> int:
     return int(round(max(100, min(800, w))))
 
 
-def graft_glyphs(master: TTFont, jb_path: Path, dm_stem: float, italic: bool,
-                 graft_cps: list[int], report: list[str]) -> None:
+def graft_glyphs(
+    master: TTFont,
+    jb_path: Path,
+    dm_stem: float,
+    italic: bool,
+    graft_cps: list[int],
+    report: list[str],
+) -> None:
     """Add Greek from JetBrains, weight-matched and rescaled, to one master."""
     # Probe heights matter: 'H' at half cap-height IS the crossbar, so a scan
     # there returns the crossbar run and the solver slams into the axis floor.
@@ -343,7 +368,9 @@ def graft_glyphs(master: TTFont, jb_path: Path, dm_stem: float, italic: bool,
     w_uc = solve_weight(curve_uc, dm_stem / SCALE_UC)
     inst_lc = instance_master(jb_path, w_lc, {})
     inst_uc = instance_master(jb_path, w_uc, {})
-    report.append(f"    graft weights: lowercase JB@{w_lc}, capitals JB@{w_uc} (target stem {dm_stem:.0f})")
+    report.append(
+        f"    graft weights: lowercase JB@{w_lc}, capitals JB@{w_uc} (target stem {dm_stem:.0f})"
+    )
 
     shear = math.tan(math.radians(-DM_SLANT)) - math.tan(math.radians(-JB_SLANT)) if italic else 0.0
 
@@ -365,6 +392,7 @@ def graft_glyphs(master: TTFont, jb_path: Path, dm_stem: float, italic: bool,
         src_font.getGlyphSet()[src_name].draw(pen)
 
         tpen = TTGlyphPen(None)
+
         # scale about the cell center horizontally and the baseline vertically,
         # then shear for the italic slant difference
         def xf(pt):
@@ -373,6 +401,7 @@ def graft_glyphs(master: TTFont, jb_path: Path, dm_stem: float, italic: bool,
             y = y * scale
             x += shear * y
             return (round(x), round(y))
+
         for op, args in pen.value:
             if op == "moveTo":
                 tpen.moveTo(xf(args[0]))
@@ -401,8 +430,9 @@ def graft_glyphs(master: TTFont, jb_path: Path, dm_stem: float, italic: bool,
     master["maxp"].numGlyphs = len(order)
 
 
-def build_family(glyphs_src: str, jb_src: str, out_name: str, italic: bool,
-                 report: list[str]) -> Path:
+def build_family(
+    glyphs_src: str, jb_src: str, out_name: str, italic: bool, report: list[str]
+) -> Path:
     style = "italic" if italic else "roman"
     report.append(f"  {style}:")
     upstream_vf = compile_upstream_vf(SOURCES / glyphs_src, SOURCES / f"upstream-{style}-VF.ttf")
@@ -415,8 +445,7 @@ def build_family(glyphs_src: str, jb_src: str, out_name: str, italic: bool,
     # graft list: Greek block glyphs JetBrains has and DM Mono lacks
     jb_cmap = TTFont(jb_path).getBestCmap()
     dm_cmap = masters[400].getBestCmap()
-    graft_cps = sorted(cp for cp in jb_cmap
-                       if 0x0370 <= cp <= 0x03FF and cp not in dm_cmap)
+    graft_cps = sorted(cp for cp in jb_cmap if 0x0370 <= cp <= 0x03FF and cp not in dm_cmap)
     report.append(f"    graft list: {len(graft_cps)} Greek codepoints")
 
     stems = {}
@@ -424,8 +453,9 @@ def build_family(glyphs_src: str, jb_src: str, out_name: str, italic: bool,
         stem = scanline_stem(master, "l", DM_XH / 2)
         stems[w] = stem
         graft_glyphs(master, jb_path, stem, italic, graft_cps, report)
-    report.append("    DM stems by weight: "
-                  + ", ".join(f"{w}→{stems[w]:.0f}" for w in ALL_WEIGHTS))
+    report.append(
+        "    DM stems by weight: " + ", ".join(f"{w}→{stems[w]:.0f}" for w in ALL_WEIGHTS)
+    )
 
     # ------------------------------------------------------------- merge to VF
     BUILD.mkdir(parents=True, exist_ok=True)
@@ -450,7 +480,9 @@ def build_family(glyphs_src: str, jb_src: str, out_name: str, italic: bool,
         ds.addSource(src)
     for w, nm in [(300, "Light"), (400, "Regular"), (500, "Medium"), (600, "SemiBold")]:
         inst = InstanceDescriptor()
-        inst.styleName = f"{nm} Italic".strip() if italic and nm != "Regular" else ("Italic" if italic else nm)
+        inst.styleName = (
+            f"{nm} Italic".strip() if italic and nm != "Regular" else ("Italic" if italic else nm)
+        )
         if italic and nm == "Regular":
             inst.styleName = "Italic"
         elif italic:
@@ -466,20 +498,24 @@ def build_family(glyphs_src: str, jb_src: str, out_name: str, italic: bool,
     name = vf["name"]
     dm_c = "Copyright 2020 The DM Mono Project Authors (https://www.github.com/googlefonts/dm-mono)"
     jb_c = "Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)"
-    ofl = (SOURCES / ".." / ".." / "src" / "assets" / "fonts" / "OFL-1.1-DMSans.txt")
     for nid, value in [
         (0, f"{dm_c}. Greek glyphs: {jb_c}."),
-        (1, family), (2, subfamily),
+        (1, family),
+        (2, subfamily),
         (3, f"{family} {subfamily}; Ultra derivative of DM Mono with JetBrains Mono Greek"),
         (4, f"{family} {subfamily}"),
         (6, f"UltraMono-{subfamily}"),
-        (10, "Ultra Mono is a derivative of DM Mono (Colophon Foundry for Google Fonts), "
-             "extended with a generated SemiBold master continuing the family's own weight "
-             "axis, and Greek glyphs grafted from weight-matched JetBrains Mono instances. "
-             "Both sources are SIL OFL 1.1 with no Reserved Font Name."),
+        (
+            10,
+            "Ultra Mono is a derivative of DM Mono (Colophon Foundry for Google Fonts), "
+            "extended with a generated SemiBold master continuing the family's own weight "
+            "axis, and Greek glyphs grafted from weight-matched JetBrains Mono instances. "
+            "Both sources are SIL OFL 1.1 with no Reserved Font Name.",
+        ),
         (13, "This Font Software is licensed under the SIL Open Font License, Version 1.1."),
         (14, "https://openfontlicense.org"),
-        (16, family), (17, subfamily),
+        (16, family),
+        (17, subfamily),
     ]:
         name.setName(value, nid, 3, 1, 0x409)
     # scrub master-era name records that varLib may carry at other IDs
@@ -505,6 +541,7 @@ def build_family(glyphs_src: str, jb_src: str, out_name: str, italic: bool,
 
 # ----------------------------------------------------------------- verification
 
+
 def verify(path: Path, italic: bool) -> list[str]:
     problems = []
     raw = path.read_bytes()
@@ -517,14 +554,17 @@ def verify(path: Path, italic: bool) -> list[str]:
     for w in (300, 340, 400, 500, 545, 600):
         inst = TTFont(io.BytesIO(raw))
         instantiateVariableFont(inst, {"wght": w}, inplace=True)
-        bad = [g for g in inst.getGlyphOrder()
-               if inst["hmtx"][g][0] not in (0, CELL)]
+        bad = [g for g in inst.getGlyphOrder() if inst["hmtx"][g][0] not in (0, CELL)]
         if bad:
-            problems.append(f"{path.name} wght={w}: {len(bad)} glyphs off the {CELL}-unit grid, e.g. {bad[:4]}")
+            problems.append(
+                f"{path.name} wght={w}: {len(bad)} glyphs off the {CELL}-unit grid, e.g. {bad[:4]}"
+            )
 
     # 2. counter topology: 600 vs 500 — no contour may flip sign or collapse
-    i500 = TTFont(io.BytesIO(raw)); instantiateVariableFont(i500, {"wght": 500}, inplace=True)
-    i600 = TTFont(io.BytesIO(raw)); instantiateVariableFont(i600, {"wght": 600}, inplace=True)
+    i500 = TTFont(io.BytesIO(raw))
+    instantiateVariableFont(i500, {"wght": 500}, inplace=True)
+    i600 = TTFont(io.BytesIO(raw))
+    instantiateVariableFont(i600, {"wght": 600}, inplace=True)
     worst = (None, 1.0)
     for gname in i500.getGlyphOrder():
         a5 = contour_signed_areas(i500, gname)
@@ -542,17 +582,24 @@ def verify(path: Path, italic: bool) -> list[str]:
             if abs(x5) < 100:  # degenerate speck either way
                 continue
             if (x5 > 0) != (x6 > 0):
-                problems.append(f"{path.name}: {gname} contour {j} flipped sign at 600 (counter collapsed)")
+                problems.append(
+                    f"{path.name}: {gname} contour {j} flipped sign at 600 (counter collapsed)"
+                )
             elif (1 if x5 > 0 else -1) != outer_sign and abs(x6) / abs(x5) < worst[1]:
                 worst = (f"{gname}[{j}]", abs(x6) / abs(x5))
     if worst[0]:
-        print(f"    smallest surviving counter at 600: {worst[0]} keeps {worst[1]*100:.0f}% of its 500 area")
+        print(
+            f"    smallest surviving counter at 600: {worst[0]} keeps {worst[1] * 100:.0f}% of its 500 area"
+        )
         if worst[1] < 0.45:
-            problems.append(f"{path.name}: counter {worst[0]} shrinks to {worst[1]*100:.0f}% at 600 — inspect visually")
+            problems.append(
+                f"{path.name}: counter {worst[0]} shrinks to {worst[1] * 100:.0f}% at 600 — inspect visually"
+            )
 
     # 3. stems continue the family line (70/88/106/124 within tolerance)
     for w, expect in [(300, 70), (400, 88), (500, 106), (600, 124)]:
-        inst = TTFont(io.BytesIO(raw)); instantiateVariableFont(inst, {"wght": w}, inplace=True)
+        inst = TTFont(io.BytesIO(raw))
+        instantiateVariableFont(inst, {"wght": w}, inplace=True)
         s = scanline_stem(inst, "l", DM_XH / 2)
         if s is None or abs(s - expect) > 6:
             problems.append(f"{path.name} wght={w}: 'l' stem {s} vs expected ~{expect}")
@@ -562,11 +609,14 @@ def verify(path: Path, italic: bool) -> list[str]:
     for ch in "λσΔθαβγφωΩςπ":
         if ord(ch) not in cm:
             problems.append(f"{path.name}: U+{ord(ch):04X} {ch} missing")
-    inst = TTFont(io.BytesIO(raw)); instantiateVariableFont(inst, {"wght": 400}, inplace=True)
+    inst = TTFont(io.BytesIO(raw))
+    instantiateVariableFont(inst, {"wght": 400}, inplace=True)
     lam = scanline_stem(inst, "λ", DM_XH * 0.35)
     ell = scanline_stem(inst, "l", DM_XH / 2)
     if lam and ell and not (0.80 <= lam / ell <= 1.25):
-        problems.append(f"{path.name}: grafted λ stem {lam:.0f} vs l stem {ell:.0f} — weight match off")
+        problems.append(
+            f"{path.name}: grafted λ stem {lam:.0f} vs l stem {ell:.0f} — weight match off"
+        )
 
     # 5. italic slant
     if italic and abs(base["post"].italicAngle - DM_SLANT) > 0.01:
@@ -583,8 +633,12 @@ def main() -> int:
 
     jobs = [
         ("DMMono-MASTER.glyphs", "JetBrainsMono[wght].ttf", "UltraMono-Variable.woff2", False),
-        ("DMMono-Italics-MASTER.glyphs", "JetBrainsMono-Italic[wght].ttf",
-         "UltraMono-Italic-Variable.woff2", True),
+        (
+            "DMMono-Italics-MASTER.glyphs",
+            "JetBrainsMono-Italic[wght].ttf",
+            "UltraMono-Italic-Variable.woff2",
+            True,
+        ),
     ]
     report: list[str] = []
     problems: list[str] = []

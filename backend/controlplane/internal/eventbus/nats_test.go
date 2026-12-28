@@ -543,6 +543,13 @@ func TestEnsureNATSStreamDoesNotHideForeignSubjectOverlap(t *testing.T) {
 	}
 }
 
+// newTestBus is NewNATSBus with a small stream. The server sets MaxBytes aside when a stream is
+// created, and deploy/nats/nats-server.conf has no room for 8 GiB next to those of a control plane.
+func newTestBus(ctx context.Context, cfg NATSConfig) (*NATSBus, error) {
+	cfg.StreamMaxBytes = 64 << 20
+	return NewNATSBus(ctx, cfg)
+}
+
 func TestNATSBusPublishesJobAndRunEvent(t *testing.T) {
 	url := testdb.NATSURL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -554,7 +561,7 @@ func TestNATSBusPublishesJobAndRunEvent(t *testing.T) {
 	eventsSubject := "ultra.test." + suffix + ".events"
 	cancelSubject := "ultra.test." + suffix + ".cancel"
 	imageJobsSubject := "ultra.test." + suffix + ".image.jobs"
-	bus, err := NewNATSBus(ctx, NATSConfig{
+	bus, err := newTestBus(ctx, NATSConfig{
 		URL:              url,
 		Stream:           stream,
 		JobsSubject:      jobsSubject,
@@ -579,16 +586,13 @@ func TestNATSBusPublishesJobAndRunEvent(t *testing.T) {
 }
 
 func TestNATSBusRefusesAJobLargerThanTheServerAccepts(t *testing.T) {
-	url := os.Getenv("ULTRA_CONTROL_TEST_NATS_URL")
-	if url == "" {
-		t.Skip("ULTRA_CONTROL_TEST_NATS_URL is not set")
-	}
+	url := testdb.NATSURL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	stream := "ULTRA_TEST_LARGE_" + suffix
-	bus, err := NewNATSBus(ctx, NATSConfig{
+	bus, err := newTestBus(ctx, NATSConfig{
 		URL:           url,
 		Stream:        stream,
 		JobsSubject:   "ultra.test." + suffix + ".jobs",
@@ -643,7 +647,7 @@ func TestNATSBusPreservesExistingStreamSubjectsWhenSecondaryProducerOmitsDataAge
 	eventsSubject := "ultra.test." + suffix + ".events"
 	cancelSubject := "ultra.test." + suffix + ".cancel"
 	imageJobsSubject := "ultra.test." + suffix + ".image.jobs"
-	fullBus, err := NewNATSBus(ctx, NATSConfig{
+	fullBus, err := newTestBus(ctx, NATSConfig{
 		URL:              url,
 		Stream:           stream,
 		JobsSubject:      jobsSubject,
@@ -659,7 +663,7 @@ func TestNATSBusPreservesExistingStreamSubjectsWhenSecondaryProducerOmitsDataAge
 		_ = fullBus.js.DeleteStream(stream)
 	}()
 
-	secondaryBus, err := NewNATSBus(ctx, NATSConfig{
+	secondaryBus, err := newTestBus(ctx, NATSConfig{
 		URL:           url,
 		Stream:        stream,
 		JobsSubject:   jobsSubject,
@@ -694,7 +698,7 @@ func TestNATSBusDeduplicatesPublishRetriesByDeterministicMessageID(t *testing.T)
 	eventsSubject := "ultra.test." + suffix + ".events"
 	cancelSubject := "ultra.test." + suffix + ".cancel"
 	imageJobsSubject := "ultra.test." + suffix + ".image.jobs"
-	bus, err := NewNATSBus(ctx, NATSConfig{
+	bus, err := newTestBus(ctx, NATSConfig{
 		URL:              url,
 		Stream:           stream,
 		JobsSubject:      jobsSubject,
@@ -750,7 +754,7 @@ func TestNATSRunEventConsumerSurvivesSubscriberShutdown(t *testing.T) {
 	cancelSubject := "ultra.test." + suffix + ".cancel"
 	imageJobsSubject := "ultra.test." + suffix + ".image.jobs"
 	consumer := "ultra-test-event-consumer-" + suffix
-	bus, err := NewNATSBus(ctx, NATSConfig{
+	bus, err := newTestBus(ctx, NATSConfig{
 		URL:              url,
 		Stream:           stream,
 		JobsSubject:      jobsSubject,
@@ -799,10 +803,7 @@ func TestNATSRunEventConsumerSurvivesSubscriberShutdown(t *testing.T) {
 // The event in hand is stored and acked although the server stops meanwhile; the next one
 // waits for the server that comes after it.
 func TestNATSRunEventInHandIsFinishedWhenTheSubscriberStops(t *testing.T) {
-	url := os.Getenv("ULTRA_CONTROL_TEST_NATS_URL")
-	if url == "" {
-		t.Skip("ULTRA_CONTROL_TEST_NATS_URL is not set")
-	}
+	url := testdb.NATSURL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -816,7 +817,7 @@ func TestNATSRunEventInHandIsFinishedWhenTheSubscriberStops(t *testing.T) {
 		EventConsumer:   "ingest-" + suffix,
 		EventPartitions: 1,
 	}
-	observer, err := NewNATSBus(ctx, cfg)
+	observer, err := newTestBus(ctx, cfg)
 	if err != nil {
 		t.Fatalf("NewNATSBus observer: %v", err)
 	}
@@ -830,7 +831,7 @@ func TestNATSRunEventInHandIsFinishedWhenTheSubscriberStops(t *testing.T) {
 		}
 		return info
 	}
-	bus, err := NewNATSBus(ctx, cfg)
+	bus, err := newTestBus(ctx, cfg)
 	if err != nil {
 		t.Fatalf("NewNATSBus: %v", err)
 	}
@@ -897,10 +898,7 @@ func TestOutliveEndsLater(t *testing.T) {
 }
 
 func TestNATSRunEventThatCannotBeDecodedIsLoggedAndDropped(t *testing.T) {
-	url := os.Getenv("ULTRA_CONTROL_TEST_NATS_URL")
-	if url == "" {
-		t.Skip("ULTRA_CONTROL_TEST_NATS_URL is not set")
-	}
+	url := testdb.NATSURL(t)
 	var log bytes.Buffer
 	defer slog.SetDefault(slog.Default())
 	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
@@ -908,7 +906,7 @@ func TestNATSRunEventThatCannotBeDecodedIsLoggedAndDropped(t *testing.T) {
 	defer cancel()
 
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
-	bus, err := NewNATSBus(ctx, NATSConfig{
+	bus, err := newTestBus(ctx, NATSConfig{
 		URL:             url,
 		Stream:          "ULTRA_TEST_EVENT_BROKEN_" + suffix,
 		JobsSubject:     "ultra.test." + suffix + ".jobs",
@@ -921,7 +919,6 @@ func TestNATSRunEventThatCannotBeDecodedIsLoggedAndDropped(t *testing.T) {
 		t.Fatalf("NewNATSBus: %v", err)
 	}
 	defer bus.Close()
-	defer func() { _ = bus.js.DeleteStream(bus.cfg.Stream) }()
 
 	handled := make(chan string, 2)
 	if err := bus.SubscribeAllRunEvents(ctx, func(_ context.Context, input domain.AppendRunEventInput) error {
@@ -947,7 +944,12 @@ func TestNATSRunEventThatCannotBeDecodedIsLoggedAndDropped(t *testing.T) {
 		t.Fatal("the broken event holds up the next one")
 	}
 
-	bus.Close() // the log is complete
+	// Close waits for the event in hand, so the log is complete. The stream goes before it: a
+	// closed connection deletes nothing.
+	if err := bus.js.DeleteStream(bus.cfg.Stream); err != nil {
+		t.Fatalf("DeleteStream: %v", err)
+	}
+	bus.Close()
 	want := fmt.Sprintf(`level=ERROR msg="dropped a run event that cannot be decoded" subject=%s bytes=%d`, subject, len(broken))
 	if got := log.String(); !strings.Contains(got, want) || strings.Contains(got, "private") {
 		t.Fatalf("log = %s, want %s and nothing of the content", got, want)
@@ -967,7 +969,7 @@ func TestNATSSubscribeRunEventsCloseRaceDoesNotPanic(t *testing.T) {
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	stream := "ULTRA_TEST_EVENT_CLOSE_RACE_" + suffix
 	eventsSubject := "ultra.test." + suffix + ".events"
-	bus, err := NewNATSBus(ctx, NATSConfig{
+	bus, err := newTestBus(ctx, NATSConfig{
 		URL:              url,
 		Stream:           stream,
 		JobsSubject:      "ultra.test." + suffix + ".jobs",
@@ -1022,7 +1024,7 @@ func TestNATSRunEventConsumerReconcilesExistingUnsafeDefaults(t *testing.T) {
 	cancelSubject := "ultra.test." + suffix + ".cancel"
 	imageJobsSubject := "ultra.test." + suffix + ".image.jobs"
 	consumer := "ultra-test-event-reconcile-" + suffix
-	bus, err := NewNATSBus(ctx, NATSConfig{
+	bus, err := newTestBus(ctx, NATSConfig{
 		URL:              url,
 		Stream:           stream,
 		JobsSubject:      jobsSubject,
@@ -1091,7 +1093,7 @@ func TestNATSRunEventConsumerSupportsMultipleControlPlaneSubscribers(t *testing.
 		ImageJobsSubject: imageJobsSubject,
 		EventConsumer:    consumer,
 	}
-	busA, err := NewNATSBus(ctx, cfg)
+	busA, err := newTestBus(ctx, cfg)
 	if err != nil {
 		t.Fatalf("NewNATSBus A: %v", err)
 	}
@@ -1099,7 +1101,7 @@ func TestNATSRunEventConsumerSupportsMultipleControlPlaneSubscribers(t *testing.
 	defer func() {
 		_ = busA.js.DeleteStream(stream)
 	}()
-	busB, err := NewNATSBus(ctx, cfg)
+	busB, err := newTestBus(ctx, cfg)
 	if err != nil {
 		t.Fatalf("NewNATSBus B: %v", err)
 	}
@@ -1159,7 +1161,7 @@ func TestNATSRunEventConsumerPreservesSameRunOrderAcrossControlPlaneSubscribers(
 		ImageJobsSubject: "ultra.test." + suffix + ".image.jobs",
 		EventConsumer:    consumer,
 	}
-	busA, err := NewNATSBus(ctx, cfg)
+	busA, err := newTestBus(ctx, cfg)
 	if err != nil {
 		t.Fatalf("NewNATSBus A: %v", err)
 	}
@@ -1167,7 +1169,7 @@ func TestNATSRunEventConsumerPreservesSameRunOrderAcrossControlPlaneSubscribers(
 	defer func() {
 		_ = busA.js.DeleteStream(stream)
 	}()
-	busB, err := NewNATSBus(ctx, cfg)
+	busB, err := newTestBus(ctx, cfg)
 	if err != nil {
 		t.Fatalf("NewNATSBus B: %v", err)
 	}
@@ -1462,7 +1464,7 @@ func TestNATSBusConnectionSurvivesOutagesAndDrainsOnClose(t *testing.T) {
 
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	stream := "ULTRA_TEST_RESILIENCE_" + suffix
-	bus, err := NewNATSBus(ctx, NATSConfig{
+	bus, err := newTestBus(ctx, NATSConfig{
 		URL:              url,
 		Stream:           stream,
 		JobsSubject:      "ultra.test." + suffix + ".jobs",
@@ -1473,9 +1475,10 @@ func TestNATSBusConnectionSurvivesOutagesAndDrainsOnClose(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewNATSBus: %v", err)
 	}
-	defer func() {
-		_ = bus.js.DeleteStream(stream)
-	}()
+	// This test needs the connection alone, and Close ends it: delete the stream before that.
+	if err := bus.js.DeleteStream(stream); err != nil {
+		t.Fatalf("DeleteStream: %v", err)
+	}
 
 	// The reconnect policy is the behavioral contract that prevents the
 	// connection from dying permanently after a NATS outage longer than the
@@ -1515,15 +1518,14 @@ func TestNATSBusPartitionedIngestPreservesPerRunOrder(t *testing.T) {
 
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	stream := "ULTRA_TEST_PARTITION_" + suffix
-	bus, err := NewNATSBus(ctx, NATSConfig{
-		URL:                    url,
-		Stream:                 stream,
-		JobsSubject:            "ultra.test." + suffix + ".jobs",
-		EventsSubject:          "ultra.test." + suffix + ".events",
-		CancelSubject:          "ultra.test." + suffix + ".cancel",
-		ImageJobsSubject:       "ultra.test." + suffix + ".image.jobs",
-		EventConsumer:          "ingest-" + suffix,
-		EventIngestConcurrency: 4,
+	bus, err := newTestBus(ctx, NATSConfig{
+		URL:              url,
+		Stream:           stream,
+		JobsSubject:      "ultra.test." + suffix + ".jobs",
+		EventsSubject:    "ultra.test." + suffix + ".events",
+		CancelSubject:    "ultra.test." + suffix + ".cancel",
+		ImageJobsSubject: "ultra.test." + suffix + ".image.jobs",
+		EventConsumer:    "ingest-" + suffix,
 	})
 	if err != nil {
 		t.Fatalf("NewNATSBus: %v", err)
@@ -1600,7 +1602,7 @@ func TestNATSBusRunEventIngestPreservesProducerSequence(t *testing.T) {
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	stream := "ULTRA_TEST_EVENT_SOURCE_SEQUENCE_" + suffix
 	consumer := "ultra-test-event-source-sequence-" + suffix
-	bus, err := NewNATSBus(ctx, NATSConfig{
+	bus, err := newTestBus(ctx, NATSConfig{
 		URL:              url,
 		Stream:           stream,
 		JobsSubject:      "ultra.test." + suffix + ".jobs",
@@ -1652,7 +1654,7 @@ func TestNATSRunEventConsumerDoesNotLetFullHotPartitionBlockColdRun(t *testing.T
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	stream := "ULTRA_TEST_EVENT_FAIRNESS_" + suffix
 	consumer := "ultra-test-event-fairness-" + suffix
-	bus, err := NewNATSBus(ctx, NATSConfig{
+	bus, err := newTestBus(ctx, NATSConfig{
 		URL:              url,
 		Stream:           stream,
 		JobsSubject:      "ultra.test." + suffix + ".jobs",
@@ -1770,12 +1772,12 @@ func BenchmarkNATSPartitionedRunEventIngestColdRunsWhileHotPartitionBlocked(b *t
 			EventConsumer:    consumer,
 			EventPartitions:  partitions,
 		}
-		busA, err := NewNATSBus(ctx, cfg)
+		busA, err := newTestBus(ctx, cfg)
 		if err != nil {
 			cancel()
 			b.Fatalf("NewNATSBus A: %v", err)
 		}
-		busB, err := NewNATSBus(ctx, cfg)
+		busB, err := newTestBus(ctx, cfg)
 		if err != nil {
 			busA.Close()
 			cancel()
@@ -1961,7 +1963,7 @@ func TestNATSBusPartitionResumesAfterPoisonEvent(t *testing.T) {
 	defer cancel()
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	stream := "ULTRA_TEST_POISON_" + suffix
-	bus, err := NewNATSBus(ctx, NATSConfig{
+	bus, err := newTestBus(ctx, NATSConfig{
 		URL:              url,
 		Stream:           stream,
 		JobsSubject:      "ultra.test." + suffix + ".jobs",
@@ -2105,7 +2107,7 @@ func TestNATSBusTransientIngestErrorNeverTerminates(t *testing.T) {
 	defer cancel()
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	stream := "ULTRA_TEST_TRANSIENT_" + suffix
-	bus, err := NewNATSBus(ctx, NATSConfig{
+	bus, err := newTestBus(ctx, NATSConfig{
 		URL:              url,
 		Stream:           stream,
 		JobsSubject:      "ultra.test." + suffix + ".jobs",
@@ -2172,7 +2174,7 @@ func TestNATSBusPredecessorPendingBypassesGateAfterBudget(t *testing.T) {
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	stream := "ULTRA_TEST_BYPASS_" + suffix
 	pendingErr := errors.New("predecessor pending")
-	bus, err := NewNATSBus(ctx, NATSConfig{
+	bus, err := newTestBus(ctx, NATSConfig{
 		URL:              url,
 		Stream:           stream,
 		JobsSubject:      "ultra.test." + suffix + ".jobs",

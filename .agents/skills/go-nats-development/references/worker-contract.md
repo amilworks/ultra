@@ -43,6 +43,10 @@ check spelling, optional/empty/null semantics, defaults, metadata, and which
 consumer actually uses it. HTTP sources and frontend normalization may also be
 part of the change.
 
+`jobForRun` builds the first job of a run and every repeated one from the stored run.
+A new input is therefore stored by `buildRunMetadata`, and its key is listed in
+`reservedMetadataKeys`, so that only the typed request field can set it.
+
 Dispatch IDs distinguish deliberate requeues from a duplicate publish:
 
 - Jobs: `job:<run_id>[:<dispatch_id>]`.

@@ -21,6 +21,10 @@ SYSTEMD_UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
 # legacy single-node behavior (control + workers together). "edge" = control +
 # Postgres + NATS; "compute" = image services + convert, agent and training
 # workers (no control, no DB migration, no Go build).
+#
+# With several hosts: stop the agent and training workers on the compute hosts, deploy the
+# edge host, then the compute hosts. A worker of the last release may not understand the
+# jobs of a newer control plane, and a new worker may need its routes.
 DEPLOY_ROLE="${DEPLOY_ROLE:-all}"
 case "$DEPLOY_ROLE" in
   all)     ROLE_CONTROL=1; ROLE_WORKERS=1 ;;
@@ -334,6 +338,10 @@ systemctl daemon-reload
 
 if [ "$DEPLOY_ROLE" = "edge" ]; then
   systemctl enable ultra-postgres ultra-nats >/dev/null 2>&1 || true
+fi
+
+if [ "$DEPLOY_ROLE" = "all" ]; then
+  systemctl stop ultra-deepagents-worker # it starts again below, after the control plane
 fi
 
 if [ "$ROLE_CONTROL" = 1 ]; then

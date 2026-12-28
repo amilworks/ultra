@@ -225,7 +225,7 @@ For the production-like V2 stack, use the control stack launcher:
 make restart-control-stack
 ```
 
-That starts the Go control plane, local Postgres, NATS JetStream, the Deep Agents worker, and the React frontend. It is the path to use when validating durable users, long autonomous runs, refresh/reconnect behavior, and artifact hydration from past chats.
+That starts the Go control plane, local Postgres, NATS JetStream, the Deep Agents worker, and the React frontend. It is the path to use when validating durable users, long autonomous runs, refresh/reconnect behavior, and artifact hydration from past chats. It uses the same two ports as the Docker stack, so stop that one first (`make down`), or choose others in `.env`.
 
 Check the stack with:
 
@@ -357,6 +357,8 @@ pnpm --dir frontend install --frozen-lockfile
 make quality
 make test
 make deepagents-test
+make deepagents-autonomy-test
+make control-lint
 make control-test
 pnpm --dir frontend lint
 pnpm --dir frontend typecheck
@@ -366,6 +368,8 @@ pnpm --dir frontend bundle:check
 pnpm --dir frontend test:smoke
 ./scripts/release_codescan.sh
 ```
+
+`make quality` counts long files and functions, Ruff and mypy errors, and unformatted files, and fails when a count exceeds `quality-budget.json`. `make quality ARGS="--list mypy"` shows every place behind one count, and `make quality ARGS=--write` lowers the budget after a clean-up.
 
 `./scripts/release_codescan.sh` is the public-release hygiene pass. It scans first-party repo surfaces for secrets, internal-style hostnames, operator-specific storage roots, and other values that should stay in private runbooks instead of the public tree.
 

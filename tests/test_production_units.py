@@ -118,7 +118,33 @@ def test_units_give_a_service_the_settings_that_compose_gives_it(
     assert unit_only <= given
 
 
-def test_training_worker_runs_as_the_service_user_and_may_finish_its_jobs(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("service", "unit", "seconds"),
+    [
+        ("postgres", "ultra-postgres.service", 100),
+        ("control-plane", "ultra-control.service", 30),
+        ("worker", "ultra-deepagents-worker.service", 30),
+        ("worker", "ultra-deepagents-worker-node.service", 30),
+        ("image-convert-worker", "ultra-image-convert-worker.service", 30),
+        ("training-worker", "ultra-training-worker.service", 600),
+    ],
+)
+def test_a_stop_gives_a_service_the_time_it_needs(
+    service: str, unit: str, seconds: int, tmp_path: Path
+) -> None:
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())["services"][service]
+    systemd_waits = int(unit_values(unit, "TimeoutStopSec")[0])
+
+    assert compose["stop_grace_period"] == f"{seconds}s"
+    if unit in CONTAINER_UNITS:
+        arguments = docker_arguments(unit, {}, tmp_path)
+        assert option_values(arguments, "--stop-timeout") == [str(seconds)]
+        assert systemd_waits > seconds
+    else:
+        assert systemd_waits == seconds
+
+
+def test_training_worker_runs_as_the_service_user(tmp_path: Path) -> None:
     unit = "ultra-training-worker.service"
     settings = example_settings("ultra-worker.env")
     arguments = docker_arguments(unit, settings, tmp_path)
@@ -128,9 +154,6 @@ def test_training_worker_runs_as_the_service_user_and_may_finish_its_jobs(tmp_pa
     assert option_values(arguments, "--user") == [f"{os.getuid()}:{os.getgid()}"]
     for folder in (settings["ULTRA_CONTROL_UPLOAD_ROOT"], settings["ULTRA_COMPUTE_SHARED_ROOT"]):
         assert f"{folder}:{folder}" in mounts
-    drain = int(option_values(arguments, "--stop-timeout")[0])
-    assert drain == 600
-    assert int(unit_values(unit, "TimeoutStopSec")[0]) > drain
 
 
 def test_compute_role_installs_restarts_and_checks_the_same_units() -> None:

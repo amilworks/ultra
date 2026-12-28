@@ -6384,6 +6384,9 @@ components:
         metadata:
           nullable: true
           $ref: "#/components/schemas/JsonObject"
+          description: >-
+            Free-form, stored with the run. Names that the control plane writes itself,
+            such as those of the fields above, are ignored here.
     V2RunCancelRequest:
       type: object
       properties:

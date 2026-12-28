@@ -1,4 +1,4 @@
-.PHONY: help install dev dev-stack run run-reload run-frontend restart-dev stop-dev status-dev restart-control-stack stop-control-stack status-control-stack deploy-control-stack release-artifact test test-chat-stack verify-integration postgres-up postgres-init postgres-down postgres-logs postgres-psql postgres-reset control-migrate lint format clean codeexec-image roll-workers ocr-golden-eval frontend-lint frontend-type-check frontend-test-unit frontend-test-smoke frontend-quality frontend-autonomy-test control-test control-integration control-soak control-run control-tidy control-generate deepagents-worker-lock deepagents-worker-lock-check deepagents-worker-env-check deepagents-test deepagents-worker-test deepagents-autonomy-test deepagents-smoke autonomy-live-smoke delegation-live-smoke rigor-live-smoke episodic-live-smoke autonomy-gate up up-detached down down-clean logs ps scale-workers
+.PHONY: help install dev dev-stack run run-reload run-frontend restart-dev stop-dev status-dev restart-control-stack stop-control-stack status-control-stack deploy-control-stack release-artifact test test-chat-stack verify-integration postgres-up postgres-init postgres-down postgres-logs postgres-psql postgres-reset control-migrate lint format type-check quality clean codeexec-image roll-workers ocr-golden-eval frontend-lint frontend-type-check frontend-test-unit frontend-test-smoke frontend-quality frontend-autonomy-test control-test control-lint control-integration control-soak control-run control-tidy control-generate deepagents-worker-lock deepagents-worker-lock-check deepagents-worker-env-check deepagents-test deepagents-worker-test deepagents-autonomy-test deepagents-smoke autonomy-live-smoke delegation-live-smoke rigor-live-smoke episodic-live-smoke autonomy-gate up up-detached down down-clean logs ps scale-workers
 .PHONY: codex-verify
 
 CODEX_PYTHON ?= python3
@@ -8,10 +8,6 @@ COMPOSE := docker compose --env-file $(COMPOSE_ENV_FILE)
 DEEPAGENTS_WORKER_LOCK_OUTPUT ?= requirements.worker.lock
 # Python tools run from the repository root, with the runtime's locked `dev` extra.
 RUNTIME_RUN := uv run --project backend/deepagents_runtime --frozen --python 3.11 --extra dev
-PYTHON_QUALITY_SCOPE := backend/deepagents_runtime/src backend/deepagents_runtime/tests tests
-PYTHON_TYPECHECK_SCOPE := backend/deepagents_runtime/src
-PYTHON_STRICT_SCOPE := backend/deepagents_runtime/src
-PYTHON_STRICT_RULES := --select B,RUF,SIM,RET
 
 help: ## Show this help message
 	@echo 'Usage: make [target]'
@@ -132,22 +128,17 @@ postgres-reset: ## Drop local Postgres data volume directory
 control-migrate: ## Apply the Go control-plane Postgres schema
 	cd backend/controlplane && go run ./cmd/ultra-control migrate
 
-lint: ## Run linting checks
-	$(RUNTIME_RUN) ruff check $(PYTHON_QUALITY_SCOPE)
+lint: ## Show what Ruff finds in the Python code
+	$(RUNTIME_RUN) ruff check
 
-lint-strict: ## Run stricter backend lint checks on ratcheted backend scope
-	$(RUNTIME_RUN) ruff check $(PYTHON_STRICT_SCOPE) $(PYTHON_STRICT_RULES)
+format: ## Format the Python code with Ruff
+	$(RUNTIME_RUN) ruff format
 
-format: ## Format backend code with Ruff
-	$(RUNTIME_RUN) ruff format $(PYTHON_QUALITY_SCOPE)
+type-check: ## Show the type errors that mypy finds in the Python runtime
+	$(RUNTIME_RUN) mypy
 
-format-check: ## Check backend formatting without making changes
-	$(RUNTIME_RUN) ruff format --check $(PYTHON_QUALITY_SCOPE)
-
-type-check: ## Run type checking with mypy
-	$(RUNTIME_RUN) mypy $(PYTHON_TYPECHECK_SCOPE)
-
-quality: lint format-check type-check lint-strict ## Run all quality checks
+quality: ## Check the counts in quality-budget.json: long files and functions, Ruff, mypy
+	$(RUNTIME_RUN) python scripts/quality_budget.py $(ARGS)
 
 codex-verify: ## Validate portable Codex instructions and skills, then test the validator
 	$(CODEX_PYTHON) scripts/verify_codex_agents.py
@@ -199,7 +190,10 @@ ocr-golden-eval: ## Score OCR accuracy on synthetic ground-truth fixtures (engin
 control-test: ## Run Go control plane tests
 	$(MAKE) -C backend/controlplane test
 
-control-integration: ## Run Go control plane Postgres + NATS integration gate
+control-lint: ## Run go vet and check the formatting of the Go control plane
+	$(MAKE) -C backend/controlplane lint
+
+control-integration: ## Run all Go control plane tests against Postgres and NATS
 	$(MAKE) -C backend/controlplane integration
 
 control-soak: ## Run deterministic Go control-plane autonomous-run soak gate

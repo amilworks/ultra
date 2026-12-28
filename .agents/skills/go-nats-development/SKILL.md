@@ -75,13 +75,12 @@ does not establish Go/Python parser parity. Shared fixtures should be exercised
 by both implementations when changing the wire contract.
 
 Use table-driven Go tests where appropriate and the real router for HTTP
-behavior. Run Go commands inside `backend/controlplane`. Check formatting on
-changed Go files, focused tests during iteration, then `go vet ./...` and the
-relevant broader gate for substantive Go changes.
+behavior. Run Go commands inside `backend/controlplane`: focused tests during
+iteration, then `make control-lint` and the relevant broader gate for
+substantive Go changes.
 
 - `make control-test`: unit tests; infrastructure-dependent tests may skip.
-- `make control-integration`: PostgreSQL/NATS gate with a curated selection.
-  Inspect the selection and run newly affected tests explicitly when omitted.
+- `make control-integration`: every Go test, with real PostgreSQL and NATS.
 - `make control-soak`: deterministic run-control soak.
 - `make control-generate`: regenerate sqlc after changing `schema.sql` or `queries.sql`.
 - `make autonomy-gate`: cross-system qualification when the change warrants it.

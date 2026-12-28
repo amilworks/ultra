@@ -4,6 +4,9 @@
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+# These run in the GPU image too, which has Python 3.10 (services/compute_service/Dockerfile).
+per-file-target-version = { "services/**" = "py310", "**/ultra_deepagents/rarespot/**" = "py310", "**/ultra_deepagents/training/rarespot/**" = "py310" }
+extend-exclude = ["third_party"]
 show-fixes = true
 
 [tool.ruff.lint]
@@ -14,7 +17,9 @@ ignore = ["E501"]
 docstring-code-format = true
 
 [tool.mypy]
+files = ["backend/deepagents_runtime/src"]
 python_version = "3.11"
+platform = "linux"
 warn_return_any = true
 warn_unused_configs = true
 

@@ -92,6 +92,9 @@ func TestNewClosesTheDatabasePoolWhenALaterStepFails(t *testing.T) {
 	}
 }
 
+// The NATS server has room for a small stream next to the one of a running control plane.
+const testStreamMaxBytes = 64 << 20
+
 func TestAppPostgresAndNATSFlowPersistsWorkerEventsAcrossRestart(t *testing.T) {
 	databaseURL := testdb.DatabaseURL(t)
 	natsURL := testdb.NATSURL(t)
@@ -118,6 +121,7 @@ func TestAppPostgresAndNATSFlowPersistsWorkerEventsAcrossRestart(t *testing.T) {
 		DatabaseURL:          databaseURL,
 		NATSURL:              natsURL,
 		NATSStream:           stream,
+		NATSStreamMaxBytes:   testStreamMaxBytes,
 		NATSJobsSubject:      jobsSubject,
 		NATSImageJobsSubject: "ultra.test." + suffix + ".image.jobs",
 		NATSEventsSubject:    eventsSubject,
@@ -160,11 +164,12 @@ func TestAppPostgresAndNATSFlowPersistsWorkerEventsAcrossRestart(t *testing.T) {
 	}
 
 	workerBus, err := eventbus.NewNATSBus(ctx, eventbus.NATSConfig{
-		URL:           natsURL,
-		Stream:        stream,
-		JobsSubject:   jobsSubject,
-		EventsSubject: eventsSubject,
-		CancelSubject: cancelSubject,
+		URL:            natsURL,
+		Stream:         stream,
+		StreamMaxBytes: testStreamMaxBytes,
+		JobsSubject:    jobsSubject,
+		EventsSubject:  eventsSubject,
+		CancelSubject:  cancelSubject,
 	})
 	if err != nil {
 		t.Fatalf("New worker NATS bus: %v", err)
@@ -267,11 +272,12 @@ func TestAppPostgresAndNATSFlowPersistsThousandEventAutonomousRun(t *testing.T) 
 	}
 
 	workerBus, err := eventbus.NewNATSBus(ctx, eventbus.NATSConfig{
-		URL:           natsURL,
-		Stream:        stream,
-		JobsSubject:   jobsSubject,
-		EventsSubject: eventsSubject,
-		CancelSubject: cancelSubject,
+		URL:            natsURL,
+		Stream:         stream,
+		StreamMaxBytes: testStreamMaxBytes,
+		JobsSubject:    jobsSubject,
+		EventsSubject:  eventsSubject,
+		CancelSubject:  cancelSubject,
 	})
 	if err != nil {
 		t.Fatalf("New worker NATS bus: %v", err)
@@ -377,11 +383,12 @@ func TestAppPostgresAndNATSFlowPersistsMixedToolEventAutonomousRun(t *testing.T)
 	}
 
 	workerBus, err := eventbus.NewNATSBus(ctx, eventbus.NATSConfig{
-		URL:           natsURL,
-		Stream:        stream,
-		JobsSubject:   jobsSubject,
-		EventsSubject: eventsSubject,
-		CancelSubject: cancelSubject,
+		URL:            natsURL,
+		Stream:         stream,
+		StreamMaxBytes: testStreamMaxBytes,
+		JobsSubject:    jobsSubject,
+		EventsSubject:  eventsSubject,
+		CancelSubject:  cancelSubject,
 	})
 	if err != nil {
 		t.Fatalf("New worker NATS bus: %v", err)
@@ -583,11 +590,12 @@ func TestAppPostgresAndNATSIngestsWorkerEventsPublishedWhileControlPlaneIsDown(t
 	application.Close()
 
 	workerBus, err := eventbus.NewNATSBus(ctx, eventbus.NATSConfig{
-		URL:           natsURL,
-		Stream:        stream,
-		JobsSubject:   jobsSubject,
-		EventsSubject: eventsSubject,
-		CancelSubject: cancelSubject,
+		URL:            natsURL,
+		Stream:         stream,
+		StreamMaxBytes: testStreamMaxBytes,
+		JobsSubject:    jobsSubject,
+		EventsSubject:  eventsSubject,
+		CancelSubject:  cancelSubject,
 	})
 	if err != nil {
 		t.Fatalf("New worker NATS bus: %v", err)
@@ -862,11 +870,12 @@ func TestAppPostgresAndNATSCompletionPersistsAssistantTranscriptAcrossRestart(t 
 	}
 
 	workerBus, err := eventbus.NewNATSBus(ctx, eventbus.NATSConfig{
-		URL:           natsURL,
-		Stream:        stream,
-		JobsSubject:   jobsSubject,
-		EventsSubject: eventsSubject,
-		CancelSubject: cancelSubject,
+		URL:            natsURL,
+		Stream:         stream,
+		StreamMaxBytes: testStreamMaxBytes,
+		JobsSubject:    jobsSubject,
+		EventsSubject:  eventsSubject,
+		CancelSubject:  cancelSubject,
 	})
 	if err != nil {
 		t.Fatalf("New worker NATS bus: %v", err)
@@ -1004,6 +1013,7 @@ func integrationAppConfig(t *testing.T, databaseURL string, natsURL string, stre
 		DatabaseURL:          databaseURL,
 		NATSURL:              natsURL,
 		NATSStream:           stream,
+		NATSStreamMaxBytes:   testStreamMaxBytes,
 		NATSJobsSubject:      jobsSubject,
 		NATSImageJobsSubject: strings.TrimSuffix(jobsSubject, ".jobs") + ".image.jobs",
 		NATSEventsSubject:    eventsSubject,

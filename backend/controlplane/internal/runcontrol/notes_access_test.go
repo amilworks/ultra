@@ -64,10 +64,7 @@ func TestCreateRunStampsServerResolvedModelNotesProposalAvailability(t *testing.
 		SelectionContext: domain.CanonicalNoteAccessSelection(nil, domain.NoteAccessScope{
 			Mode: domain.NoteAccessModeSearch,
 		}),
-		Metadata: domain.JSONMap{domain.ModelNotesProposalsEnabledMetadataKey: true},
-		JobMetadata: domain.JSONMap{
-			domain.ModelNotesProposalsEnabledMetadataKey: true,
-		},
+		Metadata:                   domain.JSONMap{domain.ModelNotesProposalsEnabledMetadataKey: true},
 		ModelNotesProposalsEnabled: false,
 	})
 	if err != nil {

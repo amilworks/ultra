@@ -57,12 +57,12 @@ FACES = [
 # Name IDs we rewrite. 0 (copyright), 13/14 (license) are deliberately absent —
 # OFL 1.1 §2 requires the upstream notice travel with every derivative.
 RENAMED_IDS = {
-    1: "family",       # Font Family
-    3: "unique",       # Unique identifier
-    4: "full",         # Full font name
-    6: "postscript",   # PostScript name
-    16: "family",      # Typographic Family
-    25: "psprefix",    # Variations PostScript Name Prefix
+    1: "family",  # Font Family
+    3: "unique",  # Unique identifier
+    4: "full",  # Full font name
+    6: "postscript",  # PostScript name
+    16: "family",  # Typographic Family
+    25: "psprefix",  # Variations PostScript Name Prefix
 }
 
 # Human-readable gloss for the build report. Keys are Inter feature tags.
@@ -104,6 +104,7 @@ class BuildReport:
 # --------------------------------------------------------------------------
 # GSUB introspection
 # --------------------------------------------------------------------------
+
 
 def single_substitution_map(font: TTFont, tag: str) -> dict[str, str]:
     """Flatten every SingleSubst/AlternateSubst lookup reachable from `tag`.
@@ -148,6 +149,7 @@ def _assert_disjoint(mapping: dict[str, str]) -> None:
 # The transplant
 # --------------------------------------------------------------------------
 
+
 def transplant(font: TTFont, mapping: dict[str, str], report: BuildReport) -> None:
     """Move each alternate's outline + metrics + deltas into its base slot."""
     glyf = font["glyf"]
@@ -189,6 +191,7 @@ def transplant(font: TTFont, mapping: dict[str, str], report: BuildReport) -> No
 # Naming
 # --------------------------------------------------------------------------
 
+
 def rename(font: TTFont, cfg: dict, recipe: str, style: str) -> None:
     """Rewrite identity name records; retain copyright and license verbatim."""
     name = font["name"]
@@ -214,8 +217,9 @@ def rename(font: TTFont, cfg: dict, recipe: str, style: str) -> None:
     for record in list(name.names):
         key = RENAMED_IDS.get(record.nameID)
         if key:
-            name.setName(values[key], record.nameID, record.platformID,
-                         record.platEncID, record.langID)
+            name.setName(
+                values[key], record.nameID, record.platformID, record.platEncID, record.langID
+            )
 
     # Version string (ID 5) keeps a pointer back to the Inter release it came
     # from — provenance you can read out of the binary itself.
@@ -223,14 +227,20 @@ def rename(font: TTFont, cfg: dict, recipe: str, style: str) -> None:
         if record.nameID == 5:
             name.setName(
                 f"Version {version}.000; derived from Inter 4.001",
-                5, record.platformID, record.platEncID, record.langID,
+                5,
+                record.platformID,
+                record.platEncID,
+                record.langID,
             )
         elif record.nameID == 0:
             upstream = record.toUnicode()
             if cfg["derivative_note"] not in upstream:
                 name.setName(
                     f"{upstream}. {cfg['derivative_note']}",
-                    0, record.platformID, record.platEncID, record.langID,
+                    0,
+                    record.platformID,
+                    record.platEncID,
+                    record.langID,
                 )
 
 
@@ -238,8 +248,10 @@ def rename(font: TTFont, cfg: dict, recipe: str, style: str) -> None:
 # Build
 # --------------------------------------------------------------------------
 
-def build_face(cfg: dict, recipe: str, features: list[str],
-               source: Path, style: str) -> BuildReport:
+
+def build_face(
+    cfg: dict, recipe: str, features: list[str], source: Path, style: str
+) -> BuildReport:
     report = BuildReport(recipe=recipe, face=style, features=list(features))
     font = TTFont(source)
 
@@ -314,8 +326,7 @@ def main() -> int:
         for filename, style, _ in FACES:
             report = build_face(cfg, recipe, features, UPSTREAM / filename, style)
             size = report.out.stat().st_size
-            print(f"  {style:<7} {report.transplanted:>4} glyphs  "
-                  f"{size:>7,} B  {report.out.name}")
+            print(f"  {style:<7} {report.transplanted:>4} glyphs  {size:>7,} B  {report.out.name}")
             for note in report.skipped:
                 print(f"          skipped: {note}")
 

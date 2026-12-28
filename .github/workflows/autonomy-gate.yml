@@ -55,7 +55,7 @@ concurrency:
 jobs:
   autonomy-gate:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
       contents: read
     services:
@@ -102,7 +102,7 @@ jobs:
 
       - name: Start NATS JetStream
         run: |
-          docker run -d --name ultra-autonomy-nats -p 4222:4222 nats:2-alpine -js
+          docker run -d --name ultra-autonomy-nats -p 4222:4222 nats:2.10-alpine -js
           for i in $(seq 1 30); do
             if nc -z 127.0.0.1 4222; then
               exit 0

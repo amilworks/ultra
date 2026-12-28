@@ -5,11 +5,13 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
@@ -18,10 +20,45 @@ import (
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
 
+// inBubble is synctest.Test for Go 1.25, where two bubbles at the same moment can end the whole test run, and where
+// the HTTP/2 servers of a process share a pool of channels, although no channel may leave its bubble. So one bubble
+// runs at a time, and two collections empty the pools behind it. Go 1.26 needs neither.
+func inBubble(t *testing.T, test func(t *testing.T)) {
+	t.Helper()
+	bubble.Lock()
+	defer bubble.Unlock()
+	synctest.Test(t, test)
+	runtime.GC()
+	runtime.GC()
+}
+
+var bubble sync.Mutex
+
+// readStream opens the event stream at path, takes the steps, and returns what the stream has sent.
+// Before each step and at the end the stream has sent all it has and waits for more: synctest knows
+// when, so a busy computer does not matter, and time passes only in a step that sleeps.
+func readStream(t *testing.T, router http.Handler, path string, steps ...func(*testing.T)) string {
+	t.Helper()
+	var sent string
+	inBubble(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		rec := httptest.NewRecorder()
+		go router.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil))
+		synctest.Wait()
+		for _, step := range steps {
+			step(t)
+			synctest.Wait()
+		}
+		cancel()
+		synctest.Wait()
+		sent = rec.Body.String()
+	})
+	return sent
+}
+
 func TestRunEventsStreamEmitsRunEventEnvelope(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := context.Background()
 
 	mem := store.NewMemoryStore()
 	bus := eventbus.NewMemoryBus()
@@ -42,19 +79,7 @@ func TestRunEventsStreamEmitsRunEventEnvelope(t *testing.T) {
 		t.Fatalf("CreateRun: %v", err)
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/v2/runs/"+run.RunID+"/events?stream=true", nil).WithContext(ctx)
-	rec := httptest.NewRecorder()
-	done := make(chan struct{})
-	go func() {
-		router.ServeHTTP(rec, req)
-		close(done)
-	}()
-
-	time.Sleep(20 * time.Millisecond)
-	cancel()
-	<-done
-
-	body := rec.Body.String()
+	body := readStream(t, router, "/v2/runs/"+run.RunID+"/events?stream=true")
 	if !strings.Contains(body, "event: run_event") {
 		t.Fatalf("stream body missing run_event: %s", body)
 	}
@@ -76,8 +101,7 @@ func TestRunEventsStreamEmitsRunEventEnvelope(t *testing.T) {
 
 func TestRunEventsStreamDoesNotMissEventBetweenReplayAndSubscription(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := context.Background()
 
 	mem := store.NewMemoryStore()
 	bus := eventbus.NewMemoryBus()
@@ -122,19 +146,7 @@ func TestRunEventsStreamDoesNotMissEventBetweenReplayAndSubscription(t *testing.
 	}
 	router := NewRouter(ServerDeps{Version: "test-version", Runs: service, Store: storeWithRace, Bus: bus})
 
-	req := httptest.NewRequest(http.MethodGet, "/v2/runs/"+run.RunID+"/events?stream=true", nil).WithContext(ctx)
-	rec := httptest.NewRecorder()
-	done := make(chan struct{})
-	go func() {
-		router.ServeHTTP(rec, req)
-		close(done)
-	}()
-
-	time.Sleep(20 * time.Millisecond)
-	cancel()
-	<-done
-
-	body := rec.Body.String()
+	body := readStream(t, router, "/v2/runs/"+run.RunID+"/events?stream=true")
 	if !strings.Contains(body, "racy chunk") {
 		t.Fatalf("stream missed event persisted between replay snapshot and live subscription: %s", body)
 	}
@@ -142,8 +154,7 @@ func TestRunEventsStreamDoesNotMissEventBetweenReplayAndSubscription(t *testing.
 
 func TestRunEventsStreamCatchesUpPersistedEventsWithoutLocalFanout(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := context.Background()
 
 	mem := store.NewMemoryStore()
 	bus := eventbus.NewMemoryBus()
@@ -164,30 +175,18 @@ func TestRunEventsStreamCatchesUpPersistedEventsWithoutLocalFanout(t *testing.T)
 		t.Fatalf("CreateRun: %v", err)
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/v2/runs/"+run.RunID+"/events?stream=true&after_sequence=0", nil).WithContext(ctx)
-	rec := httptest.NewRecorder()
-	done := make(chan struct{})
-	go func() {
-		router.ServeHTTP(rec, req)
-		close(done)
-	}()
-
-	time.Sleep(50 * time.Millisecond)
-	if _, err := mem.AppendRunEvent(ctx, domain.AppendRunEventInput{
-		EventID:   "evt-cross-instance-delta",
-		RunID:     run.RunID,
-		ThreadID:  thread.ThreadID,
-		EventKind: "message.delta",
-		Message:   "persisted by another control plane",
-	}); err != nil {
-		t.Fatalf("AppendRunEvent: %v", err)
-	}
-
-	time.Sleep(1200 * time.Millisecond)
-	cancel()
-	<-done
-
-	body := rec.Body.String()
+	body := readStream(t, router, "/v2/runs/"+run.RunID+"/events?stream=true&after_sequence=0", func(t *testing.T) {
+		if _, err := mem.AppendRunEvent(ctx, domain.AppendRunEventInput{
+			EventID:   "evt-cross-instance-delta",
+			RunID:     run.RunID,
+			ThreadID:  thread.ThreadID,
+			EventKind: "message.delta",
+			Message:   "persisted by another control plane",
+		}); err != nil {
+			t.Fatalf("AppendRunEvent: %v", err)
+		}
+		time.Sleep(runEventStreamCatchupEvery + time.Millisecond)
+	})
 	if !strings.Contains(body, "persisted by another control plane") {
 		t.Fatalf("stream did not catch up event persisted without local fanout: %s", body)
 	}
@@ -195,8 +194,7 @@ func TestRunEventsStreamCatchesUpPersistedEventsWithoutLocalFanout(t *testing.T)
 
 func TestRunEventsStreamDeliversSequenceOrderWhenBusCarriesPartialEvents(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := context.Background()
 
 	mem := store.NewMemoryStore()
 	bus := eventbus.NewMemoryBus()
@@ -217,42 +215,29 @@ func TestRunEventsStreamDeliversSequenceOrderWhenBusCarriesPartialEvents(t *test
 		t.Fatalf("CreateRun: %v", err)
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/v2/runs/"+run.RunID+"/events?stream=true&after_sequence=0", nil).WithContext(ctx)
-	rec := httptest.NewRecorder()
-	done := make(chan struct{})
-	go func() {
-		router.ServeHTTP(rec, req)
-		close(done)
-	}()
-	time.Sleep(40 * time.Millisecond)
-
-	// Simulate a second control-plane replica ingesting deltas 2..5: they are
-	// persisted to the shared store but never reach this replica's local bus.
-	// Only the final delta is ingested locally and fanned out on the bus.
-	var lastEvent domain.RunEventRecord
-	for index := 1; index <= 5; index++ {
-		event, err := mem.AppendRunEvent(ctx, domain.AppendRunEventInput{
-			EventID:   "evt-ordered-" + strconv.Itoa(index),
-			RunID:     run.RunID,
-			ThreadID:  thread.ThreadID,
-			EventKind: "message.delta",
-			Message:   "chunk " + strconv.Itoa(index),
-		})
-		if err != nil {
-			t.Fatalf("AppendRunEvent %d: %v", index, err)
+	body := readStream(t, router, "/v2/runs/"+run.RunID+"/events?stream=true&after_sequence=0", func(t *testing.T) {
+		// Simulate a second control-plane replica ingesting deltas 2..5: they are
+		// persisted to the shared store but never reach this replica's local bus.
+		// Only the final delta is ingested locally and fanned out on the bus.
+		var lastEvent domain.RunEventRecord
+		for index := 1; index <= 5; index++ {
+			event, err := mem.AppendRunEvent(ctx, domain.AppendRunEventInput{
+				EventID:   "evt-ordered-" + strconv.Itoa(index),
+				RunID:     run.RunID,
+				ThreadID:  thread.ThreadID,
+				EventKind: "message.delta",
+				Message:   "chunk " + strconv.Itoa(index),
+			})
+			if err != nil {
+				t.Fatalf("AppendRunEvent %d: %v", index, err)
+			}
+			lastEvent = event
 		}
-		lastEvent = event
-	}
-	if err := bus.PublishRunEvent(ctx, lastEvent); err != nil {
-		t.Fatalf("PublishRunEvent: %v", err)
-	}
-
-	// Well under the 1s periodic catch-up: ordering must not depend on it.
-	time.Sleep(250 * time.Millisecond)
-	cancel()
-	<-done
-
-	body := rec.Body.String()
+		if err := bus.PublishRunEvent(ctx, lastEvent); err != nil {
+			t.Fatalf("PublishRunEvent: %v", err)
+		}
+		// No time passes, so the order does not depend on the periodic catch-up.
+	})
 	var sequences []int64
 	for _, line := range strings.Split(body, "\n") {
 		if !strings.HasPrefix(line, "data:") {
@@ -324,8 +309,7 @@ func (s *listRunEventsHookStore) recordedAfterLimits() []int {
 
 func TestRunEventsStreamRespectsAfterSequenceReplayCursor(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := context.Background()
 
 	mem := store.NewMemoryStore()
 	bus := eventbus.NewMemoryBus()
@@ -357,19 +341,7 @@ func TestRunEventsStreamRespectsAfterSequenceReplayCursor(t *testing.T) {
 		}
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/v2/runs/"+run.RunID+"/events?stream=true&limit=2&after_sequence=3", nil).WithContext(ctx)
-	rec := httptest.NewRecorder()
-	done := make(chan struct{})
-	go func() {
-		router.ServeHTTP(rec, req)
-		close(done)
-	}()
-
-	time.Sleep(20 * time.Millisecond)
-	cancel()
-	<-done
-
-	body := rec.Body.String()
+	body := readStream(t, router, "/v2/runs/"+run.RunID+"/events?stream=true&limit=2&after_sequence=3")
 	if strings.Contains(body, `"sequence":1`) || strings.Contains(body, `"sequence":2`) || strings.Contains(body, `"sequence":3`) {
 		t.Fatalf("stream replay included events before cursor: %s", body)
 	}
@@ -380,8 +352,7 @@ func TestRunEventsStreamRespectsAfterSequenceReplayCursor(t *testing.T) {
 
 func TestRunEventsStreamPagesFullCursorReplayBeforeLiveStreaming(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := context.Background()
 
 	mem := store.NewMemoryStore()
 	bus := eventbus.NewMemoryBus()
@@ -413,19 +384,7 @@ func TestRunEventsStreamPagesFullCursorReplayBeforeLiveStreaming(t *testing.T) {
 		}
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/v2/runs/"+run.RunID+"/events?stream=true&limit=2&after_sequence=0", nil).WithContext(ctx)
-	rec := httptest.NewRecorder()
-	done := make(chan struct{})
-	go func() {
-		router.ServeHTTP(rec, req)
-		close(done)
-	}()
-
-	time.Sleep(20 * time.Millisecond)
-	cancel()
-	<-done
-
-	body := rec.Body.String()
+	body := readStream(t, router, "/v2/runs/"+run.RunID+"/events?stream=true&limit=2&after_sequence=0")
 	for sequence := 1; sequence <= 6; sequence++ {
 		if !strings.Contains(body, `"sequence":`+strconv.Itoa(sequence)) {
 			t.Fatalf("stream replay missing sequence %d from full cursor replay: %s", sequence, body)
@@ -435,8 +394,7 @@ func TestRunEventsStreamPagesFullCursorReplayBeforeLiveStreaming(t *testing.T) {
 
 func TestRunEventsStreamCapsReplayPageSizeWhileRecoveringFullCursor(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := context.Background()
 
 	mem := store.NewMemoryStore()
 	bus := eventbus.NewMemoryBus()
@@ -469,17 +427,7 @@ func TestRunEventsStreamCapsReplayPageSizeWhileRecoveringFullCursor(t *testing.T
 		}
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/v2/runs/"+run.RunID+"/events?stream=true&limit=1000000&after_sequence=0", nil).WithContext(ctx)
-	rec := httptest.NewRecorder()
-	done := make(chan struct{})
-	go func() {
-		router.ServeHTTP(rec, req)
-		close(done)
-	}()
-
-	time.Sleep(20 * time.Millisecond)
-	cancel()
-	<-done
+	body := readStream(t, router, "/v2/runs/"+run.RunID+"/events?stream=true&limit=1000000&after_sequence=0")
 
 	limits := storeWithLimits.recordedAfterLimits()
 	if len(limits) == 0 {
@@ -491,7 +439,6 @@ func TestRunEventsStreamCapsReplayPageSizeWhileRecoveringFullCursor(t *testing.T
 		}
 	}
 
-	body := rec.Body.String()
 	for sequence := 1; sequence <= 4; sequence++ {
 		if !strings.Contains(body, `"sequence":`+strconv.Itoa(sequence)) {
 			t.Fatalf("bounded full replay missing sequence %d: %s", sequence, body)

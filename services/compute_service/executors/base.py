@@ -20,12 +20,13 @@ import os
 import signal
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 
-class JobCancelled(RuntimeError):
+class JobCancelled(RuntimeError):  # noqa: N818 - a request to stop, not an error
     """Raised by an executor when it observes ``ctx.cancelled`` and stops."""
 
 

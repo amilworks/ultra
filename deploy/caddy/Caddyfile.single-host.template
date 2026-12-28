@@ -23,7 +23,7 @@ ${ULTRA_PUBLIC_HOST} {
     # All API paths -> the single control-plane instance (loopback). flush_interval
     # -1 keeps SSE (trace/chat) streaming unbuffered. BisQue/Keycloak platform paths
     # are intentionally NOT proxied (out of scope this release).
-    @api path /v1/* /v2/* /v3/* /docs* /openapi.json
+    @api path /v1/* /v2/*
     handle @api {
         reverse_proxy 127.0.0.1:8000 {
             flush_interval -1

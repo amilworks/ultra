@@ -15,7 +15,7 @@ import (
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/testdb"
 )
 
 type trainingRecoveryTestStore interface {
@@ -202,16 +202,8 @@ func TestTwoControlPlanesSendALostTrainingJobOnce(t *testing.T) {
 		recoverAtOnce(t, mem, mem)
 	})
 	t.Run("postgres", func(t *testing.T) {
-		dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-		if dsn == "" {
-			t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-		}
 		connect := func() trainingRecoveryTestStore {
-			pool, err := pgxpool.New(context.Background(), dsn)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(pool.Close)
+			pool := testdb.Pool(t)
 			if err := store.ApplyPostgresSchema(context.Background(), pool); err != nil {
 				t.Fatal(err)
 			}

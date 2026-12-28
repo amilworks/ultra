@@ -339,20 +339,19 @@ func (a *App) Close() {
 
 func natsBusConfig(cfg config.Config) eventbus.NATSConfig {
 	return eventbus.NATSConfig{
-		URL:                    cfg.NATSURL,
-		Stream:                 cfg.NATSStream,
-		JobsSubject:            cfg.NATSJobsSubject,
-		ImageJobsSubject:       cfg.NATSImageJobsSubject,
-		TrainingJobsSubject:    cfg.NATSTrainingJobsSubject,
-		EventsSubject:          cfg.NATSEventsSubject,
-		CancelSubject:          cfg.NATSCancelSubject,
-		EventConsumer:          cfg.NATSEventConsumer,
-		EventPartitions:        cfg.NATSEventPartitions,
-		StreamMaxAge:           cfg.NATSStreamMaxAge,
-		StreamMaxBytes:         cfg.NATSStreamMaxBytes,
-		TrainingWorkerDurable:  cfg.NATSTrainingWorkerDurable,
-		EventIngestConcurrency: cfg.NATSEventIngestConcurrency,
-		IngestErrorClassifier:  classifyRunEventIngestError,
+		URL:                   cfg.NATSURL,
+		Stream:                cfg.NATSStream,
+		JobsSubject:           cfg.NATSJobsSubject,
+		ImageJobsSubject:      cfg.NATSImageJobsSubject,
+		TrainingJobsSubject:   cfg.NATSTrainingJobsSubject,
+		EventsSubject:         cfg.NATSEventsSubject,
+		CancelSubject:         cfg.NATSCancelSubject,
+		EventConsumer:         cfg.NATSEventConsumer,
+		EventPartitions:       cfg.NATSEventPartitions,
+		StreamMaxAge:          cfg.NATSStreamMaxAge,
+		StreamMaxBytes:        cfg.NATSStreamMaxBytes,
+		TrainingWorkerDurable: cfg.NATSTrainingWorkerDurable,
+		IngestErrorClassifier: classifyRunEventIngestError,
 		ConsumerTargets: []eventbus.QueueConsumerTarget{
 			{Name: cfg.NATSWorkerDurable, Role: "deepagents", Subject: cfg.NATSJobsSubject},
 			{Name: cfg.NATSTrainingWorkerDurable, Role: "training", Subject: cfg.NATSTrainingJobsSubject},
@@ -472,7 +471,12 @@ func applyStatementTimeout(poolConfig *pgxpool.Config, timeout time.Duration) {
 	poolConfig.ConnConfig.RuntimeParams["statement_timeout"] = strconv.FormatInt(timeout.Milliseconds(), 10)
 }
 
+// MigratePostgres applies the schema. It checks the settings of the server first: a deploy
+// migrates before it replaces the running server, so a wrong setting stops it in time.
 func MigratePostgres(ctx context.Context, cfg config.Config) error {
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
 	if strings.TrimSpace(cfg.DatabaseURL) == "" {
 		return fmt.Errorf("ULTRA_CONTROL_DATABASE_URL or RUN_STORE_PATH is required to migrate the control-plane Postgres schema")
 	}

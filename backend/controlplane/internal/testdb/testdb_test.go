@@ -1,7 +1,11 @@
 package testdb
 
 import (
+	"io/fs"
+	"os"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -40,5 +44,24 @@ func TestAMissingServerSkipsUnlessItIsRequired(t *testing.T) {
 				t.Errorf("%s=%q with %s=%q: %s, want %s", server.variable, c.value, requireVariable, c.require, got.is, c.want)
 			}
 		}
+	}
+}
+
+// A test that looks for its server by itself would skip in CI where it has to fail.
+func TestNobodyElseLooksForTheTestServers(t *testing.T) {
+	err := filepath.WalkDir("../..", func(path string, _ fs.DirEntry, err error) error {
+		if err != nil || filepath.Ext(path) != ".go" || filepath.Base(filepath.Dir(path)) == "testdb" {
+			return err
+		}
+		text, err := os.ReadFile(path)
+		for _, variable := range []string{databaseVariable, natsVariable} {
+			if strings.Contains(string(text), variable) {
+				t.Errorf("%s names %s: testdb gives tests their servers", path, variable)
+			}
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

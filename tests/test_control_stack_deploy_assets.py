@@ -4,6 +4,8 @@ import subprocess
 import tomllib
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -129,6 +131,67 @@ def test_deploy_script_stops_and_removes_retired_units(tmp_path: Path) -> None:
         "disable --now ultra-old.service"
     ]
     assert [path.name for path in units.iterdir()] == ["ultra-control.service"]
+
+
+@pytest.mark.parametrize(
+    ("role", "changes"),
+    [
+        (
+            "all",
+            [
+                "stop ultra-deepagents-worker",
+                "restart ultra-control",
+                "restart ultra-deepagents-worker",
+            ],
+        ),
+        ("edge", ["restart ultra-control"]),
+        (
+            "compute",
+            [
+                "restart ultra-imgsvc",
+                "restart ultra-ngff",
+                "restart ultra-image-convert-worker",
+                "restart ultra-deepagents-worker-node",
+                "restart ultra-training-worker",
+            ],
+        ),
+    ],
+)
+def test_no_worker_of_the_last_release_meets_the_new_control_plane(
+    tmp_path: Path, role: str, changes: list[str]
+) -> None:
+    """The end of the deploy script, with stand-ins for the programs that it calls."""
+    script = read_repo_file("scripts/deploy_ultra_control_stack.sh")
+    wait_for_health = re.search(
+        r"^wait_for_health\(\) \{\n.*?^\}\n", script, re.MULTILINE | re.DOTALL
+    )
+    assert wait_for_health
+    calls = tmp_path / "calls"
+    for program in ("systemctl", "curl", "sleep"):
+        stand_in = tmp_path / program
+        stand_in.write_text(f'#!/bin/sh\necho "{program} $@" >> "{calls}"\n', encoding="utf-8")
+        stand_in.chmod(0o755)
+    end = script[script.index("\nsystemctl daemon-reload\n") :]
+    subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", f"{wait_for_health[0]}\n{end}"],
+        check=True,
+        env={
+            "PATH": f"{tmp_path}:/usr/bin:/bin",
+            "DEPLOY_ROLE": role,
+            "ROLE_CONTROL": str(int(role != "compute")),
+            "ROLE_WORKERS": str(int(role != "edge")),
+            "CONTROL_HEALTH_URL": "http://control/v1/health",
+            "CONTROL_ADMIN_URL": "http://control/v2/admin/overview",
+            "RELEASE_SHA": "0" * 40,
+        },
+    )
+
+    made = calls.read_text(encoding="utf-8").replace("systemctl ", "").splitlines()
+    assert [call for call in made if call.startswith(("stop ", "restart "))] == changes
+    if role == "all":
+        healthy = made.index("curl -fsS http://control/v1/health")
+        assert made.index("restart ultra-control") < healthy
+        assert healthy < made.index("restart ultra-deepagents-worker")
 
 
 def test_deepagents_worker_dockerfile_installs_only_hash_locked_dependencies() -> None:
@@ -284,6 +347,11 @@ def _release_builder_fixture(tmp_path: Path) -> tuple[Path, str]:
     frontend = tmp_path / "frontend/dist/index.html"
     frontend.parent.mkdir(parents=True)
     frontend.write_text("<main>fixture</main>\n", encoding="utf-8")
+    # The script stops before it needs Go, but first it asks whether Go is there.
+    go = tmp_path / "bin/go"
+    go.parent.mkdir()
+    go.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    go.chmod(0o755)
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     subprocess.run(
         ["git", "-C", str(tmp_path), "config", "user.email", "release@example.com"],
@@ -301,19 +369,25 @@ def _release_builder_fixture(tmp_path: Path) -> tuple[Path, str]:
     return script, head
 
 
+def _build_release(script: Path, release_sha: str) -> subprocess.CompletedProcess[str]:
+    root = script.parents[1]
+    path = f"{root / 'bin'}{os.pathsep}{os.environ['PATH']}"
+    return subprocess.run(
+        [str(script)],
+        cwd=root,
+        env={**os.environ, "PATH": path, "RELEASE_SHA": release_sha},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
 def test_release_builder_rejects_release_sha_different_from_clean_head(
     tmp_path: Path,
 ) -> None:
     script, head = _release_builder_fixture(tmp_path)
     wrong = "0" * 40 if head != "0" * 40 else "1" * 40
-    process = subprocess.run(
-        [str(script)],
-        cwd=tmp_path,
-        env={**os.environ, "RELEASE_SHA": wrong},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    process = _build_release(script, wrong)
     assert process.returncode != 0
     assert "RELEASE_SHA must equal the checked-out HEAD" in process.stderr
 
@@ -321,14 +395,7 @@ def test_release_builder_rejects_release_sha_different_from_clean_head(
 def test_release_builder_rejects_untracked_files_at_head(tmp_path: Path) -> None:
     script, head = _release_builder_fixture(tmp_path)
     (tmp_path / "untracked.txt").write_text("not releasable\n", encoding="utf-8")
-    process = subprocess.run(
-        [str(script)],
-        cwd=tmp_path,
-        env={**os.environ, "RELEASE_SHA": head},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    process = _build_release(script, head)
     assert process.returncode != 0
     assert "dirty or untracked worktree" in process.stderr
 
@@ -344,9 +411,15 @@ def test_pr_ci_workflow_covers_release_gates() -> None:
     assert "pnpm --dir frontend build" in workflow
     assert "pnpm --dir frontend bundle:check" in workflow
     assert "pnpm --dir frontend test:smoke" in workflow
-    assert "make control-test" in workflow
-    assert "make deepagents-test" in workflow
-    assert "make deepagents-autonomy-test" in workflow
+    for target in (
+        "control-lint",
+        "control-test",
+        "deepagents-test",
+        "deepagents-autonomy-test",
+        "test",
+        "quality",
+    ):
+        assert f"run: make {target}\n" in workflow
 
 
 def test_main_release_workflow_builds_uploadable_release_artifact() -> None:
@@ -451,11 +524,17 @@ def test_systemd_units_run_go_control_and_deepagents_workers() -> None:
     assert "EnvironmentFile=/etc/ultra/ultra-backend.env" in deepagents
 
 
-def test_caddy_template_routes_the_app_to_the_control_plane() -> None:
+def test_web_servers_pass_the_addresses_of_the_api_to_the_control_plane() -> None:
+    api = read_repo_file("backend/controlplane/api/openapi.yaml")
     caddy = read_repo_file("deploy/caddy/Caddyfile.single-host.template")
-    assert "@api path /v1/* /v2/* /v3/* /docs* /openapi.json" in caddy
-    assert "handle @api" in caddy
-    assert "reverse_proxy 127.0.0.1:8000" in caddy
+    nginx = read_repo_file("frontend/Dockerfile")
+    vite = read_repo_file("frontend/vite.config.ts")
+
+    versions = sorted(set(re.findall(r"^  /(\w+)/", api, re.MULTILINE)))
+    assert re.findall(r"@api path (.+)", caddy) == [" ".join(f"/{v}/*" for v in versions)]
+    assert "handle @api {\n        reverse_proxy 127.0.0.1:8000 {" in caddy
+    assert re.findall(r"location (.+) \{\n +proxy_pass", nginx) == [f"~ ^/({'|'.join(versions)})/"]
+    assert re.findall(r'"/(\w+)": \{\n +target: apiProxyTarget', vite) == versions
 
 
 def test_staging_env_example_documents_required_control_stack_settings() -> None:

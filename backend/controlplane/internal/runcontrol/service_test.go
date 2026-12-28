@@ -94,8 +94,8 @@ func TestServiceCreateRunStampsRuntimeFacts(t *testing.T) {
 		UserID:   "user-1",
 		Goal:     "What is today's date?",
 		Messages: []domain.ThreadMessage{{Role: "user", Content: "What is today's date?"}},
-		Metadata: domain.JSONMap{"user_timezone": "America/Los_Angeles"},
-		JobMetadata: domain.JSONMap{
+		Metadata: domain.JSONMap{
+			"user_timezone": "America/Los_Angeles",
 			"runtime_facts": domain.JSONMap{"current_datetime_utc": "not-trusted"},
 		},
 	})

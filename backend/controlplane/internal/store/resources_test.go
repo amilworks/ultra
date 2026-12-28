@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"maps"
-	"os"
 	"slices"
 	"strconv"
 	"sync"
@@ -14,7 +13,7 @@ import (
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/testdb"
 )
 
 type resourceStore interface {
@@ -33,15 +32,7 @@ type resourceStore interface {
 func eachResourceStore(t *testing.T, test func(t *testing.T, store resourceStore)) {
 	t.Run("memory", func(t *testing.T) { test(t, NewMemoryStore()) })
 	t.Run("postgres", func(t *testing.T) {
-		dsn := os.Getenv("ULTRA_CONTROL_TEST_DATABASE_URL")
-		if dsn == "" {
-			t.Skip("ULTRA_CONTROL_TEST_DATABASE_URL is not set")
-		}
-		pool, err := pgxpool.New(context.Background(), dsn)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(pool.Close)
+		pool := testdb.Pool(t)
 		if err := ApplyPostgresSchema(context.Background(), pool); err != nil {
 			t.Fatal(err)
 		}

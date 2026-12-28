@@ -1,0 +1,129 @@
+{
+  "_comment": "Example folders and the special format each one is (null: none). The Go and the Python tests both run their detection over this list, so the two registries agree in their answers and not only in the data they mirror from special_formats.json. A file is given as the JSON it holds, or as a string with its exact text.",
+  "folders": [
+    {
+      "name": "OME-Zarr 0.4",
+      "files": {
+        ".zgroup": { "zarr_format": 2 },
+        ".zattrs": { "multiscales": [{ "version": "0.4", "datasets": [{ "path": "0" }] }] }
+      },
+      "format": "ome-zarr"
+    },
+    {
+      "name": "OME-Zarr 0.5",
+      "files": {
+        "zarr.json": {
+          "zarr_format": 3,
+          "node_type": "group",
+          "attributes": { "ome": { "version": "0.5", "multiscales": [{ "datasets": [{ "path": "0" }] }] } }
+        }
+      },
+      "format": "ome-zarr"
+    },
+    {
+      "name": "0.4 metadata in a Zarr v3 store, which zarr-python 3 writes by default",
+      "files": {
+        "zarr.json": {
+          "zarr_format": 3,
+          "node_type": "group",
+          "attributes": { "multiscales": [{ "version": "0.4", "datasets": [{ "path": "0" }] }] }
+        }
+      },
+      "format": "ome-zarr"
+    },
+    {
+      "name": "0.5 with the bare NaN and Infinity that zarr-python writes",
+      "files": {
+        "zarr.json": "{\"attributes\":{\"note\":\"\\\"NaN\\\" and Infinity in a text are text\",\"ome\":{\"version\":\"0.5\",\"omero\":{\"channels\":[{\"window\":{\"start\":NaN,\"end\":Infinity,\"min\":-Infinity,\"max\":1.0}}]},\"multiscales\":[{\"datasets\":[{\"path\":\"0\"}]}]}},\"zarr_format\":3,\"node_type\":\"group\"}"
+      },
+      "format": "ome-zarr"
+    },
+    {
+      "name": "plain Zarr v3 group",
+      "files": { "zarr.json": { "zarr_format": 3, "node_type": "group", "attributes": {} } },
+      "format": null
+    },
+    {
+      "name": "plain Zarr v3 array",
+      "files": { "zarr.json": { "zarr_format": 3, "node_type": "array", "shape": [4, 4], "attributes": {} } },
+      "format": null
+    },
+    {
+      "name": "sensor series in Zarr v3",
+      "files": {
+        "zarr.json": {
+          "zarr_format": 3,
+          "node_type": "group",
+          "attributes": { "ultra": { "sensor_series": { "schema": "ultra.sensor-series.v1" } } }
+        }
+      },
+      "format": null
+    },
+    {
+      "name": "0.5 plate, which holds images and is none, with their metadata consolidated",
+      "files": {
+        "zarr.json": {
+          "zarr_format": 3,
+          "node_type": "group",
+          "attributes": { "ome": { "version": "0.5", "plate": { "wells": [{ "path": "A/1" }] } } },
+          "consolidated_metadata": {
+            "metadata": {
+              "A/1/0": {
+                "node_type": "group",
+                "attributes": { "ome": { "version": "0.5", "multiscales": [{ "datasets": [{ "path": "0" }] }] } }
+              }
+            }
+          }
+        }
+      },
+      "format": null
+    },
+    {
+      "name": "neither: a store one level down",
+      "files": {
+        "README.txt": "a folder of results",
+        "scan/zarr.json": {
+          "zarr_format": 3,
+          "node_type": "group",
+          "attributes": { "ome": { "version": "0.5", "multiscales": [{ "datasets": [{ "path": "0" }] }] } }
+        }
+      },
+      "format": null
+    },
+    {
+      "name": "half of a 0.4 store: only .zattrs",
+      "files": { ".zattrs": { "multiscales": [{ "version": "0.4", "datasets": [{ "path": "0" }] }] } },
+      "format": null
+    },
+    {
+      "name": "half of a 0.4 store: only .zgroup",
+      "files": { ".zgroup": { "zarr_format": 2 } },
+      "format": null
+    },
+    {
+      "name": "multiscales is empty",
+      "files": { "zarr.json": { "attributes": { "ome": { "version": "0.5", "multiscales": [] } } } },
+      "format": null
+    },
+    {
+      "name": "multiscales is not a list",
+      "files": { "zarr.json": { "attributes": { "ome": { "version": "0.5", "multiscales": { "0": {} } } } } },
+      "format": null
+    },
+    {
+      "name": "the same words in another case",
+      "files": { "zarr.json": { "attributes": { "OME": { "Multiscales": [{ "datasets": [{ "path": "0" }] }] } } } },
+      "format": null
+    },
+    {
+      "name": "zarr.json cut off after the list",
+      "files": { "zarr.json": "{\"attributes\":{\"ome\":{\"version\":\"0.5\",\"multiscales\":[{\"datasets\":[{\"path\":\"0\"}]}]" },
+      "format": null
+    },
+    {
+      "name": "zarr.json is not an object",
+      "files": { "zarr.json": ["attributes", "ome", "multiscales"] },
+      "format": null
+    }
+  ]
+}

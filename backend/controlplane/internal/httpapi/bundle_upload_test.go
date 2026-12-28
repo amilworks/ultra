@@ -487,6 +487,99 @@ func TestFinalizeUploadBundleCatalogsCanonicalTreeIdentityAndIsIdempotent(t *tes
 	}
 }
 
+func TestUploadedOMEZarr05HasItsThumbnailInResources(t *testing.T) {
+	t.Parallel()
+	picture := testPNGBytes(t, 8, 8)
+	var drawn []string
+	ngff := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		drawn = append(drawn, r.URL.Path+" "+r.URL.Query().Get("path"))
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(picture)
+	}))
+	defer ngff.Close()
+
+	uploadRoot := t.TempDir()
+	memory := store.NewMemoryStore()
+	router := NewRouter(ServerDeps{
+		Version:        "test-version",
+		Runs:           runcontrol.NewService(memory, eventbus.NewMemoryBus()),
+		Store:          memory,
+		UploadRoot:     uploadRoot,
+		NgffServiceURL: ngff.URL,
+	})
+	const userID, orgID, bundleName = "alice", "lab", "scan.ome.zarr"
+	send := func(method, target, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, target, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Ultra-User-Id", userID)
+		req.Header.Set("X-Ultra-Org-Id", orgID)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s %s = %d %s", method, target, rec.Code, rec.Body.String())
+		}
+		return rec
+	}
+
+	contents := map[string]string{
+		"zarr.json": `{"attributes":{"ome":{"version":"0.5","multiscales":[{"datasets":[{"path":"0"}]}]}},` +
+			`"zarr_format":3,"node_type":"group"}`,
+		"0/zarr.json": `{"zarr_format":3,"node_type":"array","shape":[2,2]}`,
+		"0/c/0/0":     "chunk",
+	}
+	create := createUploadSessionRequest{IdempotencyKey: "ome-zarr-05"}
+	for name, content := range contents {
+		digest := sha256.Sum256([]byte(content))
+		create.TotalBytes += int64(len(content))
+		create.Files = append(create.Files, createUploadSessionFileRequest{
+			FileToken: hex.EncodeToString(digest[:8]), OriginalName: filepath.Base(name),
+			RelativePath: bundleName + "/" + name, ContentType: "application/octet-stream",
+			SizeBytes: int64(len(content)), DeclaredSHA256: hex.EncodeToString(digest[:]),
+		})
+	}
+	body, err := json.Marshal(create)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := createUploadSessionForTest(t, router, string(body), userID, orgID, http.StatusCreated).Session.SessionID
+	for _, file := range create.Files {
+		content := contents[strings.TrimPrefix(file.RelativePath, bundleName+"/")]
+		uploadChunkForTest(t, router, session, file.FileToken, 0, 0, []byte(content), file.DeclaredSHA256, userID, orgID)
+		completeUploadSessionFileForTest(t, router, session, file.FileToken, userID, orgID, http.StatusOK)
+	}
+	send(http.MethodPost, "/v2/upload-sessions/"+session+"/finalize-bundle", "")
+
+	checkListed := func(name string) (fileID string) {
+		t.Helper()
+		var list resourcesResponse
+		if err := json.Unmarshal(send(http.MethodGet, "/v2/resources", "").Body.Bytes(), &list); err != nil {
+			t.Fatal(err)
+		}
+		if len(list.Resources) != 1 {
+			t.Fatalf("resources = %+v, want the one bundle", list.Resources)
+		}
+		resource := list.Resources[0]
+		if resource.OriginalName != name || !resource.StagedLocally || !resource.CacheReady || !resource.HasThumbnail {
+			t.Fatalf("listed resource = %+v, want %q staged and with a thumbnail", resource, name)
+		}
+		drawn = nil
+		thumbnail := send(http.MethodGet, resource.ThumbnailURL, "")
+		if got := thumbnail.Header().Get("Content-Type"); got != "image/png" || thumbnail.Body.Len() == 0 {
+			t.Fatalf("thumbnail is %q, %d bytes", got, thumbnail.Body.Len())
+		}
+		want := "/thumbnail " + filepath.Join(uploadRoot, bundlesDirName, resource.FileID, bundleName)
+		if len(drawn) != 1 || drawn[0] != want {
+			t.Fatalf("the ngff service was asked for %q, want %q", drawn, want)
+		}
+		return resource.FileID
+	}
+	fileID := checkListed(bundleName)
+	// With a name like this only the folder says what it is.
+	send(http.MethodPatch, "/v2/resources/"+fileID, `{"original_name":"Embryo, day 3"}`)
+	checkListed("Embryo, day 3")
+}
+
 func BenchmarkFinalizedBundleTreeIdentity10000Members(b *testing.B) {
 	const memberCount = 10_000
 	root := b.TempDir()

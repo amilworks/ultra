@@ -500,9 +500,13 @@ def test_the_make_targets_use_options_that_exist():
     targets = re.findall(r"^([\w-]+-live-smoke):", makefile, re.MULTILINE)
     assert targets
     for target in targets:
-        # With -n, make only prints the commands.
+        # With -n, make only prints the commands. Within another make it would print its folder too.
         printed = subprocess.run(
-            ["make", "-n", target], cwd=REPOSITORY, capture_output=True, text=True, check=True
+            ["make", "-n", "--no-print-directory", target],
+            cwd=REPOSITORY,
+            capture_output=True,
+            text=True,
+            check=True,
         ).stdout
         with_defaults = re.sub(r"\$\{\w+:-([^}]*)\}", r"\1", printed.replace("\\\n", " "))
         words = shlex.split(with_defaults)

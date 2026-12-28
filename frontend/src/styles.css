@@ -2546,6 +2546,7 @@ textarea.composer-editor::placeholder {
   height: var(--space-12);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-mark);
+  forced-color-adjust: none;
 }
 
 @media (max-width: 719.98px) {

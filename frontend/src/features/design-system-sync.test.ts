@@ -314,6 +314,10 @@ describe("the chrome grammar", () => {
     }
   });
 
+  it("keeps the colour of a channel in the metadata under a contrast theme, because it is data", () => {
+    expect(rule(".viewer-metadata-swatch")).toContain("forced-color-adjust: none;");
+  });
+
   it("routes radii through the role tokens", () => {
     // A literal on the role scale is a token nobody used, and one off it is a corner of its own.
     expect(stylesNoComments).not.toMatch(/border-radius:\s*[\d.]+(px|rem|em)\b/);

@@ -16,7 +16,8 @@ const KEPT_MS = 250;
 
 /** Does something, and returns every picture that the screen has shown meanwhile, and when. A page
  * that is `slowed` leaves more of them between two steps of its work. */
-const film = async ({ context, page }, action, slowed = 1) => {
+const film = async (visitor, action, slowed = 1) => {
+  const { context, page } = visitor;
   const session = await context.newCDPSession(page);
   await session.send("Emulation.setCPUThrottlingRate", { rate: slowed });
   const frames = [];
@@ -26,6 +27,14 @@ const film = async ({ context, page }, action, slowed = 1) => {
   });
   await session.send("Page.startScreencast", { format: "png", everyNthFrame: 1 });
   await action();
+  // The picture that has ended the action may still be on its way. It is there once a later one is,
+  // and a screenshot brings one.
+  const ended = Date.now();
+  const newest = async () => {
+    await page.screenshot();
+    return frames.at(-1)?.time;
+  };
+  await until(visitor, newest, (time) => time >= ended);
   await session.detach();
   assert.ok(frames.length > 0, "there is no film");
   return frames.map(({ png, time }) => ({ ...fromPng(png), time }));

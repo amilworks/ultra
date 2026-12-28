@@ -6,6 +6,7 @@ It reads chunks lazily via zarr-python — never the whole array — so a 1 TB s
 only the chunks a viewport needs at the chosen multiscale level. No libbioimage, no Java.
 """
 
-from ultra_deepagents.ngff.reader import NgffError, NgffImage, open_ngff
+from ultra_deepagents.ngff.metadata import NgffError
+from ultra_deepagents.ngff.reader import NgffImage, open_ngff
 
 __all__ = ["NgffError", "NgffImage", "open_ngff"]

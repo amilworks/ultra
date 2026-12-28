@@ -77,7 +77,7 @@ def build_todo_reminder_fragment(
         return ""
 
     lines = [_ECHO_HEADER]
-    for todo, status in zip(todos, statuses):
+    for todo, status in zip(todos, statuses, strict=True):
         content = str(todo.get("content", "")).strip()
         lines.append(f"- [{status or 'pending'}] {content}")
 

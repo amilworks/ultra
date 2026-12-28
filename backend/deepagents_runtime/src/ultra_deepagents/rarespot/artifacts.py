@@ -4,6 +4,7 @@ import csv
 import hashlib
 import json
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
@@ -101,34 +102,49 @@ def write_prediction_xml(
     return output_path
 
 
-def render_overlay(*, source_path: Path, boxes: list[dict[str, Any]], output_path: Path) -> Path:
+def _draw_boxes(
+    source_path: Path,
+    boxes: list[dict[str, Any]],
+    output_path: Path,
+    describe: Callable[[dict[str, Any]], tuple[tuple[int, int, int], str]],
+) -> Path:
+    """Draw boxes on a copy of the image. ``describe`` gives the color and the label of a box."""
     from PIL import Image, ImageDraw, ImageFont
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with Image.open(source_path) as image:
         rgb = image.convert("RGB")
     draw = ImageDraw.Draw(rgb)
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont
     try:
         font = ImageFont.truetype("Arial.ttf", 16)
     except Exception:
         font = ImageFont.load_default()
     for box in boxes:
-        xyxy = box.get("xyxy") if isinstance(box.get("xyxy"), list) else []
-        if len(xyxy) != 4:
+        xyxy = box.get("xyxy")
+        if not isinstance(xyxy, list) or len(xyxy) != 4:
             continue
         x1, y1, x2, y2 = [float(value) for value in xyxy]
-        class_name = str(box.get("class_name") or "det")
-        color = CLASS_COLORS.get(class_name, (5, 5, 5))
+        color, label = describe(box)
         draw.rectangle([x1, y1, x2, y2], outline=color, width=3)
-        confidence = box.get("confidence")
-        label = class_name
-        if isinstance(confidence, (float, int)):
-            label = f"{label} {float(confidence):.2f}"
         label_bbox = draw.textbbox((x1, max(0, y1 - 18)), label, font=font)
         draw.rectangle(label_bbox, fill=(5, 5, 5))
         draw.text((x1, max(0, y1 - 18)), label, fill=color, font=font)
     rgb.save(output_path, format="PNG")
     return output_path
+
+
+def render_overlay(*, source_path: Path, boxes: list[dict[str, Any]], output_path: Path) -> Path:
+    """The image with its detections, colored by class."""
+
+    def describe(box: dict[str, Any]) -> tuple[tuple[int, int, int], str]:
+        label = class_name = str(box.get("class_name") or "det")
+        confidence = box.get("confidence")
+        if isinstance(confidence, (float, int)):
+            label = f"{label} {float(confidence):.2f}"
+        return CLASS_COLORS.get(class_name, (5, 5, 5)), label
+
+    return _draw_boxes(source_path, boxes, output_path, describe)
 
 
 STABILITY_COLORS = {
@@ -142,23 +158,8 @@ def render_stability_overlay(*, source_path: Path, boxes: list[dict[str, Any]], 
     """Annotated overlay coloured by per-detection STABILITY (green/amber/red) rather than
     class, so an ecologist can see at a glance which detections to trust vs review. Labels
     show class, confidence, and stability %."""
-    from PIL import Image, ImageDraw, ImageFont
 
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    with Image.open(source_path) as image:
-        rgb = image.convert("RGB")
-    draw = ImageDraw.Draw(rgb)
-    try:
-        font = ImageFont.truetype("Arial.ttf", 16)
-    except Exception:
-        font = ImageFont.load_default()
-    for box in boxes:
-        xyxy = box.get("xyxy") if isinstance(box.get("xyxy"), list) else []
-        if len(xyxy) != 4:
-            continue
-        x1, y1, x2, y2 = [float(value) for value in xyxy]
-        color = STABILITY_COLORS.get(str(box.get("stability_label") or ""), (107, 114, 128))
-        draw.rectangle([x1, y1, x2, y2], outline=color, width=3)
+    def describe(box: dict[str, Any]) -> tuple[tuple[int, int, int], str]:
         parts = [str(box.get("class_name") or "det")]
         confidence = box.get("confidence")
         if isinstance(confidence, (float, int)):
@@ -166,12 +167,10 @@ def render_stability_overlay(*, source_path: Path, boxes: list[dict[str, Any]], 
         stability = box.get("stability")
         if isinstance(stability, (float, int)):
             parts.append(f"s{float(stability):.0%}")
-        label = " ".join(parts)
-        label_bbox = draw.textbbox((x1, max(0, y1 - 18)), label, font=font)
-        draw.rectangle(label_bbox, fill=(5, 5, 5))
-        draw.text((x1, max(0, y1 - 18)), label, fill=color, font=font)
-    rgb.save(output_path, format="PNG")
-    return output_path
+        color = STABILITY_COLORS.get(str(box.get("stability_label") or ""), (107, 114, 128))
+        return color, " ".join(parts)
+
+    return _draw_boxes(source_path, boxes, output_path, describe)
 
 
 def write_report(path: Path, payload: dict[str, Any]) -> Path:

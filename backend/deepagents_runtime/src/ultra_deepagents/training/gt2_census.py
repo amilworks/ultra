@@ -51,6 +51,10 @@ def select_gt_layer(image_element: ET.Element) -> tuple[str, ET.Element]:
     raise ValueError(f"no GT layer matches priority {GT_LAYER_PRIORITY}; found {sorted(layers)}")
 
 
+def _position(vertex: ET.Element) -> tuple[float, float]:
+    return float(vertex.attrib["x"]), float(vertex.attrib["y"])
+
+
 def layer_boxes(layer: ET.Element) -> list[dict[str, Any]]:
     boxes: list[dict[str, Any]] = []
     for class_gobject in layer.findall("gobject"):
@@ -59,8 +63,7 @@ def layer_boxes(layer: ET.Element) -> list[dict[str, Any]]:
             vertices = rectangle.findall("vertex")
             if len(vertices) < 2:
                 continue
-            x0, y0 = float(vertices[0].get("x")), float(vertices[0].get("y"))
-            x1, y1 = float(vertices[1].get("x")), float(vertices[1].get("y"))
+            (x0, y0), (x1, y1) = _position(vertices[0]), _position(vertices[1])
             boxes.append(
                 {
                     "class": class_name,

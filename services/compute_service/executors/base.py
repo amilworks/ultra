@@ -21,6 +21,7 @@ import signal
 import threading
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
@@ -113,7 +114,7 @@ class JobContext:
     def _still_running(proc: Any) -> bool:
         try:
             return proc.poll() is None
-        except Exception:  # noqa: BLE001
+        except Exception:
             return False
 
     @staticmethod
@@ -123,11 +124,9 @@ class JobContext:
             return
         try:
             os.killpg(os.getpgid(pid), sig)
-        except Exception:  # noqa: BLE001 - not a group leader / already gone
-            try:
+        except Exception:  # not a group leader / already gone
+            with suppress(Exception):
                 proc.send_signal(sig)
-            except Exception:  # noqa: BLE001 - best-effort teardown
-                pass
 
 
 @dataclass(frozen=True)

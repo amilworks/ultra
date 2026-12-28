@@ -107,7 +107,7 @@ def matched_source_indices(
                     continue
                 iou[ai, bj] = xyxy_iou([float(v) for v in a_xyxy], [float(v) for v in b_xyxy])
         rows, cols = hungarian_min_cost(-iou)
-        for r, c in zip(rows, cols):
+        for r, c in zip(rows, cols, strict=True):
             if r < len(a_items) and c < len(b_items) and float(iou[r, c]) >= float(iou_thresh):
                 matched.add(a_items[r][0])
     return matched

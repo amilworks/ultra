@@ -288,7 +288,7 @@ def _strided_sample(dset: Any, vol: dict[str, Any] | None, comp: int, max_values
         stride *= 2
     try:
         return np.asarray(_read(dset, selection)).ravel().astype("float32", copy=False)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return np.zeros(0, dtype="float32")
 
 

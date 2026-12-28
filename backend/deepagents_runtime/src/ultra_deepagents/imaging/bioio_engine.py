@@ -390,7 +390,7 @@ class _BioioPlane(_Plane):
             image.set_scene(0)
         try:
             scene_id = str(image.current_scene)
-        except Exception:  # noqa: BLE001
+        except Exception:
             scene_id = str(scenes[0]) if scenes else ""
         source_order = ""
         with suppress(Exception):
@@ -442,7 +442,7 @@ def _tiff_channel_names(tf: Any, channel_count: int, samples_as_channels: bool) 
             import re
 
             return re.findall(r'<Channel[^>]*\bName="([^"]+)"', str(meta))[:channel_count]
-    except Exception:  # noqa: BLE001 - channel names are best-effort
+    except Exception:  # channel names are best-effort
         pass
     return []
 
@@ -456,7 +456,7 @@ def _tiff_source_dimension_order(tf: Any, fallback: str) -> str:
             match = re.search(r'\bDimensionOrder="([A-Z]+)"', str(meta))
             if match:
                 return match.group(1)
-    except Exception:  # noqa: BLE001 - provenance is best effort
+    except Exception:  # provenance is best effort
         pass
     return str(fallback or "")
 
@@ -535,13 +535,10 @@ def _tiff_spacing_with_units(
                 preserved = unit or "unknown"
                 return scaled, preserved, True
 
-            parsed = (_axis("Z"), _axis("Y"), _axis("X"))
-            if any(present for _value, _unit, present in parsed):
-                return (
-                    tuple(value for value, _unit, _present in parsed),
-                    tuple(unit for _value, unit, _present in parsed),
-                )
-    except Exception:  # noqa: BLE001
+            (z, z_unit, has_z), (y, y_unit, has_y), (x, x_unit, has_x) = map(_axis, "ZYX")
+            if has_z or has_y or has_x:
+                return (z, y, x), (z_unit, y_unit, x_unit)
+    except Exception:
         pass
     try:
         page = series.pages[0]
@@ -573,7 +570,7 @@ def _tiff_spacing_with_units(
             (1.0, _resolution("YResolution"), _resolution("XResolution")),
             ("voxel", "um", "um"),
         )
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     return (1.0, 1.0, 1.0), ("voxel", "voxel", "voxel")
 
@@ -765,7 +762,7 @@ class BioioEngine(Engine):
     def __init__(self, *, cache_size: int = 4) -> None:
         try:
             import tifffile  # noqa: F401
-        except Exception as exc:  # noqa: BLE001 - one that is broken is as good as none
+        except Exception as exc:  # one that is broken is as good as none
             raise EngineUnavailable("tifffile is not installed") from exc
         # Files stay open, because parsing a large pyramid takes longer than reading a tile of it.
         # Only a few, because each holds a descriptor and up to hundreds of MB of page tables.
@@ -867,7 +864,7 @@ class BioioEngine(Engine):
                 signal_score(source.read(t=0, c=channel, z=source.z // 2, level=level, box=box))
                 for channel in range(source.c)
             ]
-        except Exception:  # noqa: BLE001 - it is only a hint for the first view
+        except Exception:  # it is only a hint for the first view
             return None
         self._signal_scores[key] = scores
         return scores

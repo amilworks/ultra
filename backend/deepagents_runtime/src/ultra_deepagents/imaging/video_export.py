@@ -449,7 +449,7 @@ class _Encoder:
 
     def __init__(self, output: Path, *, fps: int) -> None:
         self._output = output
-        self._errors = tempfile.TemporaryFile()
+        self._errors = tempfile.TemporaryFile()  # noqa: SIM115 - open as long as ffmpeg runs
         command = [
             "ffmpeg",
             "-hide_banner",

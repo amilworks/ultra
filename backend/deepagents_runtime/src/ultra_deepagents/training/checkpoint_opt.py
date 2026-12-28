@@ -68,7 +68,7 @@ def _stub_pickle_module() -> Any:
     import types
 
     class StubUnpickler(pickle.Unpickler):
-        def find_class(self, module: str, name: str):  # noqa: ANN202
+        def find_class(self, module: str, name: str):
             try:
                 return super().find_class(module, name)
             except (ModuleNotFoundError, AttributeError):
@@ -102,7 +102,7 @@ def inspect_checkpoint(weights_path: Path, yolov5_path: Path | None = None) -> d
     report: dict[str, Any] = {
         "weights_path": str(weights_path),
         "model_classes_stubbed": stubbed,
-        "checkpoint_keys": sorted(str(key) for key in checkpoint.keys()),
+        "checkpoint_keys": sorted(str(key) for key in checkpoint),
         "epoch": _to_plain(checkpoint.get("epoch")),
         "best_fitness": _to_plain(checkpoint.get("best_fitness")),
         "date": _to_plain(checkpoint.get("date")),

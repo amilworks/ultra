@@ -5,6 +5,7 @@ from __future__ import annotations
 import itertools
 import math
 import re
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, NamedTuple, TypeGuard
 
@@ -96,7 +97,7 @@ def _bounded_geometry_vector(dset: Any) -> list[Any] | None:
             return None
         values = np.asarray(_read(dset)).ravel()
         return [_to_jsonable(value) for value in values[:3]]
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
 
 
@@ -200,7 +201,7 @@ def _read_bounded_phase_names(
             decoded_bytes += item_bytes
             names.append(text)
         return names, decoded_bytes, items_read
-    except Exception:  # noqa: BLE001
+    except Exception:
         return [], 0, 0
 
 
@@ -231,7 +232,7 @@ def _feature_id_dataset(h5: Any, geometry: dict[str, Any] | None) -> Any | None:
                 and _cell_dataset_matches_geometry(shape, dimensions)
             ):
                 candidates.append((0 if normalized == "featureids" else 1, dset))
-        except Exception:  # noqa: BLE001
+        except Exception:
             continue
     return min(candidates, key=lambda item: item[0])[1] if candidates else None
 
@@ -302,7 +303,7 @@ def _feature_group_declaration(
                 row_count = int(shape[0])
                 row_length_frequency[row_count] = row_length_frequency.get(row_count, 0) + 1
             orientation = orientation or _is_orientation_array(str(key), dset, shape)
-        except Exception:  # noqa: BLE001
+        except Exception:
             continue
     if not row_length_frequency:
         return None
@@ -347,7 +348,7 @@ def _attribute_bool(value: Any) -> bool | None:
             return None
         if isinstance(value, (bool, int)):
             return bool(value)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
     return None
 
@@ -368,7 +369,7 @@ def _feature_group_has_reserved_zero(h5: Any, group: Any, geometry: dict[str, An
                 declared = _attribute_bool(value)
                 if declared is not None:
                     return declared
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     container, dimensions = geometry["path"].rpartition("/")[0], geometry["dimensions"]
     for cell_name in ("CellData", "Cell Data", "Cell_Data"):
@@ -392,7 +393,7 @@ def _feature_group_has_reserved_zero(h5: Any, group: Any, geometry: dict[str, An
                     and _cell_dataset_matches_geometry(shape, dimensions)
                 ):
                     return True
-            except Exception:  # noqa: BLE001
+            except Exception:
                 continue
     return False
 
@@ -440,7 +441,7 @@ def _geometry_cell_data_evidence(
                 if child is None:
                     continue
                 shape = tuple(int(value) for value in child.shape)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 continue
             itemsize = int(getattr(getattr(child, "dtype", None), "itemsize", 0) or 0)
             if (
@@ -515,13 +516,13 @@ def _find_geometry(h5: Any) -> dict[str, Any] | None:
             if score > found_score:
                 found = candidate
                 found_score = score
-        except Exception:  # noqa: BLE001
+        except Exception:
             return None
         return None
 
     try:
         _visit_hard_objects(h5, _visit)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
     return found
 
@@ -529,7 +530,7 @@ def _find_geometry(h5: Any) -> dict[str, Any] | None:
 def _has_version_attribute(h5: Any) -> bool:
     try:
         names = [str(name).lower() for name in itertools.islice(h5.attrs.keys(), MAX_ATTRS)]
-    except Exception:  # noqa: BLE001
+    except Exception:
         return False
     return any("dream" in name or "fileversion" in name or name == "version" for name in names)
 
@@ -592,7 +593,7 @@ def _feature_filter_ids(raw: str | None) -> tuple[int, ...] | None:
 def _native_zyx_shape(dset: Any) -> tuple[int, int, int] | None:
     try:
         shape = tuple(int(value) for value in dset.shape)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
     if len(shape) == 3:
         return shape
@@ -746,9 +747,15 @@ def _resolve_feature_registration(
     grain_ids = _direct_hard_child(cell_group, "GrainIds") if grain_ids_present else None
     if feature_ids_present and not _is_dataset(feature_ids):
         raise ImageRequestError("unsupported: FeatureIds must be a direct hard-linked dataset")
-    if feature_ids_present and grain_ids_present:
-        if not _is_dataset(grain_ids) or _object_address(feature_ids) != _object_address(grain_ids):
-            raise ImageRequestError("unsupported: FeatureIds and GrainIds identities are ambiguous")
+    if (
+        feature_ids_present
+        and grain_ids_present
+        and (
+            not _is_dataset(grain_ids)
+            or _object_address(feature_ids) != _object_address(grain_ids)
+        )
+    ):
+        raise ImageRequestError("unsupported: FeatureIds and GrainIds identities are ambiguous")
     identity_name = "FeatureIds" if feature_ids_present else "GrainIds"
     identity = feature_ids if feature_ids_present else grain_ids
     if not _is_dataset(identity):
@@ -895,7 +902,7 @@ def _find_materials(h5: Any) -> _Materials | None:
             return
         try:
             dt, shape = obj.dtype, _shape(obj)
-        except Exception:  # noqa: BLE001 - NumPy has no such type
+        except Exception:  # NumPy has no such type
             return
         if _is_compound(dt) or _is_string_dtype(dt):
             return
@@ -914,10 +921,8 @@ def _find_materials(h5: Any) -> _Materials | None:
             feature_tables.append(parent)
 
     if container:
-        try:
+        with suppress(Exception):  # what lies before a damaged part still counts
             _visit_hard_objects(h5, _visit)
-        except Exception:  # noqa: BLE001 - what lies before a damaged part still counts
-            pass
     return _Materials(
         geometry=geometry,
         maps=maps,
@@ -939,12 +944,10 @@ def _feature_evidence(
     ids: _FeatureIds | None = None
     cells = _feature_id_dataset(h5, materials.geometry)
     if cells is not None:
-        try:
+        with suppress(Exception):  # cells that cannot be read prove nothing
             ids = _remembered(
                 h5.filename, ("feature ids", cells.name), lambda: _scan_feature_ids(cells)
             )
-        except Exception:  # noqa: BLE001 - cells that cannot be read prove nothing
-            pass
 
     tables = [
         table
@@ -1063,7 +1066,7 @@ def _bounded_feature_row_sample(
                 return np.asarray([], dtype="float64")
             block = _read(dset, (row_slice, slice(column_count)))
         return np.asarray(block, dtype="float64")
-    except Exception:  # noqa: BLE001
+    except Exception:
         return np.asarray([], dtype="float64")
 
 
@@ -1117,7 +1120,7 @@ def _grain_charts(h5, table, np) -> list[dict[str, Any]]:
                     ),
                 }
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             continue
         if len(charts) >= 4:
             return charts
@@ -1172,7 +1175,7 @@ def _orientation_charts(h5, table, np) -> list[dict[str, Any]]:
                         ),
                     }
                 )
-        except Exception:  # noqa: BLE001
+        except Exception:
             continue
         if len(charts) >= 2:
             return charts

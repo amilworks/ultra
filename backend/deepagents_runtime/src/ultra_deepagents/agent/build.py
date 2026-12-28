@@ -10,6 +10,7 @@ from typing import Any
 from deepagents import (
     GeneralPurposeSubagentProfile,
     HarnessProfile,
+    SubAgent,
     create_deep_agent,
     register_harness_profile,
 )
@@ -143,7 +144,7 @@ def _build_tools_and_helpers(
     *,
     model: BaseChatModel,
     attempt_ledger: UltraAttemptLedgerMiddleware | None,
-) -> tuple[list[Any], list[dict[str, Any]]]:
+) -> tuple[list[Any], list[SubAgent]]:
     """The tools of the coordinator, and the helpers with their own."""
     groups = build_tools(context, settings)
     vision_tools: list[Any] = []

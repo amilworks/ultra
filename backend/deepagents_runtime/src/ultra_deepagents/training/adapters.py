@@ -85,7 +85,7 @@ class ModelAdapter(abc.ABC):
         self,
         weights_uri: str,
         gold_manifest: dict[str, Any],
-        slice: str | None = None,  # noqa: A002 - the plan-3.5 contract name
+        slice: str | None = None,  # the plan-3.5 contract name
         *,
         job_id: str,
     ) -> dict[str, Any]:

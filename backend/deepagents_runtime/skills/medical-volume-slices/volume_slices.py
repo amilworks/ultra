@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from contextlib import suppress
 from pathlib import Path
 
 import numpy as np
@@ -114,10 +115,8 @@ def _sitk_to_ras(image):
     import SimpleITK as sitk  # noqa: N813
 
     # DICOMOrient to RAS gives a consistent anatomical layout; array is (z,y,x).
-    try:
+    with suppress(Exception):
         image = sitk.DICOMOrient(image, "RAS")
-    except Exception:
-        pass
     arr = sitk.GetArrayFromImage(image).astype(np.float32)  # (z, y, x)
     arr = np.transpose(arr, (2, 1, 0))  # -> (x, y, z) to match nibabel RAS convention
     sp = image.GetSpacing()  # (x, y, z)
@@ -192,7 +191,7 @@ def _pick_indices(volume: np.ndarray, axis: int, n: int):
     a, b = lo + int(0.10 * span), hi - int(0.10 * span)
     if b <= a:
         a, b = lo, hi
-    return sorted({int(round(x)) for x in np.linspace(a, b, n)})
+    return sorted({round(x) for x in np.linspace(a, b, n)})
 
 
 _PLANE_AXIS = {"sagittal": 0, "coronal": 1, "axial": 2}  # canonical RAS axes (R, A, S)
@@ -234,8 +233,8 @@ def _render(slice2d_u8: np.ndarray, plane: str, world_mm: float, spacing, *,
     h, w = im.size[1], im.size[0]
     phys_h, phys_w = h * sp_h, w * sp_w
     scale = target / max(phys_h, phys_w)
-    new_w = max(1, int(round(phys_w * scale)))
-    new_h = max(1, int(round(phys_h * scale)))
+    new_w = max(1, round(phys_w * scale))
+    new_h = max(1, round(phys_h * scale))
     im = im.resize((new_w, new_h), Image.LANCZOS)
     # thin caption bar so the VLM knows the plane/level/orientation
     bar = 22

@@ -38,7 +38,7 @@ from ultra_deepagents.imaging.errors import (
     decoding,
 )
 
-__all__ = ["NgffError", "NgffLevel", "NgffChannel", "NgffImage", "open_ngff", "is_ome_zarr"]
+__all__ = ["NgffChannel", "NgffError", "NgffImage", "NgffLevel", "is_ome_zarr", "open_ngff"]
 
 # Canonical dimension order Ultra's viewer-info uses.
 _CANONICAL = ("t", "c", "z", "y", "x")
@@ -354,15 +354,8 @@ class NgffImage:
             sel[canonical] = self._validated_axis_index(canonical, value, size)
         sel["y"] = y
         sel["x"] = x
-        index: list[Any] = []
-        for axis in self.axes:
-            if axis in ("y", "x"):
-                index.append(sel[axis])
-            elif axis in sel:
-                index.append(sel[axis])
-            else:
-                index.append(0)  # an unexpected extra axis: take its first element
-        return tuple(index)
+        # Of an unexpected extra axis, take the first element.
+        return tuple(sel.get(axis, 0) for axis in self.axes)
 
     def _validate_full_plane_read(self, level: int) -> None:
         height, width = self.level_yx(level)
@@ -591,7 +584,7 @@ class NgffImage:
         except SourceTooLargeError:
             self._intensity_range_status = "unknown_budget_exceeded"
             return None
-        except Exception:  # noqa: BLE001 - metadata is best-effort, never fatal
+        except Exception:  # metadata is best-effort, never fatal
             self._intensity_range_status = "unknown_read_error"
             return None
         self._intensity_range = (lo, hi)
@@ -1086,7 +1079,7 @@ def _transform_vector(
         parameter_path = _validated_dataset_path(transform.get("path"), context=context)
         try:
             parameter_array = group[parameter_path]
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise NgffError(
                 f"{context}.path does not resolve to a transformation parameter array"
             ) from exc
@@ -1096,7 +1089,7 @@ def _transform_vector(
         try:
             _check_chunk_size(parameter_array, name=f"{context}.path")
             raw_vector = _read_array(parameter_array, (slice(None),))[0].tolist()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise NgffError(f"could not read {context}.path parameter array") from exc
 
     if len(raw_vector) != ndim:
@@ -1195,7 +1188,7 @@ def open_ngff(path: str, *, multiscale: int | str | None = None) -> NgffImage:
     """
     try:
         import zarr
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         raise NgffError(f"zarr is not installed: {exc!r}") from exc
 
     if not stat.S_ISDIR(os.stat(path).st_mode):
@@ -1211,10 +1204,10 @@ def open_ngff(path: str, *, multiscale: int | str | None = None) -> NgffImage:
     group: Any
     try:
         group = zarr.open_group(path, mode="r")
-    except Exception:  # noqa: BLE001 - fall back to generic open
+    except Exception:  # fall back to generic open
         try:
             group = zarr.open(path, mode="r")
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise NgffError(f"zarr could not open {path!r}: {exc!r}") from exc
 
     ms, selected_index = _select_multiscale(multiscales, multiscale)
@@ -1243,11 +1236,11 @@ def open_ngff(path: str, *, multiscale: int | str | None = None) -> NgffImage:
         seen_paths.add(dpath)
         try:
             arr = group if dpath == "" and hasattr(group, "shape") else group[dpath]
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise NgffError(f"missing multiscale level {dpath!r} in {path!r}: {exc!r}") from exc
         try:
             shape = tuple(int(s) for s in arr.shape)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise NgffError(f"multiscale level {dpath!r} is not a readable Zarr array") from exc
         if any(size <= 0 for size in shape):
             raise NgffError(f"multiscale level {dpath!r} has a non-positive dimension")

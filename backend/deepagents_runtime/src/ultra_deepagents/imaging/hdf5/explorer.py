@@ -84,13 +84,13 @@ def _walk_tree(h5: Any) -> tuple[list[dict[str, Any]], dict[str, int], bool, int
         attrs_count = 0
         try:
             attrs_count = len(obj.attrs)
-        except Exception:  # noqa: BLE001
+        except Exception:
             attrs_count = 0
         if _is_group(obj):
             state["groups"] += 1
             try:
                 child_count = len(obj)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 child_count = 0
             children: list[dict[str, Any]] = []
             for key in _bounded_child_names(obj):
@@ -127,7 +127,7 @@ def _walk_tree(h5: Any) -> tuple[list[dict[str, Any]], dict[str, int], bool, int
             try:
                 dt = obj.dtype
                 shape = _shape(obj)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 dt, shape = None, ()
             kind = None
             if dt is not None and _has_own_values(obj):
@@ -155,7 +155,7 @@ def _walk_tree(h5: Any) -> tuple[list[dict[str, Any]], dict[str, int], bool, int
     tree: list[dict[str, Any]] = []
     try:
         root_child_count = len(h5)
-    except Exception:  # noqa: BLE001
+    except Exception:
         root_child_count = 0
     for key in _bounded_child_names(h5):
         child = _hard_child(h5, key)
@@ -228,7 +228,7 @@ def build_hdf5_viewer_info(
         # POSIX file lock can wedge the open in an uninterruptible syscall.
         # We only ever open read-only, so the writer-coordination lock is moot.
         h5 = h5py.File(path, "r", locking=False)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         top["hdf5"] = _unsupported_hdf5(f"could not open as HDF5: {exc}")
         return top
 
@@ -271,7 +271,7 @@ def build_hdf5_viewer_info(
                             "Y": int(vol["py"]),
                             "X": int(vol["px"]),
                         }
-            except Exception:  # noqa: BLE001 - axis sizes are advisory
+            except Exception:  # axis sizes are advisory
                 pass
 
         limitations: list[str] = []
@@ -306,14 +306,11 @@ def build_hdf5_viewer_info(
         }
         top["hdf5"] = hdf5_block
         return top
-    except Exception as exc:  # noqa: BLE001 - any walk failure degrades to metadata-only
+    except Exception as exc:  # any walk failure degrades to metadata-only
         top["hdf5"] = _unsupported_hdf5(f"could not read HDF5 structure: {exc}")
         return top
     finally:
-        try:
-            h5.close()
-        except Exception:  # noqa: BLE001
-            pass
+        _safe_close(h5)
 
 
 def _unsupported_hdf5(reason: str) -> dict[str, Any]:
@@ -350,7 +347,7 @@ def dataset_summary(path: str, dataset_path: str, *, file_id: str = "") -> dict[
         element_count = int(np.prod(shape)) if shape else 1
         try:
             itemsize = int(dt.itemsize)
-        except Exception:  # noqa: BLE001
+        except Exception:
             itemsize = 0
         estimated_bytes = itemsize * element_count if itemsize else None
 
@@ -643,5 +640,5 @@ def _sample_values_excerpt(dset: Any, dt: Any, shape: tuple[int, ...]) -> Any:
         if _is_compound(dt):
             return [_compound_row_to_dict(dt, row) for row in (values if shape else [values])]
         return _to_jsonable(values)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None

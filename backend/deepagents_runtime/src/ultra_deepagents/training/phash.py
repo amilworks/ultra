@@ -30,7 +30,7 @@ PHASH_KERNEL = "phash64/goldgate-dct@1/gray-lanczos32-dct8x8-median-ex-dc"
 def _dct_matrix(n: int) -> np.ndarray:
     k = np.arange(n).reshape(-1, 1)
     i = np.arange(n).reshape(1, -1)
-    matrix = np.sqrt(2.0 / n) * np.cos(np.pi * (2 * i + 1) * k / (2.0 * n))
+    matrix: np.ndarray = np.sqrt(2.0 / n) * np.cos(np.pi * (2 * i + 1) * k / (2.0 * n))
     matrix[0, :] = np.sqrt(1.0 / n)
     return matrix
 

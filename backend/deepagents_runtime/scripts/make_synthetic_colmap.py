@@ -378,7 +378,7 @@ def _allocate(counts_by_area: list[float], total: int) -> list[int]:
     if area <= 0.0 or total <= 0:
         return [0] * len(counts_by_area)
     raw = [total * value / area for value in counts_by_area]
-    counts = [int(math.floor(value)) for value in raw]
+    counts = [math.floor(value) for value in raw]
     remainder = total - sum(counts)
     # Hand the leftovers to the surfaces with the largest fractional part, largest first.
     order = sorted(range(len(raw)), key=lambda i: raw[i] - counts[i], reverse=True)
@@ -592,10 +592,8 @@ def load_ply_points(
     if not xyz_parts:
         raise SystemExit(f"{path}: read no vertices")
     xyz = np.concatenate(xyz_parts)
-    if rgb_parts:
-        rgb = np.concatenate(rgb_parts)
-    else:
-        rgb = np.full((len(xyz), 3), 160, dtype=np.uint8)
+    grey = np.full((len(xyz), 3), 160, dtype=np.uint8)
+    rgb = np.concatenate(rgb_parts) if rgb_parts else grey
     provenance = {
         "from_ply": str(path),
         "ply_element": header.element,
@@ -604,7 +602,7 @@ def load_ply_points(
         "ply_color_source": "red/green/blue"
         if has_rgb
         else ("f_dc (0.5+C0*dc)" if has_dc else "none"),
-        "sampled": int(len(xyz)),
+        "sampled": len(xyz),
     }
     return xyz, rgb, provenance
 
@@ -820,7 +818,7 @@ def build_model(
     # ---- observations, and the tracks that index into them ----------------------
     point_ids = POINT_ID_BASE + np.arange(n_points, dtype=np.int64) * POINT_ID_STRIDE
     if obs_per_image is None:
-        obs_per_image = max(1, int(math.ceil(n_points * track_target / max(cameras, 1))))
+        obs_per_image = max(1, math.ceil(n_points * track_target / max(cameras, 1)))
 
     camera_by_id = {camera.camera_id: camera for camera in camera_records}
     track_point_index: list[np.ndarray] = []
@@ -844,7 +842,7 @@ def build_model(
 
         # Real images carry far more keypoints than triangulated points; the untracked
         # ones are written with point3D_id = −1, which a reader must not treat as an id.
-        extra = int(round(take * unregistered_fraction))
+        extra = round(take * unregistered_fraction)
         obs_u = np.concatenate([u[chosen], rng.uniform(0.0, camera.width, size=extra)])
         obs_v = np.concatenate([v[chosen], rng.uniform(0.0, camera.height, size=extra)])
         obs_pid = np.concatenate([point_ids[chosen], np.full(extra, -1, dtype=np.int64)])
@@ -914,7 +912,7 @@ def build_model(
             "per_image_target": int(obs_per_image),
             "unregistered_fraction": float(unregistered_fraction),
             "total": int(sum(len(image.xys) for image in image_records)),
-            "tracked": int(len(flat_point)),
+            "tracked": len(flat_point),
             "mean_track_length": float(counts.mean()) if n_points else 0.0,
             "points_with_empty_track": int(np.count_nonzero(counts == 0)),
         },
@@ -1161,7 +1159,7 @@ def write_model(out_dir: Path, model: Model, *, rig_stubs: bool = False) -> dict
                 "forward_world": [float(value) for value in image.rotation[2]],
                 "qvec_wxyz": [float(value) for value in image.qvec],
                 "tvec": [float(value) for value in image.tvec],
-                "num_points2D": int(len(image.xys)),
+                "num_points2D": len(image.xys),
             }
             for image in model.images
         ],

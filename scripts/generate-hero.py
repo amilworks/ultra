@@ -264,7 +264,7 @@ add(
     f'<rect x="{plot_x}" y="{plot_y}" width="{plot_w}" height="{plot_h}" rx="5" fill="none" stroke="#28324a" stroke-width="1"/>'
 )
 # structure labels
-for (name, _, _), yy in zip(band_spans, ly):
+for (name, _, _), yy in zip(band_spans, ly, strict=True):
     add(
         f'<text x="{plot_x - 12}" y="{yy + 3.5}" text-anchor="end" fill="#c7d0e2" font-size="10.5" font-weight="600">{esc(name)}</text>'
     )
@@ -293,5 +293,6 @@ add("</g>")  # winclip
 
 add("</svg>")
 svg_str = "\n".join(svg)
-open(os.path.join(OUT, "bisque-ultra-hero.svg"), "w").write(svg_str)
+with open(os.path.join(OUT, "bisque-ultra-hero.svg"), "w") as handle:
+    handle.write(svg_str)
 print("wrote SVG:", len(svg_str), "bytes; raster", RW, "x", RASTER_H, "; bands", len(band_spans))

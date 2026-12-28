@@ -241,7 +241,7 @@ def _load_verified_inventory(params: dict[str, Any]) -> dict[str, Any]:
         raise LeakageCheckRefused(
             f"exclusion inventory sha mismatch: expected {expected_sha}, file is {actual_sha}"
         )
-    inventory = json.loads(raw.decode("utf-8"))
+    inventory: dict[str, Any] = json.loads(raw.decode("utf-8"))
     kernel = str(inventory.get("phash_kernel") or "")
     if kernel != PHASH_KERNEL:
         raise LeakageCheckRefused(

@@ -120,7 +120,7 @@ class SubagentFailureIsolationMiddleware(AgentMiddleware[Any, Any, Any]):
             raise  # GraphInterrupt (HITL) + other control-flow bubble-ups MUST propagate
         except (KeyboardInterrupt, asyncio.CancelledError):
             raise  # cancellation MUST propagate (BaseException, but be explicit)
-        except Exception as exc:  # noqa: BLE001 - deliberately broad: isolate ANY tool crash
+        except Exception as exc:  # deliberately broad: isolate ANY tool crash
             logger.warning(
                 "Isolated a failed '%s' tool call: %s",
                 _tool_name(request) or "?",
@@ -145,7 +145,7 @@ class SubagentFailureIsolationMiddleware(AgentMiddleware[Any, Any, Any]):
             raise
         except (KeyboardInterrupt, asyncio.CancelledError):
             raise
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             if (
                 isinstance(exc, TimeoutError)
                 and deadline is not None

@@ -159,7 +159,7 @@ def ignored_link_errors(root: Path, links: list[tuple[Path, str, Path]]) -> list
             check=False,
         )
         if result.returncode not in (0, 1):
-            return errors + ["cannot inspect ignore rules for local links"]
+            return [*errors, "cannot inspect ignore rules for local links"]
         for relative in filter(None, result.stdout.split("\0")):
             errors.extend(
                 f"{label}: local link targets an ignored path: {target}"

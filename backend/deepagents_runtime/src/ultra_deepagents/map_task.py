@@ -25,7 +25,7 @@ import logging
 import re
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 from deepagents import SubAgent
 from deepagents.middleware.subagents import create_sub_agent
@@ -75,7 +75,7 @@ class MapTaskSchema(BaseModel):
 
 
 def _compile_subagent_graphs(
-    subagents: Sequence[dict[str, Any]], model: BaseChatModel
+    subagents: Sequence[SubAgent], model: BaseChatModel
 ) -> dict[str, Any]:
     """name -> runnable for subagent specs, mirroring the task tool.
 
@@ -83,13 +83,14 @@ def _compile_subagent_graphs(
     task can never drift in how a subagent is materialized. It wants the model in
     every spec, which ``create_deep_agent`` fills in for ``task``.
     """
-    general_purpose = {
+    general_purpose: SubAgent = {
         "name": GENERAL_PURPOSE_SUBAGENT,
+        "description": "",
         "system_prompt": _GENERAL_PURPOSE_PROMPT,
         "tools": [],
     }
     return {
-        spec["name"]: create_sub_agent(cast(SubAgent, {"model": model} | spec))
+        spec["name"]: create_sub_agent({**spec, "model": spec.get("model", model)})
         for spec in (*subagents, general_purpose)
     }
 
@@ -111,7 +112,7 @@ def _safe_call_slug(tool_call_id: str | None) -> str:
 
 
 def build_map_task_tool(
-    subagents: Sequence[dict[str, Any]],
+    subagents: Sequence[SubAgent],
     *,
     model: BaseChatModel,
     workspace_dir: str | Path | None,
@@ -168,7 +169,7 @@ def build_map_task_tool(
                         if timeout > 0
                         else await invocation
                     )
-                except Exception as exc:  # noqa: BLE001 - one item must never fail the batch
+                except Exception as exc:  # one item must never fail the batch
                     logger.warning(
                         "An item of a map_task batch failed.",
                         extra={

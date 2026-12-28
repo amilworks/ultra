@@ -8,4 +8,4 @@ only the chunks a viewport needs at the chosen multiscale level. No libbioimage,
 
 from ultra_deepagents.ngff.reader import NgffError, NgffImage, open_ngff
 
-__all__ = ["NgffImage", "NgffError", "open_ngff"]
+__all__ = ["NgffError", "NgffImage", "open_ngff"]

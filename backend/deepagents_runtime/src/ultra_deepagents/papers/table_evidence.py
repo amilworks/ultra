@@ -1009,17 +1009,16 @@ def _parse_cell(
     if unit_value is not None and text_value is None:
         _fail("unit_without_text", f"{path}.unit", "a cell unit requires observed text")
 
-    if status in {
+    if (text_value is None or bbox is None) and status in {
         ObservationStatus.MODEL_OBSERVED,
         ObservationStatus.CROSS_CHECKED,
         ObservationStatus.CONFLICT,
     }:
-        if text_value is None or bbox is None:
-            _fail(
-                "observed_cell_unlocated",
-                path,
-                f"{status.value} requires non-null text and bbox_px",
-            )
+        _fail(
+            "observed_cell_unlocated",
+            path,
+            f"{status.value} requires non-null text and bbox_px",
+        )
     if status is ObservationStatus.CONFLICT and (
         numeric_value is not None or unit_value is not None
     ):

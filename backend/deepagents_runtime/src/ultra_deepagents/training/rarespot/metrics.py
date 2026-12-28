@@ -117,7 +117,7 @@ def match_operating_point(
     tp/fp/fn at the deployed conf, plus FP-per-empty-frame (which val.py cannot
     produce — its fp is back-derived at max-F1 and empty frames append nothing)."""
     id_to_name = {index: name for index, name in enumerate(class_names)}
-    per_class = {
+    per_class: dict[str, dict[str, Any]] = {
         name: {"tp": 0, "fp": 0, "fn": 0, "predicted_count": 0, "label_count": 0}
         for name in class_names
     }

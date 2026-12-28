@@ -23,11 +23,11 @@ __all__ = [
     "ExecutorManifest",
     "JobCancelled",
     "JobContext",
-    "register",
     "get_executor",
     "list_manifests",
-    "load_errors",
     "load_builtin_executors",
+    "load_errors",
+    "register",
 ]
 
 
@@ -70,6 +70,6 @@ def load_builtin_executors(only: Iterable[str] | None = None) -> None:
             # Relative to THIS package so the service works under any top-level
             # mount name (services.compute_service.* or otherwise).
             importlib.import_module(f".{stem}", package=__name__)
-        except Exception as exc:  # noqa: BLE001 - one bad executor must not sink the rest
+        except Exception as exc:  # one bad executor must not sink the rest
             _LOAD_ERRORS[stem] = f"{type(exc).__name__}: {exc}"
             logger.warning("executor module %s failed to load: %s", stem, exc)

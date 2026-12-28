@@ -91,7 +91,7 @@ def dataset_histogram(
                 discrete = True
                 vmin = float(uniq.min())
                 vmax = float(uniq.max())
-                for value, count in zip(uniq.tolist(), counts.tolist()):
+                for value, count in zip(uniq.tolist(), counts.tolist(), strict=True):
                     out_bins.append(
                         {
                             "label": str(value),
@@ -227,7 +227,7 @@ def _compound_charts(dset: Any, numeric_fields: list[str], total_rows: int) -> l
     step = max(1, math.ceil(total_rows / TABLE_CHART_MAX_ROWS))
     try:
         block = _read(dset, (slice(None, None, step),))
-    except Exception:  # noqa: BLE001
+    except Exception:
         return charts
     # Histogram of the first numeric field.
     f0 = numeric_fields[0]
@@ -250,7 +250,7 @@ def _compound_charts(dset: Any, numeric_fields: list[str], total_rows: int) -> l
                     "data": data,
                 }
             )
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     # Scatter of the first two numeric fields.
     if len(numeric_fields) >= 2:
@@ -275,7 +275,7 @@ def _compound_charts(dset: Any, numeric_fields: list[str], total_rows: int) -> l
                         "data": data,
                     }
                 )
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
     return charts
 
@@ -325,7 +325,7 @@ def _series_table(dset, name, offset, limit, np):
                     "data": data,
                 }
             )
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     return columns, rows, total_rows, 1, charts
 

@@ -123,10 +123,12 @@ def _locked(target: DerivativeTarget, name: str, *, unavailable: str) -> Iterato
 def _acquire(target: DerivativeTarget, name: str) -> int:
     while True:
         target.require_present()
-        with suppress(FileNotFoundError):
-            # Refuse a ``derived`` that leads somewhere else, but do not create it here.
-            with open_directory_chain_no_follow(target.upload_root, ("derived",)):
-                pass
+        # Refuse a ``derived`` that leads somewhere else, but do not create it here.
+        with (
+            suppress(FileNotFoundError),
+            open_directory_chain_no_follow(target.upload_root, ("derived",)),
+        ):
+            pass
         with open_directory_chain_no_follow(target.upload_root, (".locks",), create=True) as locks:
             try:
                 descriptor = os.open(

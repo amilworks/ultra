@@ -130,7 +130,7 @@ class SpectralInstabilityScorer:
         rows: list[int] = []
         cols: list[int] = []
         scores: list[float] = []
-        for r, c in zip(row_ind, col_ind):
+        for r, c in zip(row_ind, col_ind, strict=True):
             if r < iou_np.shape[0] and c < iou_np.shape[1] and float(iou_np[r, c]) >= float(threshold):
                 rows.append(int(r))
                 cols.append(int(c))
@@ -161,8 +161,8 @@ class SpectralInstabilityScorer:
             threshold=self.config.match_iou_thresh,
         )
         matched_count = int(orig_idx.numel())
-        lost = float(max(int(len(pred_orig)) - matched_count, 0))
-        new = float(max(int(len(pred_filt)) - matched_count, 0))
+        lost = float(max(len(pred_orig) - matched_count, 0))
+        new = float(max(len(pred_filt) - matched_count, 0))
 
         class_jitter = 0.0
         spatial_jitter = 0.0
@@ -328,8 +328,8 @@ def score_spectral_instability(
                         "file_path": str(raw_path),
                         "score": float(breakdown["score"]),
                         "normalized_score": float(breakdown["normalized_score"]),
-                        "original_detection_count": int(len(original)),
-                        "filtered_detection_count": int(len(filtered)),
+                        "original_detection_count": len(original),
+                        "filtered_detection_count": len(filtered),
                         "lost_detection_count": int(breakdown["lost"]),
                         "new_detection_count": int(breakdown["new"]),
                         "matched_detection_count": int(breakdown["matched"]),
@@ -431,7 +431,7 @@ def render_spectral_plots(
     for label, values, color in components:
         if any(value > 0.0 for value in values):
             ax.barh(labels, values, left=left, label=label, color=color, alpha=0.9)
-            left = [base + value for base, value in zip(left, values)]
+            left = [base + value for base, value in zip(left, values, strict=True)]
     ax.set_title("What drives the stability score")
     ax.set_xlabel("Weighted instability contribution")
     ax.grid(axis="x", linestyle="--", alpha=0.25)

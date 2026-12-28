@@ -30,9 +30,9 @@ from ultra_deepagents.imaging.view_facts import (
 )
 
 __all__ = [
-    "build_viewer_info",
-    "build_tile_scheme",
     "build_channels",
+    "build_tile_scheme",
+    "build_viewer_info",
 ]
 
 
@@ -66,7 +66,7 @@ def _parse_color(raw: Any) -> str | None:
         rgb = [max(0, min(255, round(value * scale))) for value in values]
     except (ValueError, OverflowError):
         return None
-    return "#" + bytes((rgb + [0, 0])[:3]).hex()
+    return "#" + bytes([*rgb, 0, 0][:3]).hex()
 
 
 def build_tile_scheme(meta: dict[str, Any]) -> dict[str, Any] | None:

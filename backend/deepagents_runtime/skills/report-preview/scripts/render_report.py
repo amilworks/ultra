@@ -108,7 +108,7 @@ def main(argv: list[str]) -> int:
     with sync_playwright() as p:
         try:
             browser = p.chromium.launch(args=["--disable-gpu"])
-        except Exception as error:  # noqa: BLE001 - single actionable message
+        except Exception as error:  # single actionable message
             print(
                 "render_report: chromium failed to launch: "
                 f"{error}. Preview unavailable in this sandbox.",

@@ -316,7 +316,8 @@ class BisqueFrameSource:
 
     def _get(self, url: str) -> bytes:
         with self._open(url) as response:
-            return response.read()
+            content: bytes = response.read()
+        return content
 
     def _download(self, url: str, destination: Path) -> None:
         partial = destination.with_name(destination.name + ".part")

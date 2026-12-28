@@ -46,7 +46,7 @@ def compute_service_client() -> Any | None:
             ComputeServiceClient,
             ComputeServiceConfig,
         )
-    except Exception:  # noqa: BLE001 - httpx absent on the service image
+    except Exception:  # httpx absent on the service image
         return None
     config = ComputeServiceConfig.from_env()
     return ComputeServiceClient(config) if config is not None else None
@@ -108,7 +108,7 @@ def _seed_yolov5_font(config_dir: Path) -> None:
 def evaluate(
     weights_uri: str,
     gold_manifest: dict[str, Any],
-    slice: str | None = None,  # noqa: A002 - plan-3.5 contract name
+    slice: str | None = None,  # plan-3.5 contract name
     *,
     job_id: str,
 ) -> dict[str, Any]:
@@ -133,7 +133,7 @@ def evaluate(
 def evaluate_local(
     weights_uri: str,
     gold_manifest: dict[str, Any],
-    slice: str | None = None,  # noqa: A002 - plan-3.5 contract name
+    slice: str | None = None,  # plan-3.5 contract name
 ) -> dict[str, Any]:
     """Two-pass kernel (``yolov5_two_pass/v1``): val.py at conf 0.001 per
     populated slice (curve metrics), the production detect path at the

@@ -23,5 +23,10 @@ platform = "linux"
 warn_return_any = true
 warn_unused_configs = true
 
+[[tool.mypy.overrides]]
+# They bring no types, or they are installed only in the images.
+module = ["h5py.*", "libbioimage.*", "matplotlib.*", "torch.*", "torchvision.*"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

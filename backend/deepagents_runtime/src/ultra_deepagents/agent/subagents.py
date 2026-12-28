@@ -7,7 +7,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any
 
-from deepagents import FilesystemPermission
+from deepagents import FilesystemPermission, SubAgent
 from langchain.agents.middleware.types import AgentMiddleware
 from langchain_core.tools import BaseTool
 
@@ -361,9 +361,9 @@ def build_subagents(
     permissions: Sequence[FilesystemPermission] = (),
     skills_sources: Sequence[str] = (),
     attempt_ledger: AgentMiddleware[Any, Any, Any] | None = None,
-) -> list[dict[str, Any]]:
+) -> list[SubAgent]:
     """The helpers in the form that ``create_deep_agent`` expects."""
-    subagents: list[dict[str, Any]] = []
+    subagents: list[SubAgent] = []
     for spec in specs:
         middleware: list[Any] = build_deepagents_07_middleware(
             backend=backend, permissions=permissions
@@ -374,7 +374,7 @@ def build_subagents(
             for name, text in spec.tool_instructions.items()
             if name in {tool.name for tool in subagent_tools}
         ]
-        subagent: dict[str, Any] = {
+        subagent: SubAgent = {
             "name": spec.name,
             "description": spec.description,
             "system_prompt": "\n".join([spec.system_prompt, *instructions]),

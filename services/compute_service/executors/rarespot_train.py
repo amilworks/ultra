@@ -107,7 +107,7 @@ class RareSpotTrainExecutor:
         tail: list[str] = []
         # start_new_session=True -> the child is a process-group leader so cancel
         # (ctx._kill_processes -> killpg) tears down its DataLoader workers too.
-        process = subprocess.Popen(  # noqa: S603 - argv is built from a fixed recipe
+        process = subprocess.Popen(  # argv is built from a fixed recipe
             command,
             cwd=str(YOLOV5_PATH),
             env=env,
@@ -128,7 +128,7 @@ class RareSpotTrainExecutor:
         def _watchdog() -> None:
             while not watchdog_stop.wait(2.0):
                 if ctx.cancelled or time.monotonic() > deadline:
-                    ctx._kill_processes()  # noqa: SLF001
+                    ctx._kill_processes()
                     return
 
         watchdog = threading.Thread(
@@ -172,7 +172,7 @@ class RareSpotTrainExecutor:
             # process group (escalating SIGTERM->SIGKILL) BEFORE reaping so
             # process.wait() can never block here. On a normal EOF this is a no-op.
             if process.poll() is None:
-                ctx._kill_processes()  # noqa: SLF001
+                ctx._kill_processes()
             returncode = process.wait()
             watchdog.join(timeout=5)
 

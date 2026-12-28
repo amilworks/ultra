@@ -48,7 +48,7 @@ def _stratified_indices(size: int, count: int) -> list[int]:
     if count == size:
         return list(range(size))
     return sorted(
-        {min(size - 1, max(0, int(round(i * (size - 1) / (count - 1))))) for i in range(count)}
+        {min(size - 1, max(0, round(i * (size - 1) / (count - 1)))) for i in range(count)}
     )
 
 
@@ -88,8 +88,8 @@ def _plane_sample_regions(
     )
     regions: list[tuple[int, int, int, int] | None] = []
     for y_frac, x_frac in anchors:
-        y0 = min(max(0, int(round(source.y * y_frac - crop_h / 2))), source.y - crop_h)
-        x0 = min(max(0, int(round(source.x * x_frac - crop_w / 2))), source.x - crop_w)
+        y0 = min(max(0, round(source.y * y_frac - crop_h / 2)), source.y - crop_h)
+        x0 = min(max(0, round(source.x * x_frac - crop_w / 2)), source.x - crop_w)
         regions.append((y0, y0 + crop_h, x0, x0 + crop_w))
     return regions
 

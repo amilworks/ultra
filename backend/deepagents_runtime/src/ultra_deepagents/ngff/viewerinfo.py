@@ -18,7 +18,7 @@ from ultra_deepagents.imaging.view_facts import (
 )
 from ultra_deepagents.ngff.reader import NgffImage
 
-__all__ = ["build_ngff_viewer_info", "build_ngff_tile_scheme"]
+__all__ = ["build_ngff_tile_scheme", "build_ngff_viewer_info"]
 
 # Above this long-edge (level 0), advertise a multiscale tile_scheme so Lens uses the bounded
 # DeepZoom /tile path instead of reading a whole (gigapixel) plane via /slice. Smaller images

@@ -15,7 +15,7 @@ import os
 import re
 from dataclasses import dataclass
 
-__all__ = ["SpecialFormat", "SPECIAL_FORMATS", "detect_by_name", "detect_by_dir", "detect"]
+__all__ = ["SPECIAL_FORMATS", "SpecialFormat", "detect", "detect_by_dir", "detect_by_name"]
 
 
 @dataclass(frozen=True)

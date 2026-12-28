@@ -73,7 +73,7 @@ def create_app() -> FastAPI:
     app = image_app("ultra-ngff-service")
 
     @app.get("/healthz")
-    async def healthz() -> dict[str, Any]:  # noqa: D401
+    async def healthz() -> dict[str, Any]:
         return {
             "status": "ok",
             "service": "ngff",

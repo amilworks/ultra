@@ -23,7 +23,7 @@ def _env_int(name: str, default: int) -> int:
         return default
     try:
         return int(raw)
-    except ValueError as exc:  # noqa: TRY003
+    except ValueError as exc:
         raise RuntimeError(f"{name} must be an integer, got {raw!r}") from exc
 
 

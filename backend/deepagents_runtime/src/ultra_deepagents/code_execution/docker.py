@@ -15,9 +15,10 @@ import time
 import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import IO, TYPE_CHECKING
 
 from deepagents.backends.protocol import (
     EditResult,
@@ -496,16 +497,12 @@ class DockerSandboxBackend(BaseSandbox):
     def _emit_execute_progress(self, event: ExecuteProgressEvent) -> None:
         payload = event.to_payload()
         if self._progress_callback is not None:
-            try:
+            with suppress(Exception):
                 self._progress_callback(payload)
-            except Exception:
-                pass
         sink = current_execute_progress_sink()
         if sink is not None:
-            try:
+            with suppress(Exception):
                 sink(event)
-            except Exception:
-                pass
 
     def write(self, file_path: str, content: str) -> WriteResult:
         """Write a text file from here. The library would start a container to make its folder."""
@@ -709,15 +706,13 @@ def _run_command_with_progress(
             pending_line_count += 1
 
     if has_to_end:
-        try:
+        with suppress(OSError):
             process.kill()
-        except OSError:
-            pass
         process.wait(timeout=5)
         _join_readers(readers)
         raise subprocess.TimeoutExpired(
             cmd=command,
-            timeout=timeout,
+            timeout=timeout or 0,
             output="".join(stdout_parts),
             stderr="".join(stderr_parts),
         )
@@ -735,14 +730,14 @@ def _run_command_with_progress(
 
 def _drain_process_stream(
     stream_name: str,
-    stream: object,
+    stream: IO[str] | None,
     output_queue: queue.Queue[tuple[str, str | None]],
 ) -> None:
     try:
         if stream is None:
             return
         for line in stream:
-            output_queue.put((stream_name, str(line)))
+            output_queue.put((stream_name, line))
     finally:
         output_queue.put((stream_name, None))
 
@@ -765,7 +760,7 @@ def _progress_line_text(line: str, limit: int) -> str:
 _MIN_REQUESTED_TIMEOUT_SECONDS = 10
 
 
-def resolve_execute_timeout(requested: object, ceiling: int) -> int:
+def resolve_execute_timeout(requested: int | float | str | None, ceiling: int) -> int:
     """Effective wall-clock bound for one execute call, in seconds (0 = none).
 
     The model's per-call timeout is a SHRINK-ONLY hint: the operator ceiling
@@ -838,7 +833,7 @@ def translate_shell_timeout_prefix(command: str) -> tuple[str, int] | None:
         # Nested/chained wrappers stay on the rejection path.
         return None
     seconds = float(match.group("duration")) * _SHELL_TIMEOUT_UNIT_SECONDS[match.group("unit")]
-    return inner, int(math.ceil(seconds))
+    return inner, math.ceil(seconds)
 
 
 # Recursive filesystem searches are only ever legitimate under the run's own mounts.

@@ -287,7 +287,7 @@ def _run_git(
     what: str,
 ) -> str:
     try:
-        proc = subprocess.run(  # noqa: S603 - args are a fixed list, never shell-interpolated
+        proc = subprocess.run(  # args are a fixed list, never shell-interpolated
             cmd,
             env=env,
             cwd=str(cwd),

@@ -105,6 +105,7 @@ def _register_bundled_fonts() -> str:
     """
     try:
         import os
+
         from matplotlib import font_manager
     except Exception:
         return "DejaVu Sans"

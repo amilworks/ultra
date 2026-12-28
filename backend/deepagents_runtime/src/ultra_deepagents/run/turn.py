@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from openai import APIConnectionError
@@ -51,7 +51,7 @@ class TurnResult:
     # All that the coordinator wrote, also between its tool calls, and what came after the last.
     streamed_text: str = ""
     text_after_tools: str = ""
-    usage: TokenUsage = TokenUsage()
+    usage: TokenUsage = field(default_factory=TokenUsage)
     # The agent called for subagents, and none of them did its work.
     delegation_failed: bool = False
     # Why the turn ended early.

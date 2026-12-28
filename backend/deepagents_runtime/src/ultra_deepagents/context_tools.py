@@ -650,10 +650,8 @@ def _public_selected_resource_metadata(value: Any) -> dict[str, Any]:
 def _bounded_metadata_string(value: Any, max_length: int) -> str:
     if not isinstance(value, str):
         return ""
-    value = value.strip()
-    if not value or len(value) > max_length:
-        return ""
-    return value
+    text = value.strip()
+    return text if len(text) <= max_length else ""
 
 
 def _bounded_metadata_scalar(value: Any, *, max_string: int) -> Any | None:

@@ -337,11 +337,13 @@ func writeStrictDerivativeForTest(
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(
-		filepath.Join(derivedDir, derivedPyramidManifestName(record.FileID)),
-		manifestBytes,
-		0o644,
-	); err != nil {
+	// A new file takes the place of the old one, as in the image worker. Linux could give two writes to one file the
+	// same time.
+	staged := filepath.Join(derivedDir, "staged.json")
+	if err := os.WriteFile(staged, manifestBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(staged, filepath.Join(derivedDir, derivedPyramidManifestName(record.FileID))); err != nil {
 		t.Fatal(err)
 	}
 	return artifactPath

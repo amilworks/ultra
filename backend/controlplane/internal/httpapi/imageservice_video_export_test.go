@@ -277,6 +277,10 @@ func TestDownloadVideoExportRejectsChangedSourceGeneration(t *testing.T) {
 	if err := os.WriteFile(sourcePath, bytes.Repeat([]byte{'x'}, len(sourceBytes)), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// Linux could give it the time of the first write.
+	if err := os.Chtimes(sourcePath, time.Unix(1, 0), time.Unix(1, 0)); err != nil {
+		t.Fatal(err)
+	}
 	changedRequest := httptest.NewRequest(http.MethodGet, downloadPath, nil)
 	setProxyOwnerHeaders(changedRequest)
 	changedResponse := httptest.NewRecorder()

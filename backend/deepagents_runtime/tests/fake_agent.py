@@ -242,7 +242,7 @@ class Checkpointer:
     def clear_thread(self, run_id: str) -> None:
         self.calls.append(("clear", run_id))
 
-    async def delete_thread(self, run_id: str) -> None:
+    async def adelete_thread(self, run_id: str) -> None:
         self.calls.append(("delete", run_id))
 
     async def gc(self, retention_seconds: int) -> int:

@@ -437,7 +437,7 @@ def test_postgres_checkpoint_store_round_trips_durable_resume():
                 hydrated = await saver2.hydrate(run_id)
                 app2 = _build_crashing_graph(side_effects, crash_armed).compile(checkpointer=saver2)
                 result = await app2.ainvoke(None, config)
-                await saver2.delete_thread(run_id)
+                await saver2.adelete_thread(run_id)
                 return {"crashed": crashed, "hydrated": hydrated, "result": result}
             finally:
                 await store2.close()
@@ -462,7 +462,7 @@ def test_postgres_checkpoint_store_round_trips_durable_resume():
     assert side_effects.count("C") == 1
 
 
-def test_durable_checkpointer_delete_thread_removes_runtime_and_durable_row():
+def test_durable_checkpointer_adelete_thread_removes_runtime_and_durable_row():
     store = InMemoryCheckpointStateStore()
     saver = DurableCheckpointer(store, persist_debounce_seconds=0.0)
     config = run_graph_config("run-del", recursion_limit=50)
@@ -472,7 +472,7 @@ def test_durable_checkpointer_delete_thread_removes_runtime_and_durable_row():
         await app.ainvoke({"steps": []}, config)
         await saver.flush()
         durable_before = await store.load("run-del")
-        await saver.delete_thread("run-del")
+        await saver.adelete_thread("run-del")
         return {
             "durable_before": durable_before,
             "durable_after": await store.load("run-del"),
@@ -489,9 +489,9 @@ def test_durable_checkpointer_delete_thread_removes_runtime_and_durable_row():
     assert outcome["dirty_after"] is False
 
 
-def test_durable_checkpointer_delete_thread_cancels_pending_persist_no_resurrection():
+def test_durable_checkpointer_adelete_thread_cancels_pending_persist_no_resurrection():
     # A long debounce means the scheduled persist is still pending when we delete;
-    # delete_thread must cancel it so a late write can't recreate the row.
+    # adelete_thread must cancel it so a late write can't recreate the row.
     store = InMemoryCheckpointStateStore()
     saver = DurableCheckpointer(store, persist_debounce_seconds=5.0)
     config = run_graph_config("run-race", recursion_limit=50)
@@ -500,7 +500,7 @@ def test_durable_checkpointer_delete_thread_cancels_pending_persist_no_resurrect
         app = _build_crashing_graph([], {"v": False}).compile(checkpointer=saver)
         await app.ainvoke({"steps": []}, config)
         assert "run-race" in saver._persist_tasks  # a persist is pending
-        await saver.delete_thread("run-race")
+        await saver.adelete_thread("run-race")
         await asyncio.sleep(0.05)  # give any uncancelled task a chance to fire
         return await store.load("run-race")
 

@@ -12,7 +12,7 @@ import time
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from nats.aio.client import Client
 from nats.js.api import AckPolicy, ConsumerConfig
@@ -49,6 +49,9 @@ from ultra_deepagents.worker.heartbeat import Heartbeat
 from ultra_deepagents.worker.lease import LeaseKeepalive, renewal_interval
 from ultra_deepagents.worker.loop import Ack, Delivery, Drop, Outcome, Retry, WorkerLoop, finish
 from ultra_deepagents.worker.process import run_worker
+
+if TYPE_CHECKING:
+    from ultra_deepagents.checkpointing import DurableCheckpointer
 
 logger = logging.getLogger(__name__)
 
@@ -227,7 +230,7 @@ class NATSDeepAgentsWorker:
         )
         self._active_tasks: dict[str, asyncio.Task[Outcome]] = {}
         self._canceled_run_reasons: dict[str, str] = {}
-        self._checkpointer: Any | None = None
+        self._checkpointer: DurableCheckpointer | None = None
         self._checkpointer_init_lock = asyncio.Lock()
 
     async def run_forever(self) -> None:
@@ -571,7 +574,7 @@ class NATSDeepAgentsWorker:
         else:
             await self._release_checkpointer_thread(run_id)
 
-    async def _ensure_checkpointer(self) -> Any | None:
+    async def _ensure_checkpointer(self) -> DurableCheckpointer | None:
         """Lazily build the durable run checkpointer. Returns None when
         checkpointing is disabled or no control-plane database is configured,
         which preserves the prior restart-from-scratch behavior."""
@@ -618,13 +621,7 @@ class NATSDeepAgentsWorker:
         if checkpointer is None:
             return
         try:
-            delete_thread = getattr(checkpointer, "delete_thread", None)
-            if delete_thread is not None:
-                await delete_thread(run_id)
-                return
-            clear_thread = getattr(checkpointer, "clear_thread", None)
-            if clear_thread is not None:
-                clear_thread(run_id)
+            await checkpointer.adelete_thread(run_id)
         except Exception:
             logger.warning(
                 "Checkpoint cleanup failed; continuing after terminal run.",
@@ -644,23 +641,13 @@ class NATSDeepAgentsWorker:
         if checkpointer is None:
             return
         try:
-            flush = getattr(checkpointer, "flush", None)
-            if flush is None:
-                logger.warning(
-                    "Checkpoint release cannot confirm durable persistence; retaining worker-local state.",
-                    extra={"run_id": run_id},
-                )
-                return
-            persisted = await flush(run_id)
-            if persisted is not True:
+            if not await checkpointer.flush(run_id):
                 logger.warning(
                     "Checkpoint flush was not confirmed; retaining worker-local state.",
                     extra={"run_id": run_id},
                 )
                 return
-            clear_thread = getattr(checkpointer, "clear_thread", None)
-            if clear_thread is not None:
-                clear_thread(run_id)
+            checkpointer.clear_thread(run_id)
         except Exception:
             logger.warning(
                 "Checkpoint release failed; retaining worker-local resume state.",

@@ -495,23 +495,21 @@ class DurableCheckpointer(InMemorySaver):
         The durable state store is intentionally left untouched so a later
         redelivery or inspection can hydrate the run again if needed. To also
         drop the durable row (a terminal run that will never resume), use
-        :meth:`delete_thread`.
+        :meth:`adelete_thread`.
         """
         thread_id = str(thread_id or "").strip()
         if not thread_id:
             return
         self.storage.pop(thread_id, None)
-        for key in list(self.blobs.keys()):
-            if key and key[0] == thread_id:
-                self.blobs.pop(key, None)
-        for key in list(self.writes.keys()):
-            if key and key[0] == thread_id:
-                self.writes.pop(key, None)
+        for blob in [key for key in self.blobs if key[0] == thread_id]:
+            del self.blobs[blob]
+        for write in [key for key in self.writes if key[0] == thread_id]:
+            del self.writes[write]
         self._hydrated.discard(thread_id)
         self._mutation_generation.pop(thread_id, None)
         self._persisted_generation.pop(thread_id, None)
 
-    async def delete_thread(self, thread_id: str) -> None:
+    async def adelete_thread(self, thread_id: str) -> None:
         """Drop a terminal run's in-memory slice AND its durable row.
 
         Called on terminal ack (succeeded/failed/canceled): the run will never be

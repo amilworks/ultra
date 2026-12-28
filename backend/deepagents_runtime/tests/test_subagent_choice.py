@@ -18,8 +18,6 @@ PAPERS = ["literature-reviewer"]
 def _settings(**overrides) -> RuntimeSettings:
     return RuntimeSettings(
         **{
-            "openai_base_url": "http://model.test/v1",
-            "openai_model": "deepseek_v4",
             "qwen_vlm_enabled": True,
             "qwen_vlm_base_url": "http://vision.test/v1",
             "qwen_vlm_api_key": "key",

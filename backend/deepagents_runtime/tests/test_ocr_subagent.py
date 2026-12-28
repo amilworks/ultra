@@ -25,8 +25,6 @@ class _NamedTool:
 
 def _vision_settings(**overrides) -> RuntimeSettings:
     settings = {
-        "openai_base_url": "http://example.test/v1",
-        "openai_model": "test-model",
         "qwen_vlm_enabled": True,
         "qwen_vlm_base_url": "http://vlm.example.test/v1",
         "qwen_vlm_api_key": "test-key",

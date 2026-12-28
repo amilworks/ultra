@@ -23,6 +23,8 @@ from ultra_deepagents.worker.loop import WorkerLoop
 
 
 async def until(condition: Callable[[], object]) -> None:
+    """Wait for this, but not for longer than five seconds."""
+
     async def wait() -> None:
         while not condition():
             await asyncio.sleep(0.005)
@@ -73,7 +75,10 @@ class NATS:
         self.connections: list[Connection] = []
         # nats-py ends a request that brought no job with this one or with its own subclass.
         self.no_job: type[Exception] = asyncio.TimeoutError
+        self.takes_events = True
         self.published: list[Any] = []
+        # JetStream stores one of the messages that have the same ID.
+        self.message_ids: list[str | None] = []
         self._subscribers: dict[str, Callable[[Any], Awaitable[None]]] = {}
 
     async def connect(self, _url: str, **_options: Any) -> Connection:
@@ -133,8 +138,13 @@ class Connection:
         self._server._subscribers[subject] = cb
         return self
 
-    async def publish(self, _subject: str, payload: bytes, **_options: Any) -> None:
+    async def publish(
+        self, _subject: str, payload: bytes, headers: dict[str, str] | None = None, **_options: Any
+    ) -> None:
+        if not self._server.takes_events:
+            raise ServiceUnavailableError
         self._server.published.append(json.loads(payload))
+        self._server.message_ids.append((headers or {}).get("Nats-Msg-Id"))
 
     async def fetch(self, batch: int, timeout: float) -> list[Message]:
         deadline = time.monotonic() + timeout
@@ -163,6 +173,10 @@ class Request:
     query: str
     body: Any
     headers: Headers
+
+
+# For ``ControlPlane.plan``: the connection ends, and the request has no answer.
+NO_ANSWER = (0, None)
 
 
 class ControlPlane(ThreadingHTTPServer):
@@ -217,6 +231,9 @@ class _ControlPlaneHandler(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or "null")
         self.server.requests.append(Request(self.command, path, query, body, self.headers))
         status, answer = self.server.answer(self.command, path)
+        if (status, answer) == NO_ANSWER:
+            self.close_connection = True
+            return
         content = json.dumps(answer).encode()
         self.send_response(status)
         self.send_header("Content-Length", str(len(content)))

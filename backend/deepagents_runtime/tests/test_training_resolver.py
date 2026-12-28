@@ -32,8 +32,6 @@ RESOLUTION = {
 def _resolver() -> ServingWeightsResolver:
     return ServingWeightsResolver(
         RuntimeSettings(
-            openai_base_url="http://model.test/v1",
-            openai_model="model",
             control_base_url="http://control.test:8088",
             control_worker_token="worker-token",
             control_status_timeout_seconds=2.0,

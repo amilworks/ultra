@@ -312,10 +312,6 @@ def test_stage_git_repo_for_analysis_text_redacts_host_paths(tmp_path: Path, mon
 # --------------------------------------------------------------------------- #
 # Registration gating + config plumbing.                                        #
 # --------------------------------------------------------------------------- #
-def _settings(**kw) -> RuntimeSettings:
-    return RuntimeSettings(openai_base_url="http://x/v1", openai_model="deepseek_v4", **kw)
-
-
 @pytest.mark.parametrize(
     "goal, expected",
     [
@@ -331,7 +327,7 @@ def test_should_register_git_tools_gates_on_goal(goal, expected, tmp_path):
         assistant_id="a", org_id="o", user_id="u", project_id="p",
         thread_id="t", run_id="r", goal=goal, workspace_root=str(tmp_path),
     )
-    assert needs_git(ctx, _settings()) is expected
+    assert needs_git(ctx, RuntimeSettings()) is expected
 
 
 def test_should_register_git_tools_respects_disable_flag(tmp_path):
@@ -340,11 +336,11 @@ def test_should_register_git_tools_respects_disable_flag(tmp_path):
         thread_id="t", run_id="r", goal="clone https://github.com/o/r",
         workspace_root=str(tmp_path),
     )
-    assert needs_git(ctx, _settings(git_staging_enabled=False)) is False
+    assert needs_git(ctx, RuntimeSettings(git_staging_enabled=False)) is False
 
 
 def test_git_staging_config_from_settings():
-    cfg = git_staging_config(_settings(
+    cfg = git_staging_config(RuntimeSettings(
         git_staging_allowed_hosts=("github.com", "gitlab.com"),
         git_staging_max_bytes=123,
         git_staging_timeout_seconds=45,

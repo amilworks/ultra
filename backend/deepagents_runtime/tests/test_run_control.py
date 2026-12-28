@@ -35,8 +35,6 @@ def control() -> Iterator[ControlPlane]:
 def _settings(control_base_url: str, **changes: Any) -> RuntimeSettings:
     return RuntimeSettings(
         **{
-            "openai_base_url": "http://model.test/v1",
-            "openai_model": "model",
             "control_base_url": control_base_url,
             "control_worker_token": "token-1",
             "worker_id": "worker-1",

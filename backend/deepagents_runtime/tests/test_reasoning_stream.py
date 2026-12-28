@@ -50,7 +50,7 @@ def test_streamer_coalesces_thinking_and_closes_on_first_answer_token():
 
     asyncio.run(scenario())
 
-    kinds = [event["event_kind"] for event in published]
+    kinds = published.kinds
     assert kinds == ["trace.reasoning.delta", "trace.reasoning.delta"]
     first, second = published
     assert first["payload"]["status"] == "running"
@@ -105,7 +105,7 @@ def test_streamer_closes_round_on_model_end_before_tools():
 
     asyncio.run(scenario())
 
-    assert [event["event_kind"] for event in published] == ["trace.reasoning.delta"]
+    assert published.kinds == ["trace.reasoning.delta"]
     assert published[0]["payload"]["status"] == "completed"
     assert published[0]["payload"]["text"] == "Need to check the profile first."
 
@@ -134,7 +134,7 @@ def test_streamer_accepts_real_coordinator_callback_metadata():
 
     asyncio.run(scenario())
 
-    assert [event["event_kind"] for event in published] == ["trace.reasoning.delta"]
+    assert published.kinds == ["trace.reasoning.delta"]
 
 
 @pytest.mark.parametrize(

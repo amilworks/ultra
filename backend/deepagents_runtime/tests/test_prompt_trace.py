@@ -2,23 +2,16 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 from contextlib import suppress
 from functools import partial
-from pathlib import Path
 from typing import Any
 
 import pytest
-from fake_agent import ScriptedModel
+from fake_agent import Published, ScriptedModel, run_job_with
 from langchain_core.messages import AIMessage
 from ultra_deepagents.agent import build_research_agent
-from ultra_deepagents.run.job import run_job
-from ultra_deepagents.schemas import RunJobEnvelope
-from ultra_deepagents.settings import RuntimeSettings
-
-Event = dict[str, Any]
 
 LOOK_AROUND = AIMessage("", tool_calls=[{"name": "ls", "args": {"path": "/"}, "id": "call-1"}])
 ANSWER = AIMessage("Done.")
@@ -28,54 +21,35 @@ WITH_NOTES = {"selection_context": {"note_access": {"mode": "search"}}}
 
 
 def _run(
-    folder: Path,
     *answers: AIMessage,
     goal: str = "What is a Voronoi diagram?",
-    run_id: str = "run-1",
     undeliverable: str = "",
     **job: Any,
-) -> tuple[list[Event], ScriptedModel]:
+) -> tuple[Published, ScriptedModel]:
     """Run the real agent; return the events that got through and the model that was asked.
 
     A model that has given all its answers fails, and the run with it.
     """
     model = ScriptedModel(answers=list(answers))
-    events: list[Event] = []
+    events = Published()
 
-    async def publish(event: Event) -> None:
+    async def publish(event: dict[str, Any]) -> None:
         if event["event_kind"] == undeliverable:
             raise ConnectionError("The event stream is gone.")
-        events.append(event)
+        await events(event)
 
-    message = {"role": "user", "content": goal}
-    envelope = {"run_id": run_id, "user_id": "user-1", "goal": goal, "messages": [message], **job}
-    settings = RuntimeSettings(
-        openai_base_url="http://model.test/v1",
-        openai_model="deepseek_v4",
-        workspace_root=str(folder / "workspaces"),
-        artifact_root=str(folder / "artifacts"),
-        memory_root=str(folder / "memory"),
-        title_generation_enabled=False,
-    )
     with suppress(IndexError):
-        asyncio.run(
-            run_job(
-                RunJobEnvelope.from_dict(envelope),
-                settings,
-                publish_event=publish,
-                agent_factory=partial(build_research_agent, model=model),
-            )
-        )
+        run_job_with(partial(build_research_agent, model=model), publish, goal, job=job)
     return events, model
 
 
-def _record(events: list[Event]) -> dict[str, Any]:
-    [event] = [event for event in events if event["event_kind"] == "trace.model.prompt"]
+def _record(events: Published) -> dict[str, Any]:
+    [event] = events.of("trace.model.prompt")
     return event["payload"]
 
 
-def test_a_run_records_the_prompt_of_its_first_model_call(tmp_path):
-    events, model = _run(tmp_path, LOOK_AROUND, ANSWER)
+def test_a_run_records_the_prompt_of_its_first_model_call():
+    events, model = _run(LOOK_AROUND, ANSWER)
     record = _record(events)
 
     assert len(model.calls) == 2
@@ -84,14 +58,13 @@ def test_a_run_records_the_prompt_of_its_first_model_call(tmp_path):
     assert record["characters"] == len(prompt)
     assert "Voronoi" in prompt
     assert "Voronoi" not in json.dumps(record)
-    kinds = [event["event_kind"] for event in events]
-    assert kinds.index("trace.model.prompt") < kinds.index("tool_call.started")
+    assert events.kinds.index("trace.model.prompt") < events.kinds.index("tool_call.started")
 
 
-def test_equal_instructions_can_be_told_across_runs(tmp_path):
-    first = _record(_run(tmp_path, ANSWER)[0])
-    second = _record(_run(tmp_path, ANSWER, run_id="run-2")[0])
-    coding = _record(_run(tmp_path, ANSWER, run_id="run-3", goal="Write a script")[0])
+def test_equal_instructions_can_be_told_across_runs():
+    first = _record(_run(ANSWER)[0])
+    second = _record(_run(ANSWER, run_id="run-2")[0])
+    coding = _record(_run(ANSWER, run_id="run-3", goal="Write a script")[0])
 
     assert first["sha256"] != second["sha256"]
     assert first["instructions_sha256"] == second["instructions_sha256"]
@@ -108,22 +81,22 @@ def test_equal_instructions_can_be_told_across_runs(tmp_path):
         ("What does it say?", WITH_NOTES, {"notes_boundary", "run_context"}, {"sandbox"}),
     ],
 )
-def test_the_record_names_the_sections_of_the_prompt(tmp_path, goal, job, present, absent):
-    sections = _record(_run(tmp_path, ANSWER, goal=goal, **job)[0])["sections"]
+def test_the_record_names_the_sections_of_the_prompt(goal, job, present, absent):
+    sections = _record(_run(ANSWER, goal=goal, **job)[0])["sections"]
 
     assert present <= set(sections)
     assert absent.isdisjoint(sections)
 
 
-def test_the_prompt_is_on_record_when_the_model_fails(tmp_path):
-    events, _model = _run(tmp_path)
+def test_the_prompt_is_on_record_when_the_model_fails():
+    events, _model = _run()
 
     assert _record(events)["characters"] > 0
-    assert "run.completed" not in [event["event_kind"] for event in events]
+    assert "run.completed" not in events.kinds
 
 
-def test_a_run_goes_on_when_its_prompt_cannot_be_recorded(tmp_path):
-    events, _model = _run(tmp_path, ANSWER, undeliverable="trace.model.prompt")
+def test_a_run_goes_on_when_its_prompt_cannot_be_recorded():
+    events, _model = _run(ANSWER, undeliverable="trace.model.prompt")
 
     assert events[-1]["event_kind"] == "run.completed"
     assert [event["sequence"] for event in events] == list(range(1, len(events) + 1))

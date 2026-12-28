@@ -1,20 +1,17 @@
 from __future__ import annotations
 
-import asyncio
 from dataclasses import replace
 from pathlib import Path
 
 import fitz
 import httpx
 import pytest
-from fake_agent import FakeAgent, agent_arguments, text_delta
+from fake_agent import FakeAgent, Published, agent_arguments, run_job_with, text_delta
 from ultra_deepagents import context_tools
 from ultra_deepagents.agent.run_context import build_run_context_brief
 from ultra_deepagents.agent.surface import RunSurface
 from ultra_deepagents.context import AgentRunContext
-from ultra_deepagents.run.job import run_job
 from ultra_deepagents.run.papers import arxiv_references, load_arxiv_papers, load_uploads
-from ultra_deepagents.schemas import RunJobEnvelope
 from ultra_deepagents.settings import RuntimeSettings
 
 
@@ -177,7 +174,7 @@ def test_an_arxiv_paper_that_cannot_be_loaded_is_logged_and_told_to_the_model(
         f"- arXiv papers that could not be loaded: arXiv:2401.00001 ({reason}) | "
         "try again with ingest_arxiv_paper, and tell the user if that fails too"
     ) in build_run_context_brief(context, RunSurface.of(()))
-    settings = RuntimeSettings(openai_base_url="http://example.test/v1", openai_model="test-model")
+    settings = RuntimeSettings()
     tools = {tool.name for tool in agent_arguments(settings, context)["tools"]}
     assert "ingest_arxiv_paper" in tools
     [warning] = caplog.records
@@ -190,7 +187,7 @@ def test_an_arxiv_paper_that_cannot_be_loaded_is_logged_and_told_to_the_model(
     [({}, ["2401.00001"]), ({"note_access": {"mode": "search"}}, [])],
 )
 def test_papers_are_loaded_only_for_runs_that_can_read_them(
-    monkeypatch, tmp_path: Path, selection_context, loaded
+    monkeypatch, selection_context, loaded
 ) -> None:
     asked = []
 
@@ -199,34 +196,12 @@ def test_papers_are_loaded_only_for_runs_that_can_read_them(
         raise FileNotFoundError
 
     monkeypatch.setattr("ultra_deepagents.run.papers.ingest_arxiv_pdf", fake_ingest)
-    goal = "Do I have anything on arXiv:2401.00001?"
-    job = RunJobEnvelope(
-        run_id="run-1",
-        thread_id="thread-1",
-        user_id="user-1",
-        goal=goal,
-        messages=[{"role": "user", "content": goal}],
-        selection_context=selection_context,
-    )
-    settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="test-model",
-        workspace_root=str(tmp_path / "workspaces"),
-        artifact_root=str(tmp_path / "artifacts"),
-        memory_root=str(tmp_path / "memory"),
-        title_generation_enabled=False,
-    )
 
-    async def publish(_event) -> None:
-        return None
-
-    asyncio.run(
-        run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeAgent([text_delta("Two notes.")]),
-        )
+    run_job_with(
+        FakeAgent([text_delta("Two notes.")]),
+        Published(),
+        "Do I have anything on arXiv:2401.00001?",
+        job={"selection_context": selection_context},
     )
 
     assert asked == loaded

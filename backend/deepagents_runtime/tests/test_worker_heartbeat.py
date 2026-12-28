@@ -13,8 +13,6 @@ PATH = "/v2/workers/heartbeat"
 
 def _heartbeat(control_base_url: str, *, interval: float = 30.0) -> Heartbeat:
     settings = RuntimeSettings(
-        openai_base_url="http://model.test/v1",
-        openai_model="model",
         control_base_url=control_base_url,
         control_worker_token="token-1",
         worker_heartbeat_interval_seconds=interval,

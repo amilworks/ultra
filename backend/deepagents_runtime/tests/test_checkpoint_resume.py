@@ -1,11 +1,17 @@
+"""The checkpoint of a run: how it is kept, and what a run does with one that it finds."""
+
 from __future__ import annotations
 
+import asyncio
 import os
 import pickle
 import uuid
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
-from fake_agent import FakeAgent, answer
+from fake_agent import Checkpointer, FakeAgent, Published, answer, run_job_with
 from langgraph.graph import END, START, StateGraph
 from typing_extensions import TypedDict
 from ultra_deepagents.checkpointing import (
@@ -18,6 +24,8 @@ from ultra_deepagents.checkpointing import (
     checkpoint_run_state,
     run_graph_config,
 )
+from ultra_deepagents.run.errors import CheckpointReconciliationPendingError
+from ultra_deepagents.run.events import RunEventSequencer
 
 
 class _State(TypedDict):
@@ -63,8 +71,6 @@ def test_durable_checkpointer_resumes_across_process_restart_without_repeating_c
     run_id = "run_resume_1"
     config = run_graph_config(run_id, recursion_limit=50)
 
-    import asyncio
-
     async def scenario() -> dict:
         # Process 1: run until the middle node crashes.
         saver1 = DurableCheckpointer(store)
@@ -99,8 +105,6 @@ def test_durable_checkpointer_resumes_across_process_restart_without_repeating_c
 
 
 def test_durable_checkpointer_reports_no_pending_work_for_unknown_run():
-    import asyncio
-
     store = InMemoryCheckpointStateStore()
     saver = DurableCheckpointer(store)
 
@@ -111,42 +115,18 @@ def test_durable_checkpointer_reports_no_pending_work_for_unknown_run():
 
 
 def test_checkpoint_run_state_distinguishes_absent_pending_and_completed():
-    import asyncio
+    config = run_graph_config("run-state", recursion_limit=50)
 
-    class _Agent:
-        def __init__(self, pending: tuple[str, ...]) -> None:
-            self.pending = pending
-            self.calls = 0
+    def state_of(agent: Any, *, hydrated: bool) -> CheckpointRunState:
+        return asyncio.run(checkpoint_run_state(agent, config, hydrated=hydrated))
 
-        async def aget_state(self, _config):
-            self.calls += 1
-
-            class _Snapshot:
-                next = self.pending
-
-            return _Snapshot()
-
-    async def scenario() -> tuple[CheckpointRunState, CheckpointRunState, CheckpointRunState, int]:
-        absent_agent = _Agent(("must-not-be-read",))
-        pending_agent = _Agent(("tools",))
-        completed_agent = _Agent(())
-        config = run_graph_config("run-state", recursion_limit=50)
-        absent = await checkpoint_run_state(absent_agent, config, hydrated=False)
-        pending = await checkpoint_run_state(pending_agent, config, hydrated=True)
-        completed = await checkpoint_run_state(completed_agent, config, hydrated=True)
-        return absent, pending, completed, absent_agent.calls
-
-    absent, pending, completed, absent_calls = asyncio.run(scenario())
-
-    assert absent is CheckpointRunState.ABSENT
-    assert pending is CheckpointRunState.PENDING
-    assert completed is CheckpointRunState.COMPLETED
-    assert absent_calls == 0
+    # Without a checkpoint nobody asks the agent: this one could not answer.
+    assert state_of(object(), hydrated=False) is CheckpointRunState.ABSENT
+    assert state_of(FakeAgent(pending=("tools",)), hydrated=True) is CheckpointRunState.PENDING
+    assert state_of(FakeAgent(), hydrated=True) is CheckpointRunState.COMPLETED
 
 
 def test_durable_checkpointer_clear_thread_removes_only_runtime_state_and_preserves_durable_store():
-    import asyncio
-
     store = InMemoryCheckpointStateStore()
     saver = DurableCheckpointer(store)
     config_a = run_graph_config("run-clear-a", recursion_limit=50)
@@ -233,91 +213,62 @@ def test_checkpoint_thread_slice_is_compressed_and_backward_compatible():
     assert _decode_thread_slice(legacy_blob) == slice_
 
 
+class Database:
+    """A connection to PostgreSQL that keeps its statements. Each one finds ``row``."""
+
+    def __init__(self, *row: bool, rowcount: int = 0) -> None:
+        self.statements: list[tuple[str, tuple | None]] = []
+        self._found = SimpleNamespace(rowcount=rowcount, fetchone=AsyncMock(return_value=row))
+
+    async def execute(self, sql: str, params: tuple | None = None) -> SimpleNamespace:
+        self.statements.append((sql, params))
+        return self._found
+
+    @property
+    def text(self) -> str:
+        return "\n".join(sql for sql, _params in self.statements)
+
+
+def _store(database: Database, *, ready: bool = True) -> PostgresCheckpointStateStore:
+    store = PostgresCheckpointStateStore("postgresql://unused")
+    store._connection = AsyncMock(return_value=database)
+    store._ready = ready
+    return store
+
+
 def test_postgres_checkpoint_store_schema_indexes_updated_at_for_gc():
-    import asyncio
+    database = Database(False, False)
 
-    statements: list[str] = []
+    asyncio.run(_store(database, ready=False).ensure_schema())
 
-    class _Cursor:
-        async def fetchone(self):
-            return False, False
-
-    class _FakeConn:
-        closed = False
-
-        async def execute(self, sql, _params=None):
-            statements.append(sql)
-            return _Cursor()
-
-    class _FakeStore(PostgresCheckpointStateStore):
-        async def _connection(self):
-            return _FakeConn()
-
-    asyncio.run(_FakeStore("postgresql://unused").ensure_schema())
-
-    joined = "\n".join(statements)
-    assert "CREATE TABLE IF NOT EXISTS deepagents_checkpoint_threads" in joined
-    assert "REFERENCES control_runs(run_id) ON DELETE CASCADE" in joined
-    assert "CREATE INDEX IF NOT EXISTS deepagents_checkpoint_threads_updated_at_idx" in joined
-    assert "ON deepagents_checkpoint_threads (updated_at)" in joined
+    assert "CREATE TABLE IF NOT EXISTS deepagents_checkpoint_threads" in database.text
+    assert "REFERENCES control_runs(run_id) ON DELETE CASCADE" in database.text
+    assert (
+        "CREATE INDEX IF NOT EXISTS deepagents_checkpoint_threads_updated_at_idx" in database.text
+    )
+    assert "ON deepagents_checkpoint_threads (updated_at)" in database.text
 
 
 def test_postgres_checkpoint_store_skips_index_ddl_when_catalog_definition_is_current():
-    import asyncio
+    database = Database(True, True)
 
-    statements: list[str] = []
+    asyncio.run(_store(database, ready=False).ensure_schema())
 
-    class _Cursor:
-        async def fetchone(self):
-            return True, True
-
-    class _FakeConn:
-        closed = False
-
-        async def execute(self, sql, _params=None):
-            statements.append(sql)
-            return _Cursor()
-
-    class _FakeStore(PostgresCheckpointStateStore):
-        async def _connection(self):
-            return _FakeConn()
-
-    asyncio.run(_FakeStore("postgresql://unused").ensure_schema())
-
-    catalog_queries = [
-        sql for sql in statements if "FROM pg_catalog.pg_class AS index_relation" in sql
+    [catalog_query] = [
+        sql
+        for sql, _params in database.statements
+        if "FROM pg_catalog.pg_class AS index_relation" in sql
     ]
-    assert len(catalog_queries) == 1
-    assert "index_info.indislive" in catalog_queries[0]
-    assert not any("CREATE INDEX IF NOT EXISTS" in sql for sql in statements)
+    assert "index_info.indislive" in catalog_query
+    assert "CREATE INDEX IF NOT EXISTS" not in database.text
 
 
 def test_postgres_checkpoint_gc_preserves_nonterminal_resume_state():
-    import asyncio
+    database = Database(rowcount=2)
 
-    calls: list[tuple[str, tuple | None]] = []
+    assert asyncio.run(_store(database).delete_older_than(72 * 3600)) == 2
 
-    class _Cursor:
-        rowcount = 2
-
-    class _FakeConn:
-        closed = False
-
-        async def execute(self, sql, params=None):
-            calls.append((sql, params))
-            return _Cursor()
-
-    class _FakeStore(PostgresCheckpointStateStore):
-        async def _connection(self):
-            return _FakeConn()
-
-    async def scenario() -> int:
-        store = _FakeStore("postgresql://unused")
-        store._ready = True
-        return await store.delete_older_than(72 * 3600)
-
-    assert asyncio.run(scenario()) == 2
-    sql, params = calls[-1]
+    sql, params = database.statements[-1]
     assert "USING control_runs AS control_run" in sql
     assert "checkpoint_row.thread_id = control_run.run_id" in sql
     assert "control_run.status IN ('succeeded', 'failed', 'canceled')" in sql
@@ -328,216 +279,90 @@ def test_postgres_checkpoint_gc_preserves_nonterminal_resume_state():
 
 
 def test_postgres_checkpoint_store_skips_identical_state_rewrites():
-    import asyncio
+    database = Database()
 
-    statements: list[str] = []
+    asyncio.run(_store(database).save("run-1", b"state"))
 
-    class _FakeConn:
-        closed = False
-
-        async def execute(self, sql, _params=None):
-            statements.append(sql)
-
-    class _FakeStore(PostgresCheckpointStateStore):
-        async def _connection(self):
-            return _FakeConn()
-
-    async def scenario() -> None:
-        store = _FakeStore("postgresql://unused")
-        store._ready = True
-        await store.save("run-1", b"state")
-
-    asyncio.run(scenario())
-
-    save_sql = "\n".join(statements)
-    assert "ON CONFLICT (thread_id)" in save_sql
-    assert "state IS DISTINCT FROM EXCLUDED.state" in save_sql
+    assert "ON CONFLICT (thread_id)" in database.text
+    assert "state IS DISTINCT FROM EXCLUDED.state" in database.text
 
 
-def test_run_job_resumes_with_none_payload_and_seeded_sequencer_when_checkpoint_pending(tmp_path):
+def test_run_job_resumes_with_none_payload_and_seeded_sequencer_when_checkpoint_pending():
     """run_job must drive a redelivered run into LangGraph resume: invoke with
     a None payload (continue from checkpoint) and seed event ids above the
     run's already-persisted events so resumed events are not deduped away."""
-    import asyncio
-
-    from ultra_deepagents.run.events import RunEventSequencer
-    from ultra_deepagents.run.job import run_job
-    from ultra_deepagents.schemas import RunJobEnvelope
-    from ultra_deepagents.settings import RuntimeSettings
-
     agent = FakeAgent([answer("resumed answer")], pending=("tools",))
-    built_with: dict = {}
+    built_with: dict[str, Any] = {}
 
-    def fake_agent_factory(_settings, **kwargs):
+    def agent_factory(_settings, **kwargs):
         built_with.update(kwargs)
         return agent
 
-    published: list[dict] = []
-    event_emission_ready_at_event_counts: list[int] = []
+    events = Published()
+    events_when_ready: list[int] = []
+    checkpointer = Checkpointer(found=True)
 
-    async def publish(event):
-        published.append(event)
-
-    def on_event_emission_ready() -> None:
-        event_emission_ready_at_event_counts.append(len(published))
-
-    settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        workspace_root=str(tmp_path / "ws"),
-        artifact_root=str(tmp_path / "art"),
-        memory_root=str(tmp_path / "mem"),
-        title_generation_enabled=False,
-    )
-    job = RunJobEnvelope(run_id="run-resume-7", thread_id="thread-1", user_id="u", goal="resume me")
-
-    store = InMemoryCheckpointStateStore()
-
-    class _HydrateTrackingCheckpointer(DurableCheckpointer):
-        hydrated_runs: list[str] = []
-
-        async def hydrate(self, thread_id: str) -> bool:
-            # A fresh worker must hydrate durable state before deciding to
-            # resume; record the call so the ordering is pinned.
-            type(self).hydrated_runs.append(thread_id)
-            return True
-
-    checkpointer = _HydrateTrackingCheckpointer(store)
-
-    asyncio.run(
-        run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=fake_agent_factory,
-            checkpointer=checkpointer,
-            sequencer=RunEventSequencer("run-resume-7", start=42),
-            on_event_emission_ready=on_event_emission_ready,
-        )
+    run_job_with(
+        agent_factory,
+        events,
+        "resume me",
+        checkpointer=checkpointer,
+        sequencer=RunEventSequencer("run-1", start=42),
+        on_event_emission_ready=lambda: events_when_ready.append(len(events)),
     )
 
     # run_job must hydrate the run's durable checkpoint before checking pending
     # work, or a restarted worker always sees empty state and restarts the run.
-    assert "run-resume-7" in _HydrateTrackingCheckpointer.hydrated_runs
+    assert ("hydrate", "run-1") in checkpointer.calls
     # Resume payload is None (continue from checkpoint), not the original messages.
     [call] = agent.calls
     assert call.payload is None
-    assert call.config["configurable"]["thread_id"] == "run-resume-7"
+    assert call.config["configurable"]["thread_id"] == "run-1"
     assert built_with["checkpointer"] is checkpointer
-    assert event_emission_ready_at_event_counts == [0]
+    assert events_when_ready == [0]
     # The first stamped event sits above the seeded floor so it cannot collide
     # with the original partial run's persisted event ids.
-    first_sequence = min(event["sequence"] for event in published)
-    assert first_sequence > 42
-    assert any(event["event_kind"] == "run.resumed" for event in published)
+    assert min(event["sequence"] for event in events) > 42
+    assert "run.resumed" in events.kinds
 
 
-def test_run_job_starts_fresh_when_no_checkpoint_pending(tmp_path):
-    import asyncio
-
-    from ultra_deepagents.run.job import run_job
-    from ultra_deepagents.schemas import RunJobEnvelope
-    from ultra_deepagents.settings import RuntimeSettings
-
+def test_run_job_starts_fresh_when_no_checkpoint_pending():
     agent = FakeAgent([answer("fresh")])
-    published: list[dict] = []
-    event_emission_ready_at_event_counts: list[int] = []
+    events = Published()
+    events_when_ready: list[int] = []
 
-    async def publish(event):
-        published.append(event)
-
-    def on_event_emission_ready() -> None:
-        event_emission_ready_at_event_counts.append(len(published))
-
-    settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        workspace_root=str(tmp_path / "ws"),
-        artifact_root=str(tmp_path / "art"),
-        memory_root=str(tmp_path / "mem"),
-        title_generation_enabled=False,
-    )
-    job = RunJobEnvelope(
-        run_id="run-fresh-1",
-        thread_id="thread-1",
-        user_id="u",
-        goal="hello",
-        messages=[{"role": "user", "content": "hello"}],
-    )
-
-    asyncio.run(
-        run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: agent,
-            checkpointer=DurableCheckpointer(InMemoryCheckpointStateStore()),
-            on_event_emission_ready=on_event_emission_ready,
-        )
+    run_job_with(
+        agent,
+        events,
+        "hello",
+        checkpointer=DurableCheckpointer(InMemoryCheckpointStateStore()),
+        on_event_emission_ready=lambda: events_when_ready.append(len(events)),
     )
 
     assert agent.calls[0].payload == {"messages": [{"role": "user", "content": "hello"}]}
-    assert event_emission_ready_at_event_counts == [0]
+    assert events_when_ready == [0]
 
 
-def test_run_job_completed_checkpoint_waits_without_publishing_or_recomputing(tmp_path):
-    import asyncio
-
-    from ultra_deepagents.run.errors import CheckpointReconciliationPendingError
-    from ultra_deepagents.run.events import RunEventSequencer
-    from ultra_deepagents.run.job import run_job
-    from ultra_deepagents.schemas import RunJobEnvelope
-    from ultra_deepagents.settings import RuntimeSettings
-
+def test_run_job_completed_checkpoint_waits_without_publishing_or_recomputing():
     agent = FakeAgent()
-    published: list[dict] = []
-    event_emission_ready_calls = 0
+    events = Published()
+    events_when_ready: list[int] = []
+    checkpointer = Checkpointer(found=True)
 
-    class _CompletedCheckpointer(DurableCheckpointer):
-        async def hydrate(self, thread_id: str) -> bool:
-            assert thread_id == "run-completed-lag"
-            return True
+    with pytest.raises(CheckpointReconciliationPendingError):
+        run_job_with(
+            agent,
+            events,
+            "do not replay",
+            checkpointer=checkpointer,
+            sequencer=RunEventSequencer("run-1", start=41),
+            on_event_emission_ready=lambda: events_when_ready.append(len(events)),
+        )
 
-    async def publish(event):
-        published.append(event)
-
-    def on_event_emission_ready() -> None:
-        nonlocal event_emission_ready_calls
-        event_emission_ready_calls += 1
-
-    settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        workspace_root=str(tmp_path / "ws-completed"),
-        artifact_root=str(tmp_path / "art-completed"),
-        memory_root=str(tmp_path / "mem-completed"),
-        title_generation_enabled=False,
-    )
-    job = RunJobEnvelope(
-        run_id="run-completed-lag",
-        thread_id="thread-1",
-        user_id="u",
-        goal="do not replay",
-        messages=[{"role": "user", "content": "do not replay"}],
-    )
-
-    async def scenario() -> None:
-        with pytest.raises(CheckpointReconciliationPendingError):
-            await run_job(
-                job,
-                settings,
-                publish_event=publish,
-                agent_factory=lambda *_args, **_kwargs: agent,
-                checkpointer=_CompletedCheckpointer(InMemoryCheckpointStateStore()),
-                sequencer=RunEventSequencer("run-completed-lag", start=41),
-                on_event_emission_ready=on_event_emission_ready,
-            )
-
-    asyncio.run(scenario())
-
+    assert checkpointer.calls == [("hydrate", "run-1")]
     assert agent.calls == []
-    assert published == []
-    assert event_emission_ready_calls == 0
+    assert events == []
+    assert events_when_ready == []
 
 
 _POSTGRES_DSN = os.getenv(
@@ -548,8 +373,6 @@ _POSTGRES_DSN = os.getenv(
 
 @pytest.mark.skipif(not _POSTGRES_DSN, reason="no Postgres DSN configured for checkpoint test")
 def test_postgres_checkpoint_store_round_trips_durable_resume():
-    import asyncio
-
     side_effects: list[str] = []
     crash_armed = {"v": True}
     suffix = uuid.uuid4().hex
@@ -622,8 +445,6 @@ def test_postgres_checkpoint_store_round_trips_durable_resume():
 
 
 def test_durable_checkpointer_delete_thread_removes_runtime_and_durable_row():
-    import asyncio
-
     store = InMemoryCheckpointStateStore()
     saver = DurableCheckpointer(store, persist_debounce_seconds=0.0)
     config = run_graph_config("run-del", recursion_limit=50)
@@ -651,8 +472,6 @@ def test_durable_checkpointer_delete_thread_removes_runtime_and_durable_row():
 
 
 def test_durable_checkpointer_delete_thread_cancels_pending_persist_no_resurrection():
-    import asyncio
-
     # A long debounce means the scheduled persist is still pending when we delete;
     # delete_thread must cancel it so a late write can't recreate the row.
     store = InMemoryCheckpointStateStore()
@@ -671,8 +490,6 @@ def test_durable_checkpointer_delete_thread_cancels_pending_persist_no_resurrect
 
 
 def test_durable_checkpointer_flush_reports_failure_until_freshest_state_is_persisted():
-    import asyncio
-
     class _FailingStore(InMemoryCheckpointStateStore):
         fail_saves = True
 
@@ -707,8 +524,6 @@ def test_durable_checkpointer_flush_reports_failure_until_freshest_state_is_pers
 
 
 def test_checkpoint_store_gc_reaps_only_rows_older_than_retention():
-    import asyncio
-
     async def scenario() -> dict:
         store = InMemoryCheckpointStateStore()
         await store.save("old", b"x")
@@ -730,8 +545,6 @@ def test_checkpoint_store_gc_reaps_only_rows_older_than_retention():
 
 
 def test_durable_checkpointer_gc_wires_through_to_store():
-    import asyncio
-
     async def scenario() -> int:
         store = InMemoryCheckpointStateStore()
         await store.save("abandoned", b"x")

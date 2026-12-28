@@ -42,11 +42,7 @@ from worker_stand_ins import ControlPlane as ControlPlaneStandIn
 
 
 def _runtime_settings(**overrides) -> RuntimeSettings:
-    values = {
-        "openai_base_url": "http://example.test/v1",
-        "openai_model": "deepseek_v4",
-        "control_base_url": "",
-    }
+    values = {"control_base_url": ""}
     values.update(overrides)
     return RuntimeSettings(**values)
 

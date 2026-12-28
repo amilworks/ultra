@@ -804,7 +804,7 @@ def test_armed_admin_default_bounds_a_hung_execute(monkeypatch, tmp_path: Path, 
     from ultra_deepagents.settings import RuntimeSettings
 
     # the default admin ceiling is armed (was 0 = unbounded -> a latent infinite hang)
-    assert RuntimeSettings(openai_base_url="x", openai_model="m").sandbox_timeout_seconds == 21600
+    assert RuntimeSettings().sandbox_timeout_seconds == 21600
 
     backend = DockerSandboxBackend(
         workspace_dir=tmp_path / "ws",

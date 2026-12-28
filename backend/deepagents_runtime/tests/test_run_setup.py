@@ -10,8 +10,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from fake_agent import BARE_RUN, FakeAgent, Published, run_of
-from ultra_deepagents.checkpointing import DurableCheckpointer, InMemoryCheckpointStateStore
+from fake_agent import BARE_RUN, Checkpointer, FakeAgent, Published, run_of
 from ultra_deepagents.run.errors import CheckpointReconciliationPendingError
 from ultra_deepagents.run.setup import has_begun, make_folders, write_profile
 from ultra_deepagents.schemas import RunJobEnvelope
@@ -117,18 +116,6 @@ def test_a_run_goes_on_without_a_profile_that_cannot_be_written(
     assert record.run_id == ADA.run_id
 
 
-class Checkpointer(DurableCheckpointer):
-    def __init__(self, found: bool | Exception) -> None:
-        super().__init__(InMemoryCheckpointStateStore())
-        self._found = found
-
-    async def hydrate(self, thread_id: str) -> bool:
-        assert thread_id == BARE_RUN.run_id
-        if isinstance(self._found, Exception):
-            raise self._found
-        return self._found
-
-
 @pytest.mark.parametrize(
     ("found", "pending", "begun"), [(False, (), False), (True, ("tools",), True)]
 )
@@ -136,8 +123,10 @@ def test_a_run_goes_on_from_the_checkpoint_of_an_earlier_attempt(
     found: bool, pending: tuple[str, ...], begun: bool
 ):
     run = run_of(FakeAgent(pending=pending), Published())
+    checkpointer = Checkpointer(found=found)
 
-    assert asyncio.run(has_begun(run, Checkpointer(found))) is begun
+    assert asyncio.run(has_begun(run, checkpointer)) is begun
+    assert checkpointer.calls == [("hydrate", BARE_RUN.run_id)]
 
 
 @pytest.mark.parametrize(
@@ -152,4 +141,4 @@ def test_a_run_waits_when_it_must_not_start_again(found: bool | Exception, agent
     run = run_of(agent, Published())
 
     with pytest.raises(CheckpointReconciliationPendingError):
-        asyncio.run(has_begun(run, Checkpointer(found)))
+        asyncio.run(has_begun(run, Checkpointer(found=found)))

@@ -41,8 +41,6 @@ from ultra_deepagents.vision.images import load_picture
 
 def _settings(**over) -> RuntimeSettings:
     base = dict(
-        openai_base_url="http://localhost:8001/v1",
-        openai_model="deepseek_v4",
         qwen_vlm_enabled=True,
         qwen_vlm_base_url="http://tesla.test:8000/v1",
         qwen_vlm_model="Qwen3.6-27B",

@@ -2,24 +2,19 @@
 
 from __future__ import annotations
 
-import asyncio
-from pathlib import Path
 from typing import Any
 
 import pytest
-from fake_agent import FakeAgent, TitleModel, answer, model_finished, text_delta
-from ultra_deepagents.run.job import run_job
+from fake_agent import (
+    FakeAgent,
+    Published,
+    answer,
+    model_finished,
+    run_job_with,
+    text_delta,
+)
 from ultra_deepagents.run.usage import TokenUsage, usage_event_id
-from ultra_deepagents.schemas import RunJobEnvelope
 from ultra_deepagents.settings import RuntimeSettings
-
-
-@pytest.fixture(autouse=True)
-def _no_title(monkeypatch):
-    """For the runs that get no title model from their test."""
-    monkeypatch.setitem(
-        run_job.__kwdefaults__, "title_model_factory", lambda _settings: TitleModel()
-    )
 
 
 @pytest.mark.parametrize(
@@ -81,35 +76,10 @@ def _two_model_calls_agent() -> FakeAgent:
     )
 
 
-def test_run_job_completed_event_carries_summed_token_usage(tmp_path: Path):
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Say hello.",
-            messages=[{"role": "user", "content": "Say hello."}],
-        )
-        published = []
+def test_run_job_completed_event_carries_summed_token_usage():
+    events = Published()
 
-        async def publish(event):
-            published.append(event)
-
-        await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: _two_model_calls_agent(),
-        )
-        return published
-
-    events = asyncio.run(scenario())
+    run_job_with(_two_model_calls_agent(), events, "Say hello.")
 
     completed = events[-1]
     assert completed["event_kind"] == "run.completed"
@@ -120,7 +90,7 @@ def test_run_job_completed_event_carries_summed_token_usage(tmp_path: Path):
         "total_tokens": 180,
         "model": "deepseek_v4",
     }
-    usage_events = [event for event in events if event["event_kind"] == "run.token_usage"]
+    usage_events = events.of("run.token_usage")
     assert [event["payload"]["usage_event_id"] for event in usage_events] == [
         "run-1:model:model:call-1",
         "run-1:model:model:call-2",
@@ -130,42 +100,18 @@ def test_run_job_completed_event_carries_summed_token_usage(tmp_path: Path):
     assert all(event["message"] == "" for event in usage_events)
 
 
-def test_run_job_scopes_subagent_token_usage_events(tmp_path: Path):
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Analyze the staged data.",
-            messages=[{"role": "user", "content": "Analyze the staged data."}],
-        )
-        published = []
+def test_run_job_scopes_subagent_token_usage_events():
+    agent = FakeAgent(
+        [
+            model_finished(usage=(30, 12), namespace=["data-analyst"]),
+            answer("Analysis complete."),
+        ]
+    )
+    events = Published()
 
-        async def publish(event):
-            published.append(event)
+    run_job_with(agent, events, "Analyze the staged data.")
 
-        await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeAgent(
-                [
-                    model_finished(usage=(30, 12), namespace=["data-analyst"]),
-                    answer("Analysis complete."),
-                ]
-            ),
-        )
-        return published
-
-    events = asyncio.run(scenario())
-
-    usage_event = next(event for event in events if event["event_kind"] == "run.token_usage")
+    [usage_event] = events.of("run.token_usage")
     assert usage_event["agent_role"] == "data-analyst"
     assert usage_event["node_name"] == "data-analyst:model"
     assert usage_event["payload"]["subagent_name"] == "data-analyst"
@@ -173,7 +119,7 @@ def test_run_job_scopes_subagent_token_usage_events(tmp_path: Path):
     assert usage_event["payload"]["total_tokens"] == 42
 
 
-def test_run_job_captures_v3_message_finish_token_usage(tmp_path: Path):
+def test_run_job_captures_v3_message_finish_token_usage():
     first_call = model_finished(usage=(6940, 20), step="model:aaaa1111-2222")
     agent = FakeAgent(
         [
@@ -185,38 +131,16 @@ def test_run_job_captures_v3_message_finish_token_usage(tmp_path: Path):
             answer("Done."),
         ]
     )
+    events = Published()
 
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            model_provider_id="self-hosted-vllm",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Analyze the staged data.",
-            messages=[{"role": "user", "content": "Analyze the staged data."}],
-        )
-        published = []
+    run_job_with(
+        agent,
+        events,
+        "Analyze the staged data.",
+        settings=RuntimeSettings(model_provider_id="self-hosted-vllm"),
+    )
 
-        async def publish(event):
-            published.append(event)
-
-        await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: agent,
-        )
-        return published
-
-    events = asyncio.run(scenario())
-
-    usage_events = [event for event in events if event["event_kind"] == "run.token_usage"]
+    usage_events = events.of("run.token_usage")
     # Two distinct model calls captured; the redelivered duplicate dedupes by
     # the checkpoint-ns-derived usage_event_id.
     ids = [event["payload"]["usage_event_id"] for event in usage_events]
@@ -238,41 +162,20 @@ def test_run_job_captures_v3_message_finish_token_usage(tmp_path: Path):
     assert completed["payload"]["usage"]["model"] == "deepseek_v4"
 
 
-def test_run_job_completed_usage_includes_prior_persisted_usage(tmp_path: Path):
-    async def scenario():
-        settings = RuntimeSettings(
-            openai_base_url="http://example.test/v1",
-            openai_model="deepseek_v4",
-            workspace_root=str(tmp_path / "workspaces"),
-            artifact_root=str(tmp_path / "artifacts"),
-        )
-        job = RunJobEnvelope(
-            run_id="run-1",
-            thread_id="thread-1",
-            user_id="researcher-1",
-            goal="Say hello.",
-            messages=[{"role": "user", "content": "Say hello."}],
-        )
-        published = []
+def test_run_job_completed_usage_includes_prior_persisted_usage():
+    events = Published()
 
-        async def publish(event):
-            published.append(event)
-
-        await run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: _two_model_calls_agent(),
-            prior_usage={
-                "input_tokens": 25,
-                "output_tokens": 5,
-                "total_tokens": 30,
-                "model": "deepseek_v4",
-            },
-        )
-        return published
-
-    events = asyncio.run(scenario())
+    run_job_with(
+        _two_model_calls_agent(),
+        events,
+        "Say hello.",
+        prior_usage={
+            "input_tokens": 25,
+            "output_tokens": 5,
+            "total_tokens": 30,
+            "model": "deepseek_v4",
+        },
+    )
 
     completed = events[-1]
     assert completed["event_kind"] == "run.completed"

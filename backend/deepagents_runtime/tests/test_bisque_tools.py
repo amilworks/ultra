@@ -18,8 +18,6 @@ from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.settings import RuntimeSettings
 
 _SETTINGS = RuntimeSettings(
-    openai_base_url="http://localhost:8001/v1",
-    openai_model="deepseek_v4",
     control_base_url="http://control.test",
     control_worker_token="worker-secret",
     openai_api_key="should-not-leak",
@@ -111,11 +109,7 @@ def test_research_agent_registers_bisque_tools_for_selected_resource_context(mon
         return "compiled-agent"
 
     monkeypatch.setattr("ultra_deepagents.agent.build.create_deep_agent", fake_create_deep_agent)
-    settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-        control_base_url="http://control.test",
-    )
+    settings = RuntimeSettings(control_base_url="http://control.test")
     context = AgentRunContext(
         assistant_id="ultra-research-agent",
         org_id="local-org",
@@ -155,11 +149,7 @@ def test_research_agent_omits_bisque_mutation_tools_without_exact_run_scope(monk
         return "compiled-agent"
 
     monkeypatch.setattr("ultra_deepagents.agent.build.create_deep_agent", fake_create_deep_agent)
-    settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-        control_base_url="http://control.test",
-    )
+    settings = RuntimeSettings(control_base_url="http://control.test")
     context = AgentRunContext(
         assistant_id="ultra-research-agent",
         org_id="local-org",
@@ -190,11 +180,7 @@ def test_research_agent_registers_bisque_tools_for_linked_account_followup(monke
         return "compiled-agent"
 
     monkeypatch.setattr("ultra_deepagents.agent.build.create_deep_agent", fake_create_deep_agent)
-    settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-        control_base_url="http://control.test",
-    )
+    settings = RuntimeSettings(control_base_url="http://control.test")
     context = AgentRunContext(
         assistant_id="ultra-research-agent",
         org_id="local-org",
@@ -228,9 +214,7 @@ def test_run_context_brief_mentions_linked_bisque_account_without_session_id():
         run_metadata={"bisque_session_id": "bisque_session_secret"},
     )
 
-    tools = agent_arguments(
-        RuntimeSettings(openai_base_url="http://model.test/v1", openai_model="deepseek_v4"), context
-    )["tools"]
+    tools = agent_arguments(RuntimeSettings(), context)["tools"]
     brief = build_run_context_brief(context, RunSurface.of(tools))
 
     assert "linked BisQue account" in brief

@@ -1,14 +1,17 @@
-"""Stand-ins for the agent graph and for its model.
+"""Stand-ins for the agent graph, its model and its checkpointer.
 
 ``FakeAgent`` has the call shape of the compiled graph and plays one scripted
-turn per call; ``run_of`` makes a run with it. The functions below build the
-events of LangGraph's v3 stream, the only protocol that a run reads.
+turn per call; ``run_of`` makes a run with it, and ``run_job_with`` does a whole
+one, whose title ``TitleModel`` writes. ``Checkpointer`` is for a run that may
+have begun before. The functions below build the events of LangGraph's v3
+stream, the only protocol that a run reads.
 ``ScriptedModel`` plays answers into a real graph, for tests that need LangGraph
 itself.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator, Callable, Iterable, Sequence
 from dataclasses import dataclass
@@ -26,6 +29,7 @@ from ultra_deepagents.agent import build_research_agent
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.progress_guard import AttemptLedger, ProgressStallDetector
 from ultra_deepagents.run.events import PublishEvent, RunEmitter, RunEventSequencer
+from ultra_deepagents.run.job import run_job
 from ultra_deepagents.run.setup import Run
 from ultra_deepagents.schemas import RunJobEnvelope
 from ultra_deepagents.settings import RuntimeSettings
@@ -144,6 +148,9 @@ class Published(list[Event]):
     def kinds(self) -> list[str]:
         return [event["event_kind"] for event in self]
 
+    def of(self, kind: str) -> list[Event]:
+        return [event for event in self if event["event_kind"] == kind]
+
 
 def run_of(
     agent: Any,
@@ -155,9 +162,7 @@ def run_of(
     **values: Any,
 ) -> Run:
     """A run that is ready for its first turn, with these values in its settings."""
-    settings = RuntimeSettings(
-        openai_base_url="http://model.test/v1", openai_model="deepseek_v4", **values
-    )
+    settings = RuntimeSettings(**values)
     return Run(
         job=RunJobEnvelope(
             run_id=context.run_id,
@@ -177,6 +182,72 @@ def run_of(
         image_digest="",
         agent_configuration=agent_configuration or {},
     )
+
+
+def run_job_with(
+    agent: Any,
+    publish: PublishEvent,
+    goal: str,
+    *,
+    job: dict[str, Any] | None = None,
+    settings: RuntimeSettings | None = None,
+    **given: Any,
+) -> str:
+    """Do a whole run and return its answer. ``agent`` can also be the function that builds it.
+
+    ``job`` is what the job says beside its goal. ``given`` goes to ``run_job`` as it is.
+    """
+    fields = {
+        "run_id": "run-1",
+        "thread_id": "thread-1",
+        "user_id": "researcher-1",
+        "goal": goal,
+        "messages": [{"role": "user", "content": goal}],
+        **(job or {}),
+    }
+    work = run_job(
+        RunJobEnvelope(**fields),
+        settings or RuntimeSettings(),
+        publish_event=publish,
+        agent_factory=agent if callable(agent) else lambda *_args, **_kwargs: agent,
+        **{"title_model_factory": lambda _settings: TitleModel(), **given},
+    )
+    # A run that never ends must fail its test.
+    return asyncio.run(asyncio.wait_for(work, timeout=10))
+
+
+class Checkpointer:
+    """Plays the store of the checkpoints, and keeps what it was asked in ``calls``.
+
+    ``found`` says whether an earlier attempt has left a checkpoint, or why nobody can tell. With
+    ``saves=False`` no checkpoint reaches the database.
+    """
+
+    def __init__(self, *, found: bool | Exception = False, saves: bool = True) -> None:
+        # Each request with the run that it was about.
+        self.calls: list[tuple[str, Any]] = []
+        self._found = found
+        self._saves = saves
+
+    async def hydrate(self, run_id: str) -> bool:
+        self.calls.append(("hydrate", run_id))
+        if isinstance(self._found, Exception):
+            raise self._found
+        return self._found
+
+    async def flush(self, run_id: str) -> bool:
+        self.calls.append(("flush", run_id))
+        return self._saves
+
+    def clear_thread(self, run_id: str) -> None:
+        self.calls.append(("clear", run_id))
+
+    async def delete_thread(self, run_id: str) -> None:
+        self.calls.append(("delete", run_id))
+
+    async def gc(self, retention_seconds: int) -> int:
+        self.calls.append(("gc", retention_seconds))
+        return 1
 
 
 async def _play(events: Iterable[Event]) -> AsyncIterator[Event]:

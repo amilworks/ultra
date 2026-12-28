@@ -36,8 +36,6 @@ MODEL_STREAM, MODEL_PROTOCOL, STALL, MISSING, STEERING = Reason
 
 def _settings(**values: Any) -> RuntimeSettings:
     return RuntimeSettings(
-        openai_base_url="http://model.test/v1",
-        openai_model="deepseek_v4",
         # Each limit is another number, so that a test notices when two are mixed up.
         model_protocol_max_recoveries=1,
         model_stream_idle_max_recoveries=2,

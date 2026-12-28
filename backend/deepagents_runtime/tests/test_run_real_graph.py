@@ -212,7 +212,7 @@ def test_a_run_counts_every_model_call_that_it_causes(tmp_path: Path, options: d
 
     result = asyncio.run(take_turn(run_of(agent, events), REQUEST))
 
-    counted = [event for event in events if event["event_kind"] == "run.token_usage"]
+    counted = events.of("run.token_usage")
     took = [(event["payload"]["input_tokens"], event["agent_role"]) for event in counted]
     assert sorted(took) == [
         (100, "coordinator"),
@@ -260,7 +260,7 @@ def test_a_run_counts_what_the_vision_model_took(tmp_path: Path, monkeypatch: py
 
     result = asyncio.run(take_turn(run_of(agent, events), REQUEST))
 
-    usages = [event["payload"] for event in events if event["event_kind"] == "run.token_usage"]
+    usages = [event["payload"] for event in events.of("run.token_usage")]
     assert [(usage["model"], usage["total_tokens"]) for usage in usages] == [
         ("Qwen3.6-27B", 907)
     ] * 4
@@ -355,7 +355,7 @@ def test_canceled_turn_stops_its_tools():
                 await asyncio.Event().wait()
 
         turn = asyncio.create_task(watch.turn(publish))
-        await publishing.wait()
+        await asyncio.wait_for(publishing.wait(), timeout=5)
         turn.cancel()
         with pytest.raises(asyncio.CancelledError):
             await turn

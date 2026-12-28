@@ -12,9 +12,7 @@ from ultra_deepagents.run_events import RunEvents, event_message
 from ultra_deepagents.schemas import RunJobEnvelope
 from ultra_deepagents.settings import RuntimeSettings
 
-SETTINGS = RuntimeSettings(
-    openai_base_url="http://example.test/v1", openai_model="test-model", nats_event_partitions=64
-)
+SETTINGS = RuntimeSettings(nats_event_partitions=64)
 
 
 @pytest.fixture

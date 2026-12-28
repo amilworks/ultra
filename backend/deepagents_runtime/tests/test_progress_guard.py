@@ -9,7 +9,6 @@ bearing ones: the guard must NEVER fire on genuinely progressing long work
 
 from __future__ import annotations
 
-import asyncio
 import json
 from pathlib import Path
 from typing import Any, cast
@@ -18,7 +17,8 @@ import pytest
 from fake_agent import (
     AgentCall,
     FakeAgent,
-    TitleModel,
+    Published,
+    run_job_with,
     text_delta,
     tool_failed,
     tool_started,
@@ -35,8 +35,6 @@ from ultra_deepagents.progress_guard import (
     attempt_ledger_path,
     read_attempt_ledger_digest,
 )
-from ultra_deepagents.run.job import run_job
-from ultra_deepagents.schemas import RunJobEnvelope
 from ultra_deepagents.settings import RuntimeSettings
 
 
@@ -130,9 +128,7 @@ def test_fires_on_cycling_over_small_command_set() -> None:
     call = 0
     for cycle in range(5):  # cycle 0 is all-novel; cycles 1+ are pure repeats
         for command in commands:
-            events.extend(
-                _exec_pair(f"c{call}", command, output=f"static output of {command}")
-            )
+            events.extend(_exec_pair(f"c{call}", command, output=f"static output of {command}"))
             call += 1
     verdict = _drive(detector, events)
     assert verdict is not None
@@ -172,9 +168,7 @@ def test_polling_with_changing_output_never_fires() -> None:
     detector = ProgressStallDetector(threshold=12)
     events: list[dict[str, Any]] = []
     for index in range(40):
-        events.extend(
-            _exec_pair(f"c{index}", "squeue -j 42", output=f"job 42 running {index}s")
-        )
+        events.extend(_exec_pair(f"c{index}", "squeue -j 42", output=f"job 42 running {index}s"))
     assert _drive(detector, events) is None
 
 
@@ -355,28 +349,11 @@ def test_a_run_that_starts_again_is_told_what_failed_before(tmp_path: Path) -> N
         digests.append(read_attempt_ledger_digest(attempt_ledger_path(workspace)))
         yield text_delta("There are 12 cells.")
 
-    async def publish(_event: dict[str, Any]) -> None:
-        pass
-
-    async def attempt(turn) -> str:
-        return await run_job(
-            RunJobEnvelope(
-                run_id="run-1", thread_id="thread-1", user_id="researcher-1", goal="Count the cells."
-            ),
-            RuntimeSettings(
-                openai_base_url="http://example.test/v1",
-                openai_model="deepseek_v4",
-                workspace_root=str(workspace.parent),
-                artifact_root=str(tmp_path / "artifacts"),
-            ),
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: FakeAgent(turn),
-            title_model_factory=lambda _settings: TitleModel(),
-        )
+    settings = RuntimeSettings(workspace_root=str(workspace.parent))
 
     with pytest.raises(ConnectionError):
-        asyncio.run(attempt(fail_and_crash))
-    asyncio.run(attempt(answer))
+        run_job_with(FakeAgent(fail_and_crash), Published(), "Count the cells.", settings=settings)
+    run_job_with(FakeAgent(answer), Published(), "Count the cells.", settings=settings)
 
     assert digests[0] == ""
     assert "- 1x: python count.py  [last: No module named cells]" in digests[1]

@@ -8,14 +8,15 @@ buffer survived, both of which held only the coda).
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 
 from fake_agent import (
     AgentCall,
     FakeAgent,
+    Published,
     answer,
     graph_state,
+    run_job_with,
     text_delta,
     tool_finished,
     tool_started,
@@ -27,10 +28,8 @@ from langchain_core.messages import (
     ToolMessage,
 )
 from ultra_deepagents.run.answer import choose_answer, link_artifact_paths, stitch_answers
-from ultra_deepagents.run.job import run_job
 from ultra_deepagents.run.stream_events import closing_text_of, new_text
 from ultra_deepagents.run.turn import TurnResult
-from ultra_deepagents.schemas import RunJobEnvelope
 from ultra_deepagents.settings import RuntimeSettings
 
 REPORT = "## Results\n\nThe full report body with figure links and analysis."
@@ -196,7 +195,7 @@ def test_the_files_that_an_answer_names_become_links():
     )
 
 
-def test_run_job_persists_report_across_trailing_write_todos(tmp_path: Path):
+def test_run_job_persists_report_across_trailing_write_todos():
     """The exact turn shape of the truncated-response incident."""
     agent = FakeAgent(
         [
@@ -212,41 +211,17 @@ def test_run_job_persists_report_across_trailing_write_todos(tmp_path: Path):
             ),
         ]
     )
-    settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        workspace_root=str(tmp_path / "workspaces"),
-        artifact_root=str(tmp_path / "artifacts"),
-        title_generation_enabled=False,
-    )
-    job = RunJobEnvelope(
-        run_id="run-1",
-        thread_id="thread-1",
-        user_id="researcher-1",
-        goal="Write the report.",
-        messages=[{"role": "user", "content": "Write the report."}],
-    )
-    published = []
+    events = Published()
 
-    async def publish(event):
-        published.append(event)
+    run_job_with(agent, events, "Write the report.")
 
-    asyncio.run(
-        run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: agent,
-        )
-    )
-
-    completed = published[-1]
+    completed = events[-1]
     assert completed["event_kind"] == "run.completed"
     response_text = completed["payload"]["response_text"]
     assert REPORT in response_text
     assert CODA in response_text
-    tool_events = [e for e in published if e.get("event_type") == "tool_call"]
-    assert [e["payload"]["tool_name"] for e in tool_events] == ["write_todos", "write_todos"]
+    tool_events = [event for event in events if event.get("event_type") == "tool_call"]
+    assert [event["payload"]["tool_name"] for event in tool_events] == ["write_todos"] * 2
 
 
 ANALYSIS = (
@@ -257,7 +232,7 @@ ANALYSIS = (
 GUARD_CODA = "Added the requested figure."
 
 
-def test_run_job_keeps_earlier_attempt_answer_across_completion_guard(tmp_path: Path):
+def test_run_job_keeps_earlier_attempt_answer_across_completion_guard():
     """The first turn answers with a full analysis but forgets the requested figure;
     the next one saves it and replies with only the delta."""
 
@@ -265,39 +240,18 @@ def test_run_job_keeps_earlier_attempt_answer_across_completion_guard(tmp_path: 
         Path(call.context.workspace_root, "lyapunov.png").write_bytes(b"\x89PNG\r\n\x1a\nspectrum")
         yield answer(GUARD_CODA)
 
-    settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        workspace_root=str(tmp_path / "workspaces"),
-        artifact_root=str(tmp_path / "artifacts"),
-        completion_max_continuations=1,
-        title_generation_enabled=False,
-    )
-    goal = "Analyze the system dynamics and save a plot of the Lyapunov spectrum."
-    job = RunJobEnvelope(
-        run_id="run-1",
-        thread_id="thread-1",
-        user_id="researcher-1",
-        goal=goal,
-        messages=[{"role": "user", "content": goal}],
-    )
-    fake_agent = FakeAgent([answer(ANALYSIS)], save_the_figure)
-    published = []
+    agent = FakeAgent([answer(ANALYSIS)], save_the_figure)
+    events = Published()
 
-    async def publish(event):
-        published.append(event)
-
-    result = asyncio.run(
-        run_job(
-            job,
-            settings,
-            publish_event=publish,
-            agent_factory=lambda *_args, **_kwargs: fake_agent,
-        )
+    result = run_job_with(
+        agent,
+        events,
+        "Analyze the system dynamics and save a plot of the Lyapunov spectrum.",
+        settings=RuntimeSettings(completion_max_continuations=1),
     )
 
-    assert len(fake_agent.calls) == 2
-    completed = published[-1]
+    assert len(agent.calls) == 2
+    completed = events[-1]
     assert completed["event_kind"] == "run.completed"
     response_text = completed["payload"]["response_text"]
     # The UI must receive attempt 1's analysis AND attempt 2's delta, in order.

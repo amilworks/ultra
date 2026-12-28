@@ -296,10 +296,7 @@ def test_agent_construction_isolates_a_raising_trace_sink(monkeypatch) -> None:
     def raising_sink(_configuration: dict[str, object]) -> None:
         raise RuntimeError("SECRET_SINK_FAILURE_CANARY")
 
-    settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-    )
+    settings = RuntimeSettings()
     agent = build_research_agent(
         settings,
         model=object(),

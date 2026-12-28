@@ -72,8 +72,6 @@ def _run(folder: Path) -> _Run:
         run_lease_token="lease-secret",
     )
     settings = RuntimeSettings(
-        openai_base_url="http://model.test/v1",
-        openai_model="deepseek_v4",
         control_base_url="http://control.test",
         control_worker_token="worker-secret",
         memory_root=str(folder),

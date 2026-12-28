@@ -278,19 +278,12 @@ class TestLateSteers:
 
 
 class TestInboxGating:
-    def make_settings(self, **overrides: Any) -> RuntimeSettings:
-        return RuntimeSettings(
-            openai_base_url="http://model.local/v1",
-            openai_model="test-model",
-            **overrides,
-        )
-
     def test_no_worker_token_disables_steering(self) -> None:
-        assert build_steering_inbox(self.make_settings(), run_id="run_1") is None
+        assert build_steering_inbox(RuntimeSettings(), run_id="run_1") is None
 
     def test_token_and_base_url_enable_steering(self) -> None:
         inbox = build_steering_inbox(
-            self.make_settings(control_worker_token="tok"), run_id="run_1"
+            RuntimeSettings(control_worker_token="tok"), run_id="run_1"
         )
         assert inbox is not None
         assert inbox.run_id == "run_1"
@@ -305,12 +298,7 @@ class TestInboxOverHTTP:
             yield server
 
     def make_inbox(self, control: ControlPlane) -> SteeringInbox:
-        settings = RuntimeSettings(
-            openai_base_url="http://model.local/v1",
-            openai_model="test-model",
-            control_base_url=control.url,
-            control_worker_token="tok",
-        )
+        settings = RuntimeSettings(control_base_url=control.url, control_worker_token="tok")
         return SteeringInbox(settings, run_id="run 1")
 
     def test_a_failed_poll_is_no_steer_and_the_next_one_works(self, control: ControlPlane) -> None:

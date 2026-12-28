@@ -43,10 +43,7 @@ def _context(tmp: Path) -> AgentRunContext:
 
 def _call(name: str, tmp: Path, /, **arguments: Any) -> dict[str, Any]:
     settings = RuntimeSettings(
-        openai_base_url="http://localhost:8001/v1",
-        openai_model="deepseek_v4",
-        control_base_url="http://control.test",
-        control_worker_token="trace-worker-secret",
+        control_base_url="http://control.test", control_worker_token="trace-worker-secret"
     )
     tools = build_resource_tools(settings, upload_roots=(str(tmp / "uploads"),))
     return json.loads(call_tool(tools, name, _context(tmp), **arguments))
@@ -369,8 +366,6 @@ def test_stage_catalog_resources_rejects_unsafe_resource_id_before_glob(tmp_path
 
 def test_resource_tools_registered_only_for_authenticated_runs(tmp_path):
     settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:9/v1",
-        openai_model="deepseek_v4",
         workspace_root=str(tmp_path / "ws"),
         memory_root=str(tmp_path / "mem"),
         artifact_root=str(tmp_path / "art"),

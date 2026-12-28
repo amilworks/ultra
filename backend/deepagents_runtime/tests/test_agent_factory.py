@@ -6,12 +6,10 @@ from pathlib import Path
 import pytest
 from deepagents.backends import CompositeBackend, FilesystemBackend, StateBackend
 from deepagents.middleware.filesystem import FilesystemMiddleware
-from fake_agent import BARE_RUN, agent_arguments
+from fake_agent import BARE_RUN, ScriptedModel, agent_arguments
 from langchain.agents.middleware import TodoListMiddleware
-from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
-from pydantic import Field
 from ultra_deepagents.agent import build_research_agent
 from ultra_deepagents.agent.backends import (
     SKILLS_SOURCES,
@@ -53,21 +51,8 @@ from ultra_deepagents.steering import SteeringInboxMiddleware
 NO_TOOLS = RunSurface.of(())
 
 
-def _system_prompt(settings: RuntimeSettings, context: AgentRunContext = BARE_RUN) -> str:
-    return agent_arguments(settings, context)["system_prompt"]
-
-
-class ToolCallingFakeOpenAIModel(FakeMessagesListChatModel):
-    bound_tool_names: list[list[str]] = Field(default_factory=list)
-
-    def bind_tools(self, tools, *, tool_choice=None, **kwargs):
-        _ = tool_choice, kwargs
-        self.bound_tool_names.append([str(getattr(tool, "name", "") or "") for tool in tools])
-        return self
-
-    def _get_ls_params(self, stop=None, **kwargs):
-        _ = stop, kwargs
-        return {"ls_provider": "openai", "ls_model_name": "fake-ultra-model"}
+def _system_prompt(context: AgentRunContext = BARE_RUN) -> str:
+    return agent_arguments(RuntimeSettings(), context)["system_prompt"]
 
 
 def test_runtime_installs_exact_deepagents_075():
@@ -75,11 +60,7 @@ def test_runtime_installs_exact_deepagents_075():
 
 
 def test_resolve_user_memory_root_is_scoped_and_path_safe(tmp_path):
-    settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        memory_root=str(tmp_path),
-    )
+    settings = RuntimeSettings(memory_root=str(tmp_path))
 
     root_a = resolve_user_memory_root(settings, "researcher-1")
     root_b = resolve_user_memory_root(settings, "researcher-2")
@@ -100,10 +81,7 @@ def test_resolve_user_memory_root_is_scoped_and_path_safe(tmp_path):
 
 def test_build_agent_backend_routes_memories_to_per_user_directory(tmp_path):
     settings = RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        memory_root=str(tmp_path / "memory"),
-        artifact_root=str(tmp_path / "artifacts"),
+        memory_root=str(tmp_path / "memory"), artifact_root=str(tmp_path / "artifacts")
     )
     backend = build_agent_backend(
         settings,
@@ -124,14 +102,12 @@ def test_build_research_agent_passes_current_deepagents_contract(monkeypatch):
         return "compiled-agent"
 
     monkeypatch.setattr("ultra_deepagents.agent.build.create_deep_agent", fake_create_deep_agent)
-    settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-    )
     fake_model = object()
     fake_backend = object()
 
-    agent = build_research_agent(settings, model=fake_model, backend=fake_backend, context=BARE_RUN)
+    agent = build_research_agent(
+        RuntimeSettings(), model=fake_model, backend=fake_backend, context=BARE_RUN
+    )
 
     assert agent == "compiled-agent"
     assert captured["name"] == "ultra-research-agent"
@@ -209,10 +185,7 @@ def test_notes_agent_omits_checkpoint_and_steering_while_general_agent_retains_t
         "ultra_deepagents.agent.notes.build_notes_tools", lambda *_args, **_kwargs: []
     )
 
-    settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-    )
+    settings = RuntimeSettings()
     durable_checkpointer = object()
     steering_inbox = object()
     notes_context = AgentRunContext(
@@ -278,13 +251,9 @@ def test_coordinator_restores_todos_and_restricts_filesystem_middleware(monkeypa
         return "compiled-agent"
 
     monkeypatch.setattr("ultra_deepagents.agent.build.create_deep_agent", fake_create_deep_agent)
-    settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-    )
     backend = StateBackend()
 
-    build_research_agent(settings, model=object(), backend=backend, context=BARE_RUN)
+    build_research_agent(RuntimeSettings(), model=object(), backend=backend, context=BARE_RUN)
 
     todo = [item for item in captured["middleware"] if isinstance(item, TodoListMiddleware)]
     filesystem = [item for item in captured["middleware"] if isinstance(item, FilesystemMiddleware)]
@@ -309,11 +278,7 @@ def test_each_local_declarative_subagent_gets_fresh_local_middleware(
         return "compiled-agent"
 
     monkeypatch.setattr("ultra_deepagents.agent.build.create_deep_agent", fake_create_deep_agent)
-    settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-        memory_root=str(tmp_path / "memory"),
-    )
+    settings = RuntimeSettings(memory_root=str(tmp_path / "memory"))
     context = AgentRunContext(
         assistant_id="ultra-research-agent",
         org_id="o",
@@ -357,8 +322,8 @@ def test_delete_tool_call_is_rejected_and_preserves_exact_file_bytes(tmp_path: P
     sentinel = tmp_path / "sentinel.bin"
     expected = b"\x00ultra-delete-guard\xff"
     sentinel.write_bytes(expected)
-    model = ToolCallingFakeOpenAIModel(
-        responses=[
+    model = ScriptedModel(
+        answers=[
             AIMessage(
                 content="",
                 tool_calls=[
@@ -373,12 +338,8 @@ def test_delete_tool_call_is_rejected_and_preserves_exact_file_bytes(tmp_path: P
             AIMessage(content="Deletion was rejected."),
         ]
     )
-    settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-    )
     agent = build_research_agent(
-        settings,
+        RuntimeSettings(),
         model=model,
         backend=FilesystemBackend(tmp_path, virtual_mode=True),
         context=BARE_RUN,
@@ -386,9 +347,10 @@ def test_delete_tool_call_is_rejected_and_preserves_exact_file_bytes(tmp_path: P
 
     result = agent.invoke({"messages": [HumanMessage(content="Delete /sentinel.bin")]})
 
-    assert model.bound_tool_names
-    assert all("delete" not in names for names in model.bound_tool_names)
-    assert all("write_todos" in names for names in model.bound_tool_names)
+    offered = [{tool.name for tool in tools} for _messages, tools in model.calls]
+    assert offered
+    assert all("delete" not in names for names in offered)
+    assert all("write_todos" in names for names in offered)
     rejection = next(
         message
         for message in result["messages"]
@@ -402,8 +364,8 @@ def test_delete_tool_call_is_rejected_and_preserves_exact_file_bytes(tmp_path: P
 def test_protected_profile_rejects_write_and_edit_without_changing_exact_bytes():
     profile_path = "/memories/user_profile.md"
     protected = b"profile-authority:\n  instrument: microscope-7\n"
-    model = ToolCallingFakeOpenAIModel(
-        responses=[
+    model = ScriptedModel(
+        answers=[
             AIMessage(
                 content="",
                 tool_calls=[
@@ -431,12 +393,8 @@ def test_protected_profile_rejects_write_and_edit_without_changing_exact_bytes()
             AIMessage(content="Protected profile changes were rejected."),
         ]
     )
-    settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-    )
     agent = build_research_agent(
-        settings,
+        RuntimeSettings(),
         model=model,
         backend=StateBackend(),
         context=BARE_RUN,
@@ -473,12 +431,9 @@ def test_todos_round_trip_through_checkpoint_and_resume():
     ]
     checkpointer = InMemorySaver()
     config = {"configurable": {"thread_id": "todos-checkpoint"}}
-    settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-    )
-    first_model = ToolCallingFakeOpenAIModel(
-        responses=[
+    settings = RuntimeSettings()
+    first_model = ScriptedModel(
+        answers=[
             AIMessage(
                 content="",
                 tool_calls=[
@@ -509,7 +464,7 @@ def test_todos_round_trip_through_checkpoint_and_resume():
 
     resumed_agent = build_research_agent(
         settings,
-        model=ToolCallingFakeOpenAIModel(responses=[AIMessage(content="Resumed.")]),
+        model=ScriptedModel(answers=[AIMessage(content="Resumed.")]),
         backend=StateBackend(),
         context=BARE_RUN,
         checkpointer=checkpointer,
@@ -588,8 +543,6 @@ def test_tool_capability_manifest_omits_compute_resources_when_absent():
 def test_tool_capability_manifest_surfaces_compute_resources():
     resources = sandbox_compute_resources(
         RuntimeSettings(
-            openai_base_url="x",
-            openai_model="m",
             sandbox_network="none",
             sandbox_cpus=0.0,
             sandbox_memory="64g",
@@ -614,30 +567,19 @@ def test_tool_capability_manifest_surfaces_compute_resources():
 
 
 def test_sandbox_compute_resources_reports_gpu_when_enabled():
-    cr = sandbox_compute_resources(
-        RuntimeSettings(
-            openai_base_url="x",
-            openai_model="m",
-            sandbox_network="none",
-            sandbox_gpus="all",
-        )
-    )
+    cr = sandbox_compute_resources(RuntimeSettings(sandbox_network="none", sandbox_gpus="all"))
     assert "available in-sandbox (all)" in cr["gpu"]
 
 
 def test_sandbox_resources_guidance_adapts_to_gpu_and_network():
     offline_cpu = build_sandbox_resources_guidance(
-        RuntimeSettings(
-            openai_base_url="x", openai_model="m", sandbox_network="none", sandbox_gpus=""
-        )
+        RuntimeSettings(sandbox_network="none", sandbox_gpus="")
     )
     assert "OFFLINE" in offline_cpu
     assert "no GPU" in offline_cpu
 
     gpu_on = build_sandbox_resources_guidance(
-        RuntimeSettings(
-            openai_base_url="x", openai_model="m", sandbox_network="none", sandbox_gpus="all"
-        )
+        RuntimeSettings(sandbox_network="none", sandbox_gpus="all")
     )
     assert "GPU attached" in gpu_on
 
@@ -645,7 +587,7 @@ def test_sandbox_resources_guidance_adapts_to_gpu_and_network():
 def test_sandbox_resources_adapt_when_network_enabled():
     # With a non-"none" network the coordinator must be told the network is ON and how to
     # install (the rootfs is read-only, so naive `pip install` fails — `--user` works).
-    settings = RuntimeSettings(openai_base_url="x", openai_model="m", sandbox_network="bridge")
+    settings = RuntimeSettings(sandbox_network="bridge")
 
     guidance = build_sandbox_resources_guidance(settings)
     assert "NETWORK-ENABLED" in guidance
@@ -661,7 +603,7 @@ def test_sandbox_resources_adapt_when_network_enabled():
 def test_sandbox_compute_resources_unset_fallbacks():
     # All caps at their defaults (unbounded) — the manifest must report the fallback
     # strings, never a false cap, so the coordinator sizes work correctly.
-    cr = sandbox_compute_resources(RuntimeSettings(openai_base_url="x", openai_model="m"))
+    cr = sandbox_compute_resources(RuntimeSettings())
     assert cr["cpus"] == "all available host cores"
     assert cr["memory_limit"] == "host-limited (no per-container cap)"
     assert cr["pids_limit"] == "unbounded"
@@ -669,15 +611,11 @@ def test_sandbox_compute_resources_unset_fallbacks():
     assert cr["wall_clock_cap_seconds"] == 21600  # armed default
 
     # Positive cpus flows through as the float (the only branch the set-value tests miss).
-    cr_cpu = sandbox_compute_resources(
-        RuntimeSettings(openai_base_url="x", openai_model="m", sandbox_cpus=4.0)
-    )
+    cr_cpu = sandbox_compute_resources(RuntimeSettings(sandbox_cpus=4.0))
     assert cr_cpu["cpus"] == 4.0
 
     # A disabled wall-clock cap reports "none", not 0.
-    cr_nocap = sandbox_compute_resources(
-        RuntimeSettings(openai_base_url="x", openai_model="m", sandbox_timeout_seconds=0)
-    )
+    cr_nocap = sandbox_compute_resources(RuntimeSettings(sandbox_timeout_seconds=0))
     assert cr_nocap["wall_clock_cap_seconds"] == "none"
 
 
@@ -690,8 +628,6 @@ def test_build_sandbox_backend_uses_runtime_settings(
         lambda _image_ref: image_id,
     )
     settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
         sandbox_image="bisque-ultra-codeexec:test",
         sandbox_network="none",
         sandbox_cpus=3.5,
@@ -729,10 +665,7 @@ def test_build_sandbox_backend_uses_runtime_settings(
 
 def test_build_agent_backend_routes_memory_outside_sandbox(tmp_path: Path):
     settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-        memory_root=str(tmp_path / "memory"),
-        artifact_root=str(tmp_path / "artifacts"),
+        memory_root=str(tmp_path / "memory"), artifact_root=str(tmp_path / "artifacts")
     )
 
     run_artifact_dir = tmp_path / "artifacts" / "run-1"
@@ -766,11 +699,7 @@ def test_build_research_agent_skips_text_only_sanitizer_for_multimodal_model(mon
         return "compiled-agent"
 
     monkeypatch.setattr("ultra_deepagents.agent.build.create_deep_agent", fake_create_deep_agent)
-    settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="gpt-4o",
-        model_supports_multimodal=True,
-    )
+    settings = RuntimeSettings(openai_model="gpt-4o", model_supports_multimodal=True)
 
     agent = build_research_agent(settings, model=object(), backend=object(), context=BARE_RUN)
 
@@ -790,10 +719,6 @@ def test_research_agent_registers_scoped_subagents_for_code_execution_context(mo
         return "compiled-agent"
 
     monkeypatch.setattr("ultra_deepagents.agent.build.create_deep_agent", fake_create_deep_agent)
-    settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-    )
     context = AgentRunContext(
         assistant_id="ultra-research-agent",
         org_id="local-org",
@@ -807,7 +732,7 @@ def test_research_agent_registers_scoped_subagents_for_code_execution_context(mo
         ),
     )
 
-    build_research_agent(settings, model=object(), backend=object(), context=context)
+    build_research_agent(RuntimeSettings(), model=object(), backend=object(), context=context)
 
     subagent_names = {subagent["name"] for subagent in captured["subagents"]}
     assert "code-runner" in subagent_names
@@ -917,8 +842,6 @@ def test_research_agent_registers_qwen_code_runner_alongside_code_runner(monkeyp
         raising=False,
     )
     settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
         qwen_vlm_enabled=True,
         qwen_vlm_base_url="http://tesla.test:8000/v1",
         qwen_vlm_model="Qwen3.6-27B",
@@ -986,12 +909,7 @@ def test_research_agent_registers_qwen_code_runner_alongside_code_runner(monkeyp
 
 
 def test_text_only_system_prompt_guides_inline_plot_captions_and_updates():
-    settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-    )
-
-    prompt = _system_prompt(settings)
+    prompt = _system_prompt()
 
     assert "caption immediately after each figure" in prompt.lower()
     assert "not all at the end" in prompt.lower()
@@ -1003,12 +921,7 @@ def test_text_only_system_prompt_guides_inline_plot_captions_and_updates():
 
 
 def test_system_prompt_includes_substantial_prose_writing_guidance():
-    settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-    )
-
-    prompt = _system_prompt(settings)
+    prompt = _system_prompt()
 
     assert "## Writing" in prompt
     assert "For substantial prose, match the genre, audience, purpose" in prompt
@@ -1022,12 +935,7 @@ def test_system_prompt_includes_substantial_prose_writing_guidance():
 
 
 def test_system_prompt_discourages_analysis_wall_clock_timeout_wrappers():
-    settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-    )
-
-    prompt = " ".join(_system_prompt(settings).lower().split())
+    prompt = " ".join(_system_prompt().lower().split())
 
     assert "do not wrap sandbox commands with shell timeout" in prompt
     # The per-call `timeout` parameter is now the sanctioned tool: shrink-only
@@ -1038,12 +946,7 @@ def test_system_prompt_discourages_analysis_wall_clock_timeout_wrappers():
 
 
 def test_system_prompt_requires_long_compute_pilot_checkpoint_and_budget_gate():
-    settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-    )
-
-    prompt = _system_prompt(settings)
+    prompt = _system_prompt()
 
     assert "pilot timing pass" in prompt
     assert "/outputs" in prompt
@@ -1053,12 +956,7 @@ def test_system_prompt_requires_long_compute_pilot_checkpoint_and_budget_gate():
 
 
 def test_system_prompt_requires_delegation_for_complex_code_workflows():
-    settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-    )
-
-    prompt = " ".join(_system_prompt(settings, _code_execution_context()).lower().split())
+    prompt = " ".join(_system_prompt(_code_execution_context()).lower().split())
 
     assert (
         "for complex code, simulation, model-training, or multi-file implementation work" in prompt
@@ -1076,13 +974,8 @@ def test_system_prompt_requires_delegation_for_complex_code_workflows():
 
 
 def test_system_prompt_requires_explicit_user_request_for_bisque_mutations():
-    settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-    )
-
     context = replace(_code_execution_context(), goal="List my BisQue datasets")
-    prompt = " ".join(_system_prompt(settings, context).lower().split())
+    prompt = " ".join(_system_prompt(context).lower().split())
 
     assert "only when the user explicitly asks" in prompt
     assert "not permission to upload them to bisque" in prompt
@@ -1093,22 +986,13 @@ def test_system_prompt_does_not_carry_retired_rarespot_dispatch():
     the code sandbox), so the always-on system prompt must NOT carry the retired
     rarespot_ecology_inference dispatch guidance — the SKILL.md owns that guidance
     and loads only via progressive disclosure."""
-    settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-    )
-
-    prompt = " ".join(_system_prompt(settings).lower().split())
+    prompt = " ".join(_system_prompt().lower().split())
 
     assert "rarespot_ecology_inference" not in prompt
     assert "512 px tiles with 25% overlap" not in prompt
 
 
 def test_runtime_prompt_projects_prior_artifacts_once_after_cache_stable_system_prompt():
-    settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-    )
     context = AgentRunContext(
         assistant_id="ultra-research-agent",
         org_id="local-org",
@@ -1131,7 +1015,7 @@ def test_runtime_prompt_projects_prior_artifacts_once_after_cache_stable_system_
     )
 
     brief = build_run_context_brief(context, NO_TOOLS)
-    prompt = _system_prompt(settings, context)
+    prompt = _system_prompt(context)
     suffix = build_runtime_prompt_suffix(context, NO_TOOLS, elapsed_seconds=0)
 
     assert "Add a dashed reference line." in brief
@@ -1149,10 +1033,6 @@ def test_runtime_prompt_projects_prior_artifacts_once_after_cache_stable_system_
 
 
 def test_run_context_brief_surfaces_runtime_facts():
-    settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-    )
     context = AgentRunContext(
         assistant_id="ultra-research-agent",
         org_id="local-org",
@@ -1176,7 +1056,7 @@ def test_run_context_brief_surfaces_runtime_facts():
     )
 
     brief = build_run_context_brief(context, NO_TOOLS)
-    prompt = _system_prompt(settings, context)
+    prompt = _system_prompt(context)
     suffix = build_runtime_prompt_suffix(context, NO_TOOLS, elapsed_seconds=0)
 
     assert "Runtime facts:" in brief
@@ -1223,12 +1103,7 @@ def test_research_agent_registers_prior_artifact_context_tools(monkeypatch):
         return "compiled-agent"
 
     monkeypatch.setattr("ultra_deepagents.agent.build.create_deep_agent", fake_create_deep_agent)
-    settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-    )
-
-    build_research_agent(settings, model=object(), backend=object(), context=BARE_RUN)
+    build_research_agent(RuntimeSettings(), model=object(), backend=object(), context=BARE_RUN)
 
     tool_names = {getattr(tool, "name", "") for tool in captured["tools"]}
     assert "artifact_manifest" in tool_names
@@ -1244,10 +1119,6 @@ def test_research_agent_narrows_tools_for_rarespot_report_only_context(monkeypat
         return "compiled-agent"
 
     monkeypatch.setattr("ultra_deepagents.agent.build.create_deep_agent", fake_create_deep_agent)
-    settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-    )
     context = AgentRunContext(
         assistant_id="ultra-research-agent",
         org_id="local-org",
@@ -1262,7 +1133,7 @@ def test_research_agent_narrows_tools_for_rarespot_report_only_context(monkeypat
         selected_file_ids=("file-prairie",),
     )
 
-    build_research_agent(settings, model=object(), backend=object(), context=context)
+    build_research_agent(RuntimeSettings(), model=object(), backend=object(), context=context)
 
     tool_names = {getattr(tool, "name", "") for tool in captured["tools"]}
     assert {"artifact_manifest", "stage_artifact_for_analysis"}.issubset(tool_names)
@@ -1281,10 +1152,6 @@ def test_research_agent_keeps_paper_tools_when_paper_context_exists(monkeypatch)
         return "compiled-agent"
 
     monkeypatch.setattr("ultra_deepagents.agent.build.create_deep_agent", fake_create_deep_agent)
-    settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-    )
     context = AgentRunContext(
         assistant_id="ultra-research-agent",
         org_id="local-org",
@@ -1300,7 +1167,7 @@ def test_research_agent_keeps_paper_tools_when_paper_context_exists(monkeypatch)
         },
     )
 
-    build_research_agent(settings, model=object(), backend=object(), context=context)
+    build_research_agent(RuntimeSettings(), model=object(), backend=object(), context=context)
 
     tool_names = {getattr(tool, "name", "") for tool in captured["tools"]}
     assert "read_paper_pages" in tool_names
@@ -1641,12 +1508,7 @@ def _code_execution_context(run_id: str = "run-skills") -> AgentRunContext:
 
 
 def test_resolve_skills_root_defaults_to_shipped_skills():
-    settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-    )
-
-    root = resolve_skills_root(settings)
+    root = resolve_skills_root(RuntimeSettings())
 
     assert root is not None
     names = {path.parent.name for path in root.glob("*/SKILL.md")}
@@ -1656,18 +1518,10 @@ def test_resolve_skills_root_defaults_to_shipped_skills():
 def test_resolve_skills_root_rejects_empty_or_missing_dirs(tmp_path: Path):
     empty = tmp_path / "empty-skills"
     empty.mkdir()
-    settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-        skills_root=str(empty),
-    )
+    settings = RuntimeSettings(skills_root=str(empty))
     assert resolve_skills_root(settings) is None
 
-    settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-        skills_root=str(tmp_path / "does-not-exist"),
-    )
+    settings = RuntimeSettings(skills_root=str(tmp_path / "does-not-exist"))
     assert resolve_skills_root(settings) is None
 
 
@@ -1680,8 +1534,6 @@ def test_research_agent_wires_skills_with_built_backend(monkeypatch, tmp_path: P
 
     monkeypatch.setattr("ultra_deepagents.agent.build.create_deep_agent", fake_create_deep_agent)
     settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
         workspace_root=str(tmp_path / "workspaces"),
         memory_root=str(tmp_path / "memory"),
         artifact_root=str(tmp_path / "artifacts"),
@@ -1709,13 +1561,8 @@ def test_research_agent_skips_skills_with_caller_backend(monkeypatch):
         return "compiled-agent"
 
     monkeypatch.setattr("ultra_deepagents.agent.build.create_deep_agent", fake_create_deep_agent)
-    settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-    )
-
     build_research_agent(
-        settings,
+        RuntimeSettings(),
         model=object(),
         backend=object(),
         context=_code_execution_context(run_id="run-skills-custom-backend"),
@@ -1729,11 +1576,7 @@ def test_research_agent_skips_skills_with_caller_backend(monkeypatch):
 def test_shipped_skill_files_have_valid_frontmatter():
     import re
 
-    settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-    )
-    root = resolve_skills_root(settings)
+    root = resolve_skills_root(RuntimeSettings())
     assert root is not None
 
     for skill_md in sorted(root.glob("*/SKILL.md")):
@@ -2306,11 +2149,7 @@ def test_generic_computational_delegates_do_not_impose_dynamics_confidence_rules
 
 
 def test_shipped_rigor_skill_routing_and_reporting_are_domain_safe():
-    settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-    )
-    root = resolve_skills_root(settings)
+    root = resolve_skills_root(RuntimeSettings())
     assert root is not None
 
     dynamics = (root / "computational-experiment-rigor" / "SKILL.md").read_text(encoding="utf-8")
@@ -2323,20 +2162,11 @@ def test_shipped_rigor_skill_routing_and_reporting_are_domain_safe():
     assert "initial conditions" not in reporting.lower()
 
 
-def _settings_factory() -> RuntimeSettings:
-    return RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
-    )
-
-
 def test_domain_guidance_is_gated_to_relevant_runs():
     """Paper guidance must not load on runs whose tools are absent (no ~650-tok
     phantom-tool guidance). RareSpot detection is now the prairie-dog-detection
     Skill, so the retired rarespot_ecology_inference dispatch guidance must never
     load into the always-on prompt — on any goal, including a detection goal."""
-    settings = _settings_factory()
-
     generic = AgentRunContext(
         assistant_id="a",
         org_id="o",
@@ -2346,7 +2176,7 @@ def test_domain_guidance_is_gated_to_relevant_runs():
         run_id="r1",
         goal="Explain what a Lyapunov exponent measures in 3 sentences.",
     )
-    prompt = _system_prompt(settings, generic)
+    prompt = _system_prompt(generic)
     assert "rarespot_ecology_inference" not in prompt
     assert "render_paper_page" not in prompt
     assert "search_paper" not in prompt
@@ -2360,8 +2190,8 @@ def test_domain_guidance_is_gated_to_relevant_runs():
         run_id="r2",
         goal="Summarize this https://arxiv.org/abs/1706.03762 paper.",
     )
-    assert "render_paper_page" in _system_prompt(settings, paper_ctx)
-    assert "rarespot_ecology_inference" not in _system_prompt(settings, paper_ctx)
+    assert "render_paper_page" in _system_prompt(paper_ctx)
+    assert "rarespot_ecology_inference" not in _system_prompt(paper_ctx)
 
     # A prairie-dog detection goal no longer injects rarespot dispatch guidance —
     # the prairie-dog-detection Skill owns that path via progressive disclosure.
@@ -2374,7 +2204,7 @@ def test_domain_guidance_is_gated_to_relevant_runs():
         run_id="r3",
         goal="Detect prairie dog burrows in these survey images.",
     )
-    assert "rarespot_ecology_inference" not in _system_prompt(settings, rarespot_ctx)
+    assert "rarespot_ecology_inference" not in _system_prompt(rarespot_ctx)
 
 
 def test_literature_reviewer_subagent_does_not_carry_skills(monkeypatch, tmp_path: Path):
@@ -2388,8 +2218,6 @@ def test_literature_reviewer_subagent_does_not_carry_skills(monkeypatch, tmp_pat
 
     monkeypatch.setattr("ultra_deepagents.agent.build.create_deep_agent", fake_create_deep_agent)
     settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
         workspace_root=str(tmp_path / "workspaces"),
         memory_root=str(tmp_path / "memory"),
         artifact_root=str(tmp_path / "artifacts"),
@@ -2432,8 +2260,6 @@ def test_subagents_never_set_permissions_so_they_inherit_parent_denies(monkeypat
 
     monkeypatch.setattr("ultra_deepagents.agent.build.create_deep_agent", fake_create_deep_agent)
     settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
         workspace_root=str(tmp_path / "workspaces"),
         memory_root=str(tmp_path / "memory"),
         artifact_root=str(tmp_path / "artifacts"),
@@ -2473,10 +2299,8 @@ def _write_skill(skills_root: Path, name: str = "demo") -> Path:
 def _build_real_research_agent(tmp_path: Path, skills_root: Path):
     """Build the REAL agent (no monkeypatched create_deep_agent) so the
     FilesystemMiddleware permission/route guard actually runs."""
-    model = ToolCallingFakeOpenAIModel(responses=[AIMessage(content="ok")])
+    model = ScriptedModel(answers=[AIMessage(content="ok")])
     settings = RuntimeSettings(
-        openai_base_url="http://127.0.0.1:8003/v1",
-        openai_model="deepseek_v4",
         workspace_root=str(tmp_path / "ws"),
         memory_root=str(tmp_path / "mem"),
         artifact_root=str(tmp_path / "art"),
@@ -2503,17 +2327,14 @@ def test_resolve_memory_permissions_drops_skills_deny_only_when_skills_absent(tm
     empty = tmp_path / "noskills"
     empty.mkdir()
     with_skills = _write_skill(tmp_path / "skills")
-    base = dict(openai_base_url="http://x/v1", openai_model="deepseek_v4")
     deny_absent = {
         path
-        for rule in resolve_memory_permissions(RuntimeSettings(**base, skills_root=str(empty)))
+        for rule in resolve_memory_permissions(RuntimeSettings(skills_root=str(empty)))
         for path in rule.paths
     }
     deny_present = {
         path
-        for rule in resolve_memory_permissions(
-            RuntimeSettings(**base, skills_root=str(with_skills))
-        )
+        for rule in resolve_memory_permissions(RuntimeSettings(skills_root=str(with_skills)))
         for path in rule.paths
     }
     # The /skills/** deny must drop in lockstep with the (absent) /skills/ route...
@@ -2543,7 +2364,6 @@ def test_ultra_resource_guidance_is_gated_like_the_catalog_tools():
     """The Lens-link contract rides with search_resources: present for an
     authenticated run; absent for anonymous runs (no catalog to search, so no
     phantom tool)."""
-    settings = _settings_factory()
 
     def context_for(user_id: str, goal: str = "list my files") -> AgentRunContext:
         return AgentRunContext(
@@ -2556,7 +2376,7 @@ def test_ultra_resource_guidance_is_gated_like_the_catalog_tools():
             goal=goal,
         )
 
-    prompt = _system_prompt(settings, context_for("researcher-1")).lower()
+    prompt = _system_prompt(context_for("researcher-1")).lower()
     for phrase in ("search_resources", "lens_url", "copy it verbatim", "the resources tab"):
         assert phrase in prompt, phrase
     # Routing + presentation rules the model must carry.
@@ -2571,12 +2391,12 @@ def test_ultra_resource_guidance_is_gated_like_the_catalog_tools():
     assert "http://" not in ULTRA_RESOURCE_GUIDANCE
     assert "https://" not in ULTRA_RESOURCE_GUIDANCE
 
-    anonymous = _system_prompt(settings, context_for("")).lower()
+    anonymous = _system_prompt(context_for("")).lower()
     assert "copy it verbatim" not in anonymous
     assert "lens_url" not in anonymous
 
     # How to tell the two libraries apart only matters to a run that has both.
-    bisque = _system_prompt(settings, context_for("researcher-1", "list my BisQue files")).lower()
+    bisque = _system_prompt(context_for("researcher-1", "list my BisQue files")).lower()
     for phrase in ("source=bisque_import", "labelled groups"):
         assert phrase in bisque
         assert phrase not in prompt

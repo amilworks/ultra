@@ -17,10 +17,7 @@ _PATH = "/v2/runs/run-now/episodic-search"
 
 def _settings() -> RuntimeSettings:
     return RuntimeSettings(
-        openai_base_url="http://localhost:8001/v1",
-        openai_model="deepseek_v4",
-        control_base_url="http://control.test",
-        control_worker_token="trace-worker-secret",
+        control_base_url="http://control.test", control_worker_token="trace-worker-secret"
     )
 
 

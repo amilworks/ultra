@@ -35,12 +35,7 @@ class SilentModel(TitleModel):
 
 
 def _settings(**values: Any) -> RuntimeSettings:
-    return RuntimeSettings(
-        openai_base_url="http://example.test/v1",
-        openai_model="deepseek_v4",
-        title_generation_enabled=values.pop("title_generation_enabled", True),
-        **values,
-    )
+    return RuntimeSettings(**{"title_generation_enabled": True, **values})
 
 
 def _title(

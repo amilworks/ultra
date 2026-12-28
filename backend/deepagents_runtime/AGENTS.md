@@ -58,4 +58,6 @@ For a focused test from this directory, use:
 
 `tests/conftest.py` keeps every test on this machine and out of the repository: `docker` is a stand-in without a daemon, other hosts are refused, and relative paths lead to the test's temporary folder. A test that needs the real Docker has the marker `tier2_chaos` and takes the `docker` fixture.
 
+What several test files replace has one stand-in, so look there before you write one: the agent, its model, its checkpointer and a whole run in `tests/fake_agent.py`; NATS, the control plane and Docker as a worker meets them in `tests/worker_stand_ins.py`; the call of a tool and the servers that it asks in `tests/tool_harness.py`; the clock in `tests/virtual_time.py`; the native decoder in `tests/imaging_stand_ins.py`. What only one file needs stays in that file.
+
 Confirm current node IDs before invoking them. Ruff and mypy come from this project’s `dev` extra, but their settings are in the root `pyproject.toml`: run them from the repository root, for example with `make lint` and `make type-check`.

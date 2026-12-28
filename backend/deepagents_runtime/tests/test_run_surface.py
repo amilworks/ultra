@@ -131,8 +131,6 @@ def _tool_names(tools: Any) -> frozenset[str]:
 
 def _build(run: Run, folder: Path) -> BuiltRun:
     settings = RuntimeSettings(
-        openai_base_url="http://model.test/v1",
-        openai_model="deepseek_v4",
         control_base_url="http://control.test",
         control_worker_token="worker-token",
         memory_root=str(folder / "memory"),

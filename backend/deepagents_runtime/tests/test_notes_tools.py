@@ -11,14 +11,19 @@ from typing import Any, cast
 
 import httpx
 import pytest
-from fake_agent import agent_arguments, text_delta, tool_failed, tool_finished, tool_started
+from fake_agent import (
+    ScriptedModel,
+    agent_arguments,
+    text_delta,
+    tool_failed,
+    tool_finished,
+    tool_started,
+)
 from langchain.agents.middleware import ModelRequest
 from langchain.agents.middleware.types import ModelResponse
 from langchain.tools import ToolRuntime
 from langchain_core.language_models import BaseChatModel
-from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
-from pydantic import Field
 from tool_harness import FakeControlPlane, call_tool
 from ultra_deepagents.agent import build_research_agent
 from ultra_deepagents.agent.middleware import UltraRunContextPromptMiddleware
@@ -45,26 +50,8 @@ _READ = "/v2/runs/run-1/note-read"
 _PROPOSE = "/v2/runs/run-1/note-append-proposals"
 
 
-class _ToolCallingFakeModel(FakeMessagesListChatModel):
-    bound_tool_names: list[list[str]] = Field(default_factory=list)
-
-    def bind_tools(self, tools, *, tool_choice=None, **kwargs):
-        _ = tool_choice, kwargs
-        self.bound_tool_names.append([str(getattr(tool, "name", "") or "") for tool in tools])
-        return self
-
-    def _get_ls_params(self, stop=None, **kwargs):
-        _ = stop, kwargs
-        return {"ls_provider": "openai", "ls_model_name": "fake-ultra-model"}
-
-
 def _settings(**overrides) -> RuntimeSettings:
-    values = {
-        "openai_base_url": "http://localhost:8001/v1",
-        "openai_model": "deepseek_v4",
-        "control_base_url": "http://control.test",
-        "control_worker_token": "worker-secret",
-    }
+    values = {"control_base_url": "http://control.test", "control_worker_token": "worker-secret"}
     values.update(overrides)
     return RuntimeSettings(**values)
 
@@ -354,8 +341,8 @@ def test_notes_agent_fake_model_searches_recent_then_reads_before_answering(monk
             _READ: _chunk(note_id="note-newest"),
         },
     )
-    model = _ToolCallingFakeModel(
-        responses=[
+    model = ScriptedModel(
+        answers=[
             AIMessage(
                 content="",
                 tool_calls=[
@@ -396,8 +383,9 @@ def test_notes_agent_fake_model_searches_recent_then_reads_before_answering(monk
         {"query": "", "sort": "recent", "limit": 1},
         {"note_id": "note-newest", "max_chars": 8_000},
     ]
-    assert model.bound_tool_names
-    assert all(set(names) == {"search_notes", "read_note"} for names in model.bound_tool_names)
+    offered = [{tool.name for tool in tools} for _messages, tools in model.calls]
+    assert offered
+    assert all(names == {"search_notes", "read_note"} for names in offered)
     assert result["messages"][-1].content == ("Your most recent Note records today's observation.")
 
 

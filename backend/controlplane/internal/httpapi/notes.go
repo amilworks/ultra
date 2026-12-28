@@ -138,10 +138,8 @@ func (deps ServerDeps) handleCreateNote(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var req noteWriteRequest
-	if r.Body != nil && r.ContentLength != 0 {
-		if !decodeJSON(w, r, &req) {
-			return
-		}
+	if !decodeOptionalJSON(w, r, &req) {
+		return
 	}
 	principal := deps.principalFromRequest(r, "")
 	record := domain.NoteRecord{

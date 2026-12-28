@@ -57,7 +57,7 @@ ${ULTRA_PUBLIC_HOST} {
 }
 
 # --- Scaling notes (not active config) --------------------------------------
-# Control-plane: single instance for beta. To scale, replace the single
+# Control-plane: single instance. To scale, replace the single
 # `reverse_proxy 127.0.0.1:8000` upstream with a load-balanced list and add a
 # shared cache; needs session/affinity review for the in-process image cache.
 #
@@ -72,5 +72,4 @@ ${ULTRA_PUBLIC_HOST} {
 #   }
 #
 # Login rate-limiting on /v2/auth/*: use the caddy-ratelimit plugin (requires an
-# xcaddy custom build; not in the stock Caddy binary). Lower priority while the
-# closed beta uses single-admin dev-auth.
+# xcaddy custom build; not in the stock Caddy binary).

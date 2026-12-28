@@ -297,45 +297,6 @@ func TestReconcileResourceLifecycleFencesHealsActiveSoftDeleteCrashBoundaries(t 
 	}
 }
 
-func TestLifecycleFenceRepairHealsCrashBoundaryOnSurvivingReplica(t *testing.T) {
-	t.Parallel()
-	rootPath := t.TempDir()
-	root, err := os.OpenRoot(rootPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer root.Close()
-	mem := store.NewMemoryStore()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	const resourceID = "file_surviving_replica_fence"
-	if _, err := mem.UpsertResource(ctx, domain.UpsertResourceInput{
-		ResourceID: resourceID, OwnerUserID: "u", OwnerOrgID: "o", Status: domain.ResourceStatusActive,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	go New(rootPath, mem, nil).RunFenceRepair(ctx, 5*time.Millisecond)
-	if err := ensureResourceFilesystemDeleteFence(root, resourceID); err != nil {
-		t.Fatal(err)
-	}
-
-	deadline := time.Now().Add(time.Second)
-	for {
-		fenced, err := resourceFilesystemSoftDeleteFenced(root, resourceID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !fenced {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("surviving replica did not heal active soft-delete fence")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-}
-
 func TestSoftDeleteFenceRepairContinuesPastBusyResource(t *testing.T) {
 	rootPath := t.TempDir()
 	root, err := os.OpenRoot(rootPath)
@@ -369,7 +330,7 @@ func TestSoftDeleteFenceRepairContinuesPastBusyResource(t *testing.T) {
 	}
 	defer held.Release() //nolint:errcheck // test cleanup
 
-	reconciled, reconcileErr := New(rootPath, mem, nil).repairFences(ctx)
+	reconciled, reconcileErr := New(rootPath, mem, nil).RepairFences(ctx)
 	if reconcileErr == nil || !strings.Contains(reconcileErr.Error(), busyID) {
 		t.Fatalf("reconciliation error = %v, want isolated busy-resource error", reconcileErr)
 	}
@@ -427,9 +388,9 @@ func TestLifecycleFenceStartupContinuesPastMalformedMarker(t *testing.T) {
 }
 
 func repairTerminalOnce(ctx context.Context, root string) (int, error) {
-	repair := terminalRepair{path: root}
-	defer repair.reset()
-	return repair.step(ctx)
+	repair := New(root, nil, nil).NewTerminalRepair()
+	defer repair.Close()
+	return repair.Pass(ctx)
 }
 
 func TestTerminalReconciliationUsesBoundedBatches(t *testing.T) {
@@ -447,7 +408,9 @@ func TestTerminalReconciliationUsesBoundedBatches(t *testing.T) {
 		}
 	}
 
-	reconciled, reconcileErr := repairTerminalOnce(ctx, rootPath)
+	repair := New(rootPath, nil, nil).NewTerminalRepair()
+	defer repair.Close()
+	reconciled, reconcileErr := repair.Pass(ctx)
 	if reconcileErr != nil {
 		t.Fatal(reconcileErr)
 	}
@@ -466,7 +429,7 @@ func TestTerminalReconciliationUsesBoundedBatches(t *testing.T) {
 		t.Fatalf("terminal markers remaining = %d, want 1", len(remaining))
 	}
 
-	reconciled, reconcileErr = repairTerminalOnce(ctx, rootPath)
+	reconciled, reconcileErr = repair.Pass(ctx)
 	if reconcileErr != nil || reconciled != 1 {
 		t.Fatalf("second terminal batch = %d err=%v, want final marker", reconciled, reconcileErr)
 	}

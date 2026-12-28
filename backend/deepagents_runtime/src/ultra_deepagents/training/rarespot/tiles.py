@@ -11,6 +11,7 @@ from typing import Any
 
 from PIL import Image
 
+from ultra_deepagents.rarespot.artifacts import sha256_file
 from ultra_deepagents.rarespot.recipe import BURROW, PRAIRIE_DOG, RECIPE
 from ultra_deepagents.rarespot.tiling import Tile, build_sliding_tiles, tile_stride
 from ultra_deepagents.training.adapters import MaterializeContext
@@ -21,7 +22,6 @@ from ultra_deepagents.training.rarespot.frames import (
     FrameSource,
     extract_frame_exif,
     resolve_frame_source,
-    sha256_file,
 )
 from ultra_deepagents.training.rarespot.splits import (
     flight,

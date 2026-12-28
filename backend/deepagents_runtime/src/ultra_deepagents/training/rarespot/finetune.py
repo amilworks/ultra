@@ -12,12 +12,12 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from ultra_deepagents.rarespot.artifacts import sha256_file
 from ultra_deepagents.rarespot.config import RareSpotConfig
 from ultra_deepagents.rarespot.recipe import RECIPE
 from ultra_deepagents.training.adapters import MaterializeContext, TrainContext
 from ultra_deepagents.training.phash import PHASH_KERNEL
 from ultra_deepagents.training.rarespot.evaluate import compute_service_client, resolve_weights_uri
-from ultra_deepagents.training.rarespot.frames import sha256_file
 from ultra_deepagents.training.rarespot.splits import (
     VALIDATION_SHARE,
     split_summary,
@@ -121,7 +121,6 @@ def _run_finetune_via_service(
         spec=spec,
         idempotency_key=(f"{ctx.job_id}:finetune" if ctx.job_id else None),
         on_progress=ctx.progress_cb,
-        should_cancel=ctx.should_cancel,
     )
     best = Path(str(result.get("weights_uri") or ""))
     if not best.is_file():

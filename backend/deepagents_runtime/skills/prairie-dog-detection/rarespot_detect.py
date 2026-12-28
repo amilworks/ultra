@@ -9,11 +9,12 @@ only resolves paths, runs it over the staged images, and prints a compact summar
 
 In the prairie-dog-detection sandbox image the model, runtime and package are baked
 at ``/opt/rarespot`` (weights ``/opt/rarespot/RareSpotWeights.pt``, yolov5
-``/opt/rarespot/yolov5``, package on ``PYTHONPATH=/opt/rarespot``). The agent stages
-the image(s) into ``/workspace`` and runs:
+``/opt/rarespot/yolov5``, package on ``PYTHONPATH=/opt/rarespot``). A run that a
+promoted version answers uses that version's weights instead (``rarespot.weights``).
+The agent stages the image(s) into ``/workspace`` and runs:
 
     YOLOv5_AUTOINSTALL=false python /opt/rarespot/rarespot_detect.py \
-        --images /workspace/staged_resources --weights /opt/rarespot/RareSpotWeights.pt \
+        --images /workspace/staged_resources \
         --yolov5 /opt/rarespot/yolov5 --out /outputs/rarespot_run
 
 Researcher artifacts (overlays, detections.csv, predictions.json, reliability
@@ -60,8 +61,8 @@ def _collect_images(images_args: list[str]) -> list[Path]:
 
 
 def _summary(result: dict, out_dir: Path) -> dict:
-    """Compact, model-facing summary: counts, trust buckets, spectral review picks,
-    and researcher-facing artifact paths (relative to the output dir)."""
+    """Compact, model-facing summary: the model version, counts, trust buckets, spectral
+    review picks, and researcher-facing artifact paths (relative to the output dir)."""
     stability = result.get("stability_summary") or {}
     artifacts = []
     for art in result.get("artifacts") or []:
@@ -72,6 +73,7 @@ def _summary(result: dict, out_dir: Path) -> dict:
             )
     return {
         "ok": True,
+        "weights": result.get("weights") or {},
         "image_count": len(result.get("predictions") or []),
         "counts_by_class": result.get("counts_by_class") or {},
         "total_detections": sum((result.get("counts_by_class") or {}).values()),
@@ -100,7 +102,7 @@ def _summary(result: dict, out_dir: Path) -> dict:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="RareSpot prairie-dog detection (sandbox).")
     parser.add_argument("--images", nargs="+", required=True, help="Image file(s) or directory(ies) to scan.")
-    parser.add_argument("--weights", default="/opt/rarespot/RareSpotWeights.pt")
+    parser.add_argument("--weights", help="Another checkpoint than the one that answers this run.")
     parser.add_argument("--yolov5", default="/opt/rarespot/yolov5")
     parser.add_argument("--out", default="/outputs/rarespot_run")
     # Left out, these four come from the calibrated recipe (rarespot/recipe.py).
@@ -124,6 +126,12 @@ def main(argv: list[str] | None = None) -> int:
     sys.path.insert(0, str(Path(args.yolov5).resolve().parent))
     from ultra_deepagents.rarespot.config import RareSpotConfig  # noqa: E402
     from ultra_deepagents.rarespot.inference import run_rarespot_inference  # noqa: E402
+    from ultra_deepagents.rarespot.weights import (  # noqa: E402
+        ON_TRIAL,
+        ServingVersion,
+        choose_weights,
+        note_trial_run,
+    )
 
     images = _collect_images(args.images)
     if not images:
@@ -131,18 +139,18 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     out_dir = Path(args.out).expanduser().resolve()
-    # Allow reading staged images from anywhere under /workspace and the image dirs.
-    allowed_roots = tuple({str(p.parent) for p in images} | {"/workspace"})
     overrides = {
         name: value
         for name in ("tile_size", "tile_overlap", "conf", "iou")
         if (value := getattr(args, name)) is not None
     }
+    given = ServingVersion.from_env()
+    weights_path, weights = choose_weights(args.weights, given)
     config = RareSpotConfig.from_paths(
-        weights_path=args.weights,
+        weights_path=weights_path,
+        weights=weights,
         yolov5_path=args.yolov5,
         artifact_root=out_dir,
-        allowed_input_roots=allowed_roots,
         spectral=args.spectral,
         stability=args.stability,
         **overrides,
@@ -154,7 +162,11 @@ def main(argv: list[str] | None = None) -> int:
         output_dir=out_dir,
         config=config,
     )
-    print(json.dumps(_summary(result, out_dir), indent=2, sort_keys=True, default=str))
+    summary = _summary(result, out_dir)
+    if weights.source == ON_TRIAL:
+        counted = ("image_count", "counts_by_class", "total_detections", "stability")
+        note_trial_run(given, {name: summary[name] for name in counted})
+    print(json.dumps(summary, indent=2, sort_keys=True, default=str))
     return 0
 
 

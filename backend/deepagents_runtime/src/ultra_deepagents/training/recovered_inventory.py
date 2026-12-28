@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ultra_deepagents.rarespot.artifacts import sha256_file
 from ultra_deepagents.rarespot.recipe import RECIPE
 from ultra_deepagents.training.phash import PHASH_KERNEL, phash64_file
 
@@ -49,14 +50,6 @@ class TileRow:
     label_sha256: str | None
     per_class_box_count: dict[str, int]
     box_sizes_px: list[tuple[str, float, float]]
-
-
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _parse_label(path: Path, tile_px: int) -> tuple[dict[str, int], list[tuple[str, float, float]]]:
@@ -91,13 +84,13 @@ def _process_tile(args: tuple[Path, Path, str, int]) -> TileRow:
     counts: dict[str, int] = {}
     sizes: list[tuple[str, float, float]] = []
     if label_path.is_file():
-        label_sha = _sha256_file(label_path)
+        label_sha = sha256_file(label_path)
         counts, sizes = _parse_label(label_path, tile_px)
     return TileRow(
         relpath=relpath,
         run=run,
         stem=_tile_stem(image_path.name),
-        content_sha256=_sha256_file(image_path),
+        content_sha256=sha256_file(image_path),
         phash=phash64_file(image_path),
         label_sha256=label_sha,
         per_class_box_count=counts,

@@ -198,6 +198,14 @@ class ControlPlane:
             ) from None
 
 
+def is_temporary(error: ControlPlaneError) -> bool:
+    """No answer, too many requests, or a fault of the server: the same request may succeed later.
+
+    Wider than ``retryable``, for a worker that must not lose a job because a database restarts.
+    """
+    return error.retryable or error.status == 429 or (error.status or 0) >= 500
+
+
 def with_retries(
     call: Callable[[], _T],
     *,

@@ -51,7 +51,9 @@ def _run_detect_command(monkeypatch, tmp_path: Path, *options: str) -> dict:
     monkeypatch.setattr(sys, "path", list(sys.path))  # the command prepends to it
     monkeypatch.setenv("YOLOv5_AUTOINSTALL", "false")
     monkeypatch.setenv("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
-    spec = importlib.util.spec_from_file_location("detect_command", SKILL_DIR / "rarespot_detect.py")
+    spec = importlib.util.spec_from_file_location(
+        "detect_command", SKILL_DIR / "rarespot_detect.py"
+    )
     assert spec and spec.loader
     command = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(command)

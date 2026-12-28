@@ -32,12 +32,6 @@ _SAFE_MODEL_ID_RE = re.compile(
 )
 _COORDINATOR_NODES = {"agent", "coordinator", "main", "model", "ultra-research-agent"}
 _COORDINATOR_NAMES = {"ultra-research-agent", "main-agent", "coordinator"}
-_CODE_OWNED_SUBAGENT_NAMES = {
-    "code-runner",
-    "literature-reviewer",
-    "qwen-code-runner",
-    "vision-reasoner",
-}
 _NON_FUNCTION_CLASSES = ("custom", "web_search", "file_search", "code_interpreter", "other")
 
 
@@ -352,13 +346,7 @@ def build_agent_configuration(
 ) -> dict[str, Any]:
     """Build the pre-invocation declared configuration without prompt content."""
     tool_names = sorted({name for tool in registered_tools if (name := _surface_name(tool))})
-    code_owned_names = sorted(
-        {
-            name
-            for subagent in subagents
-            if (name := _surface_name(subagent)) in _CODE_OWNED_SUBAGENT_NAMES
-        }
-    )
+    subagent_names = sorted({name for item in subagents if (name := _surface_name(item))})
     configuration: dict[str, Any] = {
         "schema_version": TRACE_LENS_METADATA_SCHEMA_VERSION,
         "capture_scope": "configuration",
@@ -369,7 +357,7 @@ def build_agent_configuration(
             len(registered_tools) - min(len(tool_names), _MAX_DOMAIN_TOOL_NAMES)
         ),
         "declared_local_subagent_count": _bounded_count(len(subagents)),
-        "code_owned_subagent_names": code_owned_names[:_MAX_SUBAGENT_NAMES],
+        "code_owned_subagent_names": subagent_names[:_MAX_SUBAGENT_NAMES],
         "declared_memory_count": _bounded_count(declared_memory_count),
         "declared_policy_count": _bounded_count(declared_policy_count),
         "skill_source_count": _bounded_count(declared_skill_count),

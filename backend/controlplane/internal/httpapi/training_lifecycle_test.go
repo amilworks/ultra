@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -58,6 +59,23 @@ func doJSON(t *testing.T, router http.Handler, method, path string, body any) (*
 	return rec, decoded
 }
 
+// asTrainingWorker takes the lease of the job and sends every request with it.
+func asTrainingWorker(t *testing.T, router http.Handler, jobID string) http.Handler {
+	t.Helper()
+	rec, lease := doJSON(t, router, http.MethodPost, "/v2/training/jobs/"+jobID+"/lease", map[string]any{"worker_id": "trainer"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("lease = %d body=%s", rec.Code, rec.Body)
+	}
+	return withTrainingLease(router, lease["lease_token"].(string))
+}
+
+func withTrainingLease(router http.Handler, token string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set("X-Ultra-Training-Lease", token)
+		router.ServeHTTP(w, r)
+	})
+}
+
 func passingDetectionMetrics(map50 float64) domain.JSONMap {
 	return domain.JSONMap{
 		"aggregate": map[string]any{"map50": map50, "map50_95": map50 - 0.2, "fp_per_empty_frame": 0.28, "precision_at_op": 0.8, "recall_at_op": 0.65},
@@ -81,7 +99,7 @@ func postBenchmarkResult(t *testing.T, router http.Handler, modelKey, versionID,
 		t.Fatalf("benchmark dispatch = %d body=%s", rec.Code, rec.Body.String())
 	}
 	jobID, _ := dispatch["job_id"].(string)
-	rec, result := doJSON(t, router, http.MethodPost, "/v2/training/jobs/"+jobID+"/benchmark-result", map[string]any{
+	rec, result := doJSON(t, asTrainingWorker(t, router, jobID), http.MethodPost, "/v2/training/jobs/"+jobID+"/benchmark-result", map[string]any{
 		"model_version_id":      versionID,
 		"gold_set_id":           goldSetID,
 		"gold_set_content_hash": goldHash,
@@ -125,7 +143,7 @@ func freezeGoldViaAPI(t *testing.T, router http.Handler, modelKey string, heldOu
 			"strata_tags":     map[string]any{"class_presence": "both"},
 		})
 	}
-	rec, _ = doJSON(t, router, http.MethodPost, "/v2/training/jobs/"+jobID+"/gold-result", map[string]any{
+	rec, _ = doJSON(t, asTrainingWorker(t, router, jobID), http.MethodPost, "/v2/training/jobs/"+jobID+"/gold-result", map[string]any{
 		"gold_set_id":        goldSetID,
 		"status":             "frozen",
 		"content_hash":       contentHash,
@@ -482,6 +500,9 @@ func TestTrainingServingResolverAndCanaryObservations(t *testing.T) {
 	if uri, _ := resolved["weights_uri"].(string); uri == "" {
 		t.Fatalf("resolve must carry the version's weights_uri: %#v", resolved)
 	}
+	if resolved["is_baked"] != true || resolved["weights_sha256"] != "" {
+		t.Fatalf("v0 is the version built into the sandbox image: %#v", resolved)
+	}
 
 	// Unknown model 404s (consumers fail open to their baked weights).
 	rec, _ = doJSON(t, router, http.MethodGet, "/v2/training/models/nope/resolve?run_id=x", nil)
@@ -496,7 +517,7 @@ func TestTrainingServingResolverAndCanaryObservations(t *testing.T) {
 	rec, _ = doJSON(t, router, http.MethodPost, "/v2/training/models/yolov5_rarespot/versions", map[string]any{
 		"version_id":  "yolov5_rarespot-v1",
 		"weights_uri": "store:/training/weights/yolov5_rarespot/v1/weights.pt",
-		"provenance":  map[string]any{"trained_by": "resolver test"},
+		"provenance":  map[string]any{"trained_by": "resolver test", "weights_sha256": strings.Repeat("a", 64)},
 	})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("register version = %d body=%s", rec.Code, rec.Body.String())
@@ -511,6 +532,9 @@ func TestTrainingServingResolverAndCanaryObservations(t *testing.T) {
 	rec, resolved = doJSON(t, router, http.MethodGet, "/v2/training/models/yolov5_rarespot/resolve?run_id="+canaryRun, nil)
 	if rec.Code != http.StatusOK || resolved["version_id"] != "yolov5_rarespot-v1" || resolved["is_canary"] != true {
 		t.Fatalf("canary-bucket run must serve the canary: %d %#v", rec.Code, resolved)
+	}
+	if resolved["is_baked"] != false || resolved["weights_sha256"] != strings.Repeat("a", 64) {
+		t.Fatalf("a worker needs the recorded SHA-256 to check the file: %#v", resolved)
 	}
 	rec, resolved = doJSON(t, router, http.MethodGet, "/v2/training/models/yolov5_rarespot/resolve?run_id="+activeRun, nil)
 	if rec.Code != http.StatusOK || resolved["version_id"] != "yolov5_rarespot-v0" || resolved["is_canary"] != false {
@@ -556,12 +580,41 @@ func TestTrainingServingResolverAndCanaryObservations(t *testing.T) {
 		t.Fatalf("nested canary_metrics did not round-trip: %#v", metrics)
 	}
 
+	// The trial counts runs: the same run reported again changes nothing.
+	runsObserved := func() any {
+		_, status := doJSON(t, router, http.MethodGet, "/v2/training/models/yolov5_rarespot/status", nil)
+		canary, _ := status["canary"].(map[string]any)
+		return canary["runs_observed"]
+	}
+	for _, step := range []struct {
+		run  string
+		want float64
+	}{{canaryRun, 1}, {"another-run", 2}} {
+		rec, _ = doJSON(t, router, http.MethodPost, "/v2/training/models/yolov5_rarespot/canary-observations", map[string]any{
+			"run_id": step.run, "canary_version_id": "yolov5_rarespot-v1",
+		})
+		if got := runsObserved(); rec.Code != http.StatusOK || got != step.want {
+			t.Fatalf("after a report of %s (%d) the trial counts %v runs, want %v", step.run, rec.Code, got, step.want)
+		}
+	}
+
 	// Required fields are enforced (worker contract).
 	rec, _ = doJSON(t, router, http.MethodPost, "/v2/training/models/yolov5_rarespot/canary-observations", map[string]any{
 		"run_id": "run-without-canary-version",
 	})
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("missing canary_version_id must 400, got %d", rec.Code)
+	}
+}
+
+func TestTrainingStatusSaysWhetherRunsUseThePromotedVersion(t *testing.T) {
+	router, _, _ := newTrainingTestRouter(t)
+	for value, want := range map[string]bool{"": false, "false": false, "true": true, "1": true, " Yes ": true} {
+		t.Setenv("ULTRA_RARESPOT_SERVING_RESOLVER", value)
+		_, status := doJSON(t, router, http.MethodGet, "/v2/training/models/yolov5_rarespot/status", nil)
+		if status["serves_promoted_versions"] != want {
+			t.Fatalf("with the switch at %q the status says %v, want %v", value, status["serves_promoted_versions"], want)
+		}
 	}
 }
 
@@ -658,7 +711,7 @@ func TestTrainingRetrainDispatchCarriesWarmStartWeights(t *testing.T) {
 		t.Fatalf("sync dispatch = %d", rec.Code)
 	}
 	syncJobID, _ := dispatch["job_id"].(string)
-	rec, _ = doJSON(t, router, http.MethodPost, "/v2/training/jobs/"+syncJobID+"/status-result", map[string]any{
+	rec, _ = doJSON(t, asTrainingWorker(t, router, syncJobID), http.MethodPost, "/v2/training/jobs/"+syncJobID+"/status-result", map[string]any{
 		"reviewed_images": 80,
 		"retrain_gate_counts": map[string]any{
 			"reviewed_images": 80,
@@ -699,7 +752,7 @@ func TestTrainingRetrainRequestClosesOnJobCompletion(t *testing.T) {
 
 	rec, dispatch := doJSON(t, router, http.MethodPost, "/v2/training/models/yolov5_rarespot/sync", nil)
 	syncJobID, _ := dispatch["job_id"].(string)
-	doJSON(t, router, http.MethodPost, "/v2/training/jobs/"+syncJobID+"/status-result", map[string]any{
+	doJSON(t, asTrainingWorker(t, router, syncJobID), http.MethodPost, "/v2/training/jobs/"+syncJobID+"/status-result", map[string]any{
 		"reviewed_images":     80,
 		"retrain_gate_counts": map[string]any{"reviewed_images": 80, "total_objects": 400, "per_class": map[string]any{"prairie_dog": 60, "burrow": 340}},
 	})
@@ -720,7 +773,7 @@ func TestTrainingRetrainRequestClosesOnJobCompletion(t *testing.T) {
 	}
 
 	// The worker reports the assemble job succeeded -> the request closes.
-	rec, _ = doJSON(t, router, http.MethodPatch, "/v2/training/jobs/"+assembleJobID+"/status", map[string]any{"status": "succeeded"})
+	rec, _ = doJSON(t, asTrainingWorker(t, router, assembleJobID), http.MethodPatch, "/v2/training/jobs/"+assembleJobID+"/status", map[string]any{"status": "succeeded"})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("job status patch = %d body=%s", rec.Code, rec.Body.String())
 	}
@@ -728,6 +781,54 @@ func TestTrainingRetrainRequestClosesOnJobCompletion(t *testing.T) {
 	requests, _ = list["requests"].([]any)
 	if status, _ := requests[0].(map[string]any)["status"].(string); status != "completed" {
 		t.Fatalf("request must close to completed when its job succeeds, got %q", status)
+	}
+}
+
+// quickTrainingWorker ends a job before the request for it is answered.
+type quickTrainingWorker struct{ mem *store.MemoryStore }
+
+func (q quickTrainingWorker) PublishTrainingJob(ctx context.Context, job eventbus.TrainingJob) error {
+	lease, _, err := q.mem.AcquireTrainingJobLease(ctx, domain.AcquireTrainingJobLeaseInput{JobID: job.JobID, WorkerID: "worker"})
+	if err != nil {
+		return err
+	}
+	_, err = q.mem.UpdateTrainingJobStatus(ctx, domain.UpdateTrainingJobStatusInput{JobID: job.JobID, LeaseToken: lease.LeaseToken, Status: "failed", Error: "no labels"})
+	return err
+}
+
+func TestARetrainRequestIsStoredBeforeItsJobIsSent(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		publisher func(*store.MemoryStore) eventbus.TrainingJobPublisher
+		code      int
+		reason    string
+	}{
+		"the job ends at once":   {func(mem *store.MemoryStore) eventbus.TrainingJobPublisher { return quickTrainingWorker{mem} }, http.StatusAccepted, "no labels"},
+		"the job cannot be sent": {func(*store.MemoryStore) eventbus.TrainingJobPublisher { return failingTrainingPublisher{} }, http.StatusServiceUnavailable, "publish failed: nats unavailable"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mem, model := store.NewMemoryStore(), "/v2/training/models/"+store.TrainingSeedModelKey
+			router := NewRouter(ServerDeps{Store: mem, Runs: runcontrol.NewService(mem, eventbus.NewMemoryBus()), TrainingJobs: test.publisher(mem)})
+			status, err := mem.GetTrainingModelStatus(t.Context(), store.TrainingSeedModelKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			status.RetrainGate = true
+			if _, err := mem.UpsertTrainingModelStatus(t.Context(), status); err != nil {
+				t.Fatal(err)
+			}
+			if rec, _ := doJSON(t, router, http.MethodPost, model+"/retrain-request", map[string]any{"note": "more labels"}); rec.Code != test.code {
+				t.Fatalf("retrain dispatch = %d body=%s", rec.Code, rec.Body.String())
+			}
+			_, list := doJSON(t, router, http.MethodGet, model+"/retrain-requests", nil)
+			requests, _ := list["requests"].([]any)
+			if len(requests) != 1 {
+				t.Fatalf("listed %d requests, want one", len(requests))
+			}
+			if got := requests[0].(map[string]any); got["status"] != "failed" || got["error"] != test.reason || got["note"] != "more labels" {
+				t.Fatalf("request = %+v, want it closed with the reason", got)
+			}
+		})
 	}
 }
 
@@ -817,6 +918,156 @@ func TestTrainingStatusEchoesRunningFinetuneProgress(t *testing.T) {
 	}
 }
 
+func TestTrainingBenchmarkResultComesFromItsRunningJob(t *testing.T) {
+	t.Parallel()
+	router, mem, _ := newTrainingTestRouter(t)
+	goldSetID, goldHash := freezeGoldViaAPI(t, router, "yolov5_rarespot", "populated")
+	other, err := mem.CreateTrainingModelVersion(t.Context(), domain.CreateTrainingModelVersionInput{
+		LineageID: store.TrainingSeedLineageID, ModelKey: store.TrainingSeedModelKey, Status: "candidate",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dispatch := func(path string) string {
+		rec, job := doJSON(t, router, http.MethodPost, "/v2/training/models/yolov5_rarespot"+path, nil)
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("dispatch %s = %d body=%s", path, rec.Code, rec.Body)
+		}
+		return job["job_id"].(string)
+	}
+	benchmark, sync := dispatch("/benchmark/run"), dispatch("/sync")
+	workers := map[string]http.Handler{benchmark: asTrainingWorker(t, router, benchmark), sync: asTrainingWorker(t, router, sync)}
+	post := func(jobID, key, value string) int {
+		body := map[string]any{
+			"model_version_id": store.TrainingSeedVersionID, "gold_set_id": goldSetID, "gold_set_content_hash": goldHash,
+			"metric_schema": "detection.v1", "kernel_version": "yolov5_two_pass/v1", "metrics": passingDetectionMetrics(0.83),
+		}
+		if key != "" {
+			body[key] = value
+		}
+		rec, _ := doJSON(t, workers[jobID], http.MethodPost, "/v2/training/jobs/"+jobID+"/benchmark-result", body)
+		return rec.Code
+	}
+	for name, code := range map[string]int{
+		"a sync job":          post(sync, "", ""),
+		"another version":     post(benchmark, "model_version_id", other.VersionID),
+		"another gold set":    post(benchmark, "gold_set_id", "another"),
+		"another gold digest": post(benchmark, "gold_set_content_hash", "another"),
+	} {
+		if code != http.StatusConflict {
+			t.Errorf("result for %s = %d, want 409", name, code)
+		}
+	}
+	if code := post(benchmark, "", ""); code != http.StatusOK {
+		t.Fatalf("result of the running benchmark = %d", code)
+	}
+	if rec, _ := doJSON(t, workers[benchmark], http.MethodPatch, "/v2/training/jobs/"+benchmark+"/status", map[string]any{"status": "succeeded"}); rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body)
+	}
+	if code := post(benchmark, "", ""); code != http.StatusConflict {
+		t.Fatalf("result of a finished benchmark = %d, want 409", code)
+	}
+}
+
+// A worker can lose its job while it works on it. What it sends after that must
+// not count, whichever way it takes.
+func TestTrainingWorkerRoutesTakeReportsOnlyFromTheHolderOfTheJob(t *testing.T) {
+	t.Parallel()
+	router, mem, bus := newTrainingTestRouter(t)
+	model := "/v2/training/models/" + store.TrainingSeedModelKey
+	goldSetID, goldHash := freezeGoldViaAPI(t, router, store.TrainingSeedModelKey, "populated")
+	_, draft := doJSON(t, router, http.MethodPost, model+"/gold-sets", nil)
+	freeze := fmt.Sprintf("%s/gold-sets/%s/freeze", model, draft["gold_set_id"])
+	for _, report := range []struct {
+		dispatch, method, route string
+		body                    map[string]any
+	}{
+		{model + "/sync", http.MethodPost, "/events", map[string]any{"event_type": "training.progress"}},
+		{model + "/sync", http.MethodPost, "/status-result", map[string]any{"reviewed_images": 64}},
+		{model + "/sync", http.MethodPatch, "/status", map[string]any{"status": "succeeded"}},
+		{freeze, http.MethodPost, "/gold-result", map[string]any{"status": "failed"}},
+		{model + "/benchmark/run", http.MethodPost, "/benchmark-result", map[string]any{
+			"model_version_id": store.TrainingSeedVersionID, "gold_set_id": goldSetID, "gold_set_content_hash": goldHash,
+			"metric_schema": "detection.v1", "kernel_version": "yolov5_two_pass/v1", "metrics": passingDetectionMetrics(0.83),
+		}},
+	} {
+		if rec, _ := doJSON(t, router, http.MethodPost, report.dispatch, nil); rec.Code != http.StatusAccepted {
+			t.Fatalf("dispatch %s = %d body=%s", report.dispatch, rec.Code, rec.Body)
+		}
+		sent := bus.TrainingJobs()
+		jobID := sent[len(sent)-1].JobID
+		take := func(worker string, ago time.Duration) string {
+			lease, _, err := mem.AcquireTrainingJobLease(t.Context(), domain.AcquireTrainingJobLeaseInput{
+				JobID: jobID, WorkerID: worker, TTL: time.Minute, Now: domain.Now().Add(-ago),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return lease.LeaseToken
+		}
+		replaced := take("replaced", time.Hour)
+		// This lease has run out as well, but nobody has taken the job since.
+		holder := take("holder", 30*time.Minute)
+		for _, sender := range []struct {
+			who, token string
+			want       int
+		}{
+			{"nobody", "", http.StatusConflict},
+			{"a stranger", "made-up", http.StatusConflict},
+			{"the worker before", replaced, http.StatusConflict},
+			{"the holder", holder, http.StatusOK},
+		} {
+			rec, _ := doJSON(t, withTrainingLease(router, sender.token), report.method, "/v2/training/jobs/"+jobID+report.route, report.body)
+			if rec.Code != sender.want {
+				t.Errorf("%s %s from %s = %d body=%s, want %d", report.method, report.route, sender.who, rec.Code, rec.Body, sender.want)
+			}
+		}
+	}
+}
+
+// rollbackDuringSync restores another version while a sync result is evaluated:
+// after the model status was read, before it is written.
+type rollbackDuringSync struct {
+	*store.MemoryStore
+	rollback func()
+}
+
+func (s rollbackDuringSync) GetTrainingGatePolicy(ctx context.Context, modelKey string) (domain.TrainingGatePolicyRecord, error) {
+	s.rollback()
+	return s.MemoryStore.GetTrainingGatePolicy(ctx, modelKey)
+}
+
+func TestTrainingSyncKeepsAVersionRestoredMeanwhile(t *testing.T) {
+	t.Parallel()
+	mem := store.NewMemoryStore()
+	previous, err := mem.CreateTrainingModelVersion(t.Context(), domain.CreateTrainingModelVersionInput{
+		VersionID: "previous", LineageID: store.TrainingSeedLineageID, ModelKey: store.TrainingSeedModelKey, Status: "retired",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bus := eventbus.NewMemoryBus()
+	router := NewRouter(ServerDeps{Version: "test", Runs: runcontrol.NewService(mem, bus), TrainingJobs: bus, Store: rollbackDuringSync{
+		MemoryStore: mem,
+		rollback: sync.OnceFunc(func() {
+			if _, err := mem.RollbackTrainingModelVersion(t.Context(), domain.RollbackTrainingModelVersionInput{
+				VersionID: store.TrainingSeedVersionID, TargetVersionID: previous.VersionID, ActorUserID: "admin",
+			}); err != nil {
+				t.Error(err)
+			}
+		}),
+	}})
+	rec, dispatched := doJSON(t, router, http.MethodPost, "/v2/training/models/yolov5_rarespot/sync", nil)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("sync dispatch = %d body=%s", rec.Code, rec.Body)
+	}
+	jobID, _ := dispatched["job_id"].(string)
+	rec, stored := doJSON(t, asTrainingWorker(t, router, jobID), http.MethodPost, "/v2/training/jobs/"+jobID+"/status-result", map[string]any{"reviewed_images": 64})
+	if rec.Code != http.StatusOK || stored["active_model_version"] != previous.VersionID || stored["reviewed_images"] != float64(64) {
+		t.Fatalf("status-result = %d body=%s, want the counts with active version %q", rec.Code, rec.Body, previous.VersionID)
+	}
+}
+
 // The worker's gold-result may omit gold_set_id (it's pinned on the job
 // envelope); the handler must fall back to the job param, not 404.
 func TestTrainingGoldResultFallsBackToJobGoldSetID(t *testing.T) {
@@ -831,7 +1082,7 @@ func TestTrainingGoldResultFallsBackToJobGoldSetID(t *testing.T) {
 	jobID := bus.TrainingJobs()[len(bus.TrainingJobs())-1].JobID
 
 	// Result payload deliberately omits gold_set_id.
-	rec, _ = doJSON(t, router, http.MethodPost, "/v2/training/jobs/"+jobID+"/gold-result", map[string]any{
+	rec, _ = doJSON(t, asTrainingWorker(t, router, jobID), http.MethodPost, "/v2/training/jobs/"+jobID+"/gold-result", map[string]any{
 		"status":       "frozen",
 		"content_hash": "hash-fallback",
 		"items":        []any{},

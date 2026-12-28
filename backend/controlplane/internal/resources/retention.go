@@ -169,12 +169,12 @@ func reconcileResourceFilesystemFenceState(root *os.Root, resourceID string, sta
 	}
 }
 
-// repairFences repairs only durable reversible
+// RepairFences repairs only durable reversible
 // markers. Unlike the full legacy backfill, this work is proportional to
 // outstanding deletes and is safe to run periodically on every replica. It
 // closes the HA crash boundary where one replica dies between the filesystem
 // marker and catalog transition while another replica keeps serving.
-func (s *Service) repairFences(ctx context.Context) (int, error) {
+func (s *Service) RepairFences(ctx context.Context) (int, error) {
 	uploadRoot, err := os.OpenRoot(s.root)
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, nil
@@ -392,48 +392,23 @@ func reconcileResourceLifecyclePermanentTombstoneBatch(
 	return reconciled, errors.Join(reconciliationErrors...)
 }
 
-// RunFenceRepair continuously heals reversible marker/catalog
-// crash boundaries on surviving replicas without repeating the full terminal
-// catalog backfill.
-func (s *Service) RunFenceRepair(ctx context.Context, interval time.Duration) {
-	every(ctx, interval, func() {
-		reconciled, err := s.repairFences(ctx)
-		if err != nil {
-			slog.WarnContext(ctx, "resource lifecycle soft-delete reconciliation failed", "error", err)
-		}
-		if reconciled > 0 {
-			slog.InfoContext(ctx, "resource lifecycle soft-delete fences reconciled", "resources", reconciled)
-		}
-	})
-}
-
-// RunTerminalRepair advances a retained directory cursor by
-// one bounded batch per tick. It is intentionally independent of reversible
-// soft-fence repair so busy terminal producers cannot starve restore safety.
-func (s *Service) RunTerminalRepair(ctx context.Context, interval time.Duration) {
-	repair := terminalRepair{path: s.root}
-	defer repair.reset()
-	every(ctx, interval, func() {
-		reconciled, err := repair.step(ctx)
-		if err != nil {
-			slog.WarnContext(ctx, "resource lifecycle terminal reconciliation failed", "error", err)
-		}
-		if reconciled > 0 {
-			slog.InfoContext(ctx, "resource lifecycle terminal namespaces reconciled", "resources", reconciled)
-		}
-	})
-}
-
-// terminalRepair drains producer work and reclaims stages created after the
-// initial purge inventory, one batch of markers per step. The permanent
-// tombstone remains durable, so every skipped marker is retryable.
-type terminalRepair struct {
+// TerminalRepair drains producer work and reclaims stages created after the
+// initial purge inventory. It is intentionally independent of RepairFences so
+// busy terminal producers cannot starve restore safety.
+type TerminalRepair struct {
 	path    string
 	root    *os.Root
 	scanner *resourceFilesystemMarkerScanner
 }
 
-func (repair *terminalRepair) step(ctx context.Context) (int, error) {
+func (s *Service) NewTerminalRepair() *TerminalRepair {
+	return &TerminalRepair{path: s.root}
+}
+
+// Pass works through one batch of markers and keeps its place in their
+// directory for the next pass. The permanent tombstone remains durable, so
+// every skipped marker is retryable.
+func (repair *TerminalRepair) Pass(ctx context.Context) (int, error) {
 	if repair.root == nil {
 		root, err := os.OpenRoot(repair.path)
 		if errors.Is(err, os.ErrNotExist) {
@@ -451,7 +426,7 @@ func (repair *terminalRepair) step(ctx context.Context) (int, error) {
 			"terminal cleanup marker",
 		)
 		if err != nil || scanner == nil {
-			repair.reset()
+			repair.Close()
 			return 0, err
 		}
 		repair.scanner = scanner
@@ -466,17 +441,18 @@ func (repair *terminalRepair) step(ctx context.Context) (int, error) {
 		)
 	}
 	if err != nil {
-		repair.reset()
+		repair.Close()
 		return 0, err
 	}
 	reconciled, err := reconcileResourceLifecyclePermanentTombstoneBatch(ctx, repair.root, resourceIDs)
 	if exhausted {
-		repair.reset()
+		repair.Close()
 	}
 	return reconciled, err
 }
 
-func (repair *terminalRepair) reset() {
+// Close gives up the place in the directory; the next pass starts over.
+func (repair *TerminalRepair) Close() {
 	if repair.scanner != nil {
 		_ = repair.scanner.close()
 		repair.scanner = nil
@@ -516,7 +492,7 @@ func (s *Service) reconcileFences(ctx context.Context, batch int) (int, error) {
 		uploadRoot = opened
 		return nil
 	}
-	reconciled, err := s.repairFences(ctx)
+	reconciled, err := s.RepairFences(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -849,8 +825,13 @@ func (s *Service) reclaimBatch(ctx context.Context, batch int, processed *int) (
 	return reclaimed, bytes, nil
 }
 
-// Reclaim permanently removes the resources whose undelete window has elapsed.
+// Reclaim permanently removes the resources whose undelete window has elapsed,
+// batch after batch. The app runs it only when retention GC is explicitly enabled.
 func (s *Service) Reclaim(ctx context.Context, batch int) (totalResources int, totalBytes int64, err error) {
+	if batch > resourceRetentionMaxBatch {
+		slog.WarnContext(ctx, "retention gc batch clamped", "requested_batch", batch, "max_batch", resourceRetentionMaxBatch)
+		batch = resourceRetentionMaxBatch
+	}
 	for sweepBatch := 0; sweepBatch < resourceRetentionMaxSweepBatches; sweepBatch++ {
 		processed := 0
 		reclaimed, bytes, reclaimErr := s.reclaimBatch(ctx, batch, &processed)
@@ -861,40 +842,10 @@ func (s *Service) Reclaim(ctx context.Context, batch int) (totalResources int, t
 		totalBytes += bytes
 		// Blocked poison rows are forward progress too. Continue draining when
 		// they consumed a full classification window so managed resources just
-		// beyond that window do not wait for the next hourly tick.
+		// beyond that window do not wait for the next hourly pass.
 		if processed < batch {
 			break
 		}
 	}
 	return totalResources, totalBytes, nil
-}
-
-// RunRetention periodically reclaims expired resources until ctx is canceled. Wired from
-// the app only when retention GC is explicitly enabled (it permanently deletes data past
-// the undelete window).
-func (s *Service) RunRetention(ctx context.Context, interval time.Duration, batch int) {
-	if interval <= 0 {
-		interval = time.Hour
-	}
-	if batch <= 0 {
-		batch = resourceRetentionMaxBatch
-	}
-	if batch > resourceRetentionMaxBatch {
-		slog.WarnContext(ctx, "retention gc batch clamped", "requested_batch", batch, "max_batch", resourceRetentionMaxBatch)
-		batch = resourceRetentionMaxBatch
-	}
-	slog.InfoContext(ctx, "retention gc enabled", "interval", interval.String(), "batch", batch)
-	reclaim := func() {
-		totalResources, totalBytes, err := s.Reclaim(ctx, batch)
-		if err != nil {
-			slog.WarnContext(ctx, "retention gc run failed", "error", err)
-		}
-		if totalResources > 0 {
-			slog.InfoContext(ctx, "retention gc run", "reclaimed_resources", totalResources, "reclaimed_bytes", totalBytes)
-		}
-	}
-	// Reclaim an existing backlog immediately instead of waiting a full interval
-	// after every process restart.
-	reclaim()
-	every(ctx, interval, reclaim)
 }

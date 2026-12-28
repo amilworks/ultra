@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -14,13 +14,14 @@ from ultra_deepagents.rarespot.artifacts import (
     artifact_record,
     render_overlay,
     render_stability_overlay,
+    sha256_file,
     slug_token,
     write_detections_csv,
     write_json,
     write_prediction_xml,
     write_report,
 )
-from ultra_deepagents.rarespot.config import RareSpotConfig, resolve_serving_weights
+from ultra_deepagents.rarespot.config import RareSpotConfig
 from ultra_deepagents.rarespot.geospatial import build_geospatial_summary
 from ultra_deepagents.rarespot.recipe import RECIPE
 from ultra_deepagents.rarespot.stability import run_detection_stability
@@ -103,11 +104,6 @@ def run_rarespot_inference(
 ) -> dict[str, Any]:
     if not image_paths:
         raise ValueError("RareSpot inference requires at least one image.")
-    # Serving-resolver seam (§8.1, env-gated OFF by default): swap in the
-    # resolved active/canary weights before the existence check validates them.
-    weights_path, serving_resolution = resolve_serving_weights(config, run_id)
-    if weights_path != config.weights_path:
-        config = replace(config, weights_path=weights_path)
     predictions, stability_summary = predict_sources(
         image_paths=image_paths,
         output_dir=output_dir,
@@ -142,19 +138,17 @@ def run_rarespot_inference(
         "iou": config.iou,
         "spectral": config.spectral,
     }
+    weights = {**asdict(config.weights), "sha256": sha256_file(config.weights_path)}
     prediction_payload = {
         "run_id": run_id,
         "model_path": str(config.weights_path),
+        "weights": weights,
         "class_names": RECIPE.class_names,
         "configuration": configuration,
         "counts_by_class": counts_by_class,
         "confidence_summary": confidence_summary,
         "predictions": predictions,
     }
-    # Only when the resolver actively served weights: the default payload stays
-    # byte-identical (skill/worker parity is pinned on it).
-    if serving_resolution is not None:
-        prediction_payload["serving_resolution"] = serving_resolution
     predictions_json = write_json(output_dir / "predictions.json", prediction_payload)
     detections_csv = write_detections_csv(output_dir / "detections.csv", predictions)
     report_payload = {
@@ -164,6 +158,7 @@ def run_rarespot_inference(
             "tile_overlap": config.tile_overlap,
             "stride": config.stride,
         },
+        "weights": weights,
         "counts_by_class": counts_by_class,
         "confidence_summary": confidence_summary,
         "configuration": configuration,
@@ -302,6 +297,7 @@ def run_rarespot_inference(
     if spectral_payload:
         top_candidates = list((spectral_payload.get("summary") or {}).get("top_ranked") or [])
     return {
+        "weights": weights,
         "configuration": configuration,
         "counts_by_class": counts_by_class,
         "confidence_summary": confidence_summary,

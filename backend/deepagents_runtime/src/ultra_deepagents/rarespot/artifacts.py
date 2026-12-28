@@ -22,6 +22,14 @@ def slug_token(value: str) -> str:
     return token or "artifact"
 
 
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def write_json(path: Path, payload: dict[str, Any]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
@@ -170,11 +178,15 @@ def write_report(path: Path, payload: dict[str, Any]) -> Path:
     counts = payload.get("counts_by_class") or {}
     confidence_summary = payload.get("confidence_summary") or {}
     configuration = payload.get("configuration") or {}
+    weights = payload.get("weights") or {}
     spectral = payload.get("spectral") or {}
     top_candidates = (spectral.get("summary") or {}).get("top_ranked") or []
     lines = [
         "# RareSpot Ecology Inference Report",
         "",
+        f"- Model: {', '.join(filter(None, [weights.get('version_id'), weights.get('source')]))}",
+        f"- Weights SHA-256: {weights.get('sha256', '')}",
+        *([f"- **{weights['problem']}**"] if weights.get("problem") else []),
         f"- Images processed: {summary.get('image_count', 0)}",
         f"- Total detections: {summary.get('total_detections', 0)}",
         f"- Prairie dogs: {counts.get(PRAIRIE_DOG, 0)}",
@@ -290,9 +302,7 @@ def artifact_record(
     preview_path: Path | None = None,
 ) -> dict[str, Any]:
     size = path.stat().st_size if path.exists() else 0
-    sha = ""
-    if path.exists() and path.is_file():
-        sha = hashlib.sha256(path.read_bytes()).hexdigest()
+    sha = sha256_file(path) if path.is_file() else ""
     relative = path.relative_to(run_root).as_posix()
     record = {
         "run_id": run_id,

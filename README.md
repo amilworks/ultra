@@ -20,7 +20,7 @@ BisQue Ultra gives you one surface for scientific images, datasets, metadata, mo
 
 If you want one sentence to hold the whole system in your head, use this one: BisQue Ultra is a scientific workbench whose data layer is an existing BisQue deployment, whose control plane is Go, whose workers are Deep Agents, whose interface is React, and whose language model can come from any OpenAI-compatible server.
 
-Production deployment and operator runbooks are intentionally kept in private internal documentation rather than the public repo.
+What a server needs is in `deploy/`; `scripts/bootstrap_production_host.sh` prepares one and prints the steps. Runbooks for particular deployments are intentionally kept in private internal documentation rather than the public repo.
 
 ## Quick Start (Docker Compose)
 
@@ -36,10 +36,10 @@ ollama pull gpt-oss:20b   # the stack's default model (any OpenAI-compatible mod
 **2. Build and launch the whole stack:**
 
 ```bash
-docker compose up --build      # or: make up   (same thing; auto-loads .env.docker if present)
+docker compose up --build      # or: make up
 ```
 
-This builds and starts seven services — Postgres, NATS (JetStream), the libbioimage **image service** + its convert worker, the Go **control plane**, the Deep Agents **worker**, and the **frontend**. The first build compiles the native imaging engine (libbioimage/`imgcnv`) from source: budget **~10–30 minutes** the first time (fast on native amd64 Linux; emulated on Apple Silicon). Later runs start in seconds.
+This builds and starts Postgres, NATS (JetStream), the libbioimage **image service** + its convert worker, the OME-Zarr service, the Go **control plane**, two Deep Agents **workers**, the training worker, and the **frontend**. The first build compiles the native imaging engine (libbioimage/`imgcnv`) from source: budget **~10–30 minutes** the first time (fast on native amd64 Linux; emulated on Apple Silicon). Later runs start in seconds.
 
 **3. Open the app:** **http://localhost:5174**
 
@@ -60,12 +60,14 @@ ULTRA_MODEL_BASE_URL=http://host.docker.internal:8001/v1 \
 ULTRA_MODEL_NAME=openai/gpt-oss-120b docker compose up
 ```
 
-To set the model, ports, or auth persistently, copy the template and pass it through:
+To set the model, ports, or auth persistently, copy the template. Every `make` target for the stack reads it:
 
 ```bash
 cp .env.docker.example .env.docker     # then edit it
-docker compose --env-file .env.docker up --build
+make up                                # or: docker compose --env-file .env.docker up --build
 ```
+
+The app listens on this machine only. To open it on a phone or another computer, set `ULTRA_BIND_ADDRESS=0.0.0.0` there and use a network where you trust everybody, because the local sign-in asks for no password.
 
 Stop with `make down` (or `docker compose down`); durable state — Postgres, uploaded files, and NATS JetStream — persists across restarts. Use `make down-clean` (`docker compose down -v`) to also wipe it. The defaults reach a host model at `http://host.docker.internal:11434/v1` (`host-gateway` is wired for Linux). BisQue import features are off unless you set `ULTRA_BISQUE_ROOT_URL`.
 
@@ -102,7 +104,7 @@ Install the tools this path assumes:
 - [pnpm](https://pnpm.io/) 11.5+ (and Node 22+) for the frontend
 - Docker with Compose for local Postgres and NATS
 
-You also need access to a BisQue deployment. For local development, point the app at a reachable BisQue host in `.env`. For staging and production, set `ULTRA_CONTROL_BISQUE_ROOT_URL` in the server-side environment.
+BisQue is optional: set `ULTRA_CONTROL_BISQUE_ROOT_URL` in `.env` to import images and datasets from an existing deployment.
 
 You also need one model backend:
 
@@ -119,8 +121,6 @@ That design matters. It means you can keep the orchestration stable while changi
 - Ollama through its OpenAI-compatible `/v1` route
 - a remote OpenAI-compatible server today, another tomorrow
 
-The public env template still includes provider-oriented knobs such as `LLM_PROVIDER`, `LLM_*`, `OLLAMA_*`, and `CODEGEN_*` for local tooling and future routing work. For the production-like Go + Deep Agents stack in this repo, set the `OPENAI_*` values explicitly; those are the values passed to the worker.
-
 ## Step 1: Create Your Local `.env`
 
 Start from the template:
@@ -129,15 +129,14 @@ Start from the template:
 cp .env.example .env
 ```
 
-The public template is now local-first. It no longer points to an internal lab server. Out of the box it assumes:
+It works as it is on one machine. Out of the box it assumes:
 
-- BisQue on `http://localhost:8080` or another URL you set explicitly
-- API on `http://localhost:8000`
-- frontend on `http://localhost:5174`
-- vLLM on `http://localhost:8001/v1`
-- Ollama on `http://localhost:11434/v1`
+- the API on `http://localhost:8000` and the frontend on `http://localhost:5174`
+- a model server on `http://localhost:8001/v1`
+- Postgres on port `55432` and NATS on port `4222`, in containers that the start script creates
+- no BisQue
 
-You do not need to fill every variable. The important moves are to set the BisQue URL you actually use and decide which inference engine should answer model requests.
+Most lines are switched off and show a default. The important move is to decide which inference engine should answer model requests.
 
 ## Step 2: Choose an OpenAI-Compatible Model Endpoint
 
@@ -161,15 +160,17 @@ Then keep this shape in `.env`:
 OPENAI_BASE_URL=http://localhost:8001/v1
 OPENAI_MODEL=gpt-oss-120b
 OPENAI_API_KEY=EMPTY
+ULTRA_DEEPAGENTS_MODEL_MAX_INPUT_TOKENS=131072
 ```
 
-Three details are worth understanding:
+Four details are worth understanding:
 
 - The app talks to the OpenAI-compatible route, so the base URL must end in `/v1`.
 - The model name in BisQue Ultra must match the model name vLLM exposes.
 - For local OpenAI-compatible servers, a placeholder key like `EMPTY` is often enough. This app already handles that convention.
+- The last line is the context window that the server allows for this model. Long runs are summarized before they fill it.
 
-If you want a different model, change both the vLLM launch command and `OPENAI_MODEL`. Keep them synchronized. When they drift, the API may stay healthy while completions fail with a model-not-found error.
+If you want a different model, change the vLLM launch command, `OPENAI_MODEL` and the context window. Keep them synchronized. When they drift, the API may stay healthy while completions fail with a model-not-found error.
 
 ### Option B: Ollama
 
@@ -188,6 +189,8 @@ Then set:
 OPENAI_BASE_URL=http://localhost:11434/v1
 OPENAI_MODEL=qwen2.5:14b-instruct
 OPENAI_API_KEY=EMPTY
+# The context length that your Ollama server uses
+ULTRA_DEEPAGENTS_MODEL_MAX_INPUT_TOKENS=32768
 ```
 
 The `/v1` suffix matters here too. BisQue Ultra uses an OpenAI client under the hood. It does not talk to Ollama’s older native endpoints directly. That single design choice is why the same backend can pivot between Ollama and vLLM without changing the orchestration code.
@@ -208,6 +211,12 @@ pnpm --dir frontend install
 
 If you skip one half, the failure mode will tell on itself. Missing Python dependencies usually break worker or smoke checks. Missing frontend packages usually leave Vite unable to build or serve.
 
+The agent runs code in a container of its own. Build the image for it once; it is large, and without it the agent can answer but not compute:
+
+```bash
+docker compose build codeexec-sandbox
+```
+
 ## Step 4: Start the Control Stack
 
 For the production-like V2 stack, use the control stack launcher:
@@ -216,7 +225,7 @@ For the production-like V2 stack, use the control stack launcher:
 make restart-control-stack
 ```
 
-That starts the Go control plane, local Postgres, NATS JetStream, the Deep Agents worker, the RareSpot worker, and the React frontend. It is the path to use when validating durable users, long autonomous runs, refresh/reconnect behavior, and artifact hydration from past chats.
+That starts the Go control plane, local Postgres, NATS JetStream, the Deep Agents worker, and the React frontend. It is the path to use when validating durable users, long autonomous runs, refresh/reconnect behavior, and artifact hydration from past chats.
 
 Check the stack with:
 
@@ -244,7 +253,7 @@ That check answers the question that matters most for the modern app:
 
 - Can the Go control plane persist and dispatch durable work through Postgres and NATS?
 
-For BisQue connectivity, verify the actual URL configured in `BISQUE_ROOT` or `ULTRA_CONTROL_BISQUE_ROOT_URL`, then link credentials through the app. The public repo no longer carries the embedded BisQue deployment; staging and production should point at the operator-managed BisQue service directly.
+If you use BisQue, check the address in `ULTRA_CONTROL_BISQUE_ROOT_URL`, then link your account in the app.
 
 You can also check the live endpoints directly:
 
@@ -282,20 +291,18 @@ If the API is healthy, your next suspect is the model server. Make sure the base
 
 ### The control plane starts, then exits
 
-This usually means the environment is incomplete, not that the whole architecture is broken. Run:
+This usually means the environment is incomplete, not that the whole architecture is broken. The last lines of its log name what is missing:
 
 ```bash
-make status-control-stack
-make control-test
+tail .tmp/control-stack/logs/control.log
 ```
 
 ### BisQue imports or browsing fail
 
-Check the BisQue URL and credentials configured for the control plane:
+Check the BisQue URL and credentials configured for the control plane. This request must succeed with the address in `ULTRA_CONTROL_BISQUE_ROOT_URL`:
 
 ```bash
-make status-control-stack
-curl -fsS "${BISQUE_ROOT:-http://localhost:8080}/image_service/formats"
+curl -fsS "http://localhost:8080/image_service/formats"
 ```
 
 If the BisQue endpoint is not reachable from the app host, fix that connection before debugging the viewer or chat UI.

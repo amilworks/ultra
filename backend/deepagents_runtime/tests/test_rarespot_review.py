@@ -430,9 +430,7 @@ def test_train_reports_the_split_and_resubmits_the_same_fine_tune(tmp_path, monk
     submitted: list[tuple[str | None, dict]] = []
 
     class ComputeService:
-        def submit_and_wait(
-            self, *, executor, spec, idempotency_key=None, on_progress=None, should_cancel=None
-        ):
+        def submit_and_wait(self, *, executor, spec, idempotency_key=None, on_progress=None):
             submitted.append((idempotency_key, spec))
             return {"weights_uri": str(best)}
 

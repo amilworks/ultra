@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
+	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/jackc/pgx/v5"
@@ -139,21 +141,48 @@ func reviewResults(j domain.TrainingJobRecord, input *domain.UpdateTrainingJobSt
 	return updates, nil
 }
 
-// checkTrainingLease fences a status receipt. A review job always needs the
-// current lease token; any other job is checked when the worker sends one. A
-// queued job may still be failed without a lease (the publish failed).
-//
-// The token alone decides, matching RenewTrainingJobLease: a worker whose
-// lease expired while nobody else took the job is still the current holder
-// (acquiring an expired lease rotates the token, so a replaced holder fails).
-func checkTrainingLease(j domain.TrainingJobRecord, in domain.UpdateTrainingJobStatusInput, token string) error {
-	if j.Status == "queued" && in.Status == "failed" && in.LeaseToken == "" {
-		return nil
-	}
-	if (j.Params["review_pool_digest"] != nil || in.LeaseToken != "") && (in.LeaseToken == "" || token != in.LeaseToken) {
-		return Conflictf("the training job lease is no longer held")
+var (
+	errTrainingLeaseLost = Conflictf("the training job lease is no longer held")
+	errTrainingJobOver   = Conflictf("the training job is over")
+)
+
+// checkTrainingLease is the rule for everything that a worker reports about a
+// job: it comes with the token of the lease on the job, or with none as long as
+// nobody has taken the job. The token alone decides, matching
+// RenewTrainingJobLease: a worker whose lease expired while nobody else took the
+// job is still the current holder (acquiring an expired lease rotates the token,
+// so a replaced holder fails).
+func checkTrainingLease(token, heldToken string) error {
+	if token != heldToken {
+		return errTrainingLeaseLost
 	}
 	return nil
+}
+
+// checkTrainingJobHeld is the rule for a result: the job is open, and in the
+// hands of the worker that sends it.
+func checkTrainingJobHeld(j domain.TrainingJobRecord, token, heldToken string) error {
+	if trainingJobStatusIsTerminal(j.Status) {
+		return errTrainingJobOver
+	}
+	if heldToken == "" {
+		return errTrainingLeaseLost
+	}
+	return checkTrainingLease(token, heldToken)
+}
+
+// checkTrainingJobUpdate is the rule for a new status. It counts like a result,
+// with two exceptions: the end of a job that has ended this way before is a
+// repeat that changes nothing, and a job can fail before a worker takes it, when
+// it could not be sent or no worker knows its model.
+func checkTrainingJobUpdate(j domain.TrainingJobRecord, in domain.UpdateTrainingJobStatusInput, heldToken string) (repeated bool, err error) {
+	if trainingJobStatusIsTerminal(j.Status) && j.Status == in.Status {
+		return true, nil
+	}
+	if j.Status == "queued" && in.Status == "failed" {
+		return false, checkTrainingLease(in.LeaseToken, heldToken)
+	}
+	return false, checkTrainingJobHeld(j, in.LeaseToken, heldToken)
 }
 
 // reviewCandidateLineageSQL reads the warm-start lineage and the newest frozen
@@ -185,11 +214,15 @@ func reviewCandidate(j domain.TrainingJobRecord, in *domain.UpdateTrainingJobSta
 	return v, nil
 }
 
-func (s *MemoryStore) applyTrainingResultLocked(j domain.TrainingJobRecord, in *domain.UpdateTrainingJobStatusInput) error {
-	lease := s.training.jobLeases[j.JobID]
-	if err := checkTrainingLease(j, *in, lease.LeaseToken); err != nil {
-		return err
+// retrainRequestStatus is how a retrain request ends when its job does.
+func retrainRequestStatus(jobStatus string) string {
+	if jobStatus == "succeeded" {
+		return "completed"
 	}
+	return "failed"
+}
+
+func (s *MemoryStore) applyTrainingResultLocked(j domain.TrainingJobRecord, in *domain.UpdateTrainingJobStatusInput, now time.Time) error {
 	updates, err := reviewResults(j, in, s.training.statuses[j.ModelKey].ActiveModelVersion, func(id string) (domain.TrainingReviewFrame, error) {
 		f, ok := s.training.reviewFrames[id]
 		if !ok || !s.reviewAccessibleLocked(f, j.OwnerUserID) || s.reviewGoldLocked(f) {
@@ -227,20 +260,22 @@ func (s *MemoryStore) applyTrainingResultLocked(j domain.TrainingJobRecord, in *
 			s.training.goldSets[id] = g
 		}
 	}
+	if trainingJobStatusIsTerminal(in.Status) {
+		requests := s.training.retrainRequests[j.ModelKey]
+		for i := range requests {
+			if requests[i].TrainingJobID != j.JobID {
+				continue
+			}
+			requests[i].Status = retrainRequestStatus(in.Status)
+			requests[i].Error = strings.TrimSpace(in.Error)
+			requests[i].FinishedAt = &now
+		}
+	}
 	return nil
 }
 
-func applyTrainingResultTx(ctx context.Context, tx pgx.Tx, j domain.TrainingJobRecord, in *domain.UpdateTrainingJobStatusInput) error {
-	var token, active string
-	if j.Params["review_pool_digest"] != nil || in.LeaseToken != "" {
-		err := tx.QueryRow(ctx, `SELECT lease_token FROM control_training_job_leases WHERE job_id=$1 FOR UPDATE`, j.JobID).Scan(&token)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		if err = checkTrainingLease(j, *in, token); err != nil {
-			return err
-		}
-	}
+func applyTrainingResultTx(ctx context.Context, tx pgx.Tx, j domain.TrainingJobRecord, in *domain.UpdateTrainingJobStatusInput, now time.Time) error {
+	var active string
 	if j.Params["review_pool_digest"] != nil && in.Status == "succeeded" {
 		if err := tx.QueryRow(ctx, `SELECT COALESCE(active_model_version,'') FROM control_training_model_status WHERE model_key=$1 FOR SHARE`, j.ModelKey).Scan(&active); err != nil {
 			return err
@@ -271,7 +306,12 @@ func applyTrainingResultTx(ctx context.Context, tx pgx.Tx, j domain.TrainingJobR
 		}
 	}
 	if j.JobType == "training.gold_freeze" && (in.Status == "failed" || in.Status == "canceled") {
-		_, err = tx.Exec(ctx, `UPDATE control_training_gold_sets SET status='failed', provenance=jsonb_build_object('worker_failure',$3::text) WHERE gold_set_id=$1 AND model_key=$2 AND status='freezing'`, j.Params["gold_set_id"], j.ModelKey, in.Error)
+		if _, err = tx.Exec(ctx, `UPDATE control_training_gold_sets SET status='failed', provenance=jsonb_build_object('worker_failure',$3::text) WHERE gold_set_id=$1 AND model_key=$2 AND status='freezing'`, j.Params["gold_set_id"], j.ModelKey, in.Error); err != nil {
+			return err
+		}
+	}
+	if trainingJobStatusIsTerminal(in.Status) {
+		_, err = tx.Exec(ctx, `UPDATE control_training_retrain_requests SET status=$2, error=NULLIF($3,''), finished_at=$4 WHERE training_job_id=$1`, j.JobID, retrainRequestStatus(in.Status), strings.TrimSpace(in.Error), now)
 	}
 	return err
 }

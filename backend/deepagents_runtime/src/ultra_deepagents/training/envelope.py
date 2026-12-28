@@ -56,18 +56,6 @@ class TrainingJobEnvelope:
             metadata=_dict(payload.get("metadata")),
         )
 
-    def principal_headers(self, settings: Any | None = None) -> dict[str, str]:
-        """The owner of the job, as the control plane reads it from a worker's request."""
-        headers = {
-            "X-Ultra-User-Id": self.owner_user_id or "local-user",
-            "X-Ultra-Org-Id": self.owner_org_id or "local-org",
-            "X-Ultra-Role": "researcher",
-        }
-        token = str(getattr(settings, "control_worker_token", "") or "").strip() if settings else ""
-        if token:
-            headers["X-Ultra-Worker-Token"] = token
-        return headers
-
 
 def _string(value: Any) -> str:
     return str(value or "").strip()

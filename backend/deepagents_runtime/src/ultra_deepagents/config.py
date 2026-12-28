@@ -74,7 +74,7 @@ class RuntimeSettings:
     progress_stall_threshold: int = 12
     progress_stall_max_recoveries: int = 2
     # Per-delegated-task (task tool) HARD wall-clock budget for BOUNDED subagents only
-    # (vision-reasoner, literature-reviewer — see DEADLINE_BOUNDED_SUBAGENTS). Distinct from the
+    # (SubagentSpec.has_deadline: paper review, vision, OCR). Distinct from the
     # idle watchdog above (which resets on every event and is run-level at 3600s): a bounded
     # subagent that goes silent for many minutes is HUNG, not progressing. On expiry it returns a
     # degraded ToolMessage (the subagent is isolated; siblings in a parallel fan-out are unaffected;
@@ -218,9 +218,7 @@ class RuntimeSettings:
     rarespot_artifact_root: str = "data/artifacts"
     rarespot_weights_path: str = "data/models/yolo/RareSpotWeights.pt"
     rarespot_yolov5_path: str = "third_party/yolov5"
-    rarespot_allowed_input_roots: tuple[str, ...] = ()
     rarespot_upload_roots: tuple[str, ...] = ("data/uploads",)
-    rarespot_upload_database_url: str = ""
     rarespot_tile_overlap: float = RECIPE.tile_overlap
     rarespot_conf_threshold: float = RECIPE.conf
     rarespot_iou_threshold: float = RECIPE.iou
@@ -504,21 +502,14 @@ class RuntimeSettings:
                 "data/models/yolo/RareSpotWeights.pt",
             ),
             rarespot_yolov5_path=os.getenv("YOLOV5_RUNTIME_PATH", "third_party/yolov5"),
-            rarespot_allowed_input_roots=_env_tuple("ULTRA_RARESPOT_ALLOWED_INPUT_ROOTS"),
             rarespot_upload_roots=_rarespot_upload_roots(),
-            rarespot_upload_database_url=os.getenv(
-                "ULTRA_RARESPOT_UPLOAD_DATABASE_URL",
-                os.getenv("RUN_STORE_PATH", ""),
-            ),
             rarespot_tile_overlap=float(
                 os.getenv("ULTRA_RARESPOT_TILE_OVERLAP", str(RECIPE.tile_overlap))
             ),
             rarespot_conf_threshold=float(
                 os.getenv("PRAIRIE_FIXED_CONF_THRESHOLD", str(RECIPE.conf))
             ),
-            rarespot_iou_threshold=float(
-                os.getenv("PRAIRIE_FIXED_IOU_THRESHOLD", str(RECIPE.iou))
-            ),
+            rarespot_iou_threshold=float(os.getenv("PRAIRIE_FIXED_IOU_THRESHOLD", str(RECIPE.iou))),
             rarespot_imgsz=int(os.getenv("PRAIRIE_FIXED_IMGSZ", str(RECIPE.tile_size))),
             git_staging_enabled=_env_bool("ULTRA_DEEPAGENTS_ENABLE_GIT_STAGING", True),
             git_staging_allowed_hosts=_env_host_tuple(

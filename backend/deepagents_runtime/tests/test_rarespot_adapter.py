@@ -956,9 +956,7 @@ class _FakeComputeClient:
         self.result = result
         self.calls: list[dict] = []
 
-    def submit_and_wait(
-        self, *, executor, spec, idempotency_key=None, on_progress=None, should_cancel=None
-    ):
+    def submit_and_wait(self, *, executor, spec, idempotency_key=None, on_progress=None):
         self.calls.append({"executor": executor, "spec": spec, "idempotency_key": idempotency_key})
         if on_progress is not None:
             on_progress({"completed": 1, "total": 1, "message": "done", "metrics": {"map50": 0.7}})
@@ -1008,16 +1006,20 @@ def test_train_routes_to_compute_service_when_configured(tmp_path, monkeypatch) 
     assert call["spec"]["output_dir"].endswith("service-out")
 
 
-def test_evaluate_routes_to_compute_service_when_configured(monkeypatch) -> None:
+def test_evaluate_and_smoke_test_route_to_compute_service_when_configured(monkeypatch) -> None:
     detection = {"schema": "detection.v1", "aggregate": {"map50": 0.81}}
     fake = _FakeComputeClient({"detection": detection})
     monkeypatch.setattr(evaluate_module, "compute_service_client", lambda: fake)
 
     adapter = RareSpotAdapter()
-    out = adapter.evaluate("/weights/best.pt", {"slices": {}}, None)
+    out = adapter.evaluate("/weights/best.pt", {"slices": {}}, None, job_id="job42")
     assert out == detection
-    assert fake.calls[0]["executor"] == "rarespot.evaluate"
-    assert fake.calls[0]["spec"]["weights_uri"] == "/weights/best.pt"
+    adapter.smoke_test("/weights/best.pt", {"tiles_dir": "/tiles"}, job_id="job42")
+    assert [(call["executor"], call["idempotency_key"]) for call in fake.calls] == [
+        ("rarespot.evaluate", "job42:evaluate"),
+        ("rarespot.smoke", "job42:smoke"),
+    ]
+    assert {call["spec"]["weights_uri"] for call in fake.calls} == {"/weights/best.pt"}
 
 
 def test_evaluate_falls_through_to_local_when_service_unconfigured(monkeypatch) -> None:
@@ -1029,7 +1031,7 @@ def test_evaluate_falls_through_to_local_when_service_unconfigured(monkeypatch) 
         return {"schema": "detection.v1"}
 
     monkeypatch.setattr(evaluate_module, "evaluate_local", _fake_local)
-    out = RareSpotAdapter().evaluate("/w.pt", {"slices": {}}, None)
+    out = RareSpotAdapter().evaluate("/w.pt", {"slices": {}}, None, job_id="job42")
     assert captured.get("called") is True
     assert out == {"schema": "detection.v1"}
 

@@ -1,252 +1,150 @@
-"""Thin synchronous control-plane client for the training worker.
+"""What the training worker tells the control plane about the job in its hands.
 
-Synchronous on purpose (urllib, no event loop): the OS-thread lease keepalive
-(keepalive.py) must renew from a wall-clock thread that is immune to event-loop
-stalls, and every worker call site offloads through ``asyncio.to_thread``. Every
-request carries the worker token and the principal headers of the job.
-
-Endpoint contract (the Go control plane is being built against this exactly):
-
-- ``POST   /v2/training/jobs/{job_id}/lease``   {worker_id, ttl_seconds}
-- ``PATCH  /v2/training/jobs/{job_id}/lease``   {lease_token, ttl_seconds}
-- ``DELETE /v2/training/jobs/{job_id}/lease``   {lease_token}
-- ``POST   /v2/training/jobs/{job_id}/events``  {event_id, event_type, message, metadata}
-- ``PATCH  /v2/training/jobs/{job_id}/status``  {status, error, output_summary}
-  with header ``X-Ultra-Training-Lease: <lease_token>`` once this client holds
-  a lease (required for review-pool jobs, checked whenever it is sent)
-- ``POST   /v2/training/models/{model_key}/versions``      (worker result writer)
-- ``POST   /v2/training/jobs/{job_id}/benchmark-result``   (worker result writer)
-- ``POST   /v2/training/jobs/{job_id}/gold-result``        (worker result writer)
-- ``POST   /v2/training/jobs/{job_id}/status-result``      (worker result writer)
-
-Lease POST/PATCH answer 409 when another worker holds the lease — the one kill
-signal a worker trusts (TrainingLeaseConflict).
+Synchronous, because the lease is renewed and progress is reported from threads.
 """
 
 from __future__ import annotations
 
-import json
 import logging
-from dataclasses import dataclass
 from typing import Any
-from urllib import error as urllib_error
-from urllib import parse as urllib_parse
-from urllib import request as urllib_request
+from urllib.parse import quote
 
 from ultra_deepagents.config import RuntimeSettings
+from ultra_deepagents.control_plane import (
+    Conflict,
+    ControlPlane,
+    ControlPlaneError,
+    Identity,
+    is_temporary,
+    with_retries,
+)
+from ultra_deepagents.training.envelope import TrainingJobEnvelope
 
 logger = logging.getLogger(__name__)
 
-
-class TrainingLeaseConflict(RuntimeError):  # noqa: N818
-    """Authoritative 409: another worker owns (or took) the job lease."""
-
-
-class TrainingLeaseUnavailable(RuntimeError):  # noqa: N818
-    """The control plane could not grant/renew the lease (non-409 failure)."""
-
-
-@dataclass(frozen=True)
-class TrainingJobLease:
-    job_id: str
-    worker_id: str
-    lease_token: str
-    lease_expires_at: str = ""
+# A gold set can have thousands of items, and the receipt of a review job 16 frames of suggestions.
+# The control plane stores all of it before it answers.
+_RESULT_TIMEOUT_SECONDS = 30.0
+# Two minutes of patience: a restart of the control plane must not cost hours of training.
+_RESULT_ATTEMPTS = 12
+_RESULT_PAUSE_SECONDS = 2.0
 
 
 class TrainingControlClient:
+    """The control plane, as the worker of one job sees it.
+
+    The lease and the progress have the short timeout of the settings, because the next renewal or
+    report follows soon. Results are sent until they arrive.
+    """
+
     def __init__(
         self,
         settings: RuntimeSettings,
+        job: TrainingJobEnvelope,
         *,
         worker_id: str,
-        principal_headers: dict[str, str] | None = None,
+        lease_ttl_seconds: float,
     ) -> None:
-        self._settings = settings
-        self._base_url = str(getattr(settings, "control_base_url", "") or "").rstrip("/")
+        self._control = ControlPlane(
+            settings.control_base_url,
+            settings.control_worker_token,
+            Identity(user_id=job.owner_user_id, org_id=job.owner_org_id, role="researcher"),
+        )
+        self._job = job
         self._worker_id = worker_id
-        self._principal_headers = dict(principal_headers or {})
-        self._timeout = max(0.1, float(getattr(settings, "control_status_timeout_seconds", 2.0)))
-        # Result writers can carry thousands of gold items; give them headroom.
-        self._result_timeout = max(self._timeout, 30.0)
+        self._lease_ttl_seconds = lease_ttl_seconds
+        self._lease_token = ""
+        self._timeout = settings.control_status_timeout_seconds
 
-    @property
-    def configured(self) -> bool:
-        return bool(self._base_url)
+    def acquire_lease(self) -> None:
+        """Raises ``Conflict`` when the job is over, or while another worker has it."""
+        lease = self._send(
+            "POST",
+            self._job_path("lease"),
+            {"worker_id": self._worker_id, "ttl_seconds": self._lease_ttl_seconds},
+        )
+        self._lease_token = lease["lease_token"]
 
-    # ------------------------------------------------------------------ lease
-
-    def acquire_lease(self, job_id: str, *, ttl_seconds: float) -> TrainingJobLease | None:
-        if not self._base_url:
-            return None
-        payload = {"worker_id": self._worker_id, "ttl_seconds": ttl_seconds}
-        data = self._lease_request(job_id, "POST", payload)
-        lease = self._lease_from(job_id, data)
-        if lease:
-            self._principal_headers["X-Ultra-Training-Lease"] = lease.lease_token
-        return lease
-
-    def renew_lease(self, lease: TrainingJobLease, *, ttl_seconds: float) -> TrainingJobLease:
-        if not self._base_url:
-            return lease
-        payload = {"lease_token": lease.lease_token, "ttl_seconds": ttl_seconds}
-        data = self._lease_request(lease.job_id, "PATCH", payload)
-        return self._lease_from(lease.job_id, data) or lease
-
-    def release_lease(self, lease: TrainingJobLease) -> None:
-        if not self._base_url:
-            return
-        try:
-            self._request(
-                self._job_url(lease.job_id, "/lease"), "DELETE", {"lease_token": lease.lease_token}
-            )
-        except Exception:
-            logger.warning(
-                "Training job lease release failed; the lease will expire on its own.",
-                extra={"job_id": lease.job_id},
-                exc_info=True,
-            )
-
-    def _lease_request(
-        self, job_id: str, method: str, payload: dict[str, Any]
-    ) -> dict[str, Any] | None:
-        try:
-            return self._request(self._job_url(job_id, "/lease"), method, payload)
-        except urllib_error.HTTPError as exc:
-            if exc.code == 409:
-                raise TrainingLeaseConflict(
-                    f"training job lease for {job_id} is held by another worker"
-                ) from exc
-            raise TrainingLeaseUnavailable(
-                f"training job lease request failed with HTTP {exc.code}"
-            ) from exc
-        except Exception as exc:
-            raise TrainingLeaseUnavailable("training job lease request failed") from exc
-
-    def _lease_from(self, job_id: str, data: dict[str, Any] | None) -> TrainingJobLease | None:
-        if not isinstance(data, dict):
-            return None
-        return TrainingJobLease(
-            job_id=str(data.get("job_id") or job_id),
-            worker_id=str(data.get("worker_id") or self._worker_id),
-            lease_token=str(data.get("lease_token") or ""),
-            lease_expires_at=str(data.get("lease_expires_at") or ""),
+    def renew_lease(self) -> None:
+        """Raises ``Conflict`` when the job is over, or another worker has it."""
+        self._send(
+            "PATCH",
+            self._job_path("lease"),
+            {"lease_token": self._lease_token, "ttl_seconds": self._lease_ttl_seconds},
         )
 
-    # ---------------------------------------------------------- job lifecycle
+    def release_lease(self) -> None:
+        try:
+            self._send("DELETE", self._job_path("lease"), {"lease_token": self._lease_token})
+        except ControlPlaneError as error:
+            logger.warning(
+                "The lease of a training job was not released. It will run out.",
+                extra={"job_id": self._job.job_id, "error": str(error)},
+            )
 
     def append_event(
-        self,
-        job_id: str,
-        *,
-        event_type: str,
-        message: str = "",
-        event_id: str = "",
-        metadata: dict[str, Any] | None = None,
-    ) -> dict[str, Any] | None:
-        if not self._base_url:
-            return None
-        payload = {
-            "event_id": event_id,
-            "event_type": event_type,
-            "message": message,
-            "metadata": metadata or {},
-        }
-        return self._request(self._job_url(job_id, "/events"), "POST", payload)
+        self, event_type: str, message: str, metadata: dict[str, Any] | None = None
+    ) -> None:
+        """Best effort: a job never fails because of a report about it."""
+        try:
+            self._send(
+                "POST",
+                self._job_path("events"),
+                {"event_type": event_type, "message": message, "metadata": metadata or {}},
+            )
+        except ControlPlaneError as error:
+            logger.warning(
+                "An event of a training job was not stored.",
+                extra={"job_id": self._job.job_id, "event_type": event_type, "error": str(error)},
+            )
 
-    def update_job_status(
-        self,
-        job_id: str,
-        *,
-        status: str,
-        error: str = "",
-        output_summary: dict[str, Any] | None = None,
-    ) -> dict[str, Any] | None:
-        if not self._base_url:
-            return None
-        payload = {
-            "status": status,
-            "error": error,
-            "output_summary": output_summary or {},
-        }
-        # A terminal receipt can carry up to 16 frames of review suggestions
-        # that commit in one transaction, so it gets the result-writer timeout.
-        terminal = status in {"succeeded", "failed", "canceled"}
-        return self._request(
-            self._job_url(job_id, "/status"),
+    def finish_job(
+        self, status: str, *, error: str = "", output_summary: dict[str, Any] | None = None
+    ) -> None:
+        """Store how the job ended. Raises ``Conflict`` when it is over, or another worker has it."""
+        self._send_result(
             "PATCH",
-            payload,
-            timeout=self._result_timeout if terminal else None,
+            self._job_path("status"),
+            {"status": status, "error": error, "output_summary": output_summary or {}},
         )
 
-    # ---------------------------------------------------------- result writers
+    def upsert_model_status(self, payload: dict[str, Any]) -> None:
+        self._send_result("POST", self._job_path("status-result"), payload)
 
-    def register_model_version(
-        self, model_key: str, payload: dict[str, Any]
-    ) -> dict[str, Any] | None:
-        if not self._base_url:
-            return None
-        quoted = urllib_parse.quote(str(model_key), safe="")
-        url = f"{self._base_url}/v2/training/models/{quoted}/versions"
-        return self._request(url, "POST", payload, timeout=self._result_timeout)
+    def insert_benchmark_run(self, payload: dict[str, Any]) -> None:
+        self._send_result("POST", self._job_path("benchmark-result"), payload)
 
-    def insert_benchmark_run(self, job_id: str, payload: dict[str, Any]) -> dict[str, Any] | None:
-        if not self._base_url:
-            return None
-        return self._request(
-            self._job_url(job_id, "/benchmark-result"),
-            "POST",
-            payload,
-            timeout=self._result_timeout,
+    def finalize_gold_set(self, payload: dict[str, Any]) -> None:
+        self._send_result("POST", self._job_path("gold-result"), payload)
+
+    def register_model_version(self, payload: dict[str, Any]) -> None:
+        # Named after the job, so that a job that runs again does not leave a second candidate.
+        version_id = f"version_{self._job.job_id.rpartition('_')[2]}"
+        try:
+            self._send_result(
+                "POST",
+                f"/v2/training/models/{quote(self._job.model_key, safe='')}/versions",
+                {"version_id": version_id, **payload},
+            )
+        except Conflict as conflict:
+            if conflict.reason != "already exists":
+                raise
+
+    def _job_path(self, name: str) -> str:
+        return f"/v2/training/jobs/{quote(self._job.job_id, safe='')}/{name}"
+
+    def _send_result(self, method: str, path: str, body: dict[str, Any]) -> None:
+        with_retries(
+            lambda: self._send(method, path, body, timeout=_RESULT_TIMEOUT_SECONDS),
+            attempts=_RESULT_ATTEMPTS,
+            pause=_RESULT_PAUSE_SECONDS,
+            retry_if=is_temporary,
         )
 
-    def finalize_gold_set(self, job_id: str, payload: dict[str, Any]) -> dict[str, Any] | None:
-        """POST the freeze verdict: {status: frozen|failed, content_hash, item_count,
-        label_stats, strata_summary, provenance, split_manifest_uri, failure_reasons,
-        items:[...]}. Go finalizes the gold_sets row transactionally from this."""
-        if not self._base_url:
-            return None
-        return self._request(
-            self._job_url(job_id, "/gold-result"), "POST", payload, timeout=self._result_timeout
+    def _send(
+        self, method: str, path: str, body: dict[str, Any], *, timeout: float | None = None
+    ) -> Any:
+        headers = {"X-Ultra-Training-Lease": self._lease_token} if self._lease_token else None
+        return self._control.request(
+            method, path, body, timeout=timeout or self._timeout, headers=headers
         )
-
-    def upsert_model_status(self, job_id: str, payload: dict[str, Any]) -> dict[str, Any] | None:
-        if not self._base_url:
-            return None
-        return self._request(
-            self._job_url(job_id, "/status-result"), "POST", payload, timeout=self._result_timeout
-        )
-
-    # ------------------------------------------------------------------ wire
-
-    def _job_url(self, job_id: str, suffix: str) -> str:
-        quoted = urllib_parse.quote(str(job_id), safe="")
-        return f"{self._base_url}/v2/training/jobs/{quoted}{suffix}"
-
-    def _headers(self) -> dict[str, str]:
-        headers = {
-            "Accept": "application/json",
-            "Content-Type": "application/json",
-        }
-        headers.update(self._principal_headers)
-        token = str(getattr(self._settings, "control_worker_token", "") or "").strip()
-        if token:
-            headers["X-Ultra-Worker-Token"] = token
-        return headers
-
-    def _request(
-        self,
-        url: str,
-        method: str,
-        payload: dict[str, Any],
-        *,
-        timeout: float | None = None,
-    ) -> dict[str, Any] | None:
-        body = json.dumps(payload).encode("utf-8")
-        request = urllib_request.Request(url, data=body, method=method, headers=self._headers())
-        with urllib_request.urlopen(request, timeout=timeout or self._timeout) as response:
-            raw = response.read()
-        if not raw:
-            return None
-        data = json.loads(raw.decode("utf-8"))
-        return data if isinstance(data, dict) else None

@@ -95,17 +95,6 @@ func readNote(root *os.Root, name string, value any) error {
 	return nil
 }
 
-// RunRecovery calls Recover at once and then every interval, until ctx ends.
-func (s *Service) RunRecovery(ctx context.Context, interval time.Duration) {
-	recoverAll := func() {
-		if err := s.Recover(ctx); err != nil && ctx.Err() == nil {
-			slog.WarnContext(ctx, "interrupted uploads were not finished; they are tried again", "error", err)
-		}
-	}
-	recoverAll()
-	every(ctx, interval, recoverAll)
-}
-
 // Recover ends the adoptions that were interrupted, by a crash or by a database that did not answer. It looks only at
 // recovery files, never at the rest of the upload folder.
 func (s *Service) Recover(ctx context.Context) error {

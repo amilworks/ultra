@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"strings"
+
+	"github.com/nats-io/nats.go"
 )
 
 // TrainingJob is the wire envelope for the five generic GoldGate job phases
@@ -27,6 +29,13 @@ type TrainingJobPublisher interface {
 	PublishTrainingJob(ctx context.Context, job TrainingJob) error
 }
 
+// TrainingJobQueue can also tell whether jobs wait in it that no worker has
+// fetched yet.
+type TrainingJobQueue interface {
+	TrainingJobPublisher
+	TrainingJobsWaiting(ctx context.Context) (bool, error)
+}
+
 func (b *NATSBus) PublishTrainingJob(ctx context.Context, job TrainingJob) error {
 	subject := strings.TrimSpace(b.cfg.TrainingJobsSubject)
 	if subject == "" {
@@ -47,12 +56,29 @@ func natsMessageIDForTrainingJob(job TrainingJob) string {
 	return "training-job:" + jobID
 }
 
+func (b *NATSBus) TrainingJobsWaiting(ctx context.Context) (bool, error) {
+	info, err := b.js.ConsumerInfo(b.cfg.Stream, b.cfg.TrainingWorkerDurable, nats.Context(ctx))
+	if errors.Is(err, nats.ErrConsumerNotFound) {
+		// The first worker ever will find every job in the stream.
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return info.NumPending > 0, nil
+}
+
 func (b *MemoryBus) PublishTrainingJob(ctx context.Context, job TrainingJob) error {
 	_ = ctx
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.trainingJobs = append(b.trainingJobs, job)
 	return nil
+}
+
+// TrainingJobsWaiting is never true: no worker fetches from the in-memory bus.
+func (b *MemoryBus) TrainingJobsWaiting(context.Context) (bool, error) {
+	return false, nil
 }
 
 // TrainingJobs returns the jobs published to the in-memory bus (tests/dev).

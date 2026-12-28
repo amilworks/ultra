@@ -32,7 +32,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-DEFAULT_IMAGE = os.getenv("CODE_EXECUTION_DOCKER_IMAGE", "bisque-ultra-codeexec:py311")
+DEFAULT_IMAGE = os.getenv("ULTRA_DEEPAGENTS_SANDBOX_IMAGE", "bisque-ultra-codeexec:py311")
 
 PROSE = (
     "The convolution kernel slides across the input image.\n"

@@ -34,7 +34,6 @@ Run the bundled CLI.
    ```bash
    YOLOv5_AUTOINSTALL=false python /opt/rarespot/rarespot_detect.py \
      --images /workspace/staged_resources \
-     --weights /opt/rarespot/RareSpotWeights.pt \
      --yolov5 /opt/rarespot/yolov5 \
      --out /outputs/rarespot_run \
      --no-spectral
@@ -49,8 +48,9 @@ Run the bundled CLI.
    flag) for close-range, single-subject imagery where it actually scores detections.
    Default config is 512 px tiles at 25% overlap; override with
    `--tile-size --tile-overlap --conf --iou` only if the user asks.
-3. **Read the printed JSON summary** (`counts_by_class`, `stability.label_counts`,
-   artifact paths). Artifacts are written under `/outputs/rarespot_run`.
+3. **Read the printed JSON summary** (`weights`, `counts_by_class`,
+   `stability.label_counts`, artifact paths). Artifacts are written under
+   `/outputs/rarespot_run`. The run picks its own weights: leave `--weights` out.
 4. **(Optional) Bounded false-positive second opinion — burrows + obvious-empty crops only.**
    The detector over-detects, so for a SMALL number of images you may get a grounded
    second opinion from the vision-reasoner on the least-reliable detections — but tightly
@@ -96,6 +96,9 @@ Run the bundled CLI.
   observations; otherwise just list the unstable/borderline detections to check.
   Surface the report's "Reliability & trust" section rather than re-deriving these
   numbers.
+- **Name the model that made the detections:** `weights.version_id` from the summary
+  (or `weights.source` when it is empty). When `weights.problem` is set, pass it on:
+  the detections are then not from the version meant for this run.
 - **For multi-image surveys with EXIF GPS,** embed the survey map inline and report
   the spatial metrics (extent, image spacing, totals, prairie-dog:burrow ratio) so
   the ecologist sees where colony activity concentrates, not just per-image counts.

@@ -34,7 +34,7 @@ fi
 echo "[image-service] (re)launching $NAME on :$PORT (uploads=$UPLOADS, jobs=$JOBS_SUBJECT)"
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 docker run -d --name "$NAME" \
-  -p "${PORT}:8099" \
+  -p "127.0.0.1:${PORT}:8099" \
   --add-host host.docker.internal:host-gateway \
   -v "$BUILD_DIR:/build" \
   -v "$ROOT/backend/deepagents_runtime:/app" \

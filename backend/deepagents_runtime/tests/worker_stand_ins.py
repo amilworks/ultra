@@ -7,6 +7,8 @@ import json
 import threading
 import time
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from email.message import Message as Headers
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -84,7 +86,7 @@ def settle(loop: WorkerLoop, *messages: Message) -> None:
             await until(lambda: all(m.answers for m in messages) and not loop.jobs_in_hand)
         finally:
             running.cancel()
-            await asyncio.wait([running])
+            await asyncio.wait([running], timeout=5)
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(nats, "connect", NATS(*messages).connect)
@@ -156,6 +158,15 @@ class Connection:
         self.is_closed = True
 
 
+@dataclass(frozen=True)
+class Request:
+    method: str
+    path: str
+    query: str
+    body: Any
+    headers: Headers
+
+
 class ControlPlane(ThreadingHTTPServer):
     """Answers as the control plane does for a run or a job that goes on, and keeps the requests."""
 
@@ -163,7 +174,8 @@ class ControlPlane(ThreadingHTTPServer):
 
     def __init__(self) -> None:
         super().__init__(("127.0.0.1", 0), _ControlPlaneHandler)
-        self.requests: list[tuple[str, str, dict[str, Any]]] = []
+        self.requests: list[Request] = []
+        self._planned: dict[tuple[str, str], list[tuple[int, Any]]] = {}
 
     @property
     def url(self) -> str:
@@ -177,9 +189,23 @@ class ControlPlane(ThreadingHTTPServer):
         self.shutdown()
         self.server_close()
 
-    def sent(self, method: str, path: str) -> list[dict[str, Any]]:
+    def plan(self, method: str, path: str, *answers: tuple[int, Any]) -> None:
+        """Give the next requests for ``path`` these answers, as status and body."""
+        self._planned.setdefault((method, path), []).extend(answers)
+
+    def answer(self, method: str, path: str) -> tuple[int, Any]:
+        if planned := self._planned.get((method, path)):
+            return planned.pop(0)
+        if path.endswith("/lease"):
+            run_id = path.split("/")[-2]
+            return 200, {"run_id": run_id, "worker_id": "worker-1", "lease_token": "lease-1"}
+        if path.endswith("/events"):
+            return 200, {"events": []}
+        return 200, {"status": "running"} if "/runs/" in path else {}
+
+    def sent(self, method: str, path: str) -> list[Any]:
         """The bodies of the requests that were made with ``method`` for ``path``."""
-        return [body for how, where, body in self.requests if (how, where) == (method, path)]
+        return [r.body for r in self.requests if (r.method, r.path) == (method, path)]
 
 
 class _ControlPlaneHandler(BaseHTTPRequestHandler):
@@ -189,19 +215,12 @@ class _ControlPlaneHandler(BaseHTTPRequestHandler):
         pass
 
     def _reply(self) -> None:
-        path = self.path.partition("?")[0]
-        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or "{}")
-        self.server.requests.append((self.command, path, body))
-        answer: dict[str, Any] = {}
-        if path.endswith("/lease"):
-            run_id = path.split("/")[-2]
-            answer = {"run_id": run_id, "worker_id": "worker-1", "lease_token": "lease-1"}
-        elif path.endswith("/events"):
-            answer = {"events": []}
-        elif "/runs/" in path:
-            answer = {"status": "running"}
+        path, _, query = self.path.partition("?")
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or "null")
+        self.server.requests.append(Request(self.command, path, query, body, self.headers))
+        status, answer = self.server.answer(self.command, path)
         content = json.dumps(answer).encode()
-        self.send_response(200)
+        self.send_response(status)
         self.send_header("Content-Length", str(len(content)))
         self.end_headers()
         self.wfile.write(content)

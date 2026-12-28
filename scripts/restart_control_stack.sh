@@ -37,8 +37,6 @@ require_command() {
 
 load_env
 
-API_HOST="${API_HOST:-127.0.0.1}"
-API_PORT="${API_PORT:-8000}"
 FRONTEND_HOST="${FRONTEND_HOST:-localhost}"
 FRONTEND_PORT="${FRONTEND_PORT:-5174}"
 ULTRA_STACK_USE_POSTGRES="${ULTRA_STACK_USE_POSTGRES:-1}"
@@ -49,7 +47,14 @@ ULTRA_STACK_STOP_SCREEN_SESSIONS="${ULTRA_STACK_STOP_SCREEN_SESSIONS:-1}"
 
 ULTRA_CONTROL_DATABASE_URL="${ULTRA_CONTROL_DATABASE_URL:-postgresql://postgres:postgres@127.0.0.1:55432/bisque_ultra}"
 ULTRA_CONTROL_NATS_URL="${ULTRA_CONTROL_NATS_URL:-nats://127.0.0.1:4222}"
-ULTRA_CONTROL_HTTP_ADDR="${ULTRA_CONTROL_HTTP_ADDR:-$API_HOST:$API_PORT}"
+ULTRA_CONTROL_HTTP_ADDR="${ULTRA_CONTROL_HTTP_ADDR:-127.0.0.1:8000}"
+# Where this script, the worker and the frontend reach the control plane, which may
+# listen on every address.
+API_PORT="${ULTRA_CONTROL_HTTP_ADDR##*:}"
+case "${ULTRA_CONTROL_HTTP_ADDR%:*}" in
+  "" | 0.0.0.0 | "[::]") API_URL="http://127.0.0.1:$API_PORT" ;;
+  *) API_URL="http://$ULTRA_CONTROL_HTTP_ADDR" ;;
+esac
 ULTRA_CONTROL_ARTIFACT_ROOT="${ULTRA_CONTROL_ARTIFACT_ROOT:-$ROOT/data/artifacts}"
 ULTRA_CONTROL_UPLOAD_ROOT="${ULTRA_CONTROL_UPLOAD_ROOT:-${ULTRA_RESOURCE_ROOT:-$ROOT/data/uploads}}"
 ULTRA_CONTROL_IMAGE_SERVICE_URL="${ULTRA_CONTROL_IMAGE_SERVICE_URL:-}"
@@ -124,10 +129,9 @@ ULTRA_DEEPAGENTS_MEMORY_ROOT="${ULTRA_DEEPAGENTS_MEMORY_ROOT:-$ROOT/data/deepage
 ULTRA_ARTIFACT_ROOT="${ULTRA_ARTIFACT_ROOT:-$ULTRA_CONTROL_ARTIFACT_ROOT}"
 ULTRA_UPLOAD_ROOTS="${ULTRA_UPLOAD_ROOTS:-$ULTRA_CONTROL_UPLOAD_ROOT}"
 ULTRA_RARESPOT_UPLOAD_ROOTS="${ULTRA_RARESPOT_UPLOAD_ROOTS:-$ULTRA_CONTROL_UPLOAD_ROOT}"
-ULTRA_RARESPOT_ALLOWED_INPUT_ROOTS="${ULTRA_RARESPOT_ALLOWED_INPUT_ROOTS:-$ULTRA_CONTROL_UPLOAD_ROOT:$ULTRA_CONTROL_ARTIFACT_ROOT}"
 ULTRA_DEEPAGENTS_SANDBOX_IMAGE="${ULTRA_DEEPAGENTS_SANDBOX_IMAGE:-bisque-ultra-codeexec:py311}"
 # Finite local defaults keep sandbox runs useful without granting an unbounded
-# container. Operators may still explicitly disable a limit with 0/empty.
+# container. 0 lifts a limit.
 ULTRA_DEEPAGENTS_SANDBOX_CPUS="${ULTRA_DEEPAGENTS_SANDBOX_CPUS:-2}"
 ULTRA_DEEPAGENTS_SANDBOX_MEMORY="${ULTRA_DEEPAGENTS_SANDBOX_MEMORY:-4g}"
 ULTRA_DEEPAGENTS_SANDBOX_PIDS_LIMIT="${ULTRA_DEEPAGENTS_SANDBOX_PIDS_LIMIT:-512}"
@@ -296,7 +300,7 @@ ensure_nats() {
   else
     log "Creating NATS JetStream container ultra-nats-dev"
     # The settings of the production server; an empty token means no sign-in.
-    docker run -d --name ultra-nats-dev -p "$nats_port:4222" \
+    docker run -d --name ultra-nats-dev -p "${ULTRA_BIND_ADDRESS:-127.0.0.1}:$nats_port:4222" \
       -e ULTRA_NATS_TOKEN='""' \
       -v "$ROOT/deploy/nats/nats-server.conf:/etc/nats/nats-server.conf:ro" \
       nats:2-alpine -c /etc/nats/nats-server.conf >/dev/null
@@ -502,7 +506,7 @@ start_deepagents_worker() {
       QWEN_VLM_DEPLOYMENT_ATTESTATION_PATH="$QWEN_VLM_DEPLOYMENT_ATTESTATION_PATH" \
       QWEN_VLM_DEPLOYMENT_ATTESTATION_SHA256="$QWEN_VLM_DEPLOYMENT_ATTESTATION_SHA256" \
       QWEN_VLM_API_KEY_FILE="$QWEN_VLM_API_KEY_FILE" \
-      ULTRA_CONTROL_BASE_URL="http://$ULTRA_CONTROL_HTTP_ADDR" \
+      ULTRA_CONTROL_BASE_URL="$API_URL" \
       ULTRA_CONTROL_WORKER_TOKEN="$ULTRA_CONTROL_WORKER_TOKEN" \
       ULTRA_CONTROL_NATS_URL="$ULTRA_CONTROL_NATS_URL" \
       ULTRA_CONTROL_DATABASE_URL="$ULTRA_CONTROL_DATABASE_URL" \
@@ -546,7 +550,7 @@ start_deepagents_worker() {
       QWEN_VLM_DEPLOYMENT_ATTESTATION_PATH="$QWEN_VLM_DEPLOYMENT_ATTESTATION_PATH" \
       QWEN_VLM_DEPLOYMENT_ATTESTATION_SHA256="$QWEN_VLM_DEPLOYMENT_ATTESTATION_SHA256" \
       QWEN_VLM_API_KEY_FILE="$QWEN_VLM_API_KEY_FILE" \
-      ULTRA_CONTROL_BASE_URL="http://$ULTRA_CONTROL_HTTP_ADDR" \
+      ULTRA_CONTROL_BASE_URL="$API_URL" \
       ULTRA_CONTROL_WORKER_TOKEN="$ULTRA_CONTROL_WORKER_TOKEN" \
       ULTRA_CONTROL_NATS_URL="$ULTRA_CONTROL_NATS_URL" \
       ULTRA_CONTROL_DATABASE_URL="$ULTRA_CONTROL_DATABASE_URL" \
@@ -583,7 +587,8 @@ start_frontend() {
   fi
   log "Starting frontend on http://$FRONTEND_HOST:$FRONTEND_PORT"
   start_detached "$FRONTEND_PID_FILE" "$LOG_DIR/frontend.log" "$ROOT/frontend" "ultra-main-frontend" \
-    env FORCE_COLOR=1 pnpm exec vite --host "$FRONTEND_HOST" --port "$FRONTEND_PORT" --strictPort
+    env FORCE_COLOR=1 VITE_PROXY_API_TARGET="${VITE_PROXY_API_TARGET:-$API_URL}" \
+    pnpm exec vite --host "$FRONTEND_HOST" --port "$FRONTEND_PORT" --strictPort
 }
 
 stop_services() {
@@ -617,7 +622,7 @@ start_services() {
   ensure_nats
   ensure_postgres
   start_control
-  wait_for_http "http://$API_HOST:$API_PORT/v1/health" "Go control plane"
+  wait_for_http "$API_URL/v1/health" "Go control plane"
   start_deepagents_worker
   start_frontend
   if [ "$ULTRA_STACK_START_FRONTEND" = "1" ]; then
@@ -629,13 +634,13 @@ start_services() {
 status_services() {
   log "Status"
   check_model_endpoint
-  if curl -fsS "http://$API_HOST:$API_PORT/v1/health" >/dev/null 2>&1; then
-    log "Go control plane responding on http://$API_HOST:$API_PORT"
+  if curl -fsS "$API_URL/v1/health" >/dev/null 2>&1; then
+    log "Go control plane responding on $API_URL"
   else
-    log "Go control plane not responding on http://$API_HOST:$API_PORT"
+    log "Go control plane not responding on $API_URL"
   fi
-  if curl -fsS "http://$API_HOST:$API_PORT/v2/admin/overview" >/dev/null 2>&1; then
-    curl -fsS "http://$API_HOST:$API_PORT/v2/admin/overview" | python3 -c '
+  if curl -fsS "$API_URL/v2/admin/overview" >/dev/null 2>&1; then
+    curl -fsS "$API_URL/v2/admin/overview" | python3 -c '
 import json
 import sys
 

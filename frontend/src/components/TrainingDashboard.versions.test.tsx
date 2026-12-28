@@ -51,14 +51,14 @@ const fakeApi = (currentStatus: () => ReturnType<typeof status>) => ({
   syncTrainingModel: vi.fn(),
   getTrainingJobProgress: vi.fn(),
 });
-const renderDashboard = (api: ReturnType<typeof fakeApi>) =>
+const renderDashboard = (api: ReturnType<typeof fakeApi>, isAdmin = true) =>
   render(
     <TrainingDashboard
       apiClient={api as unknown as ApiClient}
       resources={[]}
       resourcesLoading={false}
       resourcesError={null}
-      isAdmin={false}
+      isAdmin={isAdmin}
       ownerScope="v1:account:a"
     />,
   );
@@ -196,7 +196,7 @@ describe("training dashboard versions tab", () => {
       rollBack.focus();
       fireEvent.click(rollBack);
       const dialog = await screen.findByRole("alertdialog", { name: "Go back to v1?" });
-      expect(dialog).toHaveTextContent("v2 is retired");
+      expect(dialog).toHaveTextContent("It becomes the current version right away, and v2 is retired.");
       fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
       await waitFor(() => expect(rollBack).toHaveFocus());
       expect(api.rollbackTrainingModelVersion).not.toHaveBeenCalled();
@@ -238,6 +238,58 @@ describe("training dashboard versions tab", () => {
       selectTab("Training & versions");
       await waitFor(() => expect(screen.queryByText(/ran on PyTorch/)).not.toBeInTheDocument());
       expect(screen.getByRole("button", { name: promote })).toBeInTheDocument();
+    });
+
+    it.each([
+      ["Start live trial", /^An admin can try it on a small share of live requests/, "candidate", {}],
+      ["Use it for everyone", "An admin can now switch everyone to it.", "canary", {}],
+      [
+        "Switch everyone anyway",
+        /An admin can still switch everyone to it/,
+        "canary",
+        { gold: { freeze_state: "frozen", held_out_state: "pending_new_survey" } },
+      ],
+      ["Roll back", "Only an admin can roll back.", "retired", {}],
+    ])("offers “%s” to an admin and tells others who decides", async (button, words, stage, extra) => {
+      const versions = [version("v3", stage, { metadata: { guardrails: { passed: true, reasons: [] } } }), active];
+      const canary = { runs_observed: 20, min_soak_runs: 20, min_soak_hours: 0, soak_started_at: "2026-01-01T00:00:00Z" };
+      const now = () => ({ ...status(50), canary: stage === "canary" ? canary : null, ...extra });
+
+      renderDashboard(withVersions(now, versions));
+      selectTab("Training & versions");
+      expect(await screen.findByRole("button", { name: button })).toBeEnabled();
+      expect(screen.queryByText(words)).not.toBeInTheDocument();
+      cleanup();
+
+      renderDashboard(withVersions(now, versions), false);
+      selectTab("Training & versions");
+      expect(await screen.findByText(words)).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: button })).not.toBeInTheDocument();
+    });
+
+    it("says where runs keep to the built-in model that new versions aren’t used yet", async () => {
+      const passed = { metadata: { guardrails: { passed: true, reasons: [] } } };
+      const builtIn = version("v0", "active", { metadata: { is_baked: true } });
+      const unused = () => ({ ...status(50), serves_promoted_versions: false });
+      const show = async (versions: object[], text: RegExp) => {
+        renderDashboard(withVersions(unused, versions));
+        selectTab("Training & versions");
+        expect(await screen.findByText(text)).toBeInTheDocument();
+        return within(screen.getByRole("table"));
+      };
+
+      await show([version("v3", "candidate", passed), builtIn], /so a live trial can’t start/);
+      expect(screen.queryByRole("button", { name: "Start live trial" })).not.toBeInTheDocument();
+      cleanup();
+
+      const trial = await show([version("v3", "canary", passed), builtIn], /Detection still runs on the model/);
+      expect(screen.getByRole("heading", { name: "The live trial is waiting" })).toBeInTheDocument();
+      expect(trial.getByText("Trial waiting")).toBeInTheDocument();
+      expect(trial.getByText("In use")).toBeInTheDocument();
+      cleanup();
+
+      const promoted = await show([active, { ...builtIn, status: "retired" }], /New versions aren’t used on this server/);
+      expect(promoted.getByText("Not used yet")).toBeInTheDocument();
     });
 
     it("needs a reason to switch everyone without a check on a new survey", async () => {

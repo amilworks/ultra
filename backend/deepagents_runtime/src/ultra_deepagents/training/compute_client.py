@@ -3,13 +3,11 @@
 The training worker runs on a CPU node and offloads GPU work (finetune, evaluate)
 to the compute service. This is the thin HTTP client the RareSpot adapter uses.
 
-Two properties matter for the user's "launch back to back to back with no errors":
-- **Idempotency**: ``submit_and_wait`` keys the job on ``idempotency_key`` (the
-  training job id + phase), so a NATS redelivery after a worker restart RESUMES the
-  already-running service job instead of launching a duplicate — the service returns
-  the existing record and we keep polling it to completion.
-- **Cancellation**: if the worker's run is cancelled mid-poll, we POST /cancel so the
-  service kills the GPU process group.
+``submit_and_wait`` keys the job on ``idempotency_key`` (the training job id +
+phase), so a NATS redelivery after a worker restart RESUMES the already-running
+service job instead of launching a duplicate — the service returns the existing
+record and we keep polling it to completion. An operator cancels a job on the
+service itself (``POST /v1/jobs/{id}/cancel``).
 
 Configuration (worker env; deliberately UNSET on the service node so the adapter's
 routing does not recurse):
@@ -39,7 +37,7 @@ class ComputeServiceError(RuntimeError):
 
 
 class ComputeJobCancelled(RuntimeError):
-    """The caller asked to cancel; the service job was cancelled."""
+    """The job was cancelled on the compute service."""
 
 
 @dataclass(frozen=True)
@@ -111,12 +109,6 @@ class ComputeServiceClient:
             raise ComputeServiceError(f"compute service get({job_id}) failed ({resp.status_code}): {resp.text[:200]}")
         return resp.json()
 
-    def cancel(self, job_id: str) -> None:
-        try:
-            httpx.post(self._url(f"/v1/jobs/{job_id}/cancel"), headers=self._headers, timeout=self._config.request_timeout)
-        except httpx.HTTPError as exc:  # best-effort; the run is ending anyway
-            logger.warning("compute cancel(%s) failed: %s", job_id, exc)
-
     def submit_and_wait(
         self,
         *,
@@ -124,9 +116,8 @@ class ComputeServiceClient:
         spec: dict[str, Any],
         idempotency_key: str | None = None,
         on_progress: Callable[[dict[str, Any]], None] | None = None,
-        should_cancel: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
-        """Submit (idempotently), poll to terminal, forward progress, honour cancel.
+        """Submit (idempotently), poll to terminal, forward progress.
 
         Returns the job's ``result`` dict on success. Raises
         :class:`ComputeServiceError` on failure and :class:`ComputeJobCancelled` if
@@ -138,9 +129,6 @@ class ComputeServiceClient:
         last_progress_sig: tuple[Any, ...] | None = None
         transient_failures = 0
         while True:
-            if should_cancel is not None and should_cancel():
-                self.cancel(job_id)
-                raise ComputeJobCancelled(f"compute job {job_id} cancelled by caller")
             time.sleep(self._config.poll_interval)
             try:
                 record = self.get(job_id)

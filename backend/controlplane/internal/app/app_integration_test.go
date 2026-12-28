@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/testdb"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 )
 
@@ -62,6 +64,34 @@ VALUES ($1, $2, $3, 'NPH_shunt_016_79yo.nii.gz', 'application/gzip', 128, 'uploa
 	}
 }
 
+func TestNewClosesTheDatabasePoolWhenALaterStepFails(t *testing.T) {
+	databaseURL := testdb.DatabaseURL(t)
+	named, err := url.Parse(databaseURL)
+	if err != nil {
+		t.Fatalf("parse the database URL: %v", err)
+	}
+	name := domain.NewID("new_fails")
+	query := named.Query()
+	query.Set("application_name", name)
+	named.RawQuery = query.Encode()
+	if _, err := New(config.Config{DatabaseURL: named.String(), SecretEncryptionKey: "too short"}); err == nil {
+		t.Fatal("New took an encryption key that is too short")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	pool, err := pgxpool.New(ctx, databaseURL)
+	if err != nil {
+		t.Fatalf("pgxpool.New: %v", err)
+	}
+	defer pool.Close()
+	for open := -1; open != 0; time.Sleep(10 * time.Millisecond) {
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE application_name = $1`, name).Scan(&open); err != nil {
+			t.Fatalf("%d connections are still open: %v", open, err)
+		}
+	}
+}
+
 func TestAppPostgresAndNATSFlowPersistsWorkerEventsAcrossRestart(t *testing.T) {
 	databaseURL := testdb.DatabaseURL(t)
 	natsURL := testdb.NATSURL(t)
@@ -105,9 +135,6 @@ func TestAppPostgresAndNATSFlowPersistsWorkerEventsAcrossRestart(t *testing.T) {
 	application, err := New(cfg)
 	if err != nil {
 		t.Fatalf("New app: %v", err)
-	}
-	if application.Start == nil {
-		t.Fatalf("expected NATS app start hook")
 	}
 	if err := application.Start(ctx); err != nil {
 		t.Fatalf("Start app: %v", err)

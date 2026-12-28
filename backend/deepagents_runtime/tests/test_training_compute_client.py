@@ -64,21 +64,13 @@ def test_submit_and_wait_raises_on_failure(monkeypatch):
         client.submit_and_wait(executor="rarespot.train", spec={})
 
 
-def test_submit_and_wait_cancels_when_asked(monkeypatch):
-    cancels: list = []
-
-    def _post(url, **kw):
-        if url.endswith("/cancel"):
-            cancels.append(url)
-            return _Resp(200, {"status": "cancelled"})
-        return _Resp(202, {"job_id": "J3"})
-
-    monkeypatch.setattr(cc.httpx, "post", _post)
-    monkeypatch.setattr(cc.httpx, "get", lambda url, **kw: _Resp(200, {"status": "running", "progress": {}}))
+def test_a_job_cancelled_on_the_service_is_told_from_a_failed_one(monkeypatch):
+    answers = iter([{"status": "running"}, {"status": "cancelled"}])
+    monkeypatch.setattr(cc.httpx, "post", lambda url, **kw: _Resp(202, {"job_id": "J3"}))
+    monkeypatch.setattr(cc.httpx, "get", lambda url, **kw: _Resp(200, next(answers)))
     client = cc.ComputeServiceClient(_config())
-    with pytest.raises(cc.ComputeJobCancelled):
-        client.submit_and_wait(executor="rarespot.train", spec={}, should_cancel=lambda: True)
-    assert any(u.endswith("/v1/jobs/J3/cancel") for u in cancels)
+    with pytest.raises(cc.ComputeJobCancelled, match="J3"):
+        client.submit_and_wait(executor="rarespot.train", spec={})
 
 
 def test_submit_rejects_non_202(monkeypatch):

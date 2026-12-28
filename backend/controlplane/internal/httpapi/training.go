@@ -114,6 +114,20 @@ func (deps ServerDeps) handleTrainingModelStatus(w http.ResponseWriter, r *http.
 // metrics.eval.runtime, so the two can be compared before a version is promoted.
 var servingTorch = map[string]string{store.TrainingSeedModelKey: "2.12.1"}
 
+// servesPromotedVersions reads the switch of the agent workers: only with it do
+// detection runs ask for the promoted version, and only then can a live trial
+// count its runs.
+func servesPromotedVersions(modelKey string) bool {
+	if modelKey != store.TrainingSeedModelKey {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("ULTRA_RARESPOT_SERVING_RESOLVER"))) {
+	case "1", "true", "yes", "y", "on":
+		return true
+	}
+	return false
+}
+
 // The benchmark readiness fields derive from the ACTIVE version's pinned
 // benchmark provenance (metadata.guardrails.benchmarked_at, the plan-pinned
 // location the M2 engine stamps) — schema-agnostic, so a segmentation model's
@@ -229,6 +243,7 @@ func (deps ServerDeps) writeTrainingModelStatus(w http.ResponseWriter, r *http.R
 		"canonical_benchmark_ready":   canonicalReady,
 		"promotion_benchmark_ready":   promotionReady,
 		"serving_torch":               nullableString(servingTorch[status.ModelKey]),
+		"serves_promoted_versions":    servesPromotedVersions(status.ModelKey),
 		"retrain_gate":                status.RetrainGate,
 		"retrain_gate_reasons":        status.RetrainGateReasons,
 		"retrain_gate_counts":         status.RetrainGateCounts,
@@ -407,10 +422,15 @@ func (deps ServerDeps) trainingStatusEchoes(
 					continue
 				}
 				observations, _ := training.ListTrainingCanaryObservations(ctx, status.ModelKey, version.VersionID, 1000)
+				// A run that a worker reports twice is still one run.
+				runs := map[string]bool{}
+				for _, observation := range observations {
+					runs[observation.RunID] = true
+				}
 				canaryEcho = map[string]any{
 					"canary_version_id": version.VersionID,
 					"soak_started_at":   version.UpdatedAt.UTC().Format(time.RFC3339),
-					"runs_observed":     len(observations),
+					"runs_observed":     len(runs),
 					"min_soak_runs":     envIntDefault("ULTRA_CONTROL_TRAINING_MIN_SOAK_RUNS", 20),
 					"min_soak_hours":    envIntDefault("ULTRA_CONTROL_TRAINING_MIN_SOAK_HOURS", 24),
 					// The resolver's fnv1a32(run_id)%10 split.

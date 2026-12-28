@@ -22,10 +22,14 @@ internal/domain            → stdlib only
 internal/openapi           → tests only: the contract checks of api/openapi.yaml
 ```
 
-ALL wiring/DI happens in `app.New(cfg)` (app.go:44-294): store selection (Postgres if
+ALL wiring/DI happens in `internal/app`. `New(cfg)`: store selection (Postgres if
 `cfg.DatabaseURL` set, else memory), bus selection (NATS → `SplitBus`, else MemoryBus),
-`runcontrol.NewServiceWithOptions`, background loops (NATS ingest subscribe, run
-recovery, retention GC, delta-TTL GC), WorkOS auth, then `httpapi.NewRouter(ServerDeps{...})`.
+`runcontrol.NewServiceWithOptions`, WorkOS auth, then `httpapi.NewRouter(ServerDeps{...})`.
+`Start(ctx)`: fence backfill, NATS ingest subscribe, and the periodic work (note expiry,
+fence repair, run and training-job recovery, retention GC, delta-TTL GC). Periodic work goes through
+`loops.every` (background.go), never through a ticker of its own: a pass that fails or
+panics is logged and the next one runs. `Close` waits for all of it and then closes what
+`New` opened, the last thing first; `New` does the same when a later step fails.
 `main.go` sets a JSON `slog` default so package-level `slog.Info/Warn/Error(msg, "k", v)`
 is the logging convention everywhere — no logger injection, no metrics library.
 
@@ -42,7 +46,8 @@ is the logging convention everywhere — no logger injection, no metrics library
   store/runs not configured). Path params: `chi.URLParam(r, "run_id")`, already decoded
   by `decodePathParameters`; one that contains a slash is refused before the handler (400).
 - Decode: `decodeJSON(w, r, &target)` — MaxBytesReader 16MiB, rejects trailing JSON,
-  413/400 written for you, returns bool.
+  413/400 written for you, returns bool; `decodeOptionalJSON` where a body is optional.
+  A test refuses handlers that read `r.Body` themselves.
 - Errors: `writeError(w, status, err)` → `{"error": "..."}`;
   `writeStoreError(w, err)` maps `store.ErrNotFound`→404, `store.ErrConflict`→409, else 500.
   Success: `writeJSON(w, http.StatusOK, v)`.
@@ -53,7 +58,9 @@ is the logging convention everywhere — no logger injection, no metrics library
 - SSE: `writeSSE(w, event, payload)` (sse.go). `streamRunEvents` treats bus events only
   as WAKE-UPS and always re-reads the store for delivery — preserves cross-replica
   ordering. Heartbeat 15s, catch-up poll 1s. HTTP server Read/Write timeouts are 0
-  (SSE-friendly); ReadHeaderTimeout 10s, IdleTimeout 120s.
+  (SSE-friendly); ReadHeaderTimeout 10s, IdleTimeout 120s. A stop ends the open streams
+  (`ServerDeps.StreamsEnd`) and clients reconnect with their cursor; any other request
+  gets 10s to finish. A new long-lived handler must watch `StreamsEnd` too.
 - Perf idioms already in the codebase — reuse, don't reinvent: `singleflight.Group`
   for shared expensive snapshots, bounded LRU caches for image/tile responses, pooled
   512KiB copy buffers for uploads.
@@ -144,7 +151,7 @@ subjects `ultra.runs.jobs` / `ultra.runs.events` / `ultra.runs.cancel` /
 `ultra-control-event-ingest`; worker durable `ultra-deepagents-worker`; partitions 64 (env chain
 `ULTRA_NATS_EVENT_PARTITIONS` → `ULTRA_CONTROL_NATS_EVENT_PARTITIONS` — deliberately
 mirrors the Python worker so one var keeps both sides agreeing); retention 72h/8GiB;
-DB pool max 8; run recovery on (30s interval); retention GC OFF by default (deletes
+DB pool max 8; run and training-job recovery on (30s interval); retention GC OFF by default (deletes
 data); delta TTL 0 = disabled.
 
 ## Domain idioms

@@ -30,7 +30,6 @@ def _config(tmp: Path) -> RareSpotConfig:
         weights_path=tmp / "weights.pt",
         yolov5_path=tmp / "yolov5",
         artifact_root=tmp,
-        allowed_input_roots=(tmp,),
     )
 
 

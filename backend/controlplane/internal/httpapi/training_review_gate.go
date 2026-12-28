@@ -47,7 +47,7 @@ func (deps ServerDeps) handleReviewSuggest(w http.ResponseWriter, r *http.Reques
 		writeReviewError(w, err)
 		return
 	}
-	if job, ok := deps.dispatchTrainingJob(w, r, model, "training.sync", params); ok {
+	if job, ok := deps.dispatchTrainingJob(w, r, model, "training.sync", params, nil); ok {
 		trainingDispatchResponse(w, job)
 	}
 }

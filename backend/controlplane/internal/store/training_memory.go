@@ -166,8 +166,7 @@ func (s *MemoryStore) ListTrainingRetrainRequests(ctx context.Context, modelKey 
 	requests := s.training.retrainRequests[strings.TrimSpace(modelKey)]
 	records := make([]domain.TrainingRetrainRequestRecord, 0, len(requests))
 	for _, request := range requests {
-		request.GatingSummary = cloneJSONMap(request.GatingSummary)
-		records = append(records, request)
+		records = append(records, cloneTrainingRetrainRequest(request))
 	}
 	sort.Slice(records, func(i, j int) bool { return records[i].CreatedAt.After(records[j].CreatedAt) })
 	return take(records, limit), nil
@@ -286,6 +285,18 @@ func (s *MemoryStore) CreateTrainingJob(ctx context.Context, input domain.Create
 	}); err != nil {
 		return domain.TrainingJobRecord{}, err
 	}
+	if request := input.RetrainRequest; request != nil {
+		s.training.retrainRequests[modelKey] = append(s.training.retrainRequests[modelKey], domain.TrainingRetrainRequestRecord{
+			RequestID:         domain.NewID("retrain_request"),
+			ModelKey:          modelKey,
+			TrainingJobID:     jobID,
+			Status:            "queued",
+			Note:              strings.TrimSpace(request.Note),
+			GatingSummary:     cloneJSONMap(request.GatingSummary),
+			RequestedByUserID: createdByUserID,
+			CreatedAt:         now,
+		})
+	}
 	return cloneTrainingJob(job), nil
 }
 
@@ -296,6 +307,20 @@ func (s *MemoryStore) GetTrainingJob(ctx context.Context, jobID string) (domain.
 	job, ok := s.training.jobs[strings.TrimSpace(jobID)]
 	if !ok {
 		return domain.TrainingJobRecord{}, ErrNotFound
+	}
+	return cloneTrainingJob(job), nil
+}
+
+// GetHeldTrainingJob returns an open job to the worker that holds it.
+func (s *MemoryStore) GetHeldTrainingJob(_ context.Context, jobID string, leaseToken string) (domain.TrainingJobRecord, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	job, ok := s.training.jobs[strings.TrimSpace(jobID)]
+	if !ok {
+		return domain.TrainingJobRecord{}, ErrNotFound
+	}
+	if err := checkTrainingJobHeld(job, leaseToken, s.training.jobLeases[job.JobID].LeaseToken); err != nil {
+		return domain.TrainingJobRecord{}, err
 	}
 	return cloneTrainingJob(job), nil
 }
@@ -337,17 +362,24 @@ func (s *MemoryStore) UpdateTrainingJobStatus(ctx context.Context, input domain.
 	if !ok {
 		return domain.TrainingJobRecord{}, ErrNotFound
 	}
-	if trainingJobStatusIsTerminal(job.Status) {
-		if job.Status == status {
-			return cloneTrainingJob(job), nil
-		}
-		return domain.TrainingJobRecord{}, ErrConflict
-	}
 	input.Status = status
-	if err := s.applyTrainingResultLocked(job, &input); err != nil {
+	repeated, err := checkTrainingJobUpdate(job, input, s.training.jobLeases[job.JobID].LeaseToken)
+	if err != nil {
 		return domain.TrainingJobRecord{}, err
 	}
-	now := domain.Now()
+	if repeated {
+		return cloneTrainingJob(job), nil
+	}
+	return s.setTrainingJobStatusLocked(job, input, domain.Now())
+}
+
+// setTrainingJobStatusLocked stores a status that the caller has checked, with
+// everything that follows from it.
+func (s *MemoryStore) setTrainingJobStatusLocked(job domain.TrainingJobRecord, input domain.UpdateTrainingJobStatusInput, now time.Time) (domain.TrainingJobRecord, error) {
+	status := input.Status
+	if err := s.applyTrainingResultLocked(job, &input, now); err != nil {
+		return domain.TrainingJobRecord{}, err
+	}
 	job.Status = status
 	job.ProgressCompleted = clampTrainingJobProgress(input.ProgressCompleted, input.ProgressTotal)
 	if input.ProgressTotal > 0 {
@@ -377,6 +409,13 @@ func (s *MemoryStore) AppendTrainingJobEvent(ctx context.Context, input domain.A
 	_ = ctx
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	job, ok := s.training.jobs[strings.TrimSpace(input.JobID)]
+	if !ok {
+		return domain.TrainingJobEventRecord{}, ErrNotFound
+	}
+	if err := checkTrainingLease(input.LeaseToken, s.training.jobLeases[job.JobID].LeaseToken); err != nil {
+		return domain.TrainingJobEventRecord{}, err
+	}
 	return s.appendTrainingJobEventLocked(input)
 }
 
@@ -454,17 +493,14 @@ func (s *MemoryStore) RenewTrainingJobLease(ctx context.Context, input domain.Re
 	if trainingJobStatusIsTerminal(job.Status) {
 		return domain.TrainingJobLeaseRecord{}, ErrConflict
 	}
-	lease, ok := s.training.jobLeases[job.JobID]
-	if !ok {
-		return domain.TrainingJobLeaseRecord{}, ErrNotFound
-	}
 	// Token match alone authorizes renewal — even of an EXPIRED lease (the
 	// run-lease revival rule): a trainer that survived a control-plane outage
-	// must be able to revive its lease and keep its GPU-hours computation. If
-	// the lease row was removed (release/recovery), the lookup above misses
-	// and the worker gets the authoritative not-found instead.
-	if lease.LeaseToken != strings.TrimSpace(input.LeaseToken) {
-		return domain.TrainingJobLeaseRecord{}, ErrConflict
+	// must be able to revive its lease and keep its GPU-hours computation. A
+	// lease that was taken away is a conflict like a replaced one: that is the
+	// answer on which the trainer stops.
+	lease, held := s.training.jobLeases[job.JobID]
+	if !held || lease.LeaseToken != strings.TrimSpace(input.LeaseToken) {
+		return domain.TrainingJobLeaseRecord{}, errTrainingLeaseLost
 	}
 	now := leaseNow(input.Now)
 	lease.LeaseExpiresAt = now.Add(positiveLeaseTTL(input.TTL))
@@ -496,9 +532,6 @@ func (s *MemoryStore) ReleaseTrainingJobLease(ctx context.Context, input domain.
 
 func (s *MemoryStore) appendTrainingJobEventLocked(input domain.AppendTrainingJobEventInput) (domain.TrainingJobEventRecord, error) {
 	jobID := strings.TrimSpace(input.JobID)
-	if _, ok := s.training.jobs[jobID]; !ok {
-		return domain.TrainingJobEventRecord{}, ErrNotFound
-	}
 	eventID := strings.TrimSpace(input.EventID)
 	if eventID == "" {
 		eventID = domain.NewID("training_job_event")
@@ -508,10 +541,6 @@ func (s *MemoryStore) appendTrainingJobEventLocked(input domain.AppendTrainingJo
 			return domain.TrainingJobEventRecord{}, ErrConflict
 		}
 	}
-	sequence := input.Sequence
-	if sequence <= 0 {
-		sequence = int64(len(s.training.jobEvents[jobID]) + 1)
-	}
 	ts := input.TS
 	if ts.IsZero() {
 		ts = domain.Now()
@@ -519,7 +548,7 @@ func (s *MemoryStore) appendTrainingJobEventLocked(input domain.AppendTrainingJo
 	record := domain.TrainingJobEventRecord{
 		EventID:     eventID,
 		JobID:       jobID,
-		Sequence:    sequence,
+		Sequence:    int64(len(s.training.jobEvents[jobID]) + 1),
 		EventType:   strings.TrimSpace(input.EventType),
 		ActorUserID: strings.TrimSpace(input.ActorUserID),
 		ActorOrgID:  strings.TrimSpace(input.ActorOrgID),
@@ -866,77 +895,6 @@ func (s *MemoryStore) ListTrainingModelVersionEvents(ctx context.Context, versio
 	return take(records, limit), nil
 }
 
-func (s *MemoryStore) CreateTrainingRetrainRequest(ctx context.Context, input domain.CreateTrainingRetrainRequestInput) (domain.TrainingRetrainRequestRecord, error) {
-	_ = ctx
-	modelKey := strings.TrimSpace(input.ModelKey)
-	if modelKey == "" {
-		return domain.TrainingRetrainRequestRecord{}, errors.New("retrain request model key is required")
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.training.models[modelKey]; !ok {
-		return domain.TrainingRetrainRequestRecord{}, ErrNotFound
-	}
-	requestID := strings.TrimSpace(input.RequestID)
-	if requestID == "" {
-		requestID = domain.NewID("retrain_request")
-	}
-	for _, requests := range s.training.retrainRequests {
-		for _, existing := range requests {
-			if existing.RequestID == requestID {
-				return domain.TrainingRetrainRequestRecord{}, ErrConflict
-			}
-		}
-	}
-	record := domain.TrainingRetrainRequestRecord{
-		RequestID:         requestID,
-		ModelKey:          modelKey,
-		TrainingJobID:     strings.TrimSpace(input.TrainingJobID),
-		Status:            "queued",
-		Note:              strings.TrimSpace(input.Note),
-		GatingSummary:     cloneJSONMap(input.GatingSummary),
-		RequestedByUserID: strings.TrimSpace(input.RequestedByUserID),
-		CreatedAt:         domain.Now(),
-	}
-	s.training.retrainRequests[modelKey] = append(s.training.retrainRequests[modelKey], record)
-	return cloneTrainingRetrainRequest(record), nil
-}
-
-func (s *MemoryStore) UpdateTrainingRetrainRequest(ctx context.Context, input domain.UpdateTrainingRetrainRequestInput) (domain.TrainingRetrainRequestRecord, error) {
-	_ = ctx
-	requestID := strings.TrimSpace(input.RequestID)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for modelKey, requests := range s.training.retrainRequests {
-		for i, record := range requests {
-			if record.RequestID != requestID {
-				continue
-			}
-			if status := strings.ToLower(strings.TrimSpace(input.Status)); status != "" {
-				record.Status = status
-			}
-			if errText := strings.TrimSpace(input.Error); errText != "" {
-				record.Error = errText
-			}
-			if modelVersion := strings.TrimSpace(input.ModelVersion); modelVersion != "" {
-				record.ModelVersion = modelVersion
-			}
-			if trainingJobID := strings.TrimSpace(input.TrainingJobID); trainingJobID != "" {
-				record.TrainingJobID = trainingJobID
-			}
-			if input.StartedAt != nil {
-				record.StartedAt = utcTimePtr(input.StartedAt)
-			}
-			if input.FinishedAt != nil {
-				record.FinishedAt = utcTimePtr(input.FinishedAt)
-			}
-			s.training.retrainRequests[modelKey][i] = record
-			return cloneTrainingRetrainRequest(record), nil
-		}
-	}
-	return domain.TrainingRetrainRequestRecord{}, ErrNotFound
-}
-
 func (s *MemoryStore) InsertTrainingBenchmarkRun(ctx context.Context, input domain.InsertTrainingBenchmarkRunInput) (domain.TrainingBenchmarkRunRecord, error) {
 	_ = ctx
 	modelVersionID := strings.TrimSpace(input.ModelVersionID)
@@ -1074,6 +1032,9 @@ func (s *MemoryStore) UpsertTrainingModelStatus(ctx context.Context, record doma
 		return domain.TrainingModelStatusRecord{}, ErrNotFound
 	}
 	record.ModelKey = modelKey
+	if current, ok := s.training.statuses[modelKey]; ok && current.ActiveModelVersion != record.ActiveModelVersion {
+		return domain.TrainingModelStatusRecord{}, Conflictf("the active version of %s changed during the sync", modelKey)
+	}
 	stored := cloneTrainingStatus(record)
 	s.training.statuses[modelKey] = stored
 	return cloneTrainingStatus(stored), nil

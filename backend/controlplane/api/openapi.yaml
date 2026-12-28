@@ -4357,14 +4357,17 @@ paths:
         - name: user_id
           in: query
           required: false
+          description: The owner. A conversation of somebody else is then not found.
           schema: { type: string }
       responses:
-        "501":
-          description: Admin conversation deletion is not configured in the Go control plane yet
+        "200":
+          description: The conversation, its runs and the files of its results are gone for good
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/V2NotConfiguredResponse"
+                $ref: "#/components/schemas/V2AdminConversationActionResponse"
+        "404":
+          description: Conversation not found
   /v2/training/models:
     get:
       operationId: listV2TrainingModels
@@ -4656,6 +4659,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/V2TrainingModelVersionRecord" }
+        "403": { description: "With WorkOS sign-in only an admin or the training worker registers a version" }
   /v2/training/model-versions/{version_id}/reject:
     post:
       operationId: rejectV2TrainingModelVersion
@@ -4678,6 +4682,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/V2TrainingModelVersionRecord" }
+        "403": { description: "With WorkOS sign-in only an admin ends a live trial" }
   /v2/training/models/{model_key}/resolve:
     get:
       operationId: resolveV2TrainingServingWeights
@@ -4850,6 +4855,7 @@ paths:
   /v2/training/jobs/{job_id}/events:
     parameters:
       - { name: job_id, in: path, required: true, schema: { type: string } }
+      - $ref: "#/components/parameters/ConditionalUltraTrainingLease"
     post:
       operationId: appendV2TrainingJobEvent
       security:
@@ -4873,6 +4879,7 @@ paths:
               schema: { $ref: "#/components/schemas/JsonObject" }
         "401": { description: Worker credentials required }
         "404": { description: Job not found }
+        "409": { description: Another worker holds the job }
   /v2/training/jobs/{job_id}/status:
     patch:
       operationId: updateV2TrainingWorkerStatus
@@ -4880,7 +4887,9 @@ paths:
       description: >-
         Training-worker only. Send the configured worker token as
         X-Ultra-Worker-Token or as Authorization: Bearer <token>; when a worker
-        token is configured, every other caller gets 401. A terminal status is
+        token is configured, every other caller gets 401. Only the worker that
+        holds the job changes it. A queued job that no worker holds can fail (it
+        could not be sent, or no worker knows its model). A terminal status is
         immutable: repeating it returns the stored job, any other change is a
         409. A succeeded review_score job applies its suggestions, and a
         succeeded review training job registers a candidate version, in the
@@ -4889,15 +4898,7 @@ paths:
         - UltraWorkerToken: []
       parameters:
         - { name: job_id, in: path, required: true, schema: { type: string } }
-        - name: X-Ultra-Training-Lease
-          in: header
-          required: false
-          description: >-
-            The lease token returned by POST /v2/training/jobs/{job_id}/lease.
-            Required for review-pool jobs. Optional for other jobs, but when sent
-            it must equal the current lease token. A queued job may be failed
-            without it (a publish or adapter failure before any lease exists).
-          schema: { type: string }
+        - $ref: "#/components/parameters/ConditionalUltraTrainingLease"
       requestBody:
         required: true
         content:
@@ -4931,10 +4932,11 @@ paths:
         "400": { description: Invalid status or a malformed review receipt (for example a non-hex digest or an out-of-bounds box) }
         "401": { description: Worker credentials required }
         "404": { description: Job not found }
-        "409": { description: "Stale lease, changed active model or snapshot, or a conflicting terminal status" }
+        "409": { description: "Stale or missing lease token, changed active model or snapshot, or a conflicting terminal status" }
   /v2/training/jobs/{job_id}/benchmark-result:
     parameters:
       - { name: job_id, in: path, required: true, schema: { type: string } }
+      - $ref: "#/components/parameters/UltraTrainingLease"
     post:
       operationId: postV2TrainingBenchmarkResult
       summary: Hand in the metrics of a benchmark; the server judges them
@@ -4970,9 +4972,11 @@ paths:
                   baseline_run: { type: boolean }
         "401": { description: Worker credentials required }
         "404": { description: Job not found }
+        "409": { description: "The job is over, another worker holds it, or it is not the benchmark of this version and gold set" }
   /v2/training/jobs/{job_id}/gold-result:
     parameters:
       - { name: job_id, in: path, required: true, schema: { type: string } }
+      - $ref: "#/components/parameters/UltraTrainingLease"
     post:
       operationId: postV2TrainingGoldResult
       summary: Finish the freeze of a gold set
@@ -5004,10 +5008,11 @@ paths:
         "400": { description: The status is neither frozen nor failed }
         "401": { description: Worker credentials required }
         "404": { description: Job not found }
-        "409": { description: The job is not the running freeze of this gold set }
+        "409": { description: "The job is over, another worker holds it, or it is not the freeze of this gold set" }
   /v2/training/jobs/{job_id}/status-result:
     parameters:
       - { name: job_id, in: path, required: true, schema: { type: string } }
+      - $ref: "#/components/parameters/UltraTrainingLease"
     post:
       operationId: postV2TrainingStatusResult
       summary: Hand in the counts of a BisQue sync; the server decides whether to retrain
@@ -5042,7 +5047,7 @@ paths:
               schema: { $ref: "#/components/schemas/JsonObject" }
         "401": { description: Worker credentials required }
         "404": { description: Job not found }
-        "409": { description: The job is not a BisQue sync }
+        "409": { description: "The job is over, another worker holds it, or it is not a BisQue sync" }
   /v2/training/domains:
     get:
       operationId: listV2TrainingDomains
@@ -5116,6 +5121,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/V2TrainingModelVersionRecord" }
+        "403": { description: "With WorkOS sign-in only an admin promotes a version" }
         "404": { description: Version not found }
         "409": { description: "The version cannot be promoted; reasons lists the failed checks" }
   /v2/training/model-versions/{version_id}/rollback:
@@ -5141,6 +5147,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/V2TrainingModelVersionRecord" }
+        "403": { description: "With WorkOS sign-in only an admin rolls back" }
         "404": { description: "Version not found, or there is none to go back to" }
         "409": { description: The version is not the active one }
 components:
@@ -5211,6 +5218,18 @@ components:
       in: header
       required: false
       description: Optional opaque linked-session selector; worker use is accepted only when it matches the run's server-stamped account binding.
+      schema: { type: string, minLength: 1 }
+    UltraTrainingLease:
+      name: X-Ultra-Training-Lease
+      in: header
+      required: true
+      description: The lease token returned by POST /v2/training/jobs/{job_id}/lease. A result counts only from the worker that holds the job.
+      schema: { type: string, minLength: 1 }
+    ConditionalUltraTrainingLease:
+      name: X-Ultra-Training-Lease
+      in: header
+      required: false
+      description: The lease token returned by POST /v2/training/jobs/{job_id}/lease. Required as soon as a worker holds the job.
       schema: { type: string, minLength: 1 }
   securitySchemes:
     UltraWorkerToken:
@@ -5820,6 +5839,13 @@ components:
         previous_status: { type: string }
         status: { type: string }
         updated: { type: boolean }
+    V2AdminConversationActionResponse:
+      type: object
+      required: [conversation_id, user_id, deleted]
+      properties:
+        conversation_id: { type: string }
+        user_id: { type: string }
+        deleted: { type: boolean }
     V2TrainingModelRecord:
       type: object
       required: [key, name, framework, task_type, description, supports_training, supports_finetune, supports_inference, dimensions, default_config]
@@ -5863,8 +5889,10 @@ components:
       properties:
         model_key: { type: string }
         weights_uri: { type: string }
+        weights_sha256: { type: string, description: The version's provenance.weights_sha256. No run uses a file without it }
         version_id: { type: string }
         is_canary: { type: boolean }
+        is_baked: { type: boolean, description: The weights are the ones built into the sandbox image }
     V2TrainingCanaryObservationRecord:
       type: object
       required: [observation_id, canary_version_id, run_id, canary_metrics, created_at]
@@ -5903,6 +5931,7 @@ components:
         active_version_activated_at: { type: string, nullable: true }
         model_health: { type: string }
         serving_torch: { type: string, nullable: true, description: The PyTorch release that answers live requests with this model }
+        serves_promoted_versions: { type: boolean, description: Whether detection runs use the promoted version; false while ULTRA_RARESPOT_SERVING_RESOLVER is off }
         reviewed_images: { type: integer }
         unreviewed_images: { type: integer }
         class_counts: { $ref: "#/components/schemas/JsonObject" }

@@ -222,6 +222,7 @@ contract parity, and the corresponding tests.
 AckWait 60s / MaxDeliver 20 / MaxAckPending 1 (nats.go:81-83); 64 partitions;
 retry budgets 24 and 720 × 5s (nats.go:445-446); recovery interval 30s;
 heartbeat-stale 2min / zombie 15min / redispatch 2min (service.go:176-188);
+training jobs 15min without a worker, 3 starts, 7 days (training_recovery.go);
 duplicates window 24h.
 
 ## Checkpoint completion and sibling workers

@@ -1,10 +1,12 @@
 package eventbus
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"regexp"
 	"sort"
@@ -13,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
@@ -790,6 +793,164 @@ func TestNATSRunEventConsumerSurvivesSubscriberShutdown(t *testing.T) {
 	time.Sleep(150 * time.Millisecond)
 	if _, err := bus.js.ConsumerInfo(stream, consumer, nats.Context(ctx)); err != nil {
 		t.Fatalf("event ingest consumer was removed after subscriber shutdown: %v", err)
+	}
+}
+
+// The event in hand is stored and acked although the server stops meanwhile; the next one
+// waits for the server that comes after it.
+func TestNATSRunEventInHandIsFinishedWhenTheSubscriberStops(t *testing.T) {
+	url := os.Getenv("ULTRA_CONTROL_TEST_NATS_URL")
+	if url == "" {
+		t.Skip("ULTRA_CONTROL_TEST_NATS_URL is not set")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	cfg := NATSConfig{
+		URL:             url,
+		Stream:          "ULTRA_TEST_EVENT_IN_HAND_" + suffix,
+		JobsSubject:     "ultra.test." + suffix + ".jobs",
+		EventsSubject:   "ultra.test." + suffix + ".events",
+		CancelSubject:   "ultra.test." + suffix + ".cancel",
+		EventConsumer:   "ingest-" + suffix,
+		EventPartitions: 1,
+	}
+	observer, err := NewNATSBus(ctx, cfg)
+	if err != nil {
+		t.Fatalf("NewNATSBus observer: %v", err)
+	}
+	defer observer.Close()
+	defer func() { _ = observer.js.DeleteStream(cfg.Stream) }()
+	partition := func() *nats.ConsumerInfo {
+		t.Helper()
+		info, err := observer.js.ConsumerInfo(cfg.Stream, runEventPartitionConsumerName(cfg.EventConsumer, 0), nats.Context(ctx))
+		if err != nil {
+			t.Fatalf("ConsumerInfo: %v", err)
+		}
+		return info
+	}
+	bus, err := NewNATSBus(ctx, cfg)
+	if err != nil {
+		t.Fatalf("NewNATSBus: %v", err)
+	}
+
+	subCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	if err := bus.SubscribeAllRunEvents(subCtx, func(handlerCtx context.Context, _ domain.AppendRunEventInput) error {
+		started <- struct{}{}
+		<-release
+		return handlerCtx.Err()
+	}); err != nil {
+		t.Fatalf("SubscribeAllRunEvents: %v", err)
+	}
+	for _, eventID := range []string{"evt-1", "evt-2"} {
+		if err := bus.PublishRunEvent(ctx, domain.RunEventRecord{EventID: eventID, RunID: "run-1", EventKind: "message.delta"}); err != nil {
+			t.Fatalf("PublishRunEvent %s: %v", eventID, err)
+		}
+	}
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("the first event was not delivered")
+	}
+
+	stop()
+	closed := make(chan struct{})
+	go func() {
+		bus.Close()
+		close(closed)
+	}()
+	for partition().PushBound {
+		time.Sleep(10 * time.Millisecond)
+	}
+	select {
+	case <-closed:
+		t.Error("Close did not wait for the event in hand")
+	default:
+	}
+	close(release)
+	<-closed
+	if info := partition(); info.AckFloor.Consumer != 1 || info.NumAckPending != 0 || info.NumPending != 1 {
+		t.Fatalf("acked %d, unacked %d, waiting %d; want the first event acked and the second waiting",
+			info.AckFloor.Consumer, info.NumAckPending, info.NumPending)
+	}
+}
+
+func TestOutliveEndsLater(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		longer := outlive(ctx, 5*time.Second)
+		cancel()
+		time.Sleep(4 * time.Second)
+		if err := longer.Err(); err != nil {
+			t.Fatalf("after 4 of 5 seconds: %v, want a context that is still alive", err)
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if longer.Err() == nil {
+			t.Fatal("the context is still alive after 5 seconds")
+		}
+	})
+}
+
+func TestNATSRunEventThatCannotBeDecodedIsLoggedAndDropped(t *testing.T) {
+	url := os.Getenv("ULTRA_CONTROL_TEST_NATS_URL")
+	if url == "" {
+		t.Skip("ULTRA_CONTROL_TEST_NATS_URL is not set")
+	}
+	var log bytes.Buffer
+	defer slog.SetDefault(slog.Default())
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	bus, err := NewNATSBus(ctx, NATSConfig{
+		URL:             url,
+		Stream:          "ULTRA_TEST_EVENT_BROKEN_" + suffix,
+		JobsSubject:     "ultra.test." + suffix + ".jobs",
+		EventsSubject:   "ultra.test." + suffix + ".events",
+		CancelSubject:   "ultra.test." + suffix + ".cancel",
+		EventConsumer:   "ingest-" + suffix,
+		EventPartitions: 1,
+	})
+	if err != nil {
+		t.Fatalf("NewNATSBus: %v", err)
+	}
+	defer bus.Close()
+	defer func() { _ = bus.js.DeleteStream(bus.cfg.Stream) }()
+
+	handled := make(chan string, 2)
+	if err := bus.SubscribeAllRunEvents(ctx, func(_ context.Context, input domain.AppendRunEventInput) error {
+		handled <- input.EventID
+		return nil
+	}); err != nil {
+		t.Fatalf("SubscribeAllRunEvents: %v", err)
+	}
+	subject := runEventPartitionSubjectForIndex(bus.cfg.EventsSubject, 0)
+	broken := `{"event_id":"evt-broken","ts":"a private sentence"}`
+	if _, err := bus.js.Publish(subject, []byte(broken), nats.Context(ctx)); err != nil {
+		t.Fatalf("publish the broken event: %v", err)
+	}
+	if err := bus.PublishRunEvent(ctx, domain.RunEventRecord{EventID: "evt-next", RunID: "run-1", EventKind: "message.delta"}); err != nil {
+		t.Fatalf("PublishRunEvent: %v", err)
+	}
+	select {
+	case eventID := <-handled:
+		if eventID != "evt-next" {
+			t.Fatalf("handled %q, want only the event after the broken one", eventID)
+		}
+	case <-ctx.Done():
+		t.Fatal("the broken event holds up the next one")
+	}
+
+	bus.Close() // the log is complete
+	want := fmt.Sprintf(`level=ERROR msg="dropped a run event that cannot be decoded" subject=%s bytes=%d`, subject, len(broken))
+	if got := log.String(); !strings.Contains(got, want) || strings.Contains(got, "private") {
+		t.Fatalf("log = %s, want %s and nothing of the content", got, want)
 	}
 }
 
@@ -2073,7 +2234,7 @@ func TestRunEventPredecessorPendingWaitElapsedUsesEventAge(t *testing.T) {
 	}()
 
 	now := time.Date(2026, 7, 2, 1, 55, 0, 0, time.UTC)
-	aged := queuedRunEventMessage{
+	aged := runEventDelivery{
 		attempts: 1,
 		input: domain.AppendRunEventInput{
 			EventID:        "evt-aged-gap-successor",

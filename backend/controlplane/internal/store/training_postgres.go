@@ -197,10 +197,7 @@ WHERE version_id = $1`, strings.TrimSpace(versionID))
 
 func (s *PostgresStore) ListTrainingRetrainRequests(ctx context.Context, modelKey string, limit int) ([]domain.TrainingRetrainRequestRecord, error) {
 	rows, err := s.pool.Query(ctx, `
-SELECT request_id, model_key, COALESCE(training_job_id, ''), status, COALESCE(note, ''),
-       COALESCE(error, ''), COALESCE(model_version, ''), gating_summary,
-       COALESCE(benchmark_report_artifact_id, ''), COALESCE(requested_by_user_id, ''),
-       created_at, started_at, finished_at
+SELECT `+trainingRetrainRequestSelectColumns+`
 FROM control_training_retrain_requests
 WHERE model_key = $1
 ORDER BY created_at DESC
@@ -211,30 +208,10 @@ LIMIT $2`, strings.TrimSpace(modelKey), limit32(limit, 200))
 	defer rows.Close()
 	records := []domain.TrainingRetrainRequestRecord{}
 	for rows.Next() {
-		var record domain.TrainingRetrainRequestRecord
-		var gating []byte
-		var started, finished *time.Time
-		if err := rows.Scan(
-			&record.RequestID,
-			&record.ModelKey,
-			&record.TrainingJobID,
-			&record.Status,
-			&record.Note,
-			&record.Error,
-			&record.ModelVersion,
-			&gating,
-			&record.BenchmarkReportArtifactID,
-			&record.RequestedByUserID,
-			&record.CreatedAt,
-			&started,
-			&finished,
-		); err != nil {
+		record, err := scanTrainingRetrainRequestRow(rows)
+		if err != nil {
 			return nil, mapPgError(err)
 		}
-		record.GatingSummary = jsonMap(gating)
-		record.CreatedAt = record.CreatedAt.UTC()
-		record.StartedAt = utcTimePtr(started)
-		record.FinishedAt = utcTimePtr(finished)
 		records = append(records, record)
 	}
 	if err := rows.Err(); err != nil {
@@ -343,12 +320,6 @@ const trainingRetrainRequestSelectColumns = `request_id, model_key, COALESCE(tra
        COALESCE(benchmark_report_artifact_id, ''), COALESCE(requested_by_user_id, ''),
        created_at, started_at, finished_at`
 
-// trainingRowQuerier lets the job-event append run on the pool or inside a
-// transaction with one implementation (both satisfy QueryRow).
-type trainingRowQuerier interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
-
 func (s *PostgresStore) CreateTrainingJob(ctx context.Context, input domain.CreateTrainingJobInput) (domain.TrainingJobRecord, error) {
 	modelKey := strings.TrimSpace(input.ModelKey)
 	if modelKey == "" {
@@ -422,7 +393,7 @@ RETURNING `+trainingJobSelectColumns,
 		return domain.TrainingJobRecord{}, mapPgError(err)
 	}
 
-	if _, err := appendTrainingJobEventRow(ctx, tx, domain.AppendTrainingJobEventInput{
+	if _, err := appendTrainingJobEventTx(ctx, tx, domain.AppendTrainingJobEventInput{
 		JobID:       job.JobID,
 		EventType:   "training.job.created",
 		ActorUserID: createdByUserID,
@@ -435,6 +406,24 @@ RETURNING `+trainingJobSelectColumns,
 		},
 	}); err != nil {
 		return domain.TrainingJobRecord{}, err
+	}
+	if request := input.RetrainRequest; request != nil {
+		if _, err := tx.Exec(ctx, `
+INSERT INTO control_training_retrain_requests (
+  request_id, model_key, training_job_id, status, note, gating_summary,
+  requested_by_user_id, created_at
+)
+VALUES ($1, $2, $3, 'queued', NULLIF($4, ''), $5, $6, $7)`,
+			domain.NewID("retrain_request"),
+			job.ModelKey,
+			job.JobID,
+			strings.TrimSpace(request.Note),
+			jsonBytes(request.GatingSummary),
+			createdByUserID,
+			now,
+		); err != nil {
+			return domain.TrainingJobRecord{}, mapPgError(err)
+		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {
@@ -450,6 +439,23 @@ FROM control_training_jobs
 WHERE job_id = $1`, strings.TrimSpace(jobID)))
 	if err != nil {
 		return domain.TrainingJobRecord{}, mapPgError(err)
+	}
+	return job, nil
+}
+
+// GetHeldTrainingJob returns an open job to the worker that holds it.
+func (s *PostgresStore) GetHeldTrainingJob(ctx context.Context, jobID string, leaseToken string) (domain.TrainingJobRecord, error) {
+	job, err := s.GetTrainingJob(ctx, jobID)
+	if err != nil {
+		return domain.TrainingJobRecord{}, err
+	}
+	var heldToken string
+	err = s.pool.QueryRow(ctx, `SELECT lease_token FROM control_training_job_leases WHERE job_id = $1`, job.JobID).Scan(&heldToken)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return domain.TrainingJobRecord{}, mapPgError(err)
+	}
+	if err := checkTrainingJobHeld(job, leaseToken, heldToken); err != nil {
+		return domain.TrainingJobRecord{}, err
 	}
 	return job, nil
 }
@@ -484,6 +490,17 @@ LIMIT $3`,
 	return records, nil
 }
 
+// lockTrainingJobTx reads a job. Until the transaction ends nobody else changes
+// the job, takes or renews its lease, or writes its next event.
+func lockTrainingJobTx(ctx context.Context, tx pgx.Tx, jobID string) (domain.TrainingJobRecord, error) {
+	job, err := scanTrainingJobRow(tx.QueryRow(ctx, `
+SELECT `+trainingJobSelectColumns+`
+FROM control_training_jobs
+WHERE job_id = $1
+FOR UPDATE`, strings.TrimSpace(jobID)))
+	return job, mapPgError(err)
+}
+
 func (s *PostgresStore) UpdateTrainingJobStatus(ctx context.Context, input domain.UpdateTrainingJobStatusInput) (domain.TrainingJobRecord, error) {
 	status := strings.ToLower(strings.TrimSpace(input.Status))
 	if !validTrainingJobStatus(status) {
@@ -495,25 +512,39 @@ func (s *PostgresStore) UpdateTrainingJobStatus(ctx context.Context, input domai
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	existing, err := scanTrainingJobRow(tx.QueryRow(ctx, `
-SELECT `+trainingJobSelectColumns+`
-FROM control_training_jobs
-WHERE job_id = $1
-FOR UPDATE`, strings.TrimSpace(input.JobID)))
+	existing, err := lockTrainingJobTx(ctx, tx, input.JobID)
 	if err != nil {
-		return domain.TrainingJobRecord{}, mapPgError(err)
-	}
-	if trainingJobStatusIsTerminal(existing.Status) {
-		if existing.Status == status {
-			return cloneTrainingJob(existing), nil
-		}
-		return domain.TrainingJobRecord{}, ErrConflict
-	}
-	input.Status = status
-	if err := applyTrainingResultTx(ctx, tx, existing, &input); err != nil {
 		return domain.TrainingJobRecord{}, err
 	}
-	now := domain.Now()
+	lease, err := trainingJobLeaseTx(ctx, tx, existing.JobID)
+	if err != nil {
+		return domain.TrainingJobRecord{}, err
+	}
+	input.Status = status
+	repeated, err := checkTrainingJobUpdate(existing, input, lease.LeaseToken)
+	if err != nil {
+		return domain.TrainingJobRecord{}, err
+	}
+	if repeated {
+		return existing, nil
+	}
+	job, err := setTrainingJobStatusTx(ctx, tx, existing, input, domain.Now())
+	if err != nil {
+		return domain.TrainingJobRecord{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return domain.TrainingJobRecord{}, err
+	}
+	return job, nil
+}
+
+// setTrainingJobStatusTx stores a status that the caller has checked, with
+// everything that follows from it.
+func setTrainingJobStatusTx(ctx context.Context, tx pgx.Tx, existing domain.TrainingJobRecord, input domain.UpdateTrainingJobStatusInput, now time.Time) (domain.TrainingJobRecord, error) {
+	status := input.Status
+	if err := applyTrainingResultTx(ctx, tx, existing, &input, now); err != nil {
+		return domain.TrainingJobRecord{}, err
+	}
 	progressCompleted := clampTrainingJobProgress(input.ProgressCompleted, input.ProgressTotal)
 	progressTotal := input.ProgressTotal
 	if progressTotal <= 0 {
@@ -558,17 +589,35 @@ RETURNING `+trainingJobSelectColumns,
 		nullableTimestamptz(completedAt),
 		jsonBytes(outputSummary),
 	))
-	if err != nil {
-		return domain.TrainingJobRecord{}, mapPgError(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return domain.TrainingJobRecord{}, err
-	}
-	return job, nil
+	return job, mapPgError(err)
 }
 
 func (s *PostgresStore) AppendTrainingJobEvent(ctx context.Context, input domain.AppendTrainingJobEventInput) (domain.TrainingJobEventRecord, error) {
-	return appendTrainingJobEventRow(ctx, s.pool, input)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return domain.TrainingJobEventRecord{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	job, err := lockTrainingJobTx(ctx, tx, input.JobID)
+	if err != nil {
+		return domain.TrainingJobEventRecord{}, err
+	}
+	lease, err := trainingJobLeaseTx(ctx, tx, job.JobID)
+	if err != nil {
+		return domain.TrainingJobEventRecord{}, err
+	}
+	if err := checkTrainingLease(input.LeaseToken, lease.LeaseToken); err != nil {
+		return domain.TrainingJobEventRecord{}, err
+	}
+	event, err := appendTrainingJobEventTx(ctx, tx, input)
+	if err != nil {
+		return domain.TrainingJobEventRecord{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return domain.TrainingJobEventRecord{}, err
+	}
+	return event, nil
 }
 
 func (s *PostgresStore) ListTrainingJobEvents(ctx context.Context, jobID string, limit int) ([]domain.TrainingJobEventRecord, error) {
@@ -600,6 +649,32 @@ LIMIT $2`,
 	return records, nil
 }
 
+// trainingLeaseNowTx is the time that leases are measured with. Several control
+// planes write and compare them, so it is the database's own, unless the caller
+// names a time.
+func trainingLeaseNowTx(ctx context.Context, tx pgx.Tx, named time.Time) (time.Time, error) {
+	if !named.IsZero() {
+		return named.UTC(), nil
+	}
+	var now time.Time
+	err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now)
+	return now.UTC(), mapPgError(err)
+}
+
+// trainingJobLeaseTx reads the lease on a job, live or expired. The zero value
+// says that nobody holds the job.
+func trainingJobLeaseTx(ctx context.Context, tx pgx.Tx, jobID string) (domain.TrainingJobLeaseRecord, error) {
+	lease, err := scanTrainingJobLeaseRow(tx.QueryRow(ctx, `
+SELECT job_id, worker_id, lease_token, lease_expires_at, created_at, updated_at
+FROM control_training_job_leases
+WHERE job_id = $1
+FOR UPDATE`, jobID))
+	if errors.Is(err, ErrNotFound) {
+		return domain.TrainingJobLeaseRecord{}, nil
+	}
+	return lease, err
+}
+
 func (s *PostgresStore) AcquireTrainingJobLease(ctx context.Context, input domain.AcquireTrainingJobLeaseInput) (domain.TrainingJobLeaseRecord, domain.TrainingJobRecord, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -607,30 +682,25 @@ func (s *PostgresStore) AcquireTrainingJobLease(ctx context.Context, input domai
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	job, err := scanTrainingJobRow(tx.QueryRow(ctx, `
-SELECT `+trainingJobSelectColumns+`
-FROM control_training_jobs
-WHERE job_id = $1
-FOR UPDATE`, strings.TrimSpace(input.JobID)))
+	job, err := lockTrainingJobTx(ctx, tx, input.JobID)
 	if err != nil {
-		return domain.TrainingJobLeaseRecord{}, domain.TrainingJobRecord{}, mapPgError(err)
+		return domain.TrainingJobLeaseRecord{}, domain.TrainingJobRecord{}, err
 	}
 	if trainingJobStatusIsTerminal(job.Status) {
 		return domain.TrainingJobLeaseRecord{}, domain.TrainingJobRecord{}, ErrConflict
 	}
-	now := leaseNow(input.Now)
-	existingLease, err := scanTrainingJobLeaseRow(tx.QueryRow(ctx, `
-SELECT job_id, worker_id, lease_token, lease_expires_at, created_at, updated_at
-FROM control_training_job_leases
-WHERE job_id = $1
-FOR UPDATE`, job.JobID))
-	if err == nil && existingLease.LeaseExpiresAt.After(now) {
-		return domain.TrainingJobLeaseRecord{}, domain.TrainingJobRecord{}, ErrConflict
-	}
-	if err != nil && !errors.Is(err, ErrNotFound) {
+	now, err := trainingLeaseNowTx(ctx, tx, input.Now)
+	if err != nil {
 		return domain.TrainingJobLeaseRecord{}, domain.TrainingJobRecord{}, err
 	}
-	lease, err := scanTrainingJobLeaseRow(tx.QueryRow(ctx, `
+	lease, err := trainingJobLeaseTx(ctx, tx, job.JobID)
+	if err != nil {
+		return domain.TrainingJobLeaseRecord{}, domain.TrainingJobRecord{}, err
+	}
+	if lease.LeaseExpiresAt.After(now) {
+		return domain.TrainingJobLeaseRecord{}, domain.TrainingJobRecord{}, ErrConflict
+	}
+	lease, err = scanTrainingJobLeaseRow(tx.QueryRow(ctx, `
 INSERT INTO control_training_job_leases (job_id, worker_id, lease_token, lease_expires_at, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $5, $5)
 ON CONFLICT (job_id) DO UPDATE
@@ -661,7 +731,7 @@ RETURNING `+trainingJobSelectColumns,
 	if err != nil {
 		return domain.TrainingJobLeaseRecord{}, domain.TrainingJobRecord{}, mapPgError(err)
 	}
-	if _, err := appendTrainingJobEventRow(ctx, tx, domain.AppendTrainingJobEventInput{
+	if _, err := appendTrainingJobEventTx(ctx, tx, domain.AppendTrainingJobEventInput{
 		JobID:     job.JobID,
 		EventType: "training.job.leased",
 		TS:        now,
@@ -697,24 +767,23 @@ FOR UPDATE`, strings.TrimSpace(input.JobID)).Scan(&status); err != nil {
 	if trainingJobStatusIsTerminal(status) {
 		return domain.TrainingJobLeaseRecord{}, ErrConflict
 	}
-	existing, err := scanTrainingJobLeaseRow(tx.QueryRow(ctx, `
-SELECT job_id, worker_id, lease_token, lease_expires_at, created_at, updated_at
-FROM control_training_job_leases
-WHERE job_id = $1
-FOR UPDATE`, strings.TrimSpace(input.JobID)))
+	lease, err := trainingJobLeaseTx(ctx, tx, strings.TrimSpace(input.JobID))
 	if err != nil {
 		return domain.TrainingJobLeaseRecord{}, err
 	}
 	// Token match alone authorizes renewal — even of an EXPIRED lease (the
 	// run-lease revival rule): a trainer that survived a control-plane outage
 	// must be able to revive its lease and keep its (expensive, GPU-hours)
-	// computation. If release/recovery already removed the lease row, the
-	// lookup above returns the authoritative not-found instead.
-	if existing.LeaseToken != strings.TrimSpace(input.LeaseToken) {
-		return domain.TrainingJobLeaseRecord{}, ErrConflict
+	// computation. A lease that was taken away is a conflict like a replaced
+	// one: that is the answer on which the trainer stops.
+	if lease.LeaseToken == "" || lease.LeaseToken != strings.TrimSpace(input.LeaseToken) {
+		return domain.TrainingJobLeaseRecord{}, errTrainingLeaseLost
 	}
-	now := leaseNow(input.Now)
-	lease, err := scanTrainingJobLeaseRow(tx.QueryRow(ctx, `
+	now, err := trainingLeaseNowTx(ctx, tx, input.Now)
+	if err != nil {
+		return domain.TrainingJobLeaseRecord{}, err
+	}
+	lease, err = scanTrainingJobLeaseRow(tx.QueryRow(ctx, `
 UPDATE control_training_job_leases
 SET lease_expires_at = $3,
     updated_at = $4
@@ -1197,78 +1266,6 @@ LIMIT $2`,
 	return records, nil
 }
 
-func (s *PostgresStore) CreateTrainingRetrainRequest(ctx context.Context, input domain.CreateTrainingRetrainRequestInput) (domain.TrainingRetrainRequestRecord, error) {
-	modelKey := strings.TrimSpace(input.ModelKey)
-	if modelKey == "" {
-		return domain.TrainingRetrainRequestRecord{}, errors.New("retrain request model key is required")
-	}
-	requestID := strings.TrimSpace(input.RequestID)
-	if requestID == "" {
-		requestID = domain.NewID("retrain_request")
-	}
-
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return domain.TrainingRetrainRequestRecord{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	var modelExists bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM control_training_models WHERE model_key = $1)`, modelKey).Scan(&modelExists); err != nil {
-		return domain.TrainingRetrainRequestRecord{}, mapPgError(err)
-	}
-	if !modelExists {
-		return domain.TrainingRetrainRequestRecord{}, ErrNotFound
-	}
-	record, err := scanTrainingRetrainRequestRow(tx.QueryRow(ctx, `
-INSERT INTO control_training_retrain_requests (
-  request_id, model_key, training_job_id, status, note, gating_summary,
-  requested_by_user_id, created_at
-)
-VALUES ($1, $2, NULLIF($3, ''), 'queued', NULLIF($4, ''), $5, NULLIF($6, ''), $7)
-RETURNING `+trainingRetrainRequestSelectColumns,
-		requestID,
-		modelKey,
-		strings.TrimSpace(input.TrainingJobID),
-		strings.TrimSpace(input.Note),
-		jsonBytes(input.GatingSummary),
-		strings.TrimSpace(input.RequestedByUserID),
-		domain.Now(),
-	))
-	if err != nil {
-		return domain.TrainingRetrainRequestRecord{}, mapPgError(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return domain.TrainingRetrainRequestRecord{}, err
-	}
-	return record, nil
-}
-
-func (s *PostgresStore) UpdateTrainingRetrainRequest(ctx context.Context, input domain.UpdateTrainingRetrainRequestInput) (domain.TrainingRetrainRequestRecord, error) {
-	record, err := scanTrainingRetrainRequestRow(s.pool.QueryRow(ctx, `
-UPDATE control_training_retrain_requests
-SET status = COALESCE(NULLIF($2, ''), status),
-    error = COALESCE(NULLIF($3, ''), error),
-    model_version = COALESCE(NULLIF($4, ''), model_version),
-    training_job_id = COALESCE(NULLIF($5, ''), training_job_id),
-    started_at = COALESCE($6, started_at),
-    finished_at = COALESCE($7, finished_at)
-WHERE request_id = $1
-RETURNING `+trainingRetrainRequestSelectColumns,
-		strings.TrimSpace(input.RequestID),
-		strings.ToLower(strings.TrimSpace(input.Status)),
-		strings.TrimSpace(input.Error),
-		strings.TrimSpace(input.ModelVersion),
-		strings.TrimSpace(input.TrainingJobID),
-		input.StartedAt,
-		input.FinishedAt,
-	))
-	if err != nil {
-		return domain.TrainingRetrainRequestRecord{}, mapPgError(err)
-	}
-	return record, nil
-}
-
 func (s *PostgresStore) InsertTrainingBenchmarkRun(ctx context.Context, input domain.InsertTrainingBenchmarkRunInput) (domain.TrainingBenchmarkRunRecord, error) {
 	modelVersionID := strings.TrimSpace(input.ModelVersionID)
 	if modelVersionID == "" {
@@ -1397,6 +1394,9 @@ LIMIT $3`,
 	return records, nil
 }
 
+// UpsertTrainingModelStatus stores the outcome of a dataset sync. Promotion and
+// rollback own the active version: the write is refused with ErrConflict when
+// it is no longer the one in record, which the gate verdict was computed for.
 func (s *PostgresStore) UpsertTrainingModelStatus(ctx context.Context, record domain.TrainingModelStatusRecord) (domain.TrainingModelStatusRecord, error) {
 	modelKey := strings.TrimSpace(record.ModelKey)
 	if modelKey == "" {
@@ -1429,11 +1429,11 @@ SET dataset_name = EXCLUDED.dataset_name,
     unsupported_class_counts = EXCLUDED.unsupported_class_counts,
     last_sync_at = EXCLUDED.last_sync_at,
     last_retrain_at = EXCLUDED.last_retrain_at,
-    active_model_version = EXCLUDED.active_model_version,
     retrain_gate = EXCLUDED.retrain_gate,
     retrain_gate_reasons = EXCLUDED.retrain_gate_reasons,
     retrain_gate_counts = EXCLUDED.retrain_gate_counts,
     retrain_gate_thresholds = EXCLUDED.retrain_gate_thresholds
+WHERE control_training_model_status.active_model_version IS NOT DISTINCT FROM EXCLUDED.active_model_version
 RETURNING model_key, COALESCE(dataset_name, ''), COALESCE(dataset_id, ''), COALESCE(model_health, ''),
           reviewed_images, unreviewed_images, class_counts, per_class_new_objects,
           unsupported_class_counts, last_sync_at, last_retrain_at,
@@ -1456,6 +1456,9 @@ RETURNING model_key, COALESCE(dataset_name, ''), COALESCE(dataset_id, ''), COALE
 		jsonBytes(record.RetrainGateCounts),
 		jsonBytes(record.RetrainGateThresholds),
 	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.TrainingModelStatusRecord{}, Conflictf("the active version of %s changed during the sync", modelKey)
+	}
 	if err != nil {
 		return domain.TrainingModelStatusRecord{}, mapPgError(err)
 	}
@@ -1518,7 +1521,9 @@ WHERE model_key = $1`, strings.TrimSpace(modelKey)).Scan(
 	return record, nil
 }
 
-func appendTrainingJobEventRow(ctx context.Context, q trainingRowQuerier, input domain.AppendTrainingJobEventInput) (domain.TrainingJobEventRecord, error) {
+// appendTrainingJobEventTx gives the event the next number of its job. The
+// caller has locked the job, so that no other event gets the same one.
+func appendTrainingJobEventTx(ctx context.Context, tx pgx.Tx, input domain.AppendTrainingJobEventInput) (domain.TrainingJobEventRecord, error) {
 	eventID := strings.TrimSpace(input.EventID)
 	if eventID == "" {
 		eventID = domain.NewID("training_job_event")
@@ -1527,20 +1532,18 @@ func appendTrainingJobEventRow(ctx context.Context, q trainingRowQuerier, input 
 	if ts.IsZero() {
 		ts = domain.Now()
 	}
-	event, err := scanTrainingJobEventRow(q.QueryRow(ctx, `
+	event, err := scanTrainingJobEventRow(tx.QueryRow(ctx, `
 INSERT INTO control_training_job_events (
   event_id, job_id, sequence, event_type, actor_user_id, actor_org_id, ts, message, metadata
 )
 VALUES (
-  $1, $2,
-  CASE WHEN $3::bigint > 0 THEN $3::bigint ELSE (SELECT COALESCE(MAX(sequence), 0) + 1 FROM control_training_job_events WHERE job_id = $2) END,
-  $4, NULLIF($5, ''), NULLIF($6, ''), $7, NULLIF($8, ''), $9
+  $1, $2, (SELECT COALESCE(MAX(sequence), 0) + 1 FROM control_training_job_events WHERE job_id = $2),
+  $3, NULLIF($4, ''), NULLIF($5, ''), $6, NULLIF($7, ''), $8
 )
 RETURNING event_id, job_id, sequence, event_type, COALESCE(actor_user_id, ''),
           COALESCE(actor_org_id, ''), ts, COALESCE(message, ''), metadata`,
 		eventID,
 		strings.TrimSpace(input.JobID),
-		input.Sequence,
 		strings.TrimSpace(input.EventType),
 		strings.TrimSpace(input.ActorUserID),
 		strings.TrimSpace(input.ActorOrgID),

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/config"
@@ -21,23 +23,45 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// Store is everything the server needs from a store. Both stores have all of it, so no
+// feature depends on which one is in use.
+type Store interface {
+	runcontrol.Store
+	resources.Store
+	httpapi.NoteProposalExpiryStore
+	httpapi.RunEventRetentionStore
+	httpapi.BisquePersistentCredentialStore
+	httpapi.TrainingRecoveryStore
+}
+
 type App struct {
 	Handler   http.Handler
-	Store     runcontrol.Store
+	Store     Store
 	Bus       eventbus.Bus
 	RunEvents eventbus.RunEventSource
 	Runs      *runcontrol.Service
-	Start     func(context.Context) error
-	closeFns  []func()
+	// EndStreams ends the open event streams, which would hold up a stop for as long as
+	// their clients stay.
+	EndStreams func()
+
+	cfg          config.Config
+	files        *resources.Service
+	trainingJobs eventbus.TrainingJobQueue
+	natsBus      *eventbus.NATSBus // nil without NATS
+	closeFns     []func()
 }
 
-func New(cfg config.Config) (*App, error) {
+func New(cfg config.Config) (_ *App, err error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
+	app := &App{cfg: cfg}
+	defer func() {
+		if err != nil {
+			app.Close()
+		}
+	}()
 	ctx := context.Background()
-	var controlStore runcontrol.Store
-	var closeFns []func()
 	storeBackend := "memory"
 	var databaseDiagnostics httpapi.DatabaseDiagnosticsProvider
 	if cfg.DatabaseURL != "" {
@@ -54,28 +78,22 @@ func New(cfg config.Config) (*App, error) {
 		if err != nil {
 			return nil, err
 		}
+		app.closeFns = append(app.closeFns, pool.Close)
 		if err := pingPostgres(ctx, pool); err != nil {
-			pool.Close()
 			return nil, err
 		}
 		if err := store.VerifyPostgresSchema(ctx, pool); err != nil {
-			pool.Close()
 			return nil, err
 		}
-		closeFns = append(closeFns, pool.Close)
-		controlStore = store.NewPostgresStore(pool)
+		app.Store = store.NewPostgresStore(pool)
 		databaseDiagnostics = httpapi.NewPostgresDatabaseDiagnostics(pool)
 		storeBackend = "postgres"
 	} else {
-		controlStore = store.NewMemoryStore()
+		app.Store = store.NewMemoryStore()
 	}
 
-	var bus eventbus.Bus
-	var runEvents eventbus.RunEventSource
 	var imageJobs eventbus.ImageJobPublisher
-	var trainingJobs eventbus.TrainingJobPublisher
 	var queueDiagnostics eventbus.QueueDiagnosticsProvider
-	var natsBus *eventbus.NATSBus
 	runtime := httpapi.RuntimeSummary{
 		AppVersion:              cfg.AppVersion,
 		StoreBackend:            storeBackend,
@@ -96,34 +114,30 @@ func New(cfg config.Config) (*App, error) {
 		RunRecoveryBatchLimit:   cfg.RunRecoveryBatchLimit,
 	}
 	if cfg.NATSURL != "" {
-		var err error
-		natsBus, err = eventbus.NewNATSBus(ctx, natsBusConfig(cfg))
+		app.natsBus, err = eventbus.NewNATSBus(ctx, natsBusConfig(cfg))
 		if err != nil {
-			for _, closeFn := range closeFns {
-				closeFn()
-			}
 			return nil, err
 		}
-		closeFns = append(closeFns, natsBus.Close)
+		app.closeFns = append(app.closeFns, app.natsBus.Close)
 		localEvents := eventbus.NewMemoryBus()
-		bus = eventbus.NewSplitBus(natsBus, localEvents)
-		runEvents = localEvents
-		imageJobs = natsBus
-		trainingJobs = natsBus
-		queueDiagnostics = natsBus
+		app.Bus = eventbus.NewSplitBus(app.natsBus, localEvents)
+		app.RunEvents = localEvents
+		imageJobs = app.natsBus
+		app.trainingJobs = app.natsBus
+		queueDiagnostics = app.natsBus
 		runtime.DispatchMode = "nats_jetstream"
 		runtime.JobTransport = "nats_jetstream"
 		runtime.EventTransport = "nats_jetstream_to_local_fanout"
 		runtime.NATSConfigured = true
 	} else {
 		memBus := eventbus.NewMemoryBus()
-		bus = memBus
-		runEvents = memBus
+		app.Bus = memBus
+		app.RunEvents = memBus
 		imageJobs = memBus
-		trainingJobs = memBus
+		app.trainingJobs = memBus
 	}
 
-	runService := runcontrol.NewServiceWithOptions(controlStore, bus, runcontrol.ServiceOptions{
+	app.Runs = runcontrol.NewServiceWithOptions(app.Store, app.Bus, runcontrol.ServiceOptions{
 		RuntimeFacts: runcontrol.RuntimeFactsConfig{
 			ProductName:         "Ultra",
 			AppName:             cfg.AppName,
@@ -133,63 +147,6 @@ func New(cfg config.Config) (*App, error) {
 			DefaultUserTimezone: cfg.DefaultUserTimezone,
 		},
 	})
-	var startFns []func(context.Context) error
-	if expiryStore, ok := controlStore.(httpapi.NoteProposalExpiryStore); ok {
-		startFns = append(startFns, func(ctx context.Context) error {
-			go httpapi.RunNoteProposalExpiryGC(ctx, expiryStore, time.Minute, 200)
-			return nil
-		})
-	}
-	var files *resources.Service
-	// Backfill filesystem publication fences before any background subscribers
-	// or recovery loops can expose pre-upgrade deleted resources to a retried
-	// worker. New deletes create the same fence transactionally in the handler.
-	startFns = append(startFns, func(ctx context.Context) error {
-		reconciled, err := files.ReconcileFences(ctx)
-		if err != nil {
-			return err
-		}
-		if reconciled > 0 {
-			slog.InfoContext(ctx, "resource lifecycle fences reconciled", "resources", reconciled)
-		}
-		go files.RunFenceRepair(ctx, time.Minute)
-		go files.RunTerminalRepair(ctx, time.Minute)
-		return nil
-	})
-	if natsBus != nil {
-		startFns = append(startFns, func(ctx context.Context) error {
-			return natsBus.SubscribeAllRunEvents(ctx, func(ctx context.Context, input domain.AppendRunEventInput) error {
-				_, err := runService.IngestRunEvent(ctx, input)
-				return err
-			})
-		})
-	}
-	if cfg.RunRecoveryEnabled {
-		startFns = append(startFns, func(ctx context.Context) error {
-			startRunRecoveryLoop(ctx, runService, cfg.RunRecoveryInterval, cfg.RunRecoveryBatchLimit, cfg.RunRecoveryFirstPassDelay)
-			return nil
-		})
-	}
-	// Retention GC permanently reclaims artifacts of resources past their undelete window.
-	// Off by default (it deletes data); an operator enables it after watching the
-	// retention_backlog the admin overview reports.
-	if cfg.RetentionGCEnabled {
-		startFns = append(startFns, func(ctx context.Context) error {
-			go files.RunRetention(ctx, cfg.RetentionGCInterval, cfg.RetentionGCBatch)
-			return nil
-		})
-	}
-	// Independently, prune per-token delta events for runs that completed long ago — bounds the
-	// control_run_events trace table (~96% of a heavy run is deltas) without touching active runs or
-	// the durable answer in control_thread_messages. Opt-in via the delta TTL.
-	if cfg.RunEventDeltaRetention > 0 {
-		if deltaStore, ok := controlStore.(httpapi.RunEventRetentionStore); ok {
-			startFns = append(startFns, func(ctx context.Context) error {
-				go httpapi.RunRunEventDeltaRetentionGC(ctx, deltaStore, cfg.RunEventDeltaRetention, cfg.RetentionGCInterval, cfg.RetentionGCBatch)
-				return nil
-			})
-		}
-	}
 	bisqueService := httpapi.NewBisqueService(httpapi.BisqueServiceConfig{
 		RootURL:       cfg.BisqueRootURL,
 		DevUsername:   cfg.BisqueUsername,
@@ -202,23 +159,13 @@ func New(cfg config.Config) (*App, error) {
 	if strings.TrimSpace(cfg.SecretEncryptionKey) != "" {
 		cipher, err := httpapi.NewBisqueCredentialCipherFromString(cfg.SecretEncryptionKey, cfg.SecretEncryptionKeyID)
 		if err != nil {
-			for _, closeFn := range closeFns {
-				closeFn()
-			}
 			return nil, err
 		}
-		persistentCredentials, ok := controlStore.(httpapi.BisquePersistentCredentialStore)
-		if !ok {
-			for _, closeFn := range closeFns {
-				closeFn()
-			}
-			return nil, fmt.Errorf("control store does not support persistent BisQue credentials")
-		}
-		bisqueCredentialStore = httpapi.NewPersistentBisqueCredentialStore(persistentCredentials, cipher, cfg.BisqueRootURL)
+		bisqueCredentialStore = httpapi.NewPersistentBisqueCredentialStore(app.Store, cipher, cfg.BisqueRootURL)
 	}
 	var workOSAuth *httpapi.WorkOSAuth
 	if strings.EqualFold(strings.TrimSpace(cfg.AuthProvider), "workos") {
-		auth, err := httpapi.NewWorkOSAuth(httpapi.WorkOSAuthConfig{
+		workOSAuth, err = httpapi.NewWorkOSAuth(httpapi.WorkOSAuthConfig{
 			Enabled:              true,
 			ClientID:             cfg.WorkOSClientID,
 			APIKey:               cfg.WorkOSAPIKey,
@@ -231,18 +178,16 @@ func New(cfg config.Config) (*App, error) {
 			AdminEmails:          cfg.WorkOSAdminEmails,
 		})
 		if err != nil {
-			for _, closeFn := range closeFns {
-				closeFn()
-			}
 			return nil, err
 		}
-		workOSAuth = auth
 	}
+	streamsEnd := make(chan struct{})
+	app.EndStreams = sync.OnceFunc(func() { close(streamsEnd) })
 	deps := httpapi.ServerDeps{
 		Version:             cfg.AppVersion,
-		Runs:                runService,
-		Store:               controlStore,
-		Bus:                 runEvents,
+		Runs:                app.Runs,
+		Store:               app.Store,
+		Bus:                 app.RunEvents,
 		ArtifactRoot:        cfg.ArtifactRoot,
 		UploadRoot:          cfg.UploadRoot,
 		ImageServiceURL:     cfg.ImageServiceURL,
@@ -251,43 +196,145 @@ func New(cfg config.Config) (*App, error) {
 		Runtime:             runtime,
 		QueueDiagnostics:    queueDiagnostics,
 		ImageJobs:           imageJobs,
-		TrainingJobs:        trainingJobs,
+		TrainingJobs:        app.trainingJobs,
 		Bisque:              bisqueService,
 		BisqueCredentials:   bisqueCredentialStore,
 		WorkOS:              workOSAuth,
 		WorkerToken:         cfg.WorkerToken,
+		StreamsEnd:          streamsEnd,
 		PublicURL:           explicitPublicURL(cfg),
 		DatabaseDiagnostics: databaseDiagnostics,
 	}
-	var err error
-	if files, err = httpapi.NewResources(deps); err != nil {
-		for _, closeFn := range closeFns {
-			closeFn()
-		}
+	if app.files, err = httpapi.NewResources(deps); err != nil {
 		return nil, err
 	}
-	startFns = append(startFns, func(ctx context.Context) error {
-		go files.RunRecovery(ctx, time.Minute)
-		go files.RunUploadSweep(ctx, time.Hour)
-		return nil
+	app.Handler = httpapi.NewRouter(deps)
+	return app, nil
+}
+
+// Start repairs what an unclean stop left behind and starts the work that goes on next to
+// the HTTP server. That work ends when ctx is done or with Close.
+func (a *App) Start(ctx context.Context) error {
+	ctx, stop := context.WithCancel(ctx)
+	var background loops
+	terminalRepair := a.files.NewTerminalRepair()
+	a.closeFns = append(a.closeFns, func() {
+		stop()
+		background.Wait()
+		terminalRepair.Close()
 	})
-	start := func(ctx context.Context) error {
-		for _, startFn := range startFns {
-			if err := startFn(ctx); err != nil {
-				return err
-			}
-		}
-		return nil
+
+	background.every(ctx, "note proposal expiry", 0, time.Minute, func(ctx context.Context) error {
+		return httpapi.ExpireNoteProposals(ctx, a.Store, 200)
+	})
+
+	// Backfill filesystem publication fences before any background subscribers
+	// or recovery loops can expose pre-upgrade deleted resources to a retried
+	// worker. New deletes create the same fence transactionally in the handler.
+	reconciled, err := a.files.ReconcileFences(ctx)
+	if err != nil {
+		return err
 	}
-	return &App{
-		Handler:   httpapi.NewRouter(deps),
-		Store:     controlStore,
-		Bus:       bus,
-		RunEvents: runEvents,
-		Runs:      runService,
-		Start:     start,
-		closeFns:  closeFns,
-	}, nil
+	if reconciled > 0 {
+		slog.InfoContext(ctx, "resource lifecycle fences reconciled", "resources", reconciled)
+	}
+	// Heal reversible marker/catalog crash boundaries of other replicas without
+	// repeating the full terminal catalog backfill.
+	background.every(ctx, "soft-delete fence repair", time.Minute, time.Minute, func(ctx context.Context) error {
+		reconciled, err := a.files.RepairFences(ctx)
+		if reconciled > 0 {
+			slog.InfoContext(ctx, "resource lifecycle soft-delete fences reconciled", "resources", reconciled)
+		}
+		return err
+	})
+	background.every(ctx, "terminal resource repair", time.Minute, time.Minute, func(ctx context.Context) error {
+		reconciled, err := terminalRepair.Pass(ctx)
+		if reconciled > 0 {
+			slog.InfoContext(ctx, "resource lifecycle terminal namespaces reconciled", "resources", reconciled)
+		}
+		return err
+	})
+	background.every(ctx, "upload recovery", 0, time.Minute, a.files.Recover)
+	background.every(ctx, "upload sweep", 0, time.Hour, func(ctx context.Context) error {
+		removed, err := a.files.Sweep(ctx)
+		if removed > 0 {
+			slog.InfoContext(ctx, "pieces of finished uploads removed", "uploads", removed)
+		}
+		return err
+	})
+
+	if a.natsBus != nil {
+		if err := a.natsBus.SubscribeAllRunEvents(ctx, a.ingestRunEvent); err != nil {
+			return err
+		}
+	}
+
+	if a.cfg.RunRecoveryEnabled {
+		interval := cmp.Or(a.cfg.RunRecoveryInterval, 30*time.Second)
+		// Do NOT run recovery immediately: right after a control-plane
+		// restart every live worker's lease looks expired and its HTTP
+		// heartbeat looks stale (both need the control plane up to refresh).
+		// Judging them at t=0 spuriously requeues every in-flight run on
+		// every deploy. Two renewal/heartbeat intervals is enough for all
+		// live workers to have re-asserted themselves. Trainers get longer:
+		// they renew only every 100 seconds and have hours of work to lose.
+		first := max(cmp.Or(a.cfg.RunRecoveryFirstPassDelay, 2*time.Minute), interval)
+		background.every(ctx, "run lease recovery", first, interval, func(ctx context.Context) error {
+			return recoverExpiredRunLeases(ctx, a.Runs, a.cfg.RunRecoveryBatchLimit)
+		})
+		first = max(cmp.Or(a.cfg.RunRecoveryFirstPassDelay, 5*time.Minute), interval)
+		background.every(ctx, "training job recovery", first, interval, func(ctx context.Context) error {
+			return httpapi.RecoverTrainingJobs(ctx, a.Store, a.trainingJobs, a.cfg.UploadRoot, a.cfg.RunRecoveryBatchLimit)
+		})
+	}
+
+	// Retention GC permanently reclaims artifacts of resources past their undelete window.
+	// Off by default (it deletes data); an operator enables it after watching the
+	// retention_backlog the admin overview reports.
+	retentionInterval := cmp.Or(a.cfg.RetentionGCInterval, time.Hour)
+	if a.cfg.RetentionGCEnabled {
+		slog.InfoContext(ctx, "retention gc enabled",
+			"interval", retentionInterval.String(), "batch", a.cfg.RetentionGCBatch)
+		background.every(ctx, "retention gc", 0, retentionInterval, func(ctx context.Context) error {
+			resources, bytes, err := a.files.Reclaim(ctx, a.cfg.RetentionGCBatch)
+			if resources > 0 {
+				slog.InfoContext(ctx, "retention gc run", "reclaimed_resources", resources, "reclaimed_bytes", bytes)
+			}
+			return err
+		})
+	}
+	// Independently, prune per-token delta events for runs that completed long ago — bounds the
+	// control_run_events trace table (~96% of a heavy run is deltas) without touching active runs or
+	// the durable answer in control_thread_messages. Opt-in via the delta TTL.
+	if a.cfg.RunEventDeltaRetention > 0 {
+		slog.InfoContext(ctx, "run-event delta retention enabled",
+			"retention", a.cfg.RunEventDeltaRetention.String(), "interval", retentionInterval.String(), "batch", a.cfg.RetentionGCBatch)
+		background.every(ctx, "run-event delta prune", retentionInterval, retentionInterval, func(ctx context.Context) error {
+			deleted, err := httpapi.PruneRunEventDeltas(ctx, a.Store, a.cfg.RunEventDeltaRetention, a.cfg.RetentionGCBatch)
+			if deleted > 0 {
+				slog.InfoContext(ctx, "run-event delta prune", "deleted_events", deleted)
+			}
+			return err
+		})
+	}
+	return nil
+}
+
+// ingestRunEvent stores an event from a worker. A panic is an error like any other here:
+// NATS would send the event again to the server that comes after this one.
+func (a *App) ingestRunEvent(ctx context.Context, input domain.AppendRunEventInput) error {
+	return recovered(func() error {
+		_, err := a.Runs.IngestRunEvent(ctx, input)
+		return err
+	})
+}
+
+// Close stops the background work, waits for what it has in hand and gives back what New
+// opened, the last thing first.
+func (a *App) Close() {
+	for index := len(a.closeFns) - 1; index >= 0; index-- {
+		a.closeFns[index]()
+	}
 }
 
 func natsBusConfig(cfg config.Config) eventbus.NATSConfig {
@@ -303,6 +350,7 @@ func natsBusConfig(cfg config.Config) eventbus.NATSConfig {
 		EventPartitions:        cfg.NATSEventPartitions,
 		StreamMaxAge:           cfg.NATSStreamMaxAge,
 		StreamMaxBytes:         cfg.NATSStreamMaxBytes,
+		TrainingWorkerDurable:  cfg.NATSTrainingWorkerDurable,
 		EventIngestConcurrency: cfg.NATSEventIngestConcurrency,
 		IngestErrorClassifier:  classifyRunEventIngestError,
 		ConsumerTargets: []eventbus.QueueConsumerTarget{
@@ -335,54 +383,11 @@ func classifyRunEventIngestError(err error) eventbus.IngestErrorClass {
 	}
 }
 
-func startRunRecoveryLoop(ctx context.Context, runs *runcontrol.Service, interval time.Duration, limit int, firstPassDelay time.Duration) {
-	if interval <= 0 {
-		interval = 30 * time.Second
-	}
-	if limit <= 0 {
-		limit = 1000
-	}
-	go func() {
-		// Do NOT run recovery immediately: right after a control-plane
-		// restart every live worker's lease looks expired and its HTTP
-		// heartbeat looks stale (both need the control plane up to refresh).
-		// Judging them at t=0 spuriously requeues every in-flight run on
-		// every deploy. Two renewal/heartbeat intervals is enough for all
-		// live workers to have re-asserted themselves.
-		if firstPassDelay <= 0 {
-			firstPassDelay = 2 * time.Minute
-		}
-		if interval > firstPassDelay {
-			firstPassDelay = interval
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(firstPassDelay):
-		}
-		recoverExpiredRunLeases(ctx, runs, limit)
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				recoverExpiredRunLeases(ctx, runs, limit)
-			}
-		}
-	}()
-}
-
-func recoverExpiredRunLeases(ctx context.Context, runs *runcontrol.Service, limit int) {
+func recoverExpiredRunLeases(ctx context.Context, runs *runcontrol.Service, limit int) error {
 	result, err := runs.RecoverExpiredRunLeases(ctx, runcontrol.RecoverExpiredRunLeasesRequest{
 		Reason: "automatic expired run lease recovery",
 		Limit:  limit,
 	})
-	if err != nil {
-		slog.Error("run lease recovery pass failed", "error", err, "checked", result.Checked)
-		return
-	}
 	if len(result.RequeuedRuns) > 0 {
 		runIDs := make([]string, 0, len(result.RequeuedRuns))
 		for _, run := range result.RequeuedRuns {
@@ -390,6 +395,7 @@ func recoverExpiredRunLeases(ctx context.Context, runs *runcontrol.Service, limi
 		}
 		slog.Info("run lease recovery requeued runs", "checked", result.Checked, "requeued", runIDs)
 	}
+	return err
 }
 
 func configuredPublicURL(cfg config.Config) string {
@@ -489,10 +495,4 @@ func MigratePostgres(ctx context.Context, cfg config.Config) error {
 		return err
 	}
 	return store.VerifyPostgresSchema(ctx, pool)
-}
-
-func (a *App) Close() {
-	for index := len(a.closeFns) - 1; index >= 0; index-- {
-		a.closeFns[index]()
-	}
 }

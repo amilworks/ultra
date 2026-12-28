@@ -154,6 +154,15 @@ type CreateTrainingJobInput struct {
 	OwnerOrgID      string
 	CreatedByUserID string
 	Metadata        JSONMap
+	// RetrainRequest is the request that the job answers, if there is one. It is
+	// stored with the job and ends with it.
+	RetrainRequest *TrainingRetrainRequestInput
+}
+
+// TrainingRetrainRequestInput is what a retrain request says beyond its job.
+type TrainingRetrainRequestInput struct {
+	Note          string
+	GatingSummary JSONMap
 }
 
 type UpdateTrainingJobStatusInput struct {
@@ -179,9 +188,9 @@ type TrainingJobEventRecord struct {
 }
 
 type AppendTrainingJobEventInput struct {
+	LeaseToken  string
 	EventID     string
 	JobID       string
-	Sequence    int64
 	EventType   string
 	ActorUserID string
 	ActorOrgID  string
@@ -216,6 +225,19 @@ type RenewTrainingJobLeaseInput struct {
 type ReleaseTrainingJobLeaseInput struct {
 	JobID      string
 	LeaseToken string
+}
+
+// RecoverTrainingJobInput asks a store to look after a job that may have lost
+// its message or its worker.
+type RecoverTrainingJobInput struct {
+	JobID string
+	// DispatchID names the message that the caller sends when the job is queued
+	// again.
+	DispatchID string
+	// JobsWaiting says that the queue holds jobs that no worker has fetched yet.
+	// A queued job is then left alone: its turn may still come.
+	JobsWaiting bool
+	Now         time.Time
 }
 
 type TrainingGoldSetRecord struct {
@@ -329,25 +351,6 @@ type AppendTrainingModelVersionEventInput struct {
 	BenchmarkRunID     string
 	GoldSetContentHash string
 	Reason             string
-}
-
-type CreateTrainingRetrainRequestInput struct {
-	RequestID         string
-	ModelKey          string
-	TrainingJobID     string
-	Note              string
-	RequestedByUserID string
-	GatingSummary     JSONMap
-}
-
-type UpdateTrainingRetrainRequestInput struct {
-	RequestID     string
-	Status        string
-	Error         string
-	ModelVersion  string
-	TrainingJobID string
-	StartedAt     *time.Time
-	FinishedAt    *time.Time
 }
 
 type TrainingBenchmarkRunRecord struct {

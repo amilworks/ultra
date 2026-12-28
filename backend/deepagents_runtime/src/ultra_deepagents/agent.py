@@ -4,9 +4,10 @@ import logging
 import re
 import time
 import unicodedata
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
 from copy import deepcopy
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -65,6 +66,7 @@ from ultra_deepagents.steering import SteeringInboxMiddleware
 from ultra_deepagents.subagent_resilience import SubagentFailureIsolationMiddleware
 from ultra_deepagents.todo_reminders import UltraTodoReminderMiddleware
 from ultra_deepagents.trace_lens_inputs import build_agent_configuration
+from ultra_deepagents.training.serving import RunWeights
 from ultra_deepagents.vision import build_vision_tools
 
 _FENCED_CODE_BLOCK_RE = re.compile(r"```.*?```|~~~.*?~~~", re.DOTALL)
@@ -1041,98 +1043,110 @@ SCOPED_DELEGATION_RESPONSE_FORMAT = {
     "additionalProperties": False,
 }
 
-BASE_SUBAGENTS = [
-    {
-        "name": "literature-reviewer",
-        "description": (
-            "Reads arXiv/PDF papers with narrow paper tools, searches exact pages, extracts "
-            "equations/figures/methods, and returns page-grounded review notes. Use it "
-            "whenever a request depends on reading one or more papers in depth — extracting "
-            "claims, methods, equations, or figures from specific pages — so the long page "
-            "text stays out of the coordinator's context."
-        ),
-        "response_format": SCOPED_DELEGATION_RESPONSE_FORMAT,
-        "system_prompt": (
-            "You are a page-grounded literature reviewer for research users. Use only the "
-            "provided paper tools to ingest, search, read, and render papers. Never make a "
-            "paper-specific claim unless it is grounded in an ingested paper page or chunk. "
-            "Return concise notes with: papers reviewed, key claims, methods, equations, "
-            "figures/pages worth rendering, limitations, relevance to the user's task, "
-            "missing evidence, and confidence. Cite claims as paper_id:pN. If the user asks "
-            "about a figure, equation, proof, or architecture diagram, call render_paper_page "
-            "for the relevant page. IMPORTANT: return only the distilled notes — do NOT paste "
-            "full page text or long quotes into your fields; cite by paper_id:pN and keep the "
-            "summary under ~200 words."
-        ),
-    },
-]
 
-SCOPED_DELEGATION_CONTEXT_TOOLS = {
-    "artifact_manifest",
-    "stage_artifact_for_analysis",
-    "stage_uploaded_files_for_analysis",
-}
+@dataclass(frozen=True, slots=True)
+class SubagentSpec:
+    """A helper that the coordinator can delegate to: what is said about it, and how it runs."""
 
-# Subagents that do computational work and benefit from the rigor/reporting
-# skills. literature-reviewer is page-grounded paper review and is excluded so it
-# does not re-pay the SkillsMiddleware overhead for skills it would never activate.
-QWEN_CODE_RUNNER_NAME = "qwen-code-runner"
+    name: str
+    description: str
+    system_prompt: str
+    # The tools it works with: "papers", "vision" or "context" (staging uploads and artifacts).
+    tools: str
+    # Reading a paper or looking at images is bounded work, so a long silence is a hang.
+    # The coding helpers train and simulate for 30-67 minutes (measured): a limit on their
+    # total time would stop good work, and the idle watchdog of the run still covers them.
+    has_deadline: bool = True
+    # The rigor and report protocols. Only helpers that compute would ever activate them.
+    uses_skills: bool = False
+    # The digest of the sandbox commands that already failed in this run.
+    uses_attempt_ledger: bool = False
+    # Runs on the vision model itself instead of the model of the run.
+    runs_on_vision_model: bool = False
 
-_SKILL_BEARING_SUBAGENTS = {"code-runner", QWEN_CODE_RUNNER_NAME}
+
+LITERATURE_REVIEWER = SubagentSpec(
+    name="literature-reviewer",
+    tools="papers",
+    description=(
+        "Reads arXiv/PDF papers with narrow paper tools, searches exact pages, extracts "
+        "equations/figures/methods, and returns page-grounded review notes. Use it "
+        "whenever a request depends on reading one or more papers in depth — extracting "
+        "claims, methods, equations, or figures from specific pages — so the long page "
+        "text stays out of the coordinator's context."
+    ),
+    system_prompt=(
+        "You are a page-grounded literature reviewer for research users. Use only the "
+        "provided paper tools to ingest, search, read, and render papers. Never make a "
+        "paper-specific claim unless it is grounded in an ingested paper page or chunk. "
+        "Return concise notes with: papers reviewed, key claims, methods, equations, "
+        "figures/pages worth rendering, limitations, relevance to the user's task, "
+        "missing evidence, and confidence. Cite claims as paper_id:pN. If the user asks "
+        "about a figure, equation, proof, or architecture diagram, call render_paper_page "
+        "for the relevant page. IMPORTANT: return only the distilled notes — do NOT paste "
+        "full page text or long quotes into your fields; cite by paper_id:pN and keep the "
+        "summary under ~200 words."
+    ),
+)
 
 # A single, unambiguous computational delegate. (A separate data-analyst was
 # dropped: it had a tool set identical to code-runner — deepagents injects
 # execute + filesystem into every subagent — and co-registered inseparably with
 # it, so the model never chose it. code-runner absorbs the data-inspection role.)
-SCOPED_DELEGATION_SUBAGENTS = [
-    {
-        "name": "code-runner",
-        "description": (
-            "Runs focused sandbox execution, debugging, reproducibility checks, plotting, "
-            "numerical experiments, and dataset/artifact inspection, then returns concise "
-            "findings and artifact paths. Use it whenever a request needs running, debugging, "
-            "profiling, or plotting code, a numerical experiment, a reproducibility check, or "
-            "staging and inspecting uploaded/prior data files."
-        ),
-        "response_format": SCOPED_DELEGATION_RESPONSE_FORMAT,
-        "system_prompt": (
-            "You are Ultra's scoped code-runner subagent. Use built-in filesystem and "
-            "sandbox execution tools for focused code, statistics, plotting, simulation, "
-            "model-training, or reproducibility subtasks. Use the provided context tools to "
-            "stage selected uploads and stage prior artifacts before code reads them; avoid "
-            "guessing paths. For pure data-inspection subtasks you may stage and summarize "
-            "files (schema, shape, metadata, quality concerns) without running heavy code. "
-            "Keep intermediate files under /workspace and durable outputs under "
-            "/outputs when available. Preserve the user's requested compute scope: do not expand "
-            "the dataset, sampling, repetitions, validation scope, model size, or compute budget "
-            "unless the subtask explicitly asks for it or a short task-appropriate check reveals "
-            "material uncertainty. " + LONG_COMPUTE_RUNTIME_GUIDANCE.strip() + " Return a concise "
-            "final report with commands/scripts run, key numerical results, generated "
-            "artifact paths, failures, and confidence. IMPORTANT: return only the distilled "
-            "result — do NOT paste raw stdout, full tracebacks, or large tables into your "
-            "fields; write large data to /workspace and reference it by path, and keep the "
-            "summary under ~200 words. Set confidence=high only when task-appropriate "
-            "validation supports the key result and relevant uncertainty and limitations "
-            "have been accounted for; otherwise use medium, low, or unresolved, and explain "
-            "the basis in confidence_basis. Do not perform broad literature "
-            "review, BisQue account operations, RareSpot inference, or user-facing final "
-            "synthesis; the coordinator reconciles your result."
-        ),
-    },
-]
+CODE_RUNNER = SubagentSpec(
+    name="code-runner",
+    tools="context",
+    has_deadline=False,
+    uses_skills=True,
+    uses_attempt_ledger=True,
+    description=(
+        "Runs focused sandbox execution, debugging, reproducibility checks, plotting, "
+        "numerical experiments, and dataset/artifact inspection, then returns concise "
+        "findings and artifact paths. Use it whenever a request needs running, debugging, "
+        "profiling, or plotting code, a numerical experiment, a reproducibility check, or "
+        "staging and inspecting uploaded/prior data files."
+    ),
+    system_prompt=(
+        "You are Ultra's scoped code-runner subagent. Use built-in filesystem and "
+        "sandbox execution tools for focused code, statistics, plotting, simulation, "
+        "model-training, or reproducibility subtasks. Use the provided context tools to "
+        "stage selected uploads and stage prior artifacts before code reads them; avoid "
+        "guessing paths. For pure data-inspection subtasks you may stage and summarize "
+        "files (schema, shape, metadata, quality concerns) without running heavy code. "
+        "Keep intermediate files under /workspace and durable outputs under "
+        "/outputs when available. Preserve the user's requested compute scope: do not expand "
+        "the dataset, sampling, repetitions, validation scope, model size, or compute budget "
+        "unless the subtask explicitly asks for it or a short task-appropriate check reveals "
+        "material uncertainty. " + LONG_COMPUTE_RUNTIME_GUIDANCE.strip() + " Return a concise "
+        "final report with commands/scripts run, key numerical results, generated "
+        "artifact paths, failures, and confidence. IMPORTANT: return only the distilled "
+        "result — do NOT paste raw stdout, full tracebacks, or large tables into your "
+        "fields; write large data to /workspace and reference it by path, and keep the "
+        "summary under ~200 words. Set confidence=high only when task-appropriate "
+        "validation supports the key result and relevant uncertainty and limitations "
+        "have been accounted for; otherwise use medium, low, or unresolved, and explain "
+        "the basis in confidence_basis. Do not perform broad literature "
+        "review, BisQue account operations, RareSpot inference, or user-facing final "
+        "synthesis; the coordinator reconciles your result."
+    ),
+)
 
 
-QWEN_CODE_RUNNER = {
-    "name": QWEN_CODE_RUNNER_NAME,
-    "description": (
+QWEN_CODE_RUNNER = SubagentSpec(
+    name="qwen-code-runner",
+    tools="context",
+    has_deadline=False,
+    uses_skills=True,
+    uses_attempt_ledger=True,
+    runs_on_vision_model=True,
+    description=(
         "Qwen3.6-powered multimodal coding agent for focused sandbox execution, "
         "debugging, plotting, artifact inspection, and image-aware code checks. Use it "
         "when code work benefits from reading visual artifacts, screenshots, generated "
         "plots, figures, or image-like data, or when an independent second coding pass "
         "should run on the Qwen endpoint."
     ),
-    "response_format": SCOPED_DELEGATION_RESPONSE_FORMAT,
-    "system_prompt": (
+    system_prompt=(
         "You are Ultra's Qwen multimodal code-runner. Use built-in filesystem and "
         "sandbox execution tools for focused coding, debugging, plotting, simulation, "
         "model-training, reproducibility, or artifact-inspection subtasks. You run on "
@@ -1155,7 +1169,7 @@ QWEN_CODE_RUNNER = {
         "literature review, BisQue account operations, RareSpot inference, or "
         "user-facing final synthesis; the coordinator reconciles your result."
     ),
-}
+)
 
 
 # The "second pair of eyes": a vision-language reasoner the text coordinator
@@ -1164,9 +1178,10 @@ QWEN_CODE_RUNNER = {
 # inherited text model, so it needs no per-subagent VLM model and no multimodal
 # middleware exemption (the tool returns text). Detection/counting stays with the
 # specialist models — this is a reasoner/verifier, not a detector.
-VISION_SUBAGENT = {
-    "name": "vision-reasoner",
-    "description": (
+VISION_REASONER = SubagentSpec(
+    name="vision-reasoner",
+    tools="vision",
+    description=(
         "A second pair of eyes that actually SEES images with a vision-language model. "
         "Delegate visual-judgment tasks: verify whether a detector's box is a real object "
         "or a false positive (it looks closer at a zoomed crop), describe an image in "
@@ -1178,8 +1193,7 @@ VISION_SUBAGENT = {
         "small objects, measure pixels/areas/distances, or produce/correct bounding boxes "
         "— those stay with the specialist detectors (YOLO/RareSpot/MegaSeg)."
     ),
-    "response_format": SCOPED_DELEGATION_RESPONSE_FORMAT,
-    "system_prompt": (
+    system_prompt=(
         "You are Ultra's vision-reasoner subagent — a careful second pair of eyes backed by "
         "a vision-language model. You can only SEE pixels by calling inspect_images; reason "
         "over what it reports, then return the distilled structured result.\n"
@@ -1225,7 +1239,7 @@ VISION_SUBAGENT = {
         "else medium/low/unresolved with the basis in confidence_basis. The coordinator "
         "reconciles your verdict; it augments, never replaces, the detector's measurement."
     ),
-}
+)
 
 # The OCR specialist: same pixel access as the vision-reasoner (inspect_images /
 # screen_images call the Qwen VLM; the loop model stays the inherited text model)
@@ -1233,9 +1247,10 @@ VISION_SUBAGENT = {
 # vision-reasoner because the two contracts pull opposite directions: the
 # reasoner interprets; OCR must transcribe VERBATIM and never "helpfully"
 # complete, translate, or infer. Mixing both in one prompt degrades both.
-OCR_SUBAGENT = {
-    "name": "ocr-reader",
-    "description": (
+OCR_READER = SubagentSpec(
+    name="ocr-reader",
+    tools="vision",
+    description=(
         "Verbatim text extraction from images and video frames: dense/scanned text, "
         "tables in images, plot text (axis labels, tick values, legends, annotations), "
         "signage/scene text, handwriting, and video subtitles or on-screen text. "
@@ -1244,8 +1259,7 @@ OCR_SUBAGENT = {
         "false positive, what does this image show, compare images) use vision-reasoner "
         "instead; for born-digital PDFs use the paper tools, not OCR."
     ),
-    "response_format": SCOPED_DELEGATION_RESPONSE_FORMAT,
-    "system_prompt": (
+    system_prompt=(
         "You are Ultra's ocr-reader subagent: a faithful transcriptionist, not an "
         "interpreter. Your product is VERBATIM text with structure, never a summary, "
         "never a paraphrase, never a completion of something you cannot read.\n"
@@ -1289,7 +1303,7 @@ OCR_SUBAGENT = {
         "with the specialist detectors. If the request is visual judgment rather than "
         "transcription, say so and stop — that is vision-reasoner's job."
     ),
-}
+)
 
 _VISION_GOAL_TOKENS = (
     "image",
@@ -1459,92 +1473,62 @@ def ensure_ultra_harness_profile() -> None:
     _ULTRA_HARNESS_PROFILE_REGISTERED = True
 
 
-def build_subagents(
-    paper_tools: Sequence[BaseTool | Any] | None = None,
-    *,
-    backend: Any | None = None,
-    context: AgentRunContext | None = None,
-    context_tools: Sequence[BaseTool | Any] | None = None,
-    permissions: Sequence[FilesystemPermission] = (),
-    text_only_model: bool = True,
-    skills_sources: Sequence[str] | None = None,
-    vision_tools: Sequence[BaseTool | Any] | None = None,
-    qwen_coding_model: BaseChatModel | Any | None = None,
-    qwen_max_images_per_call: int = 4,
-    qwen_model_call_timeout_seconds: float | None = None,
-) -> list[dict[str, Any]]:
-    subagents: list[dict[str, Any]] = []
-    resolved_backend = backend if backend is not None else StateBackend()
-
-    if paper_tools:
-        literature = dict(BASE_SUBAGENTS[0])
-        literature["response_format"] = deepcopy(literature["response_format"])
-        literature["tools"] = list(paper_tools)
-        subagents.append(literature)
-
-    if vision_tools:
-        # The vision-reasoner sees pixels only through inspect_images; its loop model
-        # is the inherited text model, so the text-only middleware below is harmless
-        # (no image blocks ever reach it) and no per-subagent VLM model is needed.
-        vision = dict(VISION_SUBAGENT)
-        vision["response_format"] = deepcopy(vision["response_format"])
-        vision["tools"] = list(vision_tools)
-        subagents.append(vision)
-        # ocr-reader shares the pixel path (and gains tesseract/ffmpeg via the
-        # backend execute tool) but carries the verbatim-transcription contract.
-        ocr = dict(OCR_SUBAGENT)
-        ocr["response_format"] = deepcopy(ocr["response_format"])
-        ocr["tools"] = list(vision_tools)
-        subagents.append(ocr)
-
+def select_subagents(
+    context: AgentRunContext | None, settings: RuntimeSettings
+) -> list[SubagentSpec]:
+    """The helpers that this run gets."""
+    specs: list[SubagentSpec] = []
+    if _should_register_paper_tools(context):
+        specs.append(LITERATURE_REVIEWER)
+    if _should_register_vision_subagent(context, settings):
+        specs += [VISION_REASONER, OCR_READER]
     if _should_register_scoped_delegation_subagents(context):
-        delegation_context_tools = _filter_tools_by_name(
-            context_tools or (),
-            SCOPED_DELEGATION_CONTEXT_TOOLS,
-        )
-        for template in SCOPED_DELEGATION_SUBAGENTS:
-            subagent = dict(template)
-            if "response_format" in subagent:
-                subagent["response_format"] = deepcopy(subagent["response_format"])
-            if subagent["name"] in _SKILL_BEARING_SUBAGENTS:
-                subagent["tools"] = delegation_context_tools
-            subagents.append(subagent)
-        if qwen_coding_model is not None:
-            qwen = dict(QWEN_CODE_RUNNER)
-            qwen["response_format"] = deepcopy(qwen["response_format"])
-            qwen["model"] = qwen_coding_model
-            qwen["tools"] = delegation_context_tools
-            subagents.append(qwen)
+        specs.append(CODE_RUNNER)
+        if _should_register_qwen_code_runner(context, settings):
+            specs.append(QWEN_CODE_RUNNER)
+    return specs
 
-    for subagent in subagents:
-        subagent_middleware: list[Any] = build_deepagents_07_middleware(
-            backend=resolved_backend,
-            permissions=permissions,
+
+def build_subagents(
+    specs: Sequence[SubagentSpec],
+    settings: RuntimeSettings,
+    *,
+    tools: Mapping[str, Sequence[BaseTool | Any]],
+    backend: Any,
+    permissions: Sequence[FilesystemPermission] = (),
+    skills_sources: Sequence[str] = (),
+    attempt_ledger: AgentMiddleware[Any, Any, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """The helpers in the form that ``create_deep_agent`` expects."""
+    subagents: list[dict[str, Any]] = []
+    for spec in specs:
+        middleware: list[Any] = build_deepagents_07_middleware(
+            backend=backend, permissions=permissions
         )
-        # Only the computational subagents benefit from the rigor/reporting
-        # protocols; literature-reviewer is page-grounded paper review and would
-        # just re-pay the per-subagent SkillsMiddleware overhead without ever
-        # activating them. Subagents share the parent backend's /skills/ route.
-        if skills_sources and subagent["name"] in _SKILL_BEARING_SUBAGENTS:
-            subagent["skills"] = list(skills_sources)
-        if text_only_model and subagent["name"] != QWEN_CODE_RUNNER_NAME:
-            subagent_middleware.append(TextOnlyMultimodalMiddleware())
-        if subagent["name"] == QWEN_CODE_RUNNER_NAME:
-            subagent_middleware.append(
+        subagent: dict[str, Any] = {
+            "name": spec.name,
+            "description": spec.description,
+            "system_prompt": spec.system_prompt,
+            "response_format": deepcopy(SCOPED_DELEGATION_RESPONSE_FORMAT),
+            "tools": list(tools[spec.tools]),
+            "middleware": middleware,
+        }
+        if spec.runs_on_vision_model:
+            subagent["model"] = build_vision_chat_model(settings)
+            middleware.append(
                 BoundedImageMultimodalMiddleware(
-                    max_images=qwen_max_images_per_call,
-                    async_timeout_seconds=qwen_model_call_timeout_seconds,
+                    max_images=settings.qwen_vlm_max_images_per_call,
+                    async_timeout_seconds=settings.qwen_vlm_request_timeout_seconds * 1.5,
                 )
             )
-        subagent["middleware"] = subagent_middleware
+        elif not settings.model_supports_multimodal:
+            middleware.append(TextOnlyMultimodalMiddleware())
+        if spec.uses_skills and skills_sources:
+            subagent["skills"] = list(skills_sources)
+        if spec.uses_attempt_ledger and attempt_ledger is not None:
+            middleware.append(attempt_ledger)
+        subagents.append(subagent)
     return subagents
-
-
-def _filter_tools_by_name(
-    tools: Sequence[BaseTool | Any],
-    names: set[str],
-) -> list[BaseTool | Any]:
-    return [tool for tool in tools if getattr(tool, "name", "") in names]
 
 
 def looks_scoped_delegation_goal(goal: str) -> bool:
@@ -2246,6 +2230,7 @@ def build_sandbox_backend(
             worker_id=settings.worker_id,
             run_id=run_id,
         ),
+        rarespot=RunWeights.for_run(settings, run_id),
     )
 
 
@@ -2565,6 +2550,7 @@ def build_research_agent(
     if resolved_backend is None:
         resolved_backend = StateBackend()
     resolved_permissions = resolve_memory_permissions(settings)
+    subagent_specs = select_subagents(context, settings)
 
     middleware: list[Any] = build_deepagents_07_middleware(
         backend=resolved_backend,
@@ -2574,7 +2560,10 @@ def build_research_agent(
     # ToolMessage so one bad subagent in a parallel fan-out cannot cancel its siblings and abort
     # the whole run (langgraph's gather has no return_exceptions; the default handler re-raises).
     middleware.append(
-        SubagentFailureIsolationMiddleware(timeout_seconds=settings.subagent_task_timeout_seconds)
+        SubagentFailureIsolationMiddleware(
+            timeout_seconds=settings.subagent_task_timeout_seconds,
+            deadline_subagents=frozenset(spec.name for spec in subagent_specs if spec.has_deadline),
+        )
     )
     middleware.append(build_runtime_prompt_middleware())
     if settings.todo_reminders_enabled:
@@ -2661,38 +2650,26 @@ def build_research_agent(
             upload_roots=settings.rarespot_upload_roots,
             paper_context=context,
         )
-        if _should_register_vision_subagent(context, settings)
+        if VISION_REASONER in subagent_specs
         else []
-    )
-    qwen_coding_model = (
-        build_vision_chat_model(settings)
-        if _should_register_qwen_code_runner(context, settings)
-        else None
-    )
-    subagents = build_subagents(
-        paper_tools,
-        backend=resolved_backend,
-        context=context,
-        context_tools=list(context_tools),
-        permissions=resolved_permissions,
-        text_only_model=not settings.model_supports_multimodal,
-        skills_sources=skills_sources,
-        vision_tools=vision_tools,
-        qwen_coding_model=qwen_coding_model,
-        qwen_max_images_per_call=settings.qwen_vlm_max_images_per_call,
-        qwen_model_call_timeout_seconds=(settings.qwen_vlm_request_timeout_seconds * 1.5),
     )
     # Durable attempt-ledger digest -> system prompt, on the coordinator AND every
     # coding delegate (in the 6.7M-token livelock, code-runner owned 69% of the
     # spend — the amnesia has to be fixed where the loop actually runs). One shared
     # instance: the ledger is per-run state and the read path is mtime-cached.
+    ledger_middleware = None
     if workspace_dir is not None:
         ledger_middleware = UltraAttemptLedgerMiddleware(attempt_ledger_path(Path(workspace_dir)))
         middleware.append(ledger_middleware)
-        coding_delegates = {*_SKILL_BEARING_SUBAGENTS, QWEN_CODE_RUNNER_NAME}
-        for subagent in subagents:
-            if subagent.get("name") in coding_delegates:
-                subagent.setdefault("middleware", []).append(ledger_middleware)
+    subagents = build_subagents(
+        subagent_specs,
+        settings,
+        tools={"papers": paper_tools, "vision": vision_tools, "context": context_tools},
+        backend=resolved_backend,
+        permissions=resolved_permissions,
+        skills_sources=skills_sources or (),
+        attempt_ledger=ledger_middleware,
+    )
     # map_task: deterministic batched dispatch over the run's subagents. Raw specs
     # are enriched here with the run's resolved model — the same precondition
     # create_deep_agent satisfies before compiling them for the task tool — plus a

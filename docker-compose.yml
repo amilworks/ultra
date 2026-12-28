@@ -15,10 +15,13 @@
 #                              entire production requirement block goes untested.
 #   worker replicas = 2      — exercises competing consumers / lease redelivery.
 #   NATS token auth          — production requires a token.
+#   restart policy           — a service that ends starts again, as under systemd.
 #
 # Deliberate, documented differences from production (everything else should
 # match): dev auth instead of WorkOS (opt in with ULTRA_AUTH_PROVIDER=workos),
 # plain http instead of TLS+HSTS, and one host instead of the multi-node fleet.
+#
+# The ports listen on this machine only; ULTRA_BIND_ADDRESS opens the app to others.
 #
 # Talks to any OpenAI-compatible model server you run on the HOST (Ollama or
 # vLLM) — by default http://host.docker.internal:11434/v1 with `gpt-oss:20b`.
@@ -30,6 +33,7 @@
 services:
   postgres:
     image: postgres:18-alpine
+    restart: unless-stopped
     command:
       - postgres
       - -c
@@ -62,6 +66,7 @@ services:
 
   nats:
     image: nats:2.10-alpine
+    restart: unless-stopped
     # The settings of the production server: token sign-in, message size, disk limit.
     # Its store is a named volume, so queued jobs survive `docker compose down`.
     command: ["-c", "/etc/nats/nats-server.conf"]
@@ -87,6 +92,7 @@ services:
         BIOIMAGE_REF: ${BIOIMAGE_REF:-main}
     image: ultra-image-service:local
     platform: linux/amd64 # the libbioimage engine is x86/SSE (emulated on arm64)
+    restart: unless-stopped
     environment:
       # Decode pool size — the scarce shared resource. Was hardcoded to 2 (the local
       # bottleneck); tune per host. Each worker is one emulated libbioimage engine.
@@ -102,7 +108,8 @@ services:
     volumes:
       - ultra-uploads:/data/uploads
     ports:
-      - "${IMAGE_SERVICE_PORT:-8099}:8090"
+      # For a control plane that runs on this machine outside Docker, as below.
+      - "127.0.0.1:${IMAGE_SERVICE_PORT:-8099}:8090"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8090/healthz').status==200 else 1)"]
       interval: 5s
@@ -112,6 +119,7 @@ services:
   image-convert-worker:
     image: ultra-image-service:local # same image, worker role
     platform: linux/amd64
+    restart: unless-stopped
     command: ["python", "-m", "ultra_deepagents.image_convert_worker"]
     mem_limit: ${ULTRA_IMAGE_CONVERT_MEM_LIMIT:-12g}
     environment:
@@ -145,6 +153,7 @@ services:
       context: backend/deepagents_runtime
       dockerfile: Dockerfile.ngff
     image: ultra-ngff-service:local
+    restart: unless-stopped
     environment:
       ULTRA_NGFF_WORKERS: "${ULTRA_NGFF_WORKERS:-2}"
       # Process-wide decoded-plane cache. This is one 256 MiB ceiling per worker,
@@ -175,7 +184,7 @@ services:
     build:
       context: .
       dockerfile: deploy/docker/deepagents-sandbox.Dockerfile
-    image: ${ULTRA_SANDBOX_IMAGE:-bisque-ultra-codeexec:py311}
+    image: ${ULTRA_DEEPAGENTS_SANDBOX_IMAGE:-bisque-ultra-codeexec:py311}
     command: ["sh", "-c", "echo 'code-exec sandbox image ready'"]
     restart: "no"
 
@@ -183,6 +192,7 @@ services:
     build:
       context: backend/controlplane
     image: ultra-control:local
+    restart: unless-stopped
     environment:
       # Run the SAME code path production runs. config.Validate() returns early
       # unless ENVIRONMENT=production (config.go), so with anything else the whole
@@ -200,6 +210,8 @@ services:
       ULTRA_TRAINING_GOLD_FRAME_SOURCE_DIR: ${ULTRA_TRAINING_GOLD_FRAME_SOURCE_DIR:-}
       ULTRA_TRAINING_SLICE_ASSIGNMENTS_URI: ${ULTRA_TRAINING_SLICE_ASSIGNMENTS_URI:-}
       ULTRA_TRAINING_COMPUTE_CONFIGURED: "${ULTRA_COMPUTE_SERVICE_URL:+${ULTRA_COMPUTE_SERVICE_TOKEN:+true}}"
+      # The same value as for the worker below: the Training page says what runs do.
+      ULTRA_RARESPOT_SERVING_RESOLVER: ${ULTRA_RARESPOT_SERVING_RESOLVER:-true}
       ULTRA_CONTROL_HTTP_ADDR: 0.0.0.0:8000
       # Defaults to the stack's own Postgres. Override to reuse an existing,
       # already-migrated database (e.g. the native dev stack's Postgres on the
@@ -258,7 +270,7 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway" # reach a HOST Postgres via ULTRA_DATABASE_URL
     ports:
-      - "${CONTROL_PORT:-8000}:8000"
+      - "${ULTRA_BIND_ADDRESS:-127.0.0.1}:${CONTROL_PORT:-8000}:8000"
     depends_on:
       postgres:
         condition: service_healthy
@@ -266,6 +278,9 @@ services:
         condition: service_healthy
       ngff-service:
         condition: service_started
+    # A stop gives running requests 10 s, then stores the events in hand and closes the
+    # database. Docker's default 10 s would cut that short.
+    stop_grace_period: 30s
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8000/v2/health"]
       interval: 5s
@@ -277,6 +292,7 @@ services:
       context: backend/deepagents_runtime
       dockerfile: Dockerfile.worker
     image: ultra-worker:local
+    restart: unless-stopped
     environment:
       OPENAI_BASE_URL: ${ULTRA_MODEL_BASE_URL:-http://host.docker.internal:11434/v1}
       OPENAI_MODEL: ${ULTRA_MODEL_NAME:-gpt-oss:20b}
@@ -313,7 +329,7 @@ services:
       # workspace + artifact dir BY PATH on the host daemon, so those dirs must sit
       # at the SAME absolute path inside the worker and on the host — hence the
       # ULTRA_DATA_DIR host-bind below (not a named volume).
-      ULTRA_DEEPAGENTS_SANDBOX_IMAGE: ${ULTRA_SANDBOX_IMAGE:-bisque-ultra-codeexec:py311}
+      ULTRA_DEEPAGENTS_SANDBOX_IMAGE: ${ULTRA_DEEPAGENTS_SANDBOX_IMAGE:-bisque-ultra-codeexec:py311}
       ULTRA_DEEPAGENTS_SANDBOX_NETWORK: ${ULTRA_SANDBOX_NETWORK:-none}
       # Aggregate per-worker cap on simultaneous sandbox containers. 0 = unbounded
       # (fine for ONE worker). Set a finite value BEFORE `make scale-workers N=...`
@@ -324,6 +340,9 @@ services:
       # scaling workers so one runaway sandbox cannot OOM the shared host.
       ULTRA_DEEPAGENTS_SANDBOX_MEMORY: ${ULTRA_SANDBOX_MEMORY:-}
       ULTRA_DEEPAGENTS_SANDBOX_SHM_SIZE: ${ULTRA_SANDBOX_SHM_SIZE:-}
+      # Runs detect with the promoted RareSpot version. This worker can read its file:
+      # the training worker keeps it under the same ULTRA_DATA_DIR.
+      ULTRA_RARESPOT_SERVING_RESOLVER: ${ULTRA_RARESPOT_SERVING_RESOLVER:-true}
       # Optional external vision VLM — off unless ULTRA_QWEN_VLM_ENABLED=true and a
       # reachable endpoint/key are set in .env.docker (we never host this GPU).
       QWEN_VLM_ENABLED: ${ULTRA_QWEN_VLM_ENABLED:-false}
@@ -375,6 +394,7 @@ services:
       context: backend/deepagents_runtime
       dockerfile: Dockerfile.training
     image: ultra-training:local
+    restart: unless-stopped
     command: ["python", "-m", "ultra_deepagents.training.worker"]
     # SIGTERM drains: the worker stops fetching and lets running jobs finish.
     # Ten minutes covers a review score or check; Docker's default 10 s would
@@ -422,8 +442,9 @@ services:
     build:
       context: frontend
     image: ultra-frontend:local
+    restart: unless-stopped
     ports:
-      - "${FRONTEND_PORT:-5174}:80"
+      - "${ULTRA_BIND_ADDRESS:-127.0.0.1}:${FRONTEND_PORT:-5174}:80"
     depends_on:
       control-plane:
         condition: service_started

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
@@ -108,8 +109,113 @@ func TestTrainingWorkerTokenBypassesWorkOSOnlyOnWorkerPaths(t *testing.T) {
 	if rec := serveTrainingWorkerRequest(router, http.MethodPost, "/v2/training/models/missing-model/versions", `{}`, worker); rec.Code != http.StatusBadRequest {
 		t.Fatalf("worker version registration under WorkOS = %d, want 400 from the handler body=%s", rec.Code, rec.Body.String())
 	}
+	// An agent worker asks which version answers a run and reports a trial run.
+	resolve := "/v2/training/models/yolov5_rarespot/resolve?run_id=run-1"
+	observations := "/v2/training/models/yolov5_rarespot/canary-observations"
+	observation := `{"run_id":"run-1","canary_version_id":"yolov5_rarespot-v1"}`
+	if rec := serveTrainingWorkerRequest(router, http.MethodGet, resolve, "", worker); rec.Code != http.StatusOK {
+		t.Fatalf("worker resolve under WorkOS = %d, want 200 body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := serveTrainingWorkerRequest(router, http.MethodPost, observations, observation, worker); rec.Code != http.StatusOK {
+		t.Fatalf("worker observation under WorkOS = %d, want 200 body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := serveTrainingWorkerRequest(router, http.MethodPost, observations, observation, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous observation under WorkOS = %d, want 401", rec.Code)
+	}
 	// A worker token is not a user session on user routes.
-	if rec := serveTrainingWorkerRequest(router, http.MethodGet, "/v2/training/models", "", worker); rec.Code != http.StatusUnauthorized {
-		t.Fatalf("worker token on a user training route under WorkOS = %d, want 401", rec.Code)
+	for _, path := range []string{"/v2/training/models", observations} {
+		if rec := serveTrainingWorkerRequest(router, http.MethodGet, path, "", worker); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("worker token on GET %s under WorkOS = %d, want 401", path, rec.Code)
+		}
+	}
+}
+
+// signedInToTraining answers a router with WorkOS sign-in over a store of its
+// own, and the cookie of each account in it.
+func signedInToTraining(t *testing.T, roles ...string) (*store.MemoryStore, http.Handler, map[string]map[string]string) {
+	t.Helper()
+	mem := store.NewMemoryStore()
+	session := map[string]map[string]string{}
+	for _, role := range roles {
+		email := role + "@example.org"
+		if _, err := mem.CreateUser(t.Context(), domain.CreateUserInput{
+			UserID: "workos:user_" + role, Email: email, Role: role, Status: "active", OrgID: "lab",
+		}); err != nil {
+			t.Fatalf("CreateUser: %v", err)
+		}
+		session[role] = map[string]string{"Cookie": testWorkOSSessionCookie(t, "user_"+role, email, "lab", role).String()}
+	}
+	bus := eventbus.NewMemoryBus()
+	return mem, NewRouter(ServerDeps{
+		Runs: runcontrol.NewService(mem, bus), Store: mem, TrainingJobs: bus, WorkerToken: "w",
+		WorkOS: testWorkOSAuth(t, WorkOSAuthConfig{}),
+	}), session
+}
+
+func TestOnlyAnAdminDecidesOnModelVersions(t *testing.T) {
+	t.Parallel()
+	_, signedIn, session := signedInToTraining(t, "researcher", "admin")
+	local := trainingWorkerAuthRouter(t, "w", false)
+	worker := map[string]string{"X-Ultra-Worker-Token": "w"}
+
+	// The handler answers 404 for an unknown version and 400 for a version
+	// without weights: whoever gets that answer was let through.
+	for _, tc := range []struct {
+		path               string
+		handler, forWorker int
+	}{
+		{"/v2/training/model-versions/no-such-version/promote", http.StatusNotFound, http.StatusUnauthorized},
+		{"/v2/training/model-versions/no-such-version/rollback", http.StatusNotFound, http.StatusUnauthorized},
+		{"/v2/training/models/yolov5_rarespot/versions", http.StatusBadRequest, http.StatusBadRequest},
+	} {
+		for _, request := range []struct {
+			who    string
+			router http.Handler
+			header map[string]string
+			want   int
+		}{
+			{"a researcher", signedIn, session["researcher"], http.StatusForbidden},
+			{"an admin", signedIn, session["admin"], tc.handler},
+			{"the training worker", signedIn, worker, tc.forWorker},
+			{"a local sign-in", local, nil, tc.handler},
+		} {
+			rec := serveTrainingWorkerRequest(request.router, http.MethodPost, tc.path, `{}`, request.header)
+			if rec.Code != request.want {
+				t.Fatalf("POST %s by %s = %d, want %d body=%s", tc.path, request.who, rec.Code, request.want, rec.Body.String())
+			}
+		}
+	}
+}
+
+func TestSettingAVersionAsideTakesAnAdminDuringItsLiveTrial(t *testing.T) {
+	t.Parallel()
+	mem, router, session := signedInToTraining(t, "researcher", "admin")
+	lineage, ok := trainingSharedLineageForModel(t.Context(), mem, "yolov5_rarespot")
+	if !ok {
+		t.Fatal("the seeded model has no lineage")
+	}
+	for id, status := range map[string]string{"waiting": "candidate", "on-trial": "canary"} {
+		if _, err := mem.CreateTrainingModelVersion(t.Context(), domain.CreateTrainingModelVersionInput{
+			VersionID: id, LineageID: lineage.LineageID, ModelKey: "yolov5_rarespot", Status: status,
+		}); err != nil {
+			t.Fatalf("CreateTrainingModelVersion: %v", err)
+		}
+	}
+	for _, tc := range []struct {
+		who, version string
+		want         int
+		status       string
+	}{
+		{"researcher", "waiting", http.StatusOK, "rejected"},
+		{"researcher", "on-trial", http.StatusForbidden, "canary"},
+		{"admin", "on-trial", http.StatusOK, "rejected"},
+	} {
+		rec := serveTrainingWorkerRequest(router, http.MethodPost, "/v2/training/model-versions/"+tc.version+"/reject", `{}`, session[tc.who])
+		if rec.Code != tc.want {
+			t.Fatalf("%s sets %s aside = %d, want %d body=%s", tc.who, tc.version, rec.Code, tc.want, rec.Body.String())
+		}
+		if version, err := mem.GetTrainingModelVersion(t.Context(), tc.version); err != nil || version.Status != tc.status {
+			t.Fatalf("%s after the %s = %q (%v), want %q", tc.version, tc.who, version.Status, err, tc.status)
+		}
 	}
 }

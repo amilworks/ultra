@@ -13,6 +13,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from deepagents.backends.protocol import ExecuteResponse, FileDownloadResponse, FileUploadResponse
 from deepagents.backends.sandbox import BaseSandbox
@@ -22,6 +23,9 @@ from ultra_deepagents.code_execution.progress import (
     ExecuteProgressEvent,
     current_execute_progress_sink,
 )
+
+if TYPE_CHECKING:
+    from ultra_deepagents.training.serving import RunWeights
 
 MATPLOTLIBRC = """\
 backend: Agg
@@ -183,11 +187,13 @@ class DockerSandboxBackend(BaseSandbox):
         config: DockerSandboxConfig,
         outputs_dir: str | Path | None = None,
         progress_callback: Callable[[dict[str, object]], None] | None = None,
+        rarespot: RunWeights | None = None,
     ) -> None:
         self.workspace_dir = Path(workspace_dir)
         self.outputs_dir = Path(outputs_dir) if outputs_dir is not None else None
         self.config = config
         self._progress_callback = progress_callback
+        self._rarespot = rarespot
         self._ensure_root_directory(self.workspace_dir, label="workspace")
         if self.outputs_dir is not None:
             self._ensure_root_directory(self.outputs_dir, label="outputs")
@@ -349,6 +355,8 @@ class DockerSandboxBackend(BaseSandbox):
                     f"{self.outputs_dir.resolve()}:/outputs:rw",
                 ]
             )
+        if self._rarespot is not None:
+            docker_command.extend(self._rarespot.docker_args())
         if self.config.cpus > 0:
             docker_command.extend(["--cpus", str(self.config.cpus)])
         if self.config.memory.strip():
@@ -471,6 +479,8 @@ class DockerSandboxBackend(BaseSandbox):
                     exit_code=127,
                 )
 
+            if self._rarespot is not None:
+                self._rarespot.report_trial(self.workspace_dir)
             output, truncated = _truncate_output(
                 translation_note + _combine_output(completed.stdout, completed.stderr),
                 self.config.output_limit_bytes,

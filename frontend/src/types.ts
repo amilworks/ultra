@@ -536,6 +536,8 @@ export type TrainingModelStatus = PrairieStatusResponse & {
   recent_events?: TrainingRecentEvent[];
   // The PyTorch release that answers live requests with this model.
   serving_torch?: string | null;
+  // False: detection on this server keeps to the model Ultra came with, whichever version is promoted.
+  serves_promoted_versions?: boolean;
 };
 
 export type UploadedFileRecord = {

@@ -68,12 +68,7 @@ func (s *MemoryStore) PromoteTrainingModelVersion(ctx context.Context, input dom
 	if toStatus == "active" && heldOutPending {
 		eventType = "promote_with_pending_held_out"
 	}
-	goldHash := ""
-	if goldOK {
-		goldHash = gold.ContentHash
-	}
 	s.appendTrainingVersionEventLocked(versionID, eventType, input.ActorUserID, fromStatus, toStatus, strings.TrimSpace(input.OverrideReason), now)
-	_ = goldHash
 	return cloneTrainingVersion(version), nil
 }
 
@@ -108,6 +103,9 @@ func (s *MemoryStore) RollbackTrainingModelVersion(ctx context.Context, input do
 	if !ok || target.ModelKey != active.ModelKey {
 		return domain.TrainingModelVersionRecord{}, ErrNotFound
 	}
+	if target.Status != "retired" {
+		return domain.TrainingModelVersionRecord{}, rollbackTargetConflict(target)
+	}
 
 	now := domain.Now()
 	active.Status = "retired"
@@ -123,6 +121,12 @@ func (s *MemoryStore) RollbackTrainingModelVersion(ctx context.Context, input do
 	s.appendTrainingVersionEventLocked(activeID, "rolled_back", input.ActorUserID, "active", "retired", strings.TrimSpace(input.Reason), now)
 	s.appendTrainingVersionEventLocked(targetID, "restored_active", input.ActorUserID, "retired", "active", strings.TrimSpace(input.Reason), now)
 	return cloneTrainingVersion(target), nil
+}
+
+// rollbackTargetConflict refuses a target that was never active. A retired
+// version was; every other one still has to pass the gate through promotion.
+func rollbackTargetConflict(target domain.TrainingModelVersionRecord) error {
+	return Conflictf("%s is %s: only a version that was active before can be restored", target.VersionID, target.Status)
 }
 
 // --- locked helpers ----------------------------------------------------------

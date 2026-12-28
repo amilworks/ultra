@@ -40,6 +40,7 @@ type trainingWriteStore interface {
 	trainingStore
 	CreateTrainingJob(ctx context.Context, input domain.CreateTrainingJobInput) (domain.TrainingJobRecord, error)
 	GetTrainingJob(ctx context.Context, jobID string) (domain.TrainingJobRecord, error)
+	GetHeldTrainingJob(ctx context.Context, jobID string, leaseToken string) (domain.TrainingJobRecord, error)
 	UpdateTrainingJobStatus(ctx context.Context, input domain.UpdateTrainingJobStatusInput) (domain.TrainingJobRecord, error)
 	AppendTrainingJobEvent(ctx context.Context, input domain.AppendTrainingJobEventInput) (domain.TrainingJobEventRecord, error)
 	ListTrainingJobEvents(ctx context.Context, jobID string, limit int) ([]domain.TrainingJobEventRecord, error)
@@ -56,8 +57,6 @@ type trainingWriteStore interface {
 	CreateTrainingModelVersion(ctx context.Context, input domain.CreateTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error)
 	UpdateTrainingModelVersion(ctx context.Context, input domain.UpdateTrainingModelVersionInput) (domain.TrainingModelVersionRecord, error)
 	AppendTrainingModelVersionEvent(ctx context.Context, input domain.AppendTrainingModelVersionEventInput) (domain.TrainingModelVersionEventRecord, error)
-	CreateTrainingRetrainRequest(ctx context.Context, input domain.CreateTrainingRetrainRequestInput) (domain.TrainingRetrainRequestRecord, error)
-	UpdateTrainingRetrainRequest(ctx context.Context, input domain.UpdateTrainingRetrainRequestInput) (domain.TrainingRetrainRequestRecord, error)
 	InsertTrainingBenchmarkRun(ctx context.Context, input domain.InsertTrainingBenchmarkRunInput) (domain.TrainingBenchmarkRunRecord, error)
 	GetLatestTrainingBenchmarkRun(ctx context.Context, modelVersionID string, goldSetContentHash string) (domain.TrainingBenchmarkRunRecord, error)
 	InsertTrainingCanaryObservation(ctx context.Context, input domain.InsertTrainingCanaryObservationInput) (domain.TrainingCanaryObservationRecord, error)
@@ -94,10 +93,10 @@ func modelAllowsPhase(model domain.TrainingModelRecord, phase string) bool {
 }
 
 // dispatchTrainingJob validates the capability->phase table, persists the job
-// row, publishes the envelope, and 202s. Unknown model_key -> 404; phase
-// outside the manifest's capabilities -> 409 unsupported_capability (BEFORE
-// publish); no publisher configured -> 503.
-func (deps ServerDeps) dispatchTrainingJob(w http.ResponseWriter, r *http.Request, modelKey string, phase string, params domain.JSONMap) (_ domain.TrainingJobRecord, dispatched bool) {
+// row with the retrain request it answers (nil: none), publishes the envelope,
+// and 202s. Unknown model_key -> 404; phase outside the manifest's capabilities
+// -> 409 unsupported_capability (BEFORE publish); no publisher configured -> 503.
+func (deps ServerDeps) dispatchTrainingJob(w http.ResponseWriter, r *http.Request, modelKey string, phase string, params domain.JSONMap, request *domain.TrainingRetrainRequestInput) (_ domain.TrainingJobRecord, dispatched bool) {
 	// A review snapshot belongs to its job. A dispatch that certainly did not
 	// publish (validation, store failure, no publisher, or a publish error
 	// followed by a durable failed status) removes the copy. An uncertain
@@ -149,20 +148,13 @@ func (deps ServerDeps) dispatchTrainingJob(w http.ResponseWriter, r *http.Reques
 		OwnerUserID:     principal.UserID,
 		OwnerOrgID:      principal.OrgID,
 		CreatedByUserID: principal.UserID,
+		RetrainRequest:  request,
 	})
 	if err != nil {
 		writeStoreError(w, err)
 		return domain.TrainingJobRecord{}, false
 	}
-	if err := deps.TrainingJobs.PublishTrainingJob(r.Context(), eventbus.TrainingJob{
-		JobID:       job.JobID,
-		ModelKey:    job.ModelKey,
-		JobType:     job.JobType,
-		GPUPool:     job.GPUPool,
-		OwnerUserID: job.OwnerUserID,
-		OwnerOrgID:  job.OwnerOrgID,
-		Params:      job.Params,
-	}); err != nil {
+	if err := deps.TrainingJobs.PublishTrainingJob(r.Context(), trainingJobMessage(job, "")); err != nil {
 		// A publish error does not prove the message was not stored: the
 		// PubAck can be lost, or the request canceled, after JetStream stored
 		// it, and a worker may already hold the job. Fail the job on a context
@@ -179,6 +171,21 @@ func (deps ServerDeps) dispatchTrainingJob(w http.ResponseWriter, r *http.Reques
 		return domain.TrainingJobRecord{}, false
 	}
 	return job, true
+}
+
+// trainingJobMessage is what a worker gets to know about a job. NATS drops a
+// second message for a job unless it has a dispatch id of its own.
+func trainingJobMessage(job domain.TrainingJobRecord, dispatchID string) eventbus.TrainingJob {
+	return eventbus.TrainingJob{
+		JobID:       job.JobID,
+		DispatchID:  dispatchID,
+		ModelKey:    job.ModelKey,
+		JobType:     job.JobType,
+		GPUPool:     job.GPUPool,
+		OwnerUserID: job.OwnerUserID,
+		OwnerOrgID:  job.OwnerOrgID,
+		Params:      job.Params,
+	}
 }
 
 func trainingJobTerminal(status string) bool {
@@ -201,6 +208,15 @@ func (deps ServerDeps) removeReviewSnapshot(dir string) {
 	_ = os.RemoveAll(clean)
 }
 
+// removeSnapshotOfEndedJob: the review snapshot is only the job's input. Once
+// the job's terminal receipt is durable, remove the copied images (they would
+// otherwise outlive the user's resources on the shared uploads volume).
+func (deps ServerDeps) removeSnapshotOfEndedJob(job domain.TrainingJobRecord) {
+	if trainingJobTerminal(job.Status) && job.Params["review_pool_digest"] != nil {
+		deps.removeReviewSnapshot(jsonMapString(job.Params, "frame_source_dir"))
+	}
+}
+
 func trainingDispatchResponse(w http.ResponseWriter, job domain.TrainingJobRecord) {
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"job_id":    job.JobID,
@@ -215,10 +231,8 @@ func (deps ServerDeps) handleDispatchTrainingSync(w http.ResponseWriter, r *http
 	var request struct {
 		ReviewPool bool `json:"review_pool"`
 	}
-	if r.Body != nil && r.ContentLength != 0 {
-		if !decodeJSON(w, r, &request) {
-			return
-		}
+	if !decodeOptionalJSON(w, r, &request) {
+		return
 	}
 	params := domain.JSONMap{"purpose": "sync"}
 	if request.ReviewPool {
@@ -249,7 +263,7 @@ func (deps ServerDeps) handleDispatchTrainingSync(w http.ResponseWriter, r *http
 			params[key] = value
 		}
 	}
-	job, ok := deps.dispatchTrainingJob(w, r, modelKey, "training.sync", params)
+	job, ok := deps.dispatchTrainingJob(w, r, modelKey, "training.sync", params, nil)
 	if !ok {
 		return
 	}
@@ -316,7 +330,7 @@ func (deps ServerDeps) handleFreezeTrainingGoldSet(w http.ResponseWriter, r *htt
 	}
 	job, ok := deps.dispatchTrainingJob(w, r, modelKey, "training.gold_freeze", domain.JSONMap{
 		"gold_set_id": goldSetID,
-	})
+	}, nil)
 	if !ok {
 		// Roll the state back so the operator can retry.
 		_, _ = training.UpdateTrainingGoldSetState(r.Context(), domain.UpdateTrainingGoldSetStateInput{
@@ -337,10 +351,8 @@ func (deps ServerDeps) handleDispatchTrainingBenchmark(w http.ResponseWriter, r 
 	var request struct {
 		VersionID string `json:"version_id"`
 	}
-	if r.Body != nil && r.ContentLength != 0 {
-		if !decodeJSON(w, r, &request) {
-			return
-		}
+	if !decodeOptionalJSON(w, r, &request) {
+		return
 	}
 	gold, err := training.GetCurrentTrainingGoldSet(r.Context(), modelKey)
 	if err != nil {
@@ -388,7 +400,7 @@ func (deps ServerDeps) handleDispatchTrainingBenchmark(w http.ResponseWriter, r 
 		"gold_set_content_hash": gold.ContentHash,
 		"split_manifest_uri":    gold.SplitManifestURI,
 		"gold_manifest_uri":     gold.SplitManifestURI,
-	})
+	}, nil)
 	if !ok {
 		return
 	}
@@ -414,10 +426,8 @@ func (deps ServerDeps) handleDispatchTrainingRetrain(w http.ResponseWriter, r *h
 		Note       string `json:"note"`
 		ReviewPool bool   `json:"review_pool"`
 	}
-	if r.Body != nil && r.ContentLength != 0 {
-		if !decodeJSON(w, r, &request) {
-			return
-		}
+	if !decodeOptionalJSON(w, r, &request) {
+		return
 	}
 	if request.ReviewPool {
 		if deps.workerRequestAuth(r) != workerAuthAbsent {
@@ -473,22 +483,34 @@ func (deps ServerDeps) handleDispatchTrainingRetrain(w http.ResponseWriter, r *h
 			params[key] = value
 		}
 	}
-	job, ok := deps.dispatchTrainingJob(w, r, modelKey, "training.assemble", params)
+	job, ok := deps.dispatchTrainingJob(w, r, modelKey, "training.assemble", params, &domain.TrainingRetrainRequestInput{
+		Note:          request.Note,
+		GatingSummary: domain.JSONMap{"source": map[bool]string{true: "review", false: "bisque"}[request.ReviewPool], "counts": status.RetrainGateCounts, "thresholds": status.RetrainGateThresholds},
+	})
 	if !ok {
 		return
 	}
-	principal := deps.principalFromRequest(r, "")
-	if _, err := training.CreateTrainingRetrainRequest(r.Context(), domain.CreateTrainingRetrainRequestInput{
-		ModelKey:          modelKey,
-		TrainingJobID:     job.JobID,
-		Note:              strings.TrimSpace(request.Note),
-		RequestedByUserID: principal.UserID,
-		GatingSummary:     domain.JSONMap{"source": map[bool]string{true: "review", false: "bisque"}[request.ReviewPool], "counts": status.RetrainGateCounts, "thresholds": status.RetrainGateThresholds},
-	}); err != nil {
-		writeStoreError(w, err)
-		return
-	}
 	trainingDispatchResponse(w, job)
+}
+
+// mayDecideOnVersions reports whether the caller may decide which versions of a
+// model there are and which one answers everybody's runs. As on the admin pages,
+// that takes an admin once WorkOS signs people in.
+func (deps ServerDeps) mayDecideOnVersions(r *http.Request) bool {
+	return !deps.WorkOS.Enabled() || isWorkOSAdmin(r)
+}
+
+// requireModelAdmin guards the routes that decide it. The training worker passes
+// on the one it calls: it registers the versions it trained.
+func (deps ServerDeps) requireModelAdmin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		worker := isWorkerScopedEndpoint(r) && deps.workerRequestAuth(r) == workerAuthValid
+		if !worker && !deps.mayDecideOnVersions(r) {
+			writeError(w, http.StatusForbidden, errors.New("admin role required"))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // handleRegisterTrainingModelVersion: external checkpoint registration
@@ -593,10 +615,8 @@ func (deps ServerDeps) handleRejectTrainingModelVersion(w http.ResponseWriter, r
 	var request struct {
 		Reason string `json:"reason"`
 	}
-	if r.Body != nil && r.ContentLength != 0 {
-		if !decodeJSON(w, r, &request) {
-			return
-		}
+	if !decodeOptionalJSON(w, r, &request) {
+		return
 	}
 	version, err := training.GetTrainingModelVersion(r.Context(), versionID)
 	if err != nil {
@@ -605,6 +625,11 @@ func (deps ServerDeps) handleRejectTrainingModelVersion(w http.ResponseWriter, r
 	}
 	if version.Status != "candidate" && version.Status != "canary" {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "only candidate or canary versions can be dismissed (status " + version.Status + ")"})
+		return
+	}
+	// Setting a canary aside ends its live trial.
+	if version.Status == "canary" && !deps.mayDecideOnVersions(r) {
+		writeError(w, http.StatusForbidden, errors.New("admin role required"))
 		return
 	}
 	updated, err := training.UpdateTrainingModelVersion(r.Context(), domain.UpdateTrainingModelVersionInput{
@@ -637,10 +662,8 @@ func (deps ServerDeps) handlePromoteTrainingModelVersionReal(w http.ResponseWrit
 		Note           string `json:"note"`
 		OverrideReason string `json:"override_reason"`
 	}
-	if r.Body != nil && r.ContentLength != 0 {
-		if !decodeJSON(w, r, &request) {
-			return
-		}
+	if !decodeOptionalJSON(w, r, &request) {
+		return
 	}
 	principal := deps.principalFromRequest(r, "")
 	version, err := training.PromoteTrainingModelVersion(r.Context(), domain.PromoteTrainingModelVersionInput{
@@ -705,10 +728,8 @@ func (deps ServerDeps) handleRollbackTrainingModelVersionReal(w http.ResponseWri
 		TargetVersionID string `json:"target_version_id"`
 		Note            string `json:"note"`
 	}
-	if r.Body != nil && r.ContentLength != 0 {
-		if !decodeJSON(w, r, &request) {
-			return
-		}
+	if !decodeOptionalJSON(w, r, &request) {
+		return
 	}
 	principal := deps.principalFromRequest(r, "")
 	version, err := training.RollbackTrainingModelVersion(r.Context(), domain.RollbackTrainingModelVersionInput{
@@ -739,10 +760,12 @@ func trainingRunServesCanary(runID string) bool {
 }
 
 // handleResolveTrainingServingWeights is THE shared serving-weights resolver
-// (section 8.1): every consumer reads the lineage active pointer + the canary
-// policy from here - promote, canary, and rollback drive serving with no
-// redeploy. No active version is a 404 by design: consumers fail open to their
-// baked weights.
+// (section 8.1): agent workers read the lineage active pointer + the canary
+// policy from here before a run's first sandbox container - promote, canary,
+// and rollback drive serving with no redeploy. is_baked marks the version whose
+// weights are in the sandbox image; any other file is used only when its bytes
+// match weights_sha256. No active version is a 404 by design: consumers fail
+// open to their baked weights.
 func (deps ServerDeps) handleResolveTrainingServingWeights(w http.ResponseWriter, r *http.Request) {
 	training, ok := deps.trainingWriteStore()
 	if !ok {
@@ -779,11 +802,14 @@ func (deps ServerDeps) handleResolveTrainingServingWeights(w http.ResponseWriter
 			isCanary = true
 		}
 	}
+	provenance, _ := jsonMapValue(serve.Metadata["provenance"])
 	writeJSON(w, http.StatusOK, map[string]any{
-		"model_key":   modelKey,
-		"weights_uri": serve.WeightsURI,
-		"version_id":  serve.VersionID,
-		"is_canary":   isCanary,
+		"model_key":      modelKey,
+		"weights_uri":    serve.WeightsURI,
+		"weights_sha256": jsonMapString(provenance, "weights_sha256"),
+		"version_id":     serve.VersionID,
+		"is_canary":      isCanary,
+		"is_baked":       serve.Metadata["is_baked"] == true,
 	})
 }
 
@@ -876,6 +902,10 @@ func (deps ServerDeps) handleListTrainingCanaryObservations(w http.ResponseWrite
 }
 
 // --- Worker endpoints (the Python training worker's HTTP contract) ----------
+
+// trainingLeaseHeader carries the token of the lease under which a worker
+// reports.
+const trainingLeaseHeader = "X-Ultra-Training-Lease"
 
 func (deps ServerDeps) handleAcquireTrainingJobLease(w http.ResponseWriter, r *http.Request) {
 	training, ok := deps.trainingWriteStore()
@@ -982,7 +1012,7 @@ func (deps ServerDeps) handleAppendTrainingJobEventHTTP(w http.ResponseWriter, r
 		return
 	}
 	event, err := training.AppendTrainingJobEvent(r.Context(), domain.AppendTrainingJobEventInput{
-		JobID: jobID, EventType: strings.TrimSpace(request.EventType),
+		JobID: jobID, LeaseToken: r.Header.Get(trainingLeaseHeader), EventType: strings.TrimSpace(request.EventType),
 		Message: request.Message, Metadata: request.Metadata, TS: time.Now().UTC(),
 	})
 	if err != nil {
@@ -1008,7 +1038,7 @@ func (deps ServerDeps) handleUpdateTrainingJobStatusHTTP(w http.ResponseWriter, 
 		return
 	}
 	job, err := training.UpdateTrainingJobStatus(r.Context(), domain.UpdateTrainingJobStatusInput{
-		JobID: jobID, Status: strings.TrimSpace(request.Status), LeaseToken: r.Header.Get("X-Ultra-Training-Lease"),
+		JobID: jobID, Status: strings.TrimSpace(request.Status), LeaseToken: r.Header.Get(trainingLeaseHeader),
 		Error: request.Error, OutputSummary: request.OutputSummary,
 	})
 	if err != nil {
@@ -1016,35 +1046,7 @@ func (deps ServerDeps) handleUpdateTrainingJobStatusHTTP(w http.ResponseWriter, 
 		writeReviewError(w, err)
 		return
 	}
-	// The review snapshot is only the job's input: once its terminal receipt
-	// is durable, remove the copied images (they would otherwise outlive the
-	// user's resources on the shared uploads volume).
-	if trainingJobTerminal(job.Status) && job.Params["review_pool_digest"] != nil {
-		deps.removeReviewSnapshot(jsonMapString(job.Params, "frame_source_dir"))
-	}
-	// A retrain request tracks ITS job: without this, the request row stays
-	// 'queued' forever and the UI reports "retraining in progress" long after
-	// the candidate landed (found live in the first full UI walk).
-	if trainingJobTerminal(job.Status) {
-		if job.JobType == "training.assemble" || job.JobType == "training.finetune" {
-			requestStatus := "completed"
-			if job.Status != "succeeded" {
-				requestStatus = "failed"
-			}
-			now := time.Now().UTC()
-			if requests, listErr := training.ListTrainingRetrainRequests(r.Context(), job.ModelKey, 200); listErr == nil {
-				for _, retrain := range requests {
-					if retrain.TrainingJobID != job.JobID || retrain.Status == "completed" || retrain.Status == "failed" {
-						continue
-					}
-					_, _ = training.UpdateTrainingRetrainRequest(r.Context(), domain.UpdateTrainingRetrainRequestInput{
-						RequestID: retrain.RequestID, Status: requestStatus,
-						Error: job.Error, FinishedAt: &now,
-					})
-				}
-			}
-		}
-	}
+	deps.removeSnapshotOfEndedJob(job)
 	writeJSON(w, http.StatusOK, job)
 }
 
@@ -1059,7 +1061,7 @@ func (deps ServerDeps) handleTrainingBenchmarkResult(w http.ResponseWriter, r *h
 		return
 	}
 	jobID := strings.TrimSpace(chi.URLParam(r, "job_id"))
-	job, err := training.GetTrainingJob(r.Context(), jobID)
+	job, err := training.GetHeldTrainingJob(r.Context(), jobID, r.Header.Get(trainingLeaseHeader))
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -1074,6 +1076,13 @@ func (deps ServerDeps) handleTrainingBenchmarkResult(w http.ResponseWriter, r *h
 		ReportURI          string         `json:"report_uri"`
 	}
 	if !decodeJSON(w, r, &request) {
+		return
+	}
+	if job.JobType != "training.benchmark" ||
+		request.ModelVersionID != jsonMapString(job.Params, "model_version_id") ||
+		request.GoldSetID != jsonMapString(job.Params, "gold_set_id") ||
+		request.GoldSetContentHash != jsonMapString(job.Params, "gold_set_content_hash") {
+		writeError(w, http.StatusConflict, errors.New("benchmark results are accepted only from the running benchmark job for this version and gold set"))
 		return
 	}
 	result, evalErr := deps.evaluateAndStampBenchmark(r.Context(), training, job.ModelKey, request.ModelVersionID,
@@ -1214,7 +1223,7 @@ func (deps ServerDeps) handleTrainingGoldResult(w http.ResponseWriter, r *http.R
 		return
 	}
 	jobID := strings.TrimSpace(chi.URLParam(r, "job_id"))
-	job, err := training.GetTrainingJob(r.Context(), jobID)
+	job, err := training.GetHeldTrainingJob(r.Context(), jobID, r.Header.Get(trainingLeaseHeader))
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -1240,7 +1249,7 @@ func (deps ServerDeps) handleTrainingGoldResult(w http.ResponseWriter, r *http.R
 		// a store lookup 404 with no hint of the cause).
 		request.GoldSetID = jsonMapString(job.Params, "gold_set_id")
 	}
-	if job.JobType != "training.gold_freeze" || request.GoldSetID != jsonMapString(job.Params, "gold_set_id") || trainingJobTerminal(job.Status) {
+	if job.JobType != "training.gold_freeze" || request.GoldSetID != jsonMapString(job.Params, "gold_set_id") {
 		writeError(w, http.StatusConflict, errors.New("gold results are accepted only from the running freeze job for this gold set"))
 		return
 	}
@@ -1285,9 +1294,24 @@ func (deps ServerDeps) handleTrainingGoldResult(w http.ResponseWriter, r *http.R
 	writeJSON(w, http.StatusOK, goldSet)
 }
 
-// handleTrainingStatusResult: the sync worker's status write + server-side
-// Gate A evaluation (the trigger gate is computed HERE, from the policy row +
-// the fixed active-passes-gold precondition, never by the worker).
+// trainingSyncResult is the worker's flat contract: status fields at the top
+// level plus the Gate A counts under retrain_gate_counts.
+type trainingSyncResult struct {
+	DatasetName            string         `json:"dataset_name"`
+	DatasetID              string         `json:"dataset_id"`
+	ModelHealth            string         `json:"model_health"`
+	ReviewedImages         int64          `json:"reviewed_images"`
+	UnreviewedImages       int64          `json:"unreviewed_images"`
+	ClassCounts            domain.JSONMap `json:"class_counts"`
+	PerClassNewObjects     domain.JSONMap `json:"per_class_new_objects"`
+	UnsupportedClassCounts domain.JSONMap `json:"unsupported_class_counts"`
+	RetrainGateCounts      struct {
+		ReviewedImages int64            `json:"reviewed_images"`
+		TotalObjects   int64            `json:"total_objects"`
+		PerClass       map[string]int64 `json:"per_class"`
+	} `json:"retrain_gate_counts"`
+}
+
 func (deps ServerDeps) handleTrainingStatusResult(w http.ResponseWriter, r *http.Request) {
 	training, ok := deps.trainingWriteStore()
 	if !ok {
@@ -1295,29 +1319,13 @@ func (deps ServerDeps) handleTrainingStatusResult(w http.ResponseWriter, r *http
 		return
 	}
 	jobID := strings.TrimSpace(chi.URLParam(r, "job_id"))
-	job, err := training.GetTrainingJob(r.Context(), jobID)
+	job, err := training.GetHeldTrainingJob(r.Context(), jobID, r.Header.Get(trainingLeaseHeader))
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	// The worker's flat contract: status fields at the top level plus the
-	// Gate A counts under retrain_gate_counts.
-	var request struct {
-		DatasetName            string         `json:"dataset_name"`
-		DatasetID              string         `json:"dataset_id"`
-		ModelHealth            string         `json:"model_health"`
-		ReviewedImages         int64          `json:"reviewed_images"`
-		UnreviewedImages       int64          `json:"unreviewed_images"`
-		ClassCounts            domain.JSONMap `json:"class_counts"`
-		PerClassNewObjects     domain.JSONMap `json:"per_class_new_objects"`
-		UnsupportedClassCounts domain.JSONMap `json:"unsupported_class_counts"`
-		RetrainGateCounts      struct {
-			ReviewedImages int64            `json:"reviewed_images"`
-			TotalObjects   int64            `json:"total_objects"`
-			PerClass       map[string]int64 `json:"per_class"`
-		} `json:"retrain_gate_counts"`
-	}
-	if !decodeJSON(w, r, &request) {
+	var result trainingSyncResult
+	if !decodeJSON(w, r, &result) {
 		return
 	}
 	// A private review check reports through its leased status receipt; only
@@ -1326,41 +1334,63 @@ func (deps ServerDeps) handleTrainingStatusResult(w http.ResponseWriter, r *http
 		writeError(w, http.StatusConflict, errors.New("status results are accepted only from a BisQue sync job"))
 		return
 	}
-	previous, _ := training.GetTrainingModelStatus(r.Context(), job.ModelKey)
-	record := previous
-	record.ModelKey = job.ModelKey
-	record.DatasetName = request.DatasetName
-	if strings.TrimSpace(request.DatasetID) != "" {
-		record.DatasetID = request.DatasetID
+	// A promotion or rollback that lands in between makes the store refuse the
+	// write; the gate is then evaluated again, for the new active version.
+	var updated domain.TrainingModelStatusRecord
+	for range 3 {
+		updated, err = storeTrainingSyncResult(r.Context(), training, job.ModelKey, result)
+		if !errors.Is(err, store.ErrConflict) {
+			break
+		}
 	}
-	if strings.TrimSpace(request.ModelHealth) != "" {
-		record.ModelHealth = request.ModelHealth
+	if err != nil {
+		writeStoreError(w, err)
+		return
 	}
-	record.ReviewedImages = request.ReviewedImages
-	record.UnreviewedImages = request.UnreviewedImages
-	record.ClassCounts = request.ClassCounts
-	record.PerClassNewObjects = request.PerClassNewObjects
-	record.UnsupportedClassCounts = request.UnsupportedClassCounts
+	writeJSON(w, http.StatusOK, updated)
+}
+
+// storeTrainingSyncResult writes the model status with the server-side Gate A
+// evaluation (the trigger gate is computed HERE, from the policy row + the
+// fixed active-passes-gold precondition, never by the worker).
+func storeTrainingSyncResult(ctx context.Context, training trainingWriteStore, modelKey string, result trainingSyncResult) (domain.TrainingModelStatusRecord, error) {
+	record, err := training.GetTrainingModelStatus(ctx, modelKey)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return domain.TrainingModelStatusRecord{}, err
+	}
+	record.ModelKey = modelKey
+	record.DatasetName = result.DatasetName
+	if strings.TrimSpace(result.DatasetID) != "" {
+		record.DatasetID = result.DatasetID
+	}
+	if strings.TrimSpace(result.ModelHealth) != "" {
+		record.ModelHealth = result.ModelHealth
+	}
+	record.ReviewedImages = result.ReviewedImages
+	record.UnreviewedImages = result.UnreviewedImages
+	record.ClassCounts = result.ClassCounts
+	record.PerClassNewObjects = result.PerClassNewObjects
+	record.UnsupportedClassCounts = result.UnsupportedClassCounts
 	now := time.Now().UTC()
 	record.LastSyncAt = &now
 	record.RetrainGateCounts = domain.JSONMap{
-		"reviewed_images": request.RetrainGateCounts.ReviewedImages,
-		"total_objects":   request.RetrainGateCounts.TotalObjects,
-		"per_class":       request.RetrainGateCounts.PerClass,
+		"reviewed_images": result.RetrainGateCounts.ReviewedImages,
+		"total_objects":   result.RetrainGateCounts.TotalObjects,
+		"per_class":       result.RetrainGateCounts.PerClass,
 	}
 
 	daysSinceLastTrain := float64(-1)
-	if previous.LastRetrainAt != nil {
-		daysSinceLastTrain = now.Sub(*previous.LastRetrainAt).Hours() / 24
+	if record.LastRetrainAt != nil {
+		daysSinceLastTrain = now.Sub(*record.LastRetrainAt).Hours() / 24
 	}
 
-	policyRecord, policyErr := training.GetTrainingGatePolicy(r.Context(), job.ModelKey)
+	policyRecord, policyErr := training.GetTrainingGatePolicy(ctx, modelKey)
 	if policyErr == nil {
 		var activePassesGold *bool
-		if gold, goldErr := training.GetCurrentTrainingGoldSet(r.Context(), job.ModelKey); goldErr == nil {
+		if gold, goldErr := training.GetCurrentTrainingGoldSet(ctx, modelKey); goldErr == nil {
 			passes := false
 			if record.ActiveModelVersion != "" {
-				if run, runErr := training.GetLatestTrainingBenchmarkRun(r.Context(), record.ActiveModelVersion, gold.ContentHash); runErr == nil {
+				if run, runErr := training.GetLatestTrainingBenchmarkRun(ctx, record.ActiveModelVersion, gold.ContentHash); runErr == nil {
 					passes = run.GuardrailsPassed
 				}
 			}
@@ -1376,9 +1406,9 @@ func (deps ServerDeps) handleTrainingStatusResult(w http.ResponseWriter, r *http
 			MinReviewed: policyRecord.MinReviewed, MinNewObjects: policyRecord.MinNewObjects,
 			MinPerClassObjects: perClassPolicy, MinDays: policyRecord.MinDays,
 		}, gateengine.GateACounts{
-			ReviewedImagesSinceActive: request.RetrainGateCounts.ReviewedImages,
-			NewTotalObjects:           request.RetrainGateCounts.TotalObjects,
-			NewPerClassObjects:        request.RetrainGateCounts.PerClass,
+			ReviewedImagesSinceActive: result.RetrainGateCounts.ReviewedImages,
+			NewTotalObjects:           result.RetrainGateCounts.TotalObjects,
+			NewPerClassObjects:        result.RetrainGateCounts.PerClass,
 			DaysSinceLastTrain:        daysSinceLastTrain,
 			ActivePassesGold:          activePassesGold,
 		})
@@ -1389,12 +1419,7 @@ func (deps ServerDeps) handleTrainingStatusResult(w http.ResponseWriter, r *http
 			"min_per_class_objects": policyRecord.MinPerClassObjects, "min_days": policyRecord.MinDays,
 		}
 	}
-	updated, err := training.UpsertTrainingModelStatus(r.Context(), record)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, updated)
+	return training.UpsertTrainingModelStatus(ctx, record)
 }
 
 // goldItemWire is the training worker's gold-item wire shape; label_uri,

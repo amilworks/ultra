@@ -29,6 +29,7 @@ export function GateBVerdict({
   guardrails,
   testSet,
   heldOutPending,
+  isAdmin,
   busy,
   onPromote,
   onDismiss,
@@ -39,6 +40,7 @@ export function GateBVerdict({
   guardrails: GateGuardrailsWire;
   testSet: string;
   heldOutPending: boolean;
+  isAdmin: boolean;
   busy: boolean;
   onPromote: () => void;
   onDismiss: () => void;
@@ -57,7 +59,7 @@ export function GateBVerdict({
             <Button variant="ghost" disabled={busy} onClick={onDismiss}>
               Set this version aside
             </Button>
-            {state.primary === "promote-canary" ? (
+            {isAdmin && state.primary === "promote-canary" ? (
               <Button disabled={busy} onClick={onPromote}>
                 Start live trial
               </Button>
@@ -75,9 +77,11 @@ export function GateBVerdict({
         <p>
           {failed
             ? "Your current version stays in use."
-            : state.canarySuppressesPromote
-              ? "Finish the live trial that is running before starting another."
-              : "Try it on a small share of live requests before switching everyone."}
+            : state.servesBuiltInOnly
+              ? "New versions aren’t used on this server yet, so a live trial can’t start."
+              : state.canarySuppressesPromote
+                ? "The live trial that is running has to finish before another can start."
+                : `${isAdmin ? "Try" : "An admin can try"} it on a small share of live requests before switching everyone.`}
         </p>
       </Step>
 

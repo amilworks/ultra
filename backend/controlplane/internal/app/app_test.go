@@ -182,9 +182,6 @@ func TestAppStartBackfillsLegacyDeletedResourceFence(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed legacy deleted resource: %v", err)
 	}
-	if application.Start == nil {
-		t.Fatal("Start hook is nil; lifecycle backfill would not run before serving")
-	}
 	if err := application.Start(context.Background()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -210,9 +207,6 @@ func TestAppStartRecoversExpiredRunLeases(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
-	}
-	if application.Start == nil {
-		t.Fatalf("Start hook should be configured when run recovery is enabled")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -258,6 +252,45 @@ func TestAppStartRecoversExpiredRunLeases(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatalf("expected recovery job")
+	}
+}
+
+func TestAppStartRecoversTrainingJobs(t *testing.T) {
+	t.Parallel()
+	application, err := New(config.Config{
+		AppVersion:                "test-version",
+		RunRecoveryEnabled:        true,
+		RunRecoveryInterval:       10 * time.Millisecond,
+		RunRecoveryFirstPassDelay: time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	jobs := application.Store.(*store.MemoryStore)
+	job, err := jobs.CreateTrainingJob(ctx, domain.CreateTrainingJobInput{ModelKey: store.TrainingSeedModelKey, JobType: "training.sync"})
+	if err != nil {
+		t.Fatalf("CreateTrainingJob: %v", err)
+	}
+	if _, _, err := jobs.AcquireTrainingJobLease(ctx, domain.AcquireTrainingJobLeaseInput{
+		JobID:    job.JobID,
+		WorkerID: "worker-expired",
+		TTL:      time.Minute,
+		Now:      domain.Now().Add(-time.Hour),
+	}); err != nil {
+		t.Fatalf("AcquireTrainingJobLease: %v", err)
+	}
+	if err := application.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	sent := application.Bus.(*eventbus.MemoryBus).TrainingJobs
+	for deadline := time.Now().Add(5 * time.Second); len(sent()) == 0 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	if messages := sent(); len(messages) != 1 || messages[0].JobID != job.JobID || messages[0].DispatchID == "" {
+		t.Fatalf("messages = %+v, want a fresh dispatch for %s", messages, job.JobID)
 	}
 }
 

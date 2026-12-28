@@ -18,12 +18,13 @@ import time
 from pathlib import Path
 
 import pytest
+from deepagents.backends import StateBackend
 from langchain_core.messages import AIMessage
 from PIL import Image, ImageDraw
 from ultra_deepagents import vision as vision_pkg
 from ultra_deepagents.agent import (
     SCOPED_DELEGATION_RESPONSE_FORMAT,
-    VISION_SUBAGENT,
+    VISION_REASONER,
     _should_register_vision_subagent,
     build_subagents,
 )
@@ -244,23 +245,20 @@ def test_gate_off_when_disabled_or_image_context():
 def test_vision_subagent_registers_with_tool_and_no_permissions():
     s = _settings()
     tools = vision_pkg.build_vision_tools(s, workspace_dir="/tmp/ws", artifact_dir="/tmp/out")
-    subs = build_subagents(None, context=_ctx("verify detection"), vision_tools=tools)
-    vision = [x for x in subs if x["name"] == "vision-reasoner"]
-    assert len(vision) == 1
-    v = vision[0]
+    [v] = build_subagents([VISION_REASONER], s, tools={"vision": tools}, backend=StateBackend())
     assert "inspect_images" in [t.name for t in v["tools"]]
     assert "extract_paper_table_evidence" in [t.name for t in v["tools"]]
     assert v["response_format"] is not SCOPED_DELEGATION_RESPONSE_FORMAT  # deep-copied
     assert v["response_format"] == SCOPED_DELEGATION_RESPONSE_FORMAT
     assert "permissions" not in v  # inherits parent read-only perms; never self-sets
-    assert VISION_SUBAGENT["name"] == "vision-reasoner"
+    assert v["name"] == "vision-reasoner"
 
 
 def test_vision_subagent_prompt_steers_grounded_not_reasoning_for_gestalt():
     """The prompt must teach grounded-by-default for holistic 'what does this show' judgment and
     warn that extended thinking confabulates — the root-cause fix. It must NOT tell the model to
     deep-read a stack in reasoning mode (the old steering that drove the NPH confabulation)."""
-    p = VISION_SUBAGENT["system_prompt"].lower()
+    p = VISION_REASONER.system_prompt.lower()
     assert "grounded" in p
     assert "without extended thinking" in p or "no extended thinking" in p
     assert "reason itself into" in p  # the confabulation warning
@@ -1321,9 +1319,9 @@ def test_part_a_vision_two_pass_contract_replaces_per_image_loop():
     """Part A: the vision-reasoner must screen-first for >~3-4 images then bound deep reads,
     not loop reasoning-mode inspect_images per slice (the 26-min NPH defect), and the
     50-100 screen gate the medical case never crossed must be gone."""
-    from ultra_deepagents.agent import VISION_DELEGATION_GUIDANCE, VISION_SUBAGENT
+    from ultra_deepagents.agent import VISION_DELEGATION_GUIDANCE
 
-    sp = " ".join(VISION_SUBAGENT["system_prompt"].lower().split())
+    sp = " ".join(VISION_REASONER.system_prompt.lower().split())
     assert "more than ~3-4 images/slices you must screen first" in sp
     assert "never loop deep inspect_images over a whole stack" in sp
     assert "trust the screen result for the rest" in sp

@@ -29,6 +29,7 @@ from ultra_deepagents.control_plane import (
     Refused,
     TimedOut,
     Unavailable,
+    is_temporary,
     with_retries,
 )
 
@@ -384,6 +385,14 @@ def test_a_download_fails_like_any_other_request(server: _Server) -> None:
     server.delay = 0.5
     with pytest.raises(TimedOut):
         control.download("/v2/frame", max_bytes=4, timeout=0.05)
+
+
+def test_a_fault_of_the_server_is_temporary_and_a_refusal_is_not() -> None:
+    temporary = [Unavailable(None, "no connection"), Refused(429, "slow down"), Refused(500, "x")]
+    final = [Refused(400, "no such status"), Refused(404, "not found"), Conflict(409, "taken")]
+
+    assert all(is_temporary(error) for error in temporary)
+    assert not any(is_temporary(error) for error in final)
 
 
 class _Calls:

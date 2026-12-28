@@ -143,19 +143,6 @@ class SpectralInstabilityScorer:
             torch.tensor(scores, device=device, dtype=torch.float32),
         )
 
-    @staticmethod
-    def _winning_confidence(detections: torch.Tensor) -> torch.Tensor:
-        if detections.numel() == 0:
-            return torch.empty((0,), device=detections.device, dtype=torch.float32)
-        objectness = detections[:, 4].float()
-        if detections.shape[1] <= 6:
-            return objectness
-        class_ids = detections[:, 5].long().clamp(min=0)
-        class_outputs = detections[:, 6:].float()
-        class_ids = class_ids.clamp(max=max(0, int(class_outputs.shape[1]) - 1))
-        winning_logits = class_outputs.gather(1, class_ids.unsqueeze(1)).squeeze(1)
-        return objectness * torch.sigmoid(winning_logits)
-
     @torch.no_grad()
     def discrepancy_breakdown(self, pred_orig: torch.Tensor, pred_filt: torch.Tensor) -> dict[str, float]:
         if len(pred_orig) == 0 and len(pred_filt) == 0:
@@ -191,8 +178,8 @@ class SpectralInstabilityScorer:
             stable_mask = (matched_ious < self.config.stable_iou_thresh) & (~class_mismatch)
             if bool(stable_mask.any()):
                 spatial_jitter = float((1.0 - matched_ious[stable_mask]).sum().item())
-            orig_conf = self._winning_confidence(pred_orig[orig_idx])
-            filt_conf = self._winning_confidence(pred_filt[filt_idx])
+            orig_conf = pred_orig[orig_idx, 4]
+            filt_conf = pred_filt[filt_idx, 4]
             confidence_shift = (orig_conf - filt_conf).abs()
             confidence_drop = torch.clamp(orig_conf - filt_conf, min=0.0)
             confidence_jitter = float(confidence_shift.sum().item())
@@ -250,67 +237,13 @@ def _empty_breakdown(
     }
 
 
-def nms(boxes: torch.Tensor, scores: torch.Tensor, threshold: float) -> torch.Tensor:
-    if boxes.numel() == 0:
-        return torch.empty((0,), device=boxes.device, dtype=torch.long)
-    order = torch.argsort(scores, descending=True)
-    keep: list[int] = []
-    while int(order.numel()) > 0:
-        current = int(order[0].item())
-        keep.append(current)
-        if int(order.numel()) == 1:
-            break
-        ious = box_iou(boxes[current].unsqueeze(0), boxes[order[1:]]).squeeze(0)
-        order = order[1:][ious <= float(threshold)]
-    return torch.tensor(keep, device=boxes.device, dtype=torch.long)
+def detections(prediction: torch.Tensor, config: SpectralInstabilityConfig) -> torch.Tensor:
+    """One image's boxes as the detector reports them: x1, y1, x2, y2, confidence, class."""
+    from utils.general import non_max_suppression  # type: ignore
 
-
-def xywh2xyxy(x: torch.Tensor) -> torch.Tensor:
-    y = x.clone()
-    y[:, 0] = x[:, 0] - x[:, 2] / 2
-    y[:, 1] = x[:, 1] - x[:, 3] / 2
-    y[:, 2] = x[:, 0] + x[:, 2] / 2
-    y[:, 3] = x[:, 1] + x[:, 3] / 2
-    return y
-
-
-def nms_with_class_scores(
-    prediction: torch.Tensor,
-    *,
-    conf_thres: float,
-    iou_thres: float,
-) -> torch.Tensor:
-    num_classes = int(prediction.shape[1] - 5)
-    candidates = prediction[prediction[:, 4] > float(conf_thres)]
-    if candidates.shape[0] == 0:
-        return torch.empty((0, 6 + num_classes), device=prediction.device)
-    boxes_xyxy = xywh2xyxy(candidates[:, :4])
-    class_outputs = candidates[:, 5:]
-    class_probs = torch.sigmoid(class_outputs)
-    max_class_prob = class_probs.max(dim=1)[0]
-    objectness = candidates[:, 4]
-    winning_class_ids = class_outputs.argmax(dim=1)
-    nms_scores = objectness * max_class_prob
-    kept: list[int] = []
-    for class_id in range(num_classes):
-        mask = winning_class_ids == class_id
-        if not bool(mask.any()):
-            continue
-        class_indices = torch.where(mask)[0]
-        class_keep = nms(boxes_xyxy[class_indices], nms_scores[class_indices], float(iou_thres))
-        kept.extend(class_indices[class_keep].tolist())
-    if not kept:
-        return torch.empty((0, 6 + num_classes), device=prediction.device)
-    keep_indices = torch.tensor(sorted(kept), device=prediction.device)
-    return torch.cat(
-        [
-            boxes_xyxy[keep_indices],
-            objectness[keep_indices].unsqueeze(1),
-            winning_class_ids[keep_indices].float().unsqueeze(1),
-            class_outputs[keep_indices],
-        ],
-        dim=1,
-    )
+    # The suppression shifts each class by thousands of pixels, too far for half precision.
+    rows = prediction.float()[None]
+    return non_max_suppression(rows, config.conf_thres, config.iou_thres, max_det=1000)[0]
 
 
 def score_spectral_instability(
@@ -385,16 +318,8 @@ def score_spectral_instability(
             preds_filt = filtered_outputs[0] if isinstance(filtered_outputs, (tuple, list)) else filtered_outputs
             class_names = getattr(inner_model, "names", {}) or {}
             for batch_index, raw_path in enumerate(paths):
-                original = nms_with_class_scores(
-                    preds[batch_index],
-                    conf_thres=config.conf_thres,
-                    iou_thres=config.iou_thres,
-                )
-                filtered = nms_with_class_scores(
-                    preds_filt[batch_index],
-                    conf_thres=config.conf_thres,
-                    iou_thres=config.iou_thres,
-                )
+                original = detections(preds[batch_index], config)
+                filtered = detections(preds_filt[batch_index], config)
                 breakdown = scorer.discrepancy_breakdown(original, filtered)
                 diag = diagnostics[batch_index] if batch_index < len(diagnostics) else {}
                 image_results.append(
@@ -434,7 +359,7 @@ def score_spectral_instability(
     payload = {
         "success": True,
         "method": "spectral_instability",
-        "method_version": "block_1_feature_hook_v1",
+        "method_version": "block_1_feature_hook_v2",
         "weights_path": str(Path(weights_path).expanduser().resolve()),
         "device": str(device),
         "output_json": str(output_json_path),

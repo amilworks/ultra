@@ -9,9 +9,10 @@ import re
 from pathlib import Path
 from typing import Any
 
+from ultra_deepagents.rarespot.artifacts import sha256_file
 from ultra_deepagents.rarespot.geospatial import haversine_m
 from ultra_deepagents.training.phash import PHASH_KERNEL, hamming
-from ultra_deepagents.training.rarespot.frames import frame_stem, sha256_file
+from ultra_deepagents.training.rarespot.frames import frame_stem
 
 HELD_OUT_PHASH_HAMMING = 6
 DEFAULT_GEO_RADIUS_M = 200.0

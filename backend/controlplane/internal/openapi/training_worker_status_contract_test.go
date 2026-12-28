@@ -2,10 +2,31 @@ package openapi_test
 
 import "testing"
 
-// The worker status receipt is fenced by X-Ultra-Training-Lease only for
-// review jobs (and whenever it is sent). The Python worker also posts a
-// pre-lease "failed" for a queued job, so the header must not be required, and
-// the worker authenticates with the worker-token security scheme.
+// A worker reports under the lease that it holds. Before it takes a job it can
+// only say why it does not: with an event and the status "failed".
+func TestTrainingWorkerRoutesDocumentTheLease(t *testing.T) {
+	t.Parallel()
+	document := apiDocument(t)
+	for route, required := range map[string]bool{
+		"events": false, "status": false,
+		"benchmark-result": true, "gold-result": true, "status-result": true,
+	} {
+		path := document.Paths.Find("/v2/training/jobs/{job_id}/" + route)
+		operation, parameters := path.Post, path.Parameters
+		if route == "status" {
+			operation, parameters = path.Patch, path.Patch.Parameters
+		}
+		lease := parameters.GetByInAndName("header", "X-Ultra-Training-Lease")
+		if lease == nil || lease.Required != required {
+			t.Errorf("%s: X-Ultra-Training-Lease = %+v, want required: %t", route, lease, required)
+		}
+		if operation.Responses.Value("409") == nil {
+			t.Errorf("%s: the answer to a worker without the lease is not documented", route)
+		}
+	}
+}
+
+// The worker authenticates with the worker-token security scheme.
 func TestTrainingWorkerStatusContractMatchesTheServer(t *testing.T) {
 	t.Parallel()
 	document := apiDocument(t)
@@ -14,10 +35,6 @@ func TestTrainingWorkerStatusContractMatchesTheServer(t *testing.T) {
 		t.Fatal("PATCH /v2/training/jobs/{job_id}/status is not documented")
 	}
 	operation := path.Patch
-	lease := operation.Parameters.GetByInAndName("header", "X-Ultra-Training-Lease")
-	if lease == nil || lease.Required {
-		t.Fatalf("X-Ultra-Training-Lease must be documented and optional: %+v", lease)
-	}
 	if operation.Parameters.GetByInAndName("header", "X-Ultra-Worker-Token") != nil {
 		t.Fatal("the worker token is a security scheme (header or Bearer), not a required parameter")
 	}

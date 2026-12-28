@@ -52,7 +52,7 @@ export function TrainingDialogs({
   const copy = {
     rollback: {
       title: `Go back to ${targetVersionId}?`,
-      body: `It answers every request from now on, and ${activeVersionId || "the current version"} is retired. The change is recorded in the audit log.`,
+      body: `It becomes the current version right away, and ${activeVersionId || "the current version"} is retired. The change is recorded in the audit log.`,
       confirm: "Roll back",
     },
     override: {

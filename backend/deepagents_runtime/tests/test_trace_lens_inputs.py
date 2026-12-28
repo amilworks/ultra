@@ -259,7 +259,7 @@ def test_agent_configuration_is_honest_bounded_and_content_free() -> None:
         ],
         subagents=[
             {"name": "code-runner"},
-            {"name": "operator-secret-agent"},
+            {"name": "not safe <SECRET>"},
             {"name": "vision-reasoner"},
         ],
         declared_memory_count=3,
@@ -277,7 +277,6 @@ def test_agent_configuration_is_honest_bounded_and_content_free() -> None:
     assert configuration["code_owned_subagent_names"] == ["code-runner", "vision-reasoner"]
     assert configuration["declared_memory_count"] == 3
     assert configuration["declared_policy_count"] == 1
-    assert "operator-secret-agent" not in json.dumps(configuration)
     assert "SECRET" not in json.dumps(configuration)
 
 

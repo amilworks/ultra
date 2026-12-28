@@ -249,8 +249,8 @@ func (deps ServerDeps) removeCanceledUpload(ctx context.Context, root string, se
 }
 
 // setAsideCanceledBundles puts the members that a canceled upload has already moved into its
-// bundles back among its chunks, to be deleted with them. A finalized bundle is a resource of
-// its own by then and stays.
+// bundles back among its chunks, to be deleted with them. If the server stops before that, the
+// sweep does it. A finalized bundle is a resource of its own by then and stays.
 func setAsideCanceledBundles(ctx context.Context, results uploadResultStore, root string, session domain.UploadSessionRecord) error {
 	var failures error
 	for _, bundle := range sessionBundles(session) {

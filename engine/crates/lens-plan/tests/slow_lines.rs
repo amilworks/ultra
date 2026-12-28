@@ -12,8 +12,8 @@ use std::{
 };
 
 use lens_core::{
-    BlockKey, BlockRequest, BrickKey, BrickShape, BrickStats, ChannelInfo, Level, LevelGeometry,
-    Reduction, Semantics, SourceInfo, Space, VoxelType, Window,
+    Axis, BlockKey, BlockRequest, BrickKey, BrickShape, BrickStats, ChannelInfo, Level,
+    LevelGeometry, Reduction, Semantics, SourceInfo, Space, VoxelType, Window,
     color::Rgb,
     glam::{DVec3, UVec2, UVec3},
     source::{ChunkShape, Registration},
@@ -59,6 +59,8 @@ const PHONE: Limits = Limits {
 
 /// A chunk of the file: its level, and its number along x, y, z, the channels and time.
 type Chunk = (u32, [u32; 5]);
+/// Those for slices across x, y and z are named as if they were of further levels.
+const ACROSS: u32 = 100;
 
 struct Transfer {
     chunks: Vec<Chunk>,
@@ -149,6 +151,7 @@ fn source(
                 geometry,
                 chunk: ChunkShape { x, y, z, c: 1, t: 1 },
                 container: None,
+                across: [None; 3],
                 reduction: Reduction::Mean,
                 computed: false,
             }
@@ -268,10 +271,28 @@ impl Browser {
         Self { workers: Some(workers), ..self }
     }
 
+    /// What a number in the name of a chunk stands for.
+    fn level(&self, number: u32) -> Level {
+        let levels = &self.planner.source().unwrap().levels;
+        match number.checked_sub(ACROSS) {
+            Some(axis) => levels[0].cut_across(Some(Axis::ALL[axis as usize])),
+            None => levels[number as usize],
+        }
+    }
+
+    /// The number of the chunks that a block is cut from.
+    fn number(&self, BlockRequest { brick, key, .. }: BlockRequest) -> u32 {
+        let across = self.level(key.level).across;
+        let own = (ACROSS..)
+            .zip(Axis::ALL)
+            .find(|(_, axis)| brick.normal() == Some(*axis) && across[axis.index()].is_some());
+        own.map_or(key.level, |(number, _)| number)
+    }
+
     /// The samples of a level along x, y, z, the channels and time.
     fn size(&self, level: u32) -> [u32; 5] {
         let source = self.planner.source().unwrap();
-        let UVec3 { x, y, z } = source.levels[level as usize].geometry.size;
+        let UVec3 { x, y, z } = self.level(level).geometry.size;
         [x, y, z, u32::try_from(source.channels.len()).unwrap(), source.times]
     }
 
@@ -299,15 +320,14 @@ impl Browser {
     }
 
     fn samples(&self, chunk: Chunk) -> u64 {
-        let shape = self.planner.source().unwrap().levels[chunk.0 as usize].chunk;
-        let extent = self.extent(shape, chunk);
+        let extent = self.extent(self.level(chunk.0).chunk, chunk);
         extent.iter().map(|range| u64::from(range.end - range.start)).product()
     }
 
     /// What has to be sent for a block, answer by answer.
     fn answers(&mut self, request: BlockRequest) -> Vec<(Vec<Chunk>, f64)> {
-        let level = request.key.level;
-        let Level { chunk, container, .. } = self.planner.source().unwrap().levels[level as usize];
+        let level = self.number(request);
+        let Level { chunk, container, .. } = self.level(level);
         let latency_ms = self.line.latency_ms;
         let region = self.block(request);
         let is_missing = |chunk: &Chunk| !self.cache.contains(chunk);
@@ -344,9 +364,9 @@ impl Browser {
             if !self.seen.insert((job.request.brick, job.request.key)) {
                 self.repeated += 1;
             }
-            let source = self.planner.source().unwrap();
-            let shape = source.levels[job.request.key.level as usize].chunk;
-            let mut missing = touched(job.request.key.level, shape, &self.block(job.request));
+            let number = self.number(job.request);
+            let shape = self.level(number).chunk;
+            let mut missing = touched(number, shape, &self.block(job.request));
             missing.retain(|chunk| !self.cache.contains(chunk));
             self.jobs.push((*job, missing.into_iter().collect()));
             if self.workers.is_none() {
@@ -379,9 +399,12 @@ impl Browser {
         // Otherwise it is read and decoded.
         let is_sent = !chunks.iter().all(self.is_kept);
         let bytes = if is_sent { samples as f64 * size } else { 0.0 };
-        let levels = &self.planner.source().unwrap().levels;
-        let [base, own] = [0, chunks[0].0 as usize].map(|at| levels[at].geometry.size.as_dvec3());
-        let read = bytes * (base / own).element_product();
+        let [base, own] = [0, chunks[0].0].map(|at| self.level(at));
+        let [all, here] = [base, own].map(|level| level.geometry.size.as_dvec3());
+        // A few columns are cut from whole rows.
+        let is_across_x = chunks[0].0 == ACROSS;
+        let rows = if is_across_x { base.chunk_size().x / own.chunk_size().x } else { 1 };
+        let read = bytes * (all / here).element_product() * f64::from(rows);
         self.transfers.push(Transfer {
             chunks,
             worker,
@@ -1030,6 +1053,18 @@ fn stack(edge: u32, depth: u32) -> SourceInfo {
     without_levels(size, &halved(4, UVec3::ONE), size.with_z(1))
 }
 
+/// The same with level 0 once more in chunks for slices across x and y.
+fn with_flat_chunks(mut info: SourceInfo) -> SourceInfo {
+    let flat = |axis: usize| {
+        let mut edges = UVec3::splat(256);
+        edges[axis] = 8;
+        let UVec3 { x, y, z } = edges.min(info.size());
+        Some(ChunkShape { x, y, z, c: 1, t: 1 })
+    };
+    info.levels[0].across = [flat(0), flat(1), None];
+    info
+}
+
 /// The volume beside this image is cut from 64 whole images at a time, which takes seconds on any
 /// line, and a slice across it from all of them.
 #[test]
@@ -1182,9 +1217,10 @@ fn the_others_do_not_wait_longer_because_of_the_first_slice() {
         (UVec3::new(4096, 4096, 60), 6),
     ] {
         let info = without_levels(size, &halved(levels, UVec3::ONE), TILES);
-        for line in [HOME, GIGABIT] {
+        let flat = with_flat_chunks(info.clone());
+        for (info, line) in [(&info, HOME), (&info, GIGABIT), (&flat, GIGABIT)] {
             for disk in DISKS {
-                let [said, unsaid] = wait_for(&info, &FOUR_UP, line, disk);
+                let [said, unsaid] = wait_for(info, &FOUR_UP, line, disk);
                 let last = |seen: &[f64]| seen.iter().copied().fold(0.0, f64::max);
                 assert!(last(&said) < last(&unsaid) + 100.0, "{said:?} ms, not {unsaid:?}");
             }
@@ -1374,5 +1410,7 @@ fn a_mostly_empty_volume_plays_as_sharp_as_a_full_one() {
     assert!(percent >= 80, "{percent} %");
 }
 
+#[path = "slow_lines/across.rs"]
+mod across;
 #[path = "slow_lines/playing.rs"]
 mod playing;

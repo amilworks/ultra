@@ -232,16 +232,18 @@ export class LensEngine {
   /** The stored values of one level-0 sample, one per channel. All numbers are whole: which
    * sample is shown at a place is for the caller to say. It fails as a whole if one of them
    * cannot be loaded, so channels that shall not depend on each other are asked for one by one.
-   * What they share is still fetched once. */
+   * What they share is still fetched once. They come out of the chunks that slices across the axis
+   * `across` are cut from. */
   probe(
     time: number,
     index: Vec3,
+    across: number,
     channels: number[],
     signal?: AbortSignal,
   ): Promise<SampleValue[]> {
     return this.ask(
-      (id) => ({ kind: "probe", id, time, index, channels }),
-      [time, ...index, ...channels],
+      (id) => ({ kind: "probe", id, time, index, across, channels }),
+      [time, ...index, across, ...channels],
       signal,
     );
   }

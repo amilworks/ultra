@@ -25,7 +25,9 @@ const COLORS: u32 = 3;
 /// The brick shape for everything that a viewport can look at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Cuts {
-    slices: [BrickShape; 3],
+    /// For slices across each axis: as they are loaded, and as they can be cut from what the volume
+    /// has brought.
+    slices: [[BrickShape; 2]; 3],
     volume: BrickShape,
 }
 
@@ -47,35 +49,43 @@ impl Cuts {
         let channels = info.channels.len().min(View::MAX_CHANNELS) as u64;
         let room = room(for_slices(affordable(info, limits)), 3, volume);
         let slices = Axis::ALL.map(|normal| {
-            let Some(level) = info.levels.first() else { return BrickShape::planar(normal) };
-            let chunk = [level.chunk.x, level.chunk.y, level.chunk.z][normal.index()];
+            let planar = BrickShape::planar(normal);
+            let Some(level) = info.levels.first() else { return [planar; 2] };
             let layer = |level: &Level| {
                 let mut grid = volume.grid(level.geometry.size);
                 grid[normal.index()] = 1;
                 num::volume(grid) * channels
             };
             let loaded = stages(info.levels.len()).filter_map(|(_, at)| info.levels.get(at));
-            if normal != Axis::Z && chunk >= DEEP && loaded.map(layer).sum::<u64>() <= room {
-                volume
-            } else {
-                BrickShape::planar(normal)
-            }
+            let has_room = normal != Axis::Z && loaded.map(layer).sum::<u64>() <= room;
+            let depth = [level.chunk.x, level.chunk.y, level.chunk.z][normal.index()];
+            let cut = if has_room && depth >= DEEP { volume } else { planar };
+            // Cubes are never cut from chunks that are there for slices, however deep those are.
+            [if level.across[normal.index()].is_some() { planar } else { cut }, cut]
         });
         Self { slices, volume }
     }
 
     /// The brick shape for a viewport.
     pub(crate) fn brick(&self, look: Look) -> BrickShape {
-        look.normal().map_or(self.volume, |normal| self.slices[normal.index()])
+        look.normal().map_or(self.volume, |normal| self.slices[normal.index()][0])
+    }
+
+    /// The shape in which the volume may have brought what a slice needs, if that is another one.
+    pub(crate) fn of_volume(&self, look: Look) -> Option<BrickShape> {
+        let [loaded, brought] = self.slices[look.normal()?.index()];
+        (brought != loaded).then_some(brought)
     }
 
     /// The memory for a source: enough for all of it, up to the budget. Data one sample thick
-    /// gets it for slices across z only: nobody looks at it as a volume.
+    /// gets it for slices across z only: nobody looks at it as a volume. Slices that can be cut
+    /// from what the volume has brought share the memory with it.
     pub(crate) fn atlas(&self, info: &SourceInfo, limits: &Limits) -> AtlasSpec {
         let looks: &[Look] =
             if info.is_volume() { &[Look::Z, Look::Y, Look::X, Look::Volume] } else { &[Look::Z] };
         let mut shapes: Vec<BrickShape> = Vec::new();
-        for shape in looks.iter().map(|look| self.brick(*look)) {
+        for &look in looks {
+            let shape = self.of_volume(look).unwrap_or(self.brick(look));
             if !shapes.contains(&shape) {
                 shapes.push(shape);
             }
@@ -171,9 +181,14 @@ struct Fetch {
 }
 
 impl Blocks<'_> {
+    /// A level in the chunks that such bricks are cut from.
+    fn level(self, brick: BrickShape, level: u32) -> Option<Level> {
+        Some(self.info.levels.get(level as usize)?.cut_across(brick.normal()))
+    }
+
     pub(crate) fn shape(self, brick: BrickShape, level: u32) -> BlockShape {
         let whole = ChunkShape { x: 1, y: 1, z: 1, c: 1, t: 1 };
-        let chunk = self.info.levels.get(level as usize).map_or(whole, |level| level.chunk);
+        let chunk = self.level(brick, level).map_or(whole, |level| level.chunk);
         if self.info.semantics == Semantics::Rgb {
             // They arrive together, wherever they are. Sharp red over coarse green and blue would
             // have colours that the file does not have.
@@ -200,9 +215,7 @@ impl Blocks<'_> {
     }
 
     fn fetch(self, brick: BrickShape, shape: BlockShape, block: BlockKey) -> Fetch {
-        let Some(level) = self.info.levels.get(block.level as usize) else {
-            return Fetch::default();
-        };
+        let Some(level) = &self.level(brick, block.level) else { return Fetch::default() };
         let span = shape.bricks * brick.size();
         let first = UVec3::from(block.coord).saturating_mul(span);
         let inside = level.geometry.size.saturating_sub(first).min(span);
@@ -232,8 +245,10 @@ impl Blocks<'_> {
         let place = |chunk: ChunkShape| {
             let time = block.time.saturating_mul(shape.times) / chunk.t.max(1);
             let channel = block.channel.saturating_mul(shape.channels) / chunk.c.max(1);
-            let UVec3 { x, y, z } = first / UVec3::new(chunk.x, chunk.y, chunk.z).max(UVec3::ONE);
-            name([block.level, time, channel, x, y, z])
+            let size = UVec3::new(chunk.x, chunk.y, chunk.z).max(UVec3::ONE);
+            // A level may be there in several kinds of chunks, which differ in their size.
+            let place = [size, first / size].map(|part| part.to_array());
+            name([block.level, time, channel].into_iter().chain(place.into_iter().flatten()))
         };
         Fetch {
             block_bytes: bytes(&[num::volume(inside), planes]),
@@ -248,8 +263,8 @@ impl Blocks<'_> {
 }
 
 /// FNV-1a.
-fn name(parts: [u32; 6]) -> u64 {
-    parts.into_iter().fold(0xcbf2_9ce4_8422_2325, |hash, part| {
+fn name(parts: impl Iterator<Item = u32>) -> u64 {
+    parts.fold(0xcbf2_9ce4_8422_2325, |hash, part| {
         (hash ^ u64::from(part)).wrapping_mul(0x0100_0000_01b3)
     })
 }
@@ -321,7 +336,7 @@ impl<'a> Wishes<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{ROUND, limits, source};
+    use crate::testing::{ROUND, limits, source, with_flat_chunks};
     use lens_core::{BrickKey, VoxelType};
 
     #[test]
@@ -372,6 +387,31 @@ mod tests {
         };
         assert_eq!(cut(UVec3::splat(512), 64, 512), [false, false, true]);
         assert_eq!(cut(UVec3::splat(2048), 64, 512), [true; 3], "a slice of cubes is too big");
+    }
+
+    #[test]
+    fn slices_with_chunks_of_their_own_use_cubes_only_if_those_are_there_anyway() {
+        let mut images = source(UVec3::new(512, 512, 100), &ROUND);
+        images.levels[0].chunk = ChunkShape { x: 512, y: 512, z: 1, c: 1, t: 1 };
+        let cuts = |info: &SourceInfo, look| {
+            let cuts = Cuts::new(info, &limits(512));
+            (cuts.brick(look), cuts.of_volume(look))
+        };
+        let flat = with_flat_chunks(images.clone());
+        let planar = BrickShape::planar;
+        for (look, axis) in [(Look::X, Axis::X), (Look::Y, Axis::Y)] {
+            assert_eq!(cuts(&images, look), (BrickShape::CUBE, None));
+            assert_eq!(cuts(&flat, look), (planar(axis), Some(BrickShape::CUBE)));
+        }
+        assert_eq!(cuts(&flat, Look::Z), (planar(Axis::Z), None));
+        let mut deep = flat.clone();
+        deep.levels[0].across[0] = Some(ChunkShape { x: 64, y: 256, z: 32, c: 1, t: 1 });
+        assert_eq!(cuts(&deep, Look::X), cuts(&flat, Look::X), "however deep those are");
+        let pages = [&images, &flat].map(|info| {
+            let limits = limits(512);
+            Cuts::new(info, &limits).atlas(info, &limits).page_count()
+        });
+        assert_eq!(pages[0], pages[1], "they take no more memory");
     }
 
     #[test]
@@ -477,6 +517,33 @@ mod tests {
         let affinity: Vec<_> = wishes.list.iter().map(|w| w.affinity).collect();
         assert_eq!(affinity[0], affinity[1]);
         assert_ne!(affinity[2], affinity[3]);
+    }
+
+    /// The images are the chunks of level 0, and the others have the same samples.
+    #[test]
+    fn slices_across_x_and_y_need_only_the_chunks_for_them() {
+        let mut info = source(UVec3::new(512, 512, 300), &[UVec3::ONE, UVec3::splat(2)]);
+        for level in &mut info.levels {
+            level.chunk = ChunkShape { x: 512, y: 512, z: 1, c: 1, t: 1 };
+        }
+        let info = with_flat_chunks(info);
+        let limits = limits(512);
+        let mut wishes = Wishes::new(Blocks { info: &info, limits: &limits });
+        let key = BrickKey { time: 0, channel: 0, level: 0, coord: [0, 0, 0] };
+        for brick in Axis::ALL.map(BrickShape::planar).into_iter().chain([BrickShape::CUBE]) {
+            wishes.add((brick, key), Urgency::Wanted);
+        }
+        // Only level 0 has them.
+        wishes.add((BrickShape::planar(Axis::X), BrickKey { level: 1, ..key }), Urgency::Wanted);
+        let bytes: Vec<_> = wishes.list.iter().map(|wish| wish.line_bytes / 2).collect();
+        let (flat, image) = (8 * 256 * 256, 512 * 512);
+        assert_eq!(bytes, [flat, flat, image, 64 * image, 150 * 256 * 256]);
+        assert_eq!(wishes.list[0].request.shape.bricks, UVec3::new(8, 1, 1), "all that is in it");
+        // The worker that has the image has none of the others, though all of them are the first.
+        let names = |name: fn(&Wish) -> u64| [0, 1, 2].map(|at| name(&wishes.list[at]));
+        for [x, y, z] in [names(|wish| wish.chunk), names(|wish| wish.affinity)] {
+            assert!(x != y && y != z && z != x);
+        }
     }
 
     /// Such as the slices of a chunk, which can be read alone or all at once.

@@ -64,6 +64,17 @@ export const opened: Whole<P.Opened> = {
     "initialTime": 0,
     "levels": [
       {
+        "across": [
+          {
+            "c": 1,
+            "t": 1,
+            "x": 64,
+            "y": 64,
+            "z": 16
+          },
+          null,
+          null
+        ],
         "chunk": {
           "c": 1,
           "t": 1,
@@ -99,6 +110,11 @@ export const opened: Whole<P.Opened> = {
         "reduction": "none"
       },
       {
+        "across": [
+          null,
+          null,
+          null
+        ],
         "chunk": {
           "c": 1,
           "t": 1,
@@ -325,6 +341,7 @@ export const tick: Whole<P.TickMessage> = {
               0.0
             ]
           },
+          "fromVolume": true,
           "slices": [
             20,
             1

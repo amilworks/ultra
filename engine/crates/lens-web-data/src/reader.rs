@@ -1,16 +1,18 @@
 //! The exported class.
 
 use js_sys::{Float64Array, Uint8Array};
-use lens_core::{
-    Window,
-    glam::{UVec3, uvec3},
-};
+use lens_core::{Axis, Window, glam::UVec3};
 use lens_data::{
     Block, Dataset, Document, Extent, FetchId, Fetched, InSight, Reader, ReaderLimits,
 };
 use wasm_bindgen::prelude::*;
 
 use crate::message::{EventMessage, Opened};
+
+/// Numbers along x, y and z.
+fn vector(numbers: &[u32]) -> UVec3 {
+    numbers.first_chunk().map_or(UVec3::ZERO, |numbers| UVec3::from_array(*numbers))
+}
 
 /// Tells the console where a panic happened, before it ends the module.
 #[wasm_bindgen(start)]
@@ -88,9 +90,12 @@ impl LensReader {
         Ok(())
     }
 
-    /// Asks for the exact values of one level-0 sample in these channels.
-    pub fn probe(&mut self, job: u32, time: u32, x: u32, y: u32, z: u32, channels: &[u32]) {
-        self.reader.probe(job.into(), time, uvec3(x, y, z), channels);
+    /// Asks for the exact values of one level-0 sample in these channels, out of what slices across
+    /// x (0), y (1) or z (2) are cut from. `index` is its place along x, y and z.
+    pub fn probe(&mut self, job: u32, time: u32, index: &[u32], across: u8, channels: &[u32]) {
+        let index = vector(index);
+        let across = Axis::ALL.get(usize::from(across)).copied();
+        self.reader.probe(job.into(), time, index, across, channels);
     }
 
     /// Asks for a histogram of a channel between two physical values, or of all values that
@@ -127,8 +132,8 @@ impl LensReader {
         ends: &[u32],
         is_glance: bool,
     ) {
-        let end = |from: usize| ends.get(from..from + 3).map_or(UVec3::ZERO, UVec3::from_slice);
-        let sight = InSight { time, level, ends: [end(0), end(3)] };
+        let (from, to) = ends.split_at_checked(3).unwrap_or_default();
+        let sight = InSight { time, level, ends: [vector(from), vector(to)] };
         let extent = if is_glance { Extent::GlanceAt(sight) } else { Extent::Sight(sight) };
         self.reader.contrast(job.into(), channel, extent);
     }

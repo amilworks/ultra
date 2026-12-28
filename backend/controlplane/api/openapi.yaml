@@ -7779,6 +7779,16 @@ components:
           description: >-
             The number of the first level that is not stored. The server computes it, and all after
             it, from level 0 when somebody asks for a part. Left out if all are stored.
+        across:
+          type: object
+          description: >-
+            The arrays that have level 0 once more, in chunks for slices across x and across y, by
+            their paths in the group of the picture. Left out where slices are better cut from the
+            chunks of level 0.
+          additionalProperties: false
+          properties:
+            x: { type: string }
+            y: { type: string }
         images:
           type: array
           description: The pictures of a store that holds several.

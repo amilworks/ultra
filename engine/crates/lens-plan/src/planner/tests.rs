@@ -11,7 +11,10 @@ mod playing;
 mod saving;
 mod sparse;
 
-use std::{collections::BTreeMap, rc::Rc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
 use lens_core::{
     Axis, BrickShape, ChannelInfo, Semantics, ValueScale, VoxelType, Window,
@@ -27,7 +30,7 @@ use super::*;
 use crate::{
     frame::{Page, PageEntry, Pass, PassKind},
     report::{ChannelReport, State, ViewportReport},
-    testing::{ROUND, computed, limits, look_at, source, stage},
+    testing::{ROUND, computed, limits, look_at, source, stage, with_flat_chunks},
 };
 
 /// 512 × 384 × 48, four levels, stored plane by plane.
@@ -792,6 +795,37 @@ fn a_volume_keeps_its_level_while_somebody_goes_through_slices() {
     assert_eq!((before[0], levels(&sim)[0]), (0, 1));
 }
 
+/// They share its bricks. If it had to leave room for these, it would get coarser, and then finer
+/// again, because nothing could be cut from it any more.
+#[test]
+fn a_volume_keeps_its_level_when_slices_are_cut_from_it() {
+    let factors = [1, 2, 4].map(|edge| UVec3::new(edge, edge, 1));
+    let info = with_flat_chunks(computed(UVec3::new(320, 320, 64), &factors));
+    let looks = [Look::Z, Look::Y, Look::X, Look::Volume];
+    let mut sim = Simulation { dense: true, ..Simulation::new(info, &looks, limits(24)) };
+    sim.set(|view| view.slab = Slab::of(9, Projection::Maximum));
+    sim.plan();
+    let level = sim.report(3).detail.level;
+    sim.settle();
+    let is_cut = [1, 2].map(|at| !sim.last.frame.passes[at].brick.is_planar());
+    assert_eq!((sim.report(3).detail.level, is_cut), (level, [true; 2]));
+}
+
+/// Several of its bricks lie behind each other in thick slices. There may be no room for the finest
+/// ones, but for bricks of their own.
+#[test]
+fn slices_stay_sharp_when_the_volume_beside_them_is_there() {
+    let info = with_flat_chunks(computed(UVec3::new(384, 384, 128), &ROUND));
+    let looks = [Look::Y, Look::X, Look::Volume];
+    let mut sim = Simulation { dense: true, ..Simulation::new(info, &looks, limits(48)) };
+    sim.set(|view| view.slab = Slab::of(15, Projection::Maximum));
+    sim.plan();
+    let levels = |sim: &Simulation| [0, 1, 2].map(|at| sim.report(at).detail.level);
+    assert_eq!(levels(&sim), [0, 0, 1]);
+    sim.settle();
+    assert_eq!(levels(&sim), [0, 0, 1]);
+}
+
 /// Otherwise it would wait for those that the other viewports show in between.
 #[test]
 fn a_slice_takes_the_turn_of_the_level_in_between_that_it_leaves_out() {
@@ -800,6 +834,59 @@ fn a_slice_takes_the_turn_of_the_level_in_between_that_it_leaves_out() {
     sim.send(|job| job.request.key.level == 3);
     let levels: Vec<_> = sim.open.iter().map(|job| job.request.key.level).collect();
     assert_eq!(levels[..5], [0, 0, 0, 0, 2], "{:?}", sim.open);
+}
+
+/// The levels of the file consist of images. A slice of one in between would need all of these.
+#[test]
+fn a_slice_with_chunks_of_its_own_does_not_wait_for_another_level() {
+    let factors = [1, 2, 4, 8].map(|factor| UVec3::new(factor, factor, 1));
+    let mut info = source(UVec3::new(1024, 1024, 300), &factors);
+    for level in &mut info.levels {
+        let UVec3 { x, y, .. } = level.geometry.size;
+        level.chunk = ChunkShape { x, y, z: 1, c: 1, t: 1 };
+    }
+    for (info, expected) in [(info.clone(), &[0, 2, 3][..]), (with_flat_chunks(info), &[0, 3])] {
+        let mut sim = Simulation::new(info, &[Look::Y], limits(256));
+        sim.settle();
+        assert_eq!((sim.report(0).state, sim.report(0).detail.level), (State::Complete, 0));
+        let levels: BTreeSet<u32> = sim.places.values().map(|(_, key)| key.level).collect();
+        assert!(levels.iter().eq(expected), "{levels:?}");
+    }
+}
+
+/// With a volume of the same level, no other slice has to be loaded. A coarser one is of no use.
+/// The report says so where the slice could have come in chunks of its own.
+#[test]
+fn slices_are_cut_from_a_volume_that_has_all_of_their_level() {
+    let (small, large) = (UVec3::new(512, 512, 128), UVec3::new(2048, 1024, 64));
+    for (size, detail, level, is_cut) in [
+        (small, Detail::Full, 0, true),
+        (small, Detail::Screen, 0, false),
+        (large, Detail::Screen, 2, true),
+    ] {
+        let info = with_flat_chunks(computed(size, &ROUND));
+        let mut sim = Simulation::new(info, &[Look::Y, Look::X, Look::Volume], limits(512));
+        sim.dense = true;
+        sim.set(|view| view.volume.detail = detail);
+        sim.plan();
+        let own = |sim: &Simulation| {
+            let bricks = sim.open.iter().filter_map(|job| job.request.brick.normal());
+            bricks.collect::<Vec<_>>()
+        };
+        assert!(own(&sim).contains(&Axis::X) && own(&sim).contains(&Axis::Y), "before that");
+        sim.settle();
+        for place in [DVec3::splat(100.0), DVec3::new(400.0, 40.0, 7.0)] {
+            sim.set(|view| view.focus = place);
+            sim.plan();
+            assert_eq!(own(&sim).is_empty(), is_cut, "{:?}", sim.open);
+            let [one, other] = [0, 1].map(|at| sim.report(at));
+            assert_eq!([one.detail.level, other.detail.level], [level; 2]);
+            assert_eq!([one.state, other.state] == [State::Complete; 2], is_cut, "{one:?}");
+            let from_volume = [one, other].map(|it| it.plane.map(|plane| plane.from_volume));
+            assert_eq!(from_volume, [Some(is_cut && level == 0); 2]);
+            sim.settle();
+        }
+    }
 }
 
 #[test]

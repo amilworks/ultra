@@ -217,7 +217,7 @@ describe("the data worker", () => {
   it("carries questions and answers", async () => {
     const worker = await startWithFile();
     const { calls, posted, say } = worker;
-    say({ kind: "probe", id: 2, time: 9, index: [1, 2, 3], channels: [4, 5] });
+    say({ kind: "probe", id: 2, time: 9, index: [1, 2, 3], across: 1, channels: [4, 5] });
     say({ kind: "measure", id: 3, channel: 1, bins: 64, range: { low: -5, high: 7 } });
     say({ kind: "measure", id: 4, channel: 1, bins: 64, range: null });
     say({ kind: "contrast", id: 6, channel: 2, isGlance: true });
@@ -227,7 +227,7 @@ describe("the data worker", () => {
     say({ kind: "otsu", id: 7, time: 9, channel: 2 });
     await settle();
     expect(calls).toEqual([
-      ["probe", jobOf(2), 9, 1, 2, 3, Uint32Array.of(4, 5)],
+      ["probe", jobOf(2), 9, Uint32Array.of(1, 2, 3), 1, Uint32Array.of(4, 5)],
       ["measure", jobOf(3), 1, 64, -5, 7],
       ["measure", jobOf(4), 1, 64, undefined, undefined],
       ["contrast", jobOf(6), 2, true],

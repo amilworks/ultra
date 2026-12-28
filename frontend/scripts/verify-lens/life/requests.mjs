@@ -20,6 +20,7 @@ import {
   expectedOf,
   expectPicture,
   fileOf,
+  pickScenes,
   show,
 } from "../pictures.mjs";
 import { publish } from "../server.mjs";
@@ -270,6 +271,22 @@ export const REQUESTS = [
         i % 4 < 3 && isInCorner(Math.floor(i / 4)) ? 0 : value,
       );
       await expectPicture(visitor, this.name, scene, expected);
+    },
+  },
+  {
+    name: "a slice with chunks of its own",
+    isOnce: true,
+    async run(visitor, scenes) {
+      const [scene] = pickScenes(scenes, ["flat-chunks-along-x"]);
+      const arrays = new Set();
+      const answer = async ({ path, give }) => {
+        arrays.add(path.split("/c/")[0]);
+        await give();
+      };
+      await show(visitor, scene, publish({ ...fileOf(scene), answer }));
+      await expectPicture(visitor, this.name, scene);
+      // Otherwise it would need every image of the stack.
+      assert.deepEqual([...arrays], ["across/x"]);
     },
   },
   {

@@ -84,7 +84,8 @@ const readOne = async (
   channel: number,
   signal: AbortSignal,
 ): Promise<ChannelValue> => {
-  const probe = async (index: Vec3) => (await engine.probe(time, index, [channel], signal))[0];
+  const probe = async (index: Vec3) =>
+    (await engine.probe(time, index, across, [channel], signal))[0];
   if (!thick) return { channel, value: await probe(sample) };
   if (thick.count > MOST_SLICES) throw new Error(`a slice made of ${thick.count} slices`);
   const slices = await Promise.all(

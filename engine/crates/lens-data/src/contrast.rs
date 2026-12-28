@@ -86,12 +86,15 @@ pub struct InSight {
 }
 
 impl Extent {
-    /// The finest level to look at.
-    const fn finest(self) -> usize {
-        match self {
-            Self::Glance | Self::Full => 0,
-            Self::GlanceAt(sight) | Self::Sight(sight) => sight.level as usize,
-        }
+    /// The finest grid to look at. Level 0 may be there in several kinds of chunks. What is on
+    /// screen may be in few of one kind and in all of another.
+    fn finest<'a>(self, info: &SourceInfo, grids: &'a [Grid], channel: u32) -> Option<&'a Grid> {
+        let (Self::GlanceAt(sight) | Self::Sight(sight)) = self else { return grids.first() };
+        let bytes = |grid: &&Grid| {
+            let chunks = grid.chunks_at_once(&self.region(info, grid, channel));
+            chunks.saturating_mul(grid.chunk_bytes.into())
+        };
+        grids.iter().filter(|grid| grid.level == sight.level).min_by_key(bytes)
     }
 
     /// The samples to choose from in a level. They are the same at every time point.
@@ -193,15 +196,16 @@ pub(crate) fn overview(
     if matches!(extent, Extent::GlanceAt(at) | Extent::Sight(at) if at.time >= info.times) {
         return None;
     }
-    let grids = grids.get(extent.finest()..)?;
-    // The server may have yet to compute the others.
-    let grids = if let Extent::GlanceAt(_) = extent { grids.get(..1)? } else { grids };
+    let finest = extent.finest(info, grids, channel)?;
     // A coarse sample may reach beyond the data, and over a box that holds none.
-    if extent.region(info, grids.first()?, channel).is_empty() {
+    if extent.region(info, finest, channel).is_empty() {
         return None;
     }
     let is_enough = |grid: &&Grid| extent.region(info, grid, channel).samples() >= ENOUGH;
-    let grid = grids.iter().rfind(is_enough).or(grids.first())?;
+    // The server may have yet to compute a coarser one than that on screen.
+    let may_be_coarser = !matches!(extent, Extent::GlanceAt(_));
+    let mut coarser = grids.iter().filter(|grid| may_be_coarser && grid.level > finest.level);
+    let grid = coarser.rfind(is_enough).unwrap_or(finest);
     let region = extent.region(info, grid, channel);
     let most = match extent {
         Extent::Glance | Extent::GlanceAt(_) => FEW,
@@ -235,13 +239,19 @@ pub(crate) fn overview(
 }
 
 /// Where the second look goes after this first one, if there is one.
-fn closer<'a>(grids: &'a [Grid], overview: &Look, extent: Extent) -> Option<&'a Grid> {
+fn closer<'a>(
+    info: &SourceInfo,
+    grids: &'a [Grid],
+    channel: u32,
+    overview: &Look,
+    extent: Extent,
+) -> Option<&'a Grid> {
     let most = match extent {
         Extent::Glance | Extent::GlanceAt(_) => LARGEST_AT_A_GLANCE,
         Extent::Full | Extent::Sight(_) => LARGEST_FINE,
     };
-    let finest = extent.finest();
-    grids.get(finest).filter(|fine| overview.level() > finest && fine.chunk_bytes <= most)
+    let fine = extent.finest(info, grids, channel)?;
+    (overview.level() > fine.level as usize && fine.chunk_bytes <= most).then_some(fine)
 }
 
 impl Survey {
@@ -258,7 +268,7 @@ impl Survey {
             Extent::Glance => {
                 // With the same chunks, a glance looks at the same samples.
                 let is_full = needed == overview(info, grids, channel, Extent::Full, there)?.0;
-                let goes_closer = |extent| closer(grids, &look, extent).is_some();
+                let goes_closer = |extent| closer(info, grids, channel, &look, extent).is_some();
                 is_full && goes_closer(extent) == goes_closer(Extent::Full)
             }
             Extent::GlanceAt(_) => false,
@@ -285,7 +295,8 @@ impl Survey {
 
     pub(crate) fn add(&mut self, chunk: &Samples<'_>) {
         self.look.add(chunk);
-        if let (Some(neighbours), 0) = (&mut self.neighbours, chunk.chunk.level) {
+        // The first array is level 0.
+        if let (Some(neighbours), 0) = (&mut self.neighbours, chunk.chunk.array) {
             neighbours.add(chunk);
             self.compared.insert(chunk.chunk);
         }
@@ -313,7 +324,7 @@ impl Survey {
             self.middle = middle_slices(info, &look);
         }
         let overview = self.overview.insert(Seen::new(&look, None));
-        let fine = closer(grids, &look, self.extent)?;
+        let fine = closer(info, grids, self.channel, &look, self.extent)?;
         let region = self.extent.region(info, fine, self.channel);
         let places = match overview.farthest() {
             Some(sample) => vec![chunk_below(info, fine, &region, look.level(), sample.at)?],

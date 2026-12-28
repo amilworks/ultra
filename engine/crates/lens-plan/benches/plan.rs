@@ -21,6 +21,7 @@ fn cube(edge: u32, channels: usize, times: u32) -> SourceInfo {
             geometry: LevelGeometry::averaged(size, UVec3::splat(1 << level)),
             chunk: ChunkShape { x: 64, y: 64, z: 64, c: 1, t: 1 },
             container: None,
+            across: [None; 3],
             reduction: Reduction::Mean,
             computed: false,
         })

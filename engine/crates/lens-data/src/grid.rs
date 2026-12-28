@@ -37,7 +37,8 @@ pub(crate) const fn most_stored(plain: u64) -> u64 {
 /// Names one chunk of a data set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ChunkId {
-    pub(crate) level: u32,
+    /// The number of its array.
+    pub(crate) array: u32,
     /// Position in the grid of chunks.
     pub(crate) index: [u32; 5],
 }
@@ -45,7 +46,7 @@ pub(crate) struct ChunkId {
 /// Names one stored object of a data set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ObjectId {
-    pub(crate) level: u32,
+    pub(crate) array: u32,
     pub(crate) index: [u32; 5],
 }
 
@@ -53,9 +54,11 @@ pub(crate) struct ObjectId {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Region(pub(crate) [Range<u32>; 5]);
 
-/// The grid of one level.
+/// The grid of one array.
 #[derive(Clone, Debug)]
 pub(crate) struct Grid {
+    array: u32,
+    /// The level whose samples it has.
     pub(crate) level: u32,
     /// Samples along each axis.
     pub(crate) size: [u32; 5],
@@ -71,7 +74,8 @@ pub(crate) struct Grid {
 }
 
 impl Grid {
-    pub(crate) fn new(level: u32, array: &LevelArray) -> Self {
+    /// The grid of an array with this number, and the samples of this level.
+    pub(crate) fn new(number: u32, level: u32, array: &LevelArray) -> Self {
         let meta = &array.meta;
         let along = |sizes: &[u64], role: Role| -> u32 {
             let size = array.dimension(role).and_then(|d| sizes.get(d)).copied().unwrap_or(1);
@@ -94,6 +98,7 @@ impl Grid {
             u32::try_from(object.div_ceil(chunk.max(1))).unwrap_or(u32::MAX).max(1)
         };
         Self {
+            array: number,
             level,
             size: AXES.map(|role| along(&meta.shape, role)),
             chunk: AXES.map(|role| along(meta.chunk(), role)),
@@ -162,7 +167,7 @@ impl Grid {
                 for z in zs.clone() {
                     for y in ys.clone() {
                         for x in xs.clone() {
-                            out.push(ChunkId { level: self.level, index: [t, c, z, y, x] });
+                            out.push(ChunkId { array: self.array, index: [t, c, z, y, x] });
                         }
                     }
                 }
@@ -264,7 +269,7 @@ impl Grid {
                 let moved = (place + size / 2 + size - center) % size;
                 *index = first + u32::try_from(moved).unwrap_or(0);
             }
-            (ChunkId { level: self.level, index }, time)
+            (ChunkId { array: self.array, index }, time)
         });
         places.collect()
     }
@@ -283,7 +288,7 @@ impl Grid {
             });
             place = place * count as usize + inside as usize;
         }
-        (ObjectId { level: self.level, index: object }, place)
+        (ObjectId { array: self.array, index: object }, place)
     }
 
     /// The chunk at a place in an object. `None` if it lies outside the picture.
@@ -301,7 +306,7 @@ impl Grid {
         }
         let mut axes = index.iter().zip(self.chunk).zip(self.size);
         let is_inside = axes.all(|((&index, chunk), size)| index < size.div_ceil(chunk));
-        is_inside.then_some(ChunkId { level: self.level, index })
+        is_inside.then_some(ChunkId { array: self.array, index })
     }
 
     /// The chunks of an object that lie inside the picture.
@@ -420,7 +425,8 @@ mod tests {
     /// A grid of single samples: every chunk is one.
     fn grid(size: [u32; 5]) -> Grid {
         let dimensions = (0..5).map(|axis| (Some(axis), 1)).collect();
-        Grid { level: 0, size, chunk: [1; 5], strides: [1; 5], chunk_bytes: 1, dimensions }
+        let (array, level, chunk, strides) = (0, 0, [1; 5], [1; 5]);
+        Grid { array, level, size, chunk, strides, chunk_bytes: 1, dimensions }
     }
 
     proptest! {
@@ -490,7 +496,7 @@ mod tests {
         for index in
             [0, 1].map(|t| [0, 1].map(|z| [0, 1, 2].map(|x| [t, 0, z, 0, x]))).concat().concat()
         {
-            let object = ObjectId { level: 0, index };
+            let object = ObjectId { array: 0, index };
             for (chunk, place) in grid.chunks_in(object) {
                 assert_eq!(grid.object(chunk), (object, place));
                 chunks += 1;

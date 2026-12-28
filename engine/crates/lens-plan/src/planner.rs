@@ -169,8 +169,9 @@ impl<'s, 'a> Want<'s, 'a> {
         (self.steps, self.scene.turn, self.purpose)
     }
 
-    /// `is_next` tells whether earlier moments are on their way.
-    fn urgency(&self, is_scrubbing: bool, is_next: bool, is_playing: bool) -> Urgency {
+    /// `is_passing` tells whether the next step comes before the details of this one, and `is_next`
+    /// whether earlier moments are on their way.
+    fn urgency(&self, is_passing: bool, is_next: bool, is_playing: bool) -> Urgency {
         match self.class {
             Class::Finer => Urgency::Finer,
             Class::FirstSlice | Class::FirstVolume if is_next => Urgency::Next,
@@ -179,7 +180,7 @@ impl<'s, 'a> Want<'s, 'a> {
             Class::Ahead | Class::FirstAhead if is_playing => Urgency::Step,
             Class::Ahead | Class::FirstAhead | Class::Later | Class::Held => Urgency::Ahead,
             Class::Guess | Class::FirstGuess => Urgency::Guess,
-            _ if is_scrubbing => Urgency::Passing,
+            _ if is_passing => Urgency::Passing,
             Class::SlicePreview | Class::Slice if self.scene.turn == 0 => Urgency::Slice,
             _ => Urgency::Wanted,
         }
@@ -525,10 +526,25 @@ impl Planner {
         let given_up = |id: &BrickId| blocks.is_lost(&self.loader, *id);
         let most = most_read(&wants, scenes.len(), given_up);
         let is_computing = most < u64::MAX;
+        // A view that is late does not wait for the details of this step. So in each viewport the
+        // line is for the next one, until that has everything.
+        let is_awaited = |want: &&Want<'_, '_>| {
+            self.timeline.is_late() && want.steps == 1 && !want.missing.iter().all(given_up)
+        };
+        let part = |want: &Want<'_, '_>| (want.scene.viewport.id, want.class);
+        let awaited: Vec<_> = wants.iter().filter(is_awaited).map(part).collect();
         for want in &wants {
+            let lacks = |class| awaited.contains(&(want.scene.viewport.id, class));
             let is_detail = matches!(want.purpose, Purpose::Preview | Purpose::Wanted);
+            // The coarse picture of the next step comes before all details that cost more. Even a
+            // few of them would hold up every step, and come too late for their own.
+            let is_dear = is_detail && !want.scene.is_cheaper_than_coarse();
+            if is_dear && lacks(Class::FirstAhead) {
+                continue;
+            }
             let is_late = is_detail && want.reads() > most;
-            let urgency = want.urgency(now < scrubs_until, is_next, view.playing.is_some());
+            let is_passing = now < scrubs_until || lacks(Class::FirstAhead) || lacks(Class::Ahead);
+            let urgency = want.urgency(is_passing, is_next, view.playing.is_some());
             // More detail than the size allows gives way to everything that somebody waits for, and
             // what comes after that does, too.
             let mut others = wishes.list.iter();
@@ -607,15 +623,22 @@ fn look<'a>(
         scene.normal().and_then(&beat).is_some_and(|beat| takes_ms > beat)
     };
     let look_through =
-        |viewports: &[(usize, &'a Viewport)], share: u64| -> Vec<(usize, Scene<'a>)> {
+        |viewports: &[(usize, &'a Viewport)], share: u64, cut: bool| -> Vec<(usize, Scene<'a>)> {
             let count = viewports.len() as u64;
             let mut scenes: Vec<_> = viewports
                 .iter()
                 .filter_map(|&(place, viewport)| {
-                    let brick = cuts.brick(viewport.look);
-                    let room = room(share, count, brick) / channels;
                     let camera = cameras.eye(viewport.look)?.camera;
-                    let mut scene = Scene::new(subject, viewport, camera, moment, (brick, room))?;
+                    let scene = |brick| {
+                        let room = room(share, count, brick) / channels;
+                        Scene::new(subject, viewport, camera, moment, (brick, room))
+                    };
+                    // If the volume has brought all of the level that suits the pixels, every slice
+                    // of it is there at once.
+                    let brought = cuts.of_volume(viewport.look).filter(|_| cut).and_then(scene);
+                    let brought = brought.filter(|scene| !scene.choice.is_limited());
+                    let brought = brought.filter(|scene| scene.has_whole_level(known.atlas));
+                    let mut scene = brought.or_else(|| scene(cuts.brick(viewport.look)))?;
                     scene.is_late = is_late(&scene);
                     Some((place, scene))
                 })
@@ -626,27 +649,35 @@ fn look<'a>(
             scenes
         };
 
-    // What slices leave, with some of the next ones.
-    let left = |scenes: &[(usize, Scene<'_>)]| {
-        let slices = || scenes.iter().filter(|(_, scene)| scene.normal().is_some());
-        let steps = u64::from(num::to_u32(1 + AHEAD + BEHIND));
-        let taken = pages_for(slices(), channels, steps).min(pages / 4);
-        pages.saturating_sub(taken.max(pages_for(slices(), channels, 1)))
+    // What these slices leave, with some of the next ones.
+    let left = |slices: Vec<&(usize, Scene<'a>)>| {
+        let taken = |steps| pages_for(slices.iter().copied(), channels, steps);
+        let with_next = taken(u64::from(num::to_u32(1 + AHEAD + BEHIND)));
+        pages.saturating_sub(with_next.min(pages / 4).max(taken(1)))
     };
 
     let viewports: Vec<_> =
         subject.stage.viewports.iter().take(Stage::MAX_VIEWPORTS).enumerate().collect();
     let (volumes, slices): (Vec<_>, Vec<_>) =
         viewports.iter().partition(|(_, viewport)| viewport.look.normal().is_none());
-    let mut scenes = look_through(&viewports, pages * viewports.len() as u64);
+    let mut scenes = look_through(&viewports, pages * viewports.len() as u64, true);
     if pages_for(scenes.iter(), channels, 2) > pages {
         let share = if volumes.is_empty() { pages } else { for_slices(pages) };
-        scenes = look_through(&slices, share);
-        scenes.extend(look_through(&volumes, left(&scenes)));
+        // Slices that are cut from what the volume has brought count as if they were not. If it had
+        // to leave room for bricks of its own, it would get coarser, and then finer again, because
+        // nothing could be cut from it any more.
+        let left = left(look_through(&slices, share, false).iter().collect());
+        scenes = look_through(&slices, share, true);
+        scenes.extend(look_through(&volumes, left, false));
     }
     // While time plays, each step is gone before that much of it could arrive.
     if subject.view.playing != Some(Playing::Time) {
-        let left = left(&scenes);
+        // Those that are cut from what the volume has brought take nothing more.
+        let is_apart = |(_, scene): &&(usize, Scene<'_>)| {
+            let look = scene.viewport.look;
+            look.normal().is_some() && scene.brick == cuts.brick(look)
+        };
+        let left = left(scenes.iter().filter(is_apart).collect());
         for (_, scene) in scenes.iter_mut().filter(|(_, scene)| scene.normal().is_none()) {
             refine(scene, known, room(left, volumes.len() as u64, scene.brick));
         }
@@ -700,7 +731,7 @@ fn pages_for<'s, 'a: 's>(
 }
 
 /// What the view and the next steps need, in no particular order. With a `stand_in`, the details of
-/// a slice come first if they cost no more than a coarse picture, and that one is of this class.
+/// a slice come first if they cost less than a coarse picture, and that one is of this class.
 fn wants<'s, 'a>(
     scenes: &'s [Scene<'a>],
     next: &'s [Step<'a>],

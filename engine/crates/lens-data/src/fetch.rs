@@ -178,7 +178,7 @@ mod tests {
     #[test]
     fn a_run_holds_all_of_its_parts() {
         let part =
-            |number| Part { chunk: ChunkId { level: 0, index: [0; 5] }, number, place: None };
+            |number| Part { chunk: ChunkId { array: 0, index: [0; 5] }, number, place: None };
         let parts = vec![(part(1), 10..20), (part(0), 0..100)];
         let [run] = Run::join(parts, 0, 1000).try_into().unwrap();
         let (range, length, purpose) = run.into_request();

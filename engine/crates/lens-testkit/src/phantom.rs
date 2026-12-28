@@ -58,6 +58,8 @@ pub struct Recipe {
     pub no_data: Option<f64>,
     /// The chunks the data set pretends to have.
     pub chunk: UVec3,
+    /// Those in which it has level 0 once more, for slices across x, y and z.
+    pub across: [Option<UVec3>; 3],
 }
 
 impl Default for Recipe {
@@ -73,6 +75,7 @@ impl Default for Recipe {
             semantics: Semantics::Intensity,
             no_data: None,
             chunk: UVec3::splat(64),
+            across: [None; 3],
         }
     }
 }
@@ -114,7 +117,6 @@ impl Phantom {
             levels.push(coarser(recipe, geometry.size, factor, levels.first().unwrap()));
             geometries.push(geometry);
         }
-        let chunk = recipe.chunk;
         let info = SourceInfo {
             voxel: recipe.voxel,
             exact: true,
@@ -123,15 +125,26 @@ impl Phantom {
                 .into_iter()
                 .enumerate()
                 .map(|(number, geometry)| {
-                    let limited = chunk.min(geometry.size);
-                    let chunk = ChunkShape { x: limited.x, y: limited.y, z: limited.z, c: 1, t: 1 };
+                    let limited = |chunk: UVec3| {
+                        let UVec3 { x, y, z } = chunk.min(geometry.size);
+                        ChunkShape { x, y, z, c: 1, t: 1 }
+                    };
+                    let is_base = |_: &UVec3| number == 0;
+                    let across = recipe.across.map(|chunk| chunk.filter(is_base).map(limited));
                     let reduction = match (number, recipe.coarser, recipe.semantics) {
                         (0, ..) => Reduction::None,
                         (_, Coarser::Stride, _) => Reduction::Sample,
                         (_, Coarser::Reduce, Semantics::Labels) => Reduction::Mode,
                         (_, Coarser::Reduce, _) => Reduction::Mean,
                     };
-                    Level { geometry, chunk, container: None, reduction, computed: false }
+                    Level {
+                        geometry,
+                        chunk: limited(recipe.chunk),
+                        container: None,
+                        across,
+                        reduction,
+                        computed: false,
+                    }
                 })
                 .collect(),
             registration: Registration::Declared,

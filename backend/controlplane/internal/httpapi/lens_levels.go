@@ -47,6 +47,8 @@ type lensLevel struct {
 	stored int
 	factor *[3]int64
 	rule   coarse.Rule
+	// isFlat means that it is level 0 again, in chunks for slices across x or y.
+	isFlat bool
 }
 
 // lensRules are the ways to make a coarser level, by the names they have in multiscales[].type

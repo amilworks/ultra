@@ -12,7 +12,7 @@ import (
 // a document names.
 func (picture *lensPicture) findChunk(path string) (level lensLevel, index [5]int64, ok bool) {
 	for rule := range lensRules {
-		for _, level := range picture.levels(coarse.Rule(rule)) {
+		for _, level := range append(picture.levels(coarse.Rule(rule)), picture.across()...) {
 			if key, ok := strings.CutPrefix(path, level.path+"/"); ok {
 				index, ok = level.chunkIndex(key)
 				return level, index, ok
@@ -51,9 +51,17 @@ func lensBoxSize(size [5]int64) int64 {
 // memory is about what readChunk needs, the result included.
 func (picture *lensPicture) memory(level lensLevel) int64 {
 	needed := 2 * picture.chunkBytes(level.lensGrid)
-	if level.factor != nil {
+	switch {
+	case level.factor != nil:
 		_, _, band := picture.bandSize(level)
 		needed += band
+	case level.isFlat:
+		// Whole rows are read for a few samples of each, or whole planes if they are small.
+		rows, row := level.chunk[3], level.shape[4]*picture.number.Bytes()
+		if level.shape[3]*row <= lensShortRow {
+			rows = level.chunk[2] * level.shape[3]
+		}
+		needed += min(rows*row, lensBandBytes)
 	}
 	return needed
 }

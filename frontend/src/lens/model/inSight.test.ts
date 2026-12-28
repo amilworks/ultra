@@ -20,6 +20,7 @@ const slice = (frame: PlaneReport["frame"], slices: PlaneReport["slices"]): Plan
   frame,
   slices,
   edges: null,
+  fromVolume: false,
 });
 const look = (tile: Tile, plane: PlaneReport | null, cut = wholeCut(file)) => {
   const state = sessionFor(CELLS).session.state.get();

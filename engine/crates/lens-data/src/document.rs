@@ -49,12 +49,25 @@ pub struct Facts {
     pub no_data: Option<f64>,
     /// The first level that is not stored. The server computes it, and all after it, from level 0.
     pub computed_from: Option<u32>,
+    /// Where level 0 is there again for slices across x and y.
+    pub across: AcrossFacts,
     /// The pictures of a store that holds several.
     pub images: Vec<ImageRef>,
     /// Facts the interface discloses.
     pub notes: Vec<String>,
     /// Is there while the server still unpacks the file.
     pub preparing: Option<Preparing>,
+}
+
+/// Arrays with the samples of level 0 in chunks that are flat along one axis. Their paths are
+/// relative to the group of the picture.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AcrossFacts {
+    /// Flat along x.
+    pub x: Option<String>,
+    /// Flat along y.
+    pub y: Option<String>,
 }
 
 /// How far the server is with a file that it unpacks.

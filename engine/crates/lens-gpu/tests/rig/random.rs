@@ -7,6 +7,7 @@ use lens_core::{
     color::{ColorMap, Rgb},
     geometry::{Convention, SpaceFrame},
     glam::{DAffine3, DMat3, DQuat, DVec2, DVec3, UVec2, UVec3, uvec3},
+    source::ChunkShape,
     view::{
         Camera, ChannelColor, Interpolation, Look, Mixing, Projection, Slab, Stage, View,
         VolumeMode,
@@ -158,6 +159,7 @@ fn phantom(dice: &mut Dice) -> Phantom {
             _ => None,
         },
         chunk: UVec3::splat(64),
+        across: [None; 3],
     };
     let kind = dice.below(3);
     let bubble = DVec3::new(dice.unit(), dice.unit(), dice.unit());
@@ -186,6 +188,13 @@ fn phantom(dice: &mut Dice) -> Phantom {
         };
         if voxel == VoxelType::I16 { -label } else { label }
     });
+    // A third has chunks for slices across x and y, which are drawn from planes and not from cubes.
+    if seed.is_multiple_of(3) {
+        let level = &mut phantom.info.levels[0];
+        let ChunkShape { x, y, .. } = level.chunk;
+        let flat = |x, y| Some(ChunkShape { x, y, ..level.chunk });
+        level.across = [flat(x.min(8), y), flat(x, y.min(8)), None];
+    }
     // Half of those with three channels are pictures in colour.
     if channels == 3 && seed.is_multiple_of(2) {
         phantom.info.semantics = Semantics::Rgb;

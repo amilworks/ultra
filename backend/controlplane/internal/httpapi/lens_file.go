@@ -134,6 +134,10 @@ func (engine *lensEngine) describeFile(
 	if !picture.hasLevels(rule) && len(picture.computed(rule)) > 0 {
 		facts.ComputedFrom = 1
 	}
+	facts.Across = map[string]string{}
+	for _, level := range picture.across() {
+		facts.Across[strings.TrimPrefix(level.path, "across/")] = level.path
+	}
 	metadata, err := picture.metadata(rule)
 	if err != nil {
 		return lensDocument{}, err
@@ -213,6 +217,12 @@ func (engine *lensEngine) readFileObject(
 	level, index, ok := picture.findChunk(inPicture)
 	if !ok {
 		return "", nil, "", fs.ErrNotExist
+	}
+	if level.isFlat && picture.packed != nil {
+		if err := engine.flat.Acquire(ctx, 1); err != nil {
+			return "", nil, "", err
+		}
+		defer engine.flat.Release(1)
 	}
 	// What was made of an unproven file is not kept here either.
 	if level.factor != nil && file.job == nil {

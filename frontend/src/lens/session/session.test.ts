@@ -385,6 +385,18 @@ describe("the reading is taken", () => {
     expect(session.readings.reading.get()).toBeNull();
   });
 
+  it("out of what the volume has brought, if the slice is cut from that", () => {
+    const { session, engine } = open(SCAN, { across: 1 });
+    const [report] = reportOn(session).viewports;
+    for (const fromVolume of [false, true]) {
+      const plane = report.plane && { ...report.plane, fromVolume };
+      session.onReport(reportOn(session, { viewports: [{ ...report, plane }] }));
+      session.setPointer(MIDDLE);
+      session.setPointer(null);
+    }
+    expect(engine.probes.map(({ across }) => across)).toEqual([1, 2]);
+  });
+
   it("nowhere in a volume", () => {
     const { session } = open(SCAN, { view: "volume", isPointSet: true });
     session.setPointer(MIDDLE);

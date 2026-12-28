@@ -125,6 +125,9 @@ pub struct PlaneReport {
     pub slices: [u32; 2],
     /// What lies at the left, right, top and bottom edge in a patient.
     pub edges: Option<[Direction; 4]>,
+    /// Whether it is cut from what a volume has brought of level 0, and not from the chunks that
+    /// are there for slices across this axis. Only the usual chunks have been loaded then.
+    pub from_volume: bool,
 }
 
 /// The bricks of one channel in sight, at the wanted level.
@@ -274,6 +277,7 @@ pub(crate) fn describe(
                 frame: on_canvas(&sight.frame, scene.rect.min, ratio),
                 slices: sight.base_slices(&geometry).unwrap_or_default(),
                 edges: info.space.edges(sight.layout),
+                from_volume: scene.is_from_volume(),
             }),
             Sight::Volume(_) => None,
         },

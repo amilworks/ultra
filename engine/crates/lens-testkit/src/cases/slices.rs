@@ -29,6 +29,7 @@ pub(super) fn cases() -> Vec<Case> {
         labels(),
         colour_pictures(),
         screens(),
+        flat_chunks(),
     ];
     groups.into_iter().flatten().collect()
 }
@@ -656,5 +657,23 @@ fn screens() -> Vec<Case> {
             .with(|view| view.time = 1),
         Case::slice("reduced-2-pixels", large, [500.3, 38_000.7], Axis::Z, [99.2, 74.7, 0.0], 3.1)
             .on(112, 80, 2.0),
+    ]
+}
+
+/// Slices across images, each of which is a chunk, from the chunks that are there for them.
+fn flat_chunks() -> Vec<Case> {
+    let stack = |size: [u32; 3], across| {
+        let chunk = UVec3::new(size[0], size[1], 1);
+        let recipe = Recipe { chunk, across, ..recipe(VoxelType::U16, size) };
+        Phantom::new(&recipe, |at| 60_000.0 * rough_hills(at))
+    };
+    let across_x = stack([20, 100, 75], [Some(UVec3::new(8, 64, 64)), None, None]);
+    let across_y = stack([100, 20, 75], [None, Some(UVec3::new(64, 8, 64)), None]);
+    let window = [9000.3, 51_000.7];
+    vec![
+        Case::slice("flat-chunks-along-x", across_x, window, Axis::X, [13.0, 52.3, 40.2], 0.9),
+        // Three slices that are not all in one chunk.
+        Case::slice("flat-chunks-along-y", across_y, window, Axis::Y, [55.7, 8.0, 41.3], 0.8)
+            .with(|view| view.slab = Slab::of(3, Projection::Maximum)),
     ]
 }

@@ -272,7 +272,7 @@ describe("a file", () => {
     const world = build();
     await settle();
     const file = await show(world);
-    const question = world.engine.probe(0, [1, 2, 3], [0]);
+    const question = world.engine.probe(0, [1, 2, 3], 2, [0]);
     const picture = world.engine.capture();
     world.engine.close();
     for (const promise of [question, picture]) {
@@ -340,15 +340,15 @@ describe("a question", () => {
     await settle();
     await show(world);
     const [data] = world.datas;
-    const answer = world.engine.probe(0, [1, 2, 3], [0]);
+    const answer = world.engine.probe(0, [1, 2, 3], 2, [0]);
     const [asked] = data.all("probe");
-    expect(asked).toMatchObject({ time: 0, index: [1, 2, 3], channels: [0] });
+    expect(asked).toMatchObject({ time: 0, index: [1, 2, 3], across: 2, channels: [0] });
     const values = [{ code: "42", physical: 42 }];
     data.say({ kind: "values", id: asked.id, values });
     await expect(answer).resolves.toEqual(values);
 
     const controller = new AbortController();
-    const given = world.engine.probe(0, [1, 2, 3], [0], controller.signal);
+    const given = world.engine.probe(0, [1, 2, 3], 2, [0], controller.signal);
     controller.abort();
     await expect(given).rejects.toMatchObject(superseded);
     expect(data.kinds[data.kinds.length - 1]).toBe("cancel");
@@ -371,10 +371,11 @@ describe("a question", () => {
     const { engine } = world;
     for (const wrong of [12.7, -1, NaN, Infinity, 2 ** 32]) {
       for (const question of [
-        engine.probe(wrong, [0, 0, 0], [0]),
-        engine.probe(0, [wrong, 0, 0], [0]),
-        engine.probe(0, [0, 0, wrong], [0]),
-        engine.probe(0, [0, 0, 0], [0, wrong]),
+        engine.probe(wrong, [0, 0, 0], 2, [0]),
+        engine.probe(0, [wrong, 0, 0], 2, [0]),
+        engine.probe(0, [0, 0, wrong], 2, [0]),
+        engine.probe(0, [0, 0, 0], wrong, [0]),
+        engine.probe(0, [0, 0, 0], 2, [0, wrong]),
         engine.measure(wrong, { bins: 64 }),
         engine.measure(0, { bins: wrong }),
         engine.contrast(wrong),
@@ -511,7 +512,7 @@ describe("a question", () => {
     const world = build();
     await settle();
     await show(world);
-    const answer = world.engine.probe(0, [1, 2, 3], [0]);
+    const answer = world.engine.probe(0, [1, 2, 3], 2, [0]);
     const [first] = world.datas;
     const [asked] = first.all("probe");
     // It has nothing to do with the renderer.
@@ -889,7 +890,7 @@ describe("a data worker that has grown with a file", () => {
     const promise = engine.open(document_);
     old.say({ kind: "opened", file: fileOf(old), opened });
     await promise;
-    const answers = [engine.probe(0, [1, 2, 3], [0]), engine.probe(0, [4, 5, 6], [0])];
+    const answers = [engine.probe(0, [1, 2, 3], 2, [0]), engine.probe(0, [4, 5, 6], 2, [0])];
     // This one goes to the other worker.
     engine.contrast(1).catch(() => undefined);
     const [first, second] = old.all("probe");

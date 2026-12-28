@@ -26,6 +26,11 @@ The control plane reads NIfTI, FreeSurfer, TIFF, PNG and JPEG itself, in pure Go
 - **Coarser levels are computed from level 0**, chunk by chunk, by the rule of
   `docs/picture.md`: the average of all samples that a sample covers. They are the same
   numbers that the engine's own writer would store, bit by bit, which a test checks.
+- **Level 0 comes a second and a third time**, in chunks that are flat across x and across y. In
+  most files a chunk is an image or a tile of one. A slice across x has a line of each, so without
+  other chunks all of a stack would travel for it. The numbers are those of the file here, too. It
+  is done for volumes from 32 MiB on. At 200 Mbit/s a smaller one is there as a whole after about a
+  second, and then every slice of it is there at once, also without the server.
 - **Labels are never averaged.** There is a second set of levels with the most frequent label.
   A file rarely says whether its numbers are labels, so the request says it:
   `?semantics=labels`. Then the levels that a file has itself are not used either, because nobody
@@ -57,6 +62,18 @@ The control plane reads NIfTI, FreeSurfer, TIFF, PNG and JPEG itself, in pure Go
 - With HTTP/1.1 a browser has six connections to a server. Where a picture needs six chunks of the
   smallest level or more, as a large stack does beside its volume, they take all of them, and the
   slice waits until the first one is ready. With HTTP/2 it does not.
+- The first slice across x or y of a stack with 1024 × 1024 × 300 samples of 16 bits needs 6 MB
+  instead of 630 MB. The next eight are 5 MB more, so whoever goes on needs the server, as for
+  slices across z.
+- What is packed can only be unpacked in whole strips or tiles. In most TIFF files a strip is as
+  wide as the image, so a slice across x needs all of them, and one across y needs one of each
+  image. There is no room to keep those of many people. So the chunks are deep enough for a strip to
+  be unpacked no more than four or five times until somebody has seen every slice that it is in. If
+  six people go through all slices of a large stack as fast as they come, that takes up to five
+  times as much of the processors as if each of them loads the whole stack. No more than half of the
+  processors work at such chunks, so that everybody else goes on.
+- For other slices all images travel. So they do for those of an OME-Zarr store whose chunks are
+  images, because stores are sent as they are.
 - It also needs memory: 384 MiB for parts that it keeps, 256 MiB to compute and to send,
   512 MiB for the decoders of PNG and JPEG, and up to 300 MiB for where the samples of TIFF files
   lie. Clients that read slowly hold only what is sent to them, and those that read nothing for no

@@ -41,6 +41,9 @@ export interface SourceLevel {
   chunk: ChunkShape;
   /** What holds several of them and arrives as a whole if most are needed, if there is such. */
   container: ChunkShape | null;
+  /** Chunks in which the same samples are there again for slices across x, y and z. `null` if such
+   * a slice is cut from the others. */
+  across: [ChunkShape | null, ChunkShape | null, ChunkShape | null];
   reduction: Reduction;
   /** Whether the server computes it from a stack when somebody asks for a part. */
   computed: boolean;
@@ -371,6 +374,9 @@ export interface PlaneReport {
   slices: Vec2;
   /** What lies at the left, right, top and bottom edge. */
   edges: [Direction, Direction, Direction, Direction] | null;
+  /** Whether it is cut from what the volume has brought of level 0, and not from the chunks that
+   * are there for slices across this axis. Only the usual chunks have been loaded then. */
+  fromVolume: boolean;
 }
 
 /** The bricks of one channel in sight. */
@@ -602,7 +608,15 @@ export type DataCommand =
       fetches: number;
     }
   | { kind: "close" }
-  | { kind: "probe"; id: number; time: number; index: Vec3; channels: number[] }
+  /** It is read from the chunks that slices across the axis `across` are cut from: 0, 1 or 2. */
+  | {
+      kind: "probe";
+      id: number;
+      time: number;
+      index: Vec3;
+      across: number;
+      channels: number[];
+    }
   | { kind: "measure"; id: number; channel: number; bins: number; range: DisplayWindow | null }
   /** A glance looks at a few places only, for the first picture. */
   | { kind: "contrast"; id: number; channel: number; isGlance: boolean }

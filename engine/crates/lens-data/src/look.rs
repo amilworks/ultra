@@ -80,6 +80,7 @@ pub(crate) struct Sample {
 /// Every n-th sample of one channel in some chunks.
 #[derive(Debug, Default)]
 pub(crate) struct Look {
+    level: usize,
     /// Every how many-th sample is taken.
     step: usize,
     /// In the order in which they were asked for, whichever chunk arrives first.
@@ -115,7 +116,7 @@ impl Look {
         // An odd step does not come by the same columns again in every row.
         let step = there.div_ceil(samples.max(1)) | 1;
         let step = usize::try_from(step).unwrap_or(usize::MAX);
-        (chunks, Self { step, parts })
+        (chunks, Self { level: grid.level as usize, step, parts })
     }
 
     pub(crate) fn add(&mut self, chunk: &Samples<'_>) {
@@ -139,8 +140,8 @@ impl Look {
     }
 
     /// The level it looks at.
-    pub(crate) fn level(&self) -> usize {
-        self.parts.first().map_or(0, |part| part.chunk.level as usize)
+    pub(crate) const fn level(&self) -> usize {
+        self.level
     }
 
     /// Divides each chunk into places of the same size. Samples with one of these codes are left out.

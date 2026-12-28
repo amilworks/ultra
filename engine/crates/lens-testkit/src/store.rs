@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, fs, path::Path};
 
 use lens_core::{
-    Reduction, Semantics, VoxelType,
+    Axis, Level, Reduction, Semantics, VoxelType,
     glam::{DVec3, UVec3},
 };
 use lens_cpu::Samples as _;
@@ -13,6 +13,9 @@ use crate::{Phantom, phantom::positions};
 
 /// Where the store is, relative to the document.
 const STORE: &str = "lens/store/phantom/";
+
+/// Where level 0 is once more, in chunks for slices across x, y and z.
+const ACROSS: [&str; 3] = ["across/x", "across/y", "across/z"];
 
 impl Phantom {
     /// The metadata files of the store by their path in it.
@@ -25,10 +28,24 @@ impl Phantom {
             "attributes": { "ome": self.picture() },
         });
         files.insert("zarr.json".to_owned(), group.to_string());
-        for level in 0..self.info.levels.len() {
-            files.insert(format!("{level}/zarr.json"), self.array(level).to_string());
+        for (path, _, level) in self.arrays() {
+            files.insert(format!("{path}/zarr.json"), self.array(&level).to_string());
         }
         files
+    }
+
+    /// The arrays of the store: their paths in it, the numbers of their levels, and their chunks.
+    fn arrays(&self) -> Vec<(String, u32, Level)> {
+        let base = self.info.levels.first().unwrap();
+        let levels = (0..).zip(&self.info.levels).map(|(n, level)| (n.to_string(), n, *level));
+        let cut = |(axis, path): (_, &str)| (path.to_owned(), 0, base.cut_across(Some(axis)));
+        levels.chain(self.across().map(cut)).collect()
+    }
+
+    /// The axes across which slices have chunks of their own, and where these are.
+    fn across(&self) -> impl Iterator<Item = (Axis, &'static str)> {
+        let own = self.info.levels.first().unwrap().across;
+        Axis::ALL.into_iter().zip(ACROSS).filter(move |(axis, _)| own[axis.index()].is_some())
     }
 
     /// The document of `docs/wire.md`. Its `ultra` block says what OME-Zarr has no place for,
@@ -67,6 +84,7 @@ impl Phantom {
                 },
                 "channels": channels.collect::<Vec<_>>(),
                 "no_data": info.no_data,
+                "across": self.across().collect::<BTreeMap<_, _>>(),
             },
         });
         document.to_string()
@@ -77,13 +95,13 @@ impl Phantom {
     pub fn chunk_paths(&self) -> Vec<String> {
         let channels = self.info.channels.len();
         let mut paths = Vec::new();
-        for (number, level) in self.info.levels.iter().enumerate() {
+        for (array, _, level) in self.arrays() {
             let chunks = level.chunks_touched(UVec3::ZERO, level.geometry.size);
             for (time, channel) in
                 (0..self.info.times).flat_map(|time| (0..channels).map(move |c| (time, c)))
             {
                 for UVec3 { x, y, z } in positions(chunks) {
-                    paths.push(format!("{number}/c/{time}/{channel}/{z}/{y}/{x}"));
+                    paths.push(format!("{array}/c/{time}/{channel}/{z}/{y}/{x}"));
                 }
             }
         }
@@ -96,11 +114,10 @@ impl Phantom {
     /// garbage here, so that a reader that uses it is found out.
     #[must_use]
     pub fn chunk(&self, path: &str) -> Option<Vec<u8>> {
-        let (level, place) = path.split_once("/c/")?;
+        let (array, place) = path.split_once("/c/")?;
         let place: Vec<u32> = place.split('/').map(|n| n.parse().ok()).collect::<Option<_>>()?;
         let &[time, channel, z, y, x] = place.as_slice() else { return None };
-        let number: u32 = level.parse().ok()?;
-        let level = self.info.levels.get(number as usize)?;
+        let (_, number, level) = self.arrays().into_iter().find(|(path, ..)| path == array)?;
         let (size, chunk) = (level.geometry.size, level.chunk_size());
         let chunks = level.chunks_touched(UVec3::ZERO, size);
         let coord = UVec3::new(x, y, z);
@@ -185,10 +202,9 @@ impl Phantom {
         }
     }
 
-    /// The metadata of the array that holds a level.
-    fn array(&self, level: usize) -> Value {
+    /// The metadata of an array with the samples of a level in its chunks.
+    fn array(&self, level: &Level) -> Value {
         let info = &self.info;
-        let level = info.levels.get(level).unwrap();
         let (size, chunk) = (level.geometry.size, level.chunk_size());
         json!({
             "zarr_format": 3,

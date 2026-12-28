@@ -74,7 +74,7 @@ appears only in the two web crates.
    coarsest level first, so there is always something to show, then the wanted level from
    the centre outwards. Where there are many levels, one in between comes before the wanted
    one, but not for a slice of a stack if the server would have to compute more than half as much
-   of it as there is of the wanted one. A slice whose wanted level costs no more than the coarsest
+   of it as there is of the wanted one. A slice whose wanted level costs less than the coarsest
    begins with the wanted one until somebody has moved, and while it plays through time alone. If
    the server has yet to compute the coarsest level of a stack, a slice of level 0 does not wait
    for it.
@@ -118,9 +118,10 @@ The engine asks for no more than it may take on the machine it runs on. The numb
 | 16 GB of memory or more | 1024 MiB | 16 MiB | 128 MiB | up to 6 |
 
 On a phone, slices beside each other need no more than these 160 MiB of the file either, unless it
-has no coarser levels or somebody asks for all of them. They load more than they need in a window
-that keeps nothing, such as a private one. There the images that the data workers have no room for
-are asked for again.
+has no coarser levels or somebody asks for all of them. This matters where a slice across x or y
+needs all images of a large stack, as in most OME-Zarr stores. They load more than they need in a
+window that keeps nothing, such as a private one. There the images that the data workers have no
+room for are asked for again.
 
 Data that does not fit is shown at the level that does, and the report says so. A picture
 never fails because a file is large. For a moment more may be under way than the table allows:

@@ -260,6 +260,11 @@ impl Timeline {
         self.scrubs_until
     }
 
+    /// Whether the last step of a view that plays came without its details.
+    pub(crate) fn is_late(&self) -> bool {
+        self.is_late
+    }
+
     /// Decides what to draw: the newest moment that `is_whole`. While there is none, what is on
     /// screen stays for a while. After that holes are better than an old picture.
     ///

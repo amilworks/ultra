@@ -352,8 +352,8 @@ const handle = (command: DataCommand) => {
   const job = MAIN_THREAD_JOBS + command.id;
   switch (command.kind) {
     case "probe": {
-      const [x, y, z] = command.index;
-      file.reader.probe(job, command.time, x, y, z, Uint32Array.from(command.channels));
+      const { time, index, across, channels } = command;
+      file.reader.probe(job, time, Uint32Array.from(index), across, Uint32Array.from(channels));
       break;
     }
     case "measure": {

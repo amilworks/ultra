@@ -1,5 +1,5 @@
 /** The samples that a picture on the stage shows, to ask for a window that fits them. */
-import type { InSight, Report, Vec2, Vec3 } from "../engine/protocol";
+import type { InSight, Look, Report, Vec2, Vec3 } from "../engine/protocol";
 import type { Tile } from "./layout";
 import { placeAt, viewportOf } from "./overlay";
 import { AXES, EDGE, sampleAt, type LensFile } from "./source";
@@ -43,6 +43,15 @@ export const inSight = (
  * z is there before, from the file as it is. */
 export const waitsForLevels = ({ opened }: LensFile): boolean =>
   opened.info.levels.some(({ computed }) => computed);
+
+/** The slices that are there before those levels. The server may cut some across x and y from the
+ * file as well. */
+export const slicesBeforeLevels = (file: LensFile): Look[] => {
+  if (!waitsForLevels(file)) return [];
+  const [{ across }] = file.opened.info.levels;
+  const isThere = { z: true, y: across[1] !== null, x: across[0] !== null };
+  return (["z", "y", "x"] as const).filter((look) => isThere[look]);
+};
 
 /** The slice across z that a file opens with, as it is in the file. */
 export const firstSlice = ({ opened, size: [width, height] }: LensFile): InSight => {

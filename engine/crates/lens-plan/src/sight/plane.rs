@@ -56,37 +56,42 @@ impl PlaneSight<'_> {
         (self.footprint(level) * NEARLY).cmple(DVec2::splat(DETOUR)).all()
     }
 
-    /// Samples in the chunks that a viewport of this size needs of a level, on average over all
-    /// places. With those that are in sight, the level would change while somebody drags a slice.
-    fn usual_cost(&self, level: &Level) -> f64 {
+    /// Samples in the chunks that a viewport of this size needs of a level, cut into such bricks,
+    /// on average over all places. With those that are in sight, the level would change while
+    /// somebody drags a slice.
+    fn usual_cost(&self, level: &Level, brick: BrickShape) -> f64 {
         let (PlaneFrame { du, dv, .. }, pixels) = (self.frame, self.extent.device());
         let slab = self.layout.normal.unit() * self.slab.slices.as_dvec3();
         let seen = ((du * pixels.x + dv * pixels.y).abs() + slab) / level.geometry.scale;
         // The chunks at its edges count as a whole.
-        let touched = seen.max(DVec3::ONE) - 1.0 + level.chunk_size().as_dvec3();
+        let chunk = level.cut_across(brick.normal()).chunk_size();
+        let touched = seen.max(DVec3::ONE) - 1.0 + chunk.as_dvec3();
         touched.min(level.geometry.size.as_dvec3()).element_product()
     }
 
     /// Whether level 0 is less to load than this one, which the server would have to compute. It
     /// does so in boxes that hold many slices each.
-    pub(super) fn prefers_base(&self, level: u32) -> bool {
+    pub(super) fn prefers_base(&self, level: u32, brick: BrickShape) -> bool {
         let levels = &self.info.levels;
         levels.first().zip(levels.get(level as usize)).is_some_and(|(base, other)| {
             other.computed
                 && self.is_near(&base.geometry)
-                && self.usual_cost(base) < self.usual_cost(other)
+                && self.usual_cost(base, brick) < self.usual_cost(other, brick)
         })
     }
 
-    /// Whether the level in between does not pay, because the server would have to compute more than
-    /// half as much of it as there is of the wanted one.
-    pub(super) fn is_straight(&self, levels: &[InSight]) -> bool {
+    /// Whether the level in between does not pay, because it is more than half as much to load as
+    /// the wanted one. That happens if the server would have to compute it, or if only the wanted
+    /// one has chunks for such slices.
+    pub(super) fn is_straight(&self, levels: &[InSight], brick: BrickShape) -> bool {
         let find = |wanted| {
             let at = stages(levels.len()).find(|(purpose, _)| *purpose == wanted)?.1;
             self.info.levels.get(levels.get(at)?.level as usize)
         };
         find(Purpose::Preview).zip(find(Purpose::Wanted)).is_some_and(|(preview, wanted)| {
-            preview.computed && 2.0 * self.usual_cost(preview) > self.usual_cost(wanted)
+            let is_flat = wanted.cut_across(brick.normal()) != *wanted;
+            (preview.computed || is_flat)
+                && 2.0 * self.usual_cost(preview, brick) > self.usual_cost(wanted, brick)
         })
     }
 

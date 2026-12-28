@@ -189,6 +189,21 @@ fn small_things_that_no_average_shows_keep_the_level() {
     }
 }
 
+/// They share its bricks, so there is still room for a level that just fits.
+#[test]
+fn slices_that_are_cut_from_a_volume_leave_it_its_memory() {
+    let content = hidden(|key| UVec3::from(key.coord).cmplt(UVec3::new(10, 10, 16)).all());
+    let info = with_flat_chunks(cube(1));
+    let mut sim = simulate(info, &[Look::Volume], limits(1024), content);
+    sim.rush(|_| {});
+    assert_eq!(sim.volume(), (State::Complete, 0));
+    sim.planner.set_stage(stage(&[Look::Volume, Look::X, Look::Y]));
+    sim.rush(|sim| {
+        let shown = [0, 1, 2].map(|at| (sim.report(at).state, sim.report(at).detail.level));
+        assert_eq!(shown, [(State::Complete, 0); 3]);
+    });
+}
+
 /// All of a level is loaded, in all channels, before it is known that nothing is there.
 #[test]
 fn a_level_with_more_than_eight_times_the_memory_is_not_tried() {

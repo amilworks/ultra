@@ -1,7 +1,8 @@
 //! Sources and views that several tests share.
 
 use lens_core::{
-    ChannelInfo, Level, LevelGeometry, Reduction, Semantics, SourceInfo, Space, VoxelType, Window,
+    Axis, ChannelInfo, Level, LevelGeometry, Reduction, Semantics, SourceInfo, Space, VoxelType,
+    Window,
     camera::Extent,
     color::Rgb,
     glam::{DVec2, DVec3, UVec2, UVec3},
@@ -28,6 +29,7 @@ pub(crate) fn source(size: UVec3, factors: &[UVec3]) -> SourceInfo {
                 geometry: LevelGeometry::averaged(size, factor),
                 chunk,
                 container: None,
+                across: [None; 3],
                 reduction: if factor == UVec3::ONE { Reduction::None } else { Reduction::Mean },
                 computed: false,
             })
@@ -51,6 +53,18 @@ pub(crate) fn computed(size: UVec3, factors: &[UVec3]) -> SourceInfo {
         let (edge, depth) = if level.computed { (128, 32) } else { (256, 1) };
         level.chunk = ChunkShape { x: edge, y: edge, z: depth, c: 1, t: 1 };
     }
+    info
+}
+
+/// The same with level 0 once more in chunks for slices across x and y.
+pub(crate) fn with_flat_chunks(mut info: SourceInfo) -> SourceInfo {
+    let flat = |axis: Axis| {
+        let mut edges = UVec3::splat(256);
+        edges[axis.index()] = 8;
+        let UVec3 { x, y, z } = edges.min(info.size());
+        Some(ChunkShape { x, y, z, c: 1, t: 1 })
+    };
+    info.levels[0].across = [flat(Axis::X), flat(Axis::Y), None];
     info
 }
 

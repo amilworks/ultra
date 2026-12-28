@@ -1442,7 +1442,7 @@ fn a_look_finds_the_place_of_a_code() {
         for chunk in needed {
             let [t, _, z, y, x] = chunk.index;
             let bytes = &host.store[&format!("0/c/{t}/{z}/{y}/{x}")];
-            let data_type = host.reader.dataset.levels[0].meta.data_type;
+            let data_type = host.reader.dataset.arrays[0].meta.data_type;
             look.add(&Samples { info, grid, chunk, data_type, bytes, is_fill: false });
         }
         let places = look.places(&[]);

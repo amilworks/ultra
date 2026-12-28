@@ -60,6 +60,12 @@ impl BrickShape {
         self.log2()[self.last.index()] == 0
     }
 
+    /// The axis across a slice. `None` for a brick that is thicker.
+    #[must_use]
+    pub fn normal(self) -> Option<Axis> {
+        self.is_planar().then_some(self.last)
+    }
+
     /// The edge lengths in the order of memory.
     #[must_use]
     pub fn stored_size(self) -> UVec3 {
@@ -373,10 +379,10 @@ mod tests {
             assert_eq!(shape.stored_size(), UVec3::new(256, 256, 1));
             assert_eq!(shape.size()[normal.index()], 1);
             assert_eq!(shape.order()[2], normal);
-            assert!(shape.is_planar());
+            assert_eq!(shape.normal(), Some(normal));
         }
         let flat = BrickShape::from_log2(6, 6, 3).unwrap();
-        assert_eq!((flat.stored_size(), flat.is_planar()), (UVec3::new(64, 64, 8), false));
+        assert_eq!((flat.stored_size(), flat.normal()), (UVec3::new(64, 64, 8), None));
     }
 
     #[test]

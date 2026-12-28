@@ -68,6 +68,13 @@ func (picture *lensPicture) metadata(rule coarse.Rule) (map[string]string, error
 		}
 		files[level.path+"/"+lensGroupFile] = string(array)
 	}
+	for _, level := range picture.across() {
+		array, err := json.Marshal(picture.arrayMetadata(level))
+		if err != nil {
+			return nil, err
+		}
+		files[level.path+"/"+lensGroupFile] = string(array)
+	}
 	multiscale := object{"axes": axes, "datasets": datasets}
 	if len(levels) > 1 && isKnown {
 		if picture.hasLevels(rule) {

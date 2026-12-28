@@ -203,6 +203,43 @@ fn the_server_says_which_levels_it_computes() {
     }
 }
 
+/// Whatever is wrong with them, the picture is shown without them.
+#[test]
+fn level_0_is_taken_from_other_chunks_only_if_they_have_the_same_samples() {
+    let attributes = json!({"multiscales": [{
+        "axes": ["z", "y", "x"], "datasets": [{"path": "0"}, {"path": "1"}],
+    }]});
+    let across = |shape: [u64; 3], dtype: &str| {
+        let arrays = [
+            ("a/0", array_v2(&[40, 1000, 1024], &[1, 1000, 1024], "<u2")),
+            ("a/1", array_v2(&[20, 500, 512], &[1, 500, 512], "<u2")),
+            ("a/flat/y", array_v2(&shape, &[256, 8, 256], dtype)),
+        ];
+        let ultra = json!({"across": {"x": "nowhere", "y": "flat/y"}});
+        let mut document = document(json!({}), &arrays, ultra);
+        document.metadata.insert("a/.zattrs".to_owned(), attributes.to_string());
+        document.image = "a".to_owned();
+        let dataset = Dataset::open(&document).unwrap();
+        let info = dataset.info();
+        assert_eq!((info.levels.len(), info.levels[1].across), (2, [None; 3]));
+        let array = |level, normal| dataset.arrays[dataset.array(level, normal)].path.clone();
+        for level in [0, 1] {
+            for normal in [Some(lens_core::Axis::X), Some(lens_core::Axis::Z), None] {
+                assert_eq!(array(level, normal), format!("a/{level}"));
+            }
+        }
+        assert_eq!(array(1, Some(lens_core::Axis::Y)), "a/1");
+        (info.levels[0].across, array(0, Some(lens_core::Axis::Y)))
+    };
+    let chunk = ChunkShape { x: 256, y: 8, z: 40, c: 1, t: 1 };
+    let flat = ([None, Some(chunk), None], "a/flat/y".to_owned());
+    assert_eq!(across([40, 1000, 1024], "<u2"), flat);
+    assert_eq!(across([40, 1000, 1024], ">u2"), flat, "whatever the order of its bytes");
+    let none = ([None; 3], "a/0".to_owned());
+    assert_eq!(across([39, 1000, 1024], "<u2"), none);
+    assert_eq!(across([40, 1000, 1024], "<i2"), none);
+}
+
 #[test]
 fn a_level_that_does_not_fit_is_left_out() {
     let datasets = json!([{"path": "0"}, {"path": "no"}, {"path": "1"}, {"path": "neither"}]);
@@ -235,7 +272,7 @@ fn axes_without_known_names_go_by_type_or_are_said() {
     assert!(dataset.notes().contains(&"axis:as-channels".to_owned()));
 
     let dataset = opened_axes(&[("QQ", "", None), ("y", "", None), ("x", "", None)], &[1, 5, 6]);
-    assert_eq!(dataset.unwrap().levels[0].roles, [Role::Fixed, Role::Y, Role::X]);
+    assert_eq!(dataset.unwrap().arrays[0].roles, [Role::Fixed, Role::Y, Role::X]);
 
     for (names, shape) in [
         (
@@ -254,7 +291,7 @@ fn axes_without_known_names_go_by_type_or_are_said() {
 fn columns_may_be_stored_before_rows() {
     let dataset = opened_axes(&[("x", "space", None), ("y", "space", None)], &[60, 50]).unwrap();
     assert_eq!(dataset.info().size(), UVec3::new(60, 50, 1));
-    assert_eq!(dataset.levels[0].dimension(Role::X), Some(0));
+    assert_eq!(dataset.arrays[0].dimension(Role::X), Some(0));
 }
 
 /// The spacing and the unit of a stack, and what is said about them. Its rows and columns are
@@ -580,5 +617,5 @@ fn zarr_3_with_version_0_5_is_understood() {
     let dataset = Dataset::open(&document).unwrap();
     assert_eq!(dataset.info().size(), UVec3::new(400, 300, 1));
     assert_eq!(dataset.info().levels[0].chunk.x, 400, "a chunk ends where the data ends");
-    assert_eq!(dataset.levels[0].path, "A/1/s0");
+    assert_eq!(dataset.arrays[0].path, "A/1/s0");
 }

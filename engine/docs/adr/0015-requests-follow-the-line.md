@@ -35,7 +35,8 @@ the server is.
   the next steps of a view that plays. These have a quarter of what is otherwise on its way, and at
   least one request. But all of it is read from the same disk, and every viewport waits for its
   first parts. So with `n` viewports, details for which the server reads more than `1 / (n + 1)` of
-  what it reads for the first parts come after these.
+  what it reads for the first parts come after these. For a slice across x it reads whole rows,
+  however little of them it sends.
 - The server computes smaller levels in boxes that hold 32 slices of most stacks. A slice of level 0
   may be less to load than its part of these boxes, and is shown instead. But whoever goes from
   slice to slice needs the next ones, too. If they are at the next one before level 0 can be there,
@@ -71,8 +72,11 @@ the server is.
   other axes. Long blocks give way to them, too, or each would come too late. No slice counts as one
   that somebody stays at: the next one matters more than the rest of it. The step before stays until
   the next one has no holes, and for up to half a second until that has all its details. If this was
-  not enough once, the steps come without them until one has them in time. Another slice that somebody
-  takes meanwhile does not wait for them.
+  not enough once, the steps come without them until one has them in time. Until then, a viewport
+  loads the rest of a step only if it is little, or once the next step has all that it needs there.
+  Details that cost more than a coarse picture wait at least until the next step has that one, or
+  even a few of them would hold up every step. Another slice that somebody takes meanwhile does not
+  wait for the details either.
 - A volume that is mostly empty gets a [finer level](../../crates/lens-plan/src/planner/sparse.rs)
   than its size allows. That one is loaded only while nobody waits for anything else, and its
   requests end as soon as somebody does. So the next slice and the next time point come hardly
@@ -90,8 +94,8 @@ the server is.
 - What becomes urgent is seen soon, and is sharp soon. With 1024 × 1024 × 192 samples in four
   viewports at 50 Mbit/s, a slice that somebody clicks on while the volume is loading is sharp
   after 1.2 s at most (20 s when it waited for the blocks of the volume). On average, the volume
-  is there as early as before. A slice along another axis needs a piece of every image, and is
-  sharp only when all of them are there.
+  is there as early as before. A slice along another axis is sharp only when all images are there, if
+  the file has no other chunks for it.
 - Small cubes bring many slices at once. With 512³ samples in cubes of 64, those of one slice take
   5.4 s at 50 Mbit/s. It is sharp after 7 s (12 to 16 s when its blocks gave way to the slices
   beside it).
@@ -113,6 +117,9 @@ the server is.
 - At 200 Mbit/s, a time series with 1024 × 1024 samples in two channels and 60 time points plays
   two and a half times in 20 s, and is always sharp. If it did not wait for details it would need
   only 15 s, at 10 steps a second, but change between coarse and sharp 22 times.
+- At 100 Mbit/s, 40 time points of a stack with 512 × 512 × 100 samples play in 4.3 s in four
+  viewports, where not all details come in time. It took 7.8 s when those of one step shared the
+  line with the next steps.
 - The first step along another axis than the last one may be coarse for longer. With 1024 × 1024 ×
   40 samples at 200 time points and 50 Mbit/s, the next time point is sharp after 0.8 s if somebody
   takes it a second after another slice. If both axes had the same share of the line it would be

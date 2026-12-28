@@ -159,8 +159,12 @@ export class LensSession {
       SessionEngine,
       "probe" | "measure" | "contrast" | "contrastInSight" | "otsu"
     > = {
-      probe: (time, index, channels, signal) =>
-        this.hear((until) => engine.probe(time, index, channels, until), signal),
+      probe: (time, index, across, channels, signal) => {
+        const isFromVolume = viewportOf(this.report.get(), across)?.plane?.fromVolume;
+        // The volume loads the chunks that slices across z are cut from.
+        const like = isFromVolume ? 2 : across;
+        return this.hear((until) => engine.probe(time, index, like, channels, until), signal);
+      },
       measure: (channel, question, signal) =>
         this.hear((until) => engine.measure(channel, question, until), signal),
       contrast: (channel, question, signal) =>

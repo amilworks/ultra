@@ -127,7 +127,7 @@ impl Store {
             for y in 0..ny {
                 for x in 0..nx {
                     let place = u64::from((z * ny + y) * nx + x);
-                    reader.probe(place, 0, UVec3::new(x, y, z), &[0]);
+                    reader.probe(place, 0, UVec3::new(x, y, z), None, &[0]);
                 }
             }
         }

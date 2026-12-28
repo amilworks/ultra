@@ -14,7 +14,7 @@ use std::{
     rc::Rc,
 };
 
-use lens_core::{BlockRequest, Failure, SourceInfo, Window, glam::UVec3, num};
+use lens_core::{Axis, BlockRequest, Failure, SourceInfo, Window, glam::UVec3, num};
 
 use crate::{
     block::Builder,
@@ -150,11 +150,12 @@ struct Task {
 #[derive(Debug)]
 pub struct Reader {
     dataset: Dataset,
+    /// One for each array.
     grids: Vec<Grid>,
-    /// Plain bytes in the blocks of the containers of each level: what the settings say, until
-    /// a table has told. All chunks of a level were written in the same way.
+    /// Plain bytes in the blocks of the containers of each array: what the settings say, until
+    /// a table has told. All chunks of an array were written in the same way.
     blocks: Vec<u64>,
-    /// For each level the sample that stands for what was not stored, little-endian.
+    /// For each array the sample that stands for what was not stored, little-endian.
     fills: Vec<Vec<u8>>,
     limits: ReaderLimits,
     /// How far apart the parts of a fetch may be: [`GAP`], but tests have smaller files.
@@ -193,9 +194,9 @@ impl Reader {
     /// A reader for a data set.
     #[must_use]
     pub fn new(dataset: Dataset, limits: ReaderLimits) -> Self {
-        let grids =
-            (0..).zip(&dataset.levels).map(|(level, array)| Grid::new(level, array)).collect();
-        let fills = dataset.levels.iter().map(|array| {
+        let grids = (0..).zip(&dataset.arrays);
+        let grids = grids.map(|(number, array)| Grid::new(number, dataset.level(number), array));
+        let fills = dataset.arrays.iter().map(|array| {
             let meta = &array.meta;
             let mut fill = meta.fill.get(..meta.data_type.size()).unwrap_or_default().to_vec();
             if meta.big_endian {
@@ -203,12 +204,12 @@ impl Reader {
             }
             fill
         });
-        let blocks = dataset.levels.iter().map(|array| array.meta.block.unwrap_or_default());
+        let blocks = dataset.arrays.iter().map(|array| array.meta.block.unwrap_or_default());
         Self {
             fills: fills.collect(),
             blocks: blocks.collect(),
+            grids: grids.collect(),
             dataset,
-            grids,
             limits,
             gap: GAP,
             came: 0,
@@ -243,8 +244,8 @@ impl Reader {
     /// Asks for a block. `job` names the request in the answer. Requests are served by
     /// `rank`, from 0 up, and those of the same rank in the order in which they were made.
     pub fn read(&mut self, job: u64, rank: u8, request: BlockRequest) {
-        let level = request.key.level as usize;
-        let started = self.dataset.levels.get(level).zip(self.grids.get(level));
+        let number = self.dataset.array(request.key.level, request.brick.normal());
+        let started = self.dataset.arrays.get(number).zip(self.grids.get(number));
         let started = started.and_then(|(array, grid)| {
             let builder = Builder::new(self.info(), grid, array.meta.data_type, request)?;
             let chunks = grid.chunks(builder.region()).into_iter().collect();
@@ -253,10 +254,18 @@ impl Reader {
         self.start(job, rank, started);
     }
 
-    /// Asks for the stored values of one sample of level 0 in several channels. Somebody is
-    /// waiting for them, so nothing is more urgent.
-    pub fn probe(&mut self, job: u64, time: u32, index: UVec3, channels: &[u32]) {
-        let grid = self.grids.first();
+    /// Asks for the stored values of one sample of level 0 in several channels. They come out of
+    /// what slices across this axis are cut from. Somebody is waiting for them, so nothing is more
+    /// urgent.
+    pub fn probe(
+        &mut self,
+        job: u64,
+        time: u32,
+        index: UVec3,
+        across: Option<Axis>,
+        channels: &[u32],
+    ) {
+        let grid = self.grids.get(self.dataset.array(0, across));
         let started = grid.and_then(|grid| Probe::new(self.info(), grid, time, index, channels));
         self.start(job, 0, started.map(|(chunks, probe)| (chunks, Goal::Values(probe))));
     }
@@ -293,7 +302,7 @@ impl Reader {
     /// There is none for labels and photographs, for a channel without any value, and for chunks
     /// that are too large to be read only for this.
     pub fn otsu(&mut self, job: u64, time: u32, channel: u32) {
-        let finest = self.dataset.levels.first().map(|level| level.meta.data_type);
+        let finest = self.dataset.arrays.first().map(|level| level.meta.data_type);
         let Some(data_type) = finest.filter(|_| time < self.info().times) else {
             return self.start(job, LOOK_RANK, None);
         };
@@ -351,7 +360,7 @@ impl Reader {
     fn supply(&mut self, rank: u8, wanted: &[ChunkId]) {
         let mut to_fetch: BTreeMap<ObjectId, Vec<(ChunkId, usize)>> = BTreeMap::new();
         for &chunk in wanted {
-            let Some(grid) = self.grids.get(chunk.level as usize) else { continue };
+            let Some(grid) = self.grids.get(chunk.array as usize) else { continue };
             let (object, place) = grid.object(chunk);
             let is_coming = self.loading.get(&chunk).is_some_and(|coming| {
                 // Somebody in a hurry may not want to wait for a whole container.
@@ -375,8 +384,8 @@ impl Reader {
     }
 
     fn level(&self, object: ObjectId) -> Option<(&LevelArray, &Grid)> {
-        let level = object.level as usize;
-        self.dataset.levels.get(level).zip(self.grids.get(level))
+        let number = object.array as usize;
+        self.dataset.arrays.get(number).zip(self.grids.get(number))
     }
 
     /// Asks for chunks of one object. Each comes with its place in there.
@@ -400,7 +409,7 @@ impl Reader {
                 }
             }
             Division::Container(_) => {
-                let block = self.blocks.get(object.level as usize).copied().unwrap_or_default();
+                let block = self.blocks.get(object.array as usize).copied().unwrap_or_default();
                 let is_most = chunks.len() * 2 >= grid.chunks_in(object).count();
                 let whole = self.loading_whole.get(&object);
                 if is_most
@@ -465,8 +474,8 @@ impl Reader {
         index: &Index,
         chunks: &[(ChunkId, usize)],
     ) {
-        let level = object.level as usize;
-        let (Some(array), Some(grid)) = (self.dataset.levels.get(level), self.grids.get(level))
+        let number = object.array as usize;
+        let (Some(array), Some(grid)) = (self.dataset.arrays.get(number), self.grids.get(number))
         else {
             return;
         };
@@ -531,7 +540,7 @@ impl Reader {
             }
         }
         let samples = |chunk: ChunkId| {
-            self.grids.get(chunk.level as usize).map_or(0, |grid| grid.extent(chunk).samples())
+            self.grids.get(chunk.array as usize).map_or(0, |grid| grid.extent(chunk).samples())
         };
         let samples = match &purpose {
             Purpose::Index(_) => 0,
@@ -708,7 +717,7 @@ impl Reader {
         // Some of those that wait may not be wanted any more.
         let mut chunks = self.awaiting(id);
         chunks.retain(|chunk| self.is_missed(*chunk));
-        let Some(grid) = self.grids.get(object.level as usize) else { return Ok(()) };
+        let Some(grid) = self.grids.get(object.array as usize) else { return Ok(()) };
         let chunks: Vec<_> = chunks.iter().map(|&chunk| (chunk, grid.object(chunk).1)).collect();
         match index {
             Some(index) => {
@@ -756,7 +765,7 @@ impl Reader {
             Start::Table(table) => (table.block(), Some(table)),
             Start::Unfinished { block } => (block, None),
         };
-        if let Some(known) = self.blocks.get_mut(object.level as usize) {
+        if let Some(known) = self.blocks.get_mut(object.array as usize) {
             *known = block as u64;
         }
         Ok(table)
@@ -845,7 +854,7 @@ impl Reader {
     /// Keeps a chunk that nobody has looked at yet and nobody needs now. It may be wanted again,
     /// and to fetch it was the expensive part.
     fn put_aside(&mut self, chunk: ChunkId, stored: &Stored) {
-        let object = self.grids.get(chunk.level as usize).map(|grid| grid.object(chunk).0);
+        let object = self.grids.get(chunk.array as usize).map(|grid| grid.object(chunk).0);
         // It may be damaged once more. Then it would be in the way of one that is right.
         if object.is_some_and(|object| !self.doubted.contains(&object)) {
             self.kept.keep_stored(chunk, stored);
@@ -865,7 +874,7 @@ impl Reader {
     /// that is missing of it is fetched again, from the server itself, before anybody is told.
     fn refuse(&mut self, chunks: &[ChunkId], error: &ReadError) {
         let Some(&chunk) = chunks.first() else { return };
-        let Some(grid) = self.grids.get(chunk.level as usize) else { return };
+        let Some(grid) = self.grids.get(chunk.array as usize) else { return };
         let object = grid.object(chunk).0;
         // The damage may be in what says where they are.
         self.indexes.remove(&object);
@@ -902,9 +911,9 @@ impl Reader {
 
     /// Hands a chunk to every task that misses it.
     fn deliver(&mut self, chunk: ChunkId, content: &Chunk) {
-        let level = chunk.level as usize;
+        let number = chunk.array as usize;
         let (Some(array), Some(grid), Some(fill)) =
-            (self.dataset.levels.get(level), self.grids.get(level), self.fills.get(level))
+            (self.dataset.arrays.get(number), self.grids.get(number), self.fills.get(number))
         else {
             return;
         };
@@ -971,7 +980,7 @@ impl Reader {
         };
         match self.decode(chunk, &stored) {
             Ok(plain) => {
-                let grid = self.grids.get(chunk.level as usize);
+                let grid = self.grids.get(chunk.array as usize);
                 let is_used_up = grid.map(|grid| grid.extent(chunk)).is_some_and(|extent| {
                     let mut waiting =
                         self.tasks.iter().filter(|task| task.missing.contains(&chunk));
@@ -991,7 +1000,7 @@ impl Reader {
 
     /// The samples of a chunk, little-endian.
     fn decode(&mut self, chunk: ChunkId, stored: &Stored) -> Result<Bytes, DecodeError> {
-        let array = self.dataset.levels.get(chunk.level as usize);
+        let array = self.dataset.arrays.get(chunk.array as usize);
         let Some(meta) = array.map(|array| &array.meta) else { return Ok(stored.bytes.clone()) };
         if let Some(Within { size, place }) = &stored.within {
             let blocks = match self.last.take() {

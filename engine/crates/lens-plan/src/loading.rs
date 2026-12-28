@@ -80,8 +80,8 @@ pub(crate) enum Urgency {
     Slice,
     /// Those of the others otherwise, which would only take the line from it, and of volumes.
     Wanted,
-    /// Wanted, but gone with the next step of somebody who scrubs. These are loaded only
-    /// if all of them arrive before that.
+    /// Wanted, but gone with the next step: somebody scrubs, or a view that plays is late. These are
+    /// loaded only if all of them arrive before that.
     Passing,
     /// What a view that plays shows next. It would come too late if it waited for blocks that need
     /// the line for long, or if it was taken for one of them.

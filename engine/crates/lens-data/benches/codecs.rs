@@ -170,7 +170,7 @@ fn dataset(data_type: &str, codec: &str) -> Dataset {
 
 /// Asks for a sample of a chunk that was not read before.
 fn ask(reader: &mut Reader, time: u32) -> FetchId {
-    reader.probe(0, time, UVec3::splat(SIZE / 2), &[0]);
+    reader.probe(0, time, UVec3::splat(SIZE / 2), None, &[0]);
     match reader.poll() {
         Progress::Event(Event::Fetch(fetch)) => fetch.id,
         other => panic!("{other:?}"),

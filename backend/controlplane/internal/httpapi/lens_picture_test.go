@@ -52,7 +52,7 @@ func (server *lensTestServer) levels(document lensDocument) (kind string, levels
 	server.parse(document, within+"zarr.json", &group)
 	multiscale := group.Attributes.OME.Multiscales[0]
 	for _, dataset := range multiscale.Datasets {
-		level := lensTestLevel{path: within + dataset.Path}
+		level := server.array(document, within+dataset.Path)
 		for _, transform := range dataset.CoordinateTransformations {
 			switch transform.Type {
 			case "scale":
@@ -61,22 +61,29 @@ func (server *lensTestServer) levels(document lensDocument) (kind string, levels
 				level.translation = transform.Translation
 			}
 		}
-		var array struct {
-			Shape     [5]int64
-			DataType  string `json:"data_type"`
-			ChunkGrid struct {
-				Configuration struct {
-					ChunkShape [5]int64 `json:"chunk_shape"`
-				}
-			} `json:"chunk_grid"`
-			Codecs []struct{ Configuration struct{ Endian string } }
-		}
-		server.parse(document, level.path+"/zarr.json", &array)
-		level.shape, level.chunk = array.Shape, array.ChunkGrid.Configuration.ChunkShape
-		level.number, level.endian = array.DataType, array.Codecs[0].Configuration.Endian
 		levels = append(levels, level)
 	}
 	return multiscale.Type, levels
+}
+
+// array reads the metadata of an array.
+func (server *lensTestServer) array(document lensDocument, path string) lensTestLevel {
+	server.t.Helper()
+	var array struct {
+		Shape     [5]int64
+		DataType  string `json:"data_type"`
+		ChunkGrid struct {
+			Configuration struct {
+				ChunkShape [5]int64 `json:"chunk_shape"`
+			}
+		} `json:"chunk_grid"`
+		Codecs []struct{ Configuration struct{ Endian string } }
+	}
+	server.parse(document, path+"/zarr.json", &array)
+	return lensTestLevel{
+		path: path, shape: array.Shape, chunk: array.ChunkGrid.Configuration.ChunkShape,
+		number: array.DataType, endian: array.Codecs[0].Configuration.Endian,
+	}
 }
 
 func (server *lensTestServer) parse(document lensDocument, path string, into any) {

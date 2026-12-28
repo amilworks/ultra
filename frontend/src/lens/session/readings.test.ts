@@ -182,7 +182,7 @@ describe("the words", () => {
   });
 
   it("follow a pointer that does not rest beside a channel without any answer, too", async () => {
-    vi.spyOn(engine, "probe").mockImplementation((_, index, [channel]) =>
+    vi.spyOn(engine, "probe").mockImplementation((_, index, _across, [channel]) =>
       channel === 0 ? Promise.resolve([value(index[0])]) : new Promise(() => {}),
     );
     for (let x = 1; x < 100; x += 1) {
@@ -254,6 +254,14 @@ describe("questions", () => {
     readings.show(at(1), true);
     expect(asked()).toEqual([1, 1]);
     expect(words()).toEqual([1, 37]);
+  });
+
+  it("say across which axis the slice is, for all of it is made of the same data", () => {
+    readings.show(at(1, { across: 0, thick: { first: 1, count: 2, projection: "mean" } }));
+    expect(engine.probes.map(({ index, across }) => [index, across])).toEqual([
+      [[1, 0, 20], 0],
+      [[2, 0, 20], 0],
+    ]);
   });
 
   it("make way for a newer one if they take long, which is asked first", async () => {

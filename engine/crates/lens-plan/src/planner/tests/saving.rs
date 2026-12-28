@@ -121,6 +121,13 @@ fn slices_that_stand_still_keep_their_level() {
     }
 }
 
+/// Then they need a few megabytes, and not all images.
+#[test]
+fn slices_with_chunks_of_their_own_stay_exact() {
+    let info = with_flat_chunks(images(1024, 300));
+    assert_eq!(seen(&in_tiles(&info, &SLICES, PHONE)), [(0, None); 3]);
+}
+
 #[test]
 fn a_view_that_asks_for_all_gets_all_and_the_report_says_that_there_is_something_to_save() {
     let mut sim = in_tiles(&images(1024, 300), &SLICES, PHONE);
@@ -175,8 +182,9 @@ fn the_next_slices_are_as_coarse() {
 fn bytes(info: &SourceInfo, seen: &[(u32, Option<Saving>)]) -> u64 {
     let mut chunks = BTreeSet::new();
     for (look, &(number, _)) in SLICES.into_iter().zip(seen) {
-        let level = &info.levels[number as usize];
-        let axis = look.normal().unwrap().index();
+        let normal = look.normal();
+        let level = info.levels[number as usize].cut_across(normal);
+        let axis = normal.unwrap().index();
         let slice = level.geometry.from_base(info.initial_index.as_dvec3()).round().as_uvec3();
         let mut first = UVec3::ZERO;
         let mut end = level.chunks_touched(first, level.geometry.size);
@@ -184,14 +192,14 @@ fn bytes(info: &SourceInfo, seen: &[(u32, Option<Saving>)]) -> u64 {
         end[axis] = first[axis] + 1;
         for z in first.z..end.z {
             for y in first.y..end.y {
-                chunks.extend((first.x..end.x).map(|x| (number, [x, y, z])));
+                let size = level.chunk_size().to_array();
+                chunks.extend((first.x..end.x).map(|x| (number, size, [x, y, z])));
             }
         }
     }
-    let samples = chunks.into_iter().map(|(number, chunk)| {
-        let level = &info.levels[number as usize];
-        let first = UVec3::from(chunk) * level.chunk_size();
-        let end = (first + level.chunk_size()).min(level.geometry.size);
+    let samples = chunks.into_iter().map(|(number, size, chunk)| {
+        let first = UVec3::from(chunk) * UVec3::from(size);
+        let end = (first + UVec3::from(size)).min(info.levels[number as usize].geometry.size);
         u64::from((end - first).element_product())
     });
     samples.sum::<u64>() * (info.voxel.size() * info.channels.len()) as u64
@@ -203,19 +211,22 @@ proptest! {
     #[test]
     fn slices_load_no_more_than_the_limit(
         edge in 65_u32..3000, count in 1_u32..1500, channels in 1_usize..4, times in 1_u32..4,
-        mib in 1_u64..200, kind in 0..3, is_shared: bool,
+        mib in 1_u64..200, kind in 0..4, is_shared: bool,
     ) {
         let size = UVec3::new(edge, edge, count);
         let mut info = match kind {
             0 => source(size, &ROUND),
             // A slice of level 0 is less to load than one of any other level.
             1 => computed(size, &ROUND[..3]),
+            2 => with_flat_chunks(images(edge, count)),
             _ => images(edge, count),
         };
         info.channels = vec![ChannelInfo::default(); channels];
         info.times = 3;
         for level in &mut info.levels {
-            (level.chunk.c, level.chunk.t) = (if is_shared { 2 } else { 1 }, times);
+            for chunk in level.across.iter_mut().flatten().chain([&mut level.chunk]) {
+                (chunk.c, chunk.t) = (if is_shared { 2 } else { 1 }, times);
+            }
         }
         let [asked, saved] =
             [None, Some(mib << 20)].map(|limit| seen(&in_tiles(&info, &SLICES, limit)));

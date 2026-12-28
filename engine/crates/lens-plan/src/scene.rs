@@ -23,7 +23,7 @@ use crate::{
     on_screen::Picture,
     overlay::Pen,
     report::Saving,
-    sight::{Choice, InSight, PlaneSight, Purpose, Sight, VolumeSight},
+    sight::{BrickBox, Choice, InSight, PlaneSight, Purpose, Sight, VolumeSight},
 };
 
 /// A brick that is in memory and can be shown. The colours of a picture are right only together,
@@ -134,11 +134,11 @@ impl<'a> Scene<'a> {
         self.choice.levels.first().map_or(0, |seen| self.cost_of(seen))
     }
 
-    /// Whether the wanted level is here as soon as the coarsest one would be. A file often has
-    /// each slice in a chunk of its own, and coarse levels in thick ones.
+    /// Whether the wanted level is here before the coarsest one would be. A file often has each
+    /// slice in a chunk of its own, and coarse levels in thick ones.
     pub(crate) fn is_cheaper_than_coarse(&self) -> bool {
         match self.choice.levels.as_slice() {
-            [wanted, .., coarsest] => self.cost_of(wanted) <= self.cost_of(coarsest),
+            [wanted, .., coarsest] => self.cost_of(wanted) < self.cost_of(coarsest),
             _ => false,
         }
     }
@@ -154,7 +154,7 @@ impl<'a> Scene<'a> {
     }
 
     fn cost_of(&self, seen: &InSight) -> u64 {
-        let Some(level) = self.subject.info.levels.get(seen.level as usize) else { return 0 };
+        let Some(level) = self.in_chunks(seen.level) else { return 0 };
         let first = seen.window.min * self.brick.size();
         let end = first + seen.window.dims * self.brick.size();
         let mut samples = level.samples_touched(first, end);
@@ -164,13 +164,19 @@ impl<'a> Scene<'a> {
             let chunks = level.chunks_touched(first, end)[axis];
             samples[axis] = chunks.saturating_mul(level.chunk_size()[axis]);
         }
-        self.samples_in_chunks(level, samples)
+        self.samples_in_chunks(&level, samples)
     }
 
     /// The same for all of a level.
     pub(crate) fn cost_of_all(&self, level: u32) -> u64 {
-        let level = self.subject.info.levels.get(level as usize);
-        level.map_or(0, |level| self.samples_in_chunks(level, level.geometry.size))
+        let level = self.in_chunks(level);
+        level.map_or(0, |level| self.samples_in_chunks(&level, level.geometry.size))
+    }
+
+    /// A level in the chunks that its bricks are cut from.
+    fn in_chunks(&self, level: u32) -> Option<Level> {
+        let level = self.subject.info.levels.get(level as usize)?;
+        Some(level.cut_across(self.brick.normal()))
     }
 
     /// Samples in chunks that have so many along each axis. Channels and time points in the same
@@ -186,16 +192,40 @@ impl<'a> Scene<'a> {
         num::volume(samples).saturating_mul(channels).saturating_mul(times.into())
     }
 
+    /// Whether all of the wanted level is there, in sight or not.
+    pub(crate) fn has_whole_level(&self, atlas: &Atlas) -> bool {
+        self.level().is_some_and(|level| {
+            let dims = self.brick.grid(self.geometry(level).size);
+            let mut bricks = BrickBox { min: UVec3::ZERO, dims }.bricks();
+            let is_there = |id: BrickId| resident(self.subject, atlas, &id).is_some();
+            let channels = &self.subject.view.channels;
+            bricks.all(|at| channels.iter().all(|it| is_there(self.id(it.channel, level, at))))
+        })
+    }
+
+    /// Whether this is a slice of a level that has chunks of its own for it, and yet is cut from
+    /// what a volume has brought.
+    pub(crate) fn is_from_volume(&self) -> bool {
+        let level = self.level().and_then(|level| self.subject.info.levels.get(level as usize));
+        let own = level.zip(self.normal()).and_then(|(level, across)| level.across[across.index()]);
+        own.is_some() && self.brick.normal().is_none()
+    }
+
     /// Whether the server has to compute a level.
     pub(crate) fn is_computed(&self, seen: &InSight) -> bool {
         self.subject.info.levels.get(seen.level as usize).is_some_and(|level| level.computed)
     }
 
     /// Samples that the server reads from the file for a level. What it computes takes many of
-    /// level 0 for each.
+    /// level 0 for each, and a few columns of a slice across x take whole rows.
     pub(crate) fn reads(&self, seen: &InSight) -> u64 {
-        let scale = self.geometry(seen.level).scale;
-        let each = if self.is_computed(seen) { num::ceil_u32(scale.element_product()) } else { 1 };
+        let Some(level) = self.subject.info.levels.get(seen.level as usize) else { return 0 };
+        let width = |level: &Level| level.chunk_size().x;
+        let each = match self.brick.normal() {
+            _ if level.computed => num::ceil_u32(level.geometry.scale.element_product()),
+            across @ Some(Axis::X) => width(level).div_ceil(width(&level.cut_across(across))),
+            _ => 1,
+        };
         self.cost_of(seen).saturating_mul(each.into())
     }
 

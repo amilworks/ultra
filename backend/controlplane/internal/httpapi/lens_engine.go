@@ -53,8 +53,11 @@ type lensEngine struct {
 	// computing counts the chunks of coarser levels that are being computed, which can take many
 	// seconds each. They leave a processor to the parts of level 0, if there is more than one.
 	computing *semaphore.Weighted
-	parts     *bytecache.Cache[lensPartKey]
-	layouts   lensLayouts
+	// flat counts the flat chunks that are being cut from packed files. Hardly anything else takes a
+	// processor for as long, so they leave half of them to others.
+	flat    *semaphore.Weighted
+	parts   *bytecache.Cache[lensPartKey]
+	layouts lensLayouts
 	// rasterWork counts the bytes that the decoders of PNG and JPEG use while they work, and
 	// smallRasterWork those of the decoders that need little.
 	rasterWork, smallRasterWork *semaphore.Weighted
@@ -74,6 +77,7 @@ func newLensEngine() *lensEngine {
 		sendPatience:        lensSendPatience,
 		processors:          semaphore.NewWeighted(processors),
 		computing:           semaphore.NewWeighted(max(processors-1, 1)),
+		flat:                semaphore.NewWeighted(max(processors/2, 1)),
 		finishing:           semaphore.NewWeighted(lensFinishedAtOnce),
 		parts:               bytecache.New[lensPartKey](lensPartsBytes),
 		layouts:             newLensLayouts(),

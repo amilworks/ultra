@@ -84,6 +84,7 @@ fn source() -> SourceInfo {
         geometry: LevelGeometry::averaged(SIZE, factor),
         chunk,
         container,
+        across: [container, None, None],
         reduction,
         computed: factor != UVec3::ONE,
     };
@@ -168,6 +169,7 @@ fn report() -> Report {
                 frame: ends,
                 slices: [20, 1],
                 edges: Some([Direction::R, Direction::L, Direction::A, Direction::P]),
+                from_volume: true,
             }),
             channels: vec![ChannelReport {
                 channel: 0,

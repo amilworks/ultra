@@ -22,8 +22,9 @@ import (
 // became depth that had been channels, and it was left to the reader which channels are on at first,
 // with 6 and 7 it changed which pages of a TIFF are levels, slices and pictures. With 8 the names and
 // colours of the channels went from the metadata into the document, pages that may be smaller copies are
-// compared, and PNG files are turned too.
-const lensPresentation = 8
+// compared, and PNG files are turned too. With 9 level 0 came in other chunks as well, for slices
+// across x and y.
+const lensPresentation = 9
 
 // lensImmutable is safe because another content gets another address.
 const lensImmutable = "private, max-age=604800, immutable"

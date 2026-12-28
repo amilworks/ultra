@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use crate::{
     container::Cut,
-    document::{ChannelFacts, Document, Facts, ImageRef},
+    document::{AcrossFacts, ChannelFacts, Document, Facts, ImageRef},
     json,
     ngff::{AxisMeta, ChannelMeta, Image, LevelMeta, OmeroWindow, full_color},
     samples::can_have,
@@ -80,7 +80,10 @@ pub struct Dataset {
     name: Option<String>,
     notes: Vec<String>,
     images: Vec<ImageRef>,
-    pub(crate) levels: Vec<LevelArray>,
+    /// One for each level, and then those of [`Self::across`].
+    pub(crate) arrays: Vec<LevelArray>,
+    /// The numbers of the arrays with level 0 in chunks for slices across x, y and z.
+    across: [Option<usize>; 3],
     /// How many time points could be read when the document was made.
     pub(crate) times_there: u32,
 }
@@ -173,6 +176,7 @@ impl Dataset {
                         Division::Container(_) => Some(array.shape(&array.meta.object)),
                         Division::None | Division::Shard(_) => None,
                     },
+                    across: [None; 3],
                     reduction,
                     computed: computed.contains(meta),
                 })
@@ -191,6 +195,7 @@ impl Dataset {
         };
         let mut arrays: Vec<LevelArray> = levels.into_iter().map(|(array, _)| array).collect();
         drop_useless_levels(&mut info, &mut arrays);
+        let across = open_across(&store, document, &image, &mut info, &mut arrays);
         info.validate()?;
         notes.dedup();
         Ok(Self {
@@ -198,7 +203,8 @@ impl Dataset {
             name: facts.name.clone().or(image.name),
             notes,
             images: facts.images.clone(),
-            levels: arrays,
+            arrays,
+            across,
             times_there: facts.preparing.map_or(u32::MAX, |preparing| preparing.times.max(1)),
         })
     }
@@ -213,7 +219,19 @@ impl Dataset {
     /// engine may use another one.
     #[must_use]
     pub fn data_type(&self) -> &'static str {
-        self.levels.first().map_or("", |level| level.meta.data_type.name())
+        self.arrays.first().map_or("", |level| level.meta.data_type.name())
+    }
+
+    /// The number of the array that slices of a level across an axis are cut from. `None` is a
+    /// volume.
+    pub(crate) fn array(&self, level: u32, normal: Option<lens_core::Axis>) -> usize {
+        let own = normal.filter(|_| level == 0).and_then(|axis| self.across[axis.index()]);
+        own.unwrap_or(level as usize)
+    }
+
+    /// The level whose samples an array has.
+    pub(crate) fn level(&self, array: u32) -> u32 {
+        if (array as usize) < self.info.levels.len() { array } else { 0 }
     }
 
     /// A name to show, if the file has one.
@@ -588,6 +606,34 @@ fn drop_useless_levels(info: &mut SourceInfo, arrays: &mut Vec<LevelArray>) {
     info.levels.retain(|_| kept.next().copied().unwrap_or(true));
     let mut kept = keep.iter();
     arrays.retain(|_| kept.next().copied().unwrap_or(true));
+}
+
+/// Opens the arrays with level 0 in chunks for slices across x and y, and returns their numbers.
+/// Without one loading is only slower, so one that does not match level 0 is left out.
+fn open_across(
+    store: &Store<'_>,
+    document: &Document,
+    image: &Image,
+    info: &mut SourceInfo,
+    arrays: &mut Vec<LevelArray>,
+) -> [Option<usize>; 3] {
+    let open = |path: &str| {
+        let path = join(&document.image, path);
+        let meta = store.array(&path)?.ok()?;
+        open_array(path, meta, store.cut, image, &mut Vec::new()).ok()
+    };
+    let AcrossFacts { x, y } = &document.ultra.across;
+    let mut across = [None; 3];
+    for (axis, path) in [x, y].into_iter().enumerate() {
+        let Some(array) = path.as_deref().and_then(open) else { continue };
+        let Some((base, level)) = arrays.first().zip(info.levels.first_mut()) else { continue };
+        if array.matches(base) && array.grid() == base.grid() {
+            level.across[axis] = Some(array.shape(array.meta.chunk()));
+            across[axis] = Some(arrays.len());
+            arrays.push(array);
+        }
+    }
+    across
 }
 
 /// A spatial axis as the file describes it.

@@ -96,7 +96,7 @@ export const ACCIDENTS = [
       );
       await visitor.place.evaluate((place) => {
         place.answers = Promise.all([
-          place.engine.probe(0, [70, 60, 1], [0]),
+          place.engine.probe(0, [70, 60, 1], 2, [0]),
           place.engine.measure(0, { bins: 16 }),
           place.engine.contrast(0),
         ]);

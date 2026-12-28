@@ -15,6 +15,7 @@ use crate::{
     probe::Value,
 };
 
+mod across;
 mod containers;
 mod contrast;
 mod labels;
@@ -1230,8 +1231,8 @@ fn requests_outside_the_data_are_refused() {
     outside.key.level = 1;
     assert_eq!(host.read(outside), Err(ReadError::Outside));
     assert_eq!(host.read(request(WHOLE, [1; 3], [0, 0, 0, 1, 0])), Err(ReadError::Outside));
-    host.reader.probe(5, 0, uvec3(64, 0, 0), &[0]);
-    host.reader.probe(6, 0, uvec3(0, 0, 0), &[1]);
+    host.reader.probe(5, 0, uvec3(64, 0, 0), None, &[0]);
+    host.reader.probe(6, 0, uvec3(0, 0, 0), None, &[1]);
     host.reader.measure(7, 1, 16, None);
     host.finish();
     assert!(host.finished.iter().all(|(_, answer)| *answer == Err(ReadError::Outside)));
@@ -1265,7 +1266,7 @@ fn array(
 }
 
 fn probed(host: &mut Host, x: u32) -> Value {
-    host.reader.probe(3, 0, uvec3(x, 0, 0), &[0]);
+    host.reader.probe(3, 0, uvec3(x, 0, 0), None, &[0]);
     host.finish();
     match host.finished.pop() {
         Some((3, Ok(Answer::Values(values)))) => values[0].clone(),
@@ -1303,7 +1304,7 @@ fn a_reading_fails_only_with_the_channels_that_it_asks_for() {
     };
     let mut host = Host::new(&model, LIMITS);
     for (job, channels) in [(1, &[0, 1, 2][..]), (2, &[0]), (3, &[1]), (4, &[2])] {
-        host.reader.probe(job, 0, uvec3(5, 3, 0), channels);
+        host.reader.probe(job, 0, uvec3(5, 3, 0), None, channels);
     }
     host.finish_with(|fetch, bytes| match fetch.path.as_str() {
         "0/c/1/0/0" => Fetched::Failed(Failure::Server),

@@ -104,7 +104,7 @@ mod tests {
     fn both_forms_share_the_memory() {
         let mut kept = Kept::new(100_000);
         for x in 0..200 {
-            let chunk = ChunkId { level: 0, index: [0, 0, 0, 0, x] };
+            let chunk = ChunkId { array: 0, index: [0, 0, 0, 0, x] };
             let bytes = Bytes::new(vec![0; 1000]);
             let stored = Stored { bytes, within: None, path: "chunk".into() };
             kept.keep(chunk, &stored, &Bytes::new(vec![0; 4000]), false);
@@ -117,7 +117,7 @@ mod tests {
     #[test]
     fn a_piece_does_not_keep_a_block_that_is_much_larger() {
         let mut kept = Kept::new(100_000);
-        let chunk = |x| ChunkId { level: 0, index: [0, 0, 0, 0, x] };
+        let chunk = |x| ChunkId { array: 0, index: [0, 0, 0, 0, x] };
         let mut keep = |x, bytes: usize| {
             let within = Some(Within { size: 100_000, place: 0..1000 });
             let stored = Stored { bytes: Bytes::new(vec![0; bytes]), within, path: "c".into() };

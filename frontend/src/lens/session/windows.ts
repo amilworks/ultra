@@ -21,7 +21,7 @@ import {
   type ChannelFindings,
 } from "../model/contrast";
 import { firstState } from "../model/first";
-import { waitsForLevels } from "../model/inSight";
+import { slicesBeforeLevels } from "../model/inSight";
 import { isOpenToLabels } from "../model/labels";
 import { thresholdOf } from "../model/mask";
 import type { LensFile } from "../model/source";
@@ -441,9 +441,9 @@ export class Windows {
     });
   }
 
-  /** The slice across z on screen, if that is there before the coarser levels. */
+  /** A slice on screen that is there before the coarser levels. */
   private sliceMeanwhile(): InSight | null {
-    const [slice] = waitsForLevels(this.file) ? this.sights("z") : [];
+    const [slice] = slicesBeforeLevels(this.file).flatMap((look) => this.sights(look));
     return slice ? { ...slice, level: 0 } : null;
   }
 

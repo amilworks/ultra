@@ -30,6 +30,8 @@ export interface FileLike {
   levels?: number;
   /** The first of them that the server has to compute. */
   computedFrom?: number;
+  /** Whether the server cuts slices across x and y from the file. */
+  isCutAcross?: boolean;
   images?: Opened["images"];
   notes?: string[];
   /** The plate that it is a field of. */
@@ -57,21 +59,24 @@ const documentOf = (like: FileLike): string => {
     node_type: "group",
     attributes: { ome: { version: "0.5", multiscales: [multiscale] } },
   };
-  const arrays = steps.map((step, level) => {
+  const arrayOf = (path: string, step: number, chunk: Vec3): [string, string] => {
     const samples = size.map((all) => Math.ceil(all / step));
     const array = {
       zarr_format: 3,
       node_type: "array",
       shape: [times, channels.length, ...samples.reverse()],
       data_type: dataType,
-      chunk_grid: { name: "regular", configuration: { chunk_shape: [1, 1, 1, 64, 64] } },
+      chunk_grid: { name: "regular", configuration: { chunk_shape: [1, 1, ...chunk] } },
       chunk_key_encoding: { name: "default" },
       fill_value: 0,
       codecs: [{ name: "bytes", configuration: { endian: "little" } }],
       dimension_names: names,
     };
-    return [`${level}/zarr.json`, JSON.stringify(array)];
-  });
+    return [`${path}/zarr.json`, JSON.stringify(array)];
+  };
+  const arrays = steps.map((step, level) => arrayOf(String(level), step, [1, 64, 64]));
+  const across = like.isCutAcross ? { x: "across/x", y: "across/y" } : undefined;
+  if (across) arrays.push(arrayOf(across.x, 1, [64, 64, 8]), arrayOf(across.y, 1, [64, 8, 64]));
   return JSON.stringify({
     format: "ultra-lens",
     version: 1,
@@ -94,6 +99,7 @@ const documentOf = (like: FileLike): string => {
       images,
       notes,
       computed_from: like.computedFrom,
+      across,
     },
   });
 };

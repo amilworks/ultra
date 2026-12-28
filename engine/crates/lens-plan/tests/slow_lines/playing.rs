@@ -136,6 +136,16 @@ fn after_the_last_step_the_first_comes_in_time() {
     assert!(played.longest < 200.0 + 2.0 * FRAME, "{played:?}");
 }
 
+/// Goes on for a frame, with a server that fails at one time point.
+fn run_without(browser: &mut Browser, lost: u32) {
+    browser.run(browser.now + FRAME);
+    browser.transfers.retain(|sent| sent.chunks.iter().all(|(_, [.., t])| *t != lost));
+    let jobs = browser.jobs.extract_if(.., |(job, _)| job.request.key.time == lost);
+    for (job, _) in jobs {
+        browser.planner.failed(job.id, Failure::Server, browser.now);
+    }
+}
+
 /// After a few tries it is shown as it is.
 #[test]
 fn a_step_that_cannot_be_loaded_does_not_end_playing() {
@@ -145,16 +155,23 @@ fn a_step_that_cannot_be_loaded_does_not_end_playing() {
         let step_at = browser.now;
         browser.set(|view| view.time = time);
         while !is_on_screen(&browser) || !covered(&browser.plan) {
-            browser.run(browser.now + FRAME);
-            browser.transfers.retain(|sent| sent.chunks.iter().all(|(_, [.., t])| *t != LOST));
-            let lost = browser.jobs.extract_if(.., |(job, _)| job.request.key.time == LOST);
-            for (job, _) in lost {
-                browser.planner.failed(job.id, Failure::Server, browser.now);
-            }
+            run_without(&mut browser, LOST);
             assert!(browser.now < step_at + 5000.0, "{:?}", browser.plan.report);
         }
         let state = browser.plan.report.viewports[0].state;
         assert_eq!(state == State::Incomplete, time == LOST, "{time}: {state:?}");
+    }
+}
+
+/// A video waits for all of a step. If the view is late, the rest of that waits for the next one.
+#[test]
+fn a_step_gets_its_details_although_the_next_one_cannot_be_loaded() {
+    let mut browser = open(series(20, 3), Look::Z, HOME, 0);
+    let start = browser.now;
+    browser.set(|view| view.time = 1);
+    while !is_on_screen(&browser) || !complete(&browser.plan) {
+        run_without(&mut browser, 2);
+        assert!(browser.now < start + 10_000.0, "{:?}", browser.plan.report);
     }
 }
 
@@ -234,6 +251,33 @@ fn a_mostly_empty_volume_plays_as_quickly_as_what_fits_arrives() {
     let played = play(&mut browser, 10, 100.0);
     assert!(played.longest < 300.0 && played.holes == 0, "{played:?}");
     assert_eq!(level(&browser.plan), 1);
+}
+
+/// What slices across x and y need is small if it is in chunks of its own. Shared with it, the line
+/// would bring the next steps later, and the details of this one too late.
+#[test]
+fn chunks_for_slices_across_x_and_y_do_not_hold_up_a_series_that_plays() {
+    let film = |size: UVec3, levels| SourceInfo {
+        times: 60,
+        ..without_levels(size, &halved(levels, UVec3::ONE), size.with_z(1))
+    };
+    let (small, large) = (film(UVec3::new(512, 512, 100), 3), film(UVec3::new(1024, 1024, 40), 4));
+    for (info, looks, mbit) in [
+        (&small, &FOUR_UP[..], 25.0),
+        (&small, &FOUR_UP, 50.0),
+        (&small, &FOUR_UP, 100.0),
+        (&small, &[Look::Y], 25.0),
+        (&large, &FOUR_UP, 25.0),
+    ] {
+        let [flat, plain] = [with_flat_chunks(info.clone()), info.clone()].map(|info| {
+            let line = Line { mbit, ..HOME };
+            let mut browser = Browser::new(info, looks, 1, line).with_workers(HTTP_1);
+            browser.set(|view| view.playing = Some(Playing::Time));
+            browser.until(covered);
+            play(&mut browser, 40, 96.0)
+        });
+        assert!(flat.ms < 1.2 * plain.ms, "{flat:?} instead of {plain:?} at {mbit} Mbit/s");
+    }
 }
 
 /// While the details of a step are on their way, a coarse chunk that has many more is there, too.

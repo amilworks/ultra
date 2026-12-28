@@ -6,7 +6,7 @@ use thiserror::Error;
 
 use crate::{
     color::Rgb,
-    geometry::{LevelGeometry, Space},
+    geometry::{Axis, LevelGeometry, Space},
     scale_bar::unit_symbol,
     tone::{ValueScale, Window},
     voxel::VoxelType,
@@ -72,6 +72,10 @@ pub struct Level {
     /// What holds several chunks and arrives as a whole if most of them are needed. `None` if
     /// chunks have nothing to do with each other.
     pub container: Option<ChunkShape>,
+    /// Chunks in which the same samples are there again for slices across x, y and z, flat along
+    /// this axis. `None` if such a slice is cut from the others.
+    #[serde(default)]
+    pub across: [Option<ChunkShape>; 3],
     /// How its samples were made.
     #[serde(default)]
     pub reduction: Reduction,
@@ -82,6 +86,13 @@ pub struct Level {
 }
 
 impl Level {
+    /// The level in the chunks that slices across an axis are cut from. `None` is a volume.
+    #[must_use]
+    pub fn cut_across(&self, normal: Option<Axis>) -> Self {
+        let own = normal.and_then(|axis| self.across[axis.index()]);
+        own.map_or(*self, |chunk| Self { chunk, container: None, ..*self })
+    }
+
     /// The most samples of a chunk along each axis.
     #[must_use]
     pub fn chunk_size(&self) -> UVec3 {
@@ -339,6 +350,7 @@ mod tests {
             geometry: LevelGeometry::averaged(size, UVec3::new(factor, factor, 1)),
             chunk: ChunkShape { x: 64, y: 64, z: 1, c: 1, t: 1 },
             container: None,
+            across: [None; 3],
             reduction: Reduction::default(),
             computed: false,
         };
@@ -375,6 +387,19 @@ mod tests {
         assert_eq!(samples([63, 0, 2], [65, 64, 5]), [100, 64, 3]);
         assert_eq!(samples([70, 70, 9], [71, 71, 10]), [36, 16, 1], "only what is in the picture");
         assert_eq!(samples([0, 80, 0], [1, 90, 1]), [0, 0, 0]);
+    }
+
+    #[test]
+    fn a_slice_is_cut_from_the_chunks_that_are_flat_across_its_axis() {
+        let mut level = source().levels[0];
+        let flat = ChunkShape { x: 8, y: 64, z: 10, c: 1, t: 1 };
+        level.across[0] = Some(flat);
+        level.container = Some(ChunkShape { z: 5, ..level.chunk });
+        let across_x = level.cut_across(Some(Axis::X));
+        assert_eq!((across_x.chunk, across_x.container), (flat, None));
+        for others in [Some(Axis::Y), Some(Axis::Z), None] {
+            assert_eq!(level.cut_across(others), level);
+        }
     }
 
     #[test]

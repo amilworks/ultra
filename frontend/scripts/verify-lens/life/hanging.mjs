@@ -59,7 +59,7 @@ export const HANGING = [
       };
       await show(visitor, scene, publish({ ...fileOf(scene), answer }));
       const reason = await visitor.place.evaluate(({ engine }) =>
-        engine.probe(0, [1, 1, 1], [0]).catch(({ failure }) => failure),
+        engine.probe(0, [1, 1, 1], 2, [0]).catch(({ failure }) => failure),
       );
       assert.equal(reason, "server");
     },

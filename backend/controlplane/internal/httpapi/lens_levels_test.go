@@ -87,6 +87,8 @@ func TestLensOffersOnlyLevelsThatItCanCompute(t *testing.T) {
 						if i > 0 && level.path != fmt.Sprintf("%s/%d", lensRules[rule], i) {
 							t.Errorf("%v: level %d is at %s", shape, i, level.path)
 						}
+					}
+					for _, level := range append(levels, picture.across()...) {
 						if bytes := picture.chunkBytes(level.lensGrid); bytes > lensChunkBytes {
 							t.Errorf("%v %v: a chunk of %s has %d bytes", shape, number, level.path, bytes)
 						}

@@ -1,7 +1,7 @@
 //! How a phone loads less for slices beside other pictures.
 //!
-//! A slice takes hardly any memory, but it may cost all of a file. Most files have their samples in
-//! whole images, and a slice across x needs a piece of every one of them.
+//! A slice takes hardly any memory, but it may cost all of a file. Many stores have their samples
+//! in whole images and in no other chunks, and a slice across x needs a piece of every one of them.
 
 use std::collections::BTreeMap;
 
@@ -38,8 +38,8 @@ pub(super) fn save(
     }
 }
 
-/// Samples in the chunks that the wanted levels of all slices need together. They share the images
-/// of a file, so no level counts for more than all of it.
+/// Samples in the chunks that the wanted levels of all slices need together. They may share the
+/// images of a file, so no level counts for more than all of it.
 fn needed(scenes: &[Scene<'_>]) -> u64 {
     let mut samples: BTreeMap<u32, u64> = BTreeMap::new();
     for scene in scenes.iter().filter(|scene| scene.normal().is_some()) {

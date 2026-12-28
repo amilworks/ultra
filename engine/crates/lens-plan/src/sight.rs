@@ -31,7 +31,7 @@ impl BrickBox {
     }
 
     /// All bricks, x fastest.
-    fn bricks(self) -> impl Iterator<Item = UVec3> {
+    pub(crate) fn bricks(self) -> impl Iterator<Item = UVec3> {
         let Self { min, dims } = self;
         (0..dims.z).flat_map(move |z| {
             (0..dims.y).flat_map(move |y| (0..dims.x).map(move |x| min + UVec3::new(x, y, z)))
@@ -228,7 +228,7 @@ impl<'a> Sight<'a> {
         let best = candidates.first().and_then(|&at| numbers.get(at)).copied();
         let base = match self {
             Self::Plane(sight) if coarser.is_none() => {
-                best.filter(|best| *best > 0 && sight.prefers_base(*best)).map(|_| 0)
+                best.filter(|best| *best > 0 && sight.prefers_base(*best, brick)).map(|_| 0)
             }
             _ => None,
         };
@@ -252,7 +252,7 @@ impl<'a> Sight<'a> {
                     })
                     .collect();
                 let is_straight = match self {
-                    Self::Plane(sight) => sight.is_straight(&levels),
+                    Self::Plane(sight) => sight.is_straight(&levels, brick),
                     Self::Volume(_) => false,
                 };
                 let is_lighter = levels.first().is_some_and(|seen| Some(seen.level) < best);

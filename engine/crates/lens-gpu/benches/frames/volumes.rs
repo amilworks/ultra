@@ -54,6 +54,7 @@ impl Volume {
                 geometry: LevelGeometry::base(size),
                 chunk: ChunkShape { x: 64, y: 64, z: 64, c: 1, t: 1 },
                 container: None,
+                across: [None; 3],
                 reduction: Reduction::None,
                 computed: false,
             }],

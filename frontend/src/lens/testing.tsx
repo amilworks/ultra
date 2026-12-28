@@ -64,6 +64,7 @@ export class RecordingEngine implements SessionEngine {
   readonly probes: (Question<SampleValue[]> & {
     time: number;
     index: Vec3;
+    across: number;
     channels: number[];
   })[] = [];
   readonly measures: (Question<Histogram | null> & {
@@ -90,8 +91,8 @@ export class RecordingEngine implements SessionEngine {
   retry(): void {
     this.told.push({ retry: true });
   }
-  probe(time: number, index: Vec3, channels: number[], signal?: AbortSignal) {
-    return ask(this.probes, signal, { time, index, channels });
+  probe(time: number, index: Vec3, across: number, channels: number[], signal?: AbortSignal) {
+    return ask(this.probes, signal, { time, index, across, channels });
   }
   measure(
     channel: number,
@@ -242,6 +243,7 @@ const viewportReport = ({ file, state }: LensSession, tile: Tile): ViewportRepor
       frame: { origin, du, dv },
       slices: [point[across], 1],
       edges: isPatient ? ["L", "R", "A", "P"] : null,
+      fromVolume: false,
     },
   };
 };

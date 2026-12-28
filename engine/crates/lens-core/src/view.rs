@@ -798,6 +798,7 @@ mod tests {
                 geometry,
                 chunk: ChunkShape { x: 64, y: 64, z: 1, c: 1, t: 1 },
                 container: None,
+                across: [None; 3],
                 reduction: Reduction::Unknown,
                 computed: false,
             }],

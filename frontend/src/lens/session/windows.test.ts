@@ -162,6 +162,18 @@ describe("a channel without a window in the file", () => {
       expect(engine.contrastsInSight).toEqual([]);
     });
 
+    it("is glanced at in a slice across another axis, if the server cuts those as well", () => {
+      const { session, engine } = sessionFor({ ...FLAT, isCutAcross: true });
+      session.apply(chooseView("2d"));
+      session.apply(chooseDirection(0));
+      session.apply(setSlice(0, 300));
+      loading(session);
+      expect(engine.contrastsInSight).toMatchObject([
+        { sight: { level: 0, from: [300, 0, 0], to: [301, 512, 40] }, isGlance: true },
+      ]);
+      expect(engine.contrasts).toEqual([]);
+    });
+
     it("does not wait for the full look, which cannot be over soon", async () => {
       const { session, engine } = sessionFor(FLAT);
       loaded(session);

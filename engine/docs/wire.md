@@ -65,6 +65,8 @@ samples has shown it (`picture.md`, "Numbers of objects"). It decides how coarse
     "images": [{ "path": "0", "name": "Overview" }],
     // The levels from this one on are not stored. The server computes them from level 0.
     "computed_from": 1,
+    // Level 0 once more, in chunks for slices across x and for slices across y.
+    "across": { "x": "across/x", "y": "across/y" },
     "notes": ["space:sform"],
     "preparing": { "progress": 0.42, "times": 12 }
   }
@@ -101,7 +103,7 @@ One more fact, `masks`, is not for the reader but for the interface:
 
 | Field | Meaning |
 |---|---|
-| `metadata` | For Zarr v3 the `zarr.json` of the picture's group and of each array in its `multiscales`. For Zarr v2 the `.zgroup`, `.zattrs` and `.zarray` files. The server finds the arrays through `multiscales[0].datasets[].path` and reads nothing else into the document. If `?semantics=` leads to other levels, the `zarr.json` of the group names those, and is then not the text that lies in the store |
+| `metadata` | For Zarr v3 the `zarr.json` of the picture's group and of each array in its `multiscales` and in `across`. For Zarr v2 the `.zgroup`, `.zattrs` and `.zarray` files. The server finds the arrays through `multiscales[0].datasets[].path` and reads nothing else into the document. If `?semantics=` leads to other levels, the `zarr.json` of the group names those, and is then not the text that lies in the store |
 | `name` | The name of the picture in the file, else the name of the upload. Left out for an OME-Zarr store: the reader finds the name in the metadata |
 | `semantics` | `intensity`, `labels` or `rgb`. Without it the reader decides from the metadata, and never from the pixels |
 | `index_to_world` | Three rows of four numbers, row by row. Carries the index `(x, y, z, 1)` of a **sample centre** of level 0 to world coordinates |
@@ -114,6 +116,7 @@ One more fact, `masks`, is not for the reader but for the interface:
 | `no_data` | A stored code, not a physical value. The server sends the one that GDAL writes into a TIFF |
 | `images` | The pictures in a file that holds several. `GET …/lens?image={path}` opens another one |
 | `computed_from` | The number of the first level that is not stored. The server computes it, and all after it, from level 0 when somebody asks for a part. Left out if all are stored |
+| `across` | The arrays that have level 0 in chunks for slices across `x` and across `y`, by their paths in the group of the picture. One of them, or the fact as a whole, is left out where slices are better cut from the chunks of level 0. See **Chunks for slices across x and y** in section 3 |
 | `plate` | In place of `images`, if the picture is a field of a plate: the wells, and the fields of the open one. See **Plates** below |
 | `notes` | Facts the interface discloses, as stable codes. The list is in section 4 |
 | `masks` | Thresholds that are saved with the file, for the picture of this document only, or for the whole plate. Left out if there are none and the caller may not save any, if the file has no digest, and if the document would be over its limit with them. |
@@ -330,6 +333,30 @@ A chunk has at most 1 MiB, and holds samples of one volume, or of the three of a
 - Otherwise, all others: tiles of at most 512 × 512, and smaller ones if those have more than
   1 MiB. They are made of whole tiles or strips of the file, unless these are larger and have
   to be cut.
+
+### Chunks for slices across x and y
+
+A slice across x or y has a line of each plane, so all of level 0 would have to be sent to cut one
+from the chunks above. The store therefore has the samples of level 0 again in two more arrays. The
+chunks of `across/x` have 8 × 256 × 256 samples along x, y and z, and those of `across/y`
+256 × 8 × 256. They have fewer slices if those are more than 1 MiB, such as five of a colour picture
+with 8 bits. The samples are the same, in the same byte order. These arrays are not levels, so
+`multiscales` does not name them. The document does, and each of them only if all of this is true:
+
+- The channels that are shown at first, which are up to three, have at least 32 MiB at a time point.
+  Less than that is soon there as a whole, and then no slice waits for the server any more.
+- There is more than one plane, and one slice of a chunk has no more than 1 MiB.
+- What the server has to read for one slice has at most 4 GiB. What it has to unpack for one has at
+  most 192 MiB, so that it can keep that until all chunks of the slice are cut from it. It can only
+  unpack whole strips and tiles, with all the channels that are in them. In a packed TIFF a strip is
+  as wide as the picture, and a slice across x needs all of them, so a large one has `across/y` at
+  most.
+
+The server does not keep what it has unpacked for long if many people look at other files. So the
+chunks of a packed file are deep enough for a strip or tile to lie in four of them, and in a fifth
+if it cannot be divided evenly. It may lie in more as long as no more than 1 MiB has to be unpacked
+for each slice that somebody goes on. Deep chunks have fewer planes, so that they still have at most
+1 MiB. If they would have to be deeper than 64 slices, the array is left out.
 
 ### Coarser levels
 

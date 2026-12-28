@@ -29,14 +29,14 @@ from ultra_deepagents.derivatives.errors import (
     StaleDerivativeJobError,
     TransientDerivativeError,
 )
-from ultra_deepagents.scene3d import job as scene_job
-from ultra_deepagents.scene3d import ply, poster, rad_lod, streaming
-from ultra_deepagents.scene3d.job import (
+from ultra_deepagents.scene3d import archive as archive_module
+from ultra_deepagents.scene3d import ply, poster, publication, rad_lod, streaming
+from ultra_deepagents.scene3d.job import run_scene3d_derive_job
+from ultra_deepagents.scene3d.publication import (
     MANIFEST_NAME,
     POSTER_NAME,
     Scene3dDeriveJob,
     failure_marker_path,
-    run_scene3d_derive_job,
 )
 
 REAL_SPLAT_PLY = os.environ.get("ULTRA_SCENE3D_REAL_PLY")
@@ -201,7 +201,7 @@ def test_colmap_zip_discovery_is_case_insensitive(tmp_path):
     destination = tmp_path / "extracted"
     destination.mkdir()
 
-    extracted = scene_job._extract_scene3d_zip(str(src), str(destination))
+    extracted = archive_module._extract_scene3d_zip(str(src), str(destination))
 
     assert extracted.model_dir == str(destination / "Sparse" / "0")
 
@@ -565,9 +565,9 @@ def test_reconstruction_commit_requires_every_advertised_camera_preview(tmp_path
     )
     job = Scene3dDeriveJob.from_dict(payload)
 
-    assert scene_job._published_scene_matches(destination, job) is False
+    assert publication._published_scene_matches(destination, job) is False
     (destination / "camera-image_00000.jpg").write_bytes(b"jpeg")
-    assert scene_job._published_scene_matches(destination, job) is True
+    assert publication._published_scene_matches(destination, job) is True
 
 
 @pytest.mark.parametrize(

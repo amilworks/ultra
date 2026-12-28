@@ -329,39 +329,7 @@ func (deps ServerDeps) handleGetUploadSession(w http.ResponseWriter, r *http.Req
 }
 
 func (deps ServerDeps) handleCancelUploadSession(w http.ResponseWriter, r *http.Request) {
-	if !deps.ready(w) {
-		return
-	}
-	session, err := deps.uploadSessionForRequest(r)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	if session.Status == "canceled" || session.Status == "completed" {
-		writeError(w, http.StatusConflict, fmt.Errorf("upload session is %s", session.Status))
-		return
-	}
-	session, err = deps.Store.UpdateUploadSession(r.Context(), domain.UpdateUploadSessionInput{
-		SessionID:   session.SessionID,
-		OwnerUserID: session.OwnerUserID,
-		OwnerOrgID:  session.OwnerOrgID,
-		Status:      "canceled",
-		Error:       "canceled by user",
-		UpdatedAt:   domain.Now(),
-		Metadata:    session.Metadata,
-	})
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	deps.recordUploadSessionEvent(r.Context(), session, principalFromRequest(r), "upload_session.canceled", nil)
-	deps.resources.RemoveUploadPieces(r.Context(), session.SessionID)
-	response, err := deps.uploadSessionState(r.Context(), session)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, response)
+	deps.handleUploadSessionLifecycle(w, r, "canceled", "canceled by user", "upload_session.canceled")
 }
 
 func (deps ServerDeps) handlePauseUploadSession(w http.ResponseWriter, r *http.Request) {
@@ -381,7 +349,7 @@ func (deps ServerDeps) handleUploadSessionLifecycle(w http.ResponseWriter, r *ht
 		writeStoreError(w, err)
 		return
 	}
-	if session.Status == "canceled" || session.Status == "completed" {
+	if uploadSessionTerminal(session.Status) {
 		writeError(w, http.StatusConflict, fmt.Errorf("upload session is %s", session.Status))
 		return
 	}
@@ -399,6 +367,9 @@ func (deps ServerDeps) handleUploadSessionLifecycle(w http.ResponseWriter, r *ht
 		return
 	}
 	deps.recordUploadSessionEvent(r.Context(), session, principalFromRequest(r), eventType, nil)
+	if status == "canceled" {
+		deps.resources.RemoveUploadPieces(context.WithoutCancel(r.Context()), session.SessionID)
+	}
 	response, err := deps.uploadSessionState(r.Context(), session)
 	if err != nil {
 		writeStoreError(w, err)
@@ -552,7 +523,7 @@ func (deps ServerDeps) recordUploadSessionEvent(ctx context.Context, session dom
 	})
 }
 
-func (deps ServerDeps) recordUploadSessionFileCompleted(ctx context.Context, session domain.UploadSessionRecord, file domain.UploadSessionFileRecord, principal requestPrincipal) {
+func (deps ServerDeps) recordUploadSessionFileCompleted(ctx context.Context, session domain.UploadSessionRecord, file domain.UploadSessionFileRecord, principal requestPrincipal, ended bool) {
 	metadata := domain.JSONMap{
 		"file_token":      file.FileToken,
 		"resource_id":     file.ResourceID,
@@ -563,7 +534,7 @@ func (deps ServerDeps) recordUploadSessionFileCompleted(ctx context.Context, ses
 		"file_status":     file.Status,
 	}
 	deps.recordUploadSessionEvent(ctx, session, principal, "upload_session.file_completed", metadata)
-	if session.Status == "completed" {
+	if ended {
 		deps.recordUploadSessionEvent(ctx, session, principal, "upload_session.completed", domain.JSONMap{
 			"completed_at": session.CompletedAt.UTC().Format(time.RFC3339Nano),
 		})

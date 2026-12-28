@@ -91,10 +91,10 @@ func TestSweepFoldersRemovesOnlyWhatWillNotBecomeAResource(t *testing.T) {
 	folder := func(id string, status string, updatedAt time.Time) {
 		t.Helper()
 		put("bundles/" + id + "/scan.ome.zarr/0/0")
-		uploadWithPieces(t, files, mem, "upload-"+id, status, updatedAt)
 		if status == "" {
 			return
 		}
+		uploadWithPieces(t, files, mem, "upload-"+id, "active", updatedAt)
 		_, err := mem.UpsertUploadSessionFile(ctx, domain.UpsertUploadSessionFileInput{
 			SessionID: "upload-" + id, FileToken: "0", OriginalName: "0", Status: "completed", ResourceID: id,
 		})

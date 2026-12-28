@@ -114,6 +114,9 @@ func (s *MemoryStore) UpdateUploadSession(ctx context.Context, input domain.Upda
 	if !ok || !resourceVisibleToOwner(domain.ResourceRecord{OwnerUserID: session.OwnerUserID, OwnerOrgID: session.OwnerOrgID}, input.OwnerUserID, input.OwnerOrgID) {
 		return domain.UploadSessionRecord{}, ErrNotFound
 	}
+	if uploadOver(session.Status) {
+		return domain.UploadSessionRecord{}, errUploadOver
+	}
 	session.Status = strings.TrimSpace(input.Status)
 	session.Error = strings.TrimSpace(input.Error)
 	session.UpdatedAt = input.UpdatedAt
@@ -168,6 +171,9 @@ func (s *MemoryStore) upsertUploadSessionFileLocked(input domain.UpsertUploadSes
 	}
 	fileKey := uploadFileKey(input.SessionID, input.FileToken)
 	existing, exists := s.uploadFiles[fileKey]
+	if takesBackUploadFile(existing.Status, input.Status) {
+		return domain.UploadSessionFileRecord{}, errUploadFileCompleted
+	}
 	now := domain.Now()
 	createdAt := input.CreatedAt
 	if createdAt.IsZero() {

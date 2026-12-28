@@ -101,6 +101,8 @@ func (s *PostgresStore) ClearUploadSessionIdempotencyKey(ctx context.Context, se
 	return nil
 }
 
+// UpdateUploadSession changes an upload that is open. One that is over stays as it is, so a cancel and the last file
+// cannot undo each other.
 func (s *PostgresStore) UpdateUploadSession(ctx context.Context, input domain.UpdateUploadSessionInput) (domain.UploadSessionRecord, error) {
 	updatedAt := input.UpdatedAt
 	if updatedAt.IsZero() {
@@ -116,12 +118,19 @@ func (s *PostgresStore) UpdateUploadSession(ctx context.Context, input domain.Up
 		CompletedAt: nullableTimestamptz(input.CompletedAt),
 		Metadata:    jsonBytes(input.Metadata),
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		if _, err = s.GetUploadSessionForUser(ctx, input.SessionID, input.OwnerUserID, input.OwnerOrgID); err == nil {
+			err = errUploadOver
+		}
+		return domain.UploadSessionRecord{}, err
+	}
 	if err != nil {
 		return domain.UploadSessionRecord{}, mapPgError(err)
 	}
 	return uploadSessionFromRow(row), nil
 }
 
+// UpsertUploadSessionFile writes the state of a file. One that is completed stays completed.
 func (s *PostgresStore) UpsertUploadSessionFile(ctx context.Context, input domain.UpsertUploadSessionFileInput) (domain.UploadSessionFileRecord, error) {
 	var file domain.UploadSessionFileRecord
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
@@ -139,6 +148,9 @@ WHERE session_id = $1 AND file_token = $2`,
 		).Scan(&previousStatus, &previousSize)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
+		}
+		if takesBackUploadFile(previousStatus, input.Status) {
+			return errUploadFileCompleted
 		}
 		files, err := s.upsertUploadFilesTx(ctx, tx, []domain.UpsertUploadSessionFileInput{input})
 		if err != nil {

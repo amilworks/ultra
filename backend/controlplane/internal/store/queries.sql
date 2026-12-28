@@ -324,6 +324,7 @@ SET status = $4,
 WHERE session_id = $1
   AND owner_user_id = $2
   AND (COALESCE(owner_org_id, '') = '' OR owner_org_id = $3)
+  AND status NOT IN ('completed', 'canceled')
 RETURNING *;
 
 -- name: UpsertUploadSessionFiles :batchone

@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/resources"
@@ -76,7 +77,7 @@ func (deps ServerDeps) handleUploadSessionChunk(w http.ResponseWriter, r *http.R
 		return
 	}
 	if file.Status == "completed" {
-		writeError(w, http.StatusConflict, errors.New("upload session file is already completed"))
+		writeError(w, http.StatusConflict, errUploadFileCompleted)
 		return
 	}
 	remainingBytes, err := uploadSessionRemainingChunkBytes(file, offset)
@@ -177,6 +178,10 @@ func (deps ServerDeps) handleUploadSessionChunk(w http.ResponseWriter, r *http.R
 		file.Status = "uploading"
 		file.UpdatedAt = now
 		updated, err := deps.Store.UpsertUploadSessionFile(r.Context(), uploadSessionFileInput(file))
+		if errors.Is(err, store.ErrConflict) { // a repeat of this chunk was faster, and the file is completed since
+			writeError(w, http.StatusConflict, errUploadFileCompleted)
+			return
+		}
 		if err != nil {
 			writeStoreError(w, err)
 			return
@@ -191,44 +196,26 @@ func (deps ServerDeps) handleUploadSessionChunk(w http.ResponseWriter, r *http.R
 	writeJSON(w, http.StatusOK, uploadChunkResponse{Session: session, File: file, Chunk: chunk})
 }
 
+var errUploadFileCompleted = errors.New("upload session file is already completed")
+
 func (deps ServerDeps) handleCompleteUploadSessionFile(w http.ResponseWriter, r *http.Request) {
 	root, err := deps.resolvedUploadRoot()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	session, err := deps.uploadSessionForRequest(r)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	principal := principalFromRequest(r)
-	fileToken := resources.SafePathToken(chi.URLParam(r, "file_token"))
-	file, err := deps.Store.GetUploadSessionFile(r.Context(), session.SessionID, fileToken)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	// A completed file is answered with its resource before the state of the session is looked at: completing it again
-	// is harmless, also when the whole session is completed.
-	if deps.respondUploadFileAlreadyCompleted(w, r, root, session, file, principal) {
-		return
-	}
-	if uploadSessionWriteBlocked(session.Status) {
-		writeError(w, http.StatusConflict, fmt.Errorf("upload session is %s", session.Status))
+	session, file, open := deps.uploadFileToComplete(w, r, root)
+	if !open {
 		return
 	}
 	// A second request for the same file waits here and then finds it completed. Without this it would read pieces
 	// that the first request removes.
-	unlock := uploadCompletionLocks.Lock(session.SessionID + "\x00" + fileToken)
+	unlock := uploadCompletionLocks.Lock(session.SessionID + "\x00" + file.FileToken)
 	defer unlock()
-	if file, err = deps.Store.GetUploadSessionFile(r.Context(), session.SessionID, fileToken); err != nil {
-		writeStoreError(w, err)
+	if session, file, open = deps.uploadFileToComplete(w, r, root); !open {
 		return
 	}
-	if deps.respondUploadFileAlreadyCompleted(w, r, root, session, file, principal) {
-		return
-	}
+	principal := principalFromRequest(r)
 	chunks, err := deps.Store.ListUploadChunks(r.Context(), session.SessionID, file.FileToken)
 	if err != nil {
 		writeStoreError(w, err)
@@ -236,7 +223,10 @@ func (deps ServerDeps) handleCompleteUploadSessionFile(w http.ResponseWriter, r 
 	}
 	staged, err := deps.resources.Assemble(file, chunks)
 	if err != nil {
-		writeStoreError(w, err)
+		// The pieces also go when the upload is canceled, or when another server completes the file.
+		if _, _, open := deps.uploadFileToComplete(w, r, root); open {
+			writeStoreError(w, err)
+		}
 		return
 	}
 	// Bundle member (a file inside an OME-Zarr folder upload): move it into the bundle tree
@@ -293,6 +283,30 @@ func (deps ServerDeps) handleCompleteUploadSessionFile(w http.ResponseWriter, r 
 	writeJSON(w, http.StatusOK, uploadSessionFileCompleteResponse{Session: session, File: file, Resource: uploadedFileRecordFromCatalog(adopted.Resource)})
 }
 
+// uploadFileToComplete returns the file that the request names and its upload, as long as the file can be completed. If it
+// cannot, the answer is given already. A completed file is answered with its resource, whatever the state of the upload:
+// completing it again is harmless.
+func (deps ServerDeps) uploadFileToComplete(w http.ResponseWriter, r *http.Request, root string) (domain.UploadSessionRecord, domain.UploadSessionFileRecord, bool) {
+	session, err := deps.uploadSessionForRequest(r)
+	if err != nil {
+		writeStoreError(w, err)
+		return session, domain.UploadSessionFileRecord{}, false
+	}
+	file, err := deps.Store.GetUploadSessionFile(r.Context(), session.SessionID, resources.SafePathToken(chi.URLParam(r, "file_token")))
+	if err != nil {
+		writeStoreError(w, err)
+		return session, file, false
+	}
+	if deps.respondUploadFileAlreadyCompleted(w, r, root, session, file, principalFromRequest(r)) {
+		return session, file, false
+	}
+	if uploadSessionWriteBlocked(session.Status) {
+		writeError(w, http.StatusConflict, fmt.Errorf("upload session is %s", session.Status))
+		return session, file, false
+	}
+	return session, file, true
+}
+
 // keyedMutex is a set of mutexes addressed by string key, used to serialize work on
 // the same logical resource without serializing unrelated resources. Map entries are
 // reference-counted and removed when idle, so a high-cardinality key space (one per
@@ -337,10 +351,8 @@ func (k *keyedMutex) Lock(key string) func() {
 // uploadCompletionLocks lets one request at a time complete a file of an upload.
 var uploadCompletionLocks keyedMutex
 
-// respondUploadFileAlreadyCompleted writes the already-committed resource for a
-// completed upload file and reports whether it handled the response. Used both on
-// the lock-free fast path (a client polling a finished file) and again under the
-// completion lock (the loser of a completion race observes the committed state).
+// respondUploadFileAlreadyCompleted answers for a completed file with its resource, and reports whether it did. Pieces
+// that are left of it go with the sweep.
 func (deps ServerDeps) respondUploadFileAlreadyCompleted(w http.ResponseWriter, r *http.Request, root string, session domain.UploadSessionRecord, file domain.UploadSessionFileRecord, principal requestPrincipal) bool {
 	if file.Status != "completed" {
 		return false
@@ -349,7 +361,6 @@ func (deps ServerDeps) respondUploadFileAlreadyCompleted(w http.ResponseWriter, 
 		writeError(w, http.StatusConflict, errors.New("upload session file is already completed without a committed resource"))
 		return true
 	}
-	deps.removeStoredFilePieces(r.Context(), session, file)
 	var record uploadedFileRecord
 	resource, err := deps.Store.GetResourceForUser(r.Context(), file.ResourceID, principal.UserID, principal.OrgID)
 	if err == nil {
@@ -430,26 +441,11 @@ func installUploadChunkTemp(tmp string, target string, actualSHA string, size in
 	return false, fmt.Errorf("%w: verified upload chunk cannot be replaced with different bytes", store.ErrConflict)
 }
 
-// finishUploadSessionFile records that a file of the upload is stored as resourceID, and removes its pieces.
+// finishUploadSessionFile records that a file of the upload is stored as resourceID, and removes its pieces. It does so
+// also when the browser has left.
 func (deps ServerDeps) finishUploadSessionFile(ctx context.Context, session domain.UploadSessionRecord, file domain.UploadSessionFileRecord, resourceID string, computedSHA string, principal requestPrincipal) (domain.UploadSessionRecord, domain.UploadSessionFileRecord, error) {
-	session, file, err := deps.completeUploadSessionStoreState(ctx, session, file, resourceID, computedSHA)
-	if err != nil {
-		return session, file, err
-	}
-	deps.recordUploadSessionFileCompleted(ctx, session, file, principal)
-	deps.removeStoredFilePieces(ctx, session, file)
-	return session, file, nil
-}
-
-func (deps ServerDeps) removeStoredFilePieces(ctx context.Context, session domain.UploadSessionRecord, file domain.UploadSessionFileRecord) {
-	if session.Status == "completed" {
-		deps.resources.RemoveUploadPieces(ctx, session.SessionID)
-		return
-	}
-	deps.resources.RemoveFilePieces(ctx, session.SessionID, file.FileToken)
-}
-
-func (deps ServerDeps) completeUploadSessionStoreState(ctx context.Context, session domain.UploadSessionRecord, file domain.UploadSessionFileRecord, resourceID string, computedSHA string) (domain.UploadSessionRecord, domain.UploadSessionFileRecord, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishUploadTime)
+	defer cancel()
 	now := domain.Now()
 	file.ResourceID = resourceID
 	file.ComputedSHA256 = computedSHA
@@ -457,38 +453,50 @@ func (deps ServerDeps) completeUploadSessionStoreState(ctx context.Context, sess
 	file.Error = ""
 	file.UpdatedAt = now
 	file.CompletedAt = now
-	completedFile, err := deps.Store.UpsertUploadSessionFile(ctx, uploadSessionFileInput(file))
+	file, err := deps.Store.UpsertUploadSessionFile(ctx, uploadSessionFileInput(file))
 	if err != nil {
-		return domain.UploadSessionRecord{}, domain.UploadSessionFileRecord{}, err
+		return session, file, err
 	}
-	updatedSession, err := deps.Store.GetUploadSessionForUser(ctx, session.SessionID, session.OwnerUserID, session.OwnerOrgID)
+	session, ended, err := deps.endUploadSession(ctx, session, now)
 	if err != nil {
-		return domain.UploadSessionRecord{}, domain.UploadSessionFileRecord{}, err
+		return session, file, err
 	}
+	deps.recordUploadSessionFileCompleted(ctx, session, file, principal, ended)
+	deps.resources.RemoveFilePieces(ctx, session.SessionID, file.FileToken)
+	if ended {
+		deps.resources.RemoveUploadPieces(ctx, session.SessionID)
+	}
+	return session, file, nil
+}
+
+const finishUploadTime = 20 * time.Second
+
+// endUploadSession completes an upload when all of its files are completed. It returns the upload as it is now, and
+// whether this call has ended it.
+func (deps ServerDeps) endUploadSession(ctx context.Context, session domain.UploadSessionRecord, now time.Time) (domain.UploadSessionRecord, bool, error) {
+	current, err := deps.Store.GetUploadSessionForUser(ctx, session.SessionID, session.OwnerUserID, session.OwnerOrgID)
 	// Bytes that are missing say cheaply that the upload goes on. Empty files add none, so only the files say that it is over.
-	if updatedSession.BytesCommitted < updatedSession.TotalBytes {
-		return updatedSession, completedFile, nil
+	if err != nil || current.BytesCommitted < current.TotalBytes {
+		return current, false, err
 	}
 	totals, err := deps.Store.GetUploadSessionTotals(ctx, session.SessionID)
-	if err != nil {
-		return domain.UploadSessionRecord{}, domain.UploadSessionFileRecord{}, err
+	if err != nil || !totals.AllComplete {
+		return current, false, err
 	}
-	if !totals.AllComplete {
-		return updatedSession, completedFile, nil
-	}
-	updatedSession, err = deps.Store.UpdateUploadSession(ctx, domain.UpdateUploadSessionInput{
+	ended, err := deps.Store.UpdateUploadSession(ctx, domain.UpdateUploadSessionInput{
 		SessionID:   session.SessionID,
 		OwnerUserID: session.OwnerUserID,
 		OwnerOrgID:  session.OwnerOrgID,
 		Status:      "completed",
 		UpdatedAt:   now,
 		CompletedAt: now,
-		Metadata:    updatedSession.Metadata,
+		Metadata:    current.Metadata,
 	})
-	if err != nil {
-		return domain.UploadSessionRecord{}, domain.UploadSessionFileRecord{}, err
+	if errors.Is(err, store.ErrConflict) { // another request has ended it, or canceled it
+		current, err = deps.Store.GetUploadSessionForUser(ctx, session.SessionID, session.OwnerUserID, session.OwnerOrgID)
+		return current, false, err
 	}
-	return updatedSession, completedFile, nil
+	return ended, err == nil, err
 }
 
 func parseUploadChunkIndex(value string) (int, error) {

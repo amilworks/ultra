@@ -114,8 +114,7 @@ func (s *MemoryStore) CloseIdleUploadSessions(_ context.Context, sessionIDs []st
 		if !ok {
 			continue
 		}
-		open := session.Status != "completed" && session.Status != "canceled"
-		if open && session.UpdatedAt.Before(now.Add(-idle)) {
+		if !uploadOver(session.Status) && session.UpdatedAt.Before(now.Add(-idle)) {
 			session.Status = "canceled"
 			session.Error = idleUploadSessionError
 			session.UpdatedAt = now

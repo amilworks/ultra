@@ -15,9 +15,7 @@ def read_repo_file(relative_path: str) -> str:
 
 def parse_worker_lock_versions() -> dict[str, str]:
     packages: dict[str, str] = {}
-    for line in read_repo_file(
-        "backend/deepagents_runtime/requirements.worker.lock"
-    ).splitlines():
+    for line in read_repo_file("backend/deepagents_runtime/requirements.worker.lock").splitlines():
         if not line or line[0].isspace() or line.startswith("#"):
             continue
         requirement = line.split("\\", 1)[0].strip()
@@ -98,7 +96,9 @@ def test_deploy_script_installs_only_units_that_exist() -> None:
 def test_deploy_script_stops_and_removes_retired_units(tmp_path: Path) -> None:
     script = read_repo_file("scripts/deploy_ultra_control_stack.sh")
     names = re.search(r'^RETIRED_UNITS="(.+)"$', script, re.MULTILINE)
-    function = re.search(r"^retire_systemd_units\(\) \{\n.*?^\}\n", script, re.MULTILINE | re.DOTALL)
+    function = re.search(
+        r"^retire_systemd_units\(\) \{\n.*?^\}\n", script, re.MULTILINE | re.DOTALL
+    )
     assert names and function
     assert "ultra-analysis-worker.service" in names[1].split()
     for unit in names[1].split():
@@ -127,9 +127,7 @@ def test_deploy_script_stops_and_removes_retired_units(tmp_path: Path) -> None:
         },
     )
 
-    assert calls.read_text(encoding="utf-8").splitlines() == [
-        "disable --now ultra-old.service"
-    ]
+    assert calls.read_text(encoding="utf-8").splitlines() == ["disable --now ultra-old.service"]
     assert [path.name for path in units.iterdir()] == ["ultra-control.service"]
 
 
@@ -201,8 +199,7 @@ def test_deepagents_worker_dockerfile_installs_only_hash_locked_dependencies() -
     assert "--only-binary=:all:" in dockerfile
     assert "--require-hashes" in dockerfile
     assert (
-        "pip install --no-cache-dir --no-build-isolation --no-deps "
-        "/app/deepagents_runtime"
+        "pip install --no-cache-dir --no-build-isolation --no-deps /app/deepagents_runtime"
     ) in dockerfile
     assert "ARG ULTRA_WORKER_NUMPY_VERSION" not in dockerfile
     assert "assert numpy.__version__ == '1.26.4'" in dockerfile
@@ -230,18 +227,14 @@ def test_native_worker_deploy_syncs_hash_locked_release_environment_before_symli
     install_index = script.index('"$UV_BIN" pip install')
     check_index = script.index('"$UV_BIN" pip check')
     import_index = script.index('"$DEEPAGENTS_VENV_DIR/bin/python" -c')
-    symlink_index = script.index(
-        'ln -sfn "$DEEPAGENTS_VENV_DIR" "$DEEPAGENTS_DIR/.venv"'
-    )
+    symlink_index = script.index('ln -sfn "$DEEPAGENTS_VENV_DIR" "$DEEPAGENTS_DIR/.venv"')
     restart_index = script.index("systemctl restart ultra-deepagents-worker")
     assert sync_index < install_index < check_index < import_index < symlink_index
     assert symlink_index < restart_index
 
 
 def test_worker_lock_is_hashed_and_carries_qualified_runtime_versions() -> None:
-    constraints = read_repo_file(
-        "backend/deepagents_runtime/requirements.worker-constraints.txt"
-    )
+    constraints = read_repo_file("backend/deepagents_runtime/requirements.worker-constraints.txt")
     lock = read_repo_file("backend/deepagents_runtime/requirements.worker.lock")
 
     assert "numpy==1.26.4" in constraints
@@ -272,15 +265,11 @@ def test_worker_lock_matches_canonical_runtime_except_qualified_numpy() -> None:
 
 
 def test_worker_build_backend_is_exact_and_part_of_the_hashed_closure() -> None:
-    build_input = read_repo_file(
-        "backend/deepagents_runtime/requirements.worker-build.txt"
-    )
+    build_input = read_repo_file("backend/deepagents_runtime/requirements.worker-build.txt")
     project = tomllib.loads(read_repo_file("backend/deepagents_runtime/pyproject.toml"))
     worker = parse_worker_lock_versions()
 
-    requirements = [
-        line for line in build_input.splitlines() if line and not line.startswith("#")
-    ]
+    requirements = [line for line in build_input.splitlines() if line and not line.startswith("#")]
     assert requirements == ["hatchling==1.28.0"]
     assert project["build-system"]["requires"] == ["hatchling==1.28.0"]
     assert worker["hatchling"] == "1.28.0"
@@ -450,7 +439,9 @@ def test_only_pr_and_release_ci_check_the_pinned_worker_lock() -> None:
         "\ndeepagents-worker-lock-check:", 1
     )[0]
     assert "uv lock --check" in lock_recipe
-    assert "uv export --quiet --frozen --no-dev --extra agent --no-hashes --no-header" in lock_recipe
+    assert (
+        "uv export --quiet --frozen --no-dev --extra agent --no-hashes --no-header" in lock_recipe
+    )
     assert "--no-emit-project --no-annotate" in lock_recipe
     assert "awk" in lock_recipe
     assert "/^numpy==/" in lock_recipe
@@ -463,10 +454,7 @@ def test_only_pr_and_release_ci_check_the_pinned_worker_lock() -> None:
     lock_check_recipe = makefile.split("deepagents-worker-lock-check:", 1)[1].split(
         "\ndeepagents-worker-env-check:", 1
     )[0]
-    seed_copy = (
-        "cp backend/deepagents_runtime/requirements.worker.lock "
-        '"$$worker_lock_candidate"'
-    )
+    seed_copy = 'cp backend/deepagents_runtime/requirements.worker.lock "$$worker_lock_candidate"'
     assert seed_copy in lock_check_recipe
     assert lock_check_recipe.index(seed_copy) < lock_check_recipe.index(
         "$(MAKE) deepagents-worker-lock"

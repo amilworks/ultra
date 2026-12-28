@@ -177,8 +177,16 @@ def classwise_nms(rows: list[dict[str, Any]], *, iou_threshold: float) -> list[d
                 row_box = row.get("xyxy")
                 if not isinstance(row_box, list) or len(row_box) != 4:
                     continue
-                if xyxy_iou([float(value) for value in candidate_box], [float(value) for value in row_box]) <= threshold:
+                if (
+                    xyxy_iou(
+                        [float(value) for value in candidate_box],
+                        [float(value) for value in row_box],
+                    )
+                    <= threshold
+                ):
                     survivors.append(row)
             ordered = survivors
-    kept_rows.sort(key=lambda item: (-float(item.get("confidence") or 0.0), str(item.get("class_name") or "")))
+    kept_rows.sort(
+        key=lambda item: (-float(item.get("confidence") or 0.0), str(item.get("class_name") or ""))
+    )
     return kept_rows

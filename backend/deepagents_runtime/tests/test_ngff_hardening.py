@@ -105,7 +105,8 @@ def test_every_read_takes_only_files_of_its_own_store(
     tmp_path, monkeypatch, read_kind, linked, layout
 ):
     from ultra_deepagents.ngff import reader as reader_module
-    from ultra_deepagents.ngff.reader import NgffError, open_ngff
+    from ultra_deepagents.ngff.metadata import NgffError
+    from ultra_deepagents.ngff.reader import open_ngff
 
     monkeypatch.setattr(reader_module, "_PLANE_CACHE_MAX_DEPENDENCY_FILES", 2)
     store = str(tmp_path / "image.ome.zarr")
@@ -131,10 +132,10 @@ def test_every_read_takes_only_files_of_its_own_store(
 @pytest.mark.parametrize("read_kind", ["plane", "region", "range"])
 @pytest.mark.parametrize("layout", [{"chunks": (1, 1)}, {"chunks": (1, 1), "shards": (2, 2)}])
 def test_every_read_is_limited_in_chunk_files(tmp_path, monkeypatch, read_kind, layout):
-    from ultra_deepagents.ngff import reader as reader_module
+    from ultra_deepagents.ngff import chunks
     from ultra_deepagents.ngff.reader import open_ngff
 
-    monkeypatch.setattr(reader_module, "_MAX_CHUNK_FILES_PER_READ", 15)
+    monkeypatch.setattr(chunks, "_MAX_CHUNK_FILES_PER_READ", 15)
     store = str(tmp_path / "many-chunks.ome.zarr")
     _write_uncompressed_yx(store, 8, 8, **layout)
     image = open_ngff(store)
@@ -183,8 +184,9 @@ def test_a_cached_plane_of_shards_follows_its_files(tmp_path):
 
 @pytest.mark.parametrize("problem", ["linked", "large"])
 def test_a_transformation_parameter_is_read_like_pixels(tmp_path, monkeypatch, problem):
-    from ultra_deepagents.ngff import reader as reader_module
-    from ultra_deepagents.ngff.reader import NgffError, open_ngff
+    from ultra_deepagents.ngff import chunks
+    from ultra_deepagents.ngff.metadata import NgffError
+    from ultra_deepagents.ngff.reader import open_ngff
 
     store = str(tmp_path / "parameters.ome.zarr")
     _write_uncompressed_yx(store, 8, 8)
@@ -203,7 +205,7 @@ def test_a_transformation_parameter_is_read_like_pixels(tmp_path, monkeypatch, p
     if problem == "linked":
         _move_out_and_link(os.path.join(store, "scale", "0"), tmp_path / "outside.bin")
     else:
-        monkeypatch.setattr(reader_module, "_MAX_CHUNK_DECODED_BYTES", 1000)
+        monkeypatch.setattr(chunks, "_MAX_CHUNK_DECODED_BYTES", 1000)
     with pytest.raises(NgffError, match="parameter array"):
         open_ngff(store)
 
@@ -267,10 +269,10 @@ def test_multichannel_full_plane_render_has_a_working_set_budget(tmp_path, monke
 
 
 def test_chunk_decode_footprint_is_validated_at_open(tmp_path, monkeypatch):
-    from ultra_deepagents.ngff import reader as reader_module
+    from ultra_deepagents.ngff import chunks
     from ultra_deepagents.ngff.reader import open_ngff
 
-    monkeypatch.setattr(reader_module, "_MAX_CHUNK_DECODED_BYTES", 1024)
+    monkeypatch.setattr(chunks, "_MAX_CHUNK_DECODED_BYTES", 1024)
     store = str(tmp_path / "oversized-chunk.ome.zarr")
     _write_lazy_yx(store, 64, 64, chunks=(64, 64), dtype="uint16")
 
@@ -279,7 +281,8 @@ def test_chunk_decode_footprint_is_validated_at_open(tmp_path, monkeypatch):
 
 
 def test_root_attributes_symbolic_link_is_rejected(tmp_path):
-    from ultra_deepagents.ngff.reader import NgffError, open_ngff
+    from ultra_deepagents.ngff.metadata import NgffError
+    from ultra_deepagents.ngff.reader import open_ngff
 
     store = tmp_path / "linked-metadata.ome.zarr"
     _write_lazy_yx(str(store), 8, 8, chunks=(8, 8))
@@ -297,7 +300,8 @@ def test_root_attributes_symbolic_link_is_rejected(tmp_path):
 
 
 def test_deeply_nested_root_metadata_is_rejected_as_ngff_error(tmp_path):
-    from ultra_deepagents.ngff.reader import NgffError, open_ngff
+    from ultra_deepagents.ngff.metadata import NgffError
+    from ultra_deepagents.ngff.reader import open_ngff
 
     store = tmp_path / "deep.ome.zarr"
     _write_lazy_yx(str(store), 8, 8, chunks=(8, 8))
@@ -315,12 +319,13 @@ def test_deeply_nested_root_metadata_is_rejected_as_ngff_error(tmp_path):
 
 
 def test_oversized_root_metadata_is_rejected_before_json_decode(tmp_path, monkeypatch):
-    from ultra_deepagents.ngff import reader as reader_module
-    from ultra_deepagents.ngff.reader import NgffError, open_ngff
+    from ultra_deepagents.ngff import metadata
+    from ultra_deepagents.ngff.metadata import NgffError
+    from ultra_deepagents.ngff.reader import open_ngff
 
     store = tmp_path / "oversized.ome.zarr"
     _write_lazy_yx(str(store), 8, 8, chunks=(8, 8))
-    monkeypatch.setattr(reader_module, "_MAX_METADATA_JSON_BYTES", 32)
+    monkeypatch.setattr(metadata, "_MAX_METADATA_JSON_BYTES", 32)
 
     with pytest.raises(NgffError, match="metadata byte budget"):
         open_ngff(str(store))
@@ -331,7 +336,8 @@ def test_oversized_root_metadata_is_rejected_before_json_decode(tmp_path, monkey
     ["complex64", np.dtype([("real", "float32"), ("imag", "float32")])],
 )
 def test_non_scalar_pixel_dtypes_are_rejected_before_render(tmp_path, dtype):
-    from ultra_deepagents.ngff.reader import NgffError, open_ngff
+    from ultra_deepagents.ngff.metadata import NgffError
+    from ultra_deepagents.ngff.reader import open_ngff
 
     store = str(tmp_path / f"unsupported-{np.dtype(dtype).kind}.ome.zarr")
     _write_lazy_yx(store, 8, 8, chunks=(8, 8), dtype=dtype)

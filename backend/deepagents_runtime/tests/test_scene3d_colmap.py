@@ -28,9 +28,8 @@ from PIL import Image
 from test_scene3d_job import derive_scene, stub_rad_builder
 from test_scene3d_ply import write_postshot_splats
 from ultra_deepagents.derivatives.errors import DeterministicDerivativeError
-from ultra_deepagents.scene3d import colmap
-from ultra_deepagents.scene3d import job as scene3d_job
-from ultra_deepagents.scene3d.job import POSTER_NAME
+from ultra_deepagents.scene3d import colmap, reconstruction
+from ultra_deepagents.scene3d.publication import POSTER_NAME
 
 # ---------------------------------------------------------------------------
 # fixture writers — the real binary and text layouts, nothing derived from memory
@@ -679,7 +678,7 @@ def test_reconstruction_bundle_counts_all_exact_matches_after_preview_budget_is_
     output = tmp_path / "previews"
     output.mkdir()
 
-    artifacts, stats = scene3d_job._derive_bundle_camera_previews(
+    artifacts, stats = reconstruction._derive_bundle_camera_previews(
         str(archive_path), tuple(members), images, str(output)
     )
 

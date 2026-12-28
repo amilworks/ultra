@@ -2023,6 +2023,7 @@ SET status = $4,
 WHERE session_id = $1
   AND owner_user_id = $2
   AND (COALESCE(owner_org_id, '') = '' OR owner_org_id = $3)
+  AND status NOT IN ('completed', 'canceled')
 RETURNING session_id, owner_user_id, owner_org_id, owner_role, project_id, source_type, status, total_bytes, bytes_received, bytes_verified, bytes_committed, idempotency_key, browser_fingerprint, error, created_at, updated_at, completed_at, metadata
 `
 

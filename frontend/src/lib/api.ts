@@ -5753,10 +5753,6 @@ export class ApiClient {
     config: {
       datasetPath: string;
       component?: number | null;
-      enhancement?: string;
-      fusionMethod?: string;
-      negative?: boolean;
-      channels?: number[];
       featureIds?: readonly string[];
     }
   ): string {
@@ -5766,21 +5762,6 @@ export class ApiClient {
     };
     if (typeof config.component === "number" && Number.isFinite(config.component)) {
       params.component = String(Math.max(0, Math.floor(config.component)));
-    }
-    if (config.enhancement) {
-      params.enhancement = config.enhancement;
-    }
-    if (config.fusionMethod) {
-      params.fusion_method = config.fusionMethod;
-    }
-    if (typeof config.negative === "boolean") {
-      params.negative = config.negative ? "true" : "false";
-    }
-    if (Array.isArray(config.channels) && config.channels.length > 0) {
-      params.channels = config.channels
-        .filter((value) => Number.isFinite(value))
-        .map((value) => String(Math.max(0, Math.floor(value))))
-        .join(",");
     }
     if (config.featureIds?.length) {
       params.feature_ids = canonicalizeHdf5FeatureIds(config.featureIds).join(",");

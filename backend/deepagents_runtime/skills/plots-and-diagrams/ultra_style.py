@@ -42,14 +42,14 @@ from __future__ import annotations
 # surfaces. Keep in sync with frontend --chart-* and references/palette.md.
 _CATEGORICAL: tuple[tuple[str, str, str], ...] = (
     # name           light      dark
-    ("blue",        "#1e65bd", "#4a92f2"),  # 1  primary — single series leads here
-    ("terracotta",  "#c14701", "#e66933"),  # 2  warm counterpoint (blue/orange = CVD-robust)
-    ("teal",        "#00948d", "#00aca4"),  # 3  cyan-green
-    ("ochre",       "#b97c00", "#c18200"),  # 4  gold
-    ("rose",        "#bd394e", "#d34b5d"),  # 5  crimson-rose (NOT a status color)
-    ("violet",      "#6e34a0", "#935ccb"),  # 6  royal violet
-    ("green",       "#399743", "#4eaa55"),  # 7  green
-    ("graphite",    "#3c414b", "#b8bec8"),  # 8  neutral / context anchor
+    ("blue", "#1e65bd", "#4a92f2"),  # 1  primary — single series leads here
+    ("terracotta", "#c14701", "#e66933"),  # 2  warm counterpoint (blue/orange = CVD-robust)
+    ("teal", "#00948d", "#00aca4"),  # 3  cyan-green
+    ("ochre", "#b97c00", "#c18200"),  # 4  gold
+    ("rose", "#bd394e", "#d34b5d"),  # 5  crimson-rose (NOT a status color)
+    ("violet", "#6e34a0", "#935ccb"),  # 6  royal violet
+    ("green", "#399743", "#4eaa55"),  # 7  green
+    ("graphite", "#3c414b", "#b8bec8"),  # 8  neutral / context anchor
 )
 
 #: Light-mode categorical colors, in fixed order. Assign in sequence, never
@@ -59,11 +59,11 @@ PALETTE_DARK: list[str] = [dark for _name, _light, dark in _CATEGORICAL]
 PALETTE_NAMES: list[str] = [name for name, _l, _d in _CATEGORICAL]
 
 # --- Reserved / status colors (reuse the app's exact meanings) ----------------
-INK = "#171717"          # titles, primary text  (== --text-main)
-MUTED = "#737373"        # axis + tick labels    (== --text-muted)
-CONTEXT = "#9a9893"      # greyed-out context series (de-emphasized data)
-DANGER = "#c62828"       # genuine failure / bad  (== --danger)  -- never "series N"
-WARNING = "#b45309"      # caveat / threshold     (the app's one sanctioned amber)
+INK = "#171717"  # titles, primary text  (== --text-main)
+MUTED = "#737373"  # axis + tick labels    (== --text-muted)
+CONTEXT = "#9a9893"  # greyed-out context series (de-emphasized data)
+DANGER = "#c62828"  # genuine failure / bad  (== --danger)  -- never "series N"
+WARNING = "#b45309"  # caveat / threshold     (the app's one sanctioned amber)
 
 # --- Diagram / illustration palette (outlined shapes on white; NOT data marks) --
 # Soft pastels for hand-authored diagrams (flow/block/architecture) where each
@@ -71,21 +71,33 @@ WARNING = "#b45309"      # caveat / threshold     (the app's one sanctioned ambe
 # colors -- they fail contrast on white and wash out. See SKILL.md "Diagrams".
 DIAGRAM_PALETTE = ["#86c7ea", "#a3dd9b", "#f19ca6", "#b39ddb", "#43cdaa", "#f3c98b"]
 DIAGRAM_NAMES = ["blue", "green", "pink", "violet", "teal", "amber"]
-DIAGRAM_OUTLINE = INK    # every diagram shape gets a ~1.6px ink stroke + ink text
+DIAGRAM_OUTLINE = INK  # every diagram shape gets a ~1.6px ink stroke + ink text
 
 # --- Sequential ramp (single hue, low -> high magnitude) ---------------------
 SEQUENTIAL: list[str] = [
-    "#e4eefb", "#c1d6f2", "#96b7e2", "#6791ca", "#3a6aa8", "#1f4577", "#112845",
+    "#e4eefb",
+    "#c1d6f2",
+    "#96b7e2",
+    "#6791ca",
+    "#3a6aa8",
+    "#1f4577",
+    "#112845",
 ]
 
 # --- Diverging ramp (cool <- neutral -> warm; neutral gray midpoint) ---------
 DIVERGING: list[str] = [
-    "#275591", "#6488b9", "#b0c3db", "#eae7e4", "#e0b6a4", "#bb7051", "#9a4729",
+    "#275591",
+    "#6488b9",
+    "#b0c3db",
+    "#eae7e4",
+    "#e0b6a4",
+    "#bb7051",
+    "#9a4729",
 ]
 
 # --- Neutral chrome (light-on-white export) ----------------------------------
-GRID = INK          # applied at low alpha (see GRID_ALPHA)
-GRID_ALPHA = 0.08   # whisper-quiet, == --line
+GRID = INK  # applied at low alpha (see GRID_ALPHA)
+GRID_ALPHA = 0.08  # whisper-quiet, == --line
 AXIS_EDGE = MUTED
 
 _FONT_STACK = ["Inter", "DejaVu Sans", "sans-serif"]
@@ -105,6 +117,7 @@ def _register_bundled_fonts() -> str:
     """
     try:
         import os
+
         from matplotlib import font_manager
     except Exception:
         return "DejaVu Sans"
@@ -172,36 +185,63 @@ def apply_ultra_style(dark: bool = False, font: str = "latex") -> None:
         bg, ink, muted, grid_c, grid_a = "#ffffff", INK, MUTED, GRID, GRID_ALPHA
         cycle = PALETTE
 
-    mpl.rcParams.update({
-        # canvas
-        "figure.facecolor": bg, "axes.facecolor": bg, "savefig.facecolor": bg,
-        "savefig.bbox": "tight", "savefig.pad_inches": 0.08,
-        "figure.dpi": 300, "savefig.dpi": 300, "figure.figsize": (6.4, 4.0),
-        # type (font.family / weight come from font_rc below)
-        "font.size": 11, "axes.titlesize": 12.5,
-        "axes.labelsize": 11, "xtick.labelsize": 10, "ytick.labelsize": 10,
-        "axes.titlecolor": ink, "axes.labelcolor": ink, "text.color": ink,
-        # despine: data leads, chrome recedes
-        "axes.spines.top": False, "axes.spines.right": False,
-        "axes.edgecolor": muted, "axes.linewidth": 0.8,
-        # Recede the chrome (grid + tick marks stay quiet) but keep all TEXT
-        # black for readability — tick labels get their own color, not the
-        # muted tick-mark color.
-        "xtick.color": muted, "ytick.color": muted,
-        "xtick.labelcolor": ink, "ytick.labelcolor": ink,
-        "xtick.direction": "out", "ytick.direction": "out",
-        "xtick.major.size": 3.5, "ytick.major.size": 3.5, "xtick.major.width": 0.8,
-        # whisper-quiet grid, y-only, behind the data
-        "axes.grid": True, "axes.grid.axis": "y", "axes.axisbelow": True,
-        "grid.color": grid_c, "grid.alpha": grid_a, "grid.linewidth": 0.7,
-        # legend: frameless, unobtrusive (prefer direct labels)
-        "legend.frameon": False, "legend.fontsize": 10, "legend.handlelength": 1.4,
-        # marks
-        "lines.linewidth": 2.0, "lines.markersize": 6, "patch.linewidth": 0.0,
-        "scatter.marker": "o",
-        "axes.prop_cycle": cycler(color=cycle),
-        **font_rc,
-    })
+    mpl.rcParams.update(
+        {
+            # canvas
+            "figure.facecolor": bg,
+            "axes.facecolor": bg,
+            "savefig.facecolor": bg,
+            "savefig.bbox": "tight",
+            "savefig.pad_inches": 0.08,
+            "figure.dpi": 300,
+            "savefig.dpi": 300,
+            "figure.figsize": (6.4, 4.0),
+            # type (font.family / weight come from font_rc below)
+            "font.size": 11,
+            "axes.titlesize": 12.5,
+            "axes.labelsize": 11,
+            "xtick.labelsize": 10,
+            "ytick.labelsize": 10,
+            "axes.titlecolor": ink,
+            "axes.labelcolor": ink,
+            "text.color": ink,
+            # despine: data leads, chrome recedes
+            "axes.spines.top": False,
+            "axes.spines.right": False,
+            "axes.edgecolor": muted,
+            "axes.linewidth": 0.8,
+            # Recede the chrome (grid + tick marks stay quiet) but keep all TEXT
+            # black for readability — tick labels get their own color, not the
+            # muted tick-mark color.
+            "xtick.color": muted,
+            "ytick.color": muted,
+            "xtick.labelcolor": ink,
+            "ytick.labelcolor": ink,
+            "xtick.direction": "out",
+            "ytick.direction": "out",
+            "xtick.major.size": 3.5,
+            "ytick.major.size": 3.5,
+            "xtick.major.width": 0.8,
+            # whisper-quiet grid, y-only, behind the data
+            "axes.grid": True,
+            "axes.grid.axis": "y",
+            "axes.axisbelow": True,
+            "grid.color": grid_c,
+            "grid.alpha": grid_a,
+            "grid.linewidth": 0.7,
+            # legend: frameless, unobtrusive (prefer direct labels)
+            "legend.frameon": False,
+            "legend.fontsize": 10,
+            "legend.handlelength": 1.4,
+            # marks
+            "lines.linewidth": 2.0,
+            "lines.markersize": 6,
+            "patch.linewidth": 0.0,
+            "scatter.marker": "o",
+            "axes.prop_cycle": cycler(color=cycle),
+            **font_rc,
+        }
+    )
 
 
 def highlight(n: int, focus: int = 0, dark: bool = False) -> list[str]:
@@ -216,6 +256,7 @@ def highlight(n: int, focus: int = 0, dark: bool = False) -> list[str]:
 
 def _cmap(name: str, stops: list[str]):
     from matplotlib.colors import LinearSegmentedColormap
+
     return LinearSegmentedColormap.from_list(name, stops)
 
 

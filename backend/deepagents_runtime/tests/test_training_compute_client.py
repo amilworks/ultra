@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-
 import ultra_deepagents.training.compute_client as cc
 
 
@@ -33,12 +32,33 @@ def test_from_env_none_when_unconfigured(monkeypatch):
 
 def test_submit_and_wait_success_forwards_progress(monkeypatch):
     posts: list = []
-    monkeypatch.setattr(cc.httpx, "post", lambda url, **kw: posts.append((url, kw)) or _Resp(202, {"job_id": "J1"}))
+    monkeypatch.setattr(
+        cc.httpx, "post", lambda url, **kw: posts.append((url, kw)) or _Resp(202, {"job_id": "J1"})
+    )
     gets = iter(
         [
-            _Resp(200, {"status": "running", "progress": {"completed": 3, "total": 40, "message": "epoch 3/40"}}),
-            _Resp(200, {"status": "running", "progress": {"completed": 20, "total": 40, "message": "epoch 20/40"}}),
-            _Resp(200, {"status": "succeeded", "result": {"weights_uri": "/out/best.pt"}, "progress": {"completed": 40, "total": 40}}),
+            _Resp(
+                200,
+                {
+                    "status": "running",
+                    "progress": {"completed": 3, "total": 40, "message": "epoch 3/40"},
+                },
+            ),
+            _Resp(
+                200,
+                {
+                    "status": "running",
+                    "progress": {"completed": 20, "total": 40, "message": "epoch 20/40"},
+                },
+            ),
+            _Resp(
+                200,
+                {
+                    "status": "succeeded",
+                    "result": {"weights_uri": "/out/best.pt"},
+                    "progress": {"completed": 40, "total": 40},
+                },
+            ),
         ]
     )
     monkeypatch.setattr(cc.httpx, "get", lambda url, **kw: next(gets))
@@ -58,7 +78,9 @@ def test_submit_and_wait_success_forwards_progress(monkeypatch):
 
 def test_submit_and_wait_raises_on_failure(monkeypatch):
     monkeypatch.setattr(cc.httpx, "post", lambda url, **kw: _Resp(202, {"job_id": "J2"}))
-    monkeypatch.setattr(cc.httpx, "get", lambda url, **kw: _Resp(200, {"status": "failed", "error": "boom"}))
+    monkeypatch.setattr(
+        cc.httpx, "get", lambda url, **kw: _Resp(200, {"status": "failed", "error": "boom"})
+    )
     client = cc.ComputeServiceClient(_config())
     with pytest.raises(cc.ComputeServiceError, match="boom"):
         client.submit_and_wait(executor="rarespot.train", spec={})

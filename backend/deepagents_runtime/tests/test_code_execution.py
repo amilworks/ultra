@@ -7,7 +7,7 @@ import os
 import subprocess
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -45,7 +45,7 @@ def _container_name(containers: Docker) -> str:
 
 def _rfc3339(epoch: float) -> str:
     """Docker-style RFC3339 UTC timestamp (trailing Z) for a given epoch second."""
-    return datetime.fromtimestamp(epoch, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+    return datetime.fromtimestamp(epoch, tz=UTC).isoformat().replace("+00:00", "Z")
 
 
 def _fake_docker(stopped, running, inspect_map, removed_calls):
@@ -59,7 +59,9 @@ def _fake_docker(stopped, running, inspect_map, removed_calls):
             assert "label=ultra.sandbox=1" in cmd
             if "-a" in cmd:
                 assert "status=exited" in cmd and "status=created" in cmd and "status=dead" in cmd
-                return subprocess.CompletedProcess(cmd, 0, stdout="\n".join(stopped) + "\n", stderr="")
+                return subprocess.CompletedProcess(
+                    cmd, 0, stdout="\n".join(stopped) + "\n", stderr=""
+                )
             return subprocess.CompletedProcess(cmd, 0, stdout="\n".join(running) + "\n", stderr="")
         if sub == "inspect":
             cid = cmd[-1]
@@ -109,9 +111,7 @@ def test_resolve_docker_image_id_returns_and_caches_immutable_id(
     finally:
         docker._reset_docker_image_id_cache_for_tests()
 
-    assert calls == [
-        ["docker", "image", "inspect", "--format={{.Id}}", "sandbox:release"]
-    ]
+    assert calls == [["docker", "image", "inspect", "--format={{.Id}}", "sandbox:release"]]
 
 
 def test_resolve_docker_image_id_single_flights_concurrent_cold_tag_resolution(
@@ -788,7 +788,10 @@ def test_cleanup_expired_code_workspaces_disabled_when_retention_not_positive(tm
     run_dir.mkdir(parents=True)
     os.utime(run_dir, (1.0, 1.0))
     # retention 0 disables the sweep entirely (no accidental "delete everything").
-    assert cleanup_expired_code_workspaces(root_dir=tmp_path, retention_seconds=0, now_seconds=1_000) == []
+    assert (
+        cleanup_expired_code_workspaces(root_dir=tmp_path, retention_seconds=0, now_seconds=1_000)
+        == []
+    )
     assert run_dir.exists()
 
 
@@ -821,7 +824,7 @@ def test_armed_admin_default_bounds_a_hung_execute(monkeypatch, tmp_path: Path, 
     # the model passes timeout=7: floored to the minimum and HONORED (shrinks 1800)
     resp = backend.execute("python train.py", timeout=7)
     assert seen["timeout"] == docker._MIN_REQUESTED_TIMEOUT_SECONDS
-    assert resp.exit_code == 124     # the hung call is surfaced as a recoverable error
+    assert resp.exit_code == 124  # the hung call is surfaced as a recoverable error
     assert "the timeout this call requested" in resp.output
     assert "raise or omit the timeout parameter" in resp.output
     assert "check for an unterminated loop" in resp.output
@@ -1039,9 +1042,7 @@ def test_reap_respects_max_per_sweep(monkeypatch):
     stopped = [f"s{i}" for i in range(10)]
     removed_calls: list[tuple[str, bool]] = []
     monkeypatch.setattr(cleanup.shutil, "which", lambda _exe: "/usr/bin/docker")
-    monkeypatch.setattr(
-        cleanup.subprocess, "run", _fake_docker(stopped, [], {}, removed_calls)
-    )
+    monkeypatch.setattr(cleanup.subprocess, "run", _fake_docker(stopped, [], {}, removed_calls))
 
     removed = reap_orphaned_sandbox_containers(
         default_cap_seconds=3600, max_per_sweep=3, now_seconds=1.0
@@ -1052,7 +1053,7 @@ def test_reap_respects_max_per_sweep(monkeypatch):
 
 def test_parse_rfc3339_handles_nanoseconds_and_sentinels():
     epoch = cleanup._parse_rfc3339("2026-06-21T00:51:01.204848139Z")
-    expected = datetime(2026, 6, 21, 0, 51, 1, 204848, tzinfo=timezone.utc).timestamp()
+    expected = datetime(2026, 6, 21, 0, 51, 1, 204848, tzinfo=UTC).timestamp()
     assert epoch is not None and abs(epoch - expected) < 1e-3
     # never-started sentinel and blank → None (caller skips, not "infinitely old")
     assert cleanup._parse_rfc3339("0001-01-01T00:00:00Z") is None

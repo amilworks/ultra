@@ -4,9 +4,8 @@ Module `github.com/amilworks/bisque-ultra/backend/controlplane`, Go 1.25.0.
 Deps: chi/v5, pgx/v5, nats.go v1.52.0, workos-go/v8, x/sync (singleflight), kin-openapi
 (tests only). Pure Go, `CGO_ENABLED=0`.
 
-Historical implementation map from 2026-07-04. Resolve symbols in current code
-before relying on a default, line number, or claim about what is absent. Package
-manifests and executable tests override version snapshots here.
+Resolve symbols in current code before relying on a default or on a claim about what is
+absent. Package manifests and executable tests override version snapshots here.
 
 ## Package map & dependency direction
 
@@ -36,7 +35,7 @@ is the logging convention everywhere — no logger injection, no metrics library
 ## HTTP layer
 
 - Router: chi, built in `NewRouter` (router.go). ONE outer middleware:
-  `recoverPanics` (middleware.go:21-45 — panic → structured slog + JSON 500;
+  `recoverPanics` (middleware.go — panic → structured slog + JSON 500;
   re-panics `http.ErrAbortHandler`). No logging/request-id middleware.
 - Who may call a route stands in its line: `users.Get(...)`, `workers.Post(...)`,
   `adminsAndWorkers.Post(...)`. Each group checks its callers with `deps.allow(...)`
@@ -99,8 +98,9 @@ may reach, and `callerFromRequest(r).worker`, whether a worker asks. Priority: w
 
 ## Store layer
 
-- Two full implementations, `store/postgres.go` and `store/memory.go`. **Every new
-  store feature is implemented on BOTH.** Each consumer names what it calls:
+- Two full implementations, `PostgresStore` and `MemoryStore`, with a file per subject for
+  each: `runs_postgres.go` and `runs_memory.go`, and so on. **Every new store feature is
+  implemented on BOTH.** Each consumer names what it calls:
   `runcontrol.Store`, `resources.Store`, and `httpapi.Store` (`internal/httpapi/stores.go`,
   made of small interfaces by subject). A new method goes into the interface of its
   subject; the compiler then asks both stores for it, and handlers call `deps.Store.X`.
@@ -126,7 +126,7 @@ may reach, and `callerFromRequest(r).worker`, whether a worker asks. Priority: w
   version is checked against the `requiredPostgresControlTables` list, with a warning.
 - Table naming `control_<plural>`. Everything idempotent: `CREATE TABLE IF NOT EXISTS`,
   `CREATE INDEX IF NOT EXISTS`, one-time backfills in `DO $$` blocks gated on
-  column absence (see the `source_sequence` block, schema.sql:151-169).
+  column absence (see the `source_sequence` block in schema.sql).
 - Ingest error classification for NATS retries lives here:
   `store.IsTransientIngestError` (PG classes 08/57/53, 40001/40P01, net.Error,
   timeouts, closed pool) vs `IsDeterministicIngestError` (22/42/54/23) in
@@ -166,7 +166,7 @@ data); delta TTL 0 = disabled.
 - IDs: `domain.NewID("prefix")` → `prefix_<32 hex>`. Time: `domain.Now()` = UTC.
 - Run statuses: `queued/running/waiting_for_input/waiting_for_task/succeeded/failed/canceled`;
   terminal check `RunStatus.Finished()`. The terminal set is ALSO written out in SQL
-  (`appendRunEventIfRunActiveSQL` and others in postgres.go, queries.sql) — keep them in sync.
+  (`appendRunEventIfRunActiveSQL` in run_events_postgres.go, others in queries.sql) — keep them in sync.
 - Errors: wrap with `fmt.Errorf("context: %w", err)`; classify with
   `errors.Is/As` against sentinels (`store.ErrNotFound`, `store.ErrConflict`,
   `runcontrol.ErrRunEventPredecessorPending`, `runcontrol.ErrRunEventFanoutUnavailable`).

@@ -31,8 +31,7 @@ from ultra_deepagents.agent.subagents import (
     build_subagents,
 )
 from ultra_deepagents.context import AgentRunContext
-from ultra_deepagents.papers import table_extraction
-from ultra_deepagents.papers import tools as paper_tools
+from ultra_deepagents.papers import library, table_extraction
 from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.tool_support import RunPaths
 from ultra_deepagents.vision import client as vision_client
@@ -1210,8 +1209,8 @@ def test_a_table_is_not_read_from_a_page_that_is_too_large_to_be_drawn(monkeypat
         pdf.new_page(width=400, height=400)
         pdf.save(tmp_path / "alloy.pdf")
     papers = tmp_path / "memory" / "papers"
-    paper = paper_tools.ingest_pdf_file(run, "alloy.pdf", cache_root=papers)
-    monkeypatch.setattr(paper_tools, "MAX_PAGE_PIXELS", 800 * 800 - 1)
+    paper = library.ingest_pdf_file(run, "alloy.pdf", cache_root=papers)
+    monkeypatch.setattr(library, "MAX_PAGE_PIXELS", 800 * 800 - 1)
     fake = _FakeModel(_ai(json.dumps(_table())))
     monkeypatch.setattr(vision_client, "build_vision_chat_model", lambda _settings: fake)
     tools = vision_pkg.build_vision_tools(

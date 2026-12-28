@@ -11,7 +11,7 @@ from ultra_deepagents.imaging.atlas import atlas_layout, compose_atlas, fit_cell
 from ultra_deepagents.imaging.engine_api import XYZ, ScalarPlan, ScalarVolume, shown_plane
 from ultra_deepagents.imaging.errors import ImageRequestError, SourceDecodeError
 from ultra_deepagents.imaging.hdf5.attrs import _is_integer_dtype, _is_numeric_dtype
-from ultra_deepagents.imaging.hdf5.dream3d import (
+from ultra_deepagents.imaging.hdf5.dream3d_features import (
     _feature_filter_ids,
     _resolve_feature_registration,
     _semantic_role,

@@ -8,11 +8,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-chi/chi/v5"
-
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/config"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
+	"github.com/go-chi/chi/v5"
 )
 
 // GoldGate training reads (M0). These replace the static/empty stubs: every
@@ -485,3 +484,21 @@ var (
 	trainingMinSoakRuns  = config.Setting("ULTRA_CONTROL_TRAINING_MIN_SOAK_RUNS", 20, config.AtLeast(0))
 	trainingMinSoakHours = config.Setting("ULTRA_CONTROL_TRAINING_MIN_SOAK_HOURS", 24, config.AtLeast(0))
 )
+
+type trainingModelRecord struct {
+	Key               string         `json:"key"`
+	Name              string         `json:"name"`
+	Framework         string         `json:"framework"`
+	TaskType          string         `json:"task_type"`
+	Description       string         `json:"description"`
+	SupportsTraining  bool           `json:"supports_training"`
+	SupportsFinetune  bool           `json:"supports_finetune"`
+	SupportsInference bool           `json:"supports_inference"`
+	Dimensions        []string       `json:"dimensions"`
+	DefaultConfig     domain.JSONMap `json:"default_config"`
+}
+
+type trainingModelsResponse struct {
+	Count  int                   `json:"count"`
+	Models []trainingModelRecord `json:"models"`
+}

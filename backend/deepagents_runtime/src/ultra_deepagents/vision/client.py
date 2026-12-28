@@ -63,7 +63,7 @@ def _invoke_with_deadline(call: Any, *, timeout: float, slots: threading.Bounded
     def _run() -> None:
         try:
             box["value"] = call()
-        except BaseException as exc:  # noqa: BLE001 - relay every error to the caller thread
+        except BaseException as exc:  # relay every error to the caller thread
             box["error"] = exc
         finally:
             slots.release()

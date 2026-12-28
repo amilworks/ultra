@@ -467,12 +467,9 @@ def analyze_splats(
 def _to_byte(values: np.ndarray) -> np.ndarray:
     array = np.asarray(values)
     if array.dtype.kind == "f":
-        byte_values: np.ndarray = np.asarray(
-            np.clip(np.rint(array * 255.0), 0, 255), dtype=np.uint8
-        )
-        return byte_values
-    byte_values = np.clip(array, 0, 255).astype(np.uint8)
-    return byte_values
+        array = np.rint(array * 255.0)
+    clipped: np.ndarray = np.clip(array, 0, 255)
+    return clipped.astype(np.uint8)
 
 
 def ply_blocks(path: str, header: ply.PlyHeader) -> PointBlocks:

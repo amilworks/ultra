@@ -43,12 +43,8 @@ def _collect_images(images_args: list[str]) -> list[Path]:
     seen: set[str] = set()
     for raw in images_args:
         path = Path(raw).expanduser()
-        candidates: list[Path]
-        if path.is_dir():
-            candidates = [p for p in path.rglob("*") if p.is_file()]
-        else:
-            candidates = [path]
-        for candidate in candidates:
+        in_folder = path.is_dir()
+        for candidate in path.rglob("*") if in_folder else [path]:
             if candidate.suffix.lower() not in _IMAGE_SUFFIXES:
                 continue
             resolved = candidate.resolve()
@@ -68,9 +64,7 @@ def _summary(result: dict, out_dir: Path) -> dict:
     for art in result.get("artifacts") or []:
         rel = str(art.get("relative_path") or art.get("path") or "").strip()
         if rel:
-            artifacts.append(
-                {"title": art.get("title"), "kind": art.get("kind"), "path": rel}
-            )
+            artifacts.append({"title": art.get("title"), "kind": art.get("kind"), "path": rel})
     return {
         "ok": True,
         "weights": result.get("weights") or {},
@@ -101,7 +95,9 @@ def _summary(result: dict, out_dir: Path) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="RareSpot prairie-dog detection (sandbox).")
-    parser.add_argument("--images", nargs="+", required=True, help="Image file(s) or directory(ies) to scan.")
+    parser.add_argument(
+        "--images", nargs="+", required=True, help="Image file(s) or directory(ies) to scan."
+    )
     parser.add_argument("--weights", help="Another checkpoint than the one that answers this run.")
     parser.add_argument("--yolov5", default="/opt/rarespot/yolov5")
     parser.add_argument("--out", default="/outputs/rarespot_run")
@@ -124,9 +120,9 @@ def main(argv: list[str] | None = None) -> int:
     # ultra_deepagents.rarespot import path); add /opt/rarespot to the path so the
     # CLI also runs from a real checkout (the parity test) without env wiring.
     sys.path.insert(0, str(Path(args.yolov5).resolve().parent))
-    from ultra_deepagents.rarespot.config import RareSpotConfig  # noqa: E402
-    from ultra_deepagents.rarespot.inference import run_rarespot_inference  # noqa: E402
-    from ultra_deepagents.rarespot.weights import (  # noqa: E402
+    from ultra_deepagents.rarespot.config import RareSpotConfig
+    from ultra_deepagents.rarespot.inference import run_rarespot_inference
+    from ultra_deepagents.rarespot.weights import (
         ON_TRIAL,
         ServingVersion,
         choose_weights,

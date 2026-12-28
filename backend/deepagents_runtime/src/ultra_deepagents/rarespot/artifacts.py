@@ -4,6 +4,7 @@ import csv
 import hashlib
 import json
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
@@ -95,35 +96,39 @@ def write_prediction_xml(
             ET.SubElement(rect, "vertex", index="0", x=f"{x1:.3f}", y=f"{y1:.3f}", z="0.0", t="0.0")
             ET.SubElement(rect, "vertex", index="1", x=f"{x2:.3f}", y=f"{y2:.3f}", z="0.0", t="0.0")
             if isinstance(row.get("confidence"), (float, int)):
-                ET.SubElement(rect, "tag", name="confidence", value=f"{float(row['confidence']):.6f}")
+                ET.SubElement(
+                    rect, "tag", name="confidence", value=f"{float(row['confidence']):.6f}"
+                )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(ET.tostring(root, encoding="unicode"), encoding="utf-8")
     return output_path
 
 
-def render_overlay(*, source_path: Path, boxes: list[dict[str, Any]], output_path: Path) -> Path:
+def _draw_boxes(
+    source_path: Path,
+    boxes: list[dict[str, Any]],
+    output_path: Path,
+    describe: Callable[[dict[str, Any]], tuple[tuple[int, int, int], str]],
+) -> Path:
+    """Draw boxes on a copy of the image. ``describe`` gives the color and the label of a box."""
     from PIL import Image, ImageDraw, ImageFont
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with Image.open(source_path) as image:
         rgb = image.convert("RGB")
     draw = ImageDraw.Draw(rgb)
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont
     try:
         font = ImageFont.truetype("Arial.ttf", 16)
     except Exception:
         font = ImageFont.load_default()
     for box in boxes:
-        xyxy = box.get("xyxy") if isinstance(box.get("xyxy"), list) else []
-        if len(xyxy) != 4:
+        xyxy = box.get("xyxy")
+        if not isinstance(xyxy, list) or len(xyxy) != 4:
             continue
         x1, y1, x2, y2 = [float(value) for value in xyxy]
-        class_name = str(box.get("class_name") or "det")
-        color = CLASS_COLORS.get(class_name, (5, 5, 5))
+        color, label = describe(box)
         draw.rectangle([x1, y1, x2, y2], outline=color, width=3)
-        confidence = box.get("confidence")
-        label = class_name
-        if isinstance(confidence, (float, int)):
-            label = f"{label} {float(confidence):.2f}"
         label_bbox = draw.textbbox((x1, max(0, y1 - 18)), label, font=font)
         draw.rectangle(label_bbox, fill=(5, 5, 5))
         draw.text((x1, max(0, y1 - 18)), label, fill=color, font=font)
@@ -131,34 +136,34 @@ def render_overlay(*, source_path: Path, boxes: list[dict[str, Any]], output_pat
     return output_path
 
 
+def render_overlay(*, source_path: Path, boxes: list[dict[str, Any]], output_path: Path) -> Path:
+    """The image with its detections, colored by class."""
+
+    def describe(box: dict[str, Any]) -> tuple[tuple[int, int, int], str]:
+        label = class_name = str(box.get("class_name") or "det")
+        confidence = box.get("confidence")
+        if isinstance(confidence, (float, int)):
+            label = f"{label} {float(confidence):.2f}"
+        return CLASS_COLORS.get(class_name, (5, 5, 5)), label
+
+    return _draw_boxes(source_path, boxes, output_path, describe)
+
+
 STABILITY_COLORS = {
-    "trusted": (22, 163, 74),     # green  — survives nearly every perturbation
+    "trusted": (22, 163, 74),  # green  — survives nearly every perturbation
     "borderline": (217, 119, 6),  # amber  — survives about half
-    "unstable": (220, 38, 38),    # red    — flickers; likely a false positive, review it
+    "unstable": (220, 38, 38),  # red    — flickers; likely a false positive, review it
 }
 
 
-def render_stability_overlay(*, source_path: Path, boxes: list[dict[str, Any]], output_path: Path) -> Path:
+def render_stability_overlay(
+    *, source_path: Path, boxes: list[dict[str, Any]], output_path: Path
+) -> Path:
     """Annotated overlay coloured by per-detection STABILITY (green/amber/red) rather than
     class, so an ecologist can see at a glance which detections to trust vs review. Labels
     show class, confidence, and stability %."""
-    from PIL import Image, ImageDraw, ImageFont
 
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    with Image.open(source_path) as image:
-        rgb = image.convert("RGB")
-    draw = ImageDraw.Draw(rgb)
-    try:
-        font = ImageFont.truetype("Arial.ttf", 16)
-    except Exception:
-        font = ImageFont.load_default()
-    for box in boxes:
-        xyxy = box.get("xyxy") if isinstance(box.get("xyxy"), list) else []
-        if len(xyxy) != 4:
-            continue
-        x1, y1, x2, y2 = [float(value) for value in xyxy]
-        color = STABILITY_COLORS.get(str(box.get("stability_label") or ""), (107, 114, 128))
-        draw.rectangle([x1, y1, x2, y2], outline=color, width=3)
+    def describe(box: dict[str, Any]) -> tuple[tuple[int, int, int], str]:
         parts = [str(box.get("class_name") or "det")]
         confidence = box.get("confidence")
         if isinstance(confidence, (float, int)):
@@ -166,12 +171,10 @@ def render_stability_overlay(*, source_path: Path, boxes: list[dict[str, Any]], 
         stability = box.get("stability")
         if isinstance(stability, (float, int)):
             parts.append(f"s{float(stability):.0%}")
-        label = " ".join(parts)
-        label_bbox = draw.textbbox((x1, max(0, y1 - 18)), label, font=font)
-        draw.rectangle(label_bbox, fill=(5, 5, 5))
-        draw.text((x1, max(0, y1 - 18)), label, fill=color, font=font)
-    rgb.save(output_path, format="PNG")
-    return output_path
+        color = STABILITY_COLORS.get(str(box.get("stability_label") or ""), (107, 114, 128))
+        return color, " ".join(parts)
+
+    return _draw_boxes(source_path, boxes, output_path, describe)
 
 
 def write_report(path: Path, payload: dict[str, Any]) -> Path:
@@ -238,7 +241,9 @@ def write_report(path: Path, payload: dict[str, Any]) -> Path:
         )
         by_class = stability.get("by_class") or {}
         if by_class:
-            lines.extend(["", "| Class | Trusted | Borderline | Unstable |", "|---|---:|---:|---:|"])
+            lines.extend(
+                ["", "| Class | Trusted | Borderline | Unstable |", "|---|---:|---:|---:|"]
+            )
             for class_name in sorted(by_class):
                 counts_for_class = by_class[class_name]
                 lines.append(
@@ -274,15 +279,22 @@ def write_report(path: Path, payload: dict[str, Any]) -> Path:
                 f"(min {float(nearest.get('min', 0)):.0f}, max {float(nearest.get('max', 0)):.0f})"
             )
         if totals:
-            lines.append("- Totals across survey: " + ", ".join(f"{name}: {count}" for name, count in sorted(totals.items())))
+            lines.append(
+                "- Totals across survey: "
+                + ", ".join(f"{name}: {count}" for name, count in sorted(totals.items()))
+            )
         if metrics.get("dog_per_burrow") is not None:
             lines.append(f"- Prairie dog : burrow ratio: {float(metrics['dog_per_burrow']):.2f}")
-        lines.append("- See the survey detection map artifact (points sized by detections, coloured by reliability).")
+        lines.append(
+            "- See the survey detection map artifact (points sized by detections, coloured by reliability)."
+        )
 
     lines.extend(["", "## Spectral Review Candidates"])
     if top_candidates:
         for candidate in top_candidates[:10]:
-            lines.append(f"- {candidate.get('file_name')}: {float(candidate.get('score') or 0.0):.3f}")
+            lines.append(
+                f"- {candidate.get('file_name')}: {float(candidate.get('score') or 0.0):.3f}"
+            )
     else:
         lines.append("- No high-instability candidates were reported.")
     path.parent.mkdir(parents=True, exist_ok=True)

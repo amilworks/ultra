@@ -51,6 +51,7 @@ func TestReadDerivativeManifestRejectsUncommittedOrCorruptGenerations(t *testing
 		"unknown-field",
 		"trailing-json",
 		"duplicate-key",
+		"other-schema",
 		"oversize",
 		"traversal",
 		"symlink-artifact",
@@ -94,6 +95,12 @@ func TestReadDerivativeManifestRejectsUncommittedOrCorruptGenerations(t *testing
 			case "duplicate-key":
 				duplicate := strings.Replace(string(manifestBytes), `"schema":`, `"schema":"duplicate","schema":`, 1)
 				if err := os.WriteFile(manifestPath, []byte(duplicate), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			case "other-schema":
+				manifest["schema"] = "ultra.image-derived-pyramid-manifest.v2"
+				manifestBytes, _ = json.Marshal(manifest)
+				if err := os.WriteFile(manifestPath, manifestBytes, 0o644); err != nil {
 					t.Fatal(err)
 				}
 			case "oversize":

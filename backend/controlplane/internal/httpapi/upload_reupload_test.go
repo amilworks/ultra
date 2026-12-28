@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -250,17 +249,11 @@ func TestAFolderThatIsAllThereIsNotSentAgain(t *testing.T) {
 	if again := createUploadSessionForTest(t, router, body, "ada", "lab", http.StatusOK).Session.SessionID; again != first {
 		t.Fatalf("the same folder opened the upload %s, want the one that is completed", again)
 	}
-	request := httptest.NewRequest(http.MethodPost, "/v2/upload-sessions/"+first+"/finalize-bundle", nil)
-	request.Header.Set("X-Ultra-User-Id", "ada")
-	request.Header.Set("X-Ultra-Org-Id", "lab")
-	answer := httptest.NewRecorder()
-	router.ServeHTTP(answer, request)
-	if answer.Code != http.StatusOK {
+	if answer := asAda(router, http.MethodPost, "/v2/upload-sessions/"+first+"/finalize-bundle", ""); answer.Code != http.StatusOK {
 		t.Fatalf("finalize = %d %s", answer.Code, answer.Body)
 	}
-	members, err := filepath.Glob(filepath.Join(root, "bundles", "*", "scan.ome.zarr", "0", "0"))
-	if err != nil || len(members) != 1 || os.Remove(members[0]) != nil {
-		t.Fatalf("files of the folder = %v, %v", members, err)
+	if err := os.Remove(filepath.Join(foldersOnDisk(t, root)[0], "scan.ome.zarr/0/0")); err != nil {
+		t.Fatal(err)
 	}
 	if again := createUploadSessionForTest(t, router, body, "ada", "lab", http.StatusCreated).Session.SessionID; again == first {
 		t.Fatal("a folder with a missing file cannot be sent again")

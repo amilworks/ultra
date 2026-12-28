@@ -1,5 +1,5 @@
 # Settings for the Python tools. They run from the repository root and come from
-# the `dev` extra of backend/deepagents_runtime (see `make quality` and `make test`).
+# the `dev` extra of backend/deepagents_runtime (see `make lint`, `make type-check` and `make test`).
 
 [tool.ruff]
 line-length = 100
@@ -10,8 +10,15 @@ extend-exclude = ["third_party"]
 show-fixes = true
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "N", "W", "UP"]
-ignore = ["E501"]
+select = ["B", "E", "F", "I", "N", "RET", "RUF", "SIM", "UP", "W"]
+# Long lines are left to the formatter. Texts may use characters such as × and –.
+ignore = ["E501", "RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.per-file-ignores]
+# A stand-in is not shared, so its lists may be attributes of the class.
+"**/tests/**" = ["RUF012"]
+# Programs that draw the fonts. Whoever changes them next settles these.
+"frontend/font-lab/**" = ["B007", "B023", "B905", "RUF"]
 
 [tool.ruff.format]
 docstring-code-format = true
@@ -22,6 +29,11 @@ python_version = "3.11"
 platform = "linux"
 warn_return_any = true
 warn_unused_configs = true
+
+[[tool.mypy.overrides]]
+# They bring no types, or they are installed only in the images.
+module = ["h5py.*", "libbioimage.*", "matplotlib.*", "torch.*", "torchvision.*"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

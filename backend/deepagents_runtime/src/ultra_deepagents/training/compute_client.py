@@ -112,7 +112,8 @@ class ComputeServiceClient:
             raise ComputeServiceError(
                 f"compute service get({job_id}) failed ({resp.status_code}): {resp.text[:200]}"
             )
-        return resp.json()
+        job: dict[str, Any] = resp.json()
+        return job
 
     def submit_and_wait(
         self,
@@ -154,7 +155,7 @@ class ComputeServiceClient:
                     last_progress_sig = sig
                     try:
                         on_progress(progress)
-                    except Exception:  # noqa: BLE001 - progress reporting must never fail the job
+                    except Exception:  # progress reporting must never fail the job
                         logger.debug("on_progress callback raised", exc_info=True)
 
             status = str(record.get("status") or "")

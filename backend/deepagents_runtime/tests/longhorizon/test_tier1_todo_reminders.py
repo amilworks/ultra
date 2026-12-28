@@ -111,9 +111,7 @@ def test_todo_echo_nudge_and_compaction_survival(tmp_path) -> None:
     post_plan = [record for record in turns if record.index > plan_index]
     assert post_plan, "scenario must run turns after the plan"
     for record in post_plan:
-        assert ECHO_HEADER in record.prompt_text, (
-            f"turn {record.index} lost the todo echo"
-        )
+        assert ECHO_HEADER in record.prompt_text, f"turn {record.index} lost the todo echo"
 
     # Claim 2: the nudge fires exactly at the configured staleness window,
     # never before.
@@ -140,9 +138,7 @@ def test_todo_echo_nudge_and_compaction_survival(tmp_path) -> None:
     summaries = summary_calls(world)
     assert summaries, "scenario must compact at least once"
     last_summary_index = max(record.index for record in summaries)
-    post_compaction_turns = [
-        record for record in turns if record.index > last_summary_index
-    ]
+    post_compaction_turns = [record for record in turns if record.index > last_summary_index]
     assert post_compaction_turns, "scenario must keep working after compaction"
     for record in post_compaction_turns:
         assert ECHO_HEADER in record.prompt_text, (

@@ -25,7 +25,11 @@ from ultra_deepagents.imaging.limits import MAX_COMPOSITE_CHANNELS, MAX_TILE_EDG
 from ultra_deepagents.imaging.native_engine import LibBioImageEngine  # noqa: E402
 from ultra_deepagents.imaging.pool import InlineRunner  # noqa: E402
 from ultra_deepagents.imaging.service import create_app  # noqa: E402
-from ultra_deepagents.ngff import reader, render  # noqa: E402
+from ultra_deepagents.ngff import (  # noqa: E402
+    chunks,
+    reader,
+    render,
+)
 from ultra_deepagents.ngff import service as ngff_service  # noqa: E402
 
 PICTURES = ["/tile", "/slice", "/thumbnail", "/atlas"]
@@ -35,9 +39,8 @@ HDF5_ROUTES = ["/hdf5/dataset", *(f"/hdf5/preview/{view}" for view in HDF5_VIEWS
 NGFF_ROUTES = ["/tile", "/slice", "/thumbnail", "/viewerinfo"]
 
 # The fixtures have two channels, four planes in z and one time point.
-BAD_CHANNELS = ["", ",", "a", "0,", "0,,1", "-1", "0.5", "²", "0,0", "2"] + [
-    ",".join(str(index) for index in range(MAX_COMPOSITE_CHANNELS + 1))
-]
+TOO_MANY_CHANNELS = ",".join(str(index) for index in range(MAX_COMPOSITE_CHANNELS + 1))
+BAD_CHANNELS = ["", ",", "a", "0,", "0,,1", "-1", "0.5", "²", "0,0", "2", TOO_MANY_CHANNELS]
 BAD_COLORS = ["", "red", "ff000", "ff000g", "ff0000,00ff00"]
 WRONG_REQUESTS = [
     *(("image", route, {"channels": text}) for route in PICTURES for text in BAD_CHANNELS),
@@ -266,10 +269,10 @@ def test_a_view_that_the_dataset_cannot_give_is_422(ask, view, dataset_path):
         ),
         ("ngff", "/slice", {}, render, "_MAX_FULL_RENDER_WORKING_BYTES", 413),
         ("ngff", "/slice", {}, reader, "_MAX_PLANE_READ_ELEMENTS", 413),
-        ("ngff", "/tile", {}, reader, "_MAX_CHUNK_FILES_PER_READ", 413),
+        ("ngff", "/tile", {}, chunks, "_MAX_CHUNK_FILES_PER_READ", 413),
         # The control plane takes only 415 and 422 as final for these two.
         ("ngff", "/thumbnail", {}, reader, "_MAX_PLANE_READ_ELEMENTS", 422),
-        ("ngff", "/viewerinfo", {}, reader, "_MAX_CHUNK_DECODED_BYTES", 422),
+        ("ngff", "/viewerinfo", {}, chunks, "_MAX_CHUNK_DECODED_BYTES", 422),
     ],
 )
 def test_a_valid_file_over_a_limit_is_too_large(

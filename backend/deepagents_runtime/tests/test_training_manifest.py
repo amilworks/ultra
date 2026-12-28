@@ -10,10 +10,7 @@ from ultra_deepagents.training import MANIFESTS, RARESPOT_MANIFEST
 from ultra_deepagents.training.manifests import TRAINING_JOB_PHASES
 
 FIXTURE_PATH = (
-    Path(__file__).resolve().parents[2]
-    / "contracts"
-    / "training"
-    / "yolov5_rarespot.manifest.json"
+    Path(__file__).resolve().parents[2] / "contracts" / "training" / "yolov5_rarespot.manifest.json"
 )
 
 

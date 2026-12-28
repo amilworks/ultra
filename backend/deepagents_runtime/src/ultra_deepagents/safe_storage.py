@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 _DIRECTORY_FLAGS = (
@@ -51,10 +51,8 @@ def open_directory_chain_no_follow(
         for raw_component in components:
             component = _safe_component(str(raw_component))
             if create:
-                try:
+                with suppress(FileExistsError):
                     os.mkdir(component, mode=mode, dir_fd=descriptor)
-                except FileExistsError:
-                    pass
                 # The leaf journal is not durable if any newly-created
                 # ancestor entry can disappear after a crash. Persist each
                 # parent immediately before opening and trusting its child.

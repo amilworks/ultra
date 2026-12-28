@@ -214,9 +214,7 @@ class ScriptedChatModel(BaseChatModel):
         **kwargs: Any,
     ) -> ChatResult:
         del stop, run_manager, kwargs
-        return ChatResult(
-            generations=[ChatGeneration(message=self._decide_message(messages))]
-        )
+        return ChatResult(generations=[ChatGeneration(message=self._decide_message(messages))])
 
     def _stream(
         self,
@@ -357,8 +355,7 @@ class ScriptedSandbox(BaseSandbox):
 
     def download_files(self, paths: list[str]) -> list[FileDownloadResponse]:
         return [
-            FileDownloadResponse(path=path, content=None, error="file_not_found")
-            for path in paths
+            FileDownloadResponse(path=path, content=None, error="file_not_found") for path in paths
         ]
 
 
@@ -529,8 +526,10 @@ def staged_pipeline_policy(
             and next_round == crash_on_round
             and request.invocation == crash_only_in_invocation
         ):
-            error = crash_error() if crash_error is not None else RuntimeError(
-                "simulated worker crash mid-run"
+            error = (
+                crash_error()
+                if crash_error is not None
+                else RuntimeError("simulated worker crash mid-run")
             )
             return TurnDecision(raise_error=error)
         if next_round <= rounds:

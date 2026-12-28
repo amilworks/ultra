@@ -131,16 +131,17 @@ control-migrate: ## Apply the Go control-plane Postgres schema
 control-scan-uploads: ## Enter files of the upload folder that the Go control-plane database lacks
 	cd backend/controlplane && go run ./cmd/ultra-control scan-uploads
 
-lint: ## Show what Ruff finds in the Python code
+lint: ## Check the Python code with Ruff, and that it is formatted
 	$(RUNTIME_RUN) ruff check
+	$(RUNTIME_RUN) ruff format --check
 
 format: ## Format the Python code with Ruff
 	$(RUNTIME_RUN) ruff format
 
-type-check: ## Show the type errors that mypy finds in the Python runtime
+type-check: ## Check the types of the Python runtime with mypy
 	$(RUNTIME_RUN) mypy
 
-quality: ## Check the counts in quality-budget.json: long files and functions, Ruff, mypy
+quality: ## Check that the number of long files and functions does not go up
 	$(RUNTIME_RUN) python scripts/quality_budget.py $(ARGS)
 
 codex-verify: ## Validate portable Codex instructions and skills, then test the validator

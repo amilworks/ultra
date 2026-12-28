@@ -16,8 +16,9 @@ from __future__ import annotations
 
 import io
 from collections import defaultdict
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from ultra_deepagents.rarespot._matching import matched_source_indices
 from ultra_deepagents.rarespot.recipe import RECIPE
@@ -126,7 +127,9 @@ def _perturbed_boxes_by_image_tag(
                 image_height=int(tile_meta["image_height"]),
             )
             rows_by_key[(prepared_index, tag)].append(parsed)
-    return {key: classwise_nms(rows, iou_threshold=iou_threshold) for key, rows in rows_by_key.items()}
+    return {
+        key: classwise_nms(rows, iou_threshold=iou_threshold) for key, rows in rows_by_key.items()
+    }
 
 
 def assign_stability(
@@ -140,13 +143,17 @@ def assign_stability(
     every original box (mutates predictions). Returns a summary across all boxes."""
     trials = len(tags)
     label_counts: dict[str, int] = {"trusted": 0, "borderline": 0, "unstable": 0}
-    stable_by_class: dict[str, dict[str, int]] = defaultdict(lambda: {"trusted": 0, "borderline": 0, "unstable": 0})
+    stable_by_class: dict[str, dict[str, int]] = defaultdict(
+        lambda: {"trusted": 0, "borderline": 0, "unstable": 0}
+    )
     for prepared_index, prediction in enumerate(predictions):
         boxes = list(prediction.get("boxes") or [])
         survived = [0] * len(boxes)
         for tag in tags:
             pert = perturbed_boxes.get((prepared_index, tag), [])
-            for matched_index in matched_source_indices(boxes, pert, iou_thresh=match_iou, class_key="class_name"):
+            for matched_index in matched_source_indices(
+                boxes, pert, iou_thresh=match_iou, class_key="class_name"
+            ):
                 if 0 <= matched_index < len(survived):
                     survived[matched_index] += 1
         for box_index, box in enumerate(boxes):
@@ -201,11 +208,15 @@ def run_detection_stability(
     )
     if not perturbed_manifest:
         return {"trials": 0}
-    labels_dir = detect_fn(source_dir=stability_dir, project_subdir="stability_yolov5", name="predict")
+    labels_dir = detect_fn(
+        source_dir=stability_dir, project_subdir="stability_yolov5", name="predict"
+    )
     perturbed_boxes = _perturbed_boxes_by_image_tag(
         perturbed_manifest=perturbed_manifest,
         tile_manifest=tile_manifest,
         labels_dir=Path(labels_dir),
         iou_threshold=iou_threshold,
     )
-    return assign_stability(predictions=predictions, perturbed_boxes=perturbed_boxes, tags=tags, match_iou=match_iou)
+    return assign_stability(
+        predictions=predictions, perturbed_boxes=perturbed_boxes, tags=tags, match_iou=match_iou
+    )

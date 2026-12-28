@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 from PIL import Image
@@ -113,7 +115,7 @@ def test_output_is_rgba_within_the_pixel_cap_and_byte_identical_across_runs(tmp_
     assert max(first.width, first.height) <= poster.POSTER_MAX_PIXELS
     with Image.open(first.path) as image:
         assert image.mode == "RGBA"
-    assert open(first.path, "rb").read() == open(second.path, "rb").read()
+    assert Path(first.path).read_bytes() == Path(second.path).read_bytes()
 
 
 def test_stride_sampling_never_exceeds_the_requested_sample():

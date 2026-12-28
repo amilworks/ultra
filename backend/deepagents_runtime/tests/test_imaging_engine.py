@@ -270,7 +270,7 @@ def test_planes_of_an_original_tiff_are_read_with_tifffile(path, for_planes):
 def test_libbioimage_scalar_plan_rejects_nearest_before_meta_or_read(monkeypatch):
     asked = []
     pipelines = native_library(monkeypatch, meta=asked.append, read=None)
-    with pytest.raises(ImageRequestError, match="nearest.*exact Mask"):
+    with pytest.raises(ImageRequestError, match=r"nearest.*exact Mask"):
         LibBioImageEngine().scalar_plan("float.nii", channel=0, t=0, sampling="nearest")
     assert asked == pipelines == []
 

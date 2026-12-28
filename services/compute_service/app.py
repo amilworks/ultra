@@ -90,7 +90,7 @@ def create_app(settings: ServiceSettings | None = None) -> FastAPI:
                 [m.key for m in executor_registry.list_manifests()],
                 executor_registry.load_errors(),
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             runtime.startup_error = str(exc)
             logger.exception("compute service startup failed")
         try:
@@ -196,7 +196,7 @@ def create_app(settings: ServiceSettings | None = None) -> FastAPI:
 
 try:
     app = create_app()
-except Exception as exc:  # noqa: BLE001 - import-safe: a bad env must still serve 503 /health
+except Exception as exc:  # import-safe: a bad env must still serve 503 /health
     logger.exception("compute service failed to initialize default app")
     _init_error = str(exc)
 

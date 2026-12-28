@@ -4,12 +4,11 @@ Every lesson here is a production incident or a verified near-miss. When changin
 any failure path (retries, reconnects, shutdown, recovery, acking), check your
 change against this list — the most expensive bugs in this system were all
 reintroductions of known failures. These are historical lessons, not an open-bug
-queue or a requirement to expand a task. Line numbers date from 2026-07-04;
-resolve current identifiers and guards before applying a lesson. Go paths are relative to
-`backend/controlplane/internal/` (so `eventbus/nats.go` means
-`internal/eventbus/nats.go`, `app.go` means `internal/app/app.go`, `schema.sql`
-and `ingest_errors.go` live in `internal/store/`, `imageservice_viewer.go` in
-`internal/httpapi/`); Python paths are relative to
+queue or a requirement to expand a task. Resolve current identifiers and guards
+before applying a lesson. Go paths are relative to `backend/controlplane/internal/`
+(so `eventbus/nats.go` means `internal/eventbus/nats.go`, `app.go` means
+`internal/app/app.go`, `schema.sql` and `ingest_errors.go` live in
+`internal/store/`); Python paths are relative to
 `backend/deepagents_runtime/src/ultra_deepagents/`.
 
 ## L1 — Two-counter producer bug (the founding incident: partition wedged 7h)
@@ -21,7 +20,7 @@ partition wedged. Live impact: 4 wedged partitions, one run stuck 7h.
 **Guards:** producer — single shared `RunEventSequencer` (heartbeats
 draw from it in `RunEvents`, run_events.py; resume floor seeded before heartbeats
 matter). Consumer backstop — `resolveIngestConflict`
-(runcontrol/service.go) resolves an ErrConflict to a definite outcome
+(runcontrol/ingest.go) resolves an ErrConflict to a definite outcome
 (duplicate-replay or log+drop) whenever the stored conflicting row is visible; an
 unresolvable conflict propagates into the BOUNDED retry budget (L2) — never an
 unbounded retry loop.
@@ -33,11 +32,11 @@ conflict on a MaxAckPending=1 consumer.
 
 `+WPI` resets AckWait without acking and never counts toward MaxDeliver — an
 InProgress-based retry loop has NO server-side bound (comment
-eventbus/nats.go:433-446).
-**Guard:** error-class budgets in `runEventIngestWorker` (nats.go:569-650):
+above `runEventIngestBoundedRetries` in eventbus/nats.go).
+**Guard:** error-class budgets in `ingestRunEvent` (eventbus/nats.go):
 transient = forever; deterministic = 24×5s then Term; unknown = 720×5s (~1h) then
-Term; predecessor-pending = ~2min then gate BYPASS (not Term). Classifier wired in
-app.go:309,331-346; PG classes in store/ingest_errors.go.
+Term; predecessor-pending = ~2min then gate BYPASS (not Term). Classifier:
+`classifyRunEventIngestError` in app.go; PG classes in store/ingest_errors.go.
 **Rule:** give each InProgress/retry path an explicit disposition and shutdown
 behavior. Non-transient classes need a budget; transient retention retries until
 recovery or shutdown. Never Term a transient class (Term = permanent loss; Postgres is the
@@ -48,7 +47,7 @@ archive). A nil classifier silently gives everything the 1h unknown budget.
 If source_sequence-1 never arrives (producer gap, dropped collision), blocking
 wedges the partition; Term loses the event.
 **Guard:** bounded wait → `bypassGate=true` → handler re-run under
-`domain.WithRunEventGateBypass(ctx)` (nats.go:600-617; domain/runeventgate.go).
+`domain.WithRunEventGateBypass(ctx)` (domain/runeventgate.go).
 Gate also short-circuits when the run is terminal/missing — a dead run will never
 send the predecessor (`ensureRunEventSourcePredecessor`). Wait-elapsed honors
 event-timestamp age so a redelivered old event doesn't re-wait.
@@ -61,7 +60,7 @@ readers order by store-assigned sequence_number.)
 Default MaxReconnects=60 permanently CLOSES the connection → dispatch + ingest
 silently stop until process restart.
 **Guard:** `nats.MaxReconnects(-1)` + ReconnectWait 2s + logged
-Disconnect/Reconnect/Error/Closed handlers (nats.go:99-129). Initial connect still
+Disconnect/Reconnect/Error/Closed handlers (`NewNATSBus`). Initial connect still
 fails fast (misconfig surfaces at boot). Python mirror: `WorkerLoop` in
 worker/loop.py, the one loop of all queue workers.
 **Rule:** preserve unlimited reconnects and logged lifecycle on Go connections;
@@ -72,14 +71,14 @@ use the Python client's actual configuration/supervision contract on that side.
 During teardown, cancelled contexts make every handler call fail; counting those
 against budgets would Term real events on every deploy.
 **Guard:** `if ctx.Err() != nil { return }` BEFORE budget accounting
-(nats.go:588-590); unacked messages redeliver after AckWait; event-id dedup makes
+(`ingestRunEvent`); unacked messages redeliver after AckWait; event-id dedup makes
 replay safe.
 **Rule:** check ctx.Err() before any give-up/Term decision.
 
 ## L6 — Drain-then-immediate-Close aborts the drain
 
 **Guard:** `Close()` drains, then WAITS on the closed channel (set by
-ClosedHandler) with DrainTimeout+1s fallback (nats.go:891-908).
+ClosedHandler) with DrainTimeout+1s fallback.
 **Rule:** after Drain(), wait for the closed signal.
 
 ## L7 — Send-on-closed-channel panic crashes the whole process
@@ -88,7 +87,7 @@ NATS callbacks run on the client dispatcher goroutine; `Unsubscribe()` does NOT
 wait for in-flight callbacks. A message dispatched during disconnect raced
 `close(ch)` → panic → entire control plane down.
 **Guard:** mutex + `closed` flag around both send and close in
-`SubscribeRunEvents` (nats.go:910-968).
+`NATSBus.SubscribeRunEvents`.
 **Rule:** never close a channel a NATS callback sends into without a flag+mutex
 handshake.
 
@@ -97,9 +96,9 @@ handshake.
 ULTRA_RUNS grew unbounded (372MB, heading for disk exhaustion — which halts ALL of
 JetStream) because the stream-update path started from `info.Config` and only
 carried Subjects+Duplicates; the new MaxAge/MaxBytes never applied.
-**Guard:** tighten-only retention merge in `ensureNATSStream` (nats.go:221-240);
+**Guard:** tighten-only retention merge in `ensureNATSStream`;
 MaxAge clamped ≥ 24h duplicates window or the server rejects the config and boot
-bricks (nats.go:159-164). Defaults 72h/8GiB.
+bricks. Defaults 72h/8GiB.
 **Rule:** any new StreamConfig field must be explicitly carried through the
 update-merge; keep MaxAge ≥ Duplicates; never loosen operator-tuned limits.
 
@@ -107,7 +106,7 @@ update-merge; keep MaxAge ≥ Duplicates; never loosen operator-tuned limits.
 
 Right after CP restart, every lease looks expired and every heartbeat stale (both
 need the CP up to refresh).
-**Guard:** first recovery pass delayed ≥2min (app.go:355-372; in-code default —
+**Guard:** first recovery pass delayed ≥2min (app.go; in-code default —
 no env var exists for it).
 **Rule:** recovery judgments require the judged party to have had time to
 re-assert. Never run lease recovery immediately at boot.
@@ -116,7 +115,7 @@ re-assert. Never run lease recovery immediately at boot.
 
 A worker mid-renewal against a briefly unreachable CP looks expired; requeueing
 creates dual writers and wastes GPU-hours.
-**Guards** (service.go RecoverExpiredRunLeases ~608-762): the requeue branches
+**Guards** (`RecoverExpiredRunLeases`, runcontrol/recovery.go): the requeue branches
 for runs that reached a worker (leaseless zombie, stale-heartbeat, expired lease)
 are each vetoed by `runHasRecentWorkerProgress` (last 32 events, ≤2min); the
 zombie branch additionally requires ≥15min since dispatch (long silent GPU phases
@@ -143,14 +142,14 @@ counter-row → events-table everywhere.
 An unconditional DROP INDEX + rebuild ran under ACCESS EXCLUSIVE on every deploy;
 an unconditional backfill UPDATE would full-scan every time.
 **Guard:** one-time work gated on catalog state via `DO $$` column-absence check
-(schema.sql:151-169); partial unique indexes with IF NOT EXISTS; whole apply
+(`source_sequence` in schema.sql); partial unique indexes with IF NOT EXISTS; whole apply
 serialized by pg_advisory_xact_lock (parallel test packages deadlocked without it).
 **Rule:** everything in schema.sql runs on every deploy against a live DB — gate
 expensive one-time work on catalog state; never drop/recreate unconditionally.
 
 ## L13 — Poison messages: ack undecodable, Term unprocessable
 
-**Guard:** JSON unmarshal failure → immediate ack (nats.go:522-526); deterministic
+**Guard:** JSON unmarshal failure → immediate ack; deterministic
 failure → bounded retry then Term with loud slog.Error; retry logging throttled
 (first + ~1/min).
 **Rule:** never NAK an undecodable message (infinite redelivery); never let one
@@ -218,9 +217,9 @@ These values are incident-informed defaults, not a proof of optimality. Confirm
 current constants and deployment overrides. Changes require workload evidence,
 contract parity, and the corresponding tests.
 
-AckWait 60s / MaxDeliver 20 / MaxAckPending 1 (nats.go:81-83); 64 partitions;
-retry budgets 24 and 720 × 5s (nats.go:445-446); recovery interval 30s;
-heartbeat-stale 2min / zombie 15min / redispatch 2min (service.go:176-188);
+AckWait 60s / MaxDeliver 20 / MaxAckPending 1 and retry budgets 24 and 720 × 5s
+(eventbus/nats.go); 64 partitions; recovery interval 30s; heartbeat-stale 2min /
+zombie 15min / redispatch 2min (`RecoverExpiredRunLeases`);
 training jobs 15min without a worker, 3 starts, 7 days (training_recovery.go);
 duplicates window 24h.
 

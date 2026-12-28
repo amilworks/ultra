@@ -42,10 +42,14 @@ _DEFAULT_ALLOWED_PROTOCOLS = "https"
 
 def _git_hardening(allowed_protocols: str) -> list[str]:
     parts = [
-        "-c", "credential.helper=",
-        "-c", "core.askPass=",
-        "-c", "protocol.allow=never",
-        "-c", "submodule.recurse=false",
+        "-c",
+        "credential.helper=",
+        "-c",
+        "core.askPass=",
+        "-c",
+        "protocol.allow=never",
+        "-c",
+        "submodule.recurse=false",
     ]
     for proto in allowed_protocols.split(":"):
         proto = proto.strip()
@@ -180,7 +184,9 @@ def clone_repo_to_dir(
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     depth = max(1, int(config.depth or 1))
-    timeout = config.timeout_seconds if config.timeout_seconds and config.timeout_seconds > 0 else None
+    timeout = (
+        config.timeout_seconds if config.timeout_seconds and config.timeout_seconds > 0 else None
+    )
 
     # Bound concurrent clones process-wide, then refuse to start on a near-full
     # disk. The post-clone byte cap is a cleanup; these are the guards that keep a
@@ -194,8 +200,14 @@ def clone_repo_to_dir(
     try:
         _check_free_disk(dest.parent, config.max_bytes)
         return _do_clone(
-            url, dest, ref=ref, commit=commit, config=config,
-            depth=depth, timeout=timeout, allowed_protocols=allowed_protocols,
+            url,
+            dest,
+            ref=ref,
+            commit=commit,
+            config=config,
+            depth=depth,
+            timeout=timeout,
+            allowed_protocols=allowed_protocols,
         )
     finally:
         slots.release()
@@ -236,8 +248,13 @@ def _do_clone(
     env = _git_env(home, allowed_protocols)
     try:
         clone_cmd = [
-            "git", *hardening, "clone",
-            "--depth", str(depth), "--single-branch", "--no-tags",
+            "git",
+            *hardening,
+            "clone",
+            "--depth",
+            str(depth),
+            "--single-branch",
+            "--no-tags",
             "--no-recurse-submodules",
         ]
         if ref:
@@ -249,22 +266,34 @@ def _do_clone(
             try:
                 _run_git(
                     ["git", *hardening, "fetch", "--depth", str(depth), "origin", commit],
-                    env=env, timeout=timeout, cwd=dest, what="fetch",
+                    env=env,
+                    timeout=timeout,
+                    cwd=dest,
+                    what="fetch",
                 )
             except GitStageError:
                 # Shallow fetch can't always reach an arbitrary SHA; deepen once.
                 _run_git(
                     ["git", *hardening, "fetch", "origin", commit],
-                    env=env, timeout=timeout, cwd=dest, what="fetch",
+                    env=env,
+                    timeout=timeout,
+                    cwd=dest,
+                    what="fetch",
                 )
             _run_git(
                 ["git", *hardening, "checkout", "--detach", commit],
-                env=env, timeout=timeout, cwd=dest, what="checkout",
+                env=env,
+                timeout=timeout,
+                cwd=dest,
+                what="checkout",
             )
 
         resolved = _run_git(
             ["git", "-C", str(dest), "rev-parse", "HEAD"],
-            env=env, timeout=timeout, cwd=dest, what="rev-parse",
+            env=env,
+            timeout=timeout,
+            cwd=dest,
+            what="rev-parse",
         ).strip()
     finally:
         shutil.rmtree(home, ignore_errors=True)
@@ -287,7 +316,7 @@ def _run_git(
     what: str,
 ) -> str:
     try:
-        proc = subprocess.run(  # noqa: S603 - args are a fixed list, never shell-interpolated
+        proc = subprocess.run(  # args are a fixed list, never shell-interpolated
             cmd,
             env=env,
             cwd=str(cwd),

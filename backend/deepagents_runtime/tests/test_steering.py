@@ -168,7 +168,10 @@ class TestSteerIdsInMessages:
 class TestSeedNormalization:
     def make_job(self, messages: list[dict[str, Any]]) -> RunJobEnvelope:
         return RunJobEnvelope(
-            run_id="run_1", thread_id="t_1", user_id="u_1", goal="Plot the data.",
+            run_id="run_1",
+            thread_id="t_1",
+            user_id="u_1",
+            goal="Plot the data.",
             messages=messages,
         )
 
@@ -282,9 +285,7 @@ class TestInboxGating:
         assert build_steering_inbox(RuntimeSettings(), run_id="run_1") is None
 
     def test_token_and_base_url_enable_steering(self) -> None:
-        inbox = build_steering_inbox(
-            RuntimeSettings(control_worker_token="tok"), run_id="run_1"
-        )
+        inbox = build_steering_inbox(RuntimeSettings(control_worker_token="tok"), run_id="run_1")
         assert inbox is not None
         assert inbox.run_id == "run_1"
 
@@ -359,8 +360,13 @@ class TestSteerAttachments:
         workspace = tmp_path / "workspace"
         workspace.mkdir(parents=True, exist_ok=True)
         return AgentRunContext(
-            assistant_id="a", org_id="o", user_id="u", project_id="p",
-            thread_id="t_1", run_id="run_test", goal="g",
+            assistant_id="a",
+            org_id="o",
+            user_id="u",
+            project_id="p",
+            thread_id="t_1",
+            run_id="run_test",
+            goal="g",
             workspace_root=str(workspace),
         )
 
@@ -394,12 +400,12 @@ class TestSteerAttachments:
             (injected,) = update["messages"]
             assert injected["content"].startswith(STEER_CONTENT_PREFIX)
             assert "Use this image instead." in injected["content"]
-            assert (
-                "/workspace/staged_uploads/file_hero2/hero2-ultra.png" in injected["content"]
-            )
+            assert "/workspace/staged_uploads/file_hero2/hero2-ultra.png" in injected["content"]
             staged = (
                 pathlib.Path(context.workspace_root)
-                / "staged_uploads" / "file_hero2" / "hero2-ultra.png"
+                / "staged_uploads"
+                / "file_hero2"
+                / "hero2-ultra.png"
             )
             assert staged.is_file()
             assert steer_authorized_file_ids("run_test") == frozenset({"file_hero2"})

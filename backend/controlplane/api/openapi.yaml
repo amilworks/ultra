@@ -2339,19 +2339,6 @@ paths:
           in: query
           description: Component index for vector datasets rendered as a scalar atlas. Defaults to 0.
           schema: { type: integer, minimum: 0 }
-        - name: enhancement
-          in: query
-          schema: { type: string }
-        - name: fusion_method
-          in: query
-          schema: { type: string }
-        - name: negative
-          in: query
-          schema: { type: boolean }
-        - name: channels
-          in: query
-          description: Comma-separated channel indices.
-          schema: { type: string }
         - name: feature_ids
           in: query
           description: Comma-separated positive uint32 Feature IDs to retain across the co-registered target map (maximum 64 unique IDs).

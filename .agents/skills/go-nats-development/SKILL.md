@@ -8,8 +8,8 @@ description: Develop or review Ultra's Go control plane and Go/Python NATS contr
 For scheduled work, inherit the [Ultra run’s model and reasoning effort](../../guidance/codex.md#scheduled-runs).
 
 Use current implementation and tests as authority. These references preserve
-non-obvious architecture and incident lessons; historical line numbers, defaults,
-and bug reports need confirmation before use. Read only the relevant references.
+non-obvious architecture and incident lessons; defaults and bug reports in them need
+confirmation before use. Read only the relevant references.
 
 ## Route the task
 

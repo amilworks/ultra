@@ -18,18 +18,15 @@ from typing import Any
 import fitz
 import httpx
 import pytest
-import ultra_deepagents.papers.tools as paper_tools
 from PIL import Image, ImageDraw
 from tool_harness import call_tool
 from ultra_deepagents.agent import build_research_agent
 from ultra_deepagents.context import AgentRunContext
-from ultra_deepagents.papers.tools import (
-    PAPER_PAGE_TEXT_SCHEMA,
-    PAPER_TEXT_CHUNK_SCHEMA,
+from ultra_deepagents.papers import library
+from ultra_deepagents.papers import text as text_module
+from ultra_deepagents.papers.library import (
     PAPER_TEXT_LITERAL_BINDING_SCHEMA,
-    PaperError,
     bind_paper_text_literal_from_cache,
-    build_paper_tools,
     ingest_arxiv_pdf,
     ingest_pdf_file,
     normalize_arxiv_id,
@@ -38,6 +35,8 @@ from ultra_deepagents.papers.tools import (
     render_paper_page_from_cache,
     search_paper_cache,
 )
+from ultra_deepagents.papers.text import PAPER_PAGE_TEXT_SCHEMA, PAPER_TEXT_CHUNK_SCHEMA, PaperError
+from ultra_deepagents.papers.tools import build_paper_tools
 from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.tool_support import RunPaths
 
@@ -211,8 +210,8 @@ def test_pdf_byte_cap_rejects_before_copy_or_text_extraction(
         extraction_called = True
         return []
 
-    monkeypatch.setattr(paper_tools, "MAX_PDF_BYTES", 64)
-    monkeypatch.setattr(paper_tools, "_extract_pdf_pages_from_bytes", unexpected_extraction)
+    monkeypatch.setattr(library, "MAX_PDF_BYTES", 64)
+    monkeypatch.setattr(library, "_extract_pdf_pages_from_bytes", unexpected_extraction)
     context = _context(tmp_path)
 
     with pytest.raises(ValueError, match="64-byte local processing limit"):
@@ -230,11 +229,11 @@ def test_bounded_pdf_reader_accepts_exact_limit_and_rejects_one_byte_over(
     oversized = tmp_path / "oversized.pdf"
     exact.write_bytes(b"%PDF1234")
     oversized.write_bytes(b"%PDF12345")
-    monkeypatch.setattr(paper_tools, "MAX_PDF_BYTES", 8)
+    monkeypatch.setattr(library, "MAX_PDF_BYTES", 8)
 
-    assert paper_tools._read_bounded_pdf_bytes(exact) == b"%PDF1234"
+    assert library._read_bounded_pdf_bytes(exact) == b"%PDF1234"
     with pytest.raises(ValueError, match="8-byte local processing limit"):
-        paper_tools._read_bounded_pdf_bytes(oversized)
+        library._read_bounded_pdf_bytes(oversized)
 
 
 def test_a_pdf_that_changes_while_it_is_read_is_not_ingested(
@@ -242,10 +241,10 @@ def test_a_pdf_that_changes_while_it_is_read_is_not_ingested(
 ) -> None:
     growing = tmp_path / "growing.pdf"
     growing.write_bytes(b"%PDF12345")
-    monkeypatch.setattr(paper_tools.os, "fstat", lambda _: SimpleNamespace(st_size=8))
+    monkeypatch.setattr(library.os, "fstat", lambda _: SimpleNamespace(st_size=8))
 
     with pytest.raises(PaperError) as raised:
-        paper_tools._read_bounded_pdf_bytes(growing)
+        library._read_bounded_pdf_bytes(growing)
 
     assert raised.value.code == "pdf_changed"
     assert raised.value.retryable is True
@@ -264,7 +263,7 @@ def test_a_paper_gets_its_place_only_when_it_is_complete(
 
     def the_disk_is_full_at_the_last_file() -> None:
         with monkeypatch.context() as patch, pytest.raises(OSError, match="No space left"):
-            patch.setattr(paper_tools, "_write_json", disk_is_full)
+            patch.setattr(library, "_write_json", disk_is_full)
             ingest_pdf_file(context, source_pdf, cache_root=papers)
 
     the_disk_is_full_at_the_last_file()
@@ -281,7 +280,7 @@ def test_a_paper_gets_its_place_only_when_it_is_complete(
         cache_root=papers,
     )
     with monkeypatch.context() as patch:
-        patch.setattr(paper_tools, "PAPER_TEXT_PIPELINE_REVISION", "ultra-page-text-v2")
+        patch.setattr(text_module, "PAPER_TEXT_PIPELINE_REVISION", "ultra-page-text-v2")
         the_disk_is_full_at_the_last_file()
 
     [paper] = paper_manifest_cache(context, cache_root=papers)["papers"]
@@ -326,7 +325,7 @@ def test_an_arxiv_paper_is_downloaded_once(tmp_path: Path, monkeypatch: pytest.M
 def test_an_arxiv_pdf_over_the_limit_leaves_nothing_behind(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(paper_tools, "MAX_PDF_BYTES", 8)
+    monkeypatch.setattr(library, "MAX_PDF_BYTES", 8)
     _answer_for_arxiv(monkeypatch, httpx.Response(200, content=b"%PDF12345"))
     context = _context(tmp_path)
 
@@ -559,7 +558,7 @@ def test_the_text_of_a_paper_is_extracted_again_for_another_extractor(
     report = (tmp_path / "uploads" / "file-0__report.pdf").read_bytes()
     asked = _answer_for_arxiv(monkeypatch, httpx.Response(200, content=report))
     with monkeypatch.context() as patch:
-        patch.setattr(paper_tools, "PAPER_TEXT_PIPELINE_REVISION", "ultra-page-text-v0")
+        patch.setattr(text_module, "PAPER_TEXT_PIPELINE_REVISION", "ultra-page-text-v0")
         paper_id = ingest(run)
     bind = partial(
         _call, "bind_paper_text_literal", run, paper_id=paper_id, page=1, exact_text="melts"
@@ -674,9 +673,9 @@ def test_a_page_is_drawn_up_to_a_number_of_pixels(
     paper_id = _ingest(context, source_pdf)
     pixels = 800 * 800  # a page of 400 x 400 points at the zoom of 2
 
-    monkeypatch.setattr(paper_tools, "MAX_PAGE_PIXELS", pixels)
+    monkeypatch.setattr(library, "MAX_PAGE_PIXELS", pixels)
     drawn = _call("render_paper_page", context, paper_id=paper_id, page=1)
-    monkeypatch.setattr(paper_tools, "MAX_PAGE_PIXELS", pixels - 1)
+    monkeypatch.setattr(library, "MAX_PAGE_PIXELS", pixels - 1)
     monkeypatch.delattr(fitz.Page, "get_pixmap")
     refused = _call("render_paper_page", context, paper_id=paper_id, page=2)
 

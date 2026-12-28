@@ -4,48 +4,45 @@ from __future__ import annotations
 
 import itertools
 import math
-import re
+from contextlib import suppress
 from dataclasses import dataclass
-from typing import Any, NamedTuple, TypeGuard
+from typing import Any, NamedTuple
 
 import numpy as np
 
-from ultra_deepagents.imaging.errors import DatasetNotFoundError, ImageRequestError
+from ultra_deepagents.imaging.errors import DatasetNotFoundError
 from ultra_deepagents.imaging.hdf5.attrs import (
     _fmt_num,
     _is_compound,
     _is_numeric_dtype,
     _is_string_dtype,
-    _iter_bounded_attrs,
     _num,
-    _to_jsonable,
     _units_hint,
 )
+from ultra_deepagents.imaging.hdf5.dream3d_features import (
+    _feature_group_declaration,
+    _feature_id_dataset,
+    _FeatureIds,
+    _is_cell_data_group_path,
+    _is_orientation_array,
+    _scan_feature_ids,
+    _semantic_role,
+)
+from ultra_deepagents.imaging.hdf5.dream3d_geometry import _find_geometry, _normalized_group_name
 from ultra_deepagents.imaging.hdf5.limits import (
-    FEATURE_FILTER_MAX_IDS,
-    FEATURE_FILTER_MAX_QUERY_BYTES,
-    FEATURE_ID_MAX_TRACKED_IDENTITIES,
-    FEATURE_ID_SCAN_CHUNK_VALUES,
-    FEATURE_ID_UINT32_MAX,
     MATERIAL_ORIENTATION_MAX_ROWS,
     MATERIAL_PHASE_MAX_ITEM_BYTES,
     MATERIAL_PHASE_MAX_NAMES,
     MATERIAL_PHASE_MAX_TOTAL_BYTES,
-    MAX_ATTR_ARRAY,
     MAX_ATTRS,
-    MAX_TREE_NODES,
     TABLE_CHART_MAX_ROWS,
 )
 from ultra_deepagents.imaging.hdf5.links import (
     _bounded_child_names,
-    _direct_hard_child,
-    _direct_hard_object_at_path,
     _hard_child,
-    _hard_links_scoped_to_parent,
     _hard_object_at_path,
     _is_dataset,
     _is_group,
-    _object_address,
     _open,
     _remembered,
     _safe_close,
@@ -76,68 +73,12 @@ _ENSEMBLE_GROUP_NAMES = frozenset(
 )
 
 
-def _bounded_geometry_vector(dset: Any) -> list[Any] | None:
-    """Read one tiny geometry vector without trusting its dataset name alone.
-
-    DREAM.3D geometry vectors normally contain three values.  A malformed file can
-    attach that name to an arbitrarily large dataset, so reject rather than eagerly
-    materialize anything beyond the existing attribute-array bound.
-    """
-    if dset is None or not _is_dataset(dset):
-        return None
-    try:
-        dtype = dset.dtype
-        itemsize = int(getattr(dtype, "itemsize", 0) or 0)
-        if getattr(dtype, "kind", "") not in {"i", "u", "f"} or not (0 < itemsize <= 8):
-            return None
-        shape = tuple(int(value) for value in dset.shape)
-        size = int(np.prod(shape)) if shape else 1
-        if size < 3 or size > MAX_ATTR_ARRAY:
-            return None
-        values = np.asarray(_read(dset)).ravel()
-        return [_to_jsonable(value) for value in values[:3]]
-    except Exception:  # noqa: BLE001
-        return None
-
-
-def _valid_geometry_vector(values: Any, *, positive: bool) -> TypeGuard[list[Any]]:
-    if not isinstance(values, list) or len(values) < 3:
-        return False
-    try:
-        numbers = [float(value) for value in values[:3]]
-    except (TypeError, ValueError):
-        return False
-    return all(math.isfinite(value) and (not positive or value > 0) for value in numbers)
-
-
-def _normalized_group_name(path: str) -> str:
-    """Normalize only the final group segment for DREAM.3D naming variants."""
-    segment = str(path).rstrip("/").rsplit("/", 1)[-1]
-    return "".join(char for char in segment.casefold() if char.isalnum())
-
-
 def _is_feature_group_path(path: str) -> bool:
     return _normalized_group_name(path) in _FEATURE_GROUP_NAMES
 
 
-def _is_cell_data_group_path(path: str) -> bool:
-    return _normalized_group_name(path) == "celldata"
-
-
 def _is_ensemble_group_path(path: str) -> bool:
     return _normalized_group_name(path) in _ENSEMBLE_GROUP_NAMES
-
-
-def _is_orientation_array(name: str, dset: Any, shape: tuple[int, ...]) -> bool:
-    """Require a typed multi-component Euler/quaternion array, not a group hint."""
-    if not _is_dataset(dset) or len(shape) < 2:
-        return False
-    itemsize = int(getattr(dset.dtype, "itemsize", 0) or 0)
-    if getattr(dset.dtype, "kind", "") not in {"i", "u", "f"} or not (0 < itemsize <= 8):
-        return False
-    normalized = "".join(char for char in str(name).casefold() if char.isalnum())
-    components = int(shape[-1]) if shape else 0
-    return ("euler" in normalized and components >= 3) or ("quat" in normalized and components >= 4)
 
 
 def _read_bounded_phase_names(
@@ -200,615 +141,16 @@ def _read_bounded_phase_names(
             decoded_bytes += item_bytes
             names.append(text)
         return names, decoded_bytes, items_read
-    except Exception:  # noqa: BLE001
+    except Exception:
         return [], 0, 0
-
-
-def _feature_id_dataset(h5: Any, geometry: dict[str, Any] | None) -> Any | None:
-    if not isinstance(geometry, dict):
-        return None
-    cell_data_path = geometry.get("cell_data_path")
-    dimensions = geometry.get("dimensions")
-    if not isinstance(cell_data_path, str) or not isinstance(dimensions, list):
-        return None
-    cell_group = _hard_object_at_path(h5, cell_data_path)
-    if not _is_group(cell_group):
-        return None
-    candidates: list[tuple[int, Any]] = []
-    for key in _bounded_child_names(cell_group):
-        normalized = "".join(char for char in str(key).casefold() if char.isalnum())
-        if normalized not in {"featureids", "grainids"}:
-            continue
-        dset = _hard_child(cell_group, key)
-        if not _is_dataset(dset):
-            continue
-        try:
-            shape = tuple(int(value) for value in dset.shape)
-            itemsize = int(getattr(dset.dtype, "itemsize", 0) or 0)
-            if (
-                getattr(dset.dtype, "kind", "") in {"i", "u"}
-                and 0 < itemsize <= 8
-                and _cell_dataset_matches_geometry(shape, dimensions)
-            ):
-                candidates.append((0 if normalized == "featureids" else 1, dset))
-        except Exception:  # noqa: BLE001
-            continue
-    return min(candidates, key=lambda item: item[0])[1] if candidates else None
-
-
-def _bounded_hyperslabs(shape: tuple[int, ...], max_values: int):
-    """Yield selections whose element count never exceeds ``max_values``."""
-    if not shape or any(dimension <= 0 for dimension in shape):
-        return
-    remaining = max(1, int(max_values))
-    block_shape = [1] * len(shape)
-    for index in range(len(shape) - 1, -1, -1):
-        take = min(int(shape[index]), remaining)
-        block_shape[index] = max(1, take)
-        remaining = max(1, remaining // block_shape[index])
-    starts = [range(0, shape[index], block_shape[index]) for index in range(len(shape))]
-    for origin in itertools.product(*starts):
-        yield tuple(
-            slice(start, min(start + block_shape[index], shape[index]))
-            for index, start in enumerate(origin)
-        )
-
-
-@dataclass(frozen=True)
-class _FeatureIds:
-    """The identities that the cells of a map use."""
-
-    count: int  # different positive ones
-    largest: int
-    any_negative: bool
-
-    def number(self, features: int) -> bool:
-        """Whether they are exactly 1, 2, ... ``features``."""
-        return not self.any_negative and self.count == self.largest == features
-
-
-def _scan_feature_ids(dset: Any) -> _FeatureIds | None:
-    """Read every cell of a FeatureIds array, in bounded hyperslabs.
-
-    The number of different identities is itself capped. Crossing that cap gives None, which
-    leaves the relationship unverified, rather than an answer from a sample.
-    """
-    positive = np.zeros(0, dtype=dset.dtype)
-    any_negative = False
-    for selection in _bounded_hyperslabs(dset.shape, FEATURE_ID_SCAN_CHUNK_VALUES):
-        found = np.unique(_read(dset, selection))
-        any_negative = any_negative or bool(found[0] < 0)
-        positive = np.union1d(positive, found[found > 0])
-        if positive.size > FEATURE_ID_MAX_TRACKED_IDENTITIES:
-            return None
-    return _FeatureIds(positive.size, int(positive.max(initial=0)), any_negative)
-
-
-def _feature_group_declaration(
-    h5: Any, group_path: str, geometry: dict[str, Any]
-) -> dict[str, Any] | None:
-    group = _hard_object_at_path(h5, group_path)
-    if not _is_group(group):
-        return None
-    row_length_frequency: dict[int, int] = {}
-    orientation = False
-    for key in _bounded_child_names(group):
-        dset = _hard_child(group, key)
-        if not _is_dataset(dset):
-            continue
-        try:
-            shape = tuple(int(value) for value in dset.shape)
-            if len(shape) >= 1 and int(shape[0]) >= 1:
-                row_count = int(shape[0])
-                row_length_frequency[row_count] = row_length_frequency.get(row_count, 0) + 1
-            orientation = orientation or _is_orientation_array(str(key), dset, shape)
-        except Exception:  # noqa: BLE001
-            continue
-    if not row_length_frequency:
-        return None
-    stored_rows = max(
-        row_length_frequency,
-        key=lambda rows: (row_length_frequency[rows], -rows),
-    )
-    reserved_zero = _feature_group_has_reserved_zero(h5, group, geometry)
-    return {
-        "path": group_path,
-        "declared_count": max(0, stored_rows - int(reserved_zero)),
-        "modal_support": row_length_frequency[stored_rows],
-        "reserved_zero": reserved_zero,
-        "orientation": orientation,
-    }
-
-
-_RESERVED_ZERO_ATTRIBUTE_NAMES = {
-    "haszerotuple",
-    "reservedfeaturezero",
-    "reservedtuplezero",
-    "tuple0isreserved",
-    "tuplezeroisreserved",
-    "zerotupleisreserved",
-}
-
-
-def _attribute_bool(value: Any) -> bool | None:
-    try:
-        if hasattr(value, "tolist"):
-            value = value.tolist()
-        while isinstance(value, (list, tuple)) and len(value) == 1:
-            value = value[0]
-        if isinstance(value, bytes):
-            value = value.decode("utf-8", "replace")
-        if isinstance(value, str):
-            normalized = value.strip().casefold()
-            if normalized in {"1", "true", "yes", "reserved"}:
-                return True
-            if normalized in {"0", "false", "no", "not reserved"}:
-                return False
-            return None
-        if isinstance(value, (bool, int)):
-            return bool(value)
-    except Exception:  # noqa: BLE001
-        return None
-    return None
-
-
-def _feature_group_has_reserved_zero(h5: Any, group: Any, geometry: dict[str, Any]) -> bool:
-    """Require file/schema evidence before dropping per-feature tuple zero.
-
-    An explicit group attribute is authoritative. Otherwise, a typed
-    ``FeatureIds``/``GrainIds`` cell array in the selected DREAM.3D container
-    establishes the schema relationship in which cell label zero refers to the
-    reserved feature tuple. A group name alone is not sufficient evidence.
-    """
-
-    try:
-        for key, value in _iter_bounded_attrs(group):
-            normalized = "".join(char for char in str(key).casefold() if char.isalnum())
-            if normalized in _RESERVED_ZERO_ATTRIBUTE_NAMES:
-                declared = _attribute_bool(value)
-                if declared is not None:
-                    return declared
-    except Exception:  # noqa: BLE001
-        pass
-    container, dimensions = geometry["path"].rpartition("/")[0], geometry["dimensions"]
-    for cell_name in ("CellData", "Cell Data", "Cell_Data"):
-        cell_group = _hard_object_at_path(h5, f"{container}/{cell_name}")
-        if not _is_group(cell_group):
-            continue
-        for child_key in _bounded_child_names(cell_group):
-            normalized = "".join(char for char in str(child_key).casefold() if char.isalnum())
-            if normalized not in {"featureids", "grainids"}:
-                continue
-            try:
-                dataset = _hard_child(cell_group, child_key)
-                if dataset is None:
-                    continue
-                shape = tuple(int(value) for value in dataset.shape)
-                if (
-                    _is_dataset(dataset)
-                    and getattr(dataset.dtype, "kind", "") in {"i", "u"}
-                    and 0 < int(getattr(dataset.dtype, "itemsize", 0) or 0) <= 8
-                    and isinstance(dimensions, list)
-                    and _cell_dataset_matches_geometry(shape, dimensions)
-                ):
-                    return True
-            except Exception:  # noqa: BLE001
-                continue
-    return False
-
-
-def _cell_dataset_matches_geometry(shape: tuple[int, ...], dimensions: list[Any]) -> bool:
-    """Return whether a CellData tuple shape is consistent with image dimensions.
-
-    DREAM.3D stores ``DIMENSIONS`` as X/Y/Z while its HDF5 image arrays are
-    normally Z/Y/X/(components). Some writers flatten cell tuples instead. Both
-    representations are accepted; a merely present ``CellData`` group is not.
-    """
-
-    try:
-        xyz = tuple(int(value) for value in dimensions[:3])
-    except (TypeError, ValueError):
-        return False
-    if len(xyz) != 3 or any(value <= 0 for value in xyz):
-        return False
-    if len(shape) >= 3 and tuple(shape[:3]) in {xyz, tuple(reversed(xyz))}:
-        return True
-    voxel_count = math.prod(xyz)
-    return bool(shape) and int(shape[0]) == voxel_count and len(shape) <= 2
-
-
-def _geometry_cell_data_evidence(
-    parent: Any, dimensions: list[Any] | None
-) -> tuple[bool, bool, str | None]:
-    """Inspect bounded CellData metadata for geometry/tuple-shape consistency."""
-
-    if parent is None or not isinstance(dimensions, list):
-        return False, False, None
-    has_cell_data = False
-    first_cell_data_path: str | None = None
-    for key in ("CellData", "Cell Data", "Cell_Data"):
-        group = _hard_child(parent, key)
-        if not _is_group(group):
-            continue
-        has_cell_data = True
-        group_path = str(getattr(group, "name", "") or "") or None
-        if first_cell_data_path is None:
-            first_cell_data_path = group_path
-        for child_key in _bounded_child_names(group):
-            try:
-                child = _hard_child(group, child_key)
-                if child is None:
-                    continue
-                shape = tuple(int(value) for value in child.shape)
-            except Exception:  # noqa: BLE001
-                continue
-            itemsize = int(getattr(getattr(child, "dtype", None), "itemsize", 0) or 0)
-            if (
-                _is_dataset(child)
-                and getattr(child.dtype, "kind", "") in {"i", "u", "f", "b"}
-                and 0 < itemsize <= 16
-                and _cell_dataset_matches_geometry(shape, dimensions)
-            ):
-                return has_cell_data, True, group_path
-    return has_cell_data, False, first_cell_data_path
-
-
-def _find_geometry(h5: Any) -> dict[str, Any] | None:
-    """Find the best DREAM.3D image geometry, not merely the first marker.
-
-    StatsGenerator data containers commonly carry an empty ``_SIMPL_GEOMETRY``
-    before the populated image container.  Candidates are ranked by valid geometry
-    fields and then by an associated CellData group.  Only the three small geometry
-    vectors are read, and metadata traversal stops at :data:`MAX_TREE_NODES`.
-    """
-    found: dict[str, Any] | None = None
-    found_score: tuple[int, int, int, int, float] = (-1, -1, -1, -1, -1.0)
-    visited = 0
-
-    def _visit(name: str, obj: Any) -> bool | None:
-        nonlocal found, found_score, visited
-        visited += 1
-        if visited > MAX_TREE_NODES:
-            return True
-        base = name.rsplit("/", 1)[-1]
-        if base != "_SIMPL_GEOMETRY":
-            return None
-        try:
-            dims = _hard_child(obj, "DIMENSIONS")
-            spacing = _hard_child(obj, "SPACING")
-            origin = _hard_child(obj, "ORIGIN")
-            dimensions = _bounded_geometry_vector(dims)
-            spacing_values = _bounded_geometry_vector(spacing)
-            origin_values = _bounded_geometry_vector(origin)
-            valid_dimensions = _valid_geometry_vector(dimensions, positive=True)
-            valid_spacing = _valid_geometry_vector(spacing_values, positive=True)
-            valid_origin = _valid_geometry_vector(origin_values, positive=False)
-            valid_fields = sum((valid_dimensions, valid_spacing, valid_origin))
-            parent = getattr(obj, "parent", None)
-            has_cell_data, cell_data_consistent, cell_data_path = _geometry_cell_data_evidence(
-                parent, dimensions
-            )
-            complete = bool(
-                valid_dimensions and valid_spacing and valid_origin and cell_data_consistent
-            )
-            voxel_count = (
-                math.prod(float(value) for value in dimensions[:3])
-                if valid_dimensions and dimensions is not None
-                else 0.0
-            )
-            score = (
-                int(complete),
-                valid_fields,
-                int(cell_data_consistent),
-                int(has_cell_data),
-                voxel_count,
-            )
-            candidate = {
-                "path": "/" + name,
-                "dimensions": dimensions,
-                "spacing": spacing_values,
-                "origin": origin_values,
-                "cell_data_path": cell_data_path,
-                "cell_data_consistent": cell_data_consistent,
-                "complete": complete,
-            }
-            if score > found_score:
-                found = candidate
-                found_score = score
-        except Exception:  # noqa: BLE001
-            return None
-        return None
-
-    try:
-        _visit_hard_objects(h5, _visit)
-    except Exception:  # noqa: BLE001
-        return None
-    return found
 
 
 def _has_version_attribute(h5: Any) -> bool:
     try:
         names = [str(name).lower() for name in itertools.islice(h5.attrs.keys(), MAX_ATTRS)]
-    except Exception:  # noqa: BLE001
+    except Exception:
         return False
     return any("dream" in name or "fileversion" in name or name == "version" for name in names)
-
-
-def _semantic_role(name: str, kind: str) -> str:
-    low = name.strip().lower()
-    if "ipf" in low or ("colors" in low and "ipf" in low):
-        return "ipf_colors"
-    if "ipfcolor" in low:
-        return "ipf_colors"
-    if "featureids" in low or "grainids" in low:
-        return "feature_ids"
-    if "confidence" in low:
-        return "confidence_index"
-    if "imagequality" in low or "image_quality" in low:
-        return "image_quality"
-    if "euler" in low:
-        return "euler_angles"
-    if "phase" in low:
-        return "phases"
-    if "quat" in low:
-        return "quaternions"
-    if kind == "label_volume":
-        return "labels"
-    if kind == "rgb_volume":
-        return "color_map"
-    if kind == "vector_volume":
-        return "vector_field"
-    return "scalar_field"
-
-
-def _feature_filter_ids(raw: str | None) -> tuple[int, ...] | None:
-    """Parse the public comma-list contract into sorted, unique positive uint32 IDs."""
-    if raw is None:
-        return None
-    text = str(raw)
-    if (
-        not text
-        or len(text.encode("utf-8")) > FEATURE_FILTER_MAX_QUERY_BYTES
-        or re.fullmatch(r"[0-9]+(?:,[0-9]+)*", text) is None
-    ):
-        raise ImageRequestError(
-            "unsupported: feature_ids must be a comma-separated list of positive uint32 values"
-        )
-    values: set[int] = set()
-    for token in text.split(","):
-        value = int(token, 10)
-        if value <= 0 or value > FEATURE_ID_UINT32_MAX:
-            raise ImageRequestError(
-                "unsupported: feature_ids must contain only positive uint32 values"
-            )
-        values.add(value)
-    if len(values) > FEATURE_FILTER_MAX_IDS:
-        raise ImageRequestError(
-            f"unsupported: feature_ids supports at most {FEATURE_FILTER_MAX_IDS} unique values"
-        )
-    return tuple(sorted(values))
-
-
-def _native_zyx_shape(dset: Any) -> tuple[int, int, int] | None:
-    try:
-        shape = tuple(int(value) for value in dset.shape)
-    except Exception:  # noqa: BLE001
-        return None
-    if len(shape) == 3:
-        return shape
-    if len(shape) == 4 and shape[-1] >= 1:
-        return shape[:3]
-    return None
-
-
-def _dataset_local_geometry(
-    h5: Any, dataset_path: str, *, target: Any | None = None
-) -> dict[str, Any] | None:
-    """Resolve geometry owned by the selected direct-hard-linked CellData dataset."""
-    text = str(dataset_path or "").strip()
-    if not text.startswith("/") or "\x00" in text:
-        return None
-    parts = text.split("/")[1:]
-    if len(parts) < 2 or any(part in {"", ".", ".."} for part in parts):
-        return None
-    target_name = parts[-1]
-    cell_data_name = parts[-2]
-    if _normalized_group_name(cell_data_name) != "celldata":
-        return None
-    container_path = "/" + "/".join(parts[:-2])
-    container = _direct_hard_object_at_path(h5, container_path)
-    cell_group = _direct_hard_child(container, cell_data_name)
-    geometry_group = _direct_hard_child(container, "_SIMPL_GEOMETRY")
-    direct_target = _direct_hard_child(cell_group, target_name)
-    if not (
-        _is_group(container)
-        and _is_group(cell_group)
-        and _is_group(geometry_group)
-        and _is_dataset(direct_target)
-        and _hard_links_scoped_to_parent(cell_group, container)
-        and _hard_links_scoped_to_parent(geometry_group, container)
-        and _hard_links_scoped_to_parent(direct_target, cell_group)
-    ):
-        return None
-    direct_address = _object_address(direct_target)
-    target_address = _object_address(target) if target is not None else direct_address
-    if direct_address is None or target_address is None or direct_address != target_address:
-        return None
-
-    dimensions_dataset = _direct_hard_child(geometry_group, "DIMENSIONS")
-    spacing_dataset = _direct_hard_child(geometry_group, "SPACING")
-    origin_dataset = _direct_hard_child(geometry_group, "ORIGIN")
-    if not all(
-        _is_dataset(dataset) and _hard_links_scoped_to_parent(dataset, geometry_group)
-        for dataset in (dimensions_dataset, spacing_dataset, origin_dataset)
-    ):
-        return None
-    dimensions = _bounded_geometry_vector(dimensions_dataset)
-    spacing = _bounded_geometry_vector(spacing_dataset)
-    origin = _bounded_geometry_vector(origin_dataset)
-    if not (
-        _valid_geometry_vector(dimensions, positive=True)
-        and _valid_geometry_vector(spacing, positive=True)
-        and _valid_geometry_vector(origin, positive=False)
-    ):
-        return None
-    try:
-        xyz = tuple(int(value) for value in dimensions[:3])
-        if any(float(dimensions[index]) != xyz[index] for index in range(3)):
-            return None
-    except (TypeError, ValueError, OverflowError):
-        return None
-    if _native_zyx_shape(direct_target) != tuple(reversed(xyz)):
-        return None
-
-    return {
-        "path": str(getattr(geometry_group, "name", "") or ""),
-        "dimensions": dimensions,
-        "spacing": spacing,
-        "origin": origin,
-        "cell_data_path": str(getattr(cell_group, "name", "") or ""),
-        "cell_data_consistent": True,
-        "complete": True,
-    }
-
-
-def _resolve_feature_registration(
-    h5: Any,
-    dataset_path: str,
-    *,
-    target: Any | None = None,
-    target_kind: str | None = None,
-) -> dict[str, Any]:
-    """Resolve an exact DREAM.3D CellData target↔FeatureIds registration.
-
-    This deliberately accepts only direct hard-linked siblings under the selected,
-    complete image geometry.  Names or matching dimensions alone are insufficient:
-    filtering the wrong array would look convincing while corrupting the science.
-    """
-    normalized_path = "/" + str(dataset_path or "").strip().strip("/")
-    cell_data_path, _, target_name = normalized_path.rpartition("/")
-    cell_data_path = cell_data_path or "/"
-    if not target_name or not _is_cell_data_group_path(cell_data_path):
-        raise ImageRequestError(
-            "unsupported: feature filtering requires a selected DREAM.3D CellData map"
-        )
-    geometry = _dataset_local_geometry(h5, normalized_path, target=target)
-    if geometry is None:
-        raise ImageRequestError(
-            "unsupported: feature filtering requires exact direct hard-linked ownership"
-        )
-    cell_group = _direct_hard_object_at_path(h5, cell_data_path)
-    if not _is_group(cell_group):
-        raise ImageRequestError("unsupported: DREAM.3D CellData must be direct hard linked")
-    dimensions = geometry["dimensions"]
-    try:
-        xyz = tuple(int(value) for value in dimensions[:3])
-        if any(float(dimensions[index]) != xyz[index] or xyz[index] <= 0 for index in range(3)):
-            raise ValueError
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise ImageRequestError("unsupported: invalid DREAM.3D geometry dimensions") from exc
-    expected_zyx = (xyz[2], xyz[1], xyz[0])
-
-    direct_target = _direct_hard_child(cell_group, target_name)
-    if not _is_dataset(direct_target):
-        raise ImageRequestError("unsupported: selected CellData map must be direct hard linked")
-    if target is not None and _object_address(direct_target) != _object_address(target):
-        raise ImageRequestError("unsupported: selected CellData identity is ambiguous")
-    target = direct_target
-
-    target_shape = _native_zyx_shape(target)
-    if target_shape != expected_zyx:
-        raise ImageRequestError(
-            "unsupported: selected CellData map does not match native geometry ZYX"
-        )
-    target_volume = _interpret_volume(tuple(int(v) for v in target.shape), exact_zyx=expected_zyx)
-    if target_volume is None or target_volume.get("layout") not in {"zyx", "zyxc"}:
-        raise ImageRequestError("unsupported: selected CellData map has no exact ZYX volume layout")
-    target_kind = (
-        target_kind or _classify_shallow(target_name, target.dtype, tuple(target.shape)) or ""
-    )
-    target_role = _semantic_role(target_name, target_kind)
-    dtype_kind = getattr(target.dtype, "kind", "")
-    components = int(target_volume.get("comp", 0))
-    role_is_exact = (
-        (target_role == "feature_ids" and dtype_kind in {"i", "u"} and components == 1)
-        or (target_role == "euler_angles" and dtype_kind == "f" and components == 3)
-        or (target_role == "ipf_colors" and dtype_kind in {"i", "u"} and components in {3, 4})
-    )
-    if not role_is_exact:
-        raise ImageRequestError(
-            "unsupported: selected CellData map is not FeatureIds, Euler angles, or IPF colors"
-        )
-
-    feature_ids_present = "FeatureIds" in cell_group
-    grain_ids_present = "GrainIds" in cell_group
-    feature_ids = _direct_hard_child(cell_group, "FeatureIds") if feature_ids_present else None
-    grain_ids = _direct_hard_child(cell_group, "GrainIds") if grain_ids_present else None
-    if feature_ids_present and not _is_dataset(feature_ids):
-        raise ImageRequestError("unsupported: FeatureIds must be a direct hard-linked dataset")
-    if feature_ids_present and grain_ids_present:
-        if not _is_dataset(grain_ids) or _object_address(feature_ids) != _object_address(grain_ids):
-            raise ImageRequestError("unsupported: FeatureIds and GrainIds identities are ambiguous")
-    identity_name = "FeatureIds" if feature_ids_present else "GrainIds"
-    identity = feature_ids if feature_ids_present else grain_ids
-    if not _is_dataset(identity):
-        raise ImageRequestError("unsupported: no direct hard-linked FeatureIds identity volume")
-    if not _hard_links_scoped_to_parent(identity, cell_group):
-        raise ImageRequestError("unsupported: FeatureIds hard-linked ownership is ambiguous")
-    identity_shape = tuple(int(value) for value in identity.shape)
-    identity_zyx = _native_zyx_shape(identity)
-    identity_volume = _interpret_volume(identity_shape, exact_zyx=expected_zyx)
-    if (
-        getattr(identity.dtype, "kind", "") not in {"i", "u"}
-        or identity_zyx != expected_zyx
-        or identity_volume is None
-        or identity_volume.get("layout") not in {"zyx", "zyxc"}
-        or int(identity_volume.get("comp", 0)) != 1
-    ):
-        raise ImageRequestError(
-            "unsupported: FeatureIds must be a co-registered integer ZYX volume"
-        )
-    stride = (target_volume["sz"], target_volume["sy"], target_volume["sx"])
-    if stride != (identity_volume["sz"], identity_volume["sy"], identity_volume["sx"]):
-        raise ImageRequestError("unsupported: target and FeatureIds preview grids do not match")
-
-    source_path = f"{cell_data_path.rstrip('/')}/{identity_name}"
-    return {
-        "target": target,
-        "target_volume": target_volume,
-        "target_role": target_role,
-        "identity": identity,
-        "identity_volume": identity_volume,
-        "source_dataset_path": source_path,
-        "native_shape": expected_zyx,
-        "preview_shape": (
-            int(target_volume["pz"]),
-            int(target_volume["py"]),
-            int(target_volume["px"]),
-        ),
-        "preview_stride": stride,
-    }
-
-
-def _feature_filter_metadata(registration: dict[str, Any]) -> dict[str, Any]:
-    native = registration["native_shape"]
-    preview = registration["preview_shape"]
-    stride = registration["preview_stride"]
-    source = registration["source_dataset_path"]
-    return {
-        "supported": True,
-        "source_dataset_path": source,
-        "max_ids": FEATURE_FILTER_MAX_IDS,
-        "background_id": 0,
-        "provenance": "co_registered_raw_integer_feature_ids",
-        "registration_key": (
-            f"{source}|{native[0]}x{native[1]}x{native[2]}|{stride[0]}x{stride[1]}x{stride[2]}"
-        ),
-        "target_role": registration["target_role"],
-        "native_shape": list(native),
-        "preview_shape": list(preview),
-        "preview_stride": {"z": stride[0], "y": stride[1], "x": stride[2]},
-    }
 
 
 class _Map(NamedTuple):
@@ -895,7 +237,7 @@ def _find_materials(h5: Any) -> _Materials | None:
             return
         try:
             dt, shape = obj.dtype, _shape(obj)
-        except Exception:  # noqa: BLE001 - NumPy has no such type
+        except Exception:  # NumPy has no such type
             return
         if _is_compound(dt) or _is_string_dtype(dt):
             return
@@ -914,10 +256,8 @@ def _find_materials(h5: Any) -> _Materials | None:
             feature_tables.append(parent)
 
     if container:
-        try:
+        with suppress(Exception):  # what lies before a damaged part still counts
             _visit_hard_objects(h5, _visit)
-        except Exception:  # noqa: BLE001 - what lies before a damaged part still counts
-            pass
     return _Materials(
         geometry=geometry,
         maps=maps,
@@ -939,12 +279,10 @@ def _feature_evidence(
     ids: _FeatureIds | None = None
     cells = _feature_id_dataset(h5, materials.geometry)
     if cells is not None:
-        try:
+        with suppress(Exception):  # cells that cannot be read prove nothing
             ids = _remembered(
                 h5.filename, ("feature ids", cells.name), lambda: _scan_feature_ids(cells)
             )
-        except Exception:  # noqa: BLE001 - cells that cannot be read prove nothing
-            pass
 
     tables = [
         table
@@ -1063,7 +401,7 @@ def _bounded_feature_row_sample(
                 return np.asarray([], dtype="float64")
             block = _read(dset, (row_slice, slice(column_count)))
         return np.asarray(block, dtype="float64")
-    except Exception:  # noqa: BLE001
+    except Exception:
         return np.asarray([], dtype="float64")
 
 
@@ -1117,7 +455,7 @@ def _grain_charts(h5, table, np) -> list[dict[str, Any]]:
                     ),
                 }
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             continue
         if len(charts) >= 4:
             return charts
@@ -1172,7 +510,7 @@ def _orientation_charts(h5, table, np) -> list[dict[str, Any]]:
                         ),
                     }
                 )
-        except Exception:  # noqa: BLE001
+        except Exception:
             continue
         if len(charts) >= 2:
             return charts

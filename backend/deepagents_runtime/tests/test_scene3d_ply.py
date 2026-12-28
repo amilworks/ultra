@@ -178,7 +178,7 @@ def test_iter_chunks_round_trips_every_record_in_file_order(tmp_path):
 def test_ascii_is_detected_and_refused_with_a_clear_message(tmp_path):
     path = tmp_path / "ascii.ply"
     path.write_text("ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nend_header\n1.0\n")
-    with pytest.raises(ply.PlyFormatError, match="ASCII PLY.*binary"):
+    with pytest.raises(ply.PlyFormatError, match=r"ASCII PLY.*binary"):
         ply.read_header(path)
 
 

@@ -2,6 +2,7 @@
 labels from K>1 shards must be IDENTICAL to a single sequential pass. The real YOLOv5
 detector is mocked (deterministic per-tile output) so this exercises the split/parallel/
 merge orchestration without the model."""
+
 from __future__ import annotations
 
 import subprocess
@@ -18,9 +19,9 @@ def _fake_detect_run(cmd, *args, **kwargs):
     name = cmd[cmd.index("--name") + 1]
     labels = project / name / "labels"
     labels.mkdir(parents=True, exist_ok=True)
-    # One deterministic "detection" per tile, tagged by stem so a mis-merge would show up.
+    # One "detection" per tile, in a file named after the tile, so a mis-merge would show up.
     for jpg in sorted(source.glob("*.jpg")):
-        (labels / f"{jpg.stem}.txt").write_text(f"0 0.5 0.5 0.2 0.2 0.9\n")
+        (labels / f"{jpg.stem}.txt").write_text("0 0.5 0.5 0.2 0.2 0.9\n")
     return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
 
 
@@ -48,7 +49,9 @@ def test_sharded_detection_matches_single_pass(monkeypatch, tmp_path):
     monkeypatch.setenv("ULTRA_RARESPOT_DETECT_WORKERS", "1")
     src1, out1 = tmp_path / "single" / "tiles", tmp_path / "single"
     _make_tiles(src1, 41)
-    labels1 = inference.run_yolov5_detect(source_dir=src1, output_dir=out1, config=_config(tmp_path))
+    labels1 = inference.run_yolov5_detect(
+        source_dir=src1, output_dir=out1, config=_config(tmp_path)
+    )
     single = _snapshot(labels1)
 
     # Force 5 parallel shards over the same 41 tiles.
@@ -56,7 +59,9 @@ def test_sharded_detection_matches_single_pass(monkeypatch, tmp_path):
     monkeypatch.setenv("ULTRA_RARESPOT_MIN_TILES_PER_WORKER", "1")
     src2, out2 = tmp_path / "sharded" / "tiles", tmp_path / "sharded"
     _make_tiles(src2, 41)
-    labels2 = inference.run_yolov5_detect(source_dir=src2, output_dir=out2, config=_config(tmp_path))
+    labels2 = inference.run_yolov5_detect(
+        source_dir=src2, output_dir=out2, config=_config(tmp_path)
+    )
     sharded = _snapshot(labels2)
 
     expected = {f"tile-{i:04d}.txt" for i in range(41)}

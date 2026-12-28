@@ -1,0 +1,5 @@
+# Commits that only changed the layout of files. GitHub looks past them; for `git blame` here:
+# git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+# style: format the last Python files with Ruff
+54f9f5f47be9c8667647b7599ae7345f78aa3479

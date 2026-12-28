@@ -58,7 +58,14 @@ def predict_sources(
         config=config,
         tile_manifest=tile_manifest,
     )
-    emit(progress_callback, {"event": "inference_started", "image_count": len(prepared_inputs), "tile_count": len(tile_manifest)})
+    emit(
+        progress_callback,
+        {
+            "event": "inference_started",
+            "image_count": len(prepared_inputs),
+            "tile_count": len(tile_manifest),
+        },
+    )
     labels_dir = run_yolov5_detect(source_dir=source_dir, output_dir=output_dir, config=config)
     predictions = parse_tile_predictions(
         prepared_inputs=prepared_inputs,
@@ -84,12 +91,20 @@ def predict_sources(
             source_dir=source_dir,
             output_dir=output_dir,
             tile_manifest=tile_manifest,
-            detect_fn=lambda **kwargs: run_yolov5_detect(output_dir=output_dir, config=config, **kwargs),
+            detect_fn=lambda **kwargs: run_yolov5_detect(
+                output_dir=output_dir, config=config, **kwargs
+            ),
             match_iou=config.stability_match_iou,
             iou_threshold=config.iou,
             detection_tile_stems=detection_tile_stems,
         )
-        emit(progress_callback, {"event": "stability_completed", **((stability_summary or {}).get("label_counts") or {})})
+        emit(
+            progress_callback,
+            {
+                "event": "stability_completed",
+                **((stability_summary or {}).get("label_counts") or {}),
+            },
+        )
     return predictions, stability_summary
 
 
@@ -125,9 +140,13 @@ def run_rarespot_inference(
         overlay_path = output_dir / "overlays" / f"{index:04d}-{slug_token(source.stem)}.png"
         overlays.append(render_overlay(source_path=source, boxes=boxes, output_path=overlay_path))
         if stability_summary:
-            stability_overlay_path = output_dir / "overlays" / f"{index:04d}-{slug_token(source.stem)}-stability.png"
+            stability_overlay_path = (
+                output_dir / "overlays" / f"{index:04d}-{slug_token(source.stem)}-stability.png"
+            )
             stability_overlays.append(
-                render_stability_overlay(source_path=source, boxes=boxes, output_path=stability_overlay_path)
+                render_stability_overlay(
+                    source_path=source, boxes=boxes, output_path=stability_overlay_path
+                )
             )
 
     configuration = {
@@ -231,9 +250,13 @@ def run_rarespot_inference(
 
     spectral_payload: dict[str, Any] | None = None
     if config.spectral:
-        spectral_payload = run_spectral(image_paths=image_paths, output_dir=output_dir, config=config)
+        spectral_payload = run_spectral(
+            image_paths=image_paths, output_dir=output_dir, config=config
+        )
         report_payload["spectral"] = spectral_payload
-        spectral_json = Path(str(spectral_payload.get("output_json") or output_dir / "spectral_scores.json"))
+        spectral_json = Path(
+            str(spectral_payload.get("output_json") or output_dir / "spectral_scores.json")
+        )
         if spectral_json.exists():
             artifacts.append(
                 artifact_record(
@@ -292,7 +315,10 @@ def run_rarespot_inference(
             category="report",
         )
     )
-    emit(progress_callback, {"event": "inference_completed", "detections": sum(counts_by_class.values())})
+    emit(
+        progress_callback,
+        {"event": "inference_completed", "detections": sum(counts_by_class.values())},
+    )
     top_candidates = []
     if spectral_payload:
         top_candidates = list((spectral_payload.get("summary") or {}).get("top_ranked") or [])
@@ -325,14 +351,26 @@ def prepare_tiles(
         with Image.open(image_path) as image:
             width, height = image.size
             rgb = image.convert("RGB")
-            tiles = build_sliding_tiles(width=width, height=height, tile_size=config.tile_size, overlap=config.tile_overlap)
-            item = {"input_path": str(image_path), "width": width, "height": height, "tile_count": len(tiles.tiles), "rows": []}
+            tiles = build_sliding_tiles(
+                width=width, height=height, tile_size=config.tile_size, overlap=config.tile_overlap
+            )
+            item = {
+                "input_path": str(image_path),
+                "width": width,
+                "height": height,
+                "tile_count": len(tiles.tiles),
+                "rows": [],
+            }
             prepared_index = len(prepared)
             prepared.append(item)
             for tile in tiles.tiles:
-                stem = slug_token(f"{image_path.stem}-{source_index:04d}-x{tile.x0:05d}-y{tile.y0:05d}")
+                stem = slug_token(
+                    f"{image_path.stem}-{source_index:04d}-x{tile.x0:05d}-y{tile.y0:05d}"
+                )
                 tile_path = source_dir / f"{stem}.jpg"
-                rgb.crop((tile.x0, tile.y0, tile.x1, tile.y1)).save(tile_path, format="JPEG", quality=95)
+                rgb.crop((tile.x0, tile.y0, tile.x1, tile.y1)).save(
+                    tile_path, format="JPEG", quality=95
+                )
                 tile_manifest[stem] = {
                     "prepared_index": prepared_index,
                     "x0": tile.x0,
@@ -398,14 +436,24 @@ def _detect_command(*, source: Path, project: Path, name: str, config: RareSpotC
     return [
         sys.executable,
         str(config.yolov5_path / "detect.py"),
-        "--weights", str(config.weights_path),
-        "--source", str(source),
-        "--imgsz", str(config.tile_size),
-        "--project", str(project),
-        "--name", name,
-        "--exist-ok", "--save-txt", "--save-conf", "--nosave",
-        "--conf-thres", str(config.conf),
-        "--iou-thres", str(config.iou),
+        "--weights",
+        str(config.weights_path),
+        "--source",
+        str(source),
+        "--imgsz",
+        str(config.tile_size),
+        "--project",
+        str(project),
+        "--name",
+        name,
+        "--exist-ok",
+        "--save-txt",
+        "--save-conf",
+        "--nosave",
+        "--conf-thres",
+        str(config.conf),
+        "--iou-thres",
+        str(config.iou),
     ]
 
 
@@ -441,11 +489,21 @@ def run_yolov5_detect(
 
     if k <= 1:
         result = subprocess.run(
-            _detect_command(source=source_dir, project=output_dir / project_subdir, name=name, config=config),
-            cwd=str(config.yolov5_path), env=base_env, text=True, capture_output=True, check=False,
+            _detect_command(
+                source=source_dir, project=output_dir / project_subdir, name=name, config=config
+            ),
+            cwd=str(config.yolov5_path),
+            env=base_env,
+            text=True,
+            capture_output=True,
+            check=False,
         )
-        (output_dir / f"{project_subdir}.stdout.log").write_text(result.stdout or "", encoding="utf-8")
-        (output_dir / f"{project_subdir}.stderr.log").write_text(result.stderr or "", encoding="utf-8")
+        (output_dir / f"{project_subdir}.stdout.log").write_text(
+            result.stdout or "", encoding="utf-8"
+        )
+        (output_dir / f"{project_subdir}.stderr.log").write_text(
+            result.stderr or "", encoding="utf-8"
+        )
         if result.returncode != 0:
             tail = (result.stderr or result.stdout or "").strip()[-4000:]
             raise RuntimeError(f"YOLOv5 inference failed: {tail}")
@@ -476,15 +534,29 @@ def run_yolov5_detect(
         env = dict(base_env)
         # Cap each shard's math threads so K shards ~ the CPU quota (no oversubscription),
         # and give each its own YOLOv5 config dir so concurrent startups don't race.
-        for var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+        for var in (
+            "OMP_NUM_THREADS",
+            "MKL_NUM_THREADS",
+            "OPENBLAS_NUM_THREADS",
+            "NUMEXPR_NUM_THREADS",
+        ):
             env[var] = str(threads_per)
         # Per-shard config dir so concurrent YOLOv5 startups don't race on settings.yaml.
         # Keep it directly under shard_root (which exists): YOLOv5 does mkdir(exist_ok=True)
         # WITHOUT parents, so the parent must already exist.
         env["YOLOV5_CONFIG_DIR"] = str((shard_root / f".yolov5-config-{i:03d}").resolve())
         return subprocess.run(
-            _detect_command(source=shard_inputs[i], project=shard_root / f"out_{i:03d}", name=name, config=config),
-            cwd=str(config.yolov5_path), env=env, text=True, capture_output=True, check=False,
+            _detect_command(
+                source=shard_inputs[i],
+                project=shard_root / f"out_{i:03d}",
+                name=name,
+                config=config,
+            ),
+            cwd=str(config.yolov5_path),
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
         )
 
     stdout_parts: list[str] = []
@@ -497,10 +569,16 @@ def run_yolov5_detect(
             if result.returncode != 0:
                 failures.append((result.stderr or result.stdout or "").strip()[-1000:])
 
-    (output_dir / f"{project_subdir}.stdout.log").write_text("\n".join(stdout_parts), encoding="utf-8")
-    (output_dir / f"{project_subdir}.stderr.log").write_text("\n".join(stderr_parts), encoding="utf-8")
+    (output_dir / f"{project_subdir}.stdout.log").write_text(
+        "\n".join(stdout_parts), encoding="utf-8"
+    )
+    (output_dir / f"{project_subdir}.stderr.log").write_text(
+        "\n".join(stderr_parts), encoding="utf-8"
+    )
     if failures:
-        raise RuntimeError(f"YOLOv5 sharded inference failed in {len(failures)}/{k} shard(s): {failures[0]}")
+        raise RuntimeError(
+            f"YOLOv5 sharded inference failed in {len(failures)}/{k} shard(s): {failures[0]}"
+        )
 
     # Merge per-tile labels into the canonical dir. Each tile is in exactly one shard, so
     # stems never collide — the merged set equals a single sequential pass.
@@ -571,7 +649,9 @@ def parse_tile_predictions(
     return predictions
 
 
-def summarize_detection_confidences(predictions: list[dict[str, Any]]) -> dict[str, dict[str, float | int]]:
+def summarize_detection_confidences(
+    predictions: list[dict[str, Any]],
+) -> dict[str, dict[str, float | int]]:
     values_by_class: dict[str, list[float]] = {}
     for prediction in predictions:
         for box in prediction.get("boxes") or []:
@@ -597,7 +677,9 @@ def summarize_detection_confidences(predictions: list[dict[str, Any]]) -> dict[s
     return summary
 
 
-def run_spectral(*, image_paths: list[Path], output_dir: Path, config: RareSpotConfig) -> dict[str, Any]:
+def run_spectral(
+    *, image_paths: list[Path], output_dir: Path, config: RareSpotConfig
+) -> dict[str, Any]:
     from ultra_deepagents.rarespot.spectral import (
         SpectralInstabilityConfig,
         score_spectral_instability,

@@ -25,7 +25,7 @@ import os
 import shutil
 import socket
 import tempfile
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -33,6 +33,7 @@ from typing import Any
 from nats.js.api import ConsumerConfig
 
 from ultra_deepagents.control_plane import Conflict, ControlPlaneError, Unavailable
+from ultra_deepagents.environment import env_int
 from ultra_deepagents.settings import RuntimeSettings
 from ultra_deepagents.training.adapters import (
     MaterializeContext,
@@ -50,6 +51,7 @@ from ultra_deepagents.worker.loop import Ack, Delivery, Drop, Outcome, Retry, Wo
 from ultra_deepagents.worker.process import run_worker
 
 logger = logging.getLogger(__name__)
+
 
 @dataclass(frozen=True)
 class TrainingWorkerSettings:
@@ -108,8 +110,8 @@ class TrainingWorkerSettings:
             worker_kind=os.getenv("ULTRA_TRAINING_WORKER_KIND", "training"),
             # Together with redelivery_delay: how long a worker goes on trying
             # to take a job while the control plane is away.
-            max_deliver=max(1, int(os.getenv("ULTRA_TRAINING_WORKER_MAX_DELIVER", "20"))),
-            max_concurrency=max(1, int(os.getenv("ULTRA_TRAINING_WORKER_MAX_CONCURRENCY", "1"))),
+            max_deliver=env_int("ULTRA_TRAINING_WORKER_MAX_DELIVER", 20, minimum=1),
+            max_concurrency=env_int("ULTRA_TRAINING_WORKER_MAX_CONCURRENCY", 1, minimum=1),
             workdir_root=os.getenv("ULTRA_TRAINING_WORKDIR_ROOT", "").strip(),
         )
 
@@ -195,7 +197,9 @@ class TrainingJobProcessor:
         self._client = client
 
     async def process(self, job: TrainingJobEnvelope, adapter: ModelAdapter) -> dict[str, Any]:
-        handlers: dict[str, Callable[..., Any]] = {
+        handlers: dict[
+            str, Callable[[TrainingJobEnvelope, ModelAdapter], Awaitable[dict[str, Any]]]
+        ] = {
             "training.sync": self._sync,
             "training.assemble": self._train_phase,
             "training.finetune": self._train_phase,
@@ -452,7 +456,7 @@ class TrainingJobProcessor:
         weights_uri = str(params.get("weights_uri") or "").strip()
         if not weights_uri:
             return {"terminal_status": "failed", "error": "benchmark requires params.weights_uri"}
-        gold_manifest = params.get("gold_manifest")
+        gold_manifest: Any = params.get("gold_manifest")
         if not isinstance(gold_manifest, dict):
             manifest_uri = str(params.get("gold_manifest_uri") or "").strip()
             if not manifest_uri:
@@ -517,7 +521,7 @@ class TrainingJobProcessor:
         except NotImplementedError as exc:
             # The M3 branch: fail cleanly with the reason, never wedge the job.
             return {"terminal_status": "failed", "error": str(exc) or "trainer not implemented"}
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             # A compute-service cancel (operator freed the GPU) surfaces as a clean
             # "canceled" terminal status instead of a generic failure.
             from ultra_deepagents.training.compute_client import ComputeJobCancelled

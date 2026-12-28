@@ -17,12 +17,12 @@ from dataclasses import dataclass
 from typing import Any
 
 __all__ = [
-    "TranscodedScene",
+    "TranscodeDependencyError",
     "TranscodeError",
     "TranscodeInputError",
-    "TranscodeDependencyError",
     "TranscodeOperationalError",
     "TranscodeResourceError",
+    "TranscodedScene",
     "transcode_to_ome_tiff",
 ]
 
@@ -119,7 +119,7 @@ def transcode_to_ome_tiff(src: str, dst: str) -> TranscodedScene:
         import tifffile
         from bioio import BioImage
         from bioio_base.exceptions import UnsupportedFileFormatError
-    except Exception as exc:  # noqa: BLE001 - dependency import failures are retryable
+    except Exception as exc:  # dependency import failures are retryable
         raise TranscodeDependencyError("bioio transcode dependencies are unavailable") from exc
 
     alias_dir: str | None = None
@@ -133,7 +133,7 @@ def transcode_to_ome_tiff(src: str, dst: str) -> TranscodedScene:
         raise TranscodeResourceError("bioio exhausted memory while opening the source") from exc
     except OSError as exc:
         raise TranscodeOperationalError("bioio source open failed") from exc
-    except Exception as first_exc:  # noqa: BLE001 - unreadable / no matching plugin
+    except Exception as first_exc:  # unreadable / no matching plugin
         # bioio detects the plugin by extension; a series-suffixed name ("scan.lif_15")
         # has no recognized extension, so retry via a clean-extension temp symlink.
         alias = _clean_extension_alias(src)
@@ -153,14 +153,14 @@ def transcode_to_ome_tiff(src: str, dst: str) -> TranscodedScene:
         except OSError as exc:
             shutil.rmtree(alias_dir, ignore_errors=True)
             raise TranscodeOperationalError("bioio source open failed") from exc
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             shutil.rmtree(alias_dir, ignore_errors=True)
             raise TranscodeOperationalError("bioio source open failed") from exc
 
     try:
         try:
             count = len(img.scenes) or 1
-        except Exception:  # noqa: BLE001
+        except Exception:
             count = 1
         try:
             img.set_scene(0)
@@ -170,7 +170,7 @@ def transcode_to_ome_tiff(src: str, dst: str) -> TranscodedScene:
             raise TranscodeResourceError("bioio exhausted memory while reading the source") from exc
         except OSError as exc:
             raise TranscodeOperationalError("bioio source read failed") from exc
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise TranscodeOperationalError("bioio source read failed") from exc
 
         if data is None or getattr(data, "size", 0) == 0:
@@ -183,13 +183,13 @@ def transcode_to_ome_tiff(src: str, dst: str) -> TranscodedScene:
                 if size := getattr(spacing, axis, None):
                     metadata[f"PhysicalSize{axis}"] = float(size)
                     metadata[f"PhysicalSize{axis}Unit"] = "µm"
-        except Exception:  # noqa: BLE001 - spacing is best-effort metadata
+        except Exception:  # spacing is best-effort metadata
             pass
         try:
             names = img.channel_names
             if names:
                 metadata["Channel"] = {"Name": [str(n) for n in names]}
-        except Exception:  # noqa: BLE001 - channel names are best-effort metadata
+        except Exception:  # channel names are best-effort metadata
             pass
 
         try:
@@ -198,7 +198,7 @@ def transcode_to_ome_tiff(src: str, dst: str) -> TranscodedScene:
             raise TranscodeResourceError("OME-TIFF transcode exhausted memory") from exc
         except OSError as exc:
             raise TranscodeOperationalError("OME-TIFF transcode write failed") from exc
-        except Exception as exc:  # noqa: BLE001 - invalid source array/metadata
+        except Exception as exc:  # invalid source array/metadata
             raise TranscodeOperationalError("OME-TIFF transcode write failed") from exc
 
         return TranscodedScene(series_count=count, series_index=0, series_name=name)

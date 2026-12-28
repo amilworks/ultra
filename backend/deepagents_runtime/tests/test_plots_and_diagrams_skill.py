@@ -13,10 +13,7 @@ from pathlib import Path
 
 import pytest
 
-_MOD = (
-    Path(__file__).resolve().parents[1]
-    / "skills" / "plots-and-diagrams" / "ultra_style.py"
-)
+_MOD = Path(__file__).resolve().parents[1] / "skills" / "plots-and-diagrams" / "ultra_style.py"
 
 _HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
 

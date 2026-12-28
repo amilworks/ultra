@@ -18,6 +18,7 @@ with a diagnosable message rather than a bare boolean:
 
 from __future__ import annotations
 
+from itertools import pairwise
 from typing import Any
 
 from longhorizon_harness import CANARY_PATTERN, EventLog, LongHorizonWorld, ModelCallRecord
@@ -26,7 +27,7 @@ from longhorizon_harness import CANARY_PATTERN, EventLog, LongHorizonWorld, Mode
 def assert_event_stream_integrity(log: EventLog) -> None:
     sequences = [int(event.get("sequence") or 0) for event in log.events]
     assert sequences, "no events were published"
-    for position, (previous, current) in enumerate(zip(sequences, sequences[1:])):
+    for position, (previous, current) in enumerate(pairwise(sequences)):
         assert current > previous, (
             f"sequence not strictly increasing at publish position {position + 1}: "
             f"{previous} -> {current} "

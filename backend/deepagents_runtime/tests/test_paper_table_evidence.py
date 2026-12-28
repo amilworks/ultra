@@ -7,17 +7,16 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
-import ultra_deepagents.papers.table_evidence as table_evidence
+from ultra_deepagents.papers import table_geometry, table_parts
 from ultra_deepagents.papers.table_evidence import (
     DEPLOYMENT_ATTESTATION_SCHEMA,
     PAPER_TABLE_EVIDENCE_SCHEMA,
-    PROMPT_INJECTION_NEUTRALITY,
-    ObservationStatus,
-    PaperTableEvidenceValidationError,
     canonical_json_bytes,
     parse_deployment_attestation,
     seal_paper_table_evidence,
 )
+from ultra_deepagents.papers.table_parts import PROMPT_INJECTION_NEUTRALITY, ObservationStatus
+from ultra_deepagents.papers.table_values import PaperTableEvidenceValidationError
 
 
 def _digest_text(value: str) -> str:
@@ -600,22 +599,22 @@ def test_large_rectangular_grid_avoids_quadratic_exact_overlap_checks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     exact_checks = 0
-    original = table_evidence._bbox_intersection_over_min_area
+    original = table_geometry._bbox_intersection_over_min_area
 
-    def counted(left: table_evidence.PixelBBox, right: table_evidence.PixelBBox) -> float:
+    def counted(left: table_parts.PixelBBox, right: table_parts.PixelBBox) -> float:
         nonlocal exact_checks
         exact_checks += 1
         return original(left, right)
 
-    monkeypatch.setattr(table_evidence, "_bbox_intersection_over_min_area", counted)
+    monkeypatch.setattr(table_geometry, "_bbox_intersection_over_min_area", counted)
     cells = tuple(
-        table_evidence.TableCell(
+        table_parts.TableCell(
             row_id=f"r{row}",
             column_id=f"c{column}",
             text="x",
             numeric_value=None,
             unit=None,
-            bbox_px=table_evidence.PixelBBox(
+            bbox_px=table_parts.PixelBBox(
                 2.0 * column,
                 2.0 * row,
                 2.0 * column + 1.0,
@@ -627,7 +626,7 @@ def test_large_rectangular_grid_avoids_quadratic_exact_overlap_checks(
         for column in range(100)
     )
 
-    table_evidence._reject_implausible_cell_overlaps(cells)
+    table_geometry._reject_implausible_cell_overlaps(cells)
 
     assert exact_checks == 0
 
@@ -635,22 +634,22 @@ def test_large_rectangular_grid_avoids_quadratic_exact_overlap_checks(
 def test_pathological_nonrejecting_geometry_fails_at_candidate_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(table_evidence, "MAX_CELL_GEOMETRY_CANDIDATES", 2)
+    monkeypatch.setattr(table_geometry, "MAX_CELL_GEOMETRY_CANDIDATES", 2)
     cells = tuple(
-        table_evidence.TableCell(
+        table_parts.TableCell(
             row_id=f"r{index}",
             column_id="c0",
             text="x",
             numeric_value=None,
             unit=None,
-            bbox_px=table_evidence.PixelBBox(0.0, index * 0.5, 100.0, index * 0.5 + 1.0),
+            bbox_px=table_parts.PixelBBox(0.0, index * 0.5, 100.0, index * 0.5 + 1.0),
             observation_status=ObservationStatus.MODEL_OBSERVED,
         )
         for index in range(10)
     )
 
     with pytest.raises(PaperTableEvidenceValidationError) as exc_info:
-        table_evidence._reject_implausible_cell_overlaps(cells)
+        table_geometry._reject_implausible_cell_overlaps(cells)
 
     assert exc_info.value.code == "cell_geometry_complexity_exceeded"
 

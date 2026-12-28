@@ -14,7 +14,6 @@ from langchain.agents.middleware import ModelRequest
 from langchain.agents.middleware.types import ModelResponse
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
-
 from ultra_deepagents.todo_reminders import (
     UltraTodoReminderMiddleware,
     build_todo_reminder_fragment,
@@ -87,9 +86,7 @@ def test_stale_list_gets_nudge_with_count() -> None:
 
 def test_count_restarts_at_the_latest_write_todos() -> None:
     # Old stale stretch, then a fresh write_todos: only post-update results count.
-    messages = (
-        _write_todos_turn() + _tool_turns(30) + _write_todos_turn() + _tool_turns(2)
-    )
+    messages = _write_todos_turn() + _tool_turns(30) + _write_todos_turn() + _tool_turns(2)
     fragment = build_todo_reminder_fragment(_TODOS, messages, stale_after_tool_results=12)
     assert "statuses above may be stale" not in fragment
 
@@ -98,7 +95,7 @@ def test_compacted_history_still_echoes_and_counts_all_results() -> None:
     # Compaction erased the write_todos turn entirely; todos state survives.
     # The echo is the plan's only remaining trace and every visible tool result
     # counts toward staleness.
-    messages = [HumanMessage(content="summary of earlier work")] + _tool_turns(12)
+    messages = [HumanMessage(content="summary of earlier work"), *_tool_turns(12)]
     fragment = build_todo_reminder_fragment(_TODOS, messages, stale_after_tool_results=12)
     assert "## Current todo list (write_todos state)" in fragment
     assert "12 tool results have landed" in fragment

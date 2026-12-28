@@ -38,7 +38,7 @@ def test_chunk_local_magnitudes_are_small_even_far_from_the_origin():
 
     assert float(np.abs(cell).max()) > 1000.0
     assert origin.all()
-    assert 0.0 <= float(local.min()) and float(local.max()) <= 51.0
+    assert float(local.min()) >= 0.0 and float(local.max()) <= 51.0
 
 
 def test_an_axis_that_cannot_round_trip_falls_back_to_a_zero_origin():

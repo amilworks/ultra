@@ -21,7 +21,6 @@ from __future__ import annotations
 import asyncio
 import time
 
-import pytest
 from deepagents.backends.protocol import ExecuteResponse
 from longhorizon_harness import (
     IDLE_RECOVERY_MARKER,
@@ -105,7 +104,9 @@ def test_summaries_stay_out_of_the_answer_and_are_counted(tmp_path) -> None:
     assert response == "All 4 stages were nominal."
     assert [event["payload"]["text"] for event in world.log.of_kind("message.delta")] == [response]
     # The control plane counts an event once per id.
-    usage_ids = {event["payload"]["usage_event_id"] for event in world.log.of_kind("run.token_usage")}
+    usage_ids = {
+        event["payload"]["usage_event_id"] for event in world.log.of_kind("run.token_usage")
+    }
     assert len(usage_ids) == len(world.model_calls)
 
 
@@ -176,9 +177,7 @@ def test_progress_stall_guard_trips_recovers_and_finalizes_honestly(tmp_path) ->
     )
 
     stall_events = [
-        event
-        for event in world.log.events
-        if event.get("node_name") == "progress_stall_recovery"
+        event for event in world.log.events if event.get("node_name") == "progress_stall_recovery"
     ]
     assert stall_events, "the stall breaker never fired on genuinely stagnant executes"
     payload = stall_events[0].get("payload")
@@ -198,14 +197,12 @@ def test_progress_stall_guard_trips_recovers_and_finalizes_honestly(tmp_path) ->
     digest = read_attempt_ledger_digest(attempt_ledger_path(workspace_dir))
     assert "poll status" in digest
     recovery_turns = [
-        record
-        for record in turn_calls(world)
-        if STALL_RECOVERY_MARKER in record.prompt_text
+        record for record in turn_calls(world) if STALL_RECOVERY_MARKER in record.prompt_text
     ]
     assert recovery_turns, "no model call ever saw the stall-recovery prompt"
-    assert any(
-        "ATTEMPT LEDGER" in record.prompt_text for record in recovery_turns
-    ), "the attempt-ledger digest never reached the recovery attempt's prompt"
+    assert any("ATTEMPT LEDGER" in record.prompt_text for record in recovery_turns), (
+        "the attempt-ledger digest never reached the recovery attempt's prompt"
+    )
 
 
 def _moving_output(command: str, nth: int) -> ExecuteResponse:
@@ -234,9 +231,7 @@ def test_healthy_polling_never_trips_the_stall_guard(tmp_path) -> None:
     )
 
     assert not [
-        event
-        for event in world.log.events
-        if event.get("node_name") == "progress_stall_recovery"
+        event for event in world.log.events if event.get("node_name") == "progress_stall_recovery"
     ], "stall guard false-positived on output that was visibly changing"
     assert len(world.sandbox.calls) == 12
     assert "12 polls" in response
@@ -268,9 +263,7 @@ def test_idle_watchdog_recovers_a_dead_silent_stream(tmp_path) -> None:
     elapsed = time.monotonic() - started
 
     recovery_events = [
-        event
-        for event in world.log.events
-        if event.get("node_name") == "model_stream_recovery"
+        event for event in world.log.events if event.get("node_name") == "model_stream_recovery"
     ]
     assert recovery_events, "idle watchdog never fired on a silent stream"
     assert "Recovered from the stalled stream" in response
@@ -293,9 +286,7 @@ def test_week_scale_soak_completes_bounded_and_gapless(tmp_path) -> None:
     policy = staged_pipeline_policy(
         world,
         rounds=rounds,
-        final_answer=(
-            f"Soak finished: {rounds} stages nominal. {canary} honored to the end."
-        ),
+        final_answer=(f"Soak finished: {rounds} stages nominal. {canary} honored to the end."),
     )
     goal = (
         "Run the very long staged sequence to completion and then state the "
@@ -363,9 +354,7 @@ def test_render_proof_gate_blocks_unproven_html_then_accepts_proof(tmp_path) -> 
             # headless check, then restate the answer.
             if not any("verify page" in call for call in world.sandbox.calls):
                 return TurnDecision(execute_command="verify page")
-            return TurnDecision(
-                text="The demo page demo.html is verified: zero console errors."
-            )
+            return TurnDecision(text="The demo page demo.html is verified: zero console errors.")
         if not world.sandbox.calls:
             return TurnDecision(execute_command="build page")
         return TurnDecision(text="Built the demo page demo.html with one button.")
@@ -386,9 +375,7 @@ def test_render_proof_gate_blocks_unproven_html_then_accepts_proof(tmp_path) -> 
         "the completion guard never demanded render proof for the html deliverable "
         f"(kinds: {sorted(set(world.log.kinds()))})"
     )
-    assert (
-        (guard_events[0].get("payload") or {}).get("missing_artifact_kinds") is not None
-    )
+    assert (guard_events[0].get("payload") or {}).get("missing_artifact_kinds") is not None
     assert "verify page" in " ".join(world.sandbox.calls)
     assert "verified" in response
     assert_terminal_success(world.log)

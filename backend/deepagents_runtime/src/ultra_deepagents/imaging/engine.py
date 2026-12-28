@@ -8,7 +8,8 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from ultra_deepagents.imaging import hdf5
-from ultra_deepagents.imaging.bioio_engine import BioioEngine, is_tiff
+from ultra_deepagents.imaging.bioio_engine import BioioEngine
+from ultra_deepagents.imaging.bioio_sources import is_tiff
 from ultra_deepagents.imaging.derivative_manifest import is_ultra_owned_pyramid
 from ultra_deepagents.imaging.engine_api import (
     AtlasPlan,

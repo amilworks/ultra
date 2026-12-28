@@ -12,8 +12,8 @@ The Makefile, package scripts, and CI remain the executable authority.
 | Changed surface | Focused check | Broader proof when the behavior warrants it |
 | --- | --- | --- |
 | Codex instructions or project skills | `make codex-verify` (includes the validator's tests) | Inspect skill routing and references |
-| Root Python/tests | `uv run --project backend/deepagents_runtime --frozen --extra dev python -m pytest <paths>` | `make test`; `make quality` |
-| Python runtime | In `backend/deepagents_runtime`: `uv run --frozen --python 3.11 --extra dev python -m pytest <paths>` | `make deepagents-test` |
+| Root Python/tests | `uv run --project backend/deepagents_runtime --frozen --extra dev python -m pytest <paths>` | `make test`; `make lint`; `make quality` |
+| Python runtime | In `backend/deepagents_runtime`: `uv run --frozen --python 3.11 --extra dev python -m pytest <paths>` | `make deepagents-test`; `make lint type-check` |
 | Worker transport, leases, recovery | `make deepagents-worker-test` and relevant Go packages | Real PostgreSQL/NATS tests plus `make autonomy-gate` |
 | Go | In `backend/controlplane`: `go test ./internal/<package>` | `make control-lint`, `make control-test`; `make control-integration` for storage/transport semantics; `make quality` |
 | OpenAPI contract | In `backend/controlplane`: `go test ./internal/openapi` | Relevant API and frontend tests |
@@ -35,7 +35,7 @@ or implementation structure in another file.
 - Integration tests must use an isolated test database and transport namespace. Check service ownership before starting or restarting shared local infrastructure.
 - `make autonomy-gate` combines runtime, frontend, Go integration, and soak checks. Use it for changes crossing those boundaries, not every localized edit.
 - Ruff, mypy and pytest come from the runtime's `dev` extra; the settings for Ruff and mypy are in the root `pyproject.toml`. For focused Ruff, use `uv run --project backend/deepagents_runtime --frozen --extra dev ruff ...` at the root.
-- `make quality` counts long files and functions, Ruff and mypy errors, and unformatted files, and fails when a count exceeds `quality-budget.json`. `make quality ARGS="--list mypy"` shows every place behind one count. After a clean-up, lower the budget with `make quality ARGS=--write`; never raise it to get a change through.
+- `make quality` counts the long files and functions of the Go and Python code, and fails when a count exceeds `quality-budget.json`. `make quality ARGS="--list long-function"` shows every place behind one count. After a clean-up, lower the budget with `make quality ARGS=--write`; never raise it to get a change through.
 - `make deepagents-smoke` calls a configured model endpoint. Live autonomy/delegation/rigor/episodic targets make real runs; use them only for the corresponding authorized qualification.
 - The read-only browser smoke covers layout and navigation. It does not prove the full send/stream/reload mutation journey. Qualify that claim with an isolated mutation-capable fixture or an authorized live journey.
 - Preserve resumable state on uncertain outcomes. For worker completion: durable terminal publication, confirmed broker ACK, then checkpoint deletion. For browser mutations: authoritative decoded receipt before clearing recovery.

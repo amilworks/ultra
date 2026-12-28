@@ -6,7 +6,7 @@ test name or copy historical envelope fields without reading their consumers.
 
 ## Authorities
 
-- Go: `internal/eventbus/bus.go` and `nats.go`, `internal/runcontrol/service.go`,
+- Go: `internal/eventbus/bus.go` and `nats.go`, `internal/runcontrol/`,
   `internal/domain`, `internal/config/config.go`, and store append queries.
 - Python: `src/ultra_deepagents/worker/` (shared by all queue workers),
   `nats_worker.py`, `run_control.py`, `run_events.py`, `run/job.py`, `run/events.py`,

@@ -76,7 +76,7 @@ class BisqueFrameSource:
     pool into a cache dir shaped exactly like ``LocalDirectoryFrameSource`` input
     (``<stem>.JPG`` + ``<stem>.JPG.xml`` with ``<image>`` as the XML root).
 
-    Wire shapes mirror the Go BisqueService (httpapi/bisque.go):
+    Wire shapes mirror the Go BisqueService (httpapi/bisque_client.go):
     ``/data_service/dataset/?query=&wpublic=&limit=&offset=`` (paginated to
     exhaustion) finds the pool, ``?view=deep`` on a resource URI resolves dataset
     members and an image's stacked GObject layers, ``/blob_service/{uniq}``
@@ -267,7 +267,7 @@ class BisqueFrameSource:
     def _paged_resources(
         self, resource_type: str, params: list[tuple[str, str]]
     ) -> Iterator[ET.Element]:
-        """data_service listing paginated to exhaustion (mirrors bisque.go
+        """data_service listing paginated to exhaustion (mirrors bisque_client.go
         searchURL/countAllSearchResults) — never a silent truncation."""
         offset = 0
         while True:
@@ -316,7 +316,8 @@ class BisqueFrameSource:
 
     def _get(self, url: str) -> bytes:
         with self._open(url) as response:
-            return response.read()
+            content: bytes = response.read()
+        return content
 
     def _download(self, url: str, destination: Path) -> None:
         partial = destination.with_name(destination.name + ".part")

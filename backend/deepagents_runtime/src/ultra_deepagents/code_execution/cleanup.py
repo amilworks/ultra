@@ -5,7 +5,7 @@ import shutil
 import subprocess
 import time
 from collections.abc import Iterable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from ultra_deepagents.run_folders import PRIVATE_FOLDER
@@ -237,7 +237,7 @@ def _run_docker(args: list[str]) -> str | None:
     and OSError/SubprocessError (missing binary, fork failure) degrade to None.
     """
     try:
-        proc = subprocess.run(  # noqa: S603 - fixed argv, never shell-interpolated
+        proc = subprocess.run(  # fixed argv, never shell-interpolated
             ["docker", *args],
             capture_output=True,
             text=True,
@@ -292,5 +292,5 @@ def _parse_rfc3339(value: str) -> float | None:
     except ValueError:
         return None
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
+        parsed = parsed.replace(tzinfo=UTC)
     return parsed.timestamp()

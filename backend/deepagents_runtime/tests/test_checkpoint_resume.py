@@ -39,7 +39,7 @@ def _build_crashing_graph(side_effects: list[str], crash_armed: dict[str, bool])
 
     def node_a(state: _State) -> _State:
         side_effects.append("A")
-        return {"steps": state.get("steps", []) + ["A"]}
+        return {"steps": [*state.get("steps", []), "A"]}
 
     def node_b(state: _State) -> _State:
         side_effects.append("B")

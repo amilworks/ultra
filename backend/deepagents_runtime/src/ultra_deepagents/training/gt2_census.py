@@ -51,6 +51,10 @@ def select_gt_layer(image_element: ET.Element) -> tuple[str, ET.Element]:
     raise ValueError(f"no GT layer matches priority {GT_LAYER_PRIORITY}; found {sorted(layers)}")
 
 
+def _position(vertex: ET.Element) -> tuple[float, float]:
+    return float(vertex.attrib["x"]), float(vertex.attrib["y"])
+
+
 def layer_boxes(layer: ET.Element) -> list[dict[str, Any]]:
     boxes: list[dict[str, Any]] = []
     for class_gobject in layer.findall("gobject"):
@@ -59,8 +63,7 @@ def layer_boxes(layer: ET.Element) -> list[dict[str, Any]]:
             vertices = rectangle.findall("vertex")
             if len(vertices) < 2:
                 continue
-            x0, y0 = float(vertices[0].get("x")), float(vertices[0].get("y"))
-            x1, y1 = float(vertices[1].get("x")), float(vertices[1].get("y"))
+            (x0, y0), (x1, y1) = _position(vertices[0]), _position(vertices[1])
             boxes.append(
                 {
                     "class": class_name,
@@ -120,10 +123,16 @@ def census(frames_dir: Path, dataset_dir: Path, run: str) -> dict[str, Any]:
             nearest = None
             nearest_distance = None
             for candidate in recovered:
-                distance = ((candidate["cx"] - box["cx"]) ** 2 + (candidate["cy"] - box["cy"]) ** 2) ** 0.5
+                distance = (
+                    (candidate["cx"] - box["cx"]) ** 2 + (candidate["cy"] - box["cy"]) ** 2
+                ) ** 0.5
                 if nearest_distance is None or distance < nearest_distance:
                     nearest, nearest_distance = candidate, distance
-            if nearest is not None and nearest_distance is not None and nearest_distance <= MATCH_RADIUS_PX:
+            if (
+                nearest is not None
+                and nearest_distance is not None
+                and nearest_distance <= MATCH_RADIUS_PX
+            ):
                 disposition = f"remapped_to_{nearest['class']}"
             else:
                 disposition = "dropped"
@@ -135,7 +144,9 @@ def census(frames_dir: Path, dataset_dir: Path, run: str) -> dict[str, Any]:
                     "w": box["w"],
                     "h": box["h"],
                     "disposition": disposition,
-                    "nearest_distance_px": round(nearest_distance, 1) if nearest_distance is not None else None,
+                    "nearest_distance_px": round(nearest_distance, 1)
+                    if nearest_distance is not None
+                    else None,
                 }
             )
 
@@ -145,7 +156,8 @@ def census(frames_dir: Path, dataset_dir: Path, run: str) -> dict[str, Any]:
             "recovered_counts": dict(recovered_counts),
             "pdib": pdib_rows,
             "gt2_box_sizes_native_px": [
-                {"class": box["class"], "w": round(box["w"], 1), "h": round(box["h"], 1)} for box in gt_boxes
+                {"class": box["class"], "w": round(box["w"], 1), "h": round(box["h"], 1)}
+                for box in gt_boxes
             ],
         }
     report["pdib_dispositions"] = dict(report["pdib_dispositions"])
@@ -154,7 +166,9 @@ def census(frames_dir: Path, dataset_dir: Path, run: str) -> dict[str, Any]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("frames_dir", type=Path, help="dir with <frame>.JPG.xml GT files (test-prairie)")
+    parser.add_argument(
+        "frames_dir", type=Path, help="dir with <frame>.JPG.xml GT files (test-prairie)"
+    )
     parser.add_argument("dataset_dir", type=Path, help="recovered dataset root")
     parser.add_argument("--run", default="run1_tiles")
     parser.add_argument("--out", type=Path, default=None)

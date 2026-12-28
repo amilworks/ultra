@@ -108,7 +108,7 @@ def main(argv: list[str]) -> int:
     with sync_playwright() as p:
         try:
             browser = p.chromium.launch(args=["--disable-gpu"])
-        except Exception as error:  # noqa: BLE001 - single actionable message
+        except Exception as error:  # single actionable message
             print(
                 "render_report: chromium failed to launch: "
                 f"{error}. Preview unavailable in this sandbox.",
@@ -130,16 +130,12 @@ def main(argv: list[str]) -> int:
         page.route("**/*", route_handler)
         page.on(
             "console",
-            lambda message: console_entries.append(
-                {"type": message.type, "text": message.text}
-            ),
+            lambda message: console_entries.append({"type": message.type, "text": message.text}),
         )
         page.on("pageerror", lambda error: page_errors.append(str(error)))
         page.on(
             "requestfailed",
-            lambda request: failed_requests.append(
-                f"{request.url} — {request.failure}"
-            ),
+            lambda request: failed_requests.append(f"{request.url} — {request.failure}"),
         )
 
         page.goto(render_copy.as_uri(), wait_until="load")
@@ -158,9 +154,7 @@ def main(argv: list[str]) -> int:
     render_copy.unlink(missing_ok=True)
 
     findings = {
-        "console_errors": [
-            entry for entry in console_entries if entry["type"] == "error"
-        ],
+        "console_errors": [entry for entry in console_entries if entry["type"] == "error"],
         "page_errors": page_errors,
         "broken_images": broken_images,
         "blocked_external_requests": blocked_requests,
@@ -173,10 +167,7 @@ def main(argv: list[str]) -> int:
         )
     )
 
-    has_findings = any(
-        findings[key]
-        for key in ("console_errors", "page_errors", "broken_images")
-    )
+    has_findings = any(findings[key] for key in ("console_errors", "page_errors", "broken_images"))
     print(f"screenshot: {shot_path}")
     print(f"console log: {log_path}")
     if has_findings:

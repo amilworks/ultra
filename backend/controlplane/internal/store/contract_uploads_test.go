@@ -166,6 +166,35 @@ var uploadContract = []contractCase{
 		c.listsByID(slices.Sorted(slices.Values(abandoned)), []string{canceled, left})
 	}},
 
+	{"what is finished stays finished", func(c contract) {
+		for _, end := range []string{"completed", "canceled"} {
+			session := c.newUpload(newSomeone(), domain.CreateUploadSessionInput{TotalBytes: 5})
+			c.putUploadFile(session, "file-a", 5, "completed")
+			_, err := c.store.UpsertUploadSessionFile(c.Context(), domain.UpsertUploadSessionFileInput{
+				SessionID: session.SessionID, FileToken: "file-a", OriginalName: "file-a.bin", SizeBytes: 5, Status: "uploading",
+			})
+			c.refuses(err, errUploadFileCompleted)
+			c.uploaded(session, 0, 0, 5, true)
+
+			change := func(status string) error {
+				_, err := c.store.UpdateUploadSession(c.Context(), domain.UpdateUploadSessionInput{
+					SessionID: session.SessionID, OwnerUserID: session.OwnerUserID, OwnerOrgID: session.OwnerOrgID, Status: status,
+				})
+				return err
+			}
+			c.must(change("paused"))
+			c.must(change(end))
+			for _, status := range []string{"active", "completed", "canceled"} {
+				c.refuses(change(status), errUploadOver)
+			}
+			stored, err := c.store.GetUploadSessionForUser(c.Context(), session.SessionID, session.OwnerUserID, session.OwnerOrgID)
+			c.must(err)
+			if stored.Status != end {
+				c.Fatalf("status = %q, want %q", stored.Status, end)
+			}
+		}
+	}},
+
 	{"the files of an upload say what became of them", func(c contract) {
 		owner := newSomeone()
 		session := c.newUpload(owner, domain.CreateUploadSessionInput{})

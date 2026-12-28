@@ -77,7 +77,7 @@ def build_todo_reminder_fragment(
         return ""
 
     lines = [_ECHO_HEADER]
-    for todo, status in zip(todos, statuses):
+    for todo, status in zip(todos, statuses, strict=True):
         content = str(todo.get("content", "")).strip()
         lines.append(f"- [{status or 'pending'}] {content}")
 
@@ -99,9 +99,7 @@ class UltraTodoReminderMiddleware(SystemPromptAddition):
     For the coordinator only: helpers have todo lists of their own.
     """
 
-    def __init__(
-        self, *, stale_after_tool_results: int = DEFAULT_STALE_AFTER_TOOL_RESULTS
-    ) -> None:
+    def __init__(self, *, stale_after_tool_results: int = DEFAULT_STALE_AFTER_TOOL_RESULTS) -> None:
         super().__init__()
         self._stale_after_tool_results = stale_after_tool_results
 

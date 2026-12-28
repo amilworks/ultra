@@ -93,7 +93,7 @@ class RunState:
     messages: list[dict[str, Any]]
     # An earlier worker has begun the run: the first turn goes on from its checkpoint instead.
     from_checkpoint: bool = False
-    usage: TokenUsage = TokenUsage()
+    usage: TokenUsage = field(default_factory=TokenUsage)
     # The files that the run has made, as events, and what is missing after the last turn.
     outputs: list[dict[str, Any]] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)

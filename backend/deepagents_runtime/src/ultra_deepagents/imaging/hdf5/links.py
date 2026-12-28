@@ -5,6 +5,7 @@ from __future__ import annotations
 import itertools
 import os
 from collections.abc import Callable
+from contextlib import suppress
 from typing import Any, TypeGuard, TypeVar
 
 from ultra_deepagents.imaging.errors import DatasetNotFoundError, decoding
@@ -22,10 +23,8 @@ def _open(path: str):
 
 
 def _safe_close(h5: Any) -> None:
-    try:
+    with suppress(Exception):
         h5.close()
-    except Exception:  # noqa: BLE001
-        pass
 
 
 Answer = TypeVar("Answer")
@@ -90,7 +89,7 @@ def _hard_child(group: Any, key: str, *, _depth: int = 0) -> Any | None:
             return _hard_object_at_path(root, target, _depth=_depth + 1)
         # ExternalLink or an unknown link type: never dereferenced.
         return None
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
 
 
@@ -103,7 +102,7 @@ def _direct_hard_child(group: Any, key: str) -> Any | None:
     try:
         link = group.get(str(key), getlink=True)
         return group.get(str(key)) if isinstance(link, h5py.HardLink) else None
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
 
 
@@ -161,7 +160,7 @@ def _bounded_child_names(group: Any, limit: int = MAX_GROUP_CHILDREN):
     """Iterate child names lazily; obtaining a name does not dereference its link."""
     try:
         yield from itertools.islice(group.keys(), max(0, int(limit)))
-    except Exception:  # noqa: BLE001
+    except Exception:
         return
 
 
@@ -170,7 +169,7 @@ def _object_address(obj: Any) -> int | None:
         import h5py
 
         return int(h5py.h5o.get_info(obj.id).addr)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
 
 
@@ -189,7 +188,7 @@ def _hard_links_scoped_to_parent(obj: Any, parent: Any) -> bool:
             if _object_address(_direct_hard_child(parent, key)) == address
         )
         return local_count == reference_count
-    except Exception:  # noqa: BLE001
+    except Exception:
         return False
 
 

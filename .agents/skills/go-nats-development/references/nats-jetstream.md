@@ -4,8 +4,8 @@ Core JetStream logic lives in `internal/eventbus/nats.go`; interfaces and
 envelopes in `bus.go`; in-proc bus in `memory.go`; `split.go` holds `SplitBus`.
 Library: `nats-io/nats.go v1.52.0` using the LEGACY JetStream API
 (`conn.JetStream()` → `nats.JetStreamContext`), NOT the newer `jetstream` package —
-match current call sites. This is a historical implementation map from 2026-07-04;
-resolve symbols and current constants before relying on line numbers or defaults.
+match current call sites. Resolve symbols and current constants before relying on a
+default named here.
 
 ## Production wiring topology (load-bearing — internalize this)
 
@@ -28,12 +28,12 @@ One stream, default `ULTRA_RUNS`. Subjects: `ultra.runs.jobs`, `ultra.runs.event
 `ultra.data_agent.jobs` (image jobs), `ultra.training.jobs`. FileStorage;
 `Duplicates` 24h; `MaxAge` default 72h; `MaxBytes` default 8 GiB;
 Replicas/Retention/Discard left at server defaults (R1, LimitsPolicy,
-DiscardOld). Rationale (comment nats.go:146-151): **Postgres is the
+DiscardOld). Rationale: **Postgres is the
 archive; the stream is transport** — retention only needs to exceed control-plane
 downtime. The server sets `MaxBytes` aside when the stream is created, so its
 `max_file_store` must be larger.
 
-Go is the ensure-on-boot owner: `ensureNATSStream` (nats.go:200-246) does AddStream;
+Go is the ensure-on-boot owner: `ensureNATSStream` does AddStream;
 on name-already-in-use/subject-overlap → StreamInfo → merge → UpdateStream. Merge
 rules (each one a past incident):
 
@@ -51,7 +51,7 @@ Python workers wait for the stream and never create or change it (worker/loop.py
 ## Publishers
 
 Single pattern: synchronous `b.js.Publish(subject, data, nats.Context(ctx),
-nats.MsgId(...))` via `NATSBus.publish` (nats.go:834-845). There is NO PublishAsync
+nats.MsgId(...))` via `NATSBus.publish`. There is NO PublishAsync
 anywhere in the Go tree — keep it that way unless you also build ack accounting
 (the historical async two-counter accounting bug is why).
 
@@ -85,13 +85,13 @@ does not send the job again.
 
 **Run-event ingest (Go-owned):** per-partition durable PUSH consumers,
 `ultra-control-event-ingest-p-<n>` filtering `ultra.runs.events.p.<n>`, plus one
-legacy durable on the base subject. Config (nats.go:778-791): DeliverAll,
+legacy durable on the base subject. Config: DeliverAll,
 AckExplicit, **AckWait 60s, MaxDeliver 20, MaxAckPending 1**, ReplayInstant,
 DeliverGroup = consumer name (queue-subscribe → exactly one replica receives).
 `MaxAckPending=1` IS the strict per-run ordering guarantee across replicas.
 Deliver subjects: `<events>.deliver.<consumer>` with `. * >` sanitized to `-`.
 
-Boot reconcile `reconcileRunEventConsumer` (nats.go:750-772): ConsumerInfo → Add if
+Boot reconcile `reconcileRunEventConsumer`: ConsumerInfo → Add if
 missing; if config differs per `runEventConsumerConfigMatches` (compares 10 fields)
 → UpdateConsumer, fallback Delete+Add. **If you change any consumer config field,
 update the matcher too** or reconcile silently no-ops / thrashes.
@@ -103,7 +103,7 @@ the admin overview.
 
 ## The ingest pipeline, stage by stage
 
-Wiring: `natsBus.SubscribeAllRunEvents(ctx, runService.IngestRunEvent)` (app.go:160-167).
+Wiring: `natsBus.SubscribeAllRunEvents(ctx, runService.IngestRunEvent)` in app.go.
 
 1. **Callback** `ingestRunEvent`: one subscription per partition (+1 legacy), and
    the NATS client calls each from its own goroutine, one message at a time. Decode
@@ -113,7 +113,7 @@ Wiring: `natsBus.SubscribeAllRunEvents(ctx, runService.IngestRunEvent)` (app.go:
    `classifyRunEventIngestError` (app.go) and apply a retry budget.
    Retries use `msg.InProgress()` + 5s spacing — **never `msg.Nak()`**. `+WPI`
    resets AckWait without consuming MaxDeliver, so the client-side budget is the
-   ONLY bound (comment nats.go:433-446):
+   ONLY bound:
    - **Transient** (`ErrRunEventFanoutUnavailable`, `store.IsTransientIngestError`:
      PG 08/57/53, 40001/40P01, net errors, timeouts, closed pool) → retry forever.
      Terminating would lose the event; with MaxAckPending=1 nothing else moves
@@ -132,7 +132,7 @@ Wiring: `natsBus.SubscribeAllRunEvents(ctx, runService.IngestRunEvent)` (app.go:
      waits for it. If the handler fails now, return WITHOUT consuming budget; the
      unacked message redelivers after AckWait and event-id dedup makes it safe.
    Retry logging: first failure, then every 12th attempt (~1/min).
-3. **Service** `IngestRunEvent` (runcontrol/service.go): predecessor gate → append.
+3. **Service** `IngestRunEvent` (runcontrol/ingest.go): predecessor gate → append.
    No batching — one event per store round trip; the consumer is serial per
    partition, so ingest latency IS partition throughput.
 4. **Predecessor gate** `ensureRunEventSourcePredecessor`:
@@ -169,11 +169,11 @@ late events — worker skip/cancel paths rely on that.
 
 ## Connection lifecycle
 
-Options (nats.go:99-129): **`MaxReconnects(-1)`** (the default 60 attempts ≈ 2min
+Options (`NewNATSBus`): **`MaxReconnects(-1)`** (the default 60 attempts ≈ 2min
 would permanently CLOSE the connection and silently stop dispatch+ingest until
 restart), ReconnectWait 2s, DrainTimeout 5s, Disconnect/Reconnect/Error/Closed
 handlers all slog. Initial connect still fails fast at boot (misconfig should
-surface at deploy, not hide). Close (nats.go:891-908): `Drain()`, wait for the
+surface at deploy, not hide). Close: `Drain()`, wait for the
 ClosedHandler-signalled channel up to DrainTimeout+1s, then force Close. Never
 Drain-then-immediately-Close — it aborts the drain.
 
@@ -212,8 +212,18 @@ nats:2-alpine -js`. Tests create unique per-test streams
 unique names alone do not authorize tests against shared or production topology.
 
 Behavior tests that pin the invariants — extend these when you change behavior
-(nats_test.go): per-run order across replicas (:942), partitioned order (:1300),
-producer-sequence preservation (:1387), hot partition doesn't block cold run
-(:1442), poison resume (:1748), transient never terminates (:1896), predecessor
-bypass (:1967), MsgId dedup (:627), consumer reconcile (:805), multi-replica
-queue-group (:868), Job JSON matches the Python envelope (:49).
+(in `internal/eventbus`):
+
+| Invariant | Test |
+|---|---|
+| Order of a run across replicas | `TestNATSRunEventConsumerPreservesSameRunOrderAcrossControlPlaneSubscribers` |
+| Order of a run within its partition | `TestNATSBusPartitionedIngestPreservesPerRunOrder` |
+| The producer's numbers stay | `TestNATSBusRunEventIngestPreservesProducerSequence` |
+| A hot partition does not block a cold run | `TestNATSRunEventConsumerDoesNotLetFullHotPartitionBlockColdRun` |
+| A poison event does not stop its partition | `TestNATSBusPartitionResumesAfterPoisonEvent` |
+| Transient errors never terminate an event | `TestNATSBusTransientIngestErrorNeverTerminates` |
+| A missing predecessor is bypassed | `TestNATSBusPredecessorPendingBypassesGateAfterBudget` |
+| Repeated publishes are one message | `TestNATSBusDeduplicatesPublishRetriesByDeterministicMessageID` |
+| Boot brings a consumer up to its settings | `TestNATSRunEventConsumerReconcilesExistingUnsafeDefaults` |
+| Several control planes share the consumers | `TestNATSRunEventConsumerSupportsMultipleControlPlaneSubscribers` |
+| The event in hand is finished at a stop | `TestNATSRunEventInHandIsFinishedWhenTheSubscriberStops` |

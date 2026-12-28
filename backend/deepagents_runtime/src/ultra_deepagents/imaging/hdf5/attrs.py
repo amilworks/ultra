@@ -64,7 +64,7 @@ def _compound_row_to_dict(dt: Any, row: Any) -> dict[str, Any]:
     for fname in dt.names:
         try:
             out[str(fname)] = _to_jsonable(row[fname])
-        except Exception:  # noqa: BLE001
+        except Exception:
             out[str(fname)] = None
     return out
 
@@ -74,7 +74,7 @@ def _dtype_str(dt: Any) -> str:
     try:
         if dt.names:
             return "compound[" + ",".join(dt.names) + "]"
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     if getattr(dt, "kind", "") in ("S", "U"):
         return "string"
@@ -159,9 +159,9 @@ def _iter_bounded_attrs(obj: Any):
                     continue
                 total_bytes += value_bytes
                 yield str(key), raw
-            except Exception:  # noqa: BLE001 - one malformed attribute is isolated
+            except Exception:  # one malformed attribute is isolated
                 continue
-    except Exception:  # noqa: BLE001 - a broken attribute block must not fail the walk
+    except Exception:  # a broken attribute block must not fail the walk
         return
 
 
@@ -171,7 +171,7 @@ def _read_attrs(obj: Any) -> dict[str, Any]:
     for key, raw in _iter_bounded_attrs(obj):
         try:
             out[key] = _to_jsonable(raw)
-        except Exception:  # noqa: BLE001
+        except Exception:
             out[key] = None
     return out
 
@@ -205,6 +205,6 @@ def _units_hint(name: str, dataset: Any | None = None) -> str | None:
                 and all(ord(char) >= 32 and char != "\x7f" for char in text)
             ):
                 return text
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
     return None

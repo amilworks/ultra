@@ -28,6 +28,7 @@ from ultra_deepagents.imaging.errors import (  # noqa: E402
 )
 from ultra_deepagents.imaging.hdf5 import (  # noqa: E402
     dream3d,
+    dream3d_features,
     explorer,
     limits,
     links,
@@ -560,7 +561,7 @@ def test_the_cells_of_a_map_are_scanned_once_and_only_to_count_its_features(
     dream3d_h5, monkeypatch
 ):
     scanned = []
-    scan = dream3d._scan_feature_ids
+    scan = dream3d_features._scan_feature_ids
     monkeypatch.setattr(
         dream3d, "_scan_feature_ids", lambda dset: scanned.append(dset.name) or scan(dset)
     )
@@ -1216,7 +1217,7 @@ def test_scalar_volume_headers_and_size(general_h5):
 
 @pytest.mark.parametrize("channel", [-1, 1, 1.5, True])
 def test_scalar_volume_rejects_nonexact_or_out_of_range_channel(general_h5, channel):
-    with pytest.raises((ValueError, ImageRequestError), match="channel|component|integer|range"):
+    with pytest.raises((ValueError, ImageRequestError), match=r"channel|component|integer|range"):
         hdf5.scalar_volume(general_h5, "/volume/ct", channel=channel)
 
 
@@ -1287,7 +1288,7 @@ def test_histogram_fails_closed_when_volume_kind_is_unavailable(general_h5, monk
         ),
     )
 
-    with pytest.raises(ImageRequestError, match="preview kind.*unavailable"):
+    with pytest.raises(ImageRequestError, match=r"preview kind.*unavailable"):
         hdf5.dataset_histogram(general_h5, "/volume/euler", component=0, bins=16)
 
 
@@ -1720,7 +1721,7 @@ def test_multiple_feature_groups_are_selected_by_feature_id_relationship(tmp_pat
 
 def test_feature_id_scan_is_complete_across_bounded_hyperslabs(tmp_path, monkeypatch):
     path = str(tmp_path / "chunked-feature-ids.dream3d")
-    monkeypatch.setattr(dream3d, "FEATURE_ID_SCAN_CHUNK_VALUES", 2)
+    monkeypatch.setattr(dream3d_features, "FEATURE_ID_SCAN_CHUNK_VALUES", 2)
     with h5py.File(path, "w") as f:
         f.attrs["FileVersion"] = "7.0"
         image = f.create_group("DataContainers").create_group("Image")
@@ -1743,7 +1744,7 @@ def test_feature_id_scan_is_complete_across_bounded_hyperslabs(tmp_path, monkeyp
 
 def test_feature_id_identity_cap_fails_closed(tmp_path, monkeypatch):
     path = str(tmp_path / "identity-cap.dream3d")
-    monkeypatch.setattr(dream3d, "FEATURE_ID_MAX_TRACKED_IDENTITIES", 2)
+    monkeypatch.setattr(dream3d_features, "FEATURE_ID_MAX_TRACKED_IDENTITIES", 2)
     with h5py.File(path, "w") as f:
         f.attrs["FileVersion"] = "7.0"
         image = f.create_group("DataContainers").create_group("Image")

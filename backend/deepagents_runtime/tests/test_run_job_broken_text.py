@@ -114,7 +114,9 @@ def test_a_run_goes_on_without_thinking_after_a_degenerate_thought():
                 RunJobEnvelope(run_id=run_id, thread_id="thread-1", user_id="ada", goal="Compute."),
                 RuntimeSettings(model_stream_idle_max_recoveries=1),
                 publish_event=events,
-                agent_factory=lambda *_args, **_kwargs: _agent_that_goes_in_circles(thinks_first),
+                agent_factory=lambda *_args, seen=thinks_first, **_kwargs: (
+                    _agent_that_goes_in_circles(seen)
+                ),
                 title_model_factory=lambda _settings: TitleModel(),
             )
             for run_id, thinks_first in (("run-1", first_run), ("run-2", next_run))

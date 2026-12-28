@@ -130,8 +130,12 @@ class SpectralInstabilityScorer:
         rows: list[int] = []
         cols: list[int] = []
         scores: list[float] = []
-        for r, c in zip(row_ind, col_ind):
-            if r < iou_np.shape[0] and c < iou_np.shape[1] and float(iou_np[r, c]) >= float(threshold):
+        for r, c in zip(row_ind, col_ind, strict=True):
+            if (
+                r < iou_np.shape[0]
+                and c < iou_np.shape[1]
+                and float(iou_np[r, c]) >= float(threshold)
+            ):
                 rows.append(int(r))
                 cols.append(int(c))
                 scores.append(float(iou_np[r, c]))
@@ -144,7 +148,9 @@ class SpectralInstabilityScorer:
         )
 
     @torch.no_grad()
-    def discrepancy_breakdown(self, pred_orig: torch.Tensor, pred_filt: torch.Tensor) -> dict[str, float]:
+    def discrepancy_breakdown(
+        self, pred_orig: torch.Tensor, pred_filt: torch.Tensor
+    ) -> dict[str, float]:
         if len(pred_orig) == 0 and len(pred_filt) == 0:
             return _empty_breakdown(score=0.0, class_consistency_rate=1.0)
         if len(pred_orig) == 0:
@@ -161,8 +167,8 @@ class SpectralInstabilityScorer:
             threshold=self.config.match_iou_thresh,
         )
         matched_count = int(orig_idx.numel())
-        lost = float(max(int(len(pred_orig)) - matched_count, 0))
-        new = float(max(int(len(pred_filt)) - matched_count, 0))
+        lost = float(max(len(pred_orig) - matched_count, 0))
+        new = float(max(len(pred_filt) - matched_count, 0))
 
         class_jitter = 0.0
         spatial_jitter = 0.0
@@ -254,7 +260,9 @@ def score_spectral_instability(
     output_dir: str | Path,
     config: SpectralInstabilityConfig,
 ) -> dict[str, Any]:
-    resolved_paths = [str(Path(path).expanduser().resolve()) for path in image_paths if str(path).strip()]
+    resolved_paths = [
+        str(Path(path).expanduser().resolve()) for path in image_paths if str(path).strip()
+    ]
     if not resolved_paths:
         return {"success": False, "error": "No image paths were provided."}
 
@@ -286,7 +294,9 @@ def score_spectral_instability(
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     use_fp16 = device.type == "cuda"
-    model = DetectMultiBackend(str(Path(weights_path).expanduser().resolve()), device=device, fp16=use_fp16)
+    model = DetectMultiBackend(
+        str(Path(weights_path).expanduser().resolve()), device=device, fp16=use_fp16
+    )
     model.eval()
     inner_model = model.model
     detect_layer = inner_model.model[-1]
@@ -297,13 +307,17 @@ def score_spectral_instability(
     feature_maps: dict[int, torch.Tensor] = {}
     hooks = [
         inner_model.model[int(layer_index)].register_forward_hook(
-            lambda _module, _inputs, output, idx=int(layer_index): feature_maps.__setitem__(idx, output)
+            lambda _module, _inputs, output, idx=int(layer_index): feature_maps.__setitem__(
+                idx, output
+            )
         )
         for layer_index in detect_sources
     ]
     image_results: list[dict[str, Any]] = []
     try:
-        loader = DataLoader(ImagePathDataset(resolved_paths), batch_size=int(config.batch_size), shuffle=False)
+        loader = DataLoader(
+            ImagePathDataset(resolved_paths), batch_size=int(config.batch_size), shuffle=False
+        )
         scorer = SpectralInstabilityScorer(config=config)
         for imgs, paths in loader:
             imgs = imgs.to(device)
@@ -315,7 +329,11 @@ def score_spectral_instability(
             detect_inputs = [feature_maps[int(index)] for index in detect_sources]
             primary_feature, diagnostics = scorer.apply_adaptive_spectral_filter(detect_inputs[0])
             filtered_outputs = detect_layer([primary_feature, *detect_inputs[1:]])
-            preds_filt = filtered_outputs[0] if isinstance(filtered_outputs, (tuple, list)) else filtered_outputs
+            preds_filt = (
+                filtered_outputs[0]
+                if isinstance(filtered_outputs, (tuple, list))
+                else filtered_outputs
+            )
             class_names = getattr(inner_model, "names", {}) or {}
             for batch_index, raw_path in enumerate(paths):
                 original = detections(preds[batch_index], config)
@@ -328,8 +346,8 @@ def score_spectral_instability(
                         "file_path": str(raw_path),
                         "score": float(breakdown["score"]),
                         "normalized_score": float(breakdown["normalized_score"]),
-                        "original_detection_count": int(len(original)),
-                        "filtered_detection_count": int(len(filtered)),
+                        "original_detection_count": len(original),
+                        "filtered_detection_count": len(filtered),
                         "lost_detection_count": int(breakdown["lost"]),
                         "new_detection_count": int(breakdown["new"]),
                         "matched_detection_count": int(breakdown["matched"]),
@@ -341,7 +359,9 @@ def score_spectral_instability(
                         "matched_iou_mean": float(breakdown["matched_iou_mean"]),
                         "matched_iou_median": float(breakdown["matched_iou_median"]),
                         "class_consistency_rate": float(breakdown["class_consistency_rate"]),
-                        "retained_energy_fraction": float(diag.get("retained_energy_fraction") or 0.0),
+                        "retained_energy_fraction": float(
+                            diag.get("retained_energy_fraction") or 0.0
+                        ),
                         "dominant_channel_index": int(diag.get("dominant_channel_index") or 0),
                         "original_class_counts": class_counts(original, class_names),
                         "filtered_class_counts": class_counts(filtered, class_names),
@@ -373,7 +393,10 @@ def score_spectral_instability(
             "max_normalized_score": max(normalized_scores) if normalized_scores else 0.0,
             "mean_normalized_score": mean(normalized_scores) if normalized_scores else 0.0,
             "median_normalized_score": median(normalized_scores) if normalized_scores else 0.0,
-            "top_ranked": [{"file_name": item["file_name"], "score": item["score"]} for item in image_results[:10]],
+            "top_ranked": [
+                {"file_name": item["file_name"], "score": item["score"]}
+                for item in image_results[:10]
+            ],
         },
         "results": image_results,
         "visualization_paths": visualization_paths,
@@ -419,19 +442,49 @@ def render_spectral_plots(
     plt.close(fig)
     visualizations.append({"path": str(ranking_path), "kind": "image", "title": "Spectral ranking"})
 
-    labels = [str(item.get("file_name") or "image") for item in reversed(results[: min(10, len(results))])]
+    labels = [
+        str(item.get("file_name") or "image") for item in reversed(results[: min(10, len(results))])
+    ]
     components = [
-        ("lost", [float(item.get("lost_detection_count") or 0.0) * config.lost_weight for item in reversed(results[: min(10, len(results))])], "#B91C1C"),
-        ("class jitter", [float(item.get("class_jitter") or 0.0) * config.jitter_weight for item in reversed(results[: min(10, len(results))])], "#D97706"),
-        ("spatial jitter", [float(item.get("spatial_jitter") or 0.0) * config.jitter_weight for item in reversed(results[: min(10, len(results))])], "#2563EB"),
-        ("confidence shift", [float(item.get("confidence_jitter") or 0.0) * config.confidence_weight for item in reversed(results[: min(10, len(results))])], "#A855F7"),
+        (
+            "lost",
+            [
+                float(item.get("lost_detection_count") or 0.0) * config.lost_weight
+                for item in reversed(results[: min(10, len(results))])
+            ],
+            "#B91C1C",
+        ),
+        (
+            "class jitter",
+            [
+                float(item.get("class_jitter") or 0.0) * config.jitter_weight
+                for item in reversed(results[: min(10, len(results))])
+            ],
+            "#D97706",
+        ),
+        (
+            "spatial jitter",
+            [
+                float(item.get("spatial_jitter") or 0.0) * config.jitter_weight
+                for item in reversed(results[: min(10, len(results))])
+            ],
+            "#2563EB",
+        ),
+        (
+            "confidence shift",
+            [
+                float(item.get("confidence_jitter") or 0.0) * config.confidence_weight
+                for item in reversed(results[: min(10, len(results))])
+            ],
+            "#A855F7",
+        ),
     ]
     fig, ax = plt.subplots(figsize=(11.5, max(3.5, 0.5 * len(labels) + 1.8)))
     left = [0.0] * len(labels)
     for label, values, color in components:
         if any(value > 0.0 for value in values):
             ax.barh(labels, values, left=left, label=label, color=color, alpha=0.9)
-            left = [base + value for base, value in zip(left, values)]
+            left = [base + value for base, value in zip(left, values, strict=True)]
     ax.set_title("What drives the stability score")
     ax.set_xlabel("Weighted instability contribution")
     ax.grid(axis="x", linestyle="--", alpha=0.25)
@@ -441,5 +494,7 @@ def render_spectral_plots(
     breakdown_path = output_dir / "spectral_instability_breakdown.png"
     fig.savefig(breakdown_path, dpi=180, bbox_inches="tight")
     plt.close(fig)
-    visualizations.append({"path": str(breakdown_path), "kind": "image", "title": "Spectral breakdown"})
+    visualizations.append(
+        {"path": str(breakdown_path), "kind": "image", "title": "Spectral breakdown"}
+    )
     return visualizations

@@ -15,11 +15,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 try:
     import numpy as np
-    import zarr  # noqa: F401
+    import zarr
     from PIL import Image
 
     _HAVE_DEPS = True
-except Exception:  # noqa: BLE001
+except Exception:
     _HAVE_DEPS = False
 
 if "pytest" in sys.modules or os.environ.get("PYTEST_CURRENT_TEST"):
@@ -103,20 +103,22 @@ def test_reader_opens_multiscale(tmp_path):
 
 def test_reader_rejects_unlabeled_zarr_instead_of_guessing_trailing_axes(tmp_path):
     import zarr
-    from ultra_deepagents.ngff.reader import NgffError, is_ome_zarr, open_ngff
+    from ultra_deepagents.ngff.metadata import NgffError, is_ome_zarr
+    from ultra_deepagents.ngff.reader import open_ngff
 
     path = str(tmp_path / "raw.zarr")
     group = zarr.open_group(path, mode="w", zarr_format=2)
     group.create_array("0", shape=(2, 8, 9), chunks=(1, 4, 4), dtype="uint16")
 
     assert is_ome_zarr(path) is False
-    with pytest.raises(NgffError, match="no OME-NGFF 'multiscales'.*not guessed"):
+    with pytest.raises(NgffError, match=r"no OME-NGFF 'multiscales'.*not guessed"):
         open_ngff(path)
 
 
 def test_reader_rejects_ambiguous_multiscales_and_accepts_explicit_selector(tmp_path):
     import zarr
-    from ultra_deepagents.ngff.reader import NgffError, open_ngff
+    from ultra_deepagents.ngff.metadata import NgffError
+    from ultra_deepagents.ngff.reader import open_ngff
 
     path = str(tmp_path / "multiple.ome.zarr")
     group = zarr.open_group(path, mode="w")
@@ -253,7 +255,8 @@ def test_viewer_info_names_the_unit_of_every_axis(tmp_path, units, sent, mode):
 
 
 def test_reader_rejects_unsupported_order_or_dimension(tmp_path):
-    from ultra_deepagents.ngff.reader import NgffError, open_ngff
+    from ultra_deepagents.ngff.metadata import NgffError
+    from ultra_deepagents.ngff.reader import open_ngff
 
     invalid_cases = [
         (
@@ -296,7 +299,8 @@ def test_reader_rejects_unsupported_order_or_dimension(tmp_path):
 
 
 def test_reader_rejects_invalid_global_transform_instead_of_ignoring_it(tmp_path):
-    from ultra_deepagents.ngff.reader import NgffError, open_ngff
+    from ultra_deepagents.ngff.metadata import NgffError
+    from ultra_deepagents.ngff.reader import open_ngff
 
     path = str(tmp_path / "invalid-global.ome.zarr")
     _write_single_level_ngff(
@@ -304,12 +308,13 @@ def test_reader_rejects_invalid_global_transform_instead_of_ignoring_it(tmp_path
         dataset_transforms=[{"type": "scale", "scale": [1.0, 1.0]}],
         global_transforms=[{"type": "rotation", "angle": 0.5}],
     )
-    with pytest.raises(NgffError, match="unsupported.*transformation type"):
+    with pytest.raises(NgffError, match=r"unsupported.*transformation type"):
         open_ngff(path)
 
 
 def test_reader_rejects_non_finite_composed_transform(tmp_path):
-    from ultra_deepagents.ngff.reader import NgffError, open_ngff
+    from ultra_deepagents.ngff.metadata import NgffError
+    from ultra_deepagents.ngff.reader import open_ngff
 
     path = str(tmp_path / "overflow.ome.zarr")
     _write_single_level_ngff(
@@ -317,7 +322,7 @@ def test_reader_rejects_non_finite_composed_transform(tmp_path):
         dataset_transforms=[{"type": "scale", "scale": [1e308, 1.0]}],
         global_transforms=[{"type": "scale", "scale": [1e308, 1.0]}],
     )
-    with pytest.raises(NgffError, match="composed.*non-finite"):
+    with pytest.raises(NgffError, match=r"composed.*non-finite"):
         open_ngff(path)
 
 
@@ -396,7 +401,8 @@ def test_reader_returns_canonical_yx_for_xy_stored_axis_order(tmp_path):
 def test_reader_rejects_custom_non_singleton_axis_but_drops_lossless_singleton(tmp_path):
     import numpy as np
     import zarr
-    from ultra_deepagents.ngff.reader import NgffError, open_ngff
+    from ultra_deepagents.ngff.metadata import NgffError
+    from ultra_deepagents.ngff.reader import open_ngff
 
     def write(path: str, custom_size: int) -> None:
         group = zarr.open_group(path, mode="w", zarr_format=2)
@@ -449,7 +455,7 @@ def test_reader_rejects_out_of_range_plane_and_level_indices(tmp_path):
         with pytest.raises(ImageRequestError, match=message):
             image.read_plane(**kwargs)
 
-    with pytest.raises(ImageRequestError, match="region.*outside"):
+    with pytest.raises(ImageRequestError, match=r"region.*outside"):
         image.read_region(level=0, y0=0, y1=9, x0=0, x1=1)
     with pytest.raises(ImageRequestError, match="c index 2"):
         render_slice_png(image, channels=[2])
@@ -531,25 +537,6 @@ def test_ngff_viewerinfo_preserves_ome_channel_defaults_in_canonical_shape(tmp_p
     assert "channel_lut_transport" in viewer["viewer"]["display_capabilities"]
 
 
-def test_a_missing_value_is_drawn_black(tmp_path):
-    import zarr
-    from PIL import Image
-    from ultra_deepagents.ngff.reader import open_ngff
-    from ultra_deepagents.ngff.render import render_slice_png
-
-    path = str(tmp_path / "missing.ome.zarr")
-    _write_single_level_ngff(path, dataset_transforms=[{"type": "scale", "scale": [1, 1]}])
-    values = np.linspace(0.0, 1.0, 24, dtype="float32").reshape(4, 6)
-    values[2, 3] = np.nan
-    zarr.open_group(path, mode="a").create_array("0", data=values, overwrite=True)
-
-    with np.errstate(invalid="raise"):  # what NaN is as a byte depends on the processor
-        pixels = np.asarray(Image.open(io.BytesIO(render_slice_png(open_ngff(path)))))
-
-    assert pixels[2, 3] == 0
-    assert pixels[2, 2] > 0 and pixels[2, 4] > pixels[2, 2]
-
-
 def test_viewer_info_names_the_type_whatever_the_order_of_the_bytes(tmp_path):
     import zarr
     from ultra_deepagents.ngff.reader import open_ngff
@@ -582,6 +569,25 @@ def test_ngff_colors_that_cannot_be_read_get_a_default(tmp_path):
     colors = [color["hex"] for color in build_ngff_viewer_info(image)["channel_colors"]]
     assert colors == ["#1E90FF", "#FF0000", "#00FF00", "#0000FF"]
     assert render_slice_png(image).startswith(b"\x89PNG")
+
+
+def test_a_missing_value_is_drawn_black(tmp_path):
+    import zarr
+    from PIL import Image
+    from ultra_deepagents.ngff.reader import open_ngff
+    from ultra_deepagents.ngff.render import render_slice_png
+
+    path = str(tmp_path / "missing.ome.zarr")
+    _write_single_level_ngff(path, dataset_transforms=[{"type": "scale", "scale": [1, 1]}])
+    values = np.linspace(0.0, 1.0, 24, dtype="float32").reshape(4, 6)
+    values[2, 3] = np.nan
+    zarr.open_group(path, mode="a").create_array("0", data=values, overwrite=True)
+
+    with np.errstate(invalid="raise"):  # what NaN is as a byte depends on the processor
+        pixels = np.asarray(Image.open(io.BytesIO(render_slice_png(open_ngff(path)))))
+
+    assert pixels[2, 3] == 0
+    assert pixels[2, 2] > 0 and pixels[2, 4] > pixels[2, 2]
 
 
 def test_ngff_default_policy_caps_viewer_and_thumbnail_plane_reads(tmp_path, monkeypatch):
@@ -661,7 +667,8 @@ def test_intensity_range_is_exact_over_complete_smallest_level_or_unknown(tmp_pa
 
 def test_reader_rejects_v05_missing_or_mismatched_dimension_names(tmp_path):
     import zarr
-    from ultra_deepagents.ngff.reader import NgffError, open_ngff
+    from ultra_deepagents.ngff.metadata import NgffError
+    from ultra_deepagents.ngff.reader import open_ngff
 
     for dimension_names in (None, ("x", "y")):
         suffix = "missing" if dimension_names is None else "mismatch"
@@ -694,7 +701,8 @@ def test_reader_rejects_v05_missing_or_mismatched_dimension_names(tmp_path):
 
 def test_reader_rejects_v05_axis_name_type_count_and_order_contradictions(tmp_path):
     import zarr
-    from ultra_deepagents.ngff.reader import NgffError, open_ngff
+    from ultra_deepagents.ngff.metadata import NgffError
+    from ultra_deepagents.ngff.reader import open_ngff
 
     cases = [
         (
@@ -755,7 +763,8 @@ def test_reader_rejects_v05_axis_name_type_count_and_order_contradictions(tmp_pa
 
 def test_reader_rejects_reversed_resolution_shapes_and_decreasing_spatial_scale(tmp_path):
     import zarr
-    from ultra_deepagents.ngff.reader import NgffError, open_ngff
+    from ultra_deepagents.ngff.metadata import NgffError
+    from ultra_deepagents.ngff.reader import open_ngff
 
     def write(path: str, shapes, scales) -> None:
         group = zarr.open_group(path, mode="w", zarr_format=2)
@@ -781,18 +790,19 @@ def test_reader_rejects_reversed_resolution_shapes_and_decreasing_spatial_scale(
 
     reversed_path = str(tmp_path / "reversed.ome.zarr")
     write(reversed_path, [(4, 8), (8, 4)], [[1.0, 1.0], [2.0, 2.0]])
-    with pytest.raises(NgffError, match="increases resolution dimensions.*y:4->8"):
+    with pytest.raises(NgffError, match=r"increases resolution dimensions.*y:4->8"):
         open_ngff(reversed_path)
 
     decreasing_scale_path = str(tmp_path / "decreasing-scale.ome.zarr")
     write(decreasing_scale_path, [(8, 8), (4, 4)], [[1.0, 1.0], [0.5, 2.0]])
-    with pytest.raises(NgffError, match="spatial scale decreases.*y:1->0.5"):
+    with pytest.raises(NgffError, match=r"spatial scale decreases.*y:1->0.5"):
         open_ngff(decreasing_scale_path)
 
 
 def test_reader_rejects_nonspatial_dimension_changes_across_pyramid(tmp_path):
     import zarr
-    from ultra_deepagents.ngff.reader import NgffError, open_ngff
+    from ultra_deepagents.ngff.metadata import NgffError
+    from ultra_deepagents.ngff.reader import open_ngff
 
     for axis, axis_type in (("t", "time"), ("c", "channel"), ("phase", "phase")):
         path = str(tmp_path / f"changing-{axis}.ome.zarr")
@@ -826,7 +836,8 @@ def test_reader_rejects_nonspatial_dimension_changes_across_pyramid(tmp_path):
 
 def test_reader_rejects_incompatible_dtype_across_pyramid(tmp_path):
     import zarr
-    from ultra_deepagents.ngff.reader import NgffError, open_ngff
+    from ultra_deepagents.ngff.metadata import NgffError
+    from ultra_deepagents.ngff.reader import open_ngff
 
     path = str(tmp_path / "dtype-mismatch.ome.zarr")
     group = zarr.open_group(path, mode="w", zarr_format=2)
@@ -858,14 +869,15 @@ def test_reader_rejects_incompatible_dtype_across_pyramid(tmp_path):
 
 def test_reader_rejects_omero_channel_count_mismatch(tmp_path):
     import zarr
-    from ultra_deepagents.ngff.reader import NgffError, open_ngff
+    from ultra_deepagents.ngff.metadata import NgffError
+    from ultra_deepagents.ngff.reader import open_ngff
 
     path = str(tmp_path / "omero-mismatch.ome.zarr")
     _make_zarr(path, [8], channels=2)
     group = zarr.open_group(path, mode="a")
     group.attrs["omero"] = {"channels": [{"label": "only-one", "color": "FFFFFF"}]}
 
-    with pytest.raises(NgffError, match="omero.channels has 1 entries.*size 2"):
+    with pytest.raises(NgffError, match=r"omero.channels has 1 entries.*size 2"):
         open_ngff(path)
 
 

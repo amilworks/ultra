@@ -15,9 +15,6 @@ import re
 #   * ``.mat``           -> only v7.3 is HDF5 (older ones are not); not a tree target.
 #   * ``.nc`` / ``.nc4`` -> NetCDF: v3 is not HDF5, and NetCDF4 has its own dimensional
 #                           conventions a generic tree walk would misrepresent.
-# Keep this list in sync with Go ``isHdf5Upload`` (handlers.go) and the frontend
-# ``isHdf5ResourceName`` (ResourceBrowser.tsx) — a mismatch means the grid requests a
-# thumbnail the sidecar won't render, or skips one it would.
 HDF5_DATA_EXTS = (
     # Generic HDF5 containers.
     ".h5",

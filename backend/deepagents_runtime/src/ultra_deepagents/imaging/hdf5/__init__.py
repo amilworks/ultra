@@ -7,8 +7,9 @@ where something was left out, so a file of any size opens as a smaller, honest p
 
 Lowest layer first: ``limits``, ``detection`` (file names), ``attrs`` (types and attributes),
 ``links`` (open a file, find objects), ``reading`` (the only way to read values), ``volume``
-(what a dataset shows, its preview grid), ``dream3d``, ``explorer`` (tree and summary),
-``render`` (pictures and volumes) and ``tables``.
+(what a dataset shows, its preview grid), ``dream3d_geometry`` (the grid of a DREAM.3D file),
+``dream3d_features`` (its grains) and ``dream3d``, ``explorer`` (tree and summary), ``render``
+(pictures and volumes) and ``tables``.
 """
 
 from __future__ import annotations

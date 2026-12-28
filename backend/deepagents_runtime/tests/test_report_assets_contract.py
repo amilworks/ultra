@@ -18,12 +18,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 DOCKERFILE = REPO_ROOT / "deploy" / "docker" / "deepagents-sandbox.Dockerfile"
 RUNTIME = REPO_ROOT / "backend" / "deepagents_runtime"
 SKILL = (
-    REPO_ROOT
-    / "backend"
-    / "deepagents_runtime"
-    / "skills"
-    / "scientific-reporting"
-    / "SKILL.md"
+    REPO_ROOT / "backend" / "deepagents_runtime" / "skills" / "scientific-reporting" / "SKILL.md"
 )
 VENDORED_ASSETS = (
     "/opt/report-assets/three.iife.min.js",
@@ -51,7 +46,9 @@ def test_skill_and_prompt_teach_every_shipped_asset() -> None:
     skill = SKILL.read_text()
     for asset in VENDORED_ASSETS:
         assert asset in skill, f"SKILL.md never mentions {asset}"
-        assert asset in SANDBOX_VERIFICATION_TOOLCHAIN_GUIDANCE, f"the prompt never mentions {asset}"
+        assert asset in SANDBOX_VERIFICATION_TOOLCHAIN_GUIDANCE, (
+            f"the prompt never mentions {asset}"
+        )
     # The consumption contract is inline-the-file-contents; a path/src
     # reference is a dead tag under the reading canvas CSP.
     assert "FILE CONTENTS" in skill

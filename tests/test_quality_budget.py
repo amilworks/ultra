@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import shutil
 import subprocess
 import sys
 from collections.abc import Callable
@@ -81,38 +80,6 @@ def test_files_over_1000_lines_are_found_in_our_own_code(write):
     assert quality_budget.long_files() == ["services/b.py: 1001 lines"]
 
 
-@pytest.mark.skipif(
-    not (shutil.which("ruff") and shutil.which("mypy")), reason="needs the runtime's dev extra"
-)
-def test_ruff_and_mypy_are_counted_with_the_settings_of_this_repository(write):
-    write("pyproject.toml", (ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    write("third_party/a.py", "import  os\n")
-    write("scripts/b.py", "import os\n\n\ndef first(values=[]):\n    pass\n")
-    write(
-        "backend/deepagents_runtime/src/c.py",
-        "def first(values: list[int] = []) -> str:\n    return  values[0]\n",
-    )
-
-    counts = {rule: len(places()) for rule, (_, places) in quality_budget.RULES.items()}
-
-    assert counts == {
-        "long-file": 0,
-        "long-function": 0,
-        "ruff": 1,  # an unused import
-        "ruff-strict": 1,  # in the runtime: a default value that all calls share
-        "unformatted": 1,
-        "mypy": 1,  # an int for a str
-    }
-
-
-@pytest.mark.parametrize(
-    "program", ["print('new words'); raise SystemExit(1)", "print('error'); raise SystemExit(2)"]
-)
-def test_a_tool_that_cannot_be_read_does_not_count_as_zero(write, program):
-    with pytest.raises(SystemExit):
-        quality_budget.findings("error", sys.executable, "-c", program)
-
-
 @pytest.mark.parametrize(
     ("count", "status", "message", "lowered"),
     [(2, 0, "ok, 1 under", 2), (3, 0, "ok  ", 3), (4, 1, "OVER by 1", 3)],
@@ -120,29 +87,27 @@ def test_a_tool_that_cannot_be_read_does_not_count_as_zero(write, program):
 def test_the_budget_can_only_go_down(
     write, tmp_path, monkeypatch, capsys, count, status, message, lowered
 ):
-    monkeypatch.setattr(
-        quality_budget, "RULES", {"mypy": ("type errors", lambda: ["a.py"] * count)}
-    )
-    write("quality-budget.json", '{"mypy": 3}')
+    monkeypatch.setattr(quality_budget, "RULES", {"long-file": ("files", lambda: ["a.py"] * count)})
+    write("quality-budget.json", '{"long-file": 3}')
 
     monkeypatch.setattr(sys, "argv", ["quality_budget.py"])
     assert quality_budget.main() == status
     output = capsys.readouterr().out
     assert message in output
     assert ("ARGS=--write" in output) == (count < 3)
-    assert json.loads((tmp_path / "quality-budget.json").read_text()) == {"mypy": 3}
+    assert json.loads((tmp_path / "quality-budget.json").read_text()) == {"long-file": 3}
 
     monkeypatch.setattr(sys, "argv", ["quality_budget.py", "--write"])
     assert quality_budget.main() == status
-    assert json.loads((tmp_path / "quality-budget.json").read_text()) == {"mypy": lowered}
+    assert json.loads((tmp_path / "quality-budget.json").read_text()) == {"long-file": lowered}
 
 
 def test_a_count_without_a_budget_fails_until_it_is_written(write, tmp_path, monkeypatch):
-    monkeypatch.setattr(quality_budget, "RULES", {"mypy": ("type errors", lambda: ["a.py"])})
+    monkeypatch.setattr(quality_budget, "RULES", {"long-file": ("files", lambda: ["a.py"])})
 
     monkeypatch.setattr(sys, "argv", ["quality_budget.py"])
     assert quality_budget.main() == 1
 
     monkeypatch.setattr(sys, "argv", ["quality_budget.py", "--write"])
     assert quality_budget.main() == 0
-    assert json.loads((tmp_path / "quality-budget.json").read_text()) == {"mypy": 1}
+    assert json.loads((tmp_path / "quality-budget.json").read_text()) == {"long-file": 1}

@@ -31,7 +31,8 @@ from ultra_deepagents.imaging.errors import (
     SourceDecodeError,
     SourceTooLargeError,
 )
-from ultra_deepagents.ngff.reader import is_ome_zarr, open_ngff, process_plane_cache_info
+from ultra_deepagents.ngff.metadata import is_ome_zarr
+from ultra_deepagents.ngff.reader import open_ngff, process_plane_cache_info
 from ultra_deepagents.ngff.render import render_slice_png, render_thumbnail_png, render_tile_png
 from ultra_deepagents.ngff.viewerinfo import build_ngff_viewer_info
 

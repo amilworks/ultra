@@ -5,7 +5,18 @@ import (
 	"strings"
 )
 
-var errVerifiedChunk = fmt.Errorf("%w: verified upload chunk cannot be replaced with different bytes", ErrConflict)
+var (
+	errVerifiedChunk       = fmt.Errorf("%w: verified upload chunk cannot be replaced with different bytes", ErrConflict)
+	errUploadFileCompleted = fmt.Errorf("%w: a completed file of an upload stays completed", ErrConflict)
+	errUploadOver          = fmt.Errorf("%w: an upload that is over stays as it is", ErrConflict)
+)
+
+func uploadOver(status string) bool { return status == "completed" || status == "canceled" }
+
+// takesBackUploadFile reports whether a change would undo that a file is completed.
+func takesBackUploadFile(before string, after string) bool {
+	return before == "completed" && strings.TrimSpace(after) != "completed"
+}
 
 // uploadProgress is what a file or a piece of it adds to the byte counters of
 // its upload session.

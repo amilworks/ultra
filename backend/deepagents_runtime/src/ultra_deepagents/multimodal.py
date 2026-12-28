@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, TypeVar
 
 from langchain.agents.middleware.types import AgentMiddleware, ModelRequest
 from langchain_core.messages import BaseMessage
@@ -11,15 +11,17 @@ _MULTIMODAL_BLOCK_TYPES = {"image", "image_url", "audio", "video", "file"}
 _IMAGE_BLOCK_TYPES = {"image", "image_url", "input_image"}
 _FILE_BLOCK_TYPES = {"file", "input_file"}
 
+Message = TypeVar("Message", bound=BaseMessage)
+
 
 class QwenModelCallTimeoutError(RuntimeError):
     """The local Qwen model-call wall clock expired."""
 
 
-def sanitize_messages_for_text_only_model(messages: list[BaseMessage]) -> list[BaseMessage]:
+def sanitize_messages_for_text_only_model(messages: list[Message]) -> list[Message]:
     """Replace media blocks with text notices before a text-only model call."""
 
-    sanitized: list[BaseMessage] = []
+    sanitized: list[Message] = []
     changed = False
     for message in messages:
         sanitized_message = _sanitize_message(message)
@@ -123,7 +125,7 @@ def _bound_image_request(
     *,
     max_images: int,
 ) -> ModelRequest[Any]:
-    ordered_messages = [
+    ordered_messages: list[BaseMessage] = [
         *([request.system_message] if request.system_message is not None else []),
         *request.messages,
     ]
@@ -134,41 +136,35 @@ def _bound_image_request(
         for block in message.content
         if isinstance(block, dict) and _is_image_block(block)
     )
-    images_to_replace = max(0, image_count - max_images)
+    remaining = max(0, image_count - max_images)
     has_file_blocks = any(
         isinstance(message.content, list)
         and any(isinstance(block, dict) and _is_file_block(block) for block in message.content)
         for message in ordered_messages
     )
-    if images_to_replace == 0 and not has_file_blocks:
+    if remaining == 0 and not has_file_blocks:
         return request
 
-    bounded_messages: list[BaseMessage] = []
-    remaining = images_to_replace
-    for message in ordered_messages:
-        bounded_message, replaced = _replace_oldest_images(
-            message,
-            count=remaining,
-            max_images=max_images,
-        )
-        bounded_message = _replace_file_blocks(bounded_message)
-        bounded_messages.append(bounded_message)
+    def bounded(message: Message) -> Message:
+        nonlocal remaining
+        message, replaced = _replace_oldest_images(message, count=remaining, max_images=max_images)
         remaining -= replaced
+        return _replace_file_blocks(message)
 
-    offset = 1 if request.system_message is not None else 0
-    bounded_system_message = bounded_messages[0] if offset else request.system_message
-    return request.override(
-        messages=bounded_messages[offset:],
-        system_message=bounded_system_message,
-    )
+    # In the order of the conversation: the oldest images go first.
+    system_message = request.system_message
+    if system_message is not None:
+        system_message = bounded(system_message)
+    messages = [bounded(message) for message in request.messages]
+    return request.override(messages=messages, system_message=system_message)
 
 
 def _replace_oldest_images(
-    message: BaseMessage,
+    message: Message,
     *,
     count: int,
     max_images: int,
-) -> tuple[BaseMessage, int]:
+) -> tuple[Message, int]:
     if count <= 0 or not isinstance(message.content, list):
         return message, 0
 
@@ -199,7 +195,7 @@ def _is_file_block(block: dict[str, Any]) -> bool:
     return str(block.get("type") or "").strip().lower() in _FILE_BLOCK_TYPES
 
 
-def _replace_file_blocks(message: BaseMessage) -> BaseMessage:
+def _replace_file_blocks(message: Message) -> Message:
     if not isinstance(message.content, list):
         return message
     changed = False
@@ -269,7 +265,7 @@ def _bounded_image_notice(
     }
 
 
-def _sanitize_message(message: BaseMessage) -> BaseMessage:
+def _sanitize_message(message: Message) -> Message:
     content = message.content
     if not isinstance(content, list):
         return message
@@ -348,5 +344,4 @@ def _mime_type_from_image_url(block: dict[str, Any]) -> str:
     if not url.startswith("data:"):
         return ""
     prefix = url.split(",", 1)[0]
-    media_type = prefix.removeprefix("data:").split(";", 1)[0].strip()
-    return media_type
+    return prefix.removeprefix("data:").split(";", 1)[0].strip()

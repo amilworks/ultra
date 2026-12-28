@@ -15,7 +15,7 @@ import os
 import re
 from dataclasses import dataclass
 
-__all__ = ["SpecialFormat", "SPECIAL_FORMATS", "detect_by_name", "detect_by_dir", "detect"]
+__all__ = ["SPECIAL_FORMATS", "SpecialFormat", "detect", "detect_by_dir", "detect_by_name"]
 
 
 @dataclass(frozen=True)
@@ -48,7 +48,11 @@ def detect_by_name(name: str) -> SpecialFormat | None:
     lower = (name or "").strip().lower()
     for sf in SPECIAL_FORMATS:
         for ext in sf.extensions:
-            if lower.endswith(ext) or (ext + "_") in lower or re.search(re.escape(ext) + r"_\d+$", lower):
+            if (
+                lower.endswith(ext)
+                or (ext + "_") in lower
+                or re.search(re.escape(ext) + r"_\d+$", lower)
+            ):
                 return sf
     return None
 

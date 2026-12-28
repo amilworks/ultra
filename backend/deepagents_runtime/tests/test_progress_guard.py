@@ -127,7 +127,7 @@ def test_fires_on_cycling_over_small_command_set() -> None:
     ]
     events: list[dict[str, Any]] = []
     call = 0
-    for cycle in range(5):  # cycle 0 is all-novel; cycles 1+ are pure repeats
+    for _ in range(5):  # the first cycle is new, the others only repeat it
         for command in commands:
             events.extend(_exec_pair(f"c{call}", command, output=f"static output of {command}"))
             call += 1

@@ -33,9 +33,10 @@ import socket
 import subprocess
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 import nats
 from longhorizon_harness import (
@@ -119,7 +120,7 @@ class NatsServerContainer:
         while time.monotonic() < deadline:
             try:
                 connection = await nats.connect(self.url, connect_timeout=1)
-            except Exception as exc:  # noqa: BLE001 - retry any startup error
+            except Exception as exc:  # retry any startup error
                 last_error = exc
                 await asyncio.sleep(0.15)
             else:
@@ -394,7 +395,7 @@ class ChaosControlPlane:
 
     async def user_profile(self, run_id: str, settings: RuntimeSettings) -> None:
         del run_id, settings
-        return None
+        return
 
 
 class ChaosWorker(NATSDeepAgentsWorker):

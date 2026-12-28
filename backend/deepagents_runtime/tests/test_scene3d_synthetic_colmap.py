@@ -282,7 +282,7 @@ def _read_points(module, model_dir: Path) -> tuple[np.ndarray, np.ndarray]:
 def _colmap_module():
     """``ultra_deepagents.scene3d.colmap``, or a loud skip if it is not there yet."""
     try:
-        from ultra_deepagents.scene3d import colmap  # noqa: PLC0415
+        from ultra_deepagents.scene3d import colmap
     except ImportError:  # pragma: no cover - only on a branch without the reader
         pytest.skip(
             "ultra_deepagents.scene3d.colmap is not importable. The generator tests above "

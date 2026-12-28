@@ -25,6 +25,7 @@ import math
 import shutil
 import threading
 import time
+from contextlib import suppress
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
@@ -193,10 +194,8 @@ class JobManager:
         for task in self.worker_tasks:
             task.cancel()
         for task in self.worker_tasks:
-            try:
+            with suppress(asyncio.CancelledError):
                 await task
-            except asyncio.CancelledError:
-                pass
         self.worker_tasks = []
 
     def _recover_on_startup(self) -> list[str]:
@@ -204,7 +203,7 @@ class JobManager:
         for path in sorted(self.job_root.glob("*.json")):
             try:
                 record = JobRecord.model_validate_json(path.read_text(encoding="utf-8"))
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning("dropping unreadable job record %s: %s", path.name, exc)
                 continue
             if record.status == STATUS_RUNNING:
@@ -285,7 +284,7 @@ class JobManager:
             tmp = self._record_path(record.job_id).with_suffix(".json.tmp")
             tmp.write_text(record.model_dump_json(indent=2), encoding="utf-8")
             tmp.replace(self._record_path(record.job_id))
-        except Exception:  # noqa: BLE001 - durability is best-effort; never crash a job on it
+        except Exception:  # durability is best-effort; never crash a job on it
             logger.exception("failed to persist job record %s", record.job_id)
 
     # -------------------------------------------------------------------- reads
@@ -379,7 +378,7 @@ class JobManager:
             else:
                 snapshot = record.model_copy(deep=True)
         if context is not None:
-            context._kill_processes()  # noqa: SLF001 - manager owns the context internals
+            context._kill_processes()  # manager owns the context internals
         return snapshot
 
     # ---------------------------------------------------------------- execution
@@ -393,7 +392,7 @@ class JobManager:
                     continue  # cancelled/removed while queued
                 async with self.semaphore:
                     await asyncio.to_thread(self._run_job_sync, job_id)
-            except Exception:  # noqa: BLE001 - a job must never break the pump
+            except Exception:  # a job must never break the pump
                 logger.exception("worker loop error on job %s", job_id)
             finally:
                 self.queue.task_done()
@@ -446,7 +445,7 @@ class JobManager:
         except JobCancelled as exc:
             self._finish(job_id, STATUS_CANCELLED, error=str(exc))
             logger.info("job %s cancelled", job_id)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             self._finish(job_id, STATUS_FAILED, error=f"{type(exc).__name__}: {exc}")
             logger.exception("job %s failed", job_id)
         finally:

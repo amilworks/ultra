@@ -1,11 +1,8 @@
-"""Counts what makes the Go and Python code hard to change, and fails when a count goes up.
+"""Counts the long files and functions of the Go and Python code, and fails when a count goes up.
 
-  make quality                        check the counts against quality-budget.json
-  make quality ARGS="--list mypy"     show every place behind one count
-  make quality ARGS=--write           lower the budget to today's counts (it never raises one)
-
-It needs the `dev` extra of the Python runtime. The settings of Ruff and mypy, and which files they
-check, are in pyproject.toml.
+make quality                               check the counts against quality-budget.json
+make quality ARGS="--list long-function"   show every place behind one count
+make quality ARGS=--write                  lower the budget to today's counts, never raise it
 """
 
 from __future__ import annotations
@@ -24,43 +21,12 @@ ROOT = Path(__file__).resolve().parents[1]
 BUDGET = ROOT / "quality-budget.json"
 MAX_FILE_LINES = 1000
 MAX_FUNCTION_LINES = 100
-STRICT_RULES = "B,RUF,SIM,RET"
-STRICT_SCOPE = "backend/deepagents_runtime/src"
-
-
-def run(*command: str) -> tuple[int, str]:
-    result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
-    if result.returncode not in (0, 1):  # Ruff and mypy exit with 1 when they find something.
-        sys.exit(f"{' '.join(command)} failed:\n{result.stdout}{result.stderr}")
-    return result.returncode, result.stdout
-
-
-def findings(line_pattern: str, *command: str) -> list[str]:
-    found_something, output = run(*command)
-    lines = [line for line in output.splitlines() if re.search(line_pattern, line)]
-    if found_something and not lines:
-        sys.exit(f"Cannot read the output of {command[0]}:\n{output}")
-    return lines
-
-
-def ruff_check(*arguments: str) -> list[str]:
-    command = ("ruff", "check", "--no-cache", "--output-format", "concise", *arguments)
-    return findings(r":\d+:\d+: ", *command)
-
-
-def ruff_format() -> list[str]:
-    return findings("^Would reformat: ", "ruff", "format", "--no-cache", "--check")
-
-
-def mypy() -> list[str]:
-    # The types of the runtime's packages come from the environment of this Python.
-    command = ("mypy", "--cache-dir", os.devnull, "--python-executable", sys.executable)
-    return findings(": error: ", *command)
 
 
 def sources() -> Iterator[tuple[str, str]]:
     """Name and text of every Go and Python file but tests, generated code and third_party."""
-    _, names = run("git", "ls-files", "-co", "--exclude-standard", "*.go", "*.py")
+    command = ("git", "ls-files", "-co", "--exclude-standard", "*.go", "*.py")
+    names = subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE, text=True, check=True).stdout
     for name in sorted(names.splitlines()):
         folders = PurePath(name).parent.parts
         if "tests" in folders or "third_party" in folders or name.endswith("_test.go"):
@@ -106,13 +72,6 @@ def long_functions() -> list[str]:
 RULES = {
     "long-file": (f"files over {MAX_FILE_LINES} lines", long_files),
     "long-function": (f"functions over {MAX_FUNCTION_LINES} lines", long_functions),
-    "ruff": ("errors that Ruff finds", ruff_check),
-    "ruff-strict": (
-        f"errors in the Python runtime with the Ruff rules {STRICT_RULES}",
-        lambda: ruff_check("--select", STRICT_RULES, STRICT_SCOPE),
-    ),
-    "unformatted": ("Python files that Ruff would format", ruff_format),
-    "mypy": ("type errors in the Python runtime", mypy),
 }
 
 

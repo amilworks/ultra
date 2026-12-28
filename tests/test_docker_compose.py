@@ -59,7 +59,16 @@ def test_every_target_of_the_stack_reads_the_same_settings(tmp_path, settings):
     (tmp_path / settings).touch()
     # The file of a stack that runs from source must not decide which stack `down` stops.
     (tmp_path / ".env").touch()
-    targets = "up up-detached down down-clean logs ps scale-workers roll-workers".split()
+    targets = [
+        "up",
+        "up-detached",
+        "down",
+        "down-clean",
+        "logs",
+        "ps",
+        "scale-workers",
+        "roll-workers",
+    ]
 
     commands = subprocess.run(
         ["make", "--no-print-directory", "--dry-run", *targets],

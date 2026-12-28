@@ -28,9 +28,11 @@ from ultra_deepagents.imaging import engine as engine_module  # noqa: E402
 from ultra_deepagents.imaging.bioio_engine import (  # noqa: E402
     BioioEngine,
     _admit_mask_surfaces,
+    _mask_plane,
+)
+from ultra_deepagents.imaging.bioio_sources import (  # noqa: E402
     _BioioPlane,
     _ChunkGeometry,
-    _mask_plane,
     _max_chunk_bytes,
     _Plane,
     _tiff_spacing_with_units,
@@ -797,7 +799,7 @@ def test_float_nearest_is_rejected_before_estimate_or_read(engine, monkeypatch):
 
     source = _open_instead(monkeypatch, engine, SyntheticSource())
 
-    with pytest.raises(ValueError, match="nearest.*exact Mask"):
+    with pytest.raises(ValueError, match=r"nearest.*exact Mask"):
         engine.scalar_plan("float.tif", channel=0, t=0, sampling="nearest")
     assert source.estimates == 0
     assert source.reads == 0
@@ -1090,7 +1092,7 @@ def test_multiple_tiff_series_report_scenes_and_withhold_volume(engine, tmp_path
         lambda: engine.scalar_plan(path, channel=0, t=0, sampling="box"),
         lambda: engine.atlas_plan(path, View()),
     ]:
-        with pytest.raises(ValueError, match="multiple.*scene|scene.*explicit"):
+        with pytest.raises(ValueError, match=r"multiple.*scene|scene.*explicit"):
             pixels()
 
 

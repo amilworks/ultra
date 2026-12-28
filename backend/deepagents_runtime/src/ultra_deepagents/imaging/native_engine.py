@@ -511,6 +511,6 @@ class LibBioImageEngine(Engine):
             planes = self._values(
                 path, meta, z=plane_count(meta) // 2, level=level, channels=channels
             )
-        except Exception:  # noqa: BLE001 - it is only a hint for the first view
+        except Exception:  # it is only a hint for the first view
             return None
         return [signal_score(plane) for plane in planes] if len(planes) == count else None

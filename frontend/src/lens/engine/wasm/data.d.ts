@@ -33,6 +33,11 @@ export class LensReader {
      */
     cancel(job: number): void;
     /**
+     * Asks for a window for what is on screen: samples of level 0 at one time point, drawn from
+     * this level. `ends` is the first of them along x, y and z, and the one behind the last.
+     */
+    contrastInSight(job: number, channel: number, time: number, level: number, ends: Uint32Array | number[]): void;
+    /**
      * Asks for a display window for a channel whose file does not state one. A glance looks at
      * a few places only.
      */
@@ -68,6 +73,10 @@ export class LensReader {
      * Never in practice.
      */
     opened(): string;
+    /**
+     * Asks for the threshold that divides the samples of a channel best in two, at one time point.
+     */
+    otsu(job: number, time: number, channel: number): void;
     /**
      * Works for a moment and says what to do next, as JSON of the type `EventMessage`.
      *
@@ -108,11 +117,13 @@ export interface InitOutput {
     readonly lensreader_absent: (a: number, b: number) => void;
     readonly lensreader_cancel: (a: number, b: number) => void;
     readonly lensreader_contrast: (a: number, b: number, c: number, d: number) => void;
+    readonly lensreader_contrastInSight: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly lensreader_failed: (a: number, b: number, c: number, d: number) => [number, number];
     readonly lensreader_fetched: (a: number, b: number, c: number, d: number) => void;
     readonly lensreader_measure: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly lensreader_new: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly lensreader_opened: (a: number) => [number, number, number, number];
+    readonly lensreader_otsu: (a: number, b: number, c: number, d: number) => void;
     readonly lensreader_poll: (a: number) => [number, number, number, number];
     readonly lensreader_probe: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly lensreader_read: (a: number, b: number, c: number, d: number, e: number) => [number, number];
@@ -120,8 +131,8 @@ export interface InitOutput {
     readonly start: () => void;
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
-    readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;
+    readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __externref_table_dealloc: (a: number) => void;
     readonly __wbindgen_start: () => void;
 }

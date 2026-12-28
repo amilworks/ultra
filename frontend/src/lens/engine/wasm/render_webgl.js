@@ -169,6 +169,13 @@ export class LensRenderer {
         }
     }
     /**
+     * Forgets the source. Its picture stays on the canvas until there is one of the next source,
+     * and for a quarter of a second at most.
+     */
+    leaveSource() {
+        wasm.lensrenderer_leaveSource(this.__wbg_ptr);
+    }
+    /**
      * Shows another source, given as JSON of the type `SourceInfo`.
      *
      * # Errors
@@ -186,19 +193,22 @@ export class LensRenderer {
     /**
      * Opens the GPU for a canvas. `machine` is JSON of the type `Machine`. `retreat` is
      * how often the GPU was lost before; each time the renderer uses less memory.
+     * `may_compile_ahead` says whether programs may be compiled that nobody needs yet.
      *
      * # Errors
      * When there is no GPU for this module.
      * @param {OffscreenCanvas} canvas
      * @param {string} machine
      * @param {number} retreat
+     * @param {boolean} may_compile_ahead
      * @returns {Promise<LensRenderer>}
      */
-    static open(canvas, machine, retreat) {
+    static open(canvas, machine, retreat, may_compile_ahead) {
         const val2 = +retreat;
+        const val3 = +may_compile_ahead;
         const ptr0 = passStringToWasm0(machine, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.lensrenderer_open(canvas, ptr0, len0, val2);
+        const ret = wasm.lensrenderer_open(canvas, ptr0, len0, val2, val3);
         return ret;
     }
     /**
@@ -247,17 +257,19 @@ export class LensRenderer {
         }
     }
     /**
-     * Does what is to be done now. Returns JSON of the type `TickMessage`.
+     * Does what is to be done now. Whoever waits for the exact pictures says so, and gets them
+     * sooner. Returns JSON of the type `TickMessage`.
      *
      * # Errors
      * Never in practice.
+     * @param {boolean} is_waited_for
      * @returns {string}
      */
-    tick() {
+    tick(is_waited_for) {
         let deferred2_0;
         let deferred2_1;
         try {
-            const ret = wasm.lensrenderer_tick(this.__wbg_ptr);
+            const ret = wasm.lensrenderer_tick(this.__wbg_ptr, is_waited_for);
             var ptr1 = ret[0];
             var len1 = ret[1];
             if (ret[3]) {
@@ -1304,7 +1316,7 @@ function __wbg_get_imports() {
             arg0.viewport(arg1, arg2, arg3, arg4);
         },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 1600, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 1607, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_f9f72003fa1068ab___convert__closures_____invoke___wasm_bindgen_f9f72003fa1068ab___JsValue__core_6a51abefd5362b2___result__Result_____wasm_bindgen_f9f72003fa1068ab___JsError___true_);
             return ret;
         },

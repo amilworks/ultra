@@ -60,8 +60,20 @@ const budgets = [
   // before it and says why. It also says that a session has ended when the picture is complete,
   // and what coarser data may miss. It measured 109.1 KiB before that and 111.9 KiB after:
   // budget 115_000 → 118_000, for ~3 KiB of headroom.
-  { label: "lens-viewer", pattern: /^LensViewer-.*\.js$/, maxBytes: 118_000 },
-  { label: "lens-data", pattern: /^data_bg-.*\.wasm$/, maxBytes: 950_000 },
+  // 2026-12-26: one contrast for all files, a window for what is in sight, marks for what a window
+  // cuts off, and a better start for a file. It measured 112.7 KiB before that and 120.8 KiB after:
+  // budget 118_000 → 127_000, for ~3 KiB of headroom.
+  // 2026-12-26: it plays time and slices, and makes videos. A chunk of its own for the videos would
+  // take out only 6.5 KiB. With this and with masks it measures 149.8 KiB:
+  // budget 127_000 → 157_000, for ~3 KiB of headroom.
+  // 2026-12-27: plates: the map of the wells, the way from one to the next, and one look and one
+  // contrast for all of them. It also sees when a file holds the numbers of objects. With both it
+  // measures 168.2 KiB: budget 157_000 → 176_000, for ~4 KiB of headroom.
+  { label: "lens-viewer", pattern: /^LensViewer-.*\.js$/, maxBytes: 176_000 },
+  // 2026-12-27: the reader finds a window for what is in sight and one for broken pixels, says where
+  // something is, finds thresholds, and sees numbers of objects. It measured 921.6 KiB before that
+  // and 977.1 KiB after: budget 950_000 → 1_010_000, for ~9 KiB of headroom.
+  { label: "lens-data", pattern: /^data_bg-.*\.wasm$/, maxBytes: 1_010_000 },
   { label: "lens-render-webgpu", pattern: /^render_webgpu_bg-.*\.wasm$/, maxBytes: 900_000 },
   { label: "lens-render-webgl", pattern: /^render_webgl_bg-.*\.wasm$/, maxBytes: 3_100_000 },
   { label: "lens-data-worker", pattern: /^data\.worker-.*\.js$/, maxBytes: 15_000 },

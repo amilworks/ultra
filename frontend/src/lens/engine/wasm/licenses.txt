@@ -204,6 +204,7 @@ products or services of Licensee, or any third party.
 
 8. By copying, installing or otherwise using matplotlib,
 Licensee agrees to be bound by the terms and conditions of this License
+Agreement.
 
 --------------------------------------------------------------------------------
 Rust's standard library 1.100.1

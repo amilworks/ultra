@@ -73,6 +73,11 @@ export class LensRenderer {
      */
     gesture(viewport: number, gesture: string): void;
     /**
+     * Forgets the source. Its picture stays on the canvas until there is one of the next source,
+     * and for a quarter of a second at most.
+     */
+    leaveSource(): void;
+    /**
      * Shows another source, given as JSON of the type `SourceInfo`.
      *
      * # Errors
@@ -82,11 +87,12 @@ export class LensRenderer {
     /**
      * Opens the GPU for a canvas. `machine` is JSON of the type `Machine`. `retreat` is
      * how often the GPU was lost before; each time the renderer uses less memory.
+     * `may_compile_ahead` says whether programs may be compiled that nobody needs yet.
      *
      * # Errors
      * When there is no GPU for this module.
      */
-    static open(canvas: OffscreenCanvas, machine: string, retreat: number): Promise<LensRenderer>;
+    static open(canvas: OffscreenCanvas, machine: string, retreat: number, may_compile_ahead: boolean): Promise<LensRenderer>;
     /**
      * Lets the GPU report finished work. Call it as soon as the worker is free after a tick, and
      * then again and again as long as it returns `true`; only `WebGL2` needs that.
@@ -111,12 +117,13 @@ export class LensRenderer {
      */
     setView(view: string): void;
     /**
-     * Does what is to be done now. Returns JSON of the type `TickMessage`.
+     * Does what is to be done now. Whoever waits for the exact pictures says so, and gets them
+     * sooner. Returns JSON of the type `TickMessage`.
      *
      * # Errors
      * Never in practice.
      */
-    tick(): string;
+    tick(is_waited_for: boolean): string;
 }
 
 /**
@@ -140,13 +147,14 @@ export interface InitOutput {
     readonly lensrenderer_closeSource: (a: number) => void;
     readonly lensrenderer_describe: (a: number) => [number, number, number, number];
     readonly lensrenderer_gesture: (a: number, b: number, c: number, d: number) => [number, number];
-    readonly lensrenderer_open: (a: any, b: number, c: number, d: number) => any;
+    readonly lensrenderer_leaveSource: (a: number) => void;
+    readonly lensrenderer_open: (a: any, b: number, c: number, d: number, e: number) => any;
     readonly lensrenderer_openSource: (a: number, b: number, c: number) => [number, number];
     readonly lensrenderer_poll: (a: number) => number;
     readonly lensrenderer_retry: (a: number) => void;
     readonly lensrenderer_setStage: (a: number, b: number, c: number) => [number, number];
     readonly lensrenderer_setView: (a: number, b: number, c: number) => [number, number];
-    readonly lensrenderer_tick: (a: number) => [number, number, number, number];
+    readonly lensrenderer_tick: (a: number, b: number) => [number, number, number, number];
     readonly start: () => void;
     readonly wasm_bindgen_f9f72003fa1068ab___convert__closures_____invoke___js_sys_ca6bb4be3e2849a8___Function_fn_wasm_bindgen_f9f72003fa1068ab___JsValue_____wasm_bindgen_f9f72003fa1068ab___sys__Undefined___js_sys_ca6bb4be3e2849a8___Function_fn_wasm_bindgen_f9f72003fa1068ab___JsValue_____wasm_bindgen_f9f72003fa1068ab___sys__Undefined_______true_: (a: number, b: number, c: any, d: any) => void;
     readonly wasm_bindgen_f9f72003fa1068ab___convert__closures_____invoke___wasm_bindgen_f9f72003fa1068ab___JsValue__core_6a51abefd5362b2___result__Result_____wasm_bindgen_f9f72003fa1068ab___JsError___true_: (a: number, b: number, c: any) => [number, number];

@@ -68,6 +68,24 @@ export class LensReader {
         wasm.lensreader_cancel(this.__wbg_ptr, job);
     }
     /**
+     * Asks for a window for what is on screen: samples of level 0 at one time point, drawn from
+     * this level. `ends` is the first of them along x, y and z, and the one behind the last.
+     * @param {number} job
+     * @param {number} channel
+     * @param {number} time
+     * @param {number} level
+     * @param {Uint32Array | number[]} ends
+     */
+    contrastInSight(job, channel, time, level, ends) {
+        const val2 = +job;
+        const val3 = +channel;
+        const val4 = +time;
+        const val5 = +level;
+        const ptr0 = passArray32ToWasm0(ends, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.lensreader_contrastInSight(this.__wbg_ptr, val2, val3, val4, val5, ptr0, len0);
+    }
+    /**
      * Asks for a display window for a channel whose file does not state one. A glance looks at
      * a few places only.
      * @param {number} job
@@ -164,6 +182,15 @@ export class LensReader {
         } finally {
             wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
         }
+    }
+    /**
+     * Asks for the threshold that divides the samples of a channel best in two, at one time point.
+     * @param {number} job
+     * @param {number} time
+     * @param {number} channel
+     */
+    otsu(job, time, channel) {
+        wasm.lensreader_otsu(this.__wbg_ptr, job, time, channel);
     }
     /**
      * Works for a moment and says what to do next, as JSON of the type `EventMessage`.

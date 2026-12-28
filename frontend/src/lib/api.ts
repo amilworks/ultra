@@ -4321,6 +4321,14 @@ export class ApiClient {
           throw new UploadPausedError(sessionId, sessionFile.file_token);
         }
       };
+      // On a slow line the first piece needs a while.
+      emitProgress({
+        sessionId,
+        fileToken: sessionFile.file_token,
+        status: "uploading",
+        bytesVerified: latestBytesVerified,
+        bytesCommitted: latestBytesCommitted,
+      });
       const uploadNextChunk = async () => {
         for (;;) {
           throwIfPaused();

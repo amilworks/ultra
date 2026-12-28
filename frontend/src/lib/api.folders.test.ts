@@ -258,6 +258,8 @@ describe("an upload that ends early", () => {
   ])("breaks off what is on its way when %s is paused or canceled", async (_, files, atOnce) => {
     const canceled = start(files);
     await vi.waitFor(() => expect(canceled.pieces).toHaveLength(atOnce));
+    // Until a line says this, it has no buttons for it.
+    expect(canceled.said.slice(-1)).toEqual(["uploading"]);
     void canceled.client.cancelUploadSession("session");
     await expect(canceled.upload).rejects.toSatisfy(isUploadCanceled);
 

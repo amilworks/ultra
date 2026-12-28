@@ -1868,6 +1868,14 @@ describe("ApiClient V2 chat bridge", () => {
       },
       {
         status: "uploading",
+        bytesVerified: 0,
+        contentType: "image/jpeg",
+        chunkSizeBytes: 8 * 1024 * 1024,
+        fileToken: createdFileToken,
+        sessionId: "upload_session_v2_1",
+      },
+      {
+        status: "uploading",
         bytesVerified: 4,
         contentType: "image/jpeg",
         chunkSizeBytes: 8 * 1024 * 1024,
@@ -2018,6 +2026,7 @@ describe("ApiClient V2 chat bridge", () => {
     });
     expect(progressEvents).toEqual([
       { status: "creating", bytesVerified: 0, bytesCommitted: 0 },
+      { status: "uploading", bytesVerified: 0, bytesCommitted: 0 },
       { status: "completed", bytesVerified: 0, bytesCommitted: 0 },
     ]);
     expect(fetchMock.mock.calls.map(([input]) => String(input))).toEqual([
@@ -3284,6 +3293,13 @@ describe("ApiClient V2 chat bridge", () => {
         status: "uploading",
         fileToken: resumeFileToken,
         sessionId: "upload_session_reselect_1",
+        bytesVerified: chunkSize,
+      },
+      {
+        id: "upload-progress-reselect",
+        status: "uploading",
+        fileToken: resumeFileToken,
+        sessionId: "upload_session_reselect_1",
         bytesVerified: file.size,
       },
       {
@@ -3416,6 +3432,7 @@ describe("ApiClient V2 chat bridge", () => {
 
     expect(progressEvents).toMatchObject([
       { status: "creating", bytesVerified: 0 },
+      { status: "uploading", bytesVerified: 0, sessionId: "upload_session_interrupted_1" },
       { status: "uploading", bytesVerified: chunkSize, sessionId: "upload_session_interrupted_1" },
       { status: "failed", bytesVerified: chunkSize, sessionId: "upload_session_interrupted_1" },
     ]);

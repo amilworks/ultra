@@ -29,14 +29,20 @@ export class LensReader {
      */
     absent(id: number): void;
     /**
+     * So many bytes of an answer are there, of this many if that is known. Returns whether another
+     * fetch may begin now.
+     */
+    arriving(id: number, bytes: number, length?: number | null): boolean;
+    /**
      * Gives up a request. There will be no answer.
      */
     cancel(job: number): void;
     /**
      * Asks for a window for what is on screen: samples of level 0 at one time point, drawn from
-     * this level. `ends` is the first of them along x, y and z, and the one behind the last.
+     * this level. `ends` is the first of them along x, y and z, and the one behind the last. A
+     * glance looks at a few places of this level only.
      */
-    contrastInSight(job: number, channel: number, time: number, level: number, ends: Uint32Array | number[]): void;
+    contrastInSight(job: number, channel: number, time: number, level: number, ends: Uint32Array | number[], is_glance: boolean): void;
     /**
      * Asks for a display window for a channel whose file does not state one. A glance looks at
      * a few places only.
@@ -50,7 +56,7 @@ export class LensReader {
      */
     failed(id: number, failure: string): void;
     /**
-     * Bytes have arrived.
+     * The bytes of an answer are there.
      */
     fetched(id: number, bytes: Uint8Array | number[]): void;
     /**
@@ -85,9 +91,10 @@ export class LensReader {
      */
     poll(): string;
     /**
-     * Asks for the exact values of one level-0 sample in these channels.
+     * Asks for the exact values of one level-0 sample in these channels, out of what slices across
+     * x (0), y (1) or z (2) are cut from. `index` is its place along x, y and z.
      */
-    probe(job: number, time: number, x: number, y: number, z: number, channels: Uint32Array | number[]): void;
+    probe(job: number, time: number, index: Uint32Array | number[], across: number, channels: Uint32Array | number[]): void;
     /**
      * Asks for a block. `rank` and `request` come from the renderer.
      *
@@ -99,6 +106,10 @@ export class LensReader {
      * The block of the last `block` event. Its buffers can be transferred.
      */
     takeBlock(): BlockMessage | undefined;
+    /**
+     * Bytes have come over the line. That took so long, and so long until the first of them.
+     */
+    took(id: number, ms: number, until_begin_ms: number): void;
 }
 
 /**
@@ -115,9 +126,10 @@ export interface InitOutput {
     readonly blockmessage_samples: (a: number) => any;
     readonly blockmessage_stats: (a: number) => any;
     readonly lensreader_absent: (a: number, b: number) => void;
+    readonly lensreader_arriving: (a: number, b: number, c: number, d: number) => number;
     readonly lensreader_cancel: (a: number, b: number) => void;
     readonly lensreader_contrast: (a: number, b: number, c: number, d: number) => void;
-    readonly lensreader_contrastInSight: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
+    readonly lensreader_contrastInSight: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly lensreader_failed: (a: number, b: number, c: number, d: number) => [number, number];
     readonly lensreader_fetched: (a: number, b: number, c: number, d: number) => void;
     readonly lensreader_measure: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
@@ -128,6 +140,7 @@ export interface InitOutput {
     readonly lensreader_probe: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly lensreader_read: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly lensreader_takeBlock: (a: number) => number;
+    readonly lensreader_took: (a: number, b: number, c: number, d: number) => void;
     readonly start: () => void;
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_malloc: (a: number, b: number) => number;

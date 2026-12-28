@@ -61,6 +61,18 @@ export class LensReader {
         wasm.lensreader_absent(this.__wbg_ptr, id);
     }
     /**
+     * So many bytes of an answer are there, of this many if that is known. Returns whether another
+     * fetch may begin now.
+     * @param {number} id
+     * @param {number} bytes
+     * @param {number | null} [length]
+     * @returns {boolean}
+     */
+    arriving(id, bytes, length) {
+        const ret = wasm.lensreader_arriving(this.__wbg_ptr, id, bytes, isLikeNone(length) ? Number.MAX_SAFE_INTEGER : (length) >>> 0);
+        return ret !== 0;
+    }
+    /**
      * Gives up a request. There will be no answer.
      * @param {number} job
      */
@@ -69,21 +81,24 @@ export class LensReader {
     }
     /**
      * Asks for a window for what is on screen: samples of level 0 at one time point, drawn from
-     * this level. `ends` is the first of them along x, y and z, and the one behind the last.
+     * this level. `ends` is the first of them along x, y and z, and the one behind the last. A
+     * glance looks at a few places of this level only.
      * @param {number} job
      * @param {number} channel
      * @param {number} time
      * @param {number} level
      * @param {Uint32Array | number[]} ends
+     * @param {boolean} is_glance
      */
-    contrastInSight(job, channel, time, level, ends) {
+    contrastInSight(job, channel, time, level, ends, is_glance) {
         const val2 = +job;
         const val3 = +channel;
         const val4 = +time;
         const val5 = +level;
+        const val6 = +is_glance;
         const ptr0 = passArray32ToWasm0(ends, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        wasm.lensreader_contrastInSight(this.__wbg_ptr, val2, val3, val4, val5, ptr0, len0);
+        wasm.lensreader_contrastInSight(this.__wbg_ptr, val2, val3, val4, val5, ptr0, len0, val6);
     }
     /**
      * Asks for a display window for a channel whose file does not state one. A glance looks at
@@ -113,7 +128,7 @@ export class LensReader {
         }
     }
     /**
-     * Bytes have arrived.
+     * The bytes of an answer are there.
      * @param {number} id
      * @param {Uint8Array | number[]} bytes
      */
@@ -218,23 +233,30 @@ export class LensReader {
         }
     }
     /**
-     * Asks for the exact values of one level-0 sample in these channels.
+     * Asks for the exact values of one level-0 sample in these channels, out of what slices across
+     * x (0), y (1) or z (2) are cut from. `index` is its place along x, y and z.
      * @param {number} job
      * @param {number} time
-     * @param {number} x
-     * @param {number} y
-     * @param {number} z
+     * @param {Uint32Array | number[]} index
+     * @param {number} across
      * @param {Uint32Array | number[]} channels
      */
-    probe(job, time, x, y, z, channels) {
-        const val2 = +job;
-        const val3 = +time;
-        const val4 = +x;
-        const val5 = +y;
-        const val6 = +z;
-        const ptr0 = passArray32ToWasm0(channels, wasm.__wbindgen_malloc);
-        const len0 = WASM_VECTOR_LEN;
-        wasm.lensreader_probe(this.__wbg_ptr, val2, val3, val4, val5, val6, ptr0, len0);
+    probe(job, time, index, across, channels) {
+        const val3 = +job;
+        const val4 = +time;
+        const val5 = +across;
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passArray32ToWasm0(index, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArray32ToWasm0(channels, wasm.__wbindgen_malloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
+            throw e;
+        }
+        wasm.lensreader_probe(this.__wbg_ptr, val3, val4, ptr0, len0, val5, ptr1, len1);
     }
     /**
      * Asks for a block. `rank` and `request` come from the renderer.
@@ -262,6 +284,15 @@ export class LensReader {
     takeBlock() {
         const ret = wasm.lensreader_takeBlock(this.__wbg_ptr);
         return ret === 0 ? undefined : BlockMessage.__wrap(ret);
+    }
+    /**
+     * Bytes have come over the line. That took so long, and so long until the first of them.
+     * @param {number} id
+     * @param {number} ms
+     * @param {number} until_begin_ms
+     */
+    took(id, ms, until_begin_ms) {
+        wasm.lensreader_took(this.__wbg_ptr, id, ms, until_begin_ms);
     }
 }
 if (Symbol.dispose) LensReader.prototype[Symbol.dispose] = LensReader.prototype.free;

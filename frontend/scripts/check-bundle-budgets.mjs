@@ -73,8 +73,14 @@ const budgets = [
   // 2026-12-27: the reader finds a window for what is in sight and one for broken pixels, says where
   // something is, finds thresholds, and sees numbers of objects. It measured 921.6 KiB before that
   // and 977.1 KiB after: budget 950_000 → 1_010_000, for ~9 KiB of headroom.
-  { label: "lens-data", pattern: /^data_bg-.*\.wasm$/, maxBytes: 1_010_000 },
-  { label: "lens-render-webgpu", pattern: /^render_webgpu_bg-.*\.wasm$/, maxBytes: 900_000 },
+  // 2026-12-28: it reads slices across x and y from chunks of their own. It measures 983.5 KiB:
+  // budget 1_010_000 → 1_020_000, for ~12 KiB of headroom.
+  { label: "lens-data", pattern: /^data_bg-.*\.wasm$/, maxBytes: 1_020_000 },
+  // 2026-12-28: the engine loads what the line can carry: a slice before the volume beside it, those
+  // across x and y from chunks of their own, the next steps of what plays, and less on a phone. A
+  // volume that is mostly empty gets a finer level. It measured 851.9 KiB before that and 900.8 KiB
+  // after: budget 900_000 → 940_000, for ~17 KiB of headroom.
+  { label: "lens-render-webgpu", pattern: /^render_webgpu_bg-.*\.wasm$/, maxBytes: 940_000 },
   { label: "lens-render-webgl", pattern: /^render_webgl_bg-.*\.wasm$/, maxBytes: 3_100_000 },
   { label: "lens-data-worker", pattern: /^data\.worker-.*\.js$/, maxBytes: 15_000 },
   { label: "lens-render-worker", pattern: /^render\.worker-.*\.js$/, maxBytes: 5_000 },

@@ -1,5 +1,5 @@
 {
-  "sources": "7a68547eec19e2bd9933af046d5e246cdd2d46a6ea571083c5f47953733c4466",
+  "sources": "66d1844d3b69f8e9eec0952717c8252137da329a70c7b60b2fa869f6a5735051",
   "tools": {
     "binaryen": "134.a",
     "rust": "1.100.1",
@@ -7,20 +7,20 @@
   },
   "files": {
     "data.d.ts": {
-      "sha256": "4fc74d116852585de24f584c261070905059a207618a13ae6a988b1f3466376e",
-      "bytes": 6255
+      "sha256": "a41a696e1965bed1327443b02f2f70d6872c32e45124647d0cf5c9dbdbfaad22",
+      "bytes": 7046
     },
     "data.js": {
-      "sha256": "1f76c9ebdd86f5091812a948a3431ea3d2f881931bef2dd16baea7dd7561fe59",
-      "bytes": 17838
+      "sha256": "64cbb3aac8ea7b7afd016f56e2426fea497388826e485bb7e347a4f2fe544653",
+      "bytes": 19179
     },
     "data_bg.wasm": {
-      "sha256": "567d1184114f044e42bd5d2e9307208aa52a9dbfe5ac79a04647e8c1650dd41e",
-      "bytes": 1000538
+      "sha256": "78f878bcfb152a4de0ea195dc1f057f762f8d56021ef848d4eaa659b470ebcbe",
+      "bytes": 1007130
     },
     "data_bg.wasm.d.ts": {
-      "sha256": "5d861e3d9fc116c8110d2b93364603598cfb5fa6541f1bd4269d72098362eea4",
-      "bytes": 2049
+      "sha256": "7a3a77be3b2a9f39ec89aaf84f15045d042f4b38ba9cd9135fbf839d703dc67d",
+      "bytes": 2234
     },
     "licenses.txt": {
       "sha256": "5930fde1f0edd5600405063b3af15d99507e57396688aba0d6d688caaadae315",
@@ -35,8 +35,8 @@
       "bytes": 80978
     },
     "render_webgl_bg.wasm": {
-      "sha256": "2abe70129a4e833fe5905e00c6f905b32e14bd28e24f368b8f3457bf3e6a7b8a",
-      "bytes": 2855217
+      "sha256": "7e8d4e1ba79ab547a5cb526750fbe45c11c7fe87b2ab66efb23e90de63a9dba2",
+      "bytes": 2905952
     },
     "render_webgl_bg.wasm.d.ts": {
       "sha256": "0d711ca86dd8cb577533579af0098838e6a65eec246de7c50e9d796e2e587cb8",
@@ -51,8 +51,8 @@
       "bytes": 86922
     },
     "render_webgpu_bg.wasm": {
-      "sha256": "d3351439e9f9f59ec615bdc95b626982dfc84b6a4432dcaa54113561215e1af2",
-      "bytes": 872323
+      "sha256": "e6bf6798ec168e69a22fd16b7303f78bb5764a896660c5cd291c08a1e88ec184",
+      "bytes": 922402
     },
     "render_webgpu_bg.wasm.d.ts": {
       "sha256": "1378e3fcca40fa9c0dc0d5402ffb455f183555c1b9295151f55e87739a732fb6",

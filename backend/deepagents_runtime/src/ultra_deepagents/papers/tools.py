@@ -22,7 +22,7 @@ from ultra_deepagents.context_tools import (
     stage_uploaded_files,
     staged_upload_id,
 )
-from ultra_deepagents.papers.table_evidence import (
+from ultra_deepagents.papers.table_values import (
     PaperTableEvidenceValidationError,
     parse_exact_numeric_literal,
 )

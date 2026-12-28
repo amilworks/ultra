@@ -31,8 +31,8 @@ Issue forms apply the right `type:` label for you (bug → `type: fix`, feature 
   - `pnpm --dir frontend test:unit`
   - `pnpm --dir frontend typecheck`
   - `pnpm --dir frontend lint`
-- **Python:** `make deepagents-test` (the runtime)  ·  `make test` (deployment, scripts, services)
-- **Go and Python:** `make quality` fails when a count in `quality-budget.json` goes up
+- **Python:** `make deepagents-test` (the runtime)  ·  `make test` (deployment, scripts, services)  ·  `make lint`  ·  `make type-check`
+- **Go and Python:** `make quality` fails when there are more long files or functions than before
 
 Please keep changes focused, add tests where it makes sense, and never commit secrets or
 generated build artifacts.

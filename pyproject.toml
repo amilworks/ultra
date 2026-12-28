@@ -1,5 +1,5 @@
 # Settings for the Python tools. They run from the repository root and come from
-# the `dev` extra of backend/deepagents_runtime (see `make quality` and `make test`).
+# the `dev` extra of backend/deepagents_runtime (see `make lint`, `make type-check` and `make test`).
 
 [tool.ruff]
 line-length = 100

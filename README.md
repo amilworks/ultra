@@ -354,6 +354,8 @@ These are the local checks that mirror the active GitHub verification workflows:
 ```bash
 make dev
 pnpm --dir frontend install --frozen-lockfile
+make lint
+make type-check
 make quality
 make test
 make deepagents-test
@@ -369,7 +371,9 @@ pnpm --dir frontend test:smoke
 ./scripts/release_codescan.sh
 ```
 
-`make quality` counts long files and functions, Ruff and mypy errors, and unformatted files, and fails when a count exceeds `quality-budget.json`. `make quality ARGS="--list mypy"` shows every place behind one count, and `make quality ARGS=--write` lowers the budget after a clean-up.
+`make lint` and `make type-check` check the Python code with Ruff and mypy, and `make format` formats it.
+
+`make quality` counts the long files and functions of the Go and Python code, and fails when a count exceeds `quality-budget.json`. `make quality ARGS="--list long-function"` shows every place behind one count, and `make quality ARGS=--write` lowers the budget after a clean-up.
 
 `./scripts/release_codescan.sh` is the public-release hygiene pass. It scans first-party repo surfaces for secrets, internal-style hostnames, operator-specific storage roots, and other values that should stay in private runbooks instead of the public tree.
 

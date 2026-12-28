@@ -137,5 +137,8 @@ jobs:
       - name: Run Deep Agents autonomy tests
         run: make deepagents-autonomy-test
 
-      - name: Check the quality budget
+      - name: Check the Python code with Ruff and mypy
+        run: make lint type-check
+
+      - name: Check the number of long files and functions
         run: make quality

@@ -1194,15 +1194,50 @@ fn the_others_do_not_wait_longer_because_of_the_first_slice() {
 
 /// Microscopes take fewer slices than they could, so the levels keep all of them. A box holds many,
 /// and one of them is more to load than the same one from the file.
+fn thick() -> SourceInfo {
+    let factors = [(1, 1), (2, 1), (4, 1), (8, 2), (16, 4)].map(|(x, z)| UVec3::new(x, x, z));
+    without_levels(UVec3::new(2048, 2048, 60), &factors, TILES)
+}
+
 #[test]
 fn a_thick_slice_comes_from_the_file() {
-    let factors = [(1, 1), (2, 1), (4, 1), (8, 2), (16, 4)].map(|(x, z)| UVec3::new(x, x, z));
-    let info = without_levels(UVec3::new(2048, 2048, 60), &factors, TILES);
+    let info = thick();
     let mut browser = Browser::new(info.clone(), &[Look::Z], 1, HOME);
     browser.until(is_sharp);
     let bytes = bytes_that_came(&browser);
     let least = bytes_of_a_slice(&info, 0) + bytes_of_a_slice(&info, 4);
     assert!(bytes <= least, "{bytes} bytes instead of {least}");
+}
+
+/// Beside the other pictures, the line brings a slice from the file in more than half a second.
+/// Whoever goes on before that would hardly see a sharp one, but a box brings the next ones, too.
+#[test]
+fn whoever_goes_on_through_thick_slices_sees_sharp_ones() {
+    let mut browser = Browser::new(thick(), &FOUR_UP, 1, CAMPUS);
+    browser.set(|view| view.focus.z = 0.0);
+    browser.until(is_sharp);
+    let is_sharp_at = |z: u32| {
+        browser.set(|view| view.focus.z = f64::from(z));
+        browser.run(browser.now + 500.0);
+        is_sharp(&browser.plan)
+    };
+    let sharp = (1..60).map(is_sharp_at).filter(|is_sharp| *is_sharp).count();
+    assert!(sharp > 40, "{sharp} of 59 slices were sharp");
+}
+
+/// Level 0 of a slice takes more memory than the boxes that it is shown from once they are there.
+/// If that decided how fine the volume is, the two would push each other out for ever.
+#[test]
+fn slices_and_a_volume_that_hardly_fit_come_to_rest() {
+    let factors = [(1, 1), (2, 1), (4, 1), (8, 1), (16, 2), (32, 4)];
+    let factors = factors.map(|(edge, z)| UVec3::new(edge, edge, z));
+    let mut info = without_levels(UVec3::new(4096, 4096, 50), &factors, TILES);
+    info.channels = vec![ChannelInfo::default(); 3];
+    let mut browser = Browser::new(info, &FOUR_UP, 3, GIGABIT);
+    let size = UVec2::new(4320, 2700);
+    browser.planner.set_stage(Stage { size, pixel_ratio: 3.0, ..stage(&FOUR_UP) });
+    browser.until(complete);
+    assert_eq!(browser.repeated, 0);
 }
 
 /// Slices that somebody has passed stay in the texture while there is room. The pages that the

@@ -459,6 +459,11 @@ impl Loader {
         self.window(WINDOW_MS + self.meter.trip_ms()).saturating_mul(PORTION)
     }
 
+    /// How long it takes until so many bytes are here, as far as that is known.
+    pub(crate) fn takes_ms(&self, bytes: u64) -> f64 {
+        self.meter.trip_ms() + self.meter.takes_ms(bytes).unwrap_or(0.0)
+    }
+
     /// What arrives in this time.
     fn window(&self, ms: f64) -> u64 {
         self.meter.brings(ms, WINDOW_BYTES, self.limits.bytes)

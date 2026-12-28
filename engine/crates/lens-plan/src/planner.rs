@@ -398,7 +398,8 @@ impl Planner {
         let heading = self.timeline.heading(now);
         let next = next_time(info, asked, heading).filter(|_| view.playing.is_none());
         let known = Known { atlas, loader: &self.loader, blocks, shown: &self.shown, next };
-        let scenes = look(subject, cuts, &self.cameras, &known, asked);
+        let beat = |axis| self.timeline.beat(axis, now);
+        let scenes = look(subject, cuts, &self.cameras, &known, asked, beat);
         let volumes = scenes.iter().filter(|scene| scene.normal().is_none());
         self.shown =
             volumes.filter_map(|scene| Some((scene.viewport.id, scene.level()?))).collect();
@@ -415,7 +416,7 @@ impl Planner {
         // What a moment brings, with the channels to expect. A picture that is on screen already,
         // such as a volume while somebody goes through slices, has the same holes at every moment.
         let to_come = |moment: Moment| {
-            let all = scenes.iter().map(move |scene| scene.at(moment)).zip(&expected);
+            let all = scenes.iter().map(move |scene| scene.at(moment, is_there)).zip(&expected);
             all.filter(|(scene, _)| !before.iter().any(|picture| picture.shows(scene)))
         };
         let showing = self.timeline.show(
@@ -434,7 +435,7 @@ impl Planner {
         let held: Vec<_> = if showing.moment == asked {
             Vec::new()
         } else {
-            scenes.iter().map(|scene| scene.at(showing.moment)).collect()
+            scenes.iter().map(|scene| scene.at(showing.moment, is_there)).collect()
         };
         // Nothing arrives after a refusal either, but that is no reason to uncover holes.
         let is_settled =
@@ -472,9 +473,9 @@ impl Planner {
         let begun: Vec<_> = if target == asked {
             Vec::new()
         } else {
-            scenes.iter().map(|scene| scene.at(target)).collect()
+            scenes.iter().map(|scene| scene.at(target, is_there)).collect()
         };
-        let next = ahead(&scenes, asked, heading, view.playing);
+        let next = ahead(&scenes, asked, heading, view.playing, is_there);
         // Until somebody has moved, all that matters is the picture that was asked for. Then coarse
         // levels in thick chunks pay off for whoever goes through what is in them, and beside a
         // volume, which needs them anyway. One slice in time gains nothing from them, so they wait
@@ -501,6 +502,8 @@ impl Planner {
         wants.extend(begun.iter().filter_map(|scene| Want::all(scene, 0, |_| Class::Begun).next()));
         wants.extend(held.iter().flat_map(|scene| Want::all(scene, 0, |_| Class::Held)));
         wants.sort_by_key(|want| (want.class, want.rank()));
+        let coming = self.timeline.coming();
+        let to_finish: Vec<_> = coming.iter().flat_map(|moment| to_come(*moment)).collect();
         atlas.begin();
         // Sizes of bricks for which there is no room left. What comes later gets none either.
         let mut full = Vec::new();
@@ -512,8 +515,7 @@ impl Planner {
         }
         wants.sort_by_key(|want| (want.class.turn(), want.rank()));
         let mut wishes = Wishes::new(blocks);
-        let coming = self.timeline.coming();
-        for (scene, _) in coming.iter().flat_map(|moment| to_come(*moment)) {
+        for (scene, _) in &to_finish {
             for id in scene.first_ids().filter(|id| atlas.get(id).is_none()) {
                 wishes.add(id, Urgency::First);
             }
@@ -550,7 +552,8 @@ impl Planner {
         let is_loading = !wishes.list.is_empty();
         let rest = (now < scrubs_until && is_loading).then_some(scrubs_until);
         let stays = self.timeline.stays_from().filter(|from| now < *from && is_loading);
-        let wakes = [showing.wake, changes.wake, rest, stays];
+        let stops = self.timeline.stops_at(now).filter(|_| is_loading);
+        let wakes = [showing.wake, changes.wake, rest, stays, stops];
         plan.wake = wakes.into_iter().flatten().reduce(f64::min);
         plan.report = Report {
             viewports: scenes
@@ -580,21 +583,29 @@ impl Planner {
 /// slice, everybody gets that. Otherwise slices get up to half of it, but rarely need that
 /// much. A volume uses everything they leave, apart from some room for the next slices.
 ///
-/// That counts all bricks alike. Two more rules look at what they cost: slices beside other
-/// pictures may be coarser because they are [saving], and a volume may be finer because it is
-/// [sparse].
+/// That counts all bricks alike. Three more rules look at what they cost: slices may come from
+/// another level to be there [in time](Scene::in_time), those beside other pictures may be coarser
+/// because they are [saving], and a volume may be finer because it is [sparse].
 fn look<'a>(
     subject: Subject<'a>,
     cuts: &Cuts,
     cameras: &Cameras,
     known: &Known<'_>,
     moment: Moment,
+    beat: impl Fn(Axis) -> Option<f64>,
 ) -> Vec<Scene<'a>> {
     let channels = subject.view.channels.len().max(1) as u64;
     let pages = u64::from(known.atlas.spec().page_count());
     let samples = |bytes: u64| bytes / subject.info.voxel.size() as u64;
     let slices_bytes = known.blocks.limits.slices_bytes;
-    let to_load = slices_bytes.filter(|_| subject.stage.viewports.len() > 1).map(samples);
+    let is_alone = subject.stage.viewports.len() < 2;
+    let to_load = slices_bytes.filter(|_| !is_alone).map(samples);
+    // Whether somebody goes on before all of a slice is here. Beside others, it has half the line.
+    let is_late = |scene: &Scene<'_>| {
+        let bytes = scene.cost().saturating_mul(subject.info.voxel.size() as u64);
+        let takes_ms = known.loader.takes_ms(bytes) * if is_alone { 1.0 } else { 2.0 };
+        scene.normal().and_then(&beat).is_some_and(|beat| takes_ms > beat)
+    };
     let look_through =
         |viewports: &[(usize, &'a Viewport)], share: u64| -> Vec<(usize, Scene<'a>)> {
             let count = viewports.len() as u64;
@@ -604,12 +615,13 @@ fn look<'a>(
                     let brick = cuts.brick(viewport.look);
                     let room = room(share, count, brick) / channels;
                     let camera = cameras.eye(viewport.look)?.camera;
-                    let scene = Scene::new(subject, viewport, camera, moment, (brick, room))?;
+                    let mut scene = Scene::new(subject, viewport, camera, moment, (brick, room))?;
+                    scene.is_late = is_late(&scene);
                     Some((place, scene))
                 })
                 .collect();
             if let Some(limit) = to_load {
-                save(&mut scenes, limit);
+                save(&mut scenes, limit, |_| true);
             }
             scenes
         };
@@ -638,6 +650,17 @@ fn look<'a>(
         for (_, scene) in scenes.iter_mut().filter(|(_, scene)| scene.normal().is_none()) {
             refine(scene, known, room(left, volumes.len() as u64, scene.brick));
         }
+    }
+    // Not before, because what there is room for must not depend on what has arrived, or on how
+    // fast somebody goes on. Otherwise a volume would get finer once a slice is shown from its
+    // boxes, which take less memory than level 0, push these out, give way again, and so on.
+    let there = |id: &BrickId| resident(subject, known.atlas, id).is_some();
+    let mut scenes: Vec<_> =
+        scenes.into_iter().map(|(place, scene)| (place, scene.in_time(there))).collect();
+    // Boxes hold the next slices, too. If that is more than a phone may load, the slice that
+    // somebody goes through is shown coarser. Those beside it stay as they are.
+    if let Some(limit) = to_load {
+        save(&mut scenes, limit, |scene| scene.is_late);
     }
     // An axial slice may need one chunk of the file and the others all of them. Slices come before
     // volumes, also if one of these needs less because it is shown coarser.
@@ -765,9 +788,10 @@ fn ahead<'a>(
     now: Moment,
     heading: Heading,
     playing: Option<Playing>,
+    is_there: impl Fn(&BrickId) -> bool,
 ) -> Vec<Step<'a>> {
     let places = |axis: Option<Axis>, course: Course, at: i32, count: u32| -> Vec<(i32, i32)> {
-        let Course { direction, pace } = course;
+        let Course { direction, pace, .. } = course;
         let count = num::to_i32(count);
         if let Some(playing) = playing {
             // The last one is followed by the first.
@@ -794,14 +818,14 @@ fn ahead<'a>(
             for (cost, slice) in places(Some(normal), course, now.slices[i], count) {
                 let mut slices = now.slices;
                 slices[i] = slice;
-                let scene = scene.at(Moment { slices, ..now });
+                let scene = scene.at(Moment { slices, ..now }, &is_there);
                 next.push(Step { scene, cost, is_guess: is_guess(course) });
             }
         }
         // A volume is large. It is loaded ahead only for somebody who moves through time.
         if scene.normal().is_some() || !is_guess(heading.time) {
             for (cost, time) in places(None, heading.time, num::to_i32(now.time), info.times) {
-                let scene = scene.at(Moment { time: num::to_u32(time), ..now });
+                let scene = scene.at(Moment { time: num::to_u32(time), ..now }, &is_there);
                 next.push(Step { scene, cost, is_guess: is_guess(heading.time) });
             }
         }

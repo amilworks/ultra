@@ -6,7 +6,7 @@
 use std::collections::VecDeque;
 
 use lens_core::{
-    SourceInfo,
+    Axis, SourceInfo,
     glam::IVec3,
     num,
     view::{Playing, View},
@@ -62,6 +62,8 @@ pub(crate) struct Course {
     /// About how many steps they took in the last [`HOLD_MS`]. If they go on like this, there
     /// will be as many in the next.
     pub(crate) pace: f64,
+    /// The same, but it counts as one step however far they went at once.
+    changes: f64,
 }
 
 impl Course {
@@ -69,8 +71,16 @@ impl Course {
         let direction = if steps == 0 { self.direction } else { steps.signum() };
         // Somebody who has turned round starts again.
         let before = if direction == self.direction { self.pace } else { 0.0 };
-        let pace = before * HOLD_MS / (HOLD_MS + after_ms) + f64::from(steps.unsigned_abs());
-        *self = Self { direction, pace };
+        let left = HOLD_MS / (HOLD_MS + after_ms);
+        let pace = before * left + f64::from(steps.unsigned_abs());
+        let changes = self.changes * left + f64::from(steps.signum().abs());
+        *self = Self { direction, pace, changes };
+    }
+
+    /// How long somebody stays at each place if they go on as before, in milliseconds. `None`
+    /// before the second step.
+    fn beat(self) -> Option<f64> {
+        (self.changes > 1.0).then(|| HOLD_MS / (self.changes - 1.0))
     }
 }
 
@@ -229,6 +239,20 @@ impl Timeline {
     pub(crate) fn stays_from(&self) -> Option<f64> {
         let is_there = self.playing.is_none() && self.turned.contains(&true);
         is_there.then_some(self.changed_at + STAY_MS)
+    }
+
+    /// How long somebody stays at each slice across an axis, in milliseconds. `None` if they are not
+    /// going from one to the next: whoever stays for twice as long has stopped.
+    pub(crate) fn beat(&self, axis: Axis, now: f64) -> Option<f64> {
+        let i = axis.index();
+        let beat = self.heading.slices[i].beat().filter(|_| self.turned[i])?;
+        (now < self.changed_at + 2.0 * beat).then_some(beat)
+    }
+
+    /// From when on somebody has stopped who goes from one slice to the next.
+    pub(crate) fn stops_at(&self, now: f64) -> Option<f64> {
+        let beats = Axis::ALL.into_iter().filter_map(|axis| self.beat(axis, now));
+        beats.reduce(f64::min).map(|beat| self.changed_at + 2.0 * beat)
     }
 
     /// When scrubbing ends, unless it goes on.
@@ -431,7 +455,7 @@ mod tests {
         let pace = |line: &Timeline, now: f64| {
             let Heading { time, slices } = line.heading(now);
             assert_eq!(time, slices[2]);
-            time
+            (time.direction, time.pace)
         };
         for (steps, ms) in [(1, 8.0), (1, 16.0), (-4, 16.0), (1, 100.0)] {
             let mut line = Timeline::default();
@@ -439,18 +463,44 @@ mod tests {
                 line.ask(at(i * steps), f64::from(i) * ms);
             }
             let (now, taken) = (199.0 * ms, f64::from(steps.abs()) * 250.0 / ms);
-            let Course { direction, pace: before } = pace(&line, now);
+            let (direction, before) = pace(&line, now);
             assert_eq!(direction, steps.signum());
             assert!((taken..taken * 1.5).contains(&before), "{before} steps, not {taken}");
-            assert_eq!(pace(&line, now + 250.0), Course { direction, pace: 0.0 }, "stopped");
+            assert_eq!(pace(&line, now + 250.0), (direction, 0.0), "stopped");
             line.ask(at(198 * steps), now + ms);
             let steps = f64::from(steps.abs());
-            assert_eq!(pace(&line, now + ms), Course { direction: -direction, pace: steps });
+            assert_eq!(pace(&line, now + ms), (-direction, steps));
         }
         let mut line = Timeline::default();
         line.ask(at(0), 0.0);
         line.ask(at(300), 1000.0);
-        assert_eq!(pace(&line, 1000.0), Course { direction: 1, pace: 0.0 }, "a jump has none");
+        assert_eq!(pace(&line, 1000.0), (1, 0.0), "a jump has none");
+    }
+
+    #[test]
+    fn whoever_goes_from_slice_to_slice_has_a_beat_until_they_stop() {
+        for (steps, ms) in [(1, 16.0), (-3, 100.0), (1, 2000.0)] {
+            let mut line = Timeline::default();
+            for i in 0..100 {
+                line.ask(slice(1000 + i * steps), f64::from(i) * ms);
+            }
+            let now = 99.0 * ms;
+            let beat = line.beat(Axis::Z, now).unwrap();
+            assert!((0.99 * ms..1.01 * ms).contains(&beat), "{beat} ms instead of {ms}");
+            assert_eq!(line.beat(Axis::X, now), None, "nobody goes there");
+            assert_eq!(line.stops_at(now), Some(now + 2.0 * beat));
+            let later = now + 2.0 * beat;
+            assert_eq!((line.beat(Axis::Z, later), line.stops_at(later)), (None, None));
+        }
+        let mut line = Timeline::default();
+        line.ask(slice(1), 0.0);
+        assert_eq!(line.stops_at(0.0), None, "nobody has moved");
+        line.ask(slice(9), 1000.0);
+        assert_eq!(line.stops_at(1000.0), None, "one jump has no beat");
+        line.ask(slice(8), 1500.0);
+        assert!(line.beat(Axis::Z, 1500.0).is_some());
+        line.ask(Moment { time: 1, ..slice(8) }, 1600.0);
+        assert_eq!(line.stops_at(1600.0), None, "all slices are others now");
     }
 
     /// A view that plays, with this slice on screen.

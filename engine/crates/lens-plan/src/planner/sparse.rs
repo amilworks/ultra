@@ -195,7 +195,8 @@ fn finer(scene: &Scene<'_>, known: &Known<'_>, room: u64) -> Option<Choice> {
     if !is_shown && beside.unknown > 0 {
         return None;
     }
-    let next = known.next.map(|moment| scene.at(moment));
+    let is_there = |id: &BrickId| known.atlas.get(id).is_some();
+    let next = known.next.map(|moment| scene.at(moment, is_there));
     let fits = |purpose| purpose != Purpose::Sparse;
     let next = next.map(|next| Tally::of(&next, known, fits)).unwrap_or_default();
     let kept = beside.sure() + next.sure();

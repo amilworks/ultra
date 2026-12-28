@@ -36,6 +36,12 @@ the server is.
   least one request. But all of it is read from the same disk, and every viewport waits for its
   first parts. So with `n` viewports, details for which the server reads more than `1 / (n + 1)` of
   what it reads for the first parts come after these.
+- The server computes smaller levels in boxes that hold 32 slices of most stacks. A slice of level 0
+  may be less to load than its part of these boxes, and is shown instead. But whoever goes from
+  slice to slice needs the next ones, too. If they are at the next one before level 0 can be there,
+  they get the boxes, until they stay twice as long as before. Beside other viewports, a slice has
+  half the line. With 2048 × 2048 × 60 samples at 200 Mbit/s and two steps a second, 50 of 59 slices
+  were sharp in time in a simulation, and 23 without this rule.
 - Somebody who has gone to a slice and stays for half a second gets the rest of it before the
   viewports beside it show anything, if it is no larger than such a portion. Until then these
   have the line, so that they get on also while somebody goes from slice to slice. A level in

@@ -142,6 +142,24 @@ fn a_computer_saves_nothing() {
     assert_eq!(seen(&in_tiles(&images(1024, 300), &SLICES, None)), [(0, None); 3]);
 }
 
+/// Whoever goes on gets boxes. They hold more slices than one, so they are more to load.
+#[test]
+fn going_through_slices_does_not_change_those_beside_them() {
+    let flat = [1, 2, 4, 8].map(|edge| UVec3::new(edge, edge, 1));
+    let info = computed(UVec3::new(2048, 2048, 300), &flat);
+    let mut sim = in_tiles(&info, &SLICES, PHONE);
+    sim.watch(5000.0, |_| 500.0, |_| {});
+    let before = seen(&sim);
+    for z in [140, 130, 120] {
+        sim.scrub(z);
+        let is_same = |sim: &Simulation| assert_eq!(seen(sim)[1..], before[1..], "at {z}");
+        sim.watch(100.0, |_| f64::INFINITY, is_same);
+    }
+    let (after, bytes) = (seen(&sim), bytes(&info, &seen(&sim)));
+    assert!(before[0].0 == 0 && after[0].0 > 0, "{before:?} {after:?}");
+    assert!(Some(bytes) <= PHONE, "{bytes} bytes");
+}
+
 /// They are loaded ahead, as coarse as the slices that are seen.
 #[test]
 fn the_next_slices_are_as_coarse() {

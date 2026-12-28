@@ -90,6 +90,8 @@ pub(crate) struct Choice {
     pub(crate) sample: Option<InSight>,
     /// Whether the level in between is left out, because it does not pay.
     pub(crate) is_straight: bool,
+    /// Whether this is level 0 only because it is less to load than the best one.
+    pub(crate) is_lighter: bool,
 }
 
 impl Choice {
@@ -205,8 +207,9 @@ impl<'a> Sight<'a> {
     }
 
     /// Chooses the levels to read, so that all that is loaded of them is at most `room`
-    /// bricks per channel. The best `coarser` ones are left out, but never the last one.
-    pub(crate) fn choose(&self, brick: BrickShape, room: u64, coarser: usize) -> Choice {
+    /// bricks per channel. The best `coarser` ones are left out, but never the last one. With
+    /// `None` it may be level 0 instead of the best one, if that is less to load.
+    pub(crate) fn choose(&self, brick: BrickShape, room: u64, coarser: Option<usize>) -> Choice {
         let levels: Vec<(u32, LevelGeometry)> = (0..)
             .zip(&self.info().levels)
             .map(|(number, level)| (number, level.geometry))
@@ -220,12 +223,11 @@ impl<'a> Sight<'a> {
             Self::Plane(sight) => sight.candidates(&geometries),
             Self::Volume(sight) => sight.candidates(&geometries),
         };
-        candidates.drain(..coarser.min(candidates.len().saturating_sub(1)));
+        candidates.drain(..coarser.unwrap_or(0).min(candidates.len().saturating_sub(1)));
         let numbers: Vec<u32> = levels.iter().map(|(number, _)| *number).collect();
         let best = candidates.first().and_then(|&at| numbers.get(at)).copied();
         let base = match self {
-            // Whoever asks for a coarser one would get level 0 again, and `save` would never end.
-            Self::Plane(sight) if coarser == 0 => {
+            Self::Plane(sight) if coarser.is_none() => {
                 best.filter(|best| *best > 0 && sight.prefers_base(*best)).map(|_| 0)
             }
             _ => None,
@@ -253,7 +255,8 @@ impl<'a> Sight<'a> {
                     Self::Plane(sight) => sight.is_straight(&levels),
                     Self::Volume(_) => false,
                 };
-                return Choice { levels, best, is_straight, ..Choice::default() };
+                let is_lighter = levels.first().is_some_and(|seen| Some(seen.level) < best);
+                return Choice { levels, best, is_straight, is_lighter, ..Choice::default() };
             }
         }
 

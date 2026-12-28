@@ -9,12 +9,17 @@ use lens_core::view::Detail;
 
 use crate::{report::Saving, scene::Scene};
 
-/// Shows slices a level coarser, always the one that needs most, until all of them together need at
-/// most `limit` samples. If the view asks for all of them, it only notes which ones that would be.
-pub(super) fn save(scenes: &mut [(usize, Scene<'_>)], limit: u64) {
+/// Shows slices a level coarser, always the one that needs most of those that are meant, until all
+/// of them together need at most `limit` samples. If the view asks for all of them, it only notes
+/// which ones that would be.
+pub(super) fn save(
+    scenes: &mut [(usize, Scene<'_>)],
+    limit: u64,
+    is_meant: impl Fn(&Scene<'_>) -> bool,
+) {
     let mut saved: Vec<Scene<'_>> = scenes.iter().map(|(_, scene)| scene.clone()).collect();
     while needed(&saved) > limit {
-        let can_save = saved.iter_mut().filter(|scene| scene.has_coarser());
+        let can_save = saved.iter_mut().filter(|scene| scene.has_coarser() && is_meant(scene));
         // Of several, the last one on the stage.
         let Some(largest) = can_save.max_by_key(|scene| scene.cost()) else { break };
         *largest = largest.coarser();

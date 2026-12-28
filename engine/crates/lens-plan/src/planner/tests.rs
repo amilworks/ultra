@@ -741,6 +741,57 @@ fn what_would_hold_up_the_first_parts_waits_for_them() {
     assert_eq!(states(&sim)[0], State::Complete);
 }
 
+/// One slice of level 0 is less to load than a box with 32 of a smaller level. But whoever goes on
+/// needs the next ones, too.
+#[test]
+fn whoever_goes_on_before_level_0_is_here_gets_boxes() {
+    let flat = [1, 2, 4, 8].map(|edge| UVec3::new(edge, edge, 1));
+    let info = computed(UVec3::new(1024, 1024, 128), &flat);
+    let mut sim = Simulation { dense: true, ..Simulation::new(info, &[Look::Z], limits(256)) };
+    let level = |sim: &Simulation| sim.report(0).detail.level;
+    let half_a_second = |_: &Job| 500.0;
+    let never = |_: &Job| f64::INFINITY;
+    for z in [20, 100] {
+        sim.scrub(z);
+        sim.watch(5000.0, half_a_second, |sim| assert_eq!(level(sim), 0, "it is in time"));
+        assert_eq!(sim.report(0).state, State::Complete);
+    }
+    for z in [90, 80, 70, 60] {
+        sim.scrub(z);
+        sim.watch(100.0, never, |sim| {
+            assert_eq!(level(sim), u32::from(z < 90), "{z}, one step is no beat");
+            let windows = &sim.last.frame.passes[0].windows;
+            let seen: Vec<_> = windows.iter().map(|window| window.level).collect();
+            assert_eq!((sim.shown(), seen), (100, vec![0]), "what is on screen stays sharp");
+        });
+    }
+    // Whoever has stopped waits for no more than this slice. Nothing arrives that would tell so.
+    sim.watch(200.0, never, |_| {});
+    let stops_at = sim.last.wake.unwrap();
+    assert!(level(&sim) == 1 && stops_at < sim.now + 50.0, "{} {:?}", sim.now, sim.last.report);
+    sim.now = stops_at;
+    sim.plan();
+    assert_eq!(level(&sim), 0);
+}
+
+/// Whoever goes on gets boxes, which take less memory than the level 0 of whoever stays.
+#[test]
+fn a_volume_keeps_its_level_while_somebody_goes_through_slices() {
+    let factors = [(1, 1), (2, 1), (4, 1), (8, 2)].map(|(edge, z)| UVec3::new(edge, edge, z));
+    let mut info = computed(UVec3::new(1024, 1024, 128), &factors);
+    info.channels = vec![ChannelInfo::default(); 3];
+    let looks = [Look::Z, Look::Volume];
+    let mut sim = Simulation { dense: true, ..Simulation::new(info, &looks, limits(64)) };
+    let levels = |sim: &Simulation| [0, 1].map(|at| sim.report(at).detail.level);
+    sim.settle();
+    let before = levels(&sim);
+    for z in [60, 56, 52] {
+        sim.scrub(z);
+        sim.watch(100.0, |_| f64::INFINITY, |sim| assert_eq!(levels(sim)[1], before[1], "at {z}"));
+    }
+    assert_eq!((before[0], levels(&sim)[0]), (0, 1));
+}
+
 /// Otherwise it would wait for those that the other viewports show in between.
 #[test]
 fn a_slice_takes_the_turn_of_the_level_in_between_that_it_leaves_out() {

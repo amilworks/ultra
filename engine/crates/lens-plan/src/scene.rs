@@ -53,8 +53,11 @@ pub(crate) struct Scene<'a> {
     pub(crate) choice: Rc<Choice>,
     /// Bricks per channel that it may use.
     room: u64,
-    /// How many of the levels that would suit its pixels better it leaves out.
-    coarser: usize,
+    /// How many of the levels that would suit its pixels better it leaves out. `None` if it may
+    /// show level 0 instead of the best one.
+    coarser: Option<usize>,
+    /// Whether somebody who goes through slices is at the next one before level 0 is here.
+    pub(crate) is_late: bool,
     pub(crate) saving: Option<Saving>,
     /// Its position among the viewports. Slices come first, and of these the one with the least to
     /// load.
@@ -96,7 +99,7 @@ impl<'a> Scene<'a> {
                 Sight::Volume(VolumeSight::new(info, camera, extent, &view.volume))
             }
         };
-        let choice = Rc::new(sight.choose(brick, room, 0));
+        let choice = Rc::new(sight.choose(brick, room, None));
         Some(Self {
             subject,
             viewport,
@@ -106,7 +109,8 @@ impl<'a> Scene<'a> {
             sight: Rc::new(sight),
             choice,
             room,
-            coarser: 0,
+            coarser: None,
+            is_late: false,
             saving: None,
             turn: 0,
         })
@@ -202,13 +206,32 @@ impl<'a> Scene<'a> {
 
     /// The same, with one more of the better levels left out.
     pub(crate) fn coarser(&self) -> Self {
-        let coarser = self.coarser + 1;
+        let coarser = Some(self.coarser.unwrap_or(0) + 1);
         let choice = Rc::new(self.sight.choose(self.brick, self.room, coarser));
         Self { coarser, choice, ..self.clone() }
     }
 
-    /// The same viewport at another moment.
-    pub(crate) fn at(&self, moment: Moment) -> Self {
+    /// The same slice for somebody who goes from one to the next.
+    ///
+    /// Level 0 may be less to load than the level that suits the pixels, because the server computes
+    /// that one in boxes that hold many slices. But then the next slices have to be loaded, too. So
+    /// it shows the other one if level 0 [`is_late`](Self::is_late), or if that is there already.
+    /// `there` tells whether a brick is.
+    pub(crate) fn in_time(self, there: impl Fn(&BrickId) -> bool) -> Self {
+        let is_whole = |scene: &Self| {
+            let wanted = scene.choice.levels.first();
+            wanted.is_some_and(|seen| scene.every_id(seen).all(|id| there(&id)))
+        };
+        if !self.choice.is_lighter || is_whole(&self) {
+            return self;
+        }
+        let choice = Rc::new(self.sight.choose(self.brick, self.room, Some(0)));
+        let best = Self { choice, ..self.clone() };
+        if self.is_late || is_whole(&best) { best } else { self }
+    }
+
+    /// The same viewport at another moment, [in time](Self::in_time).
+    pub(crate) fn at(&self, moment: Moment, there: impl Fn(&BrickId) -> bool) -> Self {
         let mut scene = Self { time: moment.time, ..self.clone() };
         if let Sight::Plane(plane) = &*self.sight {
             let slice = moment.slices[plane.layout.normal.index()];
@@ -218,7 +241,7 @@ impl<'a> Scene<'a> {
                 scene.sight = Rc::new(sight);
             }
         }
-        scene
+        scene.in_time(there)
     }
 
     /// The axis across the slice, or `None` for a volume.
@@ -614,7 +637,7 @@ mod tests {
     use crate::{
         cameras::Cameras,
         frame::AtlasSpec,
-        testing::{ROUND, look_at, source},
+        testing::{ROUND, computed, look_at, source},
     };
     use lens_core::{
         BrickStats, SourceInfo, Space,
@@ -691,6 +714,29 @@ mod tests {
             let found = [0, 1, 2].map(|channel| resident(subject, &atlas, &brick(channel)));
             assert_eq!(found.map(|brick| brick.is_some()), expected, "{semantics:?}");
         }
+    }
+
+    /// The server computes the smaller levels in boxes of 32 slices.
+    #[test]
+    fn a_slice_comes_from_the_level_that_is_here_in_time() {
+        let flat = [1, 2, 4].map(|edge| UVec3::new(edge, edge, 1));
+        let info = computed(UVec3::new(1024, 1024, 64), &flat);
+        let (view, stage) = look_at(&info, &[Look::Z]);
+        let subject = Subject { info: &info, view: &view, stage: &stage };
+        let mut cameras = Cameras::default();
+        cameras.meet(subject);
+        let (moment, brick) = (Moment::of(&info, &view), BrickShape::planar(Axis::Z));
+        let camera = cameras.eye(Look::Z).unwrap().camera;
+        let scene =
+            Scene::new(subject, &stage.viewports[0], camera, moment, (brick, 1000)).unwrap();
+        let level = |is_late, there: &[u32]| {
+            let scene = Scene { is_late, ..scene.clone() };
+            scene.in_time(|(_, key)| there.contains(&key.level)).level()
+        };
+        assert_eq!(level(false, &[2]), Some(0), "that is the least to load");
+        assert_eq!(level(false, &[2, 1]), Some(1), "there is nothing to load");
+        assert_eq!(level(true, &[2]), Some(1), "the next slices come with it");
+        assert_eq!(level(true, &[2, 1, 0]), Some(0), "nobody waits for it");
     }
 
     #[test]

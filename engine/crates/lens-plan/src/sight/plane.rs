@@ -236,7 +236,7 @@ mod tests {
         let info = source(UVec3::new(4096, 4096, 50), &FLAT);
         let level = |scale| {
             let sight = Sight::Plane(plane(&info, scale, extent(500.0, 500.0), Slab::default()));
-            let choice = sight.choose(PLANAR, 400, 0);
+            let choice = sight.choose(PLANAR, 400, None);
             assert!(!choice.is_limited());
             choice.levels[0].level
         };
@@ -252,7 +252,7 @@ mod tests {
         let level = |scale, room| {
             let plane = plane(&info, scale, extent(500.0, 500.0), Slab::default());
             let choice =
-                Sight::Plane(PlaneSight { compares: true, ..plane }).choose(PLANAR, room, 0);
+                Sight::Plane(PlaneSight { compares: true, ..plane }).choose(PLANAR, room, None);
             choice.levels[0].level
         };
         let levels = [0.25, 1.0, 2.0, 4.0, 5.0, 9.0, 100.0].map(|scale| level(scale, 400));
@@ -265,7 +265,7 @@ mod tests {
         let info = source(UVec3::new(4096, 4096, 512), &ROUND);
         let level = |scale, room| {
             let sight = Sight::Plane(plane(&info, scale, extent(500.0, 500.0), Slab::default()));
-            let choice = sight.choose(PLANAR, room, 0);
+            let choice = sight.choose(PLANAR, room, None);
             (choice.levels[0].level, choice.is_limited())
         };
         assert_eq!(level(4.0, 400), (0, false), "level 0 keeps every slice");
@@ -279,10 +279,13 @@ mod tests {
         let mut info = computed(UVec3::new(2048, 2048, 160), &FLAT);
         let level = |info: &SourceInfo, scale, room| {
             let sight = Sight::Plane(plane(info, scale, extent(500.0, 500.0), Slab::default()));
-            let choice = sight.choose(PLANAR, room, 0);
+            let choice = sight.choose(PLANAR, room, None);
             (choice.levels[0].level, choice.is_limited())
         };
         assert_eq!([2.0, 4.0].map(|scale| level(&info, scale, 400)), [(0, false); 2]);
+        let sight = Sight::Plane(plane(&info, 4.0, extent(500.0, 500.0), Slab::default()));
+        let [any, best] = [None, Some(0)].map(|coarser| sight.choose(PLANAR, 400, coarser));
+        assert_eq!((any.is_lighter, best.is_lighter, best.levels[0].level), (true, false, 2));
         assert_eq!(level(&info, 4.0, 20), (2, false), "too many bricks");
         assert_eq!(level(&info, 5.0, 400), (2, false), "too many samples per pixel");
         for level in &mut info.levels {
@@ -308,7 +311,7 @@ mod tests {
             }
             let slab = Slab { slices: UVec3::new(1, 1, slices), ..Slab::default() };
             let sight = Sight::Plane(plane(&info, 4.0, extent(500.0, 500.0), slab));
-            sight.choose(PLANAR, 400, 0).levels[0].level
+            sight.choose(PLANAR, 400, None).levels[0].level
         };
         assert_eq!([12, 13].map(|boxes| level(4096, 1, boxes)), [2, 0], "slices in a box");
         assert_eq!([15, 17].map(|boxes| level(1024, 1, boxes)), [2, 0], "a picture as a whole");
@@ -324,7 +327,7 @@ mod tests {
             let level = |step| {
                 let mut sight = plane(&info, scale, extent(700.0, 450.0), Slab::default());
                 sight.frame.origin += DVec3::new(64.0, 48.0, 0.0) * f64::from(step);
-                Sight::Plane(sight).choose(PLANAR, 400, 0).levels[0].level
+                Sight::Plane(sight).choose(PLANAR, 400, None).levels[0].level
             };
             let levels: BTreeSet<u32> = (-15..15).map(level).collect();
             assert_eq!(levels.len(), 1, "{levels:?} with {scale} samples in a pixel");
@@ -341,7 +344,7 @@ mod tests {
                 (level.chunk.z, level.computed) = (boxes, is_computed);
             }
             let sight = Sight::Plane(plane(&info, 1.0, extent(900.0, 900.0), Slab::default()));
-            let choice = sight.choose(PLANAR, 400, 0);
+            let choice = sight.choose(PLANAR, 400, None);
             choice.loaded().map(|(_, seen)| seen.level).collect::<Vec<_>>()
         };
         assert_eq!(loaded(5, true), [3, 2, 0]);
@@ -353,7 +356,7 @@ mod tests {
     fn what_does_not_fit_at_all_is_cut_from_the_outside() {
         let info = source(UVec3::new(2560, 2560, 8), &[UVec3::ONE]);
         let sight = Sight::Plane(plane(&info, 10.0, extent(256.0, 256.0), Slab::default()));
-        let choice = sight.choose(PLANAR, 4, 0);
+        let choice = sight.choose(PLANAR, 4, None);
         assert!(choice.is_limited());
         assert_eq!((choice.levels[0].bricks.len(), choice.left_out), (4, 96));
         let middle = BrickBox { min: UVec3::new(4, 4, 4), dims: UVec3::new(2, 2, 1) };
@@ -366,7 +369,8 @@ mod tests {
         // The coarsest level was cropped to the first three slices.
         info.levels[3].geometry.size.z = 3;
         let sight = Sight::Plane(plane(&info, 100.0, extent(500.0, 500.0), Slab::default()));
-        let levels: Vec<_> = sight.choose(PLANAR, 400, 0).levels.iter().map(|l| l.level).collect();
+        let levels: Vec<_> =
+            sight.choose(PLANAR, 400, None).levels.iter().map(|l| l.level).collect();
         assert_eq!(levels, [2]);
     }
 

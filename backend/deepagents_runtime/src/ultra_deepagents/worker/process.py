@@ -40,10 +40,11 @@ async def _run(main: Callable[[], Coroutine[Any, Any, None]]) -> NoReturn:
         if told_to_stop:
             os._exit(128 + signum)
         told_to_stop = True
-        loop.call_soon_threadsafe(stop, signum)
 
-    # Not loop.add_signal_handler: the second signal must also work while the loop is blocked.
     for signum in (signal.SIGTERM, signal.SIGINT):
+        # The loop learns of a signal through a pipe, which also wakes it when it sleeps.
+        loop.add_signal_handler(signum, stop, signum)
+        # The second signal must also work while the loop is blocked.
         signal.signal(signum, on_signal)
 
     await asyncio.wait([worker])

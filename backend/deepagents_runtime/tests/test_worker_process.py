@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import nats
@@ -25,20 +25,31 @@ from worker_stand_ins import NATS, ControlPlane, Docker, Message
 SOURCES = Path(ultra_deepagents.__file__).parents[1]
 
 
-def _start(worker: Callable[[], None], **env: str) -> subprocess.Popen[str]:
-    """Run one of the functions below in a process of its own, until it says that it is ready."""
-    process = subprocess.Popen(
-        [sys.executable, __file__, worker.__name__],
-        env={**os.environ, "PYTHONPATH": str(SOURCES), **env},
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    line = process.stdout.readline()
-    if line != "ready\n":
-        process.kill()
-        pytest.fail(line + process.communicate()[1])
-    return process
+@pytest.fixture
+def start() -> Iterator[Callable[..., subprocess.Popen[str]]]:
+    """Runs one of the functions below in a process of its own, until it says that it is ready."""
+    processes: list[subprocess.Popen[str]] = []
+
+    def start_worker(worker: Callable[[], None], **env: str) -> subprocess.Popen[str]:
+        process = subprocess.Popen(
+            [sys.executable, __file__, worker.__name__],
+            env={**os.environ, "PYTHONPATH": str(SOURCES), **env},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        processes.append(process)
+        line = process.stdout.readline()
+        if line != "ready\n":
+            process.kill()
+            pytest.fail(line + process.communicate()[1])
+        return process
+
+    yield start_worker
+    # Nothing goes on after a test that has failed.
+    for process in processes:
+        with process:
+            process.kill()
 
 
 def _say(text: str) -> None:
@@ -58,14 +69,35 @@ def worker_with_a_busy_thread() -> None:
 
 
 @pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
-def test_a_signal_lets_the_worker_give_back_its_job(signum: signal.Signals) -> None:
-    process = _start(worker_with_a_busy_thread)
+def test_a_signal_lets_the_worker_give_back_its_job(start, signum: signal.Signals) -> None:
+    process = start(worker_with_a_busy_thread)
 
     process.send_signal(signum)
     out, err = process.communicate(timeout=5)
 
     assert (process.returncode, out) == (0, "job given back\n")
     assert [json.loads(line)["signal"] for line in err.splitlines()] == [signum.name]
+
+
+def worker_whose_loop_sleeps_through_the_signal() -> None:
+    async def main() -> None:
+        # This thread takes the signal, so nothing interrupts the sleep of the loop. The same
+        # happens to a signal that comes just before the loop goes to sleep.
+        threading.Thread(target=time.sleep, args=(60,)).start()
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+        _say("ready")
+        await asyncio.Event().wait()
+
+    run_worker(main)
+
+
+def test_a_signal_wakes_a_worker_that_waits(start) -> None:
+    process = start(worker_whose_loop_sleeps_through_the_signal)
+
+    process.terminate()
+
+    process.communicate(timeout=5)
+    assert process.returncode == 0
 
 
 def worker_that_hangs_while_it_stops() -> None:
@@ -75,13 +107,14 @@ def worker_that_hangs_while_it_stops() -> None:
             await asyncio.Event().wait()
         finally:
             _say("stopping")
-            time.sleep(60)  # holds up the event loop too
+            while True:  # holds up the event loop too
+                time.sleep(0.01)
 
     run_worker(main)
 
 
-def test_a_second_signal_ends_the_process_at_once() -> None:
-    process = _start(worker_that_hangs_while_it_stops)
+def test_a_second_signal_ends_the_process_at_once(start) -> None:
+    process = start(worker_that_hangs_while_it_stops)
     process.terminate()
     assert process.stdout.readline() == "stopping\n"
 
@@ -108,8 +141,8 @@ def worker_that_logs_and_fails() -> None:
     run_worker(main)
 
 
-def test_every_record_is_one_line_of_json_with_its_extra_fields() -> None:
-    process = _start(worker_that_logs_and_fails)
+def test_every_record_is_one_line_of_json_with_its_extra_fields(start) -> None:
+    process = start(worker_that_logs_and_fails)
 
     _, err = process.communicate(timeout=5)
 
@@ -159,10 +192,10 @@ def chat_worker_with_a_sandbox_command() -> None:
     nats_worker.main()
 
 
-def test_the_chat_worker_gives_back_its_run_when_it_is_stopped(tmp_path: Path) -> None:
+def test_the_chat_worker_gives_back_its_run_when_it_is_stopped(start, tmp_path: Path) -> None:
     docker = Docker(tmp_path)
     with ControlPlane() as control:
-        process = _start(
+        process = start(
             chat_worker_with_a_sandbox_command,
             PATH=f"{docker.path}{os.pathsep}{os.environ['PATH']}",
             OPENAI_BASE_URL="http://model.test/v1",
@@ -210,9 +243,9 @@ def training_worker_with_a_long_job() -> None:
     training_worker.main()
 
 
-def test_the_training_worker_finishes_the_job_in_hand_when_it_is_stopped() -> None:
+def test_the_training_worker_finishes_the_job_in_hand_when_it_is_stopped(start) -> None:
     with ControlPlane() as control:
-        process = _start(
+        process = start(
             training_worker_with_a_long_job,
             OPENAI_BASE_URL="http://model.test/v1",
             OPENAI_MODEL="model",
@@ -248,7 +281,7 @@ def worker_that_waits_for_jobs() -> None:
     module.main()
 
 
-def test_a_worker_that_waits_for_jobs_ends_at_once() -> None:
+def test_a_worker_that_waits_for_jobs_ends_at_once(start) -> None:
     """With a real server: what it still sends to a worker that stops cannot be imitated well."""
     url = os.getenv("ULTRA_DEEPAGENTS_TEST_NATS_URL", "").strip()
     if not url:
@@ -276,7 +309,7 @@ def test_a_worker_that_waits_for_jobs_ends_at_once() -> None:
         js = nc.jetstream()
         await js.add_stream(name=stream, subjects=[f"{stream}.>"], storage="memory")
         processes = {
-            module: _start(
+            module: start(
                 worker_that_waits_for_jobs,
                 WORKER_MODULE=module,
                 OPENAI_BASE_URL="http://model.test/v1",

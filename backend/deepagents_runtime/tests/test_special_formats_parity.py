@@ -69,11 +69,11 @@ def test_detect_by_dir(folder, tmp_path):
     found = detect_by_dir(str(tmp_path))
     assert (found.id if found else None) == folder["format"]
 
-    # The ngff service draws the thumbnails, so its reader has to say the same of a zarr.json.
+    # The ngff service draws the thumbnails, so its reader has to say the same of the picture.
     if "zarr.json" in folder["files"]:
         reader = pytest.importorskip("ultra_deepagents.ngff.reader")
         try:
-            drawn = reader.is_ome_zarr(str(tmp_path))
+            drawn = reader.is_ome_zarr(str(tmp_path / folder.get("picture", "")))
         except reader.NgffError:
             drawn = False
         assert (found is not None) == drawn

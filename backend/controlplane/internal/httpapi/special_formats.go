@@ -24,12 +24,12 @@ type specialFormat struct {
 	ID           string
 	Extensions   []string      // lowercase, with leading dot
 	Shape        string        // "file" | "directory" | "archive"
-	DirMarkers   [][]dirMarker // for directory formats: all files of any one set must be present at the root
+	DirMarkers   [][]dirMarker // for directory formats: all files of any one set must be there
 	Serve        string        // "ngff" | "libbioimage" | "transcode"
 	ResourceKind string        // "image" | ...
 }
 
-// dirMarker is a file at the root of a directory format. If it has NeedsListAt, its name does not
+// dirMarker is a file of a directory format, named from the root. If it has NeedsListAt, its name does not
 // say enough: it must be JSON of at most MaxBytes with a non-empty list at one of these key paths.
 type dirMarker struct {
 	File        string
@@ -44,10 +44,20 @@ var specialFormats = []specialFormat{
 		Shape:      "directory",
 		DirMarkers: [][]dirMarker{
 			{{File: ".zattrs"}, {File: ".zgroup"}},
-			// Zarr v3: every group and array has a zarr.json, but only an image lists multiscales.
+			// Zarr v3: every group and array has a zarr.json, but only an image lists multiscales, and
+			// only a plate wells.
 			{{
-				File:        "zarr.json",
-				NeedsListAt: []string{"attributes.ome.multiscales", "attributes.multiscales"},
+				File: "zarr.json",
+				NeedsListAt: []string{
+					"attributes.ome.multiscales", "attributes.multiscales",
+					"attributes.ome.plate.wells", "attributes.plate.wells",
+				},
+				MaxBytes: 8 << 20,
+			}},
+			// A file with several pictures, as bioformats2raw writes it.
+			{{File: "zarr.json"}, {
+				File:        "OME/zarr.json",
+				NeedsListAt: []string{"attributes.ome.series", "attributes.series"},
 				MaxBytes:    8 << 20,
 			}},
 		},
@@ -106,7 +116,7 @@ var pythonNumbers = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|-?Infinity|NaN`)
 // every row, and whoever uploaded the file decides how much there is to read.
 var dirMarkerAnswers = newBoundedDerivativeCache[bool](maxDerivativeCacheEntries)
 
-// isIn reports whether the marker is at the root of directory. A file with NeedsListAt is read as
+// isIn reports whether directory has the marker. A file with NeedsListAt is read as
 // what it is, part of an upload: no link is followed, and nothing is read past MaxBytes.
 func (marker dirMarker) isIn(directory string) bool {
 	path := filepath.Join(directory, marker.File)

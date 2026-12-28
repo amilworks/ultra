@@ -300,6 +300,7 @@ func TestThumbnailOfAStoreShowsThePictureThatOpensFirst(t *testing.T) {
 			want  string
 		}{
 			"plate.ome.zarr":      {lensTestPlate("0.4"), "/B/2/0"},
+			"plate05.ome.zarr":    {lensTestPlate("0.5"), "/B/2/0"},
 			"collection.ome.zarr": {collection, "/1"},
 			"picture.ome.zarr":    {lensTestStoreV2(), ""},
 		} {

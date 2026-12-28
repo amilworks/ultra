@@ -30,7 +30,7 @@ __all__ = [
 
 @dataclass(frozen=True)
 class DirMarker:
-    """A file at the root of a directory format. If it has ``needs_list_at``, its name does
+    """A file of a directory format, named from the root. If it has ``needs_list_at``, its name does
     not say enough: it must be JSON of at most ``max_bytes`` with a non-empty list at one of
     these key paths."""
 
@@ -44,7 +44,7 @@ class SpecialFormat:
     id: str
     extensions: tuple[str, ...]  # lowercase, with leading dot
     shape: str  # "file" | "directory" | "archive"
-    dir_markers: tuple[tuple[DirMarker, ...], ...]  # all files of any one set must be present
+    dir_markers: tuple[tuple[DirMarker, ...], ...]  # all files of any one set must be there
     serve: str  # "ngff" | "libbioimage" | "transcode"
     reader: str
     resource_kind: str
@@ -57,11 +57,26 @@ SPECIAL_FORMATS: list[SpecialFormat] = [
         shape="directory",
         dir_markers=(
             (DirMarker(".zattrs"), DirMarker(".zgroup")),
-            # Zarr v3: every group and array has a zarr.json, but only an image lists multiscales.
+            # Zarr v3: every group and array has a zarr.json, but only an image lists multiscales,
+            # and only a plate wells.
             (
                 DirMarker(
                     "zarr.json",
-                    needs_list_at=("attributes.ome.multiscales", "attributes.multiscales"),
+                    needs_list_at=(
+                        "attributes.ome.multiscales",
+                        "attributes.multiscales",
+                        "attributes.ome.plate.wells",
+                        "attributes.plate.wells",
+                    ),
+                    max_bytes=8 * 1024 * 1024,
+                ),
+            ),
+            # A file with several pictures, as bioformats2raw writes it.
+            (
+                DirMarker("zarr.json"),
+                DirMarker(
+                    "OME/zarr.json",
+                    needs_list_at=("attributes.ome.series", "attributes.series"),
                     max_bytes=8 * 1024 * 1024,
                 ),
             ),

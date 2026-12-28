@@ -1,5 +1,5 @@
 {
-  "_comment": "Example folders and the special format each one is (null: none). The Go and the Python tests both run their detection over this list, so the two registries agree in their answers and not only in the data they mirror from special_formats.json. A file is given as the JSON it holds, or as a string with its exact text.",
+  "_comment": "Example folders and the special format each one is (null: none). The Go and the Python tests both run their detection over this list, so the two registries agree in their answers and not only in the data they mirror from special_formats.json. A file is given as the JSON it holds, or as a string with its exact text. `picture` is the picture in the folder of which the ngff service draws the thumbnail, if the folder is none itself.",
   "folders": [
     {
       "name": "OME-Zarr 0.4",
@@ -60,7 +60,7 @@
       "format": null
     },
     {
-      "name": "0.5 plate, which holds images and is none, with their metadata consolidated",
+      "name": "0.5 plate, with the metadata of its pictures consolidated",
       "files": {
         "zarr.json": {
           "zarr_format": 3,
@@ -74,6 +74,45 @@
               }
             }
           }
+        },
+        "A/1/0/zarr.json": {
+          "zarr_format": 3,
+          "node_type": "group",
+          "attributes": { "ome": { "version": "0.5", "multiscales": [{ "datasets": [{ "path": "0" }] }] } }
+        }
+      },
+      "format": "ome-zarr",
+      "picture": "A/1/0"
+    },
+    {
+      "name": "0.5 file with several pictures, as bioformats2raw writes it",
+      "files": {
+        "zarr.json": {
+          "zarr_format": 3,
+          "node_type": "group",
+          "attributes": { "ome": { "version": "0.5", "bioformats2raw.layout": 3 } }
+        },
+        "OME/zarr.json": {
+          "zarr_format": 3,
+          "node_type": "group",
+          "attributes": { "ome": { "version": "0.5", "series": ["0"] } }
+        },
+        "0/zarr.json": {
+          "zarr_format": 3,
+          "node_type": "group",
+          "attributes": { "ome": { "version": "0.5", "multiscales": [{ "datasets": [{ "path": "0" }] }] } }
+        }
+      },
+      "format": "ome-zarr",
+      "picture": "0"
+    },
+    {
+      "name": "0.5 plate without a well",
+      "files": {
+        "zarr.json": {
+          "zarr_format": 3,
+          "node_type": "group",
+          "attributes": { "ome": { "version": "0.5", "plate": { "wells": [] } } }
         }
       },
       "format": null

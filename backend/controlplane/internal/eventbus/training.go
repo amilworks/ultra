@@ -57,6 +57,8 @@ func natsMessageIDForTrainingJob(job TrainingJob) string {
 }
 
 func (b *NATSBus) TrainingJobsWaiting(ctx context.Context) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, natsAnswerTimeout)
+	defer cancel()
 	info, err := b.js.ConsumerInfo(b.cfg.Stream, b.cfg.TrainingWorkerDurable, nats.Context(ctx))
 	if errors.Is(err, nats.ErrConsumerNotFound) {
 		// The first worker ever will find every job in the stream.

@@ -75,7 +75,7 @@ var fileContract = []contractCase{
 		_, err = c.store.GetResourceForUser(c.Context(), file.ResourceID, alice.userID, alice.orgID)
 		c.refuses(err, ErrNotFound)
 
-		restored, err := c.store.RestoreResourceForUserWithEvent(c.Context(), lifecycleChange(file, now))
+		restored, err := c.store.RestoreResourceForUser(c.Context(), lifecycleChange(file, now))
 		c.must(err)
 		if restored.Resource.Status != domain.ResourceStatusActive || !restored.Resource.DeletedAt.IsZero() || !restored.Resource.RetentionExpiresAt.IsZero() {
 			c.Fatalf("restored file = %+v", restored.Resource)
@@ -96,7 +96,7 @@ var fileContract = []contractCase{
 		c.must(store(file.ResourceID, alice, "after.tif"))
 		c.deleteFile(file, time.Now())
 		c.refuses(store(file.ResourceID, alice, "resurrected.tif"), ErrConflict)
-		restored, err := c.store.RestoreResourceForUserWithEvent(c.Context(), lifecycleChange(file, time.Now()))
+		restored, err := c.store.RestoreResourceForUser(c.Context(), lifecycleChange(file, time.Now()))
 		c.must(err)
 		if restored.Resource.OriginalName != "after.tif" {
 			c.Fatalf("restored file = %+v", restored.Resource)
@@ -113,7 +113,7 @@ var fileContract = []contractCase{
 		folder := c.newFolder(owner, domain.CreateResourceCollectionInput{})
 		c.addFiles(folder, file.ResourceID, other.ResourceID)
 		c.deleteFile(file, time.Now().Add(-pastRetention))
-		_, err := c.store.RestoreResourceForUserWithEvent(c.Context(), lifecycleChange(file, time.Now()))
+		_, err := c.store.RestoreResourceForUser(c.Context(), lifecycleChange(file, time.Now()))
 		c.refuses(err, ErrNotFound)
 
 		claimed := make(chan bool, 2)
@@ -160,7 +160,7 @@ var fileContract = []contractCase{
 				c.Fatalf("an old claim %s the file: %v, %v", what, ok, err)
 			}
 		}
-		_, err = c.store.SoftDeleteResourceForUserWithEvent(c.Context(), lifecycleChange(file, time.Now()))
+		_, err = c.store.SoftDeleteResourceForUser(c.Context(), lifecycleChange(file, time.Now()))
 		c.refuses(err, ErrNotFound)
 
 		// Storing the file again fails before, during and after its removal.
@@ -436,6 +436,28 @@ var fileContract = []contractCase{
 		c.lists(idsOf(listed, grantID), ids[:resourcePageSize]...)
 	}},
 
+	{"every file is on one page although others are added", func(c contract) {
+		owner := newSomeone()
+		var ids, listed []string
+		for range 5 {
+			ids = append(ids, c.newFile(owner, domain.UpsertResourceInput{}).ResourceID)
+		}
+		for after := ""; ; after = listed[len(listed)-1] {
+			page, err := c.store.ListResources(c.Context(), after, 3)
+			c.must(err)
+			if len(page) == 0 {
+				break
+			}
+			for _, file := range page {
+				listed = append(listed, file.ResourceID)
+			}
+			if len(listed) < 12 {
+				c.newFile(owner, domain.UpsertResourceInput{})
+			}
+		}
+		c.listsByID(only(listed, ids), ids)
+	}},
+
 	{"files that are gone or going are paged by id", func(c contract) {
 		owner := newSomeone()
 		prefix := domain.NewID("zzzz_file")
@@ -448,7 +470,7 @@ var fileContract = []contractCase{
 			})
 			c.must(err)
 		}
-		c.newFile(owner, domain.UpsertResourceInput{ResourceID: prefix + "z"})
+		kept := c.newFile(owner, domain.UpsertResourceInput{ResourceID: prefix + "z"})
 		var paged []string
 		for after := prefix; ; after = paged[len(paged)-1] {
 			page, err := c.store.ListResourceLifecycleFenceCandidates(c.Context(), after, 1)
@@ -458,7 +480,7 @@ var fileContract = []contractCase{
 			}
 			paged = append(paged, page[0].ResourceID)
 		}
-		c.lists(only(paged, ids), ids...)
+		c.lists(only(paged, append([]string{kept.ResourceID}, ids...)), ids...)
 		if status, found, err := c.store.GetResourceLifecycleStatus(c.Context(), prefix+"missing"); err != nil || found || status != "" {
 			c.Fatalf("status of an unknown file = %q, %v, %v", status, found, err)
 		}
@@ -628,7 +650,7 @@ var folderContract = []contractCase{
 
 	{"a folder with subfolders stays, and nobody else learns of it", func(c contract) {
 		owner, stranger := newSomeone(), newSomeone()
-		parent := c.newFolder(owner, domain.CreateResourceCollectionInput{Name: "Study"})
+		parent := c.newFolder(owner, domain.CreateResourceCollectionInput{Name: "Study", CollectionType: "folder"})
 		child := c.newFolder(owner, domain.CreateResourceCollectionInput{Name: "Slides", ParentCollectionID: parent.CollectionID})
 		if child.ParentCollectionID != parent.CollectionID {
 			c.Fatalf("subfolder = %+v", child)
@@ -652,20 +674,30 @@ var folderContract = []contractCase{
 		c.lists(c.folders(owner, domain.ResourceCollectionListInput{}), parent.CollectionID, child.CollectionID)
 	}},
 
-	{"a folder needs its parent", func(c contract) {
-		owner := newSomeone()
-		deleted := c.newFolder(owner, domain.CreateResourceCollectionInput{})
+	{"a folder goes only into a folder of its owner", func(c contract) {
+		owner, reader := newSomeone(), newSomeone()
+		deleted := c.newFolder(owner, domain.CreateResourceCollectionInput{CollectionType: "folder"})
 		c.must(c.deleteFolder(deleted))
 		for _, parentID := range []string{domain.NewID("collection"), deleted.CollectionID} {
 			_, err := c.newSubfolder(owner, parentID)
 			c.refuses(err, ErrNotFound)
 		}
+		dataset := c.newFolder(owner, domain.CreateResourceCollectionInput{CollectionType: "dataset"})
+		_, err := c.newSubfolder(owner, dataset.CollectionID)
+		c.refuses(err, ErrParentNotFolder)
+
+		shared := c.newFolder(owner, domain.CreateResourceCollectionInput{CollectionType: "folder"})
+		c.shareFolder(shared, reader)
+		_, err = c.newSubfolder(reader, shared.CollectionID)
+		c.refuses(err, ErrNotFound)
+		_, err = c.newSubfolder(owner, shared.CollectionID)
+		c.must(err)
 	}},
 
 	{"nothing is put into a folder at the moment it is deleted", func(c contract) {
 		owner := newSomeone()
 		for range 25 {
-			parent := c.newFolder(owner, domain.CreateResourceCollectionInput{})
+			parent := c.newFolder(owner, domain.CreateResourceCollectionInput{CollectionType: "folder"})
 			var created, deleted error
 			c.atOnce(
 				func() error { _, created = c.newSubfolder(owner, parent.CollectionID); return nil },

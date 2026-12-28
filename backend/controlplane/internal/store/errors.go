@@ -6,6 +6,7 @@ import "errors"
 var (
 	ErrNotFound                      = errors.New("not found")
 	ErrConflict                      = errors.New("already exists")
+	ErrParentNotFolder               = errors.New("parent collection must be a folder")
 	ErrNoteRevisionConflict          = errors.New("note revision conflict")
 	ErrNoteReadTokenInvalid          = errors.New("note read token is invalid or expired")
 	ErrNoteProposalExpired           = errors.New("note append proposal expired")

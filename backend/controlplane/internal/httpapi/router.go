@@ -49,8 +49,7 @@ func NewRouter(deps ServerDeps) http.Handler {
 	// possible response corruption (an error path reached after the response was
 	// already started). Inside recoverPanics so the recovery fallback is guarded too.
 	r.Use(guardResponseWriter)
-	r.Get("/v1/health", handleHealth)
-	r.Get("/v1/config/public", handlePublicConfig(deps))
+	r.Get("/v1/health", handleHealth) // what the deploy script and monitors outside ask for
 	r.Route("/v2", func(r chi.Router) {
 		public := r
 		users := r.With(decodePathParameters, deps.allow(user))

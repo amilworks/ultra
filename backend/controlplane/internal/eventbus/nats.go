@@ -77,6 +77,12 @@ type NATSBus struct {
 const natsDuplicateWindow = 24 * time.Hour
 const natsReconnectWait = 2 * time.Second
 const natsDrainTimeout = 5 * time.Second
+
+// natsAnswerTimeout is how long NATS may take to answer; a restart takes it a few
+// seconds. Without a limit a call to a server that is away lasts as long as its
+// caller lets it. It is a var only so tests can shrink it.
+var natsAnswerTimeout = 10 * time.Second
+
 const runEventConsumerAckWait = 60 * time.Second
 const runEventConsumerMaxDeliver = 20
 const runEventConsumerMaxAckPending = 1
@@ -284,6 +290,8 @@ func (b *NATSBus) QueueDiagnostics(ctx context.Context) (QueueDiagnostics, error
 		Mode:      "nats_jetstream",
 		Stream:    b.cfg.Stream,
 	}
+	ctx, cancel := context.WithTimeout(ctx, natsAnswerTimeout)
+	defer cancel()
 	info, err := b.js.StreamInfo(b.cfg.Stream, nats.Context(ctx))
 	if err != nil {
 		diagnostics.Error = err.Error()
@@ -808,13 +816,18 @@ func (b *NATSBus) publish(ctx context.Context, subject string, value any, messag
 	if err != nil {
 		return err
 	}
+	ctx, cancel := context.WithTimeout(ctx, natsAnswerTimeout)
+	defer cancel()
 	opts := []nats.PubOpt{nats.Context(ctx)}
 	if strings.TrimSpace(messageID) != "" {
 		opts = append(opts, nats.MsgId(messageID))
 	}
 	_, err = b.js.Publish(subject, data, opts...)
-	if errors.Is(err, nats.ErrMaxPayload) {
+	switch {
+	case errors.Is(err, nats.ErrMaxPayload):
 		return fmt.Errorf("%w: %d bytes, the server accepts %d", ErrMessageTooLarge, len(data), b.conn.MaxPayload())
+	case errors.Is(err, context.DeadlineExceeded):
+		return fmt.Errorf("nats did not confirm the message: %w", err)
 	}
 	return err
 }

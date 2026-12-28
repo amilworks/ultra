@@ -16,16 +16,16 @@ type unsure struct {
 	saved bool
 }
 
-func (u unsure) SoftDeleteResourceForUserWithEvent(ctx context.Context, input domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error) {
+func (u unsure) SoftDeleteResourceForUser(ctx context.Context, input domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error) {
 	if u.saved {
-		_, _ = u.catalog.SoftDeleteResourceForUserWithEvent(ctx, input)
+		_, _ = u.catalog.SoftDeleteResourceForUser(ctx, input)
 	}
 	return domain.ResourceLifecycleMutationResult{}, errors.New("connection lost")
 }
 
-func (u unsure) RestoreResourceForUserWithEvent(ctx context.Context, input domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error) {
+func (u unsure) RestoreResourceForUser(ctx context.Context, input domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error) {
 	if u.saved {
-		_, _ = u.catalog.RestoreResourceForUserWithEvent(ctx, input)
+		_, _ = u.catalog.RestoreResourceForUser(ctx, input)
 	}
 	return domain.ResourceLifecycleMutationResult{}, errors.New("connection lost")
 }

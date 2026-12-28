@@ -4,14 +4,23 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"image"
 	"image/color"
 	"image/png"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/runcontrol"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
 )
 
 func writeTestPNG(t *testing.T, path string, w, h int) {
@@ -133,6 +142,94 @@ func TestCaptionCacheKeyChangesWithContent(t *testing.T) {
 	k2 := captionCacheKey(fig, info2)
 	if k1 == k2 {
 		t.Fatal("cache key should change when the figure is re-rendered")
+	}
+}
+
+func TestTheServerSaysAtStartWhyFiguresGetNoCaptions(t *testing.T) {
+	logged := captureLog(t)
+	missing := filepath.Join(t.TempDir(), "api-key")
+	for _, start := range []struct{ enabled, baseURL, keyFile, says string }{
+		{},
+		{enabled: "true", baseURL: "http://127.0.0.1:1/v1"},
+		{enabled: "true", says: "ULTRA_CONTROL_VLM_BASE_URL is not set"},
+		{enabled: "true", baseURL: "http://127.0.0.1:1/v1", keyFile: missing, says: missing},
+	} {
+		t.Setenv("ULTRA_CONTROL_VLM_ENABLED", start.enabled)
+		t.Setenv("ULTRA_CONTROL_VLM_BASE_URL", start.baseURL)
+		t.Setenv("ULTRA_CONTROL_VLM_API_KEY", "")
+		t.Setenv("ULTRA_CONTROL_VLM_API_KEY_FILE", start.keyFile)
+		NewRouter(ServerDeps{ArtifactRoot: t.TempDir()})
+		lines := logged.take()
+		if count := strings.Count(lines, "\n"); count != min(len(start.says), 1) || !strings.Contains(lines, start.says) {
+			t.Errorf("%+v: the log has %d lines: %s", start, count, lines)
+		}
+	}
+}
+
+func TestAFigureThatGetsNoCaptionIsNamedInTheLog(t *testing.T) {
+	logged := captureLog(t)
+	var status int
+	var answer string
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, answer)
+	}))
+	defer model.Close()
+	t.Setenv("ULTRA_CONTROL_VLM_ENABLED", "true")
+	t.Setenv("ULTRA_CONTROL_VLM_BASE_URL", model.URL)
+
+	mem, root := store.NewMemoryStore(), t.TempDir()
+	thread, err := mem.CreateThread(t.Context(), domain.CreateThreadInput{UserID: "local-user"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := mem.CreateRun(t.Context(), domain.CreateRunInput{ThreadID: thread.ThreadID, UserID: "local-user", Goal: "draw"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, run.RunID), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestPNG(t, filepath.Join(root, run.RunID, "figure.png"), 8, 8)
+	artifacts := map[string]string{}
+	for _, name := range []string{"figure.png", "deleted.png"} {
+		artifact, err := mem.CreateArtifact(t.Context(), domain.CreateArtifactInput{RunID: run.RunID, ThreadID: thread.ThreadID, Kind: "figure", Path: name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		artifacts[name] = artifact.ArtifactID
+	}
+	router := NewRouter(ServerDeps{Runs: runcontrol.NewService(mem, eventbus.NewMemoryBus()), Store: mem, ArtifactRoot: root})
+	gone, leave := context.WithCancel(t.Context())
+	leave()
+
+	const words = "Cells of patient 7"
+	for _, test := range []struct {
+		viewer          context.Context
+		figure          string
+		status          int
+		answer          string
+		caption, logged string
+	}{
+		{t.Context(), "deleted.png", http.StatusOK, words, "", "the file of this artifact is not available"},
+		{t.Context(), "figure.png", http.StatusInternalServerError, words, "", "vlm caption status 500"},
+		{t.Context(), "figure.png", http.StatusOK, words, "", "invalid character"},
+		{t.Context(), "figure.png", http.StatusOK, `{"choices":[{"message":{"content":"<think>` + words + `</think>"}}]}`, "", "vlm returned no caption"},
+		{gone, "figure.png", http.StatusOK, words, "", ""},
+		{t.Context(), "figure.png", http.StatusOK, `{"choices":[{"message":{"content":"` + words + `"}}]}`, words, ""},
+	} {
+		status, answer = test.status, test.answer
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequestWithContext(test.viewer, http.MethodGet, "/v2/runs/"+run.RunID+"/artifacts/caption?path="+test.figure, nil))
+		var got runArtifactCaptionResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != http.StatusOK || got != (runArtifactCaptionResponse{Caption: test.caption, Enabled: true}) {
+			t.Errorf("%s after %d %q = %d %s, want the caption %q", test.figure, test.status, test.answer, rec.Code, rec.Body, test.caption)
+		}
+		lines := logged.take()
+		names := strings.Contains(lines, run.RunID) && strings.Contains(lines, artifacts[test.figure]) && strings.Contains(lines, test.logged)
+		if (test.logged == "") != (lines == "") || (lines != "" && !names) || strings.Contains(lines, words) {
+			t.Errorf("%s after %d %q: log = %s, want run, figure and %q", test.figure, test.status, test.answer, lines, test.logged)
+		}
 	}
 }
 

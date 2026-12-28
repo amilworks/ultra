@@ -881,23 +881,14 @@ func (s *MemoryStore) ApplyGeneratedThreadTitle(ctx context.Context, input domai
 	return thread, nil
 }
 
-func (s *MemoryStore) ListThreads(ctx context.Context, limit int, offset int, status string) (domain.ThreadListPage, error) {
-	_ = ctx
-	return s.threadPage(limit, offset, status, func(domain.ThreadRecord) bool { return true }), nil
-}
-
 func (s *MemoryStore) ListThreadsForUser(ctx context.Context, userID string, limit int, offset int, status string) (domain.ThreadListPage, error) {
 	_ = ctx
-	return s.threadPage(limit, offset, status, func(thread domain.ThreadRecord) bool { return thread.UserID == userID }), nil
-}
-
-func (s *MemoryStore) threadPage(limit int, offset int, status string, include func(domain.ThreadRecord) bool) domain.ThreadListPage {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	status = strings.TrimSpace(status)
 	threads := make([]domain.ThreadRecord, 0, len(s.threads))
 	for _, thread := range s.threads {
-		if include(thread) && (status == "" || string(thread.Status) == status) {
+		if thread.UserID == userID && (status == "" || string(thread.Status) == status) {
 			threads = append(threads, thread)
 		}
 	}
@@ -907,7 +898,7 @@ func (s *MemoryStore) threadPage(limit int, offset int, status string, include f
 		TotalCount: len(threads),
 		Limit:      int(limit32(limit, threadPageSize)),
 		Offset:     max(offset, 0),
-	}
+	}, nil
 }
 
 func (s *MemoryStore) ListThreadMessages(ctx context.Context, threadID string) ([]domain.ThreadMessage, error) {
@@ -1099,6 +1090,9 @@ func (s *MemoryStore) ListRuns(ctx context.Context, input domain.RunListInput) (
 			continue
 		}
 		if input.Status != "" && string(run.Status) != input.Status {
+			continue
+		}
+		if input.Unfinished && run.Status.Finished() {
 			continue
 		}
 		if !strings.Contains(strings.ToLower(run.Goal), query) && !strings.Contains(strings.ToLower(run.RunID), query) {
@@ -2338,9 +2332,19 @@ func (s *MemoryStore) CreateResourceCollection(ctx context.Context, input domain
 	if collectionID == "" {
 		collectionID = domain.NewID("collection")
 	}
+	ownerUserID := strings.TrimSpace(input.OwnerUserID)
+	if ownerUserID == "" {
+		ownerUserID = "local-user"
+	}
 	parentCollectionID := strings.TrimSpace(input.ParentCollectionID)
-	if parentCollectionID != "" && s.collections[parentCollectionID].Status != "active" {
-		return domain.ResourceCollectionRecord{}, ErrNotFound
+	if parentCollectionID != "" {
+		parent, err := s.ownActiveCollectionLocked(parentCollectionID, ownerUserID, input.OwnerOrgID)
+		if err != nil {
+			return domain.ResourceCollectionRecord{}, err
+		}
+		if parent.CollectionType != "folder" {
+			return domain.ResourceCollectionRecord{}, ErrParentNotFolder
+		}
 	}
 	if _, exists := s.collections[collectionID]; exists {
 		return domain.ResourceCollectionRecord{}, ErrConflict
@@ -2353,10 +2357,6 @@ func (s *MemoryStore) CreateResourceCollection(ctx context.Context, input domain
 	updatedAt := input.UpdatedAt
 	if updatedAt.IsZero() {
 		updatedAt = createdAt
-	}
-	ownerUserID := strings.TrimSpace(input.OwnerUserID)
-	if ownerUserID == "" {
-		ownerUserID = "local-user"
 	}
 	collectionType := strings.ToLower(strings.TrimSpace(input.CollectionType))
 	if collectionType == "" {
@@ -2697,16 +2697,24 @@ func (s *MemoryStore) ListResourcesForUser(ctx context.Context, input domain.Res
 	return s.resourcePageLocked(files, input), nil
 }
 
-func (s *MemoryStore) ListResources(ctx context.Context, limit int, offset int) ([]domain.ResourceRecord, error) {
-	_ = ctx
+// ListResources pages through the files of everybody by id, so that none is missed while others come and go.
+func (s *MemoryStore) ListResources(_ context.Context, afterResourceID string, limit int) ([]domain.ResourceRecord, error) {
+	all := func(domain.ResourceRecord) bool { return true }
+	return s.resourcesAfter(afterResourceID, all, limit, resourceScanPageSize), nil
+}
+
+// resourcesAfter returns the next wanted files in the order of their ids.
+func (s *MemoryStore) resourcesAfter(id string, wanted func(domain.ResourceRecord) bool, limit int, fallback int) []domain.ResourceRecord {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	resources := make([]domain.ResourceRecord, 0, len(s.resources))
+	resources := []domain.ResourceRecord{}
 	for _, resource := range s.resources {
-		resources = append(resources, resourceWithNormalizedTags(resource))
+		if resource.ResourceID > id && wanted(resource) {
+			resources = append(resources, resourceWithNormalizedTags(resource))
+		}
 	}
-	sortResourcesNewestFirst(resources)
-	return pageOf(resources, limit, offset, resourceScanPageSize), nil
+	slices.SortFunc(resources, func(a, b domain.ResourceRecord) int { return strings.Compare(a.ResourceID, b.ResourceID) })
+	return pageOf(resources, limit, 0, fallback)
 }
 
 func sortResourcesNewestFirst(resources []domain.ResourceRecord) {
@@ -2718,24 +2726,15 @@ func sortResourcesNewestFirst(resources []domain.ResourceRecord) {
 // ListResourceLifecycleFenceCandidates pages terminal and restorable deletion
 // states by immutable resource ID. Startup reconciliation uses this to backfill
 // publication fences for rows created before lifecycle fencing existed.
-func (s *MemoryStore) ListResourceLifecycleFenceCandidates(ctx context.Context, afterResourceID string, limit int) ([]domain.ResourceRecord, error) {
-	_ = ctx
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	resources := []domain.ResourceRecord{}
-	for _, resource := range s.resources {
-		if resource.ResourceID <= afterResourceID {
-			continue
-		}
+func (s *MemoryStore) ListResourceLifecycleFenceCandidates(_ context.Context, afterResourceID string, limit int) ([]domain.ResourceRecord, error) {
+	goneOrGoing := func(resource domain.ResourceRecord) bool {
 		switch strings.TrimSpace(resource.Status) {
 		case domain.ResourceStatusDeleted, domain.ResourceStatusPurging, domain.ResourceStatusRetentionBlocked:
-			resources = append(resources, resourceWithNormalizedTags(resource))
+			return true
 		}
+		return false
 	}
-	sort.Slice(resources, func(i, j int) bool {
-		return resources[i].ResourceID < resources[j].ResourceID
-	})
-	return pageOf(resources, limit, 0, lifecycleFencePageSize), nil
+	return s.resourcesAfter(afterResourceID, goneOrGoing, limit, lifecycleFencePageSize), nil
 }
 
 func (s *MemoryStore) GetResourceLifecycleStatus(ctx context.Context, resourceID string) (string, bool, error) {
@@ -2749,7 +2748,7 @@ func (s *MemoryStore) GetResourceLifecycleStatus(ctx context.Context, resourceID
 	return strings.TrimSpace(resource.Status), true, nil
 }
 
-func (s *MemoryStore) SoftDeleteResourceForUserWithEvent(
+func (s *MemoryStore) SoftDeleteResourceForUser(
 	ctx context.Context,
 	input domain.ResourceLifecycleMutationInput,
 ) (domain.ResourceLifecycleMutationResult, error) {
@@ -2781,7 +2780,7 @@ func (s *MemoryStore) SoftDeleteResourceForUserWithEvent(
 	return domain.ResourceLifecycleMutationResult{Resource: resourceWithNormalizedTags(resource), Event: event}, nil
 }
 
-func (s *MemoryStore) RestoreResourceForUserWithEvent(
+func (s *MemoryStore) RestoreResourceForUser(
 	ctx context.Context,
 	input domain.ResourceLifecycleMutationInput,
 ) (domain.ResourceLifecycleMutationResult, error) {

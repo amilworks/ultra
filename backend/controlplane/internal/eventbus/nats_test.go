@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
+	"net/url"
 	"os"
 	"regexp"
 	"sort"
@@ -615,6 +618,138 @@ func TestNATSBusRefusesAJobLargerThanTheServerAccepts(t *testing.T) {
 	if err := bus.PublishJob(ctx, Job{RunID: "run-fits", Goal: strings.Repeat("a", limit-1024)}); err != nil {
 		t.Fatalf("PublishJob below the limit: %v", err)
 	}
+}
+
+// natsRelay passes connections on to the test server, until it is cut.
+type natsRelay struct {
+	net.Listener
+	server string
+	mu     sync.Mutex
+	isCut  bool
+	open   []net.Conn
+}
+
+func newNATSRelay(t *testing.T) *natsRelay {
+	t.Helper()
+	server, err := url.Parse(testdb.NATSURL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := &natsRelay{Listener: listener, server: server.Host}
+	t.Cleanup(func() { _ = relay.Close() })
+	go func() {
+		for {
+			client, err := relay.Accept()
+			if err != nil {
+				return
+			}
+			relay.pass(client)
+		}
+	}()
+	return relay
+}
+
+func (r *natsRelay) pass(client net.Conn) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	server, err := net.Dial("tcp", r.server)
+	if err != nil || r.isCut {
+		_ = client.Close()
+		return
+	}
+	r.open = append(r.open, client, server)
+	go func() { _, _ = io.Copy(server, client) }()
+	go func() { _, _ = io.Copy(client, server) }()
+}
+
+func (r *natsRelay) cut(isCut bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.isCut = isCut
+	for _, conn := range r.open {
+		_ = conn.Close()
+	}
+	r.open = nil
+}
+
+func TestNATSBusWaitsOnlySoLongForNATS(t *testing.T) {
+	relay := newNATSRelay(t)
+	defer func(timeout time.Duration) { natsAnswerTimeout = timeout }(natsAnswerTimeout)
+	natsAnswerTimeout = 200 * time.Millisecond
+
+	ctx := context.Background()
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	stream := "ULTRA_TEST_AWAY_" + suffix
+	bus, err := NewNATSBus(ctx, NATSConfig{
+		URL:                   "nats://" + relay.Addr().String(),
+		Stream:                stream,
+		StreamMaxBytes:        64 << 20,
+		JobsSubject:           "ultra.test." + suffix + ".jobs",
+		ImageJobsSubject:      "ultra.test." + suffix + ".image.jobs",
+		TrainingJobsSubject:   "ultra.test." + suffix + ".training.jobs",
+		EventsSubject:         "ultra.test." + suffix + ".events",
+		CancelSubject:         "ultra.test." + suffix + ".cancel",
+		TrainingWorkerDurable: "trainer",
+	})
+	if err != nil {
+		t.Fatalf("NewNATSBus: %v", err)
+	}
+	defer bus.Close()
+	defer func() {
+		relay.cut(false)
+		_ = bus.js.DeleteStream(stream)
+	}()
+
+	relay.cut(true)
+	eventually := func(what string, happened func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(20 * time.Second); !happened(); time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal(what)
+			}
+		}
+	}
+	eventually("the client did not notice that NATS is away", bus.conn.IsReconnecting)
+
+	calls := map[string]func(context.Context) error{
+		"PublishJob":          func(ctx context.Context) error { return bus.PublishJob(ctx, Job{RunID: "run"}) },
+		"PublishImageJob":     func(ctx context.Context) error { return bus.PublishImageJob(ctx, ImageJob{JobID: "image"}) },
+		"PublishTrainingJob":  func(ctx context.Context) error { return bus.PublishTrainingJob(ctx, TrainingJob{JobID: "training"}) },
+		"PublishCancel":       func(ctx context.Context) error { return bus.PublishCancel(ctx, CancelSignal{RunID: "run"}) },
+		"TrainingJobsWaiting": func(ctx context.Context) error { _, err := bus.TrainingJobsWaiting(ctx); return err },
+		"QueueDiagnostics":    func(ctx context.Context) error { _, err := bus.QueueDiagnostics(ctx); return err },
+	}
+	timeRunsOut := func(ctx context.Context, name string, call func(context.Context) error) {
+		t.Helper()
+		ended := make(chan error, 1)
+		go func() { ended <- call(ctx) }()
+		select {
+		case err := <-ended:
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("%s while NATS is away = %v, want that its time ran out", name, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Errorf("%s still waits for NATS", name)
+		}
+	}
+	for name, call := range calls {
+		timeRunsOut(ctx, name, call)
+	}
+	natsAnswerTimeout = time.Hour
+	short, cancel := context.WithTimeout(ctx, time.Millisecond)
+	defer cancel()
+	timeRunsOut(short, "PublishJob for a caller with less time", calls["PublishJob"])
+
+	// The client keeps the messages: that one was not confirmed does not mean it is lost.
+	relay.cut(false)
+	eventually("the messages did not arrive when NATS was back", func() bool {
+		info, err := bus.js.StreamInfo(stream)
+		return err == nil && info.State.Msgs == 4
+	})
 }
 
 func TestNATSServerFileFitsTheDefaultStream(t *testing.T) {

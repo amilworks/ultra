@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -75,6 +76,222 @@ func TestV2AdminOverviewCountsUsageByTheHour(t *testing.T) {
 		if expected := cmp.Or(want[bucket.BucketStart], adminUsageBucket{BucketStart: bucket.BucketStart}); bucket != expected {
 			t.Errorf("hour = %+v, want %+v", bucket, expected)
 		}
+	}
+}
+
+func getJSON(t *testing.T, router http.Handler, path string, answer any) {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+	if err := json.Unmarshal(rec.Body.Bytes(), answer); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("%s = %d %s", path, rec.Code, rec.Body)
+	}
+}
+
+// Time stands still in this test except where it sleeps, so every figure is exact.
+func TestV2AdminOverviewAddsUpAllUsers(t *testing.T) {
+	t.Parallel()
+	inBubble(t, func(t *testing.T) {
+		ctx := t.Context()
+		mem := store.NewMemoryStore()
+		router := NewRouter(ServerDeps{Runs: runcontrol.NewService(mem, eventbus.NewMemoryBus()), Store: mem})
+		const day = 24 * time.Hour
+		must := func(err error) {
+			t.Helper()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		account := func(input domain.CreateUserInput) {
+			t.Helper()
+			_, err := mem.CreateUser(ctx, input)
+			must(err)
+		}
+		chat := func(user string, roles ...string) string {
+			t.Helper()
+			messages := []domain.ThreadMessage{}
+			for _, role := range roles {
+				messages = append(messages, domain.ThreadMessage{Role: role, Content: "text"})
+			}
+			thread, err := mem.CreateThread(ctx, domain.CreateThreadInput{UserID: user, InitialMessages: messages})
+			must(err)
+			return thread.ThreadID
+		}
+		run := func(user, threadID string, status domain.RunStatus) string {
+			t.Helper()
+			run, err := mem.CreateRun(ctx, domain.CreateRunInput{ThreadID: threadID, UserID: user, Goal: "count"})
+			must(err)
+			time.Sleep(time.Millisecond)
+			_, err = mem.UpdateRunStatus(ctx, run.RunID, status, "", "")
+			must(err)
+			return run.RunID
+		}
+
+		var empty map[string]any
+		getJSON(t, router, "/v2/admin/issues", &empty)
+		if issues, ok := empty["issues"].([]any); !ok || len(issues) != 0 || empty["count"] != 0.0 {
+			t.Errorf("without a run the issues are %v, want an empty list", empty)
+		}
+
+		// ada has an account and works, ben works without one, cyd has only just come, dan has only a file.
+		account(domain.CreateUserInput{UserID: "ada", Email: "ada@example.org", Role: "researcher"})
+		signedUp := domain.Now()
+		run("ada", chat("ada", "user", "assistant"), domain.RunStatusSucceeded)
+		time.Sleep(20 * day)
+		bens := chat("ben", "user")
+		run("ben", bens, domain.RunStatusFailed)
+		time.Sleep(17 * day)
+		adas := chat("ada", "user")
+		adaFailed := run("ada", adas, domain.RunStatusFailed)
+		time.Sleep(3*day - 2*time.Hour)
+		stalled := run("ada", adas, domain.RunStatusRunning)
+		time.Sleep(time.Hour)
+		run("ada", adas, domain.RunStatusSucceeded)
+		time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(1509 * time.Millisecond)))
+		benFailed := run("ben", bens, domain.RunStatusFailed)      // ends at .51 seconds
+		benFailedAgain := run("ben", bens, domain.RunStatusFailed) // at .511, which is later, but not as text
+		account(domain.CreateUserInput{UserID: "cyd"})
+		chat("cyd")
+		_, err := mem.UpsertResource(ctx, domain.UpsertResourceInput{ResourceID: "f", OriginalName: "f", OwnerUserID: "dan", SizeBytes: 7})
+		must(err)
+		time.Sleep(time.Hour) // the first work is now 40 days old
+		run("ada", adas, domain.RunStatusRunning)
+		lastWork := domain.Now()
+		accounts, err := mem.ListUsers(ctx, 100, "") // the router makes some as well
+		must(err)
+
+		var overview adminOverviewResponse
+		getJSON(t, router, "/v2/admin/overview?top_users=1&issue_limit=1", &overview)
+		if want := (adminPlatformKPIs{
+			TotalUsers: len(accounts) + 2, ActiveUsers24h: 3,
+			TotalConversations: 4, ConversationsStarted24h: 1, AvgMessagesPerConversation: 1, TotalMessages: 4,
+			TotalRuns: 8, RunsLast24h: 5, SuccessRateLast24h: 0.2, RunningRuns: 2, StaleRunningRuns: 1, FailedRuns24h: 2,
+			TotalUploads: 1, TotalStorageBytes: 7,
+		}); overview.KPIs != want {
+			t.Errorf("kpis = %+v\nwant %+v", overview.KPIs, want)
+		}
+		if want := []adminActivityPeriod{
+			{Label: "Daily", Window: "24h", ActiveUsers: 2, Runs: 5, FailedRuns: 2},
+			{Label: "Weekly", Window: "7d", ActiveUsers: 2, Runs: 6, FailedRuns: 3, Messages: 1, UserMessages: 1},
+			{Label: "Monthly", Window: "30d", ActiveUsers: 2, Runs: 7, FailedRuns: 4, Messages: 2, UserMessages: 2},
+			{Label: "Total", Window: "all", ActiveUsers: 2, Runs: 8, FailedRuns: 4, Messages: 4, UserMessages: 3, AssistantMessages: 1},
+		}; !slices.Equal(overview.Activity, want) {
+			t.Errorf("activity = %+v\nwant %+v", overview.Activity, want)
+		}
+		if hour, want := overview.UsageLast24h[22], (adminUsageBucket{
+			BucketStart: overview.UsageLast24h[22].BucketStart, RunsTotal: 3, RunsSucceeded: 1, RunsFailed: 2, Uploads: 1, NewUsers: 1,
+		}); hour != want {
+			t.Errorf("an hour ago = %+v, want %+v", hour, want)
+		}
+
+		var people adminUserListResponse
+		getJSON(t, router, "/v2/admin/users", &people)
+		var ids []string
+		for _, user := range people.Users {
+			ids = append(ids, user.UserID)
+		}
+		want := []string{"cyd", "dan"} // and the accounts of the router
+		for _, account := range accounts {
+			if account.UserID != "ada" && account.UserID != "cyd" {
+				want = append(want, account.UserID)
+			}
+		}
+		slices.Sort(want)
+		want = append([]string{"ada", "ben"}, want...) // the most runs first
+		if !slices.Equal(ids, want) || people.Count != len(want) {
+			t.Fatalf("%d users = %v, want %v", people.Count, ids, want)
+		}
+		ada, active := people.Users[0], lastWork.Format(time.RFC3339Nano)
+		if ada.LastActivityAt == nil || *ada.LastActivityAt != active {
+			t.Errorf("ada = %+v, want the last activity at %s", ada, active)
+		}
+		ada.LastActivityAt = nil
+		if want := (adminUserSummary{
+			UserID: "ada", Email: "ada@example.org", Role: "researcher", Status: "active", CreatedAt: signedUp.Format(time.RFC3339Nano),
+			Conversations: 2, Messages: 3, RunsTotal: 5, RunsRunning: 2, RunsFailed: 1, RunsSucceeded: 2,
+		}); ada != want {
+			t.Errorf("ada = %+v\nwant %+v", ada, want)
+		}
+		if len(overview.TopUsers) != 1 || overview.TopUsers[0].UserID != "ada" {
+			t.Errorf("top users = %+v, want ada", overview.TopUsers)
+		}
+
+		var issues adminIssueListResponse
+		getJSON(t, router, "/v2/admin/issues?limit=4", &issues)
+		var latest []string
+		for _, issue := range issues.Issues {
+			latest = append(latest, issue.IssueType+" "+issue.RunID)
+		}
+		wantIssues := []string{"failed_run " + benFailedAgain, "failed_run " + benFailed, "stalled_run " + stalled, "failed_run " + adaFailed}
+		if !slices.Equal(latest, wantIssues) || issues.Count != 5 {
+			t.Errorf("the last of %d issues = %v, want %v", issues.Count, latest, wantIssues)
+		}
+		if len(overview.RecentIssues) != 1 || overview.RecentIssues[0].RunID != benFailedAgain {
+			t.Errorf("recent issues = %+v, want the last one", overview.RecentIssues)
+		}
+	})
+}
+
+// Totals are counted: they stay right when there is more than a list may hold.
+func TestV2AdminOverviewCountsHoweverMuchThereIs(t *testing.T) {
+	ctx := t.Context()
+	pool := testdb.Pool(t)
+	if err := store.ApplyPostgresSchema(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	const many = 10_001
+	owner := domain.NewID("owner")
+	t.Cleanup(func() {
+		if _, err := pool.Exec(context.Background(), `DELETE FROM control_threads WHERE user_id = $1`, owner); err != nil {
+			t.Error(err)
+		}
+	})
+	for _, seed := range []string{
+		`INSERT INTO control_threads (thread_id, user_id, status, created_at, updated_at)
+SELECT $1 || '-chat-' || i, $1, 'active', now(), now() FROM generate_series(1, $2::int) i`,
+		`INSERT INTO control_runs (run_id, thread_id, user_id, goal, status, workflow_kind, created_at, updated_at)
+SELECT $1 || '-run-' || i, $1 || '-chat-' || i, $1, 'count', 'failed', 'deep_agents', now(), now() FROM generate_series(1, $2::int) i`,
+	} {
+		if _, err := pool.Exec(ctx, seed, owner, many); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db := store.NewPostgresStore(pool)
+	router := NewRouter(ServerDeps{Runs: runcontrol.NewService(db, eventbus.NewMemoryBus()), Store: db})
+
+	var people adminUserListResponse
+	getJSON(t, router, "/v2/admin/users?q="+owner, &people)
+	if user := people.Users[0]; user.Conversations != many || user.RunsTotal != many || user.RunsFailed != many {
+		t.Errorf("the user = %+v, want %d chats and failed runs", user, many)
+	}
+	// Other tests use the same database.
+	var overview adminOverviewResponse
+	getJSON(t, router, "/v2/admin/overview", &overview)
+	if kpis := overview.KPIs; kpis.TotalConversations < many || kpis.TotalRuns < many || kpis.FailedRuns24h < many {
+		t.Errorf("kpis = %+v, want at least %d chats and failed runs", kpis, many)
+	}
+	var issues adminIssueListResponse
+	getJSON(t, router, "/v2/admin/issues?limit=500", &issues)
+	if issues.Count < many || len(issues.Issues) != 500 {
+		t.Errorf("%d issues, %d listed, want at least %d and 500", issues.Count, len(issues.Issues), many)
+	}
+}
+
+// noBacklogStore cannot sum up the storage of deleted files.
+type noBacklogStore struct{ *store.MemoryStore }
+
+func (noBacklogStore) RetentionBacklog(context.Context, time.Time) (domain.ResourceRetentionBacklog, error) {
+	return domain.ResourceRetentionBacklog{}, errors.New("no answer from the database")
+}
+
+func TestV2AdminOverviewFailsWithoutTheStorageBacklog(t *testing.T) {
+	t.Parallel()
+	mem := store.NewMemoryStore()
+	router := NewRouter(ServerDeps{Runs: runcontrol.NewService(mem, eventbus.NewMemoryBus()), Store: noBacklogStore{mem}})
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v2/admin/overview", nil))
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("overview = %d %s, want 500", rec.Code, rec.Body)
 	}
 }
 

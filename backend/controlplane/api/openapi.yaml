@@ -17,17 +17,6 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthResponse"
-  /v1/config/public:
-    get:
-      operationId: getPublicConfig
-      security: []
-      responses:
-        "200":
-          description: Public config
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/PublicConfigResponse"
   /v2/health:
     get:
       operationId: getV2Health
@@ -98,6 +87,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AuthSessionResponse"
+        "502":
+          $ref: "#/components/responses/BisqueFailed"
   /v2/auth/logout:
     post:
       operationId: logoutV2Bisque
@@ -449,6 +440,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2ResourceCollectionResponse"
+        "400":
+          description: The name is missing, the type is unknown, or the parent is not a folder
+        "404":
+          description: Parent collection not found for this owner
     get:
       operationId: listV2ResourceCollections
       parameters:
@@ -724,25 +719,27 @@ paths:
         - name: descriptor
           in: query
           required: false
-          description: Repeated scientific descriptor filters. All supplied descriptors must match resource labels, tags, extracted descriptors, captions, or summaries.
+          description: Repeated scientific descriptor filters. At most eight, and each must be a tag or part of a text that describes the resource, such as its label, descriptors, diagnosis, modality, or species.
           style: form
           explode: true
           schema:
             type: array
+            maxItems: 8
             items: { type: string }
         - name: descriptors
           in: query
           required: false
-          description: Comma-separated scientific descriptor filters. All supplied descriptors must match resource labels, tags, extracted descriptors, captions, or summaries.
+          description: Comma-separated scientific descriptor filters. At most eight, and each must be a tag or part of a text that describes the resource, such as its label, descriptors, diagnosis, modality, or species.
           schema: { type: string }
         - name: metadata_filter
           in: query
           required: false
-          description: Repeated structured metadata filters in path:operator:value form. Supported operators are eq, contains, exists, lt, lte, gt, and gte.
+          description: Repeated structured metadata filters in path:operator:value form. Supported operators are eq, contains, exists, lt, lte, gt, and gte. At most eight.
           style: form
           explode: true
           schema:
             type: array
+            maxItems: 8
             items: { type: string }
         - name: created_after
           in: query
@@ -2525,6 +2522,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2NotConfiguredResponse"
+        "502":
+          $ref: "#/components/responses/BisqueFailed"
   /v2/bisque/search:
     post:
       operationId: searchBisqueResources
@@ -2597,6 +2596,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2NotConfiguredResponse"
+        "502":
+          $ref: "#/components/responses/BisqueFailed"
   /v2/bisque/dataset-members:
     post:
       operationId: getBisqueDatasetMembers
@@ -2658,18 +2659,14 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2APIErrorResponse"
-        "502":
-          description: BisQue rejected or failed the upstream request
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2APIErrorResponse"
         "501":
           description: BisQue integration is not configured
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2BisqueNotConfiguredResponse"
+        "502":
+          $ref: "#/components/responses/BisqueFailed"
   /v2/bisque/image-annotations:
     post:
       operationId: getBisqueImageAnnotations
@@ -2731,18 +2728,14 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2APIErrorResponse"
-        "502":
-          description: BisQue rejected or failed the upstream request
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2APIErrorResponse"
         "501":
           description: BisQue integration is not configured
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2BisqueNotConfiguredResponse"
+        "502":
+          $ref: "#/components/responses/BisqueFailed"
   /v2/bisque/dataset-annotations:
     post:
       operationId: getBisqueDatasetAnnotations
@@ -2804,18 +2797,14 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2APIErrorResponse"
-        "502":
-          description: BisQue rejected or failed the upstream request
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/V2APIErrorResponse"
         "501":
           description: BisQue integration is not configured
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2BisqueNotConfiguredResponse"
+        "502":
+          $ref: "#/components/responses/BisqueFailed"
   /v2/bisque/module-run:
     post:
       operationId: getBisqueModuleRun
@@ -2850,6 +2839,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2NotConfiguredResponse"
+        "502":
+          $ref: "#/components/responses/BisqueFailed"
   /v2/bisque/download:
     post:
       operationId: downloadBisqueResources
@@ -2882,6 +2873,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2NotConfiguredResponse"
+        "502":
+          $ref: "#/components/responses/BisqueFailed"
   /v2/bisque/upload:
     post:
       operationId: uploadBisqueOutputs
@@ -2920,6 +2913,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2NotConfiguredResponse"
+        "502":
+          $ref: "#/components/responses/BisqueFailed"
   /v2/bisque/datasets:
     post:
       operationId: createBisqueDataset
@@ -2951,6 +2946,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2NotConfiguredResponse"
+        "502":
+          $ref: "#/components/responses/BisqueFailed"
   /v2/bisque/push:
     post:
       operationId: pushResourcesToBisque
@@ -2989,6 +2986,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2NotConfiguredResponse"
+        "502":
+          $ref: "#/components/responses/BisqueFailed"
   /v2/bisque/unlink:
     post:
       operationId: unlinkBisqueAccount
@@ -3399,23 +3398,25 @@ paths:
           schema: { type: string }
         - name: descriptor
           in: query
-          description: Repeated scientific descriptor filters. All supplied descriptors must match resource labels, tags, extracted descriptors, captions, or summaries.
+          description: Repeated scientific descriptor filters. At most eight, and each must be a tag or part of a text that describes the resource, such as its label, descriptors, diagnosis, modality, or species.
           style: form
           explode: true
           schema:
             type: array
+            maxItems: 8
             items: { type: string }
         - name: descriptors
           in: query
-          description: Comma-separated scientific descriptor filters. All supplied descriptors must match resource labels, tags, extracted descriptors, captions, or summaries.
+          description: Comma-separated scientific descriptor filters. At most eight, and each must be a tag or part of a text that describes the resource, such as its label, descriptors, diagnosis, modality, or species.
           schema: { type: string }
         - name: metadata_filter
           in: query
-          description: Repeated structured metadata filters in path:operator:value form. Supported operators are eq, contains, exists, lt, lte, gt, and gte.
+          description: Repeated structured metadata filters in path:operator:value form. Supported operators are eq, contains, exists, lt, lte, gt, and gte. At most eight.
           style: form
           explode: true
           schema:
             type: array
+            maxItems: 8
             items: { type: string }
         - name: created_after
           in: query
@@ -5263,6 +5264,13 @@ paths:
         "409": { description: The version is not the active one }
 components:
   responses:
+    BisqueFailed:
+      description: >-
+        BisQue refused the request, which upstream_status tells, or it could not be reached or gave no answer that can
+        be used
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
     ResourceQuotaExceeded:
       description: The files do not fit into what the person, the organization or the project may keep
       content:
@@ -7021,7 +7029,10 @@ components:
           additionalProperties:
             type: integer
             minimum: 0
-        inaccessible: { type: integer, minimum: 0 }
+        inaccessible:
+          type: integer
+          minimum: 0
+          description: Images that BisQue does not let this account read. images_checked leaves them out.
         truncated: { type: boolean }
         annotated_images:
           type: array

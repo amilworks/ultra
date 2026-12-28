@@ -25,7 +25,7 @@ type reviewContractStore interface {
 	ListTrainingReviewFrames(context.Context, string, string, int, int) ([]domain.TrainingReviewFrame, error)
 	UpdateTrainingReviewFrame(context.Context, domain.UpdateTrainingReviewInput) (domain.TrainingReviewReceipt, error)
 	UpsertResource(context.Context, domain.UpsertResourceInput) (domain.ResourceRecord, error)
-	SoftDeleteResourceForUserWithEvent(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
+	SoftDeleteResourceForUser(context.Context, domain.ResourceLifecycleMutationInput) (domain.ResourceLifecycleMutationResult, error)
 }
 
 func TestMemoryTrainingReviewContract(t *testing.T) { trainingReviewContract(t, NewMemoryStore()) }

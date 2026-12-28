@@ -26,7 +26,6 @@ type Store interface {
 	ApplyGeneratedThreadTitle(context.Context, domain.ApplyGeneratedThreadTitleInput) (domain.ThreadRecord, error)
 	GetThread(context.Context, string) (domain.ThreadRecord, error)
 	GetThreadForUser(context.Context, string, string) (domain.ThreadRecord, error)
-	ListThreads(context.Context, int, int, string) (domain.ThreadListPage, error)
 	ListThreadsForUser(context.Context, string, int, int, string) (domain.ThreadListPage, error)
 	ListThreadMessages(context.Context, string) ([]domain.ThreadMessage, error)
 	ListThreadMessagesForUser(context.Context, string, string) ([]domain.ThreadMessage, error)
@@ -526,9 +525,12 @@ func runJobDispatched(run domain.RunRecord) bool {
 	}
 }
 
+// markRunJobDispatched stores that the queue has the run. The run goes on without the mark:
+// at worst it is sent again, and then still only one worker gets its lease.
 func (s *Service) markRunJobDispatched(ctx context.Context, run domain.RunRecord) domain.RunRecord {
 	marked, err := s.store.MarkRunDispatched(ctx, run.RunID, domain.Now())
 	if err != nil {
+		slog.WarnContext(ctx, "run sent, but not marked as sent, it may be sent again", "run_id", run.RunID, "error", err)
 		return run
 	}
 	return marked

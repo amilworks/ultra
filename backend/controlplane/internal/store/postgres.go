@@ -997,34 +997,6 @@ func (s *PostgresStore) ApplyGeneratedThreadTitle(ctx context.Context, input dom
 	return thread, nil
 }
 
-func (s *PostgresStore) ListThreads(ctx context.Context, limit int, offset int, status string) (domain.ThreadListPage, error) {
-	resolvedLimit := limit32(limit, threadPageSize)
-	resolvedOffset := max(offset, 0)
-	resolvedStatus := strings.TrimSpace(status)
-	totalCount, err := s.queries.CountThreads(ctx, resolvedStatus)
-	if err != nil {
-		return domain.ThreadListPage{}, err
-	}
-	rows, err := s.queries.ListThreads(ctx, sqlc.ListThreadsParams{
-		Column1: resolvedStatus,
-		Limit:   resolvedLimit,
-		Offset:  int32(resolvedOffset),
-	})
-	if err != nil {
-		return domain.ThreadListPage{}, err
-	}
-	threads := make([]domain.ThreadRecord, 0, len(rows))
-	for _, row := range rows {
-		threads = append(threads, threadFromRow(row))
-	}
-	return domain.ThreadListPage{
-		Threads:    threads,
-		TotalCount: int(totalCount),
-		Limit:      int(resolvedLimit),
-		Offset:     resolvedOffset,
-	}, nil
-}
-
 func (s *PostgresStore) ListThreadsForUser(ctx context.Context, userID string, limit int, offset int, status string) (domain.ThreadListPage, error) {
 	resolvedLimit := limit32(limit, threadPageSize)
 	resolvedOffset := max(offset, 0)
@@ -1280,6 +1252,7 @@ func (s *PostgresStore) ListRuns(ctx context.Context, input domain.RunListInput)
 	rows, err := s.queries.ListRuns(ctx, sqlc.ListRunsParams{
 		UserID:     input.UserID,
 		Status:     input.Status,
+		Unfinished: input.Unfinished,
 		Query:      input.Query,
 		PageLimit:  limit32(input.Limit, threadPageSize),
 		PageOffset: offset32(input.Offset),
@@ -1742,6 +1715,82 @@ GROUP BY r.user_id
 	return stats, rows.Err()
 }
 
+// AdminUserThreadStats counts each user's conversations.
+func (s *PostgresStore) AdminUserThreadStats(ctx context.Context, since24h, since7d, since30d time.Time) ([]domain.AdminUserThreadStats, error) {
+	rows, err := s.pool.Query(ctx, `
+SELECT user_id,
+  count(*)::int,
+  count(*) FILTER (WHERE created_at >= $1)::int,
+  count(*) FILTER (WHERE created_at >= $2)::int,
+  count(*) FILTER (WHERE created_at >= $3)::int,
+  max(updated_at)
+FROM control_threads
+GROUP BY user_id
+`, timestamptz(since24h), timestamptz(since7d), timestamptz(since30d))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	stats := []domain.AdminUserThreadStats{}
+	for rows.Next() {
+		var stat domain.AdminUserThreadStats
+		if err := rows.Scan(
+			&stat.UserID,
+			&stat.Threads.Total, &stat.Threads.Last24h, &stat.Threads.Last7d, &stat.Threads.Last30d,
+			&stat.LastActivityAt,
+		); err != nil {
+			return nil, err
+		}
+		stat.LastActivityAt = stat.LastActivityAt.UTC()
+		stats = append(stats, stat)
+	}
+	return stats, rows.Err()
+}
+
+// AdminUserRunStats counts each user's runs.
+func (s *PostgresStore) AdminUserRunStats(ctx context.Context, since24h, since7d, since30d time.Time) ([]domain.AdminUserRunStats, error) {
+	rows, err := s.pool.Query(ctx, `
+SELECT user_id,
+  count(*)::int,
+  count(*) FILTER (WHERE created_at >= $1)::int,
+  count(*) FILTER (WHERE created_at >= $2)::int,
+  count(*) FILTER (WHERE created_at >= $3)::int,
+  count(*) FILTER (WHERE status = 'succeeded')::int,
+  count(*) FILTER (WHERE status = 'succeeded' AND created_at >= $1)::int,
+  count(*) FILTER (WHERE status = 'succeeded' AND created_at >= $2)::int,
+  count(*) FILTER (WHERE status = 'succeeded' AND created_at >= $3)::int,
+  count(*) FILTER (WHERE status = 'failed')::int,
+  count(*) FILTER (WHERE status = 'failed' AND created_at >= $1)::int,
+  count(*) FILTER (WHERE status = 'failed' AND created_at >= $2)::int,
+  count(*) FILTER (WHERE status = 'failed' AND created_at >= $3)::int,
+  count(*) FILTER (WHERE status NOT IN ('succeeded', 'failed', 'canceled'))::int,
+  max(updated_at)
+FROM control_runs
+GROUP BY user_id
+`, timestamptz(since24h), timestamptz(since7d), timestamptz(since30d))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	stats := []domain.AdminUserRunStats{}
+	for rows.Next() {
+		var stat domain.AdminUserRunStats
+		if err := rows.Scan(
+			&stat.UserID,
+			&stat.Runs.Total, &stat.Runs.Last24h, &stat.Runs.Last7d, &stat.Runs.Last30d,
+			&stat.Succeeded.Total, &stat.Succeeded.Last24h, &stat.Succeeded.Last7d, &stat.Succeeded.Last30d,
+			&stat.Failed.Total, &stat.Failed.Last24h, &stat.Failed.Last7d, &stat.Failed.Last30d,
+			&stat.Unfinished,
+			&stat.LastActivityAt,
+		); err != nil {
+			return nil, err
+		}
+		stat.LastActivityAt = stat.LastActivityAt.UTC()
+		stats = append(stats, stat)
+	}
+	return stats, rows.Err()
+}
+
 // AdminResourceStats aggregates resource-catalog accounting in the store,
 // replacing a 100k-row ListResources scan per admin request.
 func (s *PostgresStore) AdminResourceStats(ctx context.Context) (domain.AdminResourceStats, error) {
@@ -1801,6 +1850,30 @@ FROM control_resources WHERE created_at >= $1 GROUP BY 1 ORDER BY 1
 	for rows.Next() {
 		var hour domain.AdminHourCount
 		if err := rows.Scan(&hour.Hour, &hour.Count); err != nil {
+			return nil, err
+		}
+		hours = append(hours, hour)
+	}
+	return hours, rows.Err()
+}
+
+// AdminRunsByHour counts the runs that began since a time, hour by hour.
+func (s *PostgresStore) AdminRunsByHour(ctx context.Context, since time.Time) ([]domain.AdminHourRuns, error) {
+	rows, err := s.pool.Query(ctx, `
+SELECT date_trunc('hour', created_at AT TIME ZONE 'UTC') AS hour,
+  count(*)::int,
+  count(*) FILTER (WHERE status = 'succeeded')::int,
+  count(*) FILTER (WHERE status = 'failed')::int
+FROM control_runs WHERE created_at >= $1 GROUP BY 1 ORDER BY 1
+`, timestamptz(since))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	hours := []domain.AdminHourRuns{}
+	for rows.Next() {
+		var hour domain.AdminHourRuns
+		if err := rows.Scan(&hour.Hour, &hour.Runs, &hour.Succeeded, &hour.Failed); err != nil {
 			return nil, err
 		}
 		hours = append(hours, hour)
@@ -3161,13 +3234,14 @@ func (s *PostgresStore) ListResourcesForUser(ctx context.Context, input domain.R
 	}, input)
 }
 
-func (s *PostgresStore) ListResources(ctx context.Context, limit int, offset int) ([]domain.ResourceRecord, error) {
+// ListResources pages through the files of everybody by id, so that none is missed while others come and go.
+func (s *PostgresStore) ListResources(ctx context.Context, afterResourceID string, limit int) ([]domain.ResourceRecord, error) {
 	rows, err := s.queries.ListResources(ctx, sqlc.ListResourcesParams{
-		Limit:  limit32(limit, resourceScanPageSize),
-		Offset: offset32(offset),
+		AfterResourceID: afterResourceID,
+		PageLimit:       limit32(limit, resourceScanPageSize),
 	})
 	if err != nil {
-		return nil, err
+		return nil, mapPgError(err)
 	}
 	resources := make([]domain.ResourceRecord, 0, len(rows))
 	for _, row := range rows {
@@ -3234,12 +3308,18 @@ func (s *PostgresStore) CreateResourceCollection(ctx context.Context, input doma
 	var collection domain.ResourceCollectionRecord
 	err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
 		if parentID != "" {
-			// The foreign key is content with a deleted folder: it keeps its row.
+			// The foreign key is content with any folder, also a deleted one: it keeps its row.
+			var parentType string
 			if err := tx.QueryRow(ctx, `
-SELECT collection_id FROM control_resource_collections
-WHERE collection_id = $1 AND status = 'active'
-FOR SHARE`, parentID).Scan(&parentID); err != nil {
+SELECT c.collection_type FROM control_resource_collections c
+WHERE c.collection_id = @collection_id AND c.status = 'active' AND `+collectionOwnedSQL+`
+FOR SHARE`, pgx.StrictNamedArgs{
+				"collection_id": parentID, "user_id": ownerUserID, "org_id": strings.TrimSpace(input.OwnerOrgID),
+			}).Scan(&parentType); err != nil {
 				return err
+			}
+			if parentType != "folder" {
+				return ErrParentNotFolder
 			}
 		}
 		collection, err = scanCollection(tx.QueryRow(ctx, `
@@ -3649,7 +3729,7 @@ SELECT EXISTS (
 	}, collectionResourceFilter(input))
 }
 
-func (s *PostgresStore) SoftDeleteResourceForUserWithEvent(
+func (s *PostgresStore) SoftDeleteResourceForUser(
 	ctx context.Context,
 	input domain.ResourceLifecycleMutationInput,
 ) (domain.ResourceLifecycleMutationResult, error) {
@@ -3685,7 +3765,7 @@ func (s *PostgresStore) SoftDeleteResourceForUserWithEvent(
 	return result, nil
 }
 
-func (s *PostgresStore) RestoreResourceForUserWithEvent(
+func (s *PostgresStore) RestoreResourceForUser(
 	ctx context.Context,
 	input domain.ResourceLifecycleMutationInput,
 ) (domain.ResourceLifecycleMutationResult, error) {

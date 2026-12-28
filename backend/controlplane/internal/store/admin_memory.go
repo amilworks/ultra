@@ -65,6 +65,53 @@ func (s *MemoryStore) AdminUserEventStats(ctx context.Context, since24h, since7d
 	return slices.Collect(maps.Values(users)), nil
 }
 
+// AdminUserThreadStats counts each user's conversations.
+func (s *MemoryStore) AdminUserThreadStats(ctx context.Context, since24h, since7d, since30d time.Time) ([]domain.AdminUserThreadStats, error) {
+	_ = ctx
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	windows := adminWindows{since24h, since7d, since30d}
+	users := map[string]domain.AdminUserThreadStats{}
+	for _, thread := range s.threads {
+		stats := users[thread.UserID]
+		stats.UserID = thread.UserID
+		windows.count(&stats.Threads, thread.CreatedAt)
+		if thread.UpdatedAt.After(stats.LastActivityAt) {
+			stats.LastActivityAt = thread.UpdatedAt
+		}
+		users[thread.UserID] = stats
+	}
+	return slices.Collect(maps.Values(users)), nil
+}
+
+// AdminUserRunStats counts each user's runs.
+func (s *MemoryStore) AdminUserRunStats(ctx context.Context, since24h, since7d, since30d time.Time) ([]domain.AdminUserRunStats, error) {
+	_ = ctx
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	windows := adminWindows{since24h, since7d, since30d}
+	users := map[string]domain.AdminUserRunStats{}
+	for _, run := range s.runs {
+		stats := users[run.UserID]
+		stats.UserID = run.UserID
+		windows.count(&stats.Runs, run.CreatedAt)
+		switch run.Status {
+		case domain.RunStatusSucceeded:
+			windows.count(&stats.Succeeded, run.CreatedAt)
+		case domain.RunStatusFailed:
+			windows.count(&stats.Failed, run.CreatedAt)
+		}
+		if !run.Status.Finished() {
+			stats.Unfinished++
+		}
+		if run.UpdatedAt.After(stats.LastActivityAt) {
+			stats.LastActivityAt = run.UpdatedAt
+		}
+		users[run.UserID] = stats
+	}
+	return slices.Collect(maps.Values(users)), nil
+}
+
 // adminWindows holds the starts of the last 24 hours, 7 days and 30 days.
 type adminWindows struct{ since24h, since7d, since30d time.Time }
 
@@ -135,6 +182,31 @@ func (s *MemoryStore) AdminUploadsByHour(ctx context.Context, since time.Time) (
 		hours = append(hours, domain.AdminHourCount{Hour: hour, Count: counts[hour]})
 	}
 	return hours, nil
+}
+
+// AdminRunsByHour counts the runs that began since a time, hour by hour.
+func (s *MemoryStore) AdminRunsByHour(ctx context.Context, since time.Time) ([]domain.AdminHourRuns, error) {
+	_ = ctx
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	hours := map[time.Time]domain.AdminHourRuns{}
+	for _, run := range s.runs {
+		if run.CreatedAt.Before(since) {
+			continue
+		}
+		at := run.CreatedAt.UTC().Truncate(time.Hour)
+		hour := hours[at]
+		hour.Hour = at
+		hour.Runs++
+		switch run.Status {
+		case domain.RunStatusSucceeded:
+			hour.Succeeded++
+		case domain.RunStatusFailed:
+			hour.Failed++
+		}
+		hours[at] = hour
+	}
+	return slices.SortedFunc(maps.Values(hours), func(a, b domain.AdminHourRuns) int { return a.Hour.Compare(b.Hour) }), nil
 }
 
 // AdminToolUsage counts, for each tool, the runs that called it since a time. The most

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
@@ -27,10 +26,6 @@ var (
 // or their worker, oldest first, and gives up those that were tried too often.
 // Several control planes may do this at the same time.
 func RecoverTrainingJobs(ctx context.Context, jobs TrainingRecoveryStore, queue eventbus.TrainingJobQueue, uploadRoot string, limit int) error {
-	// Without a deadline NATS can keep a caller waiting for good.
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
-
 	var open []domain.TrainingJobRecord
 	for _, status := range []string{"running", "queued"} {
 		listed, err := jobs.ListTrainingJobs(ctx, "", status, limit)

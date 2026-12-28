@@ -312,7 +312,7 @@ func TestAnAnswerOfTheDatabaseThatGotLost(t *testing.T) {
 	if err := files.Recover(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	page, err := mem.ListResources(context.Background(), 10, 0)
+	page, err := mem.ListResources(context.Background(), "", 10)
 	if err != nil || len(page) != 2 {
 		t.Fatalf("catalog = %+v, %v, want both files", page, err)
 	}

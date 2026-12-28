@@ -1,9 +1,11 @@
 package runcontrol
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -3537,6 +3539,32 @@ func TestServiceCreateRunIdempotentRetryReconcilesStoredDispatchFailureEvent(t *
 	}
 }
 
+// The queue has the run, so it goes on; the log says that recovery may send it again.
+func TestServiceCreateRunGoesOnWhenTheSentRunCannotBeMarked(t *testing.T) {
+	var log bytes.Buffer
+	defer slog.SetDefault(slog.Default())
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	ctx := t.Context()
+	bus := eventbus.NewMemoryBus()
+	service := NewService(unmarkableRunStore{store.NewMemoryStore()}, bus)
+	thread, err := service.CreateThread(ctx, CreateThreadRequest{UserID: "user-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRun(ctx, CreateRunRequest{ThreadID: thread.ThreadID, UserID: "user-1", Goal: "count"})
+	if err != nil || run.Status != domain.RunStatusQueued {
+		t.Fatalf("CreateRun = %+v, %v, want a queued run", run, err)
+	}
+	if job := <-bus.Jobs(); job.RunID != run.RunID {
+		t.Errorf("sent %q, want %q", job.RunID, run.RunID)
+	}
+	for _, part := range []string{"level=WARN", run.RunID, "the store is away"} {
+		if !strings.Contains(log.String(), part) {
+			t.Errorf("the log says %q, want %q in it", log.String(), part)
+		}
+	}
+}
+
 func TestServiceCreateRunStillDispatchesWhenAcceptedFanoutFails(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -4584,6 +4612,12 @@ func (s *failOnceStatusStore) CompleteRun(ctx context.Context, input domain.Comp
 		return domain.RunRecord{}, s.err
 	}
 	return s.MemoryStore.CompleteRun(ctx, input)
+}
+
+type unmarkableRunStore struct{ *store.MemoryStore }
+
+func (unmarkableRunStore) MarkRunDispatched(context.Context, string, time.Time) (domain.RunRecord, error) {
+	return domain.RunRecord{}, errors.New("the store is away")
 }
 
 type failingAppendEventStore struct {

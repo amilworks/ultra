@@ -104,7 +104,7 @@ func TestHealthAndPublicConfig(t *testing.T) {
 		t.Fatalf("health response must include ts")
 	}
 
-	configReq := httptest.NewRequest(http.MethodGet, "/v1/config/public", nil)
+	configReq := httptest.NewRequest(http.MethodGet, "/v2/config/public", nil)
 	configRec := httptest.NewRecorder()
 	router.ServeHTTP(configRec, configReq)
 
@@ -163,42 +163,38 @@ func TestPublicConfigIncludesBisqueProductionLinks(t *testing.T) {
 		}),
 	})
 
-	for _, path := range []string{"/v1/config/public", "/v2/config/public"} {
-		t.Run(path, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, path, nil)
-			rec := httptest.NewRecorder()
-			router.ServeHTTP(rec, req)
+	req := httptest.NewRequest(http.MethodGet, "/v2/config/public", nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
 
-			if rec.Code != http.StatusOK {
-				t.Fatalf("config status = %d, want 200 body=%s", rec.Code, rec.Body.String())
-			}
-			var config map[string]any
-			if err := json.Unmarshal(rec.Body.Bytes(), &config); err != nil {
-				t.Fatalf("decode config: %v", err)
-			}
-			if config["bisque_root"] != "https://bisque2.ece.ucsb.edu" {
-				t.Fatalf("bisque_root = %#v", config["bisque_root"])
-			}
-			if config["bisque_browser_url"] != "https://bisque2.ece.ucsb.edu/client_service/" {
-				t.Fatalf("bisque_browser_url = %#v", config["bisque_browser_url"])
-			}
-			links, ok := config["bisque_urls"].(map[string]any)
-			if !ok {
-				t.Fatalf("bisque_urls = %#v, want object", config["bisque_urls"])
-			}
-			if links["home"] != "https://bisque2.ece.ucsb.edu/client_service/" {
-				t.Fatalf("home link = %#v", links["home"])
-			}
-			if links["images"] != "https://bisque2.ece.ucsb.edu/client_service/browser?resource=/data_service/image" {
-				t.Fatalf("images link = %#v", links["images"])
-			}
-			if links["datasets"] != "https://bisque2.ece.ucsb.edu/client_service/browser?resource=/data_service/dataset" {
-				t.Fatalf("datasets link = %#v", links["datasets"])
-			}
-			if links["tables"] != "https://bisque2.ece.ucsb.edu/client_service/browser?resource=/data_service/table" {
-				t.Fatalf("tables link = %#v", links["tables"])
-			}
-		})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("config status = %d, want 200 body=%s", rec.Code, rec.Body.String())
+	}
+	var config map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &config); err != nil {
+		t.Fatalf("decode config: %v", err)
+	}
+	if config["bisque_root"] != "https://bisque2.ece.ucsb.edu" {
+		t.Fatalf("bisque_root = %#v", config["bisque_root"])
+	}
+	if config["bisque_browser_url"] != "https://bisque2.ece.ucsb.edu/client_service/" {
+		t.Fatalf("bisque_browser_url = %#v", config["bisque_browser_url"])
+	}
+	links, ok := config["bisque_urls"].(map[string]any)
+	if !ok {
+		t.Fatalf("bisque_urls = %#v, want object", config["bisque_urls"])
+	}
+	if links["home"] != "https://bisque2.ece.ucsb.edu/client_service/" {
+		t.Fatalf("home link = %#v", links["home"])
+	}
+	if links["images"] != "https://bisque2.ece.ucsb.edu/client_service/browser?resource=/data_service/image" {
+		t.Fatalf("images link = %#v", links["images"])
+	}
+	if links["datasets"] != "https://bisque2.ece.ucsb.edu/client_service/browser?resource=/data_service/dataset" {
+		t.Fatalf("datasets link = %#v", links["datasets"])
+	}
+	if links["tables"] != "https://bisque2.ece.ucsb.edu/client_service/browser?resource=/data_service/table" {
+		t.Fatalf("tables link = %#v", links["tables"])
 	}
 }
 
@@ -6356,7 +6352,7 @@ func TestV2UploadSessionCompleteFileConcurrentDoesNotDuplicate(t *testing.T) {
 	}
 
 	// The catalog must hold exactly one resource — no duplicate / orphaned entry.
-	records, err := mem.ListResources(context.Background(), 100, 0)
+	records, err := mem.ListResources(context.Background(), "", 100)
 	if err != nil {
 		t.Fatalf("ListResources: %v", err)
 	}
@@ -7042,7 +7038,7 @@ type failBeforeDeleteResourceLifecycleStore struct {
 	failed         bool
 }
 
-func (s *failBeforeRestoreResourceLifecycleStore) RestoreResourceForUserWithEvent(
+func (s *failBeforeRestoreResourceLifecycleStore) RestoreResourceForUser(
 	ctx context.Context,
 	input domain.ResourceLifecycleMutationInput,
 ) (domain.ResourceLifecycleMutationResult, error) {
@@ -7055,10 +7051,10 @@ func (s *failBeforeRestoreResourceLifecycleStore) RestoreResourceForUserWithEven
 	if shouldFail {
 		return domain.ResourceLifecycleMutationResult{}, errors.New("injected restore failure before commit")
 	}
-	return s.MemoryStore.RestoreResourceForUserWithEvent(ctx, input)
+	return s.MemoryStore.RestoreResourceForUser(ctx, input)
 }
 
-func (s *failBeforeDeleteResourceLifecycleStore) SoftDeleteResourceForUserWithEvent(
+func (s *failBeforeDeleteResourceLifecycleStore) SoftDeleteResourceForUser(
 	ctx context.Context,
 	input domain.ResourceLifecycleMutationInput,
 ) (domain.ResourceLifecycleMutationResult, error) {
@@ -7071,14 +7067,14 @@ func (s *failBeforeDeleteResourceLifecycleStore) SoftDeleteResourceForUserWithEv
 	if shouldFail {
 		return domain.ResourceLifecycleMutationResult{}, errors.New("injected delete failure before commit")
 	}
-	return s.MemoryStore.SoftDeleteResourceForUserWithEvent(ctx, input)
+	return s.MemoryStore.SoftDeleteResourceForUser(ctx, input)
 }
 
-func (s *commitThenErrorResourceLifecycleStore) SoftDeleteResourceForUserWithEvent(
+func (s *commitThenErrorResourceLifecycleStore) SoftDeleteResourceForUser(
 	ctx context.Context,
 	input domain.ResourceLifecycleMutationInput,
 ) (domain.ResourceLifecycleMutationResult, error) {
-	result, err := s.MemoryStore.SoftDeleteResourceForUserWithEvent(ctx, input)
+	result, err := s.MemoryStore.SoftDeleteResourceForUser(ctx, input)
 	if err != nil {
 		return domain.ResourceLifecycleMutationResult{}, err
 	}
@@ -7092,11 +7088,11 @@ func (s *commitThenErrorResourceLifecycleStore) SoftDeleteResourceForUserWithEve
 	return result, nil
 }
 
-func (s *commitThenErrorResourceLifecycleStore) RestoreResourceForUserWithEvent(
+func (s *commitThenErrorResourceLifecycleStore) RestoreResourceForUser(
 	ctx context.Context,
 	input domain.ResourceLifecycleMutationInput,
 ) (domain.ResourceLifecycleMutationResult, error) {
-	result, err := s.MemoryStore.RestoreResourceForUserWithEvent(ctx, input)
+	result, err := s.MemoryStore.RestoreResourceForUser(ctx, input)
 	if err != nil {
 		return domain.ResourceLifecycleMutationResult{}, err
 	}
@@ -7195,9 +7191,9 @@ func (s *countingUploadStore) UpsertUploadSessionFile(ctx context.Context, input
 	return s.MemoryStore.UpsertUploadSessionFile(ctx, input)
 }
 
-func (s *countingUploadStore) ListResources(ctx context.Context, limit int, offset int) ([]domain.ResourceRecord, error) {
+func (s *countingUploadStore) ListResources(ctx context.Context, afterResourceID string, limit int) ([]domain.ResourceRecord, error) {
 	s.listResourcesCalls++
-	return s.MemoryStore.ListResources(ctx, limit, offset)
+	return s.MemoryStore.ListResources(ctx, afterResourceID, limit)
 }
 
 func (s *countingUploadStore) ListUploadSessionFiles(ctx context.Context, sessionID string) ([]domain.UploadSessionFileRecord, error) {
@@ -13732,7 +13728,7 @@ func TestNestedResourceCollectionLifecycle(t *testing.T) {
 		Store:   memoryStore,
 	})
 
-	createCollection := func(t *testing.T, user string, body string) (int, resourceCollectionResponse) {
+	createCollectionAnswer := func(t *testing.T, user string, body string) (int, string) {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodPost, "/v2/resource-collections", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
@@ -13740,9 +13736,14 @@ func TestNestedResourceCollectionLifecycle(t *testing.T) {
 		req.Header.Set("X-Ultra-Org-Id", "org-a")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
+		return rec.Code, rec.Body.String()
+	}
+	createCollection := func(t *testing.T, user string, body string) (int, resourceCollectionResponse) {
+		t.Helper()
+		code, answer := createCollectionAnswer(t, user, body)
 		var decoded resourceCollectionResponse
-		_ = json.Unmarshal(rec.Body.Bytes(), &decoded)
-		return rec.Code, decoded
+		_ = json.Unmarshal([]byte(answer), &decoded)
+		return code, decoded
 	}
 
 	code, parent := createCollection(t, "alice", `{"name":"experiments","collection_type":"folder"}`)
@@ -13759,17 +13760,27 @@ func TestNestedResourceCollectionLifecycle(t *testing.T) {
 		t.Fatalf("child parent = %q, want %q", child.Collection.ParentCollectionID, parent.Collection.CollectionID)
 	}
 
-	// Another user must not be able to nest under alice's folder.
-	code, _ = createCollection(t, "mallory",
-		fmt.Sprintf(`{"name":"sneaky","collection_type":"folder","parent_collection_id":%q}`, parent.Collection.CollectionID))
-	if code != http.StatusNotFound {
-		t.Fatalf("cross-owner nest status = %d, want 404", code)
+	// A new folder goes only into a folder of its owner. Whoever reads a shared one gets the answer for a missing one.
+	if _, err := memoryStore.CreateResourceCollectionShareGrant(t.Context(), domain.CreateResourceCollectionShareGrantInput{
+		CollectionID: parent.Collection.CollectionID, OwnerUserID: "alice", OwnerOrgID: "org-a", GranteeUserID: "bob",
+	}); err != nil {
+		t.Fatal(err)
 	}
-
-	// Unknown parent is a 404, not a 500.
-	code, _ = createCollection(t, "alice", `{"name":"orphan","collection_type":"folder","parent_collection_id":"collection_missing"}`)
-	if code != http.StatusNotFound {
-		t.Fatalf("missing parent status = %d, want 404", code)
+	for user, parentID := range map[string]string{
+		"alice": "collection_missing", "bob": parent.Collection.CollectionID, "carol": parent.Collection.CollectionID,
+	} {
+		code, answer := createCollectionAnswer(t, user, fmt.Sprintf(`{"name":"late","collection_type":"folder","parent_collection_id":%q}`, parentID))
+		if code != http.StatusNotFound || !strings.Contains(answer, "parent collection not found") {
+			t.Fatalf("a folder of %s in %s = %d %s, want 404", user, parentID, code, answer)
+		}
+	}
+	code, dataset := createCollection(t, "alice", `{"name":"cells","collection_type":"dataset"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("create dataset status = %d, want 201", code)
+	}
+	code, answer := createCollectionAnswer(t, "alice", fmt.Sprintf(`{"name":"late","collection_type":"folder","parent_collection_id":%q}`, dataset.Collection.CollectionID))
+	if code != http.StatusBadRequest || !strings.Contains(answer, "parent collection must be a folder") {
+		t.Fatalf("a folder in a dataset = %d %s, want 400", code, answer)
 	}
 
 	// Deleting a folder with an active subfolder is blocked with 409.
@@ -13800,13 +13811,10 @@ func TestNestedResourceCollectionLifecycle(t *testing.T) {
 		t.Fatalf("delete parent after child status = %d, want 200", deleteParentRec.Code)
 	}
 
-	// A deleted parent is invisible to the owner-scoped lookup → 404 (the
-	// handler's explicit deleted-status branch covers stores that still
-	// return deleted rows).
 	code, _ = createCollection(t, "alice",
 		fmt.Sprintf(`{"name":"late","collection_type":"folder","parent_collection_id":%q}`, parent.Collection.CollectionID))
-	if code != http.StatusNotFound && code != http.StatusConflict {
-		t.Fatalf("nest under deleted parent status = %d, want 404 or 409", code)
+	if code != http.StatusNotFound {
+		t.Fatalf("nest under deleted parent status = %d, want 404", code)
 	}
 }
 

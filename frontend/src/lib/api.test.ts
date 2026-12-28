@@ -1513,6 +1513,28 @@ describe("ApiClient V2 chat bridge", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it("pauses an upload that was paused in another window", async () => {
+    const file = new File([new Uint8Array([1, 2, 3])], "paused-elsewhere.nii");
+    const session = { session_id: "upload_session_elsewhere", status: "active", total_bytes: 3 };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes("/chunks/")) {
+        return new Response(JSON.stringify({ error: "upload session is paused" }), { status: 409 });
+      }
+      const [sent] = (JSON.parse(String(init?.body)) as { files: Array<{ file_token: string }> }).files;
+      const files = [{ file_token: sent.file_token, original_name: file.name, size_bytes: 3, status: "pending" }];
+      return new Response(JSON.stringify({ session, files, chunks: [] }), { status: 201 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const seen: string[] = [];
+    const client = new ApiClient({ baseUrl: "https://ultra.example.org" });
+    const upload = client.uploadFiles([file], { onProgress: (event) => seen.push(event.status) });
+
+    await expect(upload).rejects.toBeInstanceOf(UploadPausedError);
+    expect(seen[seen.length - 1]).toBe("paused");
+    expect(seen).not.toContain("failed");
+  });
+
   it("stops scheduling chunks when an upload session is paused locally", async () => {
     const chunkSize = 8 * 1024 * 1024;
     const firstChunk = new Uint8Array(chunkSize);
@@ -3417,6 +3439,38 @@ describe("ApiClient V2 chat bridge", () => {
       { status: "uploading", bytesVerified: chunkSize, sessionId: "upload_session_interrupted_1" },
       { status: "failed", bytesVerified: chunkSize, sessionId: "upload_session_interrupted_1" },
     ]);
+  });
+
+  it("says which limit refused a file when all of it had arrived", async () => {
+    const file = new File(["scan"], "scan.nii", { lastModified: 1 });
+    const answer = (status: number, body: unknown) =>
+      new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+    const session = { session_id: "upload_session_full", status: "active", total_bytes: file.size };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/v2/upload-sessions")) {
+          return answer(201, { session, files: JSON.parse(String(init?.body)).files, chunks: [] });
+        }
+        if (url.endsWith("/chunks/0")) {
+          return answer(200, { session, chunk: { chunk_index: 0, size_bytes: file.size, status: "verified" } });
+        }
+        return answer(413, {
+          error: "resource_quota_exceeded",
+          quota: { scope_type: "user", scope_id: "ada", limit_resources: 100, current_resources: 100 },
+        });
+      })
+    );
+    const told: unknown[] = [];
+    const refusal =
+      "There is not enough room: your account can keep 100 files and has 100. Move some files to trash and try again, or ask an administrator for more room.";
+    await expect(
+      new ApiClient({ baseUrl: "https://ultra.example.org" }).uploadFiles([file], {
+        onProgress: (event) => told.push(event.error),
+      })
+    ).rejects.toThrow(refusal);
+    expect(told).toContain(refusal);
   });
 
   it("reopens paused V2 upload sessions before sending resumed chunks", async () => {

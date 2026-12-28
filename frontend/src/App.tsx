@@ -180,6 +180,7 @@ import {
   withoutNoteAccess,
 } from "./lib/notesAccess";
 import { formatBytes, formatElapsed, formatTokens } from "./lib/format";
+import { describeResourceQuota } from "./lib/resourceQuota";
 import {
   thumbnailScrubConfig,
   thumbnailScrubSliceRequest,
@@ -3063,6 +3064,10 @@ const showResourceActionError = (title: string, error: unknown): void => {
 
 const normalizeApiError = (error: unknown): string => {
   if (error instanceof ApiError) {
+    const reachedLimit = describeResourceQuota(error.detail);
+    if (reachedLimit) {
+      return reachedLimit;
+    }
     if (
       error.detail &&
       typeof error.detail === "object" &&
@@ -8748,7 +8753,11 @@ export function App() {
       if (isBisqueAuthApiError(error)) {
         void promptBisqueAuthentication(normalizeApiError(error));
       }
-      setPageMessage({ ...BISQUE_IMPORT_PROBLEM, details: normalizeApiError(error) });
+      const reachedLimit = error instanceof ApiError ? describeResourceQuota(error.detail) : null;
+      setPageMessage({
+        ...BISQUE_IMPORT_PROBLEM,
+        ...(reachedLimit ? { next: reachedLimit } : { details: normalizeApiError(error) }),
+      });
       return { uploadedFiles: [], bisqueLinksByFileId: {} };
     }
   }, [

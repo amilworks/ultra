@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -419,10 +420,8 @@ func NewBisqueService(config BisqueServiceConfig) *BisqueService {
 			allowed = append(allowed, parsed)
 		}
 	}
-	client := config.HTTPClient
-	if client == nil {
-		client = http.DefaultClient
-	}
+	client := *cmp.Or(config.HTTPClient, http.DefaultClient)
+	client.Transport = bisqueTransport{cmp.Or(client.Transport, http.DefaultTransport)}
 	maxImportSize := config.MaxImportSize
 	if maxImportSize <= 0 {
 		maxImportSize = 512 << 20
@@ -433,7 +432,7 @@ func NewBisqueService(config BisqueServiceConfig) *BisqueService {
 		allowedRoots:  allowed,
 		username:      strings.TrimSpace(config.DevUsername),
 		password:      config.DevPassword,
-		client:        client,
+		client:        &client,
 		uploadRoot:    strings.TrimSpace(config.UploadRoot),
 		maxImportSize: maxImportSize,
 	}
@@ -855,19 +854,19 @@ func (service *BisqueService) VerifyCredentials(ctx context.Context, credentials
 		return bisqueClientError("BisQue username and password are required")
 	}
 	verifyURL := service.endpoint("/auth_service/session")
-	data, _, err := service.fetchNoRedirect(ctx, http.MethodGet, verifyURL, nil, "", credentials)
+	session, err := service.fetchNoRedirect(ctx, http.MethodGet, verifyURL, nil, "", credentials)
 	if err != nil {
 		return err
 	}
-	if !bisqueSessionHasAuthenticatedUser(data) {
+	if !bisqueXMLHasTag(session, "user") {
 		return bisqueClientError("BisQue credentials could not be verified")
 	}
 	return nil
 }
 
-func (service *BisqueService) fetchNoRedirect(ctx context.Context, method string, rawURL string, body io.Reader, contentType string, credentials BisqueCredentials) ([]byte, string, error) {
+func (service *BisqueService) fetchNoRedirect(ctx context.Context, method string, rawURL string, body io.Reader, contentType string, credentials BisqueCredentials) (bisqueXMLResource, error) {
 	if service == nil {
-		return nil, "", bisqueClientError("BisQue integration is not configured")
+		return bisqueXMLResource{}, bisqueClientError("BisQue integration is not configured")
 	}
 	client := *service.client
 	client.CheckRedirect = func(*http.Request, []*http.Request) error {
@@ -906,11 +905,11 @@ func (service *BisqueService) Search(ctx context.Context, req bisqueSearchReques
 	if err != nil {
 		return bisqueSearchResponse{}, err
 	}
-	data, _, err := service.fetch(ctx, http.MethodGet, searchURL, nil, "", credentials)
+	answer, err := service.fetch(ctx, http.MethodGet, searchURL, nil, "", credentials)
 	if err != nil {
 		return bisqueSearchResponse{}, err
 	}
-	results, total := parseBisqueSearchResponse(data)
+	results, total := parseBisqueSearchResponse(answer)
 	if req.CountAll {
 		// Prefer BisQue's authoritative view=count total (one request); fall back
 		// to paging only if the server doesn't answer with a count tag. The old
@@ -975,11 +974,11 @@ func (service *BisqueService) filteredSearchResults(ctx context.Context, resourc
 		if err != nil {
 			return nil, 0, err
 		}
-		data, _, err := service.fetch(ctx, http.MethodGet, searchURL, nil, "", credentials)
+		answer, err := service.fetch(ctx, http.MethodGet, searchURL, nil, "", credentials)
 		if err != nil {
 			return nil, 0, err
 		}
-		resources, _ := parseBisqueSearchResponse(data)
+		resources := parseBisqueResources(answer)
 		for _, resource := range resources {
 			if !filters.matches(resource) {
 				continue
@@ -1009,11 +1008,11 @@ func (service *BisqueService) countAllSearchResults(ctx context.Context, resourc
 		if err != nil {
 			return 0, err
 		}
-		data, _, err := service.fetch(ctx, http.MethodGet, searchURL, nil, "", credentials)
+		answer, err := service.fetch(ctx, http.MethodGet, searchURL, nil, "", credentials)
 		if err != nil {
 			return 0, err
 		}
-		resources, _ := parseBisqueSearchResponse(data)
+		resources := parseBisqueResources(answer)
 		total += len(resources)
 		if len(resources) < pageLimit {
 			return total, nil
@@ -1359,13 +1358,13 @@ func (service *BisqueService) CreateDataset(ctx context.Context, name string, me
 	if err != nil {
 		return BisqueDatasetRecord{}, err
 	}
-	data, _, err := service.fetch(ctx, http.MethodPost, service.endpoint("/data_service/dataset"), bytes.NewReader(payload), "text/xml", credentials)
+	answer, err := service.fetch(ctx, http.MethodPost, service.endpoint("/data_service/dataset"), bytes.NewReader(payload), "text/xml", credentials)
 	if err != nil {
 		return BisqueDatasetRecord{}, err
 	}
-	resources := service.withLinks(parseBisqueResources(data))
+	resources := service.withLinks(parseBisqueResources(answer))
 	if len(resources) == 0 {
-		return BisqueDatasetRecord{}, bisqueServerError("BisQue dataset response did not include a resource")
+		return BisqueDatasetRecord{}, bisqueFailed("dataset response did not include a resource", errors.New("/data_service/dataset"))
 	}
 	created := resources[0]
 	datasetName := created.Name
@@ -1382,13 +1381,13 @@ func (service *BisqueService) CreateDataset(ctx context.Context, name string, me
 }
 
 func (service *BisqueService) fetchResource(ctx context.Context, resourceURI string, credentials BisqueCredentials) (BisqueResource, error) {
-	data, _, err := service.fetch(ctx, http.MethodGet, resourceURI, nil, "", credentials)
+	answer, err := service.fetch(ctx, http.MethodGet, resourceURI, nil, "", credentials)
 	if err != nil {
 		return BisqueResource{}, err
 	}
-	resources := service.withLinks(parseBisqueResources(data))
+	resources := service.withLinks(parseBisqueResources(answer))
 	if len(resources) == 0 {
-		return BisqueResource{}, bisqueServerError("BisQue metadata response did not include a resource")
+		return BisqueResource{}, bisqueFailed("metadata response did not include a resource", errors.New(resourceURI))
 	}
 	return resources[0], nil
 }
@@ -1412,11 +1411,11 @@ func (service *BisqueService) GetModuleRun(ctx context.Context, mexRef string, c
 	if err != nil {
 		return BisqueResource{}, err
 	}
-	data, _, err := service.fetch(ctx, http.MethodGet, deepURL, nil, "", credentials)
+	answer, err := service.fetch(ctx, http.MethodGet, deepURL, nil, "", credentials)
 	if err != nil {
 		return BisqueResource{}, err
 	}
-	resources := service.withLinks(parseBisqueResources(data))
+	resources := service.withLinks(parseBisqueResources(answer))
 	mex := bisqueFirstMexResource(resources)
 	if mex == nil {
 		return BisqueResource{}, bisqueClientError("the requested BisQue resource is not a module run (mex)")
@@ -1448,21 +1447,30 @@ func bisqueFirstMexResource(resources []BisqueResource) *BisqueResource {
 	return nil
 }
 
-func (service *BisqueService) fetch(ctx context.Context, method string, rawURL string, body io.Reader, contentType string, credentials BisqueCredentials) ([]byte, string, error) {
+// fetch gives the answer of BisQue, which is XML for everything but the file of a resource.
+func (service *BisqueService) fetch(ctx context.Context, method string, rawURL string, body io.Reader, contentType string, credentials BisqueCredentials) (bisqueXMLResource, error) {
 	return service.fetchWithClient(ctx, service.client, method, rawURL, body, contentType, credentials)
 }
 
-func (service *BisqueService) fetchWithClient(ctx context.Context, client *http.Client, method string, rawURL string, body io.Reader, contentType string, credentials BisqueCredentials) ([]byte, string, error) {
-	answer, answerType, err := service.openWithClient(ctx, client, method, rawURL, body, contentType, credentials)
+func (service *BisqueService) fetchWithClient(ctx context.Context, client *http.Client, method string, rawURL string, body io.Reader, contentType string, credentials BisqueCredentials) (bisqueXMLResource, error) {
+	answer, _, err := service.openWithClient(ctx, client, method, rawURL, body, contentType, credentials)
 	if err != nil {
-		return nil, "", err
+		return bisqueXMLResource{}, err
 	}
 	defer answer.Close()
 	data, err := io.ReadAll(answer)
 	if err != nil {
-		return nil, "", err
+		return bisqueXMLResource{}, err
 	}
-	return data, answerType, nil
+	var root bisqueXMLResource
+	err = xml.Unmarshal(data, &root)
+	if err == nil && strings.EqualFold(root.XMLName.Local, "html") { // its syntax can be that of XML
+		err = errors.New("it is a web page")
+	}
+	if err != nil {
+		return bisqueXMLResource{}, bisqueFailed("did not answer with XML", fmt.Errorf("%s: %w", rawURL, err))
+	}
+	return root, nil
 }
 
 // openWithClient sends a request and gives the body of a successful answer, which the caller closes.
@@ -1475,6 +1483,8 @@ func (service *BisqueService) openWithClient(ctx context.Context, client *http.C
 	if err != nil {
 		return nil, "", err
 	}
+	// Whoever does not ask for XML is a browser to BisQue and gets its page for signing in, not a refusal.
+	request.Header.Set("Accept", "text/xml, */*")
 	if contentType != "" {
 		request.Header.Set("Content-Type", contentType)
 	}
@@ -1486,8 +1496,12 @@ func (service *BisqueService) openWithClient(ctx context.Context, client *http.C
 		request.SetBasicAuth(username, password)
 	}
 	response, err := client.Do(request)
-	if err != nil {
-		return nil, "", err
+	var file bisqueTargetError
+	switch {
+	case errors.As(err, &file): // it broke off the request, not BisQue
+		return nil, "", file
+	case err != nil:
+		return nil, "", bisqueFailed("is not reachable", err)
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		_ = response.Body.Close()
@@ -1506,6 +1520,9 @@ func (answer *bisqueAnswer) Read(buffer []byte) (int, error) {
 	n, err := answer.ReadCloser.Read(buffer)
 	if answer.left -= int64(n); answer.left < 0 {
 		return n, bisqueClientError("BisQue response exceeded import size limit")
+	}
+	if err != nil && err != io.EOF {
+		err = bisqueFailed("stopped answering", err)
 	}
 	return n, err
 }
@@ -1627,14 +1644,6 @@ type bisqueXMLTag struct {
 	Tags  []bisqueXMLTag `xml:"tag"`
 }
 
-func bisqueSessionHasAuthenticatedUser(data []byte) bool {
-	var root bisqueXMLResource
-	if err := xml.Unmarshal(data, &root); err != nil {
-		return false
-	}
-	return bisqueXMLHasTag(root, "user")
-}
-
 func bisqueXMLHasTag(resource bisqueXMLResource, name string) bool {
 	for _, tag := range resource.Tags {
 		if strings.EqualFold(strings.TrimSpace(tag.Name), name) {
@@ -1649,18 +1658,14 @@ func bisqueXMLHasTag(resource bisqueXMLResource, name string) bool {
 	return false
 }
 
-func parseBisqueResources(data []byte) []BisqueResource {
-	resources, _ := parseBisqueSearchResponse(data)
+func parseBisqueResources(root bisqueXMLResource) []BisqueResource {
+	resources := []BisqueResource{}
+	collectBisqueResources(root, &resources)
 	return resources
 }
 
-func parseBisqueSearchResponse(data []byte) ([]BisqueResource, int) {
-	resources := []BisqueResource{}
-	var root bisqueXMLResource
-	if err := xml.Unmarshal(data, &root); err != nil {
-		return resources, 0
-	}
-	collectBisqueResources(root, &resources)
+func parseBisqueSearchResponse(root bisqueXMLResource) ([]BisqueResource, int) {
+	resources := parseBisqueResources(root)
 	return resources, bisqueSearchCount(root, len(resources))
 }
 
@@ -1842,10 +1847,22 @@ func (err bisqueClientError) Error() string {
 	return string(err)
 }
 
-type bisqueServerError string
+// bisqueNoAnswer is the error for a BisQue that gave no answer that can be used.
+type bisqueNoAnswer struct{ publicError }
 
-func (err bisqueServerError) Error() string {
-	return string(err)
+func bisqueFailed(what string, cause error) *bisqueNoAnswer {
+	return &bisqueNoAnswer{serviceFailed("BisQue", what, cause)}
+}
+
+// isBisqueFailure reports whether an error is about BisQue itself, and not only about the resource that it was asked
+// for. BisQue refuses a resource with 4xx, but with 408 and 429 it was only too slow or too busy.
+func isBisqueFailure(err error) bool {
+	var upstream bisqueUpstreamError
+	if errors.As(err, &upstream) {
+		return upstream.statusCode < 400 || upstream.statusCode >= 500 ||
+			upstream.statusCode == http.StatusRequestTimeout || upstream.statusCode == http.StatusTooManyRequests
+	}
+	return errors.As(err, new(*bisqueNoAnswer))
 }
 
 func writeBisqueNotConfigured(w http.ResponseWriter) {
@@ -1858,9 +1875,15 @@ func writeBisqueNotConfigured(w http.ResponseWriter) {
 
 func writeBisqueError(w http.ResponseWriter, err error) {
 	var upstream bisqueUpstreamError
+	var noAnswer *bisqueNoAnswer
 	switch {
 	case errors.As(err, &upstream):
+		if g, ok := w.(*guardedResponseWriter); ok {
+			g.err = err
+		}
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": upstream.Error(), "upstream_status": upstream.statusCode})
+	case errors.As(err, &noAnswer):
+		writeError(w, http.StatusBadGateway, noAnswer)
 	case errors.As(err, new(bisqueClientError)):
 		writeError(w, http.StatusBadRequest, err)
 	default:

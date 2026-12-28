@@ -13,6 +13,7 @@ import (
 	_ "image/gif" // register decoders for image.Decode
 	"image/jpeg"
 	_ "image/png" // register the PNG decoder (matplotlib figures)
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -25,6 +26,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/config"
+	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 )
 
 // imageCaptioner generates calm, academic-style captions for run-output figures via
@@ -58,12 +60,15 @@ func readSecretMaybeFile(value, fileEnv string) string {
 	if v := strings.TrimSpace(value); v != "" {
 		return v
 	}
-	if path := strings.TrimSpace(os.Getenv(fileEnv)); path != "" {
-		if b, err := os.ReadFile(path); err == nil {
-			return strings.TrimSpace(string(b))
-		}
+	path := strings.TrimSpace(os.Getenv(fileEnv))
+	if path == "" {
+		return ""
 	}
-	return ""
+	secret, err := os.ReadFile(path)
+	if err != nil {
+		slog.Warn(fileEnv+" cannot be read", "error", err)
+	}
+	return strings.TrimSpace(string(secret))
 }
 
 var (
@@ -73,8 +78,8 @@ var (
 	captionMaxConcurrency = config.Setting("ULTRA_CONTROL_VLM_MAX_CONCURRENCY", 3, config.AtLeast(1))
 )
 
-// newImageCaptionerFromEnv builds the captioner. Disabled (a no-op) unless
-// ULTRA_CONTROL_VLM_ENABLED is on AND a base URL + model are configured.
+// newImageCaptionerFromEnv builds the captioner. It does nothing unless
+// ULTRA_CONTROL_VLM_ENABLED is on and a base URL is configured.
 func newImageCaptionerFromEnv(artifactRoot string) *imageCaptioner {
 	enabled := captionsEnabled()
 	baseURL := strings.TrimRight(strings.TrimSpace(os.Getenv("ULTRA_CONTROL_VLM_BASE_URL")), "/")
@@ -86,11 +91,11 @@ func newImageCaptionerFromEnv(artifactRoot string) *imageCaptioner {
 	if cacheDir == "" && strings.TrimSpace(artifactRoot) != "" {
 		cacheDir = filepath.Join(artifactRoot, ".captions")
 	}
-	if enabled && (baseURL == "" || cacheDir == "") {
-		enabled = false // misconfigured → safe no-op
+	if enabled && baseURL == "" {
+		slog.Warn("figures get no captions: ULTRA_CONTROL_VLM_ENABLED is on, but ULTRA_CONTROL_VLM_BASE_URL is not set")
 	}
 	return &imageCaptioner{
-		enabled:    enabled,
+		enabled:    enabled && baseURL != "" && cacheDir != "",
 		baseURL:    baseURL,
 		apiKey:     readSecretMaybeFile(os.Getenv("ULTRA_CONTROL_VLM_API_KEY"), "ULTRA_CONTROL_VLM_API_KEY_FILE"),
 		model:      model,
@@ -139,13 +144,10 @@ func (c *imageCaptioner) captionForFile(ctx context.Context, runID string, figur
 		if gerr != nil {
 			return "", gerr
 		}
-		caption = strings.TrimSpace(caption)
-		if caption != "" {
-			_ = os.MkdirAll(filepath.Dir(cacheFile), 0o755)
-			tmp := cacheFile + ".tmp"
-			if werr := os.WriteFile(tmp, []byte(caption), 0o644); werr == nil {
-				_ = os.Rename(tmp, cacheFile)
-			}
+		_ = os.MkdirAll(filepath.Dir(cacheFile), 0o755)
+		tmp := cacheFile + ".tmp"
+		if werr := os.WriteFile(tmp, []byte(caption), 0o644); werr == nil {
+			_ = os.Rename(tmp, cacheFile)
 		}
 		return caption, nil
 	})
@@ -284,12 +286,25 @@ func (c *imageCaptioner) generate(ctx context.Context, imageB64 string) (string,
 	if idx := strings.LastIndex(text, "</think>"); idx >= 0 {
 		text = strings.TrimSpace(text[idx+len("</think>"):])
 	}
+	if text == "" {
+		return "", errors.New("vlm returned no caption")
+	}
 	return text, nil
 }
 
 type runArtifactCaptionResponse struct {
 	Caption string `json:"caption"`
 	Enabled bool   `json:"enabled"`
+}
+
+// captionOf returns the caption of a figure that a run has made.
+func (deps ServerDeps) captionOf(ctx context.Context, artifact domain.ArtifactRecord) (string, error) {
+	figure, info, err := openArtifactFile(deps.ArtifactRoot, artifact)
+	if err != nil {
+		return "", err
+	}
+	defer figure.Close()
+	return deps.captioner.captionForFile(ctx, artifact.RunID, figure, info)
 }
 
 // handleRunArtifactCaption returns a calm academic caption for a run-output figure,
@@ -320,17 +335,9 @@ func (deps ServerDeps) handleRunArtifactCaption(w http.ResponseWriter, r *http.R
 		if !artifactPathMatches(artifact, path) {
 			continue
 		}
-		figure, info, ferr := openArtifactFile(deps.ArtifactRoot, artifact)
-		if ferr != nil {
-			writeJSON(w, http.StatusOK, runArtifactCaptionResponse{Caption: "", Enabled: true})
-			return
-		}
-		defer figure.Close()
-		caption, cerr := deps.captioner.captionForFile(r.Context(), runID, figure, info)
-		if cerr != nil {
-			// VLM unreachable / decode failed: degrade to no caption, never error out.
-			writeJSON(w, http.StatusOK, runArtifactCaptionResponse{Caption: "", Enabled: true})
-			return
+		caption, err := deps.captionOf(r.Context(), artifact)
+		if err != nil && r.Context().Err() == nil { // a viewer that left is no failure
+			slog.WarnContext(r.Context(), "a figure gets no caption", "run_id", runID, "artifact_id", artifact.ArtifactID, "error", err)
 		}
 		writeJSON(w, http.StatusOK, runArtifactCaptionResponse{Caption: caption, Enabled: true})
 		return

@@ -9,20 +9,10 @@ SELECT * FROM control_threads WHERE thread_id = $1;
 -- name: GetThreadForUser :one
 SELECT * FROM control_threads WHERE thread_id = $1 AND user_id = $2;
 
--- name: CountThreads :one
-SELECT COUNT(*) FROM control_threads
-WHERE ($1::text = '' OR status = $1);
-
 -- name: CountThreadsForUser :one
 SELECT COUNT(*) FROM control_threads
 WHERE user_id = $1
   AND ($2::text = '' OR status = $2);
-
--- name: ListThreads :many
-SELECT * FROM control_threads
-WHERE ($1::text = '' OR status = $1)
-ORDER BY updated_at DESC, thread_id ASC
-LIMIT $2 OFFSET $3;
 
 -- name: ListThreadsForUser :many
 SELECT * FROM control_threads
@@ -121,6 +111,7 @@ RETURNING *;
 SELECT * FROM control_runs
 WHERE (sqlc.arg(user_id)::text = '' OR user_id = sqlc.arg(user_id))
   AND (sqlc.arg(status)::text = '' OR status = sqlc.arg(status))
+  AND (NOT sqlc.arg(unfinished)::boolean OR status NOT IN ('succeeded', 'failed', 'canceled'))
   AND (sqlc.arg(query)::text = ''
     OR strpos(lower(goal), lower(sqlc.arg(query))) > 0
     OR strpos(lower(run_id), lower(sqlc.arg(query))) > 0)
@@ -218,8 +209,9 @@ WHERE resource_id = $1
 -- name: ListResources :many
 SELECT *
 FROM control_resources
-ORDER BY created_at DESC, resource_id ASC
-LIMIT $1 OFFSET $2;
+WHERE resource_id > sqlc.arg(after_resource_id)::text
+ORDER BY resource_id
+LIMIT sqlc.arg(page_limit);
 
 -- name: ListResourceLifecycleFenceCandidates :many
 SELECT *

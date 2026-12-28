@@ -99,6 +99,7 @@ import type {
 } from "../types";
 import type * as ViewerManifest from "./viewerManifest";
 import { reportClientError } from "./client-diagnostics";
+import { describeResourceQuota } from "./resourceQuota";
 import { isActiveRunStatus, statusAfterRunEvent, type FinishedRunStatus } from "./runContract";
 import {
   isEphemeralDeltaEventKind,
@@ -1593,7 +1594,11 @@ async function parseError(response: Response): Promise<never> {
   } catch {
     // keep raw text
   }
-  throw new ApiError(`Request failed with status ${response.status}`, response.status, detail);
+  throw new ApiError(
+    describeResourceQuota(detail) ?? `Request failed with status ${response.status}`,
+    response.status,
+    detail
+  );
 }
 
 const normalizeUploadProgressError = (error: unknown): string => {
@@ -1616,10 +1621,11 @@ const isRetryableUploadChunkError = (error: unknown): boolean => {
   return error instanceof TypeError;
 };
 
+// Somebody paused this upload in another window, and the server refuses its next piece.
 const isUploadSessionPausedConflict = (error: unknown): boolean =>
   error instanceof ApiError &&
   error.status === 409 &&
-  /upload session is paused/i.test(error.message);
+  (error.detail as { error?: unknown } | null)?.error === "upload session is paused";
 
 const isUploadSessionPaused = (
   options: UploadFilesOptions,

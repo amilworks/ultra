@@ -687,7 +687,7 @@ func TestMemoryResourceLifecycleMutationCommitsStateAndAuditAtomically(t *testin
 	}
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := store.SoftDeleteResourceForUserWithEvent(
+	if _, err := store.SoftDeleteResourceForUser(
 		canceled,
 		domain.ResourceLifecycleMutationInput{
 			ResourceID: resource.ResourceID, OwnerUserID: "user-1", OwnerOrgID: "org-1",
@@ -704,7 +704,7 @@ func TestMemoryResourceLifecycleMutationCommitsStateAndAuditAtomically(t *testin
 	if err != nil || len(events) != 0 {
 		t.Fatalf("canceled delete created audit events: %+v err=%v", events, err)
 	}
-	deleted, err := store.SoftDeleteResourceForUserWithEvent(
+	deleted, err := store.SoftDeleteResourceForUser(
 		ctx,
 		domain.ResourceLifecycleMutationInput{
 			ResourceID: resource.ResourceID, OwnerUserID: "user-1", OwnerOrgID: "org-1",
@@ -715,7 +715,7 @@ func TestMemoryResourceLifecycleMutationCommitsStateAndAuditAtomically(t *testin
 		deleted.Event.EventID != "event-delete" || deleted.Event.EventType != "resource.deleted" {
 		t.Fatalf("atomic delete = %+v err=%v", deleted, err)
 	}
-	restored, err := store.RestoreResourceForUserWithEvent(
+	restored, err := store.RestoreResourceForUser(
 		ctx,
 		domain.ResourceLifecycleMutationInput{
 			ResourceID: resource.ResourceID, OwnerUserID: "user-1", OwnerOrgID: "org-1",

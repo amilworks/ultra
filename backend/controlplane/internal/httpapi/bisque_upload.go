@@ -274,13 +274,13 @@ func (service *BisqueService) uploadFile(ctx context.Context, target bisqueTarge
 		return BisqueUploadRecord{}, err
 	}
 	defer form.Close()
-	data, _, err := service.fetch(ctx, http.MethodPost, service.endpoint("/import/transfer"), form, form.contentType, credentials)
+	answer, err := service.fetch(ctx, http.MethodPost, service.endpoint("/import/transfer"), form, form.contentType, credentials)
 	if err != nil {
 		return BisqueUploadRecord{}, err
 	}
-	stored := service.withLinks(parseBisqueResources(data))
+	stored := service.withLinks(parseBisqueResources(answer))
 	if len(stored) == 0 {
-		return BisqueUploadRecord{}, bisqueServerError("BisQue upload response did not include a resource")
+		return BisqueUploadRecord{}, bisqueFailed("upload response did not include a resource", errors.New("/import/transfer"))
 	}
 	upload := BisqueUploadRecord{
 		ResourceURI:   stored[0].ResourceURI,
@@ -322,21 +322,22 @@ func newBisqueFileForm(target bisqueTarget) (*bisqueFileForm, error) {
 			return nil, bisqueTargetError{id: target.id, name: target.Name, err: store.ErrNotFound}
 		}
 		hasher := sha256.New()
+		content := io.TeeReader(io.LimitReader(file, target.SizeBytes), hasher)
 		// A file that changed since it was checked breaks off the request, so that BisQue does not keep it.
-		unchanged := readerFunc(func([]byte) (int, error) {
-			if hex.EncodeToString(hasher.Sum(nil)) != target.SHA256 {
-				return 0, bisqueTargetError{id: target.id, name: target.Name, err: store.Conflictf("its content is not the stored one")}
+		checked := readerFunc(func(p []byte) (int, error) {
+			n, err := content.Read(p)
+			if err == io.EOF && hex.EncodeToString(hasher.Sum(nil)) != target.SHA256 {
+				err = store.Conflictf("its content is not the stored one")
 			}
-			return 0, io.EOF
+			if err != nil && err != io.EOF {
+				err = bisqueTargetError{id: target.id, name: target.Name, err: err}
+			}
+			return n, err
 		})
 		return struct {
 			io.Reader
 			io.Closer
-		}{io.MultiReader(
-			bytes.NewReader(frame.Bytes()[:head]),
-			io.TeeReader(io.LimitReader(file, target.SizeBytes), hasher), unchanged,
-			bytes.NewReader(frame.Bytes()[head:]),
-		), file}, nil
+		}{io.MultiReader(bytes.NewReader(frame.Bytes()[:head]), checked, bytes.NewReader(frame.Bytes()[head:])), file}, nil
 	}
 	body, err := form.open()
 	form.ReadCloser = body

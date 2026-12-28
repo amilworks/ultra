@@ -13,6 +13,7 @@ import (
 type Store interface {
 	CloseIdleUploadSessions(ctx context.Context, sessionIDs []string, idle time.Duration) (map[string]string, error)
 	AbandonedFolders(ctx context.Context, folderIDs []string, idle time.Duration) ([]string, error)
+	ListUploadedFiles(ctx context.Context, sessionID string) ([]domain.UploadedFile, error)
 
 	GetUserByID(ctx context.Context, userID string) (domain.UserAccount, bool, error)
 	GetOrganization(ctx context.Context, orgID string) (domain.Organization, bool, error)

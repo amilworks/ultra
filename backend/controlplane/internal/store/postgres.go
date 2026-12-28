@@ -2831,6 +2831,24 @@ func (s *PostgresStore) ListUploadSessionFiles(ctx context.Context, sessionID st
 	return files, nil
 }
 
+// ListUploadedFiles returns the files of an upload with what the catalog says about the resources they became.
+func (s *PostgresStore) ListUploadedFiles(ctx context.Context, sessionID string) ([]domain.UploadedFile, error) {
+	rows, err := s.queries.ListUploadedFiles(ctx, strings.TrimSpace(sessionID))
+	if err != nil {
+		return nil, mapPgError(err)
+	}
+	files := make([]domain.UploadedFile, 0, len(rows))
+	for _, row := range rows {
+		files = append(files, domain.UploadedFile{
+			UploadSessionFileRecord: uploadSessionFileFromRow(row.ControlUploadSessionFile),
+			ResourceStatus:          row.ResourceStatus,
+			StorageURI:              row.StorageUri,
+			StoragePath:             row.StoragePath,
+		})
+	}
+	return files, nil
+}
+
 func (s *PostgresStore) GetUploadSessionFile(ctx context.Context, sessionID string, fileToken string) (domain.UploadSessionFileRecord, error) {
 	row, err := s.queries.GetUploadSessionFile(ctx, sqlc.GetUploadSessionFileParams{
 		SessionID: strings.TrimSpace(sessionID),

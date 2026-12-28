@@ -1,6 +1,7 @@
 package store
 
 import (
+	"slices"
 	"time"
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
@@ -113,6 +114,34 @@ var uploadContract = []contractCase{
 		c.uploaded(session, 0, 0, 5, false)
 		c.putUploadFile(session, "file-b", 7, "completed")
 		c.uploaded(session, 0, 0, 12, true)
+	}},
+
+	{"the files of an upload say what became of them", func(c contract) {
+		owner := newSomeone()
+		session := c.newUpload(owner, domain.CreateUploadSessionInput{})
+		kept := c.newFile(owner, domain.UpsertResourceInput{StorageURI: "file:///uploads/kept", StoragePath: "kept"})
+		deleted := c.newFile(owner, domain.UpsertResourceInput{StorageURI: "file:///uploads/deleted", StoragePath: "deleted"})
+		c.deleteFile(deleted, domain.Now())
+		for token, resourceID := range map[string]string{"a": kept.ResourceID, "b": deleted.ResourceID, "c": "file_unknown", "d": ""} {
+			_, err := c.store.UpsertUploadSessionFile(c.Context(), domain.UpsertUploadSessionFileInput{
+				SessionID: session.SessionID, FileToken: token, OriginalName: token, SizeBytes: 5, ResourceID: resourceID,
+			})
+			c.must(err)
+		}
+		files, err := c.store.ListUploadedFiles(c.Context(), session.SessionID)
+		c.must(err)
+		var got [][5]string
+		for _, file := range files {
+			got = append(got, [5]string{file.FileToken, file.ResourceID, file.ResourceStatus, file.StorageURI, file.StoragePath})
+		}
+		want := [][5]string{
+			{"a", kept.ResourceID, "active", "file:///uploads/kept", "kept"},
+			{"b", deleted.ResourceID, "deleted", "file:///uploads/deleted", "deleted"},
+			{"c", "file_unknown"}, {"d"},
+		}
+		if !slices.Equal(got, want) || files[0].SizeBytes != 5 {
+			c.Fatalf("files = %v, want %v", got, want)
+		}
 	}},
 
 	{"a verified piece is never replaced by other bytes", func(c contract) {

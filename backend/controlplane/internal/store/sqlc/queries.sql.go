@@ -2316,6 +2316,63 @@ func (q *Queries) ListUploadSessionFiles(ctx context.Context, sessionID string) 
 	return items, nil
 }
 
+const listUploadedFiles = `-- name: ListUploadedFiles :many
+SELECT file.session_id, file.file_token, file.resource_id, file.original_name, file.relative_path, file.content_type, file.size_bytes, file.declared_sha256, file.computed_sha256, file.status, file.error, file.created_at, file.updated_at, file.completed_at, file.metadata,
+  COALESCE(resource.status, '')::text AS resource_status,
+  COALESCE(resource.storage_uri, '')::text AS storage_uri,
+  COALESCE(resource.storage_path, '')::text AS storage_path
+FROM control_upload_session_files AS file
+LEFT JOIN control_resources AS resource ON resource.resource_id = file.resource_id
+WHERE file.session_id = $1
+ORDER BY file.file_token ASC
+`
+
+type ListUploadedFilesRow struct {
+	ControlUploadSessionFile ControlUploadSessionFile `json:"control_upload_session_file"`
+	ResourceStatus           string                   `json:"resource_status"`
+	StorageUri               string                   `json:"storage_uri"`
+	StoragePath              string                   `json:"storage_path"`
+}
+
+func (q *Queries) ListUploadedFiles(ctx context.Context, sessionID string) ([]ListUploadedFilesRow, error) {
+	rows, err := q.db.Query(ctx, listUploadedFiles, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUploadedFilesRow
+	for rows.Next() {
+		var i ListUploadedFilesRow
+		if err := rows.Scan(
+			&i.ControlUploadSessionFile.SessionID,
+			&i.ControlUploadSessionFile.FileToken,
+			&i.ControlUploadSessionFile.ResourceID,
+			&i.ControlUploadSessionFile.OriginalName,
+			&i.ControlUploadSessionFile.RelativePath,
+			&i.ControlUploadSessionFile.ContentType,
+			&i.ControlUploadSessionFile.SizeBytes,
+			&i.ControlUploadSessionFile.DeclaredSha256,
+			&i.ControlUploadSessionFile.ComputedSha256,
+			&i.ControlUploadSessionFile.Status,
+			&i.ControlUploadSessionFile.Error,
+			&i.ControlUploadSessionFile.CreatedAt,
+			&i.ControlUploadSessionFile.UpdatedAt,
+			&i.ControlUploadSessionFile.CompletedAt,
+			&i.ControlUploadSessionFile.Metadata,
+			&i.ResourceStatus,
+			&i.StorageUri,
+			&i.StoragePath,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const resourceStorageStats = `-- name: ResourceStorageStats :one
 SELECT count(*)::bigint AS total_resources, COALESCE(sum(size_bytes), 0)::bigint AS total_bytes
 FROM control_resources

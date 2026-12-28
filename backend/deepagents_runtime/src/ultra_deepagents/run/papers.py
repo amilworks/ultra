@@ -14,7 +14,7 @@ from ultra_deepagents.context_tools import (
     stage_uploaded_files,
     uploaded_file_name,
 )
-from ultra_deepagents.papers.tools import ingest_arxiv_pdf, ingest_pdf_file
+from ultra_deepagents.papers.library import ingest_arxiv_pdf, ingest_pdf_file
 
 logger = logging.getLogger(__name__)
 

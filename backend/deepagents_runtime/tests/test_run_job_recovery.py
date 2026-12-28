@@ -1,4 +1,5 @@
-"""A run goes on when its model goes silent, its connection breaks or its agent repeats itself."""
+"""A run goes on when its model goes silent, its connection breaks, its agent repeats itself, or its
+user has sent one more message."""
 
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ from fake_agent import (
 from openai import APIConnectionError
 from ultra_deepagents.run.errors import ModelStreamDisconnectedError
 from ultra_deepagents.settings import RuntimeSettings
+from worker_stand_ins import ControlPlane
 
 
 def test_run_job_fails_terminal_when_deepagents_stream_goes_idle():
@@ -316,3 +318,29 @@ def test_run_job_progress_stall_recoveries_exhausted_fail_without_empty_success(
     # Bounded: initial attempt + 1 recovery (+ possibly bounded completion-guard
     # continuations that re-trip the guard and exhaust immediately).
     assert len(fake_agent.calls) <= 4
+
+
+def test_a_message_that_comes_as_a_run_ends_gets_an_answer():
+    """The control plane has accepted it, so the run may not end without it."""
+    barrier = "/v2/runs/run-1/steer/barrier"
+    late = {"steer_id": "steer-1", "message_id": "message-1", "content": "And its unit?"}
+    fake_agent = FakeAgent([answer("It grows.")], [answer("The unit is cells.")])
+    events = Published()
+
+    with ControlPlane() as control:
+        control.plan("POST", barrier, (200, {"pending": [late]}), (200, {"pending": []}))
+        result = run_job_with(
+            fake_agent,
+            events,
+            "What does the curve show?",
+            settings=RuntimeSettings(control_base_url=control.url, control_worker_token="token"),
+        )
+
+    # It accepts messages from the start of a run on, and is told after each turn to stop.
+    assert [r.method for r in control.requests if r.path == barrier] == ["DELETE", "POST", "POST"]
+    [_, second] = fake_agent.calls
+    assert second.payload["messages"][-1]["id"] == "message-1"
+    assert second.prompt.endswith("\nAnd its unit?")
+    assert events.kinds == ["run.started", "trace.message.delta", "run.completed"]
+    assert events[1]["payload"]["steer_ids"] == ["steer-1"]
+    assert result == "It grows.\n\nThe unit is cells."

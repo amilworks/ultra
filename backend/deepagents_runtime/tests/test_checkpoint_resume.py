@@ -16,6 +16,7 @@ from langgraph.graph import END, START, StateGraph
 from typing_extensions import TypedDict
 from ultra_deepagents.checkpointing import (
     CheckpointRunState,
+    CheckpointStateUnavailableError,
     DurableCheckpointer,
     InMemoryCheckpointStateStore,
     PostgresCheckpointStateStore,
@@ -124,6 +125,23 @@ def test_checkpoint_run_state_distinguishes_absent_pending_and_completed():
     assert state_of(object(), hydrated=False) is CheckpointRunState.ABSENT
     assert state_of(FakeAgent(pending=("tools",)), hydrated=True) is CheckpointRunState.PENDING
     assert state_of(FakeAgent(), hydrated=True) is CheckpointRunState.COMPLETED
+
+
+@pytest.mark.parametrize("row", [ConnectionError("the database is away"), b"not a checkpoint"])
+def test_a_checkpoint_that_cannot_be_read_does_not_count_as_none(row: Exception | bytes):
+    """Without one a run starts anew, and does all of its work again."""
+    store = InMemoryCheckpointStateStore()
+    store.load = AsyncMock(side_effect=[row])
+
+    with pytest.raises(CheckpointStateUnavailableError):
+        asyncio.run(DurableCheckpointer(store).hydrate("run-1"))
+
+
+def test_a_restored_state_that_cannot_be_read_does_not_count_as_none():
+    agent = SimpleNamespace(aget_state=AsyncMock(side_effect=ConnectionError("away")))
+
+    with pytest.raises(CheckpointStateUnavailableError):
+        asyncio.run(checkpoint_run_state(agent, {}, hydrated=True))
 
 
 def test_durable_checkpointer_clear_thread_removes_only_runtime_state_and_preserves_durable_store():

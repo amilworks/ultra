@@ -28,9 +28,11 @@ from ultra_deepagents.imaging import engine as engine_module  # noqa: E402
 from ultra_deepagents.imaging.bioio_engine import (  # noqa: E402
     BioioEngine,
     _admit_mask_surfaces,
+    _mask_plane,
+)
+from ultra_deepagents.imaging.bioio_sources import (  # noqa: E402
     _BioioPlane,
     _ChunkGeometry,
-    _mask_plane,
     _max_chunk_bytes,
     _Plane,
     _tiff_spacing_with_units,

@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"bytes"
-	"compress/gzip"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
@@ -18,6 +17,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/klauspost/compress/gzip"
 )
 
 // CIFTI grayordinate viewer: carpet plot + connectivity matrix.
@@ -1031,7 +1032,7 @@ func (deps ServerDeps) writeCiftiViewer(w http.ResponseWriter, record resourceRe
 			"voxels). Shown as its data matrix; the anatomical surface render needs Connectome "+
 			"Workbench.", label,
 	)
-	writeJSON(w, http.StatusOK, map[string]any{
+	deps.writeViewerDescriptor(w, record, path, map[string]any{
 		"kind":          "cifti",
 		"decodable":     true,
 		"file_id":       record.FileID,

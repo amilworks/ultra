@@ -36,8 +36,16 @@ export const mergeResourceUploadProgress = (
     bytesVerified: event.bytesVerified,
     error: event.error ?? null,
   };
-  const withoutCurrent = items.filter((item) => item.id !== event.id);
-  return [nextItem, ...withoutCurrent].slice(0, 12);
+  // A line keeps its place. If the one that changed last came first, they would swap with every
+  // piece that arrives.
+  const next = items.some((item) => item.id === event.id)
+    ? items.map((item) => (item.id === event.id ? nextItem : item))
+    : [nextItem, ...items];
+  if (next.length > 12) {
+    // The oldest line gives way, but first one that is done with: the others still say something.
+    next.splice(next.map(({ status }) => status).lastIndexOf("completed"), 1);
+  }
+  return next;
 };
 
 export const createResourceUploadProgressFrameBatcher = ({

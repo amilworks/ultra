@@ -21,6 +21,7 @@ import {
   snapshotDropPayload,
   summarizeDropIssues,
 } from "@/lib/dropTraversal";
+import { bundleRootForRelativePath } from "@/lib/pendingBundles";
 import { ScreenHeader, ScreenToolbar, usePhoneForm } from "@/components/layout/ScreenHeader";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -65,6 +66,8 @@ import {
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tip } from "@/components/ui/tooltip";
 import { useBreakpoint } from "@/hooks/use-breakpoint";
+import { preferences, withSide } from "@/lens/preferences";
+import { useWhole } from "@/lens/store";
 import { ApiError } from "@/lib/api";
 import { focusCameFromKeyboard } from "@/lib/focusSource";
 import { cn } from "@/lib/utils";
@@ -84,6 +87,7 @@ import {
   type ResourceGrantee,
 } from "./ResourceShareSheet";
 import { ResourceThumbnailPreview } from "./ResourceThumbnailPreview";
+import { isDirectoryBundleName } from "@/lib/specialFormats";
 import { classifyTextResource, fileTypeLabel, isSourceCodeName } from "@/lib/textFormat";
 import { MeridianFileIcon, MeridianSourceFileIcon } from "@/components/icons/MeridianFileIcons";
 import {
@@ -269,6 +273,11 @@ type ResourceBrowserProps = {
   zScrubThumbnail?: {
     sliceUrlFor: (fileId: string, z: number) => string;
     loadZCount: (fileId: string) => Promise<number>;
+  };
+  /** The frames that belong to the address of a thumbnail. */
+  thumbnailFrames?: {
+    urlFor: (thumbnailUrl: string, frame: number) => string;
+    count: (thumbnailUrl: string) => Promise<number>;
   };
 };
 
@@ -552,12 +561,17 @@ const canDismissUploadProgress = (value: string): boolean => {
 
 const canCancelUploadProgress = (item: ResourceUploadProgress): boolean => {
   const status = String(item.status || "").toLowerCase();
-  return Boolean(item.sessionId) && status !== "completed" && status !== "canceled";
+  // One that waits for others has no session yet, and never gets one after Cancel.
+  return (
+    status === "queued" ||
+    (Boolean(item.sessionId) && status !== "completed" && status !== "canceled")
+  );
 };
 
+/** Once everything has been sent, there is nothing left to pause. */
 const canPauseUploadProgress = (item: ResourceUploadProgress): boolean => {
   const status = String(item.status || "").toLowerCase();
-  return Boolean(item.sessionId) && ["queued", "creating", "uploading", "verifying"].includes(status);
+  return Boolean(item.sessionId) && ["queued", "creating", "uploading"].includes(status);
 };
 
 const normalizeUploadRelativePath = (value: unknown): string | null => {
@@ -604,7 +618,14 @@ const parseUploadFingerprint = (value: unknown): ParsedUploadFingerprint | null 
   };
 };
 
+/** Whether the upload is a whole store, which has the name of its folder. */
+const isBundleUpload = (item: ResourceUploadProgress): boolean =>
+  Boolean(item.relativePath) && bundleRootForRelativePath(item.relativePath ?? "") === item.relativePath;
+
 const fileMatchesUploadProgress = (file: File, item: ResourceUploadProgress): boolean => {
+  if (isBundleUpload(item)) {
+    return bundleRootForRelativePath(file.webkitRelativePath) === item.relativePath;
+  }
   const parsedFingerprint = parseUploadFingerprint(item.fingerprint);
   if (parsedFingerprint) {
     const selectedIdentity =
@@ -781,6 +802,7 @@ export function ResourceBrowser({
   onClearActiveCollection,
   thumbnailUrlFor,
   zScrubThumbnail,
+  thumbnailFrames,
   downloadUrlFor,
   collectionDownloadUrlFor,
   quickPeekFetch,
@@ -788,6 +810,7 @@ export function ResourceBrowser({
   onPushCollectionToBisque,
 }: ResourceBrowserProps) {
   const isPhone = usePhoneForm();
+  const lensPreferences = useWhole(preferences);
   // Below 1080 the sidebar can leave under 400 for the bar, too little for four actions in words.
   const compactActions = useBreakpoint(1080);
   const screenRef = useRef<HTMLElement | null>(null);
@@ -867,34 +890,46 @@ export function ResourceBrowser({
   );
   const [failedThumbnailKeys, setFailedThumbnailKeys] = useState<Record<string, true>>({});
   const thumbnailRetryAttemptsRef = useRef<Map<string, number>>(new Map());
-  const thumbnailRetryTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
-  const markThumbnailFailed = useCallback((failureKey: string) => {
+  /** How to stop each retry that is on its way. */
+  const thumbnailRetriesRef = useRef<Map<string, () => void>>(new Map());
+  const markThumbnailFailed = useCallback(function fail(failureKey: string, thumbnailUrl: string) {
     setFailedThumbnailKeys((previous) => ({ ...previous, [failureKey]: true }));
+    const retries = thumbnailRetriesRef.current;
     const attempts = thumbnailRetryAttemptsRef.current.get(failureKey) ?? 0;
-    if (attempts >= THUMBNAIL_FAILURE_RETRY_LIMIT || thumbnailRetryTimersRef.current.has(failureKey)) {
+    if (attempts >= THUMBNAIL_FAILURE_RETRY_LIMIT || retries.has(failureKey)) {
       return;
     }
     thumbnailRetryAttemptsRef.current.set(failureKey, attempts + 1);
     const timer = setTimeout(() => {
-      thumbnailRetryTimersRef.current.delete(failureKey);
-      setFailedThumbnailKeys((previous) => {
-        if (!previous[failureKey]) {
-          return previous;
-        }
-        const next = { ...previous };
-        delete next[failureKey];
-        return next;
+      // Out of sight. What stands in its place stays until the picture has come.
+      const picture = new Image();
+      picture.onload = () => {
+        retries.delete(failureKey);
+        setFailedThumbnailKeys((previous) => {
+          const next = { ...previous };
+          delete next[failureKey];
+          return next;
+        });
+      };
+      picture.onerror = () => {
+        retries.delete(failureKey);
+        fail(failureKey, thumbnailUrl);
+      };
+      retries.set(failureKey, () => {
+        picture.onload = null;
+        picture.onerror = null;
       });
+      picture.src = thumbnailUrl;
     }, THUMBNAIL_FAILURE_RETRY_DELAY_MS);
-    thumbnailRetryTimersRef.current.set(failureKey, timer);
+    retries.set(failureKey, () => clearTimeout(timer));
   }, []);
   useEffect(() => {
-    const timers = thumbnailRetryTimersRef.current;
+    const retries = thumbnailRetriesRef.current;
     return () => {
-      for (const timer of timers.values()) {
-        clearTimeout(timer);
+      for (const stop of retries.values()) {
+        stop();
       }
-      timers.clear();
+      retries.clear();
     };
   }, []);
   const [selectedResourceIds, setSelectedResourceIds] = useState<Record<string, true>>({});
@@ -1225,27 +1260,28 @@ export function ResourceBrowser({
     if (files.length === 0) {
       return;
     }
+    // Same funnel as drops: junk filtering, nested-zarr re-rooting, cap with
+    // truncated-bundle withholding. An upload that goes on needs it as well: it
+    // only matches the one that stopped if it has the same files.
+    const normalized = normalizePickedFiles(files);
+    const message = summarizeDropIssues(normalized);
     if (!resumeFrom) {
-      // Same funnel as drops: junk filtering, nested-zarr re-rooting, cap
-      // with truncated-bundle withholding. Resume-reselects skip it — they
-      // must match the interrupted upload's recorded paths byte for byte.
-      const normalized = normalizePickedFiles(files);
-      const message = summarizeDropIssues(normalized);
       setUploadReselectionError(message);
       if (normalized.files.length > 0) {
         onUploadFiles?.(normalized.files);
       }
       return;
     }
-    const matchingFile = files.find((file) => fileMatchesUploadProgress(file, resumeFrom)) ?? null;
+    const matchingFile =
+      normalized.files.find((file) => fileMatchesUploadProgress(file, resumeFrom)) ?? null;
     if (!matchingFile) {
       setUploadReselectionError(
-        `That isn’t the same file. Choose “${resumeFrom.fileName}” to continue this upload.`
+        `That isn’t the same ${isBundleUpload(resumeFrom) ? "folder" : "file"}. Choose “${resumeFrom.fileName}” to continue this upload.`
       );
       return;
     }
-    setUploadReselectionError(null);
-    onUploadFiles?.(resumeFrom.relativePath ? files : [matchingFile], { resumeFrom });
+    setUploadReselectionError(message);
+    onUploadFiles?.(resumeFrom.relativePath ? normalized.files : [matchingFile], { resumeFrom });
   };
 
   const isExternalFileDrag = (event: DragEvent<HTMLElement>): boolean => {
@@ -1929,9 +1965,10 @@ export function ResourceBrowser({
         </ContextMenuItem>
         {downloadUrlFor ? (
           <ContextMenuItem asChild>
+            {/* For a store, which is a folder, the server says that the name ends in .zip. */}
             <a href={downloadUrlFor(resource)} download={resourceDisplayName(resource)}>
               <Download data-icon="inline-start" />
-              Download
+              {isDirectoryBundleName(resourceDisplayName(resource)) ? "Download as zip" : "Download"}
             </a>
           </ContextMenuItem>
         ) : null}
@@ -2665,10 +2702,11 @@ export function ResourceBrowser({
   };
 
   const renderPreview = (resource: ResourceRecord, displayName: string): ReactNode => {
-    const thumbnailUrl = resource.has_thumbnail === true ? thumbnailUrlFor(resource) : "";
+    const thumbnailUrl =
+      resource.has_thumbnail === true ? withSide(thumbnailUrlFor(resource), lensPreferences) : "";
     const failureKey = thumbnailFailureKey(resource, thumbnailUrl);
     if (shouldRequestThumbnail(resource, thumbnailUrl, failedThumbnailKeys)) {
-      const onError = (): void => markThumbnailFailed(failureKey);
+      const onError = (): void => markThumbnailFailed(failureKey, thumbnailUrl);
       if (
         resource.thumbnail_interaction === "video_hover" &&
         isVideoResource(resource) &&
@@ -2681,6 +2719,18 @@ export function ResourceBrowser({
             videoUrl={downloadUrlFor(resource)}
             alt={displayName}
             className="size-full"
+            onError={onError}
+          />
+        );
+      }
+      if (thumbnailFrames && resource.thumbnail_interaction === "frames") {
+        return (
+          <ZScrubThumbnail
+            fileId={resource.file_id}
+            alt={displayName}
+            staticThumbnailUrl={thumbnailUrl}
+            sliceUrlFor={(frame) => thumbnailFrames.urlFor(thumbnailUrl, frame)}
+            loadZCount={() => thumbnailFrames.count(thumbnailUrl)}
             onError={onError}
           />
         );
@@ -3362,6 +3412,10 @@ export function ResourceBrowser({
               <UploadRow
                 key={item.id}
                 item={item}
+                isShared={visibleUploadProgress.some(
+                  (other) =>
+                    other.id !== item.id && item.sessionId && other.sessionId === item.sessionId
+                )}
                 onReselect={requestUploadReselection}
                 onPause={onPauseUploadProgress}
                 onCancel={onCancelUploadProgress}
@@ -3698,12 +3752,15 @@ function FolderWords({ collection }: { collection: ResourceCollectionRecord }) {
 /** One upload: its name and how much has arrived, what it is doing, and what you can do about it. */
 function UploadRow({
   item,
+  isShared,
   onReselect,
   onPause,
   onCancel,
   onDismiss,
 }: {
   item: ResourceUploadProgress;
+  /** Whether other files that were chosen with this one are paused and canceled together with it. */
+  isShared: boolean;
   onReselect: (item: ResourceUploadProgress) => void;
   onPause?: (item: ResourceUploadProgress) => void;
   onCancel?: (item: ResourceUploadProgress) => void;
@@ -3716,6 +3773,8 @@ function UploadRow({
   const note =
     uploadProgressErrorLabel(item.error) ??
     (recoveryLabel ? `Choose the same ${item.relativePath ? "folder" : "file"} to continue.` : null);
+  const all = isShared ? " all" : "";
+  const whatEnds = isShared ? `all files chosen with ${item.fileName}` : `${item.fileName} upload`;
   const actions: Array<{ label: string; name: string; tonal?: boolean; run: () => void }> = [];
   if (recoveryLabel) {
     actions.push({
@@ -3730,16 +3789,16 @@ function UploadRow({
   }
   if (onPause && canPauseUploadProgress(item)) {
     actions.push({
-      label: "Pause",
-      name: `Pause ${item.fileName} upload`,
+      label: `Pause${all}`,
+      name: `Pause ${whatEnds}`,
       tonal: true,
       run: () => onPause(item),
     });
   }
   if (onCancel && canCancelUploadProgress(item)) {
     actions.push({
-      label: "Cancel",
-      name: `Cancel ${item.fileName} upload`,
+      label: `Cancel${all}`,
+      name: `Cancel ${whatEnds}`,
       run: () => onCancel(item),
     });
   }

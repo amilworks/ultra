@@ -21,6 +21,7 @@ import type {
   UploadViewerInfo,
 } from "@/types";
 
+import { pollDelayMs } from "../shared";
 import { ViewerFrame } from "../ViewerFrame";
 import {
   ViewerPanel,
@@ -341,10 +342,6 @@ const layerTotals = (manifest: Scene3dManifest | null): Record<Scene3dSpecies, n
   return totals;
 };
 
-// 1s, 2s, 4s, 8s, then a steady 15s. A derive over a 3.4 GB splat file runs for minutes,
-// so the tail is deliberately slow rather than a hot poll against the edge node.
-const pollDelayMs = (attempt: number): number => Math.min(1000 * 2 ** attempt, 15000);
-
 /**
  * The scene3d Lens shell: manifest fetch and derive-state handling, the layer panel,
  * the display controls, and the provenance panel that states — verbatim — what this
@@ -468,6 +465,9 @@ export function Scene3dViewerShell({ viewerInfo, apiClient }: Props) {
   );
   const registeredCameraCount =
     scene.manifest?.reconstruction?.registered_images ?? cameraCatalog.length;
+  const cameraCounts = `${count(registeredCameraCount)} registered · ${count(
+    cameraCatalog.length
+  )} viewable · ${count(previewCount)} previews`;
   const cameraPreviewKey = selectedCamera?.sourceImage
     ? `${selectedCamera.index}:${selectedCamera.sourceImage.artifact_index}`
     : "";
@@ -837,12 +837,8 @@ export function Scene3dViewerShell({ viewerInfo, apiClient }: Props) {
           </ViewerPanelFold>
 
           {cameraCatalog.length > 0 ? (
-            <ViewerPanelFold
-              title="Camera validation"
-              summary={`${count(registeredCameraCount)} registered · ${count(
-                cameraCatalog.length
-              )} viewable · ${count(previewCount)} previews`}
-            >
+            <ViewerPanelFold title="Camera validation" summary={cameraCounts}>
+              <p className="text-caption text-muted-foreground tabular-nums">{cameraCounts}</p>
               <div className="scene3d-camera-preview">
                 {cameraPreviewUrl ? (
                   <img src={cameraPreviewUrl} alt={`Source preview for ${selectedCamera?.name}`} />

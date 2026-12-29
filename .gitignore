@@ -108,3 +108,8 @@ data/runtime/MedSAM2/
 # Local agent/workflow scratch artifacts
 .workflow/
 automations/
+
+# The Lens engine and its part of the frontend. Folder names above, such as data/ or output/,
+# must not hide their sources. What the engine builds is ignored in engine/.gitignore.
+!/engine/**/
+!/frontend/src/lens/**/

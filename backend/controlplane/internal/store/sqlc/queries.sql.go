@@ -1328,18 +1328,16 @@ SELECT
   bytes_verified,
   bytes_committed,
   (
-    (total_bytes > 0 AND bytes_committed >= total_bytes)
-    OR (
-      total_bytes = 0
-      AND EXISTS (
-        SELECT 1 FROM control_upload_session_files
-        WHERE control_upload_session_files.session_id = s.session_id
-      )
-      AND NOT EXISTS (
-        SELECT 1 FROM control_upload_session_files
-        WHERE control_upload_session_files.session_id = s.session_id
-          AND control_upload_session_files.status <> 'completed'
-      )
+    -- The files are looked at only once all bytes are there: an empty one may still be missing.
+    bytes_committed >= total_bytes
+    AND EXISTS (
+      SELECT 1 FROM control_upload_session_files
+      WHERE control_upload_session_files.session_id = s.session_id
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM control_upload_session_files
+      WHERE control_upload_session_files.session_id = s.session_id
+        AND control_upload_session_files.status <> 'completed'
     )
   ) AS all_complete
 FROM control_upload_sessions AS s
@@ -2776,6 +2774,51 @@ func (q *Queries) ListUploadSessionFiles(ctx context.Context, sessionID string) 
 	return items, nil
 }
 
+const listUploadSessionsByID = `-- name: ListUploadSessionsByID :many
+SELECT session_id, owner_user_id, owner_org_id, owner_role, project_id, source_type, status, total_bytes, bytes_received, bytes_verified, bytes_committed, idempotency_key, browser_fingerprint, error, created_at, updated_at, completed_at, metadata
+FROM control_upload_sessions
+WHERE session_id = ANY($1::text[])
+`
+
+func (q *Queries) ListUploadSessionsByID(ctx context.Context, sessionIds []string) ([]ControlUploadSession, error) {
+	rows, err := q.db.Query(ctx, listUploadSessionsByID, sessionIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ControlUploadSession
+	for rows.Next() {
+		var i ControlUploadSession
+		if err := rows.Scan(
+			&i.SessionID,
+			&i.OwnerUserID,
+			&i.OwnerOrgID,
+			&i.OwnerRole,
+			&i.ProjectID,
+			&i.SourceType,
+			&i.Status,
+			&i.TotalBytes,
+			&i.BytesReceived,
+			&i.BytesVerified,
+			&i.BytesCommitted,
+			&i.IdempotencyKey,
+			&i.BrowserFingerprint,
+			&i.Error,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.CompletedAt,
+			&i.Metadata,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const nextRunEventSequence = `-- name: NextRunEventSequence :one
 SELECT COALESCE(MAX(sequence_number), 0) + 1 AS next_sequence FROM control_run_events WHERE run_id = $1
 `
@@ -2989,47 +3032,42 @@ func (q *Queries) UpdateRunStatus(ctx context.Context, arg UpdateRunStatusParams
 
 const updateUploadSession = `-- name: UpdateUploadSession :one
 UPDATE control_upload_sessions
-SET status = $4,
-    bytes_received = $5,
-    bytes_verified = $6,
-    bytes_committed = $7,
-    error = $8,
-    updated_at = $9,
-    completed_at = $10,
-    metadata = $11
-WHERE session_id = $1
-  AND owner_user_id = $2
-  AND (COALESCE(owner_org_id, '') = '' OR owner_org_id = $3)
+SET status = $1,
+    error = $2,
+    updated_at = $3,
+    completed_at = $4,
+    metadata = $5
+WHERE session_id = $6
+  AND owner_user_id = $7
+  AND (COALESCE(owner_org_id, '') = '' OR owner_org_id = $8)
+  -- Another request can have changed it since the caller has looked.
+  AND status = $9
 RETURNING session_id, owner_user_id, owner_org_id, owner_role, project_id, source_type, status, total_bytes, bytes_received, bytes_verified, bytes_committed, idempotency_key, browser_fingerprint, error, created_at, updated_at, completed_at, metadata
 `
 
 type UpdateUploadSessionParams struct {
-	SessionID      string             `json:"session_id"`
-	OwnerUserID    string             `json:"owner_user_id"`
-	OwnerOrgID     pgtype.Text        `json:"owner_org_id"`
-	Status         string             `json:"status"`
-	BytesReceived  int64              `json:"bytes_received"`
-	BytesVerified  int64              `json:"bytes_verified"`
-	BytesCommitted int64              `json:"bytes_committed"`
-	Error          pgtype.Text        `json:"error"`
-	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
-	CompletedAt    pgtype.Timestamptz `json:"completed_at"`
-	Metadata       []byte             `json:"metadata"`
+	Status      string             `json:"status"`
+	Error       pgtype.Text        `json:"error"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+	CompletedAt pgtype.Timestamptz `json:"completed_at"`
+	Metadata    []byte             `json:"metadata"`
+	SessionID   string             `json:"session_id"`
+	OwnerUserID string             `json:"owner_user_id"`
+	OwnerOrgID  pgtype.Text        `json:"owner_org_id"`
+	FromStatus  string             `json:"from_status"`
 }
 
 func (q *Queries) UpdateUploadSession(ctx context.Context, arg UpdateUploadSessionParams) (ControlUploadSession, error) {
 	row := q.db.QueryRow(ctx, updateUploadSession,
-		arg.SessionID,
-		arg.OwnerUserID,
-		arg.OwnerOrgID,
 		arg.Status,
-		arg.BytesReceived,
-		arg.BytesVerified,
-		arg.BytesCommitted,
 		arg.Error,
 		arg.UpdatedAt,
 		arg.CompletedAt,
 		arg.Metadata,
+		arg.SessionID,
+		arg.OwnerUserID,
+		arg.OwnerOrgID,
+		arg.FromStatus,
 	)
 	var i ControlUploadSession
 	err := row.Scan(
@@ -3309,6 +3347,8 @@ ON CONFLICT (session_id, file_token) DO UPDATE SET
   updated_at = EXCLUDED.updated_at,
   completed_at = EXCLUDED.completed_at,
   metadata = EXCLUDED.metadata
+WHERE control_upload_session_files.status <> 'completed'
+   OR EXCLUDED.status = 'completed'
 RETURNING session_id, file_token, resource_id, original_name, relative_path, content_type, size_bytes, declared_sha256, computed_sha256, status, error, created_at, updated_at, completed_at, metadata
 `
 

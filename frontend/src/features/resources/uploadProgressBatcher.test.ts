@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 
 import type { UploadProgressEvent } from "@/lib/api";
 
-import { createResourceUploadProgressFrameBatcher } from "./uploadProgressBatcher";
+import {
+  createResourceUploadProgressFrameBatcher,
+  mergeResourceUploadProgress,
+} from "./uploadProgressBatcher";
 
 const progressEvent = (
   id: string,
@@ -70,5 +73,28 @@ describe("resource upload progress frame batcher", () => {
 
     expect(flushes).toHaveLength(1);
     expect(flushes[0]).toEqual([progressEvent("file_done", 1024, "completed")]);
+  });
+});
+
+describe("the lines of uploads", () => {
+  it("keep their places while the files arrive", () => {
+    const lines = ["a", "b", "c"].map((id) => progressEvent(id, 0)).reduce(mergeResourceUploadProgress, []);
+    const later = mergeResourceUploadProgress(lines, progressEvent("a", 512));
+    expect(later.map(({ id, bytesVerified }) => `${id} ${bytesVerified}`)).toEqual(["c 0", "b 0", "a 512"]);
+  });
+
+  it("are twelve at most, of which those that are done with give way first", () => {
+    const waiting = Array.from({ length: 12 }, (_, index) => progressEvent(`store_${index}`, 0, "queued"));
+    const lines = waiting.reduce(mergeResourceUploadProgress, []);
+    const shown = (items: typeof lines) => items.map(({ id, status }) => `${id} ${status}`);
+
+    const oneMore = mergeResourceUploadProgress(lines, progressEvent("store_12", 0, "queued"));
+    expect(shown(oneMore)).toEqual([...waiting.slice(1).map(({ id }) => `${id} queued`), "store_12 queued"].reverse());
+
+    const oneDone = mergeResourceUploadProgress(oneMore, progressEvent("store_5", 1024, "completed"));
+    const next = mergeResourceUploadProgress(oneDone, progressEvent("store_0", 0, "creating"));
+    expect(next).toHaveLength(12);
+    expect(shown(next)).toContain("store_1 queued");
+    expect(shown(next).some((line) => line.startsWith("store_5"))).toBe(false);
   });
 });

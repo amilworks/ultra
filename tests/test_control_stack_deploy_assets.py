@@ -1,5 +1,8 @@
+import gzip
 import os
+import re
 import subprocess
+import tarfile
 from pathlib import Path
 
 import tomllib
@@ -235,7 +238,7 @@ def _release_builder_fixture(tmp_path: Path) -> tuple[Path, str]:
     )
     script.chmod(0o755)
     frontend = tmp_path / "frontend/dist/index.html"
-    frontend.parent.mkdir(parents=True)
+    frontend.parent.mkdir(parents=True, exist_ok=True)
     frontend.write_text("<main>fixture</main>\n", encoding="utf-8")
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     subprocess.run(
@@ -516,3 +519,171 @@ def test_default_deepagents_sandbox_includes_medical_and_bioimaging_stack() -> N
     for package in required_python_packages:
         assert package in dockerfile
     assert "--no-deps rt-utils" in dockerfile
+
+
+CADDY = "deploy/caddy/Caddyfile.single-host.template"
+NGINX = [
+    "deploy/nginx/ultra.conf.template",
+    "deploy/nginx/ultra-single-host.conf.template",
+    # The image brings its own configuration for nginx.
+    "frontend/Dockerfile",
+]
+
+
+def config_block(text: str, head: str) -> str:
+    """What is between the braces after a line such as `location / {`."""
+    assert text.count(head) == 1, head
+    start = text.index(head) + len(head)
+    depth = 1
+    for position in range(start, len(text)):
+        depth += {"{": 1, "}": -1}.get(text[position], 0)
+        if depth == 0:
+            return text[start:position]
+    raise AssertionError(f"{head} has no end")
+
+
+def hashed_files_block(relative_path: str) -> str:
+    head = "handle /assets/* {" if relative_path == CADDY else "location ^~ /assets/ {"
+    return config_block(read_repo_file(relative_path), head)
+
+
+def test_every_content_policy_allows_webassembly_and_workers_but_not_eval() -> None:
+    for path in [CADDY, *NGINX]:
+        policies = re.findall(
+            r'Content-Security-Policy(?:-Report-Only)? "([^"]+)"', read_repo_file(path)
+        )
+        assert len(policies) == 1, path
+        rules = {rule.split()[0]: rule.split()[1:] for rule in policies[0].split(";")}
+        assert rules["script-src"] == ["'self'", "'wasm-unsafe-eval'"], path
+        assert "'self'" in rules["worker-src"], path
+
+
+def test_webassembly_is_served_with_its_type() -> None:
+    # Caddy knows it.
+    for path in NGINX:
+        block = hashed_files_block(path).replace("$$", "$")
+        assert "default_type application/wasm;" in config_block(block, r"location ~ \.wasm$ {")
+
+
+def test_files_with_a_hash_in_their_name_are_kept_for_ever_but_not_errors() -> None:
+    forever = '"public, max-age=31536000, immutable"'
+
+    caddy = hashed_files_block(CADDY)
+    assert "@present file\n" in caddy
+    assert f"header @present Cache-Control {forever}" in caddy
+
+    # Without `always`, nginx adds a header only to answers that are no errors.
+    assert f"add_header Cache-Control {forever};" in hashed_files_block("frontend/Dockerfile")
+    for path in NGINX[:2]:
+        template = read_repo_file(path)
+        # The header is for the whole server, so everything else, such as the page and the
+        # answers of the API, has to get none.
+        rules = config_block(template, "map $$uri $$ultra_cache_control {").splitlines()
+        assert [rule.strip() for rule in rules if rule] == [
+            'default "";',
+            f"~^/assets/ {forever};",
+        ]
+        assert "\n    add_header Cache-Control $$ultra_cache_control;" in template
+        # One in the location would replace the policy and the other headers of the server.
+        assert "add_header" not in hashed_files_block(path)
+
+
+def test_a_missing_script_or_module_is_never_answered_with_the_page() -> None:
+    for path in [CADDY, *NGINX]:
+        assert "index.html" not in hashed_files_block(path), path
+    assert "try_files" not in hashed_files_block(CADDY)
+    for path in NGINX:
+        block = hashed_files_block(path).replace("$$", "$")
+        assert set(re.findall(r"try_files .*", block)) == {"try_files $uri =404;"}
+
+
+def test_a_release_has_compressed_files_beside_the_others(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    for path in (
+        "backend/controlplane/go.mod",
+        "backend/deepagents_runtime/requirements.worker.lock",
+        "frontend/package.json",
+        "frontend/scripts/compress-dist.mjs",
+    ):
+        (source / path).parent.mkdir(parents=True, exist_ok=True)
+        (source / path).write_text(read_repo_file(path), encoding="utf-8")
+    built = {
+        "index-1.js": b"0123456789abcdef" * 1000,
+        "render-2.wasm": b"\0asm" + bytes(range(50)) * 400,
+        "photo-3.webp": bytes(5000),
+    }
+    for name, content in built.items():
+        path = source / "frontend/dist/assets" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    script, head = _release_builder_fixture(source)
+    # Other jobs compile the server. This one only leaves an empty file behind.
+    go = tmp_path / "bin/go"
+    go.parent.mkdir()
+    go.write_text('#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && : >"$2"; shift; done\n')
+    go.chmod(0o755)
+    subprocess.run(
+        [str(script)],
+        cwd=source,
+        env={
+            **os.environ,
+            "PATH": f"{go.parent}:{os.environ['PATH']}",
+            "RELEASE_SHA": head,
+            "RELEASE_OUT_DIR": str(tmp_path / "out"),
+            "RELEASE_WORK_DIR": str(tmp_path / "work"),
+            "COPYFILE_DISABLE": "1",  # keeps the tar of macOS from adding files of its own
+        },
+        check=True,
+        capture_output=True,
+    )
+
+    with tarfile.open(tmp_path / f"out/ultra-release-{head}.tar.gz") as release:
+        names = [name for name in release.getnames() if "/frontend/dist/assets/" in name]
+        assets = {name.rsplit("/", 1)[1]: release.extractfile(name).read() for name in names}
+    packed = {f"{name}.{ending}" for name in ("index-1.js", "render-2.wasm") for ending in ("br", "gz")}
+    assert set(assets) == set(built) | packed
+    for name, content in built.items():
+        assert assets[name] == content
+        if name != "photo-3.webp":
+            assert gzip.decompress(assets[f"{name}.gz"]) == content
+
+
+def test_everybody_who_serves_the_page_sends_the_compressed_files() -> None:
+    assert "RUN node scripts/compress-dist.mjs dist\n" in read_repo_file("frontend/Dockerfile")
+    assert "gzip_static on;\n  gzip_vary on;\n" in read_repo_file("frontend/Dockerfile")
+    assert "precompressed br gzip" in hashed_files_block(CADDY)
+    for path in NGINX[:2]:
+        block = hashed_files_block(path)
+        outside = block.replace(config_block(block, r"location ~ \.wasm$$ {"), "")
+        assert "gzip_static on;" in outside
+        # For releases without these files.
+        assert "gzip on;" in outside
+        types = re.search(r"gzip_types (.+);", outside).group(1).split()
+        assert {"text/css", "application/javascript", "application/wasm"} <= set(types)
+        # A cache must not send compressed files to whoever did not ask for them.
+        assert "gzip_vary on;" in outside
+
+
+def test_the_lens_workflow_starts_for_every_file_that_its_jobs_read() -> None:
+    workflow = read_repo_file(".github/workflows/lens-engine.yml")
+    lists = re.findall(r"    paths:\n((?:      [-#] .+\n)+)", workflow)
+    push, pull_request = [re.findall(r'- "(.+)"', text) for text in lists]
+
+    assert push == pull_request
+    for path in push:
+        assert any(ROOT.glob(path)), f"{path} is no longer there"
+    # What `pnpm verify:lens` drives and how it is built, what could hide sources, and the numbers
+    # that a test of the engine compares with those of the server.
+    assert {
+        "backend/controlplane/internal/coarse/testdata/**",
+        "frontend/scripts/verify-lens.mjs",
+        "frontend/lens-harness.html",
+        "frontend/src/dev/lensHarness.ts",
+        "frontend/vite.harness.config.ts",
+        "frontend/package.json",
+        "frontend/src/components/ErrorBoundary.tsx",
+        "frontend/src/components/ScientificViewerPage.tsx",
+        "frontend/src/components/UploadViewerSheet.tsx",
+        "frontend/src/components/layout/**",
+        ".gitignore",
+    } <= set(push)

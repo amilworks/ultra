@@ -44,9 +44,11 @@ def test_dockerfile_builds_and_ships_every_promised_asset() -> None:
     assert "chart.js@4.5.1" in dockerfile
     assert "chartjs-adapter-date-fns@3.0.0" in dockerfile
     assert "three@0.172.0" in dockerfile
-    # Every bundle stage carries its license into the image.
-    assert "CHART_LICENSE" in dockerfile
-    assert "THREE_LICENSE" in dockerfile
+    # Every bundle stage carries its license into the image, and into the bundle: a report inlines
+    # that one file, and is handed on without the others.
+    for license_file in ("CHART_LICENSE", "THREE_LICENSE"):
+        assert f"/build/{license_file} /opt/report-assets/{license_file}" in dockerfile
+        assert f'--banner:js="/*! $(cat {license_file}) */"' in dockerfile
     # Size gates keep a silently-empty or accidentally-bloated bundle from
     # shipping.
     assert dockerfile.count("size out of expected range") >= 2

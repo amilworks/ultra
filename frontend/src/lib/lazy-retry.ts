@@ -34,7 +34,13 @@ export async function retryDynamicImport<T>(
   let lastError: unknown;
   for (let attempt = 0; attempt <= retries; attempt += 1) {
     try {
-      return await factory();
+      const module = await factory();
+      // Vite resolves with nothing once its "vite:preloadError" was answered with a reload
+      // (`installGlobalErrorReporting`). The page is about to go: keep the Suspense fallback up.
+      if (module === undefined) {
+        return new Promise<T>(() => {});
+      }
+      return module;
     } catch (error) {
       lastError = error;
       // Only retry chunk/transport failures; real module errors should surface fast.

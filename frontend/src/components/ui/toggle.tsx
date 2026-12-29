@@ -3,7 +3,7 @@
 import { cva } from "class-variance-authority"
 
 const toggleVariants = cva(
-  "relative inline-flex items-center justify-center gap-2 whitespace-nowrap transition-[color,background-color,border-color] disabled:pointer-events-none disabled:opacity-(--disabled) [&_svg]:pointer-events-none [&_svg:not([class*='size-'])]:size-4 [&_svg]:shrink-0 focus-visible:outline-2 focus-visible:outline-solid",
+  "relative inline-flex items-center justify-center gap-2 whitespace-nowrap transition-[color,background-color,border-color] disabled:pointer-events-none disabled:opacity-(--disabled) aria-disabled:pointer-events-none aria-disabled:opacity-(--disabled) [&_svg]:pointer-events-none [&_svg:not([class*='size-'])]:size-4 [&_svg]:shrink-0 focus-visible:outline-2 focus-visible:outline-solid",
   {
     variants: {
       variant: {

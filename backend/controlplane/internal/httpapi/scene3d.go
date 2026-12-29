@@ -1356,7 +1356,7 @@ func (deps ServerDeps) writeScene3dViewer(w http.ResponseWriter, record resource
 	if calibration, ok := scene3dCalibrationForViewer(record); ok {
 		response["calibration"] = calibration
 	}
-	writeJSON(w, http.StatusOK, response)
+	deps.writeViewerDescriptor(w, record, path, response)
 }
 
 func validateScene3dCalibrationMetadata(value any, sourceSHA string) (map[string]any, int, error) {

@@ -59,6 +59,7 @@ import {
 import { Tip } from "@/components/ui/tooltip";
 import { useActionFocus } from "@/hooks/use-action-focus";
 import { PHONE_MAX, useBreakpoint } from "@/hooks/use-breakpoint";
+import { useSidebarOpen } from "@/hooks/use-sidebar-open";
 import { cn } from "@/lib/utils";
 import { PhoneBarActionProvider, PhoneBarLeadingProvider } from "@/components/layout/ScreenHeader";
 import {
@@ -83,7 +84,8 @@ import {
   ApiClient,
   ApiError,
   isSteeringClosedError,
-  UploadPausedError,
+  isUploadCanceled,
+  isUploadCompleted,
   type NoteDirectAppendReceipt,
   type StreamTokenEvent,
   type UploadProgressEvent,
@@ -132,7 +134,7 @@ import {
   type WelcomePrimaryAction,
 } from "./components/chat/Welcome";
 import { openFigureLightbox, type LightboxFigure } from "./lib/figureLightbox";
-import { bundleRootForRelativePath, groupPendingUploads } from "./lib/pendingBundles";
+import { attachedNames, bundleRootForRelativePath, groupPendingUploads } from "./lib/pendingBundles";
 import { filesFromClipboard } from "./lib/clipboardFiles";
 import {
   draftWithQuotedSelection,
@@ -155,8 +157,11 @@ import type {
 import type { VirtuosoHandle } from "react-virtuoso";
 import {
   collectDroppedFiles,
+  fitsOneUpload,
   isOsFileDrag,
+  MAX_BUNDLE_FILES,
   MAX_DROPPED_FILES,
+  repeatedBundle,
   snapshotDropPayload,
   summarizeDropIssues,
 } from "./lib/dropTraversal";
@@ -284,17 +289,26 @@ import {
   restoreResourceCollection as restoreResourceCollectionRequest,
   restoreResource as restoreResourceRequest,
   revokeResourceShareGrant as revokeResourceShareGrantRequest,
+  uploadInParts,
 } from "./features/resources/client";
 import {
   createResourceUploadQueueStore,
   hydrateResourceUploadProgressFromQueueStore,
   persistResourceUploadProgressEvent,
+  removeSharedUploadRecords,
 } from "./features/resources/uploadQueueStore";
 import {
   createResourceUploadProgressFrameBatcher,
   mergeResourceUploadProgress,
 } from "./features/resources/uploadProgressBatcher";
+import {
+  interruptedUploadLine,
+  isUploadInFlight,
+  readUploadLines,
+  writeUploadLines,
+} from "./features/resources/uploadLines";
 import { DEFAULT_THINKING_TEXT } from "./lib/runStepCopy";
+import { useAccountState } from "./lib/useAccountState";
 import { useLocalStorageState } from "./lib/useLocalStorageState";
 import type {
   AdminCreateOrganizationRequest,
@@ -397,7 +411,9 @@ import {
   isTextWithItsOwnShortcuts,
 } from "./lib/shortcutScope";
 import { dismissAllToasts, dismissToast, showActionToast, showErrorToast, showSuccessToast, showUndoToast } from "./lib/toast";
+import { uploadPictures } from "./lib/uploadPictures";
 import { useThemePreference } from "./lib/useThemePreference";
+import { forgetFiles } from "./lens/session/memory";
 import {
   MISSING_REQUESTED_CONVERSATION_MESSAGE,
   MISSING_REQUESTED_CONVERSATION_NEW_MESSAGE,
@@ -602,13 +618,6 @@ const loadComposerWorkflows = (): Promise<ComposerWorkflowsModule> => {
   return composerWorkflowsModulePromise;
 };
 
-const RESOURCE_UPLOAD_IN_FLIGHT_STATUSES = new Set([
-  "queued",
-  "creating",
-  "uploading",
-  "verifying",
-]);
-
 const summarizeResourceUploadProgress = (
   items: ResourceUploadProgress[]
 ): { inFlight: number; completed: number; failed: number } => {
@@ -621,7 +630,7 @@ const summarizeResourceUploadProgress = (
       completed += 1;
     } else if (status === "failed") {
       failed += 1;
-    } else if (RESOURCE_UPLOAD_IN_FLIGHT_STATUSES.has(status)) {
+    } else if (isUploadInFlight(item)) {
       inFlight += 1;
     }
   }
@@ -811,7 +820,6 @@ type ConversationState = {
   selectedNotes: SelectedNoteChip[];
   /** Tri-state: null follows typed intent, true/false is an explicit UI choice. */
   noteSearchScopeOverride: boolean | null;
-  failedUploadPreviewIds: Record<string, true>;
   bisqueLinksByFileId: Record<string, BisqueViewerLink>;
   composerWorkflowPreset: ComposerWorkflowPresetState | null;
   selectionImportPending: boolean;
@@ -856,7 +864,6 @@ const EMPTY_RUN_DOCUMENTS: RunDocumentArtifact[] = [];
 const EMPTY_FILES: File[] = [];
 const EMPTY_UPLOADED_FILES: UploadedFileRecord[] = [];
 const EMPTY_STRING_ARRAY: string[] = [];
-const EMPTY_FAILED_UPLOAD_PREVIEW_IDS: Record<string, true> = {};
 const EMPTY_BISQUE_LINKS_BY_FILE_ID: Record<string, BisqueViewerLink> = {};
 
 const mergeRunImageArtifacts = (
@@ -1049,8 +1056,6 @@ const replaceConversationIdInLocation = (conversationId: string | null): void =>
 };
 
 const COMPOSER_DRAFTS_STORAGE_KEY = "bisque.frontend.composerDrafts";
-const RESOURCE_UPLOAD_PROGRESS_STORAGE_KEY = "bisque.frontend.resourceUploadProgress.v2";
-const resourceUploadQueueStore = createResourceUploadQueueStore();
 
 const readComposerDraftsFromStorage = () => {
   if (typeof window === "undefined") {
@@ -1062,75 +1067,6 @@ const readComposerDraftsFromStorage = () => {
     );
   } catch {
     return parseComposerDraftStorage(null);
-  }
-};
-
-const normalizeResourceUploadProgress = (value: unknown): ResourceUploadProgress | null => {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return null;
-  }
-  const record = value as Record<string, unknown>;
-  const id = String(record.id ?? "").trim();
-  const fileName = String(record.fileName ?? "").trim();
-  if (!id || !fileName) {
-    return null;
-  }
-  return {
-    id,
-    fingerprint:
-      typeof record.fingerprint === "string" && record.fingerprint.trim()
-        ? record.fingerprint.trim()
-        : null,
-    sessionId:
-      typeof record.sessionId === "string" && record.sessionId.trim()
-        ? record.sessionId.trim()
-        : null,
-    fileToken:
-      typeof record.fileToken === "string" && record.fileToken.trim()
-        ? record.fileToken.trim()
-        : null,
-    fileName,
-    relativePath:
-      typeof record.relativePath === "string" && record.relativePath.trim()
-        ? record.relativePath.trim()
-        : null,
-    status: String(record.status ?? "uploading"),
-    totalBytes: Math.max(0, Math.floor(Number(record.totalBytes) || 0)),
-    bytesVerified: Math.max(0, Math.floor(Number(record.bytesVerified) || 0)),
-    error: typeof record.error === "string" && record.error.trim() ? record.error.trim() : null,
-  };
-};
-
-const readResourceUploadProgressFromStorage = (): ResourceUploadProgress[] => {
-  if (typeof window === "undefined") {
-    return [];
-  }
-  try {
-    const raw = window.localStorage.getItem(RESOURCE_UPLOAD_PROGRESS_STORAGE_KEY);
-    if (!raw) {
-      return [];
-    }
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) {
-      return [];
-    }
-    return parsed
-      .map(normalizeResourceUploadProgress)
-      .filter((item): item is ResourceUploadProgress => Boolean(item))
-      .slice(0, 12);
-  } catch {
-    return [];
-  }
-};
-
-const writeResourceUploadProgressToStorage = (items: ResourceUploadProgress[]): void => {
-  if (typeof window === "undefined") {
-    return;
-  }
-  try {
-    window.localStorage.setItem(RESOURCE_UPLOAD_PROGRESS_STORAGE_KEY, JSON.stringify(items.slice(0, 12)));
-  } catch {
-    // Local persistence is best effort; backend upload sessions remain authoritative.
   }
 };
 
@@ -1265,11 +1201,6 @@ const BISQUE_IMPORT_PROBLEM = {
   title: "Couldn’t import from BisQue",
   next: "Nothing was added to this chat.",
 } as const;
-
-const isScientificUpload = (name: string): boolean => {
-  const lowered = name.toLowerCase();
-  return scientificFileExtensions.some((suffix) => lowered.endsWith(suffix));
-};
 
 const supportsBrowserPreview = (
   name: string,
@@ -1452,7 +1383,6 @@ const createConversationState = (): ConversationState => {
     activeSelectionContext: null,
     selectedNotes: [],
     noteSearchScopeOverride: null,
-    failedUploadPreviewIds: {},
     bisqueLinksByFileId: {},
     composerWorkflowPreset: null,
     selectionImportPending: false,
@@ -1760,19 +1690,6 @@ const toBisqueLinks = (value: unknown): Record<string, BisqueViewerLink> => {
   return output;
 };
 
-const toFailedPreviewIds = (value: unknown): Record<string, true> => {
-  if (!value || typeof value !== "object") {
-    return {};
-  }
-  const output: Record<string, true> = {};
-  Object.entries(value as Record<string, unknown>).forEach(([fileId, flag]) => {
-    if (flag) {
-      output[fileId] = true;
-    }
-  });
-  return output;
-};
-
 const toUiMessages = (value: unknown, fallbackTime: number): UiMessage[] => {
   if (!Array.isArray(value)) {
     return [];
@@ -1910,7 +1827,6 @@ const conversationFromRecord = (record: ConversationRecord): ConversationState =
       hydrated && typeof state.noteSearchScopeOverride === "boolean"
         ? state.noteSearchScopeOverride
         : null,
-    failedUploadPreviewIds: hydrated ? toFailedPreviewIds(state.failedUploadPreviewIds) : {},
     bisqueLinksByFileId: hydrated ? toBisqueLinks(state.bisqueLinksByFileId) : {},
     composerWorkflowPreset: hydrated
       ? coerceComposerWorkflowPresetState(state.composerWorkflowPreset)
@@ -2053,7 +1969,6 @@ const conversationToRecord = (conversation: ConversationState): ConversationReco
       activeSelectionContext: conversation.activeSelectionContext,
       selectedNotes: conversation.selectedNotes,
       noteSearchScopeOverride: conversation.noteSearchScopeOverride,
-      failedUploadPreviewIds: conversation.failedUploadPreviewIds,
       bisqueLinksByFileId: conversation.bisqueLinksByFileId,
       composerWorkflowPreset: conversation.composerWorkflowPreset,
       selectionImportPending: false,
@@ -5380,7 +5295,7 @@ export function App() {
      rail (paying the width back to the transcript) and closing can restore
      it. The SidebarTrigger keeps working — it drives this same state through
      the provider's onOpenChange. */
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useSidebarOpen();
   const [reportCanvasTarget, setReportCanvasTarget] = useState<{
     conversationId: string;
     pathKey: string;
@@ -5456,29 +5371,38 @@ export function App() {
   const [resourcesLoadingMore, setResourcesLoadingMore] = useState(false);
   const [resourceCollectionsLoading, setResourceCollectionsLoading] = useState(false);
   const [resourcesError, setResourcesError] = useState<string | null>(null);
-  // The list itself did not come. Kept apart from resourcesError, which also carries what went wrong with
-  // an upload while the list is still good.
+  /** What went wrong with the last upload. Loading the list, which follows every upload, does not end it. */
+  const [resourceUploadProblem, setResourceUploadProblem] = useAccountState<string | null>(
+    notesRecoveryScope,
+    () => null
+  );
+  // The list itself did not come. Kept apart from resourcesError, which also carries what went wrong while
+  // the list is still good.
   const [resourcesLoadFailed, setResourcesLoadFailed] = useState(false);
   const [resourcesLoadMoreFailed, setResourcesLoadMoreFailed] = useState(false);
   const [resourcesUploading, setResourcesUploading] = useState(false);
-  const [resourceUploadProgress, setResourceUploadProgress] = useState<ResourceUploadProgress[]>(
-    () => readResourceUploadProgressFromStorage()
+  const [resourceUploadProgress, setResourceUploadProgress] = useAccountState(
+    notesRecoveryScope,
+    readUploadLines
   );
-  const resourceUploadProgressBatcherRef =
-    useRef<ReturnType<typeof createResourceUploadProgressFrameBatcher> | null>(null);
+  const resourceUploadQueueStore = useMemo(
+    () => createResourceUploadQueueStore(notesRecoveryScope),
+    [notesRecoveryScope]
+  );
   const inFlightUploadCount = useMemo(
     () => summarizeResourceUploadProgress(resourceUploadProgress).inFlight,
     [resourceUploadProgress]
   );
-  if (resourceUploadProgressBatcherRef.current === null) {
-    resourceUploadProgressBatcherRef.current = createResourceUploadProgressFrameBatcher({
+  const resourceUploadInFlightRef = useRef(0);
+  const resourceUploadProgressBatcher = useMemo(
+    () => createResourceUploadProgressFrameBatcher({
       onFlush: (events) => {
         setResourceUploadProgress((current) => {
           const next = events.reduce(
             (items, event) => mergeResourceUploadProgress(items, event),
             current
           );
-          writeResourceUploadProgressToStorage(next);
+          writeUploadLines(notesRecoveryScope, next);
           const { inFlight, completed, failed } = summarizeResourceUploadProgress(next);
           const previousInFlight = resourceUploadInFlightRef.current;
           resourceUploadInFlightRef.current = inFlight;
@@ -5497,10 +5421,12 @@ export function App() {
           return next;
         });
       },
-    });
-  }
-  const resourceUploadInFlightRef = useRef(0);
+    }),
+    [notesRecoveryScope, setResourceUploadProgress]
+  );
   const pausedResourceUploadSessionIdsRef = useRef<Set<string>>(new Set());
+  /** The lines and the uploads for which Cancel was pressed. What is still said of them is not shown. */
+  const canceledResourceUploadIdsRef = useRef<Set<string>>(new Set());
   const resourceListKeyRef = useRef("");
   const [resourceQuery, setResourceQuery] = useState("");
   const [debouncedResourceQuery, setDebouncedResourceQuery] = useState("");
@@ -5786,6 +5712,7 @@ export function App() {
     let cancelled = false;
     void hydrateResourceUploadProgressFromQueueStore(resourceUploadQueueStore, {
       loadUploadSession: (sessionId) => apiClient.getUploadSessionStatus(sessionId),
+      loadResource: (fileId) => apiClient.getResource(fileId),
     })
       .then((hydratedProgress) => {
         if (cancelled || hydratedProgress.length === 0) {
@@ -5797,7 +5724,7 @@ export function App() {
             ...hydratedProgress,
             ...current.filter((item) => !hydratedIds.has(item.id)),
           ].slice(0, 12);
-          writeResourceUploadProgressToStorage(next);
+          writeUploadLines(notesRecoveryScope, next);
           return next;
         });
       })
@@ -5807,12 +5734,13 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [apiClient]);
+  }, [apiClient, notesRecoveryScope, resourceUploadQueueStore, setResourceUploadProgress]);
+  useEffect(removeSharedUploadRecords, []);
   useEffect(
     () => () => {
-      resourceUploadProgressBatcherRef.current?.clear();
+      resourceUploadProgressBatcher.clear();
     },
-    []
+    [resourceUploadProgressBatcher]
   );
   const activeResourceCollection = useMemo(() => {
     if (!activeResourceCollectionId) {
@@ -6620,6 +6548,7 @@ export function App() {
     activeResourceCollection?.collection_id,
     authStatus,
     debouncedResourceQuery,
+    notesRecoveryScope,
     resourceKindFilter,
     resourceRefreshToken,
     resourceSharingFilter,
@@ -6683,6 +6612,7 @@ export function App() {
     activeResourceCollectionId,
     apiClient,
     authStatus,
+    notesRecoveryScope,
     resourceCollectionRefreshToken,
     resourceStatusFilter,
     debouncedResourceQuery,
@@ -7352,10 +7282,17 @@ export function App() {
       // The per-drop cap protects a single traversal, but drops accumulate in
       // pendingFiles and the server rejects sessions past the same limit at
       // send time — refuse the overage here, where the user can still react.
-      const alreadyPending = activeConversation?.pendingFiles.length ?? 0;
-      if (alreadyPending + files.length > MAX_DROPPED_FILES) {
+      const alreadyPending = activeConversation?.pendingFiles ?? [];
+      if (!fitsOneUpload([...alreadyPending, ...files])) {
         showErrorToast(
-          `A message can carry up to ${MAX_DROPPED_FILES.toLocaleString()} files. ${alreadyPending.toLocaleString()} are already attached.`
+          `A message can carry up to ${MAX_DROPPED_FILES.toLocaleString()} files, and ${MAX_BUNDLE_FILES.toLocaleString()} in OME-Zarr folders. ${alreadyPending.length.toLocaleString()} are already attached.`
+        );
+        return;
+      }
+      const repeated = repeatedBundle(alreadyPending, files);
+      if (repeated) {
+        showErrorToast(
+          `"${repeated}" is already attached, and a message can carry only one OME-Zarr folder of that name.`
         );
         return;
       }
@@ -8178,7 +8115,11 @@ export function App() {
     setActivePanel("chat");
     setViewerOpen(false);
     setResourceViewerContext(null);
+    forgetFiles();
     setResources([]);
+    setResourceCollections([]);
+    setActiveResourceCollectionId(null);
+    setActiveResourceCollectionSnapshot(null);
     setResourcesLoading(false);
     setResourcesError(null);
     setConversationDeletingById({});
@@ -8638,16 +8579,12 @@ export function App() {
             return existing?.file_id ?? null;
           })
           .filter((fileId): fileId is string => Boolean(fileId));
-        const retainedFailedPreviews: Record<string, true> = {};
         const mergedBisqueLinks: Record<string, BisqueViewerLink> = {
           ...current.bisqueLinksByFileId,
           ...importedBisqueLinks,
         };
         const retainedBisqueLinks: Record<string, BisqueViewerLink> = {};
         importedUploadedFiles.forEach((file) => {
-          if (current.failedUploadPreviewIds[file.file_id]) {
-            retainedFailedPreviews[file.file_id] = true;
-          }
           if (mergedBisqueLinks[file.file_id]) {
             retainedBisqueLinks[file.file_id] = mergedBisqueLinks[file.file_id];
           }
@@ -8686,7 +8623,6 @@ export function App() {
                   ).filter((name) => name.length > 0),
                 } satisfies SelectionContext)
               : current.activeSelectionContext,
-          failedUploadPreviewIds: retainedFailedPreviews,
           bisqueLinksByFileId: retainedBisqueLinks,
           selectionImportPending: false,
           chatError: null,
@@ -8890,7 +8826,7 @@ export function App() {
          the sidebar themselves while reading, that choice stands. */
       setSidebarOpen((current) => (current === false ? true : current));
     }
-  }, [sidebarOpenBeforeCanvas]);
+  }, [sidebarOpenBeforeCanvas, setSidebarOpen]);
   const openReportCanvas = useCallback(
     (conversationId: string, pathKey: string) => {
       clearReportCanvasCloseTimer();
@@ -8906,7 +8842,7 @@ export function App() {
         setSidebarOpen(false);
       }
     },
-    [clearReportCanvasCloseTimer, reportCanvasMode]
+    [clearReportCanvasCloseTimer, reportCanvasMode, setSidebarOpen]
   );
   const closeReportCanvas = useCallback(() => {
     restoreSidebarAfterReportCanvas();
@@ -9167,8 +9103,6 @@ export function App() {
       .map((fileId) => byId.get(fileId))
       .filter((file): file is UploadedFileRecord => Boolean(file));
   }, [activeAvailableUploadedFiles, activeSelectionContextFileIds, activeStagedUploadFileIds]);
-  const activeFailedUploadPreviewIds =
-    activeConversation?.failedUploadPreviewIds ?? EMPTY_FAILED_UPLOAD_PREVIEW_IDS;
   const activeBisqueLinksByFileId =
     activeConversation?.bisqueLinksByFileId ?? EMPTY_BISQUE_LINKS_BY_FILE_ID;
   const activeSending = Boolean(
@@ -9492,7 +9426,6 @@ export function App() {
           ? `${group.indices.length} files · ${formatBytes(group.totalBytes)}`
           : formatBytes(group.totalBytes),
         canPreviewInBrowser,
-        isScientific: group.isBundle || (firstFile ? isScientificUpload(firstFile.name) : false),
         isBundle: group.isBundle,
         objectUrl: canPreviewInBrowser && firstFile ? URL.createObjectURL(firstFile) : null,
         indices: group.indices,
@@ -9512,21 +9445,13 @@ export function App() {
 
   const uploadedPreviewFiles = useMemo(
     () =>
-      activeUploadedFiles.map((file) => {
-        const hasFailedPreview = Boolean(activeFailedUploadPreviewIds[file.file_id]);
-        const canPreview =
-          !hasFailedPreview &&
-          (isScientificUpload(file.original_name) ||
-            supportsBrowserPreview(file.original_name, file.content_type));
-        return {
-          id: file.file_id,
-          name: file.original_name,
-          sizeLabel: formatBytes(file.size_bytes),
-          isScientific: isScientificUpload(file.original_name),
-          previewUrl: canPreview ? apiClient.uploadPreviewUrl(file.file_id) : null,
-        };
-      }),
-    [activeFailedUploadPreviewIds, activeUploadedFiles, apiClient]
+      activeUploadedFiles.map((file) => ({
+        id: file.file_id,
+        name: file.original_name,
+        sizeLabel: formatBytes(file.size_bytes),
+        pictures: uploadPictures(file, apiClient),
+      })),
+    [activeUploadedFiles, apiClient]
   );
   const hasComposerAttachedFiles =
     activePendingFiles.length > 0 ||
@@ -9735,23 +9660,33 @@ export function App() {
   }, []);
 
   const flushResourceUploadProgress = useCallback((): void => {
-    resourceUploadProgressBatcherRef.current?.flush();
-  }, []);
+    resourceUploadProgressBatcher.flush();
+  }, [resourceUploadProgressBatcher]);
 
   const updateResourceUploadProgress = useCallback((event: UploadProgressEvent): void => {
+    const canceled = canceledResourceUploadIdsRef.current;
+    if (canceled.has(event.id) || canceled.has(event.sessionId ?? "")) {
+      return;
+    }
     void persistResourceUploadProgressEvent(resourceUploadQueueStore, event);
-    resourceUploadProgressBatcherRef.current?.enqueue(event);
-  }, []);
+    resourceUploadProgressBatcher.enqueue(event);
+  }, [resourceUploadProgressBatcher, resourceUploadQueueStore]);
 
   // Synchronous reentrancy latch for uploadResourceFiles (see guard inside).
   const resourcesUploadingRef = useRef(false);
   const uploadResourceFiles = useCallback(
     async (files: File[], context?: ResourceUploadReselectionContext): Promise<void> => {
       const selectedFiles = files.filter((file) => file.size >= 0);
+      if (selectedFiles.length === 0) {
+        return;
+      }
       // Ref, not just state: drop traversal made callers async, so two quick
       // drops can both observe stale resourcesUploading=false in their render
       // closures. The ref is checked-and-set synchronously.
-      if (selectedFiles.length === 0 || resourcesUploading || resourcesUploadingRef.current) {
+      if (resourcesUploading || resourcesUploadingRef.current) {
+        showErrorToast(
+          "These files were not added, because another upload is still running. Add them when that has finished."
+        );
         return;
       }
       resourcesUploadingRef.current = true;
@@ -9767,20 +9702,15 @@ export function App() {
       const uploadTargetCollection = context?.uploadTargetCollection ?? activeResourceCollection;
       const activeUploadCollectionId = String(uploadTargetCollection?.collection_id ?? "").trim();
       // Bundle files (zarr stores) and plain files upload in separate
-      // sessions when both are present: a bundle-bearing session's response
-      // carries only bundle records, which would strip the plain files'
-      // records and defeat folder placement below.
-      const bundleFiles = resumeSession
-        ? []
-        : selectedFiles.filter((file) =>
-            Boolean(bundleRootForRelativePath(file.webkitRelativePath ?? ""))
-          );
-      const plainFiles = resumeSession
-        ? selectedFiles
-        : selectedFiles.filter(
-            (file) => !bundleRootForRelativePath(file.webkitRelativePath ?? "")
-          );
-      const mixedUpload = bundleFiles.length > 0 && plainFiles.length > 0;
+      // sessions: a bundle-bearing session's response carries only bundle
+      // records, which would strip the plain files' records and defeat folder
+      // placement below.
+      const bundleFiles = selectedFiles.filter((file) =>
+        Boolean(bundleRootForRelativePath(file.webkitRelativePath ?? ""))
+      );
+      const plainFiles = selectedFiles.filter(
+        (file) => !bundleRootForRelativePath(file.webkitRelativePath ?? "")
+      );
       // Dropped/picked folders land as folders: group plain files by the top
       // segment of their relative path, keyed to input order (the per-file
       // upload response is index-aligned with its input). Skipped when the
@@ -9788,7 +9718,7 @@ export function App() {
       // inside an open folder flatten into that folder — and for zarr roots,
       // which commit as single bundle resources rather than collections.
       const folderGroupIndices = new Map<string, number[]>();
-      if (!activeUploadCollectionId && !resumeFrom) {
+      if (!activeUploadCollectionId) {
         plainFiles.forEach((file, index) => {
           const relativePath = file.webkitRelativePath ?? "";
           if (!relativePath.includes("/")) {
@@ -9806,30 +9736,34 @@ export function App() {
           }
         });
       }
+      const hasLeft = () => notesRecoveryScopeRef.current !== notesRecoveryScope;
       pausedResourceUploadSessionIdsRef.current.clear();
+      canceledResourceUploadIdsRef.current.clear();
       setResourcesUploading(true);
       setResourcesError(null);
+      setResourceUploadProblem(null);
       try {
         const uploadStartedAtMs = Date.now();
-        const uploadOptions = {
-          onProgress: updateResourceUploadProgress,
-          resumeSession,
-          pauseSignal: {
-            isPaused: (sessionId: string) => pausedResourceUploadSessionIdsRef.current.has(sessionId),
-          },
-        };
-        let plainUploaded: UploadedFileRecord[];
-        let allUploaded: UploadedFileRecord[];
-        if (mixedUpload) {
-          const bundleResponse = await apiClient.uploadFiles(bundleFiles, uploadOptions);
-          const plainResponse = await apiClient.uploadFiles(plainFiles, uploadOptions);
-          plainUploaded = plainResponse.uploaded;
-          allUploaded = [...bundleResponse.uploaded, ...plainResponse.uploaded];
-        } else {
-          const response = await apiClient.uploadFiles(selectedFiles, uploadOptions);
-          plainUploaded = bundleFiles.length > 0 ? [] : response.uploaded;
-          allUploaded = response.uploaded;
+        const { plainUploaded, bundlesUploaded, failures } = await uploadInParts(
+          apiClient,
+          { plainFiles, bundleFiles },
+          {
+            onProgress: updateResourceUploadProgress,
+            resumeSession,
+            pauseSignal: {
+              isPaused: (sessionId) =>
+                pausedResourceUploadSessionIdsRef.current.has(sessionId) || hasLeft(),
+            },
+            isCanceled: (id) => canceledResourceUploadIdsRef.current.has(id),
+            hasLeft,
+          }
+        );
+        // Neither folders nor messages are for whoever has signed in since.
+        if (hasLeft()) {
+          return;
         }
+        const problems = failures.map(normalizeApiError);
+        const allUploaded = [...bundlesUploaded, ...plainUploaded];
         const uploadedFileIds = uniqueFileIds(allUploaded.map((file) => file.file_id));
         // Server-side checksum dedupe returns the EXISTING record with no
         // explicit flag — the only client-visible trace is a created_at that
@@ -9868,7 +9802,7 @@ export function App() {
                 : current
             );
           } catch (error) {
-            setResourcesError(`Uploaded, but could not add to folder: ${normalizeApiError(error)}`);
+            problems.push(`Uploaded, but could not add to folder: ${normalizeApiError(error)}`);
           }
         } else if (folderGroupIndices.size > 0 && plainUploaded.length === plainFiles.length) {
           // Reuse-by-name must consult the server, not the resourceCollections
@@ -9916,7 +9850,7 @@ export function App() {
                   : `Created folder “${folderName}” with ${groupFileIds.length} ${plural}`
               );
             } catch (error) {
-              setResourcesError(
+              problems.push(
                 `Uploaded, but couldn’t add to folder “${folderName}”: ${normalizeApiError(error)}`
               );
             }
@@ -9925,16 +9859,17 @@ export function App() {
         flushResourceUploadProgress();
         setResourceUploadProgress((current) => {
           const next = current.filter((item) => item.status !== "completed");
-          writeResourceUploadProgressToStorage(next);
+          writeUploadLines(notesRecoveryScope, next);
           return next;
         });
+        if (problems.length > 0) {
+          const sentences = [...new Set(problems)].map((text) => text.replace(/[^.!?…]$/, "$&."));
+          setResourceUploadProblem(sentences.join(" "));
+        }
         setResourceRefreshToken((value) => value + 1);
         setResourceCollectionRefreshToken((value) => value + 1);
       } catch (error) {
-        if (error instanceof UploadPausedError) {
-          return;
-        }
-        setResourcesError(normalizeApiError(error));
+        setResourceUploadProblem(normalizeApiError(error));
       } finally {
         flushResourceUploadProgress();
         resourcesUploadingRef.current = false;
@@ -9945,7 +9880,10 @@ export function App() {
       activeResourceCollection,
       apiClient,
       flushResourceUploadProgress,
+      notesRecoveryScope,
       resourcesUploading,
+      setResourceUploadProblem,
+      setResourceUploadProgress,
       updateResourceUploadProgress,
     ]
   );
@@ -10007,10 +9945,10 @@ export function App() {
     void resourceUploadQueueStore.remove(item.id);
     setResourceUploadProgress((current) => {
       const next = current.filter((progressItem) => progressItem.id !== item.id);
-      writeResourceUploadProgressToStorage(next);
+      writeUploadLines(notesRecoveryScope, next);
       return next;
     });
-  }, []);
+  }, [notesRecoveryScope, resourceUploadQueueStore, setResourceUploadProgress]);
 
   const pauseResourceUploadProgress = useCallback(
     async (item: ResourceUploadProgress): Promise<void> => {
@@ -10032,47 +9970,66 @@ export function App() {
         bytesVerified: item.bytesVerified,
         bytesCommitted: 0,
       });
-      setResourcesError(null);
+      setResourceUploadProblem(null);
       try {
-        const response = await apiClient.pauseUploadSession(sessionId);
-        updateResourceUploadProgress({
-          id: item.id,
-          fileName: item.fileName,
-          fileIndex: 0,
-          fileToken: item.fileToken ?? undefined,
-          sessionId,
-          fingerprint: item.fingerprint ?? undefined,
-          relativePath: item.relativePath ?? undefined,
-          status: "paused",
-          totalBytes: item.totalBytes,
-          bytesVerified: Math.max(item.bytesVerified, response.session.bytes_verified ?? 0),
-          bytesCommitted: response.session.bytes_committed ?? 0,
-        });
+        await apiClient.pauseUploadSession(sessionId);
       } catch (error) {
         pausedResourceUploadSessionIdsRef.current.delete(sessionId);
-        setResourcesError(normalizeApiError(error));
+        if (!isUploadCompleted(error)) {
+          setResourceUploadProblem(normalizeApiError(error));
+        }
       }
     },
-    [apiClient, updateResourceUploadProgress]
+    [apiClient, setResourceUploadProblem, updateResourceUploadProgress]
   );
 
   const cancelResourceUploadProgress = useCallback(
     async (item: ResourceUploadProgress): Promise<void> => {
       const sessionId = String(item.sessionId ?? "").trim();
+      canceledResourceUploadIdsRef.current.add(item.id);
       if (!sessionId) {
         dismissResourceUploadProgress(item);
         return;
       }
+      canceledResourceUploadIdsRef.current.add(sessionId);
       pausedResourceUploadSessionIdsRef.current.delete(sessionId);
-      setResourcesError(null);
+      setResourceUploadProblem(null);
+      // The server may need a while to delete what has arrived. Nobody has to wait for that. Files that were
+      // chosen together share an upload, so their lines go with this one.
+      const isOver = (line: ResourceUploadProgress) =>
+        line.id === item.id || line.sessionId === sessionId;
+      const withoutUpload = (lines: ResourceUploadProgress[]) => lines.filter((line) => !isOver(line));
+      flushResourceUploadProgress();
+      setResourceUploadProgress(withoutUpload);
       try {
         await apiClient.cancelUploadSession(sessionId);
-        dismissResourceUploadProgress(item);
       } catch (error) {
-        setResourcesError(normalizeApiError(error));
+        if (isUploadCompleted(error)) {
+          setResourceUploadProblem(`“${item.fileName}” had already arrived. It is in Resources.`);
+        } else if (!isUploadCanceled(error)) {
+          canceledResourceUploadIdsRef.current.delete(item.id);
+          canceledResourceUploadIdsRef.current.delete(sessionId);
+          // Nothing of it is on its way any more, but it can go on.
+          setResourceUploadProgress((current) => [
+            ...resourceUploadProgress.filter(isOver).map(interruptedUploadLine),
+            ...withoutUpload(current),
+          ]);
+          setResourceUploadProblem(normalizeApiError(error));
+          return;
+        }
       }
+      void resourceUploadQueueStore.removeSession(sessionId);
+      dismissResourceUploadProgress(item);
     },
-    [apiClient, dismissResourceUploadProgress]
+    [
+      apiClient,
+      dismissResourceUploadProgress,
+      flushResourceUploadProgress,
+      resourceUploadProgress,
+      resourceUploadQueueStore,
+      setResourceUploadProblem,
+      setResourceUploadProgress,
+    ]
   );
 
   const createResourceFolderFromSelection = useCallback(
@@ -11389,10 +11346,8 @@ export function App() {
         ) {
           return conversation;
         }
-        const nextFailed = { ...conversation.failedUploadPreviewIds };
         const nextBisqueLinks = { ...conversation.bisqueLinksByFileId };
         deletedFileIds.forEach((fileId) => {
-          delete nextFailed[fileId];
           delete nextBisqueLinks[fileId];
         });
         const currentFocusedFileIds =
@@ -11413,7 +11368,6 @@ export function App() {
                     focused_file_ids: nextFocusedFileIds,
                   }
                 : null,
-          failedUploadPreviewIds: nextFailed,
           bisqueLinksByFileId: nextBisqueLinks,
           updatedAt: Date.now(),
         };
@@ -11647,39 +11601,18 @@ export function App() {
         newlyUploadedFiles: [],
       };
     }
-    // Bundle (zarr) and plain files upload in SEPARATE sessions: a
-    // bundle-bearing session's client response carries only bundle records
-    // (api.ts uploadMultipleFilesWithV2Session), which would silently drop the
-    // plain files' records — and with them, the files themselves — from the
-    // run. Same split the Resources upload path uses.
-    const bundleFiles = pendingFilesSnapshot.filter((file) =>
-      Boolean(bundleRootForRelativePath(file.webkitRelativePath ?? ""))
-    );
-    const plainFiles = pendingFilesSnapshot.filter(
-      (file) => !bundleRootForRelativePath(file.webkitRelativePath ?? "")
-    );
     let uploadedRecords: UploadedFileRecord[];
     const { onProgress, finish } = trackComposerUpload(conversationId, pendingFilesSnapshot);
     try {
-      if (bundleFiles.length > 0 && plainFiles.length > 0) {
-        const bundleResponse = await apiClient.uploadFiles(bundleFiles, { onProgress });
-        const plainResponse = await apiClient.uploadFiles(plainFiles, { onProgress });
-        uploadedRecords = [...bundleResponse.uploaded, ...plainResponse.uploaded];
-      } else {
-        uploadedRecords = (await apiClient.uploadFiles(pendingFilesSnapshot, { onProgress })).uploaded;
-      }
+      uploadedRecords = (await apiClient.uploadFiles(pendingFilesSnapshot, { onProgress })).uploaded;
     } finally {
       finish();
     }
     const response = { uploaded: uploadedRecords };
     const merged = uniqueByFileId([...existingUploadedFiles, ...response.uploaded]);
     updateConversation(conversationId, (conversation) => {
-      const retainedFailures: Record<string, true> = {};
       const retainedBisqueLinks: Record<string, BisqueViewerLink> = {};
       merged.forEach((file) => {
-        if (conversation.failedUploadPreviewIds[file.file_id]) {
-          retainedFailures[file.file_id] = true;
-        }
         const bisqueLink = conversation.bisqueLinksByFileId[file.file_id];
         if (bisqueLink) {
           retainedBisqueLinks[file.file_id] = bisqueLink;
@@ -11695,7 +11628,6 @@ export function App() {
           ...response.uploaded.map((file) => file.file_id),
         ]),
         pendingFiles: [],
-        failedUploadPreviewIds: retainedFailures,
         bisqueLinksByFileId: retainedBisqueLinks,
         updatedAt: Date.now(),
       };
@@ -11726,20 +11658,6 @@ export function App() {
       // no-op in non-secure contexts
     }
   }, []);
-
-  const handlePreviewError = (fileId: string): void => {
-    updateActiveConversation((conversation) =>
-      conversation.failedUploadPreviewIds[fileId]
-        ? conversation
-        : {
-            ...conversation,
-            failedUploadPreviewIds: {
-              ...conversation.failedUploadPreviewIds,
-              [fileId]: true,
-            },
-        }
-    );
-  };
 
   const hydrateRunArtifacts = useCallback(async (
     conversationId: string,
@@ -13834,16 +13752,12 @@ export function App() {
         }
 
         updateConversation(conversation.id, (current) => {
-          const retainedFailedPreviews: Record<string, true> = {};
           const mergedBisqueLinks: Record<string, BisqueViewerLink> = {
             ...current.bisqueLinksByFileId,
             ...importedBisqueLinks,
           };
           const retainedBisqueLinks: Record<string, BisqueViewerLink> = {};
           importedUploadedFiles.forEach((file) => {
-            if (current.failedUploadPreviewIds[file.file_id]) {
-              retainedFailedPreviews[file.file_id] = true;
-            }
             if (mergedBisqueLinks[file.file_id]) {
               retainedBisqueLinks[file.file_id] = mergedBisqueLinks[file.file_id];
             }
@@ -13858,7 +13772,6 @@ export function App() {
               ),
               ...importedUploadFileIdsForTurn,
             ]),
-            failedUploadPreviewIds: retainedFailedPreviews,
             bisqueLinksByFileId: retainedBisqueLinks,
             chatError: importErrorMessage,
           };
@@ -14006,7 +13919,7 @@ export function App() {
       role: "user",
       content: text,
       createdAt: Date.now(),
-      uploadedFileNames: conversation.pendingFiles.map((file) => file.name),
+      uploadedFileNames: attachedNames(conversation.pendingFiles),
       noteReferences: selectedNotesForTurn.length > 0 ? selectedNotesForTurn : undefined,
       excludedNoteIntentText:
         excludedNoteIntentTextForTurn.length > 0
@@ -14691,7 +14604,7 @@ export function App() {
     // the exact live failure this flow replaces.
     const pendingFilesSnapshot = conversation.pendingFiles;
     const uploadedFilesSnapshot = conversation.uploadedFiles;
-    const uploadedFileNames = pendingFilesSnapshot.map((file) => file.name);
+    const uploadedFileNames = attachedNames(pendingFilesSnapshot);
     setActivePromptValue("");
     setPastedComposerTextForConversation(conversationId, []);
     updateConversation(conversationId, (current) => {
@@ -15837,10 +15750,13 @@ export function App() {
                 loading={resourcesLoading}
                 loadingMore={resourcesLoadingMore}
                 hasMore={resourceHasMore}
-                error={resourcesError}
+                error={resourcesError ?? resourceUploadProblem}
                 loadFailed={resourcesLoadFailed}
                 loadMoreFailed={resourcesLoadMoreFailed}
-                onDismissError={() => setResourcesError(null)}
+                onDismissError={() => {
+                  setResourcesError(null);
+                  setResourceUploadProblem(null);
+                }}
                 query={resourceQuery}
                 kindFilter={resourceKindFilter}
                 sourceFilter={resourceSourceFilter}
@@ -15909,6 +15825,10 @@ export function App() {
                 thumbnailUrlFor={(resource: ResourceRecord) =>
                   apiClient.resourceThumbnailUrl(resource)
                 }
+                thumbnailFrames={{
+                  urlFor: (url: string, frame: number) => apiClient.thumbnailFrameUrl(url, frame),
+                  count: (url: string) => apiClient.thumbnailFrames(url),
+                }}
                 zScrubThumbnail={{
                   // Gallery scrub is a transient thumbnail (never measured), so request
                   // bounded-resolution frames: the backend serves a small pyramid level
@@ -16228,7 +16148,7 @@ export function App() {
                               key={file.key}
                               name={file.name}
                               detail={file.sizeLabel}
-                              image={file.objectUrl ? { src: file.objectUrl } : undefined}
+                              pictures={file.objectUrl ? [file.objectUrl] : undefined}
                               onRemove={activeUploadPercent === undefined ? () => {
                                 const removeIndices = new Set(file.indices);
                                 updateActiveConversation((conversation) => ({
@@ -16260,10 +16180,7 @@ export function App() {
                               key={file.id}
                               name={file.name}
                               detail={file.sizeLabel}
-                              image={file.previewUrl ? {
-                                src: file.previewUrl,
-                                onError: () => handlePreviewError(file.id),
-                              } : undefined}
+                              pictures={file.pictures}
                               removeLabel={`Exclude ${file.name}`}
                               onRemove={() => updateActiveConversation((conversation) => {
                                 const currentSelection = conversation.activeSelectionContext;

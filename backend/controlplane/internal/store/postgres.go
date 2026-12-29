@@ -3172,6 +3172,13 @@ func (s *PostgresStore) GetArtifactForUser(ctx context.Context, artifactID strin
 }
 
 func (s *PostgresStore) CreateUploadSession(ctx context.Context, input domain.CreateUploadSessionInput) (domain.UploadSessionRecord, error) {
+	session, _, err := s.CreateUploadSessionWithFiles(ctx, input, nil)
+	return session, err
+}
+
+// CreateUploadSessionWithFiles writes a session and its files, or nothing. A session without its files would
+// hold its idempotency key, and nobody could go on with it.
+func (s *PostgresStore) CreateUploadSessionWithFiles(ctx context.Context, input domain.CreateUploadSessionInput, files []domain.UpsertUploadSessionFileInput) (domain.UploadSessionRecord, []domain.UploadSessionFileRecord, error) {
 	sessionID := strings.TrimSpace(input.SessionID)
 	if sessionID == "" {
 		sessionID = domain.NewID("upload_session")
@@ -3197,7 +3204,12 @@ func (s *PostgresStore) CreateUploadSession(ctx context.Context, input domain.Cr
 	if updatedAt.IsZero() {
 		updatedAt = now
 	}
-	row, err := s.queries.CreateUploadSession(ctx, sqlc.CreateUploadSessionParams{
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return domain.UploadSessionRecord{}, nil, mapPgError(err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	row, err := s.queries.WithTx(tx).CreateUploadSession(ctx, sqlc.CreateUploadSessionParams{
 		SessionID:          sessionID,
 		OwnerUserID:        ownerUserID,
 		OwnerOrgID:         nullableText(input.OwnerOrgID),
@@ -3218,9 +3230,16 @@ func (s *PostgresStore) CreateUploadSession(ctx context.Context, input domain.Cr
 		Metadata:           jsonBytes(input.Metadata),
 	})
 	if err != nil {
-		return domain.UploadSessionRecord{}, mapPgError(err)
+		return domain.UploadSessionRecord{}, nil, mapPgError(err)
 	}
-	return uploadSessionFromRow(row), nil
+	records, err := createUploadSessionFiles(ctx, tx, sessionID, files)
+	if err != nil {
+		return domain.UploadSessionRecord{}, nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return domain.UploadSessionRecord{}, nil, mapPgError(err)
+	}
+	return uploadSessionFromRow(row), records, nil
 }
 
 func (s *PostgresStore) GetUploadSessionForUser(ctx context.Context, sessionID string, userID string, orgID string) (domain.UploadSessionRecord, error) {
@@ -3245,6 +3264,20 @@ func (s *PostgresStore) GetUploadSessionByIdempotencyKeyForUser(ctx context.Cont
 		return domain.UploadSessionRecord{}, mapPgError(err)
 	}
 	return uploadSessionFromRow(row), nil
+}
+
+// UploadSessionsByID returns the given sessions, whoever owns them. A session that does not
+// exist is missing from the result.
+func (s *PostgresStore) UploadSessionsByID(ctx context.Context, sessionIDs []string) (map[string]domain.UploadSessionRecord, error) {
+	rows, err := s.queries.ListUploadSessionsByID(ctx, sessionIDs)
+	if err != nil {
+		return nil, mapPgError(err)
+	}
+	sessions := make(map[string]domain.UploadSessionRecord, len(rows))
+	for _, row := range rows {
+		sessions[row.SessionID] = uploadSessionFromRow(row)
+	}
+	return sessions, nil
 }
 
 // RetentionBacklog reports reclaimable and operator-blocked retention storage.
@@ -3572,18 +3605,22 @@ func (s *PostgresStore) UpdateUploadSession(ctx context.Context, input domain.Up
 		updatedAt = domain.Now()
 	}
 	row, err := s.queries.UpdateUploadSession(ctx, sqlc.UpdateUploadSessionParams{
-		SessionID:      strings.TrimSpace(input.SessionID),
-		OwnerUserID:    strings.TrimSpace(input.OwnerUserID),
-		OwnerOrgID:     nullableText(input.OwnerOrgID),
-		Status:         strings.TrimSpace(input.Status),
-		BytesReceived:  input.BytesReceived,
-		BytesVerified:  input.BytesVerified,
-		BytesCommitted: input.BytesCommitted,
-		Error:          nullableText(input.Error),
-		UpdatedAt:      timestamptz(updatedAt),
-		CompletedAt:    nullableTimestamptz(input.CompletedAt),
-		Metadata:       jsonBytes(input.Metadata),
+		SessionID:   strings.TrimSpace(input.SessionID),
+		OwnerUserID: strings.TrimSpace(input.OwnerUserID),
+		OwnerOrgID:  nullableText(input.OwnerOrgID),
+		FromStatus:  strings.TrimSpace(input.FromStatus),
+		Status:      strings.TrimSpace(input.Status),
+		Error:       nullableText(input.Error),
+		UpdatedAt:   timestamptz(updatedAt),
+		CompletedAt: nullableTimestamptz(input.CompletedAt),
+		Metadata:    jsonBytes(input.Metadata),
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		if _, err := s.GetUploadSessionForUser(ctx, input.SessionID, input.OwnerUserID, input.OwnerOrgID); err != nil {
+			return domain.UploadSessionRecord{}, err
+		}
+		return domain.UploadSessionRecord{}, errUploadSessionStatusChanged
+	}
 	if err != nil {
 		return domain.UploadSessionRecord{}, mapPgError(err)
 	}
@@ -3640,7 +3677,7 @@ FOR UPDATE`,
 		Metadata:       jsonBytes(input.Metadata),
 	})
 	if err != nil {
-		return domain.UploadSessionFileRecord{}, mapPgError(err)
+		return domain.UploadSessionFileRecord{}, mapUploadSessionFileUpsertError(err)
 	}
 	file := uploadSessionFileFromRow(row)
 	previousCommitted := uploadSessionFileCommittedContribution(previousStatus, previousSize)
@@ -3683,19 +3720,16 @@ ON CONFLICT (session_id, file_token) DO UPDATE SET
   updated_at = EXCLUDED.updated_at,
   completed_at = EXCLUDED.completed_at,
   metadata = EXCLUDED.metadata
+WHERE control_upload_session_files.status <> 'completed'
+   OR EXCLUDED.status = 'completed'
 RETURNING session_id, file_token, resource_id, original_name, relative_path, content_type,
           size_bytes, declared_sha256, computed_sha256, status, error, created_at, updated_at,
           completed_at, metadata`
 
-func (s *PostgresStore) CreateUploadSessionFiles(ctx context.Context, inputs []domain.UpsertUploadSessionFileInput) ([]domain.UploadSessionFileRecord, error) {
+func createUploadSessionFiles(ctx context.Context, tx pgx.Tx, sessionID string, inputs []domain.UpsertUploadSessionFileInput) ([]domain.UploadSessionFileRecord, error) {
 	if len(inputs) == 0 {
 		return []domain.UploadSessionFileRecord{}, nil
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return nil, mapPgError(err)
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck
 	batch := &pgx.Batch{}
 	for _, input := range inputs {
 		createdAt := input.CreatedAt
@@ -3712,7 +3746,7 @@ func (s *PostgresStore) CreateUploadSessionFiles(ctx context.Context, inputs []d
 		}
 		batch.Queue(
 			postgresUpsertUploadSessionFileSQL,
-			strings.TrimSpace(input.SessionID),
+			sessionID,
 			strings.TrimSpace(input.FileToken),
 			nullableText(input.ResourceID),
 			strings.TrimSpace(input.OriginalName),
@@ -3735,17 +3769,23 @@ func (s *PostgresStore) CreateUploadSessionFiles(ctx context.Context, inputs []d
 		file, err := scanUploadSessionFileRow(results.QueryRow())
 		if err != nil {
 			_ = results.Close()
-			return nil, mapPgError(err)
+			return nil, mapUploadSessionFileUpsertError(err)
 		}
 		files = append(files, file)
 	}
 	if err := results.Close(); err != nil {
 		return nil, mapPgError(err)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, mapPgError(err)
-	}
 	return files, nil
+}
+
+// mapUploadSessionFileUpsertError tells a refused write from a missing row: an upsert returns
+// no row only when it would have taken back a completed file.
+func mapUploadSessionFileUpsertError(err error) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errUploadSessionFileCompleted
+	}
+	return mapPgError(err)
 }
 
 func uploadSessionFileCommittedContribution(status string, sizeBytes int64) int64 {

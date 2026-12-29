@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent, type WheelEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  type MouseEvent,
+  type WheelEvent,
+} from "react";
 
 import { isScrubbable, neighborSliceUrls, nextZFromWheel, zFromPointerY } from "./zScrub";
 
@@ -19,6 +27,9 @@ export type ZScrubThumbnailProps = {
   /** Called if the displayed image fails to load (e.g. to mark a failed thumbnail). */
   onError?: () => void;
 };
+
+/** So many slices in a row have to fail until the picture stands still for good. One alone may be chance. */
+const MOST_FAILURES = 3;
 
 type SliceImageCacheModule = {
   prefetchSliceBitmaps: (urls: Iterable<string>) => void;
@@ -59,7 +70,7 @@ const cancelPendingPrefetchesLazily = (): void => {
  * A thumbnail that becomes a live z-scrubber on hover: the first hover lazily
  * loads the z-plane count, then moving the cursor up/down over the thumbnail
  * scrubs through planes (top = first plane, bottom = last) — and the scroll wheel
- * steps too. Each plane is fetched from the libbioimage image service. Flat
+ * steps too. Each plane is fetched from the server. Flat
  * (single-plane) images render as an ordinary thumbnail. The component is purely
  * additive — drop it into a card in place of a plain `<img>`.
  */
@@ -89,6 +100,7 @@ function ZScrubThumbnailSession({
   const [dynamicDisabled, setDynamicDisabled] = useState(false);
   const loadingRef = useRef(false);
   const dynamicFailedRef = useRef(false);
+  const failuresRef = useRef(0);
 
   const ensureZCount = useCallback(async () => {
     if (dynamicFailedRef.current || zCount !== null || loadingRef.current) {
@@ -98,7 +110,7 @@ function ZScrubThumbnailSession({
     try {
       setZCount(await loadZCount(fileId));
     } catch {
-      setZCount(1); // treat as non-scrubbable on failure
+      // The picture stands still, and the pointer asks again when it comes back.
     } finally {
       loadingRef.current = false;
     }
@@ -180,9 +192,11 @@ function ZScrubThumbnailSession({
 
   const handleMouseEnter = useCallback(
     (event: MouseEvent<HTMLImageElement>) => {
-      if (dynamicFailedRef.current) {
+      if (failuresRef.current >= MOST_FAILURES) {
         return;
       }
+      dynamicFailedRef.current = false;
+      setDynamicDisabled(false);
       hoveredRef.current = true;
       rememberPointerPosition(event);
       const pointer = pointerPositionRef.current;
@@ -196,8 +210,9 @@ function ZScrubThumbnailSession({
 
   // Mouse entry and viewerinfo resolution are two independent events. Re-apply
   // the last pointer position when the plane count arrives so a user does not
-  // need to leave and re-enter (or keep moving) to begin scrubbing.
-  useEffect(() => {
+  // need to leave and re-enter (or keep moving) to begin scrubbing. Later the wheel
+  // may have chosen another plane, and the list is drawn again whenever it likes.
+  const onZCount = useEffectEvent(() => {
     const pointer = pointerPositionRef.current;
     if (
       dynamicFailedRef.current ||
@@ -209,7 +224,8 @@ function ZScrubThumbnailSession({
       return;
     }
     scheduleZ(zFromPointerY(pointer.offsetY, pointer.height, zCount), zCount);
-  }, [zCount, scheduleZ]);
+  });
+  useEffect(() => onZCount(), [zCount]);
 
   // Cancel any pending frame on unmount so the callback never fires after teardown.
   useEffect(() => {
@@ -256,6 +272,7 @@ function ZScrubThumbnailSession({
 
   const handleImageError = useCallback(() => {
     if (src !== staticThumbnailUrl) {
+      failuresRef.current += 1;
       dynamicFailedRef.current = true;
       setDynamicDisabled(true);
       if (rafRef.current !== null) {
@@ -275,6 +292,12 @@ function ZScrubThumbnailSession({
     onError?.();
   }, [onError, src, staticThumbnailUrl]);
 
+  const handleImageLoad = () => {
+    if (src !== staticThumbnailUrl) {
+      failuresRef.current = 0;
+    }
+  };
+
   const scrubbable = !dynamicDisabled && zCount !== null && isScrubbable(zCount);
 
   return (
@@ -282,7 +305,10 @@ function ZScrubThumbnailSession({
       className={className}
       alt={alt}
       src={src}
+      // A page has many of them, and only those in sight are needed. What somebody moves through is.
+      loading={zCount === null ? "lazy" : "eager"}
       draggable={false}
+      onLoad={handleImageLoad}
       onError={handleImageError}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}

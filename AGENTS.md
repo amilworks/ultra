@@ -22,6 +22,7 @@ Read the relevant nested file even when this task starts at the repository root:
 | Go control plane, HTTP, store, NATS | [backend/controlplane/AGENTS.md](backend/controlplane/AGENTS.md) |
 | Python worker, execution, tools, product agent runtime | [backend/deepagents_runtime/AGENTS.md](backend/deepagents_runtime/AGENTS.md) |
 | React, viewer, composer, browser behavior | [frontend/AGENTS.md](frontend/AGENTS.md) |
+| Lens engine in Rust, its built browser modules, `frontend/src/lens` | [engine/docs/working.md](engine/docs/working.md), [frontend/src/lens/README.md](frontend/src/lens/README.md) |
 | Choosing tests, generation, release evidence | [verification guide](.agents/guidance/verification.md) |
 | Maintaining this Codex setup | [Codex setup](.agents/guidance/codex.md) |
 

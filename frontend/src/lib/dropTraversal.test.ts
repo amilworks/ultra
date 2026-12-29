@@ -4,7 +4,11 @@ import {
   collectDroppedFiles,
   normalizePickedFiles,
   isOsFileDrag,
+  fitsOneUpload,
+  MAX_BUNDLE_FILES,
   MAX_DROPPED_FILES,
+  repeatedBundle,
+  summarizeDropIssues,
   type DirectoryEntryLike,
   type DropPayload,
   type EntryLike,
@@ -30,6 +34,13 @@ const fileEntry = (
     },
   };
 };
+
+/** Many files. A real one takes the browser of these tests about 50 µs. */
+const manyEntries = (folder: string, count: number): FileEntryLike[] =>
+  Array.from({ length: count }, (_, index) => ({
+    ...fileEntry(`${folder}/${index}`),
+    file: (onSuccess) => onSuccess({ name: String(index) } as File),
+  }));
 
 // batchSize models Chromium's 100-entry readEntries pagination.
 const directoryEntry = (
@@ -218,28 +229,72 @@ describe("collectDroppedFiles", () => {
     ]);
   });
 
-  it("withholds a zarr store that the file cap truncated mid-walk", async () => {
-    const storeChildren = Array.from({ length: 50 }, (_, index) =>
-      fileEntry(`/big.zarr/chunk_${index}`)
+  const storeOf = (name: string, count: number) =>
+    directoryEntry(`/${name}`, manyEntries(`/${name}`, count));
+
+  it("takes a zarr store of more files than it takes of others", async () => {
+    const entries = [fileEntry("/notes.txt"), storeOf("plate.ome.zarr", MAX_DROPPED_FILES + 1)];
+    const result = await collectDroppedFiles(payload(entries));
+    expect(result.files).toHaveLength(MAX_DROPPED_FILES + 2);
+    expect(result.issues).toEqual([]);
+  });
+
+  it("leaves out a store that does not fit beside the others, and goes on after it", async () => {
+    const half = MAX_BUNDLE_FILES / 2 + 1;
+    const entries = [storeOf("a.zarr", half), storeOf("b.zarr", half), fileEntry("/notes.txt")];
+    const result = await collectDroppedFiles(payload(entries));
+    expect(result.files).toHaveLength(half + 1);
+    expect(result.issues).toEqual([{ kind: "truncated-bundle", name: "b.zarr", isTooLarge: false }]);
+    expect(summarizeDropIssues(result)).toBe(
+      '"b.zarr" was skipped: the OME-Zarr folders in this drop have more than 50,000 files together. Drop it on its own.'
     );
-    const looseChildren = Array.from({ length: MAX_DROPPED_FILES - 20 }, (_, index) =>
-      fileEntry(`/loose/f${index}.bin`)
-    );
+  });
+
+  it.each([
+    ["a file", fileEntry("/run7/scan.zarr/0/1", { failWith: "NotReadableError" }), "0/1"],
+    ["a folder", directoryEntry("/run7/scan.zarr/1", [], { failWith: "NotReadableError" }), "1"],
+  ])("leaves out a store if %s in it cannot be read, and says so", async (_, unreadable, path) => {
+    const store = directoryEntry("/run7/scan.zarr", [
+      fileEntry("/run7/scan.zarr/.zattrs"),
+      unreadable,
+      fileEntry("/run7/scan.zarr/2"),
+    ]);
     const result = await collectDroppedFiles(
-      payload([
-        directoryEntry("/loose", looseChildren),
-        directoryEntry("/big.zarr", storeChildren),
-      ])
+      payload([directoryEntry("/run7", [store, fileEntry("/run7/notes.txt")])])
     );
-    // The store hit the cap mid-walk: none of its files may upload.
-    expect(
-      result.files.some((file) => (file.webkitRelativePath ?? "").startsWith("big.zarr/"))
-    ).toBe(false);
-    expect(result.issues).toContainEqual({ kind: "truncated-bundle", name: "big.zarr" });
-    expect(result.issues).toContainEqual({
-      kind: "too-many-files",
-      limit: MAX_DROPPED_FILES,
-    });
+    expect(result.files.map((file) => file.webkitRelativePath)).toEqual(["run7/notes.txt"]);
+    expect(summarizeDropIssues(result)).toBe(
+      `"scan.zarr" was skipped: "${path}" in it could not be read.`
+    );
+  });
+
+  it("says one thing of a store that cannot be read at all", async () => {
+    const store = directoryEntry("/scan.zarr", [], { failWith: "NotReadableError" });
+    const result = await collectDroppedFiles(payload([store]));
+    expect(result.files).toEqual([]);
+    expect(summarizeDropIssues(result)).toBe('"scan.zarr" could not be read and was skipped.');
+  });
+
+  it("takes one of two stores of the same name, and says which one it left out", async () => {
+    const day = (name: string) => {
+      const store = `/study/${name}/scan.zarr`;
+      return directoryEntry(`/study/${name}`, [directoryEntry(store, [fileEntry(`${store}/0`)])]);
+    };
+    const study = directoryEntry("/study", [day("day 1"), day("day 2")]);
+    const result = await collectDroppedFiles(payload([study]));
+    expect(result.files.map((file) => file.webkitRelativePath)).toEqual(["scan.zarr/0"]);
+    expect(summarizeDropIssues(result)).toBe(
+      '"study/day 2/scan.zarr" was skipped: another folder in this drop has the same name. Drop it on its own.'
+    );
+  });
+
+  it("says of a store that is too large by itself that dropping it alone does not help", async () => {
+    const store = storeOf("plate.ome.zarr", MAX_BUNDLE_FILES + 1);
+    const result = await collectDroppedFiles(payload([directoryEntry("/run7", [store])]));
+    expect(result.files).toEqual([]);
+    expect(summarizeDropIssues(result)).toBe(
+      '"plate.ome.zarr" has more than 50,000 files, which is the most for one upload. Write it with larger chunks or with shards.'
+    );
   });
 });
 
@@ -297,18 +352,41 @@ describe("normalizePickedFiles (picker parity with the drop path)", () => {
     expect(result.issues).toContainEqual({ kind: "empty-directory", name: "empty" });
   });
 
-  it("withholds a bundle the cap truncated, like the drop walk", () => {
-    const loose = Array.from({ length: MAX_DROPPED_FILES - 5 }, (_, index) =>
-      picked(`bulk/f${index}.bin`, `f${index}.bin`)
+  it("leaves out a bundle that does not fit, like the drop walk", () => {
+    const pickedFolder = (name: string, count: number) =>
+      Array.from({ length: count }, (_, index) => {
+        return { name: `${index}`, webkitRelativePath: `run7/${name}/${index}` } as File;
+      });
+    const loose = pickedFolder("notes", MAX_DROPPED_FILES + 1);
+    const result = normalizePickedFiles([
+      ...pickedFolder("a.zarr", 2),
+      ...loose,
+      ...pickedFolder("large.zarr", MAX_BUNDLE_FILES + 1),
+      ...pickedFolder("b.zarr", MAX_BUNDLE_FILES - 1),
+    ]);
+    expect(result.files).toHaveLength(2 + MAX_DROPPED_FILES);
+    expect(result.issues).toEqual([
+      { kind: "truncated-bundle", name: "large.zarr", isTooLarge: true },
+      { kind: "truncated-bundle", name: "b.zarr", isTooLarge: false },
+      { kind: "too-many-files", limit: MAX_DROPPED_FILES },
+    ]);
+  });
+
+  it("takes one bundle of a name, like the drop walk", () => {
+    const first = picked("study/day 1/scan.zarr/0");
+    const result = normalizePickedFiles([
+      first,
+      picked("study/day 2/scan.zarr/0"),
+      picked("study/day 3/scan.zarr/0"),
+    ]);
+    expect(result.files).toEqual([first]);
+    expect(result.issues).toEqual([
+      { kind: "repeated-bundle", path: "study/day 2/scan.zarr" },
+      { kind: "repeated-bundle", path: "study/day 3/scan.zarr" },
+    ]);
+    expect(summarizeDropIssues(result)).toBe(
+      "2 OME-Zarr folders were skipped: others in this drop have the same name. Drop them one by one."
     );
-    const store = Array.from({ length: 20 }, (_, index) =>
-      picked(`big.zarr/chunk_${index}`, `chunk_${index}`)
-    );
-    const result = normalizePickedFiles([...loose, ...store]);
-    expect(
-      result.files.some((file) => (file.webkitRelativePath ?? "").startsWith("big.zarr/"))
-    ).toBe(false);
-    expect(result.issues).toContainEqual({ kind: "truncated-bundle", name: "big.zarr" });
   });
 
   it("passes plain file-picker selections through untouched", () => {
@@ -317,5 +395,25 @@ describe("normalizePickedFiles (picker parity with the drop path)", () => {
     expect(result.files).toEqual([plain]);
     expect(result.topLevelDirectories).toEqual([]);
     expect(result.issues).toEqual([]);
+  });
+});
+
+describe("fitsOneUpload", () => {
+  it("counts the files of bundles for themselves", () => {
+    const file = (webkitRelativePath: string) => ({ webkitRelativePath }) as File;
+    const inStore = Array.from({ length: MAX_BUNDLE_FILES }, () => file("a.zarr/0"));
+    const loose = Array.from({ length: MAX_DROPPED_FILES }, () => file(""));
+    expect(fitsOneUpload([...inStore, ...loose])).toBe(true);
+    expect(fitsOneUpload([...inStore, file("b.zarr/0")])).toBe(false);
+    expect(fitsOneUpload([...loose, file("notes/a.txt")])).toBe(false);
+  });
+});
+
+describe("repeatedBundle", () => {
+  it("finds a store of the same name among those that are attached, and no other folder", () => {
+    const file = (webkitRelativePath: string) => ({ webkitRelativePath }) as File;
+    const attached = [file(""), file("notes/a.txt"), file("a.zarr/0")];
+    expect(repeatedBundle(attached, [file("b.zarr/0"), file("a.zarr/1")])).toBe("a.zarr");
+    expect(repeatedBundle(attached, [file(""), file("notes/a.txt"), file("b.zarr/0")])).toBeNull();
   });
 });

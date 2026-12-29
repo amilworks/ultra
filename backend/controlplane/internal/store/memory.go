@@ -32,6 +32,13 @@ var (
 	errRunEventPayloadUnsupported    = errors.New("run event payload contains an unsupported mutable reference")
 )
 
+// errUploadSessionFileCompleted refuses to take back a completed file. Its chunks are gone, so
+// it could never be completed again.
+var errUploadSessionFileCompleted = fmt.Errorf("%w: a completed upload file stays completed", ErrConflict)
+
+// errUploadSessionStatusChanged refuses to write over a status that the caller has not seen.
+var errUploadSessionStatusChanged = fmt.Errorf("%w: the upload session has another status by now", ErrConflict)
+
 const defaultResourceRetention = 30 * 24 * time.Hour
 
 type uploadSessionStats struct {
@@ -2168,6 +2175,12 @@ func (s *MemoryStore) GetArtifactForUser(ctx context.Context, artifactID string,
 }
 
 func (s *MemoryStore) CreateUploadSession(ctx context.Context, input domain.CreateUploadSessionInput) (domain.UploadSessionRecord, error) {
+	session, _, err := s.CreateUploadSessionWithFiles(ctx, input, nil)
+	return session, err
+}
+
+// CreateUploadSessionWithFiles writes a session and its files, or nothing.
+func (s *MemoryStore) CreateUploadSessionWithFiles(ctx context.Context, input domain.CreateUploadSessionInput, files []domain.UpsertUploadSessionFileInput) (domain.UploadSessionRecord, []domain.UploadSessionFileRecord, error) {
 	_ = ctx
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2176,7 +2189,7 @@ func (s *MemoryStore) CreateUploadSession(ctx context.Context, input domain.Crea
 		sessionID = domain.NewID("upload_session")
 	}
 	if _, exists := s.uploadSessions[sessionID]; exists {
-		return domain.UploadSessionRecord{}, ErrConflict
+		return domain.UploadSessionRecord{}, nil, ErrConflict
 	}
 	now := domain.Now()
 	createdAt := input.CreatedAt
@@ -2223,7 +2236,16 @@ func (s *MemoryStore) CreateUploadSession(ctx context.Context, input domain.Crea
 	if _, ok := s.uploadSessionStats[session.SessionID]; !ok {
 		s.uploadSessionStats[session.SessionID] = uploadSessionStats{}
 	}
-	return session, nil
+	records := make([]domain.UploadSessionFileRecord, 0, len(files))
+	for _, file := range files {
+		file.SessionID = session.SessionID
+		record, err := s.upsertUploadSessionFileLocked(file)
+		if err != nil {
+			return domain.UploadSessionRecord{}, nil, err
+		}
+		records = append(records, record)
+	}
+	return session, records, nil
 }
 
 func (s *MemoryStore) GetUploadSessionForUser(ctx context.Context, sessionID string, userID string, orgID string) (domain.UploadSessionRecord, error) {
@@ -2263,6 +2285,21 @@ func (s *MemoryStore) GetUploadSessionByIdempotencyKeyForUser(ctx context.Contex
 	return matched, nil
 }
 
+// UploadSessionsByID returns the given sessions, whoever owns them. A session that does not
+// exist is missing from the result.
+func (s *MemoryStore) UploadSessionsByID(ctx context.Context, sessionIDs []string) (map[string]domain.UploadSessionRecord, error) {
+	_ = ctx
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	sessions := make(map[string]domain.UploadSessionRecord, len(sessionIDs))
+	for _, sessionID := range sessionIDs {
+		if session, ok := s.uploadSessions[sessionID]; ok {
+			sessions[sessionID] = session
+		}
+	}
+	return sessions, nil
+}
+
 func (s *MemoryStore) UpdateUploadSession(ctx context.Context, input domain.UpdateUploadSessionInput) (domain.UploadSessionRecord, error) {
 	_ = ctx
 	s.mu.Lock()
@@ -2271,12 +2308,12 @@ func (s *MemoryStore) UpdateUploadSession(ctx context.Context, input domain.Upda
 	if !ok || !resourceVisibleToOwner(domain.ResourceRecord{OwnerUserID: session.OwnerUserID, OwnerOrgID: session.OwnerOrgID}, input.OwnerUserID, input.OwnerOrgID) {
 		return domain.UploadSessionRecord{}, ErrNotFound
 	}
+	if session.Status != strings.TrimSpace(input.FromStatus) {
+		return domain.UploadSessionRecord{}, errUploadSessionStatusChanged
+	}
 	if strings.TrimSpace(input.Status) != "" {
 		session.Status = strings.TrimSpace(input.Status)
 	}
-	session.BytesReceived = input.BytesReceived
-	session.BytesVerified = input.BytesVerified
-	session.BytesCommitted = input.BytesCommitted
 	session.Error = strings.TrimSpace(input.Error)
 	session.UpdatedAt = input.UpdatedAt
 	if session.UpdatedAt.IsZero() {
@@ -2311,21 +2348,6 @@ func (s *MemoryStore) UpsertUploadSessionFile(ctx context.Context, input domain.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.upsertUploadSessionFileLocked(input)
-}
-
-func (s *MemoryStore) CreateUploadSessionFiles(ctx context.Context, inputs []domain.UpsertUploadSessionFileInput) ([]domain.UploadSessionFileRecord, error) {
-	_ = ctx
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	files := make([]domain.UploadSessionFileRecord, 0, len(inputs))
-	for _, input := range inputs {
-		file, err := s.upsertUploadSessionFileLocked(input)
-		if err != nil {
-			return nil, err
-		}
-		files = append(files, file)
-	}
-	return files, nil
 }
 
 func (s *MemoryStore) upsertUploadSessionFileLocked(input domain.UpsertUploadSessionFileInput) (domain.UploadSessionFileRecord, error) {
@@ -2369,6 +2391,9 @@ func (s *MemoryStore) upsertUploadSessionFileLocked(input domain.UpsertUploadSes
 	fileKey := uploadFileKey(file.SessionID, file.FileToken)
 	stats := s.uploadSessionStats[file.SessionID]
 	if existing, ok := s.uploadFiles[fileKey]; ok {
+		if existing.Status == "completed" && file.Status != "completed" {
+			return domain.UploadSessionFileRecord{}, errUploadSessionFileCompleted
+		}
 		stats = removeUploadFileFromStats(stats, existing)
 	} else {
 		stats.FileCount++
@@ -2869,7 +2894,7 @@ func (s *MemoryStore) FindActiveResourceByShaForUser(ctx context.Context, userID
 		if strings.TrimSpace(resource.SHA256) != sha256 || resource.SizeBytes != sizeBytes {
 			continue
 		}
-		if matched.ResourceID == "" || resource.CreatedAt.Before(matched.CreatedAt) {
+		if matched.ResourceID == "" || resource.CreatedAt.After(matched.CreatedAt) {
 			matched = resource
 		}
 	}

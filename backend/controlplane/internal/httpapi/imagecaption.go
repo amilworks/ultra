@@ -143,7 +143,7 @@ func (c *imageCaptioner) captionForFile(ctx context.Context, path string) (strin
 		case <-ctx.Done():
 			return "", ctx.Err()
 		}
-		b64, perr := prepareCaptionImageBase64(path, c.maxEdge)
+		b64, perr := prepareCaptionImageBase64(ctx, path, c.maxEdge)
 		if perr != nil {
 			return "", perr
 		}
@@ -170,7 +170,7 @@ func (c *imageCaptioner) captionForFile(ctx context.Context, path string) (strin
 
 // prepareCaptionImageBase64 decodes an image, downscales its long edge to <= maxEdge
 // (so a large figure never balloons the VLM request), and JPEG-encodes it.
-func prepareCaptionImageBase64(path string, maxEdge int) (string, error) {
+func prepareCaptionImageBase64(ctx context.Context, path string, maxEdge int) (string, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return "", err
@@ -183,7 +183,7 @@ func prepareCaptionImageBase64(path string, maxEdge int) (string, error) {
 		return "", err
 	}
 	defer f.Close()
-	img, _, err := image.Decode(f)
+	img, err := decodeImage(ctx, f)
 	if err != nil {
 		return "", err
 	}

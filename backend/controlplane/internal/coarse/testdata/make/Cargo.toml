@@ -1,0 +1,16 @@
+[package]
+name = "coarse-cases"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "coarse-cases"
+path = "main.rs"
+
+[dependencies]
+lens-core = { path = "../../../../../../engine/crates/lens-core" }
+serde_json = "1"
+
+# This is a workspace of its own, not a member of the one in engine/.
+[workspace]

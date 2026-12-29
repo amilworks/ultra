@@ -20,6 +20,7 @@ The Makefile, package scripts, and CI remain the executable authority.
 | React/component behavior | In `frontend`: `pnpm test:unit <paths>` | `make frontend-quality` |
 | Layout/theme/interaction | Isolated browser fixture, affected states and viewports | `make frontend-test-smoke` |
 | App shell, typography, chunking | `pnpm --dir frontend build` and `pnpm --dir frontend bundle:check` | Browser smoke and relevant performance checks |
+| Lens engine (`engine/`) and `frontend/src/lens` | In `engine`: `cargo test -p <crate>`; in `frontend`: `pnpm test:unit src/lens` | `make engine-wasm` if it reaches the browser, `make engine-check`, `pnpm --dir frontend verify:lens` |
 | Scientific image/viewer/export | Numeric source/selector/units fixtures plus relevant rendered journey | Real decoder/data/GPU qualification where required by the claim |
 | Worker dependencies | `make deepagents-worker-lock-check` | `make deepagents-worker-env-check` |
 

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { formatBytes } from "@/lib/format";
 import type { UploadedFileRecord, UploadViewerInfo } from "@/types";
@@ -41,6 +41,40 @@ describe("describeViewerFile", () => {
     expect(describeViewerFile(file("cell.tiff"))).not.toMatch(/×/);
     expect(describeViewerFile(file("stack.lif"), { info: info({ decodable: false }) })).toMatch(/· 2\.0 KB$/);
     expect(describeViewerFile(file("cell.tiff", 0))).not.toMatch(/KB/);
+  });
+
+  it("begins with the place on a plate", () => {
+    const says = (place: string | null) =>
+      describeViewerFile(file("plate.ome.zarr"), { samples: [2160, 2160], place });
+    expect(says("A3, field 2")).toBe("A3, field 2 · Image · 2,160 × 2,160 px");
+    expect(says(null)).toBe("Image · 2,160 × 2,160 px");
+  });
+
+  it("counts the samples that a viewer has found itself, and gives no size before that", () => {
+    const unknown = info({ axis_sizes: { T: 1, C: 1, Z: 1, Y: 1, X: 1 } });
+    const says = (samples: number[] | null) =>
+      describeViewerFile(file("cell.tiff"), { info: unknown, samples });
+    expect(says(null)).toBe(describeViewerFile(file("cell.tiff")));
+    expect(says([1600, 900])).toBe("Image · 1,600 × 900 px");
+    expect(says([512, 512, 40])).toBe("Volume · 512 × 512 × 40 vox");
+  });
+
+  it("has a comma between thousands, also in a browser that writes points there", () => {
+    const written = Number.prototype.toLocaleString;
+    const german = vi.spyOn(Number.prototype, "toLocaleString").mockImplementation(function (
+      this: number,
+      language?: Intl.LocalesArgument
+    ) {
+      return written.call(this, language ?? "de-DE");
+    });
+    const cifti = info({ kind: "cifti", cifti: { cifti_type: "dconn", rows: 91282, cols: 91282 } });
+    const says = [
+      (2048).toLocaleString(),
+      describeViewerFile(file("cell.tiff"), { samples: [2048, 1536] }),
+      describeViewerFile(file("rest.dconn.nii"), { info: cifti }),
+    ];
+    german.mockRestore();
+    expect(says).toEqual(["2.048", "Image · 2,048 × 1,536 px", "CIFTI-2 · dconn · 91,282 × 91,282"]);
   });
 
   it("names the documents and the data files", () => {

@@ -463,6 +463,7 @@ describe("Scene3dViewerShell", () => {
     expect(summary).toHaveAttribute("aria-expanded", "false");
     expect(screen.getByText(/2 registered · 1 viewable · 0 previews/i)).toBeInTheDocument();
     fireEvent.click(summary);
+    expect(screen.getByText(/2 registered · 1 viewable · 0 previews/i)).toBeInTheDocument();
     const controls = screen.getByRole("complementary", { name: "3D scene controls" });
     expect(controls).toHaveTextContent("images/frame-0042.jpg");
     expect(controls).not.toHaveTextContent("images/unsupported.jpg");

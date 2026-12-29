@@ -1,15 +1,37 @@
 {
-  "_comment": "Canonical registry of SPECIAL image formats — directory/archive shaped, or needing a non-default serving backend. Mirrored by Go (backend/controlplane/internal/httpapi/special_formats.go) and Python (backend/deepagents_runtime/src/ultra_deepagents/imaging/special_formats.py); a parity test in each language asserts its registry matches this file. TEMPLATE — to add a format: append one entry here, mirror it in both registries, and add the reader/serve hook.",
+  "_comment": "Canonical registry of SPECIAL image formats — directory/archive shaped, or needing a non-default serving backend. Mirrored by Go (backend/controlplane/internal/httpapi/special_formats.go) and Python (backend/deepagents_runtime/src/ultra_deepagents/imaging/special_formats.py); a parity test in each language asserts its registry matches this file, and runs its detection over special_formats_cases.json. dir_markers lists sets of files: a folder has the format if all files of any one set are there. If a file has needs_list_at, its name does not say enough: it must be JSON of at most max_bytes with a non-empty list at one of these key paths. TEMPLATE — to add a format: append one entry here, mirror it in both registries, and add the reader/serve hook.",
   "formats": [
     {
       "id": "ome-zarr",
       "extensions": [".ome.zarr", ".zarr"],
       "shape": "directory",
-      "dir_markers": [".zattrs", ".zgroup"],
+      "dir_markers": [
+        [{ "file": ".zattrs" }, { "file": ".zgroup" }],
+        [
+          {
+            "file": "zarr.json",
+            "needs_list_at": [
+              "attributes.ome.multiscales",
+              "attributes.multiscales",
+              "attributes.ome.plate.wells",
+              "attributes.plate.wells"
+            ],
+            "max_bytes": 8388608
+          }
+        ],
+        [
+          { "file": "zarr.json" },
+          {
+            "file": "OME/zarr.json",
+            "needs_list_at": ["attributes.ome.series", "attributes.series"],
+            "max_bytes": 8388608
+          }
+        ]
+      ],
       "serve": "ngff",
       "reader": "ngff",
       "resource_kind": "image",
-      "description": "OME-NGFF (OME-Zarr) multiscale store. A directory; already a chunked multiscale pyramid. Served natively by the ngff-service (no transcode, no pyramid derivation)."
+      "description": "OME-NGFF (OME-Zarr) multiscale store. A directory; already a chunked multiscale pyramid. Served natively by the ngff-service (no transcode, no pyramid derivation). In Zarr v3, so since OME-Zarr 0.5, one zarr.json replaces .zattrs and .zgroup. Every Zarr v3 group and array has one, so it only counts if it lists pictures: the `multiscales` of one, the `wells` of a plate, or in the group OME the `series` of a file with several, as bioformats2raw writes it. The thumbnail of a plate or of such a file shows the picture that the viewer opens first, because the ngff-service draws one picture. A list directly in `attributes` is 0.4 metadata in a Zarr v3 store, which the service does draw. max_bytes is the limit of the service's own reader."
     }
   ]
 }

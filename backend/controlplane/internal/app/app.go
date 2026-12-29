@@ -187,6 +187,18 @@ func New(cfg config.Config) (*App, error) {
 			return nil
 		})
 	}
+	// Completed and canceled uploads remove their own chunks. This clears what a crash or a
+	// failed removal has left behind.
+	if chunkStore, ok := controlStore.(httpapi.UploadChunkGCStore); ok {
+		startFns = append(startFns, func(ctx context.Context) error {
+			root, err := retentionGCUploadRoot(cfg.UploadRoot)
+			if err != nil {
+				return err
+			}
+			go httpapi.RunUploadChunkGC(ctx, chunkStore, root, time.Hour, 200)
+			return nil
+		})
+	}
 	if natsBus != nil {
 		startFns = append(startFns, func(ctx context.Context) error {
 			return natsBus.SubscribeAllRunEvents(ctx, func(ctx context.Context, input domain.AppendRunEventInput) error {
@@ -195,6 +207,15 @@ func New(cfg config.Config) (*App, error) {
 			})
 		})
 	}
+	// Uncompressed copies of packed volumes can always be made again, so this needs no switch.
+	startFns = append(startFns, func(ctx context.Context) error {
+		root, err := retentionGCUploadRoot(cfg.UploadRoot)
+		if err != nil {
+			return err
+		}
+		go httpapi.RunUnpackedCopyLimit(ctx, root)
+		return nil
+	})
 	if cfg.RunRecoveryEnabled {
 		startFns = append(startFns, func(ctx context.Context) error {
 			startRunRecoveryLoop(ctx, runService, cfg.RunRecoveryInterval, cfg.RunRecoveryBatchLimit, cfg.RunRecoveryFirstPassDelay)
@@ -309,6 +330,10 @@ func New(cfg config.Config) (*App, error) {
 		WorkerToken:         cfg.WorkerToken,
 		PublicURL:           explicitPublicURL(cfg),
 		DatabaseDiagnostics: databaseDiagnostics,
+		LensEngineEnabled:   cfg.LensEngineEnabled,
+		LensEngineFormats:   cfg.LensEngineFormats,
+
+		LensEngineReplacesCopies: cfg.LensEngineReplacesCopies,
 	})
 	return &App{
 		Handler:            handler,

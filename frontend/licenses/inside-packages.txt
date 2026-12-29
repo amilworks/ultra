@@ -1,0 +1,18 @@
+Some packages have work of others inside that their own license files do not name.
+
+vfile has a part of path-browserify, Copyright (c) 2013 James Halliday, and that one has a part of
+Node.js, Copyright Joyent, Inc. and other Node contributors. Both are under the MIT license.
+
+d3-array has quickselect, Copyright 2018 Vladimir Agafonkin, under the ISC license.
+
+The grammars and themes of Shiki are collected from other projects. The owners and the license of
+each are at https://github.com/shikijs/textmate-grammars-themes.
+
+Spark has parts of three.js and fflate, Copyright (c) Arjun Barrett, both under the MIT license. In
+its WebAssembly are these Rust packages: anyhow, console_error_panic_hook, dlmalloc, fdeflate,
+hashbrown, image, image-webp, indexmap, js-sys, memchr, miniz_oxide, png, rustc-demangle, serde,
+serde-wasm-bindgen, serde_core, serde_json, smallvec, wasm-bindgen, zip and zlib-rs. Each is under
+the MIT license, the Apache License 2.0 or the zlib license, and names its owners at
+https://crates.io/crates/<name>.
+
+The texts of all these licenses are in this file.

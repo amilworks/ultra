@@ -8,7 +8,7 @@ export type PaletteKey =
   | "live" | "success" | "warn" | "danger" | "thinking"
   | "onInk" | "codeInk" | "codeFill" | "highlight"
   | "syntaxString" | "syntaxNumber" | "syntaxBool"
-  | "viewer" | "floatShadow" | "raisedEdge" | "fieldEdge" | "segmentOn";
+  | "viewer" | "viewerPending" | "floatShadow" | "raisedEdge" | "fieldEdge" | "segmentOn";
 
 export type MeridianTheme = { name: "Day" | "Night" } & Record<PaletteKey, string>;
 

@@ -30,9 +30,86 @@ describe("Resources app folder search wiring", () => {
     expect(appSource).toMatch(
       /const activeUploadCollectionId\s*=\s*String\(uploadTargetCollection\?\.collection_id \?\? ""\)\.trim\(\)/s
     );
-    expect(appSource).toMatch(/const response\s*=\s*await apiClient\.uploadFiles\(selectedFiles,/s);
+    expect(appSource).toMatch(/await uploadInParts\(\s*apiClient,\s*\{ plainFiles, bundleFiles \},/);
     expect(appSource).toMatch(
       /await apiClient\.addResourcesToCollection\(\s*activeUploadCollectionId,\s*uploadedFileIds,\s*\{\s*source:\s*"resources_folder_upload",\s*\}\s*\)/s
+    );
+  });
+
+  it("makes a folder of a folder also when its upload goes on after a stop", () => {
+    // What matters is where the files lie, and not whether some of them had arrived before.
+    expect(appSource).toMatch(
+      /if \(!activeUploadCollectionId\) \{\s*plainFiles\.forEach\([\s\S]*?folderGroupIndices\.set\(topSegment/
+    );
+  });
+
+  it("still says what went wrong with an upload when the list is loaded after it", () => {
+    // Loading takes away what went wrong with the list before.
+    expect(appSource).toMatch(
+      /setResourceUploadProblem\(sentences\.join\(" "\)\);\s*\}\s*setResourceRefreshToken\(/
+    );
+    expect(appSource).toContain("error={resourcesError ?? resourceUploadProblem}");
+    const uploads = appSource.slice(
+      appSource.indexOf("const uploadResourceFiles = useCallback("),
+      appSource.indexOf("const createResourceFolderFromSelection = useCallback(")
+    );
+    expect(uploads).toContain("const cancelResourceUploadProgress = useCallback(");
+    expect(uploads).not.toMatch(/setResourcesError\((?!null)/);
+  });
+
+  it("does not take what has arrived of a whole upload for one of its files on Pause", () => {
+    const pause = appSource.slice(
+      appSource.indexOf("const pauseResourceUploadProgress = useCallback("),
+      appSource.indexOf("const cancelResourceUploadProgress = useCallback(")
+    );
+    expect(pause).toContain("bytesVerified: item.bytesVerified,");
+    expect(pause).not.toContain("bytes_verified");
+  });
+
+  it("lets nothing of an upload go on in the account of somebody else who signs in", () => {
+    const upload = appSource.slice(
+      appSource.indexOf("const uploadResourceFiles = useCallback("),
+      appSource.indexOf("const dismissResourceUploadProgress = useCallback(")
+    );
+    expect(upload).toContain("const hasLeft = () => notesRecoveryScopeRef.current !== notesRecoveryScope;");
+    // Neither the next piece, nor the next store, nor what follows on the files, such as their folder.
+    expect(upload).toMatch(
+      /isPaused: \(sessionId\) =>\s*pausedResourceUploadSessionIdsRef\.current\.has\(sessionId\) \|\| hasLeft\(\),/
+    );
+    expect(upload).toMatch(
+      /isCanceled: [^\n]*\n\s*hasLeft,\s*\}\s*\);\s*(?:\/\/[^\n]*\s*)?if \(hasLeft\(\)\) \{\s*return;\s*\}/
+    );
+    // What is still said of it belongs to the one who began it.
+    expect(appSource).toMatch(
+      /\[resourceUploadProgress, setResourceUploadProgress\] = useAccountState\(\s*notesRecoveryScope,\s*readUploadLines\s*\);/
+    );
+    expect(appSource).toMatch(
+      /\[resourceUploadProblem, setResourceUploadProblem\] = useAccountState<string \| null>\(\s*notesRecoveryScope,/
+    );
+  });
+
+  it("says so if files are added while others go up", () => {
+    // A drop reaches the page also while its own button for new files is disabled.
+    expect(appSource).toMatch(
+      /if \(resourcesUploading \|\| resourcesUploadingRef\.current\) \{\s*showErrorToast\(\s*"These files were not added, because another upload is still running\./
+    );
+  });
+
+  it("takes the lines of a canceled upload away at once, and brings them back if that was refused", () => {
+    const cancel = actions.get("cancelResourceUploadProgress");
+    expect(cancel).toMatch(
+      /canceledResourceUploadIdsRef\.current\.add\(item\.id\);[\s\S]*?canceledResourceUploadIdsRef\.current\.add\(sessionId\);[\s\S]*?setResourceUploadProgress\(withoutUpload\);[\s\S]*?await apiClient\.cancelUploadSession\(sessionId\);/
+    );
+    expect(cancel).toMatch(
+      /else if \(!isUploadCanceled\(error\)\) \{\s*canceledResourceUploadIdsRef\.current\.delete\(item\.id\);\s*canceledResourceUploadIdsRef\.current\.delete\(sessionId\);[\s\S]*?setResourceUploadProgress\(\(current\) => \[\s*\.\.\.resourceUploadProgress\.filter\(isOver\)\.map\(interruptedUploadLine\),\s*\.\.\.withoutUpload\(current\),\s*\]\);/
+    );
+    // Everything can have arrived just before.
+    expect(cancel).toMatch(/if \(isUploadCompleted\(error\)\) \{\s*setResourceUploadProblem\(`[^`]*had already arrived\./);
+    // Files that were chosen together share an upload.
+    expect(cancel).toMatch(/isOver = [^;]*line\.id === item\.id \|\| line\.sessionId === sessionId;/);
+    // What was sent just before may still be answered, and the line must not come back for that.
+    expect(appSource).toMatch(
+      /const updateResourceUploadProgress = [^{]*\{\s*const canceled = canceledResourceUploadIdsRef\.current;\s*if \(canceled\.has\(event\.id\) \|\| canceled\.has\(event\.sessionId \?\? ""\)\) \{\s*return;/
     );
   });
 

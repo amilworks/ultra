@@ -4,8 +4,9 @@ import { Readout, ReadoutButton, ReadoutText } from "@/components/ui/readout";
 import { Tip } from "@/components/ui/tooltip";
 
 type ViewerZoomToolbarProps = {
-  /** Zoom readout text ("Fit" / "73%" / "150%"), already formatted. */
-  readout: string;
+  /** Zoom readout text ("Fit" / "73%" / "150%"), already formatted. Left out where there is room
+      for the buttons only. */
+  readout?: string;
   onZoomOut: () => void;
   onZoomIn: () => void;
   onFit: () => void;
@@ -18,7 +19,7 @@ type ViewerZoomToolbarProps = {
 export function ViewerZoomToolbar({ readout, onZoomOut, onZoomIn, onFit }: ViewerZoomToolbarProps) {
   return (
     <Readout className="viewer-zoom-toolbar" data-viewer-image-control="true">
-      <ReadoutText data-testid="viewer-zoom-readout">{readout}</ReadoutText>
+      {readout ? <ReadoutText data-testid="viewer-zoom-readout">{readout}</ReadoutText> : null}
       <Tip label="Zoom out" side="bottom">
         <ReadoutButton aria-label="Zoom out" onClick={onZoomOut}>
           <ZoomOut aria-hidden="true" />

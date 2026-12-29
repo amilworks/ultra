@@ -1,6 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { ApiClient } from "@/lib/api";
+import {
+  ApiError,
+  UploadPausedError,
+  type ApiClient,
+  type UploadFilesOptions,
+  type UploadProgressEvent,
+} from "@/lib/api";
+import type { UploadedFileRecord } from "@/types";
 import {
   createDatasetSnapshotShareGrant,
   createResourceCollectionShareGrants,
@@ -29,6 +36,7 @@ import {
   revokeDatasetSnapshotShareGrant,
   revokeResourceShareGrant,
   startResourceDataAgentJob,
+  uploadInParts,
 } from "./client";
 import { parseResourceMetadataFilterInput } from "./filters";
 import {
@@ -656,5 +664,93 @@ describe("resource slice client", () => {
         client_view_url: "https://bisque.example/client_service/view?resource=123",
       })
     ).toBe("Imported BisQue image");
+  });
+});
+
+describe("stores and other files that are chosen together", () => {
+  const inFolder = (path: string) => ({ name: path, size: 1, webkitRelativePath: path }) as File;
+  const bundleFiles = ["a.zarr/0", "b.zarr/0", "a.zarr/1", "c.zarr/0"].map(inFolder);
+  const plainFiles = [inFolder("notes/a.txt")];
+
+  /** Uploads them. `answer` is asked about every part by its first file, and may throw. */
+  const upload = async (
+    answer: (first: string, options?: UploadFilesOptions) => void = () => undefined,
+    canceled = new Set<string>(),
+    hasLeft = () => false
+  ) => {
+    const did: string[] = [];
+    const uploadFiles = async (files: File[], options?: UploadFilesOptions) => {
+      did.push(files.map(({ name }) => name).join(" "));
+      answer(files[0].name, options);
+      return { file_count: 1, uploaded: [{ file_id: files[0].name } as UploadedFileRecord] };
+    };
+    const { plainUploaded, bundlesUploaded, failures } = await uploadInParts(
+      { uploadFiles },
+      { plainFiles, bundleFiles },
+      {
+        onProgress: ({ id, status }: UploadProgressEvent) => did.push(`${id} ${status}`),
+        isCanceled: (id) => canceled.has(id),
+        hasLeft,
+      }
+    );
+    const uploaded = [...plainUploaded, ...bundlesUploaded].map(({ file_id }) => file_id);
+    return { did, uploaded, failures };
+  };
+
+  it("go up one after the other, every store by itself and with a line from the beginning", async () => {
+    const { did, uploaded, failures } = await upload();
+    expect(did).toEqual([
+      "a.zarr:2:2 queued",
+      "b.zarr:1:1 queued",
+      "c.zarr:1:1 queued",
+      "notes/a.txt",
+      "a.zarr/0 a.zarr/1",
+      "b.zarr/0",
+      "c.zarr/0",
+    ]);
+    expect(uploaded).toEqual(["notes/a.txt", "a.zarr/0", "b.zarr/0", "c.zarr/0"]);
+    expect(failures).toEqual([]);
+  });
+
+  it("go up also after one of them has failed, or was paused or canceled", async () => {
+    const ends: Record<string, unknown> = {
+      "notes/a.txt": new UploadPausedError("session"),
+      "a.zarr/0": new ApiError("", 409, { error: "upload session is canceled" }),
+    };
+    const answer = (first: string) => {
+      if (ends[first]) throw ends[first];
+    };
+    // Nothing went wrong when somebody wanted it so.
+    expect(await upload(answer)).toMatchObject({ uploaded: ["b.zarr/0", "c.zarr/0"], failures: [] });
+    ends["a.zarr/0"] = new ApiError("", 507, { error: "the disk is full" });
+    ends["b.zarr/0"] = new Error("The connection was lost.");
+    const { uploaded, failures } = await upload(answer);
+    expect(uploaded).toEqual(["c.zarr/0"]);
+    expect(failures).toEqual([ends["a.zarr/0"], ends["b.zarr/0"]]);
+  });
+
+  it("do not go up if they are canceled while they wait", async () => {
+    const canceled = new Set<string>();
+    const { uploaded } = await upload((first, options) => {
+      if (first === "a.zarr/0") {
+        canceled.add("b.zarr:1:1");
+        expect(options?.isCanceled?.()).toBe(false);
+        // This one began just when its own line still offered it.
+        canceled.add("a.zarr:2:2");
+        expect(options?.isCanceled?.()).toBe(true);
+      }
+    }, canceled);
+    expect(uploaded).toEqual(["notes/a.txt", "a.zarr/0", "c.zarr/0"]);
+  });
+
+  it("do not go up to somebody else, who has signed in while they waited", async () => {
+    let hasLeft = false;
+    const signOut = (first: string, options?: UploadFilesOptions) => {
+      hasLeft ||= first === "a.zarr/0";
+      // Nobody has canceled the one that is on its way. It can go on later.
+      expect(options?.isCanceled?.()).toBeFalsy();
+    };
+    const { uploaded } = await upload(signOut, undefined, () => hasLeft);
+    expect(uploaded).toEqual(["notes/a.txt", "a.zarr/0"]);
   });
 });

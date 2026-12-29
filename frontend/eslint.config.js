@@ -9,6 +9,8 @@ export default tseslint.config(
       "dist/**",
       "node_modules/**",
       "*.d.ts",
+      // Written by `cargo xtask build-wasm`.
+      "src/lens/engine/wasm/**",
       "*.tsbuildinfo",
       "vite.config.js",
       "vite.config.d.ts",

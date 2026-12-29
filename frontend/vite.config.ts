@@ -2,6 +2,7 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import path from "node:path";
+import { licenses } from "./scripts/licenses.mjs";
 
 const apiProxyTarget =
   typeof process.env.VITE_PROXY_API_TARGET === "string" &&
@@ -24,8 +25,12 @@ const apiProxy = {
   },
 };
 
+const notices = licenses();
+
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), notices.page],
+  // The Lens engine's workers load their WebAssembly bindings with import().
+  worker: { format: "es", plugins: () => [notices.worker] },
   build: {
     manifest: true,
     modulePreload: {

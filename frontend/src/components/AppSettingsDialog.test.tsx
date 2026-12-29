@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { CurrentUserResponse, TokenUsageResponse } from "@/types";
 
+import { FILE } from "../../scripts/licenses.mjs";
 import { AppSettingsDialog } from "./AppSettingsDialog";
 
 const currentUser: CurrentUserResponse = {
@@ -73,6 +74,11 @@ describe("AppSettingsDialog pages", () => {
     fireEvent.click(screen.getByRole("radio", { name: "Dark" }));
     expect(onThemePreferenceChange).toHaveBeenCalledWith("dark");
     expect(screen.queryByRole("button", { name: /save/i })).not.toBeInTheDocument();
+  });
+
+  it("leads to the licenses of the packages and fonts in the page", () => {
+    render(settings({ initialTab: "about" }));
+    expect(screen.getByRole("link", { name: "Licenses" })).toHaveAttribute("href", `/${FILE}`);
   });
 
   it("lists its pages as rows on a desktop and as a line of tabs on a phone", () => {

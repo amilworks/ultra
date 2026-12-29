@@ -1,0 +1,32 @@
+[package]
+name = "lens-gpu"
+description = "Draws frames with wgpu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+bytemuck.workspace = true
+lens-core.workspace = true
+lens-plan.workspace = true
+thiserror.workspace = true
+wgpu.workspace = true
+
+[dev-dependencies]
+lens-cpu.workspace = true
+lens-testkit.workspace = true
+naga = { workspace = true, features = ["glsl-out"] }
+pollster.workspace = true
+
+# Programs choose the graphics interfaces, a library does not. These are for the tests.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+wgpu = { workspace = true, features = ["metal", "vulkan"] }
+
+[[bench]]
+name = "frames"
+harness = false
+
+[lints]
+workspace = true

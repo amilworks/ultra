@@ -533,6 +533,117 @@ describe("normalizeUploadViewerInfo unsupported formats", () => {
   });
 });
 
+describe("normalizeUploadViewerInfo Lens support", () => {
+  const lensOf = (lens: unknown, more = {}) => {
+    const file = { kind: "image", file_id: "file-nii", original_name: "scan.nii" };
+    return normalizeUploadViewerInfo({ ...file, lens, ...more }).lens;
+  };
+
+  it("knows whether the engine can show a file, also one that nothing else can", () => {
+    expect(lensOf({ supported: true })).toEqual({ supported: true });
+    expect(lensOf({ supported: true, format: "nifti" })?.format).toBe("nifti");
+    expect(lensOf({ supported: true, format: 7 })).toEqual({ supported: true });
+    const unknown = { kind: "unsupported", decodable: false };
+    expect(lensOf({ supported: true }, unknown)).toEqual({ supported: true });
+    expect(lensOf({ supported: false, reason: "too many dimensions" })).toEqual({
+      supported: false,
+      reason: "too many dimensions",
+    });
+  });
+
+  it("knows whether a video has sound, which the engine does not play", () => {
+    const video = { supported: true, format: "video" };
+    expect(lensOf({ ...video, has_sound: true })?.has_sound).toBe(true);
+    expect(lensOf(video)).toEqual(video);
+    expect(lensOf({ ...video, has_sound: "yes" })).toEqual(video);
+  });
+
+  it("claims nothing where the server says nothing, or something else", () => {
+    for (const lens of [undefined, null, "yes", { supported: "true" }, {}]) {
+      expect(lensOf(lens)).toBeUndefined();
+    }
+  });
+
+  it("knows whether the answer is enough only for the engine", () => {
+    expect(lensOf({ supported: true, format: "czi", only: true })).toEqual({
+      supported: true,
+      format: "czi",
+      only: true,
+    });
+    expect(lensOf({ supported: true, only: "true" })?.only).toBeUndefined();
+  });
+
+  it("knows who can expect a copy, but only if the previous viewer has nothing to show", () => {
+    const file = { file_id: "file-czi", original_name: "cells.czi" };
+    const preparing = (rest: object) => normalizeUploadViewerInfo({ ...file, ...rest }).preparing;
+    const undecodable = { kind: "unsupported", decodable: false };
+    expect(preparing({ ...undecodable, preparing: "previous" })).toBe("previous");
+    expect(preparing({ ...undecodable, preparing: "lens" })).toBe("lens");
+    expect(preparing({ ...undecodable, preparing: true })).toBeUndefined();
+    expect(preparing({ kind: "image", preparing: "previous" })).toBeUndefined();
+  });
+});
+
+describe("normalizeUploadViewerInfo HDF5 file", () => {
+  const infoAbout = (answer: object) =>
+    normalizeUploadViewerInfo({ kind: "hdf5", file_id: "file-grains", original_name: "grains.dream3d", ...answer });
+
+  it("says whether Lens can show its pictures", () => {
+    const lens = { supported: true, format: "hdf5" };
+    expect(infoAbout({ lens }).lens).toMatchObject(lens);
+    expect(infoAbout({ lens: { supported: false, reason: "format" } }).lens).toMatchObject({
+      supported: false,
+      reason: "format",
+    });
+    expect(infoAbout({}).lens).toBeUndefined();
+  });
+
+  it("says what the server found in it about materials, from which the maps and charts follow", () => {
+    const materials = {
+      detected: true,
+      schema: "dream3d",
+      capabilities: ["maps", "grain_metrics"],
+      roles: { feature_ids: "/DataContainers/Image/CellData/FeatureIds" },
+      phase_names: ["Primary"],
+      phase_names_source: "stored_metadata",
+      phase_names_provenance: "Read from the file.",
+      feature_count: 77,
+      grain_count: 77,
+      declared_feature_tuple_count: 78,
+      referenced_positive_feature_count: 77,
+      feature_id_scan_complete: true,
+      feature_id_consistency: true,
+      feature_zero_reserved: true,
+      recommended_view: "materials",
+    };
+    expect(infoAbout({ hdf5: { materials } }).hdf5?.materials).toEqual(materials);
+  });
+
+  it("claims nothing about materials that the server has not said", () => {
+    const materialsOf = (materials: unknown) => infoAbout({ hdf5: { materials } }).hdf5?.materials;
+    for (const nothing of [undefined, null, {}, "dream3d"]) {
+      expect(materialsOf(nothing)).toBeNull();
+    }
+    expect(materialsOf({ detected: "yes", schema: "other", capabilities: "maps" })).toEqual({
+      detected: false,
+      schema: null,
+      capabilities: [],
+      roles: {},
+      phase_names: [],
+      phase_names_source: null,
+      phase_names_provenance: null,
+      feature_count: null,
+      grain_count: null,
+      declared_feature_tuple_count: null,
+      referenced_positive_feature_count: null,
+      feature_id_scan_complete: false,
+      feature_id_consistency: null,
+      feature_zero_reserved: null,
+      recommended_view: "explorer",
+    });
+  });
+});
+
 describe("normalizeUploadViewerInfo HDF5 geometry", () => {
   it("preserves geometry-consistency evidence", () => {
     const viewer = normalizeUploadViewerInfo({

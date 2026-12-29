@@ -6,6 +6,7 @@ import json
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
 from ultra_deepagents.config import RuntimeSettings
 from ultra_deepagents.context import AgentRunContext
 from ultra_deepagents.context_tools import (
@@ -224,18 +225,33 @@ def test_stage_catalog_resources_copies_owned_file_into_workspace(tmp_path):
     assert "f" * 64 not in payload
 
 
-def test_stage_catalog_resources_copies_ome_zarr_bundle_directory(tmp_path):
+@pytest.mark.parametrize(
+    "files",
+    [
+        {
+            ".zgroup": '{"zarr_format": 2}',
+            ".zattrs": '{"multiscales": []}',
+            "0/.zarray": '{"shape": [4, 4]}',
+            "0/0.0": "CHUNK",
+        },
+        {
+            "zarr.json": '{"attributes": {"ome": {"version": "0.5", "multiscales": [{}]}}}',
+            "0/zarr.json": '{"node_type": "array", "shape": [4, 4]}',
+            "0/c/0/0": "CHUNK",
+        },
+    ],
+    ids=["ome-zarr-0.4", "ome-zarr-0.5"],
+)
+def test_stage_catalog_resources_copies_ome_zarr_bundle_directory(tmp_path, files):
     # OME-Zarr (and any folder-format upload) is committed as a DIRECTORY bundle under
     # {root}/bundles/{id}/{name}/, not a single blob. Staging must copytree the whole tree
     # into the sandbox so downstream code (otsu, etc.) can read the zarr. Regression for the
     # run that failed "file_not_in_upload_store" even though the bundle was present on disk.
     uploads = tmp_path / "uploads"
     bundle = uploads / "bundles" / "file_zarr1" / "scan.ome.zarr"
-    (bundle / "0").mkdir(parents=True)
-    (bundle / ".zgroup").write_text('{"zarr_format": 2}')
-    (bundle / ".zattrs").write_text('{"multiscales": []}')
-    (bundle / "0" / ".zarray").write_text('{"shape": [4, 4]}')
-    (bundle / "0" / "0.0").write_bytes(b"CHUNK")
+    for name, content in files.items():
+        (bundle / name).parent.mkdir(parents=True, exist_ok=True)
+        (bundle / name).write_text(content)
     context = _context(tmp_path)
 
     result = stage_catalog_resources(
@@ -268,8 +284,11 @@ def test_stage_catalog_resources_copies_ome_zarr_bundle_directory(tmp_path):
     # The whole zarr tree is physically copied into the run workspace.
     copied = Path(context.workspace_root) / "staged_resources" / "file_zarr1" / "scan.ome.zarr"
     assert copied.is_dir()
-    assert (copied / ".zgroup").read_text() == '{"zarr_format": 2}'
-    assert (copied / "0" / "0.0").read_bytes() == b"CHUNK"
+    assert {
+        path.relative_to(copied).as_posix(): path.read_text()
+        for path in copied.rglob("*")
+        if path.is_file()
+    } == files
     # Host paths stay redacted in the model-visible projection.
     public = _public_stage_result(result)
     assert str(uploads) not in json.dumps(public)

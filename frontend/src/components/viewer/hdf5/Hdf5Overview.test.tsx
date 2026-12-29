@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ApiClient } from "@/lib/api";
 import type { Hdf5DatasetSummary, UploadViewerInfo } from "@/types";
 
-import { Hdf5ViewerShell } from "./Hdf5Overview";
+import { Hdf5Contents, Hdf5ViewerShell } from "./Hdf5Overview";
 
 vi.mock("./Hdf5Navigator", () => ({
   Hdf5Navigator: () => <div data-testid="hdf5-navigator" />,
@@ -19,7 +19,9 @@ vi.mock("./Hdf5Inspector", () => ({
 }));
 
 vi.mock("./MaterialsHdf5Dashboard", () => ({
-  MaterialsHdf5Dashboard: () => <div data-testid="materials-dashboard" />,
+  MaterialsHdf5Dashboard: ({ section }: { section: string }) => (
+    <div data-testid="materials-dashboard">{section}</div>
+  ),
 }));
 
 vi.mock("./PhaseMetadataSummary", () => ({
@@ -94,6 +96,77 @@ describe("Hdf5ViewerShell datasets", () => {
       ["file-hdf5", datasetPath],
       ["file-hdf5", datasetPath],
     ]);
+  });
+});
+
+describe("the sections of a file from materials science", () => {
+  const chart = { title: "Volumes", data: [] };
+  const ofAll = { grain_charts: [chart], orientation_charts: [chart], synthetic_stats: [chart] };
+  const show = (
+    capabilities: string[],
+    showsMaps: boolean,
+    { view = "materials", charts = {} as Partial<Record<keyof typeof ofAll, []>> } = {}
+  ) => {
+    const hdf5 = viewerInfo.hdf5!;
+    const materials = { ...hdf5.materials!, capabilities, recommended_view: view as "materials" };
+    const getHdf5MaterialsDashboard = vi.fn(async () => ({ ...ofAll, ...charts }));
+    render(
+      <Hdf5Contents
+        fileId="file-hdf5"
+        hdf5={{ ...hdf5, materials }}
+        apiClient={{ getHdf5MaterialsDashboard } as unknown as ApiClient}
+        selectedDatasetPath={datasetPath}
+        onSelectedDatasetPathChange={vi.fn()}
+        selectedDatasetSummary={datasetSummary}
+        cacheDatasetSummary={vi.fn()}
+        showsMaps={showsMaps}
+      />
+    );
+    return { getHdf5MaterialsDashboard };
+  };
+  const sections = () => screen.queryAllByRole("tab").map((tab) => tab.textContent);
+
+  it("are its maps, a chart section for each kind of numbers in it, and all datasets", async () => {
+    show(["maps", "orientation", "synthetic_stats"], true);
+    expect(sections()).toEqual(["Maps", "Orientation", "Synthetic stats", "Explorer"]);
+    expect(await screen.findByTestId("materials-dashboard")).toHaveTextContent("maps");
+  });
+
+  it("begin with the charts where the maps are shown as pictures", async () => {
+    show(["maps", "grain_metrics"], false);
+    expect(sections()).toEqual(["Grains", "Explorer"]);
+    expect(await screen.findByTestId("materials-dashboard")).toHaveTextContent("grains");
+  });
+
+  it("are not there if nothing but the datasets is left to show", () => {
+    const { getHdf5MaterialsDashboard } = show(["maps"], false);
+    expect(sections()).toEqual([]);
+    expect(screen.getByTestId("hdf5-inspector")).toBeInTheDocument();
+    expect(getHdf5MaterialsDashboard).not.toHaveBeenCalled();
+  });
+
+  it("begin with the datasets if the server recommends that", () => {
+    const { getHdf5MaterialsDashboard } = show(["grain_metrics"], true, { view: "explorer" });
+    expect(screen.getByRole("tab", { name: "Explorer" })).toHaveAttribute("aria-selected", "true");
+    expect(getHdf5MaterialsDashboard).not.toHaveBeenCalled();
+  });
+
+  // Of a scan with orientations, but without grains, there is nothing to draw but its maps.
+  it("go when there turns out to be no chart, and the next one opens", async () => {
+    show(["orientation", "grain_metrics"], false, { charts: { grain_charts: [] } });
+    expect(sections()).toEqual(["Grains", "Orientation", "Explorer"]);
+    expect(await screen.findByTestId("materials-dashboard")).toHaveTextContent("orientation");
+    expect(sections()).toEqual(["Orientation", "Explorer"]);
+  });
+
+  it("leave the datasets alone if none of them has a chart", async () => {
+    const { getHdf5MaterialsDashboard } = show(["orientation"], false, {
+      charts: { orientation_charts: [] },
+    });
+    expect(sections()).toEqual(["Orientation", "Explorer"]);
+    await waitFor(() => expect(sections()).toEqual([]));
+    expect(screen.getByTestId("hdf5-inspector")).toBeInTheDocument();
+    expect(getHdf5MaterialsDashboard).toHaveBeenCalledTimes(1);
   });
 });
 

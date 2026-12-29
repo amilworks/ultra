@@ -1,7 +1,8 @@
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { FileImage } from "lucide-react";
 
 import { MiddleTruncate } from "@/components/ui/middle-truncate";
+import { useFirstPicture } from "@/hooks/use-first-picture";
 
 type PreviewFigureProps = {
   name: string;
@@ -14,28 +15,18 @@ type PreviewFigureProps = {
 
 /* A picture in an answer: the image, its name, one line about it and what you can do with it. */
 export function PreviewFigure({ name, caption, sources, actions }: PreviewFigureProps) {
-  const candidates = Array.from(
-    new Set(sources.map((value) => String(value ?? "").trim()).filter(Boolean))
-  );
-  const key = candidates.join("\u0000");
-  const [failed, setFailed] = useState({ key, count: 0 });
-  const source = candidates[failed.key === key ? failed.count : 0];
+  const { src, onError } = useFirstPicture(sources);
 
   return (
     <figure className="flex max-w-96 min-w-0 flex-col gap-2">
       <div className="flex aspect-[4/3] items-center justify-center overflow-hidden rounded-card bg-sunk text-muted-foreground">
-        {source ? (
+        {src ? (
           <img
-            src={source}
+            src={src}
             alt={name}
             loading="lazy"
             className="size-full object-cover"
-            onError={() =>
-              setFailed((current) => ({
-                key,
-                count: current.key === key ? current.count + 1 : 1,
-              }))
-            }
+            onError={onError}
           />
         ) : (
           <FileImage className="size-6" aria-hidden="true" />

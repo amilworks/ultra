@@ -138,6 +138,23 @@ describe("ApiClient browser auth hardening", () => {
     ).toBe("https://ultra.example.org/v2/resources/file-123/thumbnail");
   });
 
+  it("asks a thumbnail for its frames, whatever its address has already", async () => {
+    const client = new ApiClient({ baseUrl: "https://ultra.example.org" });
+    const address = "https://ultra.example.org/v2/resources/file-123/thumbnail?variant=carpet";
+    expect(client.thumbnailFrameUrl(address, 7)).toBe(`${address}&frame=7`);
+    expect(client.thumbnailFrameUrl(`${address}&frame=7`, 8)).toBe(`${address}&frame=8`);
+
+    const answer = (headers?: HeadersInit, status = 200) =>
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response("", { status, headers }));
+    answer({ "X-Ultra-Frames": "30" });
+    await expect(client.thumbnailFrames(address)).resolves.toBe(30);
+    answer();
+    await expect(client.thumbnailFrames(address)).resolves.toBe(1);
+    answer({}, 503);
+    await expect(client.thumbnailFrames(address)).rejects.toThrow();
+    vi.restoreAllMocks();
+  });
+
   it("rejects unsafe advertised thumbnail URLs without appending credentials", () => {
     const client = new ApiClient({ baseUrl: "https://ultra.example.org", apiKey: "dev-secret" });
     const canonical = "https://ultra.example.org/v2/resources/file-123/thumbnail";
@@ -1868,6 +1885,14 @@ describe("ApiClient V2 chat bridge", () => {
       },
       {
         status: "uploading",
+        bytesVerified: 0,
+        contentType: "image/jpeg",
+        chunkSizeBytes: 8 * 1024 * 1024,
+        fileToken: createdFileToken,
+        sessionId: "upload_session_v2_1",
+      },
+      {
+        status: "uploading",
         bytesVerified: 4,
         contentType: "image/jpeg",
         chunkSizeBytes: 8 * 1024 * 1024,
@@ -2018,6 +2043,7 @@ describe("ApiClient V2 chat bridge", () => {
     });
     expect(progressEvents).toEqual([
       { status: "creating", bytesVerified: 0, bytesCommitted: 0 },
+      { status: "uploading", bytesVerified: 0, bytesCommitted: 0 },
       { status: "completed", bytesVerified: 0, bytesCommitted: 0 },
     ]);
     expect(fetchMock.mock.calls.map(([input]) => String(input))).toEqual([
@@ -2764,6 +2790,8 @@ describe("ApiClient V2 chat bridge", () => {
 
     expect(progressEvents.filter((event) => event.fileName === "alpha.ome.tiff")).toEqual([
       { fileName: "alpha.ome.tiff", status: "creating", bytesVerified: 0 },
+      { fileName: "alpha.ome.tiff", status: "queued", bytesVerified: 0 },
+      { fileName: "alpha.ome.tiff", status: "uploading", bytesVerified: 0 },
       { fileName: "alpha.ome.tiff", status: "uploading", bytesVerified: 5 },
       { fileName: "alpha.ome.tiff", status: "completed", bytesVerified: 5 },
     ]);
@@ -3282,6 +3310,13 @@ describe("ApiClient V2 chat bridge", () => {
         status: "uploading",
         fileToken: resumeFileToken,
         sessionId: "upload_session_reselect_1",
+        bytesVerified: chunkSize,
+      },
+      {
+        id: "upload-progress-reselect",
+        status: "uploading",
+        fileToken: resumeFileToken,
+        sessionId: "upload_session_reselect_1",
         bytesVerified: file.size,
       },
       {
@@ -3414,6 +3449,7 @@ describe("ApiClient V2 chat bridge", () => {
 
     expect(progressEvents).toMatchObject([
       { status: "creating", bytesVerified: 0 },
+      { status: "uploading", bytesVerified: 0, sessionId: "upload_session_interrupted_1" },
       { status: "uploading", bytesVerified: chunkSize, sessionId: "upload_session_interrupted_1" },
       { status: "failed", bytesVerified: chunkSize, sessionId: "upload_session_interrupted_1" },
     ]);
@@ -7100,6 +7136,21 @@ describe("ApiClient V2 chat bridge", () => {
     expect(urls.some((url) => url.includes("/v1/"))).toBe(false);
   });
 
+  it("says who needs a converted copy of a file, and who waits for it", async () => {
+    const answer = { kind: "image", file_id: "file-1", lens: { supported: true, only: true } };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify(answer), {
+      status: String(input).startsWith("https://ultra.example.org/") ? 200 : 404,
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    const client = new ApiClient({ baseUrl: "https://ultra.example.org" });
+    expect((await client.getUploadViewer("file-1", { copy: "optional" })).lens?.only).toBe(true);
+    await client.getUploadViewer("file-1", { copy: "awaited" });
+    expect(fetchMock.mock.calls.map(([input]) => String(input))).toEqual([
+      "https://ultra.example.org/v2/uploads/file-1/viewer?copy=optional",
+      "https://ultra.example.org/v2/uploads/file-1/viewer?copy=awaited",
+    ]);
+  });
+
   it("posts BisQue resource imports to V2", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       void init;
@@ -7747,6 +7798,18 @@ describe("ApiClient upload histogram identity", () => {
         scope: "volume",
       })
     ).rejects.toThrow(/exactly one channel/i);
+  });
+});
+
+describe("ApiClient.lensDocument", () => {
+  it("says where the Lens engine finds a file, and what lets it in", () => {
+    const baseUrl = "https://ultra.example.org";
+    const url = `${baseUrl}/v2/uploads/file%2Fx/lens`;
+    expect(new ApiClient({ baseUrl }).lensDocument("file/x")).toEqual({ url, headers: {} });
+    expect(new ApiClient({ baseUrl, apiKey: "test-key" }).lensDocument("file/x")).toEqual({
+      url,
+      headers: { "X-API-Key": "test-key" },
+    });
   });
 });
 

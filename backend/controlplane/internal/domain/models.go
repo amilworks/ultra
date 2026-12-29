@@ -904,17 +904,16 @@ type CreateUploadSessionInput struct {
 }
 
 type UpdateUploadSessionInput struct {
-	SessionID      string
-	OwnerUserID    string
-	OwnerOrgID     string
-	Status         string
-	BytesReceived  int64
-	BytesVerified  int64
-	BytesCommitted int64
-	Error          string
-	UpdatedAt      time.Time
-	CompletedAt    time.Time
-	Metadata       JSONMap
+	SessionID   string
+	OwnerUserID string
+	OwnerOrgID  string
+	// FromStatus is the status that the caller has seen. A session with another one stays as it is.
+	FromStatus  string
+	Status      string
+	Error       string
+	UpdatedAt   time.Time
+	CompletedAt time.Time
+	Metadata    JSONMap
 }
 
 type UploadSessionTotals struct {

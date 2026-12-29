@@ -102,7 +102,7 @@ Every screen except Chat and Home opens on these lines. Lens has no row under th
 
 | Line | Desktop | Phone |
 | --- | --- | --- |
-| Sidebar | `frame-sidebar`, 260 | A drawer with the same rows |
+| Sidebar | `frame-sidebar`, 260. In a window lower than 480 and narrower than 1080, such as a phone held sideways, it starts folded to its icons | A drawer with the same rows |
 | Header | `frame-header`, 72. The title starts on the gutter | `frame-phone-header`, 56. The title is centred, with a control at the left and, where the screen has one, its own at the right |
 | Sides | `frame-gutter`, 32 | `frame-phone-gutter`, 16 |
 | Under the header | A toolbar, as high as a control, 36, or tabs, `frame-tabs`, 40 | A toolbar, 44, or tabs, `frame-phone-tabs`, 44 |
@@ -181,7 +181,7 @@ The shared parts are in `src/components/ui`, and a part that needs explaining sa
 - **`ConfirmDialog`**, in `src/components/ConfirmDialog.tsx`, asks before something is done that matters. Its title is the question, one line says what happens, and the button repeats the verb. `destructive` is only for what is gone afterwards.
 - **`Tabs`** has three looks. `line` is the pages of a screen, `segment` a few views of the same thing, and `rows` a list of pages beside what they show, drawn as sidebar rows.
 - **`DropdownMenuSegment`** is a small choice inside a menu, such as the theme. Choosing leaves the menu open, so you see what you chose.
-- **A tooltip** (`Tip`) gives a control without words its name. The pointer waits for it, the keyboard gets it at once, and a click never brings it.
+- **A tooltip** (`Tip`) gives a control without words its name. The pointer waits for it, the keyboard gets it at once, and a click never brings it. A press on it is for what lies under it.
 - **A toast** says that something happened out of sight. It is at the bottom right on a desktop. On a phone it is at the top, under the bar, so it never covers the composer or a sheet.
 - **`Problem`** says a failure once, in one place, with a way forward. The server’s own words are in Details.
 
@@ -254,6 +254,8 @@ Give a meaning one icon, and keep an icon to one meaning. It bends where the wor
 | Zoom | `zoom-in`, `zoom-out` |
 | Send | `arrow-up` |
 | Problem | `circle-alert` |
+| Play, pause | `play`, `pause` |
+| Video | `film` |
 | Steer, queue, stop | `zap`, `arrow-up`, `square` with its word |
 
 ## Words

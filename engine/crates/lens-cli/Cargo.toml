@@ -1,0 +1,31 @@
+[package]
+name = "lens-cli"
+description = "Looks at an OME-Zarr folder and draws it as a PNG, without a browser"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "lens"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+lens-core.workspace = true
+lens-cpu.workspace = true
+lens-data.workspace = true
+lens-engine.workspace = true
+png.workspace = true
+pollster.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+wgpu = { workspace = true, features = ["metal", "vulkan"] }
+
+[dev-dependencies]
+lens-testkit.workspace = true
+
+[lints]
+workspace = true

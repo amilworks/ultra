@@ -92,14 +92,13 @@ func validateViewerCalibrationPrecondition(
 	if !patchOK || !patchSHAOK || strings.TrimSpace(patchSHA) != expectedSHA {
 		return ErrConflict
 	}
-	existingCalibration, existingOK := resourceMetadataMap(
+	existingCalibration, _ := resourceMetadataMap(
 		resource.Metadata["ultra_viewer_calibration_v1"],
 	)
-	if existingOK {
-		existingSHA, _ := existingCalibration["source_sha256"].(string)
-		if strings.TrimSpace(existingSHA) != expectedSHA {
-			return ErrConflict
-		}
+	existingSHA, _ := existingCalibration["source_sha256"].(string)
+	if strings.TrimSpace(existingSHA) != expectedSHA {
+		// It was saved for another content of the file, and the patch takes its place.
+		existingCalibration = nil
 	}
 	existingSelections, _ := resourceMetadataMap(existingCalibration["selections"])
 	patchSelections, patchSelectionsOK := resourceMetadataMap(patchCalibration["selections"])
@@ -150,10 +149,11 @@ func validateScene3dCalibrationPrecondition(
 		return ErrConflict
 	}
 	revision := 0
-	if existing, ok := resourceMetadataMap(resource.Metadata["ultra_scene3d_calibration_v1"]); ok {
-		existingSHA, _ := existing["source_sha256"].(string)
+	existing, _ := resourceMetadataMap(resource.Metadata["ultra_scene3d_calibration_v1"])
+	// One that was saved for another content of the file has no revision that the caller could know.
+	if existingSHA, _ := existing["source_sha256"].(string); strings.TrimSpace(existingSHA) == expectedSHA {
 		parsed, valid := resourceMetadataInteger(existing["revision"])
-		if strings.TrimSpace(existingSHA) != expectedSHA || !valid || parsed <= 0 {
+		if !valid || parsed <= 0 {
 			return ErrConflict
 		}
 		revision = parsed

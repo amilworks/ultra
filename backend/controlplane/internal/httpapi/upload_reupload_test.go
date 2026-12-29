@@ -1,10 +1,17 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -123,6 +130,197 @@ func TestReuploadOfActiveFileDedups(t *testing.T) {
 	}
 	if len(records) != 1 {
 		t.Fatalf("re-upload of an active file created %d resources, want exactly 1", len(records))
+	}
+}
+
+// TestASessionWithoutItsFilesIsStartedAnew: an earlier version could stop between the two, and nobody can go
+// on with what it left.
+func TestASessionWithoutItsFilesIsStartedAnew(t *testing.T) {
+	t.Parallel()
+	memory := store.NewMemoryStore()
+	router, _ := chunkTestRouter(t, memory)
+	left, err := memory.CreateUploadSession(context.Background(), uploadSessionInputForTest(chunkTestUser, chunkTestOrg, "folder"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := folderUploadBody(t, "folder", map[string]string{"signals.zarr/a/0": "0123", "signals.zarr/a/1": "4567"})
+	started := createUploadSessionForTest(t, router, body, chunkTestUser, chunkTestOrg, http.StatusCreated)
+	if started.Session.SessionID == left.SessionID || len(started.Files) != 2 {
+		t.Fatalf("session %s with %d files, want a new one with both", started.Session.SessionID, len(started.Files))
+	}
+	if again := createUploadSessionForTest(t, router, body, chunkTestUser, chunkTestOrg, http.StatusOK); again.Session.SessionID != started.Session.SessionID {
+		t.Fatalf("the folder sent again = session %s, want %s", again.Session.SessionID, started.Session.SessionID)
+	}
+}
+
+// TestAnUnfinishedUploadStartsAnewOnceAFileOfItWasDeleted: what a session has completed is not sent in it
+// again, so nobody could ever go on with this one.
+func TestAnUnfinishedUploadStartsAnewOnceAFileOfItWasDeleted(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		folder map[string]string
+		first  string
+	}{
+		"a file":  {folder: map[string]string{"run/a.tif": "aaaa", "run/b.tif": "bbbb"}, first: "run/a.tif"},
+		"a store": {folder: map[string]string{"signals.zarr/a/0": "0123", "notes.txt": "text"}, first: "signals.zarr/a/0"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			router, root := chunkTestRouter(t, store.NewMemoryStore())
+			left := startFolderUpload(t, router, "folder", test.folder)
+			arrived := completeForChunkTest(t, router, left, memberToken(test.first)).Resource.FileID
+			if name == "a store" {
+				finalizeForTest(t, router, left)
+			}
+			deleteResourceForTest(t, router, arrived)
+
+			again := startFolderUpload(t, router, "folder", test.folder)
+			if again == left {
+				t.Fatal("the upload goes on without the file, want a new session")
+			}
+			for path := range test.folder {
+				completeForChunkTest(t, router, again, memberToken(path))
+			}
+			// Nobody can use what else was sent the first time.
+			postToUploadSession(t, router, left, "resume", http.StatusConflict)
+			assertNothingStagedSoon(t, root)
+		})
+	}
+}
+
+// TestAnUnfinishedUploadGoesOnAfterADatabaseError: what has arrived is not thrown away because the catalog
+// could not be asked about it.
+func TestAnUnfinishedUploadGoesOnAfterADatabaseError(t *testing.T) {
+	t.Parallel()
+	controlStore := &stepStore{MemoryStore: store.NewMemoryStore()}
+	router, _ := chunkTestRouter(t, controlStore)
+	folder := map[string]string{"run/a.tif": "aaaa", "run/b.tif": "bbbb"}
+	sessionID := startFolderUpload(t, router, "folder", folder)
+	completeForChunkTest(t, router, sessionID, "run_a.tif")
+
+	body := folderUploadBody(t, "folder", folder)
+	controlStore.failOnce("lookup")
+	createUploadSessionForTest(t, router, body, chunkTestUser, chunkTestOrg, http.StatusInternalServerError)
+	again := createUploadSessionForTest(t, router, body, chunkTestUser, chunkTestOrg, http.StatusOK)
+	if again.Session.SessionID != sessionID || again.Session.Status != "active" {
+		t.Fatalf("session %s is %s, want %s to go on", again.Session.SessionID, again.Session.Status, sessionID)
+	}
+}
+
+// TestAStoreThatWasTakenForLooseFilesStartsAnew: earlier versions did so if its name has a space or another
+// sign in it. No store can come of such a session, neither of a finished one nor of an interrupted one.
+func TestAStoreThatWasTakenForLooseFilesStartsAnew(t *testing.T) {
+	t.Parallel()
+	folder := map[string]string{"my plate.ome.zarr/.zattrs": "{}", "my plate.ome.zarr/A/1/0/0": "[[0,1]]"}
+	for name, arrived := range map[string][]string{
+		"interrupted": {"my plate.ome.zarr/.zattrs"},
+		"finished":    {"my plate.ome.zarr/.zattrs", "my plate.ome.zarr/A/1/0/0"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			memory := store.NewMemoryStore()
+			router, _ := chunkTestRouter(t, memory)
+			left := startFolderUpload(t, router, "folder", folder)
+			// Without a word about a store, as an earlier version has left it.
+			if _, err := memory.UpdateUploadSession(t.Context(), domain.UpdateUploadSessionInput{
+				SessionID: left, OwnerUserID: chunkTestUser, OwnerOrgID: chunkTestOrg, FromStatus: "active",
+				Metadata: domain.JSONMap{"file_count": len(folder)},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			for _, path := range arrived {
+				completeForChunkTest(t, router, left, memberToken(path))
+			}
+
+			again := startFolderUpload(t, router, "folder", folder)
+			for path := range folder {
+				completeForChunkTest(t, router, again, memberToken(path))
+			}
+			if made := finalizeForTest(t, router, again); made.OriginalName != "my_plate.ome.zarr" {
+				t.Fatalf("the folder sent again became %q, want one store", made.OriginalName)
+			}
+		})
+	}
+}
+
+// TestABundleGetsItsNameAsEveryOtherFileDoes: a name with a space or another sign does not turn thousands
+// of members into thousands of resources.
+func TestABundleGetsItsNameAsEveryOtherFileDoes(t *testing.T) {
+	t.Parallel()
+	memory := store.NewMemoryStore()
+	router, _ := chunkTestRouter(t, memory)
+	folder := map[string]string{"Plate 7 (é).ome.zarr/.zattrs": "{}", "Plate 7 (é).ome.zarr/B/3/0/.zattrs": "[]"}
+	sessionID := startFolderUpload(t, router, "folder", folder)
+	for path := range folder {
+		completeForChunkTest(t, router, sessionID, memberToken(path))
+	}
+	finalizeForTest(t, router, sessionID)
+
+	records, err := memory.ListResources(context.Background(), 100, 0)
+	if err != nil || len(records) != 1 || records[0].OriginalName != "Plate_7____.ome.zarr" {
+		t.Fatalf("the resources are %+v (err=%v), want one with the name of the folder", records, err)
+	}
+}
+
+// TestABundleIsRefusedBeforeItIsSent: the path of a member is a key of the store, so it cannot be changed.
+// One that cannot be kept, or that two files have, is refused before anything is sent, and not after
+// everything has been.
+func TestABundleIsRefusedBeforeItIsSent(t *testing.T) {
+	t.Parallel()
+	for name, paths := range map[string][]string{
+		"a sign that no key may have":     {"a.ome.zarr/labels/my cells/0"},
+		"two stores of one name in there": {"a.ome.zarr/labels/0", "a.ome.zarr/labels/1", "a.ome.zarr/labels/0"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, router := reuploadTestRouter(t)
+			create := createUploadSessionRequest{}
+			for index, path := range paths {
+				create.Files = append(create.Files, createUploadSessionFileRequest{
+					FileToken: strconv.Itoa(index), OriginalName: "0", RelativePath: path, SizeBytes: 1,
+				})
+			}
+			body, err := json.Marshal(create)
+			if err != nil {
+				t.Fatal(err)
+			}
+			answer := httptest.NewRecorder()
+			router.ServeHTTP(answer, httptest.NewRequest(http.MethodPost, "/v2/upload-sessions", bytes.NewReader(body)))
+			refused := strings.TrimPrefix(paths[len(paths)-1], "a.ome.zarr/")
+			if answer.Code != http.StatusBadRequest || !strings.Contains(answer.Body.String(), refused) {
+				t.Fatalf("create = %d %s, want 400 and %q", answer.Code, answer.Body, refused)
+			}
+		})
+	}
+}
+
+// TestAnUploadOfWhichOnlyTheEndIsMissingCanBeCanceled: every file has arrived, so the session is completed,
+// but nothing has become of its bundle. Once it is a resource, there is nothing left to cancel.
+func TestAnUploadOfWhichOnlyTheEndIsMissingCanBeCanceled(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		isFinalized bool
+		status      int
+		left        int
+	}{
+		"not finalized": {status: http.StatusOK},
+		"finalized":     {isFinalized: true, status: http.StatusConflict, left: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			router, root := chunkTestRouter(t, store.NewMemoryStore())
+			sessionID := startFolderUpload(t, router, "folder", map[string]string{"signals.zarr/a/0": "0123"})
+			if last := completeForChunkTest(t, router, sessionID, "signals.zarr_a_0"); last.Session.Status != "completed" {
+				t.Fatalf("session after its last file = %s, want completed", last.Session.Status)
+			}
+			if test.isFinalized {
+				finalizeForTest(t, router, sessionID)
+			}
+			postToUploadSession(t, router, sessionID, "cancel", test.status)
+			if left, err := os.ReadDir(filepath.Join(root, bundlesDirName)); err != nil || len(left) != test.left {
+				t.Fatalf("%d bundles are left (err=%v), want %d", len(left), err, test.left)
+			}
+		})
 	}
 }
 

@@ -1,0 +1,120 @@
+/* The map of a plate. A well is as large as the panel allows, but no larger than is good to look
+   at. */
+.lens-wells {
+  container-type: inline-size;
+}
+
+.lens-wells-plate {
+  --edge: calc(var(--names) + var(--space-8));
+  --well: min(28px, (100cqi - var(--edge)) / var(--columns));
+  display: grid;
+  grid-template-columns: var(--edge) repeat(var(--columns), var(--well));
+  width: fit-content;
+  font-size: var(--font-size-micro);
+  line-height: var(--space-16);
+  /* A finger that moves scrolls the panel. */
+  touch-action: pan-y;
+  user-select: none;
+}
+
+.lens-wells-plate > [role="row"] {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-rows: var(--well);
+  grid-template-columns: subgrid;
+}
+
+.lens-wells-plate > [role="row"]:first-child {
+  grid-template-rows: var(--space-16);
+}
+
+/* Not every column has one if they are close together. A name may be wider than its column. */
+.lens-wells-name {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: visible;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.lens-wells-name.is-row {
+  justify-content: flex-start;
+}
+
+.lens-wells-name.is-open {
+  color: var(--text-main);
+  font-weight: 600;
+}
+
+.lens-well {
+  position: relative;
+  display: grid;
+  place-items: center;
+  outline: none;
+}
+
+/* A well without a picture is a dot. */
+.lens-well::before {
+  width: max(2px, 24%);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: var(--fill-2);
+  content: "";
+}
+
+.lens-well[data-holds] {
+  cursor: pointer;
+}
+
+.lens-well[data-holds]::before {
+  width: 84%;
+  background: var(--fill-3);
+}
+
+.lens-well[data-holds]:not([aria-selected="true"]):hover::before {
+  background: var(--control-edge);
+}
+
+.lens-well[aria-selected="true"]::before {
+  background: var(--text-main);
+}
+
+.lens-well:focus-visible {
+  z-index: 1;
+  border-radius: 50%;
+  outline: 2px solid var(--ring);
+}
+
+/* All wells look the same if they measure whole pixels. Browsers from before the middle of 2024
+   cannot round. */
+@supports (width: round(down, 1px, 1px)) {
+  .lens-wells-plate {
+    --well: min(28px, round(down, (100cqi - var(--edge)) / var(--columns), 1px));
+  }
+
+  .lens-well::before {
+    width: max(2px, round(24%, 1px));
+  }
+
+  .lens-well[data-holds]::before {
+    width: round(down, 84%, 1px);
+  }
+}
+
+/* A contrast theme gives every ground one colour, and a well is nothing but a ground. There one
+   with a picture is a ring, and the open one is filled. */
+@media (forced-colors: active) {
+  .lens-well::before {
+    background: CanvasText;
+  }
+
+  .lens-well[data-holds]::before {
+    border: 1px solid CanvasText;
+  }
+
+  .lens-well[aria-selected="true"]::before {
+    border-color: Highlight;
+    background: Highlight;
+  }
+}

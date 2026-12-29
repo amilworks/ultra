@@ -3,6 +3,7 @@ import type { ComponentProps, ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
 import { PhoneBarActionProvider } from "@/components/layout/ScreenHeader";
+import { setPreferences } from "@/lens/preferences";
 import { ApiError } from "@/lib/api";
 
 import { ResourceBrowser } from "./ResourceBrowser";
@@ -788,6 +789,34 @@ describe("ResourceBrowser", () => {
     expect(loadZCount).not.toHaveBeenCalled();
   });
 
+  it("turns the small pictures of scans when the reader chooses another side", () => {
+    const side = (name: string): string | null => screen.getByAltText(name).getAttribute("src");
+    const scan: ResourceRecord = {
+      ...fileResource,
+      file_id: "file_scan",
+      original_name: "brain.nii.gz",
+      has_thumbnail: true,
+      thumbnail_url: "/v2/resources/file_scan/thumbnail?v=1&side=neurological",
+      thumbnail_interaction: "static",
+    };
+    const photo = { ...imageResource, thumbnail_url: "/v2/resources/file_image/thumbnail?v=1" };
+    render(
+      <ResourceBrowser
+        {...baseProps}
+        resources={[scan, photo]}
+        totalCount={2}
+        thumbnailUrlFor={(resource) => resource.thumbnail_url ?? ""}
+      />
+    );
+    expect(side(scan.original_name)).toBe("/v2/resources/file_scan/thumbnail?v=1&side=neurological");
+
+    act(() => setPreferences({ convention: "radiological" }));
+    expect(side(scan.original_name)).toBe("/v2/resources/file_scan/thumbnail?v=1&side=radiological");
+    expect(side(photo.original_name)).toBe("/v2/resources/file_image/thumbnail?v=1");
+
+    act(() => setPreferences({ convention: "neurological" }));
+  });
+
   it("retains z-scrub loading for supported scientific image thumbnails", async () => {
     const loadZCount = vi.fn(async () => 12);
     const scientificResource: ResourceRecord = {
@@ -809,6 +838,35 @@ describe("ResourceBrowser", () => {
 
     fireEvent.mouseEnter(screen.getByAltText("stack.ome.tiff"));
     await waitFor(() => expect(loadZCount).toHaveBeenCalledWith("file_image"));
+  });
+
+  it("moves through the frames that belong to the address of a thumbnail", async () => {
+    const count = vi.fn(async () => 12);
+    const loadZCount = vi.fn(async () => 30);
+    render(
+      <ResourceBrowser
+        {...baseProps}
+        resources={[
+          { ...imageResource, original_name: "cells.czi", thumbnail_interaction: "frames" },
+        ]}
+        totalCount={1}
+        thumbnailFrames={{ urlFor: (url, frame) => `${url}?frame=${frame}`, count }}
+        zScrubThumbnail={{ loadZCount, sliceUrlFor: (fileId, z) => `/slice/${fileId}/${z}` }}
+      />
+    );
+
+    const picture = screen.getByAltText("cells.czi");
+    const address = picture.getAttribute("src");
+    expect(picture).toHaveAttribute("loading", "lazy");
+    fireEvent.mouseEnter(picture);
+    await waitFor(() => expect(picture).toHaveAttribute("data-zscrub", "true"));
+    fireEvent.wheel(picture, { deltaY: 100, deltaMode: 0 });
+
+    expect(picture).toHaveAttribute("src", `${address}?frame=2`);
+    expect(picture).toHaveAttribute("loading", "eager");
+    expect(count).toHaveBeenCalledWith(address);
+    // The previous viewer has nothing to do with it.
+    expect(loadZCount).not.toHaveBeenCalled();
   });
 
   it("never z-scrubs a future document thumbnail marked static by the backend", () => {
@@ -880,21 +938,62 @@ describe("ResourceBrowser", () => {
     expect(screen.getByAltText(first.original_name)).toHaveAttribute("src", "/thumb/v2");
   });
 
-  it("clears transient static thumbnail failures on a bounded retry", () => {
-    vi.useFakeTimers();
-    const resource: ResourceRecord = {
-      ...imageResource,
-      thumbnail_interaction: "static",
+  describe("a thumbnail that could not be loaded", () => {
+    type Asked = { src: string; onload: (() => void) | null; onerror: (() => void) | null };
+    const setUp = () => {
+      vi.useFakeTimers();
+      const asked: Asked[] = [];
+      vi.stubGlobal(
+        "Image",
+        class {
+          src = "";
+          onload = null;
+          onerror = null;
+          constructor() {
+            asked.push(this);
+          }
+        }
+      );
+      const resource: ResourceRecord = { ...imageResource, thumbnail_interaction: "static" };
+      const view = render(<ResourceBrowser {...baseProps} resources={[resource]} totalCount={1} />);
+      const picture = () => screen.queryByAltText(resource.original_name);
+      const address = picture()!.getAttribute("src");
+      fireEvent.error(picture()!);
+      expect(picture()).not.toBeInTheDocument();
+      const wait = () => act(() => void vi.advanceTimersByTime(1_000));
+      return { asked, picture, address, wait, view };
     };
-    render(<ResourceBrowser {...baseProps} resources={[resource]} totalCount={1} />);
 
-    fireEvent.error(screen.getByAltText(resource.original_name));
-    expect(screen.queryByAltText(resource.original_name)).not.toBeInTheDocument();
-
-    act(() => {
-      vi.advanceTimersByTime(1_000);
+    it("is asked for again out of sight, and shown once it has come", () => {
+      const { asked, picture, address, wait } = setUp();
+      wait();
+      expect(asked.map(({ src }) => src)).toEqual([address]);
+      // Nothing may flicker meanwhile.
+      expect(picture()).not.toBeInTheDocument();
+      act(() => asked[0].onload!());
+      expect(picture()).toHaveAttribute("src", address);
     });
-    expect(screen.getByAltText(resource.original_name)).toBeInTheDocument();
+
+    it("is given up after two retries", () => {
+      const { asked, picture, wait } = setUp();
+      for (const retries of [1, 2, 2]) {
+        wait();
+        expect(asked).toHaveLength(retries);
+        act(() => asked[retries - 1].onerror?.());
+      }
+      expect(picture()).not.toBeInTheDocument();
+    });
+
+    it("is not asked for any more when the list has gone", () => {
+      const { asked, wait, view } = setUp();
+      wait();
+      view.unmount();
+      expect(asked[0].onerror).toBeNull();
+      const other = setUp();
+      other.view.unmount();
+      other.wait();
+      expect(other.asked).toEqual([]);
+    });
   });
 
   it("opens resources from a plain card click while preserving explicit selection controls", () => {
@@ -1737,7 +1836,7 @@ describe("ResourceBrowser", () => {
             status: "needs_file",
             totalBytes: 1_000,
             bytesVerified: 400,
-            error: "Upload interrupted. Select the same file or folder to resume from verified chunks.",
+            error: null,
           },
         ]}
       />
@@ -1745,7 +1844,7 @@ describe("ResourceBrowser", () => {
 
     expect(screen.getByText("brain.nii")).toBeInTheDocument();
     expect(screen.getByText("Ready to resume")).toBeInTheDocument();
-    expect(screen.getByText(/Select the same file or folder/i)).toBeInTheDocument();
+    expect(screen.getByText(/Choose the same file to continue\./)).toBeInTheDocument();
   });
 
   it("labels paused persisted uploads and offers resume", () => {
@@ -1798,6 +1897,94 @@ describe("ResourceBrowser", () => {
       })
     );
     expect(screen.queryByRole("button", { name: "Resume active-brain.nii upload" })).not.toBeInTheDocument();
+  });
+
+  it("offers to cancel a store that waits for others, and not to pause it", () => {
+    const item = {
+      id: "plate.ome.zarr:2:3",
+      fileName: "plate.ome.zarr",
+      relativePath: "plate.ome.zarr",
+      status: "queued",
+      totalBytes: 3,
+      bytesVerified: 0,
+    };
+    const onCancelUploadProgress = vi.fn();
+    render(
+      <ResourceBrowser
+        {...baseProps}
+        uploadProgress={[item]}
+        onPauseUploadProgress={vi.fn()}
+        onCancelUploadProgress={onCancelUploadProgress}
+      />
+    );
+
+    expect(screen.getByText("Queued")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Pause/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel plate.ome.zarr upload" }));
+    expect(onCancelUploadProgress).toHaveBeenCalledWith(item);
+  });
+
+  it("says that files which share an upload are paused and canceled together", () => {
+    const line = (fileName: string, sessionId: string, status = "uploading") => ({
+      id: fileName,
+      fileName,
+      sessionId,
+      status,
+      totalBytes: 3,
+      bytesVerified: 0,
+    });
+    const buttonsFor = (uploadProgress: ReturnType<typeof line>[]) => {
+      const { unmount } = render(
+        <ResourceBrowser
+          {...baseProps}
+          uploadProgress={uploadProgress}
+          onPauseUploadProgress={vi.fn()}
+          onCancelUploadProgress={vi.fn()}
+        />
+      );
+      const buttons = screen.getAllByRole("button", { name: /^(Pause|Cancel) / });
+      const words = buttons.map((button) => [button.textContent, button.getAttribute("aria-label")]);
+      unmount();
+      return words;
+    };
+
+    expect(
+      buttonsFor([line("one.tif", "a"), line("two.tif", "a", "queued"), line("three.tif", "b")])
+    ).toEqual([
+      ["Pause all", "Pause all files chosen with one.tif"],
+      ["Cancel all", "Cancel all files chosen with one.tif"],
+      ["Pause all", "Pause all files chosen with two.tif"],
+      ["Cancel all", "Cancel all files chosen with two.tif"],
+      ["Pause", "Pause three.tif upload"],
+      ["Cancel", "Cancel three.tif upload"],
+    ]);
+    // What has arrived stays, so only the last one ends.
+    expect(buttonsFor([line("one.tif", "a"), line("two.tif", "a", "completed")])).toEqual([
+      ["Pause", "Pause one.tif upload"],
+      ["Cancel", "Cancel one.tif upload"],
+    ]);
+  });
+
+  it("does not offer to pause an upload of which only the end is missing", () => {
+    const item = {
+      id: "upload-store",
+      sessionId: "upload_session_store",
+      fileName: "plate.ome.zarr",
+      status: "verifying",
+      totalBytes: 1_000,
+      bytesVerified: 1_000,
+    };
+    render(
+      <ResourceBrowser
+        {...baseProps}
+        uploadProgress={[item]}
+        onPauseUploadProgress={vi.fn()}
+        onCancelUploadProgress={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole("button", { name: "Cancel plate.ome.zarr upload" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Pause/ })).not.toBeInTheDocument();
   });
 
   it("offers server cancel for recoverable upload-session rows", () => {
@@ -1954,7 +2141,7 @@ describe("ResourceBrowser", () => {
             status: "needs_file",
             totalBytes: 1_000,
             bytesVerified: 400,
-            error: "Upload interrupted. Select the same file or folder to resume from verified chunks.",
+            error: null,
           },
         ]}
       />
@@ -1985,7 +2172,7 @@ describe("ResourceBrowser", () => {
             status: "needs_file",
             totalBytes: 1_000,
             bytesVerified: 400,
-            error: "Upload interrupted. Select the same file or folder to resume from verified chunks.",
+            error: null,
           },
         ]}
       />
@@ -2023,7 +2210,7 @@ describe("ResourceBrowser", () => {
             status: "needs_file",
             totalBytes: 4,
             bytesVerified: 2,
-            error: "Upload interrupted. Select the same file or folder to resume from verified chunks.",
+            error: null,
           },
         ]}
       />
@@ -2067,7 +2254,7 @@ describe("ResourceBrowser", () => {
             status: "needs_file",
             totalBytes: 4,
             bytesVerified: 2,
-            error: "Upload interrupted. Select the same file or folder to resume from verified chunks.",
+            error: null,
           },
         ]}
       />
@@ -2089,6 +2276,51 @@ describe("ResourceBrowser", () => {
         fileToken: "file-original-token",
       },
     });
+  });
+
+  it("goes on with a store when its folder is chosen again, and not with another folder", () => {
+    const onUploadFiles = vi.fn();
+    const item = {
+      id: "plate.ome.zarr:2:3",
+      fingerprint: "plate.ome.zarr:2:3",
+      sessionId: "upload_session_plate",
+      fileToken: "plate.ome.zarr",
+      fileName: "plate.ome.zarr",
+      relativePath: "plate.ome.zarr",
+      status: "paused",
+      totalBytes: 3,
+      bytesVerified: 1,
+    };
+    render(<ResourceBrowser {...baseProps} onUploadFiles={onUploadFiles} uploadProgress={[item]} />);
+    const folderInput = screen.getByTestId("resource-upload-folder-input");
+    const inFolder = (path: string) => {
+      const file = new File(["x"], path.split("/").pop() ?? "");
+      Object.defineProperty(file, "webkitRelativePath", { value: path, configurable: true });
+      return file;
+    };
+    const choose = (...paths: string[]) => {
+      fireEvent.click(screen.getByRole("button", { name: "Resume plate.ome.zarr upload" }));
+      fireEvent.change(folderInput, { target: { files: paths.map(inFolder) } });
+    };
+
+    choose("other.ome.zarr/zarr.json");
+    expect(onUploadFiles).not.toHaveBeenCalled();
+    expect(
+      screen.getByText("That isn’t the same folder. Choose “plate.ome.zarr” to continue this upload.")
+    ).toBeInTheDocument();
+
+    // The Finder has left a file there that was not sent the first time.
+    choose("plate.ome.zarr/.DS_Store", "plate.ome.zarr/zarr.json", "plate.ome.zarr/A/zarr.json");
+    const [files, context] = onUploadFiles.mock.calls[0];
+    expect(files.map((file: File) => file.webkitRelativePath)).toEqual([
+      "plate.ome.zarr/zarr.json",
+      "plate.ome.zarr/A/zarr.json",
+    ]);
+    expect(context).toEqual({ resumeFrom: item });
+
+    // What does not go up with it is said here as well.
+    choose("study/plate.ome.zarr/zarr.json", "study/old/plate.ome.zarr/zarr.json");
+    expect(screen.getByText(/"study\/old\/plate.ome.zarr" was skipped/)).toBeInTheDocument();
   });
 
   it("dismisses stale failed upload rows from the progress list", () => {
@@ -2248,6 +2480,17 @@ describe("ResourceBrowser", () => {
 
     expect(downloadItem).toHaveAttribute("href", "/download/file_image");
     expect(downloadItem).toHaveAttribute("download", "prairie-cell-image.png");
+  });
+
+  it("offers a store, which is a folder, as a zip", async () => {
+    const store = { ...imageResource, original_name: "scan.ome.zarr" };
+    render(<ResourceBrowser {...baseProps} resources={[store]} />);
+
+    fireEvent.contextMenu(document.querySelector(TILE) as HTMLElement);
+    const downloadItem = await screen.findByRole("menuitem", { name: "Download as zip" });
+
+    expect(downloadItem).toHaveAttribute("href", "/download/file_image");
+    expect(screen.queryByRole("menuitem", { name: "Download" })).not.toBeInTheDocument();
   });
 
   it("renames a resource through the resource context menu", async () => {

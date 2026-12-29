@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
-  RESOURCE_UPLOAD_QUEUE_STORAGE_KEY,
   createResourceUploadQueueStore,
   hydrateResourceUploadProgressFromQueueStore,
   persistResourceUploadProgressEvent,
+  removeSharedUploadRecords,
+  resourceUploadQueueName,
 } from "./uploadQueueStore";
+import type { UploadProgressEvent } from "@/lib/api";
 import type { UploadSessionResponse } from "@/types";
 
 const createMemoryStorage = (): Storage => {
@@ -55,7 +57,7 @@ describe("resource upload queue store", () => {
   });
 
   it("persists recoverable upload session state across store instances", async () => {
-    const store = createResourceUploadQueueStore({ now: nextNow });
+    const store = createResourceUploadQueueStore("anna", { now: nextNow });
 
     const saved = await store.upsert({
       id: "file-0-brain",
@@ -82,14 +84,77 @@ describe("resource upload queue store", () => {
       createdAt: "2026-06-08T00:00:01.000Z",
       updatedAt: "2026-06-08T00:00:01.000Z",
     });
-    expect(storage.getItem(RESOURCE_UPLOAD_QUEUE_STORAGE_KEY)).toContain("upload_session_123");
+    expect(storage.getItem(resourceUploadQueueName("anna"))).toContain("upload_session_123");
 
-    const rehydratedStore = createResourceUploadQueueStore({ now: nextNow });
+    const rehydratedStore = createResourceUploadQueueStore("anna", { now: nextNow });
     await expect(rehydratedStore.list()).resolves.toEqual([saved]);
   });
 
+  it("shows nobody the uploads of somebody else who has used the browser", async () => {
+    const line = { id: "scan.zarr:2:13", fingerprint: "a", fileName: "scan.zarr", fileToken: "a", totalBytes: 13 };
+    const ofAnna = createResourceUploadQueueStore("anna", { now: nextNow });
+    await ofAnna.upsert({ ...line, sessionId: "of anna" });
+    const ofBen = createResourceUploadQueueStore("ben", { now: nextNow });
+    await expect(ofBen.list()).resolves.toEqual([]);
+
+    await ofBen.upsert({ ...line, sessionId: "of ben" });
+    await ofBen.remove(line.id);
+    await expect(ofAnna.list()).resolves.toMatchObject([{ sessionId: "of anna" }]);
+  });
+
+  it("removes what was once kept for everybody together, and nothing else", () => {
+    const deleteDatabase = vi.fn();
+    Object.defineProperty(window, "indexedDB", { value: { deleteDatabase }, configurable: true });
+    storage.setItem("bisque.frontend.resourceUploadProgress.v2", "[]");
+    storage.setItem("bisque.frontend.resourceUploadQueue.v1", "[]");
+    storage.setItem("something else", "kept");
+    removeSharedUploadRecords();
+    expect(storage.length).toBe(1);
+    expect(deleteDatabase.mock.calls).toEqual([["bisque-ultra-resource-upload-queue"]]);
+  });
+
+  it("forgets all files of a canceled upload, and no others", async () => {
+    const store = createResourceUploadQueueStore("anna", { now: nextNow });
+    const add = (id: string, sessionId: string | null) =>
+      store.upsert({ id, fingerprint: id, fileName: id, fileToken: id, sessionId, totalBytes: 1 });
+    await add("one.tif", "a");
+    await add("other.tif", "b");
+    await add("new.tif", null);
+    await add("two.tif", "a");
+    await store.removeSession("a");
+    expect((await store.list()).map(({ id }) => id).sort()).toEqual(["new.tif", "other.tif"]);
+  });
+
+  it("does not read the whole queue for a file that is new in it", async () => {
+    const records = new Map<string, unknown>();
+    const list = vi.fn(async () => [...records.values()]);
+    const store = createResourceUploadQueueStore("anna", {
+      now: nextNow,
+      driver: {
+        list,
+        get: async (id) => records.get(id) ?? null,
+        put: async (record) => void records.set(record.id, record),
+        delete: async (id) => void records.delete(id),
+        clear: async () => records.clear(),
+      },
+    });
+    await persistResourceUploadProgressEvent(store, {
+      id: "new",
+      fingerprint: "new",
+      fileName: "0.0",
+      fileIndex: 0,
+      fileToken: "new",
+      status: "creating",
+      totalBytes: 10,
+      bytesVerified: 0,
+      bytesCommitted: 0,
+    });
+    expect([...records.keys()]).toEqual(["new"]);
+    expect(list).not.toHaveBeenCalled();
+  });
+
   it("keeps byte counters monotonic when parallel chunk updates arrive out of order", async () => {
-    const store = createResourceUploadQueueStore({ now: nextNow });
+    const store = createResourceUploadQueueStore("anna", { now: nextNow });
     await store.upsert({
       id: "file-0-stack",
       fingerprint: "stack.ome.tiff:25165827:1780915200000:image/tiff",
@@ -125,7 +190,7 @@ describe("resource upload queue store", () => {
   });
 
   it("does not let stale failure events demote a completed upload", async () => {
-    const store = createResourceUploadQueueStore({ now: nextNow });
+    const store = createResourceUploadQueueStore("anna", { now: nextNow });
     await store.upsert({
       id: "file-0-alpha",
       fingerprint: "alpha.ome.tiff:5:1780915200000:image/tiff",
@@ -159,7 +224,7 @@ describe("resource upload queue store", () => {
 
   it("drops malformed persisted queue entries instead of blocking hydration", async () => {
     storage.setItem(
-      RESOURCE_UPLOAD_QUEUE_STORAGE_KEY,
+      resourceUploadQueueName("anna"),
       JSON.stringify([
         { id: "", fileName: "missing-id.nii" },
         {
@@ -180,7 +245,7 @@ describe("resource upload queue store", () => {
       ])
     );
 
-    const store = createResourceUploadQueueStore({ now: nextNow });
+    const store = createResourceUploadQueueStore("anna", { now: nextNow });
 
     await expect(store.list()).resolves.toEqual([
       {
@@ -205,7 +270,7 @@ describe("resource upload queue store", () => {
   });
 
   it("persists API upload progress events as recoverable queue records", async () => {
-    const store = createResourceUploadQueueStore({ now: nextNow });
+    const store = createResourceUploadQueueStore("anna", { now: nextNow });
 
     const initial = await persistResourceUploadProgressEvent(store, {
       id: "file-0-brain:1048576:1780915200000",
@@ -255,8 +320,47 @@ describe("resource upload queue store", () => {
     await expect(store.list()).resolves.toHaveLength(1);
   });
 
+  it("begins anew when something that had arrived goes up once more", async () => {
+    const store = createResourceUploadQueueStore("anna", { now: nextNow });
+    const tell = (event: Pick<UploadProgressEvent, "sessionId" | "status" | "bytesVerified">) =>
+      persistResourceUploadProgressEvent(store, {
+        id: "scan.zarr:2:13",
+        fingerprint: "scan.zarr:2:13",
+        fileName: "scan.zarr",
+        fileIndex: 0,
+        fileToken: "scan.zarr",
+        relativePath: "scan.zarr",
+        totalBytes: 13,
+        bytesCommitted: 0,
+        ...event,
+      });
+    await tell({ sessionId: "first", status: "completed", bytesVerified: 13 });
+
+    expect(await tell({ status: "queued", bytesVerified: 0 })).toMatchObject({
+      status: "queued",
+      sessionId: null,
+      bytesVerified: 0,
+      completedAt: null,
+    });
+    await tell({ sessionId: "second", status: "uploading", bytesVerified: 5 });
+    await expect(hydrateResourceUploadProgressFromQueueStore(store)).resolves.toMatchObject([
+      { id: "scan.zarr:2:13", status: "needs_file", sessionId: "second", bytesVerified: 5 },
+    ]);
+
+    // While it waits, nobody knows yet that the server has forgotten what had arrived.
+    expect(await tell({ status: "queued", bytesVerified: 0 })).toMatchObject({
+      sessionId: "second",
+      bytesVerified: 5,
+    });
+    expect(await tell({ sessionId: "third", status: "queued", bytesVerified: 0 })).toMatchObject({
+      sessionId: "third",
+      bytesVerified: 0,
+    });
+    await expect(store.list()).resolves.toHaveLength(1);
+  });
+
   it("hydrates reload progress from recoverable queue records and marks interrupted uploads", async () => {
-    const store = createResourceUploadQueueStore({ now: nextNow });
+    const store = createResourceUploadQueueStore("anna", { now: nextNow });
     await store.upsert({
       id: "file-active",
       fingerprint: "active.nii:1000:1780915200000:application/x-nifti",
@@ -336,18 +440,18 @@ describe("resource upload queue store", () => {
         status: "needs_file",
         totalBytes: 1000,
         bytesVerified: 400,
-        error: "Upload interrupted. Select the same file or folder to resume from verified chunks.",
+        error: null,
       },
     ]);
     await expect(store.get("file-active")).resolves.toMatchObject({
       status: "needs_file",
       bytesVerified: 400,
-      error: "Upload interrupted. Select the same file or folder to resume from verified chunks.",
+      error: null,
     });
   });
 
   it("reconciles reload progress with authoritative upload-session status", async () => {
-    const store = createResourceUploadQueueStore({ now: nextNow });
+    const store = createResourceUploadQueueStore("anna", { now: nextNow });
     await store.upsert({
       id: "file-active",
       fingerprint: "active.nii:1000:1780915200000:application/x-nifti",
@@ -420,18 +524,18 @@ describe("resource upload queue store", () => {
         status: "needs_file",
         totalBytes: 1000,
         bytesVerified: 512,
-        error: "Upload interrupted. Select the same file or folder to resume from verified chunks.",
+        error: null,
       },
     ]);
     await expect(store.get("file-active")).resolves.toMatchObject({
       status: "needs_file",
       bytesVerified: 512,
-      error: "Upload interrupted. Select the same file or folder to resume from verified chunks.",
+      error: null,
     });
   });
 
   it("marks missing durable upload sessions as expired instead of surfacing raw HTTP errors", async () => {
-    const store = createResourceUploadQueueStore({ now: nextNow });
+    const store = createResourceUploadQueueStore("anna", { now: nextNow });
     await store.upsert({
       id: "file-expired",
       fingerprint: "expired.nii:1000:1780915200000:application/x-nifti",
@@ -476,7 +580,7 @@ describe("resource upload queue store", () => {
   });
 
   it("keeps paused upload sessions visible as paused after refresh reconciliation", async () => {
-    const store = createResourceUploadQueueStore({ now: nextNow });
+    const store = createResourceUploadQueueStore("anna", { now: nextNow });
     await store.upsert({
       id: "file-paused",
       fingerprint: "paused.nii:1000:1780915200000:application/x-nifti",
@@ -502,6 +606,7 @@ describe("resource upload queue store", () => {
           bytes_received: 512,
           bytes_verified: 512,
           bytes_committed: 0,
+          error: "paused by user",
           created_at: "2026-06-08T00:00:00.000Z",
           updated_at: "2026-06-08T00:00:02.000Z",
           metadata: {},
@@ -557,7 +662,7 @@ describe("resource upload queue store", () => {
   });
 
   it("reconciles multi-file folder refresh with one status request per upload session", async () => {
-    const store = createResourceUploadQueueStore({ now: nextNow });
+    const store = createResourceUploadQueueStore("anna", { now: nextNow });
     await store.upsert({
       id: "file-folder-a",
       fingerprint: "folder/session-a.nii:1000:1780915200000:application/x-nifti",
@@ -685,7 +790,7 @@ describe("resource upload queue store", () => {
         status: "needs_file",
         totalBytes: 1000,
         bytesVerified: 512,
-        error: "Upload interrupted. Select the same file or folder to resume from verified chunks.",
+        error: null,
       },
     ]);
     await expect(store.get("file-folder-a")).resolves.toMatchObject({
@@ -699,8 +804,63 @@ describe("resource upload queue store", () => {
     });
   });
 
+  it("offers a store again whose files have all arrived, unless it is in Resources", async () => {
+    const linesAfter = async (loadResource: (fileId: string) => Promise<unknown>) => {
+      const store = createResourceUploadQueueStore("anna", { now: nextNow });
+      await store.clear();
+      await store.upsert({
+        id: "scan.zarr:2:13",
+        fingerprint: "scan.zarr:2:13",
+        fileName: "scan.zarr",
+        fileToken: "scan.zarr",
+        relativePath: "scan.zarr",
+        sessionId: "session",
+        totalBytes: 13,
+        bytesVerified: 13,
+        status: "failed",
+        error: "It stopped before it finished.",
+      });
+      return hydrateResourceUploadProgressFromQueueStore(store, {
+        loadUploadSession: async (sessionId): Promise<UploadSessionResponse> => ({
+          session: {
+            session_id: sessionId,
+            owner_user_id: "field-user",
+            source_type: "upload",
+            status: "completed",
+            total_bytes: 13,
+            bytes_received: 13,
+            bytes_verified: 13,
+            bytes_committed: 13,
+            created_at: "2026-06-08T00:00:00.000Z",
+            updated_at: "2026-06-08T00:00:02.000Z",
+            metadata: { bundles: { "scan.zarr": { id: "file_scan", name: "scan.zarr" } } },
+          },
+          files: [],
+          chunks: [],
+        }),
+        loadResource,
+      });
+    };
+
+    const asked: string[] = [];
+    await expect(
+      linesAfter(async (fileId) => {
+        asked.push(fileId);
+        throw Object.assign(new Error("not found"), { status: 404 });
+      })
+    ).resolves.toMatchObject([{ status: "needs_file", error: null }]);
+    expect(asked).toEqual(["file_scan"]);
+    await expect(linesAfter(async () => ({}))).resolves.toMatchObject([{ status: "completed" }]);
+    // Nobody can say so without the server.
+    await expect(
+      linesAfter(async () => {
+        throw new TypeError("Failed to fetch");
+      })
+    ).resolves.toMatchObject([{ status: "failed", error: "It stopped before it finished." }]);
+  });
+
   it("returns authoritative terminal refresh states so stale visible progress can be cleared", async () => {
-    const store = createResourceUploadQueueStore({ now: nextNow });
+    const store = createResourceUploadQueueStore("anna", { now: nextNow });
     await store.upsert({
       id: "file-completed",
       fingerprint: "completed.nii:1000:1780915200000:application/x-nifti",

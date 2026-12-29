@@ -15,6 +15,7 @@ import { ViewerMetadata, ViewerMetadataFacts, ViewerMetadataGroup } from "../Vie
 import {
   buildSampleCoverage,
   describeGeometryProvenance,
+  describePhaseMetadata,
   formatByteEstimate,
   formatCount,
   formatPathValue,
@@ -189,6 +190,8 @@ function DatasetMetadata({ summary }: { summary: Hdf5DatasetSummary }) {
 function FileFacts({ hdf5 }: { hdf5: NonNullable<UploadViewerInfo["hdf5"]> }) {
   const kinds = Object.entries(hdf5.summary.dataset_kinds ?? {}).filter(([, count]) => Number(count) > 0);
   const rootAttributes = Object.entries(hdf5.root_attributes ?? {});
+  const materials = hdf5.materials;
+  const phaseNames = materials?.phase_names ?? [];
   return (
     <ViewerMetadata>
       <ViewerMetadataGroup headingLevel="h4" title="File context" data-hdf5-detail-section="file-context">
@@ -210,6 +213,13 @@ function FileFacts({ hdf5 }: { hdf5: NonNullable<UploadViewerInfo["hdf5"]> }) {
                 .slice(0, 8)
                 .map(([key, value]) => `${key}=${formatPathValue(value)}`)
                 .join(" · "),
+            },
+            phaseNames.length > 0 && {
+              label: describePhaseMetadata(
+                materials?.phase_names_source,
+                materials?.phase_names_provenance
+              ).label,
+              value: phaseNames.join(" · "),
             },
             hdf5.limitations.length > 0 && {
               label: "Current limitations",

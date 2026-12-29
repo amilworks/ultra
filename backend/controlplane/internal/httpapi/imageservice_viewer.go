@@ -2,7 +2,7 @@ package httpapi
 
 import (
 	"bytes"
-	"compress/gzip"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"hash/crc32"
 	"image"
-	"image/color"
 	_ "image/gif"
 	_ "image/jpeg"
 	"image/png"
@@ -31,8 +30,6 @@ import (
 
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/domain"
 	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/eventbus"
-	"github.com/amilworks/bisque-ultra/backend/controlplane/internal/store"
-	"github.com/go-chi/chi/v5"
 	_ "golang.org/x/image/bmp"
 	xdraw "golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
@@ -52,9 +49,6 @@ const (
 	rasterThumbnailHeaderCap = int64(256 << 10)
 	rasterThumbnailMaxChunks = 1_024
 
-	niftiThumbnailMaxPlaneBytes   = int64(24 << 20)
-	niftiThumbnailMaxAxis         = 16_384
-	niftiThumbnailMaxGzipWork     = int64(256 << 20)
 	thumbnailDecodeBytesPerPixel  = int64(8)
 	defaultThumbnailInFlightBytes = int64(256 << 20)
 )
@@ -422,24 +416,29 @@ func (deps ServerDeps) compatibleDerivedPyramid(
 // consulting libbioimage for the proprietary source. The strict Go manifest is
 // the source/scene semantic authority; the derivative viewer-info contributes
 // only delivery fields after its pixel semantics and capabilities are verified.
+// An error means that there is a derivative, but the image service could not be
+// asked about it, which may be over in a moment.
 func (deps ServerDeps) preferredBioioDerivedViewerInfo(
 	ctx context.Context,
 	root string,
 	record resourceRecord,
 	sourcePath string,
-) (map[string]any, bool) {
+) (core map[string]any, admitted bool, err error) {
 	manifest, derivedPath, admitted := readDerivativeManifest(root, record, sourcePath)
 	if !admitted || manifest.Producer.Reader != "bioio" || !manifest.Capabilities.Thumbnail {
-		return nil, false
+		return nil, false, nil
 	}
 	derivedInfo, err := deps.cachedImageServiceViewerInfoVia(ctx, derivedPath, deps.pyramidInfoCache)
+	if err != nil && !imageServiceUndecodable(err) {
+		return nil, false, err
+	}
 	if err != nil || !derivativeArtifactSemanticsMatch(derivedInfo, manifest.Semantics) {
-		return nil, false
+		return nil, false, nil
 	}
 	if manifest.Capabilities != derivativeCapabilitiesForViewer(derivedInfo, manifest.Semantics) {
-		return nil, false
+		return nil, false, nil
 	}
-	return preferredReaderViewerInfo(manifest, derivedInfo), true
+	return preferredReaderViewerInfo(manifest, derivedInfo), true, nil
 }
 
 func preferredReaderViewerInfo(manifest derivativeManifest, delivery map[string]any) map[string]any {
@@ -599,6 +598,14 @@ func (deps ServerDeps) handleGetUploadViewerService(w http.ResponseWriter, r *ht
 		deps.writeNiftiUploadViewer(w, root, record, path)
 		return
 	}
+	if isFreeSurferUpload(record.OriginalName) {
+		deps.writeFreeSurferViewer(w, record, path)
+		return
+	}
+	if isVideoUpload(record.OriginalName, record.ContentType) {
+		deps.writeVideoViewer(w, record, path)
+		return
+	}
 	// 3D scenes (Gaussian splats / point clouds) are served from a derived, chunked
 	// stream and must be routed BEFORE the libbioimage probe below: a .ply has no
 	// pixel geometry, so the engine can only 415 it and the undecodable path would
@@ -619,28 +626,46 @@ func (deps ServerDeps) handleGetUploadViewerService(w http.ResponseWriter, r *ht
 		core, err := ngff.cachedImageServiceViewerInfo(r.Context(), path)
 		if err != nil {
 			if imageServiceUndecodable(err) {
-				deps.writeUnsupportedFormatViewer(w, record)
+				deps.writeUnsupportedFormatViewer(w, record, path, "")
 				return
 			}
-			writeError(w, http.StatusBadGateway, fmt.Errorf("ngff viewer-info: %w", err))
+			deps.writeViewerError(w, record, path, http.StatusBadGateway, fmt.Errorf("ngff viewer-info: %w", err))
 			return
 		}
 		injectControlPlaneViewerFields(core, record)
-		writeJSON(w, http.StatusOK, core)
+		deps.writeViewerDescriptor(w, record, path, core)
 		return
 	}
 	if deps.ngffServiceUnavailable(record, path) {
-		writeError(w, http.StatusServiceUnavailable, errNgffServiceNotConfigured)
+		deps.writeViewerError(w, record, path, http.StatusServiceUnavailable, errNgffServiceNotConfigured)
 		return
 	}
-	if prefersBioioReader(record.OriginalName) {
-		if preferred, admitted := deps.preferredBioioDerivedViewerInfo(r.Context(), root, record, path); admitted {
-			injectControlPlaneViewerFields(preferred, record)
-			writeJSON(w, http.StatusOK, preferred)
+	wish := r.URL.Query().Get("copy")
+	if wish == lensCopyOptional {
+		if format, shape, ok := deps.lensAlone(r.Context(), record, path); ok {
+			deps.writeLensOnlyViewer(r.Context(), w, root, record, format, shape)
 			return
 		}
-		deps.enqueuePyramidDerivation(r.Context(), root, record, path, "prefer-bioio")
-		deps.writeUnsupportedFormatViewer(w, record)
+	}
+	// prepare asks for a copy that this viewer will show, and returns what "preparing" says of it.
+	prepare := func(trigger, viewer string) (preparing string) {
+		if deps.prepareCopy(r.Context(), root, record, path, trigger, wish == lensCopyAwaited) {
+			return viewer
+		}
+		return ""
+	}
+	if prefersBioioReader(record.OriginalName) {
+		preferred, admitted, err := deps.preferredBioioDerivedViewerInfo(r.Context(), root, record, path)
+		if admitted {
+			injectControlPlaneViewerFields(preferred, record)
+			deps.writeViewerDescriptor(w, record, path, preferred)
+			return
+		}
+		preparing := prepare("prefer-bioio", copyForPrevious)
+		if err != nil {
+			preparing = copyForPrevious // Whoever waits for the copy goes on until the service is back.
+		}
+		deps.writeUnsupportedFormatViewer(w, record, path, preparing)
 		return
 	}
 	core, err := deps.cachedImageServiceViewerInfo(r.Context(), path)
@@ -663,8 +688,15 @@ func (deps ServerDeps) handleGetUploadViewerService(w http.ResponseWriter, r *ht
 			// (bypassing the extension allowlist — the engine already recognized but
 			// couldn't decode this image, e.g. a series-suffixed ".lif_15" name), and
 			// meanwhile show a calm "preview unavailable" card.
-			deps.enqueuePyramidDerivation(r.Context(), root, record, path, "transcode")
-			deps.writeUnsupportedFormatViewer(w, record)
+			// Without the axes of the source this viewer cannot use it either, but the Lens engine can.
+			preparing := ""
+			if !deps.lensNeedsNoCopy(r.Context(), root, record, path) {
+				preparing = prepare("transcode", copyForLens)
+			}
+			if !deps.showsLensCopies() {
+				preparing = ""
+			}
+			deps.writeUnsupportedFormatViewer(w, record, path, preparing)
 			return
 		}
 		// Transport error / sidecar outage: graceful fallback to the legacy native viewer.
@@ -691,13 +723,13 @@ func (deps ServerDeps) handleGetUploadViewerService(w http.ResponseWriter, r *ht
 			// No derived pyramid and the source is not directly tile-servable: kick off
 			// derivation so a later open gets the bounded DeepZoom path; the direct/slice
 			// path still works meanwhile.
-			if derivedPath == "" {
-				deps.ensurePyramidDerivation(r.Context(), root, record, path, "view")
+			if derivedPath == "" && shouldDerivePyramid(record) {
+				prepare("view", copyForPrevious)
 			}
 		}
 	}
 	injectControlPlaneViewerFields(core, record)
-	writeJSON(w, http.StatusOK, core)
+	deps.writeViewerDescriptor(w, record, path, core)
 }
 
 // writeUnsupportedFormatViewer emits an explicit "this engine build cannot decode
@@ -705,15 +737,39 @@ func (deps ServerDeps) handleGetUploadViewerService(w http.ResponseWriter, r *ht
 // receives structured fields — kind:"unsupported", decodable:false, the format, and a
 // download URL — and can render a calm "preview unavailable, download instead" card
 // rather than a broken 1x1 canvas stuck on "Loading…". axis_sizes is kept (zeroed) so
-// existing viewer-info parsers that read it unconditionally don't choke.
-func (deps ServerDeps) writeUnsupportedFormatViewer(w http.ResponseWriter, record resourceRecord) {
-	fileIDSegment := url.PathEscape(record.FileID)
-	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(record.OriginalName)), ".")
-	label := strings.ToUpper(ext)
+// existing viewer-info parsers that read it unconditionally don't choke. If preparing
+// is not empty, a converted copy can be expected, and it says who will show that.
+func (deps ServerDeps) writeUnsupportedFormatViewer(w http.ResponseWriter, record resourceRecord, path, preparing string) {
+	descriptor := undecodableViewer(record, unsupportedFormatMessage(record))
+	if preparing != "" {
+		descriptor["preparing"] = preparing
+		descriptor["message"] = "A copy of this file is being made that can be shown here. Try again in a few minutes."
+	}
+	deps.writeViewerDescriptor(w, record, path, descriptor)
+}
+
+func unsupportedFormatMessage(record resourceRecord) string {
+	label := strings.ToUpper(strings.TrimPrefix(filepath.Ext(record.OriginalName), "."))
 	if label == "" {
 		label = "this format"
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	return fmt.Sprintf("%s files can't be previewed by the image engine yet. Download the original to open it in a desktop tool.", label)
+}
+
+// writeVideoViewer answers for a video. The page plays it, so no service is asked, and nothing is converted. It
+// has to learn whether Lens shows the pictures one by one.
+func (deps ServerDeps) writeVideoViewer(w http.ResponseWriter, record resourceRecord, path string) {
+	deps.writeUndecodableViewer(w, record, path, "A video has no slices. Play it, or download the original.")
+}
+
+func (deps ServerDeps) writeUndecodableViewer(w http.ResponseWriter, record resourceRecord, path, message string) {
+	deps.writeViewerDescriptor(w, record, path, undecodableViewer(record, message))
+}
+
+func undecodableViewer(record resourceRecord, message string) map[string]any {
+	fileIDSegment := url.PathEscape(record.FileID)
+	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(record.OriginalName)), ".")
+	return map[string]any{
 		"kind":             "unsupported",
 		"decodable":        false,
 		"file_id":          record.FileID,
@@ -730,8 +786,8 @@ func (deps ServerDeps) writeUnsupportedFormatViewer(w http.ResponseWriter, recor
 		"service_urls": map[string]any{
 			"download": "/v2/resources/" + fileIDSegment + "/download",
 		},
-		"message": fmt.Sprintf("%s files can't be previewed by the image engine yet. Download the original to open it in a desktop tool.", label),
-	})
+		"message": message,
+	}
 }
 
 // handleServeUploadSliceService backs /slice with a real libbioimage plane read
@@ -880,7 +936,7 @@ func (deps ServerDeps) handleServeUploadSliceService(w http.ResponseWriter, r *h
 		}
 		threshold, parseErr := strconv.ParseFloat(maskRequest.thresholdRaw, 64)
 		dtype, _ := capability["dtype"].(string)
-		canonical, canonicalOK := canonicalIntegerMaskThreshold(threshold, dtype)
+		canonical, canonicalOK := canonicalMaskThreshold(threshold, dtype)
 		if parseErr != nil || !canonicalOK {
 			writeError(w, http.StatusBadRequest, errors.New("mask slice threshold is invalid for the source dtype"))
 			return
@@ -1284,16 +1340,16 @@ func parseExactScalarIndex(r *http.Request, aliases []string) (int, error) {
 }
 
 // isVideoUpload reports whether a resource is a video (rendered client-side with
-// a <video> poster, not a server-side still).
+// a <video> poster, not a server-side still). The type comes from the browser of the
+// uploader, and systems call the .dv files of DeltaVision microscopes video/x-dv, so
+// a name that is known for something else counts more.
 func isVideoUpload(originalName string, contentType string) bool {
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(contentType)), "video/") {
-		return true
-	}
 	switch strings.ToLower(filepath.Ext(originalName)) {
 	case ".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v", ".mpg", ".mpeg", ".wmv", ".flv", ".ogv":
 		return true
 	}
-	return false
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(contentType)), "video/") &&
+		!hasPyramidMicroscopyExtension(originalName)
 }
 
 // goNativeThumbnailable reports whether the native Go image decoder can render a
@@ -1317,11 +1373,15 @@ func writeThumbnailPNG(w http.ResponseWriter, body []byte) error {
 	if err := validateThumbnailPNG("image/png", body); err != nil {
 		return err
 	}
+	sendThumbnailPNG(w, body)
+	return nil
+}
+
+func sendThumbnailPNG(w http.ResponseWriter, body []byte) {
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Cache-Control", "private, max-age=3600")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(body)
-	return nil
 }
 
 func boundedRasterThumbnailConfig(file *os.File) (image.Config, string, error) {
@@ -1862,227 +1922,6 @@ func boundedThumbnailDimensions(width, height int) (int, int) {
 	return max(1, int(int64(width)*thumbnailMaxDimension/int64(height))), thumbnailMaxDimension
 }
 
-type niftiThumbnailPlan struct {
-	path              string
-	geometry          niftiGeometry
-	gzipped           bool
-	headerConsumed    int
-	planeOffset       int64
-	planeBytes        int64
-	decompressionWork int64
-	reservation       int64
-}
-
-func niftiThumbnailPreflight(path string) (niftiThumbnailPlan, error) {
-	gzipped := isGzipPath(path)
-	file, err := os.Open(path)
-	if err != nil {
-		return niftiThumbnailPlan{}, err
-	}
-	defer func() { _ = file.Close() }()
-	var reader io.Reader = file
-	var gzipReader *gzip.Reader
-	if gzipped {
-		gzipReader, err = gzip.NewReader(file)
-		if err != nil {
-			return niftiThumbnailPlan{}, err
-		}
-		defer func() { _ = gzipReader.Close() }()
-		reader = gzipReader
-	}
-	header, consumed, err := readNiftiHeaderBytes(reader)
-	if err != nil {
-		return niftiThumbnailPlan{}, fmt.Errorf("read NIfTI thumbnail header: %w", err)
-	}
-	geometry, err := parseNiftiGeometry(header)
-	if err != nil {
-		return niftiThumbnailPlan{}, err
-	}
-	if geometry.width > niftiThumbnailMaxAxis || geometry.height > niftiThumbnailMaxAxis {
-		return niftiThumbnailPlan{}, errors.New("NIfTI thumbnail plane dimensions exceed the limit")
-	}
-	planePixels, ok := checkedNonNegativeProduct(int64(geometry.width), int64(geometry.height))
-	if !ok || planePixels <= 0 {
-		return niftiThumbnailPlan{}, errors.New("NIfTI thumbnail plane dimensions overflow")
-	}
-	planeBytes, ok := checkedNonNegativeProduct(planePixels, int64(geometry.bytesPerVoxel))
-	if !ok || planeBytes <= 0 || planeBytes > niftiThumbnailMaxPlaneBytes {
-		return niftiThumbnailPlan{}, errors.New("NIfTI thumbnail plane exceeds the byte limit")
-	}
-	zOffset, ok := checkedNonNegativeProduct(int64(geometry.depth/2), planeBytes)
-	if !ok || geometry.voxOffset > math.MaxInt64-zOffset {
-		return niftiThumbnailPlan{}, errors.New("NIfTI thumbnail plane offset overflows")
-	}
-	planeOffset := geometry.voxOffset + zOffset
-	if planeOffset > math.MaxInt64-planeBytes {
-		return niftiThumbnailPlan{}, errors.New("NIfTI thumbnail work estimate overflows")
-	}
-	workBytes := planeOffset + planeBytes
-	decompressionWork := int64(0)
-	if gzipped && workBytes > niftiThumbnailMaxGzipWork {
-		return niftiThumbnailPlan{}, errors.New("NIfTI thumbnail gzip work exceeds the limit")
-	}
-	if gzipped {
-		decompressionWork = workBytes
-	}
-	if !gzipped {
-		info, err := file.Stat()
-		if err != nil {
-			return niftiThumbnailPlan{}, err
-		}
-		if !info.Mode().IsRegular() || workBytes > info.Size() {
-			return niftiThumbnailPlan{}, errors.New("NIfTI thumbnail plane is truncated")
-		}
-	}
-	decodedEstimate, ok := checkedNonNegativeProduct(planePixels, thumbnailDecodeBytesPerPixel)
-	if !ok {
-		return niftiThumbnailPlan{}, errors.New("NIfTI thumbnail decode estimate overflows")
-	}
-	reservation, ok := checkedThumbnailReservation(decodedEstimate, planeBytes, decompressionWork)
-	if !ok {
-		return niftiThumbnailPlan{}, errors.New("NIfTI thumbnail admission estimate overflows")
-	}
-	return niftiThumbnailPlan{
-		path: path, geometry: geometry, gzipped: gzipped, headerConsumed: consumed,
-		planeOffset: planeOffset, planeBytes: planeBytes, decompressionWork: decompressionWork,
-		reservation: reservation,
-	}, nil
-}
-
-func checkedThumbnailReservation(costs ...int64) (int64, bool) {
-	total := int64(0)
-	for _, cost := range costs {
-		if cost < 0 || cost > math.MaxInt64-total {
-			return 0, false
-		}
-		total += cost
-	}
-	return total, total > 0
-}
-
-func readNiftiThumbnailPlane(plan niftiThumbnailPlan) ([]byte, error) {
-	file, err := os.Open(plan.path)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = file.Close() }()
-	if !plan.gzipped {
-		plane := make([]byte, int(plan.planeBytes))
-		if _, err := file.ReadAt(plane, plan.planeOffset); err != nil {
-			return nil, fmt.Errorf("read NIfTI thumbnail plane: %w", err)
-		}
-		return plane, nil
-	}
-	gzipReader, err := gzip.NewReader(file)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = gzipReader.Close() }()
-	header, consumed, err := readNiftiHeaderBytes(gzipReader)
-	if err != nil {
-		return nil, fmt.Errorf("read NIfTI thumbnail header: %w", err)
-	}
-	geometry, err := parseNiftiGeometry(header)
-	if err != nil {
-		return nil, err
-	}
-	if geometry.width != plan.geometry.width || geometry.height != plan.geometry.height || geometry.depth != plan.geometry.depth || geometry.bytesPerVoxel != plan.geometry.bytesPerVoxel || consumed != plan.headerConsumed {
-		return nil, errors.New("NIfTI thumbnail geometry changed during read")
-	}
-	skip := plan.planeOffset - int64(consumed)
-	if skip < 0 || plan.decompressionWork <= 0 || plan.decompressionWork > niftiThumbnailMaxGzipWork {
-		return nil, errors.New("NIfTI thumbnail gzip work exceeds the limit")
-	}
-	if skip > 0 {
-		if _, err := io.CopyN(io.Discard, gzipReader, skip); err != nil {
-			return nil, fmt.Errorf("skip to NIfTI thumbnail plane: %w", err)
-		}
-	}
-	plane := make([]byte, int(plan.planeBytes))
-	if _, err := io.ReadFull(gzipReader, plane); err != nil {
-		return nil, fmt.Errorf("read NIfTI thumbnail plane: %w", err)
-	}
-	return plane, nil
-}
-
-func renderNiftiThumbnailPNG(path string, request *http.Request, budget *byteAdmissionBudget) ([]byte, error) {
-	plan, err := niftiThumbnailPreflight(path)
-	if err != nil {
-		return nil, err
-	}
-	if !budget.tryAcquire(plan.reservation) {
-		return nil, errThumbnailAdmission
-	}
-	defer budget.release(plan.reservation)
-	plane, err := readNiftiThumbnailPlane(plan)
-	if err != nil {
-		return nil, err
-	}
-	if plan.geometry.bytesPerVoxel > 1 && plan.geometry.order != binary.LittleEndian {
-		normalizeScalarPayloadToLittleEndian(plane, plan.geometry.bytesPerVoxel)
-	}
-	minValue, maxValue := niftiScalarRange(plane, plan.geometry.dtype, plan.geometry.bytesPerVoxel)
-	volume := niftiScalarVolume{
-		Width: plan.geometry.width, Height: plan.geometry.height, Depth: 1,
-		DType: plan.geometry.dtype, BytesPerVoxel: plan.geometry.bytesPerVoxel, Data: plane,
-		RawMin: minValue, RawMax: maxValue, SclSlope: plan.geometry.sclSlope, SclInter: plan.geometry.sclInter,
-	}
-	transform := uploadPreviewTransformFromRequest(request)
-	if !transform.WindowActive && !transform.FullRange && niftiScalarRangeLooksCTLike(volume) {
-		transform.WindowMin = 0
-		transform.WindowMax = 80
-		transform.WindowActive = true
-		transform.WindowIsPhysical = true
-	}
-	windowCodeMin, windowCodeMax := scalarPreviewWindow(volume, transform)
-	windowMin := volume.physical(windowCodeMin)
-	windowMax := volume.physical(windowCodeMax)
-	if windowMax < windowMin {
-		windowMin, windowMax = windowMax, windowMin
-	}
-	source := image.NewGray(image.Rect(0, 0, volume.Width, volume.Height))
-	gamma := transform.Gamma
-	if gamma <= 0 {
-		gamma = 1
-	}
-	scale := windowMax - windowMin
-	for y := 0; y < volume.Height; y++ {
-		for x := 0; x < volume.Width; x++ {
-			code := niftiScalarDataValue(plane, (y*volume.Width+x)*volume.BytesPerVoxel, volume.DType, volume.BytesPerVoxel)
-			value := volume.physical(code)
-			normalized := 0.0
-			if scale > 0 && numberIsFinite(value) {
-				normalized = (value - windowMin) / scale
-			}
-			normalized = math.Max(0, math.Min(1, normalized))
-			if gamma != 1 {
-				normalized = math.Pow(normalized, 1/gamma)
-			}
-			pixel := uint8(math.Round(normalized * 255))
-			if transform.Negative {
-				pixel = 255 - pixel
-			}
-			source.SetGray(x, y, color.Gray{Y: pixel})
-		}
-	}
-	targetWidth, targetHeight := boundedThumbnailDimensions(volume.Width, volume.Height)
-	var output image.Image = source
-	if targetWidth != volume.Width || targetHeight != volume.Height {
-		target := image.NewGray(image.Rect(0, 0, targetWidth, targetHeight))
-		xdraw.ApproxBiLinear.Scale(target, target.Bounds(), source, source.Bounds(), xdraw.Src, nil)
-		output = target
-	}
-	var encoded bytes.Buffer
-	if err := png.Encode(&encoded, output); err != nil {
-		return nil, err
-	}
-	body := encoded.Bytes()
-	if err := validateThumbnailPNG("image/png", body); err != nil {
-		return nil, err
-	}
-	return body, nil
-}
-
 func validateThumbnailPNG(contentType string, body []byte) error {
 	mediaType, _, err := mime.ParseMediaType(contentType)
 	if err != nil || mediaType != "image/png" {
@@ -2106,7 +1945,7 @@ func validateThumbnailPNG(contentType string, body []byte) error {
 
 func writeResourceThumbnailError(w http.ResponseWriter, resourceID, renderer string, status int, err error) {
 	slog.Error("resource thumbnail render failed", "resource_id", resourceID, "renderer", renderer, "status", status, "error", err)
-	if errors.Is(err, errThumbnailAdmission) {
+	if errors.Is(err, errThumbnailAdmission) || errors.Is(err, errLensBusy) {
 		w.Header().Set("Retry-After", "1")
 	}
 	message := "thumbnail is unavailable for this resource"
@@ -2193,102 +2032,10 @@ func resourceIsCifti(record resourceRecord, path string) bool {
 
 func isScientificThumbnailCandidate(record resourceRecord) bool {
 	return isTIFFUpload(record.OriginalName, record.ContentType) ||
+		lensHDF5Name.MatchString(record.OriginalName) ||
 		hasPyramidMicroscopyExtension(record.OriginalName) ||
 		strings.EqualFold(strings.TrimSpace(record.ResourceKind), "image") ||
 		strings.HasPrefix(strings.ToLower(strings.TrimSpace(record.ContentType)), "image/")
-}
-
-// handleServeResourceThumbnail authenticates and resolves the resource before
-// dispatch. Every successful response is a bounded PNG; no failure path serves
-// or falls back to the original upload bytes.
-func (deps ServerDeps) handleServeResourceThumbnail(w http.ResponseWriter, r *http.Request) {
-	resourceID := chi.URLParam(r, "file_id")
-	root, err := deps.resolvedUploadRoot()
-	if err != nil {
-		writeResourceThumbnailError(w, resourceID, "resource_resolution", http.StatusServiceUnavailable, err)
-		return
-	}
-	record, path, err := deps.findUploadResourceForRequest(r.Context(), root, deps.principalFromRequest(r, ""), resourceID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusNotFound, errors.New("resource not found"))
-			return
-		}
-		writeResourceThumbnailError(w, resourceID, "resource_resolution", http.StatusServiceUnavailable, err)
-		return
-	}
-	if resourceIsCifti(record, path) {
-		body, err := renderCiftiThumbnailPNG(path)
-		if err != nil {
-			writeResourceThumbnailError(w, record.FileID, "cifti", http.StatusUnsupportedMediaType, err)
-			return
-		}
-		writeRenderedThumbnailPNG(w, record.FileID, "cifti", body)
-		return
-	}
-	if isNiftiUpload(record.OriginalName, record.ContentType) {
-		body, err := renderNiftiThumbnailPNG(path, r, thumbnailInFlightBudget)
-		if err != nil {
-			status := http.StatusUnsupportedMediaType
-			if errors.Is(err, errThumbnailAdmission) {
-				status = http.StatusServiceUnavailable
-			}
-			writeResourceThumbnailError(w, record.FileID, "nifti", status, err)
-			return
-		}
-		writeRenderedThumbnailPNG(w, record.FileID, "nifti", body)
-		return
-	}
-	if goNativeThumbnailable(record) {
-		body, err := renderBoundedRasterThumbnailPNG(path, thumbnailInFlightBudget)
-		if err == nil {
-			writeRenderedThumbnailPNG(w, record.FileID, "native_raster", body)
-			return
-		}
-		if deps.imageServiceConfigured() {
-			if derivative, committed := committedThumbnailDerivative(root, record, path); committed {
-				deps.proxyBoundedThumbnailPNG(w, r, record.FileID, "derived_raster", "/thumbnail", url.Values{"path": {derivative}, "max_size": {"512"}})
-				return
-			}
-		}
-		status := http.StatusUnsupportedMediaType
-		if errors.Is(err, errThumbnailAdmission) {
-			status = http.StatusServiceUnavailable
-		}
-		writeResourceThumbnailError(w, record.FileID, "native_raster", status, err)
-		return
-	}
-	if isVideoUpload(record.OriginalName, record.ContentType) {
-		if !deps.imageServiceConfigured() {
-			writeResourceThumbnailError(w, record.FileID, "video_poster", http.StatusServiceUnavailable, errors.New("video thumbnail service is not configured"))
-			return
-		}
-		deps.proxyBoundedThumbnailPNG(w, r, record.FileID, "video_poster", "/video-poster", url.Values{"path": {path}, "max_size": {"512"}})
-		return
-	}
-	// OME-Zarr thumbnails come from the ngff-service (smallest multiscale level).
-	if deps.servesViaNgff(record, path) {
-		deps.ngffDeps().proxyBoundedThumbnailPNG(w, r, record.FileID, "ngff", "/thumbnail", url.Values{"path": {path}, "max_size": {"512"}})
-		return
-	}
-	if deps.ngffServiceUnavailable(record, path) {
-		writeResourceThumbnailError(w, record.FileID, "ngff", http.StatusServiceUnavailable, errNgffServiceNotConfigured)
-		return
-	}
-	if !isScientificThumbnailCandidate(record) {
-		writeResourceThumbnailError(w, record.FileID, "unsupported", http.StatusUnsupportedMediaType, errors.New("resource format does not support thumbnails"))
-		return
-	}
-	if !deps.imageServiceConfigured() {
-		writeResourceThumbnailError(w, record.FileID, "derived_scientific", http.StatusServiceUnavailable, errors.New("scientific thumbnail service is not configured"))
-		return
-	}
-	servePath, committed := committedThumbnailDerivative(root, record, path)
-	if !committed {
-		writeResourceThumbnailError(w, record.FileID, "derived_scientific", http.StatusUnsupportedMediaType, errors.New("scientific thumbnail derivative is not ready"))
-		return
-	}
-	deps.proxyBoundedThumbnailPNG(w, r, record.FileID, "derived_scientific", "/thumbnail", url.Values{"path": {servePath}, "max_size": {"512"}})
 }
 
 // goCanDecodeHistogram reports whether the native Go decoder can read this
@@ -3096,54 +2843,27 @@ func hasOnlyJSONKeys(object map[string]any, allowed ...string) bool {
 // source-SHA-bound calibration record. Malformed or stale metadata is ignored;
 // no camera, projection, clip, density, or navigation state is accepted here.
 func injectViewerCalibrationDefaults(core map[string]any, record resourceRecord) {
-	if strings.TrimSpace(record.SHA256) == "" || len(record.Metadata) == 0 {
-		return
-	}
 	if _, capable := jsonObject(core["scalar_mask_capability"]); !capable {
-		return
-	}
-	raw, ok := jsonObject(record.Metadata["ultra_viewer_calibration_v1"])
-	if !ok || !hasOnlyJSONKeys(raw, "version", "source_sha256", "selections") {
-		return
-	}
-	version, versionOK := jsonInt(raw["version"])
-	sourceSHA, shaOK := raw["source_sha256"].(string)
-	if !versionOK || version != 1 || !shaOK || sourceSHA == "" || sourceSHA != record.SHA256 {
-		return
-	}
-	selections, selectionsOK := jsonObject(raw["selections"])
-	if !selectionsOK || len(selections) == 0 {
 		return
 	}
 	timeCount, channelCount, _, axesOK := sourceViewerAxes(core)
 	if !axesOK {
 		return
 	}
-	sanitizedSelections := make(map[string]any, len(selections))
-	for key, value := range selections {
-		selection, valid := sanitizeViewerCalibrationSelection(
-			key,
-			value,
-			timeCount,
-			channelCount,
-			sourceSHA,
-			capabilityDtype(core),
-			false,
-		)
-		if !valid {
-			continue
-		}
-		sanitizedSelections[key] = selection
-	}
-	if len(sanitizedSelections) == 0 {
+	picture := maskPicture{channels: channelCount, times: timeCount, number: capabilityDtype(core)}
+	saved := savedCalibrations(record, "", picture)
+	if len(saved) == 0 {
 		return
 	}
-	sanitized := map[string]any{
-		"version":       1,
-		"source_sha256": sourceSHA,
-		"selections":    sanitizedSelections,
+	selections := make(map[string]any, len(saved))
+	for key, entry := range saved {
+		selections[key] = entry
 	}
-	core["viewer_calibrations"] = sanitized
+	core["viewer_calibrations"] = map[string]any{
+		"version":       1,
+		"source_sha256": record.SHA256,
+		"selections":    selections,
+	}
 
 	// Keep the selected default projection rolling-compatible while the frontend
 	// migrates to the complete per-selection map.
@@ -3153,7 +2873,7 @@ func injectViewerCalibrationDefaults(core map[string]any, record resourceRecord)
 	}
 	channelIndex, _ := jsonInt(defaults["volume_channel"])
 	timeIndex, _ := jsonInt(defaults["time_index"])
-	current, currentOK := sanitizedSelections[viewerCalibrationSelectionKey(channelIndex, timeIndex)].(map[string]any)
+	current, currentOK := saved[viewerCalibrationSelectionKey(channelIndex, timeIndex, "")]
 	if !currentOK {
 		return
 	}
@@ -3163,17 +2883,26 @@ func injectViewerCalibrationDefaults(core map[string]any, record resourceRecord)
 	defaults["scalar_threshold_foreground"] = "above"
 }
 
-func viewerCalibrationSelectionKey(channel, timeIndex int) string {
-	return fmt.Sprintf("c%d:t%d", channel, timeIndex)
+// viewerCalibrationKey is where thresholds are saved in the metadata of a resource.
+const viewerCalibrationKey = "ultra_viewer_calibration_v1"
+
+// viewerCalibrationSelectionKey is what an entry is called. It ends with the path of the picture, or in a
+// plate with the name of the channel. The first picture of a file has no name in it, so the previous viewer,
+// which shows no other one, finds its entries.
+func viewerCalibrationSelectionKey(channel, timeIndex int, name string) string {
+	key := fmt.Sprintf("c%d:t%d", channel, timeIndex)
+	if name != "" {
+		key += ":" + name
+	}
+	return key
 }
 
 func sanitizeViewerCalibrationSelection(
 	key string,
 	value any,
-	timeCount int,
-	channelCount int,
+	image string,
+	picture maskPicture,
 	sourceSHA string,
-	dtype string,
 	incoming bool,
 ) (map[string]any, bool) {
 	selection, ok := jsonObject(value)
@@ -3181,6 +2910,8 @@ func sanitizeViewerCalibrationSelection(
 		selection,
 		"channel",
 		"t",
+		"image",
+		"channel_name",
 		"render_mode",
 		"threshold_method",
 		"threshold_value",
@@ -3202,16 +2933,25 @@ func sanitizeViewerCalibrationSelection(
 		revisionField = "expected_revision"
 	}
 	revision, revisionOK := jsonInt(selection[revisionField])
-	if !channelOK || channel < 0 || channel >= channelCount ||
-		!timeOK || timeIndex < 0 || timeIndex >= timeCount ||
-		key != viewerCalibrationSelectionKey(channel, timeIndex) ||
+	named, isNamed := selection["image"].(string)
+	if _, hasImage := selection["image"]; hasImage && (!isNamed || named == "") || named != image {
+		return nil, false
+	}
+	// The fields of a plate may be of several stainings, with other channels at the same places.
+	channelName, _ := selection["channel_name"].(string)
+	if _, hasName := selection["channel_name"]; hasName && (channelName == "" || !picture.isField) {
+		return nil, false
+	}
+	if !channelOK || channel < 0 || channel >= picture.channels ||
+		!timeOK || timeIndex < 0 || timeIndex >= picture.times ||
+		key != viewerCalibrationSelectionKey(channel, timeIndex, cmp.Or(image, channelName)) ||
 		!modeOK || (renderMode != "auto" && renderMode != "intensity" && renderMode != "mask") ||
 		!methodOK || (method != "otsu-256-v1" && method != "manual") ||
 		!foregroundOK || foreground != "above" || !thresholdOK ||
 		!revisionOK || incoming && revision < 0 || !incoming && revision <= 0 {
 		return nil, false
 	}
-	threshold, thresholdOK = canonicalIntegerMaskThreshold(threshold, dtype)
+	threshold, thresholdOK = canonicalMaskThreshold(threshold, picture.number)
 	if !thresholdOK {
 		return nil, false
 	}
@@ -3231,7 +2971,12 @@ func sanitizeViewerCalibrationSelection(
 		"z_samples",
 		"source_sha256",
 		"bins",
+		"image",
 	) {
+		return nil, false
+	}
+	field, _ := provenance["image"].(string)
+	if _, isNamed := provenance["image"]; isNamed && (!picture.isField || !isLensStorePath(field)) {
 		return nil, false
 	}
 	provenanceMethod, provenanceMethodOK := provenance["method"].(string)
@@ -3247,9 +2992,9 @@ func sanitizeViewerCalibrationSelection(
 	zSamples, zSamplesOK := jsonNonNegativeIntSlice(provenance["z_samples"])
 	provenanceSHA, provenanceSHAOK := provenance["source_sha256"].(string)
 	provenanceBins, provenanceBinsOK := jsonInt(provenance["bins"])
-	provenanceValue, provenanceValueOK = canonicalIntegerMaskThreshold(
+	provenanceValue, provenanceValueOK = canonicalMaskThreshold(
 		provenanceValue,
-		dtype,
+		picture.number,
 	)
 	expectedScope := "volume"
 	if samplingStrategy == "stratified-z-spatial" {
@@ -3277,7 +3022,7 @@ func sanitizeViewerCalibrationSelection(
 	if incoming {
 		storedRevision++
 	}
-	return map[string]any{
+	sanitized := map[string]any{
 		"channel":              channel,
 		"t":                    timeIndex,
 		"render_mode":          renderMode,
@@ -3300,15 +3045,25 @@ func sanitizeViewerCalibrationSelection(
 			"source_sha256":      sourceSHA,
 			"bins":               provenanceBins,
 		},
-	}, true
+	}
+	if image != "" {
+		sanitized["image"] = image
+	}
+	if channelName != "" {
+		sanitized["channel_name"] = channelName
+	}
+	if field != "" {
+		sanitized["threshold_provenance"].(map[string]any)["image"] = field
+	}
+	return sanitized, true
 }
 
+// validateViewerCalibrationMetadata checks a patch. All of its entries are about one picture.
 func validateViewerCalibrationMetadata(
 	value any,
+	image string,
+	picture maskPicture,
 	sourceSHA string,
-	timeCount int,
-	channelCount int,
-	dtype string,
 ) (map[string]any, map[string]int, error) {
 	raw, ok := jsonObject(value)
 	if !ok || !hasOnlyJSONKeys(raw, "version", "source_sha256", "selections") {
@@ -3330,10 +3085,9 @@ func validateViewerCalibrationMetadata(
 		selection, valid := sanitizeViewerCalibrationSelection(
 			key,
 			value,
-			timeCount,
-			channelCount,
+			image,
+			picture,
 			sourceSHA,
-			dtype,
 			true,
 		)
 		if !valid || !revisionOK {
@@ -3353,24 +3107,6 @@ func capabilityDtype(core map[string]any) string {
 	capability, _ := jsonObject(core["scalar_mask_capability"])
 	dtype, _ := capability["dtype"].(string)
 	return strings.TrimSpace(strings.ToLower(dtype))
-}
-
-func canonicalIntegerMaskThreshold(value float64, dtype string) (float64, bool) {
-	if !numberIsFinite(value) {
-		return 0, false
-	}
-	var minimum, maximum float64
-	switch strings.TrimSpace(strings.ToLower(dtype)) {
-	case "uint8":
-		minimum, maximum = -1, math.MaxUint8
-	case "uint16":
-		minimum, maximum = -1, math.MaxUint16
-	case "int16":
-		minimum, maximum = math.MinInt16-1, math.MaxInt16
-	default:
-		return 0, false
-	}
-	return math.Min(maximum, math.Max(minimum, math.Floor(value))), true
 }
 
 func jsonFiniteFloat(value any) (float64, bool) {
@@ -3511,11 +3247,17 @@ const derivationThrottleMaxEntries = 8192
 type derivationThrottle struct {
 	mu     sync.Mutex
 	window time.Duration
-	last   map[string]time.Time
+	last   map[string]derivationAttempt
+}
+
+type derivationAttempt struct {
+	at time.Time
+	// failed means that its job could not be published.
+	failed bool
 }
 
 func newDerivationThrottle(window time.Duration) *derivationThrottle {
-	return &derivationThrottle{window: window, last: make(map[string]time.Time)}
+	return &derivationThrottle{window: window, last: make(map[string]derivationAttempt)}
 }
 
 // reserve reports whether a derivation may be enqueued for fileID at now, recording
@@ -3523,18 +3265,33 @@ func newDerivationThrottle(window time.Duration) *derivationThrottle {
 func (t *derivationThrottle) reserve(fileID string, now time.Time) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if at, ok := t.last[fileID]; ok && now.Sub(at) < t.window {
+	if last, ok := t.last[fileID]; ok && now.Sub(last.at) < t.window {
 		return false
 	}
 	if len(t.last) >= derivationThrottleMaxEntries {
-		for key, at := range t.last { // opportunistic prune of expired entries
-			if now.Sub(at) >= t.window {
+		for key, last := range t.last { // opportunistic prune of expired entries
+			if now.Sub(last.at) >= t.window {
 				delete(t.last, key)
 			}
 		}
 	}
-	t.last[fileID] = now
+	t.last[fileID] = derivationAttempt{at: now}
 	return true
+}
+
+// fail records that the job of the last attempt could not be published, so that nobody waits for it.
+func (t *derivationThrottle) fail(fileID string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	last := t.last[fileID]
+	last.failed = true
+	t.last[fileID] = last
+}
+
+func (t *derivationThrottle) hasFailed(fileID string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.last[fileID].failed
 }
 
 var pyramidDerivationThrottle = newDerivationThrottle(derivationThrottleWindow)
@@ -3546,6 +3303,9 @@ var pyramidDerivationThrottle = newDerivationThrottle(derivationThrottleWindow)
 func (deps ServerDeps) maybeEnqueuePyramidDerivation(ctx context.Context, root string, record resourceRecord, path, eventType string) {
 	if !isPyramidTriggerEvent(eventType) {
 		return
+	}
+	if _, _, ok := deps.lensAlone(ctx, record, path); ok {
+		return // Nobody needs it until somebody wants to see the file in the previous viewer.
 	}
 	deps.ensurePyramidDerivation(ctx, root, record, path, "upload")
 }
@@ -3570,26 +3330,14 @@ func (deps ServerDeps) ensurePyramidDerivation(ctx context.Context, root string,
 // undecodable-source viewer path uses it to request a bioio transcode->pyramid for a
 // format libbioimage can't read (which shouldDerivePyramid's extension allowlist may
 // not list — e.g. a series-suffixed ".lif_15"), since the engine has already proven it
-// recognized-but-couldn't-decode the image.
-func (deps ServerDeps) enqueuePyramidDerivation(ctx context.Context, root string, record resourceRecord, path, trigger string) {
-	if deps.DataAgentJobs == nil || !deps.imageServiceConfigured() {
-		return
-	}
-	if !lowercaseSHA256Pattern.MatchString(strings.ToLower(strings.TrimSpace(record.SHA256))) || record.SizeBytes < 0 {
-		slog.WarnContext(ctx, "pyramid derivation skipped: resource has no immutable source identity",
-			"resource_id", record.FileID, "trigger", trigger)
-		return
-	}
-	if recentPyramidFailure(root, record, time.Now()) {
-		// A recent derivation PERMANENTLY failed (a source this engine build can't
-		// convert). Back off instead of re-minting a doomed convert on every viewer
-		// open — that repeated heavy imgcnv work is exactly what starved the engine
-		// in the 707k-redelivery incident. The source still serves via direct/slice;
-		// an explicit re-derive (handleDeriveUploadPyramid) clears the marker to retry.
-		return
+// recognized-but-couldn't-decode the image. It reports whether a pyramid can be expected.
+func (deps ServerDeps) enqueuePyramidDerivation(ctx context.Context, root string, record resourceRecord, path, trigger string) (isComing bool) {
+	if !deps.canDerivePyramid(ctx, root, record, trigger) {
+		return false
 	}
 	if !pyramidDerivationThrottle.reserve(record.FileID, time.Now()) {
-		return // enqueued recently; assume a convert is already in flight
+		// enqueued recently; assume a convert is already in flight
+		return !pyramidDerivationThrottle.hasFailed(record.FileID)
 	}
 	dst := filepath.Join(root, "derived", derivedPyramidName(record.FileID))
 	if err := deps.DataAgentJobs.PublishDataAgentJob(ctx, eventbus.DataAgentJob{
@@ -3614,7 +3362,28 @@ func (deps ServerDeps) enqueuePyramidDerivation(ctx context.Context, root string
 	}); err != nil {
 		// Visible, not silent: the image stays viewable via the direct/slice fallback
 		// meanwhile, and a continued view re-attempts after the throttle window.
+		pyramidDerivationThrottle.fail(record.FileID)
 		slog.WarnContext(ctx, "pyramid derivation enqueue failed; will retry on next view",
 			"resource_id", record.FileID, "trigger", trigger, "error", err)
+		return false
 	}
+	return true
+}
+
+// canDerivePyramid reports whether a derivation of a resource can be enqueued, or may be in flight.
+func (deps ServerDeps) canDerivePyramid(ctx context.Context, root string, record resourceRecord, trigger string) bool {
+	if deps.DataAgentJobs == nil || !deps.imageServiceConfigured() {
+		return false
+	}
+	if !lowercaseSHA256Pattern.MatchString(strings.ToLower(strings.TrimSpace(record.SHA256))) || record.SizeBytes < 0 {
+		slog.WarnContext(ctx, "pyramid derivation skipped: resource has no immutable source identity",
+			"resource_id", record.FileID, "trigger", trigger)
+		return false
+	}
+	// A recent derivation PERMANENTLY failed (a source this engine build can't
+	// convert). Back off instead of re-minting a doomed convert on every viewer
+	// open — that repeated heavy imgcnv work is exactly what starved the engine
+	// in the 707k-redelivery incident. The source still serves via direct/slice;
+	// an explicit re-derive (handleDeriveUploadPyramid) clears the marker to retry.
+	return !recentPyramidFailure(root, record, time.Now())
 }

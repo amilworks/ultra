@@ -686,7 +686,9 @@ export type ResourceRecord = {
   image_service_url?: string | null;
   has_thumbnail: boolean;
   thumbnail_url?: string | null;
-  thumbnail_interaction?: "static" | "z_scrub" | "video_hover" | null;
+  /** What happens when somebody points at it. With "frames" the server draws the other slices, or time
+   * points, the way it draws the thumbnail. With "z_scrub" they come from the previous viewer. */
+  thumbnail_interaction?: "static" | "frames" | "z_scrub" | "video_hover" | null;
   preview_url?: string | null;
   sync_status?: string | null;
   sync_error?: string | null;
@@ -2005,6 +2007,13 @@ export type UploadViewerInfo = {
   decodable?: boolean;
   /** Human-readable explanation shown when `decodable` is false. */
   message?: string;
+  /** With `decodable: false`: a converted copy of the file can be expected, which will be shown by the
+   * previous viewer, or only by Lens. */
+  preparing?: "previous" | "lens";
+  /** Whether the Lens engine can show the file, and what it opens it as. If not, `reason` says
+   * why, for example because it is switched off. Servers of before have no such field. With `only`,
+   * no copy was made of the file for the previous viewer, and the other fields say too little for it. */
+  lens?: { supported: boolean; format?: string; reason?: string; has_sound?: boolean; only?: boolean };
   modality?: "microscopy" | "medical" | "geospatial" | "materials" | "image" | "unknown" | string;
   /** Canonical in-memory order used by every semantic viewer operation. */
   dims_order: string;

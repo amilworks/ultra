@@ -38,7 +38,7 @@ func TestPrepareCaptionImageDownscales(t *testing.T) {
 	p := filepath.Join(dir, "fig.png")
 	writeTestPNG(t, p, 2400, 1000)
 
-	b64, err := prepareCaptionImageBase64(p, 1280)
+	b64, err := prepareCaptionImageBase64(context.Background(), p, 1280)
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
 	}

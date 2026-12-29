@@ -2316,6 +2316,12 @@ textarea.composer-editor::placeholder {
   padding: var(--space-24);
 }
 
+/* Before the first file nobody knows whether a panel will stand beside the picture. Its place is kept, and
+   so that no edge jumps where there is none, the ground comes with the words, if the wait gets long. */
+.viewer-stage-wait:has([data-late="false"]) {
+  background: none;
+}
+
 .viewer-stage-plane {
   width: 100%;
   height: 100%;
@@ -2519,6 +2525,7 @@ textarea.composer-editor::placeholder {
 
 .viewer-metadata-row dt {
   color: var(--text-muted);
+  overflow-wrap: anywhere;
 }
 
 .viewer-metadata-row dd {
@@ -2539,6 +2546,7 @@ textarea.composer-editor::placeholder {
   height: var(--space-12);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-mark);
+  forced-color-adjust: none;
 }
 
 @media (max-width: 719.98px) {
@@ -2947,6 +2955,13 @@ textarea.composer-editor::placeholder {
   height: 2px;
   max-width: 100%;
   background: var(--on-glass);
+}
+
+/* A contrast theme gives every ground one colour, that of the line too. */
+@media (forced-colors: active) {
+  .viewer-scale-bar-line {
+    background: CanvasText;
+  }
 }
 
 .viewer-orientation-overlay {
@@ -4540,6 +4555,11 @@ button:active,
   }
   [data-slot="tooltip-content"][data-state="closed"] {
     animation: ui-float-out var(--motion-exit) var(--motion-ease) both;
+  }
+  /* A tip lies over what is beside its control. It lets the pointer through, and the box around it,
+     which puts it in its place, has to do so too: also while it leaves, a press is for what is seen. */
+  [data-radix-popper-content-wrapper]:has(> [data-slot="tooltip-content"]) {
+    pointer-events: none;
   }
 
   /* Dialogs settle --dialog-settle into place at 99% so they arrive rather than

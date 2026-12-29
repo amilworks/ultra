@@ -37,17 +37,20 @@ export function ViewerFullscreenName({ name, context }: { name: string; context?
   );
 }
 
-/** The place where the picture will be, under the line its controls will take, with words only if the wait
-    gets long. */
-export function ViewerWait({ label }: { label: string }) {
+/** What a viewer says until its file is there, if that takes long. */
+export const OPENING = "Opening this file";
+
+/** The place where the picture will be, under the line its controls will take and beside its panel, which
+    nearly every file has. Its ground and the words are there only if the wait gets long. */
+export function ViewerWait() {
   return (
     <>
       <div className="viewer-surface-toolbar" aria-hidden="true">
         <span className="h-(--control)" />
       </div>
-      <div className="viewer-panes" aria-busy="true">
-        <div className="viewer-stage viewer-stage-message">
-          <LoadingWords>{label}</LoadingWords>
+      <div className="viewer-panes" data-viewer-panel="true" aria-busy="true">
+        <div className="viewer-stage viewer-stage-message viewer-stage-wait">
+          <LoadingWords>{OPENING}</LoadingWords>
         </div>
       </div>
     </>

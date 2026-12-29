@@ -502,6 +502,8 @@ func (budget *byteAdmissionBudget) release(size int64) {
 	defer budget.mu.Unlock()
 	budget.used -= size
 	if budget.used < 0 {
+		// Somebody gave back what they never took. Unnoticed, that lifts the limit.
+		slog.Error("more memory was given back than taken", "bytes", -budget.used)
 		budget.used = 0
 	}
 }

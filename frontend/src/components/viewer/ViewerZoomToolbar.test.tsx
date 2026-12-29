@@ -19,6 +19,15 @@ describe("ViewerZoomToolbar", () => {
     expect(screen.getByRole("button", { name: "Fit image to view" })).toBeInTheDocument();
   });
 
+  it("has only the buttons where there is no room for the readout", () => {
+    const { container } = render(
+      <ViewerZoomToolbar onZoomOut={() => {}} onZoomIn={() => {}} onFit={() => {}} />
+    );
+    expect(screen.queryByTestId("viewer-zoom-readout")).toBeNull();
+    expect(container).toHaveTextContent(/^$/);
+    expect(screen.getAllByRole("button")).toHaveLength(3);
+  });
+
   it("invokes the matching handler for each control", () => {
     const onZoomOut = vi.fn();
     const onZoomIn = vi.fn();

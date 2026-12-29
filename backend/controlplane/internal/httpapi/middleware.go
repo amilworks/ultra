@@ -52,6 +52,12 @@ func (g *guardedResponseWriter) Flush() {
 	}
 }
 
+// Unwrap lets http.ResponseController reach the writer of the server, for example to set a
+// deadline.
+func (g *guardedResponseWriter) Unwrap() http.ResponseWriter {
+	return g.ResponseWriter
+}
+
 // guardResponseWriter wraps every response so a duplicate WriteHeader is a no-op
 // rather than a superfluous-header log + response corruption. Wire it right after
 // recoverPanics so the recovery path's fallback write is also guarded.

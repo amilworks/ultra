@@ -807,7 +807,7 @@ const buildMockTokenUsage = (days = 365) => {
 const uploadSessionLimits = () => ({
   max_parallel_files: 4,
   max_parallel_chunks: 4,
-  max_files_per_session: 10000,
+  max_files_per_session: 50000,
 });
 
 const uploadSessionPayload = (sessionRecord) => ({
@@ -1433,7 +1433,13 @@ const mockCiftiViewerInfo = (resource, kind) => {
   };
 };
 
-const allResources = () => [...createdUploadResources, ...resourceFixtures];
+// More files than those above, as a list of their records in a JSON file. OFF by default;
+// scripts/verify-lens.mjs opens its own files this way.
+const addedResources = process.env.MOCK_RESOURCES
+  ? JSON.parse(readFileSync(process.env.MOCK_RESOURCES, "utf8"))
+  : [];
+
+const allResources = () => [...createdUploadResources, ...addedResources, ...resourceFixtures];
 const resourcesMatchingQuery = (queryInput = {}) => {
   const status = String(queryInput.status || "active").trim().toLowerCase() || "active";
   return allResources()

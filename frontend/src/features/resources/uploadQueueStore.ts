@@ -1,14 +1,13 @@
 import type { UploadProgressEvent } from "@/lib/api";
 import type { UploadSessionResponse } from "@/types";
 
-export const RESOURCE_UPLOAD_QUEUE_STORAGE_KEY = "bisque.frontend.resourceUploadQueue.v1";
+/** Every account has its own queue, because the names of files are not for whoever signs in next. */
+export const resourceUploadQueueName = (account: string): string =>
+  `bisque.frontend.resourceUploadQueue.v2:${encodeURIComponent(account)}`;
 
-const RESOURCE_UPLOAD_QUEUE_DB_NAME = "bisque-ultra-resource-upload-queue";
 const RESOURCE_UPLOAD_QUEUE_DB_VERSION = 1;
 const RESOURCE_UPLOAD_QUEUE_OBJECT_STORE = "uploads";
 const DEFAULT_UPLOAD_CHUNK_SIZE_BYTES = 8 * 1024 * 1024;
-const UPLOAD_RESELECT_MESSAGE =
-  "Upload interrupted. Select the same file or folder to resume from verified chunks.";
 const UPLOAD_SESSION_EXPIRED_MESSAGE = "Upload session expired. Start this upload again.";
 
 export type ResourceUploadQueueStatus =
@@ -56,6 +55,9 @@ export type ResourceUploadProgressSummary = {
 
 export type ResourceUploadSessionLoader = (sessionId: string) => Promise<UploadSessionResponse>;
 
+/** Fails with 404 if there is no such resource. */
+export type ResourceLoader = (fileId: string) => Promise<unknown>;
+
 export type ResourceUploadQueueUpsertInput = {
   id: string;
   fingerprint: string;
@@ -94,6 +96,8 @@ export type ResourceUploadQueueStore = {
     patch: ResourceUploadQueueProgressPatch
   ) => Promise<ResourceUploadQueueRecord | null>;
   remove: (id: string) => Promise<void>;
+  /** Removes all files of one upload. */
+  removeSession: (sessionId: string) => Promise<void>;
   clear: () => Promise<void>;
 };
 
@@ -116,6 +120,7 @@ export type CreateResourceUploadQueueStoreOptions = {
 export type HydrateResourceUploadProgressOptions = {
   limit?: number;
   loadUploadSession?: ResourceUploadSessionLoader;
+  loadResource?: ResourceLoader;
 };
 
 const uploadQueueStatuses = new Set<ResourceUploadQueueStatus>([
@@ -258,13 +263,13 @@ const buildResourceUploadQueueRecord = (
   };
 };
 
-const createLocalStorageDriver = (storage: Storage | null): ResourceUploadQueueDriver => {
+const createLocalStorageDriver = (storage: Storage | null, key: string): ResourceUploadQueueDriver => {
   if (!storage) {
     return createMemoryDriver();
   }
   const readRawRecords = (): unknown[] => {
     try {
-      const raw = storage.getItem(RESOURCE_UPLOAD_QUEUE_STORAGE_KEY);
+      const raw = storage.getItem(key);
       if (!raw) {
         return [];
       }
@@ -276,7 +281,7 @@ const createLocalStorageDriver = (storage: Storage | null): ResourceUploadQueueD
   };
   const writeRawRecords = (records: unknown[]): void => {
     try {
-      storage.setItem(RESOURCE_UPLOAD_QUEUE_STORAGE_KEY, JSON.stringify(records));
+      storage.setItem(key, JSON.stringify(records));
     } catch {
       // Upload sessions remain authoritative; local queue persistence is best effort.
     }
@@ -321,11 +326,11 @@ const idbRequest = <T>(request: IDBRequest<T>): Promise<T> =>
     request.onerror = () => reject(request.error ?? new Error("IndexedDB upload queue request failed"));
   });
 
-const createIndexedDbDriver = (factory: IDBFactory): ResourceUploadQueueDriver => {
+const createIndexedDbDriver = (factory: IDBFactory, name: string): ResourceUploadQueueDriver => {
   let dbPromise: Promise<IDBDatabase> | null = null;
   const openDatabase = (): Promise<IDBDatabase> => {
     dbPromise ??= new Promise((resolve, reject) => {
-      const request = factory.open(RESOURCE_UPLOAD_QUEUE_DB_NAME, RESOURCE_UPLOAD_QUEUE_DB_VERSION);
+      const request = factory.open(name, RESOURCE_UPLOAD_QUEUE_DB_VERSION);
       request.onupgradeneeded = () => {
         const database = request.result;
         if (!database.objectStoreNames.contains(RESOURCE_UPLOAD_QUEUE_OBJECT_STORE)) {
@@ -390,18 +395,38 @@ const resolveBrowserIndexedDB = (
   }
 };
 
-const createDefaultDriver = (options: CreateResourceUploadQueueStoreOptions): ResourceUploadQueueDriver => {
+const createDefaultDriver = (
+  account: string | null,
+  options: CreateResourceUploadQueueStoreOptions
+): ResourceUploadQueueDriver => {
+  if (!account) {
+    return createMemoryDriver();
+  }
+  const name = resourceUploadQueueName(account);
   const indexedDBFactory = resolveBrowserIndexedDB(options.indexedDB);
   if (options.preferIndexedDB !== false && indexedDBFactory) {
-    return createIndexedDbDriver(indexedDBFactory);
+    return createIndexedDbDriver(indexedDBFactory, name);
   }
-  return createLocalStorageDriver(resolveBrowserLocalStorage(options.localStorage));
+  return createLocalStorageDriver(resolveBrowserLocalStorage(options.localStorage), name);
+};
+
+/** Removes the uploads that the page once kept for everybody together. Nobody can tell whose they were. */
+export const removeSharedUploadRecords = (): void => {
+  try {
+    const storage = resolveBrowserLocalStorage(undefined);
+    storage?.removeItem("bisque.frontend.resourceUploadProgress.v2");
+    storage?.removeItem("bisque.frontend.resourceUploadQueue.v1");
+    resolveBrowserIndexedDB(undefined)?.deleteDatabase("bisque-ultra-resource-upload-queue");
+  } catch {
+    // A browser that lets nobody keep anything has nothing to remove.
+  }
 };
 
 export const createResourceUploadQueueStore = (
+  account: string | null,
   options: CreateResourceUploadQueueStoreOptions = {}
 ): ResourceUploadQueueStore => {
-  const driver = options.driver ?? createDefaultDriver(options);
+  const driver = options.driver ?? createDefaultDriver(account, options);
   const now = options.now ?? (() => new Date().toISOString());
   const listNormalizedRecords = async (): Promise<ResourceUploadQueueRecord[]> =>
     (await driver.list())
@@ -409,13 +434,8 @@ export const createResourceUploadQueueStore = (
       .filter((record): record is ResourceUploadQueueRecord => Boolean(record))
       .sort(sortByRecentUpdate);
 
-  const getNormalizedRecord = async (id: string): Promise<ResourceUploadQueueRecord | null> => {
-    const direct = normalizeResourceUploadQueueRecord(await driver.get(id));
-    if (direct) {
-      return direct;
-    }
-    return (await listNormalizedRecords()).find((record) => record.id === id) ?? null;
-  };
+  const getNormalizedRecord = async (id: string): Promise<ResourceUploadQueueRecord | null> =>
+    normalizeResourceUploadQueueRecord(await driver.get(id));
 
   return {
     list: listNormalizedRecords,
@@ -454,14 +474,25 @@ export const createResourceUploadQueueStore = (
     remove: async (id: string) => {
       await driver.delete(id);
     },
+    removeSession: async (sessionId: string) => {
+      const files = (await listNormalizedRecords()).filter((record) => record.sessionId === sessionId);
+      await Promise.all(files.map(({ id }) => driver.delete(id)));
+    },
     clear: async () => {
       await driver.clear();
     },
   };
 };
 
+/** Whether the event is about another upload of the file or folder than the record is. As long as an upload
+ * has no session, only a record that has come to its end can be told from it. */
+const isAnotherUpload = (record: ResourceUploadQueueRecord, event: UploadProgressEvent): boolean =>
+  event.sessionId
+    ? record.sessionId !== null && record.sessionId !== event.sessionId
+    : record.status === "completed" && (event.status === "queued" || event.status === "creating");
+
 export const persistResourceUploadProgressEvent = async (
-  store: Pick<ResourceUploadQueueStore, "get" | "upsert" | "updateProgress">,
+  store: Pick<ResourceUploadQueueStore, "get" | "upsert" | "updateProgress" | "remove">,
   event: UploadProgressEvent
 ): Promise<ResourceUploadQueueRecord | null> => {
   const id = asOptionalString(event.id);
@@ -472,7 +503,9 @@ export const persistResourceUploadProgressEvent = async (
     return null;
   }
   const existing = await store.get(id);
-  if (existing) {
+  if (existing && isAnotherUpload(existing, event)) {
+    await store.remove(id);
+  } else if (existing) {
     return store.updateProgress(id, {
       sessionId: event.sessionId ?? existing.sessionId,
       bytesVerified: event.bytesVerified,
@@ -531,7 +564,7 @@ const failedUploadChunkForFile = (
 ) =>
   (session.chunks ?? []).find((chunk) => chunk.file_token === fileToken && chunk.status === "failed") ?? null;
 
-const uploadSessionErrorStatus = (error: unknown): number | null => {
+const errorStatus = (error: unknown): number | null => {
   const record = asObject(error);
   if (!record) {
     return null;
@@ -540,15 +573,41 @@ const uploadSessionErrorStatus = (error: unknown): number | null => {
   return Number.isFinite(status) ? Math.floor(status) : null;
 };
 
-const isMissingUploadSessionError = (error: unknown): boolean => {
-  const status = uploadSessionErrorStatus(error);
+const isMissingError = (error: unknown): boolean => {
+  const status = errorStatus(error);
   return status === 404 || status === 410;
+};
+
+/** Whether the record is about a store of which only the files have arrived. The server calls its upload
+ * completed then, but still has to make a resource of them. */
+const lacksItsLastStep = async (
+  session: UploadSessionResponse,
+  record: ResourceUploadQueueRecord,
+  loadResource: ResourceLoader | undefined
+): Promise<boolean> => {
+  const store = asObject(asObject(session.session.metadata?.bundles)?.[record.relativePath ?? ""]);
+  if (!store) {
+    return false;
+  }
+  if (!loadResource) {
+    return true;
+  }
+  try {
+    await loadResource(asTrimmedString(store.id));
+    return false;
+  } catch (error) {
+    if (isMissingError(error)) {
+      return true;
+    }
+    throw error;
+  }
 };
 
 const reconcileUploadQueueRecordWithSession = async (
   store: Pick<ResourceUploadQueueStore, "updateProgress">,
   record: ResourceUploadQueueRecord,
-  loadUploadSession: ResourceUploadSessionLoader
+  loadUploadSession: ResourceUploadSessionLoader,
+  loadResource: ResourceLoader | undefined
 ): Promise<ResourceUploadQueueRecord> => {
   if (!record.sessionId) {
     return record;
@@ -558,7 +617,8 @@ const reconcileUploadQueueRecordWithSession = async (
     const sessionFile = session.files.find((file) => file.file_token === record.fileToken) ?? null;
     const failedChunk = failedUploadChunkForFile(session, record.fileToken);
     const completed =
-      session.session.status === "completed" || sessionFile?.status === "completed";
+      (session.session.status === "completed" || sessionFile?.status === "completed") &&
+      !(await lacksItsLastStep(session, record, loadResource));
     const canceled = session.session.status === "canceled";
     const paused = session.session.status === "paused";
     const failed =
@@ -578,9 +638,12 @@ const reconcileUploadQueueRecordWithSession = async (
           : paused
             ? "paused"
             : "needs_file";
-    const error = completed
-      ? null
-      : failedChunk?.error || sessionFile?.error || session.session.error || (status === "needs_file" ? UPLOAD_RESELECT_MESSAGE : record.error);
+    // An upload that was only interrupted or paused has no error, whatever the server notes about it. Its
+    // line says what to do.
+    const error =
+      status === "failed"
+        ? failedChunk?.error || sessionFile?.error || session.session.error || record.error
+        : null;
     return (
       (await store.updateProgress(record.id, {
         sessionId: session.session.session_id,
@@ -592,7 +655,7 @@ const reconcileUploadQueueRecordWithSession = async (
       })) ?? record
     );
   } catch (error) {
-    if (isMissingUploadSessionError(error)) {
+    if (isMissingError(error)) {
       return (
         (await store.updateProgress(record.id, {
           bytesVerified: record.bytesVerified,
@@ -642,7 +705,12 @@ export const hydrateResourceUploadProgressFromQueueStore = async (
       continue;
     }
     const record = loadUploadSession
-      ? await reconcileUploadQueueRecordWithSession(store, localRecord, loadUploadSession)
+      ? await reconcileUploadQueueRecordWithSession(
+          store,
+          localRecord,
+          loadUploadSession,
+          options.loadResource
+        )
       : localRecord;
     const terminalReconciled = Boolean(options.loadUploadSession) && terminalHydrationStatuses.has(record.status);
     if (!recoverableHydrationStatuses.has(record.status) && !terminalReconciled) {
@@ -655,16 +723,12 @@ export const hydrateResourceUploadProgressFromQueueStore = async (
       terminalHydrationStatuses.has(record.status)
         ? record.status
         : "needs_file";
-    const error =
-      status === "needs_file"
-        ? record.error || UPLOAD_RESELECT_MESSAGE
-        : record.error;
-    if (status !== record.status || error !== record.error) {
+    if (status !== record.status) {
       await store.updateProgress(record.id, {
         status,
         bytesVerified: record.bytesVerified,
         bytesCommitted: record.bytesCommitted,
-        error,
+        error: record.error,
       });
     }
     const summary: ResourceUploadProgressSummary = {
@@ -676,7 +740,7 @@ export const hydrateResourceUploadProgressFromQueueStore = async (
       status,
       totalBytes: record.totalBytes,
       bytesVerified: record.bytesVerified,
-      error,
+      error: record.error,
     };
     if (record.relativePath) {
       summary.relativePath = record.relativePath;

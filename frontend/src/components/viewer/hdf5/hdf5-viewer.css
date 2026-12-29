@@ -163,8 +163,9 @@
     max-height: clamp(12rem, 50cqh, 26rem);
   }
 
-  /* The views take a line of their own and share it out. */
+  /* The views take a line of their own and share it out. Those that do not fit are scrolled to. */
   .viewer-hdf-segments {
+    flex-wrap: nowrap;
     width: 100%;
     overflow-x: auto;
     scrollbar-width: none;

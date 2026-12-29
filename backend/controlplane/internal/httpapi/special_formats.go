@@ -1,9 +1,14 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -17,19 +22,45 @@ import (
 // series-suffixed names like "scan.zarr_3") OR, for directory formats, by marker files.
 type specialFormat struct {
 	ID           string
-	Extensions   []string // lowercase, with leading dot
-	Shape        string   // "file" | "directory" | "archive"
-	DirMarkers   []string // for directory formats: files that must be present at the root
-	Serve        string   // "ngff" | "libbioimage" | "transcode"
-	ResourceKind string   // "image" | ...
+	Extensions   []string      // lowercase, with leading dot
+	Shape        string        // "file" | "directory" | "archive"
+	DirMarkers   [][]dirMarker // for directory formats: all files of any one set must be there
+	Serve        string        // "ngff" | "libbioimage" | "transcode"
+	ResourceKind string        // "image" | ...
+}
+
+// dirMarker is a file of a directory format, named from the root. If it has NeedsListAt, its name does not
+// say enough: it must be JSON of at most MaxBytes with a non-empty list at one of these key paths.
+type dirMarker struct {
+	File        string
+	NeedsListAt []string
+	MaxBytes    int64
 }
 
 var specialFormats = []specialFormat{
 	{
-		ID:           "ome-zarr",
-		Extensions:   []string{".ome.zarr", ".zarr"},
-		Shape:        "directory",
-		DirMarkers:   []string{".zattrs", ".zgroup"},
+		ID:         "ome-zarr",
+		Extensions: []string{".ome.zarr", ".zarr"},
+		Shape:      "directory",
+		DirMarkers: [][]dirMarker{
+			{{File: ".zattrs"}, {File: ".zgroup"}},
+			// Zarr v3: every group and array has a zarr.json, but only an image lists multiscales, and
+			// only a plate wells.
+			{{
+				File: "zarr.json",
+				NeedsListAt: []string{
+					"attributes.ome.multiscales", "attributes.multiscales",
+					"attributes.ome.plate.wells", "attributes.plate.wells",
+				},
+				MaxBytes: 8 << 20,
+			}},
+			// A file with several pictures, as bioformats2raw writes it.
+			{{File: "zarr.json"}, {
+				File:        "OME/zarr.json",
+				NeedsListAt: []string{"attributes.ome.series", "attributes.series"},
+				MaxBytes:    8 << 20,
+			}},
+		},
 		Serve:        "ngff",
 		ResourceKind: "image",
 	},
@@ -50,7 +81,7 @@ func detectSpecialFormatByName(name string) *specialFormat {
 }
 
 // detectSpecialFormatByDir matches a directory against directory-format marker files
-// (e.g. an OME-Zarr group has .zattrs + .zgroup at its root).
+// (e.g. an OME-Zarr group has .zattrs + .zgroup at its root, or a zarr.json in Zarr v3).
 func detectSpecialFormatByDir(path string) *specialFormat {
 	info, err := os.Stat(path)
 	if err != nil || !info.IsDir() {
@@ -58,21 +89,83 @@ func detectSpecialFormatByDir(path string) *specialFormat {
 	}
 	for i := range specialFormats {
 		sf := &specialFormats[i]
-		if sf.Shape != "directory" || len(sf.DirMarkers) == 0 {
+		if sf.Shape != "directory" {
 			continue
 		}
-		all := true
-		for _, marker := range sf.DirMarkers {
-			if _, err := os.Stat(filepath.Join(path, marker)); err != nil {
-				all = false
-				break
+		for _, markers := range sf.DirMarkers {
+			all := true
+			for _, marker := range markers {
+				if !marker.isIn(path) {
+					all = false
+					break
+				}
 			}
-		}
-		if all {
-			return sf
+			if all {
+				return sf
+			}
 		}
 	}
 	return nil
+}
+
+// pythonNumbers matches the bare NaN and Infinity that Python's json module, and so zarr-python,
+// writes although JSON has neither. It also matches whole strings, to leave such words in them alone.
+var pythonNumbers = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|-?Infinity|NaN`)
+
+// dirMarkerAnswers keeps what a file answered until it changes: a list of resources asks for
+// every row, and whoever uploaded the file decides how much there is to read.
+var dirMarkerAnswers = newBoundedDerivativeCache[bool](maxDerivativeCacheEntries)
+
+// isIn reports whether directory has the marker. A file with NeedsListAt is read as
+// what it is, part of an upload: no link is followed, and nothing is read past MaxBytes.
+func (marker dirMarker) isIn(directory string) bool {
+	path := filepath.Join(directory, marker.File)
+	if len(marker.NeedsListAt) == 0 {
+		_, err := os.Stat(path)
+		return err == nil
+	}
+	file, generation, err := openRegularNoFollow(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	if generation.SizeBytes > marker.MaxBytes {
+		return false
+	}
+	key := fmt.Sprint(marker.NeedsListAt, generationCacheKey(path, generation))
+	if answer, known := dirMarkerAnswers.get(key); known {
+		return answer
+	}
+	text, err := io.ReadAll(io.LimitReader(file, marker.MaxBytes))
+	if err != nil {
+		return false
+	}
+	if !json.Valid(text) {
+		text = pythonNumbers.ReplaceAllFunc(text, func(found []byte) []byte {
+			if found[0] == '"' {
+				return found
+			}
+			return []byte("null")
+		})
+	}
+	answer := slices.ContainsFunc(marker.NeedsListAt, func(keys string) bool {
+		return jsonHasListAt(text, strings.Split(keys, "."))
+	})
+	dirMarkerAnswers.put(key, answer)
+	return answer
+}
+
+// jsonHasListAt takes objects apart as maps, because struct fields also match keys in another case.
+func jsonHasListAt(document json.RawMessage, keys []string) bool {
+	for _, key := range keys {
+		var object map[string]json.RawMessage
+		if json.Unmarshal(document, &object) != nil {
+			return false
+		}
+		document = object[key]
+	}
+	var list []json.RawMessage
+	return json.Unmarshal(document, &list) == nil && len(list) > 0
 }
 
 // specialFormatForResource resolves the special format of a resource by name first, then

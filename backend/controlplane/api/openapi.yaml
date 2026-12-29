@@ -654,9 +654,11 @@ paths:
       operationId: downloadV2ResourceCollection
       description: >-
         Stream the collection's member resources as a zip archive. Best-effort:
-        unreadable members are skipped and reported in a SKIPPED.txt entry;
-        bundle resources are included as directory trees. Direct members only —
-        child folders are separate collections.
+        members that cannot be read, or not as a whole, are named in a
+        SKIPPED.txt entry; bundle resources are included as directory trees.
+        If a file breaks off while it is sent, so does the answer, and the
+        archive has no end. Direct members only — child folders are separate
+        collections.
       parameters:
         - name: collection_id
           in: path
@@ -1424,6 +1426,15 @@ paths:
       operationId: getUploadViewer
       parameters:
         - $ref: "#/components/parameters/FileID"
+        - name: copy
+          in: query
+          required: false
+          description: >-
+            The previous viewer shows many files through a converted copy. Without this parameter one is
+            made if it is needed and there is none. With optional, whoever asks can show the file with the
+            Lens engine. Then none may be made, see "only" in LensSupport. With awaited, they have asked
+            before, and none is asked for again.
+          schema: { type: string, enum: [optional, awaited] }
       responses:
         "200":
           description: Upload viewer metadata
@@ -1432,6 +1443,13 @@ paths:
               schema:
                 type: object
                 properties:
+                  lens: { $ref: "#/components/schemas/LensSupport" }
+                  preparing:
+                    type: string
+                    enum: [previous, lens]
+                    description: >-
+                      Only with decodable false. A converted copy of the file can be expected. With previous
+                      the previous viewer will show it, with lens only the Lens engine can.
                   scalar_mask_capability:
                     type: object
                     description: >-
@@ -2647,6 +2665,210 @@ paths:
           headers:
             Retry-After:
               schema: { type: integer, minimum: 1 }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+  /v2/uploads/{file_id}/lens:
+    get:
+      operationId: getUploadLens
+      description: >-
+        Describes a file for the Lens engine, which draws it in the browser from the
+        stored numbers. An OME-Zarr store is described as it was uploaded, any other file
+        as if it were one. engine/docs/wire.md is the complete contract.
+      parameters:
+        - $ref: "#/components/parameters/FileID"
+        - name: image
+          in: query
+          description: >-
+            Path of another picture in the store, from ultra.images or ultra.plate of the document.
+            That of a well stands for its first field.
+          schema: { type: string }
+        - name: semantics
+          in: query
+          description: >-
+            What the numbers are, if the user knows better than the file. It decides how
+            coarser levels are computed that the file does not have.
+          schema: { type: string, enum: [intensity, labels, rgb] }
+      responses:
+        "200":
+          description: What the file means and where its samples are
+          headers:
+            Cache-Control:
+              required: true
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LensDocument" }
+        "202":
+          description: The file is being unpacked, and nothing of it can be shown yet
+          headers:
+            Retry-After:
+              required: true
+              schema: { type: integer, minimum: 1 }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status]
+                properties:
+                  status: { type: string, example: preparing }
+                  progress:
+                    type: number
+                    format: double
+                    minimum: 0
+                    maximum: 1
+                    description: Left out while it is unknown.
+        "400":
+          description: The meaning that was asked for does not exist
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "401":
+          description: Not signed in
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "404":
+          description: Upload is not visible to the current principal, or the store has no such picture
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "415":
+          description: The engine does not show this file. The previous viewer does.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LensRefusal" }
+        "422":
+          description: The file is broken or over a limit, or preparing it failed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LensRefusal" }
+        "500":
+          description: The stored file could not be read
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "503":
+          description: Too much is in memory at the moment
+          headers:
+            Retry-After:
+              required: true
+              schema: { type: integer, minimum: 1 }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+  /v2/uploads/{file_id}/lens/store/{content}/{path}:
+    get:
+      operationId: getUploadLensObject
+      description: >-
+        One object of the store a Lens document describes: a file of an OME-Zarr store as it
+        is stored, or a chunk that is put together or computed from any other file. Range
+        accepts one range, bytes=a-b or bytes=-n.
+      parameters:
+        - $ref: "#/components/parameters/FileID"
+        - name: content
+          in: path
+          required: true
+          description: Names the content of the store. It is part of the address in the document.
+          schema: { type: string, pattern: "^[0-9a-f]{16}$" }
+        - name: path
+          in: path
+          required: true
+          description: Path of the object in the store. Its slashes are not escaped.
+          schema: { type: string, example: 0/c/0/0/0 }
+      responses:
+        "200":
+          description: The complete object
+          headers:
+            Cache-Control:
+              required: true
+              description: It is no-store as long as the server still unpacks the file.
+              schema: { type: string, example: "private, max-age=604800, immutable" }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, enum: [nosniff] }
+            Content-Encoding:
+              description: Left out if the object is sent as it is.
+              schema: { type: string, enum: [gzip] }
+            Vary:
+              description: Left out for a file of an OME-Zarr store, which is never packed on the way.
+              schema: { type: string, enum: [Accept-Encoding] }
+            ETag:
+              description: Left out if the object is packed on the way.
+              schema: { type: string }
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "206":
+          description: Requested byte range of the object
+          headers:
+            Cache-Control:
+              required: true
+              description: It is no-store as long as the server still unpacks the file.
+              schema: { type: string, example: "private, max-age=604800, immutable" }
+            Content-Range:
+              required: true
+              schema: { type: string, example: "bytes 0-65535/1048576" }
+            ETag:
+              required: true
+              schema: { type: string }
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "401":
+          description: Not signed in
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "404":
+          description: >-
+            Upload is not visible to the current principal, or the store has no such
+            object. Only the header tells a chunk of fill values from an error.
+          headers:
+            X-Ultra-Lens:
+              description: >-
+                absent if the store was uploaded without the object, or a TIFF has no plane
+                of it, so that the chunk consists of the fill value. superseded if the file
+                has another content by now or is not shown any more, so that the document
+                has to be loaded again. Left out for every other reason.
+              schema: { type: string, enum: [absent, superseded] }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "416":
+          description: The range is beyond the object, or not one range
+          headers:
+            Content-Range:
+              required: true
+              description: How large the object is.
+              schema: { type: string, example: "bytes */1048576" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "422":
+          description: The file, or the part of it that the object is made from, is damaged
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "500":
+          description: >-
+            The store was uploaded with this object and has lost it, or the file has changed or
+            cannot be read.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "503":
+          description: Too much is in memory at the moment, or the file is being unpacked
+          headers:
+            Retry-After:
+              required: true
+              schema: { type: integer, minimum: 1 }
+            X-Ultra-Lens:
+              description: >-
+                preparing if the server unpacks the file and has not come to this object yet. It will
+                be there, however long that takes.
+              schema: { type: string, enum: [preparing] }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
@@ -3979,6 +4201,34 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/V2ResourceResponse"
+        "400":
+          description: The patch is empty, or a calibration in it does not fit the file
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "404":
+          description: Resource does not exist or does not belong to the current principal
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "409":
+          description: Somebody else has saved this calibration meanwhile, or the file has another content now
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "422":
+          description: The viewers cannot show this file as a mask, or as a calibrated scene
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
+        "503":
+          description: The file is being prepared, or too much is in memory at the moment
+          headers:
+            Retry-After:
+              schema: { type: integer, minimum: 1 }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
     delete:
       operationId: deleteResource
       parameters:
@@ -4005,20 +4255,51 @@ paths:
   /v2/resources/{file_id}/download:
     get:
       operationId: downloadResource
+      description: >-
+        The file as it was uploaded. An OME-Zarr store, which is a folder, comes as one ZIP file that is
+        put together on the way: the folder, with its files as they are. The same store always gives the
+        same bytes. Range goes on where a download broke off.
       parameters:
         - $ref: "#/components/parameters/FileID"
       responses:
         "200":
-          description: Original committed resource bytes
+          description: Original committed resource bytes, or the ZIP file of a store
           headers:
             Content-Disposition:
               schema: { type: string }
               description: Attachment filename for the downloaded resource
+            Content-Length:
+              required: true
+              schema: { type: integer, format: int64, minimum: 0 }
+            ETag:
+              schema: { type: string }
+              description: Names the bytes of the ZIP file of a store. Left out for a file.
           content:
             application/octet-stream:
               schema:
                 type: string
                 format: binary
+            application/zip:
+              schema:
+                type: string
+                format: binary
+        "206":
+          description: Requested byte range
+          headers:
+            Content-Range:
+              required: true
+              schema: { type: string, example: "bytes 1000-1999/5000" }
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+            application/zip:
+              schema:
+                type: string
+                format: binary
+        "416":
+          description: The range begins behind the end
   /v2/resources/{file_id}/text-head:
     get:
       operationId: getResourceTextHead
@@ -4170,14 +4451,49 @@ paths:
       operationId: getResourceThumbnail
       parameters:
         - $ref: "#/components/parameters/FileID"
+        - name: v
+          in: query
+          required: false
+          description: Changes when the picture is drawn in another way. The server does not read it.
+          schema: { type: string }
+        - name: side
+          in: query
+          required: false
+          description: Which side of a patient is on the left. Only for scans that open in the Lens viewer.
+          schema:
+            type: string
+            enum: [neurological, radiological, as-stored]
+        - name: viewer
+          in: query
+          required: false
+          description: Says that no other viewer opens the scan. The server does not read it.
+          schema:
+            type: string
+            enum: [lens]
+        - name: frame
+          in: query
+          required: false
+          description: >-
+            For a resource whose thumbnail_interaction is "frames": the number of a slice or, if there is only
+            one, of a time point. The first is 0. Every other resource ignores it.
+          schema: { type: integer, format: int64, minimum: 0 }
       responses:
         "200":
           description: Rendered PNG thumbnail
+          headers:
+            X-Ultra-Frames:
+              description: How many frames there are. Only resources with the interaction "frames" have it.
+              schema: { type: integer, format: int64 }
           content:
             image/png:
               schema:
                 type: string
                 format: binary
+        "400":
+          description: The side is not one of the three
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
         "404":
           description: Resource is not visible to the current principal
           content:
@@ -4189,7 +4505,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
         "422":
-          description: The owned catalog resource has no valid storage object
+          description: The owned catalog resource has no valid storage object, or no such frame
           content:
             application/json:
               schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
@@ -4199,7 +4515,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
         "503":
-          description: NGFF thumbnail delivery is unavailable
+          description: The thumbnail cannot be drawn at the moment
           content:
             application/json:
               schema: { $ref: "#/components/schemas/V2APIErrorResponse" }
@@ -7366,6 +7682,286 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/V2BisqueAnnotatedImage"
+    LensSupport:
+      type: object
+      description: >-
+        Whether the Lens engine opens the file, as far as its name, its type, its first bytes and a
+        converted copy tell. An HDF5 file is looked through for something that can be shown. Otherwise
+        the previous viewer opens it.
+      additionalProperties: false
+      required: [supported]
+      properties:
+        supported: { type: boolean }
+        reason:
+          type: string
+          description: >-
+            Either disabled or format, and of an HDF5 file any reason of a refusal. Left out if the
+            engine opens the file.
+        format:
+          type: string
+          enum: [ome-zarr, nifti, freesurfer, tiff, png, jpeg, czi, lsm, nd2, lif, ims, hdf5, video, converted]
+          description: What the engine opens the file as. Left out if it does not.
+        has_sound:
+          type: boolean
+          description: Is true for a video that has a sound track, too. The engine does not play it.
+        only:
+          type: boolean
+          description: >-
+            Only after copy=optional. The rest of the answer says no more than how large the picture is,
+            because the file needs no converted copy. Whoever wants to show it in the previous viewer has to
+            ask again without that parameter. With decodable false that viewer could not show it.
+    LensRefusal:
+      type: object
+      additionalProperties: false
+      required: [error, reason]
+      properties:
+        error: { type: string, enum: [lens_unsupported, lens_unreadable] }
+        reason:
+          type: string
+          description: >-
+            With lens_unsupported one of disabled, format, data_type and no_coarse_level.
+            With lens_unreadable one of header, truncated, damaged, metadata, too_large and
+            preparing.
+    LensDocument:
+      type: object
+      additionalProperties: false
+      required: [format, version, store, image, metadata]
+      properties:
+        format: { type: string, example: ultra-lens }
+        version: { type: integer, example: 1 }
+        store:
+          type: string
+          pattern: "^lens/store/[0-9a-f]{16}/$"
+          description: Address of the store, relative to the one of the document.
+        image:
+          type: string
+          description: Path of the picture in the store. It is empty for the root.
+        metadata:
+          type: object
+          description: >-
+            The text of each metadata file the picture needs, by its path in the store. It is the
+            same as in the store, except if semantics was asked for and leads to other levels.
+          additionalProperties: { type: string }
+        ultra: { $ref: "#/components/schemas/LensFacts" }
+    LensFacts:
+      type: object
+      description: >-
+        Facts OME-Zarr has no place for. Each one that is present wins over the metadata,
+        and what the file does not say is left out.
+      additionalProperties: false
+      properties:
+        name: { type: string }
+        semantics:
+          type: string
+          description: One of intensity, labels and rgb.
+        space:
+          type: object
+          additionalProperties: false
+          required: [index_to_world, frame]
+          properties:
+            index_to_world:
+              type: array
+              description: >-
+                Three rows of four numbers. They carry the index (x, y, z, 1) of a sample
+                centre of the finest level to world coordinates.
+              minItems: 12
+              maxItems: 12
+              items: { type: number, format: double }
+            unit: { type: string, example: millimeter }
+            frame:
+              type: string
+              description: In patient +x is right, +y front and +z head. In image +y is down and +z away.
+              enum: [patient, image]
+        channels:
+          type: array
+          description: >-
+            One entry for each channel, in the order they are stored. The server says of a channel
+            what the file says of it, and leaves active out: only an OME-Zarr store says which
+            channels are on at first, in its own metadata.
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              name: { type: string }
+              color: { type: string, example: "#ffffff" }
+              inverted:
+                type: boolean
+                description: It is true for a scan in which 0 is white. The samples stay as they are.
+              active: { type: boolean }
+              window:
+                type: array
+                description: The dark and the bright end, in physical units.
+                minItems: 2
+                maxItems: 2
+                items: { type: number, format: double }
+              slope:
+                type: number
+                format: double
+                description: A physical value is slope times the stored code plus intercept.
+              intercept: { type: number, format: double }
+              unit: { type: string, example: HU }
+        time:
+          type: object
+          additionalProperties: false
+          required: [step, unit]
+          properties:
+            step: { type: number, format: double }
+            unit: { type: string, example: second }
+            at:
+              type: array
+              description: >-
+                When each time point begins, if the steps are not all alike. The step is then what they
+                have on average.
+              items: { type: number, format: double }
+        video:
+          type: object
+          description: >-
+            Is there for a video that the browser decodes. The server has none of its chunks. It sends
+            the list of the pictures and the parts of the file, and engine/docs/wire.md says how the
+            reader makes the chunks of them.
+          additionalProperties: false
+          required: [codec, width, height, red, blue, index, parts, part_bytes, bytes]
+          properties:
+            codec:
+              type: string
+              description: As WebCodecs calls it.
+              example: avc1.64001f
+            config:
+              type: string
+              format: byte
+              description: What the decoder has to know before the first picture.
+            width: { type: integer, format: int64, minimum: 1 }
+            height: { type: integer, format: int64, minimum: 1 }
+            turned:
+              type: integer
+              minimum: 1
+              maximum: 3
+              description: How often a decoded picture has to be turned to the right by 90 degrees.
+            red:
+              type: number
+              format: double
+              description: How much of the brightness is red.
+            blue: { type: number, format: double }
+            full:
+              type: boolean
+              description: Whether the brightness goes from 0 to 255, and not from 16 to 235.
+            index: { type: string, description: The path of the list of the pictures in the store. }
+            parts: { type: string, description: The path of the parts of the file in the store. }
+            part_bytes: { type: integer, format: int64, minimum: 1 }
+            bytes: { type: integer, format: int64, minimum: 1, description: The size of the file. }
+        no_data:
+          type: number
+          format: double
+          description: A stored code, not a physical value.
+        computed_from:
+          type: integer
+          minimum: 1
+          description: >-
+            The number of the first level that is not stored. The server computes it, and all after
+            it, from level 0 when somebody asks for a part. Left out if all are stored.
+        across:
+          type: object
+          description: >-
+            The arrays that have level 0 once more, in chunks for slices across x and across y, by
+            their paths in the group of the picture. Left out where slices are better cut from the
+            chunks of level 0.
+          additionalProperties: false
+          properties:
+            x: { type: string }
+            y: { type: string }
+        images:
+          type: array
+          description: The pictures of a store that holds several.
+          items:
+            type: object
+            additionalProperties: false
+            required: [path]
+            properties:
+              path: { type: string }
+              name: { type: string }
+        plate:
+          type: object
+          description: >-
+            The plate of wells that the picture is a field of. It takes the place of images. The path
+            of a well has the names of its row and its column, such as B/3.
+          additionalProperties: false
+          required: [rows, columns, wells, fields]
+          properties:
+            name: { type: string }
+            rows:
+              type: array
+              items: { type: string }
+            columns:
+              type: array
+              items: { type: string }
+            wells:
+              type: array
+              description: The paths of the wells that hold a picture, row by row.
+              items: { type: string }
+            acquisitions:
+              type: array
+              description: The times that the plate was under the microscope.
+              items:
+                type: object
+                additionalProperties: false
+                required: [id]
+                properties:
+                  id: { type: string }
+                  name: { type: string }
+            fields:
+              type: array
+              description: The pictures of the well that this one is in.
+              items:
+                type: object
+                additionalProperties: false
+                required: [path]
+                properties:
+                  path: { type: string }
+                  acquisition: { type: string }
+        notes:
+          type: array
+          description: Codes for what the interface discloses, such as space:sform.
+          items: { type: string }
+        masks:
+          type: object
+          description: >-
+            Thresholds that are saved with the file for this picture. Left out if there are none
+            and the caller may not save any.
+          additionalProperties: false
+          required: [source_sha256, may_save, saved]
+          properties:
+            source_sha256:
+              type: string
+              description: The digest that a threshold has to be saved with.
+            may_save:
+              type: boolean
+              description: Whether the file belongs to the caller.
+            saved:
+              type: array
+              description: >-
+                Entries of ultra_viewer_calibration_v1 as they are stored. Section 6 of
+                engine/docs/wire.md says what they mean.
+              items: { type: object, additionalProperties: true }
+        preparing:
+          type: object
+          description: >-
+            Is there while the server unpacks a series of which the first time points can be shown
+            already. The document has to be asked for again until this is gone. Only then is it known that
+            the file is not damaged.
+          additionalProperties: false
+          required: [progress, times]
+          properties:
+            progress:
+              type: number
+              format: double
+              minimum: 0
+              maximum: 1
+              description: How much of the whole file is unpacked.
+            times:
+              type: integer
+              format: int64
+              minimum: 1
+              description: How many time points can be read, from the first one on.
     V2APIErrorResponse:
       type: object
       additionalProperties: false
@@ -7517,7 +8113,7 @@ components:
         thumbnail_interaction:
           type: string
           nullable: true
-          enum: [static, z_scrub, video_hover]
+          enum: [static, frames, z_scrub, video_hover]
         preview_url: { type: string, nullable: true }
         cache_ready: { type: boolean, nullable: true }
         staged_locally: { type: boolean, nullable: true }
@@ -7581,6 +8177,8 @@ components:
             selection must include expected_revision. Successful writes replace
             expected_revision with a monotonically increasing revision; stale
             revisions return 409 without overwriting newer calibration state.
+            All selections of one patch are about the same picture of the file.
+            Section 6 of engine/docs/wire.md describes them.
             ultra_scene3d_calibration_v1 similarly requires the active source
             SHA-256, expected_revision, signed up-axis, handedness, unit, and
             units-per-source-unit; it changes view framing and scale only and

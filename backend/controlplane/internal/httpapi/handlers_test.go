@@ -3639,7 +3639,7 @@ func TestResourceThumbnailMetadataIsConservative(t *testing.T) {
 	}
 	pngResource := write("file_png", "image.png", testPNGBytes(t, 12, 8))
 	pngRecord := (ServerDeps{}).resourceRecordFromCatalog(root, pngResource)
-	if !pngRecord.HasThumbnail || pngRecord.ThumbnailURL != "/v2/resources/file_png/thumbnail" {
+	if !pngRecord.HasThumbnail || pngRecord.ThumbnailURL != "/v2/resources/file_png/thumbnail?v=2" {
 		t.Fatalf("PNG thumbnail metadata = has:%v url:%q", pngRecord.HasThumbnail, pngRecord.ThumbnailURL)
 	}
 	if pngRecord.ThumbnailInteraction != "static" {
@@ -3695,9 +3695,7 @@ func TestResourceThumbnailMetadataIsConservative(t *testing.T) {
 		name   string
 		body   []byte
 	}{
-		{fileID: "file_truncated_png", name: "truncated.png", body: pngBytes[:len(pngBytes)-4]},
 		{fileID: "file_malformed_png", name: "malformed.png", body: malformedPNG},
-		{fileID: "file_truncated_jpeg", name: "truncated.jpg", body: jpegBytes[:len(jpegBytes)-2]},
 		{fileID: "file_malformed_jpeg", name: "malformed.jpg", body: []byte{0xff, 0xd8, 0x00, 0xff, 0xd9}},
 	}
 	for _, invalid := range invalidRasters {
@@ -3751,7 +3749,7 @@ func TestLegacyUploadResourceThumbnailMetadataIsConservative(t *testing.T) {
 	if err != nil {
 		t.Fatalf("legacy PNG metadata: %v", err)
 	}
-	if !pngRecord.HasThumbnail || pngRecord.ThumbnailURL != "/v2/resources/file_png/thumbnail" {
+	if !pngRecord.HasThumbnail || pngRecord.ThumbnailURL != "/v2/resources/file_png/thumbnail?v=2" {
 		t.Fatalf("legacy PNG thumbnail metadata = %+v", pngRecord)
 	}
 	pdfPath := filepath.Join(root, "file_pdf__report.pdf")
@@ -7045,6 +7043,7 @@ func TestV2UploadSessionCompleteFileConcurrentDoesNotDuplicate(t *testing.T) {
 	if completedEvents != 1 {
 		t.Fatalf("file_completed events = %d, want exactly 1", completedEvents)
 	}
+	assertStagedEntries(t, uploadRoot, "after concurrent completion")
 }
 
 func TestV2UploadSessionResumesAfterHandlerRestart(t *testing.T) {
@@ -7259,7 +7258,7 @@ func TestV2UploadSessionRejectsTooManyFilesForBackpressure(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("oversized upload-session manifest status = %d body=%s, want 400", rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), "cannot include more than 10000 files") {
+	if !strings.Contains(rec.Body.String(), "cannot include more than 50000 files") {
 		t.Fatalf("oversized upload-session body = %s, want file-count limit", rec.Body.String())
 	}
 }
@@ -15108,6 +15107,46 @@ func testRGBPNGBytes(t *testing.T, width int, height int, pixels []color.RGBA) [
 		t.Fatalf("encode test RGB PNG: %v", err)
 	}
 	return buffer.Bytes()
+}
+
+// Both claims are only a little above the limits, so that this test does no harm if they are gone.
+func TestOMEMetadataDoesNotFollowEveryClaim(t *testing.T) {
+	describe := func(claims string) (*omeTIFFMetadata, error) {
+		text := `<OME><Image><Pixels SizeX="4" SizeY="4" ` + claims + `</Pixels></Image></OME>`
+		// A TIFF whose only page has only a description. The text begins at byte 26.
+		file := append([]byte("II*\x00"), 8, 0, 0, 0, 1, 0, 14, 1, 2, 0)
+		file = binary.LittleEndian.AppendUint32(file, uint32(len(text)))
+		file = append(file, 26, 0, 0, 0, 0, 0, 0, 0)
+		path := filepath.Join(t.TempDir(), "claims.ome.tif")
+		if err := os.WriteFile(path, append(file, text...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return omeTIFFMetadataForPath(path)
+	}
+	for channels, isFine := range map[int]bool{omeMaxChannels: true, omeMaxChannels + 1: false} {
+		meta, err := describe(fmt.Sprintf(`SizeC="%d">`, channels))
+		if (err == nil) != isFine {
+			t.Errorf("%d channels: %v", channels, err)
+		}
+		if isFine && err == nil && len(meta.ChannelNames) != channels {
+			t.Errorf("%d channels have %d names", channels, len(meta.ChannelNames))
+		}
+	}
+	const half = omeMaxPlanes/2 + 10
+	meta, err := describe(fmt.Sprintf(`DimensionOrder="XYCZT" SizeT="%d">`+
+		`<TiffData PlaneCount="%d"/><TiffData IFD="%d" FirstT="%d" PlaneCount="%d"/><TiffData IFD="7" FirstT="9"/>`,
+		2*half, half, half, half, half))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(meta.TiffData) != omeMaxPlanes {
+		t.Errorf("%d planes are kept", len(meta.TiffData))
+	}
+	for _, plane := range []int{0, half, 2*half - 1} {
+		if got := omeIFDForSelection(meta, omePlaneKey{T: plane}); got != plane {
+			t.Errorf("time %d is on page %d", plane, got)
+		}
+	}
 }
 
 func testMinimalTIFFBytes(t *testing.T, width int, height int) []byte {

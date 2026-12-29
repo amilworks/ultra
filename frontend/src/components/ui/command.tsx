@@ -31,7 +31,7 @@ function CommandInput({
       data-slot="command-input-wrapper"
       data-field-shell="inset"
       cmdk-input-wrapper=""
-      className="flex h-(--control-lg) items-center gap-2 border-b px-3"
+      className="flex h-(--control-lg) shrink-0 items-center gap-2 border-b px-3"
     >
       <Search aria-hidden="true" className="size-4 shrink-0 text-ink-secondary" />
       <CommandPrimitive.Input

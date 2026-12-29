@@ -3,7 +3,6 @@ import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
 
 import { Button } from "@/components/ui/button";
 import { ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
-import { EmptyState } from "@/components/ui/empty-state";
 import { ListRow } from "@/components/ui/list-row";
 import { LoadingWords } from "@/components/ui/loading";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -47,12 +46,6 @@ const SECTION_TITLE: Record<Exclude<MaterialsSection, "maps">, string> = {
   grains: "Grain-scale distributions",
   orientation: "Orientation quality and distributions",
   synthetic: "Targeted synthetic-statistics panels",
-};
-
-const SECTION_EMPTY: Record<Exclude<MaterialsSection, "maps">, string> = {
-  grains: "This file has no grain previews",
-  orientation: "This file has no orientation previews",
-  synthetic: "This file has no synthetic statistics",
 };
 
 const CHART_MARGIN = { top: 8, right: 8, bottom: 0, left: 0 };
@@ -309,10 +302,6 @@ function MaterialsChartsSection({
       : section === "orientation"
         ? dashboard.orientation_charts
         : dashboard.synthetic_stats;
-
-  if (charts.length === 0) {
-    return <EmptyState className="m-auto" title={SECTION_EMPTY[section]} />;
-  }
 
   return (
     <section className="viewer-hdf-scroll" aria-label={SECTION_TITLE[section]}>

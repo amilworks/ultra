@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { FILE as LICENSES } from "./licenses.mjs";
+
 const repoRoot = path.resolve(import.meta.dirname, "..");
 const distAssetsDir = path.join(repoRoot, "dist", "assets");
 const manifestPath = path.join(repoRoot, "dist", ".vite", "manifest.json");
@@ -10,7 +12,11 @@ const budgets = [
   // first-paint UI and lives in the shell; the @ picker is its own chunk below.
   // Shell measured 475.1 KiB before it and 488.4 KiB after (+13.3 KiB):
   // budget 490_000 → 505_000, keeping the same ~5 KiB of headroom.
-  { label: "app-shell", pattern: /^index-.*\.js$/, maxBytes: 505_000 },
+  // 2026-12-24: menus that stay inside a small window, one loading line for a file and its viewer,
+  // and a sidebar that starts folded in a low window live in the shell. It measured
+  // 490.6 KiB before them and 491.9 KiB after, and 493.8 KiB with the sidebar's new icons, which
+  // come at the same time: budget 505_000 → 508_000, for ~2 KiB of headroom.
+  { label: "app-shell", pattern: /^index-.*\.js$/, maxBytes: 508_000 },
   // The composer's editor is its own chunk; ProseMirror core is shared with Notes.
   { label: "composer-editor", pattern: /^ComposerEditor-.*\.js$/, maxBytes: 30_000 },
   { label: "vendor-prosemirror", pattern: /^vendor-prosemirror-.*\.js$/, maxBytes: 420_000 },
@@ -47,6 +53,45 @@ const budgets = [
   // The Gaussian-splat runtime. Big, but lazy: only the scene3d viewer imports it,
   // it is excluded from modulePreload, and it never enters the app shell.
   { label: "vendor-spark", pattern: /^vendor-spark-.*\.js$/, maxBytes: 5_600_000 },
+  // The Lens viewer, and its engine: the WebAssembly, the workers that run it, and the bindings
+  // between them. `cargo xtask verify-wasm` limits what is downloaded of the modules, after
+  // compression. Here are about the same limits before it.
+  // 2026-12-25: when another picture of a file cannot be opened, the viewer goes back to the one
+  // before it and says why. It also says that a session has ended when the picture is complete,
+  // and what coarser data may miss. It measured 109.1 KiB before that and 111.9 KiB after:
+  // budget 115_000 → 118_000, for ~3 KiB of headroom.
+  // 2026-12-26: one contrast for all files, a window for what is in sight, marks for what a window
+  // cuts off, and a better start for a file. It measured 112.7 KiB before that and 120.8 KiB after:
+  // budget 118_000 → 127_000, for ~3 KiB of headroom.
+  // 2026-12-26: it plays time and slices, and makes videos. A chunk of its own for the videos would
+  // take out only 6.5 KiB. With this and with masks it measures 149.8 KiB:
+  // budget 127_000 → 157_000, for ~3 KiB of headroom.
+  // 2026-12-27: plates: the map of the wells, the way from one to the next, and one look and one
+  // contrast for all of them. It also sees when a file holds the numbers of objects. With both it
+  // measures 168.2 KiB: budget 157_000 → 176_000, for ~4 KiB of headroom.
+  { label: "lens-viewer", pattern: /^LensViewer-.*\.js$/, maxBytes: 176_000 },
+  // 2026-12-27: the reader finds a window for what is in sight and one for broken pixels, says where
+  // something is, finds thresholds, and sees numbers of objects. It measured 921.6 KiB before that
+  // and 977.1 KiB after: budget 950_000 → 1_010_000, for ~9 KiB of headroom.
+  // 2026-12-28: it reads slices across x and y from chunks of their own. It measures 983.5 KiB:
+  // budget 1_010_000 → 1_020_000, for ~12 KiB of headroom.
+  { label: "lens-data", pattern: /^data_bg-.*\.wasm$/, maxBytes: 1_020_000 },
+  // 2026-12-28: the engine loads what the line can carry: a slice before the volume beside it, those
+  // across x and y from chunks of their own, the next steps of what plays, and less on a phone. A
+  // volume that is mostly empty gets a finer level. It measured 851.9 KiB before that and 900.8 KiB
+  // after: budget 900_000 → 940_000, for ~17 KiB of headroom.
+  // 2026-12-28: what plays keeps its pace. It measures 923.9 KiB: budget 940_000 → 960_000, for
+  // ~14 KiB of headroom.
+  { label: "lens-render-webgpu", pattern: /^render_webgpu_bg-.*\.wasm$/, maxBytes: 960_000 },
+  // Comes with the first video. It measures 209.7 KiB, and has ~10 KiB of headroom.
+  { label: "lens-video", pattern: /^video_bg-.*\.wasm$/, maxBytes: 225_000 },
+  { label: "lens-render-webgl", pattern: /^render_webgl_bg-.*\.wasm$/, maxBytes: 3_100_000 },
+  // 2026-12-28: it also works the decoder of the browser, for videos. With this it measures 18.6 KiB:
+  // budget 15_000 → 21_000, for ~2 KiB of headroom.
+  { label: "lens-data-worker", pattern: /^data\.worker-.*\.js$/, maxBytes: 21_000 },
+  { label: "lens-render-worker", pattern: /^render\.worker-.*\.js$/, maxBytes: 5_000 },
+  { label: "lens-webgpu-bindings", pattern: /^render_webgpu-.*\.js$/, maxBytes: 45_000 },
+  { label: "lens-webgl-bindings", pattern: /^render_webgl-.*\.js$/, maxBytes: 45_000 },
 ];
 
 const formatBytes = (value) => `${(value / 1024).toFixed(1)} KiB`;
@@ -57,7 +102,7 @@ if (!fs.existsSync(distAssetsDir)) {
 
 const assets = fs
   .readdirSync(distAssetsDir)
-  .filter((entry) => entry.endsWith(".js"))
+  .filter((entry) => entry.endsWith(".js") || entry.endsWith(".wasm"))
   .map((entry) => {
     const fullPath = path.join(distAssetsDir, entry);
     return {
@@ -143,6 +188,23 @@ for (const rule of isolationRules) {
         `Check the advancedChunks group priorities in vite.config.ts.`
     );
   }
+}
+
+// What the page loads before it shows anything: its own chunk and those that this one imports
+// statically. The chunk that starts the engine is the one that names the WebAssembly files.
+const firstChunks = new Set(Object.keys(manifest).filter((key) => manifest[key].isEntry));
+for (const key of firstChunks) {
+  const { file, imports = [], assets: named = [] } = manifest[key] ?? {};
+  imports.forEach((name) => firstChunks.add(name));
+  if (named.some((name) => name.endsWith(".wasm"))) {
+    failures.push(`${file} must not contain the Lens engine: load it with import() when a page needs it`);
+  }
+}
+
+// Settings has a link to it. If it were missing, the server would answer with the app instead.
+const licenses = path.join(repoRoot, "dist", LICENSES);
+if (!fs.existsSync(licenses) || !/^react \d/m.test(fs.readFileSync(licenses, "utf8"))) {
+  failures.push(`dist/${LICENSES} must name the packages in the page: see scripts/licenses.mjs`);
 }
 
 const sortedAssets = [...assets].sort((left, right) => right.size - left.size);

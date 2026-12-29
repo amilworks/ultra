@@ -1,18 +1,12 @@
 import * as React from "react"
 
 import { cn } from "@/lib/utils"
+import { useLongWait } from "@/hooks/use-long-wait"
 import { Skeleton } from "@/components/ui/skeleton"
-
-/** Nobody needs to be told about a wait they did not notice. */
-const LOADING_WORDS_AFTER_MS = 2_000
 
 /* The words for a wait: nothing at first, then one quiet line. Screen readers get them at once. */
 function LoadingWords({ children, className }: { children: string; className?: string }) {
-  const [late, setLate] = React.useState(false)
-  React.useEffect(() => {
-    const timer = window.setTimeout(() => setLate(true), LOADING_WORDS_AFTER_MS)
-    return () => window.clearTimeout(timer)
-  }, [])
+  const late = useLongWait(children)
   return (
     <p
       role="status"

@@ -81,3 +81,8 @@ export const groupPendingUploads = (files: readonly PendingUploadLike[]): Pendin
   });
   return groups;
 };
+
+/** What a message says is attached to it: the names that the composer has shown. A store of thousands of
+ * files is one of them. */
+export const attachedNames = (files: readonly PendingUploadLike[]): string[] =>
+  groupPendingUploads(files).map(({ name }) => name);

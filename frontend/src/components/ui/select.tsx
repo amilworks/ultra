@@ -22,16 +22,24 @@ function SelectValue({
   return <SelectPrimitive.Value data-slot="select-value" {...props} />
 }
 
+const TRIGGER_SIZE = {
+  default: "h-(--control) rounded-(--corner) px-[calc(--spacing(3)-1px)] text-action",
+  /** For the line of a heading. */
+  sm: "relative h-(--control-in) rounded-(--corner-in) px-[calc(--spacing(2)-1px)] text-small font-medium pointer-coarse:after:absolute pointer-coarse:after:inset-(--touch-inset)",
+}
+
 function SelectTrigger({
   className,
+  size = "default",
   children,
   ...props
-}: React.ComponentProps<typeof SelectPrimitive.Trigger>) {
+}: React.ComponentProps<typeof SelectPrimitive.Trigger> & { size?: keyof typeof TRIGGER_SIZE }) {
   return (
     <SelectPrimitive.Trigger
       data-slot="select-trigger"
       className={cn(
-        "inline-flex h-(--control) w-fit items-center justify-between gap-2 rounded-(--corner) border border-(--field-edge) bg-(--fill-1) px-[calc(--spacing(3)-1px)] text-action text-foreground whitespace-nowrap transition-[color,background-color,border-color] hover:bg-(--fill-2) active:bg-(--fill-3) data-[state=open]:bg-(--fill-3) data-[state=closed]:data-[placeholder]:text-ink-secondary disabled:pointer-events-none disabled:opacity-(--disabled) *:data-[slot=select-value]:line-clamp-1 *:data-[slot=select-value]:flex *:data-[slot=select-value]:items-center *:data-[slot=select-value]:gap-2 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-ink-secondary focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 aria-invalid:border-destructive aria-invalid:focus-visible:outline-destructive",
+        TRIGGER_SIZE[size],
+        "inline-flex w-fit items-center justify-between gap-2 border border-(--field-edge) bg-(--fill-1) text-foreground whitespace-nowrap transition-[color,background-color,border-color] hover:bg-(--fill-2) active:bg-(--fill-3) data-[state=open]:bg-(--fill-3) data-[state=closed]:data-[placeholder]:text-ink-secondary disabled:pointer-events-none disabled:opacity-(--disabled) *:data-[slot=select-value]:line-clamp-1 *:data-[slot=select-value]:flex *:data-[slot=select-value]:items-center *:data-[slot=select-value]:gap-2 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-ink-secondary focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 aria-invalid:border-destructive aria-invalid:focus-visible:outline-destructive",
         className
       )}
       {...props}
